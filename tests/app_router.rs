@@ -6002,7 +6002,7 @@ fn docs_example_reads_in_the_browser() {
         .as_str()
         .unwrap()
         .to_string();
-    let seen = read_docs(&url);
+    let seen = read_docs(&url, false);
     let _ = Command::new("kill").arg(server.id().to_string()).output();
     let _ = server.wait();
     docs_read_as_published(&seen, &url, &url, "/");
@@ -6024,10 +6024,16 @@ fn docs_example_exports_to_a_static_site() {
     let work = tempfile::tempdir().unwrap();
     let project = work.path().join("docs");
     copy(&root().join("examples/docs"), &project);
+    // Exercise both faces of a composite font in the real export. Ahem includes the CJK test glyph.
+    std::fs::write(project.join("sp/app/font-test.ttf"), font_test_data::AHEM).unwrap();
+    let sheet = project.join("sp/app/site.css");
+    let css = std::fs::read_to_string(&sheet).unwrap();
+    std::fs::write(&sheet, format!("{css}\n@font-face {{ font-family: ExportFont; src: url('./font-test.ttf') }} .home h1 {{ font-family: ExportFont }}")).unwrap();
     let out = first()
         .args([
             "export".as_ref(),
             project.as_os_str(),
+            "--subset-fonts".as_ref(),
             "--site-url".as_ref(),
             "https://docs.example.test".as_ref(),
         ])
@@ -6056,7 +6062,7 @@ fn docs_example_exports_to_a_static_site() {
     let pages: Vec<&str> = files
         .iter()
         .map(String::as_str)
-        .filter(|f| !f.starts_with("wp-"))
+        .filter(|f| !f.starts_with("wp-") && !f.starts_with("sp-font-"))
         .collect();
     // `.spacepress-export` marks the folder as an export, the only kind of folder a later export replaces.
     assert_eq!(
@@ -6155,9 +6161,10 @@ fn docs_example_exports_to_a_static_site() {
         .as_str()
         .unwrap()
         .to_string();
-    let seen = read_docs(&url);
+    let seen = read_docs(&url, true);
     let _ = server.kill();
     let _ = server.wait();
+    assert_eq!(seen["fontSubset"], serde_json::json!([true, false, true]), "{seen}");
     docs_read_as_published(&seen, &url, "https://docs.example.test", "");
     // Below a path, as a GitHub Pages project site serves it: every same-site URL starts with it.
     let base = work.path().join("base");
@@ -6491,10 +6498,11 @@ fn drive_store_example_sells_on_wordpress() {
 }
 
 /// examples/docs in Chromium as an anonymous visitor (tests/differential/client/docs.mjs).
-fn read_docs(url: &str) -> serde_json::Value {
+fn read_docs(url: &str, check_font_subset: bool) -> serde_json::Value {
     let out = Command::new("node")
         .arg(root().join("tests/differential/client/docs.mjs"))
         .arg(url)
+        .args(check_font_subset.then_some("--font-subset"))
         .output()
         .unwrap();
     assert!(

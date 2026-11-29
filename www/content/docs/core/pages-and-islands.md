@@ -291,6 +291,10 @@ changed island shows up as a lock change to review, and
 
 Set `output: "static"` in `defineConfig()` and export `staticParams()` on dynamic routes, then run `spacepress export` to emit a standalone static site to `sp/dist/static/`.
 
+If your self-hosted fonts allow subsetting, run `spacepress export --subset-fonts`. SpacePress reads the text WordPress rendered across the exported routes, including translated content and form labels. It emits a content-hashed WOFF2 face for those characters when that face is smaller. The browser can still fetch the original font for content added by a client component.
+
+The exporter handles inline styles and directly linked stylesheets with a single local `url()` source per face. It preserves the face’s weight, style, and OpenType layout features. Fonts with restricted embedding rights and faces with an authored `unicode-range`, `local()`, multiple sources, or a remote URL keep their original CSS. Font processing runs inside the CLI.
+
 ## Page caching on WordPress
 
 Run `spacepress check --json` and inspect `routePlan` for each route's cache class, shared cache window, declared query parameters, and dependencies. The plan includes the route's layouts and metadata.

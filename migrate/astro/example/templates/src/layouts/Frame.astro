@@ -1,0 +1,5 @@
+---
+const { title } = Astro.props;
+const lead = Astro.slots.has("intro") ? "byline" : "summary";
+---
+<article><span>{lead}</span><h1>{title}</h1><slot name="intro"><i>subheading</i></slot><slot><p>Fallback</p></slot></article>

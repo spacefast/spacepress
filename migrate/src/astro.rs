@@ -1,3 +1,5 @@
+mod templates;
+
 use crate::config::{Entry, Failure, entry, fail};
 use crate::project;
 use oxc_allocator::Allocator;
@@ -78,6 +80,16 @@ fn candidate(root: &Path, entries: &mut Vec<Entry>) -> Result<BTreeMap<String, V
             "collection schemas become sp/schema.ts",
         ));
     }
+    let mut templates = Vec::new();
+    let middleware: Vec<_> = [
+        "src/middleware.ts",
+        "src/middleware.js",
+        "src/middleware/index.ts",
+        "src/middleware/index.js",
+    ]
+    .into_iter()
+    .filter(|name| root.join(name).is_file())
+    .collect();
     for dirname in ["src/pages", "src/layouts", "src/components", "src/content", "public"] {
         for relative in files_under(&root, Path::new(dirname))? {
             let file = relative.to_str().ok_or_else(|| fail("", "file paths must be UTF-8"))?;
@@ -88,36 +100,53 @@ fn candidate(root: &Path, entries: &mut Vec<Entry>) -> Result<BTreeMap<String, V
                     assets.insert(file.to_owned(), fs::read(root.join(&relative)).map_err(read)?);
                     entries.push(entry(&at, "copied", "copied at its original path"));
                 }
-                "src/pages"
-                    if !file.contains(['[', ']'])
-                        && matches!(relative.extension().and_then(|e| e.to_str()), Some("md" | "astro")) =>
-                {
+                "src/pages" if matches!(relative.extension().and_then(|e| e.to_str()), Some("md" | "astro")) => {
+                    if !middleware.is_empty() {
+                        entries.push(entry(&at, "review", "port Astro middleware before exposing this route"));
+                        continue;
+                    }
                     let route = relative.strip_prefix("src/pages").expect("page prefix");
                     let text = fs::read_to_string(root.join(&relative)).map_err(read)?;
                     let directory = page_directory(route);
                     if !page_directories.insert(directory.clone()) {
                         return Err(fail(&at, "two source files map to the same page"));
                     }
-                    let (extension, page) = if route.extension().is_some_and(|ext| ext == "md") {
-                        ("md", markdown_page(&text, &at)?)
-                    } else {
-                        if !native_route(&directory) || !static_astro(&text) {
-                            entries.push(entry(&at, "review", "port this Astro route or template by hand"));
+                    let dir = Path::new("sp/app").join(&directory);
+                    let (destination, page, label) = if route.extension().is_some_and(|ext| ext == "md") {
+                        if file.contains(['[', ']']) {
+                            entries.push(entry(&at, "review", "review dynamic Markdown paths"));
                             continue;
                         }
-                        // The checked markup is an author literal. Keep its bytes, including
-                        // entities and inter-element whitespace, through TSX and PHP.
+                        (dir.join("page.md"), markdown_page(&text, &at)?, "Markdown")
+                    } else if native_route(&directory, false) && static_astro(&text) {
+                        // Preserve entities and inter-element whitespace in author literals.
                         let literal = serde_json::to_string(&text).expect("serializable markup");
                         (
-                            "tsx",
+                            dir.join("page.tsx"),
                             format!(
                                 "import {{ Html }} from \"spacepress/app\";\n\nexport default function Page() {{\n  return <Html value={{{literal}}} />;\n}}\n"
                             ),
+                            "static Astro",
                         )
+                    } else {
+                        if !native_route(&directory, true) {
+                            entries.push(entry(&at, "review", "this path requires an Astro router feature"));
+                            continue;
+                        }
+                        let destination = dir.join("page.tsx");
+                        match templates::page(&root, &relative, &text, &directory, &destination) {
+                            Ok(converted) => {
+                                templates.push((entries.len(), destination.clone(), converted));
+                                entries.push(entry(
+                                    &at,
+                                    "mapped",
+                                    format!("Astro template becomes {}", destination.display()),
+                                ));
+                            }
+                            Err(reason) => entries.push(entry(&at, "review", reason)),
+                        }
+                        continue;
                     };
-                    let dir = Path::new("sp/app").join(directory);
-                    let destination = dir.join(format!("page.{extension}"));
-                    let label = if extension == "md" { "Markdown" } else { "static Astro" };
                     entries.push(entry(
                         &at,
                         "mapped",
@@ -142,21 +171,14 @@ fn candidate(root: &Path, entries: &mut Vec<Entry>) -> Result<BTreeMap<String, V
             ));
         }
     }
-    for file in [
-        "src/middleware.ts",
-        "src/middleware.js",
-        "src/middleware/index.ts",
-        "src/middleware/index.js",
-    ] {
-        if root.join(file).is_file() {
-            entries.push(entry(
-                &format!("/{file}"),
-                "review",
-                "port request handling before serving these pages",
-            ));
-        }
+    for file in middleware {
+        entries.push(entry(
+            &format!("/{file}"),
+            "review",
+            "port request handling before serving these pages",
+        ));
     }
-    project::check(&source)?;
+    templates::check(&mut source, templates, entries)?;
     assets.extend(source.into_iter().map(|(path, text)| {
         (
             path.into_os_string().into_string().expect("UTF-8 candidate path"),
@@ -177,7 +199,7 @@ fn page_directory(route: &Path) -> PathBuf {
 }
 
 /// A literal Astro URL that WordPress and SpacePress don't reserve, hide or reinterpret.
-fn native_route(directory: &Path) -> bool {
+fn native_route(directory: &Path, allow_parameter: bool) -> bool {
     let mut segments = directory.iter().map(|s| s.to_str().expect("UTF-8 page path"));
     if segments
         .clone()
@@ -190,10 +212,11 @@ fn native_route(directory: &Path) -> bool {
     segments.all(|name| {
         !name.starts_with(['.', '_'])
             && name != "node_modules"
-            && matches!(
-                spacepress::app::parse_segment(name),
-                Ok(Some(spacepress::app::Segment::Literal(_)))
-            )
+            && match spacepress::app::parse_segment(name) {
+                Ok(Some(spacepress::app::Segment::Literal(_))) => true,
+                Ok(Some(spacepress::app::Segment::Param(_))) => allow_parameter,
+                _ => false,
+            }
     })
 }
 

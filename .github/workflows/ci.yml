@@ -196,7 +196,7 @@ jobs:
         run: |
           npm ci --prefix tests/differential/client --ignore-scripts --no-audit --no-fund
           npx --prefix tests/differential/client playwright-core install --with-deps chromium-headless-shell
-          node --test migrate/astro/example/migrated.test.mjs
+          node --test migrate/astro/example/migrated.test.mjs migrate/astro/example/templates.test.mjs
       - name: Scaffolder on WordPress
         if: matrix.shard == 'rest'
         env:

@@ -7833,3 +7833,140 @@ fn fixed_script_modules_carry_a_build_version() {
     assert!(version.contains(&format!("return '{client_hash}';")), "{version}");
     let _ = std::fs::remove_dir_all(project);
 }
+
+/// Generated frontend asset directories in `public/` (`spacepress-assets/`, `spacepress-styles/`,
+/// `typedpress-styles/`) are never symlinked into the document root, stale links left by an older
+/// runtime are cleaned up on a runtime-only upgrade via the symlink policy fingerprint, and cached
+/// HTML or saved links requesting those older root URLs still receive HTTP 200 through
+/// `PublicFiles::serve_fallback()` (tests/php/public_generated_fallback.php).
+#[test]
+fn generated_public_asset_dirs_skip_symlinks_and_fallback_cleanly() {
+    let project = tempfile::tempdir().unwrap();
+    let project = project.path();
+    std::fs::create_dir_all(project.join("sp/app/[...slug]")).unwrap();
+    std::fs::create_dir_all(project.join("public/spacepress-styles/assets")).unwrap();
+    std::fs::create_dir_all(project.join("public/spacepress-assets")).unwrap();
+    std::fs::create_dir_all(project.join("public/typedpress-styles/assets")).unwrap();
+    std::fs::write(
+        project.join("spacepress.config.ts"),
+        r#"import { defineConfig } from "spacepress";
+export default defineConfig({ name: "legacyassets", admin: false });"#,
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("sp/app/page.tsx"),
+        "export default function Home() { return <h1>Home</h1>; }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("sp/app/[...slug]/page.tsx"),
+        "export default function CatchAll() { return <p>catch-all</p>; }\n",
+    )
+    .unwrap();
+    let style_body = "body{color:rebeccapurple}\n";
+    let asset_body = "export const legacy = true;\n";
+    let typed_style_body = "main{margin:0}\n";
+    std::fs::write(
+        project.join("public/logo.svg"),
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"/>\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("public/spacepress-styles/assets/app-abc123.css"),
+        style_body,
+    )
+    .unwrap();
+    std::fs::write(project.join("public/spacepress-assets/chunk-def456.js"), asset_body).unwrap();
+    std::fs::write(
+        project.join("public/typedpress-styles/assets/theme-7890ab.css"),
+        typed_style_body,
+    )
+    .unwrap();
+
+    build(project);
+    let out = Command::new("php")
+        .args(["-d", "memory_limit=512M"])
+        .arg(root().join("tests/php/public_generated_fallback.php"))
+        .arg(project.join("sp/dist/wp-content"))
+        .env("SP_WP_THEMES", "1")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let seen: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        seen["initial"],
+        serde_json::json!({
+            "logoSymlinked": true,
+            "stylesSymlinked": false,
+            "assetsSymlinked": false,
+            "typedStylesSymlinked": false,
+            "stylesDirExists": false,
+            "assetsDirExists": false,
+            "typedStylesDirExists": false,
+            "policyPresent": true,
+            "recordedLinks": ["logo.svg"],
+        })
+    );
+    assert_eq!(
+        seen["plantedBeforeUpgrade"],
+        serde_json::json!({
+            "stylesSymlinked": true,
+            "assetsSymlinked": true,
+            "typedStylesSymlinked": true,
+        })
+    );
+    assert_eq!(
+        seen["afterRuntimeUpgrade"],
+        serde_json::json!({
+            "homeStatus": 200,
+            "stylesRemoved": true,
+            "assetsRemoved": true,
+            "typedStylesRemoved": true,
+            "stylesDirRemoved": true,
+            "assetsDirRemoved": true,
+            "typedStylesDirRemoved": true,
+            "logoStillSymlinked": true,
+            "policyRestored": true,
+            "recordedLinks": ["logo.svg"],
+        })
+    );
+    assert_eq!(
+        seen["fallback"],
+        serde_json::json!({
+            "style": {
+                "status": 200,
+                "type": "text/css; charset=utf-8",
+                "body": style_body,
+                "cache": "public, max-age=300",
+                "nosniff": "nosniff",
+                "cors": "*",
+                "hasEtag": true,
+            },
+            "asset": {
+                "status": 200,
+                "type": "text/javascript; charset=utf-8",
+                "body": asset_body,
+                "nosniff": "nosniff",
+            },
+            "typedStyle": {
+                "status": 200,
+                "type": "text/css; charset=utf-8",
+                "body": typed_style_body,
+                "nosniff": "nosniff",
+            },
+            "head": {
+                "status": 200,
+                "body": "",
+                "length": style_body.len().to_string(),
+            },
+            "notModified": 304,
+            "missingIsCss": false,
+            "missingBody": true,
+        })
+    );
+}

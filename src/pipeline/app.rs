@@ -671,7 +671,7 @@ const HELP: &str = "metadata takes title, description, canonical, robots: { inde
 const OPEN_GRAPH: &[&str] = &["title", "description", "image", "type"];
 const OPEN_GRAPH_SHAPE: &str = "{ title?, description?, image?, type? }, each a string";
 const LINK_SHAPE: &str = "a list of { rel: string, href: string, type?: string }";
-const SCRIPTS_SHAPE: &str = "a list of script module URLs: imported `.js?url` / `.mjs?url` assets, paths on this site (`/playground.js`, a file in public/) or https:// URLs";
+const SCRIPTS_SHAPE: &str = "a list of script module URLs: imported self-contained `.js?url` / `.mjs?url` assets, paths on this site (`/playground.js`, a file in public/) or https:// URLs";
 
 /** A script a page loads: a path on this site, or an https:// URL. */
 fn script_src(src: &str) -> bool {

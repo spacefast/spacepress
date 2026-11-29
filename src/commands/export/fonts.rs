@@ -602,7 +602,10 @@ mod tests {
         let html = std::fs::read_to_string(root.join("index.html")).unwrap();
         let href = html.split("href=\"/").nth(1).unwrap().split('"').next().unwrap();
         let optimized = std::fs::read_to_string(root.join(href)).unwrap();
-        assert!(optimized.starts_with("\u{feff}@font-face{font-family:\"é\";"), "{optimized}");
+        assert!(
+            optimized.starts_with("\u{feff}@font-face{font-family:\"é\";"),
+            "{optimized}"
+        );
         assert!(optimized.contains("unicode-range:"), "{optimized}");
     }
 

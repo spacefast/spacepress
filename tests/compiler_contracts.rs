@@ -5421,8 +5421,8 @@ export const display = query({}, ({n, scale, decimal, group}: {n: number; scale:
     let emitted = std::fs::read_to_string(app.join("functions.php")).unwrap();
     for call in [
         "\\SpacePress\\Csv::parse(",
-        "\\SpacePress\\Money::parseMinorUnits(",
-        "\\SpacePress\\Money::formatMinorUnits(",
+        "\\SpacePress\\Money::parse_minor_units(",
+        "\\SpacePress\\Money::format_minor_units(",
     ] {
         assert!(emitted.contains(call), "{emitted}");
     }

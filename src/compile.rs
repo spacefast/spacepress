@@ -9252,10 +9252,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     )
                     .map(Some),
                 Some(Builtin::ParseMinorUnits) => self
-                    .native_input_call("\\SpacePress\\Money::parseMinorUnits", vec![Ty::Str, types::money_format()], Ty::Num, args, span)
+                    .native_input_call("\\SpacePress\\Money::parse_minor_units", vec![Ty::Str, types::money_format()], Ty::Num, args, span)
                     .map(Some),
                 Some(Builtin::FormatMinorUnits) => self
-                    .native_input_call("\\SpacePress\\Money::formatMinorUnits", vec![Ty::Num, types::money_format()], Ty::Str, args, span)
+                    .native_input_call("\\SpacePress\\Money::format_minor_units", vec![Ty::Num, types::money_format()], Ty::Str, args, span)
                     .map(Some),
                 Some(Builtin::Once) => self.once_call(args, span).map(Some),
                 Some(Builtin::WpFunction(name)) => self.wp_function_call(&name, args, span).map(Some),

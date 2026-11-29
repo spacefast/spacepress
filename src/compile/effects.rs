@@ -2219,13 +2219,13 @@ impl Graph {
             if !self.reachable.contains(owner) {
                 continue;
             }
+            let inherits = src.path.is_empty()
+                && dest.path.is_empty()
+                && self.class_bases.get(&dest.binding) == Some(&src.binding);
             for (path, origin) in self.class_origins.get(&src.binding).into_iter().flatten() {
                 if let Some(suffix) = projected_suffix(path, &src.path) {
                     // Inheritance copies members, with each subclass retaining its own identity.
-                    if suffix.is_empty()
-                        && dest.path.is_empty()
-                        && self.class_bases.get(&dest.binding) == Some(&src.binding)
-                    {
+                    if suffix.is_empty() && inherits {
                         continue;
                     }
                     let mut target = dest.clone();
@@ -2235,6 +2235,20 @@ impl Graph {
                     && let Some(origin) = origin.project(suffix, &self.class_bases)
                 {
                     copied.push((dest.clone(), origin));
+                }
+            }
+            if inherits {
+                continue;
+            }
+            // An alias can change the shared object's properties. Replacing the alias's
+            // binding itself does not replace the source, so only descendants flow back.
+            for (path, origin) in self.class_origins.get(&dest.binding).into_iter().flatten() {
+                if let Some(suffix) = projected_suffix(path, &dest.path)
+                    && !suffix.is_empty()
+                {
+                    let mut target = src.clone();
+                    target.path.extend_from_slice(suffix);
+                    copied.push((bounded(target, self.max_depth), *origin));
                 }
             }
         }

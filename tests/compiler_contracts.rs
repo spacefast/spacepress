@@ -1937,6 +1937,20 @@ export function edit(value) { new (Object.getPrototypeOf(Child.prototype).constr
         ),
         (
             r#"
+class Keep {}
+class Replace { constructor(value) { value.count = 'changed'; } }
+export function edit(value) {
+    const holder = {Ctor: Keep};
+    const alias = holder;
+    alias.Ctor = Replace;
+    const Make = holder.Ctor;
+    new Make(value);
+}
+"#,
+            true,
+        ),
+        (
+            r#"
 const saved = {};
 class Base { selected = saved; }
 class Child extends Base {}

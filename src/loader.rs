@@ -1097,9 +1097,10 @@ fn load_query_asset(
                 program.assets.insert(id, asset);
                 return Ok(id);
             }
+            _ if crate::assets::is_javascript(&relative) => crate::assets::Kind::File,
             _ => {
                 return Err(Diag::new(span, format!("can't import \"{relative}?url\""))
-                    .help("`?url` supports static assets and CSS files")
+                    .help("`?url` supports static assets, CSS, and JavaScript modules")
                     .code(diag::Code::Import));
             }
         },

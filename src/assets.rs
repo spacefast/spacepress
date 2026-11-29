@@ -234,6 +234,7 @@ pub fn mime_type(ext: &str) -> &'static str {
         "pdf" => "application/pdf",
         "wasm" => "application/wasm",
         "css" => "text/css",
+        "js" | "mjs" => "text/javascript",
         "txt" => "text/plain",
         "csv" => "text/csv",
         "xml" => "application/xml",
@@ -451,7 +452,6 @@ fn hash(bytes: &[u8]) -> String {
     crate::hex(&Sha256::digest(bytes)[..8])
 }
 
-#[cfg(feature = "cli")]
 pub(crate) fn is_javascript(path: &str) -> bool {
     path.rsplit_once('.')
         .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("js") || extension.eq_ignore_ascii_case("mjs"))

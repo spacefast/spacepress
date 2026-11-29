@@ -162,6 +162,52 @@ final class PublicFiles {
 		return $manifest[ $relative ] ?? null;
 	}
 
+	/**
+	 * Direct `wp-content/` URL for a file in `public/` (preserving any query string or
+	 * fragment), or null when `$src` does not name a shipped `public/` file.
+	 */
+	public static function url( Plugin $plugin, string $src ): ?string {
+		if ( ! str_starts_with( $src, '/' ) || str_starts_with( $src, '//' ) ) {
+			return null;
+		}
+		$cut    = strcspn( $src, '?#' );
+		$path   = substr( $src, 0, $cut );
+		$suffix = substr( $src, $cut );
+		$rel    = self::relative_path( $path, $plugin->schema->reserved() );
+		if ( null === $rel || ! isset( self::manifest( $plugin )[ $rel ] ) ) {
+			return null;
+		}
+		$encoded = implode( '/', array_map( 'rawurlencode', explode( '/', $rel ) ) );
+
+		return $plugin->url( 'public/' . $encoded ) . $suffix;
+	}
+
+	/**
+	 * Direct `wp-content/` URL for a JavaScript module in `public/`, with its `?spv=<hash>`
+	 * content version appended before any fragment, or null when `$src` is not in `public/`.
+	 */
+	public static function script_url( Plugin $plugin, string $src ): ?string {
+		if ( ! str_starts_with( $src, '/' ) || str_starts_with( $src, '//' ) ) {
+			return null;
+		}
+		$cut    = strcspn( $src, '?#' );
+		$path   = substr( $src, 0, $cut );
+		$suffix = substr( $src, $cut );
+		$rel    = self::relative_path( $path, $plugin->schema->reserved() );
+		if ( null === $rel || ! isset( self::manifest( $plugin )[ $rel ] ) ) {
+			return null;
+		}
+		$version = self::scriptVersion( $plugin, $rel );
+		if ( null !== $version ) {
+			$parts     = explode( '#', $suffix, 2 );
+			$parts[0] .= ( str_contains( $parts[0], '?' ) ? '&' : '?' ) . 'spv=' . $version;
+			$suffix    = implode( '#', $parts );
+		}
+		$encoded = implode( '/', array_map( 'rawurlencode', explode( '/', $rel ) ) );
+
+		return $plugin->url( 'public/' . $encoded ) . $suffix;
+	}
+
 	/** Whether the app's `public/` folder serves a file at `$path` (below the home URL). */
 	public static function serves( Plugin $plugin, string $path ): bool {
 		$rel = self::relative_path( $path, $plugin->schema->reserved() );
@@ -292,6 +338,10 @@ final class PublicFiles {
 				// Never symlink top-level index.html/htm: Apache/nginx DirectoryIndex would serve it for `/`.
 				$lower = strtolower( $rel );
 				if ( 'index.html' === $lower || 'index.htm' === $lower ) {
+					continue;
+				}
+				// Generated frontend asset bundles are served directly from `wp-content/`.
+				if ( str_starts_with( $lower, 'spacepress-assets/' ) || str_starts_with( $lower, 'spacepress-styles/' ) || str_starts_with( $lower, 'typedpress-styles/' ) ) {
 					continue;
 				}
 				if ( self::relative_path( '/' . $rel, $reserved ) !== $rel ) {

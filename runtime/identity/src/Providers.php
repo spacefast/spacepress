@@ -14,20 +14,49 @@ final class Providers {
 		private Sessions $sessions,
 	) {}
 	/**
-	 * Google is the one built-in provider; sites add others through `sp_identity_providers`:
-	 * `issuer`, `client_id`, `secret` (empty for a public client), optional `discovery` entries
-	 * that override the issuer's discovery document, and `alg` (`RS256` default, or `EdDSA`).
+	 * The OpenID Connect providers this site offers: Google (`SP_IDENTITY_GOOGLE_CLIENT_ID`,
+	 * `SP_IDENTITY_GOOGLE_CLIENT_SECRET`), one custom issuer (`SP_IDENTITY_OIDC_ISSUER`,
+	 * `SP_IDENTITY_OIDC_CLIENT_ID`, `SP_IDENTITY_OIDC_CLIENT_SECRET`, and `SP_IDENTITY_OIDC_NAME`,
+	 * default `oidc`), then whatever `sp_identity_providers` adds (a host adds Sign in with Spacefast
+	 * there). Each value is a wp-config constant, an environment variable, or on a managed site the
+	 * app's own variables. A provider is `issuer`, `client_id`, `secret` (empty for a public client),
+	 * optional `discovery` entries that override the issuer's discovery document, and `alg` (`RS256`
+	 * default, or `EdDSA`). Every provider's redirect URI is on this site ({@see callbackUrl()}).
 	 */
 	public static function config(): array {
 		$providers = array();
-		if ( defined( 'SP_IDENTITY_GOOGLE_CLIENT_ID' ) ) {
+		$google    = self::variable( 'SP_IDENTITY_GOOGLE_CLIENT_ID' );
+		if ( '' !== $google ) {
 			$providers['google'] = array(
 				'issuer'    => 'https://accounts.google.com',
-				'client_id' => SP_IDENTITY_GOOGLE_CLIENT_ID,
-				'secret'    => defined( 'SP_IDENTITY_GOOGLE_CLIENT_SECRET' ) ? SP_IDENTITY_GOOGLE_CLIENT_SECRET : '',
+				'client_id' => $google,
+				'secret'    => self::variable( 'SP_IDENTITY_GOOGLE_CLIENT_SECRET' ),
+			);
+		}
+		$issuer = untrailingslashit( self::variable( 'SP_IDENTITY_OIDC_ISSUER' ) );
+		$client = self::variable( 'SP_IDENTITY_OIDC_CLIENT_ID' );
+		$name   = sanitize_key( self::variable( 'SP_IDENTITY_OIDC_NAME' ) );
+		// Checked as written, not resolved: the provider's HTTP client validates every fetch.
+		if ( '' !== $client && 'https' === wp_parse_url( $issuer, PHP_URL_SCHEME ) && '' !== (string) wp_parse_url( $issuer, PHP_URL_HOST ) ) {
+			$providers[ '' !== $name ? $name : 'oidc' ] = array(
+				'issuer'    => $issuer,
+				'client_id' => $client,
+				'secret'    => self::variable( 'SP_IDENTITY_OIDC_CLIENT_SECRET' ),
 			);
 		}
 		return apply_filters( 'sp_identity_providers', $providers );
+	}
+
+	/** A provider setting: the app's variable through the runtime when it runs, else a constant or the environment. */
+	private static function variable( string $name ): string {
+		if ( class_exists( \SpacePress\Env::class ) ) {
+			return trim( (string) \SpacePress\Env::get( $name ) );
+		}
+		if ( defined( $name ) && is_scalar( constant( $name ) ) ) {
+			return trim( (string) constant( $name ) );
+		}
+		$value = getenv( $name );
+		return false === $value ? '' : trim( $value );
 	}
 	public function client( string $name ): OidcClient {
 		$config = self::config()[ $name ] ?? null;

@@ -424,6 +424,12 @@ foreach ( array(
 	array( '/notes/?utmost=1', array(), '/notes/?utmost=1' ),
 	array( '/notes/?', array(), '/notes/?' ),
 	array( '/notes/?&&utm_source=x', array(), '/notes/?&' ),
+	// The `?` stays while a segment is left, so these are `/notes/?`, never shared as `/notes/`.
+	array( '/notes/?&utm_source=x', array(), '/notes/?' ),
+	array( '/notes/?utm_source=x&', array(), '/notes/?' ),
+	// A segment's own leading `?` names another parameter (`?fbclid`), which a cache keys on.
+	array( '/notes/??fbclid=1', array(), '/notes/??fbclid=1' ),
+	array( '/catalog/?media=nvme&?utm_source=x', array( 'media' ), '/catalog/?media=nvme&?utm_source=x' ),
 ) as [$uri, $declared, $want] ) {
 	eq( "untracked: $uri", \SpacePress\Render\Cache::untracked( $uri, $declared ), $want );
 }

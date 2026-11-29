@@ -164,7 +164,8 @@ final class Cache {
 	 * `$uri` without the tracking tags ({@see TRACKING}, `utm_*`) the page doesn't declare: the
 	 * request the page renders for, and the URL its reads are recorded under, so a tagged link is
 	 * answered from the untagged page's copy and the untagged URL's purge reaches it. The other
-	 * parameters keep their spelling and order.
+	 * parameters keep their spelling and order, and the `?` stays unless nothing is left after it:
+	 * `/notes/?&utm_source=x` is `/notes/?`, which a cache keeps apart from `/notes/`.
 	 *
 	 * @param list<string> $declared the page's `search` field names
 	 */
@@ -176,16 +177,20 @@ final class Cache {
 		$kept = array_filter(
 			explode( '&', substr( $uri, $at + 1 ) ),
 			static function ( string $sequence ) use ( $declared ): bool {
+				// A segment's own leading `?` is part of its name (`??fbclid=1` names `?fbclid`), not a
+				// tag a cache leaves out of its key; QueryString::parse() would strip it as a query's.
+				if ( '' === $sequence || str_starts_with( $sequence, '?' ) ) {
+					return true;
+				}
 				$name = \SpacePress\QueryString::parse( $sequence )[0][0] ?? '';
-				return '' === $sequence || in_array( $name, $declared, true )
+				return in_array( $name, $declared, true )
 					|| ! ( str_starts_with( $name, 'utm_' ) || in_array( $name, self::TRACKING, true ) );
 			}
 		);
 		if ( count( $kept ) === substr_count( $uri, '&', $at ) + 1 ) {
 			return $uri;
 		}
-		$query = implode( '&', $kept );
-		return substr( $uri, 0, $at ) . ( '' !== $query ? '?' . $query : '' );
+		return substr( $uri, 0, $at ) . ( array() !== $kept ? '?' . implode( '&', $kept ) : '' );
 	}
 
 	/**

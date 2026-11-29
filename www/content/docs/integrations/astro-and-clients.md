@@ -72,7 +72,7 @@ The `@spacepress/client` npm package has the same client and hooks for apps that
 
 For Astro 7.4 and later, install `@spacepress/astro`:
 
-- `spLoader(kind, options)`: a build-time Content Layer loader with relation and media expansion.
+- `spLoader(kind, options)`: a build-time Content Layer loader with typed relation and media expansion. Set `rendered: "never"` for indexes that only need row fields, so changed entries skip the WordPress rendered-body request.
 - `spLiveLoader(kind, options)`: a live loader that returns `cacheHint.tags` (`<kind>`, `<kind>:<id>`).
 - `spWebhook(options)`: an Astro endpoint that verifies the `SpacePress-Signature` header of SpacePress's webhooks and invalidates those cache tags.
 

@@ -50,6 +50,26 @@ export const collections = {
 };
 ```
 
+For a directory or index that only displays fields, use
+`spLoader("docs", { rendered: "never" })`. This skips the additional WordPress
+rendered-body request. The default, `"always"`, stores HTML for Astro's
+`render(entry)`. Switching either way refreshes existing entries on the next build.
+
+Build-time collection types follow the site's relation definitions. For example,
+`with: { parent: { columns: { title: true } } }` exposes `entry.data.parent?.title`.
+Many relations are arrays. Nested media stays an ID until expanded, and fields
+with read restrictions stay optional.
+
+EmDash templates that list titles or generate paths can call
+`getEmDashCollection("posts", { rendered: false })` to skip body requests.
+Each entry then has an empty Portable Text `content` array. Full entries and
+collections render their bodies by default.
+
+EmDash's `Image` uses the full WordPress attachment and its configured same-aspect
+media sizes. It emits dimensions, `srcset` when there are multiple widths, and
+the template's `sizes` value. Repeated menu, settings, media-reference and widget
+reads during a page render share the same request to WordPress.
+
 ## Signed Webhook Cache Invalidation
 
 Mount `spWebhook()` as an Astro endpoint to verify `SpacePress-Signature` HMAC-SHA256 headers (with 5-minute replay tolerance) and purge matching cache tags (`<collection>` and `<collection>:<id>`):

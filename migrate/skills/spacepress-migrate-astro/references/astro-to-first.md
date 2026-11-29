@@ -7,7 +7,7 @@
 | `image()`, `reference()`, `z.object()`, `z.union()`, `.transform()` | a field chosen by hand in a `collection()` in `sp/` | by hand |
 | `file()` loader, a remote loader | a kind in `sp/`, content imported by the owner | by hand |
 | `src/layouts/X.astro` with `<slot />` | `sp/app/layout.tsx` with `{children}` | named slots: by hand |
-| `src/pages/x.astro` | `sp/app/x/page.tsx` | |
+| `src/pages/x.astro` | `sp/app/x/page.tsx` | The importer maps literal content markup at static URLs. Templates with frontmatter, expressions, directives, scripts or styles need review. |
 | `src/pages/x.md` | `sp/app/x/page.md` | drop `layout:` |
 | `[slug].astro` / `[...slug].astro` + `getStaticPaths()` over a collection | the kind's `url: "/x/:slug"` or `"/x/:path"` + `sp/app/x/[slug]/page.tsx` taking `item` | |
 | `getCollection("x")`, `getEntry("x", id)` | `db.query.x.findMany(...)`, `findFirst({ where: { slug } })` | |

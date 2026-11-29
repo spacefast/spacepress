@@ -59,8 +59,17 @@ before(async () => {
   writeFileSync(join(site.dir, "content/mu-plugins/menu.php"), "<?php add_action('after_setup_theme', static fn () => register_nav_menu('primary', 'Primary'));\nremove_action('check_comment_flood', 'check_comment_flood_db', 10);\n");
   wp("eval", "$m = wp_create_nav_menu('Main'); wp_update_nav_menu_item($m, 0, ['menu-item-title' => 'Home', 'menu-item-url' => home_url('/'), 'menu-item-type' => 'custom', 'menu-item-status' => 'publish']); set_theme_mod('nav_menu_locations', ['primary' => $m]);");
 
+  const image = spawnSync("php", ["-r", "imagepng(imagecreatetruecolor(160, 90));"]);
+  assert.equal(image.status, 0, image.stderr.toString());
+  const form = new FormData();
+  form.append("file", new Blob([image.stdout], { type: "image/png" }), "garden.png");
+  const upload = await fetch(`${site.url}/wp-json/spacepress/v1/media`, {
+    method: "POST", headers: { authorization: `Basic ${btoa(site.users.admin.appPassword)}` }, body: form,
+  });
+  const cover = (await upload.json()).data;
+  assert.equal(upload.status, 201);
   const first = await api("POST", "/posts", {
-    title: "First light", excerpt: "The garden in March.", status: "published", seoTitle: "SEO first light",
+    cover: cover.id, title: "First light", excerpt: "The garden in March.", status: "published", seoTitle: "SEO first light",
     body: "<!-- wp:heading -->\n<h2 class=\"wp-block-heading\">Crocuses</h2>\n<!-- /wp:heading -->\n\n<!-- wp:paragraph -->\n<p>Up at <strong>last</strong> &amp; early.</p>\n<!-- /wp:paragraph -->",
   });
   const second = await api("POST", "/posts", { title: "Seed swap", excerpt: "Twelve packets.", status: "published", body: "<!-- wp:paragraph --><p>Beans.</p><!-- /wp:paragraph -->" });
@@ -113,6 +122,16 @@ test("getEmDashCollection and getEmDashEntry read published posts in the templat
   assert.equal((await emdash.getEmDashEntry("pages", "about")).entry.data.title, "About");
 });
 
+test("a slug list skips WordPress body requests when rendered is false", async (t) => {
+  const { connect } = await import("../src/index.js");
+  const connection = connect({ site: site.url, anonymous: true });
+  const probe = t.mock.method(connection, "request");
+  const { entries } = await emdash.getEmDashCollection("posts", { rendered: false });
+  assert.deepEqual(entries.map((e) => e.id).sort(), ["first-light", "seed-swap"]);
+  assert.ok(entries.every((e) => e.data.content.length === 0));
+  assert.equal(probe.mock.calls.some(({ arguments: [, path] }) => path.startsWith("/?")), false);
+});
+
 test("site settings, the menu, widgets, terms and search come from WordPress", async () => {
   const settings = await emdash.getSiteSettings();
   assert.deepEqual({ title: settings.title, tagline: settings.tagline }, { title: "The Journal", tagline: "Notes from the field" });
@@ -126,6 +145,35 @@ test("site settings, the menu, widgets, terms and search come from WordPress", a
   assert.deepEqual(found.items.map((i) => i.slug), ["seed-swap"]);
   assert.equal(found.items[0].snippet, "<mark>Seed</mark> swap");
   assert.deepEqual((await emdash.search("unfinished", { collections: ["posts"], limit: 5 })).items, []);
+});
+
+test("parallel menu reads share one WordPress request per page and a failed read can retry", async (t) => {
+  const { connect } = await import("../src/index.js");
+  const { onRequest } = await import("../src/emdash/middleware.js");
+  const connection = connect({ site: site.url, anonymous: true });
+  const request = connection.request.bind(connection);
+  let calls = 0;
+  const probe = t.mock.method(connection, "request", (method, path, ...args) => {
+    if (path.endsWith("/menus") && ++calls === 1) return Promise.reject(new Error("temporary"));
+    return request(method, path, ...args);
+  });
+  const ctx = { isPrerendered: false, url: new URL("https://frontend.test/") };
+  const menus = () => Promise.all(["primary", "footer"].map(emdash.getMenuWithCacheHint));
+  await onRequest(ctx, async () => {
+    const first = await menus();
+    assert.equal(calls, 1);
+    assert.equal(first[0].data, null);
+    const recovered = await menus();
+    assert.equal(recovered[0].data.items[0].label, "Home");
+    assert.equal(calls, 2);
+    return new Response();
+  });
+  await onRequest(ctx, async () => {
+    await menus();
+    return new Response();
+  });
+  assert.equal(calls, 3);
+  probe.mock.restore();
 });
 
 test("rendered HTML splits into one block per top-level node, with nothing lost", () => {
@@ -211,6 +259,12 @@ test("astro build of a page written against \"emdash\" renders the site", { time
   assert.match(index, /href="\/posts\/first-light"/);
   assert.match(index, /A footer from wp-admin\./);
   const post = readFileSync(join(out, "dist/posts/first-light/index.html"), "utf8");
+  const img = post.match(/<img[^>]+>/)?.[0] ?? "";
+  assert.match(img, /srcset="[^"]+ 80w, [^"]+ 160w"/);
+  assert.match(img, /width="160"/);
+  assert.match(img, /height="90"/);
+  assert.match(img, /fetchpriority="high"/);
+  assert.match(img, /sizes="100vw"/);
   assert.match(post, /<h2 class="wp-block-heading">Crocuses<\/h2>/);
   assert.match(post, /class="headings">Crocuses</);
 });

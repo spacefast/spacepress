@@ -1,9 +1,15 @@
 use crate::config::{Entry, Failure, entry, fail};
 use crate::project;
+use oxc_allocator::Allocator;
+use oxc_ast::ast::{
+    Expression, JSXAttributeItem, JSXAttributeName, JSXAttributeValue, JSXChild, JSXElement, JSXElementName, Statement,
+};
+use oxc_parser::Parser;
+use oxc_span::{GetSpan, SourceType};
 use serde::Serialize;
 use serde_json::Value;
 use spacepress::{astro_content, diag, loader::Disk, sync::front_matter};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -61,6 +67,7 @@ fn candidate(root: &Path, entries: &mut Vec<Entry>) -> Result<BTreeMap<String, V
     }
     let mut source = BTreeMap::from([(PathBuf::from("spacepress.config.ts"), CONFIG.to_owned())]);
     let mut assets = BTreeMap::new();
+    let mut page_directories = BTreeSet::new();
     if let Some((_, schema)) = astro_content::module(&Disk, &root, &spacepress::layout::Layout::default())
         .map_err(|d| fail("/src/content.config.ts", diag::render(&d, &root)).spanned(d.span, &root))?
     {
@@ -81,24 +88,42 @@ fn candidate(root: &Path, entries: &mut Vec<Entry>) -> Result<BTreeMap<String, V
                     assets.insert(file.to_owned(), fs::read(root.join(&relative)).map_err(read)?);
                     entries.push(entry(&at, "copied", "copied at its original path"));
                 }
-                "src/pages" if relative.extension().is_some_and(|ext| ext == "md") && !file.contains(['[', ']']) => {
-                    let text = fs::read_to_string(root.join(&relative)).map_err(read)?;
-                    let page = markdown_page(&text, &at)?;
+                "src/pages"
+                    if !file.contains(['[', ']'])
+                        && matches!(relative.extension().and_then(|e| e.to_str()), Some("md" | "astro")) =>
+                {
                     let route = relative.strip_prefix("src/pages").expect("page prefix");
-                    let stem = route.file_stem().expect("Markdown file stem");
-                    let mut destination = Path::new("sp/app").join(route.parent().expect("page parent"));
-                    if stem != "index" {
-                        destination.push(stem);
+                    let text = fs::read_to_string(root.join(&relative)).map_err(read)?;
+                    let directory = page_directory(route);
+                    if !page_directories.insert(directory.clone()) {
+                        return Err(fail(&at, "two source files map to the same page"));
                     }
-                    destination.push("page.md");
+                    let (extension, page) = if route.extension().is_some_and(|ext| ext == "md") {
+                        ("md", markdown_page(&text, &at)?)
+                    } else {
+                        if !native_route(&directory) || !static_astro(&text) {
+                            entries.push(entry(&at, "review", "port this Astro route or template by hand"));
+                            continue;
+                        }
+                        // The checked markup is an author literal. Keep its bytes, including
+                        // entities and inter-element whitespace, through TSX and PHP.
+                        let literal = serde_json::to_string(&text).expect("serializable markup");
+                        (
+                            "tsx",
+                            format!(
+                                "import {{ Html }} from \"spacepress/app\";\n\nexport default function Page() {{\n  return <Html value={{{literal}}} />;\n}}\n"
+                            ),
+                        )
+                    };
+                    let dir = Path::new("sp/app").join(directory);
+                    let destination = dir.join(format!("page.{extension}"));
+                    let label = if extension == "md" { "Markdown" } else { "static Astro" };
                     entries.push(entry(
                         &at,
                         "mapped",
-                        format!("Markdown page becomes {}", destination.display()),
+                        format!("{label} page becomes {}", destination.display()),
                     ));
-                    if source.insert(destination, page).is_some() {
-                        return Err(fail(&at, "two source files map to the same page"));
-                    }
+                    source.insert(destination, page);
                 }
                 _ => entries.push(entry(
                     &at,
@@ -117,6 +142,20 @@ fn candidate(root: &Path, entries: &mut Vec<Entry>) -> Result<BTreeMap<String, V
             ));
         }
     }
+    for file in [
+        "src/middleware.ts",
+        "src/middleware.js",
+        "src/middleware/index.ts",
+        "src/middleware/index.js",
+    ] {
+        if root.join(file).is_file() {
+            entries.push(entry(
+                &format!("/{file}"),
+                "review",
+                "port request handling before serving these pages",
+            ));
+        }
+    }
     project::check(&source)?;
     assets.extend(source.into_iter().map(|(path, text)| {
         (
@@ -125,6 +164,169 @@ fn candidate(root: &Path, entries: &mut Vec<Entry>) -> Result<BTreeMap<String, V
         )
     }));
     Ok(assets)
+}
+
+fn page_directory(route: &Path) -> PathBuf {
+    let stem = route.file_stem().expect("page file stem");
+    let parent = route.parent().expect("page parent");
+    if stem == "index" {
+        parent.to_owned()
+    } else {
+        parent.join(stem)
+    }
+}
+
+/// A literal Astro URL that WordPress and SpacePress don't reserve, hide or reinterpret.
+fn native_route(directory: &Path) -> bool {
+    let mut segments = directory.iter().map(|s| s.to_str().expect("UTF-8 page path"));
+    if segments
+        .clone()
+        .next()
+        .is_some_and(|name| spacepress::app::RESERVED_SP.contains(&name))
+        || matches!(directory.to_str(), Some("404" | "500"))
+    {
+        return false;
+    }
+    segments.all(|name| {
+        !name.starts_with(['.', '_'])
+            && name != "node_modules"
+            && matches!(
+                spacepress::app::parse_segment(name),
+                Ok(Some(spacepress::app::Segment::Literal(_)))
+            )
+    })
+}
+
+/// Astro's static content subset also parses as JSX. Inspect every node before emitting a
+/// literal. Unrecognized Astro syntax, components and document-level behavior stay for review.
+fn static_astro(text: &str) -> bool {
+    if text.trim_start_matches('\u{feff}').trim_start().starts_with("---") || text.contains(['{', '}']) {
+        return false;
+    }
+    let wrapped = format!("<>{text}</>");
+    let arena = Allocator::default();
+    let parsed = Parser::new(&arena, &wrapped, SourceType::tsx()).parse();
+    if !parsed.diagnostics.is_empty() || !parsed.program.comments.is_empty() {
+        return false;
+    }
+    let [Statement::ExpressionStatement(statement)] = parsed.program.body.as_slice() else {
+        return false;
+    };
+    let Expression::JSXFragment(fragment) = &statement.expression else {
+        return false;
+    };
+    fragment.span().end as usize == wrapped.len()
+        && fragment.children.iter().any(|c| matches!(c, JSXChild::Element(_)))
+        && fragment.children.iter().all(static_child)
+}
+
+fn static_child(child: &JSXChild<'_>) -> bool {
+    match child {
+        JSXChild::Element(el) => static_element(el),
+        JSXChild::Text(_) => true,
+        _ => false,
+    }
+}
+
+fn static_element(el: &JSXElement<'_>) -> bool {
+    let opening = &el.opening_element;
+    let JSXElementName::Identifier(tag) = &opening.name else {
+        return false;
+    };
+    let name = tag.name.as_str();
+    let void = matches!(name, "br" | "hr" | "img");
+    const TAGS: &[&str] = &[
+        "a",
+        "abbr",
+        "article",
+        "aside",
+        "b",
+        "blockquote",
+        "caption",
+        "code",
+        "dd",
+        "div",
+        "dl",
+        "dt",
+        "em",
+        "figcaption",
+        "figure",
+        "footer",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "header",
+        "i",
+        "kbd",
+        "li",
+        "main",
+        "mark",
+        "nav",
+        "ol",
+        "p",
+        "pre",
+        "section",
+        "small",
+        "span",
+        "strong",
+        "sub",
+        "sup",
+        "table",
+        "tbody",
+        "td",
+        "th",
+        "thead",
+        "time",
+        "tr",
+        "ul",
+    ];
+    if !void && !TAGS.contains(&name) {
+        return false;
+    }
+    if opening.type_arguments.is_some() || el.closing_element.is_none() != void {
+        return false;
+    }
+    opening.attributes.iter().all(|attr| {
+        let JSXAttributeItem::Attribute(attr) = attr else {
+            return false;
+        };
+        let JSXAttributeName::Identifier(key) = &attr.name else {
+            return false;
+        };
+        let Some(JSXAttributeValue::StringLiteral(value)) = &attr.value else {
+            return false;
+        };
+        let key = key.name.as_str();
+        if matches!((name, key), ("a", "href") | ("img", "src")) {
+            let Some(url) = value.value.as_str() else {
+                return false;
+            };
+            return url.starts_with('#')
+                || url.starts_with('/')
+                || url.starts_with("https://")
+                || url.starts_with("http://");
+        }
+        key.starts_with("aria-")
+            || matches!(
+                key,
+                "class"
+                    | "id"
+                    | "title"
+                    | "lang"
+                    | "dir"
+                    | "role"
+                    | "alt"
+                    | "width"
+                    | "height"
+                    | "datetime"
+                    | "colspan"
+                    | "rowspan"
+                    | "scope"
+            )
+    }) && el.children.iter().all(static_child)
 }
 
 fn files_under(root: &Path, relative: &Path) -> Result<Vec<PathBuf>, Failure> {

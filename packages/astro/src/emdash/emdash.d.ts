@@ -8,7 +8,7 @@ declare module "emdash" {
   export interface TaxonomyTerm { id: string; slug: string; label: string; description?: string }
   export interface BylineSummary { displayName: string; avatarStorageKey?: string }
   export interface ContentBylineCredit { byline: BylineSummary; roleLabel: string | null }
-  export interface ContentImage { id: string; src: string; alt: string; width?: number; height?: number }
+  export interface ContentImage { id: string; src: string; alt: string; width?: number; height?: number; srcset?: string }
   export interface ContentData {
     id: string;
     title: string;
@@ -31,7 +31,7 @@ declare module "emdash" {
     edit: { title: Record<string, string>; excerpt: Record<string, string>; content: Record<string, string>; featured_image: Record<string, string> };
   }
   type Collection = "posts" | "pages" | (keyof EmDashCollections & string);
-  export interface CollectionQuery { orderBy?: Record<string, string>; limit?: number; cursor?: string; where?: Record<string, string | undefined> }
+  export interface CollectionQuery { rendered?: boolean; orderBy?: Record<string, string>; limit?: number; cursor?: string; where?: Record<string, string | undefined> }
   export function getEmDashCollection(collection: Collection, options?: CollectionQuery): Promise<{ entries: ContentEntry[]; total: number; cacheHint: false; nextCursor?: string }>;
   export function getEmDashEntry(collection: Collection, slug: string): Promise<{ entry: ContentEntry | null; cacheHint: false }>;
   export function getTermsForEntries(collection: Collection, ids: string[], taxonomy: "tag" | "category"): Promise<Map<string, TaxonomyTerm[]>>;

@@ -28,7 +28,18 @@ let connection;
 // Always as an anonymous visitor: the pages this renders are public, whatever credentials the
 // server's environment holds for builds (SP_APP_PASSWORD would show drafts to everyone).
 const site = () => (connection ??= connect({ site: backendUrl(), anonymous: true }));
-const get = (path) => site().request("GET", `${API}${path}`).then((r) => r.data);
+// Only site chrome (settings, menus, media refs, widget areas) uses this helper.
+function get(path) {
+  const reads = requestContext.getStore()?.reads;
+  const pending = reads?.get(path);
+  if (pending) return pending;
+  const read = site().request("GET", `${API}${path}`).then((r) => r.data).catch((error) => {
+    reads?.delete(path);
+    throw error;
+  });
+  reads?.set(path, read);
+  return read;
+}
 const kinds = async () => (await site().describe()).kinds ?? {};
 const has = async (name) => Boolean((await kinds())[name]);
 /** The kind's slug field, or null: then an entry's id is its row id. */
@@ -85,8 +96,24 @@ async function rendered(kind, ids) {
   return out;
 }
 
+/** Use the attachment's full image plus smaller renditions of the same composition.
+ * SpacePress media.sizes may also include hard crops intended for different layouts. */
+function contentImage(cover) {
+  if (!cover || typeof cover !== "object") return null;
+  const { url, width, height } = cover;
+  const image = { id: String(cover.id), src: url, alt: cover.alt ?? "", width: width ?? undefined, height: height ?? undefined };
+  if (!(width > 0 && height > 0)) return image;
+  const candidates = new Map([[width, url]]);
+  for (const variant of Object.values(cover.sizes ?? {})) {
+    if (!variant.url || !Number.isInteger(variant.width) || variant.width <= 0 || variant.width >= width || !(variant.height > 0)) continue;
+    // One pixel of rounding when scaling to the smaller dimensions, as WordPress allows.
+    if (Math.abs(Math.round(variant.width * height / width) - variant.height) <= 1) candidates.set(variant.width, variant.url);
+  }
+  if (candidates.size > 1) image.srcset = [...candidates].sort(([a], [b]) => a - b).map(([w, src]) => `${src} ${w}w`).join(", ");
+  return image;
+}
+
 function entry(kind, row, html, slugKey) {
-  const cover = row.cover && typeof row.cover === "object" ? row.cover : null;
   const credits = Array.isArray(row.credits) ? row.credits : [];
   return {
     id: String((slugKey ? row[slugKey] : null) ?? row.id),
@@ -95,7 +122,7 @@ function entry(kind, row, html, slugKey) {
       title: row.title ?? "",
       content: blocksFromHtml(html ?? ""),
       excerpt: row.excerpt ?? "",
-      featured_image: cover ? { id: String(cover.id), src: cover.url, alt: cover.alt ?? "", width: cover.width ?? undefined, height: cover.height ?? undefined } : null,
+      featured_image: contentImage(row.cover),
       publishedAt: row.publishedAt ? new Date(row.publishedAt) : null,
       updatedAt: new Date(row.updatedAt ?? row.publishedAt ?? Date.now()),
       seoTitle: row.seoTitle ?? "",
@@ -120,8 +147,8 @@ async function rows(kind, q) {
   return { rows: page.data ?? [], cursor: page.cursor ?? null };
 }
 
-async function entries(kind, list) {
-  const [html, slugKey] = await Promise.all([rendered(kind, list.map((r) => r.id)), slugField(kind)]);
+async function entries(kind, list, renderBodies) {
+  const [html, slugKey] = await Promise.all([renderBodies ? rendered(kind, list.map((r) => r.id)) : new Map(), slugField(kind)]);
   return list.map((row) => entry(kind, row, html.get(row.id), slugKey));
 }
 
@@ -156,7 +183,7 @@ export async function getEmDashCollection(collection, options = {}) {
   const where = and(...filters, month ? monthRange(month) : null);
   const page = await rows(collection, { where, orderBy: "-publishedAt,-id", limit: limit + 1, offset });
   const more = page.rows.length > limit;
-  const list = await entries(collection, page.rows.slice(0, limit));
+  const list = await entries(collection, page.rows.slice(0, limit), options.rendered !== false);
   return { entries: list, total: offset + list.length, cacheHint: noCache, nextCursor: more ? String(offset + limit) : undefined };
 }
 

@@ -1,5 +1,22 @@
 ---
-interface Props { image: { src: string; alt?: string } | null; class?: string; loading?: 'eager' | 'lazy'; sizes?: string; priority?: boolean; [key: string]: unknown }
+interface Props {
+  image: { src: string; alt?: string; srcset?: string; width?: number; height?: number } | null;
+  class?: string;
+  loading?: 'eager' | 'lazy';
+  sizes?: string;
+  priority?: boolean;
+  [key: string]: unknown;
+}
 const { image, class: className, loading, priority, sizes } = Astro.props;
 ---
-{image && <div class={className}><img src={image.src} alt={image.alt ?? ''} loading={priority ? 'eager' : (loading ?? 'lazy')} sizes={sizes} /></div>}
+{image && <div class={className}><img
+  src={image.src}
+  srcset={image.srcset}
+  sizes={sizes}
+  width={image.width}
+  height={image.height}
+  alt={image.alt ?? ''}
+  decoding="async"
+  loading={priority ? 'eager' : (loading ?? 'lazy')}
+  fetchpriority={priority ? 'high' : undefined}
+/></div>}

@@ -5,7 +5,7 @@ A worked run of the [`spacepress-migrate-astro`](../../skills/spacepress-migrate
 collection of Markdown files, and one React island. [`after/`](after) is the same site as a SpacePress
 app, as the skill produced it.
 
-Run `spacepress-migrate --from astro app ./before --out ./candidate --dry-run` to check a source. The importer maps supported collection definitions and Markdown pages, and copies `public/` and `src/content/`. Port Astro templates, layouts and client components by hand.
+Run `spacepress-migrate --from astro app ./before --out ./candidate --dry-run` to check a source. The importer maps supported collection definitions, Markdown pages and static Astro content pages, and copies `public/` and `src/content/`. For example, `src/pages/journal/index.astro` containing `<h1>Journal</h1>` becomes `sp/app/journal/page.tsx`. WordPress renders the literal content at `/journal/`. Routes with frontmatter, expressions, components, styles, scripts, dynamic segments or unsupported markup appear as `review` in the report. The source project stays available for the manual port. The generated URLs follow the page paths. Review project settings and middleware for base paths, redirects and changes made by integrations.
 
 This example uses an `image()` field in its original schema. The importer reports that field and asks for a schema it can translate. The checked-in `after/` shows the completed port.
 

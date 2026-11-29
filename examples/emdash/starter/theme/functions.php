@@ -2,6 +2,8 @@
 /** Original Zero counterpart of the pinned EmDash publishing examples; see ../README.md. */
 declare(strict_types=1);
 
+require_once __DIR__ . '/import.php';
+
 function zp_mode(): string {
 	return (string) get_option( 'sp_publication_mode', 'starter' ); }
 function zp_type( string $kind ): string {
@@ -42,6 +44,47 @@ function zp_query( array $args = array() ): WP_Query {
 		)
 	);
 }
+// Continue the public blog archive from its last (publication date, ID) pair.
+// Equal dates are common after an import. A newly published post must not shift the next page.
+function zp_blog_archive( string $cursor, int $page ): array {
+	$limit = 20;
+	$args  = array( 'posts_per_page' => $limit + 1, 'no_found_rows' => true );
+	if ( '' !== $cursor ) {
+		$after = base64_decode( strtr( $cursor, '-_', '+/' ), true );
+		if ( false === $after || ! preg_match( '/^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\|([1-9]\d*)$/D', $after, $parts ) ) {
+			return array( null, null );
+		}
+		$args['zp_archive_after'] = array( $parts[1], (int) $parts[2] );
+	} elseif ( $page > 1 ) {
+		// Preserve existing numbered bookmarks.
+		$args['offset'] = ( $page - 1 ) * $limit;
+	}
+	$query = zp_query( $args );
+	$next  = null;
+	if ( count( $query->posts ) > $limit ) {
+		array_pop( $query->posts );
+		$last = end( $query->posts );
+		$next = rtrim( strtr( base64_encode( $last->post_date . '|' . $last->ID ), '+/', '-_' ), '=' );
+	}
+	return array( $query, $next );
+}
+
+add_filter(
+	'posts_where',
+	static function ( string $where, WP_Query $query ): string {
+		global $wpdb;
+		$after = $query->get( 'zp_archive_after' );
+		if ( ! is_array( $after ) ) {
+			return $where;
+		}
+		return $where . $wpdb->prepare(
+			" AND ({$wpdb->posts}.post_date < %s OR ({$wpdb->posts}.post_date = %s AND {$wpdb->posts}.ID < %d))",
+			$after[0], $after[0], $after[1]
+		);
+	},
+	10,
+	2
+);
 function zp_terms( WP_Post $post, string $taxonomy ): void {
 	$terms = get_the_terms( $post, $taxonomy );
 	if ( ! $terms || is_wp_error( $terms ) ) {
@@ -54,13 +97,17 @@ function zp_terms( WP_Post $post, string $taxonomy ): void {
 	}
 	echo '</div>';
 }
+function zp_authors( WP_Post $post ): array {
+	$credits = get_the_terms( $post, 'sp_credits' );
+	return $credits && ! is_wp_error( $credits ) ? wp_list_pluck( $credits, 'name' ) : array( get_the_author_meta( 'display_name', (int) $post->post_author ) );
+}
 function zp_card( WP_Post $post ): void {
 	echo '<article class="card"><a href="' . esc_url( zp_url( $post ) ) . '">';
 	if ( zp_cover( $post ) ) {
 		echo wp_get_attachment_image( zp_cover( $post ), 'large', false, array( 'loading' => 'lazy' ) );
 	}
 	echo '<h2>' . esc_html( get_the_title( $post ) ) . '</h2></a>';
-	echo '<p class="byline">' . esc_html( get_the_author_meta( 'display_name', (int) $post->post_author ) ) . ' · <time datetime="' . esc_attr( get_post_time( 'c', true, $post ) ) . '">' . esc_html( get_the_date( '', $post ) ) . '</time></p>';
+	echo '<p class="byline">' . esc_html( implode( ', ', zp_authors( $post ) ) ) . ' · <time datetime="' . esc_attr( get_post_time( 'c', true, $post ) ) . '">' . esc_html( get_the_date( '', $post ) ) . '</time></p>';
 	if ( zp_excerpt( $post ) !== '' ) {
 		echo '<p>' . esc_html( zp_excerpt( $post ) ) . '</p>';
 	}
@@ -69,7 +116,13 @@ function zp_card( WP_Post $post ): void {
 	echo '</article>';
 }
 function zp_sidebar(): void {
-	echo '<aside aria-label="Publication sidebar"><h2>Explore</h2>';
+	echo '<aside aria-label="Publication sidebar">';
+	if ( is_active_sidebar( 'publication-sidebar' ) ) {
+		dynamic_sidebar( 'publication-sidebar' );
+		echo '</aside>';
+		return;
+	}
+	echo '<h2>Explore</h2>';
 	foreach ( array(
 		'category' => 'Categories',
 		'post_tag' => 'Tags',
@@ -107,6 +160,16 @@ function zp_sidebar(): void {
 	}
 	echo '</ul></aside>';
 }
+add_action(
+	'widgets_init',
+	static function (): void {
+		register_sidebar( array(
+			'id' => 'publication-sidebar', 'name' => 'Publication sidebar',
+			'before_widget' => '<section id="%1$s" class="widget %2$s">', 'after_widget' => '</section>',
+			'before_title' => '<h2>', 'after_title' => '</h2>',
+		) );
+	}
+);
 add_action(
 	'after_setup_theme',
 	static function (): void {

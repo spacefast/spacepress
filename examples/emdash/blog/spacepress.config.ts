@@ -1,4 +1,4 @@
-import { collection, defineConfig, media, richText, text } from "spacepress";
+import { collection, defineConfig, media, richText, select, taxonomy, text } from "spacepress";
 
 // Native WordPress titles and blocks; the remaining fields are editable in SCF.
 export const posts = collection({
@@ -9,7 +9,7 @@ export const posts = collection({
   seoTitle: text().optional(),
   seoDescription: text({ multiline: true }).optional(),
 }, {
-  label: "Publication posts", title: "title", content: "body", revisions: true,
+  url: "/posts/:slug", label: "Publication posts", title: "title", content: "body", revisions: true,
   // Like the EmDash blog and WordPress's default Discussion settings: readers comment with a name and
   // email, held for moderation the first time. Without `guests`, commenting needs a sign-in.
   comments: { guests: true, moderation: "first-time" },
@@ -19,13 +19,17 @@ export const posts = collection({
   },
 });
 
+// Credits can name guest contributors who have no WordPress account.
+export const credits = taxonomy({}, { label: "Byline credits", on: [posts] });
+
 export const pages = collection({
+  template: select(["Default", "Full Width"]).default("Default"),
   title: text(),
   body: richText().optional(),
   seoTitle: text().optional(),
   seoDescription: text({ multiline: true }).optional(),
 }, {
-  label: "Publication pages", title: "title", content: "body", revisions: true,
+  url: "/pages/:slug", label: "Publication pages", title: "title", content: "body", revisions: true,
   access: {
     read: (ctx) => ["admin", "editor", "author"].includes(ctx.user?.role ?? "") ? true : { status: "published" },
     create: "editor", update: "editor", delete: "editor",

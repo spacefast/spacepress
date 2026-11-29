@@ -75,3 +75,5 @@ frame.contentWindow.postMessage({ type: "spacepress:theme", theme: "light" }, "h
 The admin reads messages only from the window that frames it. It posts `{ type: "spacepress:ready", route }` to its parent once it listens, and `{ type: "spacepress:route", route }` after each navigation.
 
 The admin page sends `Content-Security-Policy: frame-ancestors 'self'` and never `X-Frame-Options`. Add the framing page's origin with the `sp_admin_frame_ancestors` filter. On a build a host mounts, the default list is empty and the host's own policy applies.
+
+Embed from a page on the same site as the admin (for example `my.example.com` framing `space.example.com`). WordPress's sign-in cookies are `SameSite=Lax`, so a frame from another site is never signed in, and its sign-in screen sends `X-Frame-Options: SAMEORIGIN`.

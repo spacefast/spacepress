@@ -10,10 +10,10 @@
  *     );
  *
  * Only messages from the parent window are read, and only when it is the
- * window that frames this page. Once the admin is listening it tells the
- * parent `{ type: 'spacepress:ready', route }`, and `{ type: 'spacepress:route',
- * route }` after each navigation, both sent to `*` with no data beyond the
- * route path.
+ * window that frames this page. When the first route renders the admin tells
+ * the parent `{ type: 'spacepress:ready', route }`, and `{ type:
+ * 'spacepress:route', route }` after each navigation, both sent to `*` with no
+ * data beyond the router path (`/wp-admin/new/users/list/all`).
  */
 import {
 	HOST_THEME_PRESETS,
@@ -83,11 +83,21 @@ function tellParent( message: Record< string, unknown > ): void {
 	}
 }
 
-/** Tells the framing host which route is showing. */
+let announced = false;
+
+/**
+ * Tells the framing host which route is showing: `spacepress:ready` with the
+ * first route the router renders, then `spacepress:route` on each navigation.
+ */
 export function announceRoute( route: string ): void {
-	if ( embedded ) {
-		tellParent( { type: 'spacepress:route', route } );
+	if ( ! embedded ) {
+		return;
 	}
+	tellParent( {
+		type: announced ? 'spacepress:route' : 'spacepress:ready',
+		route,
+	} );
+	announced = true;
 }
 
 /**
@@ -120,9 +130,5 @@ export function configureEmbed( context: {
 		if ( next ) {
 			applyHostTheme( next );
 		}
-	} );
-	tellParent( {
-		type: 'spacepress:ready',
-		route: window.location.pathname,
 	} );
 }

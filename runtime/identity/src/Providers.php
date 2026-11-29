@@ -33,7 +33,8 @@ final class Providers {
 				'secret'    => self::variable( 'SP_IDENTITY_GOOGLE_CLIENT_SECRET' ),
 			);
 		}
-		$issuer = untrailingslashit( self::variable( 'SP_IDENTITY_OIDC_ISSUER' ) );
+		// Exactly as configured: the discovery document's and the ID token's `iss` must match it.
+		$issuer = self::variable( 'SP_IDENTITY_OIDC_ISSUER' );
 		$client = self::variable( 'SP_IDENTITY_OIDC_CLIENT_ID' );
 		$name   = sanitize_key( self::variable( 'SP_IDENTITY_OIDC_NAME' ) );
 		// Checked as written, not resolved: the provider's HTTP client validates every fetch.
@@ -47,16 +48,20 @@ final class Providers {
 		return apply_filters( 'sp_identity_providers', $providers );
 	}
 
-	/** A provider setting: the app's variable through the runtime when it runs, else a constant or the environment. */
+	/**
+	 * A provider setting: the app's variable through the runtime when it runs (on a managed site, the
+	 * host's variables for the app), else a wp-config constant, else the environment.
+	 */
 	private static function variable( string $name ): string {
-		if ( class_exists( \SpacePress\Env::class ) ) {
-			return trim( (string) \SpacePress\Env::get( $name ) );
+		$value = class_exists( \SpacePress\Env::class ) ? \SpacePress\Env::get( $name ) : null;
+		if ( null === $value && defined( $name ) && is_scalar( constant( $name ) ) ) {
+			$value = (string) constant( $name );
 		}
-		if ( defined( $name ) && is_scalar( constant( $name ) ) ) {
-			return trim( (string) constant( $name ) );
+		if ( null === $value ) {
+			$env   = getenv( $name );
+			$value = false === $env ? '' : $env;
 		}
-		$value = getenv( $name );
-		return false === $value ? '' : trim( $value );
+		return trim( $value );
 	}
 	public function client( string $name ): OidcClient {
 		$config = self::config()[ $name ] ?? null;

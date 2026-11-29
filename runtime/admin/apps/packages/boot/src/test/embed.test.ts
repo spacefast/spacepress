@@ -69,4 +69,24 @@ describe( 'embed mode', () => {
 		embed.applyHostTheme( 'dark' );
 		expect( embed.embedQuery().get( 'theme' ) ).toBe( 'dark' );
 	} );
+
+	it( 'announces ready with the first router path, then each route', () => {
+		const embed = load();
+		const parent = { postMessage: jest.fn() };
+		const original = Object.getOwnPropertyDescriptor( window, 'parent' );
+		Object.defineProperty( window, 'parent', { value: parent, configurable: true } );
+		try {
+			embed.configureEmbed( { embed: true } );
+			embed.announceRoute( '/wp-admin/new/users/list/all' );
+			embed.announceRoute( '/wp-admin/new/users/profile/2' );
+			expect( parent.postMessage.mock.calls ).toEqual( [
+				[ { type: 'spacepress:ready', route: '/wp-admin/new/users/list/all' }, '*' ],
+				[ { type: 'spacepress:route', route: '/wp-admin/new/users/profile/2' }, '*' ],
+			] );
+		} finally {
+			if ( original ) {
+				Object.defineProperty( window, 'parent', original );
+			}
+		}
+	} );
 } );

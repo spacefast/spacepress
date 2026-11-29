@@ -103,6 +103,20 @@ $own = new WP_REST_Request( 'POST', '/wp/v2/users/me' );
 $own->set_param( 'email', 'ana2@example.com' );
 eq( "a member's own email through /users/me is refused", rest_do_request( $own )->get_status(), 409 );
 wp_set_current_user( 0 );
+$mixed = new WP_REST_Request( 'POST', "/wp/v2/Users/$member" );
+$mixed->set_param( 'password', 'x-new-password-1' );
+wp_set_current_user( $adminId );
+eq( 'the guard matches the route in any case', rest_do_request( $mixed )->get_status(), 409 );
+wp_set_current_user( 0 );
+$anonymous = rest_do_request( new WP_REST_Request( 'DELETE', "/wp/v2/users/$member" ) )->get_status();
+eq( 'an anonymous caller learns nothing about who is a member', $anonymous, rest_do_request( new WP_REST_Request( 'DELETE', "/wp/v2/users/$twin" ) )->get_status() );
+$public = rest_do_request( new WP_REST_Request( 'GET', "/wp/v2/users/$member" ) )->get_data();
+check( 'an anonymous caller sees no account details', ! is_array( $public['sp_account'] ?? null ), $public['sp_account'] ?? null );
+check( 'a member gets no password reset email', is_wp_error( apply_filters( 'allow_password_reset', true, $member ) ) && true === apply_filters( 'allow_password_reset', true, $appId ) );
+eq( 'a member gets no application password', array( wp_is_application_passwords_available_for_user( $member ), wp_is_application_passwords_available_for_user( $appId ) ), array( false, true ) );
+$classic = new WP_Error();
+do_action_ref_array( 'user_profile_update_errors', array( &$classic, true, (object) array( 'ID' => $member, 'user_pass' => 'x', 'user_email' => 'ana@example.com' ) ) );
+eq( "the classic profile screen refuses a member's password", $classic->get_error_code(), 'sp_member_managed' );
 eq( 'deleting a member is refused', $rest( 'DELETE', "/wp/v2/users/$member", array( 'force' => true, 'reassign' => $adminId ) )[0], 409 );
 eq( "a member's display fields stay editable", $rest( 'POST', "/wp/v2/users/$member", array( 'nickname' => 'Ana' ) )[0], 200 );
 eq( 'an app user is edited as before', $rest( 'POST', "/wp/v2/users/$appId", array( 'email' => 'alice2@example.com' ) )[0], 200 );
@@ -149,6 +163,15 @@ check( "its redirect URI is on the site's own domain", str_starts_with( \SpacePr
 	)
 );
 check( 'an issuer without HTTPS is ignored', ! isset( \SpacePress\Identity\Providers::config()['okta'] ) );
+\SpacePress\Env::isolate(
+	array(
+		'SP_IDENTITY_OIDC_ISSUER'    => 'https://tenant.auth0.example/',
+		'SP_IDENTITY_OIDC_CLIENT_ID' => 'byo-client',
+	)
+);
+eq( 'the issuer is kept exactly, trailing slash included', \SpacePress\Identity\Providers::config()['oidc']['issuer'] ?? null, 'https://tenant.auth0.example/' );
+define( 'SP_IDENTITY_GOOGLE_CLIENT_ID', 'wp-config-client' );
+eq( "a wp-config constant still configures Google when the app's variables don't", \SpacePress\Identity\Providers::config()['google']['client_id'] ?? null, 'wp-config-client' );
 
 // Embed mode and framing.
 $_GET = array(

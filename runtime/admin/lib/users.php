@@ -126,7 +126,11 @@ add_action(
 			'user',
 			'sp_account',
 			array(
-				'get_callback' => static fn ( $user ) => sp_admin_user_account( (int) $user['id'] ),
+				// Only for those who may list users, and for one's own account: whether someone is a member,
+				// their Space role and suspension are not public.
+				'get_callback' => static fn ( $user ) => current_user_can( 'list_users' ) || get_current_user_id() === (int) $user['id']
+					? sp_admin_user_account( (int) $user['id'] )
+					: null,
 				'schema'       => array(
 					'description' => __( 'Whether this is an app user or a Space member, and its account status.', 'spacepress-admin' ),
 					'type'        => 'object',
@@ -150,8 +154,13 @@ function sp_admin_member_avatar( $args, $id_or_email ) {
 		$user_id = $id_or_email->ID;
 	} elseif ( is_numeric( $id_or_email ) ) {
 		$user_id = (int) $id_or_email;
-	} elseif ( $id_or_email instanceof WP_Comment || $id_or_email instanceof WP_Post ) {
-		$user_id = (int) ( $id_or_email->user_id ?? $id_or_email->post_author ?? 0 );
+	} elseif ( $id_or_email instanceof WP_Post ) {
+		$user_id = (int) $id_or_email->post_author;
+	} elseif ( $id_or_email instanceof WP_Comment ) {
+		$user_id = (int) $id_or_email->user_id;
+	} elseif ( is_string( $id_or_email ) && is_email( $id_or_email ) ) {
+		$user    = get_user_by( 'email', $id_or_email );
+		$user_id = $user ? $user->ID : 0;
 	} else {
 		return $args;
 	}
@@ -193,11 +202,12 @@ add_filter( 'rest_prepare_user', 'sp_admin_member_rest_user', 10, 2 );
  */
 function sp_admin_member_rest_guard( $response, $handler, $request ) {
 	if ( ! $request instanceof WP_REST_Request || is_wp_error( $response )
-		|| preg_match( '#\A/wp/v2/users/(\d+|me)\z#', $request->get_route(), $match ) !== 1 ) {
+		|| preg_match( '#\A/wp/v2/users/(\d+|me)\z#i', $request->get_route(), $match ) !== 1 ) {
 		return $response;
 	}
-	$user_id = 'me' === $match[1] ? get_current_user_id() : (int) $match[1];
-	if ( ! sp_admin_is_member( $user_id ) ) {
+	$user_id = 'me' === strtolower( $match[1] ) ? get_current_user_id() : (int) $match[1];
+	// Core answers a caller who may not edit this user, as it does for any user: no hint who is a member.
+	if ( ! sp_admin_is_member( $user_id ) || ! current_user_can( 'edit_user', $user_id ) ) {
 		return $response;
 	}
 	$method = $request->get_method();
@@ -218,6 +228,47 @@ function sp_admin_member_rest_guard( $response, $handler, $request ) {
 	return $response;
 }
 add_filter( 'rest_request_before_callbacks', 'sp_admin_member_rest_guard', 10, 3 );
+
+/**
+ * Beyond the REST API, a member gets no local credential either: no password reset email, no
+ * application password, and the classic profile screen refuses its email, password and role.
+ *
+ * @param bool|WP_Error $allow   Whether the reset is allowed.
+ * @param int           $user_id User ID.
+ * @return bool|WP_Error
+ */
+function sp_admin_member_password_reset( $allow, $user_id ) {
+	return sp_admin_is_member( (int) $user_id )
+		? new WP_Error( 'sp_member_managed', __( 'This Space member signs in with Spacefast.', 'spacepress-admin' ) )
+		: $allow;
+}
+add_filter( 'allow_password_reset', 'sp_admin_member_password_reset', 10, 2 );
+
+add_filter(
+	'wp_is_application_passwords_available_for_user',
+	static fn ( $available, $user ) => $available && ! ( $user instanceof WP_User && sp_admin_is_member( $user->ID ) ),
+	10,
+	2
+);
+
+/**
+ * The classic profile screen (user-edit.php, profile.php) for a member.
+ *
+ * @param WP_Error $errors Errors so far.
+ * @param bool     $update Whether an existing user is being updated.
+ * @param stdClass $user   The submitted user.
+ */
+function sp_admin_member_profile_errors( $errors, $update, $user ) {
+	if ( ! $update || empty( $user->ID ) || ! sp_admin_is_member( (int) $user->ID ) ) {
+		return;
+	}
+	$stored = get_userdata( (int) $user->ID );
+	$role   = isset( $user->role ) && $stored && ! in_array( $user->role, $stored->roles, true );
+	if ( ! empty( $user->user_pass ) || $role || ( $stored && isset( $user->user_email ) && $user->user_email !== $stored->user_email ) ) {
+		$errors->add( 'sp_member_managed', __( 'This Space member signs in with Spacefast; its email, password and role are managed there.', 'spacepress-admin' ) );
+	}
+}
+add_action( 'user_profile_update_errors', 'sp_admin_member_profile_errors', 10, 3 );
 
 /**
  * `account_type=app|member` on the users collection.

@@ -1050,7 +1050,7 @@ impl Analysis {
                     // Browser capabilities such as window.open, clipboard or an input's showPicker
                     // require transient user activation. Keep DOM/ref access on the original dispatch.
                     ExprKind::Ident(n) => {
-                        matches!(n.as_str(), "window" | "document" | "navigator")
+                        matches!(n.as_str(), "window" | "document" | "navigator" | "globalThis")
                             || matches!(self.bindings.get(n), Some(Binding::Ref))
                     }
                     ExprKind::Jsx(jsx) => jsx.attrs.iter().any(|attr| {

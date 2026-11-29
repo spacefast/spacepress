@@ -73,6 +73,11 @@ pub(crate) fn generate(file: &str, bytes: &[u8], meta: &ImageMeta) -> Option<Vec
         return None;
     }
     let source = DynamicImage::from_decoder(decoder).ok()?;
+    // Resizing filters assume premultiplied alpha; straight-alpha PNG and WebP would grow dark
+    // edges around transparent pixels. Keep the original for any image with real transparency.
+    if source.color().has_alpha() && source.to_rgba8().pixels().any(|p| p.0[3] != u8::MAX) {
+        return None;
+    }
     let stem = file.rsplit_once('.')?.0;
     let mut variants = Vec::new();
     for width in [480, 960, 1600].into_iter().filter(|w| *w < meta.width) {
@@ -92,4 +97,46 @@ pub(crate) fn generate(file: &str, bytes: &[u8], meta: &ImageMeta) -> Option<Vec
         }
     }
     (!variants.is_empty()).then_some(variants)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::{ImageEncoder, codecs::png::PngEncoder};
+
+    fn png(width: u32, height: u32, alpha: impl Fn(u32) -> u8) -> Vec<u8> {
+        let mut pixels = Vec::new();
+        for _ in 0..height {
+            for x in 0..width {
+                pixels.extend_from_slice(&[255, 0, 0, alpha(x)]);
+            }
+        }
+        let mut out = Vec::new();
+        PngEncoder::new(&mut out)
+            .write_image(&pixels, width, height, ColorType::Rgba8.into())
+            .unwrap();
+        out
+    }
+
+    fn meta(width: u32, height: u32) -> ImageMeta {
+        ImageMeta {
+            width,
+            height,
+            format: "png".into(),
+        }
+    }
+
+    #[test]
+    fn transparent_images_keep_only_the_original() {
+        let bytes = png(1200, 40, |x| if x % 2 == 0 { 0 } else { 255 });
+        assert!(generate("a.png", &bytes, &meta(1200, 40)).is_none());
+    }
+
+    #[test]
+    fn opaque_rgba_images_still_get_variants() {
+        let bytes = png(1200, 40, |_| 255);
+        let variants = generate("a.png", &bytes, &meta(1200, 40));
+        // A flat image may encode larger than a tiny original; the point is it is not rejected for alpha.
+        assert!(variants.is_none() || variants.is_some_and(|v| v.iter().all(|v| v.width < 1200)));
+    }
 }

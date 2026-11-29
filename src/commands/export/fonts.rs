@@ -260,6 +260,11 @@ impl Export<'_> {
     }
 
     fn optimize_css(&mut self, css: &str, base: &Url) -> Result<Sheet, String> {
+        // The parser drops a leading BOM, so its spans index the text after it.
+        let (bom, css) = match css.strip_prefix('\u{feff}') {
+            Some(rest) => ("\u{feff}", rest),
+            None => ("", css),
+        };
         if !css.to_ascii_lowercase().contains("@font-face") {
             return Ok(Sheet::default());
         }
@@ -271,7 +276,7 @@ impl Export<'_> {
         let mut originals = BTreeSet::new();
         self.visit(&sheet.statements, css, base, &mut edits, &mut originals)?;
         Ok(Sheet {
-            css: crate::css::rewrite_ranges(css, &edits),
+            css: format!("{bom}{}", crate::css::rewrite_ranges(css, &edits)),
             originals,
         })
     }
@@ -575,6 +580,30 @@ mod tests {
                 .map('水')
                 .is_some()
         );
+    }
+
+    #[test]
+    fn a_stylesheet_with_a_byte_order_mark_is_rewritten_at_the_parsed_offsets() {
+        let out = tempfile::tempdir().unwrap();
+        let root = out.path();
+        let html = r#"<link rel="stylesheet" href="/style.css"><p>A</p>"#;
+        let css = "\u{feff}@font-face{font-family:\"é\";src:url(font.ttf)}";
+        write(&root.join("font.ttf"), font_test_data::AHEM).unwrap();
+        write(&root.join("style.css"), css.as_bytes()).unwrap();
+        write(&root.join("index.html"), html.as_bytes()).unwrap();
+        let count = optimize(
+            root,
+            "",
+            &BTreeSet::from([root.join("style.css"), root.join("font.ttf")]),
+            &[("/".into(), "index.html".into())],
+        )
+        .unwrap();
+        assert_eq!(count, 2);
+        let html = std::fs::read_to_string(root.join("index.html")).unwrap();
+        let href = html.split("href=\"/").nth(1).unwrap().split('"').next().unwrap();
+        let optimized = std::fs::read_to_string(root.join(href)).unwrap();
+        assert!(optimized.starts_with("\u{feff}@font-face{font-family:\"é\";"), "{optimized}");
+        assert!(optimized.contains("unicode-range:"), "{optimized}");
     }
 
     #[test]

@@ -72,7 +72,7 @@ declare module "emdash" {
   export function getSession(cookie?: string | null): Promise<{ user: null }>;
   export class SearchUnavailableError extends Error {}
   export interface SearchResponse { items: { id: string; collection: string; locale: string; slug: string; title: string; snippet: string }[]; nextCursor?: string }
-  export function search(query: string, options: { collections: string[]; limit: number }): Promise<SearchResponse>;
+  export function search(query: string, options?: { collections?: string[]; limit?: number; locale?: string }): Promise<SearchResponse>;
   export function getComments(id: string): Promise<{ open: boolean; items: { id: string; parent: string; author: string; html: string }[] }>;
   export function decodeSlug(slug: string | undefined): string | undefined;
   export function getI18nConfig(): { defaultLocale: string };

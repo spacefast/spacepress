@@ -14,7 +14,9 @@ function builder(field, seed) {
   const rules = field.validation ?? {};
   let expression;
   switch (field.type) {
-    case 'string': expression = 'text()'; break;
+    // The seed's email pattern is a loose shape check that accepts "a@b.com#press"; the native
+    // path validates the address itself, so a mailto: link built from it can't carry a fragment.
+    case 'string': expression = field.slug === 'email' && rules.pattern ? 'email()' : 'text()'; break;
     case 'text': expression = 'text({ multiline: true })'; break;
     case 'url':
       // EmDash accepts site-relative paths, fragments and mailto: links in action buttons.
@@ -56,7 +58,7 @@ export function siteConfig(mode, seed) {
   for (const tax of seed.taxonomies ?? []) {
     declarations.push(`export const ${tax.name} = taxonomy({}, { label: ${quote(tax.label)}, on: [${tax.collections.join(', ')}] });`);
   }
-  return `import { blocks, boolean, collection, defineConfig, media, repeater, richText, select, slug, taxonomy, text, url } from "spacepress";
+  return `import { blocks, boolean, collection, defineConfig, email, media, repeater, richText, select, slug, taxonomy, text, url } from "spacepress";
 ${declarations.join('\n\n')}
 export default defineConfig({ name: "emdash-official-${mode}", admin: false });
 `;

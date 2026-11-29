@@ -6,8 +6,6 @@
  */
 import { PortableText } from "astro-portabletext";
 
-import { emdashMarkComponents } from "./marks.js";
-
 export interface Props {
 	node: {
 		_type: "cover";
@@ -23,6 +21,8 @@ export interface Props {
 }
 
 const { node } = Astro.props;
+// Same renderers as the outer call; imported here because components.js imports this component.
+const { emdashComponents } = await import("../components.js");
 const {
 	backgroundImage,
 	backgroundVideo,
@@ -63,7 +63,7 @@ const overlayStyle = overlayColor
 	}
 	{hasBackground && <div class="emdash-cover__overlay" style={overlayStyle} />}
 	<div class="emdash-cover__content">
-		<PortableText value={content} components={{ mark: emdashMarkComponents }} />
+		<PortableText value={content} components={emdashComponents} />
 	</div>
 </div>
 

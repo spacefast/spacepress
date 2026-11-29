@@ -37,7 +37,9 @@ export function resolveBlockRenderer<T extends BlockValue>(
 	development: boolean,
 ): BlockRendererResolution<T> {
 	// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the mapped component key and block discriminant come from the same T union
-	const component = components[block._type as T["_type"]] as BlockComponent<T> | undefined;
+	const component = Object.hasOwn(components, block._type)
+		? (components[block._type as T["_type"]] as BlockComponent<T> | undefined)
+		: undefined;
 	if (component) return { kind: "component", component };
 	if (development) return { kind: "diagnostic" };
 	return fallback ? { kind: "fallback", component: fallback } : { kind: "none" };

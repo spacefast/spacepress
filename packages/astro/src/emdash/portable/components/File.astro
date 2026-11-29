@@ -25,7 +25,7 @@ const displayName = filename || url?.split("/").pop()?.split("?")[0] || "Downloa
 ---
 
 <div class="emdash-file">
-	<a href={url} class="emdash-file__link" download={filename}>
+	<a href={url} class="emdash-file__link" download={filename ?? ""}>
 		<svg
 			class="emdash-file__icon"
 			xmlns="http://www.w3.org/2000/svg"
@@ -43,7 +43,7 @@ const displayName = filename || url?.split("/").pop()?.split("?")[0] || "Downloa
 	</a>
 	{
 		showDownloadButton && (
-			<a href={url} class="emdash-file__download" download={filename} aria-label="Download file">
+			<a href={url} class="emdash-file__download" download={filename ?? ""} aria-label="Download file">
 				<svg
 					xmlns="http://www.w3.org/2000/svg"
 					viewBox="0 0 24 24"

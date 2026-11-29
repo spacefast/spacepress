@@ -67,7 +67,6 @@ The app API is `/wp-json/spacepress/v1`; actions are `POST /wp-json/spacepress/v
 | Hook | Kind | What |
 |---|---|---|
 | `sp_mail_transport` | filter | optional: delivers `mail.send` messages itself by returning `true`, refuses one for a retry with `false` or a throw, or returns `null` to leave it to WordPress's `wp_mail()` (before this, `null` was a refusal and managed builds refused mail without a transport) |
-| `sp_inline_stylesheet_limit` | filter | Maximum stylesheet size in bytes to inline on a route. Defaults to 4096. Return the integer 0 to serve every imported stylesheet as a separately cacheable file. |
 | `sp_purge_urls` | action | the root-relative URLs a committed content write changed, for a host's page cache, each with the query string a page was cached under (only parameters the page declares as `search`; a request with any other parameter is answered `private, no-store` and never named here); `/*` after a new build goes live |
 | `sp_private_probe_url` | filter | the URL the private-files probe fetches, when the public URL is not reachable from the server |
 | `sp_prebuild_url` | filter | the URL a prebuilt page is rendered from, when the site cannot reach its own address (`output: "server"` with `prerender`) |
@@ -79,6 +78,7 @@ The app API is `/wp-json/spacepress/v1`; actions are `POST /wp-json/spacepress/v
 | `sp_identity_callback_url` | filter | the redirect URI an OpenID provider is sent back to, with `($url, $provider, $pathUrl)`: the default `<prefix>/provider/callback?provider=<name>`, or `$pathUrl`, `<prefix>/callback/<name>`; both are served |
 | `sp_auth_prefix` | filter | overrides the OIDC issuer and callback route prefix (default `/identity`, or `SP_AUTH_PREFIX` constant); browser sign-in stays on `wp-login.php` |
 | `sp_api_namespace` | filter | overrides the app REST API namespace under `/wp-json/` (default `spacepress/v1`, or `SP_API_NAMESPACE` constant) |
+| `sp_inline_stylesheet_limit` | filter | maximum stylesheet size in bytes to inline on a route. Defaults to 4096. Return the integer 0 to serve every imported stylesheet as a separately cacheable file |
 | `sp_identity_api_namespace` | filter | overrides the identity REST API namespace under `/wp-json/` (default `spacepress-identity/v1`, or `SP_IDENTITY_API_NAMESPACE` constant) |
 
 ### Live updates
@@ -141,6 +141,7 @@ the ordinary 35-character limit shown below.
     "sp_identity_callback_url",
     "sp_auth_prefix",
     "sp_api_namespace",
+    "sp_inline_stylesheet_limit",
     "sp_identity_api_namespace"
   ],
   "mount": "SpacePress\\Loader\\Loader::load",

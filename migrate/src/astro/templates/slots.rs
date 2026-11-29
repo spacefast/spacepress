@@ -43,8 +43,9 @@ fn render(source: &str, span: Span, edits: &mut Vec<(Span, String)>) -> String {
 }
 
 pub(super) fn calls(source: &str) -> Result<String, String> {
-    // The common case only needs the shared TSX parse in the caller.
-    if !source.contains("slot") {
+    // The common case only needs the shared TSX parse in the caller. Expression children of a
+    // default slot are checked too, so a template with any `{` still parses.
+    if !source.contains("slot") && !source.contains('{') {
         return Ok(source.into());
     }
     let arena = Allocator::default();
@@ -78,6 +79,21 @@ pub(super) fn calls(source: &str) -> Result<String, String> {
             .then_some(container.span)
         })
         .collect();
+    // Default-slot children also re-run on every placement, but most of them (`items.map(...)`)
+    // are safe to read twice. Only operations that visibly change state or return a new value
+    // each time are reported.
+    let effects: Vec<_> = semantic
+        .semantic
+        .nodes()
+        .iter()
+        .filter_map(|node| match node.kind() {
+            AstKind::AssignmentExpression(e) => Some(e.span),
+            AstKind::UpdateExpression(e) => Some(e.span),
+            AstKind::NewExpression(e) => Some(e.span),
+            AstKind::CallExpression(call) if has_side_effects(&call.callee) => Some(call.span),
+            _ => None,
+        })
+        .collect();
     let elements: Vec<_> = semantic
         .semantic
         .nodes()
@@ -90,6 +106,24 @@ pub(super) fn calls(source: &str) -> Result<String, String> {
         }
         let mut props = BTreeMap::new();
         for child in &call.children {
+            let named = match child {
+                JSXChild::Element(child) => child.opening_element.attributes.iter().any(|attr| {
+                    matches!(attr, JSXAttributeItem::Attribute(a) if matches!(&a.name, JSXAttributeName::Identifier(k) if k.name == "slot"))
+                }),
+                _ => false,
+            };
+            if !named {
+                let span = match child {
+                    JSXChild::Element(child) => child.span,
+                    JSXChild::ExpressionContainer(container) => container.span,
+                    JSXChild::Fragment(fragment) => fragment.span,
+                    _ => continue,
+                };
+                if effects.iter().any(|effect| span.contains_inclusive(*effect)) {
+                    return Err("review default slot expressions that Astro can evaluate on each placement".into());
+                }
+                continue;
+            }
             let JSXChild::Element(child) = child else {
                 continue;
             };
@@ -138,4 +172,20 @@ pub(super) fn calls(source: &str) -> Result<String, String> {
         }
     }
     Ok(render(source, parsed.program.span, &mut edits))
+}
+
+/// A call whose result or effect differs between two evaluations: mutating array and iterator
+/// methods, and the common sources of fresh values.
+fn has_side_effects(callee: &Expression<'_>) -> bool {
+    let Expression::StaticMemberExpression(member) = callee.get_inner_expression() else {
+        return false;
+    };
+    let property = member.property.name.as_str();
+    if matches!(
+        property,
+        "shift" | "pop" | "push" | "unshift" | "splice" | "sort" | "reverse" | "next" | "random" | "now" | "randomUUID"
+    ) {
+        return true;
+    }
+    false
 }

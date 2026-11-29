@@ -269,10 +269,22 @@ fn reports_page_and_component_roles_and_preserves_forwarded_slots() {
     )
     .unwrap();
     fs::write(pages.join("dynamic.astro"), "---\nimport Frame from '../components/Frame.astro';\nexport const prerender = false;\n---\n<Frame><span slot='intro' title={Math.random()}>X</span></Frame>").unwrap();
+    fs::write(pages.join("shifting.astro"), "---\nimport Frame from '../components/Frame.astro';\nconst values = [1, 2];\n---\n<Frame>{values.shift()}</Frame>").unwrap();
+    fs::write(pages.join("listing.astro"), "---\nimport Frame from '../components/Frame.astro';\nconst values = [1, 2];\n---\n<Frame>{values.map((v) => <i>{v}</i>)}</Frame>").unwrap();
     let out = tmp.path().join("candidate");
     let (ok, report) = migrate(&src, &out, &[]);
     assert!(ok, "{report}");
     let entries = report["entries"].as_array().unwrap();
+    let shifting = entries
+        .iter()
+        .find(|item| item["pointer"] == "/src/pages/shifting.astro")
+        .unwrap();
+    assert!(
+        shifting["reason"].as_str().unwrap().contains("each placement"),
+        "{report}"
+    );
+    assert!(!out.join("sp/app/shifting").exists());
+    assert!(out.join("sp/app/listing/page.tsx").is_file(), "{report}");
     let card = entries
         .iter()
         .find(|item| item["pointer"] == "/src/pages/card.astro")

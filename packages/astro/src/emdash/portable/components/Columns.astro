@@ -6,8 +6,6 @@
  */
 import { PortableText } from "astro-portabletext";
 
-import { emdashMarkComponents } from "./marks.js";
-
 export interface Props {
 	node: {
 		_type: "columns";
@@ -22,6 +20,9 @@ export interface Props {
 }
 
 const { node } = Astro.props;
+// Nested content renders with the same renderers as the outer call. Imported here, not at the top,
+// because components.js imports this component.
+const { emdashComponents } = await import("../components.js");
 const columns = node?.columns ?? [];
 
 if (!columns.length) {
@@ -36,7 +37,7 @@ if (!columns.length) {
 				class="emdash-column"
 				style={column.width ? `flex-basis: ${column.width}` : undefined}
 			>
-				<PortableText value={column.content} components={{ mark: emdashMarkComponents }} />
+				<PortableText value={column.content} components={emdashComponents} />
 			</div>
 		))
 	}

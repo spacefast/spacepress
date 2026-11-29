@@ -151,7 +151,7 @@ function entry(kind, row, html, taxonomies) {
       slug: slugKey ? row[slugKey] ?? null : null,
       createdAt: new Date(row.createdAt ?? row.publishedAt ?? row.updatedAt),
       title: row.title ?? "",
-      content: Array.isArray(row.content) ? row.content : blocksFromHtml(html ?? ""),
+      content: Array.isArray(row.content) ? row.content : kind?.content && Array.isArray(row[kind.content]) ? row[kind.content] : blocksFromHtml(html ?? ""),
       excerpt: row.excerpt ?? "",
       featured_image: row.featured_image ?? contentImage(row.cover),
       publishedAt: row.publishedAt ? new Date(row.publishedAt) : null,

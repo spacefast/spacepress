@@ -142,9 +142,13 @@ export const SITE_HTML_IFRAME_HOSTS: readonly string[] = ["www.youtube.com", "pl
 
 const BASE_STYLE = "body{margin:0;font-family:system-ui,sans-serif;line-height:1.5}";
 
-// Without a base, the frame's base URL would be the page's full URL, query and
-// fragment included, and the author's JavaScript could read it.
-const BASE = '<base href="/" target="_top">';
+// A srcdoc frame inherits the page's full URL (query and fragment included) as its base URL, and
+// author JavaScript can remove a <base> element and read it back (document.baseURI, or by resolving
+// a relative URL). So the frame is loaded from a data: URL instead (htmlBlockFrameSrc), whose base
+// is the data: URL itself and holds nothing of the page. The <base> only keeps relative links
+// pointing at the site, and is harmless if the author removes it.
+const baseTag = (href: string) =>
+	`<base href="${href.replace(/[&"<>]/g, (c) => `&#${c.charCodeAt(0)};`)}" target="_top">`;
 
 // Runs before the author's markup so an unclosed comment or tag can't swallow it.
 // The parent can ask for a height report by posting the message type to the frame.
@@ -177,19 +181,27 @@ const STYLE_END_RE = /<\/(style)/gi;
 // such as `i<scripts.length` is left alone.
 const SCRIPT_TAG_RE = /<(?=\/?script[\t\n\f\r />])/gi;
 
+/** The `src` that loads a frame document without exposing the embedding page's URL. */
+export function htmlBlockFrameSrc(document: string): string {
+	return `data:text/html;charset=utf-8,${encodeURIComponent(document)}`;
+}
+
+/** `base` is the site's origin plus `/`, which a data: URL can't supply; "/" suits srcdoc. */
 export function buildHtmlBlockFrame({
 	html,
 	css = "",
 	js = "",
+	base = "/",
 }: {
 	html: string;
 	css?: string;
 	js?: string;
+	base?: string;
 }): string {
 	const style = css.trim() ? `<style>${css.replace(STYLE_END_RE, "<\\/$1")}</style>` : "";
 	const script = js.trim() ? `<script>${js.replace(SCRIPT_TAG_RE, "\\x3c")}</script>` : "";
 	return (
-		`<!doctype html><html><head><meta charset="utf-8">${BASE}` +
+		`<!doctype html><html><head><meta charset="utf-8">${baseTag(base)}` +
 		`<style>${BASE_STYLE}</style><script>${FRAME_SCRIPT}</script>${style}</head>` +
 		`<body>${html}${script}</body></html>`
 	);

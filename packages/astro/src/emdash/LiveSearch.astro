@@ -118,12 +118,8 @@ const config = {
 		autofocus={autofocus}
 	/>
 	<div class:list={["emdash-live-search-results", resultsClass]} hidden>
-		<slot name="loading">
-			<div class="emdash-live-search-loading">Searching...</div>
-		</slot>
-		<slot name="no-results">
-			<div class="emdash-live-search-no-results">No results found</div>
-		</slot>
+		<div class="emdash-live-search-loading"><slot name="loading">Searching...</slot></div>
+		<div class="emdash-live-search-no-results"><slot name="no-results">No results found</slot></div>
 		<template class="emdash-live-search-result-template">
 			<slot name="result">
 				<a class:list={["emdash-live-search-result", resultClass]} href="">
@@ -291,6 +287,9 @@ const config = {
 			}
 
 			if (query.length < this.config.minChars) {
+				// A response still in flight would show stale results for the old query.
+				this.abortController?.abort();
+				this.abortController = null;
 				this.hideResults();
 				return;
 			}

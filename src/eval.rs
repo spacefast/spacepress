@@ -110,8 +110,7 @@ enum LoopStep {
     Leave(Flow),
 }
 
-/// The names a module exports itself: its exported declarations and `export { … }` lists,
-/// with or without `from`. `export *` never overrides these.
+/// The names a module explicitly exports. `export *` never overrides these.
 fn own_exports(body: &[Stmt]) -> HashSet<String> {
     let mut out = HashSet::new();
     for stmt in body {
@@ -126,6 +125,11 @@ fn own_exports(body: &[Stmt]) -> HashSet<String> {
                 out.extend(names.into_iter().map(|(n, _)| n.to_string()));
             }
             Stmt::ExportNames { names, .. } => out.extend(names.iter().map(|(_, exported)| exported.clone())),
+            Stmt::ExportAll {
+                exported: Some(name), ..
+            } => {
+                out.insert(name.clone());
+            }
             Stmt::ExportDefault(_) => {
                 out.insert("default".to_string());
             }
@@ -587,10 +591,11 @@ pub fn global_member(name: &str) -> GlobalMember {
     GlobalMember::Refused
 }
 
-/// Host objects whose `typeof` is the constant `"object"`, also through `globalThis.`, and whose
-/// only readable members are `.platform` (read when PHP runs, from `SpacePress\Host`) and
-/// `process.env.NAME`. See docs/decisions/2026-11-14-host-platform-detection.md.
+/// Host objects whose `typeof` is the constant `"object"`, also through `globalThis.`.
 pub const HOST_OBJECTS: &[&str] = &["navigator", "process"];
+
+/// The product token exposed to package code in both the evaluator and generated PHP.
+pub(crate) const NAVIGATOR_USER_AGENT: &str = "SpacePress";
 
 /// `typeof` of a provided global, matching JavaScript.
 pub fn global_type_of(g: &str) -> &'static str {
@@ -603,7 +608,7 @@ pub fn global_type_of(g: &str) -> &'static str {
     }
 }
 
-/// `navigator.X` for any member but `platform`, in the evaluator and in compiled code.
+/// A refused `navigator` member, in the evaluator and in compiled code.
 pub fn navigator_member_refusal(prop: &str, span: Span) -> Diag {
     Diag::new(
         span,
@@ -628,6 +633,7 @@ pub struct Evaluator<'p> {
     program: &'p Program,
     module_scopes: Vec<Option<Rc<Scope>>>,
     exports: Vec<IndexMap<String, Value>>,
+    namespaces: Vec<Option<Value>>,
     evaluating: Vec<bool>,
     steps: u64,
     depth: usize,
@@ -637,7 +643,7 @@ pub struct Evaluator<'p> {
     duplicate_keys: HashMap<usize, (Value, Vec<(String, Span)>)>,
     /// Labels directly on the statement being executed, taken by the loop they label.
     pending_labels: Vec<String>,
-    /// Allocations of `import * as ns` namespace objects. Node binds such a namespace as `this`
+    /// Allocations of module namespace objects. Node binds such a namespace as `this`
     /// for `ns.f()`, and it's frozen and holds live bindings, which a copy can't reproduce.
     pub namespace_imports: HashSet<usize>,
     /// `import { x } from "spacepress:db"` bindings, filled once every app module has registered
@@ -673,6 +679,7 @@ impl<'p> Evaluator<'p> {
             program,
             module_scopes: vec![None; n],
             exports: vec![IndexMap::new(); n],
+            namespaces: vec![None; n],
             evaluating: vec![false; n],
             steps: 0,
             depth: 0,
@@ -954,9 +961,7 @@ impl<'p> Evaluator<'p> {
         hoist_vars(&module.body, &scope);
         for stmt in &module.body {
             match stmt {
-                Stmt::Import {
-                    source, specs, span, ..
-                } => self.bind_imports(id, source, specs, *span, &scope)?,
+                Stmt::Import { source, specs, .. } => self.bind_imports(id, source, specs, &scope)?,
                 Stmt::Exported(inner) => {
                     self.exec(inner, &scope)?;
                     let mut names = Vec::new();
@@ -999,7 +1004,19 @@ impl<'p> Evaluator<'p> {
                         self.exports[id].insert(exported.clone(), v);
                     }
                 }
-                Stmt::ExportAll { from, span } => {
+                Stmt::ExportAll {
+                    from,
+                    exported: Some(name),
+                    span,
+                } => {
+                    let namespace = self.import_namespace(id, from, *span)?;
+                    self.exports[id].insert(name.clone(), namespace);
+                }
+                Stmt::ExportAll {
+                    from,
+                    exported: None,
+                    span,
+                } => {
                     let Some(&target) = self.program.resolved.get(&(id, from.clone())) else {
                         return err(*span, "`export * from \"spacepress\"` isn't supported");
                     };
@@ -1090,7 +1107,9 @@ impl<'p> Evaluator<'p> {
                         None => self.erased_type_import(module, local, depth),
                     }
             }),
-            Stmt::ExportAll { from, .. } => target(from).is_some_and(|t| self.erased_type_export(t, name, depth + 1)),
+            Stmt::ExportAll {
+                from, exported: None, ..
+            } => target(from).is_some_and(|t| self.erased_type_export(t, name, depth + 1)),
             _ => false,
         })
     }
@@ -1158,7 +1177,15 @@ impl<'p> Evaluator<'p> {
                         }
                     }
                     Stmt::ExportDefault(_) => exported_here |= name == "default",
-                    Stmt::ExportAll { from: src, .. } if star.is_none() && name != "default" => {
+                    Stmt::ExportAll {
+                        exported: Some(exported),
+                        ..
+                    } if *exported == name => return None,
+                    Stmt::ExportAll {
+                        from: src,
+                        exported: None,
+                        ..
+                    } if star.is_none() && name != "default" => {
                         if let Some(&t) = self.program.resolved.get(&(target, src.clone()))
                             && self.exports[t].contains_key(&name)
                         {
@@ -1294,7 +1321,53 @@ impl<'p> Evaluator<'p> {
         }
     }
 
-    fn bind_imports(&mut self, id: usize, source: &str, specs: &[ImportSpec], span: Span, scope: &Rc<Scope>) -> R<()> {
+    fn import_namespace(&mut self, id: usize, source: &str, span: Span) -> R<Value> {
+        if let Some(module) = crate::builtins::module(source) {
+            return Ok(Value::Builtin(Builtin::NodeModule(module, None)));
+        }
+        if source == "react-email" && crate::loader::email_module(&self.program.root, &self.program.modules[id].path) {
+            return err(span, "import supported React Email components by name");
+        }
+        if source == WORDPRESS_MODULE {
+            return err_help(
+                span,
+                "\"spacepress/server/wp\" can't be imported as a namespace",
+                "import the names you use: `import { abilities } from \"spacepress/server/wp\"`",
+            );
+        }
+        if source == SP_MODULE {
+            let mut map = IndexMap::new();
+            for n in SP_EXPORTS {
+                map.insert(n.to_string(), sp_export(n, span)?);
+            }
+            return Ok(Value::object(map));
+        }
+        if source == SERVER_MODULE {
+            let mut map = IndexMap::new();
+            for n in SERVER_EXPORTS {
+                map.insert(n.to_string(), server_export(n, span)?);
+            }
+            return Ok(Value::object(map));
+        }
+        let Some(&target) = self.program.resolved.get(&(id, source.to_string())) else {
+            return err_help(
+                span,
+                format!("\"{source}\" can't be imported as a namespace"),
+                format!("import the names you use: `import {{ ... }} from \"{source}\"`"),
+            );
+        };
+        if let Some(namespace) = &self.namespaces[target] {
+            return Ok(namespace.clone());
+        }
+        let namespace = Value::null_prototype_object(self.exports[target].clone());
+        if let Some(ptr) = ptr_of(&namespace) {
+            self.namespace_imports.insert(ptr);
+        }
+        self.namespaces[target] = Some(namespace.clone());
+        Ok(namespace)
+    }
+
+    fn bind_imports(&mut self, id: usize, source: &str, specs: &[ImportSpec], scope: &Rc<Scope>) -> R<()> {
         for spec in specs {
             if spec.type_only {
                 continue;
@@ -1348,43 +1421,7 @@ impl<'p> Evaluator<'p> {
                     }
                     self.import_value(id, source, "default", spec.span)?
                 }
-                ImportName::Namespace if let Some(module) = crate::builtins::module(source) => {
-                    Value::Builtin(Builtin::NodeModule(module, None))
-                }
-                ImportName::Namespace => {
-                    if source == "react-email"
-                        && crate::loader::email_module(&self.program.root, &self.program.modules[id].path)
-                    {
-                        return err(spec.span, "import supported React Email components by name");
-                    }
-                    if source == WORDPRESS_MODULE {
-                        return err_help(
-                            spec.span,
-                            "\"spacepress/server/wp\" can't be imported as a namespace",
-                            "import the names you use: `import { abilities } from \"spacepress/server/wp\"`",
-                        );
-                    }
-                    if source == SP_MODULE {
-                        let mut map = IndexMap::new();
-                        for n in SP_EXPORTS {
-                            map.insert(n.to_string(), sp_export(n, span)?);
-                        }
-                        Value::object(map)
-                    } else if source == SERVER_MODULE {
-                        let mut map = IndexMap::new();
-                        for n in SERVER_EXPORTS {
-                            map.insert(n.to_string(), server_export(n, span)?);
-                        }
-                        Value::object(map)
-                    } else {
-                        let target = self.program.resolved[&(id, source.to_string())];
-                        let namespace = Value::object(self.exports[target].clone());
-                        if let Some(ptr) = ptr_of(&namespace) {
-                            self.namespace_imports.insert(ptr);
-                        }
-                        namespace
-                    }
-                }
+                ImportName::Namespace => self.import_namespace(id, source, spec.span)?,
             };
             let ann = match &spec.imported {
                 ImportName::Named(n) => self.import_ann(id, source, n),
@@ -1987,6 +2024,41 @@ impl<'p> Evaluator<'p> {
                     },
                     None => None,
                 };
+                // Computed keys run once, in source order, before static initializers.
+                let mut keys: Vec<_> = class.symbol_methods.iter().map(|method| (&method.key, None)).collect();
+                keys.extend(class.fields.iter().filter_map(|field| match &field.key {
+                    ClassFieldKey::Symbol(key) => Some((key, Some(field.span))),
+                    ClassFieldKey::Named(_) => None,
+                }));
+                keys.sort_by_key(|(key, _)| key.span.start);
+                let mut symbol_keys = Vec::new();
+                let mut symbol_field_keys = HashMap::new();
+                for (key, field) in keys {
+                    if field.is_some() && !self.program.modules[scope.module].dynamic {
+                        return err_help(
+                            key.span,
+                            "symbol-keyed class fields only work in imported JavaScript",
+                            "use a named field",
+                        );
+                    }
+                    match self.eval(key, scope)? {
+                        Value::Symbol(symbol) => {
+                            if let Some(field) = field {
+                                symbol_field_keys.insert(field, symbol);
+                            } else {
+                                symbol_keys.push(symbol);
+                            }
+                        }
+                        other => {
+                            let kind = if field.is_some() { "field" } else { "method" };
+                            return err_help(
+                                key.span,
+                                format!("computed class {kind} keys must be symbols, not {}", other.describe()),
+                                format!("name the {kind}, or key it by a symbol such as Symbol.for(\"name\")"),
+                            );
+                        }
+                    }
+                }
                 let mut statics = IndexMap::new();
                 for field in &class.fields {
                     if field.is_static {
@@ -1994,21 +2066,7 @@ impl<'p> Evaluator<'p> {
                             Some(e) => self.eval_static_data(e, scope)?,
                             None => Value::Undef,
                         };
-                        statics.insert(field.name.clone(), value);
-                    }
-                }
-                // Computed method keys run once, in source order, when the class is defined.
-                let mut symbol_keys = Vec::new();
-                for method in &class.symbol_methods {
-                    match self.eval(&method.key, scope)? {
-                        Value::Symbol(symbol) => symbol_keys.push(symbol),
-                        other => {
-                            return err_help(
-                                method.key.span,
-                                format!("computed class method keys must be symbols, not {}", other.describe()),
-                                "name the method, or key it by a symbol such as Symbol.for(\"name\")",
-                            );
-                        }
+                        statics.insert(field.name().expect("named static field").clone(), value);
                     }
                 }
                 Value::Class(Rc::new(ClassValue {
@@ -2018,6 +2076,7 @@ impl<'p> Evaluator<'p> {
                     env: scope.clone(),
                     statics,
                     symbol_keys,
+                    symbol_field_keys,
                     prototype_symbols: Default::default(),
                 }))
             }
@@ -2392,7 +2451,7 @@ impl<'p> Evaluator<'p> {
                                 ..e.span
                             };
                         }
-                        let f = self.get_prop(&recv, prop, *prop_span)?;
+                        let f = self.get_member(&recv, prop, *prop_span, scope.module)?;
                         receiver = Some(recv);
                         f
                     }
@@ -2534,7 +2593,7 @@ impl<'p> Evaluator<'p> {
                 if *optional && matches!(v, Value::Null | Value::Undef) {
                     return Err(Ctl::Short);
                 }
-                let value = self.get_prop(&v, prop, *prop_span)?;
+                let value = self.get_member(&v, prop, *prop_span, scope.module)?;
                 self.stored_property(value, e.span)?
             }
             ExprKind::Index { obj, index, optional } => {
@@ -2682,6 +2741,16 @@ impl<'p> Evaluator<'p> {
             (_, Value::Num(n)) => self.get_prop(v, &js_number_to_string(*n), span),
             _ => err(span, format!("can't index {} with {}", v.describe(), i.describe())),
         }
+    }
+
+    fn get_member(&mut self, value: &Value, prop: &str, span: Span, module: usize) -> R<Value> {
+        if prop == "userAgent"
+            && matches!(value, Value::Builtin(Builtin::Global("navigator")))
+            && self.program.modules[module].dynamic
+        {
+            return Ok(Value::str(NAVIGATOR_USER_AGENT));
+        }
+        self.get_prop(value, prop, span)
     }
 
     fn get_prop(&mut self, v: &Value, prop: &str, span: Span) -> R<Value> {

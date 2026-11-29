@@ -110,16 +110,27 @@ class StoreError extends Error {
   }
 }
 class NotFound extends StoreError {
-  constructor(key) { super("NotFound", `missing ${key}`); Error.captureStackTrace(this, NotFound); }
+  constructor(key) {
+    super("NotFound", `missing ${key}`);
+    this.name = this.constructor.name;
+    Error.captureStackTrace?.(this, this.constructor);
+  }
 }
 class Plain extends Error {}
 class Typed extends TypeError {}
 class Syntax extends SyntaxError {}
+class NamedMethod extends NotFound {
+  static name() { return "name method"; }
+}
+
+function makeError(ErrorClass, ...args) {
+  return new ErrorClass(...args);
+}
 
 export function untypedErrors() {
   const results = [];
   for (const run of [
-    () => { throw new NotFound("a"); },
+    () => { throw makeError(NotFound, "a"); },
     () => { throw StoreError.wrap(new RangeError("range")); },
     () => { throw StoreError.wrap("text"); },
     () => { throw { code: "raw" }; },
@@ -141,9 +152,11 @@ export function untypedErrors() {
   let json = [];
   try { JSON.parse("{"); } catch (error) { json = [error instanceof SyntaxError, error instanceof Error, error instanceof TypeError, error.name]; }
   const caused = new StoreError("Invalid", "outer", "inner");
+  let invalidConstructor = false;
+  try { makeError("Map"); } catch (error) { invalidConstructor = error instanceof TypeError; }
   return {
     results, plain: [String(plain), plain.message, plain.name, Object.hasOwn(plain, "message"), Object.keys(plain).length],
     caused: [caused.cause, caused.permanent, Object.hasOwn(caused, "cause"), Object.keys(caused).length],
-    text: String(new NotFound("t")), json,
+    text: String(new NotFound("t")), methodName: NamedMethod.name(), json, invalidConstructor,
   };
 }

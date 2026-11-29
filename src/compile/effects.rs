@@ -248,6 +248,22 @@ impl Effects {
             .map_or_else(|| ty.clone(), |p| self.read_view_type(p.binding, &p.path, ty))
     }
 
+    pub fn module_binding_reassigned(&self, cell: &Value, name: &str) -> bool {
+        let Value::Object(cell) = cell else {
+            unreachable!("a module binding cell is an object");
+        };
+        self.captured_data
+            .get(&(1, Rc::as_ptr(cell) as usize))
+            .and_then(|place| self.binding_writes.get(&place.binding))
+            .is_some_and(|paths| {
+                paths.iter().any(|path| match path.as_slice() {
+                    [] | [Step::Descendants | Step::DynamicDescendants] => true,
+                    [Step::Field(key)] => key == name,
+                    _ => false,
+                })
+            })
+    }
+
     pub fn read_view_type(&self, binding: Span, view: &[Step], ty: &Ty) -> Ty {
         self.numeric.get(&binding).map_or_else(
             || ty.clone(),
@@ -1101,7 +1117,13 @@ impl Graph {
             }
             return Some(p.clone());
         }
-        self.value_place(&env.lookup(name)?.value)
+        let (binding, scope) = env.lookup_with_scope(name)?;
+        if self.javascript_modules.contains(&env.module)
+            && let Some(cell) = super::module_binding_cell(name, &binding, scope, env.module)
+        {
+            return self.data_place(&cell).map(|p| p.at(Step::Field(name.to_string())));
+        }
+        self.value_place(&binding.value)
     }
 
     fn class_place(&mut self, class: &Rc<ClassValue>) -> Place {
@@ -1190,16 +1212,7 @@ impl Graph {
         for field in class.class.fields.iter().filter(|f| !f.is_static) {
             if let Some(f) = field.initializer(class.env.module) {
                 self.methods.insert(f.span);
-                let function = self.function(&f, &[], &env);
-                self.copy(
-                    Some(function),
-                    Some(
-                        place
-                            .at(Step::Field(":fields".into()))
-                            .at(Step::Field(field.name.clone())),
-                    ),
-                    Span::NONE,
-                );
+                self.function(&f, &[], &env);
             }
         }
         place
@@ -1417,16 +1430,15 @@ impl Graph {
                     });
                     let mut ancestor = Some(class);
                     while let Some(class) = ancestor {
-                        let root = self.class_place(&class);
+                        self.class_place(&class);
                         for field in class.class.fields.iter().filter(|f| !f.is_static && f.init.is_some()) {
+                            let key = field.name().cloned().map_or(Step::Index, Step::Field);
                             self.calls.push(Call {
                                 receiver: Some(value.clone()),
-                                callee: root
-                                    .at(Step::Field(":fields".into()))
-                                    .at(Step::Field(field.name.clone())),
+                                callee: Place::new(field.span),
                                 args: vec![],
                                 spreads: IndexSet::new(),
-                                result: value.at(Step::Field(field.name.clone())),
+                                result: value.at(key),
                                 owner,
                                 span: e.span,
                                 prior: self.history.get(&owner).cloned().unwrap_or_default(),

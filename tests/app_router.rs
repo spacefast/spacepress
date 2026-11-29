@@ -4620,11 +4620,11 @@ fn modern_asset_pipeline_works_end_to_end_on_wordpress() {
         "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"modernassets\", admin: false });\n",
     )
     .unwrap();
-    // Valid 40x20 PNG (IHDR header) + WOFF2/TTF font bytes + SVG.
-    let png_bytes: Vec<u8> = vec![
-        0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, b'I', b'H', b'D', b'R', 0x00, 0x00,
-        0x00, 40, 0x00, 0x00, 0x00, 20, 0x08, 0x02, 0x00, 0x00, 0x00,
-    ];
+    // A real raster large enough to ship a responsive candidate.
+    let pixels = image::RgbImage::from_fn(800, 400, |x, y| image::Rgb([x as u8, y as u8, (x ^ y) as u8]));
+    let mut png_bytes = std::io::Cursor::new(Vec::new());
+    pixels.write_to(&mut png_bytes, image::ImageFormat::Png).unwrap();
+    let png_bytes = png_bytes.into_inner();
     let woff2_bytes: Vec<u8> = vec![b'w', b'O', b'F', b'2', 0x00, 0xff, 0x01, 0x02];
     let ttf_bytes: Vec<u8> = vec![0x00, 0x01, 0x00, 0x00, 0xaa, 0xbb];
     std::fs::write(project.join("sp/app/hero.png"), &png_bytes).unwrap();
@@ -4717,18 +4717,19 @@ fn modern_asset_pipeline_works_end_to_end_on_wordpress() {
     );
     assert_eq!(img_preload["status"], 200);
     // <Image priority>, <Image lazy>, plain <img> auto-dimensions, ?inline data URI, and client component asset!
+    assert_eq!(seen["forcedExternal"], 1, "the site can opt out of CSS inlining");
     let imgs = &seen["imgs"];
-    assert_eq!(imgs["priority-img"]["width"], "40");
-    assert_eq!(imgs["priority-img"]["height"], "20");
+    assert_eq!(imgs["priority-img"]["width"], "800");
+    assert_eq!(imgs["priority-img"]["height"], "400");
     assert_eq!(imgs["priority-img"]["loading"], "eager");
     assert_eq!(imgs["priority-img"]["decoding"], "async");
     assert_eq!(imgs["priority-img"]["fetchpriority"], "high");
     assert_eq!(imgs["priority-img"]["status"], 200);
-    assert_eq!(imgs["lazy-img"]["width"], "40");
-    assert_eq!(imgs["lazy-img"]["height"], "20");
+    assert_eq!(imgs["lazy-img"]["width"], "800");
+    assert_eq!(imgs["lazy-img"]["height"], "400");
     assert_eq!(imgs["lazy-img"]["loading"], "lazy");
-    assert_eq!(imgs["plain-img"]["width"], "40");
-    assert_eq!(imgs["plain-img"]["height"], "20");
+    assert_eq!(imgs["plain-img"]["width"], "800");
+    assert_eq!(imgs["plain-img"]["height"], "400");
     assert!(
         imgs["inline-img"]["src"]
             .as_str()
@@ -4738,6 +4739,21 @@ fn modern_asset_pipeline_works_end_to_end_on_wordpress() {
     assert_eq!(imgs["client-img"]["width"], "16");
     assert_eq!(imgs["client-img"]["height"], "16");
     assert_eq!(imgs["client-img"]["status"], 200);
+    let srcset = imgs["priority-img"]["srcset"].as_str().unwrap();
+    assert!(
+        srcset.contains(".webp 480w, ") && srcset.ends_with(".png 800w"),
+        "{srcset}"
+    );
+    assert_eq!(seen["variantStatus"], 200);
+    assert_eq!(
+        seen["preloads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["as"] == "image")
+            .unwrap()["srcset"],
+        srcset
+    );
     // ?raw and ?url on CSS (without auto-enqueuing standalone.css).
     assert_eq!(seen["raw"], "hello raw text");
     assert_eq!(seen["cssUrlStatus"], 200);

@@ -26,6 +26,12 @@ your layout supplies those elements.
 
 Use `<Link>` (Interactivity Router navigation), `<Content>` (block content via `the_content`), `<Html>` (sanitized HTML), `<Comments>`, `<Pagination>`, `<Search>`, `<SearchResults>`, `<LoginForm>`, `<TemplatePart>`, `<Live id="...">`, and `useFormState(action)` for `<form action={myAction}>` submissions that work without JavaScript.
 
+### Responsive imported images
+
+Import a local JPEG, PNG, or WebP and pass its URL to `<Image>` or `<img>`. When packaging the plugin, SpacePress can produce smaller WebP files at widths of 480, 960, and 1600 pixels. The generated `srcset` includes only widths below the original that save bytes. Set `sizes` to match your layout. A priority image's preload uses the same candidates as the image. An explicit `srcSet` takes precedence.
+
+The original file is always available. Animated images, tagged color profiles, rotated images and inputs over 24 megapixels use the original. WordPress media attachments keep the sizes produced by the media library.
+
 ### Forms that post to an action
 
 A `<form action={contact}>` in a page or server component posts to the action.

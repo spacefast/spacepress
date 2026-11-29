@@ -18,6 +18,7 @@ repository = "https://github.com/spacefast/spacepress"
 crate-type = ["rlib", "cdylib"]
 
 [dependencies]
+image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 imagesize = "0.15.0"
 indexmap = "2.14.2"
 oxc-css-parser = "0.0.22"

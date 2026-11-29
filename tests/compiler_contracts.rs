@@ -1951,6 +1951,55 @@ export function edit(value) {
         ),
         (
             r#"
+class Keep {}
+class Replace { constructor(value) { value.count = 'changed'; } }
+export function edit(value) {
+    const holder = {Ctor: Keep, nested: {Ctor: Keep}};
+    const spread = {...holder};
+    const {...rest} = holder;
+    let assigned;
+    ({...assigned} = holder);
+    spread.Ctor = Replace;
+    rest.Ctor = Replace;
+    assigned.Ctor = Replace;
+    const Make = holder.Ctor;
+    new Make(value);
+}
+"#,
+            false,
+        ),
+        (
+            r#"
+class Keep {}
+class Replace { constructor(value) { value.count = 'changed'; } }
+export function edit(value) {
+    const holder = {nested: {Ctor: Keep}};
+    const spread = {...holder};
+    spread.nested.Ctor = Replace;
+    const Make = holder.nested.Ctor;
+    new Make(value);
+}
+"#,
+            true,
+        ),
+        (
+            r#"
+class Holder {}
+class Keep {}
+class Replace { constructor(value) { value.count = 'changed'; } }
+export function edit(value) {
+    const left = new Holder();
+    const right = new Holder();
+    left.Ctor = Keep;
+    right.Ctor = Replace;
+    const Make = left.Ctor;
+    new Make(value);
+}
+"#,
+            false,
+        ),
+        (
+            r#"
 const saved = {};
 class Base { selected = saved; }
 class Child extends Base {}

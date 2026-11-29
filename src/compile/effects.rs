@@ -725,6 +725,12 @@ enum ClassOrigin {
     Instance(Span),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClassCopyKind {
+    Shallow,
+    PrototypeMethods,
+}
+
 impl ClassOrigin {
     fn project(self, path: &[Step], bases: &IndexMap<Span, Span>) -> Option<Self> {
         path.iter().try_fold(self, |origin, step| match (origin, step) {
@@ -770,6 +776,7 @@ struct Graph {
     slice_methods: Places,
     borrowed_slices: Vec<(Place, Place, Place, Span)>,
     copies: IndexSet<(Place, Place, Span)>,
+    class_copy_kinds: IndexMap<(Place, Place, Span), ClassCopyKind>,
     captured_data: IndexMap<(u8, usize), Place>,
     external: IndexSet<Span>,
     escaped: Places,
@@ -957,12 +964,13 @@ impl Graph {
     fn assign_pattern(
         &mut self,
         pattern: &AssignPat,
-        src: Option<Place>,
+        source: (Option<Place>, bool),
         names: &mut Names,
         env: &Rc<Scope>,
         owner: Span,
         event: Span,
     ) {
+        let (src, shallow) = source;
         match pattern {
             AssignPat::Target(target) => {
                 if let Some(p) = self.expr(target, names, env, owner) {
@@ -977,12 +985,16 @@ impl Graph {
                         self.record(EffectSet::Events, event, dynamic.clone());
                         self.record(EffectSet::FunctionNumeric, owner, dynamic);
                     }
-                    self.copy(src, Some(p), owner);
+                    if shallow {
+                        self.copy_members(src, Some(p), owner, ClassCopyKind::Shallow);
+                    } else {
+                        self.copy(src, Some(p), owner);
+                    }
                 }
             }
             AssignPat::Default(inner, default) => {
                 let d = self.expr(default, names, env, owner);
-                self.assign_pattern(inner, src, names, env, owner, event);
+                self.assign_pattern(inner, (src, shallow), names, env, owner, event);
                 if let Some(d) = d {
                     for target in inner.targets() {
                         if let Some(p) = self.expr(target, names, env, owner) {
@@ -1006,18 +1018,19 @@ impl Graph {
                         }
                     };
                     let part = step.and_then(|step| src.as_ref().map(|s| s.at(step)));
-                    self.assign_pattern(p, part, names, env, owner, event);
+                    self.assign_pattern(p, (part, false), names, env, owner, event);
                 }
                 if let Some(r) = rest {
-                    self.assign_pattern(r, src.clone(), names, env, owner, event);
+                    self.assign_pattern(r, (src, true), names, env, owner, event);
                 }
             }
             AssignPat::Arr { elems, rest, .. } => {
                 for p in elems.iter().flatten() {
-                    self.assign_pattern(p, src.as_ref().map(|s| s.at(Step::Index)), names, env, owner, event);
+                    let part = src.as_ref().map(|s| s.at(Step::Index));
+                    self.assign_pattern(p, (part, false), names, env, owner, event);
                 }
                 if let Some(r) = rest {
-                    self.assign_pattern(r, src.clone(), names, env, owner, event);
+                    self.assign_pattern(r, (src, true), names, env, owner, event);
                 }
             }
         }
@@ -1032,7 +1045,7 @@ impl Graph {
                     self.bind_value(p, src.as_ref().map(|p| p.at(Step::Field(key.clone()))), owner);
                 }
                 if let Some((_, span)) = rest {
-                    self.copy(src, Some(Place::new(*span)), owner);
+                    self.copy_members(src, Some(Place::new(*span)), owner, ClassCopyKind::Shallow);
                 }
             }
             Pat::Arr { elems, rest, .. } => {
@@ -1040,7 +1053,7 @@ impl Graph {
                     self.bind_value(p, src.as_ref().map(|p| p.at(Step::Index)), owner);
                 }
                 if let Some((_, span)) = rest {
-                    self.copy(src, Some(Place::new(*span)), owner);
+                    self.copy_members(src, Some(Place::new(*span)), owner, ClassCopyKind::Shallow);
                 }
             }
         }
@@ -1079,6 +1092,13 @@ impl Graph {
                 self.escaped.insert(src.clone());
             }
             self.copies.insert((src, dest, owner));
+        }
+    }
+
+    fn copy_members(&mut self, src: Option<Place>, dest: Option<Place>, owner: Span, kind: ClassCopyKind) {
+        if let (Some(src), Some(dest)) = (src, dest) {
+            self.class_copy_kinds.insert((src.clone(), dest.clone(), owner), kind);
+            self.copy(Some(src), Some(dest), owner);
         }
     }
 
@@ -1415,7 +1435,7 @@ impl Graph {
             // A destructuring assignment writes each leaf target from part of the value.
             ExprKind::AssignPattern(pattern, value) => {
                 let src = self.expr(value, names, env, owner);
-                self.assign_pattern(pattern, src.clone(), names, env, owner, e.span);
+                self.assign_pattern(pattern, (src.clone(), false), names, env, owner, e.span);
                 self.history.entry(owner).or_default().insert(e.span);
                 return src;
             }
@@ -1797,7 +1817,7 @@ impl Graph {
                         }
                         Prop::Spread(e) => {
                             let src = self.expr(e, names, env, owner);
-                            self.copy(src, Some(value.clone()), owner);
+                            self.copy_members(src, Some(value.clone()), owner, ClassCopyKind::Shallow);
                         }
                         Prop::NullPrototype => {}
                     }
@@ -2215,23 +2235,29 @@ impl Graph {
             return;
         }
         let mut copied = Vec::new();
-        for (src, dest, owner) in &self.copies {
+        for edge @ (src, dest, owner) in &self.copies {
             if !self.reachable.contains(owner) {
+                continue;
+            }
+            let copy_kind = self.class_copy_kinds.get(edge).copied();
+            if copy_kind == Some(ClassCopyKind::PrototypeMethods) {
                 continue;
             }
             let inherits = src.path.is_empty()
                 && dest.path.is_empty()
                 && self.class_bases.get(&dest.binding) == Some(&src.binding);
+            let shallow = copy_kind == Some(ClassCopyKind::Shallow);
             for (path, origin) in self.class_origins.get(&src.binding).into_iter().flatten() {
                 if let Some(suffix) = projected_suffix(path, &src.path) {
                     // Inheritance copies members, with each subclass retaining its own identity.
-                    if suffix.is_empty() && inherits {
+                    if suffix.is_empty() && (inherits || shallow) {
                         continue;
                     }
                     let mut target = dest.clone();
                     target.path.extend_from_slice(suffix);
                     copied.push((bounded(target, self.max_depth), *origin));
-                } else if let Some(suffix) = projected_suffix(&src.path, path)
+                } else if !shallow
+                    && let Some(suffix) = projected_suffix(&src.path, path)
                     && let Some(origin) = origin.project(suffix, &self.class_bases)
                 {
                     copied.push((dest.clone(), origin));
@@ -2240,11 +2266,12 @@ impl Graph {
             if inherits {
                 continue;
             }
-            // An alias can change the shared object's properties. Replacing the alias's
-            // binding itself does not replace the source, so only descendants flow back.
+            // A shared object sees writes to its properties through an alias. A shallow copy
+            // shares its nested objects, while its own properties are independent.
+            let shared_depth = if shallow { 2 } else { 1 };
             for (path, origin) in self.class_origins.get(&dest.binding).into_iter().flatten() {
                 if let Some(suffix) = projected_suffix(path, &dest.path)
-                    && !suffix.is_empty()
+                    && suffix.len() >= shared_depth
                 {
                     let mut target = src.clone();
                     target.path.extend_from_slice(suffix);
@@ -2276,7 +2303,7 @@ impl Graph {
                 .or_default()
                 .insert((receiver.path.clone(), ClassOrigin::Instance(class)));
             let methods = Place::new(class).at(Step::Field(":prototype".into()));
-            self.copy(Some(methods), Some(receiver), owner);
+            self.copy_members(Some(methods), Some(receiver), owner, ClassCopyKind::PrototypeMethods);
         }
     }
 

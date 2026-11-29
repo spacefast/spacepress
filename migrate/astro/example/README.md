@@ -9,6 +9,8 @@ Run `spacepress-migrate --from astro app ./before --out ./candidate --dry-run` t
 
 Request middleware, build-time data or dependencies, document shells, styles, scripts and hydration directives need separate handling. The JSON report gives the reason a route needs review. The source project stays available for the manual port. The generated URLs follow the page paths. Review project settings and middleware for base paths, redirects and changes made by integrations.
 
+For a site that already builds to static HTML, the [static build importer](../../docs/astro-dist.md) preserves the built documents, scripts, styles and assets at their published URLs.
+
 This example uses an `image()` field in its original schema. The importer reports that field and asks for a schema it can translate. The checked-in `after/` shows the completed port.
 
 ## What the worked port converted

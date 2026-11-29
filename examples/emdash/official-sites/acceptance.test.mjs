@@ -189,9 +189,9 @@ test('pinned official Astro blank, starter and blog run against compiled native 
     await page.evaluate(() => scrollTo(0, 0));
     await page.screenshot({path:join(evidence,`${mode}-desktop.png`),fullPage:true});
     await page.goto(`${frontend}/`);
-    const liveInput=page.locator('spacepress-live-search input').first();
+    const liveInput=page.locator('emdash-live-search input').first();
     await liveInput.fill(title);
-    const liveLink=page.locator('spacepress-live-search [data-results] a').filter({hasText:title}).first();
+    const liveLink=page.locator('emdash-live-search .emdash-live-search-results-list a').filter({hasText:title}).first();
     await expect(liveLink).toBeVisible();
     await liveLink.click();
     await expect(page.locator('h1')).toHaveText(title);

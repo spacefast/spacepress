@@ -1,22 +1,16 @@
 ---
-interface Props {
-  image: { src: string; alt?: string; srcset?: string; width?: number; height?: number } | null;
-  class?: string;
-  loading?: 'eager' | 'lazy';
-  sizes?: string;
-  priority?: boolean;
-  [key: string]: unknown;
+import { resolveMedia } from './client.js';
+import type { HTMLAttributes } from 'astro/types';
+type Media = { id?: string; src?: string; alt?: string; srcset?: string; width?: number; height?: number; darkVariant?: Media | string };
+interface Props extends Omit<HTMLAttributes<'img'>, 'src' | 'width' | 'height'> {
+  image?: Media | string | null; darkVariant?: Media | string | null; width?: number; height?: number;
+  priority?: boolean; quality?: string | number; placeholder?: boolean;
 }
-const { image, class: className, loading, priority, sizes } = Astro.props;
+const { image, darkVariant, alt, width, height, class: className, loading, priority, sizes, quality, placeholder, ...attrs } = Astro.props;
+const [source, dark] = await Promise.all([resolveMedia(image), resolveMedia(darkVariant ?? (typeof image === 'object' ? image?.darkVariant : undefined))]);
 ---
-{image && <div class={className}><img
-  src={image.src}
-  srcset={image.srcset}
-  sizes={sizes}
-  width={image.width}
-  height={image.height}
-  alt={image.alt ?? ''}
-  decoding="async"
-  loading={priority ? 'eager' : (loading ?? 'lazy')}
-  fetchpriority={priority ? 'high' : undefined}
-/></div>}
+{source && <div class={className}><picture>
+  {dark && <source media="(prefers-color-scheme: dark)" srcset={dark.srcset ?? dark.src} sizes={sizes} width={dark.width} height={dark.height} />}
+  <img src={source.src} srcset={source.srcset} sizes={sizes} width={width ?? source.width} height={height ?? source.height}
+    alt={alt ?? source.alt ?? ''} decoding="async" loading={priority ? 'eager' : (loading ?? 'lazy')} fetchpriority={priority ? 'high' : undefined} {...attrs} />
+</picture></div>}

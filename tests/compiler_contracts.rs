@@ -5210,7 +5210,10 @@ import * as direct from './sp/api.mjs';
 import { api, count, values } from './sp/barrel.ts';
 import { probeValues } from './sp/namespace-probe.mjs';
 const shared = direct === api;
-export const probe = mutation({}, () => [shared, api.default, api.double(count), probeValues(values)]);
+const descriptor = Object.getOwnPropertyDescriptor(values, 'count');
+if (descriptor.configurable) delete values.count;
+const attributes = [descriptor.value, descriptor.writable, descriptor.enumerable, descriptor.configurable];
+export const probe = mutation({}, () => [shared, api.default, api.double(count), probeValues(values), attributes]);
 export default defineConfig({ name: 'namespace-reexport' });
 "#;
     std::fs::write(tmp.path().join("spacepress.config.ts"), config).unwrap();
@@ -5228,7 +5231,10 @@ echo \SpacePress\Js::jsonStringify($fn(new \SpacePress\JsObject(), new \SpacePre
             &content.join("plugins/spacepress-app-namespace-reexport/sp/app"),
         ],
     );
-    assert_eq!(actual, json!([true, "api", 42, [21, "TypeError"]]));
+    assert_eq!(
+        actual,
+        json!([true, "api", 42, [21, "TypeError"], [21, true, true, false]])
+    );
 
     std::fs::write(
         tmp.path().join("spacepress.config.ts"),

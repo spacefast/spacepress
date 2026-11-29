@@ -3902,7 +3902,7 @@ impl<'p> Evaluator<'p> {
             }
             ("Object", "getOwnPropertyDescriptor") => {
                 crate::builtins::check(g, m, args.len(), crate::builtins::Phase::Evaluator, span).map_err(Ctl::Err)?;
-                return own_property_descriptor(&args, span);
+                return own_property_descriptor(self, &args, span);
             }
             ("Object", "create") => {
                 crate::builtins::check(g, m, args.len(), crate::builtins::Phase::Evaluator, span).map_err(Ctl::Err)?;
@@ -6066,7 +6066,7 @@ fn own_property(value: &Value, key: &str, span: Span) -> R<Option<(Value, Attrs)
 }
 
 /// `Object.getOwnPropertyDescriptor(value, key)`: a fresh descriptor object, or `undefined`.
-fn own_property_descriptor(args: &[Value], span: Span) -> R<Value> {
+fn own_property_descriptor(ev: &Evaluator<'_>, args: &[Value], span: Span) -> R<Value> {
     let target = args.first().cloned().unwrap_or(Value::Undef);
     let key = args.get(1).cloned().unwrap_or(Value::Undef);
     if let Value::Symbol(_) = key {
@@ -6098,7 +6098,10 @@ fn own_property_descriptor(args: &[Value], span: Span) -> R<Value> {
         }
     }
     map.insert("enumerable".to_string(), Value::Bool(attrs.enumerable));
-    map.insert("configurable".to_string(), Value::Bool(attrs.configurable));
+    map.insert(
+        "configurable".to_string(),
+        Value::Bool(attrs.configurable && !ev.is_module_namespace(&target)),
+    );
     Ok(Value::object(map))
 }
 

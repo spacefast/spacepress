@@ -122,6 +122,20 @@ class Syntax extends SyntaxError {}
 class NamedMethod extends NotFound {
   static name() { return "name method"; }
 }
+class NamedBase { static name = "base"; }
+class NamedChild extends NamedBase {}
+class NamedOverride extends NamedBase { static name = "override"; }
+
+function constructorNames() {
+  let readOnly = "";
+  try { NamedChild.name = "ignored"; } catch (error) { readOnly = error.name; }
+  const before = NamedChild.name;
+  const deleted = delete NamedChild.name;
+  const inherited = NamedChild.name;
+  NamedChild.name = "own";
+  const deletedOverride = delete NamedOverride.name;
+  return [readOnly, before, deleted, inherited, NamedChild.name, NamedBase.name, deletedOverride, NamedOverride.name];
+}
 
 function makeError(ErrorClass, ...args) {
   return new ErrorClass(...args);
@@ -157,6 +171,6 @@ export function untypedErrors() {
   return {
     results, plain: [String(plain), plain.message, plain.name, Object.hasOwn(plain, "message"), Object.keys(plain).length],
     caused: [caused.cause, caused.permanent, Object.hasOwn(caused, "cause"), Object.keys(caused).length],
-    text: String(new NotFound("t")), methodName: NamedMethod.name(), json, invalidConstructor,
+    text: String(new NotFound("t")), methodName: NamedMethod.name(), names: constructorNames(), json, invalidConstructor,
   };
 }

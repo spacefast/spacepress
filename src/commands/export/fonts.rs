@@ -24,8 +24,10 @@ struct Link {
 #[derive(Default)]
 struct Document {
     inline: Vec<Range<usize>>,
-    sheets: Vec<Link>,
-    preloads: Vec<Link>,
+    sheets: BTreeMap<Url, Vec<Range<usize>>>,
+    sheet_preloads: BTreeMap<Url, Vec<Range<usize>>>,
+    font_preloads: Vec<Link>,
+    integrity: BTreeSet<Url>,
 }
 
 fn attr<'a>(tag: &'a StartTag<usize>, name: &[u8]) -> Option<&'a str> {
@@ -59,11 +61,17 @@ fn inspect(html: &str, page: &Url, characters: &mut IntSet<u32>) -> Option<Docum
                     let Some(url) = attr(&tag, b"href").and_then(|s| page.join(s).ok()) else {
                         continue;
                     };
-                    if href.is_empty() || url.origin() != page.origin() || attr(&tag, b"integrity").is_some() {
+                    if href.is_empty() || url.origin() != page.origin() {
+                        continue;
+                    }
+                    if attr(&tag, b"integrity").is_some() {
+                        doc.integrity.insert(url);
                         continue;
                     }
                     let rel = attr(&tag, b"rel").unwrap_or("");
-                    if rel.eq_ignore_ascii_case("stylesheet") {
+                    let preload = rel.eq_ignore_ascii_case("preload");
+                    let kind = attr(&tag, b"as").unwrap_or("");
+                    if rel.eq_ignore_ascii_case("stylesheet") || (preload && kind.eq_ignore_ascii_case("style")) {
                         // html5gum includes the byte after an unquoted value in the attribute span.
                         let raw = html.get(href.span.start..href.span.end)?;
                         let end = if raw.ends_with('>') || raw.ends_with(char::is_whitespace) {
@@ -71,14 +79,14 @@ fn inspect(html: &str, page: &Url, characters: &mut IntSet<u32>) -> Option<Docum
                         } else {
                             href.span.end
                         };
-                        doc.sheets.push(Link {
-                            url,
-                            range: href.span.start..end,
-                        });
-                    } else if rel.eq_ignore_ascii_case("preload")
-                        && attr(&tag, b"as").is_some_and(|v| v.eq_ignore_ascii_case("font"))
-                    {
-                        doc.preloads.push(Link {
+                        let links = if preload {
+                            &mut doc.sheet_preloads
+                        } else {
+                            &mut doc.sheets
+                        };
+                        links.entry(url).or_default().push(href.span.start..end);
+                    } else if preload && kind.eq_ignore_ascii_case("font") {
+                        doc.font_preloads.push(Link {
                             url,
                             range: tag.span.start..tag.span.end,
                         });
@@ -130,6 +138,7 @@ struct Export<'a> {
     fonts: BTreeMap<PathBuf, Option<Subset>>,
     sheets: BTreeMap<Url, (Option<String>, BTreeSet<String>)>,
     emitted: BTreeSet<PathBuf>,
+    integrity: BTreeSet<Url>,
 }
 
 pub(super) fn optimize(
@@ -146,20 +155,23 @@ pub(super) fn optimize(
         fonts: BTreeMap::new(),
         sheets: BTreeMap::new(),
         emitted: BTreeSet::new(),
+        integrity: BTreeSet::new(),
     };
     let mut pages = Vec::new();
     for (url, path) in documents {
         let path = root.join(path);
         let html = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let page = Url::parse(&format!("https://export.invalid{base}{url}")).map_err(|e| e.to_string())?;
-        if let Some(doc) = inspect(&html, &page, &mut export.characters)
-            && !(doc.inline.is_empty() && doc.sheets.is_empty())
-        {
+        let Some(mut doc) = inspect(&html, &page, &mut export.characters) else {
+            continue;
+        };
+        export.integrity.append(&mut doc.integrity);
+        if !doc.inline.is_empty() || !doc.sheets.is_empty() {
             pages.push((path, page, doc));
         }
     }
     // Retain only offsets in the first pass so an export never holds a second full copy of the site.
-    for (path, page, doc) in pages {
+    for (path, page, mut doc) in pages {
         let html = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let mut edits = Vec::new();
         let mut originals = BTreeSet::new();
@@ -170,16 +182,21 @@ pub(super) fn optimize(
                 edits.push((range.start, range.end, sheet.css));
             }
         }
-        for link in doc.sheets {
-            let (replacement, fonts) = export.linked_sheet(&link.url)?;
+        for (sheet, mut links) in doc.sheets {
+            let (replacement, fonts) = export.linked_sheet(&sheet)?;
             if let Some(url) = replacement {
                 // Every other attribute, including media and nonce, stays on the original tag.
                 let escaped = url.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;");
-                edits.push((link.range.start, link.range.end, format!("href=\"{escaped}\"")));
+                if let Some(preloads) = doc.sheet_preloads.remove(&sheet) {
+                    links.extend(preloads);
+                }
+                for range in links {
+                    edits.push((range.start, range.end, format!("href=\"{escaped}\"")));
+                }
                 originals.extend(fonts);
             }
         }
-        for preload in doc.preloads {
+        for preload in doc.font_preloads {
             if originals.contains(preload.url.path()) {
                 edits.push((preload.range.start, preload.range.end, String::new()));
             }
@@ -195,6 +212,9 @@ pub(super) fn optimize(
 impl Export<'_> {
     // Read only a file the exporter already copied for this site.
     fn source(&self, url: &Url) -> Option<PathBuf> {
+        if self.integrity.contains(url) {
+            return None;
+        }
         let rel = url.path().strip_prefix(self.base)?.strip_prefix('/')?;
         let path = self.root.join(asset_file(rel).ok()?);
         self.assets.contains(&path).then_some(path)
@@ -384,6 +404,34 @@ fn font_source<'a>(block: &'a ast::SimpleBlock<'a>) -> Option<(&'a ast::Declarat
     src
 }
 
+// The WOFF decoder allocates and copies each table according to its directory entry.
+// Check both the stored ranges and the padded SFNT output size before decoding.
+fn validate_woff1_tables(bytes: &[u8], count: usize, declared_size: usize) -> Option<()> {
+    let directory_end = 44 + 20 * count;
+    let mut output_size = 12 + 16 * count;
+    let mut ranges = Vec::with_capacity(count);
+    for entry in bytes.get(44..directory_end)?.chunks_exact(20) {
+        let offset = word(&entry[4..8]);
+        let stored = word(&entry[8..12]);
+        let original = word(&entry[12..16]);
+        let end = offset.checked_add(stored)?;
+        if stored > original || offset < directory_end || !offset.is_multiple_of(4) || end > bytes.len() {
+            return None;
+        }
+        output_size = output_size.checked_add(original.checked_next_multiple_of(4)?)?;
+        if output_size > declared_size {
+            return None;
+        }
+        ranges.push((offset, end));
+    }
+    ranges.sort_unstable();
+    (output_size == declared_size && ranges.windows(2).all(|pair| pair[0].1 <= pair[1].0)).then_some(())
+}
+
+fn word(field: &[u8]) -> usize {
+    u32::from_be_bytes(field.try_into().expect("four-byte WOFF field")) as usize
+}
+
 fn subset_font(bytes: &[u8], characters: &IntSet<u32>) -> Option<(Vec<u8>, String)> {
     let decoded;
     let data = match bytes.get(..4)? {
@@ -393,17 +441,13 @@ fn subset_font(bytes: &[u8], characters: &IntSet<u32>) -> Option<(Vec<u8>, Strin
             if bytes.get(offset..offset + 20)?.iter().any(|b| *b != 0) {
                 return None;
             }
+            let count = usize::from(u16::from_be_bytes(bytes.get(12..14)?.try_into().ok()?));
+            let declared_size = word(bytes.get(16..20)?);
+            if !(1..=4095).contains(&count) || declared_size > 32 * 1024 * 1024 {
+                return None;
+            }
             if magic == b"wOFF" {
-                // A WOFF directory declares the uncompressed size of each table independently.
-                let count = u16::from_be_bytes(bytes.get(12..14)?.try_into().ok()?) as usize;
-                let directory = bytes.get(44..44 + 20 * count)?;
-                let size: u64 = directory
-                    .chunks_exact(20)
-                    .map(|t| u64::from(u32::from_be_bytes(t[12..16].try_into().expect("table length"))))
-                    .sum();
-                if size > 32 * 1024 * 1024 {
-                    return None;
-                }
+                validate_woff1_tables(bytes, count, declared_size)?;
             }
             decoded = if magic == b"wOF2" {
                 wuff::decompress_woff2(bytes).ok()?
@@ -476,7 +520,7 @@ mod tests {
         let out = tempfile::tempdir().unwrap();
         let root = out.path();
         let css = r#"@media screen{@font-face{font-family:Example;src:url(font.ttf) format("truetype");font-weight:400}}.x{background:url(pic.png)}"#;
-        let html = r#"<link rel=stylesheet href="/docs/assets/styles.css?ver=1" media="screen"><link rel="preload" as="font" href="/docs/assets/font.ttf"><style>@font-face{font-family:Inline;src:url('/docs/assets/font.ttf')}</style><p>A&#66;</p><script>let word='水'</script>"#;
+        let html = r#"<link rel=preload as=style crossorigin href="/docs/assets/styles.css?ver=1"><link rel=stylesheet href="/docs/assets/styles.css?ver=1" media="screen"><link rel="preload" as="font" href="/docs/assets/font.ttf"><style>@font-face{font-family:Inline;src:url('/docs/assets/font.ttf')}</style><p>A&#66;</p><script>let word='水'</script>"#;
         let font = root.join("assets/font.ttf");
         let sheet = root.join("assets/styles.css");
         write(&font, font_test_data::AHEM).unwrap();
@@ -491,7 +535,7 @@ mod tests {
         .unwrap();
         assert_eq!(count, 2);
         let html = std::fs::read_to_string(root.join("index.html")).unwrap();
-        assert!(!html.contains("preload"), "{html}");
+        assert!(!html.contains(r#"as="font""#), "{html}");
         assert!(html.contains(r#" media="screen">"#), "{html}");
         let parsed = inspect(
             &html,
@@ -499,14 +543,9 @@ mod tests {
             &mut IntSet::empty(),
         )
         .unwrap();
-        let href = parsed
-            .sheets
-            .first()
-            .unwrap()
-            .url
-            .path()
-            .strip_prefix("/docs/")
-            .unwrap();
+        let stylesheet = parsed.sheets.keys().next().unwrap();
+        assert!(parsed.sheet_preloads.contains_key(stylesheet), "{html}");
+        let href = stylesheet.path().strip_prefix("/docs/").unwrap();
         let optimized = std::fs::read_to_string(root.join(href)).unwrap();
         assert!(optimized.starts_with(&css[..css.find("}}").unwrap() + 1]));
         assert!(
@@ -529,6 +568,40 @@ mod tests {
         let cmap = face.charmap();
         assert!(cmap.map('A').is_some() && cmap.map('B').is_some());
         assert!(cmap.map('水').is_none());
+        assert!(
+            FontRef::new(font_test_data::AHEM)
+                .unwrap()
+                .charmap()
+                .map('水')
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn shared_stylesheet_with_integrity_keeps_its_original_bytes_and_links() {
+        let out = tempfile::tempdir().unwrap();
+        let root = out.path();
+        let sheet = root.join("style.css");
+        let font = root.join("font.ttf");
+        let first = r#"<link rel="stylesheet" href="/style.css"><p>A</p>"#;
+        let second = r#"<link rel="stylesheet" href="/style.css" integrity="sha384-fixture"><p>B</p>"#;
+        write(&font, font_test_data::AHEM).unwrap();
+        write(&sheet, b"@font-face{font-family:App;src:url(font.ttf)}").unwrap();
+        write(&root.join("index.html"), first.as_bytes()).unwrap();
+        write(&root.join("about.html"), second.as_bytes()).unwrap();
+        let count = optimize(
+            root,
+            "",
+            &BTreeSet::from([sheet, font]),
+            &[
+                ("/".into(), "index.html".into()),
+                ("/about".into(), "about.html".into()),
+            ],
+        )
+        .unwrap();
+        assert_eq!(count, 0);
+        assert_eq!(std::fs::read_to_string(root.join("index.html")).unwrap(), first);
+        assert_eq!(std::fs::read_to_string(root.join("about.html")).unwrap(), second);
     }
 
     #[test]

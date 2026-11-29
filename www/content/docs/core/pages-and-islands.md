@@ -291,9 +291,9 @@ changed island shows up as a lock change to review, and
 
 Set `output: "static"` in `defineConfig()` and export `staticParams()` on dynamic routes, then run `spacepress export` to emit a standalone static site to `sp/dist/static/`.
 
-If your self-hosted fonts allow subsetting, run `spacepress export --subset-fonts`. SpacePress reads the text WordPress rendered across the exported routes, including translated content and form labels. It emits a content-hashed WOFF2 face for those characters when that face is smaller. The browser can still fetch the original font for content added by a client component.
+If your self-hosted fonts allow subsetting, run `spacepress export --subset-fonts`. SpacePress reads the text WordPress rendered across the exported routes, including translated content and form labels. It emits a content-hashed WOFF2 face for those characters when that face is smaller. The browser can still fetch the original font for content added by a client component. When that content mixes characters from both faces, kerning and ligatures can differ at the boundary. Leave subsetting off for editable text that needs identical shaping after every change.
 
-The exporter handles inline styles and directly linked stylesheets with a single local `url()` source per face. It preserves the face’s weight, style, and OpenType layout features. Fonts with restricted embedding rights and faces with an authored `unicode-range`, `local()`, multiple sources, or a remote URL keep their original CSS. Font processing runs inside the CLI.
+The exporter handles inline styles and directly linked stylesheets with a single local `url()` source per face. It preserves the face’s weight, style, and OpenType layout features. Fonts with restricted embedding rights and faces with an authored `unicode-range`, `local()`, multiple sources, or a remote URL keep their original CSS. Pages with a Content Security Policy and resources with integrity metadata keep their original references. Font processing runs inside the CLI.
 
 ## Page caching on WordPress
 

@@ -308,9 +308,14 @@ impl Drop for Local {
 /// A response: status, lowercase header names to values, and the body.
 type Fetched = (u16, BTreeMap<String, String>, Vec<u8>);
 
+fn has_style_policy(headers: &BTreeMap<String, String>) -> bool {
+    headers.contains_key("content-security-policy") || headers.contains_key("content-security-policy-report-only")
+}
+
 struct Page {
     path: String,
     html: String,
+    has_style_policy: bool,
     markdown: Option<String>,
 }
 
@@ -445,6 +450,7 @@ impl<'a> Export<'a> {
             pages.push(Page {
                 path,
                 html: String::from_utf8_lossy(&body).into_owned(),
+                has_style_policy: has_style_policy(&headers),
                 markdown,
             });
         }
@@ -455,7 +461,7 @@ impl<'a> Export<'a> {
         let pages = self.pages()?;
         let exported: BTreeSet<String> = pages.iter().map(|p| p.path.clone()).collect();
         let nf = &self.listing["notFound"];
-        let (status, _, not_found) =
+        let (status, not_found_headers, not_found) =
             self.get(nf["path"].as_str().unwrap_or("/__sp-not-found"), nf["token"].as_str())?;
         if status != 404 {
             return Err(format!(
@@ -554,9 +560,12 @@ impl<'a> Export<'a> {
         if self.flags.subset_fonts {
             let mut documents = pages
                 .iter()
+                .filter(|page| !page.has_style_policy)
                 .map(|page| Ok((page.path.clone(), file_of(&page.path, "html")?)))
                 .collect::<Result<Vec<_>, String>>()?;
-            documents.push(("/404".into(), "404.html".into()));
+            if !has_style_policy(&not_found_headers) {
+                documents.push(("/404".into(), "404.html".into()));
+            }
             files += fonts::optimize(stage.path(), &self.flags.base, &written, &documents)?;
         }
         // Redirects: a `_redirects` file, and a refresh page at each old URL for hosts without rules.

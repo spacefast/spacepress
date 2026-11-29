@@ -20,7 +20,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::rc::Rc;
 
-/// Hooks `"spacepress/client"` exports.
+/// Standard React hooks supported in `"use client"` components (imported from `"react"`).
+pub const REACT_HOOKS: &[&str] = &["useState", "useEffect", "useRef"];
+
+/// SpacePress-specific client hooks (imported from `"spacepress/react"` or `"@spacepress/client/react"`).
+pub const CLIENT_HOOKS: &[&str] = &[
+    "useMount",
+    "useEvent",
+    "sharedState",
+    "useLive",
+    "useMutation",
+    "uploadFile",
+];
+
+/// All hooks supported by the Interactivity API client component compiler.
 pub const HOOKS: &[&str] = &[
     "useState",
     "useEffect",
@@ -29,6 +42,7 @@ pub const HOOKS: &[&str] = &[
     "useRef",
     "sharedState",
     "useLive",
+    "useMutation",
     "uploadFile",
 ];
 
@@ -49,7 +63,11 @@ pub enum Binding {
     Ref,
     /// A server action the file imports (its registered name): called through `fetch`.
     ServerAction(String),
-    /// `uploadFile` imported from `"spacepress/client"`: uploads to a `files()` bucket via `@spacepress/client`.
+    /// Generated `api` object imported from `<dir>/_generated/api`.
+    GeneratedApi,
+    /// A `useMutation(api.actions.<name>)` handle: reactive `{ pending, error }` + `.mutate(...)` / `.reset()`.
+    Mutation(String),
+    /// `uploadFile` imported from `"spacepress/react"`: uploads to a `files()` bucket via `spacepress/client`.
     UploadFile,
     /// `sharedState` exported from this module: the namespace's global `state`.
     Shared,
@@ -78,7 +96,7 @@ pub struct Analysis {
     pub init: Vec<(String, Rc<Func>)>,
     /// `useEvent("resize", fn)` / `useEvent("keydown", fn, "document")`: (target, event, callback name).
     pub events: Vec<(String, String, String)>,
-    /// Server actions called from handlers.
+    /// Server actions called from handlers or `useMutation(...)`.
     pub server_actions: BTreeSet<String>,
     /// Private file buckets uploaded to via `uploadFile(bucket, file, opts?)`.
     pub file_uploads: BTreeSet<String>,
@@ -88,12 +106,19 @@ pub struct Analysis {
     pub shared: Vec<(String, Expr)>,
     /// The props the component destructures, in order.
     pub props: Vec<String>,
-    /// `const todos = useLive("todos", { where, limit })`: (field, kind, args, enabled). The field is
-    /// a context value `{ data, error, loading }` the server seeds and the browser keeps current.
+    /// `const todos = useLive(api.todos.list({ where, limit }))`: (field, kind, args, enabled).
+    /// The field is a context value `{ data, error, loading }` the server seeds and the browser keeps current.
     pub live: Vec<(String, String, Expr, Expr)>,
+    /// `const add = useMutation(api.actions.addNote)`: (field, action name).
+    /// The field is a reactive context object `{ pending, error }`.
+    pub mutations: Vec<(String, String)>,
     /// Each `useRef()` an element's `ref={name}` attached, with that attribute's place in the
     /// source (generator A records them; a conditional's element compiles twice).
     pub refs: BTreeMap<String, (u32, u32)>,
+    /// Names the module declares or imports at its top level. One that shares a browser global's
+    /// name (`const fetch = …`) is the module's, which the browser doesn't have, so it is refused
+    /// rather than read as the global.
+    pub module_names: BTreeSet<String>,
 }
 
 pub(crate) fn refuse(span: Span, message: impl Into<String>, help: impl Into<String>) -> Diag {
@@ -108,21 +133,42 @@ fn hook<'a>(callee: &Expr, hooks: &'a BTreeMap<String, &'static str>) -> Option<
     }
 }
 
-/// Local names bound to `"spacepress/client"` hooks in `module`, and server actions it imports.
-pub fn imports(module: &Module, client_module: &str) -> (BTreeMap<String, &'static str>, Vec<(String, String)>) {
+pub struct ClientImports {
+    pub hooks: BTreeMap<String, &'static str>,
+    pub api_locals: BTreeSet<String>,
+    pub others: Vec<(String, String)>,
+}
+
+/// Local names bound to `"react"` and `"spacepress/react"` hooks in `module`, generated `api`
+/// bindings from `<dir>/_generated/api`, and server actions it imports.
+pub fn imports(module: &Module, program: &crate::loader::Program) -> ClientImports {
     let mut hooks = BTreeMap::new();
+    let mut api_locals = BTreeSet::new();
     let mut others = Vec::new();
     for stmt in &module.body {
         if let Stmt::Import { source, specs, .. } = stmt {
+            let is_api = crate::loader::is_generated_api_import(&program.root, &program.layout, &module.path, source);
             for spec in specs {
                 if spec.type_only {
                     continue;
                 }
-                if source == client_module {
+                if source == crate::loader::REACT_MODULE {
                     if let ImportName::Named(n) = &spec.imported
-                        && let Some(h) = HOOKS.iter().find(|h| **h == n.as_str())
+                        && let Some(h) = REACT_HOOKS.iter().find(|h| **h == n.as_str())
                     {
                         hooks.insert(spec.local.clone(), *h);
+                    }
+                } else if crate::loader::is_client_react_module(source) {
+                    if let ImportName::Named(n) = &spec.imported
+                        && let Some(h) = CLIENT_HOOKS.iter().find(|h| **h == n.as_str())
+                    {
+                        hooks.insert(spec.local.clone(), *h);
+                    }
+                } else if is_api {
+                    if let ImportName::Named(n) = &spec.imported
+                        && n == "api"
+                    {
+                        api_locals.insert(spec.local.clone());
                     }
                 } else if let ImportName::Named(n) = &spec.imported {
                     others.push((spec.local.clone(), n.clone()));
@@ -130,7 +176,11 @@ pub fn imports(module: &Module, client_module: &str) -> (BTreeMap<String, &'stat
             }
         }
     }
-    (hooks, others)
+    ClientImports {
+        hooks,
+        api_locals,
+        others,
+    }
 }
 
 /// Analyses one client component: `f` is its function, `module` its module, `actions` the
@@ -140,16 +190,23 @@ pub fn analyse(
     namespace: String,
     f: &Func,
     module: &Module,
-    client_module: &str,
+    program: &crate::loader::Program,
     server_actions: &BTreeSet<String>,
     file_buckets: &BTreeSet<String>,
     assets: &[(String, &crate::assets::Asset)],
 ) -> Result<Analysis> {
-    let (hooks, imported) = imports(module, client_module);
+    let ClientImports {
+        hooks,
+        api_locals,
+        others: imported,
+    } = imports(module, program);
     let mut a = Analysis {
         namespace,
         ..Default::default()
     };
+    for api_local in api_locals {
+        a.bindings.insert(api_local, Binding::GeneratedApi);
+    }
     // Default imports of stylesheets and static assets, by local name.
     for (local, asset) in assets {
         match asset.kind {
@@ -205,6 +262,22 @@ pub fn analyse(
             a.bindings.insert(local, Binding::ServerAction(name));
         }
     }
+    for stmt in &module.body {
+        let stmt = match stmt {
+            Stmt::Exported(inner) => &**inner,
+            s => s,
+        };
+        match stmt {
+            Stmt::Decl { pat, .. } => {
+                let mut names = Vec::new();
+                pat.bindings(&mut names);
+                a.module_names.extend(names.into_iter().map(|(n, _)| n.to_string()));
+            }
+            Stmt::Func(func) => a.module_names.extend(func.name.clone()),
+            Stmt::Import { specs, .. } => a.module_names.extend(specs.iter().map(|s| s.local.clone())),
+            _ => {}
+        }
+    }
     // Module-level shared state.
     for stmt in &module.body {
         let Stmt::Exported(inner) = stmt else { continue };
@@ -227,8 +300,10 @@ pub fn analyse(
             a.bindings.insert(name.clone(), Binding::Shared);
         }
     }
-    // Props: one destructured object parameter.
-    match f.params.as_slice() {
+    // Props: one destructured object parameter. A component whose code reads `this` has the
+    // lowerer's hidden receiver first; the read itself is refused where it is compiled.
+    let params = if f.receives_this { &f.params[1..] } else { &f.params[..] };
+    match params {
         [] => {}
         [p] => match &p.pat {
             Pat::Obj { props, rest: None, .. } => {
@@ -359,33 +434,107 @@ pub fn analyse(
                                 return Err(refuse(
                                     *span,
                                     "`useLive` is assigned to a name",
-                                    "write `const todos = useLive(\"todos\", { where: { done: false } })`",
+                                    "write `const todos = useLive(api.todos.list({ where: { done: false } }))`",
                                 ));
                             };
-                            let help = "write `useLive(\"todos\", { where: { done: false }, limit: 20 })`";
-                            let (kind, rest) = match args.as_slice() {
-                                [
-                                    ArrEl::Item(Expr {
-                                        kind: ExprKind::Str(k), ..
-                                    }),
-                                    rest @ ..,
-                                ] if rest.len() <= 2 => (k.clone(), rest),
+                            let help = "import `{ api }` from \"../_generated/api\" and write `useLive(api.todos.list({ where: { done: false }, limit: 20 }))`";
+                            let (first_arg, opt_arg) = match args.as_slice() {
+                                [ArrEl::Item(first)] => (first, None),
+                                [ArrEl::Item(first), opt] => (first, Some(opt)),
                                 _ => {
                                     return Err(refuse(
                                         init.span,
-                                        "`useLive` takes a kind's name, its query and options",
+                                        "`useLive` takes a typed query from `_generated/api` and optional `{ enabled }`",
                                         help,
                                     ));
                                 }
                             };
-                            let query = match rest.first() {
-                                None => Expr {
-                                    kind: ExprKind::Object(Vec::new()),
-                                    span: init.span,
+                            if let ExprKind::Str(k) = &first_arg.kind {
+                                return Err(refuse(
+                                    first_arg.span,
+                                    "`useLive` takes a typed query from `_generated/api`, not a string",
+                                    format!(
+                                        "import `{{ api }}` from \"../_generated/api\" and write `useLive(api.{k}.list({{ limit: 20 }}))`"
+                                    ),
+                                ));
+                            }
+                            let (kind, query) = match &first_arg.kind {
+                                ExprKind::Call {
+                                    callee,
+                                    args: list_args,
+                                    optional: false,
+                                    ..
+                                } => match &callee.kind {
+                                    ExprKind::Member {
+                                        obj,
+                                        prop,
+                                        optional: false,
+                                        ..
+                                    } if prop == "list" => match &obj.kind {
+                                        ExprKind::Member {
+                                            obj: root,
+                                            prop: kind,
+                                            optional: false,
+                                            ..
+                                        } => match &root.kind {
+                                            ExprKind::Ident(api_name)
+                                                if a.bindings.get(api_name) == Some(&Binding::GeneratedApi) =>
+                                            {
+                                                let query = match list_args.as_slice() {
+                                                    [] => Expr {
+                                                        kind: ExprKind::Object(Vec::new()),
+                                                        span: first_arg.span,
+                                                    },
+                                                    [ArrEl::Item(q)] => q.clone(),
+                                                    [ArrEl::Spread(x), ..] => {
+                                                        return Err(refuse(
+                                                            x.span,
+                                                            "`useLive` takes its query as an object",
+                                                            help,
+                                                        ));
+                                                    }
+                                                    _ => {
+                                                        return Err(refuse(
+                                                            first_arg.span,
+                                                            format!(
+                                                                "`api.{kind}.list()` takes an optional query object"
+                                                            ),
+                                                            help,
+                                                        ));
+                                                    }
+                                                };
+                                                (kind.clone(), query)
+                                            }
+                                            _ => {
+                                                return Err(refuse(
+                                                    first_arg.span,
+                                                    "`useLive` takes a typed query from `_generated/api`",
+                                                    help,
+                                                ));
+                                            }
+                                        },
+                                        _ => {
+                                            return Err(refuse(
+                                                first_arg.span,
+                                                "`useLive` takes a typed query from `_generated/api`",
+                                                help,
+                                            ));
+                                        }
+                                    },
+                                    _ => {
+                                        return Err(refuse(
+                                            first_arg.span,
+                                            "`useLive` takes an `api.<kind>.list(...)` query",
+                                            help,
+                                        ));
+                                    }
                                 },
-                                Some(ArrEl::Item(q)) => q.clone(),
-                                Some(ArrEl::Spread(x)) => {
-                                    return Err(refuse(x.span, "`useLive` takes its query as an object", help));
+                                _ => {
+                                    return Err(refuse(
+                                        first_arg.span,
+                                        "`useLive` takes a typed query from `_generated/api`",
+                                        help,
+                                    ));
                                 }
                             };
                             // The browser subscribes to the read the server answered: its arguments
@@ -411,7 +560,7 @@ pub fn analyse(
                                     "pass what the query depends on as a prop; a query that follows state changes isn't supported yet",
                                 ));
                             }
-                            let enabled = match rest.get(1) {
+                            let enabled = match opt_arg {
                                 None => Expr {
                                     kind: ExprKind::Bool(true),
                                     span: init.span,
@@ -448,6 +597,78 @@ pub fn analyse(
                             };
                             a.live.push((name.clone(), kind, query, enabled));
                             a.bindings.insert(name.clone(), Binding::State { setter: None });
+                        }
+                        "useMutation" => {
+                            let Pat::Id(name, _) = pat else {
+                                return Err(refuse(
+                                    *span,
+                                    "`useMutation` is assigned to a name",
+                                    "write `const save = useMutation(api.actions.saveNote)`",
+                                ));
+                            };
+                            let help = "import `{ api }` from \"../_generated/api\" and write `const save = useMutation(api.actions.saveNote)`";
+                            let [ArrEl::Item(arg)] = args.as_slice() else {
+                                return Err(refuse(
+                                    init.span,
+                                    "`useMutation` takes an action reference from `_generated/api`",
+                                    help,
+                                ));
+                            };
+                            let action_name = match &arg.kind {
+                                ExprKind::Member {
+                                    obj,
+                                    prop: action_name,
+                                    optional: false,
+                                    ..
+                                } => match &obj.kind {
+                                    ExprKind::Member {
+                                        obj: root,
+                                        prop: actions_prop,
+                                        optional: false,
+                                        ..
+                                    } if actions_prop == "actions" => match &root.kind {
+                                        ExprKind::Ident(api_name)
+                                            if a.bindings.get(api_name) == Some(&Binding::GeneratedApi) =>
+                                        {
+                                            action_name.clone()
+                                        }
+                                        _ => {
+                                            return Err(refuse(
+                                                arg.span,
+                                                "`useMutation` takes `api.actions.<name>` from `_generated/api`",
+                                                help,
+                                            ));
+                                        }
+                                    },
+                                    _ => {
+                                        return Err(refuse(
+                                            arg.span,
+                                            "`useMutation` takes `api.actions.<name>` from `_generated/api`",
+                                            help,
+                                        ));
+                                    }
+                                },
+                                _ => {
+                                    return Err(refuse(
+                                        arg.span,
+                                        "`useMutation` takes `api.actions.<name>` from `_generated/api`",
+                                        help,
+                                    ));
+                                }
+                            };
+                            if !server_actions.contains(&action_name) {
+                                let mut d = Diag::new(arg.span, format!("unknown action `{action_name}`"));
+                                if let Some(s) =
+                                    crate::diag::suggest(&action_name, server_actions.iter().map(String::as_str))
+                                {
+                                    d = d.help(format!("did you mean `{s}`?"));
+                                } else {
+                                    d = d.help("export a `mutation()` or `query()` action first");
+                                }
+                                return Err(d);
+                            }
+                            a.mutations.push((name.clone(), action_name.clone()));
+                            a.bindings.insert(name.clone(), Binding::Mutation(action_name));
                         }
                         "useRef" => {
                             let Pat::Id(name, _) = pat else {
@@ -668,6 +889,9 @@ pub fn analyse(
     if let Some(err) = upload_err {
         return Err(err);
     }
+    for (_, action) in &a.mutations {
+        called.insert(action.clone());
+    }
     a.server_actions = called;
     a.file_uploads = uploads;
     Ok(a)
@@ -692,7 +916,9 @@ impl Analysis {
     /// The directive reference for an identifier used in markup: `context.count`, `state.label`.
     pub fn reference(&self, name: &str) -> Option<String> {
         match self.bindings.get(name)? {
-            Binding::State { .. } | Binding::Prop | Binding::Item => Some(format!("context.{name}")),
+            Binding::State { .. } | Binding::Mutation(_) | Binding::Prop | Binding::Item => {
+                Some(format!("context.{name}"))
+            }
             Binding::Derived | Binding::Shared => Some(format!("state.{name}")),
             Binding::Action => Some(format!("actions.{name}")),
             _ => None,
@@ -730,9 +956,14 @@ impl Analysis {
         let mut ok = true;
         visit(e, &mut |x| match &x.kind {
             ExprKind::Ident(n) => match self.bindings.get(n) {
-                Some(Binding::State { .. } | Binding::Prop | Binding::Derived | Binding::Shared | Binding::Item) => {
-                    reads = true
-                }
+                Some(
+                    Binding::State { .. }
+                    | Binding::Mutation(_)
+                    | Binding::Prop
+                    | Binding::Derived
+                    | Binding::Shared
+                    | Binding::Item,
+                ) => reads = true,
                 // A class map is the same on both sides: inlined into the store.
                 Some(Binding::Static(_)) | None => {}
                 Some(_) => ok = false,
@@ -748,7 +979,7 @@ impl Analysis {
         let mut out =
             String::from("// Generated by `spacepress build` from a \"use client\" component. Do not edit.\n");
         out.push_str(
-            "import { store, getContext, getElement, getConfig, withSyncEvent } from \"@wordpress/interactivity\";\n\n",
+            "import { store, getContext, getElement, getConfig, withScope, withSyncEvent } from \"@wordpress/interactivity\";\n\n",
         );
         if !self.live.is_empty() {
             out.push_str("import { live } from \"@spacepress/live\";\n");
@@ -771,6 +1002,11 @@ impl Analysis {
             if !self.server_actions.is_empty() {
                 out.push_str("const call = (name, input) => (client ??= createClient()).actions[name](input);\n");
             }
+            if !self.mutations.is_empty() {
+                out.push_str(
+                    "const __spMutate = async (state, name, input) => {\n  state.pending = true;\n  state.error = undefined;\n  try {\n    return await call(name, input);\n  } catch (e) {\n    state.error = { code: e?.code ?? \"error\", message: e?.message ?? String(e) };\n    throw e;\n  } finally {\n    state.pending = false;\n  }\n};\n",
+                );
+            }
             if !self.file_uploads.is_empty() {
                 out.push_str(
                     "const __spUpload = (bucket, file, opts) => (client ??= createClient()).files[bucket].upload(file, opts);\n",
@@ -784,11 +1020,8 @@ impl Analysis {
             let _ = writeln!(out, "    {name}: {},", self.js(init, &Scope::default())?);
         }
         for (name, e) in &self.derived {
-            let _ = writeln!(
-                out,
-                "    get {name}() {{\n      const context = getContext();\n      return {};\n    }},",
-                self.js(e, &Scope::default())?
-            );
+            let body = format!("      return {};\n", self.js(e, &Scope::default())?);
+            let _ = writeln!(out, "    get {name}() {{\n{}{body}    }},", prologue(&body, "      "));
         }
         out.push_str("  },\n  actions: {\n");
         for (name, f) in &self.actions {
@@ -815,35 +1048,22 @@ impl Analysis {
     /// handler that touches the event's sync-only API is wrapped in `withSyncEvent`.
     fn function(&self, name: &str, f: &Func, pad: &str) -> Result<String> {
         let mut scope = Scope::default();
-        let mut params = Vec::new();
-        for p in &f.params {
-            match &p.pat {
-                Pat::Id(n, _) => {
-                    scope.locals.insert(n.clone());
-                    params.push(n.clone());
-                }
-                _ => {
-                    return Err(refuse(
-                        p.span,
-                        "handler parameters are plain names",
-                        "write `(event) => …`",
-                    ));
-                }
-            }
-        }
+        let params = self.params(f, &mut scope)?.join(", ");
+        scope.awaits = if f.is_async { Awaits::Yield } else { Awaits::Refuse };
+        // Defaults run before the function body. Give nontrivial parameters an enclosing scope
+        // that already holds the component context and any captured Interactivity scope.
+        let wrap = f
+            .params
+            .iter()
+            .any(|p| !matches!(p.pat, Pat::Id(..)) || p.default.is_some());
+        let inner = format!("{pad}  ");
+        let indent = if wrap { format!("{inner}  ") } else { inner.clone() };
         let body = match &f.body {
-            FnBody::Expr(e) => format!(
-                "{pad}  const context = getContext();\n{pad}  return {};\n",
-                self.js(e, &scope)?
-            ),
-            FnBody::Block(stmts) => {
-                let mut b = format!("{pad}  const context = getContext();\n");
-                for s in stmts {
-                    b.push_str(&self.stmt(s, &mut scope, &format!("{pad}  "))?);
-                }
-                b
-            }
+            FnBody::Expr(e) => format!("{indent}return {};\n", self.js(e, &scope)?),
+            FnBody::Block(stmts) => self.stmts(stmts, &mut scope, &indent)?,
         };
+        let source = format!("{params}\n{body}");
+        let prologue = prologue(&source, &inner);
         let sync = [
             "preventDefault",
             "stopPropagation",
@@ -852,14 +1072,125 @@ impl Analysis {
             "dataTransfer",
         ]
         .iter()
-        .any(|m| body.contains(&format!(".{m}")));
+        .any(|m| source.contains(&format!(".{m}")));
         let star = if f.is_async { "*" } else { "" };
+        let signature = if wrap { "...__spArgs" } else { &params };
         let head = if sync {
-            format!("{pad}{name}: withSyncEvent(function{star} ({}) {{\n", params.join(", "))
+            format!("{pad}{name}: withSyncEvent(function{star} ({signature}) {{\n")
         } else {
-            format!("{pad}{star}{name}({}) {{\n", params.join(", "))
+            format!("{pad}{star}{name}({signature}) {{\n")
         };
-        Ok(format!("{head}{body}{pad}}}{},\n", if sync { ")" } else { "" }))
+        let body = if !wrap {
+            body
+        } else if f.is_async {
+            format!("{inner}return yield* (function* ({params}) {{\n{body}{inner}}})(...__spArgs);\n")
+        } else {
+            format!("{inner}return (({params}) => {{\n{body}{inner}}})(...__spArgs);\n")
+        };
+        Ok(format!(
+            "{head}{prologue}{body}{pad}}}{},\n",
+            if sync { ")" } else { "" }
+        ))
+    }
+
+    /// Statements one level in from `pad`.
+    fn block(&self, stmts: &[Stmt], scope: &mut Scope, pad: &str) -> Result<String> {
+        self.stmts(stmts, scope, &format!("{pad}  "))
+    }
+
+    /// Statements at `pad`. A binding belongs to the whole block, even before its declaration.
+    /// JavaScript itself checks whether a lexical binding has been initialized when it is read.
+    fn stmts(&self, stmts: &[Stmt], scope: &mut Scope, pad: &str) -> Result<String> {
+        for s in stmts {
+            match s {
+                Stmt::Func(f) => scope.locals.extend(f.name.clone()),
+                Stmt::Decl { pat, .. } => scope.bind_pattern(pat),
+                _ => {}
+            }
+        }
+        let mut o = String::new();
+        for s in stmts {
+            o.push_str(&self.stmt(s, scope, pad)?);
+        }
+        Ok(o)
+    }
+
+    /// A binding pattern (`x`, `{ a, b: [c] }`, `[first, ...rest]`), its names added to `scope`.
+    fn pat(&self, p: &Pat, scope: &mut Scope) -> Result<String> {
+        Ok(match p {
+            Pat::Id(n, _) => {
+                scope.locals.insert(n.clone());
+                n.clone()
+            }
+            Pat::Obj { props, rest, .. } => {
+                let mut parts = Vec::new();
+                for (key, pat) in props {
+                    parts.push(format!("{}: {}", js_str(key), self.pat(pat, scope)?));
+                }
+                if let Some((n, _)) = rest {
+                    scope.locals.insert(n.clone());
+                    parts.push(format!("...{n}"));
+                }
+                format!("{{ {} }}", parts.join(", "))
+            }
+            Pat::Arr { elems, rest, .. } => {
+                let mut parts = Vec::new();
+                for el in elems {
+                    parts.push(match el {
+                        Some(pat) => self.pat(pat, scope)?,
+                        None => String::new(),
+                    });
+                }
+                if let Some((n, _)) = rest {
+                    scope.locals.insert(n.clone());
+                    parts.push(format!("...{n}"));
+                } else if matches!(elems.last(), Some(None)) {
+                    // `[a, ]` is one element; a trailing hole needs its own comma.
+                    parts.push(String::new());
+                }
+                format!("[{}]", parts.join(", "))
+            }
+            Pat::Default(pat, default) => {
+                let value = self.js(default, scope)?;
+                format!("{} = {value}", self.pat(pat, scope)?)
+            }
+        })
+    }
+
+    /// A function's parameters, their names added to `scope`: plain names, patterns, defaults
+    /// and a rest parameter, as JavaScript writes them.
+    fn params(&self, f: &Func, scope: &mut Scope) -> Result<Vec<String>> {
+        // The lowerer gives a function that reads `this` a hidden receiver parameter. Client code
+        // has no receiver to pass, so it is left out and the read itself is refused.
+        let params = if f.receives_this { &f.params[1..] } else { &f.params[..] };
+        for p in params {
+            scope.bind_pattern(&p.pat);
+        }
+        let mut out = Vec::new();
+        for p in params {
+            let mut param = self.pat(&p.pat, scope)?;
+            if p.rest {
+                param = format!("...{param}");
+            } else if let Some(d) = &p.default {
+                param = format!("{param} = {}", self.js(d, scope)?);
+            }
+            out.push(param);
+        }
+        Ok(out)
+    }
+
+    /// `let` and `const` as written. `var` is function-scoped, which the compiled code's blocks
+    /// and closures don't model, so it is refused.
+    fn decl_kind(kind: DeclKind, span: Span) -> Result<&'static str> {
+        match kind {
+            DeclKind::Const => Ok("const"),
+            DeclKind::Let => Ok("let"),
+            DeclKind::Var => Err(refuse(
+                span,
+                "`var` isn't supported in client code",
+                "use `let` or `const`; a `var` is shared by the whole function, so a loop's closures would all see its last value",
+            )),
+        }
     }
 
     fn stmt(&self, s: &Stmt, scope: &mut Scope, pad: &str) -> Result<String> {
@@ -868,32 +1199,148 @@ impl Analysis {
             Stmt::Return(None, _) => format!("{pad}return;\n"),
             Stmt::Return(Some(e), _) => format!("{pad}return {};\n", self.js(e, scope)?),
             Stmt::Decl {
-                kind,
-                pat: Pat::Id(n, _),
-                init,
-                ..
+                kind, pat, init, span, ..
             } => {
-                scope.locals.insert(n.clone());
-                let k = match kind {
-                    DeclKind::Const => "const",
-                    _ => "let",
-                };
-                match init {
-                    Some(e) => format!("{pad}{k} {n} = {};\n", self.js(e, scope)?),
-                    None => format!("{pad}{k} {n};\n"),
+                let k = Self::decl_kind(*kind, *span)?;
+                // The loop header calls `stmt` directly, without the block's pre-pass.
+                scope.bind_pattern(pat);
+                let value = init.as_ref().map(|e| self.js(e, scope)).transpose()?;
+                let target = self.pat(pat, scope)?;
+                match value {
+                    Some(v) => format!("{pad}{k} {target} = {v};\n"),
+                    None => format!("{pad}{k} {target};\n"),
                 }
             }
+            Stmt::For {
+                init,
+                test,
+                update,
+                body,
+                ..
+            } => {
+                // Names the header declares belong to the loop.
+                let mut inner = scope.clone();
+                let head = match init.as_deref() {
+                    None => String::new(),
+                    Some(Stmt::Block(_)) => {
+                        return Err(refuse(
+                            crate::compile::stmt_span(s),
+                            "a `for` header in a client handler declares one variable",
+                            "declare the others before the loop",
+                        ));
+                    }
+                    Some(s) => self
+                        .stmt(s, &mut inner, "")?
+                        .trim_end()
+                        .trim_end_matches(';')
+                        .to_string(),
+                };
+                let test = test
+                    .as_ref()
+                    .map(|e| self.js(e, &inner))
+                    .transpose()?
+                    .unwrap_or_default();
+                let update = update
+                    .as_ref()
+                    .map(|e| self.js(e, &inner))
+                    .transpose()?
+                    .unwrap_or_default();
+                let body = self.block(body, &mut inner, pad)?;
+                format!("{pad}for ({head}; {test}; {update}) {{\n{body}{pad}}}\n")
+            }
+            Stmt::ForOf {
+                is_await,
+                kind,
+                pat,
+                iter,
+                body,
+                span,
+            } => {
+                if *is_await && scope.awaits != Awaits::Await {
+                    return Err(refuse(
+                        *span,
+                        "`for await` runs only inside an async callback here",
+                        "await each value in a plain `for (const x of xs)` loop",
+                    ));
+                }
+                let k = Self::decl_kind(*kind, *span)?;
+                let iter = self.js(iter, scope)?;
+                let mut inner = scope.clone();
+                let target = self.pat(pat, &mut inner)?;
+                let body = self.block(body, &mut inner, pad)?;
+                let each = if *is_await { "for await" } else { "for" };
+                format!("{pad}{each} ({k} {target} of {iter}) {{\n{body}{pad}}}\n")
+            }
+            Stmt::ForIn {
+                kind,
+                target,
+                iter,
+                body,
+                span,
+            } => {
+                let iter = self.js(iter, scope)?;
+                let mut inner = scope.clone();
+                let head = match kind {
+                    Some(k) => {
+                        let ExprKind::Ident(n) = &target.kind else {
+                            unreachable!("a `for … in` declaration binds an identifier")
+                        };
+                        inner.locals.insert(n.clone());
+                        format!("{} {n}", Self::decl_kind(*k, *span)?)
+                    }
+                    None => {
+                        self.assignable(target, &inner)?;
+                        self.js(target, &inner)?
+                    }
+                };
+                let body = self.block(body, &mut inner, pad)?;
+                format!("{pad}for ({head} in {iter}) {{\n{body}{pad}}}\n")
+            }
+            Stmt::While(test, body) => {
+                let test = self.js(test, scope)?;
+                let body = self.block(body, &mut scope.clone(), pad)?;
+                format!("{pad}while ({test}) {{\n{body}{pad}}}\n")
+            }
+            Stmt::DoWhile(body, test) => {
+                let body = self.block(body, &mut scope.clone(), pad)?;
+                format!("{pad}do {{\n{body}{pad}}} while ({});\n", self.js(test, scope)?)
+            }
+            Stmt::Break(label, _) => match label {
+                Some(l) => format!("{pad}break {l};\n"),
+                None => format!("{pad}break;\n"),
+            },
+            Stmt::Continue(label, _) => match label {
+                Some(l) => format!("{pad}continue {l};\n"),
+                None => format!("{pad}continue;\n"),
+            },
+            Stmt::Labeled(label, body, _) => {
+                format!("{pad}{label}:\n{}", self.stmt(body, scope, pad)?)
+            }
+            Stmt::Throw(e) => format!("{pad}throw {};\n", self.js(e, scope)?),
+            Stmt::Switch { disc, cases, .. } => {
+                let mut o = format!("{pad}switch ({}) {{\n", self.js(disc, scope)?);
+                // The cases share one scope, as in JavaScript (the lowerer refuses a `let` or
+                // `const` directly under a case); a braced case body is a block with its own.
+                let mut inner = scope.clone();
+                for (test, body) in cases {
+                    match test {
+                        Some(t) => o.push_str(&format!("{pad}  case {}:\n", self.js(t, &inner)?)),
+                        None => o.push_str(&format!("{pad}  default:\n")),
+                    }
+                    o.push_str(&self.block(body, &mut inner, &format!("{pad}  "))?);
+                }
+                o.push_str(&format!("{pad}}}\n"));
+                o
+            }
+            // Every block below has its own scope, cloned from the one around it: what it
+            // declares isn't seen after it.
             Stmt::If(c, t, e) => {
                 let mut o = format!("{pad}if ({}) {{\n", self.js(c, scope)?);
-                for s in t {
-                    o.push_str(&self.stmt(s, scope, &format!("{pad}  "))?);
-                }
+                o.push_str(&self.block(t, &mut scope.clone(), pad)?);
                 o.push_str(&format!("{pad}}}"));
                 if let Some(e) = e {
                     o.push_str(" else {\n");
-                    for s in e {
-                        o.push_str(&self.stmt(s, scope, &format!("{pad}  "))?);
-                    }
+                    o.push_str(&self.block(e, &mut scope.clone(), pad)?);
                     o.push_str(&format!("{pad}}}"));
                 }
                 o.push('\n');
@@ -906,46 +1353,36 @@ impl Analysis {
                 finalizer,
             } => {
                 let mut o = format!("{pad}try {{\n");
-                for s in block {
-                    o.push_str(&self.stmt(s, scope, &format!("{pad}  "))?);
-                }
+                o.push_str(&self.block(block, &mut scope.clone(), pad)?);
                 o.push_str(&format!("{pad}}}"));
                 if let Some(h) = handler {
+                    let mut inner = scope.clone();
                     match param {
                         Some((n, _)) => {
-                            scope.locals.insert(n.clone());
+                            inner.locals.insert(n.clone());
                             o.push_str(&format!(" catch ({n}) {{\n"));
                         }
                         None => o.push_str(" catch {\n"),
                     }
-                    for s in h {
-                        o.push_str(&self.stmt(s, scope, &format!("{pad}  "))?);
-                    }
+                    o.push_str(&self.block(h, &mut inner, pad)?);
                     o.push_str(&format!("{pad}}}"));
                 }
                 if let Some(f) = finalizer {
                     o.push_str(" finally {\n");
-                    for s in f {
-                        o.push_str(&self.stmt(s, scope, &format!("{pad}  "))?);
-                    }
+                    o.push_str(&self.block(f, &mut scope.clone(), pad)?);
                     o.push_str(&format!("{pad}}}"));
                 }
                 o.push('\n');
                 o
             }
-            Stmt::Block(b) => {
-                let mut o = format!("{pad}{{\n");
-                for s in b {
-                    o.push_str(&self.stmt(s, scope, &format!("{pad}  "))?);
-                }
-                o.push_str(&format!("{pad}}}\n"));
-                o
-            }
+            Stmt::Block(b) => format!("{pad}{{\n{}{pad}}}\n", self.block(b, &mut scope.clone(), pad)?),
+            // Its name is already in scope: see [`Self::stmts`].
+            Stmt::Func(f) => format!("{pad}{}\n", self.callback(f, scope, pad)?),
             other => {
                 return Err(refuse(
                     crate::compile::stmt_span(other),
                     "this statement isn't supported in a client handler yet",
-                    "use expressions, `const`, `if`, `try` and `return` in handlers",
+                    "use expressions, declarations, `if`, loops, `switch`, `try`, `throw` and `return` in handlers",
                 ));
             }
         })
@@ -971,17 +1408,42 @@ impl Analysis {
                 o.push('`');
                 o
             }
+            ExprKind::Ident(n) if n == "this" => {
+                return Err(refuse(
+                    e.span,
+                    "`this` isn't supported in client code",
+                    "handlers and callbacks here have no receiver; read the element from the event (`event.currentTarget`) or a `useRef()`",
+                ));
+            }
+            ExprKind::Ident(n) if n == "arguments" => {
+                return Err(refuse(
+                    e.span,
+                    "`arguments` isn't supported in client code",
+                    "name the parameters, or collect them with a rest parameter: `(...args) => …`",
+                ));
+            }
             ExprKind::Ident(n) if scope.locals.contains(n) => n.clone(),
             ExprKind::Ident(n) => match self.bindings.get(n) {
-                Some(Binding::State { .. } | Binding::Prop | Binding::Item) => format!("context.{n}"),
-                Some(Binding::Derived) => format!("state.{n}"),
+                Some(Binding::State { .. } | Binding::Mutation(_) | Binding::Prop | Binding::Item) => {
+                    format!("context.{n}")
+                }
+                // A derived value's getter reads `getContext()`, and a handler reads it when it
+                // runs: in a callback that may run later, each read goes through the scope the
+                // enclosing handler captured.
+                Some(Binding::Derived) => scope.scoped(format!("state.{n}")),
                 Some(Binding::Shared) => format!("state.{n}"),
-                Some(Binding::Ref) => format!("({{ current: attached({}) }})", js_str(n)),
+                Some(Binding::Ref) => format!("({{ current: {} }})", scope.scoped(format!("attached({})", js_str(n)))),
                 Some(Binding::Static(js)) => format!("({js})"),
-                Some(Binding::Action) => format!(
-                    "(() => {{ throw new Error({}) }})()",
-                    js_str("call handlers from markup")
-                ),
+                // The store hands out each action bound to the scope it is read in, so
+                // `setTimeout(bump, 10)` runs `bump` with this component's context.
+                Some(Binding::Action) => scope.scoped(format!("actions.{n}")),
+                Some(Binding::GeneratedApi) => {
+                    return Err(refuse(
+                        e.span,
+                        format!("`{n}` from `_generated/api` is passed to `useLive(...)` or `useMutation(...)`"),
+                        "write `useLive(api.<kind>.list(...))` or `useMutation(api.actions.<name>)`",
+                    ));
+                }
                 Some(Binding::Setter { .. } | Binding::ServerAction(_) | Binding::UploadFile) => {
                     return Err(refuse(
                         e.span,
@@ -989,26 +1451,7 @@ impl Analysis {
                         format!("write `{n}(…)`"),
                     ));
                 }
-                None if matches!(
-                    n.as_str(),
-                    "Math"
-                        | "JSON"
-                        | "Number"
-                        | "String"
-                        | "Boolean"
-                        | "Array"
-                        | "Object"
-                        | "Date"
-                        | "console"
-                        | "window"
-                        | "document"
-                        | "undefined"
-                        | "NaN"
-                        | "Infinity"
-                ) =>
-                {
-                    n.clone()
-                }
+                None if self.is_global(n) => n.clone(),
                 None => {
                     return Err(refuse(
                         e.span,
@@ -1066,7 +1509,17 @@ impl Analysis {
                 format!("{}{}[{}]", js(obj)?, if *optional { "?." } else { "" }, js(index)?)
             }
             ExprKind::Chain(x) | ExprKind::NonNull(x) | ExprKind::As(x, _) => js(x)?,
-            ExprKind::Await(x) => format!("(yield {})", js(x)?),
+            ExprKind::Await(x) => match scope.awaits {
+                Awaits::Yield => format!("(yield {})", js(x)?),
+                Awaits::Await => format!("(await {})", js(x)?),
+                Awaits::Refuse => {
+                    return Err(refuse(
+                        e.span,
+                        "`await` is only valid in an async function",
+                        "mark the function that awaits `async`",
+                    ));
+                }
+            },
             ExprKind::In(k, o) => format!("({} in {})", js(k)?, js(o)?),
             ExprKind::Instanceof(l, r) => format!("({} instanceof {})", js(l)?, js(r)?),
             ExprKind::Assign { op, target, value } => {
@@ -1125,7 +1578,11 @@ impl Analysis {
                                         format!("write `{n}((value) => …)`"),
                                     ));
                                 };
-                                let mut inner = scope.clone();
+                                // The updater is a plain arrow: `await` can't go in it.
+                                let mut inner = Scope {
+                                    awaits: Awaits::Refuse,
+                                    ..scope.clone()
+                                };
                                 inner.locals.insert(pn.clone());
                                 let FnBody::Expr(body) = &f.body else {
                                     return Err(refuse(
@@ -1180,46 +1637,54 @@ impl Analysis {
                                 ));
                             }
                         },
-                        // Another handler of this component, run in the same scope.
-                        Some(Binding::Action) => format!("(yield* actions.{n}({}))", argv()?),
+                        // Another handler of this component, called through the store as the
+                        // runtime calls it: a plain one returns its value, an async one (a
+                        // generator) a Promise, which an `await` around the call waits for.
+                        Some(Binding::Action) => format!("{}({})", scope.scoped(format!("actions.{n}")), argv()?),
                         _ => format!("{}{}({})", js(callee)?, if *optional { "?." } else { "" }, argv()?),
                     },
+                    ExprKind::Member {
+                        obj,
+                        prop,
+                        optional: false,
+                        ..
+                    } if matches!(&obj.kind, ExprKind::Ident(n) if !scope.locals.contains(n) && matches!(self.bindings.get(n), Some(Binding::Mutation(_)))) =>
+                    {
+                        let ExprKind::Ident(n) = &obj.kind else { unreachable!() };
+                        let Some(Binding::Mutation(action)) = self.bindings.get(n) else {
+                            unreachable!()
+                        };
+                        match prop.as_str() {
+                            "mutate" => {
+                                let input = match args.as_slice() {
+                                    [] => "undefined".to_string(),
+                                    [ArrEl::Item(x)] => js(x)?,
+                                    _ => {
+                                        return Err(refuse(
+                                            e.span,
+                                            format!("`{n}.mutate` takes at most one input object"),
+                                            format!("write `{n}.mutate({{ … }})`"),
+                                        ));
+                                    }
+                                };
+                                format!("__spMutate(context.{n}, {}, {input})", js_str(action))
+                            }
+                            "reset" => format!("(context.{n}.error = undefined)"),
+                            _ => {
+                                return Err(refuse(
+                                    e.span,
+                                    format!(
+                                        "`{n}` has `.mutate(...)`, `.reset()`, `.pending`, and `.error`, not `.{prop}()`"
+                                    ),
+                                    format!("write `await {n}.mutate(...)`"),
+                                ));
+                            }
+                        }
+                    }
                     _ => format!("{}{}({})", js(callee)?, if *optional { "?." } else { "" }, argv()?),
                 }
             }
-            ExprKind::Func(f) => {
-                let mut inner = scope.clone();
-                let mut params = Vec::new();
-                for p in &f.params {
-                    let Pat::Id(n, _) = &p.pat else {
-                        return Err(refuse(
-                            p.span,
-                            "callback parameters are plain names here",
-                            "write `(item) => …`",
-                        ));
-                    };
-                    inner.locals.insert(n.clone());
-                    params.push(n.clone());
-                }
-                if f.is_async {
-                    return Err(refuse(
-                        f.span,
-                        "an async callback inside a handler isn't supported",
-                        "make the handler itself async",
-                    ));
-                }
-                match &f.body {
-                    FnBody::Expr(b) => format!("(({}) => {})", params.join(", "), self.js(b, &inner)?),
-                    FnBody::Block(stmts) => {
-                        let mut o = format!("(({}) => {{\n", params.join(", "));
-                        for s in stmts {
-                            o.push_str(&self.stmt(s, &mut inner, "      ")?);
-                        }
-                        o.push_str("    })");
-                        o
-                    }
-                }
-            }
+            ExprKind::Func(f) => format!("({})", self.callback(f, scope, "    ")?),
             ExprKind::New { callee, args, .. } => {
                 format!(
                     "new {}({})",
@@ -1248,11 +1713,48 @@ impl Analysis {
         })
     }
 
+    /// A function inside a handler, an arrow or a `function`, at `pad`.
+    fn callback(&self, f: &Func, scope: &Scope, pad: &str) -> Result<String> {
+        if f.is_generator {
+            return Err(refuse(
+                f.span,
+                "a generator function inside a handler isn't supported",
+                "write an ordinary or async callback",
+            ));
+        }
+        // A nested callback is a real JavaScript function: inside an async one `await` stays
+        // `await`; only the handler itself is a generator that yields. It may run after the
+        // handler returns (a timer, a listener, a promise callback), when the runtime has no
+        // scope, so what needs one goes through the handler's.
+        let mut inner = Scope {
+            awaits: if f.is_async { Awaits::Await } else { Awaits::Refuse },
+            deferred: true,
+            ..scope.clone()
+        };
+        let params = self.params(f, &mut inner)?.join(", ");
+        let a = if f.is_async { "async " } else { "" };
+        // `this` and `arguments` are refused, so the two kinds differ only in a function's name.
+        let head = if f.is_arrow {
+            format!("{a}({params}) =>")
+        } else {
+            format!("{a}function {}({params})", f.name.as_deref().unwrap_or_default())
+        };
+        Ok(match &f.body {
+            FnBody::Expr(b) => format!("{head} {}", self.js(b, &inner)?),
+            FnBody::Block(stmts) => format!("{head} {{\n{}{pad}}}", self.block(stmts, &mut inner, pad)?),
+        })
+    }
+
     fn arr_el(&self, a: &ArrEl, scope: &Scope) -> Result<String> {
         Ok(match a {
             ArrEl::Item(x) => self.js(x, scope)?,
             ArrEl::Spread(x) => format!("...{}", self.js(x, scope)?),
         })
+    }
+
+    /// A name the browser itself has: a JavaScript or browser global the module doesn't shadow.
+    fn is_global(&self, n: &str) -> bool {
+        BROWSER_GLOBALS.contains(&n) && !self.module_names.contains(n)
     }
 
     /// State changes go through setters, so markup and effects always see the context's value.
@@ -1271,6 +1773,9 @@ impl Analysis {
                     format!("write `{s}(next)`"),
                 )),
                 Some(Binding::Shared) => Ok(()),
+                // `window.location.href = url`, `document.title = t`: a property of the page, not
+                // the component's state. The global itself is never reassigned.
+                None if self.is_global(n) && !std::ptr::eq(root, target) => Ok(()),
                 Some(Binding::State { .. } | Binding::Prop) if !std::ptr::eq(root, target) => Err(refuse(
                     target.span,
                     format!("changing a field of `{n}` in place isn't seen by React"),
@@ -1287,11 +1792,135 @@ impl Analysis {
     }
 }
 
-/// Locals declared inside a handler.
+/// Locals declared inside a handler, and what `await` compiles to where the code runs.
 #[derive(Debug, Default, Clone)]
 pub struct Scope {
     pub locals: BTreeSet<String>,
+    pub awaits: Awaits,
+    /// Inside a callback nested in a handler, which may run after the handler has returned.
+    pub deferred: bool,
 }
+
+/// The name of the scope a handler captures for its nested callbacks: see [`prologue`].
+const SCOPED: &str = "__spScope";
+
+impl Scope {
+    fn bind_pattern(&mut self, pat: &Pat) {
+        let mut names = Vec::new();
+        pat.bindings(&mut names);
+        self.locals.extend(names.into_iter().map(|(name, _)| name.to_string()));
+    }
+
+    /// An expression that calls `getContext()` or `getElement()` when it runs (a derived value,
+    /// an action, a ref). The runtime has a scope while a handler runs, but not in a timer,
+    /// listener or promise callback it set up; there the expression runs in the handler's scope.
+    fn scoped(&self, js: String) -> String {
+        if self.deferred {
+            format!("{SCOPED}(() => {js})")
+        } else {
+            js
+        }
+    }
+}
+
+/// What an action, callback or derived getter starts with: the context it reads, and, when a
+/// nested callback needs it, the runtime's scope captured while it is live (`withScope`).
+fn prologue(body: &str, pad: &str) -> String {
+    let mut o = format!("{pad}const context = getContext();\n");
+    if body.contains(&format!("{SCOPED}(")) {
+        let _ = writeln!(o, "{pad}const {SCOPED} = withScope((read) => read());");
+    }
+    o
+}
+
+/// What `await x` compiles to.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Awaits {
+    /// Outside any async function (a derived value, a plain handler or callback): an error.
+    #[default]
+    Refuse,
+    /// In an async handler, which the Interactivity runtime runs as a generator: `(yield x)`.
+    Yield,
+    /// In an async callback nested inside a handler, an ordinary async function: `(await x)`.
+    Await,
+}
+
+/// Globals a client component may name: the JavaScript built-ins and the browser APIs a React
+/// component reaches for. A prop, state value or local of the same name is found first.
+const BROWSER_GLOBALS: &[&str] = &[
+    // JavaScript
+    "undefined",
+    "NaN",
+    "Infinity",
+    "globalThis",
+    "Math",
+    "JSON",
+    "Number",
+    "String",
+    "Boolean",
+    "Array",
+    "Object",
+    "Date",
+    "Promise",
+    "Map",
+    "Set",
+    "WeakMap",
+    "WeakSet",
+    "Symbol",
+    "RegExp",
+    "Error",
+    "TypeError",
+    "RangeError",
+    "Intl",
+    "parseInt",
+    "parseFloat",
+    "isNaN",
+    "isFinite",
+    "encodeURIComponent",
+    "decodeURIComponent",
+    "encodeURI",
+    "decodeURI",
+    "structuredClone",
+    "queueMicrotask",
+    "console",
+    // The browser
+    "window",
+    "document",
+    "navigator",
+    "location",
+    "history",
+    "localStorage",
+    "sessionStorage",
+    "fetch",
+    "setTimeout",
+    "clearTimeout",
+    "setInterval",
+    "clearInterval",
+    "requestAnimationFrame",
+    "cancelAnimationFrame",
+    "matchMedia",
+    "getComputedStyle",
+    "IntersectionObserver",
+    "ResizeObserver",
+    "MutationObserver",
+    "URL",
+    "URLSearchParams",
+    "AbortController",
+    "TextEncoder",
+    "TextDecoder",
+    "FormData",
+    "Headers",
+    "Blob",
+    "File",
+    "HTMLElement",
+    "HTMLInputElement",
+    "Element",
+    "Node",
+    "Event",
+    "CustomEvent",
+    "KeyboardEvent",
+    "MouseEvent",
+];
 
 fn binop(op: BinOp) -> &'static str {
     match op {
@@ -1386,6 +2015,38 @@ fn stmt_exprs(s: &Stmt, f: &mut dyn FnMut(&Expr)) {
             e.iter().flatten().for_each(|s| stmt_exprs(s, f));
         }
         Stmt::Block(b) => b.iter().for_each(|s| stmt_exprs(s, f)),
+        Stmt::For {
+            init,
+            test,
+            update,
+            body,
+            ..
+        } => {
+            init.iter().for_each(|s| stmt_exprs(s, f));
+            test.iter().chain(update).for_each(&mut *f);
+            body.iter().for_each(|s| stmt_exprs(s, f));
+        }
+        Stmt::ForOf { iter, body, .. } => {
+            f(iter);
+            body.iter().for_each(|s| stmt_exprs(s, f));
+        }
+        Stmt::ForIn { target, iter, body, .. } => {
+            f(target);
+            f(iter);
+            body.iter().for_each(|s| stmt_exprs(s, f));
+        }
+        Stmt::While(test, body) | Stmt::DoWhile(body, test) => {
+            f(test);
+            body.iter().for_each(|s| stmt_exprs(s, f));
+        }
+        Stmt::Labeled(_, body, _) => stmt_exprs(body, f),
+        Stmt::Switch { disc, cases, .. } => {
+            f(disc);
+            for (test, body) in cases {
+                test.iter().for_each(&mut *f);
+                body.iter().for_each(|s| stmt_exprs(s, f));
+            }
+        }
         Stmt::Try {
             block,
             handler,
@@ -1403,7 +2064,23 @@ fn stmt_exprs(s: &Stmt, f: &mut dyn FnMut(&Expr)) {
     }
 }
 
+fn pattern_defaults(pat: &Pat, f: &mut dyn FnMut(&Expr)) {
+    match pat {
+        Pat::Default(pat, default) => {
+            f(default);
+            pattern_defaults(pat, f);
+        }
+        Pat::Obj { props, .. } => props.iter().for_each(|(_, pat)| pattern_defaults(pat, f)),
+        Pat::Arr { elems, .. } => elems.iter().flatten().for_each(|pat| pattern_defaults(pat, f)),
+        Pat::Id(..) => {}
+    }
+}
+
 fn func_exprs(func: &Func, f: &mut dyn FnMut(&Expr)) {
+    for param in &func.params {
+        param.default.iter().for_each(&mut *f);
+        pattern_defaults(&param.pat, f);
+    }
     match &func.body {
         FnBody::Expr(e) => f(e),
         FnBody::Block(b) => b.iter().for_each(|s| stmt_exprs(s, f)),
@@ -1418,4 +2095,370 @@ fn visit_deep(e: &Expr, f: &mut dyn FnMut(&Expr)) {
             func_exprs(func, &mut |y| visit_deep(y, f));
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The store module for the component `source` exports, or the first refusal's message.
+    fn store(source: &str) -> std::result::Result<String, String> {
+        let dir = tempfile::tempdir().unwrap();
+        let entry = dir.path().join("spacepress.config.ts");
+        std::fs::write(&entry, "export default {};\n").unwrap();
+        std::fs::create_dir_all(dir.path().join("sp/components")).unwrap();
+        std::fs::write(
+            dir.path().join("sp/components/A.tsx"),
+            format!("\"use client\";\n{source}\n"),
+        )
+        .unwrap();
+        let program = crate::loader::load(&entry).map_err(|d| d.message)?;
+        let (_, id) = program.components.first().expect("the component module");
+        let module = &program.modules[*id];
+        let func = module
+            .body
+            .iter()
+            .find_map(|s| match s {
+                Stmt::Exported(inner) => match &**inner {
+                    Stmt::Func(f) => Some(f.clone()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .expect("an exported component");
+        let analysis = analyse(
+            "app/A".into(),
+            &func,
+            module,
+            &program,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &[],
+        )
+        .map_err(|d| d.message)?;
+        analysis.store().map_err(|d| d.message)
+    }
+
+    const IMPORTS: &str =
+        "import { useState } from \"react\";\nimport { useMount, useEvent } from \"spacepress/react\";";
+
+    #[test]
+    fn handlers_compile_loops_switch_labels_and_throw() {
+        let out = store(&format!(
+            "{IMPORTS}
+export function A({{ items }}: {{ items: number[] }}) {{
+  const [n, setN] = useState(0);
+  useMount(() => {{
+    let total = 0;
+    for (let i = 0; i < items.length; i++) {{ if (items[i] < 0) continue; total += items[i]; }}
+    for (const [k, v] of Object.entries({{ a: 1 }})) {{ total += v; }}
+    for (const {{ x, y = n }} of [{{ x: 1 }}]) {{ total += x + y; }}
+    for (const key in {{ a: 1 }}) {{ if (key === \"a\") break; }}
+    outer: for (const a of items) {{ for (const b of items) {{ if (a === b) continue outer; break outer; }} }}
+    while (total > 100) {{ total -= 1; }}
+    do {{ total++; }} while (total < 0);
+    switch (total) {{ case 0: setN(0); break; default: {{ setN(total); }} }}
+    if (total < -1) throw new Error(\"negative\");
+  }});
+  return <b>{{n}}</b>;
+}}"
+        ))
+        .unwrap();
+        for expected in [
+            "for (let i = 0; (i < context.items.length); (i++)) {",
+            "continue;",
+            "for (const [k, v] of Object.entries(",
+            "for (const { \"x\": x, \"y\": y = context.n } of",
+            "for (const key in ({ \"a\": 1 })) {",
+            "outer:\n",
+            "continue outer;",
+            "break outer;",
+            "while ((total > 100)) {",
+            "} while ((total < 0));",
+            "switch (total) {",
+            "case 0:",
+            "default:",
+            "throw new Error(\"negative\");",
+        ] {
+            assert!(out.contains(expected), "{expected:?} in:\n{out}");
+        }
+    }
+
+    #[test]
+    fn async_callbacks_inside_handlers_await_and_the_handler_yields() {
+        let out = store(&format!(
+            "{IMPORTS}
+export function A({{ label }}: {{ label: string }}) {{
+  const [open, setOpen] = useState(false);
+  useEvent(\"keydown\", async (event) => {{
+    const res = await fetch(\"/x.json\");
+    document.body.addEventListener(\"click\", async () => {{
+      await navigator.clipboard.writeText(label);
+      setTimeout(() => {{ document.title = label; }}, 10);
+    }});
+    if (res.ok) window.location.href = \"/next\";
+    setOpen(!open);
+  }}, \"document\");
+  return <b>{{open ? 1 : 0}}</b>;
+}}"
+        ))
+        .unwrap();
+        assert!(out.contains("*onKeydown1(event) {"), "{out}");
+        assert!(out.contains("const res = (yield fetch(\"/x.json\"));"), "{out}");
+        assert!(out.contains("(async () => {"), "{out}");
+        assert!(
+            out.contains("(await navigator.clipboard.writeText(context.label));"),
+            "{out}"
+        );
+        assert!(out.contains("(window.location.href = \"/next\")"), "{out}");
+        assert!(out.contains("(document.title = context.label)"), "{out}");
+    }
+
+    #[test]
+    fn browser_globals_yield_to_the_components_own_names() {
+        // A prop named like a global is the prop.
+        let out = store(&format!(
+            "{IMPORTS}
+export function A({{ location }}: {{ location: string }}) {{
+  const [n, setN] = useState(0);
+  useMount(() => {{ setN(parseInt(location, 10)); localStorage.setItem(\"k\", String(n)); }});
+  return <b>{{n}}</b>;
+}}"
+        ))
+        .unwrap();
+        assert!(out.contains("parseInt(context.location, 10)"), "{out}");
+        assert!(out.contains("localStorage.setItem("), "{out}");
+        // A module-level name that shadows a global is the server's, not the browser's.
+        let err = store(&format!(
+            "{IMPORTS}
+const fetch = 1;
+export function A() {{ const [n, setN] = useState(0); useMount(() => {{ setN(fetch); }}); return <b>{{n}}</b>; }}"
+        ))
+        .unwrap_err();
+        assert!(err.contains("`fetch` isn't available in the browser"), "{err}");
+    }
+
+    /// The reviewer's case: a timer and a listener a mount effect sets up run after it returns,
+    /// when the runtime has no scope, and read a derived value and call another handler.
+    #[test]
+    fn deferred_callbacks_read_derived_values_and_handlers_through_the_handlers_scope() {
+        let out = store(
+            "import { useRef, useState } from \"react\";
+import { useMount } from \"spacepress/react\";
+export function A() {
+  const [n, setN] = useState(0);
+  const doubled = n * 2;
+  const box = useRef();
+  const bump = () => setN(n + 1);
+  useMount(() => {
+    setTimeout(() => setN(doubled), 10);
+    document.body.addEventListener(\"click\", () => bump());
+    setTimeout(bump, 20);
+    Promise.resolve().then(() => { box.current?.focus(); });
+    setN(doubled);
+  });
+  return <b ref={box}>{n}</b>;
+}",
+        )
+        .unwrap();
+        assert!(out.contains("withScope, withSyncEvent } from"), "{out}");
+        assert!(out.contains("const __spScope = withScope((read) => read());"), "{out}");
+        // In the callbacks: through the captured scope.
+        assert!(out.contains("(context.n = __spScope(() => state.doubled))"), "{out}");
+        assert!(out.contains("__spScope(() => actions.bump)()"), "{out}");
+        assert!(out.contains("__spScope(() => attached(\"box\"))"), "{out}");
+        // A handler passed as a value is the store's, bound to the scope it is read in.
+        assert!(out.contains("setTimeout(actions.bump, 20)"), "{out}");
+        // In the handler itself the scope is live: a plain read.
+        assert!(out.contains("      (context.n = state.doubled);"), "{out}");
+        // A handler with no deferred callback captures nothing.
+        let bump = out.split("bump() {").nth(1).unwrap().split("},").next().unwrap();
+        assert!(!bump.contains("withScope"), "{bump}");
+    }
+
+    #[test]
+    fn handlers_call_each_other_through_the_store() {
+        let out = store(&format!(
+            "{IMPORTS}
+export function A() {{
+  const [n, setN] = useState(0);
+  const bump = () => {{ setN(n + 1); return n + 1; }};
+  const load = async () => {{ await fetch(\"/x\"); bump(); return 7; }};
+  const later = async () => {{ const got = await load(); setN(got + bump()); }};
+  const now = () => {{ load(); bump(); }};
+  return <b onClick={{later}} onKeyDown={{now}}>{{n}}</b>;
+}}"
+        ))
+        .unwrap();
+        assert!(!out.contains("yield*"), "{out}");
+        // An async handler's result is a Promise the caller's `await` waits for.
+        assert!(out.contains("const got = (yield actions.load());"), "{out}");
+        assert!(out.contains("(context.n = (got + actions.bump()))"), "{out}");
+        assert!(out.contains("      actions.load();\n      actions.bump();"), "{out}");
+    }
+
+    #[test]
+    fn this_and_arguments_are_refused_and_function_expressions_stay_functions() {
+        for (body, refusal) in [
+            (
+                "useMount(() => { document.body.addEventListener(\"click\", function () { this.remove(); }); });",
+                "`this` isn't supported in client code",
+            ),
+            (
+                "useMount(() => { [1].forEach(() => console.log(this)); });",
+                "`this` isn't supported in client code",
+            ),
+            (
+                "useMount(() => { [1].forEach(function () { console.log(arguments.length); }); });",
+                "`arguments` isn't supported in client code",
+            ),
+        ] {
+            let err = store(&format!(
+                "{IMPORTS}
+export function A() {{ const [n, setN] = useState(0); {body} return <b>{{n}}</b>; }}"
+            ))
+            .unwrap_err();
+            assert!(err.contains(refusal), "{body}: expected {refusal:?}, got {err:?}");
+        }
+        let out = store(&format!(
+            "{IMPORTS}
+export function A() {{
+  const [n, setN] = useState(0);
+  useMount(() => {{ [1].forEach(function each(x) {{ setN(x); }}); setTimeout(async function () {{ await fetch(\"/\"); }}); }});
+  return <b>{{n}}</b>;
+}}"
+        ))
+        .unwrap();
+        // A named function expression is lowered to a declaration in its own scope, returned.
+        assert!(out.contains("function each(x) {"), "{out}");
+        assert!(out.contains("setTimeout((async function () {"), "{out}");
+        assert!(!out.contains("(this)"), "{out}");
+    }
+
+    #[test]
+    fn a_const_function_sees_its_own_name() {
+        let out = store(&format!(
+            "{IMPORTS}
+export function A({{ items }}: {{ items: number[] }}) {{
+  const [n, setN] = useState(0);
+  useMount(() => {{
+    const tick = () => {{ setN(Date.now()); requestAnimationFrame(tick); }};
+    tick();
+    const items = () => {{ setN(1); setTimeout(items, 100); }};
+    items();
+  }});
+  return <b>{{n}}</b>;
+}}"
+        ))
+        .unwrap();
+        assert!(out.contains("requestAnimationFrame(tick);"), "{out}");
+        assert!(out.contains("setTimeout(items, 100);"), "{out}");
+        assert!(!out.contains("context.items"), "{out}");
+    }
+
+    #[test]
+    fn every_block_has_its_own_scope() {
+        let out = store(&format!(
+            "{IMPORTS}
+export function A({{ items }}: {{ items: number[] }}) {{
+  const [n, setN] = useState(0);
+  useMount(() => {{
+    switch (n) {{ case 1: {{ const items = [9]; console.log(items); break; }} default: setN(items.length); }}
+    {{ const items = [1]; console.log(items); }}
+    if (n) {{ const items = [2]; console.log(items); }} else {{ const items = [3]; console.log(items); }}
+    try {{ const items = [4]; console.log(items); }} catch (items) {{ console.log(items); }} finally {{ const items = 5; console.log(items); }}
+    console.log(items);
+  }});
+  return <b>{{n}}</b>;
+}}"
+        ))
+        .unwrap();
+        assert!(
+            out.contains("default:\n          (context.n = context.items.length);"),
+            "{out}"
+        );
+        assert!(
+            out.contains("const items = [9];\n            console.log(items);"),
+            "{out}"
+        );
+        assert!(out.contains("catch (items) {\n        console.log(items);"), "{out}");
+        assert!(out.contains("      console.log(context.items);\n    },"), "{out}");
+    }
+
+    #[test]
+    fn callback_parameters_take_defaults_rest_and_destructuring() {
+        let out = store(&format!(
+            "{IMPORTS}
+export function A({{ step }}: {{ step: number }}) {{
+  const [n, setN] = useState(0);
+  const add = (by = step, ...more: number[]) => setN(n + by + more.length);
+  const pick = ({{ detail: {{ x }} }}: CustomEvent, [first] = [step]) => setN(x + first);
+  useMount(async () => {{
+    window.addEventListener(\"pick\", ({{ detail }}: any, ...rest: any[]) => setN(detail + rest.length));
+    [[1, 2]].forEach(([a, b = step]) => setN(a + b));
+    const run = async (url = \"/x\") => {{
+      for await (const chunk of (await fetch(url)).body) {{ setN(chunk.length); }}
+    }};
+    await run();
+  }});
+  return <b onClick={{() => add()}} onKeyDown={{(e) => pick(e)}}>{{n}}</b>;
+}}"
+        ))
+        .unwrap();
+        for expected in [
+            "add(...__spArgs) {\n      const context = getContext();\n      return ((by = context.step, ...more) => {",
+            "pick(...__spArgs) {\n      const context = getContext();\n      return (({ \"detail\": { \"x\": x } }, [first] = [context.step]) => {",
+            "(({ \"detail\": detail }, ...rest) => (context.n = (detail + rest.length)))",
+            "(([a, b = context.step]) => (context.n = (a + b)))",
+            "(async (url = \"/x\") => {",
+            "for await (const chunk of (await fetch(url)).body) {",
+        ] {
+            assert!(out.contains(expected), "{expected:?} in:\n{out}");
+        }
+    }
+
+    #[test]
+    fn refusals_that_still_hold() {
+        for (body, refusal) in [
+            // A prop is read-only, in place or whole.
+            (
+                "useMount(() => { label.length = 0; });",
+                "changing a field of `label` in place",
+            ),
+            ("useMount(() => { label = \"x\"; });", "`label` can't be assigned here"),
+            // A global is never reassigned itself.
+            ("useMount(() => { window = null; });", "`window` can't be assigned here"),
+            // `await` in a callback that isn't async (the parser refuses it first).
+            (
+                "useMount(async () => { [1].forEach((x) => { await fetch(\"/\"); }); });",
+                "`await` is only allowed within async functions",
+            ),
+            (
+                "useMount(() => { await fetch(\"/\"); });",
+                "`await` is only allowed within async functions",
+            ),
+            ("useMount(() => { for await (const x of []) {} });", "`for await`"),
+            // `for await` in the handler itself (a generator the runtime steps) isn't supported.
+            ("useMount(async () => { for await (const x of []) {} });", "`for await`"),
+            // `var` is function-scoped: refused rather than compiled as `let`.
+            (
+                "useMount(() => { for (var i = 0; i < 2; i++) setTimeout(() => setN(i)); });",
+                "`var` isn't supported in client code",
+            ),
+            ("useMount(() => { var x = 1; setN(x); });", "`var` isn't supported"),
+            ("useMount(() => { for (var k in {}) {} });", "`var` isn't supported"),
+            ("useMount(() => { for (var v of []) {} });", "`var` isn't supported"),
+            (
+                "useMount(() => { setN(secret); });",
+                "`secret` isn't available in the browser",
+            ),
+        ] {
+            let err = store(&format!(
+                "{IMPORTS}
+export function A({{ label }}: {{ label: string }}) {{ const [n, setN] = useState(0); {body} return <b>{{n}}</b>; }}"
+            ))
+            .unwrap_err();
+            assert!(err.contains(refusal), "{body}: expected {refusal:?}, got {err:?}");
+        }
+    }
 }

@@ -90,16 +90,16 @@ fn rejects_code_outside_the_subset_with_a_location_and_fix() {
         "`notes` names two things: at sp/a.ts:2 and here",
         "sp/b.ts:3:22",
     );
-    // "spacepress:db" names only registered kinds, and suggests the closest one.
+    // "spacepress/server/db" names only registered kinds, and suggests the closest one.
     rejects(
         "reject-db-unknown",
-        "\"spacepress:db\" has no kind named `note`",
-        "sp/app.ts:2:10",
+        "\"spacepress/server/db\" has no kind named `note`",
+        "sp/app.ts:3:10",
     );
     // ... in sp/wp-hooks/ modules too, which load after every kind has registered.
     rejects(
         "reject-wp-hook-db-unknown",
-        "\"spacepress:db\" has no kind named `note`",
+        "\"spacepress/server/db\" has no kind named `note`",
         "sp/wp-hooks/the_title.ts:2:10",
     );
     // An exported name is unique across the app: an action listed under it is refused too.
@@ -108,11 +108,11 @@ fn rejects_code_outside_the_subset_with_a_location_and_fix() {
         "`notes` names two things: at spacepress.config.ts:3 and here",
         "sp/schema.ts:2:22",
     );
-    // "spacepress:db" is imported where it's used, never re-exported (a barrel, or a plugin handing on
+    // "spacepress/server/db" is imported where it's used, never re-exported (a barrel, or a plugin handing on
     // the app's kinds): refused at the statement, not a crash.
     rejects(
         "reject-db-reexport",
-        "\"spacepress:db\" can't be re-exported",
+        "\"spacepress/server/db\" can't be re-exported",
         "sp/kinds.ts:4:1",
     );
     // ... and from a plugin, whose fix is to take the kinds as options.
@@ -821,7 +821,7 @@ fn mail_send_needs_recipients_a_subject_and_a_body() {
     rejects(
         "reject-mail-message",
         "mail.send() needs { to, subject, text or html }",
-        "spacepress.config.ts:2:",
+        "spacepress.config.ts:3:",
     );
     let out = first()
         .args(["check"])
@@ -836,7 +836,7 @@ fn mail_render_checks_template_props() {
     rejects(
         "reject-mail-render-props",
         "these props are { name: number; kind: \"welcome\" }",
-        "spacepress.config.ts:3:",
+        "spacepress.config.ts:4:",
     );
 }
 
@@ -1096,7 +1096,7 @@ fn rejects_hooks_that_would_misbehave_in_php() {
     rejects(
         "reject-filter-column",
         "\"a\" has no column or relation `nmae`",
-        "spacepress.config.ts:2:",
+        "spacepress.config.ts:3:",
     );
     rejects(
         "reject-ambiguous-plus",
@@ -1106,7 +1106,7 @@ fn rejects_hooks_that_would_misbehave_in_php() {
     rejects(
         "reject-missing-await",
         "this database call never runs",
-        "spacepress.config.ts:2:",
+        "spacepress.config.ts:3:",
     );
     rejects(
         "reject-module-state",
@@ -1121,31 +1121,31 @@ fn rejects_hooks_that_would_misbehave_in_php() {
     rejects(
         "reject-missing-insert-field",
         "missing required field `x`",
-        "spacepress.config.ts:2:",
+        "spacepress.config.ts:3:",
     );
     // §3.5: literal filters use the runtime's operator rules and its exact message.
     rejects(
         "reject-list-operator",
         "`in` isn't supported on list columns; use `has`",
-        "spacepress.config.ts:2:",
+        "spacepress.config.ts:3:",
     );
     // A structured field of a collection is spread over post meta and can't be compared. The fix
     // names table(), where the same filter compiles; storage is never an option of collection().
     rejects(
         "reject-collection-group-filter",
         "use isNull/isNotNull, or keep this data in a table()",
-        "spacepress.config.ts:2:188",
+        "spacepress.config.ts:3:188",
     );
     // db.globals is typed from the global's fields, like db.query from a collection's.
     rejects(
         "reject-db-globals-key",
         "`db.globals.setings` doesn't match a global in `globals`",
-        "spacepress.config.ts:4:",
+        "spacepress.config.ts:5:",
     );
     rejects(
         "reject-db-globals-patch",
         "`stats` must be { visits: number } | null | undefined, not number",
-        "spacepress.config.ts:4:",
+        "spacepress.config.ts:5:",
     );
 }
 
@@ -1324,7 +1324,7 @@ fn rejects_access_rules_that_cant_hold() {
     rejects(
         "reject-access-query",
         "access rules can't write to the database; put that in a hook or action",
-        "spacepress.config.ts:3:39",
+        "spacepress.config.ts:4:39",
     );
     rejects(
         "reject-access-filter-column",
@@ -1336,7 +1336,8 @@ fn rejects_access_rules_that_cant_hold() {
     for (name, body, needle) in [
         (
             "global-write",
-            r#"import { table, global, text, defineConfig, db } from "spacepress";
+            r#"import { table, global, text, defineConfig } from "spacepress";
+import { db } from "spacepress/server";
 export const settings = global({ mode: text().default("open") });
 export const items = table({ title: text() }, {
   access: { read: async () => { await db.globals.settings.update({ mode: "closed" }); return true; } },
@@ -1404,7 +1405,8 @@ fn access_rules_can_run_readonly_db_queries_and_memoize_per_request() {
     std::fs::create_dir_all(&tmp).unwrap();
     std::fs::write(
         tmp.join("spacepress.config.ts"),
-        r#"import { table, global, text, integer, select, ref, mutation, defineConfig, db } from "spacepress";
+        r#"import { table, global, text, integer, select, ref, mutation, defineConfig } from "spacepress";
+import { db } from "spacepress/server";
 
 export const settings = global({
   allowExport: select(["yes", "no"]).default("no"),
@@ -1623,7 +1625,8 @@ export default defineConfig({ name: "island-upload" });
     std::fs::write(
         tmp.join("sp/components/Dropzone.tsx"),
         r#""use client";
-import { useState, uploadFile } from "spacepress/client";
+import { useState } from "react";
+import { uploadFile } from "spacepress/react";
 
 export function Dropzone() {
   const [name, setName] = useState("");
@@ -1678,7 +1681,7 @@ export default function Page() {
     std::fs::write(
         tmp.join("sp/components/Dropzone.tsx"),
         r#""use client";
-import { uploadFile } from "spacepress/client";
+import { uploadFile } from "spacepress/react";
 export function Dropzone() {
   const onChange = async (event: Event) => {
     await uploadFile("inboxFile", (event.target as HTMLInputElement).files![0]);
@@ -1885,6 +1888,272 @@ export default function EntityPage({ item }: PageProps<"entities/[slug]">) {
         "routes.d.ts must not emit snake_case table name:\n{routes_dts}"
     );
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// String literal equality (`x === "a"`) and same-path disjunctions (`x === "a" || x === "b"`)
+/// narrow `x` to the matched literals on the true branch and remove them on the false branch.
+/// Disjunctions over different paths (`a === "x" || b === "y"`) stay conservative, a literal
+/// narrowed out of `string` still widens to `string` when copied, and `x! === "a"` narrows nothing
+/// out of `x` on the false branch (`x!` asserts, it doesn't check).
+#[test]
+fn string_literal_and_disjunction_narrowing_in_branches_and_ternaries() {
+    let check = |source: &str| {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("spacepress.config.ts"),
+            format!("import {{ defineConfig, mutation }} from \"spacepress\";\n{source}\nexport default defineConfig({{ name: \"n\" }});\n"),
+        )
+        .unwrap();
+        first().arg("check").arg(tmp.path()).output().unwrap()
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        tmp.path().join("spacepress.config.ts"),
+        r#"import { defineConfig, mutation, select, table, text } from "spacepress";
+import { db } from "spacepress/server";
+
+export const tasks = table({
+  title: text(),
+  role: select(["viewer", "accountant", "editor"]),
+  state: select(["draft", "review", "done"]),
+});
+
+export const createTask = mutation(
+  {},
+  async ({ title, rawRole, rawState }: { title: string; rawRole?: string; rawState?: string }) => {
+    const role = rawRole === "editor" || rawRole === "viewer" ? rawRole : "accountant";
+    const state = rawState === "review" || rawState === "done" ? rawState : "draft";
+    const [row] = await db.insert(tasks).values({ title, role, state }).returning();
+    return row;
+  },
+);
+
+export const filterActive = mutation(
+  {},
+  async ({ status }: { status: "draft" | "review" | "done" }) => {
+    const accept = (s: "review" | "done") => s;
+    if (status !== "review" && status !== "done") return "skipped";
+    return accept(status);
+  },
+);
+
+export default defineConfig({ name: "str-or-narrow" });
+"#,
+    )
+    .unwrap();
+    let ok = first().arg("check").arg(tmp.path()).output().unwrap();
+    assert!(ok.status.success(), "{}", String::from_utf8_lossy(&ok.stderr));
+
+    for source in [
+        // A literal narrowed out of `string` or `unknown` is fresh: a copy widens to `string`.
+        r#"export const m = mutation({}, async ({ s }: { s: string }) => { if (s === "a") { let y = s; y = "b"; return y; } return s; });"#,
+        r#"export const m = mutation({}, async ({ s }: { s: string }) => { if (s === "a") { const list = [s]; list.push("b"); return list.length; } return 0; });"#,
+        r#"export const m = mutation({}, async ({ s }: { s: string }) => { if (s === "a") { const o = { k: s }; o.k = "z"; return o.k; } return s; });"#,
+        r#"export const m = mutation({}, async ({ u }: { u?: unknown }) => { if (u === "a") { let y = u; y = "b"; return y; } return "c"; });"#,
+        // `!==` on a plain `string` keeps `string`; its else branch is the literal.
+        r#"const onlyA = (v: "a") => v;
+export const m = mutation({}, async ({ s }: { s: string }) => { if (s !== "a") { const rest: string = s; return rest; } else { return onlyA(s); } });"#,
+        // `!==` on `unknown`: the else branch is the literal.
+        r#"const onlyA = (v: "a") => v;
+export const m = mutation({}, async ({ u }: { u?: unknown }) => { if (u !== "a") { return "b"; } else { return onlyA(u); } });"#,
+        // A member path narrows like a local.
+        r#"const ab = (v: "a" | "b") => v;
+export const m = mutation({}, async (input: { role: string }) => { if (input.role === "a" || input.role === "b") return ab(input.role); return "a"; });"#,
+        // `!(a || b)` is the false side of the disjunction.
+        r#"const cd = (v: "c" | "d") => v;
+export const m = mutation({}, async ({ s }: { s: "a" | "b" | "c" | "d" }) => { if (!(s === "a" || s === "b")) return cd(s); return "c"; });"#,
+        // The false side of `&&` over two variables keeps both declared types.
+        r#"const xy = (v: "x" | "y") => v;
+const bc = (v: "b" | "c") => v;
+export const m = mutation({}, async ({ a, b }: { a: "x" | "y"; b: "b" | "c" }) => { if (a === "x" && b === "b") return "b"; return xy(a) + bc(b); });"#,
+        // `x!` narrows the true branch.
+        r#"export const m = mutation({}, async ({ x }: { x: string | null }) => { if (x! === "a") return x.length; if (typeof x! === "string") return x.length; return 0; });"#,
+        // `"k" in x!` throws on null before entering either branch.
+        r#"type A = { k: number }; type B = { j: number };
+const get = (n: number): A | B | null => (n > 0 ? { k: 1 } : n < 0 ? { j: 2 } : null);
+export const m = mutation({}, async ({ n }: { n: number }) => { const x = get(n); if ("k" in x!) return x.k; return x.j; });"#,
+        r#"const onlyA = (v: "a") => v;
+export const m = mutation({}, async ({ input }: { input: { role: string } | null }) => {
+  if (input && input?.role === "a") return onlyA(input.role);
+  return "other";
+});"#,
+    ] {
+        let out = check(source);
+        assert!(
+            out.status.success(),
+            "{source}\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    for (source, message) in [
+        // Disjunction over different variables narrows neither one.
+        (
+            r#"const onlyX = (v: "x") => v;
+export const m = mutation({}, async ({ a, b }: { a: string; b: string }) => { if (a === "x" || b === "y") { return onlyX(a); } return "x"; });"#,
+            "this argument is string, but the function expects \"x\"",
+        ),
+        // A literal narrowed out of a literal union stays that literal, as TypeScript keeps it.
+        (
+            r#"export const m = mutation({}, async ({ u }: { u: "a" | "b" }) => { if (u === "a") { let y = u; y = "b"; return y; } return u; });"#,
+            "can't assign \"b\" to something of type \"a\"",
+        ),
+        (
+            r#"const onlyA = (v: "a") => v;
+export const m = mutation({}, async ({ s }: { s: string }) => { if (s !== "a") { return onlyA(s); } return "x"; });"#,
+            "this argument is string, but the function expects \"a\"",
+        ),
+        (
+            r#"const onlyA = (v: "a") => v;
+export const m = mutation({}, async ({ u }: { u?: unknown }) => { if (u !== "a") { return onlyA(u); } return "a"; });"#,
+            "this argument is unknown | undefined, but the function expects \"a\"",
+        ),
+        (
+            r#"const ab = (v: "a" | "b") => v;
+export const m = mutation({}, async (input: { role: string }) => { if (input.role === "a" || input.role === "c") return ab(input.role); return "a"; });"#,
+            "this argument is \"a\" | \"c\", but the function expects \"a\" | \"b\"",
+        ),
+        (
+            r#"const cd = (v: "c" | "d") => v;
+export const m = mutation({}, async ({ s }: { s: "a" | "b" | "c" | "d" }) => { if (!(s === "a" || s === "b")) return "c"; return cd(s); });"#,
+            "this argument is \"a\" | \"b\", but the function expects \"c\" | \"d\"",
+        ),
+        (
+            r#"const onlyB = (v: "b") => v;
+export const m = mutation({}, async ({ a, b }: { a: "x" | "y"; b: "b" | "c" }) => { if (a === "x" && b === "b") return "b"; return onlyB(b); });"#,
+            "this argument is \"b\" | \"c\", but the function expects \"b\"",
+        ),
+        (
+            r#"export const m = mutation({}, async ({ s }: { s: string }) => {
+  let x: string | number = s;
+  if (x === "a" && ((x = 42) === 42 && x !== "a")) {
+    const text: string = x;
+    return text;
+  }
+  return "other";
+});"#,
+            "string | number isn't assignable to string",
+        ),
+        (
+            r#"export const m = mutation({}, async ({ s, flag, n }: { s: string; flag: boolean; n: number }) => {
+  const x: string = s;
+  {
+    let x: string | number = n;
+    if (flag || x === "a") {
+      const text: string = x;
+      return text;
+    }
+  }
+  return x;
+});"#,
+            "string | number isn't assignable to string",
+        ),
+        (
+            r#"export const m = mutation({}, async ({ input }: { input: { role: string } | null }) => {
+  if (input && input?.role === "a") return "hit";
+  const role: string = input?.role;
+  return role;
+});"#,
+            "string | undefined isn't assignable to string",
+        ),
+        // `x!` doesn't remove `null` from `x` on the false branch (tsc: TS18047).
+        (
+            r#"export const m = mutation({}, async ({ x }: { x: string | null }) => { if (x! === "a") return 1; return x.length; });"#,
+            "can't read `length`: this might be null (string | null)",
+        ),
+        (
+            r#"export const m = mutation({}, async ({ x }: { x: string | null }) => { if (typeof x! === "number") return 1; return x.length; });"#,
+            "can't read `length`: this might be null (string | null)",
+        ),
+        (
+            r#"export const m = mutation({}, async ({ x }: { x: string | false | null }) => { if (x! === false) return 1; return x.length; });"#,
+            "can't read `length`: this might be null (string | null)",
+        ),
+    ] {
+        let out = check(source);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{source}\n{stderr}");
+        assert!(stderr.contains(message), "{source}\nexpected {message:?} in:\n{stderr}");
+    }
+
+    // A type guard's fact holds after its own call, even when the guard escaped (`const guard =
+    // isNamed`) so the call may write its argument. Only a write in the other operand drops it.
+    let out = check(
+        r#"type Candidate = { kind: string; label?: string };
+type Named = Candidate & { kind: "named"; label: string };
+function isNamed(item: Candidate): item is Named {
+  return item.kind === "named" && typeof item.label === "string";
+}
+function guardedLabel(item: Candidate | undefined): string {
+  if (!item || !isNamed(item)) return "";
+  return item.label;
+}
+export const m = mutation({}, async ({ items }: { items: Candidate[] }) => {
+  const guard = isNamed;
+  return [guardedLabel(items[0]), items.filter(guard).length];
+});"#,
+    );
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let out = check(
+        r#"export const m = mutation({}, async ({ start }: { start: string | null }) => {
+  let x: string | null = start;
+  if (x !== null && ((x = null), true)) return x.length;
+  return 0;
+});"#,
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("can't read `length`: this might be null (string | null)"),
+        "{stderr}"
+    );
+    // A guard's own argument that writes the narrowed path runs after the guard read it.
+    for test in [
+        "if (isStr(x, (x = null))) return x.length;",
+        "if (isStr(x, (x = null)) && true) return x.length;",
+        "if (true && isStr(x, (x = null))) return x.length;",
+        "if (!isStr(x, (x = null)) || false) return 0; return x.length;",
+        "if (isStr(x, clear()) && true) return x.length;",
+    ] {
+        let out = check(&format!(
+            r#"function isStr(v: unknown, _w?: unknown): v is string {{ return typeof v === "string"; }}
+export const m = mutation({{}}, async ({{ start }}: {{ start: string | null }}) => {{
+  let x: string | null = start;
+  const clear = () => {{ x = null; return true; }};
+  {test}
+  return 0;
+}});"#
+        ));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("can't read `length`: this might be null (string | null)"),
+            "{test}\n{stderr}"
+        );
+    }
+}
+
+#[test]
+fn string_literal_comparisons_keep_dynamic_dispatch_in_javascript() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir(tmp.path().join("sp")).unwrap();
+    std::fs::write(
+        tmp.path().join("sp/cut.js"),
+        r#"export function cut(x, ...args) {
+  if (x === "abc") return x.slice(...args);
+  return "";
+}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.path().join("spacepress.config.ts"),
+        r#"import { defineConfig, mutation } from "spacepress";
+import { cut } from "./sp/cut.js";
+export const m = mutation({}, async ({ s }: { s: string }) => ({ value: cut(s, 1) }));
+export default defineConfig({ name: "n" });"#,
+    )
+    .unwrap();
+    let out = first().arg("check").arg(tmp.path()).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 }
 
 /// A fresh WordPress on SQLite with a built `wp-content` installed, served by `php -S`
@@ -2344,11 +2613,7 @@ fn compiled_php_matches_node_on_every_differential_case() {
             .unwrap()
     };
     assert!(body("nativeParameter").contains("$input->p['n'] ?? \\SpacePress\\Js::dataGet( $input, 'n' )"));
-    assert!(
-        body("nativeParameter")
-            .lines()
-            .any(|line| line.contains("->p[") && line.contains("] = "))
-    );
+    assert!(body("nativeParameter").contains("->write_data("));
     assert!(body("nativeMissing").contains("$input->p["));
     assert!(
         body("reboundParameter").contains("\\SpacePress\\Js::dataGet( $input, 'n' )")
@@ -2883,7 +3148,10 @@ fn localized_generated_client_types() {
         serde_json::to_vec(&serde_json::json!({
             "compilerOptions": {
                 "strict": true, "noEmit": true, "target": "ES2022", "module": "ESNext", "moduleResolution": "bundler",
-                "paths": { "spacepress": [root().join("types/spacepress/index.d.ts")] }
+                "paths": {
+                    "spacepress": [root().join("types/spacepress/index.d.ts")],
+                    "spacepress/server": [root().join("types/spacepress/server.d.ts")],
+                }
             },
             "files": ["client.ts", "sp/_generated/db.d.ts"]
         }))
@@ -4325,6 +4593,123 @@ fn a_plugin_package_runs_under_its_locked_grant() {
             "denied": "sp_fetch_host_denied",
         })
     );
+}
+
+/// A `"use client"` route file is a page, not an island: two of them with the same default export
+/// name build.
+#[test]
+fn use_client_route_files_are_pages_not_islands() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("clientroutes");
+    for (file, source) in [
+        (
+            "spacepress.config.ts",
+            "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"clientroutes\" });\n",
+        ),
+        (
+            "sp/app/page.tsx",
+            "\"use client\";\nexport default function Page() { return <main>Home</main>; }\n",
+        ),
+        (
+            "sp/app/about/page.tsx",
+            "\"use client\";\nexport default function Page() { return <main>About</main>; }\n",
+        ),
+    ] {
+        let path = project.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, source).unwrap();
+    }
+    let out = first().arg("check").arg(&project).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// A plugin package may ship `"use client"` islands. Each one is a `browser` entry in the lock, by
+/// `<package>/<path>` and a hash of its code, so a new or changed island is a lock diff the owner
+/// reviews: `--frozen` refuses one the lock doesn't list, and the owner can remove an entry, which
+/// the unchanged package then can't add back.
+#[test]
+fn a_plugin_island_is_a_browser_entry_in_its_lock() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("widget");
+    copy(&root().join("tests/fixtures/plugin-client"), &project);
+    let island = "node_modules/spacepress-plugin-widget/src/Counter.tsx";
+    let entry = "spacepress-plugin-widget/src/Counter.tsx";
+    let lock = project.join("sp/_generated/plugins.lock.json");
+    // `CI` makes every build frozen; this test also needs the builds that update the lock.
+    let build = |args: &[&str]| {
+        let out = first().args(args).env_remove("CI").arg(&project).output().unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    let browser = || -> Vec<String> {
+        let lock: serde_json::Value = serde_json::from_slice(&std::fs::read(&lock).unwrap()).unwrap();
+        serde_json::from_value(lock["plugins"]["widget"]["grant"]["browser"].clone()).unwrap()
+    };
+
+    let (code, stderr) = build(&["build", "--frozen"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(
+        stderr.contains("plugin \"widget\" (spacepress-plugin-widget@1.0.0) isn't in"),
+        "{stderr}"
+    );
+
+    let (code, stderr) = build(&["build"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    let approved = browser();
+    assert_eq!(approved.len(), 1, "{approved:?}");
+    assert!(approved[0].starts_with(&format!("{entry}@sha256-")), "{approved:?}");
+    assert!(stderr.contains(&format!("+ browser: {}", approved[0])), "{stderr}");
+    let (code, stderr) = build(&["build", "--frozen"]);
+    assert_eq!(code, Some(0), "{stderr}");
+
+    // New code at the approved path: --frozen refuses it; a plain build records it as a diff.
+    let source = project.join(island);
+    let original = std::fs::read_to_string(&source).unwrap();
+    std::fs::write(&source, original.replace("setN(n + 1)", "setN(n + 2)")).unwrap();
+    let (code, stderr) = build(&["build", "--frozen"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains(&format!("grants it only {}", approved[0])), "{stderr}");
+    assert!(stderr.contains(&format!("--> {island}:1:1")), "{stderr}");
+    let (code, stderr) = build(&["build"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stderr.contains(&format!("- browser: {}", approved[0])), "{stderr}");
+    assert_ne!(browser(), approved);
+    std::fs::write(&source, original).unwrap();
+    let (code, stderr) = build(&["build"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(browser(), approved);
+
+    // A stylesheet the island's own stylesheet `@import`s is browser code too.
+    let theme = project.join("node_modules/spacepress-plugin-widget/src/theme.css");
+    std::fs::write(&theme, ".counter { color: blue; }\n").unwrap();
+    let (code, stderr) = build(&["build", "--frozen"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains(&format!("grants it only {}", approved[0])), "{stderr}");
+    // A plain build reads it as a package update and records it, not as an owner's narrowing.
+    let (code, stderr) = build(&["build"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stderr.contains(&format!("- browser: {}", approved[0])), "{stderr}");
+    std::fs::write(&theme, ".counter { color: red; }\n").unwrap();
+    let (code, stderr) = build(&["build"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(browser(), approved);
+
+    // The owner removes the island from the grant; the unchanged package is refused, with or
+    // without --frozen, at the island's file.
+    let mut narrowed: serde_json::Value = serde_json::from_slice(&std::fs::read(&lock).unwrap()).unwrap();
+    narrowed["plugins"]["widget"]["grant"]["browser"] = serde_json::json!([]);
+    std::fs::write(&lock, serde_json::to_string_pretty(&narrowed).unwrap()).unwrap();
+    for args in [&["build"][..], &["build", "--frozen"]] {
+        let (code, stderr) = build(args);
+        assert_eq!(code, Some(1), "{args:?}: {stderr}");
+        assert!(
+            stderr.contains(&format!(
+                "plugin \"widget\" ships the browser island {}; sp/_generated/plugins.lock.json grants it no `browser`",
+                approved[0]
+            )),
+            "{args:?}: {stderr}"
+        );
+        assert!(stderr.contains(&format!("--> {island}:1:1")), "{args:?}: {stderr}");
+    }
 }
 
 /// One large imported function in the shape of picomatch's `parse.js`: a token loop whose
@@ -6184,7 +6569,7 @@ fn server_function_mistakes_are_refused_with_the_new_spelling() {
             "",
         ),
         (
-            "import { query } from \"spacepress\";\nimport { update_option } from \"php/wordpress\";\nexport const a = query({}, async () => { update_option(\"x\", 1); return 1; });",
+            "import { query } from \"spacepress\";\nimport { update_option } from \"spacepress/server/wp\";\nexport const a = query({}, async () => { update_option(\"x\", 1); return 1; });",
             "`a` is a query, so it can't write: this calls a WordPress function that writes",
             "make it a mutation",
         ),
@@ -6194,7 +6579,7 @@ fn server_function_mistakes_are_refused_with_the_new_spelling() {
             "make it a mutation",
         ),
         (
-            "import { query, mutation } from \"spacepress\";\nimport { abilities } from \"php/wordpress\";\nexport const w = mutation({}, async () => 1);\nexport const a = query({}, async () => await abilities.call(\"m/w\", {}));",
+            "import { query, mutation } from \"spacepress\";\nimport { abilities } from \"spacepress/server/wp\";\nexport const w = mutation({}, async () => 1);\nexport const a = query({}, async () => await abilities.call(\"m/w\", {}));",
             "`a` is a query, so it can't write: this calls an ability that isn't read-only",
             "make it a mutation",
         ),
@@ -6246,7 +6631,8 @@ fn a_member_path_keeps_its_type_after_a_conjunction_that_throws() {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::write(
         tmp.path().join("spacepress.config.ts"),
-        r#"import { defineConfig, query, HttpError } from "spacepress";
+        r#"import { defineConfig, query } from "spacepress";
+import { HttpError } from "spacepress/server";
 export const range = query({}, async (input: { q?: number | null }) => {
   if (input.q != null && input.q < 1) throw new HttpError(422, "low", "low");
   if (input.q != null && input.q > 5) throw new HttpError(422, "high", "high");
@@ -6357,4 +6743,118 @@ fn refused_helper_chain_stays_linear_on_speculative_retries() {
             "unexpected diagnostic ({entry}):\n{stderr}"
         );
     }
+}
+
+/// A component library that isn't a plugin: its server components are the app's Markdown blocks,
+/// its stylesheet export links on every route content renders on, and its `"use client"` component
+/// compiles to a store, though none of its `.tsx` sits in a `components/` folder.
+#[test]
+fn an_installed_component_library_supplies_blocks_styles_and_islands() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("pkgui");
+    copy(&root().join("tests/fixtures/package-components"), &project);
+    let out = first().arg("build").arg(&project).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let app = project.join("sp/dist/wp-content/plugins/spacepress-app-pkgui/sp/app");
+    let schema = std::fs::read_to_string(app.join("schema.php")).unwrap();
+    assert!(schema.contains("'pkgui/callout' => ['tag' => 'Callout'"), "{schema}");
+    let styles: Vec<&str> = schema.lines().filter(|l| l.contains("'styles' => [")).collect();
+    assert!(!styles.is_empty(), "{schema}");
+    for line in styles {
+        assert!(
+            line.contains("'styles' => ['site-") && line.contains("styles-"),
+            "{line}"
+        );
+    }
+    let assets: Vec<String> = std::fs::read_dir(app.join("assets"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    let sheet = assets
+        .iter()
+        .find(|f| f.starts_with("styles-"))
+        .expect("the package's stylesheet");
+    assert!(
+        std::fs::read_to_string(app.join("assets").join(sheet))
+            .unwrap()
+            .contains(".acme-callout")
+    );
+    let stores: Vec<String> = std::fs::read_dir(app.join("client"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        stores.iter().any(|f| f.starts_with("toggle.") && f.ends_with(".js")),
+        "{stores:?}"
+    );
+    assert!(
+        stores
+            .iter()
+            .any(|f| f.starts_with("disclosure.") && f.ends_with(".js")),
+        "{stores:?}"
+    );
+}
+
+/// A package hoisted out of the project (a workspace's `node_modules` one folder up) builds the same
+/// output and the same plugin lock wherever the checkout sits: islands and lock files are named by
+/// package, not by path.
+#[test]
+fn a_hoisted_package_builds_the_same_wherever_it_is_installed() {
+    let build = |fixture: &str, at: &Path| -> PathBuf {
+        let workspace = at.join("ws");
+        let project = workspace.join("app");
+        copy(&root().join(fixture), &project);
+        std::fs::rename(project.join("node_modules"), workspace.join("node_modules")).unwrap();
+        let out = first().arg("build").arg(&project).env_remove("CI").output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        project
+    };
+    let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let schema = |project: &Path| {
+        std::fs::read_to_string(project.join("sp/dist/wp-content/plugins/spacepress-app-pkgui/sp/app/schema.php"))
+            .unwrap()
+    };
+    let (a, b) = (
+        build("tests/fixtures/package-components", one.path()),
+        build("tests/fixtures/package-components", two.path()),
+    );
+    let (sa, sb) = (schema(&a), schema(&b));
+    assert!(sa.contains("'@acme/docs-ui/src/ui/client.tsx#Toggle'"), "{sa}");
+    for dir in [one.path(), two.path()] {
+        let dir = dir.to_string_lossy();
+        assert!(
+            !sa.contains(dir.trim_start_matches("/private")) && !sb.contains(dir.trim_start_matches("/private")),
+            "{sa}"
+        );
+    }
+    assert_eq!(sa, sb);
+    let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let lock = |project: &Path| std::fs::read_to_string(project.join("sp/_generated/plugins.lock.json")).unwrap();
+    let (la, lb) = (
+        lock(&build("tests/fixtures/plugin-client", one.path())),
+        lock(&build("tests/fixtures/plugin-client", two.path())),
+    );
+    assert!(la.contains("spacepress-plugin-widget/src/Counter.tsx@sha256-"), "{la}");
+    assert_eq!(la, lb);
+}
+
+/// A constant's declared type crosses imports, aliased re-exports and `export *`: compiled code
+/// that indexes an imported `Record<string, string>` with a string reads it as that record, not as
+/// the object literal's fixed keys. A local export wins over `export *` (and so does its type), a
+/// destructured `var`'s annotation doesn't type each name, and an imported type compiled code
+/// can't resolve (`React.CSSProperties`) falls back to the value's type.
+#[test]
+fn imported_constants_keep_their_declared_types() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("annotations");
+    copy(&root().join("tests/fixtures/imported-annotations"), &project);
+    let out = first().arg("build").arg(&project).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    // Two `export *` of V: the first star's value is the one read, as its type is.
+    let php = std::fs::read_to_string(
+        project.join("sp/dist/wp-content/plugins/spacepress-app-annotations/sp/app/functions.php"),
+    )
+    .unwrap();
+    assert!(php.contains("$value->p['a'] = 'one';"), "{php}");
+    assert!(!php.contains("$value->p['a'] = 2;"), "{php}");
 }

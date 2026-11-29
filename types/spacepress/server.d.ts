@@ -89,3 +89,15 @@ export declare const connectors: {
     options?: { key?: string; delay?: number },
   ): Promise<{ id: string }>;
 };
+
+/** Server byte helpers backed by PHP hash and zlib. Views use only their selected bytes. */
+export declare const bytes: {
+  /** Bun.hash.xxHash32 with an optional unsigned 32-bit integer seed. */
+  xxHash32(input: string | ArrayBuffer | ArrayBufferView, seed?: number): number;
+  /** Raw DEFLATE. All compression helpers use default settings and cap output at 16 MiB. */
+  deflateSync(input: string | ArrayBuffer | ArrayBufferView): Uint8Array;
+  inflateSync(input: string | ArrayBuffer | ArrayBufferView): Uint8Array;
+  gzipSync(input: string | ArrayBuffer | ArrayBufferView): Uint8Array;
+  /** Decode the first gzip member, like Bun.gunzipSync. */
+  gunzipSync(input: string | ArrayBuffer | ArrayBufferView): Uint8Array;
+};

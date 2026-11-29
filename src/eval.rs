@@ -323,7 +323,7 @@ pub const SP_EXPORTS: &[&str] = &[
     "wp",
 ];
 /// Server-only runtime APIs exported by `"spacepress/server"`.
-pub const SERVER_EXPORTS: &[&str] = &["db", "HttpError", "once", "mail", "connectors"];
+pub const SERVER_EXPORTS: &[&str] = &["db", "HttpError", "once", "mail", "connectors", "bytes"];
 /// Type-only exports of `"spacepress/server"`: importable, erased.
 const SERVER_TYPES: &[&str] = &[
     "MailAddress",
@@ -4662,7 +4662,7 @@ fn sp_export(name: &str, span: Span) -> R<Value> {
                 "import the job and call `notifyLowStock.enqueue({ itemId }, { delay: 60, key: \"low-1\" })`",
             );
         }
-        "db" | "HttpError" | "once" | "mail" | "connectors" => {
+        "db" | "HttpError" | "once" | "mail" | "connectors" | "bytes" => {
             return err_help(
                 span,
                 format!("`{name}` moved to \"spacepress/server\""),
@@ -4730,6 +4730,7 @@ fn server_export(name: &str, span: Span) -> R<Value> {
         "once" => Builtin::Once,
         "mail" => Builtin::Mail,
         "connectors" => Builtin::Connectors,
+        "bytes" => Builtin::NodeModule(crate::builtins::BuiltinModule::ServerBytes, None),
         n if SERVER_TYPES.contains(&n) => return Ok(Value::Undef),
         n if SP_EXPORTS.contains(&n) => {
             return err_help(

@@ -53,7 +53,11 @@ export const checksum = query({}, ({ text }: { text: string }) => {
 });
 ```
 
+Use `isUtf8(bytes)` or `isAscii(bytes)` from `node:buffer` to validate an upload before decoding it. Both check the selected bytes of a Buffer or typed-array view, or the full contents of an ArrayBuffer.
+
 Module results are checked JavaScript values. Use a scalar assertion such as `as string` to check a value in typed code. Encode bytes as hex or base64 before returning them from a handler.
+
+For Bun-style binary operations, import `bytes` from `spacepress/server`. `bytes.xxHash32(input, seed?)` returns an unsigned 32-bit checksum and accepts an unsigned 32-bit integer seed. Use `bytes.deflateSync` and `bytes.inflateSync` for raw DEFLATE, or `bytes.gzipSync` and `bytes.gunzipSync` for gzip. They take a string, ArrayBuffer, or byte view and return a plain Uint8Array. Compression uses default settings, decompression reads one stream, and output is capped at 16 MiB. Use `node:zlib` for compression options and concatenated gzip members.
 
 RSA-PSS and OAEP digests other than SHA-1 require PHP 8.5. The compatibility reference lists the supported operations, input limits, and differences from Node. [Tested compiler compatibility](/docs/reference/language-support#node-modules)
 

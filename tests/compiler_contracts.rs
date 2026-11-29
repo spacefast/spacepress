@@ -523,7 +523,7 @@ fn url_vectors_agree_in_node_and_generated_php() {
         .collect();
     assert!(cases.len() > 800, "WPT subset shrank: {}", cases.len());
     let script = format!(
-        "const m = await import({:?}); const cases = JSON.parse(process.argv[1]); process.stdout.write(JSON.stringify([m.parseAll(cases), m.searchParams(), m.invalid()]));",
+        "const m = await import({:?}); const cases = JSON.parse(process.argv[1]); process.stdout.write(JSON.stringify([m.parseAll(cases), m.searchParams(), m.invalid(), cases.map(c => URL.canParse(c.input))]));",
         format!("file://{}", dir.join("url.js").display())
     );
     let node = Command::new("node")
@@ -566,7 +566,8 @@ const __probe = mutation({}, () => [searchParams(), invalid()]); export { __prob
             }
             return new \SpacePress\JsArray($out);
         };
-        echo \SpacePress\Js::jsonStringify(new \SpacePress\JsArray([$parse($cases), ...$probe->a]));
+        $absolute = array_map(static fn ($c) => \SpacePress\JsUrl::canParse($c->p['input']), $cases->a);
+        echo \SpacePress\Js::jsonStringify(new \SpacePress\JsArray([$parse($cases), ...$probe->a, new \SpacePress\JsArray($absolute)]));
     "#,
         &[
             &content.join("plugins/spacepress-runtime/sp/bootstrap.php"),
@@ -574,6 +575,7 @@ const __probe = mutation({}, () => [searchParams(), invalid()]); export { __prob
             &tmp.path().join("cases.json"),
         ],
     );
+    assert_eq!(result[3], expected[3], "single-argument URL.canParse differs from Node");
     // URL parsing is checked against WPT's own expected values: Node lags the URL Standard on a
     // few newer cases, which the bundled parser already implements. Node remains the oracle for
     // the URLSearchParams and setter vectors, which WPT's urltestdata doesn't cover.
@@ -1967,6 +1969,48 @@ echo \SpacePress\Js::jsonStringify($out);
     assert_eq!(actual, expected, "generated PHP differs from Node");
 }
 
+/// The same vectors run against Bun's native helpers in tests/differential/bun/bytes.oracle.mjs.
+#[test]
+fn server_byte_helpers_match_bun_vectors() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = root().join("tests/differential/bun");
+    copy_app(dir.join("bytes.mjs"), tmp.path().join("sp/bytes.mjs")).unwrap();
+    std::fs::write(
+        tmp.path().join("spacepress.config.ts"),
+        r#"import { defineConfig, query } from 'spacepress';
+import { bytes } from 'spacepress/server';
+import { vectors } from './sp/bytes.mjs';
+export const probe = query({}, () => vectors(bytes));
+export const typed = query({}, () => {
+  const hash: number = bytes.xxHash32("abc", 1);
+  const packed: Uint8Array = bytes.gzipSync("abc");
+  return [hash, Buffer.from(packed).toString("hex") as string];
+});
+export default defineConfig({name: 'bun-bytes'});
+"#,
+    )
+    .unwrap();
+    let content = build_wp(tmp.path());
+    let actual = php(
+        r#"
+        require $argv[1];
+        $schema = require $argv[2] . '/schema.php';
+        require $argv[2] . '/functions.php';
+        $fn = '\\SpacePressApp\\' . $schema['actions']['probe']['handler'];
+        $typed = '\\SpacePressApp\\' . $schema['actions']['typed']['handler'];
+        $ctx = new \SpacePress\JsObject();
+        echo \SpacePress\Js::jsonStringify(new \SpacePress\JsArray([$fn($ctx, $ctx), $typed($ctx, $ctx)]));
+        "#,
+        &[
+            &content.join("plugins/spacepress-runtime/sp/bootstrap.php"),
+            &content.join("plugins/spacepress-app-bun-bytes/sp/app"),
+        ],
+    );
+    let expected: Value = serde_json::from_str(include_str!("differential/bun/bytes.expected.json")).unwrap();
+    assert_eq!(actual[0], expected);
+    assert_eq!(actual[1], json!([expected["hash"][1], expected["gzip"]]));
+}
+
 /// Node built-in modules in typed TypeScript: imports are checked JavaScript values, so stateful
 /// hashes, Buffers and namespace calls compile without a JavaScript helper and match Node.
 #[test]
@@ -2002,6 +2046,16 @@ fn node_modules_typed_use_matches_node() {
         "{expected}"
     );
     let content = build_wp(tmp.path());
+    let functions =
+        std::fs::read_to_string(content.join("plugins/spacepress-app-node-typed/sp/app/functions.php")).unwrap();
+    assert!(
+        functions.contains(r"\SpacePress\Node\Hash::one_shot("),
+        "one-update createHash uses the native digest"
+    );
+    assert!(
+        functions.contains(r"\SpacePress\Node\Buffer::is_utf8("),
+        "known buffer imports call native validation"
+    );
     let actual = php(
         r#"
         require $argv[1];

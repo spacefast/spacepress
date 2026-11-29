@@ -59,7 +59,12 @@ fn checked(project: &Path) -> (Output, Value) {
 
 fn php(script: &str, args: &[&Path]) -> Value {
     let out = Command::new("php").args(["-r", script]).args(args).output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stderr),
+        String::from_utf8_lossy(&out.stdout)
+    );
     assert!(out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
     serde_json::from_slice(&out.stdout).unwrap()
 }
@@ -999,31 +1004,37 @@ const __probe = mutation({}, (): number => {
     }
 }
 
-/// Byte values from imported JavaScript: every exported case of tests/differential/binary.mjs runs
-/// under Node and as compiled PHP, including files-sdk's own MD5 code and Blob reads and streams.
+/// Byte values from imported JavaScript: every exported case of tests/differential/binary.mjs and
+/// tests/differential/node/buffer.mjs runs under Node and as compiled PHP, including files-sdk's own
+/// MD5 code, Blob reads and streams, and Buffer.
 #[test]
 fn binary_data_matches_node_through_generated_php() {
     let tmp = tempfile::tempdir().unwrap();
-    for file in ["binary.mjs", "files-sdk-md5.mjs"] {
+    for file in ["binary.mjs", "files-sdk-md5.mjs", "node/buffer.mjs"] {
         copy_app(
             root().join("tests/differential").join(file),
-            tmp.path().join("sp").join(file),
+            tmp.path().join("sp").join(Path::new(file).file_name().unwrap()),
         )
         .unwrap();
     }
+    std::fs::write(
+        tmp.path().join("sp/cases.mjs"),
+        "export * from './binary.mjs';\nexport * from './buffer.mjs';\n",
+    )
+    .unwrap();
     let node = Command::new("node")
         .current_dir(tmp.path())
         .args([
             "--input-type=module",
             "-e",
-            "import * as cases from './sp/binary.mjs'; const out = {}; for (const [name, run] of Object.entries(cases)) out[name] = await run(); process.stdout.write(JSON.stringify(out));",
+            "import * as cases from './sp/cases.mjs'; const out = {}; for (const [name, run] of Object.entries(cases)) out[name] = await run(); process.stdout.write(JSON.stringify(out));",
         ])
         .output()
         .unwrap();
     assert!(node.status.success(), "{}", String::from_utf8_lossy(&node.stderr));
     let expected: Value = serde_json::from_slice(&node.stdout).unwrap();
     let names: Vec<&String> = expected.as_object().unwrap().keys().collect();
-    assert!(names.len() >= 14, "{expected}");
+    assert!(names.len() >= 20, "{expected}");
     let actions: Vec<String> = names
         .iter()
         .map(|name| format!("export const {name} = mutation({{}}, async () => await cases.{name}());"))
@@ -1031,7 +1042,7 @@ fn binary_data_matches_node_through_generated_php() {
     std::fs::write(
         tmp.path().join("spacepress.config.ts"),
         format!(
-            "import {{ defineConfig, mutation }} from 'spacepress';\nimport * as cases from './sp/binary.mjs';\n{}\nexport default defineConfig({{ name: 'binary-tests' }});\n",
+            "import {{ defineConfig, mutation }} from 'spacepress';\nimport * as cases from './sp/cases.mjs';\n{}\nexport default defineConfig({{ name: 'binary-tests' }});\n",
             actions.join("\n")
         ),
     )
@@ -1062,6 +1073,36 @@ fn binary_data_matches_node_through_generated_php() {
             "{name}: compiled byte behavior differs from Node"
         );
     }
+    let bounds = php(
+        r#"
+        require $argv[1];
+        ini_set('memory_limit', '32M');
+        $buffer = \SpacePress\Node\Buffer::class();
+        $bytes = \SpacePress\Node\Buffer::wrap('ab');
+        $results = [$buffer->invoke('concat', [new \SpacePress\JsArray(), 40 * 1024 * 1024])->length];
+        foreach ([
+            ['concat', [new \SpacePress\JsArray([$bytes]), 40 * 1024 * 1024]],
+            ['alloc', [40 * 1024 * 1024]],
+            ['alloc', [12 * 1024 * 1024, 'x']],
+            ['from', [new \SpacePress\JsObject(['length' => 40 * 1024 * 1024])]],
+        ] as [$method, $args]) {
+            try { $buffer->invoke($method, $args); $results[] = 'accepted'; }
+            catch (\SpacePress\JsError $error) { $results[] = $error->node_code; }
+        }
+        echo json_encode($results);
+        "#,
+        &[&content.join("plugins/spacepress-runtime/sp/bootstrap.php")],
+    );
+    assert_eq!(
+        bounds,
+        serde_json::json!([
+            0,
+            "ERR_BUFFER_TOO_LARGE",
+            "ERR_BUFFER_TOO_LARGE",
+            "ERR_BUFFER_TOO_LARGE",
+            "ERR_BUFFER_TOO_LARGE"
+        ])
+    );
     // JSON has no byte type: an action result holding bytes is refused, with the text fix.
     let refused = php(
         r#"
@@ -1078,6 +1119,120 @@ fn binary_data_matches_node_through_generated_php() {
         message.contains("Uint8Array at .v.0") && message.contains("TextDecoder"),
         "{message}"
     );
+}
+
+#[test]
+fn node_ciphers_and_zlib_match_node_through_generated_php() {
+    let oracle = Some("symmetric-oracle.mjs");
+    node_builtin_cases("crypto-cipher.mjs", &[], oracle);
+    node_builtin_cases("zlib.mjs", &[], oracle);
+}
+
+/// Compare a Node module's exports with compiled PHP. An optional Node-only oracle can supply
+/// per-case inputs and verify randomized output with the real Node APIs.
+fn node_builtin_cases(source: &str, siblings: &[&str], oracle: Option<&str>) {
+    let tmp = tempfile::tempdir().unwrap();
+    let fixtures = root().join("tests/differential/node");
+    let project = tmp.path();
+    for file in std::iter::once(source).chain(siblings.iter().copied()).chain(oracle) {
+        copy_app(fixtures.join(file), project.join("sp").join(file)).unwrap();
+    }
+    std::fs::write(
+        project.join("runner.mjs"),
+        r#"
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+const [source, oracleName, compare] = process.argv.slice(2);
+const cases = await import("./sp/" + source);
+const oracle = oracleName ? await import("./sp/" + oracleName) : null;
+if (compare) {
+  const expected = JSON.parse(readFileSync("./expected.json"));
+  const { results, phpVersion } = JSON.parse(readFileSync("./actual.json"));
+  assert.deepEqual(Object.keys(results).sort(), Object.keys(expected).sort());
+  for (const [name, entry] of Object.entries(expected)) {
+    try {
+      if (oracle) oracle.check(name, entry.input, entry.output, results[name], phpVersion);
+      else assert.deepEqual(results[name], entry.output);
+    } catch (error) {
+      throw new Error(name + ": compiled behavior differs from Node", { cause: error });
+    }
+  }
+} else {
+  const expected = {};
+  for (const [name, run] of Object.entries(cases)) {
+    const input = oracle ? oracle.inputFor(name) : {};
+    expected[name] = { input, output: await run(input) };
+  }
+  process.stdout.write(JSON.stringify(expected));
+}
+"#,
+    )
+    .unwrap();
+    let node = || {
+        let mut command = Command::new("node");
+        command
+            .current_dir(project)
+            .args(["runner.mjs", source, oracle.unwrap_or("")]);
+        command
+    };
+    let node_output = node().output().unwrap();
+    assert!(
+        node_output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&node_output.stderr)
+    );
+    let expected: Value = serde_json::from_slice(&node_output.stdout).unwrap();
+    let cases = expected.as_object().unwrap();
+    assert!(!cases.is_empty(), "no oracle cases for {source}");
+    let actions: Vec<String> = cases
+        .keys()
+        .map(|name| format!("export const {name} = mutation({{}}, async (input: {{}}) => await cases.{name}(input));"))
+        .collect();
+    std::fs::write(project.join("expected.json"), &node_output.stdout).unwrap();
+    std::fs::write(
+        project.join("spacepress.config.ts"),
+        format!(
+            "import {{ defineConfig, mutation }} from 'spacepress';\nimport * as cases from './sp/{source}';\n{}\nexport default defineConfig({{ name: 'node-builtin-tests' }});\n",
+            actions.join("\n"),
+        ),
+    )
+    .unwrap();
+    let content = build_wp(project);
+    let actual = php(
+        r#"
+        require $argv[1];
+        $schema = require $argv[2] . '/schema.php';
+        require $argv[2] . '/functions.php';
+        $expected = \SpacePress\Js::jsonParse(file_get_contents($argv[3]));
+        $results = [];
+        foreach ($schema['actions'] as $name => $action) {
+            $fn = '\\SpacePressApp\\' . $action['handler'];
+            $input = $expected->p[$name]->p['input'];
+            try { $results[$name] = $fn($input, new \SpacePress\JsObject()); }
+            catch (\Throwable $e) { throw new \RuntimeException($name . ': ' . $e->getMessage(), 0, $e); }
+        }
+        echo \SpacePress\Js::jsonStringify(new \SpacePress\JsObject([
+            'results' => new \SpacePress\JsObject($results), 'phpVersion' => PHP_VERSION_ID,
+        ]));
+        "#,
+        &[
+            &content.join("plugins/spacepress-runtime/sp/bootstrap.php"),
+            &content.join("plugins/spacepress-app-node-builtin-tests/sp/app"),
+            &project.join("expected.json"),
+        ],
+    );
+    std::fs::write(project.join("actual.json"), serde_json::to_vec(&actual).unwrap()).unwrap();
+    let compared = node().arg("compare").output().unwrap();
+    assert!(
+        compared.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compared.stderr)
+    );
+}
+
+#[test]
+fn node_keys_match_node_through_generated_php() {
+    node_builtin_cases("crypto-keys.mjs", &["keys/fixtures.mjs"], Some("keys/oracle.mjs"));
 }
 
 #[test]
@@ -1115,8 +1270,8 @@ fn binary_globals_refuse_shared_memory_and_typed_code_with_fixes() {
         ),
         (
             "helper.ts",
-            "export function make(): number { return new Uint8Array(2).length; }",
-            "`Uint8Array` is only available in imported JavaScript so far",
+            "export function make(): number { return new DataView(new ArrayBuffer(2)).byteLength; }",
+            "`DataView` is only available in imported JavaScript so far",
             "pass text across",
         ),
         (
@@ -1415,7 +1570,7 @@ fn classes_match_node_through_generated_php_and_wire_client_types() {
     let expected: Value = serde_json::from_slice(&node.stdout).unwrap();
     assert_eq!(expected["complete"], true);
     let cases = expected["cases"].as_object().unwrap();
-    assert_eq!(cases.len(), 5);
+    assert_eq!(cases.len(), 6);
     assert!(cases.values().all(|result| result.get("data").is_some()), "{expected}");
     let content = build_wp(tmp.path());
     let runtime = content.join("plugins/spacepress-runtime/sp/bootstrap.php");
@@ -1565,6 +1720,16 @@ fn private_names_accessors_and_imported_javascript_classes_match_node() {
 fn class_boundaries_refuse_unsupported_semantics_at_the_source() {
     for (declarations, handler, message) in [
         (
+            "class C { read(...values: number[]) { return values; } }",
+            "new C().read(1, 'wrong')",
+            "class argument is",
+        ),
+        (
+            "class C { static pair(...values: [number, string]) { return values; } }",
+            "C.pair(1)",
+            "wrong number of class arguments",
+        ),
+        (
             "class C { constructor(x: number|null) {} }",
             "new C() instanceof C",
             "wrong number of class arguments",
@@ -1686,8 +1851,227 @@ fn class_boundaries_refuse_unsupported_semantics_at_the_source() {
     }
 }
 
+#[test]
+fn dynamic_class_construction_is_refused_in_access_rules() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_app(
+        tmp.path().join("sp/helper.mjs"),
+        "class Check {}\nexport function allowed() { const Constructor = Check; new Constructor(); return true; }",
+    )
+    .unwrap();
+    write_app(
+        tmp.path().join("spacepress.config.ts"),
+        r#"import { defineConfig, table } from "spacepress";
+import { allowed } from "./sp/helper.mjs";
+export const records = table({}, { access: { read: () => allowed() === true } });
+export default defineConfig({});"#,
+    )
+    .unwrap();
+    let (out, report) = checked(tmp.path());
+    assert_eq!(out.status.code(), Some(1), "{report}");
+    assert!(
+        report["diagnostics"].as_array().unwrap().iter().any(|diagnostic| {
+            diagnostic["message"] == "class construction and method calls are unsupported in access rules"
+                && diagnostic["location"]["file"] == "sp/helper.mjs"
+        }),
+        "{report}"
+    );
+}
+
+#[test]
+fn dynamic_class_construction_propagates_effects_to_typed_callers() {
+    for (helper, widens) in [
+        (
+            r#"
+class Constructor {}
+class Replace { constructor(value) { value.count = 'changed'; } }
+function make(Constructor, ...args) { return new Constructor(...args); }
+export function edit(value) { make(Replace, value); }
+"#,
+            true,
+        ),
+        (
+            r#"
+class Replace { edit(value) { value.count = 'changed'; } }
+function make(Constructor) { return new Constructor(); }
+export function edit(value) { make(Replace).edit(value); }
+"#,
+            true,
+        ),
+        (
+            r#"
+class Replace { constructor(value) { if (value) value.count = 'changed'; } }
+export function edit(value) { const Ctor = new Replace().constructor; new Ctor(value); }
+"#,
+            true,
+        ),
+        (
+            r#"
+class Replace { constructor(value) { value.count = 'changed'; } }
+export function edit(value) { const prototype = Replace.prototype; const Ctor = prototype.constructor; new Ctor(value); }
+"#,
+            true,
+        ),
+        (
+            r#"
+class Replace { constructor(value) { value.count = 'changed'; } }
+const prototype = Replace.prototype;
+export function edit(value) { const { constructor: Make } = prototype; new Make(value); }
+"#,
+            true,
+        ),
+        (
+            r#"
+class Replace { constructor(value) { if (value) value.count = 'changed'; } }
+export function edit(value) { new (Object.getPrototypeOf(new Replace()).constructor)(value); }
+"#,
+            true,
+        ),
+        (
+            r#"
+class Replace { constructor(value) { value.count = 'changed'; } }
+class Child extends Replace {}
+export function edit(value) { new (Object.getPrototypeOf(Child.prototype).constructor)(value); }
+"#,
+            true,
+        ),
+        (
+            r#"
+class Keep {}
+class Replace { constructor(value) { value.count = 'changed'; } }
+export function edit(value) {
+    const holder = {Ctor: Keep};
+    const alias = holder;
+    alias.Ctor = Replace;
+    const Make = holder.Ctor;
+    new Make(value);
+}
+"#,
+            true,
+        ),
+        (
+            r#"
+class Keep {}
+class Replace { constructor(value) { value.count = 'changed'; } }
+export function edit(value) {
+    const holder = {Ctor: Keep, nested: {Ctor: Keep}};
+    const spread = {...holder};
+    const {...rest} = holder;
+    let assigned;
+    ({...assigned} = holder);
+    spread.Ctor = Replace;
+    rest.Ctor = Replace;
+    assigned.Ctor = Replace;
+    const Make = holder.Ctor;
+    new Make(value);
+}
+"#,
+            false,
+        ),
+        (
+            r#"
+class Keep {}
+class Replace { constructor(value) { value.count = 'changed'; } }
+export function edit(value) {
+    const holder = {nested: {Ctor: Keep}};
+    const spread = {...holder};
+    spread.nested.Ctor = Replace;
+    const Make = holder.nested.Ctor;
+    new Make(value);
+}
+"#,
+            true,
+        ),
+        (
+            r#"
+class Holder {}
+class Keep {}
+class Replace { constructor(value) { value.count = 'changed'; } }
+export function edit(value) {
+    const left = new Holder();
+    const right = new Holder();
+    left.Ctor = Keep;
+    right.Ctor = Replace;
+    const Make = left.Ctor;
+    new Make(value);
+}
+"#,
+            false,
+        ),
+        (
+            r#"
+const saved = {};
+class Base { selected = saved; }
+class Child extends Base {}
+function make(Constructor) { return new Constructor(); }
+export function edit(value) { saved.value = value; make(Child).selected.value.count = 'changed'; }
+"#,
+            true,
+        ),
+        (
+            r#"
+class Constructor { constructor(value) { value.count = 'changed'; } }
+class Keep {}
+function make(Constructor, value) { return new Constructor(value); }
+export function edit(value) { make(Keep, value); }
+"#,
+            false,
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        write_app(tmp.path().join("sp/helper.mjs"), helper).unwrap();
+        write_app(
+            tmp.path().join("spacepress.config.ts"),
+            r#"import { defineConfig, mutation } from 'spacepress';
+import { edit } from './sp/helper.mjs';
+export const probe = mutation({}, (): number => {
+    const value = { count: 1 };
+    edit(value);
+    return value.count + 2;
+});
+export default defineConfig({});"#,
+        )
+        .unwrap();
+        let (out, report) = checked(tmp.path());
+        assert_eq!(out.status.success(), !widens, "{helper}: {report}");
+        if widens {
+            assert!(
+                report["diagnostics"].as_array().unwrap().iter().any(|diagnostic| {
+                    diagnostic["message"]
+                        == "this returns a JavaScript value, but the function is declared to return number"
+                        && diagnostic["location"]["file"] == "spacepress.config.ts"
+                }),
+                "{helper}: {report}"
+            );
+        }
+    }
+}
+
 /// The standard host forms (global fetch, Headers, URLSearchParams, process.env, crypto and
 /// node:crypto) give Node's results through the generated PHP, against one shared HTTP origin.
+#[test]
+fn node_utility_modules_match_node_through_generated_php() {
+    node_builtin_cases("modules.mjs", &["events.cjs"], None);
+    let output = Command::new("php")
+        .args([
+            "-d",
+            "error_log=",
+            "-r",
+            r#"
+            require $argv[1];
+            $util = \SpacePress\Node\Module::get('util');
+            $wrapped = $util->call('deprecate', [static fn ($x) => $x * 2, 'the fixture uses deprecate']);
+            echo json_encode([$wrapped(2), $wrapped(3)]);
+            "#,
+        ])
+        .arg(root().join("runtime/SpacePress/bootstrap.php"))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.stdout, b"[4,6]");
+    assert_eq!(output.stderr, b"DeprecationWarning: the fixture uses deprecate\n");
+}
+
 #[test]
 fn host_globals_match_node_through_generated_php() {
     let dir = root().join("tests/differential");
@@ -1789,6 +2173,62 @@ echo \SpacePress\Js::jsonStringify($out);
     assert_eq!(actual, expected, "generated PHP differs from Node");
 }
 
+/// Node built-in modules in typed TypeScript: imports are checked JavaScript values, so stateful
+/// hashes, Buffers and namespace calls compile without a JavaScript helper and match Node.
+#[test]
+fn node_modules_typed_use_matches_node() {
+    let dir = root().join("tests/differential");
+    let tmp = tempfile::tempdir().unwrap();
+    project_from(tmp.path(), &dir.join("node/typed.ts"), &[]);
+    let js = tmp.path().join("node");
+    let transpiled = Command::new(std::env::var_os("TSC").unwrap_or_else(|| "tsc".into()))
+        .args(["--noCheck", "--target", "ES2022", "--module", "ESNext", "--outDir"])
+        .arg(&js)
+        .arg(dir.join("node/typed.ts"))
+        .output()
+        .unwrap();
+    assert!(
+        transpiled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&transpiled.stdout)
+    );
+    let module = std::fs::read_to_string(js.join("typed.js")).unwrap();
+    std::fs::write(js.join("spacepress.config.mjs"), module).unwrap();
+    let node = Command::new("node")
+        .arg(dir.join("run-node.mjs"))
+        .arg(js.join("spacepress.config.mjs"))
+        .output()
+        .unwrap();
+    assert!(node.status.success(), "{}", String::from_utf8_lossy(&node.stderr));
+    let expected: Value = serde_json::from_slice(&node.stdout).unwrap();
+    assert_eq!(expected["complete"], true);
+    let expected = expected["cases"].clone();
+    assert!(
+        expected.as_object().unwrap().values().all(|c| c.get("data").is_some()),
+        "{expected}"
+    );
+    let content = build_wp(tmp.path());
+    let actual = php(
+        r#"
+        require $argv[1];
+        $schema = require $argv[2] . '/schema.php';
+        require $argv[2] . '/functions.php';
+        $out = [];
+        foreach ($schema['actions'] as $name => $action) {
+            $fn = '\\SpacePressApp\\' . $action['handler'];
+            try { $out[$name] = ['data' => $fn(new \SpacePress\JsObject(), \SpacePress\Seam::ctx(['user' => null]))]; }
+            catch (\Throwable $e) { $out[$name] = ['error' => $e->getMessage()]; }
+        }
+        echo \SpacePress\Js::jsonStringify($out);
+    "#,
+        &[
+            &content.join("plugins/spacepress-runtime/sp/bootstrap.php"),
+            &content.join("plugins/spacepress-app-node-typed/sp/app"),
+        ],
+    );
+    assert_eq!(actual, expected, "generated PHP differs from Node");
+}
+
 /// `spacepress check --json` reports each plugin's package, integrity, locked and inferred grant, and
 /// the handlers that read data and send it out. A report, not a refusal: the check succeeds.
 #[test]
@@ -1810,8 +2250,9 @@ export { posts }; export default defineConfig({ name: "flows", use: [sync()] });
     .unwrap();
     std::fs::write(
         tmp.path().join("node_modules/spacepress-plugin-sync/src/index.ts"),
-        r#"import { db, definePlugin, mutation } from "spacepress";
-import { abilities, esc_html } from "php/wordpress";
+        r#"import { definePlugin, mutation } from "spacepress";
+import { db } from "spacepress/server";
+import { abilities, esc_html } from "spacepress/server/wp";
 import { createHmac } from "node:crypto";
 // The send happens in a helper the handler calls with what it read. Package TypeScript compiles
 // as checked JavaScript, where awaiting a helper's result isn't supported, so the helper awaits.
@@ -1857,7 +2298,7 @@ export default () => definePlugin({
         json!(["sync_count", "sync_export", "sync_list", "sync_title"])
     );
     assert_eq!(plugin["inferred"]["abilities"], json!(["flows/posts-list"]));
-    assert_eq!(plugin["inferred"]["php"], json!(["php/wordpress:esc_html"]));
+    assert_eq!(plugin["inferred"]["php"], json!(["spacepress/server/wp:esc_html"]));
     assert_eq!(plugin["inferred"]["wpHooks"], json!([]));
     // Only the handler that reads and then sends, through its helper, is flagged.
     assert_eq!(
@@ -2112,7 +2553,13 @@ export function unmodeled() {
   const list = [1];
   return [() => Symbol.iterator in list, () => list[Symbol.iterator], () => Symbol.hasInstance in isObject].map((f) => { try { return f(); } catch (e) { return [e.name, e.message]; } });
 }
-class Holder {}
+class Holder {
+  [Symbol.asyncIterator];
+  before = "initial";
+  [LOCAL] = this.before;
+  after = this[LOCAL];
+  [BRAND] = null;
+}
 const class_instance = () => new Holder();
 export function probe() {
   const branded = brand({ code: "NotFound" });
@@ -2125,6 +2572,8 @@ export function probe() {
   const forIn = []; for (const key in wrapped) forIn.push(key);
   const fresh = Symbol("local");
   const list = [1];
+  const holder = class_instance();
+  holder[LOCAL] = "changed";
   return {
     typeofs: [typeof BRAND, typeof Symbol.iterator, typeof Symbol, typeof WeakMap, typeof globalThis.Symbol, typeof globalThis.window, typeof globalThis.Bun, typeof internals],
     identity: [BRAND === Symbol.for("files-sdk.FilesError"), LOCAL === fresh, LOCAL === local(), Symbol.keyFor(BRAND), Symbol.keyFor(LOCAL) === undefined, Symbol.iterator === Symbol.iterator, BRAND == Symbol.for("files-sdk.FilesError")],
@@ -2136,7 +2585,7 @@ export function probe() {
     errors: [attempt(() => internals.set("text", 1)), attempt(() => internals.set(undefined, 1)), attempt(() => seen.add(BRAND)), attempt(() => `${LOCAL}`), attempt(() => LOCAL + 1), attempt(() => +LOCAL), attempt(() => new WeakSet([1]))],
     detect: [globalThis.window === undefined, globalThis.Bun !== undefined],
     // A class prototype is modeled exactly, so a symbol it lacks is absent on an instance.
-    classes: [class_instance()[BRAND] === undefined, BRAND in class_instance(), Symbol.iterator in class_instance()],
+    classes: [holder[BRAND], BRAND in holder, Symbol.iterator in holder, Object.hasOwn(holder, Symbol.asyncIterator), holder[Symbol.asyncIterator] === undefined, holder[LOCAL], holder.after, Object.keys(holder)],
     operators: [BRAND in branded, BRAND in plain, LOCAL in wrapped, LOCAL in copy, "code" in branded, BRAND in list, list[BRAND] === undefined, attempt(() => delete branded[BRAND]), delete copy[LOCAL], LOCAL in copy, delete plain[BRAND], attempt(() => BRAND in "text")],
   };
 }
@@ -2320,7 +2769,6 @@ fn unsupported_builtin_overloads_are_located_in_both_phases() {
         "process.arch",
         "navigator.userAgent",
         "typeof require",
-        "typeof crypto",
         "typeof globalThis.Buffer",
         "(() => { const o = {n: 1}; Object.freeze(o); try {o.n = 2;} catch {} return o.n; })()",
         "(() => { const o: Record<string, number> = {}; o['__proto__'] = 1; return Object.hasOwn(o, '__proto__'); })()",
@@ -2508,7 +2956,7 @@ fn configuration_refuses_unsupported_coercion_at_the_call_site() {
 fn query_calls_refuse_extra_options_arguments_at_the_call_site() {
     for method in ["findMany", "findFirst"] {
         let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(tmp.path().join("spacepress.config.ts"), format!("import {{defineConfig, table, db, mutation}} from 'spacepress';\nconst notes = table({{}});\nexport {{ notes }}; const __probe = mutation({{}}, async()=>{{let n=0; await db.query.notes.{method}({{}}, n++); return n;}}); export {{ __probe as probe }}; export default defineConfig({{ name:'queryarity' }});")).unwrap();
+        std::fs::write(tmp.path().join("spacepress.config.ts"), format!("import {{defineConfig, table, mutation}} from 'spacepress'; import {{db}} from 'spacepress/server';\nconst notes = table({{}});\nexport {{ notes }}; const __probe = mutation({{}}, async()=>{{let n=0; await db.query.notes.{method}({{}}, n++); return n;}}); export {{ __probe as probe }}; export default defineConfig({{ name:'queryarity' }});")).unwrap();
         let (out, report) = checked(tmp.path());
         assert_eq!(out.status.code(), Some(1), "{report}");
         let diagnostic = &report["diagnostics"][0];
@@ -2541,7 +2989,7 @@ fn database_builders_refuse_discarded_arguments_at_the_call_site() {
         "(n++, db.insert(notes).values({count: 1}))",
     ] {
         let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(tmp.path().join("spacepress.config.ts"), format!("import {{defineConfig, table, integer, db, mutation}} from 'spacepress';\nconst notes=table({{count:integer().optional()}});\nexport {{ notes }}; const __probe = mutation({{}}, async()=>{{let n=0; await {expression}; return n;}}); export {{ __probe as probe }}; export default defineConfig({{ name:'builderarity' }});")).unwrap();
+        std::fs::write(tmp.path().join("spacepress.config.ts"), format!("import {{defineConfig, table, integer, mutation}} from 'spacepress'; import {{db}} from 'spacepress/server';\nconst notes=table({{count:integer().optional()}});\nexport {{ notes }}; const __probe = mutation({{}}, async()=>{{let n=0; await {expression}; return n;}}); export {{ __probe as probe }}; export default defineConfig({{ name:'builderarity' }});")).unwrap();
         let (out, report) = checked(tmp.path());
         assert_eq!(out.status.code(), Some(1), "{report}");
         let diagnostic = &report["diagnostics"][0];
@@ -2605,7 +3053,7 @@ fn schema_builders_refuse_discarded_arguments_at_the_call_site() {
         "new HttpError(400, 'bad', 'message')",
     ] {
         let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(tmp.path().join("spacepress.config.ts"), format!("import {{text, json, select, defineConfig, HttpError, mutation}} from 'spacepress';\nconst invalid = {expression};\nconst __probe = mutation({{}}, ()=>1); export {{ __probe as probe }}; export default defineConfig({{}});")).unwrap();
+        std::fs::write(tmp.path().join("spacepress.config.ts"), format!("import {{text, json, select, defineConfig, mutation}} from 'spacepress'; import {{HttpError}} from 'spacepress/server';\nconst invalid = {expression};\nconst __probe = mutation({{}}, ()=>1); export {{ __probe as probe }}; export default defineConfig({{}});")).unwrap();
         let (out, report) = checked(tmp.path());
         assert_eq!(out.status.code(), Some(1), "{expression}: {report}");
         let diagnostic = &report["diagnostics"][0];
@@ -3515,7 +3963,7 @@ fn named_function_expressions_bind_their_name_inside_themselves() {
     );
 }
 
-/// `abilities.call` from "php/wordpress": a locked ability and the app's own action are typed for the
+/// `abilities.call` from "spacepress/server/wp": a locked ability and the app's own action are typed for the
 /// compiler and for tsc (sp/_generated/db.d.ts), and the compiled handler calls `Call::run` with the input as
 /// a JS value, using the typed result. `Call::run` itself runs on WordPress in tests/php/abilities_test.php.
 #[test]
@@ -3562,7 +4010,7 @@ fn wordpress_abilities_are_typed_from_the_lock_and_the_schema() {
         serde_json::to_vec(&json!({
             "compilerOptions": {
                 "strict": true, "noEmit": true, "target": "ES2022", "module": "ESNext", "moduleResolution": "bundler", "types": [],
-                "paths": { "spacepress": [root().join("types/spacepress/index.d.ts")], "php/wordpress": [root().join("types/spacepress/wordpress.d.ts")] }
+                "paths": { "spacepress": [root().join("types/spacepress/index.d.ts")], "spacepress/server": [root().join("types/spacepress/server.d.ts")], "spacepress/server/wp": [root().join("types/spacepress/server-wp.d.ts")] }
             },
             "files": ["spacepress.config.ts", "sp/_generated/db.d.ts"]
         }))
@@ -3605,7 +4053,7 @@ fn copy_dir(from: &Path, to: &Path) {
 }
 
 /// An app with no registries in `defineConfig` (docs/spec/spec.md §1.1): `notes` and `like` register
-/// from their exports under `sp/`, `like` reaches `notes` through `"spacepress:db"`, and on an
+/// from their exports under `sp/`, `like` reaches `notes` through `"spacepress/server/db"`, and on an
 /// in-process WordPress the action's write lands in the table the export declared.
 #[test]
 fn exported_kinds_and_actions_register_by_name_and_run() {
@@ -3692,7 +4140,7 @@ fn wp_hooks_register_in_file_order_with_their_priorities() {
     );
 }
 
-/// WordPress functions from "php/wordpress" on an in-process WordPress, through the built plugin:
+/// WordPress functions from "spacepress/server/wp" on an in-process WordPress, through the built plugin:
 /// the action runs as the signed-in user, writes an option and a post, reads the post back as a
 /// typed view, and a WP_Error from wp_insert_post is a thrown HttpError.
 #[test]
@@ -4173,6 +4621,46 @@ fn host_platform_is_read_on_the_server_not_the_build_machine() {
     }
 }
 
+#[test]
+fn imported_javascript_navigator_user_agent_identifies_spacepress() {
+    let project = tempfile::tempdir().unwrap();
+    write_app(
+        project.path().join("sp/agent.mjs"),
+        r#"
+const build = [navigator.userAgent, navigator.userAgent?.startsWith?.('Mozilla/5.0 ')];
+export function read() {
+  return [build, navigator.userAgent, navigator.userAgent?.startsWith?.('Space')];
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        project.path().join("spacepress.config.ts"),
+        r#"
+import { defineConfig, mutation } from 'spacepress';
+import { read } from './sp/agent.mjs';
+export const probe = mutation({}, () => read());
+export default defineConfig({ name: 'navigator-user-agent' });
+"#,
+    )
+    .unwrap();
+    let content = build_wp(project.path());
+    let result = php(
+        r#"
+require $argv[1];
+$schema = require $argv[2] . '/schema.php';
+require $argv[2] . '/functions.php';
+$fn = '\\SpacePressApp\\' . $schema['actions']['probe']['handler'];
+echo \SpacePress\Js::jsonStringify($fn());
+"#,
+        &[
+            &content.join("plugins/spacepress-runtime/sp/bootstrap.php"),
+            &content.join("plugins/spacepress-app-navigator-user-agent/sp/app"),
+        ],
+    );
+    assert_eq!(result, json!([["SpacePress", false], "SpacePress", true]));
+}
+
 /// Twelve objects that point at each other through six fields, then twelve member writes through
 /// them. Every write reaches every object below every short field path, and alias expansion
 /// within one pass once grew an event's place set to millions of places before the end-of-pass
@@ -4472,6 +4960,293 @@ fn language_construct_type_rules() {
             }
         }
     }
+}
+
+#[test]
+fn imported_javascript_module_bindings_are_request_local() {
+    let tmp = tempfile::tempdir().unwrap();
+    let module = tmp.path().join("sp/state.mjs");
+    write_app(
+        &module,
+        r#"
+let count = 2;
+let cache;
+let box = { value: 'initial' };
+let callback;
+
+export function update() {
+  const before = count++;
+  cache ||= new WeakMap();
+  const key = {};
+  cache.set(key, count);
+  const previous = box.value;
+  box = { value: 'updated' };
+  callback = () => cache.get(key);
+  return [before, previous, callback()];
+}
+
+export function read() {
+  return [count, typeof cache, box.value, callback?.()];
+}
+"#,
+    )
+    .unwrap();
+    let config = tmp.path().join("spacepress.config.ts");
+    let app = r#"
+import { defineConfig, mutation } from 'spacepress';
+import { read, update } from './sp/state.mjs';
+export const inspect = mutation({}, () => read());
+export const change = mutation({}, () => update());
+export default defineConfig({ name: 'module-state' });
+"#;
+    std::fs::write(&config, app).unwrap();
+    let node = Command::new("node")
+        .current_dir(tmp.path())
+        .args([
+            "--input-type=module",
+            "-e",
+            "import {read, update} from './sp/state.mjs'; process.stdout.write(JSON.stringify([read(), update(), read(), update(), read()]));",
+        ])
+        .output()
+        .unwrap();
+    assert!(node.status.success(), "{}", String::from_utf8_lossy(&node.stderr));
+    let expected: Value = serde_json::from_slice(&node.stdout).unwrap();
+    let content = build_wp(tmp.path());
+    let runtime = content.join("plugins/spacepress-runtime/sp/bootstrap.php");
+    let app = content.join("plugins/spacepress-app-module-state/sp/app");
+    let request = r#"
+require $argv[1];
+$schema = require $argv[2] . '/schema.php';
+require $argv[2] . '/functions.php';
+$result = [];
+foreach (['inspect', 'change', 'inspect', 'change', 'inspect'] as $key) {
+  $fn = '\\SpacePressApp\\' . $schema['actions'][$key]['handler'];
+  $result[] = $fn(new \SpacePress\JsObject(), new \SpacePress\JsObject());
+}
+echo \SpacePress\Js::jsonStringify($result);
+"#;
+    let first_request = php(request, &[&runtime, &app]);
+    let second_request = php(request, &[&runtime, &app]);
+    assert_eq!(first_request, expected);
+    assert_eq!(second_request, expected);
+
+    write_app(
+        &module,
+        r#"
+let saved;
+export function save(value) { saved = value; }
+export function replace() { saved.count = 'changed'; }
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        &config,
+        r#"
+import { defineConfig, mutation } from 'spacepress';
+import { save, replace } from './sp/state.mjs';
+export const probe = mutation({}, (): number => {
+  const value = { count: 1 };
+  save(value);
+  replace();
+  return value.count + 2;
+});
+export default defineConfig({});
+"#,
+    )
+    .unwrap();
+    let (out, report) = checked(tmp.path());
+    assert_eq!(out.status.code(), Some(1), "{report}");
+    assert_eq!(
+        report["diagnostics"][0]["message"],
+        "this returns a JavaScript value, but the function is declared to return number",
+        "{report}"
+    );
+
+    write_app(
+        &module,
+        r#"
+let callback;
+export function save() { callback = () => true; }
+export function canRead() { return callback?.() === true; }
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        &config,
+        r#"
+import { defineConfig, mutation, table, text } from 'spacepress';
+import { save, canRead } from './sp/state.mjs';
+export const probe = mutation({}, () => save());
+export const notes = table({ title: text() }, { access: { read: () => canRead() === true } });
+export default defineConfig({});
+"#,
+    )
+    .unwrap();
+    let (out, report) = checked(tmp.path());
+    assert_eq!(out.status.code(), Some(1), "{report}");
+    assert_eq!(
+        report["diagnostics"][0]["message"],
+        "access rules and email templates can't use mutable module binding `callback`",
+        "{report}"
+    );
+
+    write_app(
+        &module,
+        r#"
+let saved;
+export function store(callback) { saved = callback; }
+export function read() { return saved?.(); }
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        &config,
+        r#"
+import { defineConfig, mutation, query } from 'spacepress';
+import { update_option } from 'spacepress/server/wp';
+import { store, read } from './sp/state.mjs';
+export const save = mutation({}, () => store(() => update_option('example', 1)));
+export const readStored = query({}, () => read());
+export default defineConfig({});
+"#,
+    )
+    .unwrap();
+    let (out, report) = checked(tmp.path());
+    assert_eq!(out.status.code(), Some(1), "{report}");
+    assert!(
+        report["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("is a query, so it can't write: this uses mutable JavaScript module state"),
+        "{report}"
+    );
+
+    write_app(&module, "let stable = 1; export function read() { return stable; }").unwrap();
+    std::fs::write(
+        &config,
+        r#"
+import { defineConfig, query } from 'spacepress';
+import { read } from './sp/state.mjs';
+export const readStable = query({}, () => read());
+export default defineConfig({});
+"#,
+    )
+    .unwrap();
+    let (out, report) = checked(tmp.path());
+    assert_eq!(out.status.code(), Some(0), "{report}");
+
+    write_app(
+        &module,
+        "let counter = 0; export { counter as live }; export function update() { return ++counter; }",
+    )
+    .unwrap();
+    for (imports, declarations, body, message) in [
+        (
+            "import { update } from './sp/state.mjs';",
+            "",
+            "update()",
+            "hooks can't change",
+        ),
+        ("", "let counter = 0;", "++counter", "hooks can't change"),
+        ("", "let counter = 0;", "counter", "hooks can't read"),
+    ] {
+        std::fs::write(
+            &config,
+            format!(
+                "import {{ defineConfig, mutation }} from 'spacepress';\n{imports}\n{declarations}\nexport const change = mutation({{}}, () => {body});\nexport default defineConfig({{}});"
+            ),
+        )
+        .unwrap();
+        let (out, report) = checked(tmp.path());
+        assert_eq!(out.status.code(), Some(1), "{report}");
+        assert!(
+            report["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| d["message"].as_str().unwrap().contains(message)),
+            "{report}"
+        );
+    }
+}
+
+#[test]
+fn namespace_reexports_preserve_the_source_namespace() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_app(
+        tmp.path().join("sp/api.mjs"),
+        "export const double = (value) => value * 2; export default 'api';",
+    )
+    .unwrap();
+    write_app(
+        tmp.path().join("sp/conflict.ts"),
+        "export const api: number = 0; export const count: number = 21;",
+    )
+    .unwrap();
+    write_app(
+        tmp.path().join("sp/barrel.ts"),
+        r#"
+export * from './conflict.ts';
+export * as api from './api.mjs';
+export * as values from './conflict.ts';
+export type * as types from './uninstalled-types';
+"#,
+    )
+    .unwrap();
+    write_app(
+        tmp.path().join("sp/namespace-probe.mjs"),
+        r#"
+export function probeValues(values) {
+    let result = "";
+    try { values.count = 0; } catch (error) { result = error.name; }
+    return [values.count, result];
+}
+"#,
+    )
+    .unwrap();
+    let config = r#"
+import { defineConfig, mutation } from 'spacepress';
+import * as direct from './sp/api.mjs';
+import { api, count, values } from './sp/barrel.ts';
+import { probeValues } from './sp/namespace-probe.mjs';
+const shared = direct === api;
+const descriptor = Object.getOwnPropertyDescriptor(values, 'count');
+if (descriptor.configurable) delete values.count;
+const attributes = [descriptor.value, descriptor.writable, descriptor.enumerable, descriptor.configurable];
+export const probe = mutation({}, () => [shared, api.default, api.double(count), probeValues(values), attributes]);
+export default defineConfig({ name: 'namespace-reexport' });
+"#;
+    std::fs::write(tmp.path().join("spacepress.config.ts"), config).unwrap();
+    let content = build_wp(tmp.path());
+    let actual = php(
+        r#"
+require $argv[1];
+$schema = require $argv[2] . '/schema.php';
+require $argv[2] . '/functions.php';
+$fn = '\\SpacePressApp\\' . $schema['actions']['probe']['handler'];
+echo \SpacePress\Js::jsonStringify($fn(new \SpacePress\JsObject(), new \SpacePress\JsObject()));
+"#,
+        &[
+            &content.join("plugins/spacepress-runtime/sp/bootstrap.php"),
+            &content.join("plugins/spacepress-app-namespace-reexport/sp/app"),
+        ],
+    );
+    assert_eq!(
+        actual,
+        json!([true, "api", 42, [21, "TypeError"], [21, true, true, false]])
+    );
+
+    std::fs::write(
+        tmp.path().join("spacepress.config.ts"),
+        format!("{config}\nvalues.count = 0;"),
+    )
+    .unwrap();
+    let (out, report) = checked(tmp.path());
+    assert!(!out.status.success(), "{report}");
+    assert!(
+        report.to_string().contains("module namespace properties are read-only"),
+        "{report}"
+    );
 }
 
 #[test]
@@ -5101,4 +5876,10 @@ fn openapi_schemas_are_the_registered_ability_schemas() {
         }
         assert!(compared >= 10, "{source}: compared {compared} schemas");
     }
+}
+
+#[test]
+fn node_crypto_and_web_crypto_match_node_through_generated_php() {
+    node_builtin_cases("crypto-basic.mjs", &[], Some("crypto-oracle.mjs"));
+    node_builtin_cases("subtle.mjs", &["keys/fixtures.mjs"], None);
 }

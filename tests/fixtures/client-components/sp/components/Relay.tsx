@@ -1,5 +1,6 @@
 "use client";
-import { useMount, useState } from "spacepress/client";
+import { useState } from "react";
+import { useMount } from "spacepress/react";
 
 // Handlers that call each other: one awaited for its answer, one called for its value, one called
 // from a callback inside a handler, and one started by a mount callback that does not wait for it.

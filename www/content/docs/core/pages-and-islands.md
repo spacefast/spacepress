@@ -137,6 +137,32 @@ Start a component file with `"use client";`. Import standard React hooks (`useSt
 A `"use client"` file can't import `"spacepress/server"`, `"spacepress/server/*"`, `"spacepress/app"` or `"spacepress/content"`, directly or through another module. The build refuses it. Read and write data through `api` instead.
 </Warning>
 
+### Defer an island
+
+A `"use client"` component loads eagerly by default. For a component below the fold, export a loading policy from its file.
+
+```tsx
+"use client";
+import { useState } from "react";
+
+export const islandLoading = "visible";
+
+export function MoreDetails() {
+  const [open, setOpen] = useState(false);
+  return <button onClick={() => setOpen(!open)}>{open ? "Hide details" : "Show details"}</button>;
+}
+```
+
+| `islandLoading` | When the implementation loads |
+| --- | --- |
+| `"visible"` | The component enters the viewport. |
+| `"idle"` | The browser has idle time, with a two-second timeout. |
+| `{ media: "(min-width: 60rem)" }` | The media query matches, including after a resize. |
+
+PHP still renders the component and any initial `useLive` results. WordPress loads a small entry for the initial bindings. Focus, pointer input or an island action can start the implementation early. An action received during loading runs once the module arrives if its element is still on the page. Each instance starts its mount callbacks, effects and live subscriptions when activated. Browsers without the selected scheduling API start loading on the next timer.
+
+SpacePress keeps a component eager when it uses a global event listener, accepts a DOM event argument, reads a DOM ref, or accesses `window`, `document` or `navigator`. These components can depend on the original event or browser gesture, for example when opening a file picker. Derived values that need an action during hydration also keep the component eager.
+
 ### Live reads and mutations with `api`
 
 `spacepress build` writes `sp/_generated/api`: typed references to every kind, action, global and file bucket, with no server code in them. Pass them to the hooks:

@@ -2035,6 +2035,19 @@ fn client_components_compile_to_interactivity_stores() {
         "{islands}"
     );
     assert_eq!(islands["clients/Effects"]["actions"], serde_json::json!([]));
+    assert!(
+        islands["clients/Cancel"].get("entry").is_none(),
+        "synchronous DOM events stay eager"
+    );
+    assert!(
+        islands["clients/LikeButton"].get("entry").is_none(),
+        "default stays eager"
+    );
+    assert!(
+        islands["clients/OpenWindow"].get("entry").is_none(),
+        "transient user activation stays eager"
+    );
+    assert!(islands["clients/Visible"]["entry"].is_string(), "{islands}");
     // A store that calls an action runs it through the typed client: the runtime gives it the
     // Ability's run route. One built before (no `client`) keeps the API's action URL and a nonce.
     assert_eq!(islands["clients/LikeButton"]["client"], true, "{islands}");
@@ -2182,6 +2195,15 @@ fn refuses_client_code_outside_the_subset() {
             &component("export function A() { const [n] = useState(0); return <><b>{n}</b></>; }"),
         )],
         "a client component returns one element",
+        "sp/components/A.tsx:3:",
+    );
+    rejects(
+        &dir,
+        &[(
+            "sp/components/A.tsx",
+            &component("export const islandLoading = { media: \"\" };\nexport function A() { return <button />; }"),
+        )],
+        "invalid islandLoading policy",
         "sp/components/A.tsx:3:",
     );
     let refs = |body: &str| format!("\"use client\";\nimport {{ useRef, useState }} from \"react\";\n{body}\n");

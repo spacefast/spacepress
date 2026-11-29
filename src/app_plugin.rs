@@ -141,6 +141,9 @@ fn build_files(
     }
     // Compiled `"use client"` stores, which the page loads as script modules (generator B).
     for island in schema.islands.values() {
+        if let Some((file, source)) = &island.entry {
+            files.push((at(&format!("sp/app/client/{file}")), source.as_bytes().to_vec()));
+        }
         files.push((
             at(&format!("sp/app/client/{}", island.file)),
             island.shipped.as_bytes().to_vec(),

@@ -569,11 +569,16 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
                     .collect();
                 format!(", 'assets' => [{}]", entries.join(", "))
             };
+            let entry = island
+                .entry
+                .as_ref()
+                .map(|(file, _)| format!(", 'entry' => {}", php_str(file)))
+                .unwrap_or_default();
             // `client`: the store runs its actions through the typed client (`SpacePress\Islands`
             // gives a store built before that its action URLs and nonce instead).
             let _ = writeln!(
                 out,
-                "        {} => ['file' => {}, 'actions' => [{}]{assets}{}{}],",
+                "        {} => ['file' => {}{entry}, 'actions' => [{}]{assets}{}{}],",
                 php_str(namespace),
                 php_str(&island.file),
                 island.actions.iter().map(|a| php_str(a)).collect::<Vec<_>>().join(", "),

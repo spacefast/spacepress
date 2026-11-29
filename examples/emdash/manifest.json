@@ -133,9 +133,11 @@
         "testPath": "examples/emdash/official-sites/acceptance.test.mjs",
         "availability": "present",
         "status": "proven",
-        "scope": "Original pinned blank/starter/blog Astro sources against compiled SpacePress/native WordPress, including the official reading-time helper as compiled PHP. Full source acceptance is separate from earlier PHP frontend counterparts; provider and inline-editor gaps remain.",
+        "scope": "The pinned blank, starter, blog, marketing and portfolio Astro frontends run with native WordPress backends. The execution records identify the behaviors verified for each template.",
         "evidence": [
-          "official-source"
+          "official-source",
+          "official-marketing",
+          "official-portfolio"
         ]
       },
       "native-blog": {
@@ -651,6 +653,44 @@
           "Native mail queue, rollback, retry, host transport and wp_mail handoff. The transport and wp_mail captures are local."
         ],
         "cleanup": "tests/php/wp.php removed each owned site after the run."
+      },
+      "official-marketing": {
+        "status": "proven",
+        "date": "2026-11-29",
+        "revision": "9a4373d53e601e19b92dd38be9e34e6d7bd6ef2a",
+        "runtime": "Pinned Astro Node frontend on Node 22.23.4, native WordPress Studio and headless Chromium.",
+        "command": "OFFICIAL_TEMPLATE=marketing SP_BIN=\"$PWD/target/debug/spacepress\" node --test examples/emdash/official-sites/acceptance.test.mjs",
+        "artifact": "spacepress-official-full-app-pWDChY",
+        "scope": [
+          "Navigate the pinned template, check canonical URLs and menu locations, load native attachments, and read the pricing and contact pages.",
+          "Publish a change to the native hero block and read the new headline in Chromium."
+        ],
+        "files": [
+          "results.json",
+          "marketing-desktop.png",
+          "marketing-mobile.png",
+          "marketing-cleanup.json"
+        ],
+        "result": "The template subtest and its enclosing suite passed. The cleanup receipt confirms the owned frontend and backend stopped."
+      },
+      "official-portfolio": {
+        "status": "proven",
+        "date": "2026-11-29",
+        "revision": "9a4373d53e601e19b92dd38be9e34e6d7bd6ef2a",
+        "runtime": "Pinned Astro Node frontend on Node 22.23.4, native WordPress Studio and headless Chromium.",
+        "command": "OFFICIAL_TEMPLATE=portfolio SP_BIN=\"$PWD/target/debug/spacepress\" node --test examples/emdash/official-sites/acceptance.test.mjs",
+        "artifact": "spacepress-official-full-app-Ua9XlK",
+        "scope": [
+          "Filter projects by tag, read RSS, follow canonical URLs and verify missing project and discipline responses.",
+          "Load native gallery attachments and captions, read Portable Text lists, and observe a WordPress edit to the case study title and description."
+        ],
+        "files": [
+          "results.json",
+          "portfolio-desktop.png",
+          "portfolio-mobile.png",
+          "portfolio-cleanup.json"
+        ],
+        "result": "The template subtest and its enclosing suite passed. The cleanup receipt confirms the owned frontend and backend stopped."
       }
     },
     "evidenceStorage": "Artifact names identify retained campaign receipts outside Git; machine-local paths and credentials are intentionally omitted. Source paths identify reproducible suites. Earlier runs do not certify later edits.",
@@ -739,7 +779,8 @@
       "acceptanceCommand": "marketing",
       "status": "partial",
       "evidence": [
-        "marketing"
+        "marketing",
+        "official-marketing"
       ],
       "qualifiedScope": "Only the behavior-specific checks listed in these executedRuns records are proven. The full contract and requiredProof above remain the acceptance target."
     },
@@ -751,7 +792,8 @@
       "acceptanceCommand": "portfolio",
       "status": "partial",
       "evidence": [
-        "portfolio"
+        "portfolio",
+        "official-portfolio"
       ],
       "qualifiedScope": "Only the behavior-specific checks listed in these executedRuns records are proven. The full contract and requiredProof above remain the acceptance target."
     },

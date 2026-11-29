@@ -169,6 +169,21 @@ function taxonomyFields(all, kind) {
   return Object.entries(all[kind]?.relations ?? {}).filter(([, rel]) => all[rel.collection]?.taxonomy).map(([field]) => field);
 }
 
+function collectionFilter(column, value) {
+  // EmDash exposes checkbox values as "1" and "0". WordPress filters use JSON booleans.
+  const scalar = item => {
+    if (column.type !== "boolean") return item;
+    if (item === "1") return true;
+    if (item === "0") return false;
+    return item;
+  };
+  if (Array.isArray(value)) return { in: value.map(scalar) };
+  if (typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([op, operand]) => [op, Array.isArray(operand) ? operand.map(scalar) : scalar(operand)]));
+  }
+  return scalar(value);
+}
+
 async function withOf(kind) {
   const all = await kinds();
   const columns = all[kind]?.columns ?? {};
@@ -230,7 +245,7 @@ export async function getEmDashCollection(collection, options = {}) {
     if (value == null) continue;
     const name = key === "byline" ? "credits" : fieldName(key);
     if (!Object.hasOwn(spec.columns, name)) return empty;
-    const filter = Array.isArray(value) ? { in: value } : value;
+    const filter = collectionFilter(spec.columns[name], value);
     const related = spec.relations?.[name];
     filters.push({ [name]: related && all[related.collection]?.taxonomy ? { slug: filter } : filter });
   }

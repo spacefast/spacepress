@@ -62,13 +62,22 @@ with read restrictions stay optional.
 
 EmDash templates that list titles or generate paths can call
 `getEmDashCollection("posts", { rendered: false })` to skip body requests.
-Each entry then has an empty Portable Text `content` array. Full entries and
-collections render their bodies by default.
+Entries with a WordPress post body then have an empty Portable Text `content` array. Native block fields are still available. Full entries and collections render their bodies by default.
 
 EmDash's `Image` uses the full WordPress attachment and its configured same-aspect
 media sizes. It emits dimensions, `srcset` when there are multiple widths, and
 the template's `sizes` value. Repeated menu, settings, media-reference and widget
 reads during a page render share the same request to WordPress.
+
+The official marketing template reads WordPress block fields. The portfolio
+template also reads repeater fields, project tags and media galleries. The adapter
+uses the collection schema to resolve nested attachment IDs and translate EmDash
+checkbox filters into WordPress booleans.
+
+From the repository root, run `node examples/emdash/test.mjs official-source`
+to build the pinned templates and exercise them against local WordPress sites.
+Set `OFFICIAL_TEMPLATE` to `blank`, `starter`, `blog`, `marketing` or `portfolio`
+to run one template.
 
 ## EmDash bylines
 

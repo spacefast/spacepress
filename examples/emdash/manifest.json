@@ -1265,8 +1265,8 @@
       "evidence": [
         "native-blog"
       ],
-      "qualifiedScope": "Reusable native credit terms render multiple guest names. A post without credits falls back to its WordPress author.",
-      "remainingProof": "Linking a credit to a user, per-entry roles and translated bylines remain outstanding."
+      "qualifiedScope": "WordPress stores ordered credits with guest names, linked contributors, per-entry roles and localized display names. The signed-in REST read and the public Astro byline are covered by packages/astro/test/emdash-bylines.test.mjs. Only public profiles supply a fallback author.",
+      "remainingProof": "Reading the same credits through an agent session remains unverified."
     },
     "inline-editing": {
       "owner": "starter",
@@ -7691,7 +7691,7 @@
     },
     {
       "upstream": "Webhook notifier optionally sends Authorization: Bearer <token>",
-      "first": "The plugin example sends optional Bearer authorization and an HMAC signature; built-in SpacePress webhooks use their own HMAC wire format.",
+      "first": "Native SpacePress webhooks can send a bearer token over HTTPS. Deliveries and retries also carry a SpacePress HMAC signature. The EmDash signature format is a separate protocol.",
       "status": "partial",
       "evidence": [
         "plugins",
@@ -7715,7 +7715,7 @@
     },
     {
       "upstream": "Opaque cursors, FTS search, multiple/guest bylines, inline editing and widget/section composition",
-      "first": "The native PHP blog has keyset continuation, reusable guest credits and a shared block-widget sidebar. SpacePress indexes readable fields. The original-source adapter uses offset continuation at this revision. Upstream ranking, inline editing, translated credits and section-copy workflows remain outside the verified scope.",
+      "first": "The native PHP blog has keyset pagination and shared sidebar widgets. The Astro adapter renders ordered, localized guest and linked credits and uses offset-based WordPress cursors. SpacePress indexes readable fields. Upstream search ranking, browser-based inline writes and independent section copies remain unverified.",
       "status": "partial",
       "evidence": [
         "native-blog",

@@ -49,4 +49,3 @@ export function isSafeHref(url) {
 	if (SAFE_ABSOLUTE_URL_RE.test(url)) return URL.canParse(url);
 	return SITE_RELATIVE_HREF_RE.test(url) && resolvesOnSite(url);
 }
-

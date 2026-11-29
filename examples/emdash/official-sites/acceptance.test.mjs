@@ -9,16 +9,18 @@ import { chromium, expect } from '@playwright/test';
 import { parseHTML, DOMParser } from 'linkedom';
 import { cleanup, makeProject, root, start, wp, command } from './local.mjs';
 
+import { selectedTemplates } from './templates.mjs';
+import { verifySections } from './sections-acceptance.mjs';
+
 const evidence = await mkdtemp(join(tmpdir(), 'spacepress-official-full-app-'));
 console.log(`Official source acceptance evidence: ${evidence}`);
 const save = (name, data) => writeFile(join(evidence, name), typeof data === 'string' ? data : JSON.stringify(data,null,2));
-const modes = process.env.OFFICIAL_TEMPLATE ? [process.env.OFFICIAL_TEMPLATE] : ['blank','starter','blog'];
-if (modes.some(mode => !['blank','starter','blog'].includes(mode))) throw new Error('OFFICIAL_TEMPLATE must be blank, starter or blog.');
+const modes = selectedTemplates(process.env.OFFICIAL_TEMPLATE ? [process.env.OFFICIAL_TEMPLATE] : []);
 execFileSync(process.execPath, [join(root,'build.mjs'), ...modes], { stdio: 'inherit', timeout: 180000 });
 
 // This owns only the new seam: original Astro source ↔ migrated native SpacePress data.
 // Existing native collection/SCF/compiler suites own their internal behavior.
-test('pinned official Astro blank, starter and blog run against compiled native SpacePress backends', { timeout: 1200000 }, async t => {
+test('pinned official Astro templates run against compiled native SpacePress backends', { timeout: modes.length * 600000 }, async t => {
   const browser = await chromium.launch({ headless: true });
   t.after(() => browser.close());
   const summary = [];
@@ -81,6 +83,12 @@ test('pinned official Astro blank, starter and blog run against compiled native 
       return;
     }
     const seed = JSON.parse(await readFile(join(root,mode,'seed/seed.json'),'utf8'));
+    if (mode === 'marketing' || mode === 'portfolio') {
+      const urls = await verifySections({ mode, seed, receipt, browser, rest, html, save, evidence });
+      summary.push({ mode, urls, media: receipt.media.length, nativeEditing: true });
+      await save('results.json', summary);
+      return;
+    }
     const first = receipt.entries.find(entry => entry.collection === 'posts');
     assert.ok(first);
     const pagePath = mode === 'starter' ? '/about' : '/pages/about';

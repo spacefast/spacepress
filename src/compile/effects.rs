@@ -2821,15 +2821,21 @@ impl Graph {
                 break;
             }
         }
-        let edges = self.call_edges();
         let mut entry_history: IndexMap<Span, IndexSet<Span>> = IndexMap::new();
+        // Call targets are fixed now. Both history passes use the same ordered targets.
+        let mut callees: IndexMap<usize, Vec<Span>> = IndexMap::new();
+        for (call, function) in self.call_edges() {
+            callees.entry(call).or_default().push(function);
+        }
         loop {
             let before = entry_history.values().map(IndexSet::len).sum::<usize>();
-            for &(index, function) in &edges {
+            for (&index, targets) in &callees {
                 let call = &self.calls[index];
                 let mut prior = entry_history.get(&call.owner).cloned().unwrap_or_default();
                 prior.extend(&call.prior);
-                entry_history.entry(function).or_default().extend(&prior);
+                for &function in targets {
+                    entry_history.entry(function).or_default().extend(&prior);
+                }
             }
             if before == entry_history.values().map(IndexSet::len).sum::<usize>() {
                 break;
@@ -2850,13 +2856,15 @@ impl Graph {
         loop {
             let mut next: IndexMap<Span, IndexSet<Span>> =
                 self.roots.iter().map(|root| (*root, IndexSet::new())).collect();
-            for &(index, function) in &edges {
+            for (&index, targets) in &callees {
                 let call = &self.calls[index];
                 let mut prior = creation_entries.get(&call.owner).cloned().unwrap_or_default();
                 prior.extend(call.prior.difference(&repeating));
-                next.entry(function)
-                    .and_modify(|events| events.retain(|event| prior.contains(event)))
-                    .or_insert_with(|| prior.clone());
+                for &function in targets {
+                    next.entry(function)
+                        .and_modify(|events| events.retain(|event| prior.contains(event)))
+                        .or_insert_with(|| prior.clone());
+                }
             }
             if next == creation_entries {
                 break;

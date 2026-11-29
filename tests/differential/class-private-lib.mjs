@@ -125,6 +125,17 @@ class NamedMethod extends NotFound {
 class NamedBase { static name = "base"; }
 class NamedChild extends NamedBase {}
 class NamedOverride extends NamedBase { static name = "override"; }
+class NullName extends NamedBase { static name = null; }
+class ReadOnlyName {}
+class InheritedName extends ReadOnlyName {}
+class InheritedNameMethod extends NamedMethod {}
+
+function nameAfterDelete(ctor) {
+  const deleted = delete ctor.name;
+  let assignment = "";
+  try { ctor.name = "ignored"; } catch (error) { assignment = error.name; }
+  return [deleted, assignment, ctor.name];
+}
 
 function constructorNames() {
   let readOnly = "";
@@ -134,7 +145,13 @@ function constructorNames() {
   const inherited = NamedChild.name;
   NamedChild.name = "own";
   const deletedOverride = delete NamedOverride.name;
-  return [readOnly, before, deleted, inherited, NamedChild.name, NamedBase.name, deletedOverride, NamedOverride.name];
+  const deletedMethodShadow = delete InheritedNameMethod.name;
+  const inheritedMethod = InheritedNameMethod.name();
+  return [
+    readOnly, before, deleted, inherited, NamedChild.name, NamedBase.name, deletedOverride, NamedOverride.name,
+    NullName.name, nameAfterDelete(InheritedName), nameAfterDelete(ReadOnlyName),
+    deletedMethodShadow, inheritedMethod, delete InheritedNameMethod.name,
+  ];
 }
 
 function makeError(ErrorClass, ...args) {

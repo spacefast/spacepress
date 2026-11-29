@@ -416,7 +416,10 @@ final class JsClass {
 		$accessor = $this->staticAccessors[ $key ] ?? null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		if ( null !== $accessor ) {
 			return null === $accessor[0] ? JsUndefined::Value : ( $accessor[0] )( $receiver ); }
-		return $this->parent?->getFor( $receiver, $key );
+		if ( null !== $this->parent ) {
+			return $this->parent->getFor( $receiver, $key );
+		}
+		return 'name' === $key ? '' : null;
 	}
 
 	public function has( string $key ): bool {
@@ -425,17 +428,32 @@ final class JsClass {
 			|| array_key_exists( $key, $this->statics->hidden ) ) {
 			return true;
 		}
-		return ! isset( $this->staticMethods[ $key ] ) && ( $this->parent?->has( $key ) ?? false ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		return ! isset( $this->staticMethods[ $key ] ) && ( $this->parent?->has( $key ) ?? ( 'name' === $key ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 	}
 
 	public function set( string $key, mixed $value ): mixed {
-		if ( 'name' === $key && isset( $this->statics->hidden['name'] ) && ! array_key_exists( $key, $this->statics->p ) ) {
+		if ( 'name' === $key && $this->name_is_read_only() ) {
 			throw new JsError( 'Cannot assign to read only property name', 'TypeError' );
 		}
 		if ( ! array_key_exists( $key, $this->statics->p ) && $this->writeInherited( $this, $key, $value, true ) ) {
 			return $value; }
 		$this->statics->p[ $key ] = $value;
 		return $value;
+	}
+
+	/** The nearest class name wins. The default name on Function.prototype is read-only too. */
+	private function name_is_read_only(): bool {
+		if ( array_key_exists( 'name', $this->statics->p ) || isset( $this->staticMethods['name'] ) || isset( $this->staticAccessors['name'] ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property names.
+			return false;
+		}
+		return isset( $this->statics->hidden['name'] ) || ( $this->parent?->name_is_read_only() ?? true );
+	}
+
+	public function delete_static( string $key ): void {
+		if ( isset( $this->staticMethods[ $key ] ) && ! array_key_exists( $key, $this->statics->p ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			throw new JsError( 'Deleting class methods is not supported', 'TypeError' );
+		}
+		unset( $this->statics->p[ $key ], $this->statics->hidden[ $key ] );
 	}
 
 	public static function isInstance( mixed $value, self $expected ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.

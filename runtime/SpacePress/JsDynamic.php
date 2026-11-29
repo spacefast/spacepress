@@ -176,7 +176,11 @@ trait JsDynamic {
 		if ( $value instanceof JsClass && 'prototype' === $key ) {
 			return $value->prototype(); }
 		if ( $value instanceof JsClass ) {
-			return $value->has( $key ) || ! $value->hasStaticMethod( $key ) ? $value->get( $key ) ?? JsUndefined::Value : self::dynamicMethodValue( $value, $key ); }
+			if ( $value->has( $key ) ) {
+				return $value->get( $key );
+			}
+			return $value->hasStaticMethod( $key ) ? self::dynamicMethodValue( $value, $key ) : JsUndefined::Value;
+		}
 		if ( JsBinary::is( $value ) ) {
 			return JsBinary::get( $value, $key ); }
 		if ( $value instanceof JsConstructor ) {

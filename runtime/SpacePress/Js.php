@@ -1471,11 +1471,7 @@ final class Js {
 		if ( $object instanceof JsClass ) {
 			if ( 'prototype' === $key ) {
 				$refuse( 'class' ); }
-			if ( array_key_exists( $key, $object->statics->p ) || array_key_exists( $key, $object->statics->hidden ) ) {
-				unset( $object->statics->p[ $key ], $object->statics->hidden[ $key ] );
-				return true; }
-			if ( $object->hasStaticMethod( $key ) ) {
-				throw new JsError( 'Deleting class methods is not supported', 'TypeError' ); }
+			$object->delete_static( $key );
 			return true;
 		}
 		if ( $object instanceof RegExp && 'lastIndex' === $key ) {

@@ -109,7 +109,7 @@ publish( 'locked-story', array( 'post_password' => 'fixture-only' ) );
 
 $detail = document( page( "$url/posts/portable-story" ) );
 $article = json_decode( $detail->evaluate( 'string(//script[@type="application/ld+json"])' ), true, 512, JSON_THROW_ON_ERROR );
-eq( 'public structured data reflects native post, author, image and SEO fields', array( $article['@type'], $article['headline'], $article['description'], $article['url'], $article['author'][0]['name'], $article['image'] ), array( 'BlogPosting', 'From the field', 'An edited description', get_permalink( $post ), get_the_author_meta( 'display_name', 1 ), $image_url ) );
+eq( 'public structured data reflects native post, author, image and SEO fields', array( $article['@type'], $article['headline'], $article['description'], $article['url'], $article['author'], $article['image'] ), array( 'BlogPosting', 'From the field', 'An edited description', get_permalink( $post ), array(), $image_url ) );
 eq( 'one canonical and matching Open Graph URL and image', array( $detail->evaluate( 'count(//link[@rel="canonical"])' ), $detail->evaluate( 'string(//meta[@property="og:url"]/@content)' ), $detail->evaluate( 'string(//meta[@property="og:image"]/@content)' ) ), array( 1.0, $article['url'], $image_url ) );
 check( 'robots advertises the sitemap index', str_contains( page( "$url/robots.txt" ), "Sitemap: $url/wp-sitemap.xml" ) );
 $map = "$url/wp-sitemap-spacepress-posts-1.xml";
@@ -150,6 +150,8 @@ foreach ( array( 'Guest writer', 'Guest illustrator' ) as $credit ) {
 $credited = $save( "spacepress/v1/posts/$post", array( 'credits' => $ids ), 'PATCH' );
 eq( 'the native API reads both reusable credits', $credited['credits'], $ids );
 $credits = document( page( "$url/posts/portable-story" ) );
+$credited_article = json_decode( $credits->evaluate( 'string(//script[@type="application/ld+json"])' ), true, 512, JSON_THROW_ON_ERROR );
+eq( 'structured data carries the public editorial credits in order', array_column( $credited_article['author'], 'name' ), array( 'Guest writer', 'Guest illustrator' ) );
 $byline = $credits->evaluate( 'string(//article//p[@class="byline"])' );
 check( 'both guest identities appear on the public byline', str_contains( $byline, 'Guest writer' ) && str_contains( $byline, 'Guest illustrator' ) );
 
@@ -200,6 +202,9 @@ $expected[] = "$url/posts/portable-story";
 $archive = document( page( "$url/posts" ) );
 $next = $archive->evaluate( 'string(//a[@rel="next"]/@href)' );
 check( 'archive emits an opaque continuation', str_starts_with( $next, "$url/posts?cursor=" ) );
+$bookmark = document( page( "$url/posts?page=2" ) );
+eq( 'numbered archive bookmark opens the remaining original posts', array_map( static fn ( $link ) => $link->value, iterator_to_array( $bookmark->query( '//article[@class="card"]/a/@href' ) ) ), array_slice( $expected, 20 ) );
+eq( 'a final numbered bookmark links back to its previous page', $bookmark->evaluate( 'string(//a[@rel="prev"]/@href)' ), "$url/posts?page=1" );
 publish( 'newer-story', array( 'post_date' => '2021-01-01 00:00:00' ) );
 $end = document( page( $next ) );
 $links = array();

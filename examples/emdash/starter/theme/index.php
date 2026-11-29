@@ -2,6 +2,7 @@
 declare(strict_types=1);
 $path        = trim( (string) wp_parse_url( $_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH ), '/' );
 $page        = max( 1, (int) ( $_GET['page'] ?? 1 ) );
+$blogArchive = 'posts' === $path && 'blog' === zp_mode();
 $query       = null;
 $entry       = null;
 $cursor      = '';
@@ -27,7 +28,7 @@ if ( 'rss.xml' === $path ) {
 }
 if ( '' === $path && zp_mode() === 'blank' ) {
 	$title = 'Welcome to SpacePress';
-} elseif ( 'posts' === $path && 'blog' === zp_mode() ) {
+} elseif ( $blogArchive ) {
 	$title = 'All posts';
 	$cursor = is_string( $_GET['cursor'] ?? '' ) ? wp_unslash( $_GET['cursor'] ?? '' ) : 'invalid';
 	[$query, $nextCursor] = zp_blog_archive( $cursor, $page );
@@ -252,9 +253,10 @@ endif;
 	}
 	?>
 </div>
-<?php if ( null !== $nextCursor || '' !== $cursor ) : ?>
+<?php if ( $blogArchive && ( null !== $nextCursor || '' !== $cursor || $page > 1 ) ) : ?>
 <nav class="pagination" aria-label="Pagination">
-<?php if ( '' !== $cursor ) : ?><a href="<?php echo esc_url( home_url( '/posts' ) ); ?>">First page</a><?php endif; ?>
+<?php if ( '' !== $cursor ) : ?><a href="<?php echo esc_url( home_url( '/posts' ) ); ?>">First page</a><?php elseif ( $page > 1 ) : ?>
+<a rel="prev" href="<?php echo esc_url( add_query_arg( 'page', $page - 1, home_url( '/posts' ) ) ); ?>">Newer posts</a><?php endif; ?>
 <?php if ( null !== $nextCursor ) : ?><a rel="next" href="<?php echo esc_url( add_query_arg( 'cursor', $nextCursor, home_url( '/posts' ) ) ); ?>">Older posts</a><?php endif; ?>
 </nav>
 <?php elseif ( $query && $query->max_num_pages > 1 ) : ?>

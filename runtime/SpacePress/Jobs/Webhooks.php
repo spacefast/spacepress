@@ -120,6 +120,9 @@ final class Webhooks {
 			'SpacePress-Signature' => 't=' . $t . ',v1=' . self::sign( $secret, $t . '.' . $body ),
 		);
 		if ( isset( $hook['bearerToken'] ) ) {
+			if ( 'https' !== strtolower( (string) wp_parse_url( $url, PHP_URL_SCHEME ) ) ) {
+				throw new \RuntimeException( 'webhook bearer authentication requires an HTTPS URL' );
+			}
 			$token = Env::resolve( $hook['bearerToken'] );
 			// RFC 6750 section 2.1: b64token. Reject a missing or invalid binding before delivery.
 			if ( null === $token || 1 !== preg_match( '#^[A-Za-z0-9._~+/-]+=*$#D', $token ) ) {

@@ -93,6 +93,6 @@ webhooks: [{
 }]
 ```
 
-Use an HTTPS receiver for bearer credentials. WordPress sends the token in
+Bearer authentication requires an HTTPS receiver. WordPress sends the token in
 `Authorization` and signs the event body with `SpacePress-Signature`. Each
 delivery attempt reads the current environment values, including retries.

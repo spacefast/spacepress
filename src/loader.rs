@@ -2,7 +2,7 @@
 //! Resolves local sources and installed source packages; never installs or executes package code.
 
 use crate::diag::{self, Diag, Result, Span};
-use crate::ir::{ArrEl, DeclKind, Expr, ExprKind, FnBody, Func, Module, Pat, Prop, PropKey, Stmt};
+use crate::ir::{ArrEl, ClassFieldKey, DeclKind, Expr, ExprKind, FnBody, Func, Module, Pat, Prop, PropKey, Stmt};
 use crate::lower::Lowerer;
 use oxc_allocator::Allocator;
 use oxc_parser::{ParseOptions, Parser};
@@ -1040,6 +1040,11 @@ fn resolve_query_asset(fs: &dyn Fs, from: &Path, bare: &str, span: Span) -> Resu
     Ok(canonical)
 }
 
+/// Loads an asset import with a Vite query modifier (`?url`, `?raw`, `?inline`, `?meta`).
+///
+/// For `?url`, static assets and stylesheets emit hashed files under `sp/app/assets/` (stylesheets
+/// are bundled and minified first). `.js?url` and `.mjs?url` copy raw entry bytes as-is for
+/// self-contained scripts without bundling relative imports.
 fn load_query_asset(
     fs: &dyn Fs,
     path: &Path,
@@ -1097,9 +1102,12 @@ fn load_query_asset(
                 program.assets.insert(id, asset);
                 return Ok(id);
             }
+            // Copies raw entry bytes for self-contained `.js`/`.mjs` scripts without bundling
+            // relative imports.
+            _ if crate::assets::is_javascript(&relative) => crate::assets::Kind::File,
             _ => {
                 return Err(Diag::new(span, format!("can't import \"{relative}?url\""))
-                    .help("`?url` supports static assets and CSS files")
+                    .help("`?url` supports static assets, CSS, and self-contained .js/.mjs scripts")
                     .code(diag::Code::Import));
             }
         },
@@ -1663,7 +1671,7 @@ fn import_source(s: &Stmt) -> Option<(String, Span)> {
         Stmt::ExportNames {
             from: Some(from), span, ..
         }
-        | Stmt::ExportAll { from, span } => Some((from.clone(), *span)),
+        | Stmt::ExportAll { from, span, .. } => Some((from.clone(), *span)),
         _ => None,
     }
 }
@@ -2315,6 +2323,9 @@ impl CommonJsScope<'_> {
                     validate_commonjs_name(base, class.span)?;
                 }
                 for field in &class.fields {
+                    if let ClassFieldKey::Symbol(key) = &field.key {
+                        self.expression(key)?;
+                    }
                     if let Some(value) = &field.init {
                         self.expression(value)?;
                     }

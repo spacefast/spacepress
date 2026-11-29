@@ -37,12 +37,13 @@ final class Js {
 			$v instanceof JsSet, $v instanceof JsMap, $v instanceof JsNamespace, $v instanceof JsWeakMap, $v instanceof JsWeakSet, $v instanceof JsAbortSignal, $v instanceof JsAbortController => self::dynamicObjectTag( $v ),
 			$v instanceof JsSymbol => throw new JsError( 'Cannot convert a Symbol value to a string', 'TypeError' ),
 			$v instanceof JsUrl, $v instanceof JsUrlSearchParams => $v->toString(),
-			$v instanceof JsTypedArray => $v->call( 'join', array() ),
+			$v instanceof JsTypedArray => $v->node_buffer ? Node\Buffer::encode( $v->bytes(), 'utf8' ) : $v->call( 'join', array() ),
 			JsBinary::is( $v ) => self::dynamicObjectTag( $v ),
 			$v instanceof JsDate => throw new JsError( 'Date string coercion is not supported', 'TypeError' ),
-			$v instanceof JsError => $v->jsName . ( $v->getMessage() === '' ? '' : ': ' . $v->getMessage() ), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			$v instanceof JsError => $v->jsName . ( null === $v->node_code ? '' : ' [' . $v->node_code . ']' ) . ( $v->getMessage() === '' ? '' : ': ' . $v->getMessage() ), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			$v instanceof RegExp => (string) $v,
-			$v instanceof \Closure => throw new JsError( 'Function string coercion is not supported', 'TypeError' ),
+			$v instanceof \Closure, $v instanceof Node\Ctor => throw new JsError( 'Function string coercion is not supported', 'TypeError' ),
+			$v instanceof Node\Dispatch => self::dynamicObjectTag( $v ),
 			$v instanceof \Stringable => (string) $v,
 			default => '[object Object]',
 		};
@@ -561,10 +562,19 @@ final class Js {
 			is_int( $v ), is_float( $v ) => 'number',
 			is_bool( $v ) => 'boolean',
 			$v instanceof JsBigInt => 'bigint',
-			$v instanceof \Closure, $v instanceof JsClass, $v instanceof JsConstructor => 'function',
+			$v instanceof \Closure, $v instanceof JsClass, $v instanceof JsConstructor, $v instanceof Node\Ctor => 'function',
 			$v instanceof JsSymbol => 'symbol',
 			default => 'object',
 		};
+	}
+
+	/** Check a typed assertion on an imported JavaScript value. */
+	public static function dynamicAs( mixed $value, string $type ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Called by compiled PHP.
+		$actual = self::typeOf( $value );
+		if ( $actual !== $type ) {
+			throw new JsError( "Expected a $type here, got $actual", 'TypeError' );
+		}
+		return $value;
 	}
 
 	/** Explicit `String(value)`: unlike implicit conversion, a symbol has a string form. */
@@ -1268,8 +1278,7 @@ final class Js {
 		if ( null !== $o->class && ! array_key_exists( $key, $o->p ) && $o->class->writeInherited( $o, $key, $value, false ) ) {
 			return $value;
 		}
-		$o->p[ $key ] = $value;
-		return $value;
+		return $o->write_data( $key, $value );
 	}
 
 	/** Snapshot presence before a compound assignment evaluates its right side. */
@@ -1311,9 +1320,8 @@ final class Js {
 	/**
 	 * [[Get]] of a symbol key: the property's value, or JsClass::absent() when nothing on the
 	 * prototype chain has it. Plain objects inherit no symbol keys, and class prototypes are
-	 * modeled exactly (JsClass::symbolGet). Other built-in prototypes carry only well-known
-	 * symbols (Array.prototype[Symbol.iterator], ...), which SpacePress doesn't model, so a
-	 * well-known symbol on them throws instead of guessing.
+	 * modeled exactly (JsClass::symbolGet). Native crypto keys inherit a tag from their
+	 * prototype. An unmodeled well-known symbol on a built-in throws.
 	 */
 	public static function symbolLookup( mixed $object, JsSymbol $key ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.objectFound -- Preserve the existing PHP method name. Preserve the existing PHP parameter name.
 		if ( $object instanceof JsObject ) {
@@ -1324,8 +1332,14 @@ final class Js {
 		if ( $object instanceof JsClass ) {
 			return $object->symbolGet( $key, true ); }
 		if ( $object instanceof JsPrototype ) {
-			return $object->class->symbolGet( $key, false ); }
+			return null === $object->class ? JsClass::absent() : $object->class->symbolGet( $key, false ); }
 		if ( $key->isWellKnown ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			if ( JsSymbol::wellKnown( 'toStringTag' ) === $key ) {
+				if ( $object instanceof Node\CryptoKey ) {
+					return 'CryptoKey'; }
+				if ( $object instanceof Node\KeyObject ) {
+					return 'KeyObject'; }
+			}
 			throw new JsError( 'Symbol-keyed properties are only supported on plain objects', 'TypeError' ); }
 		return JsClass::absent();
 	}
@@ -1357,7 +1371,7 @@ final class Js {
 			return array_key_exists( $key, $object->p ) || $own || 'callee' === $key || ( 'length' === $key && ! $object->lengthDeleted ) || self::prototypeHas( 'Object', $key ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		}
 		if ( $object instanceof JsPrototype ) {
-			return 'constructor' === $key || $object->class->hasMember( $key ) || self::prototypeHas( 'Object', $key );
+			return ( $object->class?->hasMember( $key ) ?? false ) || self::prototypeHas( 'Object', $key );
 		}
 		if ( $object instanceof JsClass ) {
 			if ( $object->has( $key ) || $object->hasStaticMethod( $key ) || in_array( $key, array( 'length', 'name', 'prototype' ), true ) ) {
@@ -1398,12 +1412,12 @@ final class Js {
 		if ( self::isNullish( $object ) ) {
 			throw new JsError( 'Cannot convert undefined or null to object', 'TypeError' ); }
 		if ( $object instanceof JsPrototype ) {
-			throw new JsError( 'Deleting class prototype members is not supported', 'TypeError' ); }
+			throw new JsError( 'Deleting prototype members is not supported', 'TypeError' ); }
 		if ( $key instanceof JsSymbol ) {
 			if ( ! $object instanceof JsObject ) {
 				throw new JsError( 'Symbol-keyed properties are only supported on plain objects', 'TypeError' ); }
 			$slot = $object->symbols[ spl_object_id( $key ) ] ?? null;
-			if ( null !== $slot && ! $slot[4] ) {
+			if ( null !== $slot && ( $object->is_frozen() || ! $slot[4] ) ) {
 				throw new JsError( 'Cannot delete property ' . $key->descriptiveString() . ' of #<Object>', 'TypeError' ); }
 			unset( $object->symbols[ spl_object_id( $key ) ] );
 			return true;
@@ -1414,6 +1428,9 @@ final class Js {
 		};
 		$canonical_index = preg_match( '/^(?:0|[1-9][0-9]*)$/D', $key ) === 1 && (float) $key < 4294967295;
 		if ( $object instanceof JsObject ) {
+			if ( $object->is_frozen() && ( array_key_exists( $key, $object->p ) || array_key_exists( $key, $object->hidden ) ) ) {
+				$refuse( '#<Object>' );
+			}
 			if ( '__proto__' === $key && ! $object->nullPrototype && ! array_key_exists( $key, $object->p ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 				return true; }
 			unset( $object->p[ $key ] );
@@ -1454,11 +1471,7 @@ final class Js {
 		if ( $object instanceof JsClass ) {
 			if ( 'prototype' === $key ) {
 				$refuse( 'class' ); }
-			if ( array_key_exists( $key, $object->statics->p ) ) {
-				unset( $object->statics->p[ $key ] );
-				return true; }
-			if ( $object->hasStaticMethod( $key ) ) {
-				throw new JsError( 'Deleting class methods is not supported', 'TypeError' ); }
+			$object->delete_static( $key );
 			return true;
 		}
 		if ( $object instanceof RegExp && 'lastIndex' === $key ) {
@@ -2052,7 +2065,7 @@ final class Js {
 			return $value; }
 		if ( $value instanceof JsPrototype ) {
 			if ( $structured ) {
-				throw new JsError( 'Cloning a class prototype is not supported', 'TypeError' ); }
+				throw new JsError( 'Cloning a prototype is not supported', 'TypeError' ); }
 			return $value;
 		}
 		if ( $value instanceof JsArguments && $structured ) {
@@ -2102,8 +2115,9 @@ final class Js {
 			if ( $seen->offsetExists( $value ) ) {
 				return $seen[ $value ]; }
 			if ( $value instanceof JsError ) {
-				$copy           = new JsError( $value->getMessage(), $value->jsName, $value->hasMessage ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-				$seen[ $value ] = $copy;
+				$copy            = new JsError( $value->getMessage(), $value->jsName, $value->hasMessage ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+				$copy->node_code = $value->node_code;
+				$seen[ $value ]  = $copy;
 				return $copy;
 			}
 			if ( $value instanceof RegExp ) {
@@ -2155,13 +2169,16 @@ final class Js {
 		if ( $value instanceof JsBigInt ) {
 			throw new JsError( 'Do not know how to serialize a BigInt', 'TypeError' ); }
 		if ( $value instanceof JsPrototype ) {
-			throw new JsError( 'Serializing a class prototype is not supported', 'TypeError' ); }
+			throw new JsError( 'Serializing a prototype is not supported', 'TypeError' ); }
 		if ( $value instanceof JsDate ) {
 			return is_finite( (float) $value->milliseconds ) ? self::iso( $value->milliseconds ) : null; }
 		if ( $value instanceof JsUrl ) {
 			return $value->toJSON(); }
 		if ( $value instanceof JsUrlSearchParams ) {
 			return new \stdClass(); }
+		if ( $value instanceof Node\KeyObject || $value instanceof Node\CryptoKey ) {
+			return new \stdClass();
+		}
 		if ( JsBinary::is( $value ) ) {
 			return JsBinary::json( $value ); }
 		if ( $value instanceof JsSet || $value instanceof JsMap || $value instanceof JsNamespace || $value instanceof JsError || $value instanceof JsWeakMap || $value instanceof JsWeakSet || $value instanceof JsAbortSignal || $value instanceof JsAbortController ) {

@@ -4,35 +4,191 @@
 use crate::diag::Diag;
 use crate::diag::Span;
 
-/// A Node built-in module the compiler supplies itself. Nothing is loaded for it; its functions
-/// lower in compile/host.rs.
+/// A Node built-in module the compiler supplies itself. Nothing is loaded for it: an import is the
+/// runtime module object `SpacePress\Node\Module::get(<name>)`, reached through checked JavaScript
+/// dispatch in typed TypeScript and imported JavaScript alike (compile/host.rs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BuiltinModule {
-    /// `"node:crypto"` / `"crypto"`, lowered onto `SpacePress\Crypto`.
-    NodeCrypto,
+    Crypto,
+    Buffer,
+    Path,
+    QueryString,
+    StringDecoder,
+    Events,
+    Util,
+    Zlib,
 }
 
 impl BuiltinModule {
-    /// The functions the module exports in SpacePress code.
+    const ALL: [BuiltinModule; 8] = [
+        BuiltinModule::Crypto,
+        BuiltinModule::Buffer,
+        BuiltinModule::Path,
+        BuiltinModule::QueryString,
+        BuiltinModule::StringDecoder,
+        BuiltinModule::Events,
+        BuiltinModule::Util,
+        BuiltinModule::Zlib,
+    ];
+
+    /// The bare name, which is also the runtime module's name.
+    pub const fn name(self) -> &'static str {
+        match self {
+            BuiltinModule::Crypto => "crypto",
+            BuiltinModule::Buffer => "buffer",
+            BuiltinModule::Path => "path",
+            BuiltinModule::QueryString => "querystring",
+            BuiltinModule::StringDecoder => "string_decoder",
+            BuiltinModule::Events => "events",
+            BuiltinModule::Util => "util",
+            BuiltinModule::Zlib => "zlib",
+        }
+    }
+
+    pub const fn specifier(self) -> &'static str {
+        match self {
+            BuiltinModule::Crypto => "node:crypto",
+            BuiltinModule::Buffer => "node:buffer",
+            BuiltinModule::Path => "node:path",
+            BuiltinModule::QueryString => "node:querystring",
+            BuiltinModule::StringDecoder => "node:string_decoder",
+            BuiltinModule::Events => "node:events",
+            BuiltinModule::Util => "node:util",
+            BuiltinModule::Zlib => "node:zlib",
+        }
+    }
+
+    /// The exports SpacePress code may import. A module with none isn't available yet.
     pub const fn exports(self) -> &'static [&'static str] {
         match self {
-            BuiltinModule::NodeCrypto => &[
+            BuiltinModule::Crypto => &[
                 "createHash",
                 "createHmac",
                 "randomBytes",
                 "randomUUID",
                 "timingSafeEqual",
+                "hash",
+                "randomInt",
+                "randomFillSync",
+                "getRandomValues",
+                "pbkdf2Sync",
+                "pbkdf2",
+                "hkdfSync",
+                "hkdf",
+                "getHashes",
+                "getCiphers",
+                "constants",
+                "generateKeyPairSync",
+                "generateKeyPair",
+                "createPrivateKey",
+                "createPublicKey",
+                "createSecretKey",
+                "KeyObject",
+                "createSign",
+                "createVerify",
+                "sign",
+                "verify",
+                "publicEncrypt",
+                "privateDecrypt",
+                "privateEncrypt",
+                "publicDecrypt",
+                "createCipheriv",
+                "createDecipheriv",
+                "webcrypto",
+                "subtle",
+            ],
+            BuiltinModule::Buffer => &["Buffer", "constants", "kMaxLength", "atob", "btoa"],
+            BuiltinModule::Path => &[
+                "join",
+                "resolve",
+                "normalize",
+                "relative",
+                "dirname",
+                "basename",
+                "extname",
+                "isAbsolute",
+                "parse",
+                "format",
+                "sep",
+                "delimiter",
+                "posix",
+                "toNamespacedPath",
+            ],
+            BuiltinModule::QueryString => &["parse", "decode", "stringify", "encode", "escape", "unescape"],
+            BuiltinModule::StringDecoder => &["StringDecoder"],
+            BuiltinModule::Events => &["EventEmitter", "once"],
+            BuiltinModule::Util => &[
+                "format",
+                "inspect",
+                "promisify",
+                "callbackify",
+                "inherits",
+                "deprecate",
+                "types",
+                "isDeepStrictEqual",
+                "TextEncoder",
+                "TextDecoder",
+            ],
+            BuiltinModule::Zlib => &[
+                "gzipSync",
+                "gunzipSync",
+                "deflateSync",
+                "inflateSync",
+                "deflateRawSync",
+                "inflateRawSync",
+                "unzipSync",
+                "gzip",
+                "gunzip",
+                "deflate",
+                "inflate",
+                "deflateRaw",
+                "inflateRaw",
+                "unzip",
+                "constants",
             ],
         }
     }
+
+    /// `name` among the exports, or a located refusal naming the closest one.
+    pub fn export(self, name: &str, span: Span) -> Result<&'static str, Diag> {
+        let exports = self.exports();
+        if let Some(f) = exports.iter().find(|f| **f == name) {
+            return Ok(f);
+        }
+        if self == BuiltinModule::Path && name == "win32" {
+            return Err(
+                Diag::new(span, "`node:path.win32` is unavailable: SpacePress runs on Linux")
+                    .help("use the POSIX methods of node:path"),
+            );
+        }
+        if self == BuiltinModule::Zlib && (name.starts_with("create") || name.to_lowercase().contains("brotli")) {
+            return Err(
+                Diag::new(span, format!("`node:zlib.{name}` is unavailable in SpacePress code"))
+                    .help("use gzipSync, gunzipSync, deflateSync or inflateSync"),
+            );
+        }
+        let d = Diag::new(
+            span,
+            format!("\"{}\" has no `{name}` in SpacePress code", self.specifier()),
+        );
+        Err(match crate::diag::suggest(name, exports.iter().copied()) {
+            Some(s) => d.help(format!("did you mean `{s}`?")),
+            None => d.help(format!(
+                "SpacePress compiles {} from {} to PHP",
+                exports.join(", "),
+                self.specifier()
+            )),
+        })
+    }
 }
 
-/// The one lookup for Node built-in modules, shared by `import ... from` and `require(...)`.
+/// The one lookup for Node built-in modules, shared by `import ... from` and `require(...)`:
+/// `node:x` or the bare `x`, as Node resolves a core module before any package.
 pub fn module(spec: &str) -> Option<BuiltinModule> {
-    match spec {
-        "node:crypto" | "crypto" => Some(BuiltinModule::NodeCrypto),
-        _ => None,
-    }
+    let name = spec.strip_prefix("node:").unwrap_or(spec);
+    BuiltinModule::ALL
+        .into_iter()
+        .find(|m| m.name() == name && !m.exports().is_empty())
 }
 
 #[derive(Clone, Copy)]
@@ -136,8 +292,9 @@ pub const CONTRACTS: &[(&str, &[&str], Contract)] = &[
     ("Object", &["hasOwn"], overload("receiver: data, key: propertyKey (evaluator: primitive)", arity(2, 2), arity(2, 2), arity(2, 2))),
     ("Object", &["defineProperty"], overload("target: plain object | function, key: string | symbol (run time only), descriptor: data or accessor descriptor", arity(3, 3), None, arity(3, 3))),
     ("Object", &["getOwnPropertyDescriptor"], overload("build time only: target: object | function | primitive, key: string", arity(2, 2), None, None)),
+    ("Object", &["getPrototypeOf"], overload("target: plain object | compiled class instance | prototype (checked JavaScript only)", None, None, arity(1, 1))),
     ("Object", &["create"], overload("build time only: prototype: null | Object.prototype (no properties argument)", arity(1, 2), None, None)),
-    ("Object", &["freeze"], overload("refused: object freezing is not modeled", None, None, None)),
+    ("Object", &["freeze"], overload("checked JavaScript only: freeze a plain object or return a primitive", None, None, arity(0, VARIADIC))),
     ("Object", &["assign"], overload("build time only in typed code; checked JavaScript also at run time: target: object | function (build time) | object or array (run time), ...sources: object", arity(1, VARIADIC), None, arity(1, VARIADIC))),
     ("Reflect", &["ownKeys"], overload("target: object or array (checked JavaScript only)", None, None, arity(1, 1))),
     ("Array", &["isArray"], overload("value?: unknown", arity(0, 1), arity(1, 1), arity(0, 1))),
@@ -210,7 +367,7 @@ pub const CONTRACTS: &[(&str, &[&str], Contract)] = &[
     ("date", &["toISOString", "toJSON", "getTime", "valueOf"], overload("no arguments", None, arity(0, 0), arity(0, 0))),
     ("regex", &["test"], overload("text: string", None, arity(1, 1), arity(0, 1))),
     ("regex", &["exec"], overload("text: string", None, None, arity(0, 1))),
-    ("set", &["has"], overload("value: unknown", arity(1, 1), arity(1, 1), arity(0, 1))),
+    ("set", &["has"], overload("value: unknown", arity(1, 1), arity(1, 1), arity(0, VARIADIC))),
     ("set", &["add", "delete"], overload("value: unknown", None, arity(1, 1), arity(0, 1))),
     ("map", &["get", "has"], overload("key: unknown", arity(1, 1), arity(1, 1), arity(0, 1))),
     ("map", &["delete"], overload("key: unknown", None, arity(1, 1), arity(0, 1))),
@@ -252,6 +409,7 @@ pub const CONTRACTS: &[(&str, &[&str], Contract)] = &[
     ("boolean", &["toString", "valueOf"], overload("no semantic arguments", None, None, arity(0, VARIADIC))),
     ("function", &["call"], overload("thisArg?: unknown, ...arguments: unknown[]", None, None, arity(0, VARIADIC))),
     ("function", &["apply"], overload("thisArg?: unknown, arguments?: array-like", None, None, arity(0, 2))),
+    ("function", &["bind"], overload("Set.prototype.has only: thisArg?: unknown, ...arguments: unknown[]", None, None, arity(0, VARIADIC))),
     ("function", &["valueOf"], overload("no semantic arguments", None, None, arity(0, VARIADIC))),
 
     ("array", &["copyWithin", "reduceRight", "toSpliced", "with", "toLocaleString"], overload("unimplemented native methods are refused", None, None, None)),
@@ -261,7 +419,7 @@ pub const CONTRACTS: &[(&str, &[&str], Contract)] = &[
     ("date", &["toString", "toDateString", "toTimeString", "toUTCString", "toGMTString", "getDate", "setDate", "getDay", "getFullYear", "setFullYear", "getHours", "setHours", "getMilliseconds", "setMilliseconds", "getMinutes", "setMinutes", "getMonth", "setMonth", "getSeconds", "setSeconds", "setTime", "getTimezoneOffset", "getUTCDate", "setUTCDate", "getUTCDay", "getUTCFullYear", "setUTCFullYear", "getUTCHours", "setUTCHours", "getUTCMilliseconds", "setUTCMilliseconds", "getUTCMinutes", "setUTCMinutes", "getUTCMonth", "setUTCMonth", "getUTCSeconds", "setUTCSeconds", "getYear", "setYear", "toLocaleString", "toLocaleDateString", "toLocaleTimeString", "toTemporalInstant"], overload("unimplemented native methods are refused", None, None, None)),
     ("set", &["difference", "intersection", "isSubsetOf", "isSupersetOf", "isDisjointFrom", "symmetricDifference", "union"], overload("unimplemented native methods are refused", None, None, None)),
     ("map", &["getOrInsert", "getOrInsertComputed"], overload("unimplemented native methods are refused", None, None, None)),
-    ("function", &["bind", "toString"], overload("unimplemented native methods are refused", None, None, None)),
+    ("function", &["toString"], overload("unimplemented native methods are refused", None, None, None)),
     ("Math", &["acos", "acosh", "asin", "asinh", "atan", "atanh", "atan2", "cbrt", "expm1", "clz32", "cos", "cosh", "fround", "hypot", "imul", "log1p", "log2", "log10", "sin", "sinh", "tan", "tanh", "f16round"], overload("unimplemented native methods are refused", None, None, None)),
 ];
 

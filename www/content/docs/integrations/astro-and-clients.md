@@ -77,3 +77,22 @@ For Astro 7.4 and later, install `@spacepress/astro`:
 - `spWebhook(options)`: an Astro endpoint that verifies the `SpacePress-Signature` header of SpacePress's webhooks and invalidates those cache tags.
 
 Set `frontend: "https://your-astro-site.com"` in `defineConfig()` so WordPress permalinks, previews and feeds point to the Astro site.
+
+
+### Receivers that require bearer authentication
+
+An EmDash webhook receiver can require a bearer token in addition to the
+SpacePress event signature. Set the token on that webhook in `spacepress.config.ts`.
+
+```ts
+webhooks: [{
+  url: env("RECEIVER_URL"),
+  secret: env("SIGNING_SECRET"),
+  bearerToken: env("RECEIVER_TOKEN"),
+  events: ["posts.updated"],
+}]
+```
+
+Use an HTTPS receiver for bearer credentials. WordPress sends the token in
+`Authorization` and signs the event body with `SpacePress-Signature`. Each
+delivery attempt reads the current environment values, including retries.

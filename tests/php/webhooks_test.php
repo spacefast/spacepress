@@ -86,13 +86,15 @@ $received = static fn (): array => is_file( "$inbox/log" ) ? array_map( static f
 // The app's configuration comes from constants on WordPress (wp-config.php); Env::get reads them too.
 define( 'SP_HOOK_URL', "http://127.0.0.1:$port/" );
 define( 'SP_HOOK_SECRET', 'whsec_test' );
+putenv( 'SP_HOOK_RECEIVER_TOKEN=fixture.first' );
 putenv( 'SP_INBOUND_SECRET=inbound_test' );
 $schema             = require dirname( __DIR__ ) . '/fixtures/blog/schema.php';
 $schema['webhooks'] = array(
 	array(
-		'url'    => array( 'env' => 'SP_HOOK_URL' ),
-		'secret' => array( 'env' => 'SP_HOOK_SECRET' ),
-		'events' => array( 'comments.created', 'comments.updated', 'pings.created' ),
+		'url'         => array( 'env' => 'SP_HOOK_URL' ),
+		'secret'      => array( 'env' => 'SP_HOOK_SECRET' ),
+		'bearerToken' => array( 'env' => 'SP_HOOK_RECEIVER_TOKEN' ),
+		'events'      => array( 'comments.created', 'comments.updated', 'pings.created' ),
 	),
 );
 // A synced collection the seed writes, whose afterCreate hook sends mail.
@@ -238,6 +240,7 @@ check(
 	$event
 );
 check( 'SpacePress-Event-Id and SpacePress-Event headers', ( $hit['headers']['spacepress-event-id'] ?? null ) === $job['id'] && ( $hit['headers']['spacepress-event'] ?? null ) === 'comments.created', $hit['headers'] ?? null );
+eq( 'the receiver gets the configured bearer token', $hit['headers']['authorization'] ?? null, 'Bearer fixture.first' );
 $t = 1769904000; // 2026-02-01T00:00:00Z
 eq(
 	'SpacePress-Signature is t=<unix>,v1=hmac_sha256(secret, "<t>.<body>")',
@@ -257,9 +260,11 @@ check(
 );
 unlink( "$inbox/status" );
 putenv( 'SP_NOW=2026-02-01T00:01:00.000Z' );
+putenv( 'SP_HOOK_RECEIVER_TOKEN=fixture.rotated' );
 eq( 'the retry delivers', Runner::run( $update['id'] )['state'] ?? null, 'done' );
 $retried = array_values( array_filter( $received(), static fn ( $r ) => ( $r['headers']['spacepress-event-id'] ?? '' ) === $update['id'] ) );
 $body    = json_decode( $retried[1]['body'] ?? 'null', true );
+eq( 'a retried delivery resolves the latest bearer token', $retried[1]['headers']['authorization'] ?? null, 'Bearer fixture.rotated' );
 check(
 	'both attempts carry the same event id; updates include previous',
 	count( $retried ) === 2 && 'comments.updated' === $body['event']

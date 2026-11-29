@@ -611,7 +611,7 @@ Evidence: `tests/compiler_contracts.rs` (`language_constructs_match_node_through
 
 Status: **supported**.
 
-Imported JavaScript can read Set.prototype.has as a function value and use bind on supported functions. The bound function uses the bound receiver and prepends the bound arguments. Calls through call and apply preserve the bound receiver.
+Imported JavaScript can read Set.prototype.has as a function value and bind it to a Set. The bound function prepends bound arguments and preserves its receiver through call and apply. Binding any other function throws TypeError.
 
 Evidence: `tests/compiler_contracts.rs` (`language_constructs_match_node_through_generated_php`)
 

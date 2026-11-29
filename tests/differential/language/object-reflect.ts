@@ -6,6 +6,7 @@
 import { defineConfig, mutation } from "spacepress";
 import {
   assigns as assignsImpl,
+  editNestedFrozen,
   freeze,
   freezes as freezesImpl,
   ownKeys as ownKeysImpl,
@@ -30,6 +31,12 @@ function writeFrozen(value: { count: number }): [number, boolean] {
 }
 
 export const typedFreezeWrite = run(() => writeFrozen({ count: 1 }));
+
+export const freezeResultAliasesInput = run(() => {
+  const value = { inner: { count: 1 } };
+  editNestedFrozen(value);
+  return value.inner.count + 2;
+});
 
 export const ownKeys = run(() => ownKeysImpl());
 

@@ -18,6 +18,7 @@ pub(super) enum Step {
     /// Recursive calls can reach descendants beyond the program's explicit paths.
     Descendants,
     Result,
+    PrototypeOf,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -678,6 +679,7 @@ struct EdgeRead {
 struct Call {
     receiver: Option<Place>,
     callee: Place,
+    construction: Option<Construction>,
     args: Vec<Option<Place>>,
     spreads: IndexSet<usize>,
     result: Place,
@@ -701,12 +703,53 @@ impl Call {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Construction {
+    Constructor,
+    Fields,
+}
+
+impl Construction {
+    fn member(self) -> Step {
+        Step::Field(match self {
+            Self::Constructor => ":constructor".into(),
+            Self::Fields => ":fields".into(),
+        })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum ClassOrigin {
+    Class(Span),
+    Prototype(Span),
+    Instance(Span),
+}
+
+impl ClassOrigin {
+    fn project(self, path: &[Step], bases: &IndexMap<Span, Span>) -> Option<Self> {
+        path.iter().try_fold(self, |origin, step| match (origin, step) {
+            (Self::Class(class), Step::Field(key)) if key == "prototype" => Some(Self::Prototype(class)),
+            (Self::Instance(class) | Self::Prototype(class), Step::Field(key)) if key == "constructor" => {
+                Some(Self::Class(class))
+            }
+            (Self::Class(class), Step::Index) | (Self::Instance(class), Step::PrototypeOf) => {
+                Some(Self::Prototype(class))
+            }
+            (Self::Instance(class) | Self::Prototype(class), Step::Index) => Some(Self::Class(class)),
+            (Self::Prototype(class), Step::PrototypeOf) => bases.get(&class).copied().map(Self::Prototype),
+            _ => None,
+        })
+    }
+}
+
 #[derive(Clone, Default)]
 struct Graph {
     javascript_modules: IndexSet<usize>,
     javascript_functions: IndexSet<Span>,
     scalar_functions: IndexSet<Span>,
     classes: IndexSet<usize>,
+    class_bases: IndexMap<Span, Span>,
+    class_origins: IndexMap<Span, IndexSet<(Vec<Step>, ClassOrigin)>>,
     methods: IndexSet<Span>,
     captured: IndexSet<Span>,
     roots: IndexSet<Span>,
@@ -722,6 +765,7 @@ struct Graph {
     argument_values: IndexMap<Span, Place>,
     argument_reads: IndexSet<Span>,
     rest_parameters: IndexMap<Span, usize>,
+    field_initializers: IndexMap<Span, Step>,
     values: IndexSet<(Place, Span)>,
     slice_methods: Places,
     borrowed_slices: Vec<(Place, Place, Place, Span)>,
@@ -1076,6 +1120,7 @@ impl Graph {
     fn value_place(&mut self, value: &Value) -> Option<Place> {
         match value {
             Value::Class(c) => Some(self.class_place(c)),
+            Value::Prototype(c) => Some(self.class_place(c).at(Step::Field("prototype".into()))),
             Value::Closure(c) => Some(self.function(&c.func, &[], &c.env)),
             Value::Array(_) | Value::Object(_) => self.data_place(value),
             _ => None,
@@ -1133,12 +1178,17 @@ impl Graph {
         }
         self.external.insert(place.binding);
         self.reachable.insert(Span::NONE);
+        self.class_origins
+            .entry(place.binding)
+            .or_default()
+            .insert((vec![], ClassOrigin::Class(place.binding)));
         for (name, value) in &class.statics {
             let data = self.data_place(value);
             self.copy(data, Some(place.at(Step::Field(name.clone()))), Span::NONE);
         }
         if let Some(base) = &class.base {
             let parent = self.class_place(base);
+            self.class_bases.insert(place.binding, parent.binding);
             self.copy(Some(parent), Some(place.clone()), Span::NONE);
         }
         let env = Scope::new(Some(class.env.clone()), class.env.module);
@@ -1209,10 +1259,14 @@ impl Graph {
                 Span::NONE,
             );
         }
+        let fields = place.at(Step::Field(":fields".into()));
         for field in class.class.fields.iter().filter(|f| !f.is_static) {
             if let Some(f) = field.initializer(class.env.module) {
                 self.methods.insert(f.span);
-                self.function(&f, &[], &env);
+                self.field_initializers
+                    .insert(f.span, field.name().cloned().map_or(Step::Index, Step::Field));
+                let function = self.function(&f, &[], &env);
+                self.copy(Some(function), Some(fields.clone()), Span::NONE);
             }
         }
         place
@@ -1398,6 +1452,7 @@ impl Graph {
                     self.calls.push(Call {
                         receiver,
                         callee: root.at(Step::Field(":constructor".into())),
+                        construction: None,
                         args: argv,
                         spreads,
                         result: value.clone(),
@@ -1409,43 +1464,31 @@ impl Graph {
                     return Some(value);
                 }
                 if matches!(e.kind, ExprKind::New { .. })
-                    && let ExprKind::Ident(name) = &callee.kind
-                    && let Some(Value::Class(class)) = env.lookup(name).map(|b| b.value)
+                    && let Some(class) = callee_value.as_ref()
                 {
-                    let class_place = self.class_place(&class);
-                    self.copy(
-                        Some(class_place.at(Step::Field(":prototype".into()))),
-                        Some(value.clone()),
-                        owner,
-                    );
+                    let prior = self.history.get(&owner).cloned().unwrap_or_default();
                     self.calls.push(Call {
                         receiver: Some(value.clone()),
-                        callee: class_place.at(Step::Field(":constructor".into())),
+                        callee: class.clone(),
+                        construction: Some(Construction::Constructor),
                         args: argv,
                         spreads,
                         result: Place::new(e.span).at(Step::Result),
                         owner,
                         span: e.span,
-                        prior: self.history.get(&owner).cloned().unwrap_or_default(),
+                        prior: prior.clone(),
                     });
-                    let mut ancestor = Some(class);
-                    while let Some(class) = ancestor {
-                        self.class_place(&class);
-                        for field in class.class.fields.iter().filter(|f| !f.is_static && f.init.is_some()) {
-                            let key = field.name().cloned().map_or(Step::Index, Step::Field);
-                            self.calls.push(Call {
-                                receiver: Some(value.clone()),
-                                callee: Place::new(field.span),
-                                args: vec![],
-                                spreads: IndexSet::new(),
-                                result: value.at(key),
-                                owner,
-                                span: e.span,
-                                prior: self.history.get(&owner).cloned().unwrap_or_default(),
-                            });
-                        }
-                        ancestor = class.base.clone();
-                    }
+                    self.calls.push(Call {
+                        receiver: Some(value.clone()),
+                        callee: class.clone(),
+                        construction: Some(Construction::Fields),
+                        args: vec![],
+                        spreads: IndexSet::new(),
+                        result: value.clone(),
+                        owner,
+                        span: e.span,
+                        prior,
+                    });
                     self.history.entry(owner).or_default().insert(e.span);
                     return Some(value);
                 }
@@ -1576,6 +1619,7 @@ impl Graph {
                             self.calls.push(Call {
                                 receiver: None,
                                 callee: callback.clone(),
+                                construction: None,
                                 args: vec![Some(result.clone()), element.clone(), None, recv.clone()],
                                 spreads: IndexSet::new(),
                                 result: result.clone(),
@@ -1594,6 +1638,7 @@ impl Graph {
                         self.calls.push(Call {
                             receiver: None,
                             callee: callback.clone(),
+                            construction: None,
                             args,
                             spreads: IndexSet::new(),
                             result: result.clone(),
@@ -1674,6 +1719,27 @@ impl Graph {
                                 Some(value.at(Step::Index)),
                                 owner,
                             ),
+                            ("Object", "getPrototypeOf") => {
+                                for (index, argument) in argv.iter().enumerate() {
+                                    self.copy(
+                                        argument.as_ref().map(|p| p.at(Step::PrototypeOf)),
+                                        Some(value.clone()),
+                                        owner,
+                                    );
+                                    if !spreads.contains(&index) {
+                                        break;
+                                    }
+                                }
+                            }
+                            ("Object", "freeze") if env.lookup(global).is_none() => {
+                                // The first argument remains the same object after freezing.
+                                for (index, argument) in argv.iter().enumerate() {
+                                    self.copy(argument.clone(), Some(value.clone()), owner);
+                                    if !spreads.contains(&index) {
+                                        break;
+                                    }
+                                }
+                            }
                             _ => {}
                         }
                     }
@@ -1692,6 +1758,7 @@ impl Graph {
                     self.calls.push(Call {
                         receiver,
                         callee,
+                        construction: None,
                         args: argv,
                         spreads,
                         result: value.clone(),
@@ -2127,6 +2194,78 @@ impl Graph {
                 .is_some_and(|owner| self.javascript_functions.contains(owner))
     }
 
+    fn constructor_classes<'a>(&'a self, callee: &'a Place) -> impl Iterator<Item = Span> + 'a {
+        self.class_origins
+            .get(&callee.binding)
+            .into_iter()
+            .flatten()
+            .filter_map(|(path, origin)| {
+                let suffix = projected_suffix(&callee.path, path)?;
+                match origin.project(suffix, &self.class_bases)? {
+                    ClassOrigin::Class(class) => Some(class),
+                    _ => None,
+                }
+            })
+    }
+
+    // Keep identities at their copied places. Resolve prototype and constructor paths when
+    // read, so a class and its prototype can refer to each other without generating paths.
+    fn link_class_origins(&mut self) {
+        if self.class_origins.is_empty() {
+            return;
+        }
+        let mut copied = Vec::new();
+        for (src, dest, owner) in &self.copies {
+            if !self.reachable.contains(owner) {
+                continue;
+            }
+            for (path, origin) in self.class_origins.get(&src.binding).into_iter().flatten() {
+                if let Some(suffix) = projected_suffix(path, &src.path) {
+                    // Inheritance copies members, with each subclass retaining its own identity.
+                    if suffix.is_empty()
+                        && dest.path.is_empty()
+                        && self.class_bases.get(&dest.binding) == Some(&src.binding)
+                    {
+                        continue;
+                    }
+                    let mut target = dest.clone();
+                    target.path.extend_from_slice(suffix);
+                    copied.push((bounded(target, self.max_depth), *origin));
+                } else if let Some(suffix) = projected_suffix(&src.path, path)
+                    && let Some(origin) = origin.project(suffix, &self.class_bases)
+                {
+                    copied.push((dest.clone(), origin));
+                }
+            }
+        }
+        for (place, origin) in copied {
+            self.class_origins
+                .entry(place.binding)
+                .or_default()
+                .insert((place.path, origin));
+        }
+        let mut instances = Vec::new();
+        for call in &self.calls {
+            if call.construction == Some(Construction::Constructor)
+                && self.reachable.contains(&call.owner)
+                && let Some(receiver) = &call.receiver
+            {
+                instances.extend(
+                    self.constructor_classes(&call.callee)
+                        .map(|class| (class, receiver.clone(), call.owner)),
+                );
+            }
+        }
+        for (class, receiver, owner) in instances {
+            self.class_origins
+                .entry(receiver.binding)
+                .or_default()
+                .insert((receiver.path.clone(), ClassOrigin::Instance(class)));
+            let methods = Place::new(class).at(Step::Field(":prototype".into()));
+            self.copy(Some(methods), Some(receiver), owner);
+        }
+    }
+
     /// Every (call, callee) pair: a call in reachable code and a function value at its callee.
     fn call_edges(&self) -> Vec<(usize, Span)> {
         let mut values: IndexMap<Span, Vec<&(Place, Span)>> = IndexMap::new();
@@ -2139,10 +2278,19 @@ impl Graph {
             if !self.reachable.contains(&call.owner) {
                 continue;
             }
-            for (value, function) in values.get(&call.callee.binding).into_iter().flatten() {
-                if callable_at(value, &call.callee) && linked.insert((index, *function)) {
-                    edges.push((index, *function));
+            let mut collect = |callee: &Place| {
+                for (value, function) in values.get(&callee.binding).into_iter().flatten() {
+                    if callable_at(value, callee) && linked.insert((index, *function)) {
+                        edges.push((index, *function));
+                    }
                 }
+            };
+            if let Some(construction) = call.construction {
+                for class in self.constructor_classes(&call.callee) {
+                    collect(&Place::new(class).at(construction.member()));
+                }
+            } else {
+                collect(&call.callee);
             }
         }
         edges
@@ -2259,13 +2407,14 @@ impl Graph {
         }
     }
 
-    fn sizes(&self) -> [usize; 13] {
+    fn sizes(&self) -> [usize; 14] {
         let total = |sets: &IndexMap<Span, IdSet>| sets.values().map(IdSet::len).sum::<usize>();
         [
             self.reachable.len(),
             self.incoming.len(),
             self.incoming_writes.len(),
             self.values.len(),
+            self.class_origins.values().map(IndexSet::len).sum(),
             self.slice_methods.len(),
             self.copies.len(),
             self.numeric.len(),
@@ -2383,6 +2532,7 @@ impl Graph {
         let mut solved = Solved::default();
         loop {
             let before = self.sizes();
+            self.link_class_origins();
             let mut linked = Vec::new();
             for (index, function) in self.call_edges() {
                 if !solved.linked.insert((index, function)) {
@@ -2403,7 +2553,11 @@ impl Graph {
                         linked.push((argument.clone(), arguments.at(Step::Index), call.owner));
                     }
                 }
-                linked.push((Place::new(function).at(Step::Result), call.result.clone(), call.owner));
+                let result = self
+                    .field_initializers
+                    .get(&function)
+                    .map_or_else(|| call.result.clone(), |field| call.result.at(field.clone()));
+                linked.push((Place::new(function).at(Step::Result), result, call.owner));
                 self.reachable.insert(function);
             }
             self.copies.extend(linked);
@@ -2626,18 +2780,15 @@ impl Graph {
                 break;
             }
         }
+        let edges = self.call_edges();
         let mut entry_history: IndexMap<Span, IndexSet<Span>> = IndexMap::new();
         loop {
             let before = entry_history.values().map(IndexSet::len).sum::<usize>();
-            for call in &self.calls {
-                if !self.reachable.contains(&call.owner) {
-                    continue;
-                }
+            for &(index, function) in &edges {
+                let call = &self.calls[index];
                 let mut prior = entry_history.get(&call.owner).cloned().unwrap_or_default();
                 prior.extend(&call.prior);
-                for (_, function) in self.values.iter().filter(|(value, _)| callable_at(value, &call.callee)) {
-                    entry_history.entry(*function).or_default().extend(&prior);
-                }
+                entry_history.entry(function).or_default().extend(&prior);
             }
             if before == entry_history.values().map(IndexSet::len).sum::<usize>() {
                 break;
@@ -2658,17 +2809,13 @@ impl Graph {
         loop {
             let mut next: IndexMap<Span, IndexSet<Span>> =
                 self.roots.iter().map(|root| (*root, IndexSet::new())).collect();
-            for call in &self.calls {
-                if !self.reachable.contains(&call.owner) {
-                    continue;
-                }
+            for &(index, function) in &edges {
+                let call = &self.calls[index];
                 let mut prior = creation_entries.get(&call.owner).cloned().unwrap_or_default();
                 prior.extend(call.prior.difference(&repeating));
-                for (_, function) in self.values.iter().filter(|(value, _)| callable_at(value, &call.callee)) {
-                    next.entry(*function)
-                        .and_modify(|events| events.retain(|event| prior.contains(event)))
-                        .or_insert_with(|| prior.clone());
-                }
+                next.entry(function)
+                    .and_modify(|events| events.retain(|event| prior.contains(event)))
+                    .or_insert_with(|| prior.clone());
             }
             if next == creation_entries {
                 break;

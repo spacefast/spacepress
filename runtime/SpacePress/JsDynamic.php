@@ -831,6 +831,9 @@ trait JsDynamic {
 			return self::dynamicInvoke( $receiver, $get( 0 ), new JsArray( $values ) );
 		}
 		if ( $receiver instanceof \Closure && 'bind' === $name ) {
+			if ( self::builtin_method_value( 'Set', 'has' ) !== $receiver ) {
+				throw new JsError( 'Function.bind only supports Set.prototype.has', 'TypeError' );
+			}
 			$bound_receiver = $get( 0 );
 			$bound_args     = array_slice( $a, 1 );
 			return static fn ( ...$later ) => self::dynamicInvoke( $receiver, $bound_receiver, new JsArray( array_merge( $bound_args, $later ) ) );

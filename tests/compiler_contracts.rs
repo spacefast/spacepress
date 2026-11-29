@@ -1878,6 +1878,112 @@ export default defineConfig({});"#,
     );
 }
 
+#[test]
+fn dynamic_class_construction_propagates_effects_to_typed_callers() {
+    for (helper, widens) in [
+        (
+            r#"
+class Constructor {}
+class Replace { constructor(value) { value.count = 'changed'; } }
+function make(Constructor, ...args) { return new Constructor(...args); }
+export function edit(value) { make(Replace, value); }
+"#,
+            true,
+        ),
+        (
+            r#"
+class Replace { edit(value) { value.count = 'changed'; } }
+function make(Constructor) { return new Constructor(); }
+export function edit(value) { make(Replace).edit(value); }
+"#,
+            true,
+        ),
+        (
+            r#"
+class Replace { constructor(value) { if (value) value.count = 'changed'; } }
+export function edit(value) { const Ctor = new Replace().constructor; new Ctor(value); }
+"#,
+            true,
+        ),
+        (
+            r#"
+class Replace { constructor(value) { value.count = 'changed'; } }
+export function edit(value) { const prototype = Replace.prototype; const Ctor = prototype.constructor; new Ctor(value); }
+"#,
+            true,
+        ),
+        (
+            r#"
+class Replace { constructor(value) { value.count = 'changed'; } }
+const prototype = Replace.prototype;
+export function edit(value) { const { constructor: Make } = prototype; new Make(value); }
+"#,
+            true,
+        ),
+        (
+            r#"
+class Replace { constructor(value) { if (value) value.count = 'changed'; } }
+export function edit(value) { new (Object.getPrototypeOf(new Replace()).constructor)(value); }
+"#,
+            true,
+        ),
+        (
+            r#"
+class Replace { constructor(value) { value.count = 'changed'; } }
+class Child extends Replace {}
+export function edit(value) { new (Object.getPrototypeOf(Child.prototype).constructor)(value); }
+"#,
+            true,
+        ),
+        (
+            r#"
+const saved = {};
+class Base { selected = saved; }
+class Child extends Base {}
+function make(Constructor) { return new Constructor(); }
+export function edit(value) { saved.value = value; make(Child).selected.value.count = 'changed'; }
+"#,
+            true,
+        ),
+        (
+            r#"
+class Constructor { constructor(value) { value.count = 'changed'; } }
+class Keep {}
+function make(Constructor, value) { return new Constructor(value); }
+export function edit(value) { make(Keep, value); }
+"#,
+            false,
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        write_app(tmp.path().join("sp/helper.mjs"), helper).unwrap();
+        write_app(
+            tmp.path().join("spacepress.config.ts"),
+            r#"import { defineConfig, mutation } from 'spacepress';
+import { edit } from './sp/helper.mjs';
+export const probe = mutation({}, (): number => {
+    const value = { count: 1 };
+    edit(value);
+    return value.count + 2;
+});
+export default defineConfig({});"#,
+        )
+        .unwrap();
+        let (out, report) = checked(tmp.path());
+        assert_eq!(out.status.success(), !widens, "{helper}: {report}");
+        if widens {
+            assert!(
+                report["diagnostics"].as_array().unwrap().iter().any(|diagnostic| {
+                    diagnostic["message"]
+                        == "this returns a JavaScript value, but the function is declared to return number"
+                        && diagnostic["location"]["file"] == "spacepress.config.ts"
+                }),
+                "{helper}: {report}"
+            );
+        }
+    }
+}
+
 /// The standard host forms (global fetch, Headers, URLSearchParams, process.env, crypto and
 /// node:crypto) give Node's results through the generated PHP, against one shared HTTP origin.
 #[test]
@@ -5019,22 +5125,32 @@ fn namespace_reexports_preserve_the_source_namespace() {
         r#"
 export * from './conflict.ts';
 export * as api from './api.mjs';
+export * as values from './conflict.ts';
 export type * as types from './uninstalled-types';
 "#,
     )
     .unwrap();
-    std::fs::write(
-        tmp.path().join("spacepress.config.ts"),
+    write_app(
+        tmp.path().join("sp/namespace-probe.mjs"),
         r#"
-import { defineConfig, mutation } from 'spacepress';
-import * as direct from './sp/api.mjs';
-import { api, count } from './sp/barrel.ts';
-const shared = direct === api;
-export const probe = mutation({}, () => [shared, api.default, api.double(count)]);
-export default defineConfig({ name: 'namespace-reexport' });
+export function probeValues(values) {
+    let result = "";
+    try { values.count = 0; } catch (error) { result = error.name; }
+    return [values.count, result];
+}
 "#,
     )
     .unwrap();
+    let config = r#"
+import { defineConfig, mutation } from 'spacepress';
+import * as direct from './sp/api.mjs';
+import { api, count, values } from './sp/barrel.ts';
+import { probeValues } from './sp/namespace-probe.mjs';
+const shared = direct === api;
+export const probe = mutation({}, () => [shared, api.default, api.double(count), probeValues(values)]);
+export default defineConfig({ name: 'namespace-reexport' });
+"#;
+    std::fs::write(tmp.path().join("spacepress.config.ts"), config).unwrap();
     let content = build_wp(tmp.path());
     let actual = php(
         r#"
@@ -5049,7 +5165,19 @@ echo \SpacePress\Js::jsonStringify($fn(new \SpacePress\JsObject(), new \SpacePre
             &content.join("plugins/spacepress-app-namespace-reexport/sp/app"),
         ],
     );
-    assert_eq!(actual, json!([true, "api", 42]));
+    assert_eq!(actual, json!([true, "api", 42, [21, "TypeError"]]));
+
+    std::fs::write(
+        tmp.path().join("spacepress.config.ts"),
+        format!("{config}\nvalues.count = 0;"),
+    )
+    .unwrap();
+    let (out, report) = checked(tmp.path());
+    assert!(!out.status.success(), "{report}");
+    assert!(
+        report.to_string().contains("module namespace properties are read-only"),
+        "{report}"
+    );
 }
 
 #[test]

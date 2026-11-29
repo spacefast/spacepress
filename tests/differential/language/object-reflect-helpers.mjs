@@ -7,6 +7,11 @@ export function freeze(value) {
   return Object.freeze(value);
 }
 
+export function editNestedFrozen(value) {
+  const frozen = Object.freeze(value);
+  frozen.inner.count = "changed";
+}
+
 function throwsTypeError(write) {
   try {
     write();

@@ -673,6 +673,10 @@ pub fn ptr_of(v: &Value) -> Option<usize> {
 }
 
 impl<'p> Evaluator<'p> {
+    pub(crate) fn is_module_namespace(&self, value: &Value) -> bool {
+        ptr_of(value).is_some_and(|ptr| self.namespace_imports.contains(&ptr))
+    }
+
     pub fn new(program: &'p Program) -> Self {
         let n = program.modules.len();
         Evaluator {
@@ -813,6 +817,9 @@ impl<'p> Evaluator<'p> {
     }
 
     fn set_key(&mut self, obj: &Value, key: &str, value: Value, span: Span) -> R<()> {
+        if self.is_module_namespace(obj) {
+            return err(span, "module namespace properties are read-only");
+        }
         match obj {
             Value::Arguments(_) if key == "callee" => err_help(
                 span,
@@ -2134,7 +2141,9 @@ impl<'p> Evaluator<'p> {
                 };
                 match &object {
                     Value::Object(o) => {
-                        if o.borrow().contains_key(&key) && !o.attrs(&key).configurable {
+                        if o.borrow().contains_key(&key)
+                            && (!o.attrs(&key).configurable || self.is_module_namespace(&object))
+                        {
                             return err_help(
                                 e.span,
                                 format!("`{key}` is non-configurable, so deleting it throws a TypeError"),
@@ -4191,6 +4200,9 @@ impl<'p> Evaluator<'p> {
     /// function (its own properties). See docs/decisions/2026-11-12-commonjs-interop-helpers.md.
     fn define_property(&mut self, args: &[Value], span: Span) -> R<Value> {
         let target = args.first().cloned().unwrap_or(Value::Undef);
+        if self.is_module_namespace(&target) {
+            return err(span, "Object.defineProperty on a module namespace isn't supported");
+        }
         let cell: &ObjCell = match &target {
             Value::Object(o) => o,
             Value::Closure(c) => &c.props,

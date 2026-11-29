@@ -28,15 +28,12 @@ export function bindMethods() {
   const bind = has.bind;
   const partial = bind.call(has, set, "member");
   const other = new Set(["missing"]);
-  const join = function (left, right) { return this.prefix + left + right; };
-  const joined = join.bind({ prefix: "a" }, "b").bind({ prefix: "x" }, "c");
   let unboundError = "";
   try { has("member"); } catch (error) { unboundError = error.name; }
   return {
     methodIdentity: has === set.has,
     membership: [bound("missing"), bound("member"), partial("missing")],
     receiver: [bound.call(other, "member"), bound.apply(other, ["member"])],
-    combinedArguments: joined(),
     unboundError,
   };
 }

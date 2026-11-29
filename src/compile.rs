@@ -5543,6 +5543,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
             let value = self.captured_data(&value)?;
             let _ = writeln!(body, "\t\t$value->{storage}[{key}] = {value};");
         }
+        if self.ev.is_module_namespace(value) {
+            body.push_str("\t\t$value->freeze();\n");
+        }
         body.push_str("\t}\n\treturn $value;\n}\n\n");
         self.output.push_str(&body);
         Ok(format!("\\SpacePressApp\\{name}()"))
@@ -5598,11 +5601,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 "call the method on a plain object",
             );
         };
-        if self
-            .ev
-            .namespace_imports
-            .contains(&(Rc::as_ptr(o) as *const () as usize))
-        {
+        if self.ev.is_module_namespace(value) {
             return Err(Diag::new(
                 span,
                 format!("SpacePress code doesn't support calling a function that reads `this` through the module namespace `{path}`"),

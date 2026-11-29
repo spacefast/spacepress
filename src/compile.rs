@@ -5115,7 +5115,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 "env() is a config reference for webhooks, signatures and upload credentials",
                 "read runtime variables in handlers with `process.env.NAME`",
             ),
-            Value::Builtin(Builtin::Once) => err_help(
+            Value::Builtin(
+                Builtin::Once | Builtin::ParseCsv | Builtin::ParseMinorUnits | Builtin::FormatMinorUnits,
+            ) => err_help(
                 span,
                 format!("`{n}` can't be used as a value"),
                 format!("call it directly: `{n}(...)`"),
@@ -9226,6 +9228,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     Value::Builtin(
                         b @ (Builtin::Once
                         | Builtin::Env
+                        | Builtin::ParseCsv
+                        | Builtin::ParseMinorUnits
+                        | Builtin::FormatMinorUnits
                         | Builtin::Mail
                         | Builtin::Connectors
                         | Builtin::Abilities
@@ -9238,6 +9243,20 @@ impl<'a, 'p> Compiler<'a, 'p> {
         };
         match &callee.kind {
             ExprKind::Ident(_) => match builtin(self, callee)? {
+                Some(Builtin::ParseCsv) => self
+                    .native_input_call(
+                        "\\SpacePress\\Csv::parse",
+                        vec![Ty::Str, Ty::Str],
+                        Ty::Array(Box::new(Ty::Array(Box::new(Ty::Str)))),
+                        args, span,
+                    )
+                    .map(Some),
+                Some(Builtin::ParseMinorUnits) => self
+                    .native_input_call("\\SpacePress\\Money::parseMinorUnits", vec![Ty::Str, types::money_format()], Ty::Num, args, span)
+                    .map(Some),
+                Some(Builtin::FormatMinorUnits) => self
+                    .native_input_call("\\SpacePress\\Money::formatMinorUnits", vec![Ty::Num, types::money_format()], Ty::Str, args, span)
+                    .map(Some),
                 Some(Builtin::Once) => self.once_call(args, span).map(Some),
                 Some(Builtin::WpFunction(name)) => self.wp_function_call(&name, args, span).map(Some),
                 Some(Builtin::Env) => err_help(
@@ -9292,6 +9311,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
             },
             _ => Ok(None),
         }
+    }
+
+    fn native_input_call(&mut self, target: &str, params: Vec<Ty>, ret: Ty, args: &[ArrEl], span: Span) -> Result<Out> {
+        let mut function = Out::atom(format!("{target}(...)"), Ty::Fn(params, Box::new(ret)));
+        function.helper = Some(format!("{target}("));
+        self.call_value(function, args, span, span)
     }
 
     fn mail_call(&mut self, name: &str, args: &[ArrEl], span: Span) -> Result<Out> {

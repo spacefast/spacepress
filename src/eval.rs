@@ -323,9 +323,20 @@ pub const SP_EXPORTS: &[&str] = &[
     "wp",
 ];
 /// Server-only runtime APIs exported by `"spacepress/server"`.
-pub const SERVER_EXPORTS: &[&str] = &["db", "HttpError", "once", "mail", "connectors", "bytes"];
+pub const SERVER_EXPORTS: &[&str] = &[
+    "db",
+    "HttpError",
+    "once",
+    "mail",
+    "connectors",
+    "bytes",
+    "parseCsv",
+    "parseMinorUnits",
+    "formatMinorUnits",
+];
 /// Type-only exports of `"spacepress/server"`: importable, erased.
 const SERVER_TYPES: &[&str] = &[
+    "MoneyFormat",
     "MailAddress",
     "MailMessage",
     "HookCtx",
@@ -3429,6 +3440,11 @@ impl<'p> Evaluator<'p> {
                 self.built.push(value.clone());
                 Ok(value)
             }
+            Builtin::ParseCsv | Builtin::ParseMinorUnits | Builtin::FormatMinorUnits => err_help(
+                span,
+                "CSV and money helpers run in PHP at request time",
+                "move the call into a handler",
+            ),
             Builtin::Once
             | Builtin::Mail
             | Builtin::Connectors
@@ -4728,6 +4744,9 @@ fn server_export(name: &str, span: Span) -> R<Value> {
         "db" => Builtin::Db,
         "HttpError" => Builtin::HttpError,
         "once" => Builtin::Once,
+        "parseCsv" => Builtin::ParseCsv,
+        "parseMinorUnits" => Builtin::ParseMinorUnits,
+        "formatMinorUnits" => Builtin::FormatMinorUnits,
         "mail" => Builtin::Mail,
         "connectors" => Builtin::Connectors,
         "bytes" => Builtin::NodeModule(crate::builtins::BuiltinModule::ServerBytes, None),

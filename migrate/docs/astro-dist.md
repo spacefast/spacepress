@@ -13,7 +13,8 @@ Both migration commands check the generated routes with the SpacePress compiler.
 | Built file | WordPress URL | HTTP status |
 | --- | --- | --- |
 | `index.html` | `/`, `/index.html` | 200 |
-| `stories/sea/index.html` | `/stories/sea`, `/stories/sea/`, `/stories/sea/index.html` | 200 |
+| `stories/sea/index.html` | `/stories/sea/`, `/stories/sea/index.html` | 200 |
+| `stories/sea/index.html` | `/stories/sea` | 308 to `/stories/sea/` so relative assets resolve within the directory |
 | `about.html` | `/about`, `/about/`, `/about.html` | 200 |
 | `404.html`, `500.html` | `/404`, `/404.html`, `/500`, `/500.html` | 404 or 500, respectively |
 | `_astro/Counter.abc.js` | `/_astro/Counter.abc.js` | 200 |

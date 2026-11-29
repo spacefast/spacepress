@@ -3,7 +3,7 @@
 mod slots;
 
 use crate::{
-    config::{Entry, Failure, entry},
+    config::{Entry, Failure, entry, fail},
     project,
 };
 use oxc_allocator::Allocator;
@@ -33,42 +33,56 @@ pub(super) fn check(
         return project::check(source).map(|_| ());
     }
     let mut all = source.clone();
+    let mut claimed: BTreeSet<_> = source
+        .keys()
+        .filter(|path| path.starts_with("sp/app"))
+        .map(|path| path.parent().unwrap().to_owned())
+        .collect();
+    let mut provisional = claimed.clone();
+    let mut collision = false;
     for (_, path, page) in &pages {
+        collision |= !provisional.insert(path.parent().unwrap().to_owned());
         all.extend(page.modules.clone());
         all.insert(path.clone(), page.page.clone());
     }
     let mut mapped = BTreeSet::new();
-    match project::check(&all) {
-        Ok(_) => {
-            *source = all;
-            for (_, _, page) in pages {
+    if !collision && project::check(&all).is_ok() {
+        *source = all;
+        for (_, _, page) in pages {
+            mapped.extend(page.inputs);
+        }
+    } else {
+        let base = source.clone();
+        for (index, path, page) in pages {
+            let mut individual = base.clone();
+            let dir = path.parent().unwrap();
+            if collision {
+                individual.remove(&dir.join("page.md"));
+                individual.remove(&dir.join("page.tsx"));
+            }
+            individual.extend(page.modules.clone());
+            individual.insert(path.clone(), page.page.clone());
+            if let Err(error) = project::check(&individual) {
+                entries[index] = entry(&entries[index].pointer, "review", error.reason);
+            } else {
+                if !claimed.insert(dir.to_owned()) {
+                    return Err(fail(&entries[index].pointer, "two source files map to the same page"));
+                }
+                source.extend(page.modules);
+                source.insert(path, page.page);
                 mapped.extend(page.inputs);
             }
         }
-        Err(_) => {
-            let base = source.clone();
-            for (index, path, page) in pages {
-                let mut individual = base.clone();
-                individual.extend(page.modules.clone());
-                individual.insert(path.clone(), page.page.clone());
-                if let Err(error) = project::check(&individual) {
-                    entries[index] = entry(&entries[index].pointer, "review", error.reason);
-                } else {
-                    source.extend(page.modules);
-                    source.insert(path, page.page);
-                    mapped.extend(page.inputs);
-                }
-            }
-            project::check(source)?;
-        }
+        project::check(source)?;
     }
     for item in entries.iter_mut() {
         if mapped.contains(Path::new(item.pointer.trim_start_matches('/'))) {
-            *item = entry(
-                &item.pointer,
-                "mapped",
-                "imported by a converted page as a server component",
-            );
+            let component = "imported by a converted page as a server component";
+            if item.pointer.starts_with("/src/pages/") {
+                item.reason.push_str(&format!("; {component}"));
+            } else {
+                *item = entry(&item.pointer, "mapped", component);
+            }
         }
     }
     Ok(())

@@ -73,7 +73,11 @@ fn migrates_complete_documents_clean_urls_error_status_and_assets() {
             $app = (require $argv[2] . '/schema.php')['app'];
             foreach ($app['routes'] as $route) {
                 $fn = '\\SpacePressApp\\' . $app['files'][$route['handler']]['methods']['GET'];
-                $result[$route['pattern']] = json_decode(\SpacePress\Js::jsonStringify($fn()), true, flags: JSON_THROW_ON_ERROR);
+                $pattern = $route['pattern'];
+                foreach (array_unique([$pattern, rtrim($pattern, '/') . '/']) as $path) {
+                    $request = new \SpacePress\JsObject(['path' => $path, 'url' => 'https://example.test/site' . $path . '?view=full&view=short']);
+                    $result[$path] = json_decode(\SpacePress\Js::jsonStringify($fn($request)), true, flags: JSON_THROW_ON_ERROR);
+                }
             }
             echo json_encode($result, JSON_THROW_ON_ERROR);
         "#])
@@ -86,7 +90,14 @@ fn migrates_complete_documents_clean_urls_error_status_and_assets() {
     for (path, clean, status) in docs {
         let document = fs::read_to_string(dist.join(path)).unwrap();
         for url in [path, clean] {
-            let response = &responses[format!("/{url}")];
+            let mut uri = format!("/{url}");
+            if url == clean && path.ends_with("/index.html") {
+                let redirect = &responses[&uri];
+                assert_eq!(redirect["status"], 308);
+                assert_eq!(redirect["headers"]["location"], "./sea/?view=full&view=short");
+                uri.push('/');
+            }
+            let response = &responses[&uri];
             assert_eq!(response["status"], status);
             assert_eq!(response["headers"]["content-type"], "text/html; charset=utf-8");
             assert_eq!(response["body"], document);

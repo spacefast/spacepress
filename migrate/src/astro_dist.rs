@@ -219,16 +219,34 @@ impl Candidate {
                 return Err(fail(&at, format!("two files claim the same URL /{route}")));
             }
             let up = "../".repeat(Path::new(route).components().count() + 1);
+            let directory_alias = route == clean && stem.ends_with("/index");
+            let (request_type, parameter, redirect) = if directory_alias {
+                let leaf = serde_json::to_string(clean.rsplit('/').next().unwrap()).unwrap();
+                (
+                    "import type { RouteRequest } from \"spacepress/app\";\n",
+                    "request: RouteRequest",
+                    format!(
+                        "  if (!request.path.endsWith(\"/\")) {{\n    return {{ status: 308, headers: {{ location: \"./\" + encodeURIComponent({leaf}) + \"/\" + new URL(request.url).search }}, body: \"\" }};\n  }}\n"
+                    ),
+                )
+            } else {
+                ("", "", String::new())
+            };
             let handler = format!(
-                "import document from \"{up}astro-dist/{path}?raw\";\n\nexport const guard = \"anyone\";\n\nexport function GET() {{\n  return {{ status: {status}, headers: {{ \"content-type\": \"text/html; charset=utf-8\" }}, body: document }};\n}}\n"
+                "{request_type}import document from \"{up}astro-dist/{path}?raw\";\n\nexport const guard = \"anyone\";\n\nexport function GET({parameter}) {{\n{redirect}  return {{ status: {status}, headers: {{ \"content-type\": \"text/html; charset=utf-8\" }}, body: document }};\n}}\n"
             );
             self.sources
                 .insert(Path::new("sp/app").join(route).join("route.ts"), handler);
         }
+        let clean_url = if stem.ends_with("/index") {
+            format!("/{clean}/")
+        } else {
+            format!("/{clean}")
+        };
         entries.push(entry(
             &at,
             "mapped",
-            format!("GET /{clean} and {at} return the original document with HTTP {status}"),
+            format!("GET {clean_url} and {at} return the original document with HTTP {status}"),
         ));
         Ok(())
     }

@@ -182,3 +182,117 @@ fn keeps_middleware_protected_templates_for_review() {
     assert!(report["entries"][0]["reason"].as_str().unwrap().contains("middleware"));
     assert!(!output.join("sp/app/portal/page.tsx").exists());
 }
+
+#[test]
+fn only_routes_that_compile_can_claim_a_destination() {
+    let fixture = tempfile::tempdir().unwrap();
+    let src = fixture.path().join("source");
+    let pages = src.join("src/pages");
+    for name in ["_notes", "news"] {
+        fs::create_dir_all(pages.join(name)).unwrap();
+    }
+    fs::write(pages.join("_notes.astro"), "<p>Private</p>").unwrap();
+    fs::write(pages.join("_notes/index.astro"), "<p>Also private</p>").unwrap();
+    fs::write(pages.join("about.md"), "# About").unwrap();
+    fs::write(pages.join("news.astro"), "<p>{unbound}</p>").unwrap();
+    fs::write(pages.join("news/index.md"), "# News").unwrap();
+    let out = fixture.path().join("candidate");
+    let (ok, report) = migrate(&src, &out, &[]);
+    assert!(ok, "{report}");
+    assert!(out.join("sp/app/about/page.md").is_file());
+    assert!(out.join("sp/app/news/page.md").is_file());
+    assert!(!out.join("sp/app/_notes").exists());
+    assert!(!out.join("sp/app/news/page.tsx").exists());
+}
+
+#[test]
+fn opaque_integrations_require_review_before_writing_routes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("source");
+    fs::create_dir_all(src.join("src/pages")).unwrap();
+    fs::write(
+        src.join("src/pages/portal.astro"),
+        "---\nexport const prerender = false;\n---\n<p>Portal</p>",
+    )
+    .unwrap();
+    let config = src.join("astro.config.mts");
+    for (index, settings) in [
+        "import guard from 'guard'; export default { integrations: [guard()] };",
+        "export { default } from './request-config';",
+        "export default { ...config };",
+    ]
+    .iter()
+    .enumerate()
+    {
+        fs::write(&config, settings).unwrap();
+        let out = tmp.path().join(format!("review-{index}"));
+        let (ok, report) = migrate(&src, &out, &[]);
+        assert!(ok, "{report}");
+        assert_eq!(report["entries"][0]["outcome"], "review");
+        assert!(!out.join("sp/app").exists());
+    }
+    let out = tmp.path().join("audited");
+    let (ok, report) = migrate(&src, &out, &["--reviewed-integrations"]);
+    assert!(ok, "{report}");
+    assert!(out.join("sp/app/portal/page.tsx").is_file());
+
+    fs::write(&config, "import { defineConfig } from 'astro/config'; export default defineConfig({site: 'https://site.test', integrations: []});").unwrap();
+    let out = tmp.path().join("plain");
+    let (ok, report) = migrate(&src, &out, &[]);
+    assert!(ok, "{report}");
+    assert!(out.join("sp/app/portal/page.tsx").is_file());
+
+    fs::write(src.join("src/middleware.mts"), "export const onRequest = guard;").unwrap();
+    let out = tmp.path().join("guarded");
+    let (ok, report) = migrate(&src, &out, &["--reviewed-integrations"]);
+    assert!(ok, "{report}");
+    assert!(!out.join("sp/app").exists());
+}
+
+#[test]
+fn reports_page_and_component_roles_and_preserves_forwarded_slots() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("source");
+    let pages = src.join("src/pages");
+    let components = src.join("src/components");
+    fs::create_dir_all(&pages).unwrap();
+    fs::create_dir_all(&components).unwrap();
+    fs::write(
+        components.join("Frame.astro"),
+        "<article><slot name=\"intro\" /><slot name=\"intro\" /></article>",
+    )
+    .unwrap();
+    fs::write(pages.join("card.astro"), "---\nimport Frame from '../components/Frame.astro';\nconst { label } = Astro.props;\n---\n<Frame><slot name=\"intro\" slot=\"intro\"><b>{label}</b></slot></Frame>").unwrap();
+    fs::write(
+        pages.join("index.astro"),
+        "---\nimport Card from './card.astro';\n---\n<Card label='Default'><p slot='intro'>Intro</p></Card>",
+    )
+    .unwrap();
+    fs::write(pages.join("dynamic.astro"), "---\nimport Frame from '../components/Frame.astro';\nexport const prerender = false;\n---\n<Frame><span slot='intro' title={Math.random()}>X</span></Frame>").unwrap();
+    let out = tmp.path().join("candidate");
+    let (ok, report) = migrate(&src, &out, &[]);
+    assert!(ok, "{report}");
+    let entries = report["entries"].as_array().unwrap();
+    let card = entries
+        .iter()
+        .find(|item| item["pointer"] == "/src/pages/card.astro")
+        .unwrap();
+    assert_eq!(card["outcome"], "review", "{report}");
+    let reason = card["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("Astro.props") && reason.contains("server component"),
+        "{reason}"
+    );
+    assert!(out.join("sp/components/astro/pages/card.tsx").is_file());
+    assert!(!out.join("sp/app/card").exists());
+    assert!(out.join("sp/app/page.tsx").is_file());
+    let dynamic = entries
+        .iter()
+        .find(|item| item["pointer"] == "/src/pages/dynamic.astro")
+        .unwrap();
+    assert!(
+        dynamic["reason"].as_str().unwrap().contains("each placement"),
+        "{report}"
+    );
+    assert!(!out.join("sp/app/dynamic").exists());
+}

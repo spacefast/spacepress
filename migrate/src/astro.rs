@@ -4,7 +4,8 @@ use crate::config::{Entry, Failure, entry, fail};
 use crate::project;
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    Expression, JSXAttributeItem, JSXAttributeName, JSXAttributeValue, JSXChild, JSXElement, JSXElementName, Statement,
+    Argument, Expression, ImportDeclarationSpecifier, JSXAttributeItem, JSXAttributeName, JSXAttributeValue, JSXChild,
+    JSXElement, JSXElementName, ModuleExportName, ObjectPropertyKind, PropertyKey, Statement,
 };
 use oxc_parser::Parser;
 use oxc_span::{GetSpan, SourceType};
@@ -16,7 +17,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: spacepress-migrate --from astro app <project> --out <new-dir> [--dry-run]";
+const USAGE: &str =
+    "usage: spacepress-migrate --from astro app <project> --out <new-dir> [--dry-run] [--reviewed-integrations]";
 const CONFIG: &str = "import { defineConfig } from \"spacepress\";\nexport default defineConfig({});\n";
 
 #[derive(Serialize)]
@@ -29,14 +31,20 @@ struct Report {
 }
 
 pub fn cli(args: &[String]) -> ExitCode {
-    let (input, output, dry_run) = match args {
-        [input, flag, output] if flag == "--out" => (input, output, false),
-        [input, flag, output, dry_run] if flag == "--out" && dry_run == "--dry-run" => (input, output, true),
-        _ => {
-            eprintln!("{USAGE}");
-            return ExitCode::from(2);
-        }
+    let [input, flag, output, options @ ..] = args else {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
     };
+    if flag != "--out"
+        || options
+            .iter()
+            .any(|s| !matches!(s.as_str(), "--dry-run" | "--reviewed-integrations"))
+    {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    }
+    let dry_run = options.iter().any(|s| s == "--dry-run");
+    let reviewed_integrations = options.iter().any(|s| s == "--reviewed-integrations");
     let root = Path::new(input);
     let out = Path::new(output);
     let mut report = Report {
@@ -46,7 +54,7 @@ pub fn cli(args: &[String]) -> ExitCode {
         entries: Vec::new(),
         errors: Vec::new(),
     };
-    let result = project::unused_output(out).and_then(|()| candidate(root, &mut report.entries));
+    let result = project::unused_output(out).and_then(|()| candidate(root, reviewed_integrations, &mut report.entries));
     match result.and_then(|files| if dry_run { Ok(()) } else { project::write(out, &files) }) {
         Ok(()) => report.status = if dry_run { "dry-run" } else { "written" },
         Err(error) => report.errors.push(error),
@@ -62,7 +70,11 @@ pub fn cli(args: &[String]) -> ExitCode {
     }
 }
 
-fn candidate(root: &Path, entries: &mut Vec<Entry>) -> Result<BTreeMap<String, Vec<u8>>, Failure> {
+fn candidate(
+    root: &Path,
+    reviewed_integrations: bool,
+    entries: &mut Vec<Entry>,
+) -> Result<BTreeMap<String, Vec<u8>>, Failure> {
     let root = root.canonicalize().map_err(|e| fail("", e.to_string()))?;
     if !root.is_dir() {
         return Err(fail("", "input must be an Astro project directory"));
@@ -81,15 +93,32 @@ fn candidate(root: &Path, entries: &mut Vec<Entry>) -> Result<BTreeMap<String, V
         ));
     }
     let mut templates = Vec::new();
-    let middleware: Vec<_> = [
-        "src/middleware.ts",
-        "src/middleware.js",
-        "src/middleware/index.ts",
-        "src/middleware/index.js",
+    // Astro resolves the extensionless "middleware" module with Vite.
+    let middleware: Vec<_> = ["src/middleware", "src/middleware/index"]
+        .into_iter()
+        .flat_map(|base| {
+            ["", ".mjs", ".js", ".mts", ".ts", ".jsx", ".tsx", ".json"]
+                .into_iter()
+                .map(move |extension| format!("{base}{extension}"))
+        })
+        .chain(std::iter::once("src/middleware/package.json".to_owned()))
+        .filter(|name| root.join(name).is_file())
+        .collect();
+    let configs: Vec<_> = [
+        "astro.config.mjs",
+        "astro.config.js",
+        "astro.config.ts",
+        "astro.config.mts",
     ]
     .into_iter()
     .filter(|name| root.join(name).is_file())
     .collect();
+    let mut integration_review = false;
+    for config in &configs {
+        let at = format!("/{config}");
+        let config = fs::read_to_string(root.join(config)).map_err(|err| fail(&at, err.to_string()))?;
+        integration_review |= !middleware_free_config(&config);
+    }
     for dirname in ["src/pages", "src/layouts", "src/components", "src/content", "public"] {
         for relative in files_under(&root, Path::new(dirname))? {
             let file = relative.to_str().ok_or_else(|| fail("", "file paths must be UTF-8"))?;
@@ -105,16 +134,21 @@ fn candidate(root: &Path, entries: &mut Vec<Entry>) -> Result<BTreeMap<String, V
                         entries.push(entry(&at, "review", "port Astro middleware before exposing this route"));
                         continue;
                     }
+                    if integration_review && !reviewed_integrations {
+                        entries.push(entry(&at, "review", "review integration middleware before emitting routes; pass --reviewed-integrations once request handling has been accounted for"));
+                        continue;
+                    }
                     let route = relative.strip_prefix("src/pages").expect("page prefix");
                     let text = fs::read_to_string(root.join(&relative)).map_err(read)?;
                     let directory = page_directory(route);
-                    if !page_directories.insert(directory.clone()) {
-                        return Err(fail(&at, "two source files map to the same page"));
-                    }
                     let dir = Path::new("sp/app").join(&directory);
                     let (destination, page, label) = if route.extension().is_some_and(|ext| ext == "md") {
                         if file.contains(['[', ']']) {
                             entries.push(entry(&at, "review", "review dynamic Markdown paths"));
+                            continue;
+                        }
+                        if !native_route(&directory, false) {
+                            entries.push(entry(&at, "review", "this path requires an Astro router feature"));
                             continue;
                         }
                         (dir.join("page.md"), markdown_page(&text, &at)?, "Markdown")
@@ -147,6 +181,9 @@ fn candidate(root: &Path, entries: &mut Vec<Entry>) -> Result<BTreeMap<String, V
                         }
                         continue;
                     };
+                    if !page_directories.insert(directory) {
+                        return Err(fail(&at, "two source files map to the same page"));
+                    }
                     entries.push(entry(
                         &at,
                         "mapped",
@@ -162,14 +199,12 @@ fn candidate(root: &Path, entries: &mut Vec<Entry>) -> Result<BTreeMap<String, V
             }
         }
     }
-    for config in ["astro.config.mjs", "astro.config.ts", "astro.config.js"] {
-        if root.join(config).is_file() {
-            entries.push(entry(
-                &format!("/{config}"),
-                "review",
-                "review integrations and site settings before publishing",
-            ));
-        }
+    for config in configs {
+        entries.push(entry(
+            &format!("/{config}"),
+            "review",
+            "review integrations and site settings before publishing",
+        ));
     }
     for file in middleware {
         entries.push(entry(
@@ -186,6 +221,64 @@ fn candidate(root: &Path, entries: &mut Vec<Entry>) -> Result<BTreeMap<String, V
         )
     }));
     Ok(assets)
+}
+
+/// Recognize literal Astro configs whose request handling needs no integration review.
+fn middleware_free_config(text: &str) -> bool {
+    let arena = Allocator::default();
+    let parsed = Parser::new(&arena, text, SourceType::ts()).parse();
+    if !parsed.diagnostics.is_empty() {
+        return false;
+    }
+    let (wrapper, export) = match parsed.program.body.as_slice() {
+        [Statement::ExportDefaultDeclaration(export)] => (None, export),
+        [
+            Statement::ImportDeclaration(import),
+            Statement::ExportDefaultDeclaration(export),
+        ] if import.source.value == "astro/config" => {
+            let Some([ImportDeclarationSpecifier::ImportSpecifier(spec)]) =
+                import.specifiers.as_ref().map(|items| items.as_slice())
+            else {
+                return false;
+            };
+            if !matches!(&spec.imported, ModuleExportName::IdentifierName(name) if name.name == "defineConfig") {
+                return false;
+            }
+            (Some(spec.local.name.as_str()), export)
+        }
+        _ => return false,
+    };
+    let obj = match export.declaration.as_expression() {
+        Some(Expression::ObjectExpression(obj)) => obj,
+        Some(Expression::CallExpression(call)) if matches!(&call.callee, Expression::Identifier(id) if Some(id.name.as_str()) == wrapper) => {
+            match call.arguments.as_slice() {
+                [] => return true,
+                [Argument::ObjectExpression(obj)] => obj,
+                _ => return false,
+            }
+        }
+        _ => return false,
+    };
+    obj.properties.iter().all(|prop| {
+        let ObjectPropertyKind::ObjectProperty(prop) = prop else {
+            return false;
+        };
+        if prop.computed {
+            return false;
+        }
+        let key = match &prop.key {
+            PropertyKey::StaticIdentifier(id) => Some(id.name.as_str()),
+            PropertyKey::StringLiteral(lit) => lit.value.as_str(),
+            _ => None,
+        };
+        match key {
+            Some("integrations") => matches!(&prop.value, Expression::ArrayExpression(xs) if xs.elements.is_empty()),
+            Some("site" | "base" | "output" | "trailingSlash" | "outDir" | "cacheDir" | "publicDir") => {
+                matches!(prop.value, Expression::StringLiteral(_))
+            }
+            _ => false,
+        }
+    })
 }
 
 fn page_directory(route: &Path) -> PathBuf {

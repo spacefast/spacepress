@@ -1,10 +1,12 @@
-import { collection, defineConfig, media, richText, select, taxonomy, text } from "spacepress";
+import { boolean, collection, defineConfig, email, json, media, ref, richText, select, taxonomy, text, userProjection } from "spacepress";
 
 // Native WordPress titles and blocks; the remaining fields are editable in SCF.
 export const posts = collection({
   title: text(),
   body: richText().optional(),
   excerpt: text({ multiline: true }).optional(),
+  creditRoles: json<Record<string, string>>().optional(),
+  bylineLocale: text().optional(),
   cover: media({ accept: "image" }).optional(),
   seoTitle: text().optional(),
   seoDescription: text({ multiline: true }).optional(),
@@ -19,8 +21,15 @@ export const posts = collection({
   },
 });
 
-// Credits can name guest contributors who have no WordPress account.
-export const credits = taxonomy({}, { label: "Byline credits", on: [posts] });
+// Only editors can associate a public pen name with a WordPress account.
+export const contributors = userProjection({
+  email: email().unique().max(191),
+}, { access: { read: "editor", create: "admin", update: "admin", delete: "admin" } });
+export const credits = taxonomy({
+  userId: ref(contributors).access({ read: "editor" }).optional(),
+  isGuest: boolean().default(false),
+  displayNames: json<Record<string, string>>().optional(),
+}, { label: "Byline credits", on: [posts] });
 
 export const pages = collection({
   template: select(["Default", "Full Width"]).default("Default"),

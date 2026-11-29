@@ -6,8 +6,11 @@ declare module "emdash" {
   export interface PortableTextSpan { _type: string; _key?: string; text?: string; marks?: string[] }
   export interface PortableTextBlock { _type: string; _key: string; style?: string; children?: PortableTextSpan[]; _html?: string; [key: string]: unknown }
   export interface TaxonomyTerm { id: string; name: string; slug: string; label: string; count?: number; parentId?: string; description?: string; children: TaxonomyTerm[]; locale: string; translationGroup: string | null }
-  export interface BylineSummary { displayName: string; avatarStorageKey?: string }
-  export interface ContentBylineCredit { byline: BylineSummary; roleLabel: string | null }
+  export interface BylineSummary {
+    displayName: string; avatarStorageKey?: string; id?: string; slug?: string; bio?: string | null;
+    isGuest?: boolean; locale?: string; translationGroup?: string;
+  }
+  export interface ContentBylineCredit { byline: BylineSummary; roleLabel: string | null; sortOrder?: number; source?: "explicit" | "inferred" }
   export interface MediaValue { id: string; src?: string; alt?: string; caption?: string; width?: number; height?: number;
     filename?: string; mimeType?: string; blurhash?: string; dominantColor?: string; focalX?: number; focalY?: number;
     provider?: string; previewUrl?: string; meta?: Record<string, unknown>; darkVariant?: MediaValue }
@@ -25,6 +28,7 @@ declare module "emdash" {
     seoTitle: string;
     seoDescription: string;
     terms: { tag: TaxonomyTerm[]; category: TaxonomyTerm[] };
+    byline?: BylineSummary | null;
     bylines: ContentBylineCredit[];
   }
   /** Augmented by a template's generated emdash-env.d.ts. */

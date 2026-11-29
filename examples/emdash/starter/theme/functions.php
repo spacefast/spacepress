@@ -97,9 +97,42 @@ function zp_terms( WP_Post $post, string $taxonomy ): void {
 	}
 	echo '</div>';
 }
-function zp_authors( WP_Post $post ): array {
-	$credits = get_the_terms( $post, 'sp_credits' );
-	return $credits && ! is_wp_error( $credits ) ? wp_list_pluck( $credits, 'name' ) : array( get_the_author_meta( 'display_name', (int) $post->post_author ) );
+/** Render editorial names only. Private account fields never supply a pen name. */
+function zp_authors( WP_Post $post, bool $with_roles = false ): array {
+	if ( post_password_required( $post ) ) {
+		return array();
+	}
+	$terms = taxonomy_exists( 'sp_credits' )
+		? wp_get_object_terms( $post->ID, 'sp_credits', array( 'orderby' => 'term_order' ) )
+		: array();
+	if ( is_wp_error( $terms ) ) {
+		return array();
+	}
+	if ( ! $terms ) {
+		$plugin = \SpacePress\Wp\Plugin::instance();
+		$author = (int) $post->post_author;
+		return $author && $plugin && \SpacePress\Wp\Authors::visible( $plugin->schema, $author )
+			? array( (string) get_the_author_meta( 'display_name', $author ) )
+			: array();
+	}
+	$locale = function_exists( 'pll_get_post_language' ) ? pll_get_post_language( $post->ID, 'slug' ) : null;
+	$locale = $locale ?: get_post_meta( $post->ID, 'sp_bylineLocale', true ) ?: explode( '_', get_locale() )[0];
+	$roles = json_decode( (string) get_post_meta( $post->ID, 'sp_creditRoles', true ), true );
+	$names = array();
+	foreach ( $terms as $term ) {
+		$translations = get_term_meta( $term->term_id, 'sp_displayNames', true );
+		$name = '' === $translations ? $term->name : ( json_decode( (string) $translations, true )[ $locale ] ?? null );
+		if ( ! is_string( $name ) || '' === trim( $name ) ) {
+			continue;
+		}
+		$role = $roles[ $term->term_id ] ?? null;
+		$names[] = $with_roles && is_string( $role ) && '' !== $role ? "$name ($role)" : $name;
+	}
+	return $names;
+}
+
+function zp_byline( WP_Post $post ): string {
+	return implode( ', ', zp_authors( $post, true ) );
 }
 function zp_card( WP_Post $post ): void {
 	echo '<article class="card"><a href="' . esc_url( zp_url( $post ) ) . '">';
@@ -107,7 +140,8 @@ function zp_card( WP_Post $post ): void {
 		echo wp_get_attachment_image( zp_cover( $post ), 'large', false, array( 'loading' => 'lazy' ) );
 	}
 	echo '<h2>' . esc_html( get_the_title( $post ) ) . '</h2></a>';
-	echo '<p class="byline">' . esc_html( implode( ', ', zp_authors( $post ) ) ) . ' · <time datetime="' . esc_attr( get_post_time( 'c', true, $post ) ) . '">' . esc_html( get_the_date( '', $post ) ) . '</time></p>';
+	$byline = zp_byline( $post );
+	echo '<p class="byline">' . ( '' !== $byline ? esc_html( $byline ) . ' · ' : '' ) . '<time datetime="' . esc_attr( get_post_time( 'c', true, $post ) ) . '">' . esc_html( get_the_date( '', $post ) ) . '</time></p>';
 	if ( zp_excerpt( $post ) !== '' ) {
 		echo '<p>' . esc_html( zp_excerpt( $post ) ) . '</p>';
 	}

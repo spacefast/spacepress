@@ -62,7 +62,7 @@ export async function seed({ backend, authorization, mode, seedFile, wp }) {
     for (const term of taxonomy.terms) terms[taxonomy.name][term.slug] = (await first(`/${taxonomy.name}`, 'POST', { name: term.label, slug: term.slug })).id;
   }
   const credits = {};
-  for (const byline of data.bylines ?? []) credits[byline.id] = (await first('/credits', 'POST', { name: byline.displayName, slug: byline.slug })).id;
+  for (const byline of data.bylines ?? []) credits[byline.id] = (await first('/credits', 'POST', { name: byline.displayName, slug: byline.slug, isGuest: byline.isGuest ?? false, description: byline.bio ?? "" })).id;
   if (data.widgetAreas) await first('/widgets', 'PATCH', { areas: data.widgetAreas });
   return seedContent(data, first, mode, { terms, credits });
 }
@@ -85,11 +85,9 @@ async function seedContent(data, first, mode, { terms = {}, credits = {} }) {
         body.category = (item.taxonomies?.category ?? []).map((slug) => terms.category[slug]);
         body.tag = (item.taxonomies?.tag ?? []).map((slug) => terms.tag[slug]);
         body.credits = (item.bylines ?? []).map((c) => credits[c.byline]);
+        body.creditRoles = Object.fromEntries((item.bylines ?? []).filter((c) => c.roleLabel).map((c) => [credits[c.byline], c.roleLabel]));
       }
       const row = await first(`/${collection}`, 'POST', body);
-      // A credit's role is per post in EmDash and per term here: the last role the seed gives a
-      // byline shows on every post that credits it (README: what differs).
-      for (const credit of item.bylines ?? []) if (credit.roleLabel) await first(`/credits/${credits[credit.byline]}`, 'PATCH', { role: credit.roleLabel });
       entries.push({ id: row.id, collection, slug: item.slug, image: item.data.featured_image?.$media ?? null });
     }
   }

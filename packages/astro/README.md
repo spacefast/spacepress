@@ -70,6 +70,27 @@ media sizes. It emits dimensions, `srcset` when there are multiple widths, and
 the template's `sizes` value. Repeated menu, settings, media-reference and widget
 reads during a page render share the same request to WordPress.
 
+## EmDash bylines
+
+The blog stores each public pen name in the `credits` taxonomy. Set a term’s
+`userId` to link a WordPress contributor, or set `isGuest` for a guest profile.
+An editor can read the account link. Public pages use the term’s name and
+description. A post’s `credits` array sets its editorial order. Set `creditRoles`
+on the post to a map from term ID to role, for example `{ "12": "Photography" }`.
+Posts without this map keep their older term-wide roles.
+
+For multilingual profiles, set the term’s `displayNames` to a map such as
+`{ "en": "Field Notes", "fr": "Carnet de terrain" }`. Astro selects the entry’s
+`locale`, then its optional `bylineLocale`, then the configured `SP_LOCALE`
+(default `en`). A missing translation omits that credit. Terms without a map
+keep their original name in every locale.
+
+Both `getEmDashEntry` and `getEmDashCollection` return the ordered credits
+in `data.bylines` and the first displayed profile in `data.byline`. On sites
+using the `authorId: ref(authors)` convention from `examples/blog`, a post without
+explicit credits can use its readable author profile. A WordPress login or
+email is never used as a display-name fallback.
+
 ## Signed Webhook Cache Invalidation
 
 Mount `spWebhook()` as an Astro endpoint to verify `SpacePress-Signature` HMAC-SHA256 headers (with 5-minute replay tolerance) and purge matching cache tags (`<collection>` and `<collection>:<id>`):

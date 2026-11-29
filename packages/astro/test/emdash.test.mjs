@@ -78,7 +78,9 @@ add_filter('sp_public_page_fragments', static function ($slots, $ctx) {
   assert.equal(upload.status, 201);
   await api("POST", "/promotions", { title: "Spring sale",
     content: [{ layout: "hero", image: cover.id, label: "Spring" }], gallery: [{ image: cover.id, caption: "Garden" }], status: "published" });
+  const author = await api("POST", "/authors", { name: "Garden Desk", email: "garden@example.test", userId: site.users.admin.id, status: "published" });
   const first = await api("POST", "/posts", {
+    authorId: author.id,
     cover: cover.id, title: "First light", excerpt: "The garden in March.", status: "published", seoTitle: "SEO first light",
     body: "<!-- wp:heading -->\n<h2 class=\"wp-block-heading\">Crocuses</h2>\n<!-- /wp:heading -->\n\n<!-- wp:paragraph -->\n<p>Up at <strong>last</strong> &amp; early.</p>\n<!-- /wp:paragraph -->",
   });
@@ -117,6 +119,9 @@ test("getEmDashCollection and getEmDashEntry read published posts in the templat
   assert.equal(entry.id, "first-light");
   assert.equal(entry.data.id, String(ids.first));
   assert.equal(entry.data.title, "First light");
+  assert.equal(entry.data.byline.displayName, "Garden Desk");
+  assert.equal(entry.data.bylines[0].source, "inferred");
+  assert.ok(!("email" in entry.data.byline) && !("userId" in entry.data.byline));
   assert.equal(entry.data.excerpt, "The garden in March.");
   assert.equal(entry.data.seoTitle, "SEO first light");
   assert.ok(entry.data.publishedAt instanceof Date && entry.data.updatedAt instanceof Date);

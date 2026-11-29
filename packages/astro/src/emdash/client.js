@@ -11,6 +11,7 @@ import { parseHTML } from "linkedom";
 import { shapeContentRows } from "./content-fields.js";
 
 import { connect } from "../index.js";
+import { authorProfileExpansion, entryBylines } from "./bylines.js";
 import { requestContext } from "./context.js";
 
 const API = "/wp-json/spacepress/v1";
@@ -139,9 +140,8 @@ export async function resolveMedia(value) {
   return { ...media, ...contentImage(attachment), mimeType: media.mimeType ?? attachment.mimeType ?? attachment.mime };
 }
 
-function entry(kind, row, html, slugKey, taxonomies) {
-  const credits = Array.isArray(row.credits) ? row.credits : [];
-  const bylines = credits.filter((c) => c && typeof c === "object").map((c) => ({ byline: { displayName: c.name }, roleLabel: c.role ?? null }));
+function entry(kind, row, html, taxonomies) {
+  const slugKey = kind?.slug;
   const { _rev, __html, ...fields } = row;
   return {
     id: String((slugKey ? row[slugKey] : null) ?? row.id),
@@ -159,8 +159,7 @@ function entry(kind, row, html, slugKey, taxonomies) {
       seoTitle: row.seoTitle ?? "",
       seoDescription: row.seoDescription ?? "",
       terms: Object.fromEntries(taxonomies.map((name) => [name, (row[name] ?? []).filter((t) => t && typeof t === "object").map((t) => term(t, name))])),
-      byline: bylines[0]?.byline ?? null,
-      bylines,
+      ...entryBylines(row, getI18nConfig().defaultLocale, kind?.relations?.authorId?.collection === "authors" ? row.authorId : null),
     },
     edit: {},
   };
@@ -173,7 +172,7 @@ function taxonomyFields(all, kind) {
 async function withOf(kind) {
   const all = await kinds();
   const columns = all[kind]?.columns ?? {};
-  const w = {};
+  const w = authorProfileExpansion(all[kind], all);
   for (const name of ["cover", "category", "tag", "credits", ...taxonomyFields(all, kind)]) if (columns[name]) w[name] = true;
   return w;
 }
@@ -195,7 +194,7 @@ async function entries(kind, list, renderBodies) {
     shapeFields(spec, list),
   ]);
   const taxonomies = [...new Set(["tag", "category", ...taxonomyFields(all, kind)])];
-  return shaped.map((row) => entry(kind, row, html.get(row.id), spec?.slug, taxonomies));
+  return shaped.map((row) => entry(spec, row, html.get(row.id), taxonomies));
 }
 
 /** A month (`2026-03`) as a publishedAt range. */
@@ -266,10 +265,11 @@ export async function getEmDashCollection(collection, options = {}) {
 
 export async function getEmDashEntry(collection, slug, options = {}) {
   const preview = requestContext.getStore()?.preview;
-  const field = await slugField(collection);
+  const all = await kinds();
+  const field = all[collection]?.slug;
   const key = String(slug);
   const byId = /^\d+$/.test(key) ? { id: Number(key) } : null;
-  const published = (await kinds())[collection]?.columns?.status ? { status: "published" } : undefined;
+  const published = all[collection]?.columns?.status ? { status: "published" } : undefined;
   const match = field ? { [field]: key } : byId;
   const staged = preview ? await previewed(collection, key, preview) : null;
   let row = staged;
@@ -277,10 +277,9 @@ export async function getEmDashEntry(collection, slug, options = {}) {
   if (!row && field && byId) [row] = (await rows(collection, { where: and(published, byId), locale: options.locale, limit: 1 })).rows;
   if (!row) return { entry: null, isPreview: false, cacheHint: noCache };
   const html = row.__html !== undefined ? row.__html : (await rendered(collection, [row.id])).get(row.id);
-  const all = await kinds();
   [row] = await shapeFields(all[collection], [row]);
   const taxonomies = [...new Set(["tag", "category", ...taxonomyFields(all, collection)])];
-  const result = entry(collection, row, html, field, taxonomies);
+  const result = entry(all[collection], row, html, taxonomies);
   if (staged) {
     annotatePreview(result, collection);
     if (all[collection]?.type === "post") {

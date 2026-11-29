@@ -1,4 +1,9 @@
-import { blocks, collection, global, json, media, repeater, richText, slug, text } from "spacepress";
+import { blocks, collection, email, global, integer, json, media, ref, repeater, richText, slug, text } from "spacepress";
+
+// Public author profiles can link to a private WordPress account.
+export const authors = collection({
+  name: text(), userId: integer().optional(), email: email().access({ read: "editor" }).optional(),
+}, { title: "name", access: { read: "anyone", create: "editor", update: "editor", delete: "editor" } });
 
 // What EmDash's templates read: posts and pages, and the widget areas as a global. (Taxonomies,
 // for categories, tags and bylines, are optional: without them those read as empty.)
@@ -7,6 +12,7 @@ export const posts = collection({
   slug: slug({ source: "title" }),
   body: richText().optional(),
   excerpt: text({ multiline: true }).optional(),
+  authorId: ref(authors).optional(),
   cover: media({ accept: "image" }).optional(),
   seoTitle: text().optional(),
   seoDescription: text({ multiline: true }).optional(),

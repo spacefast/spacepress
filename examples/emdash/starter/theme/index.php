@@ -194,7 +194,7 @@ elseif ( $entry ) :
 <div class="reading-layout<?php echo $entry->post_type === zp_type( 'pages' ) && 'Full Width' === get_post_meta( $entry->ID, 'sp_template', true ) ? ' full-width' : ''; ?>"><article class="story">
 <header class="intro"><p class="eyebrow"><?php echo in_array( $entry->post_type, array( 'sp_posts', 'post' ), true ) ? 'Story' : 'Page'; ?></p><h1><?php echo esc_html( $title ); ?></h1>
 <?php if ( ! post_password_required( $entry ) && in_array( $entry->post_type, array( 'sp_posts', 'post' ), true ) ) : ?>
-<p class="byline"><?php echo esc_html( implode( ', ', zp_authors( $entry ) ) ); ?> · <?php echo esc_html( get_the_date( '', $entry ) ); ?> · <?php echo max( 1, (int) ceil( str_word_count( wp_strip_all_tags( $entry->post_content ) ) / 200 ) ); ?> min read</p>
+<p class="byline"><?php $byline = zp_byline( $entry ); echo '' !== $byline ? esc_html( $byline ) . ' · ' : ''; ?><?php echo esc_html( get_the_date( '', $entry ) ); ?> · <?php echo max( 1, (int) ceil( str_word_count( wp_strip_all_tags( $entry->post_content ) ) / 200 ) ); ?> min read</p>
 <?php
 		zp_terms( $entry, 'category' );
 		zp_terms( $entry, 'post_tag' );

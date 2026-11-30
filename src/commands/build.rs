@@ -94,19 +94,14 @@ pub(crate) fn read_migrations_dir_with_label(
     dir: &Path,
     ledger: &str,
 ) -> Result<pipeline::Previous, Diag> {
-    if std::fs::symlink_metadata(dir).is_ok() {
-        root.contain(&loader::Disk, dir)
-            .map_err(|e| Diag::new(Span::NONE, format!("can't read {ledger}/: {e}")))?;
-    }
-    let entries_iter = match std::fs::read_dir(dir) {
+    let entries = match root.read_dir(&loader::Disk, dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(pipeline::Previous::none()),
         Err(e) => return Err(Diag::new(Span::NONE, format!("can't read {ledger}/: {e}"))),
     };
     let mut ops_entries = Vec::new();
-    for entry in entries_iter {
-        let entry = entry.map_err(|e| Diag::new(Span::NONE, format!("can't read {ledger}/: {e}")))?;
-        let raw_name = entry.file_name();
+    for path in entries {
+        let raw_name = path.file_name().unwrap_or_default();
         let Some(name) = raw_name.to_str() else {
             return Err(Diag::new(
                 Span::NONE,
@@ -116,7 +111,6 @@ pub(crate) fn read_migrations_dir_with_label(
                 ),
             ));
         };
-        let path = entry.path();
         if path.is_dir() && matches!(name, "wp" | "sqlite") {
             return Err(Diag::new(
                 Span::NONE,

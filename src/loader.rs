@@ -477,18 +477,24 @@ struct StylesManifest {
 }
 
 fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, discover_styles: bool) -> std::result::Result<Program, Vec<Diag>> {
-    let entry = fs
-        .canonicalize(entry)
-        .map_err(|e| vec![Diag::new(Span::NONE, format!("{}: {e}", entry.display())).code(diag::Code::Import)])?;
-    let root = entry.parent().expect("entry has a directory").to_path_buf();
-    let layout = crate::layout::Layout::from_fs(&*fs, &entry).map_err(|diag| vec![diag])?;
+    let import_error = |e: std::io::Error| vec![Diag::new(Span::NONE, e.to_string()).code(diag::Code::Import)];
+    let parent = entry
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let project = crate::project_root::ProjectRoot::new(&*fs, parent).map_err(import_error)?;
+    let root = project.real().to_path_buf();
+    let entry = project.contain(&*fs, entry).map_err(import_error)?;
+    let scoped = project.scoped(&*fs);
+    let layout = crate::layout::Layout::from_fs(&scoped, &entry).map_err(|diag| vec![diag])?;
     let frontend_styles_rel = layout.frontend_styles();
     let manifest = root.join(&frontend_styles_rel);
     // A live project that names the package builds its plain stylesheets with it, and has no
     // manifest before its first build (a fresh clone). A stored capture took its manifest along.
-    let frontend = !fs.captured() && frontend_enabled(&*fs, &root).map_err(|diag| vec![diag])?;
+    let frontend = !fs.captured() && frontend_enabled(&scoped, &root).map_err(|diag| vec![diag])?;
     let frontend_styles = if !discover_styles && fs.is_file(&manifest) && (fs.captured() || frontend) {
-        fs.read_to_string(&manifest)
+        scoped
+            .read_to_string(&manifest)
             .and_then(|text| {
                 serde_json::from_str::<StylesManifest>(&text)
                     .map(|manifest| manifest.styles)
@@ -503,10 +509,8 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, discover_styles: bool) -> std:
     } else {
         HashMap::new()
     };
-    let project = crate::project_root::ProjectRoot::new(&*fs, &root)
-        .unwrap_or_else(|_| crate::project_root::ProjectRoot::resolved(root.clone()));
     let mut program = Program {
-        project,
+        project: project.clone(),
         root,
         layout,
         frontend_styles,
@@ -538,11 +542,11 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, discover_styles: bool) -> std:
         return Err(vec![Diag::new(Span::NONE, message).help(help).code(diag::Code::Import)]);
     }
     let sp_dir = program.layout.root_path(&program.root);
-    match app_files(&*fs, &sp_dir) {
+    match app_files(&scoped, &sp_dir) {
         Ok(files) => {
             for path in files {
-                match discovered(&program, &*fs, &path)
-                    .and_then(|()| load_module(&*fs, &path, &mut program, &mut by_path, &mut diagnostics))
+                match discovered(&scoped, &path)
+                    .and_then(|path| load_module(&*fs, &path, &mut program, &mut by_path, &mut diagnostics))
                 {
                     Ok(module) => program.app_modules.push(module),
                     Err(d) => diagnostics.push(d.phase(diag::Code::Import)),
@@ -552,7 +556,7 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, discover_styles: bool) -> std:
         Err(d) => diagnostics.push(d.phase(diag::Code::Import)),
     }
     // An Astro project's `src/content.config.ts`: its glob collections are kinds (crate::astro_content).
-    match crate::astro_content::module(&*fs, &program.root, &program.layout) {
+    match crate::astro_content::module(&scoped, &program.root, &program.layout) {
         Ok(Some((path, source))) => {
             let generated = Generated {
                 inner: fs.clone(),
@@ -616,11 +620,11 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, discover_styles: bool) -> std:
             .code(diag::Code::Import),
         );
     }
-    match component_files(&*fs, &sp_dir.join(COMPONENTS_DIR)) {
+    match component_files(&scoped, &sp_dir.join(COMPONENTS_DIR)) {
         Ok(files) => {
             for path in files {
-                match discovered(&program, &*fs, &path)
-                    .and_then(|()| load_module(&*fs, &path, &mut program, &mut by_path, &mut diagnostics))
+                match discovered(&scoped, &path)
+                    .and_then(|path| load_module(&*fs, &path, &mut program, &mut by_path, &mut diagnostics))
                 {
                     Ok(module) => {
                         let relative = path.strip_prefix(&sp_dir).unwrap_or(&path);
@@ -633,11 +637,11 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, discover_styles: bool) -> std:
         }
         Err(d) => diagnostics.push(d.phase(diag::Code::Import)),
     }
-    match crate::app::discover(&*fs, &sp_dir) {
+    match crate::app::discover(&scoped, &sp_dir) {
         Ok(table) => {
             for (relative, path) in crate::app::route_paths(&sp_dir, &table) {
-                match discovered(&program, &*fs, &path)
-                    .and_then(|()| load_module(&*fs, &path, &mut program, &mut by_path, &mut diagnostics))
+                match discovered(&scoped, &path)
+                    .and_then(|path| load_module(&*fs, &path, &mut program, &mut by_path, &mut diagnostics))
                 {
                     Ok(module) => program.app_files.push((relative, module)),
                     Err(d) => diagnostics.push(d.phase(diag::Code::Import)),
@@ -647,7 +651,7 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, discover_styles: bool) -> std:
         }
         Err(d) => diagnostics.extend(d.into_iter().map(|d| d.phase(diag::Code::Import))),
     }
-    match component_files(&*fs, &program.root.join(EMAILS_DIR)) {
+    match component_files(&scoped, &program.root.join(EMAILS_DIR)) {
         Ok(files) => {
             for path in files {
                 let relative = path.strip_prefix(&program.root).unwrap_or(&path);
@@ -658,16 +662,12 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, discover_styles: bool) -> std:
                     continue;
                 }
                 let relative = relative.to_string_lossy().replace('\\', "/");
-                let module = fs
-                    .canonicalize(&path)
-                    .map_err(|e| Diag::new(Span::NONE, format!("{}: {e}", path.display())))
-                    .and_then(|path| {
-                        discovered(&program, &*fs, &path)?;
-                        if !email_module(&program.root, &path) {
-                            return Err(Diag::new(Span::NONE, format!("{relative} must resolve inside emails/")));
-                        }
-                        load_module(&*fs, &path, &mut program, &mut by_path, &mut diagnostics)
-                    });
+                let module = discovered(&scoped, &path).and_then(|path| {
+                    if !email_module(&program.root, &path) {
+                        return Err(Diag::new(Span::NONE, format!("{relative} must resolve inside emails/")));
+                    }
+                    load_module(&*fs, &path, &mut program, &mut by_path, &mut diagnostics)
+                });
                 match module {
                     Ok(module) => program.emails.push((relative, module)),
                     Err(d) => diagnostics.push(d.phase(diag::Code::Import)),
@@ -908,11 +908,9 @@ pub fn wp_hook_files(fs: &dyn Fs, dir: &Path) -> Result<Vec<(String, usize, Path
 
 /// A module the loader found by walking the project (not through an import) must resolve inside it:
 /// a symlinked folder or file that leads out of the project is refused by name.
-fn discovered(program: &Program, fs: &dyn Fs, path: &Path) -> Result<()> {
-    program
-        .project
-        .contain(fs, path)
-        .map(drop)
+fn discovered(scoped: &dyn Fs, path: &Path) -> Result<PathBuf> {
+    scoped
+        .canonicalize(path)
         .map_err(|e| Diag::new(Span::NONE, e.to_string()).code(diag::Code::Import))
 }
 

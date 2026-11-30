@@ -18,10 +18,6 @@ use std::{
 /// A project directory, canonicalized once.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectRoot {
-    /// The directory as the build names it. A file SpacePress generates and never puts on disk
-    /// (`markdown_site::Overlay`) resolves to itself below it; a fully resolved path on disk can only
-    /// start with it when it is the real directory.
-    given: PathBuf,
     real: PathBuf,
 }
 
@@ -31,19 +27,7 @@ impl ProjectRoot {
         let real = fs
             .canonicalize(root)
             .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", root.display())))?;
-        Ok(Self {
-            given: root.to_path_buf(),
-            real,
-        })
-    }
-
-    /// A root `fs` can't resolve as a directory (a captured source bundle lists files, not folders):
-    /// the caller's path, already canonical in `fs`'s terms, is the boundary.
-    pub(crate) fn resolved(root: PathBuf) -> Self {
-        Self {
-            given: root.clone(),
-            real: root,
-        }
+        Ok(Self { real })
     }
 
     /// The canonical project directory.
@@ -57,7 +41,7 @@ impl ProjectRoot {
         let real = fs
             .canonicalize(path)
             .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
-        if real.starts_with(&self.real) || real.starts_with(&self.given) {
+        if real.starts_with(&self.real) {
             Ok(real)
         } else {
             Err(io::Error::new(
@@ -82,37 +66,89 @@ impl ProjectRoot {
 
     /// The entries of the directory at `dir`, named below `dir` as given (not its canonical path).
     pub fn read_dir(&self, fs: &dyn Fs, dir: &Path) -> io::Result<Vec<PathBuf>> {
-        self.contain(fs, dir)?;
-        fs.read_dir(dir)
+        Self::list(fs, dir, &self.contain(fs, dir)?)
+    }
+
+    fn list(fs: &dyn Fs, dir: &Path, real: &Path) -> io::Result<Vec<PathBuf>> {
+        let entries = fs.read_dir(real)?;
+        Ok(entries
+            .into_iter()
+            .map(|path| dir.join(path.file_name().unwrap_or_default()))
+            .collect())
+    }
+
+    pub(crate) fn scoped<'a>(&'a self, fs: &'a dyn Fs) -> impl Fs + 'a {
+        Scoped { project: self, fs }
     }
 
     /// Every file below `dir`, as (`/`-separated path below `dir`, path), sorted by that name.
-    /// Symlinks inside the project are followed; each real directory is listed once, so a link
-    /// cycle ends.
+    /// Symlinks inside the project are followed. A directory cannot recur along the same branch.
     pub fn files(&self, fs: &dyn Fs, dir: &Path) -> io::Result<Vec<(String, PathBuf)>> {
         let mut out = Vec::new();
-        let mut seen = HashSet::new();
-        let mut pending = vec![dir.to_path_buf()];
-        while let Some(at) = pending.pop() {
-            if !seen.insert(self.contain(fs, &at)?) {
-                continue;
-            }
-            for path in fs.read_dir(&at)? {
-                if fs.is_dir(&path) {
-                    pending.push(path);
-                } else {
-                    self.contain(fs, &path)?;
-                    let rel = path
-                        .strip_prefix(dir)
-                        .expect("below dir")
-                        .to_string_lossy()
-                        .replace('\\', "/");
-                    out.push((rel, path));
-                }
-            }
-        }
+        self.walk(fs, dir, dir, &mut HashSet::new(), &mut out)?;
         out.sort();
         Ok(out)
+    }
+
+    fn walk(
+        &self,
+        fs: &dyn Fs,
+        base: &Path,
+        dir: &Path,
+        ancestors: &mut HashSet<PathBuf>,
+        out: &mut Vec<(String, PathBuf)>,
+    ) -> io::Result<()> {
+        let real = self.contain(fs, dir)?;
+        if !ancestors.insert(real.clone()) {
+            return Ok(());
+        }
+        for path in Self::list(fs, dir, &real)? {
+            let target = self.contain(fs, &path)?;
+            if fs.is_dir(&target) {
+                self.walk(fs, base, &path, ancestors, out)?;
+            } else {
+                let rel = path
+                    .strip_prefix(base)
+                    .expect("below dir")
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                out.push((rel, path));
+            }
+        }
+        ancestors.remove(&real);
+        Ok(())
+    }
+}
+
+struct Scoped<'a> {
+    project: &'a ProjectRoot,
+    fs: &'a dyn Fs,
+}
+
+impl Fs for Scoped<'_> {
+    fn read_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
+        self.project.read_dir(self.fs, path)
+    }
+    fn read_to_string(&self, path: &Path) -> io::Result<String> {
+        self.project.read_to_string(self.fs, path)
+    }
+    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        self.project.read(self.fs, path)
+    }
+    fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
+        self.project.contain(self.fs, path)
+    }
+    fn is_symlink(&self, path: &Path) -> bool {
+        self.fs.is_symlink(path)
+    }
+    fn is_file(&self, path: &Path) -> bool {
+        self.fs.is_file(path)
+    }
+    fn is_dir(&self, path: &Path) -> bool {
+        self.fs.is_dir(path)
+    }
+    fn exists(&self, path: &Path) -> bool {
+        self.fs.exists(path)
     }
 }
 
@@ -159,11 +195,12 @@ mod tests {
         std::fs::create_dir_all(project.join("assets/img")).unwrap();
         std::fs::write(project.join("assets/img/a.png"), "png").unwrap();
         symlink(project.join("assets/img"), project.join("public/img")).unwrap();
+        symlink(project.join("assets/img"), project.join("public/pictures")).unwrap();
         symlink(project.join("public"), project.join("public/loop")).unwrap();
         let root = ProjectRoot::new(&Disk, &project).unwrap();
         let files = root.files(&Disk, &project.join("public")).unwrap();
         let names: Vec<&str> = files.iter().map(|(rel, _)| rel.as_str()).collect();
-        assert_eq!(names, ["img/a.png"]);
+        assert_eq!(names, ["img/a.png", "pictures/a.png"]);
         assert_eq!(root.read(&Disk, &files[0].1).unwrap(), b"png");
     }
 
@@ -176,5 +213,17 @@ mod tests {
         let root = ProjectRoot::new(&Disk, &alias).unwrap();
         assert_eq!(root.real(), project.canonicalize().unwrap());
         assert_eq!(root.read(&Disk, &alias.join("public/a.txt")).unwrap(), b"a");
+    }
+
+    #[test]
+    fn a_directory_alias_preserves_the_logical_names_of_its_entries() {
+        let (_tmp, project, _outside) = layout();
+        let public = project.join("public");
+        std::fs::write(public.join("index.txt"), "index").unwrap();
+        let alias = project.join("assets");
+        symlink(&public, &alias).unwrap();
+
+        let root = ProjectRoot::new(&Disk, &project).unwrap();
+        assert_eq!(root.read_dir(&Disk, &alias).unwrap(), [alias.join("index.txt")]);
     }
 }

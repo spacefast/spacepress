@@ -1,17 +1,59 @@
+import { isEmbedded } from './embed';
 import { siteConfig } from './site';
 
-const STORAGE_KEY = 'spacepress-admin:return-path';
+const HISTORY_STATE_KEY = 'spAdminReturnPath';
 const MAX_LENGTH = 1024;
 const UNSAFE_CHARS = /[\\\x00-\x20\x7f]/;
+const MALFORMED_PERCENT = /%(?![0-9a-fA-F]{2})/;
 const TRAVERSAL_SEGMENT = /(?:^|\/)\.\.(?:\/|$)/;
-const ADMIN_PATH = /^\/wp-admin(?:\/|$)/i;
 
 let currentReturnPath: string | null = null;
+
+function canonicalizePath( pathname: string ): string {
+	const segments: string[] = [];
+	for ( const segment of pathname.split( '/' ) ) {
+		if ( ! segment || segment === '.' ) {
+			continue;
+		}
+		if ( segment === '..' ) {
+			segments.pop();
+			continue;
+		}
+		segments.push( segment );
+	}
+	return `/${ segments.join( '/' ) }`;
+}
+
+function isWithinPrefix( canonical: string, prefix: string ): boolean {
+	const norm = canonicalizePath( prefix ).toLowerCase().replace( /\/+$/, '' );
+	if ( ! norm ) {
+		return false;
+	}
+	const lower = canonical.toLowerCase();
+	return lower === norm || lower.startsWith( `${ norm }/` );
+}
+
+function adminPrefixes(): string[] {
+	const prefixes = [ '/wp-admin' ];
+	const { mountPath, adminUrl } = siteConfig();
+	if ( mountPath ) {
+		prefixes.push( mountPath );
+	}
+	try {
+		const adminPath = new URL( adminUrl, window.location.origin ).pathname;
+		if ( adminPath ) {
+			prefixes.push( adminPath );
+		}
+	} catch {
+		// Keep default /wp-admin prefix if adminUrl is unparseable.
+	}
+	return prefixes;
+}
 
 /**
  * Validates a relative live-site path passed via `?return=/posts/hello`.
  * Rejects protocol-relative URLs, backslashes, control/whitespace characters,
- * traversal segments, and wp-admin paths so the back link stays same-origin.
+ * malformed percent-encodings, traversal segments, and configured admin/mount paths.
  */
 export function parseReturnPath( value: unknown ): string | null {
 	if ( typeof value !== 'string' ) {
@@ -27,24 +69,28 @@ export function parseReturnPath( value: unknown ): string | null {
 	) {
 		return null;
 	}
-	let pathname = trimmed.split( /[?#]/, 1 )[ 0 ] ?? '';
-	for ( let i = 0; i < 4; i++ ) {
-		try {
-			const decoded = decodeURIComponent( pathname );
-			if ( decoded === pathname ) {
-				break;
-			}
-			pathname = decoded;
-		} catch {
-			return null;
-		}
+	const rawPathname = trimmed.split( /[?#]/, 1 )[ 0 ] ?? '';
+	if ( MALFORMED_PERCENT.test( rawPathname ) ) {
+		return null;
+	}
+	let decoded: string;
+	try {
+		decoded = decodeURIComponent( rawPathname );
+	} catch {
+		return null;
 	}
 	if (
-		TRAVERSAL_SEGMENT.test( pathname ) ||
-		UNSAFE_CHARS.test( pathname ) ||
-		ADMIN_PATH.test( pathname )
+		TRAVERSAL_SEGMENT.test( rawPathname ) ||
+		TRAVERSAL_SEGMENT.test( decoded ) ||
+		UNSAFE_CHARS.test( decoded )
 	) {
 		return null;
+	}
+	const canonical = canonicalizePath( decoded );
+	for ( const prefix of adminPrefixes() ) {
+		if ( isWithinPrefix( canonical, prefix ) ) {
+			return null;
+		}
 	}
 	return trimmed;
 }
@@ -57,80 +103,71 @@ function readReturnFromSearch( search: string ): string | null {
 	}
 	const routeParam = params.get( 'p' );
 	if ( routeParam ) {
-		const queryIndex = routeParam.indexOf( '?' );
-		if ( queryIndex >= 0 ) {
-			const nested = new URLSearchParams(
-				routeParam.slice( queryIndex + 1 )
-			);
-			return parseReturnPath( nested.get( 'return' ) );
+		try {
+			const nested = new URL( routeParam, 'http://localhost' );
+			return parseReturnPath( nested.searchParams.get( 'return' ) );
+		} catch {
+			return null;
 		}
 	}
 	return null;
 }
 
-function isSameOriginAdminReferrer( referrer: string ): boolean {
-	if ( ! referrer ) {
-		return false;
-	}
-	try {
-		const parsed = new URL( referrer );
-		if ( parsed.origin !== window.location.origin ) {
-			return false;
-		}
-		const { mountPath, adminUrl } = siteConfig();
-		const adminPath = new URL( adminUrl, window.location.origin ).pathname;
-		return (
-			parsed.pathname === mountPath ||
-			parsed.pathname.startsWith( `${ mountPath }/` ) ||
-			parsed.pathname.startsWith( adminPath )
-		);
-	} catch {
-		return false;
-	}
-}
-
-function readStoredReturnPath(): string | null {
-	try {
-		return parseReturnPath( window.sessionStorage.getItem( STORAGE_KEY ) );
-	} catch {
+function readHistoryReturnPath(): string | null {
+	const state: unknown = window.history.state;
+	if ( ! state || typeof state !== 'object' ) {
 		return null;
 	}
+	return parseReturnPath(
+		( state as Record< string, unknown > )[ HISTORY_STATE_KEY ]
+	);
 }
 
-function writeStoredReturnPath( path: string | null ): void {
+/** Stamps the active return path into the current browser history entry. */
+export function stampReturnPathInHistory(
+	path: string | null = currentReturnPath
+): void {
+	if ( ! path || isEmbedded() ) {
+		return;
+	}
 	try {
-		if ( path ) {
-			window.sessionStorage.setItem( STORAGE_KEY, path );
-		} else {
-			window.sessionStorage.removeItem( STORAGE_KEY );
+		const existing =
+			window.history.state && typeof window.history.state === 'object'
+				? ( window.history.state as Record< string, unknown > )
+				: {};
+		if ( existing[ HISTORY_STATE_KEY ] === path ) {
+			return;
 		}
+		window.history.replaceState(
+			{ ...existing, [ HISTORY_STATE_KEY ]: path },
+			''
+		);
 	} catch {
-		// Private browsing or blocked storage keeps the in-memory value only.
+		// Ignore history restrictions in sandboxed environments.
 	}
 }
 
 /**
- * Configures the live-site return path from boot context or URL query.
- * Preserves the return path across admin reloads in the same tab, and clears
- * any previous return path when the admin is opened directly without `?return=`.
+ * Configures the live-site return path from boot context, URL query, or the
+ * current history entry. Never runs in embed mode and never touches shared
+ * storage, so embedded frames and fresh opens stay isolated.
  */
 export function configureReturnPath(
 	context: Record< string, unknown > = {}
 ): void {
+	if ( isEmbedded() ) {
+		currentReturnPath = null;
+		return;
+	}
 	const explicit =
 		parseReturnPath( context.return_path ) ??
 		readReturnFromSearch( window.location.search );
 	if ( explicit ) {
 		currentReturnPath = explicit;
-		writeStoredReturnPath( explicit );
+		stampReturnPathInHistory( explicit );
 		return;
 	}
-	if ( isSameOriginAdminReferrer( document.referrer ) ) {
-		currentReturnPath = readStoredReturnPath();
-		return;
-	}
-	currentReturnPath = null;
-	writeStoredReturnPath( null );
+	currentReturnPath = readHistoryReturnPath();
 }
 
 export function returnPath(): string | null {
@@ -150,7 +187,16 @@ export function resolveReturnHref(
 	try {
 		const base = new URL( fallback, window.location.origin );
 		const resolved = new URL( valid, base.origin );
-		return resolved.origin === base.origin ? resolved.href : fallback;
+		if ( resolved.origin !== base.origin ) {
+			return fallback;
+		}
+		const canonical = canonicalizePath( resolved.pathname );
+		for ( const prefix of adminPrefixes() ) {
+			if ( isWithinPrefix( canonical, prefix ) ) {
+				return fallback;
+			}
+		}
+		return resolved.href;
 	} catch {
 		return fallback;
 	}
@@ -159,6 +205,9 @@ export function resolveReturnHref(
 /** Removes the `return` query parameter so routes never see it as search state. */
 export function withoutReturnQuery( href: string ): string {
 	const url = new URL( href, window.location.origin );
+	if ( ! url.searchParams.has( 'return' ) ) {
+		return href;
+	}
 	url.searchParams.delete( 'return' );
 	return `${ url.pathname }${ url.search }${ url.hash }`;
 }

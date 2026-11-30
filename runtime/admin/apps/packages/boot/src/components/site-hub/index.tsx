@@ -55,14 +55,15 @@ function SiteHub() {
 				<Link
 					href={ resolveReturnHref( homeUrl, backPath ) }
 					className="spacepress-admin-site-hub__title spacepress-admin-site-hub__title--return"
-					aria-label={ sprintf(
-						/* translators: %s: site title or path */
-						__( 'Back to %s', 'spacepress-admin' ),
+					aria-label={
 						backPath === '/'
-							? ( siteTitle && decodeEntities( siteTitle ) ) ||
-							  __( 'site', 'spacepress-admin' )
-							: backPath
-					) }
+							? __( 'Back to site', 'spacepress-admin' )
+							: sprintf(
+									/* translators: %s: relative live-site path */
+									__( 'Back to %s', 'spacepress-admin' ),
+									backPath
+							  )
+					}
 				>
 					<span>
 						<div className="spacepress-admin-site-hub__title-text">

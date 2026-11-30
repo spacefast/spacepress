@@ -33,7 +33,11 @@ import {
 	withEmbedQuery,
 	withoutEmbedQuery,
 } from '../../embed';
-import { withoutReturnQuery } from '../../return-link';
+import {
+	returnPath,
+	stampReturnPathInHistory,
+	withoutReturnQuery,
+} from '../../return-link';
 
 /** Load a registered script module by its id (the import map resolves it). */
 export const loadAdminModule = ( name: string ): Promise< any > => import( /* webpackIgnore: true */ name );
@@ -385,7 +389,7 @@ export const getRouter = ( routes: Route[] = [] ) => {
 		historyKind( window.location.pathname, mountPath ) === 'browser'
 			? createMountHistory()
 			: createPathHistory( mountPath );
-	return createRouter( {
+	const router = createRouter( {
 		history,
 		routeTree,
 		defaultPreload: 'intent',
@@ -398,5 +402,11 @@ export const getRouter = ( routes: Route[] = [] ) => {
 					: [],
 		},
 	} );
+	if ( ! isEmbedded() && returnPath() ) {
+		history.subscribe( () => {
+			stampReturnPathInHistory();
+		} );
+	}
+	return router;
 };
 /* eslint-enable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-return, @typescript-eslint/no-unsafe-member-access */

@@ -8,6 +8,7 @@ import '@wordpress/theme';
 import { getRouter, loadAdminModule } from './router';
 import { configureSite } from '../../site';
 import { configureEmbed } from '../../embed';
+import { configureReturnPath } from '../../return-link';
 import { store as spAdminStore } from '../../store';
 import { updateMenuIcons } from '../../icons';
 import { ModalRenderer } from '../modal-renderer';
@@ -62,6 +63,8 @@ async function init(
 	configureSite( ( dashboardContext ?? {} ) as Record< string, unknown > );
 	// `?embed=1[&theme=light|dark]`: framed by a host page (embed.ts).
 	configureEmbed( ( dashboardContext ?? {} ) as Record< string, unknown > );
+	// `?return=<relative-path>`: same-tab return link back to the live page.
+	configureReturnPath( ( dashboardContext ?? {} ) as Record< string, unknown > );
 
 	// Only import route modules that have beforeLoad handlers (must run at boot).
 	// Other route modules are deferred and lazy-loaded on navigation.

@@ -33,6 +33,7 @@ import {
 	withEmbedQuery,
 	withoutEmbedQuery,
 } from '../../embed';
+import { withoutReturnQuery } from '../../return-link';
 
 /** Load a registered script module by its id (the import map resolves it). */
 export const loadAdminModule = ( name: string ): Promise< any > => import( /* webpackIgnore: true */ name );
@@ -340,7 +341,9 @@ function createPathHistory( mountPath: string ) {
 	return createBrowserHistory( {
 		parseLocation: () => {
 			const url = new URL( window.location.href );
-			const path = withoutEmbedQuery( url.searchParams.get( 'p' ) || '/' );
+			const path = withoutReturnQuery(
+				withoutEmbedQuery( url.searchParams.get( 'p' ) || '/' )
+			);
 			const pathWithPrefix =
 				path === mountPath || path.startsWith( `${ mountPath }/` )
 					? path
@@ -362,18 +365,16 @@ function createPathHistory( mountPath: string ) {
 
 // Under the mount, embed mode keeps `embed` and `theme` on every URL and out of the route.
 function createMountHistory() {
-	if ( ! isEmbedded() ) {
-		return createBrowserHistory();
-	}
+	const embedded = isEmbedded();
 	return createBrowserHistory( {
-		parseLocation: () =>
-			parseHref(
-				withoutEmbedQuery(
-					`${ window.location.pathname }${ window.location.search }${ window.location.hash }`
-				),
-				window.history.state
-			),
-		createHref: withEmbedQuery,
+		parseLocation: () => {
+			const raw = `${ window.location.pathname }${ window.location.search }${ window.location.hash }`;
+			const cleaned = withoutReturnQuery(
+				embedded ? withoutEmbedQuery( raw ) : raw
+			);
+			return parseHref( cleaned, window.history.state );
+		},
+		...( embedded ? { createHref: withEmbedQuery } : {} ),
 	} );
 }
 

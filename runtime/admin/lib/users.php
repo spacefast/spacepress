@@ -388,6 +388,55 @@ function sp_admin_embed_request() {
 }
 
 /**
+ * Validate a relative live-site return path passed via `?return=/posts/hello`.
+ * Rejects protocol-relative URLs, backslashes, control characters, traversal segments,
+ * and wp-admin paths so the back link can never open-redirect or loop inside admin.
+ *
+ * @param mixed $raw Raw return path candidate.
+ * @return string|null
+ */
+function sp_admin_sanitize_return_path( $raw ) {
+	if ( ! is_string( $raw ) ) {
+		return null;
+	}
+	$value = trim( $raw );
+	if ( '' === $value || strlen( $value ) > 1024 || '/' !== $value[0] || str_starts_with( $value, '//' ) ) {
+		return null;
+	}
+	if ( 1 === preg_match( '/[\\\\\x00-\x20\x7f]/', $value ) ) {
+		return null;
+	}
+	$pathname = preg_split( '/[?#]/', $value, 2 )[0];
+	for ( $i = 0; $i < 4; $i++ ) {
+		$pathname = rawurldecode( $pathname );
+	}
+	if ( 1 === preg_match( '#(?:^|/)\.\.(?:/|$)#', $pathname ) || 1 === preg_match( '/[\\\\\x00-\x20\x7f]/', $pathname ) ) {
+		return null;
+	}
+	if ( 1 === preg_match( '#^/wp-admin(?:/|$)#i', $pathname ) ) {
+		return null;
+	}
+	return $value;
+}
+
+/**
+ * Live-site return path from `?return=<relative-path>` (or nested inside `p`).
+ *
+ * @return string|null
+ */
+function sp_admin_return_path_request() {
+	// phpcs:disable WordPress.Security.NonceVerification.Recommended,WordPress.Security.ValidatedSanitizedInput -- read-only return hint validated by sp_admin_sanitize_return_path.
+	$query = $_GET;
+	if ( is_string( $_GET['p'] ?? null ) ) {
+		parse_str( (string) wp_parse_url( wp_unslash( $_GET['p'] ), PHP_URL_QUERY ), $route_query );
+		$query += $route_query;
+	}
+	$raw = is_string( $query['return'] ?? null ) ? wp_unslash( $query['return'] ) : null;
+	// phpcs:enable
+	return sp_admin_sanitize_return_path( $raw );
+}
+
+/**
  * The origins that may frame the admin, as a CSP `frame-ancestors` source list. On a site the host
  * manages, its own policy decides and this is empty unless it adds to it.
  *

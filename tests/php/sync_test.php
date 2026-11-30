@@ -1530,10 +1530,12 @@ $changed = $remembered();
 eq( 'a changed collection keeps the per-record comparison', $counts( $changed, 'seedArticles' ), array( 'updated' => 1 ) );
 eq( 'a collection referencing it runs again', array( $counts( $changed, 'seedAuthors' ), $names( 'seedAuthors', $rAuthor ) ), array( array( 'updated' => 1 ), 'Receipt author' ) );
 eq( 'an unrelated unchanged collection is still skipped', array( $counts( $changed, 'seedNodes' ), $names( 'seedNodes', $rNode ) ), array( array( 'unchanged' => 1 ), 'Edited on the site' ) );
-// A receipt written for another database or table prefix (a copied options table) is not this one's.
+// A copied options table can retain the database name and table prefix while moving to a new file.
 $keptReceipt     = get_option( $receiptOption );
 $copied          = $keptReceipt;
-$copied['scope'] = hash( 'sha256', 'another_database:wp_' );
+$prefix          = $wp->plugin()->connection()->prefix();
+$copied['scope'] = hash( 'sha256', implode( "\0", array( 'sqlite', DB_PATH . '.copy', DB_NAME, $prefix ) ) );
+eq( 'the receipt scope includes this SQLite database file', $keptReceipt['scope'], hash( 'sha256', implode( "\0", array( 'sqlite', DB_PATH, DB_NAME, $prefix ) ) ) );
 update_option( $receiptOption, $copied, false );
 $otherScope = $remembered();
 eq( 'a receipt from another database scope is not reused', array( $counts( $otherScope, 'seedNodes' ), $names( 'seedNodes', $rNode ) ), array( array( 'updated' => 1 ), 'Receipt node' ) );
@@ -1584,6 +1586,19 @@ if ( ! class_exists( 'WP_CLI' ) ) {
 }
 $cliExit = \SpacePress\Sync\Seed::wpCli( $wp->plugin(), array( 'seed' ), array( 'records' => $receiptDir ) );
 eq( 'an explicit seed import forgets the receipts', array( $cliExit, get_option( $receiptOption ) ), array( 0, false ) );
+$remembered();
+$articleFile = $receiptDir . '/seedArticles.json';
+$nodeFile    = $receiptDir . '/seedNodes.php';
+$articleSeed = file_get_contents( $articleFile );
+$nodeSeed    = file_get_contents( $nodeFile );
+$writeReceiptSeed( 'seedArticles', array( array( 'uid' => $rArticle, 'fields' => array( 'name' => 'Manual import' ) ) ) );
+file_put_contents( $nodeFile, '<?php return array();' );
+$cliExit = \SpacePress\Sync\Seed::wpCli( $wp->plugin(), array( 'seed' ), array( 'records' => $receiptDir ) );
+eq( 'a later failure leaves the earlier manual import committed without a stale receipt', array( $cliExit, $names( 'seedArticles', $rArticle ), get_option( $receiptOption ) ), array( 1, 'Manual import', false ) );
+file_put_contents( $articleFile, $articleSeed );
+file_put_contents( $nodeFile, $nodeSeed );
+$remembered();
+eq( 'the unchanged compiled seed restores a record changed by a partial manual import', $names( 'seedArticles', $rArticle ), 'Receipt article, renamed' );
 // Activating the plugin again forgets the receipts with the refusal.
 \SpacePress\Sync\Seed::retry( $wp->plugin() );
 eq( 'activation forgets the seed receipts', get_option( $receiptOption ), false );
@@ -1613,7 +1628,7 @@ $ownVersion = $own->dir . '/sp/app/seed-version.php';
 mkdir( $ownDir );
 $ownUid   = \SpacePress\Sync\Uid::mint();
 $writeOwn = static function ( string $body ) use ( $ownDir, $ownVersion, $ownUid ): array {
-	$php = '<?php return ' . var_export(
+	$php = '<?php $GLOBALS[\'spOwnSeedReads\'] = ( $GLOBALS[\'spOwnSeedReads\'] ?? 0 ) + 1; return ' . var_export(
 		array(
 			'collection' => 'notes',
 			'format'     => 'md',
@@ -1681,6 +1696,10 @@ $fixed->installSeed();
 eq( 'a changed seed version runs the seed again', array( $fixed->unavailable(), get_option( 'sp_notes_seed' ) ), array( null, $fixedVersion ) );
 eq( 'and its receipt clears the kept refusal', get_option( 'sp_notes_seed_refused' ), false );
 eq( 'the fixed record is seeded', $db->findFirst( 'notes', array( 'where' => array( 'uid' => $ownUid ) ) )['title'] ?? null, 'Seeded from a file' );
+$readsBefore = $GLOBALS['spOwnSeedReads'];
+\SpacePress\Sync\Seed::retry( $own );
+$fixed->installSeed();
+eq( 'activation processes the seed again on the same compiled version', array( $GLOBALS['spOwnSeedReads'], get_option( 'sp_notes_seed' ) ), array( $readsBefore + 1, $fixedVersion ) );
 // An error the app's own hook throws for a record is a refusal too, with the record's file.
 $writeOwn( "Hello\n" );
 $hookSeed               = require $ownDir . '/notes.php';

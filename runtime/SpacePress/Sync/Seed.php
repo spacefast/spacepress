@@ -106,10 +106,12 @@ final class Seed {
 		return null;
 	}
 
-	/** Activating the plugin again tries a remembered seed refusal once more; the next seed that runs compares every collection. */
+	/** Activating the plugin again compares every collection, including on the same build. */
 	public static function retry( Plugin $plugin ): void {
-		delete_option( self::option( $plugin ) . '_refused' );
-		delete_option( self::option( $plugin ) . '_collections' );
+		$key = self::option( $plugin );
+		delete_option( $key . '_refused' );
+		delete_option( $key . '_collections' );
+		delete_option( $key );
 	}
 
 	private static function option( Plugin $plugin ): string {
@@ -123,11 +125,11 @@ final class Seed {
 				|| ( isset( $flags['dry-run'] ) && true !== $flags['dry-run'] ) ) {
 				throw new HttpError( 400, 'invalid_command', 'Usage: seed --records=<dir> [--dry-run]' );
 			}
-			$receipt = self::run( $plugin, $flags['records'], isset( $flags['dry-run'] ) );
 			if ( ! isset( $flags['dry-run'] ) ) {
-				// Records imported by hand may differ from the build's seed: its next run compares them all.
+				// An earlier collection can commit even if a later one aborts the import.
 				delete_option( self::option( $plugin ) . '_collections' );
 			}
+			$receipt = self::run( $plugin, $flags['records'], isset( $flags['dry-run'] ) );
 			$out     = array( 'data' => $receipt );
 			$skipped = array_sum( array_column( $receipt, 'skipped_existing' ) );
 			if ( $skipped > 0 ) {
@@ -372,7 +374,9 @@ final class Seed {
 	}
 
 	private static function scope( Plugin $plugin ): string {
-		return hash( 'sha256', DB_NAME . ':' . $plugin->connection()->prefix() );
+		$db       = $plugin->connection();
+		$location = $db->sqlite() ? ( defined( 'DB_PATH' ) ? DB_PATH : DB_DIR . '/' . DB_FILE ) : DB_HOST;
+		return hash( 'sha256', implode( "\0", array( $db->sqlite() ? 'sqlite' : 'mysql', $location, DB_NAME, $db->prefix() ) ) );
 	}
 
 	/** Dependencies first; schema cycles stay together, in deterministic source order. */

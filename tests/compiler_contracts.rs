@@ -6165,3 +6165,85 @@ export const display = query({}, (_ctx, {n, scale, decimal, group}: {n: number; 
     );
     assert_eq!(actual, json!(expected));
 }
+
+/// Who compiled code runs as, and what it is handed, on an in-process WordPress through the built
+/// plugin (tests/fixtures/runtime-callers):
+/// - `db.<kind>.nav()` and `.pager()` in an action read as the action's caller, not as the system, and
+///   `db.system.<kind>.nav()` reads every item; each reader keeps its own tree within a request;
+/// - a `wp.filter` handler's `ctx.user` is the signed-in WordPress user;
+/// - `onPublish` gets `previous: null` for a row created published, and the draft it was for a draft published;
+/// - `new Response(undefined | null)` is an empty body.
+#[test]
+fn compiled_code_runs_as_its_caller_with_what_it_was_handed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("callers");
+    copy_dir(&root().join("tests/fixtures/runtime-callers"), &project);
+    let content = build_wp(&project);
+    let out = Command::new("php")
+        .args(["-d", "memory_limit=512M"])
+        .arg(root().join("tests/php/wp.php"))
+        .arg("eval")
+        .arg(&content)
+        .arg(
+            r#"
+            $db = $app->db;
+            $intro = $db->insert('guides', ['title' => 'Intro', 'slug' => 'intro'], true)[0]['id'];
+            $secret = $db->insert('guides', ['title' => 'Secret', 'slug' => 'secret', 'members' => true], true)[0]['id'];
+            $last = $db->insert('guides', ['title' => 'Last', 'slug' => 'last'], true)[0]['id'];
+            $call = function (string $name, mixed $body, ?string $as) use ($wp) {
+                [$status, $data] = $wp->call('POST', "/actions/$name", $body ?? new stdClass(), $as);
+                return $status === 200 ? $data : [$status, $data];
+            };
+            $out = [
+                // The editor's tree first: a visitor's tree in the same request must not reuse it.
+                'editor' => $call('tree', null, 'ed'),
+                'visitor' => $call('tree', null, null),
+                'system' => $call('systemTree', null, null),
+                'visitorNext' => $call('next', ['id' => $last], null),
+                'editorNext' => $call('next', ['id' => $last], 'ed'),
+            ];
+            $wp->actAs('ed');
+            $out['hookUser'] = apply_filters('excerpt_more', '...');
+            $wp->actAs(null);
+            $out['hookGuest'] = apply_filters('excerpt_more', '...');
+            $first = $db->insert('notes', ['title' => 'First'], true)[0]['id'];
+            $draft = $db->insert('notes', ['title' => 'Later', 'status' => 'draft'], true)[0]['id'];
+            $db->update('notes', ['status' => 'published'], ['id' => $draft]);
+            $out['firstPublish'] = [
+                $db->findFirst('notes', ['where' => ['id' => $first]])['firstPublish'],
+                $db->findFirst('notes', ['where' => ['id' => $draft]])['firstPublish'],
+            ];
+            foreach (['GET', 'POST'] as $method) {
+                $response = ('\\SpacePressApp\\' . $wp->route($method, '/ping')['route']['handler'])();
+                $out['response'][$method] = [$response->status, $response->text()];
+            }
+            echo json_encode($out), "\n";
+            "#,
+        )
+        .arg("")
+        .arg("ed=editor")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8_lossy(&out.stdout);
+    let got: Value = serde_json::from_str(text.lines().next_back().unwrap()).unwrap();
+    assert_eq!(
+        got,
+        json!({
+            "editor": ["Intro", "Last", "Secret"],
+            "visitor": ["Intro", "Last"],
+            "system": ["Intro", "Last", "Secret"],
+            "visitorNext": null,
+            "editorNext": "Secret",
+            "hookUser": "ed",
+            "hookGuest": "guest",
+            "firstPublish": [true, false],
+            "response": { "GET": [201, ""], "POST": [202, ""] },
+        })
+    );
+}

@@ -40,11 +40,17 @@ final class Nav {
 		return is_array( $row ) && is_int( $row['id'] ?? null ) ? $row['id'] : null;
 	}
 
-	/** @return list<array{id: int, title: string, parent: ?int, href: string}> sorted siblings first by order then title */
-	private static function items( string $kind ): array {
-		$viewer = Seam::viewer();
-		// Trusted code (no viewer) and an anonymous visitor read different rows: never share a key.
-		$key = $kind . ':' . ( null === $viewer ? 'trusted' : ( $viewer->user['id'] ?? 0 ) );
+	/**
+	 * The items $kind's tree holds for whoever the calling code reads as: the bound render viewer or
+	 * the action's caller ({@see Seam::kindViewer()}), or nobody when the call is `db.system.<kind>.nav()`.
+	 *
+	 * @return list<array{id: int, title: string, parent: ?int, href: string}> sorted siblings first by order then title
+	 */
+	private static function items( string $kind, bool $trusted ): array {
+		$viewer = Seam::kindViewer( $trusted );
+		// Per database (a second app's Db reads other rows) and per reader: trusted code, an anonymous
+		// visitor and each signed-in user (by id and role) read different rows, so never share a key.
+		$key = Db::currentId() . ':' . $kind . ':' . ( null === $viewer ? 'trusted' : serialize( $viewer->user ) );
 		if ( isset( self::$items[ $key ] ) ) {
 			return self::$items[ $key ];
 		}
@@ -110,9 +116,9 @@ final class Nav {
 	}
 
 	/** `nav(kind, current?)`: the tree, `$depth` levels deep, marking the current item and its ancestors. */
-	public static function tree( string $kind, mixed $current, int $depth ): JsArray {
+	public static function tree( string $kind, mixed $current, int $depth, bool $trusted ): JsArray {
 		$current  = is_int( $current ) ? $current : ( is_float( $current ) ? (int) $current : null );
-		$children = self::by_parent( self::items( $kind ) );
+		$children = self::by_parent( self::items( $kind, $trusted ) );
 		$build    = static function ( int $parent, int $depth ) use ( &$build, $children, $current ): array { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.parentFound -- Preserve the existing PHP parameter name.
 			$out = array();
 			foreach ( $children[ $parent ] ?? array() as $item ) {
@@ -137,9 +143,9 @@ final class Nav {
 	}
 
 	/** `pager(kind, current)`: the items before and after the current one, reading the tree top to bottom. */
-	public static function pager( string $kind, mixed $current ): JsObject {
+	public static function pager( string $kind, mixed $current, bool $trusted ): JsObject {
 		$current  = is_int( $current ) ? $current : ( is_float( $current ) ? (int) $current : null );
-		$children = self::by_parent( self::items( $kind ) );
+		$children = self::by_parent( self::items( $kind, $trusted ) );
 		$flat     = array();
 		$walk     = static function ( int $parent ) use ( &$walk, &$flat, $children ): void { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.parentFound -- Preserve the existing PHP parameter name.
 			foreach ( $children[ $parent ] ?? array() as $item ) {

@@ -35,13 +35,19 @@ final class Access {
 		Seam::clear_cache();
 	}
 
-	/** @return array{read: array, create: array, update: array, delete: array, restore: array, purge: array} */
+	/**
+	 * `readDrafts` decides who also reads a kind's unpublished rows, whatever `read` is (a shorthand
+	 * or a function): `"editor"` unless the kind says otherwise.
+	 *
+	 * @return array{read: array, readDrafts: array, create: array, update: array, delete: array, restore: array, purge: array}
+	 */
 	public static function collectionRules( array $spec ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$a      = $spec['access'] ?? array();
 		$delete = $a['delete'] ?? self::DEFAULT_WRITE;
 
 		return array(
-			'read'    => $a['read'] ?? self::DEFAULT_READ,
+			'read'       => $a['read'] ?? self::DEFAULT_READ,
+			'readDrafts' => $a['readDrafts'] ?? self::DEFAULT_WRITE,
 			'create'  => $a['create'] ?? self::DEFAULT_WRITE,
 			'update'  => $a['update'] ?? self::DEFAULT_WRITE,
 			'delete'  => $delete,

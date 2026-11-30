@@ -310,6 +310,11 @@ final class Seam {
 		return $trusted ? null : ( self::$viewer ?? self::$visitor );
 	}
 
+	/** Who a compiled `db.<kind>.*` call reads as: null for `db.system.<kind>.*`, else the bound viewer or caller. */
+	public static function kindViewer( bool $trusted ): ?Viewer { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the method name used by compiled PHP.
+		return self::as( $trusted );
+	}
+
 	/** Who the kind API runs as outside a render: the caller of an action or route; null is the system. */
 	private static ?Viewer $visitor = null;
 

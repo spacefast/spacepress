@@ -52,29 +52,35 @@ $write = static function ( array $col, mixed $v, string $name ) use ( $ctx ): mi
 // ---------------------------------------------------------------- load
 
 $tmp = tempnam( sys_get_temp_dir(), 'zs' );
+// A pre-1.0 bundle (schema 5, series 0.3) is refused before anything mounts it: its compiled hooks
+// take other arguments than this runtime passes, so running it would fail on the first write.
 foreach ( array(
 	array(
-		'version' => 4,
-		'runtime' => Schema::SERIES,
+		'version' => 5,
+		'runtime' => '0.3',
 	),
 	array(
 		'version' => 5,
-		'runtime' => '0.2',
+		'runtime' => Schema::SERIES,
 	),
-	array( 'version' => 5 ),
+	array(
+		'version' => Schema::VERSION,
+		'runtime' => '0.3',
+	),
+	array( 'version' => Schema::VERSION ),
 ) as $raw ) {
 	file_put_contents( $tmp, '<?php return ' . var_export( $raw, true ) . ';' );
 	try {
 		Schema::load( $tmp );
 		check( 'incompatible schema is refused', false );
 	} catch ( RuntimeException $e ) {
-		$expected = 5 !== $raw['version'] ? 'schema.php version 5 required; rebuild with this SpacePress version'
-			: 'schema.php built for runtime ' . ( $raw['runtime'] ?? '(missing)' ) . '; this runtime is 0.3; rebuild with this SpacePress version';
+		$expected = 6 !== $raw['version'] ? 'schema.php version 6 required; rebuild with this SpacePress version'
+			: 'schema.php built for runtime ' . ( $raw['runtime'] ?? '(missing)' ) . '; this runtime is 1.0; rebuild with this SpacePress version';
 		eq( 'incompatible schema is refused', $e->getMessage(), $expected );
 	}
 }
 unlink( $tmp );
-eq( 'v5 reader reports its contract', array( $schema->version(), $schema->runtime() ), array( 5, '0.3' ) );
+eq( 'v6 reader reports its contract', array( $schema->version(), $schema->runtime() ), array( 6, '1.0' ) );
 
 $phase2_raw = json_decode( file_get_contents( __DIR__ . '/../fixtures/phase2.schema.json' ), true, 512, JSON_THROW_ON_ERROR );
 $phase2     = new Schema( $phase2_raw );
@@ -132,12 +138,13 @@ eq(
 	array( $schema->describe()['collections']['posts']['access'], $schema->describe()['actions']['publishedCount']['access'] ),
 	array(
 		array(
-			'read'    => 'rule',
-			'create'  => 'author',
-			'update'  => 'rule',
-			'delete'  => 'editor',
-			'restore' => 'editor',
-			'purge'   => false,
+			'read'       => 'rule',
+			'readDrafts' => 'editor',
+			'create'     => 'author',
+			'update'     => 'rule',
+			'delete'     => 'editor',
+			'restore'    => 'editor',
+			'purge'      => false,
 		),
 		'anyone',
 	)

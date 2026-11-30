@@ -290,12 +290,22 @@ final class Db {
 	}
 
 	/**
-	 * Whether $viewer reads only the published rows of a kind with drafts under a shorthand read rule.
-	 * WordPress's own posts: who reads a draft is core's answer, applied by the store's guards.
+	 * The draft gate of a kind with drafts: null when $viewer reads its unpublished rows too, else the
+	 * filter that confines $viewer to published rows plus the drafts `readDrafts` grants
+	 * (`status = 'published' OR readDrafts`). It applies on top of `read`, whatever `read` is.
+	 * WordPress's own posts and pages: who reads a draft is core's answer, applied by the store's guards.
 	 */
-	private function drafts_hidden( array $spec, array $rule, Viewer $viewer ): bool {
-		return ( $spec['drafts'] ?? false ) && Access::isShorthand( $rule ) && ! ( $spec['native'] ?? false )
-			&& ( null === $viewer->user || Schema::roleRank( $viewer->user['role'] ) < Schema::roleRank( 'editor' ) );
+	private function draft_gate( string $collection, array $spec, Viewer $viewer ): ?array {
+		if ( ! ( $spec['drafts'] ?? false ) || ( $spec['native'] ?? false ) ) {
+			return null;
+		}
+		$rule   = Access::collectionRules( $spec )['readDrafts'];
+		$drafts = $this->current( fn () => Access::evaluate( $rule, $viewer, 'readDrafts', null, $spec['columns'], $collection ) );
+		if ( true === $drafts ) {
+			return null;
+		}
+
+		return is_array( $drafts ) ? array( 'OR' => array( array( 'status' => 'published' ), $drafts ) ) : array( 'status' => 'published' );
 	}
 
 	/**
@@ -592,11 +602,12 @@ final class Db {
 			throw Access::deny( $viewer->user, "read $collection" );
 		}
 		$guards = is_array( $r ) ? array( $r ) : array();
-		if ( $this->drafts_hidden( $spec, $rule, $viewer ) ) {
+		$gate   = $this->draft_gate( $collection, $spec, $viewer );
+		if ( null !== $gate ) {
 			if ( 'exclude' === $deleted ) {
-				$guards[] = array( 'status' => 'published' );
+				$guards[] = $gate;
 			} elseif ( 'include' === $deleted && ( $spec['softDelete'] ?? false ) ) {
-				$guards[] = array( 'OR' => array( array( 'status' => 'published' ), array( 'deletedAt' => array( 'isNotNull' => true ) ) ) );
+				$guards[] = array( 'OR' => array( $gate, array( 'deletedAt' => array( 'isNotNull' => true ) ) ) );
 			}
 		}
 
@@ -2254,6 +2265,8 @@ final class Db {
 			$js_ctx->p['row'] = Seam::rowToJs( $collection, $row );
 			if ( null !== $previous ) {
 				$js_ctx->p['previous'] = Seam::rowToJs( $collection, $previous );
+			} elseif ( 'onPublish' === $name ) {
+				$js_ctx->p['previous'] = null; // a first publish: there was no published row before
 			}
 			$fn( $js_ctx );
 		} elseif ( null === $previous || 'onPublish' === $name ) {

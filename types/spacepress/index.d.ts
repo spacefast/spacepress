@@ -1258,9 +1258,15 @@ export type CreateAccessRule<T extends AnyCollection = AnyCollection> =
   | AccessShorthand
   | ((ctx: AccessCtx<Partial<Insert<T>>>) => Awaitable<boolean>);
 
-/** Defaults: `read: "anyone"`, writes `"editor"`, `restore` inherits `delete`, `purge: "system"`. Readers below editor only see published rows unless `read` is a function. */
+/**
+ * Defaults: `read: "anyone"`, `readDrafts: "editor"`, writes `"editor"`, `restore` inherits `delete`,
+ * `purge: "system"`. On a kind with drafts, a reader sees the rows `read` allows that are published,
+ * plus the drafts `readDrafts` allows, whatever `read` is.
+ */
 export interface AccessConfig<T extends AnyCollection = AnyCollection> {
   read?: AccessRule<T>;
+  /** Who also reads unpublished rows (drafts, scheduled). Default `"editor"`. Kinds with drafts only. */
+  readDrafts?: AccessRule<T>;
   create?: Exclude<CreateAccessRule<T>, "self">;
   update?: AccessRule<T>;
   delete?: AccessRule<T>;

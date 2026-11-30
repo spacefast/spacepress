@@ -19,3 +19,13 @@ export const notes = collection({
   excerpt: f.text({ multiline: true }).optional(),
   mood: f.text().max(20).optional(),
 }, { title: "title", content: "body", drafts: true, revisions: true, comments: true, access: { create: "author", update: "author" } });
+
+// WordPress's pages, with a staff-only field and a row rule: core's pages route answers through
+// SpacePress's controller, so neither is bypassed, and core's page capabilities still decide writes.
+export const pages = extend("pages", {
+  fields: {
+    subtitle: f.text().optional(),
+    staffNote: f.text().access({ read: "editor" }).optional(),
+  },
+  access: { read: () => ({ title: { ne: "Hidden page" } }) },
+});

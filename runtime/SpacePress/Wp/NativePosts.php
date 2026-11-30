@@ -5,31 +5,31 @@ declare(strict_types=1);
 namespace SpacePress\Wp;
 
 /**
- * WordPress's own posts as an app kind (`export const posts = wp.posts.extend(fields, { url })`).
+ * WordPress's own posts and pages as app kinds (`extend("posts")`, `extend("pages")`).
  *
- * Core registers the `post` type and keeps it: its capabilities, the block editor, comments,
- * revisions, sticky posts, formats and feeds stay core's. SpacePress adds, on core's hooks:
- * - `register_post_type_args`: core's posts route answers through SpacePress's controller
+ * Core registers the `post` and `page` types and keeps them: their capabilities, the block editor,
+ * comments, revisions, sticky posts, formats and feeds stay core's. For each type an app kind declares
+ * (its `wp.postType`), SpacePress adds, on core's hooks:
+ * - `register_post_type_args`: core's route for the type answers through SpacePress's controller
  *   ({@see PostsController}), so the app's API, rules and field masks read the same rows the editor
  *   writes, and core's content abilities leave the type to the app's own abilities;
  * - the app's fields as post meta ({@see PostMeta}, registered with the app's other kinds);
- * - `post_link` builds each post's URL from the kind's `url` ({@see KindUrls});
- * - core's sitemap of posts leaves `post` out, since SpacePress's sitemap lists the kind ({@see Sitemap}).
+ * - `post_link` / `page_link` build each item's URL from the kind's `url` ({@see KindUrls});
+ * - core's sitemap leaves the declared types out, since SpacePress's sitemap lists the kinds ({@see Sitemap}).
  *
- * The app's access rules narrow core's capabilities and never widen them ({@see CoreAccess::mapMetaCap}).
+ * The app's access rules narrow core's capabilities for that type and never widen them ({@see CoreAccess::mapMetaCap}).
  */
 final class NativePosts {
 
-	public const TYPE = 'post';
-
 	public static function register( \SpacePress\Schema $schema ): void {
-		if ( self::kind( $schema ) === null ) {
+		$kinds = self::kinds( $schema );
+		if ( array() === $kinds ) {
 			return;
 		}
 		add_filter(
 			'register_post_type_args',
-			static function ( array $args, string $type ): array {
-				if ( self::TYPE !== $type ) {
+			static function ( array $args, string $type ) use ( $kinds ): array {
+				if ( ! in_array( $type, $kinds, true ) ) {
 					return $args;
 				}
 				return array(
@@ -40,28 +40,30 @@ final class NativePosts {
 			PHP_INT_MAX,
 			2
 		);
-		// Core registered `post` before this plugin loaded (create_initial_post_types runs again on init 0,
-		// and the filter above applies then): until then, its object already has the right controller.
-		$object = get_post_type_object( self::TYPE );
-		if ( $object instanceof \WP_Post_Type ) {
-			$object->rest_controller_class = PostsController::class;
-			$object->rest_controller       = null;
-			$object->show_in_abilities     = false;
+		foreach ( $kinds as $type ) {
+			// Core registered its types before this plugin loaded (create_initial_post_types runs again on
+			// init 0, and the filter above applies then): until then, each object already has the right controller.
+			$object = get_post_type_object( $type );
+			if ( $object instanceof \WP_Post_Type ) {
+				$object->rest_controller_class = PostsController::class;
+				$object->rest_controller       = null;
+				$object->show_in_abilities     = false;
+			}
 		}
-		// A write through SpacePress's pipeline (its API, an action's `posts.update`) needs what core's
-		// own screens need: the app's rule runs after this and can only narrow it.
-		$kind = self::kind( $schema );
+		// A write through SpacePress's pipeline (its API, an action's `pages.update`) needs what core's
+		// own screens need for that type: the app's rule runs after this and can only narrow it.
 		\SpacePress\Extensions::onWrite(
-			static function ( string $op, string $collection, array &$data, ?array $existing, ?\SpacePress\Viewer $viewer ) use ( $kind ): void {
-				if ( $collection !== $kind || null === $viewer ) {
+			static function ( string $op, string $collection, array &$data, ?array $existing, ?\SpacePress\Viewer $viewer ) use ( $kinds ): void {
+				if ( ! isset( $kinds[ $collection ] ) || null === $viewer ) {
 					return;
 				}
+				$cap        = self::caps( $kinds[ $collection ] );
 				$user       = (int) ( $viewer->user['id'] ?? 0 );
 				$id         = (int) ( $existing['id'] ?? 0 );
 				$publishing = ( $data['status'] ?? null ) === 'published' || ( $data['status'] ?? null ) === 'scheduled'
 				|| ( 'create' === $op && ! array_key_exists( 'status', $data ) );
 				$allowed    = match ( $op ) {
-					'create' => user_can( $user, 'edit_posts' ) && ( ! $publishing || user_can( $user, 'publish_posts' ) ),
+					'create' => user_can( $user, $cap->edit_posts ) && ( ! $publishing || user_can( $user, $cap->publish_posts ) ),
 					'update' => user_can( $user, 'edit_post', $id ) && ( ! $publishing || ( $existing['status'] ?? null ) === 'published' || user_can( $user, 'publish_post', $id ) ),
 					'delete' => user_can( $user, 'delete_post', $id ),
 					default => true,
@@ -73,30 +75,47 @@ final class NativePosts {
 		);
 		add_filter(
 			'wp_sitemaps_post_types',
-			static function ( array $types ): array {
-				unset( $types[ self::TYPE ] );
+			static function ( array $types ) use ( $kinds ): array {
+				foreach ( $kinds as $type ) {
+					unset( $types[ $type ] );
+				}
 				return $types;
 			}
 		);
 	}
 
+	/** Core's type-wide capability names for $type (`edit_posts` for posts, `edit_pages` for pages). */
+	private static function caps( string $type ): object {
+		$object = get_post_type_object( $type );
+		if ( ! $object instanceof \WP_Post_Type ) {
+			throw new \LogicException( "WordPress has no post type $type" );
+		}
+		return $object->cap;
+	}
+
 	/**
-	 * A deploy that turns the app's `posts` collection into WordPress's own posts: the collection's
-	 * items (post type `sp_posts`) become core posts in place. IDs, meta (the fields keep their
-	 * `sp_` keys), revisions, comments and uids stay as they were; the excerpt the collection kept as
-	 * the field `sp_excerpt` becomes the post's own excerpt, on each revision too, comments open when
-	 * the kind has them on, and a slug a core post already has is made unique by WordPress (the old one
-	 * kept as `_wp_old_slug`). Nothing is deleted. Runs once per app and site, in one transaction, under
-	 * the deploy lock and after migrations. The previous installation of this app on this site
-	 * must have declared the source post type.
+	 * A deploy that turns one of the app's collections into WordPress's own posts or pages: the
+	 * collection's items (post type `sp_<kind>`) become items of the type the kind now declares
+	 * (`post` for `posts`, `page` for `pages`), in place. IDs, meta (the fields keep their `sp_` keys),
+	 * revisions, comments and uids stay as they were; the excerpt the collection kept as the field
+	 * `sp_excerpt` becomes the item's own excerpt, on each revision too, comments open when the kind
+	 * has them on, and a slug an item of that type already has is made unique by WordPress (the old
+	 * one kept as `_wp_old_slug`). Nothing is deleted. Runs once per app, kind and site, in one
+	 * transaction per kind, under the deploy lock and after migrations. The previous installation of
+	 * this app on this site must have declared the source post type.
 	 *
 	 * @return int how many items moved
 	 */
 	public static function adopt( Plugin $plugin ): int {
-		$kind = self::kind( $plugin->schema );
-		if ( null === $kind ) {
-			return 0;
+		$moved = 0;
+		foreach ( self::kinds( $plugin->schema ) as $kind => $type ) {
+			$moved += self::adopt_kind( $plugin, $kind, $type );
 		}
+
+		return $moved;
+	}
+
+	private static function adopt_kind( Plugin $plugin, string $kind, string $type ): int {
 		$old        = 'sp_' . $kind;
 		$app        = $plugin->schema->name();
 		$previous   = get_option( 'sp_' . $app . '_post_types' );
@@ -111,26 +130,27 @@ final class NativePosts {
 				return 0; // another kind of the app still owns that type
 			}
 		}
-		// Once per app and site: the option records that this app's `sp_<kind>` items were adopted.
-		$done = 'sp_' . $app . '_adopted_posts';
+		// Once per app, kind and site: the option records that this app's `sp_<kind>` items were adopted.
+		$done = 'sp_' . $app . '_adopted_' . $kind;
 		if ( get_option( $done ) !== false ) {
 			return 0;
 		}
 		$connection = $plugin->connection();
 		$wpdb       = $connection->wpdb();
 		$moved      = $connection->transaction(
-			static function () use ( $wpdb, $connection, $plugin, $kind, $old ): array {
+			static function () use ( $wpdb, $connection, $plugin, $kind, $type, $old ): array {
 				$ids = array_map( 'intval', array_column( $connection->run( "SELECT ID FROM `{$wpdb->posts}` WHERE post_type = ? ORDER BY ID FOR UPDATE", array( $old ) ), 'ID' ) );
-				// A collection without comments stored every item's comments as closed. Posts take comments
-				// unless the kind turns them off, so the moved items get them; this can't tell an item an
-				// editor closed by hand from one closed by the old default, and opens both.
+				// A collection without comments stored every item's comments as closed. Native kinds take
+				// comments unless the kind turns them off, so the moved items get them; this can't tell an
+				// item an editor closed by hand from one closed by the old default, and opens both.
 				$open = ( $plugin->schema->collection( $kind )['comments'] ?? false ) === true;
 				foreach ( $ids as $id ) {
 					$post = get_post( $id );
-					// A core post may already have this slug: WordPress makes the moved one unique, as it would
-					// on a save. The old slug is kept as `_wp_old_slug`, so its old address still redirects.
-					$slug      = wp_unique_post_slug( $post->post_name, $id, $post->post_status, self::TYPE, (int) $post->post_parent );
-					$set       = array( 'post_type' => self::TYPE ) + ( $open ? array( 'comment_status' => 'open' ) : array() ) + ( $slug !== $post->post_name ? array( 'post_name' => $slug ) : array() );
+					// An item of the destination type may already have this slug: WordPress makes the moved
+					// one unique, as it would on a save. The old slug is kept as `_wp_old_slug`, so its old
+					// address still redirects.
+					$slug      = wp_unique_post_slug( $post->post_name, $id, $post->post_status, $type, (int) $post->post_parent );
+					$set       = array( 'post_type' => $type ) + ( $open ? array( 'comment_status' => 'open' ) : array() ) + ( $slug !== $post->post_name ? array( 'post_name' => $slug ) : array() );
 					$revisions = array_map( 'intval', array_column( $connection->run( "SELECT ID FROM `{$wpdb->posts}` WHERE post_type = 'revision' AND post_parent = ?", array( $id ) ), 'ID' ) );
 					foreach ( array( $id, ...$revisions ) as $row ) {
 						$excerpt = get_metadata( 'post', $row, 'sp_excerpt', true ); // the revision's own, not its parent's
@@ -157,7 +177,7 @@ final class NativePosts {
 		$moved = count( $moved );
 		update_option( $done, (string) $moved, false );
 		if ( $moved > 0 ) {
-			error_log( sprintf( 'SpacePress: %d %s items are now WordPress posts', $moved, $old ) );
+			error_log( sprintf( 'SpacePress: %d %s items are now WordPress %s items', $moved, $old, $type ) );
 		}
 
 		return $moved;
@@ -177,18 +197,20 @@ final class NativePosts {
 	}
 
 	/**
-	 * Which unpublished posts $viewer may read, as core's `read_post` answers it: none for a visitor,
-	 * their own for an author, all for whoever has `read_others_posts`-level rights (`edit_others_posts`
-	 * and `read_private_posts`). Null when the viewer reads every post. A SQL predicate on `{a}`.
+	 * Which unpublished items of core's $type $viewer may read, as core's `read_post` answers it: none for
+	 * a visitor, their own for an author, all for whoever has `read_others_posts`-level rights
+	 * (`edit_others_posts` and `read_private_posts`, or the page equivalents). Null when the viewer
+	 * reads every item. A SQL predicate on `{a}`.
 	 */
-	public static function readGuard( Connection $db, \SpacePress\Viewer $viewer ): ?\SpacePress\SqlPredicate { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+	public static function readGuard( Connection $db, \SpacePress\Viewer $viewer, string $type ): ?\SpacePress\SqlPredicate { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		$cap  = self::caps( $type );
 		$user = (int) ( $viewer->user['id'] ?? 0 );
-		if ( $user > 0 && user_can( $user, 'edit_others_posts' ) && user_can( $user, 'read_private_posts' ) ) {
+		if ( $user > 0 && user_can( $user, $cap->edit_others_posts ) && user_can( $user, $cap->read_private_posts ) ) {
 			return null;
 		}
 		// Published (and scheduled, which core shows to no visitor but whose row the API lists as
-		// `scheduled` to its writers only): visible; anything else only to its author with edit_posts.
-		if ( $user > 0 && user_can( $user, 'edit_posts' ) ) {
+		// `scheduled` to its writers only): visible; anything else only to its author with edit rights.
+		if ( $user > 0 && user_can( $user, $cap->edit_posts ) ) {
 			return new \SpacePress\SqlPredicate( "({a}.post_status = 'publish' OR {a}.post_author = ?)", array( $user ) );
 		}
 
@@ -209,13 +231,14 @@ final class NativePosts {
 		return $user > 0 && user_can( $user, 'delete' === $op ? 'delete_post' : 'edit_post', $id );
 	}
 
-	/** The app's name for WordPress's posts, when it exports them. */
-	public static function kind( \SpacePress\Schema $schema ): ?string {
+	/** @return array<string, string> the app's native kinds: kind name => core's post type (`post`, `page`) */
+	public static function kinds( \SpacePress\Schema $schema ): array {
+		$out = array();
 		foreach ( $schema->collections() as $name => $spec ) {
-			if ( $spec['native'] ?? false ) {
-				return (string) $name;
+			if ( ( $spec['native'] ?? false ) && is_string( $spec['wp']['postType'] ?? null ) ) {
+				$out[ (string) $name ] = $spec['wp']['postType'];
 			}
 		}
-		return null;
+		return $out;
 	}
 }

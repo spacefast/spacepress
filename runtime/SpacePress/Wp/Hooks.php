@@ -21,8 +21,10 @@ final class Hooks {
 			$run = static function ( mixed ...$args ) use ( $plugin, $hook, $views ): mixed {
 				$given = $args[0] ?? null;
 				try {
-					$app     = $plugin->app(); // the handler lives in the app's functions.php
-					$ctx     = \SpacePress\Seam::ctx( $app->db->hookCtx() );
+					$plugin->app(); // the handler lives in the app's functions.php
+					// `ctx.user` is who WordPress says is signed in for this request, not the Db's actor
+					// (which is unset outside a SpacePress call): a suspended or failed sign-in reads as no one.
+					$ctx     = \SpacePress\Seam::ctx( array( 'user' => CoreAccess::viewer()?->user ) );
 					$js_args = array_map( static fn ( $a ) => self::toJs( $a, $views ), array_slice( $args, 0, $hook['args'] ) );
 					$result  = ( 'SpacePressApp\\' . $hook['handler'] )( $ctx, ...$js_args );
 

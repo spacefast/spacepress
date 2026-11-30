@@ -1452,9 +1452,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     HookKind::BeforeDelete | HookKind::BeforeRestore | HookKind::BeforePurge => {
                         vec![types::hook_before_row_ctx(row)]
                     }
-                    HookKind::AfterUpdate | HookKind::AfterPublish => {
-                        vec![types::hook_after_ctx(row.clone(), Some(row))]
-                    }
+                    HookKind::AfterUpdate => vec![types::hook_after_ctx(row.clone(), Some(row))],
+                    // A first publish (a create, or a draft published) has no previous row.
+                    HookKind::AfterPublish => vec![types::hook_after_ctx(row.clone(), Some(row.nullable()))],
                     HookKind::AfterCreate | HookKind::AfterDelete | HookKind::AfterRestore | HookKind::AfterPurge => {
                         vec![types::hook_after_ctx(row, None)]
                     }
@@ -11569,13 +11569,13 @@ impl<'a, 'p> Compiler<'a, 'p> {
         span: Span,
         m_span: Span,
     ) -> Result<Out> {
+        let system = cap.is_system();
         if m == "nav" {
-            return self.kind_nav(table, args, span);
+            return self.kind_nav(table, args, span, system);
         }
         if m == "pager" {
-            return self.kind_pager(table, args, span);
+            return self.kind_pager(table, args, span, system);
         }
-        let system = cap.is_system();
         const METHODS: [&str; 11] = [
             "list", "paginate", "get", "count", "create", "update", "delete", "restore", "purge", "nav", "pager",
         ];

@@ -317,7 +317,7 @@ PHP
 	public function writeSchema( array $schema ): void {
 		$name             = (string) ( $schema['name'] ?? 'app' );
 		$schema          += array(
-			'version'  => 5,
+			'version'  => (int) wpConstant( dirname( __DIR__, 2 ) . '/runtime/SpacePress/Schema.php', 'VERSION' ),
 			'runtime'  => wpConstant( dirname( __DIR__, 2 ) . '/runtime/SpacePress/Schema.php', 'SERIES' ),
 			'name'     => $name,
 			'site'     => array( 'uidPrefix' => 'zr_' ),
@@ -1065,7 +1065,7 @@ function wpTemplate( string $file, array $fixture ): string {
 
 /** A string class constant read from source: the runtime isn't loaded until WordPress loads the plugin. */
 function wpConstant( string $file, string $name ): string {
-	if ( preg_match( '/const\s+' . $name . "\s*=\s*'([^']*)';/", (string) file_get_contents( $file ), $m ) !== 1 ) {
+	if ( preg_match( '/const\s+' . $name . "\s*=\s*'?([^';]*)'?;/", (string) file_get_contents( $file ), $m ) !== 1 ) {
 		throw new RuntimeException( "no $name constant in $file" );
 	}
 

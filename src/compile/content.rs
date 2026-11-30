@@ -32,7 +32,7 @@ pub const NAV_DEPTH: usize = 4;
 
 impl Compiler<'_, '_> {
     /// `db.<kind>.nav(current?)`: hierarchical kind navigation tree.
-    pub(super) fn kind_nav(&mut self, table: &str, args: &[ArrEl], span: Span) -> Result<Out> {
+    pub(super) fn kind_nav(&mut self, table: &str, args: &[ArrEl], span: Span, system: bool) -> Result<Out> {
         for a in args {
             if let ArrEl::Spread(x) = a {
                 return err(x.span, "spread arguments aren't supported here");
@@ -67,15 +67,16 @@ impl Compiler<'_, '_> {
         };
         Ok(Out::atom(
             format!(
-                "\\SpacePress\\Content\\Nav::tree({}, {current}, {NAV_DEPTH})",
-                php_str(table)
+                "\\SpacePress\\Content\\Nav::tree({}, {current}, {NAV_DEPTH}, {})",
+                php_str(table),
+                if system { "true" } else { "false" }
             ),
             Ty::Promise(Box::new(Ty::Array(Box::new(nav_item(NAV_DEPTH))))),
         ))
     }
 
     /// `db.<kind>.pager(current)`: previous/next links in a hierarchical kind's tree.
-    pub(super) fn kind_pager(&mut self, table: &str, args: &[ArrEl], span: Span) -> Result<Out> {
+    pub(super) fn kind_pager(&mut self, table: &str, args: &[ArrEl], span: Span, system: bool) -> Result<Out> {
         for a in args {
             if let ArrEl::Spread(x) = a {
                 return err(x.span, "spread arguments aren't supported here");
@@ -112,7 +113,11 @@ impl Compiler<'_, '_> {
         out.insert("prev".to_string(), (pager_link().nullable(), false));
         out.insert("next".to_string(), (pager_link().nullable(), false));
         Ok(Out::atom(
-            format!("\\SpacePress\\Content\\Nav::pager({}, {current})", php_str(table)),
+            format!(
+                "\\SpacePress\\Content\\Nav::pager({}, {current}, {})",
+                php_str(table),
+                if system { "true" } else { "false" }
+            ),
             Ty::Promise(Box::new(Ty::Obj(out))),
         ))
     }

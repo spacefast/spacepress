@@ -19,7 +19,7 @@ use SpacePress\Wp\Legacy\Users;
 $release = require __DIR__ . '/wp/legacy/content-model.php';
 $schema  = static fn ( array $overrides = array() ) => new Schema(
 	array(
-		'version'     => 5,
+		'version'     => \SpacePress\Schema::VERSION,
 		'runtime'     => Schema::SERIES,
 		'collections' => array_replace_recursive(
 			array(
@@ -167,7 +167,7 @@ $at      = static function ( string $resource, ?string $field = null ) use ( $re
 $refuses( 'not a release', fn () => Model::map( array( 'format' => 'other' ), $schema() ), '' );
 $noTasks = new Schema(
 	array(
-		'version'     => 5,
+		'version'     => \SpacePress\Schema::VERSION,
 		'runtime'     => Schema::SERIES,
 		'collections' => array( 'projects' => $schema()->collection( 'projects' ) ),
 	)
@@ -194,7 +194,7 @@ $refuses(
 		$release,
 		new Schema(
 			array(
-				'version'     => 5,
+				'version'     => \SpacePress\Schema::VERSION,
 				'runtime'     => Schema::SERIES,
 				'collections' => array(
 					'projects' => $schema()->collection( 'projects' ),

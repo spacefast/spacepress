@@ -1277,7 +1277,7 @@ eq(
 	$wp     = $GLOBALS['wp'];
 	$schema = new \SpacePress\Schema(
 		array(
-			'version'     => 5,
+			'version'     => \SpacePress\Schema::VERSION,
 			'runtime'     => \SpacePress\Schema::SERIES,
 			'collections' => array(
 				'listed' => array(
@@ -2229,7 +2229,7 @@ $isProblem( 'deleted row is gone', http( 'GET', "/items/{$widget['id']}" ), 404,
 	);
 	$seen   = array();
 	$raw    = array(
-		'version'     => 5,
+		'version'     => \SpacePress\Schema::VERSION,
 		'runtime'     => \SpacePress\Schema::SERIES,
 		'collections' => array(
 			'bulletins' => array(
@@ -2314,7 +2314,7 @@ $isProblem( 'deleted row is gone', http( 'GET', "/items/{$widget['id']}" ), 404,
 	);
 	$schema = new \SpacePress\Schema(
 		array(
-			'version'     => 5,
+			'version'     => \SpacePress\Schema::VERSION,
 			'runtime'     => \SpacePress\Schema::SERIES,
 			'collections' => array(
 				'accounts' => array(
@@ -2365,7 +2365,7 @@ $isProblem( 'deleted row is gone', http( 'GET', "/items/{$widget['id']}" ), 404,
 	// Its own custom tables on the site, read through a Db over the same connection.
 	$wp  = $GLOBALS['wp'];
 	$raw = array(
-		'version'     => 5,
+		'version'     => \SpacePress\Schema::VERSION,
 		'runtime'     => \SpacePress\Schema::SERIES,
 		'collections' => array(),
 	);
@@ -2541,6 +2541,100 @@ $isProblem( 'deleted row is gone', http( 'GET', "/items/{$widget['id']}" ), 404,
 	eq( '… and registered outside any render they stay trusted', $trusted, array( array( 'price=42', 'open' ), array( 'price=42', 'open' ) ) );
 	problem( 'a viewer\'s update selector is denied the unreadable target', fn () => $db->update( 'comments', array( 'ownerId' => 1 ), $key, true, $anon ), 401, 'unauthenticated' );
 	eq( '… and a viewer\'s delete selector matches no draft target', $db->delete( 'comments', array( 'article' => array( 'secret' => array( 'like' => 'price=4%' ) ) ), true, $anon ), array() );
+} )();
+
+// ================================================================ readDrafts: drafts stay hidden under any read rule
+
+// `read` decides which rows a reader may see; `readDrafts` (default "editor") decides who also sees the
+// unpublished ones. A `read` written as a function used to turn draft hiding off for everyone it let
+// in; the effective guard is now `read AND (status = 'published' OR readDrafts)`.
+( static function (): void {
+	$id     = array(
+		'type'          => 'integer',
+		'primaryKey'    => true,
+		'autoIncrement' => true,
+		'notNull'       => true,
+	);
+	$status = array(
+		'type'    => 'text',
+		'notNull' => true,
+		'enum'    => array( 'draft', 'published', 'scheduled' ),
+		'default' => array( 'value' => 'published' ),
+		'system'  => true,
+	);
+	eval( 'namespace SpacePressApp; function rd__members($ctx) { return $ctx->p["user"] !== null; } function rd__own($ctx) { return $ctx->p["user"] === null ? false : ["ownerId" => $ctx->p["user"]->p["id"]]; }' );
+	$kind   = static fn ( string $table, array $access ): array => array(
+		'primaryKey' => 'id',
+		'drafts'     => true,
+		'editor'     => false,
+		'table'      => $table,
+		'access'     => $access,
+		'columns'    => array(
+			'id'          => $id,
+			'title'       => array( 'type' => 'text' ),
+			'ownerId'     => array( 'type' => 'integer' ),
+			'status'      => $status,
+			'publishedAt' => array(
+				'type'   => 'timestamp',
+				'system' => true,
+			),
+		),
+	);
+	$schema = new \SpacePress\Schema(
+		array(
+			'version'     => \SpacePress\Schema::VERSION,
+			'runtime'     => \SpacePress\Schema::SERIES,
+			'collections' => array(
+				// A function read rule and the default readDrafts ("editor").
+				'memos'  => $kind( 'sp_rd_memos', array( 'read' => array( 'fn' => 'rd__members' ) ) ),
+				// A function readDrafts: authors read their own drafts, nobody else's.
+				'essays' => $kind(
+					'sp_rd_essays',
+					array(
+						'read'       => array( 'role' => 'anyone' ),
+						'readDrafts' => array( 'fn' => 'rd__own' ),
+					)
+				),
+				// A role readDrafts below the default.
+				'briefs' => $kind(
+					'sp_rd_briefs',
+					array(
+						'read'       => array( 'fn' => 'rd__members' ),
+						'readDrafts' => array( 'role' => 'author' ),
+					)
+				),
+			),
+		)
+	);
+	$wp     = $GLOBALS['wp'];
+	foreach ( array( 'memos', 'essays', 'briefs' ) as $t ) {
+		$wp->exec( "CREATE TABLE {prefix}sp_rd_$t (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, `title` LONGTEXT, `ownerId` BIGINT, `status` VARCHAR(191) NOT NULL, `publishedAt` CHAR(24), PRIMARY KEY (`id`)) ENGINE=InnoDB" );
+		$wp->exec( "INSERT INTO {prefix}sp_rd_$t VALUES (1, 'live', 7, 'published', '2026-01-01T00:00:00.000Z'), (2, 'mine', 7, 'draft', NULL), (3, 'theirs', 8, 'draft', NULL), (4, 'later', 8, 'scheduled', '2099-01-01T00:00:00.000Z')" );
+	}
+	$db     = new \SpacePress\Db( \SpacePress\Wp\CompositeStore::create( $schema, $wp->connection() ), $schema, \SpacePress\db()->media() );
+	$who    = static fn ( string $role, int $id ): \SpacePress\Viewer => new \SpacePress\Viewer(
+		array(
+			'id'   => $id,
+			'name' => $role,
+			'role' => $role,
+		)
+	);
+	$author = $who( 'author', 7 );
+	$titles = static fn ( string $c, ?\SpacePress\Viewer $v ): array => array_column( $db->findMany( $c, array( 'orderBy' => array( 'id' => 'asc' ) ), $v ), 'title' );
+	eq(
+		'a function read rule still hides drafts from readers below editor',
+		array( $titles( 'memos', $author ), $titles( 'memos', $who( 'subscriber', 9 ) ) ),
+		array( array( 'live' ), array( 'live' ) )
+	);
+	eq( '… an editor reads them by default', $titles( 'memos', $who( 'editor', 1 ) ), array( 'live', 'mine', 'theirs', 'later' ) );
+	problem( '… and the read rule still refuses who it refuses', fn () => $titles( 'memos', new \SpacePress\Viewer( null ) ), 401, 'unauthenticated' );
+	eq( '… and a trusted read sees every row', $titles( 'memos', null ), array( 'live', 'mine', 'theirs', 'later' ) );
+	eq( 'a get by id finds no draft for a reader below readDrafts', $db->findFirst( 'memos', array( 'where' => array( 'id' => 2 ) ), $author ), null );
+	eq( 'a filter readDrafts grants only the drafts it matches', $titles( 'essays', $author ), array( 'live', 'mine' ) );
+	eq( '… a visitor reads only published rows', $titles( 'essays', new \SpacePress\Viewer( null ) ), array( 'live' ) );
+	eq( '… an editor gets only what the rule matches, the rule replaces the default', $titles( 'essays', $who( 'editor', 1 ) ), array( 'live' ) );
+	eq( 'a role readDrafts lowers the bar', array( $titles( 'briefs', $author ), $titles( 'briefs', $who( 'subscriber', 9 ) ) ), array( array( 'live', 'mine', 'theirs', 'later' ), array( 'live' ) ) );
+	eq( 'counting applies the same gate', $db->count( 'memos', array(), $author ), 1 );
 } )();
 
 // ================================================================ field access (lane B, phase 2 §4)
@@ -3542,7 +3636,7 @@ eq(
 	$wp     = $GLOBALS['wp'];
 	$schema = new \SpacePress\Schema(
 		array(
-			'version'     => 5,
+			'version'     => \SpacePress\Schema::VERSION,
 			'runtime'     => \SpacePress\Schema::SERIES,
 			'collections' => array(),
 			'globals'     => array(
@@ -3595,7 +3689,7 @@ eq(
 	// A render's bound visitor applies to compiled global reads too: this global is editor-read.
 	$guarded = new \SpacePress\Schema(
 		array(
-			'version'     => 5,
+			'version'     => \SpacePress\Schema::VERSION,
 			'runtime'     => \SpacePress\Schema::SERIES,
 			'collections' => array(),
 			'globals'     => array(
@@ -3638,7 +3732,7 @@ eq(
 	eval( 'namespace SpacePressApp; function marked__read($ctx) { return ["AND" => [new \\SpacePress\\JsObject()]]; }' );
 	$schema = new \SpacePress\Schema(
 		array(
-			'version'     => 5,
+			'version'     => \SpacePress\Schema::VERSION,
 			'runtime'     => \SpacePress\Schema::SERIES,
 			'collections' => array(
 				'marked' => array(
@@ -3808,7 +3902,7 @@ CODE
 	);
 	$schema  = new \SpacePress\Schema(
 		array(
-			'version'     => 5,
+			'version'     => \SpacePress\Schema::VERSION,
 			'runtime'     => \SpacePress\Schema::SERIES,
 			'collections' => array(
 				'refs' => array(
@@ -3927,7 +4021,7 @@ CODE
 	eval( 'namespace SpacePressApp; function scoped__rule($ctx) { return \\SpacePress\\db()->schema()->hasCollection("people"); } function scoped__default() { return \\SpacePress\\db()->schema()->hasCollection("people") ? "secondary" : "booted"; }' );
 	$schema = new \SpacePress\Schema(
 		array(
-			'version'     => 5,
+			'version'     => \SpacePress\Schema::VERSION,
 			'runtime'     => \SpacePress\Schema::SERIES,
 			'collections' => array(
 				'people' => array(
@@ -4015,7 +4109,7 @@ CODE
 		$store,
 		new \SpacePress\Schema(
 			array(
-				'version'     => 5,
+				'version'     => \SpacePress\Schema::VERSION,
 				'runtime'     => \SpacePress\Schema::SERIES,
 				'collections' => array(),
 			)
@@ -4163,7 +4257,7 @@ CODE
 	);
 	$schema = new \SpacePress\Schema(
 		array(
-			'version'     => 5,
+			'version'     => \SpacePress\Schema::VERSION,
 			'runtime'     => \SpacePress\Schema::SERIES,
 			'collections' => array(
 				// Anyone signs up; only admins see who did.
@@ -5354,7 +5448,7 @@ CODE
 	$restoredLog = array();
 	$sdSchema    = new \SpacePress\Schema(
 		array(
-			'version'     => 5,
+			'version'     => \SpacePress\Schema::VERSION,
 			'runtime'     => \SpacePress\Schema::SERIES,
 			'retention'   => array(
 				'deletedSeconds' => 86400,

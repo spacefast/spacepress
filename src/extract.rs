@@ -2619,9 +2619,24 @@ fn collection_options(
                 if let Some(s) = suggest(op, ACCESS_OPS.iter().copied()) {
                     d = d.help(format!("did you mean `{s}`?"));
                 } else {
-                    d = d.help("use read, create, update, delete, restore, purge");
+                    d = d.help("use read, readDrafts, create, update, delete, restore, purge");
                 }
                 return Err(d);
+            }
+            if op == "readDrafts" && (native || !drafts) {
+                return Err(Diag::new(
+                    sp,
+                    if native {
+                        "WordPress decides who reads unpublished posts and pages; delete `readDrafts`"
+                    } else {
+                        "`readDrafts` needs a kind with drafts"
+                    },
+                )
+                .help(if native {
+                    "core's capabilities (edit_others_posts, read_private_posts) already answer this; `read` can only narrow them"
+                } else {
+                    "collections have drafts; on a table, set `drafts: true` first"
+                }));
             }
             let name = format!("{}__access__{op}", c.table());
             access.insert(op.clone(), access_rule(rule, sp, &owner, op, name, out)?);

@@ -14,7 +14,11 @@ declare(strict_types=1);
  * - core's capabilities still decide (a subscriber can't write a post, an author can't edit another's),
  *   and the app's rules narrow them;
  * - comments are open on posts, through core's comment API;
- * - `wp.posts.clone()` is its own post type with the same fields.
+ * - `wp.posts.clone()` is its own post type with the same fields;
+ * - `extend("pages")`: core's pages route runs SpacePress's controller (row rule, field masks, core's page
+ *   capabilities), `get_permalink()` follows the kind's url, core's page sitemap leaves pages out, and
+ *   a stored `pages` collection moves to `page`, not `post`;
+ * - an app with only `extend("pages")` boots its REST routes.
  *
  *   php tests/php/native_posts_test.php <wp-content dir>
  */
@@ -389,7 +393,7 @@ $schemaOption  = 'sp_' . $plugin->schema->name() . '_schema';
 $adopted       = 'sp_' . $plugin->schema->name() . '_adopted_posts';
 $nativeInstall = array(
 	'schemaHash' => get_option( $schemaOption ),
-	'types'      => array( 'post', 'sp_notes' ),
+	'types'      => array( 'post', 'sp_notes', 'page' ),
 );
 eq( 'installation records the app’s actual post types', get_option( $postTypes ), $nativeInstall );
 check(
@@ -454,6 +458,84 @@ check(
 	&& in_array( 'hello-native', get_post_meta( $clash, '_wp_old_slug' ), true ) && 'hello-native' === get_post( $hello )->post_name,
 	array( get_post( $clash )->post_name, get_post( $hello )->post_name )
 );
+
+
+// ---- WordPress's pages (`extend("pages")`) ---------------------------------------------------------
+
+// Core's pages route answers through SpacePress's controller, as core's posts route does.
+eq( 'pages use SpacePress\'s controller', get_post_type_object( 'page' )->rest_controller_class, \SpacePress\Wp\PostsController::class );
+wp_set_current_user( $wp->userId( 'ed' ) );
+$about  = wp_insert_post(
+	array(
+		'post_type'   => 'page',
+		'post_status' => 'publish',
+		'post_title'  => 'About us',
+		'post_name'   => 'about-us',
+	),
+	true
+);
+$team   = wp_insert_post(
+	array(
+		'post_type'   => 'page',
+		'post_status' => 'publish',
+		'post_title'  => 'Team',
+		'post_name'   => 'team',
+		'post_parent' => $about,
+	),
+	true
+);
+$hidden = wp_insert_post(
+	array(
+		'post_type'   => 'page',
+		'post_status' => 'publish',
+		'post_title'  => 'Hidden page',
+		'post_name'   => 'hidden-page',
+	),
+	true
+);
+update_post_meta( $about, 'sp_staffNote', 'Pay rise in March' );
+update_post_meta( $about, 'sp_subtitle', 'Who we are' );
+wp_set_current_user( 0 );
+$response = rest_do_request( new WP_REST_Request( 'GET', '/wp/v2/pages' ) );
+$listed   = array_column( (array) $response->get_data(), 'id' );
+check( 'a visitor lists published pages on core\'s route, without the ones the row rule hides', $response->get_status() === 200 && in_array( $about, $listed, true ) && ! in_array( $hidden, $listed, true ), array( $response->get_status(), $listed ) );
+$response = rest_do_request( new WP_REST_Request( 'GET', "/wp/v2/pages/$hidden" ) );
+check( 'a page the row rule hides is not found on core\'s route', $response->get_status() === 404, $response->get_status() );
+$response = rest_do_request( new WP_REST_Request( 'GET', "/wp/v2/pages/$about" ) );
+$meta     = (array) ( $response->get_data()['meta'] ?? array() );
+check( 'a field a visitor may not read is not in core\'s page response', $response->get_status() === 200 && ! array_key_exists( 'staffNote', $meta ) && ( $meta['subtitle'] ?? null ) === 'Who we are', array( $response->get_status(), $meta ) );
+[$s, $row] = $wp->call( 'GET', "/pages/$about", null, 'ed' );
+check( 'an editor reads the field through the API', 200 === $s && ( $row['staffNote'] ?? null ) === 'Pay rise in March', array( $s, $row ) );
+// Core's page capabilities decide writes: an author has edit_posts but not edit_pages.
+[$s, $p] = $wp->call( 'POST', '/pages', array( 'title' => 'By an author' ), 'alice' );
+check( 'an author can\'t create a page (core\'s edit_pages)', in_array( $s, array( 401, 403 ), true ), array( $s, $p ) );
+[$s, $p] = $wp->call( 'POST', '/pages', array( 'title' => 'By an editor' ), 'ed' );
+check( 'an editor creates a page, and it is core\'s page type', 201 === $s && get_post_type( (int) ( $p['id'] ?? 0 ) ) === 'page', array( $s, $p ) );
+// A page's URL is the kind's pattern, through core's page_link (which passes the page's id).
+eq( 'get_permalink follows the pages url, parents included', array( get_permalink( $about ), get_permalink( $team ) ), array( home_url( '/handbook/about-us/' ), home_url( '/handbook/about-us/team/' ) ) );
+eq( 'core\'s sitemaps leave posts and pages to SpacePress\'s sitemap', array_values( array_intersect( array( 'post', 'page' ), array_keys( apply_filters( 'wp_sitemaps_post_types', array( 'post' => 1, 'page' => 1 ) ) ) ) ), array() );
+
+// A site that ran the app's `pages` as a collection (post type sp_pages): the deploy that switches it
+// to extend("pages") makes those items core pages in place, not posts.
+register_post_type( 'sp_pages', array( 'public' => false ) );
+$oldPage = wp_insert_post(
+	array(
+		'post_type'   => 'sp_pages',
+		'post_status' => 'publish',
+		'post_title'  => 'From the pages collection',
+		'post_name'   => 'from-the-pages-collection',
+	),
+	true
+);
+$previous = $plugin->schema->raw();
+$previous['collections']['pages']['native']         = false;
+$previous['collections']['pages']['wp']['postType'] = 'sp_pages';
+$pagesHash = hash( 'sha256', 'previous pages build' );
+\SpacePress\Wp\NativePosts::rememberPostTypes( new \SpacePress\Schema( $previous ), $pagesHash );
+update_option( $schemaOption, $pagesHash );
+$plugin->initialize();
+clean_post_cache( $oldPage );
+eq( 'an adopted pages item is a page, and the adoption is recorded per kind', array( get_post_type( $oldPage ), get_option( 'sp_' . $plugin->schema->name() . '_adopted_pages' ) ), array( 'page', '1' ) );
 
 // Sync: an author pulls only what core lets them read, and can't trash another author's post.
 $secret      = wp_insert_post(

@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace SpacePress;
 
 /**
- * Read-only view of the generated schema.php (version 5, phase-2 §3.1) plus the value codecs shared
+ * Read-only view of the generated schema.php (version 6, the 1.0 calling convention) plus the value codecs shared
  * by the write pipeline, filters, globals and action input validation (§3.4).
  *
  * Values exist in three forms:
@@ -17,7 +17,13 @@ namespace SpacePress;
  */
 final class Schema {
 
-	public const SERIES = '0.3';
+	/**
+	 * The compiled calling convention a schema.php and its functions.php were built for. A bundle of
+	 * another version or series is refused before it is mounted or activated: its compiled hooks,
+	 * actions and rules take other arguments than this runtime passes.
+	 */
+	public const VERSION = 6;
+	public const SERIES  = '1.0';
 
 	/** The role ladder, lowest first; guests (§6.2) sit below subscribers. */
 	public const ROLES         = array( 'guest', 'subscriber', 'author', 'editor', 'admin' );
@@ -35,8 +41,8 @@ final class Schema {
 		if ( ! is_array( $raw ) ) {
 			throw new \RuntimeException( "$file must return an array" );
 		}
-		if ( ( $raw['version'] ?? null ) !== 5 ) {
-			throw new \RuntimeException( 'schema.php version 5 required; rebuild with this SpacePress version' );
+		if ( ( $raw['version'] ?? null ) !== self::VERSION ) {
+			throw new \RuntimeException( 'schema.php version ' . self::VERSION . ' required; rebuild with this SpacePress version' );
 		}
 
 		if ( ( $raw['runtime'] ?? null ) !== self::SERIES ) {
@@ -361,7 +367,7 @@ final class Schema {
 			) + ( isset( $c['excerpt'] ) ? array( 'excerpt' => $c['excerpt'] ) : array() ) + ( isset( $c['ui'] ) ? array( 'ui' => $c['ui'] ) : array() ) + array(
 				'columns'   => array_map( self::public_column( ... ), $c['columns'] ),
 				'relations' => $c['relations'] ?? array(),
-				'access'    => array_map( self::access_summary( ... ), Access::collectionRules( $c ) ),
+				'access'    => array_map( self::access_summary( ... ), array_diff_key( Access::collectionRules( $c ), ( $c['drafts'] ?? false ) && ! ( $c['native'] ?? false ) ? array() : array( 'readDrafts' => true ) ) ),
 				'api'       => $c['api'] ?? array(),
 			);
 		}

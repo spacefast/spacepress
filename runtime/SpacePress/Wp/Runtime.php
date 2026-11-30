@@ -6,7 +6,7 @@ namespace SpacePress\Wp;
 final class Runtime {
 
 	public const SERIES              = \SpacePress\Schema::SERIES;
-	public const VERSION             = '0.3.0';
+	public const VERSION             = '1.0.0';
 	private static ?Plugin $plugin   = null;
 	private static ?string $app_file = null;
 	private static bool $booted      = false;
@@ -382,7 +382,7 @@ final class Runtime {
 		global $wpdb;
 		$schema = new \SpacePress\Schema(
 			array(
-				'version' => 5,
+				'version' => \SpacePress\Schema::VERSION,
 				'runtime' => self::SERIES,
 			)
 		);

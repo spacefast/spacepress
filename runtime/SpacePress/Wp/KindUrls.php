@@ -45,8 +45,10 @@ final class KindUrls {
 			// (`/tr/drives/x/`): the kind's pattern is the item's one URL in every language, and a
 			// translation is told apart by its own slug.
 			add_filter( 'post_type_link', array( $self, 'link' ), 100, 2 );
-			// WordPress's own posts (`wp.posts.extend({}, { url })`): core builds their links with `post_link`.
+			// WordPress's own posts and pages (`extend("posts")`, `extend("pages")`): core builds their links
+			// with `post_link` (a WP_Post) and `page_link` (the page's id).
 			add_filter( 'post_link', array( $self, 'link' ), 100, 2 );
+			add_filter( 'page_link', array( $self, 'link' ), 100, 2 );
 			add_action( 'template_redirect', array( $self, 'oldSlug' ), 0 );
 			add_filter( 'request', array( $self, 'request' ) );
 			add_filter( 'term_link', array( $self, 'termLink' ), 10, 3 );
@@ -465,7 +467,11 @@ final class KindUrls {
 	}
 
 	/** `post_type_link`: the item's URL from its kind's pattern. */
-	public function link( string $link, \WP_Post $post ): string {
+	public function link( string $link, int|\WP_Post $post ): string {
+		$post = get_post( $post );
+		if ( ! $post instanceof \WP_Post ) {
+			return $link;
+		}
 		foreach ( $this->kinds as $name => $kind ) {
 			if ( $kind['type'] !== $post->post_type ) {
 				continue;

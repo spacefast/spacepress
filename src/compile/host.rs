@@ -625,7 +625,8 @@ impl Compiler<'_, '_> {
                         "pass a string (or use `Response.json(data, init?)` for JSON)",
                     );
                 }
-                format!("({} ?? '')", v.wrapped())
+                // `null` and `undefined` are both an empty body.
+                format!("\\SpacePress\\FetchResponse::body({})", v.php)
             }
         };
         let init_php = self.response_init(args.get(1), span)?;

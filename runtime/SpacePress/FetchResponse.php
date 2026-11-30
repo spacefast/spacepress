@@ -59,6 +59,11 @@ final class FetchResponse implements \JsonSerializable, \Stringable {
 		return $response;
 	}
 
+	/** `new Response(body)`'s body: a string as given, `null` or `undefined` as an empty one. */
+	public static function body( mixed $body ): string {
+		return null === $body || JsUndefined::Value === $body ? '' : (string) $body;
+	}
+
 	/** Construct a Response from authored route code. */
 	public static function from( string $body = '', mixed $init = null ): self {
 		$options     = is_array( $init ) ? $init : ( $init instanceof JsObject ? $init->p : array() );

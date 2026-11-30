@@ -65,7 +65,7 @@ final class WpMedia implements Media {
 	public function __construct( private readonly Connection $db, Dialect $dialect ) {
 		$this->schema = new Schema(
 			array(
-				'version'     => 5,
+				'version'     => \SpacePress\Schema::VERSION,
 				'runtime'     => Schema::SERIES,
 				'collections' => array(
 					self::TABLE => array(

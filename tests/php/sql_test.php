@@ -76,7 +76,7 @@ $columns = array(
 );
 $schema  = new Schema(
 	array(
-		'version'     => 5,
+		'version'     => \SpacePress\Schema::VERSION,
 		'runtime'     => \SpacePress\Schema::SERIES,
 		'collections' => array(
 			'notes' => array(
@@ -379,7 +379,7 @@ $reject( 'has on a scalar', array( 'where' => array( 'note' => array( 'has' => '
 // uncorrelated and carries the viewer's read guards, so a hidden translation never hides a fallback.
 $loc_schema = new Schema(
 	array(
-		'version'     => 5,
+		'version'     => \SpacePress\Schema::VERSION,
 		'runtime'     => \SpacePress\Schema::SERIES,
 		'locales'     => array(
 			'default' => 'en',

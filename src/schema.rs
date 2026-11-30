@@ -419,8 +419,9 @@ impl Access {
     }
 }
 
-/// Operations a collection's access config covers, in schema.php order.
-pub const ACCESS_OPS: [&str; 6] = ["read", "create", "update", "delete", "restore", "purge"];
+/// Operations a collection's access config covers, in schema.php order. `readDrafts` decides who
+/// also reads unpublished rows; the runtime defaults it to `"editor"`.
+pub const ACCESS_OPS: [&str; 7] = ["read", "readDrafts", "create", "update", "delete", "restore", "purge"];
 
 /// Retention policy for revisions (`keepLast` and/or `maxAge`). `None` = `"forever"`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

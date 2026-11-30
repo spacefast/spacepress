@@ -16,7 +16,7 @@ $other = new \SpacePress\Wp\Migrator(
 	$dir,
 	new \SpacePress\Schema(
 		array(
-			'version' => 5,
+			'version' => \SpacePress\Schema::VERSION,
 			'runtime' => \SpacePress\Wp\Runtime::SERIES,
 			'name'    => 'other',
 		)

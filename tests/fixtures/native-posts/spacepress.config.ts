@@ -4,5 +4,5 @@ import { defineConfig } from "spacepress";
 
 export default defineConfig({
   name: "nativeposts",
-  permalinks: { posts: "/blog/:slug", notes: "/notes/:slug" },
+  permalinks: { posts: "/blog/:slug", notes: "/notes/:slug", pages: "/handbook/:path" },
 });

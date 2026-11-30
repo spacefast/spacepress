@@ -127,7 +127,7 @@ final class WpPostStore implements Store {
 	public function readGuards( string $collection, \SpacePress\Viewer $viewer, bool $forSelect = false ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		if ( $this->sqlVisibility ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			$spec   = $this->schema->collection( $collection );
-			$native = ( $spec['native'] ?? false ) ? NativePosts::readGuard( $this->db, $viewer ) : null;
+			$native = ( $spec['native'] ?? false ) ? NativePosts::readGuard( $this->db, $viewer, (string) $spec['wp']['postType'] ) : null;
 			$guard  = $this->password_guard( $collection, $viewer, $spec, $this->sqlScope[ $collection ] ?? false ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 
 			return null === $native ? array( $guard ) : array( $native, $guard );
@@ -144,7 +144,7 @@ final class WpPostStore implements Store {
 		// WordPress's own posts: an unpublished post is read only by whom core lets read it (its author,
 		// editors), whatever the app's rule says; the rule can only narrow that.
 		if ( $spec['native'] ?? false ) {
-			$native = NativePosts::readGuard( $this->db, $viewer );
+			$native = NativePosts::readGuard( $this->db, $viewer, (string) $spec['wp']['postType'] );
 			if ( null !== $native ) {
 				return $this->visibility[ $key ] = array( $native, ...$this->password_guards( $collection, $viewer, $spec, $forSelect ) ); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Keep the assignment and its test together. Preserve the existing PHP variable name.
 			}

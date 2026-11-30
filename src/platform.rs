@@ -6,7 +6,10 @@ pub const MYSQL: &str = "8.0";
 pub const MARIADB: &str = "10.11";
 /// The SQLite Database Integration plugin: WordPress on SQLite (Playground, sites without a MySQL server).
 pub const SQLITE: &str = "3.1.2";
-pub const SERIES: &str = "0.3";
+/// The runtime/app series: a runtime runs only bundles of its own series (`SpacePress\Schema::SERIES`).
+pub const SERIES: &str = "1.0";
+/// The compiled calling convention of `schema.php` and `functions.php` (`SpacePress\Schema::VERSION`).
+pub const SCHEMA_VERSION: u32 = 6;
 
 /// Exact platform floors; user pins may override them only without lowering a floor.
 pub fn plugins(localized: bool) -> Vec<crate::wp_plugins::Plugin> {

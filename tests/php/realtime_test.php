@@ -247,7 +247,7 @@ $status = array(
 );
 $notes  = new \SpacePress\Schema(
 	array(
-		'version'     => 5,
+		'version'     => \SpacePress\Schema::VERSION,
 		'runtime'     => \SpacePress\Schema::SERIES,
 		'collections' => array(
 			'notes' => array(

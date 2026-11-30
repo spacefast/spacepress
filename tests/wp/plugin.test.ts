@@ -58,7 +58,7 @@ test("activation registers the post types, field groups and options page, and cr
     $plugin = \\SpacePress\\Wp\\Runtime::plugin();
     $description = $plugin->schema->describe();
     echo wp_json_encode([
-      get_option('sp_runtime_tables') === \\SpacePress\\Wp\\Runtime::tablesVersion() ? '0.3' : get_option('sp_runtime_tables'),
+      get_option('sp_runtime_tables') === \\SpacePress\\Wp\\Runtime::tablesVersion() ? '1.0' : get_option('sp_runtime_tables'),
       $description['runtime']['series'],
       $description['runtime']['identity'],
       $description['runtime']['wp']['actionScheduler'],
@@ -69,16 +69,16 @@ test("activation registers the post types, field groups and options page, and cr
       \\SpacePress\\Wp\\Runtime::plugin() === $plugin,
     ]);
   `));
-  assert.deepEqual(registry, ["0.3", "0.3", true, "4.2.0", "0.7.1", [], [], null, true]);
+  assert.deepEqual(registry, ["1.0", "1.0", true, "4.2.0", "0.7.1", [], [], null, true]);
   const incompatible: unknown = JSON.parse(wp("eval", `
     $dir = sys_get_temp_dir() . '/spacepress-series-' . bin2hex(random_bytes(6));
     mkdir($dir . '/sp/app', 0777, true);
     $file = $dir . '/sp/app/schema.php';
     try {
-      file_put_contents($file, '<?php return ' . var_export(['version'=>5, 'runtime'=>'0.1'], true) . ';');
+      file_put_contents($file, '<?php return ' . var_export(['version'=>\\SpacePress\\Schema::VERSION, 'runtime'=>'0.1'], true) . ';');
       $result = \\SpacePress\\Wp\\Runtime::app($dir, $dir . '/app.php');
       ob_start(); do_action('admin_notices'); $notice = ob_get_clean();
-      echo wp_json_encode([$result, \\SpacePress\\Wp\\Runtime::plugin(), str_contains($notice, 'built for runtime 0.1'), str_contains($notice, 'spacepress 0.3.x')]);
+      echo wp_json_encode([$result, \\SpacePress\\Wp\\Runtime::plugin(), str_contains($notice, 'built for runtime 0.1'), str_contains($notice, 'spacepress 1.0.x')]);
     } finally {
       unlink($file); rmdir($dir . '/sp/app'); rmdir($dir . '/sp'); rmdir($dir);
     }

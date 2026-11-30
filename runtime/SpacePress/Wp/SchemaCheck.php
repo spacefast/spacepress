@@ -174,7 +174,7 @@ final class SchemaCheck {
 		return $refusal + array(
 			'code'    => 'drop_has_rows',
 			'message' => "Dropping $what would delete $holds.",
-			'fix'     => "Keep $name in the schema. For a renamed table export, preserve its SQL name with storageName. For a renamed field, preserve its SQL column with .column(). To confirm removal, deploy with --drop=$name=$rows.",
+			'fix'     => "Keep $name in the schema. For a renamed table export, set storageName to the stored table name without the WordPress and sp_ prefixes. For a renamed field, preserve its SQL column with .column(). To confirm removal, deploy with --drop=$name=$rows.",
 		);
 	}
 

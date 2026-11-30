@@ -388,7 +388,16 @@ mod tests {
                 "price": { "type": "number" },
                 "features": { "type": "array", "items": { "type": "string" } },
                 "featured": { "type": "boolean" },
-            } } })
+            }, "required": ["name", "price"] } })
+        );
+        // An object with nothing required has no `required` in its schema.
+        assert!(b.attributes["image"].get("required").is_some());
+        let optional = obj(&[("settings", obj(&[("dense", Ty::Bool, true)]), true)]);
+        let o = block("acme", "sp/components/x.tsx#X", &optional, span()).unwrap();
+        assert!(
+            o.attributes["settings"].get("required").is_none(),
+            "{}",
+            o.attributes["settings"]
         );
         let tiers = &b.fields["tiers"];
         assert_eq!(tiers["kind"], "list");

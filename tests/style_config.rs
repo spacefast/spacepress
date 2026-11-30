@@ -305,3 +305,55 @@ fn source_overrides_build_a_project_without_copying_it() {
     );
     assert!(!root.join("sp").exists(), "nothing was written to disk");
 }
+
+/// A project reached through a symlinked folder builds with an overlaid config and modules on disk.
+#[cfg(unix)]
+#[test]
+fn source_overrides_resolve_through_a_symlinked_checkout() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real");
+    std::fs::create_dir_all(real.join("sp")).unwrap();
+    std::fs::write(
+        real.join("sp/schema.ts"),
+        "import { collection, f } from \"spacepress\";\nexport const notes = collection({ title: f.text() });\n",
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(&real, dir.path().join("link")).unwrap();
+    let root = dir.path().join("link");
+    let program = spacepress::loader::load_with_overrides(
+        &root.join("spacepress.config.ts"),
+        [(
+            "spacepress.config.ts".to_string(),
+            "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"linked\" });\n"
+                .to_string(),
+        )],
+    )
+    .unwrap_or_else(|d| panic!("{d:?}"));
+    let built = spacepress::pipeline::build(&root, &program, || Ok(spacepress::pipeline::Previous::none()), |_| None)
+        .unwrap_or_else(|d| panic!("{}", d.message));
+    assert_eq!(built.schema.name, "linked");
+    assert!(
+        built.schema.collections.values().any(|c| c.key == "notes"),
+        "the on-disk module loaded"
+    );
+}
+
+/// `meta` images are read only from inside the project, once symlinks are resolved.
+#[cfg(unix)]
+#[test]
+fn a_meta_image_through_a_symlinked_folder_is_not_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let outside = dir.path().join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("x.png"), b"\x89PNG\r\n\x1a\nsecret").unwrap();
+    let project = dir.path().join("p");
+    std::fs::create_dir_all(&project).unwrap();
+    std::os::unix::fs::symlink(&outside, project.join("assets")).unwrap();
+    let out = build(
+        &project,
+        "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"p\", meta: { logo: \"./assets/x.png\" } });\n",
+    );
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("meta.logo `./assets/x.png` doesn't exist"), "{stderr}");
+}

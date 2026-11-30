@@ -63,6 +63,20 @@ fn color(value: &str, fallback: &str) -> String {
     }
 }
 
+/// The formats the bundled renderer decodes: PNG and SVG. A logo in another format (JPEG, WebP, GIF,
+/// AVIF, ICO) is left off the card rather than failing the build.
+const DRAWABLE: &[&str] = &[".png", ".svg"];
+
+/// The site's logo as the cards can draw it: an asset in a format the renderer decodes.
+fn drawable_logo(meta: &Meta) -> Option<(&str, &[u8])> {
+    match &meta.logo {
+        Some(Image::Asset { file, bytes }) if DRAWABLE.iter().any(|ext| file.to_ascii_lowercase().ends_with(ext)) => {
+            Some((file.as_str(), bytes.as_slice()))
+        }
+        _ => None,
+    }
+}
+
 /// The default card for a site: its title (and description) on the style's background, with its
 /// logo when the logo is an image file in the build. A 1200×630 PNG.
 pub fn render_default_og_card(meta: &Meta, style: &Style) -> Result<Vec<u8>> {
@@ -78,10 +92,8 @@ pub fn render_default_og_card(meta: &Meta, style: &Style) -> Result<Vec<u8>> {
     let title = meta.title.clone().unwrap_or_default();
     let mut children = Vec::new();
     let mut images = Vec::new();
-    if let Some(Image::Asset { file, bytes }) = &meta.logo
-        && !file.ends_with(".ico")
-    {
-        images.push(("logo".to_string(), bytes.clone()));
+    if let Some((_, bytes)) = drawable_logo(meta) {
+        images.push(("logo".to_string(), bytes.to_vec()));
         children.push(Node::image("logo").with_style(css(
             "height: 96px; width: auto; align-self: flex-start; margin-bottom: 48px;",
         )?));
@@ -378,19 +390,21 @@ impl Scope<'_> {
     }
 
     fn lookup(&self, path: &[String]) -> Result<serde_json::Value> {
-        let image = |image: &Option<Image>| match image {
-            Some(Image::Url(url)) => url.clone().into(),
-            Some(Image::Public(path)) => path.clone().into(),
-            Some(Image::Asset { file, .. }) => format!("asset:{file}").into(),
-            None => serde_json::Value::Null,
-        };
         let root = path.first().map(String::as_str);
         let rest: Vec<&str> = path.iter().skip(1).map(String::as_str).collect();
         if root.is_some() && root == self.meta_name.as_deref() {
             return Ok(match rest.as_slice() {
                 ["title"] => self.meta.title.clone().into(),
                 ["description"] => self.meta.description.clone().into(),
-                ["logo"] => image(&self.meta.logo),
+                ["logo"] => match (&self.meta.logo, drawable_logo(self.meta)) {
+                    (_, Some((file, _))) => format!("asset:{file}").into(),
+                    (None, None) => serde_json::Value::Null,
+                    (Some(_), None) => {
+                        return Err(
+                            "opengraph-image.tsx: the card can draw meta.logo only when it is a PNG or SVG file in the project, not a URL, a file in public/, or another format".into(),
+                        );
+                    }
+                },
                 _ => {
                     return Err(format!(
                         "opengraph-image.tsx: meta has `title`, `description`, `logo`, not `{}`",
@@ -458,10 +472,9 @@ pub fn card(meta: &Meta, style: &Style, dir: &str, read: impl Fn(&str) -> Option
         let rel = candidate.replace("{dir}", dir);
         if let Some(source) = read(&rel) {
             let tree = opengraph_tree(&source, meta, style).map_err(|e| e.replacen("opengraph-image.tsx", &rel, 1))?;
-            let images = match &meta.logo {
-                Some(Image::Asset { file, bytes }) => vec![(format!("asset:{file}"), bytes.clone())],
-                _ => Vec::new(),
-            };
+            let images = drawable_logo(meta)
+                .map(|(file, bytes)| vec![(format!("asset:{file}"), bytes.to_vec())])
+                .unwrap_or_default();
             return render_og_node_tree(&tree, WIDTH, HEIGHT, images).map(Some);
         }
     }
@@ -634,6 +647,55 @@ mod tests {
             ..meta
         };
         assert!(card(&imaged, &style, "sp", |_| None).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_logo_the_renderer_cannot_decode_is_left_off_the_card() {
+        let (meta, style) = kitchen();
+        for file in [
+            "meta-logo-0.jpg",
+            "meta-logo-0.webp",
+            "meta-logo-0.gif",
+            "meta-logo-0.avif",
+            "meta-logo-0.ico",
+        ] {
+            let logo = Meta {
+                logo: Some(Image::Asset {
+                    file: file.into(),
+                    bytes: b"not decodable here".to_vec(),
+                }),
+                ..meta.clone()
+            };
+            assert_eq!(
+                size(&render_default_og_card(&logo, &style).unwrap()),
+                (WIDTH, HEIGHT),
+                "{file}"
+            );
+            // An opengraph-image.tsx that doesn't draw the logo still renders.
+            let png = card(&logo, &style, "sp", |p| {
+                (p == "opengraph-image.tsx").then(|| "export default (m) => <div>{m.title}</div>;".into())
+            });
+            assert!(png.unwrap().is_some(), "{file}");
+        }
+        // Drawing a logo the card can't decode, or one that isn't a project file, names why.
+        for logo in [
+            Image::Asset {
+                file: "meta-logo-0.jpg".into(),
+                bytes: Vec::new(),
+            },
+            Image::Url("https://cdn.example.com/logo.svg".into()),
+            Image::Public("/logo.svg".into()),
+        ] {
+            let meta = Meta {
+                logo: Some(logo),
+                ..meta.clone()
+            };
+            let error = opengraph_tree("export default (m) => <img src={m.logo} />;", &meta, &style).unwrap_err();
+            assert!(
+                error.contains("only when it is a PNG or SVG file in the project"),
+                "{error}"
+            );
+        }
     }
 
     #[test]

@@ -169,8 +169,12 @@ impl Config {
 }
 
 /// A project-relative path with no `..`, no root, and no empty or `.` segments: `./public/a.svg` is
-/// `public/a.svg`.
+/// `public/a.svg`. A backslash is refused outright: on Unix it is part of a name, so `..\\x` would
+/// pass as one component and then read as `../x`.
 fn project_path(spec: &str) -> Option<String> {
+    if spec.contains('\\') {
+        return None;
+    }
     let path = Path::new(spec);
     let mut out = PathBuf::new();
     for component in path.components() {
@@ -180,7 +184,7 @@ fn project_path(spec: &str) -> Option<String> {
             _ => return None,
         }
     }
-    let out = out.to_str()?.replace('\\', "/");
+    let out = out.to_str()?.to_string();
     (!out.is_empty()).then_some(out)
 }
 
@@ -363,6 +367,8 @@ mod tests {
             (json!({ "title": "a\u{0}b" }), "control character"),
             (json!({ "logo": "../logo.svg" }), "leaves the project"),
             (json!({ "logo": "/etc/logo.svg" }), "leaves the project"),
+            (json!({ "logo": "..\\..\\home\\u\\photo.png" }), "leaves the project"),
+            (json!({ "logo": "img\\logo.svg" }), "leaves the project"),
             (json!({ "logo": "javascript:alert(1)" }), "uses `javascript:`"),
             (json!({ "logo": "data:image/svg+xml,<svg/>" }), "uses `data:`"),
             (json!({ "logo": "http://example.com/logo.svg" }), "uses `http:`"),

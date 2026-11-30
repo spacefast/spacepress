@@ -307,11 +307,27 @@ impl Fs for Overlay {
     fn exists(&self, path: &Path) -> bool {
         self.overlaid(path).is_some() || self.holds_dir(path) || self.inner.exists(path)
     }
+    /// An overlaid file or folder resolves through its nearest ancestor on the inner file system, as
+    /// that system resolves it (a symlinked checkout, macOS's `/var` → `/private/var`), so overlaid and
+    /// on-disk modules agree on the project root.
     fn canonicalize(&self, path: &Path) -> std::io::Result<PathBuf> {
-        if self.overlaid(path).is_some() || self.holds_dir(path) {
-            return Ok(normalize_path(path));
+        if self.overlaid(path).is_none() && !self.holds_dir(path) {
+            return self.inner.canonicalize(path);
         }
-        self.inner.canonicalize(path)
+        let path = normalize_path(path);
+        let mut base = path.as_path();
+        let mut rest = Vec::new();
+        while let Some(parent) = base.parent() {
+            rest.push(base.file_name().unwrap_or_default().to_owned());
+            base = parent;
+            if self.overlaid(base).is_none()
+                && !self.holds_dir(base)
+                && let Ok(real) = self.inner.canonicalize(base)
+            {
+                return Ok(rest.iter().rev().fold(real, |out, part| out.join(part)));
+            }
+        }
+        Ok(path)
     }
 }
 

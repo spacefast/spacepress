@@ -126,7 +126,7 @@ fn build_files(
     if let Some(style) = &schema.style {
         let layer = crate::theme::combine(Some(crate::theme::theme_json(style)), built.theme.clone())
             .expect("a generated layer");
-        let light = crate::theme::palette(&layer);
+        let light = crate::theme::site_palette(style, built.theme.as_ref());
         files.push((
             at(crate::theme::PRESET_SHIPPED),
             (serde_json::to_string_pretty(&layer).expect("JSON") + "\n").into_bytes(),

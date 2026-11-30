@@ -758,10 +758,18 @@ fn read_lock(program: &loader::Program) -> Result<Vec<crate::wordpress::abilitie
 fn resolve_meta(program: &loader::Program, root: &Path, ext: &mut extract::Extracted) -> Result<(), Diag> {
     let (config, span) = ext.meta.take().unwrap_or((crate::meta::Config::default(), Span::NONE));
     let dir = program.layout.rel("");
+    // A file counts only when it is inside the project once every symlink on the way is resolved, so
+    // a symlinked `public/` or `assets/` never ships a file from elsewhere on the machine. The project's
+    // real directory is the loaded config's, which the loader already resolved.
+    let real_root = program.modules[program.entry].path.parent().map(Path::to_path_buf);
     let read = &|rel: &str| -> Option<Vec<u8>> {
         let path = root.join(rel);
-        (program.fs.is_file(&path) && !program.fs.is_symlink(&path))
-            .then(|| program.fs.read(&path).ok())
+        if !program.fs.exists(&path) {
+            return None;
+        }
+        let real = program.fs.canonicalize(&path).ok()?;
+        (program.fs.is_file(&path) && real_root.as_ref().is_some_and(|r| real.starts_with(r)))
+            .then(|| program.fs.read(&real).ok())
             .flatten()
     };
     #[cfg_attr(not(feature = "og"), allow(unused_mut))]
@@ -821,9 +829,10 @@ fn read_theme(program: &loader::Program) -> Result<Option<serde_json::Value>, Di
 impl Built {
     /// The site's light palette: `defineConfig({ style })`'s with `sp/theme.json`'s colors over it.
     pub fn light_palette(&self) -> crate::style::Colors {
-        let generated = self.schema.style.as_ref().map(crate::theme::theme_json);
-        crate::theme::combine(generated, self.theme.clone())
-            .map(|layer| crate::theme::palette(&layer))
+        self.schema
+            .style
+            .as_ref()
+            .map(|style| crate::theme::site_palette(style, self.theme.as_ref()))
             .unwrap_or_default()
     }
 

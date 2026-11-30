@@ -2278,7 +2278,7 @@
       "sha256": "8d3962bf334ac357c284ce28e132cca32f3c414fa6287dd39a7087f4afbc18f5",
       "path": "apps/packages/boot/src/components/app/router.tsx",
       "adaptation": "SpacePress integration or pinned WordPress compatibility; review adapter patch",
-      "adaptedSha256": "99d46d98576a25fd3bc200fbff1e34923b3abb1209c8a6229b695fde8c4b0fd8",
+      "adaptedSha256": "cecd9ed4b661fa37999e69306f7624e319f92abc23ceb7a5e9eb17121df93372",
       "normalizedSha256": "69e10e515f9041fed26c21c5c4d117bb5a2b48d9a6c824645f509a4e21cc9f81",
       "retainedSourcePath": "upstream-metadata/adapter-originals/packages/boot/src/components/app/router.tsx"
     },

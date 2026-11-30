@@ -166,7 +166,7 @@ describe( 'return link', () => {
 		).toBe( 'https://fieldnotes.example/' );
 	} );
 
-	it( 'preserves returnPath in history state across real TanStack Router navigations for both mount and query history', async () => {
+	it( 'preserves returnPath atomically on push/replace for both mount and nested p forms even while a loader is pending', async () => {
 		const { __dangerousOptInToUnstableAPIsOnlyForCoreModules } = jest.requireActual< {
 			__dangerousOptInToUnstableAPIsOnlyForCoreModules: (
 				consent: string,
@@ -194,55 +194,95 @@ describe( 'return link', () => {
 			createRouter: ( opts: Record< string, unknown > ) => {
 				load: () => Promise< void >;
 				navigate: ( opts: { to: string } ) => Promise< void >;
-				subscribe: ( event: string, cb: () => void ) => () => void;
 				state: { location: { pathname: string } };
 			};
-			createBrowserHistory: ( opts?: Record< string, unknown > ) => unknown;
+			createBrowserHistory: ( opts?: Record< string, unknown > ) => {
+				push: ( path: string, state?: unknown, navigateOpts?: unknown ) => void;
+				replace: ( path: string, state?: unknown, navigateOpts?: unknown ) => void;
+			};
 			parseHref: ( href: string, state: unknown ) => unknown;
 		};
 
-		window.history.replaceState(
-			null,
-			'',
-			'/wp-admin/new/posts?return=%2Fposts%2Fhello'
-		);
-		const { returnLink } = loadModules();
-		returnLink.configureReturnPath( {} );
-		expect( returnLink.returnPath() ).toBe( '/posts/hello' );
+		if ( typeof globalThis.Response === 'undefined' ) {
+			( globalThis as unknown as Record< string, unknown > ).Response = class {};
+		}
+		for ( const mode of [ 'mount', 'query' ] as const ) {
+			window.history.replaceState(
+				null,
+				'',
+				mode === 'mount'
+					? '/wp-admin/new/posts?return=%2Fposts%2Fhello'
+					: '/wp-admin/admin.php?page=spacepress-admin&p=%2Fposts%3Freturn%3D%252Fposts%252Fhello'
+			);
+			const { returnLink } = loadModules();
+			returnLink.configureReturnPath( {} );
+			expect( returnLink.returnPath() ).toBe( '/posts/hello' );
 
-		const rootRoute = createRootRoute( {} );
-		const postsRoute = createRoute( { getParentRoute: () => rootRoute, path: '/posts' } );
-		const mediaRoute = createRoute( { getParentRoute: () => rootRoute, path: '/media' } );
-		const routeTree = rootRoute.addChildren( [ postsRoute, mediaRoute ] );
-		const history = createBrowserHistory( {
-			parseLocation: () =>
-				parseHref(
-					returnLink.withoutReturnQuery(
-						`${ window.location.pathname }${ window.location.search }${ window.location.hash }`
-					),
-					window.history.state
-				),
-		} );
-		const router = createRouter( {
-			history,
-			routeTree,
-			basepath: '/wp-admin/new',
-		} );
-		router.subscribe( 'onResolved', () => {
-			returnLink.stampReturnPathInHistory();
-		} );
-		await router.load();
-		await router.navigate( { to: '/media' } );
+			let releaseLoader!: () => void;
+			const loaderStarted = new Promise< void >( ( resolveStarted ) => {
+				const rootRoute = createRootRoute( {} );
+				const postsRoute = createRoute( { getParentRoute: () => rootRoute, path: '/posts' } );
+				const mediaRoute = createRoute( {
+					getParentRoute: () => rootRoute,
+					path: '/media',
+					loader: () =>
+						new Promise< void >( ( resolve ) => {
+							releaseLoader = resolve;
+							resolveStarted();
+						} ),
+				} );
+				const routeTree = rootRoute.addChildren( [ postsRoute, mediaRoute ] );
+				const mountPath = '/wp-admin/new';
+				const history =
+					mode === 'mount'
+						? createBrowserHistory( {
+								parseLocation: () =>
+									parseHref(
+										returnLink.withoutReturnQuery(
+											`${ window.location.pathname }${ window.location.search }${ window.location.hash }`
+										),
+										window.history.state
+									),
+						  } )
+						: createBrowserHistory( {
+								parseLocation: () => {
+									const url = new URL( window.location.href );
+									const p = returnLink.withoutReturnQuery(
+										url.searchParams.get( 'p' ) || '/'
+									);
+									const prefixed = p.startsWith( mountPath ) ? p : `${ mountPath }${ p }`;
+									return parseHref( `${ prefixed }${ url.hash }`, window.history.state );
+								},
+								createHref: ( href: string ) => {
+									const p = href.startsWith( mountPath ) ? href.slice( mountPath.length ) : href;
+									const params = new URLSearchParams( window.location.search );
+									params.set( 'p', p || '/' );
+									return `${ window.location.pathname }?${ params }`;
+								},
+						  } );
+				const origPush = history.push.bind( history );
+				const origReplace = history.replace.bind( history );
+				history.push = ( p, state, opts ) => origPush( p, returnLink.withReturnPathState( state ), opts );
+				history.replace = ( p, state, opts ) => origReplace( p, returnLink.withReturnPathState( state ), opts );
 
-		expect( window.location.pathname ).toBe( '/wp-admin/new/media' );
-		expect( router.state.location.pathname ).toBe( '/media' );
-		expect(
-			( window.history.state as Record< string, unknown > )?.spAdminReturnPath
-		).toBe( '/posts/hello' );
+				const router = createRouter( { history, routeTree, basepath: mountPath } );
+				void router.load().then( () => {
+					const navPromise = router.navigate( { to: '/media' } );
+					void navPromise;
+				} );
+			} );
 
-		// Reloading on /wp-admin/new/media restores returnPath from history.state.
-		const reloaded = loadModules();
-		reloaded.returnLink.configureReturnPath( {} );
-		expect( reloaded.returnLink.returnPath() ).toBe( '/posts/hello' );
+			await loaderStarted;
+			// Even while /media's loader is still pending, history.state ALREADY carries spAdminReturnPath!
+			if ( mode === 'mount' ) {
+				expect( window.location.pathname ).toBe( '/wp-admin/new/media' );
+			} else {
+				expect( new URLSearchParams( window.location.search ).get( 'p' ) ).toBe( '/media' );
+			}
+			const reloadedPending = loadModules();
+			reloadedPending.returnLink.configureReturnPath( {} );
+			expect( reloadedPending.returnLink.returnPath() ).toBe( '/posts/hello' );
+			releaseLoader();
+		}
 	} );
 } );

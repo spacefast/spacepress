@@ -133,6 +133,21 @@ function readHistoryReturnPath(): string | null {
 	);
 }
 
+/** Returns a history state object carrying the active return path (if any). */
+export function withReturnPathState(
+	state: unknown,
+	path: string | null = currentReturnPath
+): unknown {
+	if ( ! path || isEmbedded() ) {
+		return state;
+	}
+	const existing =
+		state && typeof state === 'object'
+			? ( state as Record< string, unknown > )
+			: {};
+	return { ...existing, [ HISTORY_STATE_KEY ]: path };
+}
+
 /** Stamps the active return path into the current browser history entry. */
 export function stampReturnPathInHistory(
 	path: string | null = currentReturnPath

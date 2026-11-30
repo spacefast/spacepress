@@ -35,7 +35,7 @@ import {
 } from '../../embed';
 import {
 	returnPath,
-	stampReturnPathInHistory,
+	withReturnPathState,
 	withoutReturnQuery,
 } from '../../return-link';
 
@@ -382,14 +382,32 @@ function createMountHistory() {
 	} );
 }
 
+// Attach the active return path to every pushed/replaced history entry
+// atomically so reloading even while a route loader is still pending keeps it.
+function withReturnHistory(
+	history: ReturnType< typeof createBrowserHistory >
+) {
+	if ( isEmbedded() || ! returnPath() ) {
+		return history;
+	}
+	const push = history.push.bind( history );
+	const replace = history.replace.bind( history );
+	history.push = ( path: string, state?: unknown, navigateOpts?: unknown ) =>
+		push( path, withReturnPathState( state ), navigateOpts );
+	history.replace = ( path: string, state?: unknown, navigateOpts?: unknown ) =>
+		replace( path, withReturnPathState( state ), navigateOpts );
+	return history;
+}
+
 export const getRouter = ( routes: Route[] = [] ) => {
 	const routeTree = createRouteTree( routes );
 	const { mountPath } = siteConfig();
-	const history =
+	const rawHistory =
 		historyKind( window.location.pathname, mountPath ) === 'browser'
 			? createMountHistory()
 			: createPathHistory( mountPath );
-	const router = createRouter( {
+	const history = withReturnHistory( rawHistory );
+	return createRouter( {
 		history,
 		routeTree,
 		defaultPreload: 'intent',
@@ -402,11 +420,5 @@ export const getRouter = ( routes: Route[] = [] ) => {
 					: [],
 		},
 	} );
-	if ( ! isEmbedded() && returnPath() ) {
-		router.subscribe( 'onResolved', () => {
-			stampReturnPathInHistory();
-		} );
-	}
-	return router;
 };
 /* eslint-enable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-return, @typescript-eslint/no-unsafe-member-access */

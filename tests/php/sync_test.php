@@ -1561,6 +1561,29 @@ $writeReceiptSeed(
 problem( 'a remembered seed still refuses a missing reference', $remembered, 422, 'sync_missing_reference', '/fields/peer' );
 eq( 'a failed collection records no receipt for itself', get_option( $receiptOption )['collections'], $before );
 eq( 'and writes nothing', $names( 'seedArticles', $rArticle ), 'Receipt article, renamed' );
+// A second file for a remembered collection is refused when read, never replayed.
+$writeReceiptSeed(
+	'seedArticles',
+	array(
+		array(
+			'uid'    => $rArticle,
+			'fields' => array( 'name' => 'Receipt article, renamed' ),
+		),
+	)
+);
+$remembered();
+$writeReceiptSeed( 'seedNodes', array() );
+$readsBefore = $nodeReads();
+problem( 'two files for one remembered collection are refused', $remembered, 422, 'invalid_input', '/collection' );
+eq( 'after reading them rather than replaying a receipt', $nodeReads(), $readsBefore + 1 );
+unlink( $receiptDir . '/seedNodes.json' );
+// Records imported by hand may differ from the build's seed: the next build compares them all.
+$remembered();
+if ( ! class_exists( 'WP_CLI' ) ) {
+	$wp->wpCli( array( 'help' ) ); // Defines the recording WP_CLI stand-in.
+}
+$cliExit = \SpacePress\Sync\Seed::wpCli( $wp->plugin(), array( 'seed' ), array( 'records' => $receiptDir ) );
+eq( 'an explicit seed import forgets the receipts', array( $cliExit, get_option( $receiptOption ) ), array( 0, false ) );
 // Activating the plugin again forgets the receipts with the refusal.
 \SpacePress\Sync\Seed::retry( $wp->plugin() );
 eq( 'activation forgets the seed receipts', get_option( $receiptOption ), false );

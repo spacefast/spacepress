@@ -391,7 +391,8 @@ if ( ! class_exists( Store::class, false ) ) {
 				}
 			}
 			$seed   = $root . '/app/' . self::$loaded['manifest']['app'] . '/seed';
-			$counts = is_dir( $seed ) ? \SpacePress\Sync\Seed::run( \SpacePress\Wp\Runtime::plugin(), $seed, remember: true ) : null;
+			// Positional, not `remember:`: a build's own older runtime ignores the extra argument.
+			$counts = is_dir( $seed ) ? \SpacePress\Sync\Seed::run( \SpacePress\Wp\Runtime::plugin(), $seed, false, null, true ) : null;
 			$result = array(
 				'migrations' => array_values( $migrations ),
 				'seed'       => $counts,

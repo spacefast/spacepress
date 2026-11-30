@@ -106,7 +106,7 @@ final class Seed {
 		return null;
 	}
 
-	/** Activating the plugin again tries a remembered seed refusal once more, and every collection. */
+	/** Activating the plugin again tries a remembered seed refusal once more; the next seed that runs compares every collection. */
 	public static function retry( Plugin $plugin ): void {
 		delete_option( self::option( $plugin ) . '_refused' );
 		delete_option( self::option( $plugin ) . '_collections' );
@@ -124,6 +124,10 @@ final class Seed {
 				throw new HttpError( 400, 'invalid_command', 'Usage: seed --records=<dir> [--dry-run]' );
 			}
 			$receipt = self::run( $plugin, $flags['records'], isset( $flags['dry-run'] ) );
+			if ( ! isset( $flags['dry-run'] ) ) {
+				// Records imported by hand may differ from the build's seed: its next run compares them all.
+				delete_option( self::option( $plugin ) . '_collections' );
+			}
 			$out     = array( 'data' => $receipt );
 			$skipped = array_sum( array_column( $receipt, 'skipped_existing' ) );
 			if ( $skipped > 0 ) {
@@ -291,9 +295,10 @@ final class Seed {
 	private static function digests( Plugin $plugin, array $files, array $hashes ): array {
 		$bytes = array();
 		foreach ( $files as $file ) {
+			// Two files for one collection (`notes.json`, `notes.php`) are refused when read, never replayed.
 			$name           = pathinfo( $file, PATHINFO_FILENAME );
 			$hash           = $hashes[ basename( $file ) ] ?? false;
-			$bytes[ $name ] = false === $hash ? null : basename( $file ) . ':' . $hash;
+			$bytes[ $name ] = false === $hash || array_key_exists( $name, $bytes ) ? null : basename( $file ) . ':' . $hash;
 		}
 		$runtime = defined( 'SP_RUNTIME_HASH' ) ? (string) SP_RUNTIME_HASH : \SpacePress\Wp\Runtime::VERSION;
 		$digests = array();

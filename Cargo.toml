@@ -22,19 +22,19 @@ image = { version = "=0.25.10", default-features = false, features = ["jpeg", "p
 imagesize = "0.15.0"
 indexmap = "2.14.2"
 oxc-css-parser = "0.0.22"
-oxc_allocator = "=0.158.0"
-oxc_ast = "=0.158.0"
-oxc_ast_visit = "=0.158.0"
-oxc_parser = "=0.158.0"
-oxc_span = "=0.158.0"
-oxc_syntax = "=0.158.0"
-oxc_codegen = "=0.158.0"
-oxc_isolated_declarations = { version = "=0.158.0", optional = true }
-oxc_semantic = "=0.158.0"
-oxc_transformer = "=0.158.0"
+oxc_allocator = "=0.160.0"
+oxc_ast = "=0.160.0"
+oxc_ast_visit = "=0.160.0"
+oxc_parser = "=0.160.0"
+oxc_span = "=0.160.0"
+oxc_syntax = "=0.160.0"
+oxc_codegen = "=0.160.0"
+oxc_isolated_declarations = { version = "=0.160.0", optional = true }
+oxc_semantic = "=0.160.0"
+oxc_transformer = "=0.160.0"
 # Minifies the client modules the app plugin ships (src/minify.rs). Pinned with the other oxc crates.
-oxc_minifier = "=0.158.0"
-pulldown-cmark = { version = "0.13.4", default-features = false }
+oxc_minifier = "=0.160.0"
+pulldown-cmark = { version = "0.13.6", default-features = false }
 regex = "1.13.1"
 ryu-js = "1.0.3"
 serde = { version = "1.0.229", features = ["derive"] }

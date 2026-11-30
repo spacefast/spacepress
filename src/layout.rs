@@ -115,7 +115,7 @@ impl Layout {
             };
             let is_dir = match &prop.key {
                 PropertyKey::StaticIdentifier(id) => id.name == "dir",
-                PropertyKey::StringLiteral(s) => s.value == "dir",
+                PropertyKey::StaticStringLiteral(s) | PropertyKey::StringLiteral(s) => s.value == "dir",
                 _ => false,
             };
             if !is_dir {

@@ -38,7 +38,6 @@ impl Compiler<'_, '_> {
             props.insert("registerUrl".to_string(), (Ty::union([Ty::Str, Ty::Null]), false));
         }
         props.insert("user".to_string(), (types::user().nullable(), false));
-        props.insert("db".to_string(), (Ty::Db(types::DbCap::ReadOnly), false));
         Ty::Obj(props)
     }
 
@@ -86,6 +85,62 @@ impl Compiler<'_, '_> {
             );
         }
         Ok(name)
+    }
+
+    /// `await getNote({ slug })`: a page, layout, `metadata` or server component calling an exported
+    /// `query()`. It runs in place as the visitor, once per request for each input
+    /// (`SpacePress\Seam::callQuery`), and is typed by the query's input and result. None when the
+    /// callee isn't an action.
+    pub(super) fn query_call(&mut self, callee: &Expr, args: &[ArrEl], span: Span) -> Result<Option<Out>> {
+        let ExprKind::Ident(n) = &callee.kind else {
+            return Ok(None);
+        };
+        let name = match self.resolve(n, callee.span)? {
+            Resolved::Value(Value::Action(a), _) => self.action_values.get(&(Rc::as_ptr(&a) as usize)).cloned(),
+            _ => None,
+        };
+        let Some(name) = name else { return Ok(None) };
+        let action = &self.schema.actions[&name];
+        if self.fx().db_mode != DbMode::Frontend {
+            return err_help(
+                callee.span,
+                format!("`{name}` is called from server code"),
+                "call the database directly here (`ctx.db`); pages, layouts and components call queries",
+            )
+            .map(Some);
+        }
+        if !action.query {
+            return err_help(
+                callee.span,
+                format!("`{name}` is a mutation, which a page can't call while it renders"),
+                format!("post a form to it (`<form action={{{name}}}>`), or call it from an island with `useMutation(api.{name})`"),
+            )
+            .map(Some);
+        }
+        let input_ty = action
+            .input_ty
+            .clone()
+            .unwrap_or_else(|| types::action_input(&action.input, &types::json_ty));
+        let input = match args {
+            [] => "null".to_string(),
+            [ArrEl::Item(x)] => {
+                let v = self.expr(x)?;
+                let v = self.finish_value(v, x.span)?;
+                if !assignable(&v.ty, &input_ty) {
+                    return err(
+                        x.span,
+                        format!("`{name}` takes {}, not {}", input_ty.describe(), v.ty.describe()),
+                    );
+                }
+                v.php
+            }
+            _ => return err(span, format!("`{name}` takes one input object")),
+        };
+        let ret = self.action_results.get(&name).cloned().unwrap_or(Ty::Unknown);
+        Ok(Some(Out::atom(
+            format!("\\SpacePress\\Seam::callQuery({}, {input})", php_str(&name)),
+            Ty::Promise(Box::new(ret)),
+        )))
     }
 
     /// `useFormState(subscribe)`: what the last submit of that action's form left for

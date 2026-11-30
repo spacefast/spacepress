@@ -402,7 +402,42 @@ final class Seam {
 	private static array $get_cache = array();
 
 	public static function clear_cache(): void {
-		self::$get_cache = array();
+		self::$get_cache   = array();
+		self::$query_cache = array();
+	}
+
+	/** @var array<string, array{mixed, mixed, mixed}> query() results this request, by Db, query, reader and input */
+	private static array $query_cache = array();
+
+	/**
+	 * `await getNote({ slug })` in a page, layout or `metadata`: the exported query run in place, as the
+	 * visitor the page renders for. Its input is checked as an API call's is, its `access` decides, and
+	 * its reads are the page's (cache tags, `<Live>`). Within one request each query runs once per
+	 * reader and input: `metadata` and the page share the answer.
+	 */
+	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the method name used by compiled PHP.
+	public static function callQuery( string $name, mixed $input ): mixed {
+		$db     = Db::instance();
+		$action = $db->schema()->action( $name );
+		$viewer = self::$viewer ?? self::$visitor ?? new Viewer( null );
+		$raw    = self::toPhp( JsUndefined::Value === $input ? null : $input ) ?? array();
+		$key    = json_encode( array( Db::currentId(), $name, $viewer->user, $raw ) );
+		if ( ! isset( self::$query_cache[ $key ] ) ) {
+			$run = static function () use ( $db, $action, $name, $raw, $viewer ): mixed {
+				$db->current( static fn () => Access::require( $action['access'] ?? Access::DEFAULT_WRITE, $viewer, 'create', null, "run $name" ) );
+				$checked = Schema::validateInput( $action['input'] ?? array(), is_array( $raw ) ? $raw : array(), '', $viewer->user );
+				$fn      = '\\SpacePressApp\\' . $action['handler'];
+				$ctx     = self::ctx( array( 'user' => $viewer->user ) );
+
+				return self::asVisitor( $viewer, static fn (): mixed => $fn( $ctx, self::toJs( $checked, $action['input'] ?? array() ) ) );
+			};
+			$result                    = Render\Reads::during( $run, $reads, $also );
+			self::$query_cache[ $key ] = array( $result, $reads, $also );
+		}
+		[$result, $reads, $also] = self::$query_cache[ $key ];
+		Render\Reads::replay( $reads, $also );
+
+		return $result;
 	}
 
 	/** Fetch a readable row by id, by filter, or by hierarchical path. */

@@ -74,10 +74,52 @@ fn a_folder_with_nothing_to_build_says_what_to_add() {
     assert_eq!(out.status.code(), Some(1));
     let stderr = text(&out.stderr);
     assert!(stderr.starts_with("error[") || stderr.starts_with("error:"), "{stderr}");
-    assert!(stderr.contains("no spacepress.config.ts in"), "{stderr}");
+    assert!(stderr.contains("nothing to build in"), "{stderr}");
+    assert!(stderr.contains("put the app in sp/"), "{stderr}");
     assert!(stderr.contains("Markdown files"), "{stderr}");
     assert!(
         Path::new(dir.path()).read_dir().unwrap().count() == 1,
         "nothing written"
+    );
+}
+
+/// An app in `sp/` with no `spacepress.config.ts` and no `package.json` builds with every default:
+/// it is named after its folder, lives in `sp/`, and no config file is written for it (`.sp/` is the
+/// usual plugin download cache).
+#[test]
+fn an_app_in_sp_builds_with_no_config_and_no_package_json() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("Field Notes");
+    std::fs::create_dir_all(project.join("sp/app")).unwrap();
+    std::fs::write(
+        project.join("sp/schema.ts"),
+        "import { collection, f } from \"spacepress\";\nexport const notes = collection({ title: f.text() });\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("sp/app/page.tsx"),
+        "export default function Home() {\n  return <h1>Hello</h1>;\n}\n",
+    )
+    .unwrap();
+    let out = first().args(["build", "--quiet"]).arg(&project).output().unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let plugin = project.join("sp/dist/wp-content/plugins/spacepress-app-field-notes/sp/app/schema.php");
+    assert!(plugin.is_file(), "named after its folder: {}", plugin.display());
+    let schema = std::fs::read_to_string(&plugin).unwrap();
+    assert!(schema.contains("'name' => 'field-notes',"), "{schema}");
+    assert!(schema.contains("'notes' => ["), "{schema}");
+    let mut top: Vec<String> = std::fs::read_dir(&project)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    top.sort();
+    assert_eq!(top, [".sp", "sp"], "no spacepress.config.ts or package.json written");
+    // A second build has nothing new to migrate.
+    let again = first().arg("build").arg(&project).output().unwrap();
+    assert!(again.status.success(), "{}", text(&again.stderr));
+    assert!(
+        !text(&again.stdout).contains("new migrations"),
+        "{}",
+        text(&again.stdout)
     );
 }

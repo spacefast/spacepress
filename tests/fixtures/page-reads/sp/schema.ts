@@ -1,14 +1,14 @@
 import { collection, f } from "spacepress";
 
-const STAFF = ["author", "editor", "admin"];
-
+// Drafts are for staff: anyone reads published notes, authors and up read drafts too.
 export const notes = collection({
   title: f.text(),
   slug: f.slug({ source: "title" }).optional(),
 }, {
   title: "title",
   access: {
-    read: (ctx) => STAFF.includes(ctx.user?.role ?? "") ? true : { status: "published" },
+    read: "anyone",
+    readDrafts: "author",
     create: "author",
     update: "editor",
     delete: "editor",

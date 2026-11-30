@@ -1,6 +1,7 @@
-import { db } from "spacepress/server";
+import { listNotes } from "../../actions";
 
+// Another input is another run of the query.
 export default async function Kind() {
-  const rows = await db.notes.list({ orderBy: { id: "asc" } });
-  return <ul className="kind-list">{rows.map((n) => <li>{n.title}</li>)}</ul>;
+  const notes = await listNotes({ limit: 10 });
+  return <ul className="kind-list">{notes.titles.map((t) => <li>{t}</li>)}</ul>;
 }

@@ -430,6 +430,9 @@ pub(super) enum DbMode {
     ReadOnly,
     /// Pure: no database access at all (field access rules, email templates).
     None,
+    /// Pages, layouts, `metadata` and server components: no `db`; data comes from calling a
+    /// `query()` (`await getNote({ slug })`). Host effects stay available.
+    Frontend,
 }
 
 impl DbMode {
@@ -442,7 +445,7 @@ impl DbMode {
     }
 
     pub(super) fn is_restricted(self) -> bool {
-        !matches!(self, Self::Full)
+        !matches!(self, Self::Full | Self::Frontend)
     }
 }
 
@@ -1307,6 +1310,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             let db_mode = match root.slot {
                 Slot::Access { .. } | Slot::AppAccess { .. } => DbMode::ReadOnly,
                 Slot::FieldAccess { .. } | Slot::Email { .. } => DbMode::None,
+                Slot::AppPage { .. } | Slot::AppMetadata { .. } | Slot::Component { .. } => DbMode::Frontend,
                 _ => DbMode::Full,
             };
             self.compile_function(&root.closure, &name, Some(params), Some(&root.slot), db_mode)?;
@@ -5141,6 +5145,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 Ok(Out::atom(php_str(&t), Ty::Collection(t)))
             }
             Value::Builtin(Builtin::Db) => {
+                if self.fx().db_mode == DbMode::Frontend {
+                    return Err(frontend_db(span));
+                }
                 if !self.fx().db_mode.allows_read() {
                     return Err(Diag::new(span, "field access rules can't query the database")
                         .code(crate::diag::Code::AccessQuery)
@@ -7268,6 +7275,15 @@ impl<'a, 'p> Compiler<'a, 'p> {
             }
             return self.class_member(o, prop, prop_span);
         }
+        // Every `db` member compiles to the one `\SpacePress\db()`, so the expression `db` came from
+        // would not run: refuse one that does anything (a call, an assignment) rather than drop it.
+        if matches!(o.ty, Ty::Db(_)) && !plain_receiver(obj) {
+            return err_help(
+                obj.span,
+                "`db` is reached by name here, not computed",
+                "use `ctx.db` (or a `db` you destructured) directly: `await db.notes.count()`",
+            );
+        }
         match &o.ty {
             Ty::Db(cap) if prop == "system" => {
                 return Ok(Out::atom("\\SpacePress\\db()", Ty::Db(cap.as_system())));
@@ -9232,6 +9248,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
         }
         if let Some(name) = self.app_builtin(callee)? {
             return self.app_call(name, args, span);
+        }
+        if let Some(out) = self.query_call(callee, args, span)? {
+            return Ok(out);
         }
         // `once(key, fn)` destructured from job/cron `ctx`: `const { once } = ctx; await once(...)`.
         if let ExprKind::Ident(n) = &callee.kind
@@ -14542,4 +14561,23 @@ export default defineConfig({ name: "documentation-queue" });"#,
         assert!(!body("exits").contains("return \\SpacePress\\JsUndefined::Value;"));
         assert!(body("fallthrough").contains("return \\SpacePress\\JsUndefined::Value;"));
     }
+}
+
+/// A receiver that only names something (`db`, `ctx.db`, `ctx["db"]`), so it has nothing to run.
+fn plain_receiver(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Ident(_) => true,
+        ExprKind::Member { obj, .. } | ExprKind::NonNull(obj) | ExprKind::Chain(obj) | ExprKind::As(obj, _) => {
+            plain_receiver(obj)
+        }
+        ExprKind::Index { obj, index, .. } => plain_receiver(obj) && matches!(index.kind, ExprKind::Str(_)),
+        _ => false,
+    }
+}
+
+/// `db` in a page, layout, `metadata` or component: SP1001, the read belongs in a query.
+fn frontend_db(span: Span) -> Diag {
+    Diag::new(span, "pages, layouts and components don't read `db`")
+        .code(crate::diag::Code::PreOne)
+        .help("move the read into a query in sp/actions.ts (`export const getNote = query({ access: \"anyone\", input: { slug: f.slug() } }, (ctx, { slug }) => ctx.db.notes.get({ slug }))`) and call it here: `const note = await getNote({ slug: params.slug })`")
 }

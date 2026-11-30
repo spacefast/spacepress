@@ -382,9 +382,9 @@ pub(crate) fn cli(args: &[String]) -> ExitCode {
     let project = PathBuf::from(dir);
     let project = project.canonicalize().unwrap_or(project);
     let command = format!("spacepress add {}", module.name);
-    if !project.join("spacepress.config.ts").is_file() {
+    if !crate::markdown_site::is_project(&project) {
         eprintln!(
-            "{command}: no spacepress.config.ts in {}. Run it in a SpacePress project, or pass the project's directory.",
+            "{command}: no SpacePress app in {} (no spacepress.config.ts or sp/). Run it in a SpacePress project, or pass the project's directory.",
             project.display()
         );
         return ExitCode::from(1);

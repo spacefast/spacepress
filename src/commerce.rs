@@ -252,7 +252,7 @@ pub fn kind(value: &CollectionVal, schema: &mut Schema) -> Result<()> {
             value.span,
             "`url` on commerce kinds is gone: routes in `sp/app/` own URLs",
         )
-        .help("create a route like `sp/app/shop/[slug]/page.tsx` that loads the item with `db.<kind>.get({ slug: params.slug })`, or set `permalinks` in `defineConfig()` for headless sites"));
+        .help("create a route like `sp/app/shop/[slug]/page.tsx` with `export const canonical = <kind>;`"));
     }
     object(&o, allowed, kind.builder()).map_err(|e| Diag::new(value.span, e))?;
     let c = schema.collections.get_mut(value.table()).unwrap();

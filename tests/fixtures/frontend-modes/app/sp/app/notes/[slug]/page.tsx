@@ -1,5 +1,8 @@
 import { Content, notFound, type PageProps } from "spacepress/app";
 import { db } from "spacepress/server";
+import { notes } from "../../../schema";
+
+export const canonical = notes;
 
 export const metadata = async ({ params }: PageProps<"notes/[slug]">) => {
   const item = await db.notes.get({ slug: params.slug });

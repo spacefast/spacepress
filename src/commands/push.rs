@@ -46,8 +46,11 @@ fn run(args: &[String]) -> Result<(), String> {
     let project = project
         .canonicalize()
         .map_err(|e| format!("{}: {e}", project.display()))?;
-    if !project.join("spacepress.config.ts").is_file() {
-        return Err(format!("no spacepress.config.ts in {}\n{USAGE}", project.display()));
+    if !crate::markdown_site::is_project(&project) {
+        return Err(format!(
+            "no SpacePress app in {} (no spacepress.config.ts or sp/)\n{USAGE}",
+            project.display()
+        ));
     }
     let site = match site.or_else(|| remote::linked(&project)) {
         Some(site) => remote::normalize(&site)?,

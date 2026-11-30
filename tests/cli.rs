@@ -386,7 +386,7 @@ fn push_and_login_say_what_they_need_before_they_reach_a_site() {
     let out = run(&["push"]);
     assert_eq!(out.status.code(), Some(1));
     assert!(
-        text(&out.stderr).starts_with("no spacepress.config.ts in "),
+        text(&out.stderr).starts_with("no SpacePress app in "),
         "{}",
         text(&out.stderr)
     );
@@ -2444,7 +2444,7 @@ fn add_changes_nothing_when_the_project_or_the_result_does_not_compile() {
     let none = add(&empty, &["db"]);
     assert_eq!(none.status.code(), Some(1));
     assert!(
-        text(&none.stderr).starts_with("spacepress add db: no spacepress.config.ts in "),
+        text(&none.stderr).starts_with("spacepress add db: no SpacePress app in "),
         "{}",
         text(&none.stderr)
     );
@@ -2956,7 +2956,7 @@ fn init_refuses_what_it_cannot_describe_and_leaves_other_projects_without_a_hint
     let none = init(empty.path(), &[]);
     assert_eq!(none.status.code(), Some(1));
     assert!(
-        text(&none.stderr).starts_with("no spacepress.config.ts in "),
+        text(&none.stderr).starts_with("no SpacePress app in "),
         "{}",
         text(&none.stderr)
     );

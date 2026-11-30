@@ -59,22 +59,33 @@ impl Page {
 
 /// Whether `project` is a zero-config Markdown site: no config, no `package.json`, no authored
 /// `sp/` files, and at least one Markdown file. `Ok(None)` when it is not one.
+/// Whether `project` is a SpacePress project: it has a `spacepress.config.ts`, or an app in `sp/`.
+#[cfg(feature = "cli")]
+pub fn is_project(project: &Path) -> bool {
+    project.join(crate::layout::CONFIG).is_file() || authored_app(&crate::loader::Disk, project).unwrap_or(false)
+}
+
+/// Whether `sp/` holds an app someone wrote: anything besides what SpacePress writes there.
+fn authored_app(fs: &dyn Fs, project: &Path) -> Result<bool, Diag> {
+    let sp = project.join(crate::layout::ROOT);
+    if !fs.is_dir(&sp) {
+        return Ok(false);
+    }
+    let entries = fs
+        .read_dir(&sp)
+        .map_err(|e| Diag::new(Span::NONE, format!("can't read {}: {e}", sp.display())))?;
+    Ok(entries.iter().any(|path| {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        !(name.starts_with('.') || matches!(name.as_ref(), "_generated" | "dist" | "theme.json"))
+    }))
+}
+
 pub fn detect(fs: &dyn Fs, project: &Path) -> Result<Option<Site>, Diag> {
     if fs.exists(&project.join(crate::layout::CONFIG)) || fs.exists(&project.join("package.json")) {
         return Ok(None);
     }
-    let sp = project.join(crate::layout::ROOT);
-    if fs.is_dir(&sp) {
-        let entries = fs
-            .read_dir(&sp)
-            .map_err(|e| Diag::new(Span::NONE, format!("can't read {}: {e}", sp.display())))?;
-        let authored = entries.iter().any(|path| {
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            !(name.starts_with('.') || matches!(name.as_ref(), "_generated" | "dist" | "theme.json"))
-        });
-        if authored {
-            return Ok(None);
-        }
+    if authored_app(fs, project)? {
+        return Ok(None);
     }
     let mut files = Vec::new();
     markdown_files(fs, project, project, &mut files)?;
@@ -486,19 +497,30 @@ impl Fs for Overlay {
     }
 }
 
-/// Loads the project at `project`: its `spacepress.config.ts`, or, for a folder of Markdown files
-/// with none, the project SpacePress writes for it. The second value is the generated paths, which
-/// no lint fix may write to.
+/// The config of a project that has none: every default (the app is named after its folder, and
+/// lives in `sp/`).
+const DEFAULT_CONFIG: &str = "// Written by SpacePress for a project with no spacepress.config.ts; nothing on disk.\nimport { defineConfig } from \"spacepress\";\n\nexport default defineConfig({});\n";
+
+/// Loads the project at `project`: its `spacepress.config.ts`; with none, an app in `sp/` with every
+/// default, or for a folder of Markdown files, the project SpacePress writes for it. The second value
+/// is the generated paths, which no lint fix may write to.
 pub fn load(fs: Rc<dyn Fs>, project: &Path) -> Result<(crate::loader::Program, BTreeSet<PathBuf>), Vec<Diag>> {
     let entry = project.join(crate::layout::CONFIG);
     if fs.is_file(&entry) {
         return crate::loader::load_from(fs, &entry).map(|program| (program, BTreeSet::new()));
     }
     let Some(site) = detect(&*fs, project).map_err(|d| vec![d])? else {
-        return Err(vec![
-            Diag::new(Span::NONE, format!("no spacepress.config.ts in {}", project.display()))
-                .help("add spacepress.config.ts, or put Markdown files (`index.md`, `about.md`) in the folder to build them as a site"),
-        ]);
+        if !authored_app(&*fs, project).map_err(|d| vec![d])? {
+            return Err(vec![
+                Diag::new(Span::NONE, format!("nothing to build in {}", project.display()))
+                    .help("put the app in sp/ (`sp/schema.ts`, `sp/app/page.tsx`), or Markdown files (`index.md`, `about.md`) in the folder to build them as a site"),
+            ]);
+        }
+        let overlay = Overlay {
+            inner: fs,
+            files: BTreeMap::from([(entry.clone(), DEFAULT_CONFIG.to_string())]),
+        };
+        return crate::loader::load_from(Rc::new(overlay), &entry).map(|program| (program, BTreeSet::from([entry])));
     };
     let generated = site.files.keys().cloned().collect();
     let overlay = Overlay {

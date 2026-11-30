@@ -73,6 +73,9 @@ pub enum Code {
     /// App code names a WordPress option the runtime guard protects (runtime/SpacePress/Wp/guard.json).
     #[serde(rename = "F4301")]
     ProtectedWordPress,
+    /// Source written for the pre-1.0 API (0.3): each such use, with the 1.0 rewrite.
+    #[serde(rename = "SP1001")]
+    PreOne,
 }
 
 impl Code {

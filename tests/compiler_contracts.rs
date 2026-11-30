@@ -6247,3 +6247,42 @@ fn compiled_code_runs_as_its_caller_with_what_it_was_handed() {
         })
     );
 }
+
+/// The generated `#sp/api` imports in Node with a query in it (a query ref is a function, whose own
+/// `name` is read-only), and its refs carry what `useLive`/`useMutation` read.
+#[test]
+fn generated_api_imports_in_node_with_queries_and_mutations() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("apiref");
+    std::fs::create_dir_all(project.join("sp")).unwrap();
+    std::fs::write(
+        project.join("sp/actions.ts"),
+        r#"import { mutation, query } from "spacepress";
+export const echo = query({ access: "anyone" }, (_ctx, input: { word: string }) => input.word);
+export const save = mutation({ access: "anyone" }, (_ctx, input: { word: string }) => input.word);
+"#,
+    )
+    .unwrap();
+    build_wp(&project);
+    let api = project.join("sp/_generated/api.js");
+    let out = Command::new("node")
+        .args(["--input-type=module", "-e"])
+        .arg(format!(
+            r#"const {{ api }} = await import({});
+console.log(JSON.stringify({{ echo: {{ ...api.echo }}, call: api.echo({{ word: "hi" }}), save: api.save, frozen: Object.isFrozen(api.echo) }}));"#,
+            serde_json::to_string(&format!("file://{}", api.display())).unwrap()
+        ))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let got: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        got,
+        json!({
+            "echo": { "__sp": "action", "name": "echo", "kind": "query", "ability": "apiref/echo" },
+            "call": { "__sp": "actionQuery", "name": "echo", "input": { "word": "hi" } },
+            "save": { "__sp": "action", "name": "save", "kind": "mutation", "ability": "apiref/save" },
+            "frozen": true,
+        })
+    );
+}

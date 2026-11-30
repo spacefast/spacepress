@@ -552,9 +552,9 @@ pub(crate) fn cli(args: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    if !project.join("spacepress.config.ts").is_file() {
+    if !crate::markdown_site::is_project(&project) {
         eprintln!(
-            "no spacepress.config.ts in {}; spacepress init adds the agent files to an existing project (npm create spacepress <dir> creates one)",
+            "no SpacePress app in {} (no spacepress.config.ts or sp/); spacepress init adds the agent files to an existing project (npm create spacepress <dir> creates one)",
             project.display()
         );
         return ExitCode::from(1);

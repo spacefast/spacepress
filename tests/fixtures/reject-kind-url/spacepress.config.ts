@@ -1,3 +1,2 @@
-import { collection, defineConfig, f } from "spacepress";
-export const notes = collection({ title: f.text() });
-export default defineConfig({ name: "kindurl", permalinks: { notes: "/notes/:titel" } });
+import { defineConfig } from "spacepress";
+export default defineConfig({ name: "kindurl" });

@@ -182,8 +182,6 @@ pub fn build(
         })
         .map(|(_, m)| *m)
         .collect();
-    app::materialize_builtins(program, &mut ext);
-    app::apply_permalinks(&mut ext, config_span).map_err(|d| d.phase(diag::Code::Schema))?;
     app::register(program, &mut ev, &mut ext, &block_modules).map_err(|d| d.phase(diag::Code::Schema))?;
     crate::content_page::register(program, &mut ext).map_err(|d| d.phase(diag::Code::Schema))?;
     crate::commerce::pages(&ext.schema, config_span).map_err(|d| d.phase(diag::Code::Schema))?;
@@ -202,7 +200,10 @@ pub fn build(
     compile::apply_inputs(&mut ext.schema, inputs.map_err(|d| d.phase(diag::Code::Compile))?);
     extract::screens(&config, &mut ev, config_span, &mut ext).map_err(|d| d.phase(diag::Code::Schema))?;
     drop(config);
-    let roots = std::mem::take(&mut ext.roots);
+    let mut roots = std::mem::take(&mut ext.roots);
+    // Query handlers first: a page, layout or `metadata` calls them (`await getNote({ slug })`) and
+    // is typed by what they return. The sort is stable, so every other root keeps its order.
+    roots.sort_by_key(|r| !matches!(&r.slot, Slot::ActionHandler { action } if ext.schema.actions[action].query));
     let action_results;
     let component_props;
     let islands;

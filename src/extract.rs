@@ -110,8 +110,6 @@ pub struct Extracted {
     pub plugins: Option<crate::wp_plugins::Config>,
     /// `defineConfig({ use })`: plugin packages, in registration order.
     pub uses: Vec<crate::plugins::Plugin>,
-    /// Source spans for each entry in `defineConfig({ permalinks })`.
-    pub permalink_spans: IndexMap<String, Span>,
     /// `ref()` fields, for their relations once every kind is extracted.
     refs: Vec<RefField>,
 }
@@ -153,7 +151,6 @@ const CONFIG_KEYS: &[&str] = &[
     "runtimeSchema",
     "seed",
     "retention",
-    "permalinks",
 ];
 /// `extend("posts" | "pages", options)`: what may change about WordPress's own posts and pages.
 const POST_OPTIONS: &[&str] = &[
@@ -306,6 +303,10 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
                 d = d.help(
                     "an HTTP route is a file now: sp/app/<path>/route.ts exporting `guard` (or `signature`) and GET, POST, … handlers",
                 );
+            } else if key == "permalinks" {
+                d = d.help(
+                    "a kind's URL is the folder of the page that claims it: put `export const canonical = notes;` in sp/app/notes/[slug]/page.tsx",
+                );
             } else if let Some(s) = suggest(key, CONFIG_KEYS.iter().copied()) {
                 d = d.help(format!("did you mean `{s}`?"));
             }
@@ -324,7 +325,6 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
         refs: Vec::new(),
         plugins: None,
         uses: Vec::new(),
-        permalink_spans: IndexMap::new(),
     };
 
     out.schema.name = match cfg_map.get("name") {
@@ -1083,14 +1083,6 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
     phase2_jobs(&cfg_map, ev, config_span, &mut out)?;
     if let Some(wp_hooks_val) = cfg_map.get("wpHooks") {
         extract_wp_hooks(wp_hooks_val, span_of(ev, config, "wpHooks", config_span), ev, &mut out)?;
-    }
-    if let Some(permalinks_val) = cfg_map.get("permalinks").filter(|v| !matches!(v, Value::Undef)) {
-        extract_permalinks(
-            permalinks_val,
-            span_of(ev, config, "permalinks", config_span),
-            ev,
-            &mut out,
-        )?;
     }
     if let Some(v) = cfg_map.get("use").filter(|v| !matches!(v, Value::Undef)) {
         uses(v, span_of(ev, config, "use", config_span), ev, &mut out)?;
@@ -1935,7 +1927,7 @@ fn taxonomy_kind(
         let (message, help) = match k.as_str() {
             "url" => (
                 "`url` on taxonomy() is gone: routes in `sp/app/` own URLs".to_string(),
-                "create a route like `sp/app/topics/[slug]/page.tsx` that loads the term with `db.<taxonomy>.get({ slug: params.slug })`, or set `permalinks` in `defineConfig()` for headless sites"
+                "create a route like `sp/app/topics/[slug]/page.tsx` with `export const canonical = <taxonomy>;`"
                     .to_string(),
             ),
             "was" => (
@@ -2249,7 +2241,7 @@ fn collection_options(
                         span(k),
                         format!("`url` on {call} is gone: routes in `sp/app/` own URLs"),
                     )
-                    .help("create a route like `sp/app/blog/[slug]/page.tsx` that loads the item with `db.<kind>.get({ slug: params.slug })`, or set `permalinks` in `defineConfig()` for headless sites")
+                    .help("create a route like `sp/app/blog/[slug]/page.tsx` with `export const canonical = <kind>;`")
                 } else {
                     Diag::new(span(k), format!("{call} has no option `{k}`"))
                 };
@@ -2278,7 +2270,7 @@ fn collection_options(
                     span(k),
                     format!("`url` on {}() is gone: routes in `sp/app/` own URLs", c.kind.builder()),
                 )
-                .help("create a route like `sp/app/blog/[slug]/page.tsx` that loads the item with `db.<kind>.get({ slug: params.slug })`, or set `permalinks` in `defineConfig()` for headless sites"));
+                .help("create a route like `sp/app/blog/[slug]/page.tsx` with `export const canonical = <kind>;`"));
             }
             let mut d = Diag::new(span(k), format!("{}() has no option `{k}`", c.kind.builder()));
             if k == "editor" {
@@ -2583,7 +2575,7 @@ fn collection_options(
         }
     }
 
-    // URLs are owned by sp/app/ routes or defineConfig({ permalinks }).
+    // URLs are owned by the sp/app/ page that claims the kind (`export const canonical = <kind>`).
     let url = None;
 
     // access. WordPress's own posts and pages default to what core already allows (authors write,
@@ -4828,49 +4820,6 @@ fn extract_wp_hooks(v: &Value, span: Span, ev: &Evaluator<'_>, out: &mut Extract
         });
     }
     Ok(())
-}
-
-/// `defineConfig({ permalinks: { posts: "/blog/[slug]", docs: "/docs/[...path]" } })`:
-/// optional canonical URLs for headless sites (without `sp/app/` routes).
-fn extract_permalinks(v: &Value, span: Span, ev: &Evaluator<'_>, out: &mut Extracted) -> Result<()> {
-    let entries = object(v, span, "permalinks")?;
-    for (kind, value) in entries {
-        let kspan = ev.key_span(v, &kind).unwrap_or(span);
-        let Value::Str(raw) = value else {
-            return Err(Diag::new(
-                kspan,
-                format!(
-                    "`permalinks.{kind}` must be a URL pattern like \"/blog/[slug]\", not {}",
-                    value.describe()
-                ),
-            ));
-        };
-        let pattern = normalize_permalink(&raw);
-        out.permalink_spans.insert(kind.clone(), kspan);
-        out.schema.permalinks.insert(kind, pattern);
-    }
-    Ok(())
-}
-
-/// Converts Next-style `[slug]` / `[...path]` segments to SpacePress `:slug` / `:path` syntax.
-pub fn normalize_permalink(raw: &str) -> String {
-    if !raw.contains('[') {
-        return raw.to_string();
-    }
-    raw.split('/')
-        .map(|seg| {
-            if let Some(inner) = seg.strip_prefix("[...").and_then(|s| s.strip_suffix(']')) {
-                format!(":{inner}")
-            } else if let Some(inner) = seg.strip_prefix("[[...").and_then(|s| s.strip_suffix("]]")) {
-                format!(":{inner}")
-            } else if let Some(inner) = seg.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-                format!(":{inner}")
-            } else {
-                seg.to_string()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("/")
 }
 
 /// Each registered job; a plugin's are registered as `<plugin>_<name>`.

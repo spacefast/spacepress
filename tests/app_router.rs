@@ -6732,10 +6732,10 @@ fn docs_read_as_published(seen: &serde_json::Value, url: &str, canonical: &str, 
 }
 
 /// Issue #311: every read a `sp/app/` page can make runs as the visitor, on WordPress over
-/// HTTP. A collection whose read rule shows drafts to staff only, read through each path a page
-/// has (tests/php/page_reads.php): a page's and a layout's `db.query`, the `"spacepress/server/db"` kind API,
-/// the Markdown twin, a `route.ts` handler, and the two kinds of read in an action a `"use client"`
-/// component calls. A signed-out visitor never sees the draft; an editor does. An editor's render
+/// HTTP. A collection whose `readDrafts` shows drafts to staff only, read through each path a page
+/// has (tests/php/page_reads.php): a query the layout, the page and `metadata` call (once per
+/// request), the Markdown twin, a `route.ts` handler, and the two kinds of read in an action a
+/// `"use client"` component calls. A signed-out visitor never sees the draft; an editor does. An editor's render
 /// is never shared, so the anonymous page after it is still the anonymous one.
 #[test]
 fn page_reads_run_as_the_visitor() {
@@ -6765,6 +6765,12 @@ fn page_reads_run_as_the_visitor() {
     assert_eq!(
         (&seen["anonymous"]["layout"], &seen["editor"]["layout"]),
         (&serde_json::json!(1), &serde_json::json!(2))
+    );
+    // The layout, the page and `metadata` call `listNotes({ limit: 50 })`: it reads once per request.
+    assert_eq!(
+        (&seen["anonymous"]["home reads"], &seen["editor"]["home reads"]),
+        (&serde_json::json!(1), &serde_json::json!(1)),
+        "{seen}"
     );
     // The twin renders as an anonymous visitor for everyone (rendering.md §5).
     assert_eq!(

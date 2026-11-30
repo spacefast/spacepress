@@ -59,6 +59,11 @@ fn wordpress_secrets_are_refused_on_every_env_path() {
 #[test]
 fn rejects_code_outside_the_subset_with_a_location_and_fix() {
     rejects(
+        "reject-db-computed-receiver",
+        "`db` is reached by name here, not computed",
+        "sp/actions.ts:10:",
+    );
+    rejects(
         "reject-class",
         "abstract, ambient or generic classes",
         "spacepress.config.ts:2:1",
@@ -563,7 +568,7 @@ fn rejects_what_taxonomies_and_terms_do_not_build_yet() {
         (
             "reject-taxonomy-url",
             "`:name` in \"/topics/:name\" isn't a term placeholder",
-            "spacepress.config.ts:2:",
+            "sp/app/topics/[name]/page.tsx:3:",
         ),
         (
             "reject-taxonomy-was",
@@ -3961,17 +3966,17 @@ fn kind_urls_and_the_frontend_mode_reach_the_schema() {
     rejects(
         "reject-kind-url",
         "`:titel` in \"/notes/:titel\" names no field of this kind",
-        "spacepress.config.ts:3:",
+        "sp/app/notes/[titel]/page.tsx:3:",
     );
     rejects(
         "reject-kind-url-overlap",
-        "\"/n/:topic/:id\" can match the same URLs as `notes`'s permalink",
-        "spacepress.config.ts:4:",
+        "\"/n/:topic/:id\" can match the same URLs as `notes`'s canonical page",
+        "sp/app/n/[topic]/[id]/page.tsx:3:",
     );
     rejects(
         "reject-table-url",
         "only collections and taxonomies have canonical URLs",
-        "spacepress.config.ts:3:",
+        "sp/app/notes/[id]/page.tsx:3:",
     );
     rejects(
         "reject-frontend",
@@ -4005,12 +4010,44 @@ fn kind_urls_and_the_frontend_mode_reach_the_schema() {
         );
         serde_json::from_slice(&out.stdout).unwrap()
     };
-    let built = schema(
-        r#"import { collection, defineConfig, f } from "spacepress";
-export const notes = collection({ title: f.text() });
-export const plain = collection({ title: f.text() });
-export { notes }; export { plain }; export default defineConfig({ name: "kindurls", frontend: "https://www.example.com/", permalinks: { notes: "/notes/:year/:slug" } });
-"#,
+    // A headless site: a page that only names the kind (no component) gives it its URL, and the
+    // external frontend renders it (tests/app_router.rs `frontend_modes_on_wordpress` resolves it).
+    let built = {
+        let project = tmp.path().join("headless");
+        std::fs::create_dir_all(project.join("sp/app/notes/[year]/[slug]")).unwrap();
+        std::fs::write(
+            project.join("spacepress.config.ts"),
+            "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"kindurls\", frontend: \"https://www.example.com/\" });\n",
+        )
+        .unwrap();
+        std::fs::write(
+            project.join("sp/schema.ts"),
+            "import { collection, f } from \"spacepress\";\nexport const notes = collection({ title: f.text() });\nexport const plain = collection({ title: f.text() });\n",
+        )
+        .unwrap();
+        std::fs::write(
+            project.join("sp/app/notes/[year]/[slug]/page.tsx"),
+            "import { notes } from \"../../../../schema\";\nexport const canonical = notes;\n",
+        )
+        .unwrap();
+        let out = first().args(["build"]).arg(&project).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        // A canonical-only page compiles silently.
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr),
+            "",
+            "no warning for a canonical-only page"
+        );
+        let out = Command::new("php")
+            .args(["-r", "echo json_encode(require $argv[1]);"])
+            .arg(project.join("sp/dist/wp-content/plugins/spacepress-app-kindurls/sp/app/schema.php"))
+            .output()
+            .unwrap();
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    assert!(
+        built.get("app").is_none(),
+        "a canonical-only page serves nothing: {built}"
     );
     assert_eq!(built["collections"]["notes"]["url"], "/notes/:year/:slug");
     assert!(built["collections"]["plain"].get("url").is_none(), "{built}");
@@ -4911,9 +4948,10 @@ fn a_taxonomy_is_a_kind_in_core_term_tables_with_a_field_and_relations_both_ways
     };
     let before = ledger();
     assert_eq!(before.len(), 1, "{before:?}");
+    std::fs::create_dir_all(tmp.join("sp/app/tags/[slug]")).unwrap();
     std::fs::write(
-        tmp.join("spacepress.config.ts"),
-        "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"taxo\", permalinks: { tags: \"/tags/:slug\" } });\n",
+        tmp.join("sp/app/tags/[slug]/page.tsx"),
+        "import { tags } from \"../../../schema\";\nexport const canonical = tags;\n",
     )
     .unwrap();
     build(
@@ -6911,7 +6949,7 @@ export default async function PostPage({ params, db }: PageProps) {
     // Add `export const canonical = "posts"` to `/blog/[slug]` -> resolves cleanly and binds `/blog/:slug`.
     std::fs::write(
         project.join("sp/app/blog/[slug]/page.tsx"),
-        format!("export const canonical = \"posts\";\n{page_src}"),
+        format!("import {{ posts }} from \"../../../schema\";\nexport const canonical = posts;\n{page_src}"),
     )
     .unwrap();
     let built = first().args(["build", "--quiet"]).arg(project).output().unwrap();

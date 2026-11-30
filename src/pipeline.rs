@@ -723,7 +723,10 @@ fn read_plugin_lock(program: &loader::Program, path: &Path, lock_rel: &str) -> R
         return Ok(None);
     }
     let bad = |e: String| Diag::new(Span::NONE, format!("{lock_rel}: {e}")).code(diag::Code::PluginCapability);
-    let text = program.fs.read_to_string(path).map_err(|e| bad(e.to_string()))?;
+    let text = program
+        .project
+        .read_to_string(&*program.fs, path)
+        .map_err(|e| bad(e.to_string()))?;
     serde_json::from_str(&text).map(Some).map_err(|e| bad(e.to_string()))
 }
 
@@ -739,8 +742,8 @@ fn read_lock(program: &loader::Program) -> Result<Vec<crate::wordpress::abilitie
         return Ok(Vec::new());
     }
     let text = program
-        .fs
-        .read_to_string(path)
+        .project
+        .read_to_string(&*program.fs, path)
         .map_err(|e| Diag::new(Span::NONE, format!("can't read {lock_rel}: {e}")))?;
     crate::wordpress::abilities::parse_lock(&text).map_err(|m| Diag::new(Span::NONE, m).phase(diag::Code::Import))
 }
@@ -756,8 +759,8 @@ fn read_theme(program: &loader::Program) -> Result<Option<serde_json::Value>, Di
         return Ok(None);
     }
     let text = program
-        .fs
-        .read_to_string(&path)
+        .project
+        .read_to_string(&*program.fs, &path)
         .map_err(|e| Diag::new(Span::NONE, format!("can't read {theme_rel}: {e}")).phase(diag::Code::Import))?;
     crate::theme::parse(&text)
         .map(Some)

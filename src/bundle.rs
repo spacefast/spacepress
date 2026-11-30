@@ -128,7 +128,8 @@ pub(crate) fn relative(root: &Path, path: &Path) -> std::io::Result<String> {
 }
 
 struct Recording {
-    root: PathBuf,
+    /// The canonical project: every listing and read stays inside it.
+    project: crate::project_root::ProjectRoot,
     files: RefCell<BTreeSet<String>>,
     canonical: RefCell<BTreeMap<String, String>>,
     fs: Rc<dyn Fs>,
@@ -140,37 +141,56 @@ impl Fs for Recording {
         self.packages
     }
     fn read_dir(&self, path: &Path) -> std::io::Result<Vec<PathBuf>> {
-        self.fs.read_dir(path)
+        self.project.read_dir(&*self.fs, path)
     }
     fn read_to_string(&self, path: &Path) -> std::io::Result<String> {
         let real = self.canonicalize(path)?;
         let text = self.fs.read_to_string(&real)?;
-        self.files.borrow_mut().insert(relative(&self.root, path)?);
-        self.files.borrow_mut().insert(relative(&self.root, &real)?);
+        self.files.borrow_mut().insert(relative(self.project.real(), path)?);
+        self.files.borrow_mut().insert(relative(self.project.real(), &real)?);
         Ok(text)
     }
     fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
         let real = self.canonicalize(path)?;
         let bytes = self.fs.read(&real)?;
-        self.files.borrow_mut().insert(relative(&self.root, path)?);
-        self.files.borrow_mut().insert(relative(&self.root, &real)?);
+        self.files.borrow_mut().insert(relative(self.project.real(), path)?);
+        self.files.borrow_mut().insert(relative(self.project.real(), &real)?);
         Ok(bytes)
     }
     fn canonicalize(&self, path: &Path) -> std::io::Result<PathBuf> {
-        let real = self.fs.canonicalize(path)?;
-        self.canonical
-            .borrow_mut()
-            .insert(relative(&self.root, path)?, relative(&self.root, &real)?);
+        let rel = relative(self.project.real(), path)?;
+        let real = self.project.contain(&*self.fs, path)?;
+        // The project itself is the bundle's root, not an input.
+        if !rel.is_empty() {
+            self.canonical
+                .borrow_mut()
+                .insert(rel, relative(self.project.real(), &real)?);
+        }
         Ok(real)
     }
+    // A path that resolves out of the project is reported as it is on disk, as the loader sees it
+    // natively: a symlinked folder the loader skips stays skipped, and reading or listing one fails.
+    fn is_symlink(&self, path: &Path) -> bool {
+        self.fs.is_symlink(path)
+    }
     fn is_file(&self, path: &Path) -> bool {
-        self.canonicalize(path).is_ok_and(|p| self.fs.is_file(&p))
+        self.probe(path, |fs, p| fs.is_file(p))
     }
     fn is_dir(&self, path: &Path) -> bool {
-        self.canonicalize(path).is_ok_and(|p| self.fs.is_dir(&p))
+        self.probe(path, |fs, p| fs.is_dir(p))
     }
     fn exists(&self, path: &Path) -> bool {
-        self.canonicalize(path).is_ok()
+        self.probe(path, |fs, p| fs.exists(p))
+    }
+}
+
+impl Recording {
+    fn probe(&self, path: &Path, test: impl Fn(&dyn Fs, &Path) -> bool) -> bool {
+        match self.canonicalize(path) {
+            Ok(real) => test(&*self.fs, &real),
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => test(&*self.fs, path),
+            Err(_) => false,
+        }
     }
 }
 
@@ -186,9 +206,10 @@ pub struct Capture {
 
 /// Capture exactly the files read by loading and compiling, through the caller's filesystem.
 pub fn capture(fs: Rc<dyn Fs>, project: &Path, packages: bool) -> Result<Capture, Diag> {
-    let project = fs.canonicalize(project).map_err(io)?;
+    let root = crate::project_root::ProjectRoot::new(&*fs, project).map_err(io)?;
+    let project = root.real().to_path_buf();
     let recording = Rc::new(Recording {
-        root: project.clone(),
+        project: root,
         files: RefCell::new(BTreeSet::new()),
         canonical: RefCell::new(BTreeMap::new()),
         fs: fs.clone(),

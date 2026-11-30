@@ -83,10 +83,21 @@ fn read_previous(project: &Path, layout: &layout::Layout) -> Result<pipeline::Pr
     if project.join(layout.old_ledger()).exists() {
         return Err(pipeline::moved_ledger_for(layout));
     }
-    read_migrations_dir_with_label(&migrations_dir(project, layout), &layout.migrations())
+    let root = crate::project_root::ProjectRoot::new(&loader::Disk, project)
+        .map_err(|e| Diag::new(Span::NONE, format!("can't read the project: {e}")))?;
+    read_migrations_dir_with_label(&root, &migrations_dir(project, layout), &layout.migrations())
 }
 
-pub(crate) fn read_migrations_dir_with_label(dir: &Path, ledger: &str) -> Result<pipeline::Previous, Diag> {
+/// The ledger at `dir`, read inside `root`: a migration folder linked from elsewhere is refused.
+pub(crate) fn read_migrations_dir_with_label(
+    root: &crate::project_root::ProjectRoot,
+    dir: &Path,
+    ledger: &str,
+) -> Result<pipeline::Previous, Diag> {
+    if std::fs::symlink_metadata(dir).is_ok() {
+        root.contain(&loader::Disk, dir)
+            .map_err(|e| Diag::new(Span::NONE, format!("can't read {ledger}/: {e}")))?;
+    }
     let entries_iter = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(pipeline::Previous::none()),
@@ -134,7 +145,8 @@ pub(crate) fn read_migrations_dir_with_label(dir: &Path, ledger: &str) -> Result
             ));
         }
         let ops_path = path.join("ops.json");
-        let text = std::fs::read_to_string(&ops_path)
+        let text = root
+            .read_to_string(&loader::Disk, &ops_path)
             .map_err(|e| Diag::new(Span::NONE, format!("can't read {ledger}/{name}/ops.json: {e}")))?;
         let ops: serde_json::Value = serde_json::from_str(&text)
             .map_err(|e| Diag::new(Span::NONE, format!("{ledger}/{name}/ops.json is not valid JSON: {e}")))?;

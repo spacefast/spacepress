@@ -261,6 +261,9 @@ pub struct Program {
     pub entry: usize,
     /// The source of these modules; later passes that look beside them (sync directories) ask it.
     pub fs: Rc<dyn Fs>,
+    /// [`Program::root`] as the boundary every file the build finds by walking the project, or reads
+    /// beside it, must resolve inside (imports are fenced on their own, see [`fence`]).
+    pub project: crate::project_root::ProjectRoot,
     /// `sp/wp-hooks/` handler files, in registration order (see [`wp_hook_files`]).
     pub wp_hooks: Vec<WpHookFile>,
     /// Every app module under `sp/` (see [`app_files`]), in path order. Each one's exported kinds,
@@ -369,7 +372,10 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, discover_styles: bool) -> std:
     } else {
         HashMap::new()
     };
+    let project = crate::project_root::ProjectRoot::new(&*fs, &root)
+        .unwrap_or_else(|_| crate::project_root::ProjectRoot::resolved(root.clone()));
     let mut program = Program {
+        project,
         root,
         layout,
         frontend_styles,
@@ -404,7 +410,9 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, discover_styles: bool) -> std:
     match app_files(&*fs, &sp_dir) {
         Ok(files) => {
             for path in files {
-                match load_module(&*fs, &path, &mut program, &mut by_path, &mut diagnostics) {
+                match discovered(&program, &*fs, &path)
+                    .and_then(|()| load_module(&*fs, &path, &mut program, &mut by_path, &mut diagnostics))
+                {
                     Ok(module) => program.app_modules.push(module),
                     Err(d) => diagnostics.push(d.phase(diag::Code::Import)),
                 }
@@ -480,7 +488,9 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, discover_styles: bool) -> std:
     match component_files(&*fs, &sp_dir.join(COMPONENTS_DIR)) {
         Ok(files) => {
             for path in files {
-                match load_module(&*fs, &path, &mut program, &mut by_path, &mut diagnostics) {
+                match discovered(&program, &*fs, &path)
+                    .and_then(|()| load_module(&*fs, &path, &mut program, &mut by_path, &mut diagnostics))
+                {
                     Ok(module) => {
                         let relative = path.strip_prefix(&sp_dir).unwrap_or(&path);
                         let relative = relative.to_string_lossy().replace('\\', "/");
@@ -495,7 +505,9 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, discover_styles: bool) -> std:
     match crate::app::discover(&*fs, &sp_dir) {
         Ok(table) => {
             for (relative, path) in crate::app::route_paths(&sp_dir, &table) {
-                match load_module(&*fs, &path, &mut program, &mut by_path, &mut diagnostics) {
+                match discovered(&program, &*fs, &path)
+                    .and_then(|()| load_module(&*fs, &path, &mut program, &mut by_path, &mut diagnostics))
+                {
                     Ok(module) => program.app_files.push((relative, module)),
                     Err(d) => diagnostics.push(d.phase(diag::Code::Import)),
                 }
@@ -519,6 +531,7 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, discover_styles: bool) -> std:
                     .canonicalize(&path)
                     .map_err(|e| Diag::new(Span::NONE, format!("{}: {e}", path.display())))
                     .and_then(|path| {
+                        discovered(&program, &*fs, &path)?;
                         if !email_module(&program.root, &path) {
                             return Err(Diag::new(Span::NONE, format!("{relative} must resolve inside emails/")));
                         }
@@ -760,6 +773,16 @@ pub fn wp_hook_files(fs: &dyn Fs, dir: &Path) -> Result<Vec<(String, usize, Path
         }
     }
     Ok(out)
+}
+
+/// A module the loader found by walking the project (not through an import) must resolve inside it:
+/// a symlinked folder or file that leads out of the project is refused by name.
+fn discovered(program: &Program, fs: &dyn Fs, path: &Path) -> Result<()> {
+    program
+        .project
+        .contain(fs, path)
+        .map(drop)
+        .map_err(|e| Diag::new(Span::NONE, e.to_string()).code(diag::Code::Import))
 }
 
 fn load_module(

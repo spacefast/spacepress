@@ -119,9 +119,10 @@ pub fn public_files(project: &Path) -> std::io::Result<Vec<(String, Vec<u8>)>> {
     let Some(site) = detect(&crate::loader::Disk, project).map_err(|d| std::io::Error::other(d.message))? else {
         return Ok(Vec::new());
     };
+    let root = crate::project_root::ProjectRoot::new(&crate::loader::Disk, project)?;
     site.assets
         .into_iter()
-        .map(|(rel, real)| Ok((rel, std::fs::read(real)?)))
+        .map(|(rel, real)| Ok((rel, root.read(&crate::loader::Disk, &real)?)))
         .collect()
 }
 
@@ -478,7 +479,8 @@ impl Fs for Overlay {
         self.generated(path) || self.virtual_dir(path) || self.inner.exists(path)
     }
     fn canonicalize(&self, path: &Path) -> std::io::Result<PathBuf> {
-        if self.generated(path) || self.virtual_dir(path) {
+        // A folder that is also on disk (the project itself) is the one on disk.
+        if self.generated(path) || (self.virtual_dir(path) && !self.inner.is_dir(path)) {
             Ok(path.to_path_buf())
         } else {
             self.inner.canonicalize(path)

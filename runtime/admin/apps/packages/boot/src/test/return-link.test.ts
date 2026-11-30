@@ -52,6 +52,18 @@ describe( 'return link', () => {
 			'/docs/intro?tab=api#top'
 		);
 
+		// Percent-encoded configured admin prefix matches both raw and decoded inputs.
+		site.configureSite( {
+			mount_url: 'https://example.test/caf%C3%A9/management/new/',
+			admin_url: 'https://example.test/caf%C3%A9/management/',
+		} );
+		expect( returnLink.parseReturnPath( '/café/management/edit.php' ) ).toBeNull();
+		expect( returnLink.parseReturnPath( '/caf%C3%A9/management/edit.php' ) ).toBeNull();
+
+		site.configureSite( {
+			mount_url: 'https://example.test/blog/custom-admin/new/',
+			admin_url: 'https://example.test/blog/custom-admin/',
+		} );
 		for ( const bad of [
 			'',
 			'https://evil.example/phish',
@@ -152,5 +164,85 @@ describe( 'return link', () => {
 		expect(
 			returnLink.resolveReturnHref( 'https://fieldnotes.example/', '//evil.example' )
 		).toBe( 'https://fieldnotes.example/' );
+	} );
+
+	it( 'preserves returnPath in history state across real TanStack Router navigations for both mount and query history', async () => {
+		const { __dangerousOptInToUnstableAPIsOnlyForCoreModules } = jest.requireActual< {
+			__dangerousOptInToUnstableAPIsOnlyForCoreModules: (
+				consent: string,
+				mod: string
+			) => { unlock: ( apis: unknown ) => Record< string, unknown > };
+		} >( '@wordpress/private-apis' );
+		const { unlock } = __dangerousOptInToUnstableAPIsOnlyForCoreModules(
+			'I acknowledge private features are not for use in themes or plugins and doing so will break in the next version of WordPress.',
+			'@wordpress/boot'
+		);
+		const { privateApis: routePrivateApis } = jest.requireActual<
+			typeof import( '@wordpress/route' )
+		>( '@wordpress/route' );
+		const {
+			createRootRoute,
+			createRoute,
+			createRouter,
+			createBrowserHistory,
+			parseHref,
+		} = unlock( routePrivateApis ) as unknown as {
+			createRootRoute: ( opts: Record< string, unknown > ) => {
+				addChildren: ( routes: unknown[] ) => unknown;
+			};
+			createRoute: ( opts: Record< string, unknown > ) => unknown;
+			createRouter: ( opts: Record< string, unknown > ) => {
+				load: () => Promise< void >;
+				navigate: ( opts: { to: string } ) => Promise< void >;
+				subscribe: ( event: string, cb: () => void ) => () => void;
+				state: { location: { pathname: string } };
+			};
+			createBrowserHistory: ( opts?: Record< string, unknown > ) => unknown;
+			parseHref: ( href: string, state: unknown ) => unknown;
+		};
+
+		window.history.replaceState(
+			null,
+			'',
+			'/wp-admin/new/posts?return=%2Fposts%2Fhello'
+		);
+		const { returnLink } = loadModules();
+		returnLink.configureReturnPath( {} );
+		expect( returnLink.returnPath() ).toBe( '/posts/hello' );
+
+		const rootRoute = createRootRoute( {} );
+		const postsRoute = createRoute( { getParentRoute: () => rootRoute, path: '/posts' } );
+		const mediaRoute = createRoute( { getParentRoute: () => rootRoute, path: '/media' } );
+		const routeTree = rootRoute.addChildren( [ postsRoute, mediaRoute ] );
+		const history = createBrowserHistory( {
+			parseLocation: () =>
+				parseHref(
+					returnLink.withoutReturnQuery(
+						`${ window.location.pathname }${ window.location.search }${ window.location.hash }`
+					),
+					window.history.state
+				),
+		} );
+		const router = createRouter( {
+			history,
+			routeTree,
+			basepath: '/wp-admin/new',
+		} );
+		router.subscribe( 'onResolved', () => {
+			returnLink.stampReturnPathInHistory();
+		} );
+		await router.load();
+		await router.navigate( { to: '/media' } );
+
+		expect( window.location.pathname ).toBe( '/wp-admin/new/media' );
+		expect( router.state.location.pathname ).toBe( '/media' );
+		expect(
+			( window.history.state as Record< string, unknown > )?.spAdminReturnPath
+		).toBe( '/posts/hello' );
+
+		// Reloading on /wp-admin/new/media restores returnPath from history.state.
+		const reloaded = loadModules();
+		reloaded.returnLink.configureReturnPath( {} );
+		expect( reloaded.returnLink.returnPath() ).toBe( '/posts/hello' );
 	} );
 } );

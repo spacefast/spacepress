@@ -477,7 +477,7 @@ function sp_admin_canonicalize_path( $pathname ) {
  * @return bool
  */
 function sp_admin_path_within_prefix( $canonical, $prefix ) {
-	$norm = rtrim( strtolower( sp_admin_canonicalize_path( $prefix ) ), '/' );
+	$norm = rtrim( strtolower( sp_admin_canonicalize_path( rawurldecode( $prefix ) ) ), '/' );
 	if ( '' === $norm ) {
 		return false;
 	}
@@ -546,12 +546,11 @@ function sp_admin_sanitize_return_path( $raw ) {
  */
 function sp_admin_return_path_request() {
 	// phpcs:disable WordPress.Security.NonceVerification.Recommended,WordPress.Security.ValidatedSanitizedInput -- read-only return hint validated by sp_admin_sanitize_return_path.
-	$query = $_GET;
-	if ( is_string( $_GET['p'] ?? null ) ) {
+	$raw = is_string( $_GET['return'] ?? null ) ? wp_unslash( $_GET['return'] ) : null;
+	if ( null === $raw && is_string( $_GET['p'] ?? null ) ) {
 		parse_str( (string) wp_parse_url( wp_unslash( $_GET['p'] ), PHP_URL_QUERY ), $route_query );
-		$query += $route_query;
+		$raw = is_string( $route_query['return'] ?? null ) ? $route_query['return'] : null;
 	}
-	$raw = is_string( $query['return'] ?? null ) ? wp_unslash( $query['return'] ) : null;
 	// phpcs:enable
 	return sp_admin_sanitize_return_path( $raw );
 }

@@ -403,7 +403,7 @@ export const getRouter = ( routes: Route[] = [] ) => {
 		},
 	} );
 	if ( ! isEmbedded() && returnPath() ) {
-		history.subscribe( () => {
+		router.subscribe( 'onResolved', () => {
 			stampReturnPathInHistory();
 		} );
 	}

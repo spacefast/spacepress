@@ -24,8 +24,18 @@ function canonicalizePath( pathname: string ): string {
 	return `/${ segments.join( '/' ) }`;
 }
 
+function safeDecodePath( value: string ): string {
+	try {
+		return decodeURIComponent( value );
+	} catch {
+		return value;
+	}
+}
+
 function isWithinPrefix( canonical: string, prefix: string ): boolean {
-	const norm = canonicalizePath( prefix ).toLowerCase().replace( /\/+$/, '' );
+	const norm = canonicalizePath( safeDecodePath( prefix ) )
+		.toLowerCase()
+		.replace( /\/+$/, '' );
 	if ( ! norm ) {
 		return false;
 	}
@@ -190,7 +200,7 @@ export function resolveReturnHref(
 		if ( resolved.origin !== base.origin ) {
 			return fallback;
 		}
-		const canonical = canonicalizePath( resolved.pathname );
+		const canonical = canonicalizePath( safeDecodePath( resolved.pathname ) );
 		for ( const prefix of adminPrefixes() ) {
 			if ( isWithinPrefix( canonical, prefix ) ) {
 				return fallback;

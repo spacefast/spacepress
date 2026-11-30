@@ -1225,7 +1225,7 @@ export interface ConnectorCalls {
 
 /** One declared connector tool: `{ input, output }` (both optional). */
 export interface ConnectorToolSpec {
-  input?: Record<string, unknown>;
+  input?: object;
   output?: unknown;
 }
 
@@ -1235,27 +1235,41 @@ export interface ConnectorToolSpec {
  * `connectors.call("crm", "deals.list", args)` / `connectors.enqueue("crm", "deals.list", args, opts)`.
  */
 export type ConnectorTool<T extends ConnectorToolSpec = ConnectorToolSpec> = ConnectorToolCall<
-  T extends { input: infer I extends Record<string, unknown> } ? I : Record<string, unknown>,
+  T extends { input: infer I extends object }
+    ? I extends readonly unknown[] | Function
+      ? never
+      : I
+    : Record<string, unknown>,
   T extends { output: infer O } ? O : unknown
 >;
+type ConnectorOptions = Parameters<ConnectorCalls["enqueue"]>[3];
 type ConnectorToolCall<I, O> = ({} extends I ? (args?: I) => Promise<O> : (args: I) => Promise<O>) & {
   enqueue: {} extends I
-    ? (args?: I, options?: { key?: string; delay?: number }) => Promise<{ id: string }>
-    : (args: I, options?: { key?: string; delay?: number }) => Promise<{ id: string }>;
+    ? (args?: I, options?: ConnectorOptions) => Promise<{ id: string }>
+    : (args: I, options?: ConnectorOptions) => Promise<{ id: string }>;
 };
 
-/** A role or tool path nobody declared: any further segment is a tool path. */
-export type UntypedConnectorPath = ConnectorTool & { readonly [segment: string]: UntypedConnectorPath };
+type UntypedConnectorChildren = { readonly [segment: string]: UntypedConnectorPath };
+/** An undeclared tool and any tools nested below it. */
+export type UntypedConnectorPath = ConnectorTool & UntypedConnectorChildren & {
+  readonly [K in keyof Function & string]: UntypedConnectorPath;
+};
+type UntypedConnectorRole = UntypedConnectorChildren & {
+  readonly enqueue: UntypedConnectorChildren & Pick<ConnectorTool, "enqueue">;
+};
 
 type ConnectorHead<K> = K extends `${infer H}.${string}` ? H : K;
+type ConnectorToolKeys<Tools> = Exclude<keyof Tools & string, "enqueue" | `${string}.enqueue`>;
+type ConnectorToolNode<Tool, Children> =
+  Tool extends ConnectorToolSpec
+    ? Children & ConnectorTool<Tool> & { readonly [K in Exclude<keyof Function, keyof Children>]: never }
+    : Children;
 /** Dotted tool names (`"deals.list"`) as nested members (`deals.list`). */
 type ConnectorToolTree<Tools> = {
-  readonly [H in ConnectorHead<keyof Tools & string>]: (H extends keyof Tools
-    ? Tools[H] extends ConnectorToolSpec
-      ? ConnectorTool<Tools[H]>
-      : {}
-    : {}) &
-    ConnectorToolTree<{ [K in keyof Tools & string as K extends `${H}.${infer R}` ? R : never]: Tools[K] }>;
+  readonly [H in ConnectorHead<ConnectorToolKeys<Tools>>]: ConnectorToolNode<
+    H extends keyof Tools ? Tools[H] : unknown,
+    ConnectorToolTree<{ [K in ConnectorToolKeys<Tools> as K extends `${H}.${infer R}` ? R : never]: Tools[K] }>
+  >;
 };
 
 /**
@@ -1263,6 +1277,8 @@ type ConnectorToolTree<Tools> = {
  * `sp/_generated/connectors.d.ts`):
  *
  * ```ts
+ * import "spacepress";
+ *
  * declare module "spacepress" {
  *   interface Register {
  *     connectors: {
@@ -1273,7 +1289,8 @@ type ConnectorToolTree<Tools> = {
  * }
  * ```
  *
- * With none declared, every `connectors.<role>.<tool>` path is accepted and untyped.
+ * With none declared, `connectors.<role>.<tool>` paths are untyped. Use `call` for tool names
+ * that end in `enqueue`, which is reserved for queueing in a dot path.
  */
 type RegisteredConnectors = Register extends { connectors: infer C } ? C : never;
 
@@ -1283,8 +1300,8 @@ type RegisteredConnectors = Register extends { connectors: infer C } ? C : never
  */
 export type ConnectorsFor<C> = ConnectorCalls &
   ([C] extends [never]
-    ? { readonly [role: string]: UntypedConnectorPath }
-    : { readonly [R in keyof C]: ConnectorToolTree<C[R]> });
+    ? { readonly [role: string]: UntypedConnectorRole }
+    : { readonly [R in Exclude<keyof C, keyof ConnectorCalls>]: ConnectorToolTree<C[R]> });
 
 /** Host-managed connectors (passed on `ctx.connectors`). */
 export type Connectors = ConnectorsFor<RegisteredConnectors>;

@@ -1,20 +1,6 @@
 // connectors.call, connectors.enqueue and dot-path tools via MutationCtx.
 import { mutation, type Connectors, type ConnectorsFor } from "spacepress";
 
-declare module "spacepress" {
-  interface Register {
-    connectors: {
-      crm: {
-        find: { input: { q: string }; output: { id: string; name: string }[] };
-        ping: {};
-        "deals.list": { input: { stage?: string }; output: { id: string }[] };
-        "deals.get": { input: { id: string }; output: { id: string; stage: string } };
-      };
-      slack: { post_message: { input: { channel: string; text: string } } };
-    };
-  }
-}
-
 export const checkConnectors = mutation({ access: "admin" }, ({ connectors }) => {
   const now: Promise<unknown> = connectors.call("crm", "find", { q: "ada" });
   const bare: Promise<unknown> = connectors.call("crm", "ping");
@@ -29,6 +15,9 @@ export const checkConnectors = mutation({ access: "admin" }, ({ connectors }) =>
   const deal: Promise<{ stage: string }> = connectors.crm.deals.get({ id: "d-1" });
   const posted: Promise<{ id: string }> = connectors.slack.post_message.enqueue({ channel: "#ops", text: "hi" }, { key: "k", delay: 5 });
   const listed: Promise<{ id: string }> = connectors.crm.deals.list.enqueue();
+  const booked: Promise<{ id: string }> = connectors.crm.bookings.enqueue();
+  const namedEnqueue: Promise<unknown> = connectors.call("crm", "bookings.enqueue");
+  const pingTool: Promise<{ status: string }> = connectors.crm.ping.call();
 
   // @ts-expect-error the role is a string
   const wrongRole = connectors.call(42, "find");
@@ -46,8 +35,14 @@ export const checkConnectors = mutation({ access: "admin" }, ({ connectors }) =>
   const unknownRole = connectors.github.issues.create({ title: "x" });
   // @ts-expect-error path enqueue options are key and delay
   const pathOption = connectors.crm.ping.enqueue({}, { retries: 3 });
-  void [now, bare, queued, minimal, found, pinged, deals, filtered, deal, posted, listed];
-  void [wrongRole, wrongOption, callOptions, missingInput, wrongInput, unknownTool, unknownRole, pathOption];
+  // @ts-expect-error terminal enqueue queues bookings and returns a job ID
+  const nameCollision: Promise<{ id: string }[]> = connectors.crm.bookings.enqueue();
+  // @ts-expect-error undeclared Function methods are unavailable on a connector tool
+  const functionCall = connectors.crm.deals.list.call(null);
+  // @ts-expect-error call is reserved at the root
+  const reservedRole = connectors.call.now();
+  void [now, bare, queued, minimal, found, pinged, deals, filtered, deal, posted, listed, booked, namedEnqueue, pingTool];
+  void [wrongRole, wrongOption, callOptions, missingInput, wrongInput, unknownTool, unknownRole, pathOption, nameCollision, functionCall, reservedRole];
   return true;
 });
 
@@ -60,6 +55,14 @@ const anyTool: Promise<unknown> = untyped.github.issues.create({ title: "x" });
 const anyBare: Promise<unknown> = untyped.slack.post_message();
 const anyQueued: Promise<{ id: string }> = untyped.github.issues.create.enqueue({ title: "x" }, { key: "k" });
 const explicit: Promise<unknown> = untyped.call("github", "issues.create");
+const functionNamedTool: Promise<unknown> = untyped.github.issues.call({ title: "x" });
+const nestedEnqueue: Promise<unknown> = untyped.github.enqueue.issue();
 // @ts-expect-error tool args are an object
 const notObject = untyped.slack.post_message("hi");
-void [anyTool, anyBare, anyQueued, explicit, notObject];
+// @ts-expect-error a role name needs a tool
+const bareRole = untyped.github();
+// @ts-expect-error enqueue needs a tool before it
+const queueRole = untyped.github.enqueue();
+// @ts-expect-error call is a tool name here and takes one optional arguments object
+const wrongFunctionCall = untyped.github.issues.call(null, { title: "x" });
+void [anyTool, anyBare, anyQueued, explicit, functionNamedTool, nestedEnqueue, notObject, bareRole, queueRole, wrongFunctionCall];

@@ -233,7 +233,9 @@ export const ship = mutation({ access: "anyone" }, async ({ connectors }, { orde
     const queued = await connectors.fulfilment.shipments.create.enqueue({ order }, { key: `ship-${order}`, delay: 30 });
     const minimal = await connectors.fulfilment.ping.enqueue();
     const explicit = await connectors.call("crm", "find", { q: order });
-    return { deals, bare, queued: queued.id, minimal: minimal.id, explicit };
+    const namedEnqueue = await connectors.call("crm", "bookings.enqueue");
+    const namedCall = await connectors.crm.ping.call();
+    return { deals, bare, queued: queued.id, minimal: minimal.id, explicit, namedEnqueue, namedCall };
 });
 
 export const lookup = mutation({ access: "anyone" }, async (ctx, { order }: { order: string }) => {
@@ -251,6 +253,8 @@ export default defineConfig({ name: "outbox-app" });
         "\\SpacePress\\Connectors::enqueue('fulfilment','shipments.create',(new\\SpacePress\\JsObject(array('order'=>$order))),(new\\SpacePress\\JsObject(array('key'=>",
         "\\SpacePress\\Connectors::enqueue('fulfilment','ping',null,null)",
         "\\SpacePress\\Connectors::call('crm','find',(new\\SpacePress\\JsObject(array('q'=>$order))))",
+        "\\SpacePress\\Connectors::call('crm','bookings.enqueue',null)",
+        "\\SpacePress\\Connectors::call('crm','ping.call',null)",
         "\\SpacePress\\Connectors::call('crm','deals.get',",
     ] {
         assert!(flat.contains(call), "expected `{call}` in functions.php:\n{php}");

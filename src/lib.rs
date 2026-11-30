@@ -29,6 +29,9 @@ pub mod layout;
 pub mod lint;
 pub mod loader;
 pub mod lower;
+pub mod meta;
+#[cfg(feature = "og")]
+pub mod og;
 pub mod migrate;
 mod minify;
 pub mod num;
@@ -42,6 +45,7 @@ pub mod schema;
 pub mod schema_php;
 pub mod sort;
 pub mod storage;
+pub mod style;
 pub mod types;
 pub mod uri;
 pub mod value;

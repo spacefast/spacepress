@@ -33,6 +33,8 @@ pub const COMMERCE_MODULE: &str = "spacepress/commerce";
 pub const ADMIN_MODULE: &str = "spacepress/admin";
 /// Opt-in CLI-only destructive migration escape hatch (ADR 2026-11-21 §3).
 pub const DANGER_MODULE: &str = "spacepress/danger";
+/// Style starters for `defineConfig({ style })`: plain objects (`studio`, `editorial`, …) and `defineStyle`.
+pub const STYLES_MODULE: &str = "spacepress/styles";
 /// WordPress core from TypeScript: `wp.action`, `wp.filter`, `abilities`, and core functions.
 pub const WORDPRESS_MODULE: &str = "spacepress/server/wp";
 /// Standard package.json subpath import for `<dir>/_generated/api`.
@@ -138,6 +140,7 @@ pub fn builtin_module(spec: &str) -> bool {
         || spec == COMMERCE_MODULE
         || spec == ADMIN_MODULE
         || spec == DANGER_MODULE
+        || spec == STYLES_MODULE
         || crate::builtins::module(spec).is_some()
 }
 
@@ -218,6 +221,104 @@ impl Fs for Generated {
             self.inner.canonicalize(path)
         }
     }
+}
+
+/// A file system with files laid over another one: each path in `files` reads as its source, whatever
+/// the inner file system holds there, and the directories above it exist. A host passes the files it
+/// adapts (an `app` extracted from another config, a generated module) and builds the project in place,
+/// without copying it to a temporary directory. Paths are absolute, as every [`Fs`] path is.
+pub struct Overlay {
+    inner: Rc<dyn Fs>,
+    files: std::collections::BTreeMap<PathBuf, String>,
+}
+
+impl Overlay {
+    /// `files` by path relative to `root` (`sp/app/page.tsx`) or absolute.
+    pub fn new(inner: Rc<dyn Fs>, root: &Path, files: impl IntoIterator<Item = (String, String)>) -> Self {
+        let files = files
+            .into_iter()
+            .map(|(path, source)| {
+                let path = Path::new(&path);
+                let path = if path.is_absolute() { path.to_path_buf() } else { root.join(path) };
+                (normalize_path(&path), source)
+            })
+            .collect();
+        Overlay { inner, files }
+    }
+
+    fn overlaid(&self, path: &Path) -> Option<&String> {
+        self.files.get(&normalize_path(path))
+    }
+
+    fn holds_dir(&self, path: &Path) -> bool {
+        let path = normalize_path(path);
+        self.files.keys().any(|file| file != &path && file.starts_with(&path))
+    }
+}
+
+impl Fs for Overlay {
+    fn read_dir(&self, path: &Path) -> std::io::Result<Vec<PathBuf>> {
+        let dir = normalize_path(path);
+        let mut entries: std::collections::BTreeSet<PathBuf> = match self.inner.read_dir(path) {
+            Ok(entries) => entries.into_iter().collect(),
+            Err(_) if self.holds_dir(&dir) => Default::default(),
+            Err(e) => return Err(e),
+        };
+        for file in self.files.keys() {
+            if let Ok(rest) = file.strip_prefix(&dir)
+                && let Some(first) = rest.components().next()
+            {
+                entries.insert(dir.join(first));
+            }
+        }
+        Ok(entries.into_iter().collect())
+    }
+    fn is_symlink(&self, path: &Path) -> bool {
+        self.overlaid(path).is_none() && self.inner.is_symlink(path)
+    }
+    fn allow_packages(&self) -> bool {
+        self.inner.allow_packages()
+    }
+    fn captured(&self) -> bool {
+        self.inner.captured()
+    }
+    fn read_to_string(&self, path: &Path) -> std::io::Result<String> {
+        match self.overlaid(path) {
+            Some(source) => Ok(source.clone()),
+            None => self.inner.read_to_string(path),
+        }
+    }
+    fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
+        match self.overlaid(path) {
+            Some(source) => Ok(source.as_bytes().to_vec()),
+            None => self.inner.read(path),
+        }
+    }
+    fn is_file(&self, path: &Path) -> bool {
+        self.overlaid(path).is_some() || self.inner.is_file(path)
+    }
+    fn is_dir(&self, path: &Path) -> bool {
+        self.overlaid(path).is_none() && (self.holds_dir(path) || self.inner.is_dir(path))
+    }
+    fn exists(&self, path: &Path) -> bool {
+        self.overlaid(path).is_some() || self.holds_dir(path) || self.inner.exists(path)
+    }
+    fn canonicalize(&self, path: &Path) -> std::io::Result<PathBuf> {
+        if self.overlaid(path).is_some() || self.holds_dir(path) {
+            return Ok(normalize_path(path));
+        }
+        self.inner.canonicalize(path)
+    }
+}
+
+/// Loads the project at `entry` with `overrides` laid over the disk ([`Overlay`]): each one's source
+/// replaces or adds the file at its path, relative to the entry's directory.
+pub fn load_with_overrides(
+    entry: &Path,
+    overrides: impl IntoIterator<Item = (String, String)>,
+) -> std::result::Result<Program, Vec<Diag>> {
+    let root = entry.parent().unwrap_or(Path::new("/"));
+    load_from(Rc::new(Overlay::new(Rc::new(Disk), root, overrides)), entry)
 }
 
 /// The real file system.
@@ -1621,6 +1722,7 @@ fn normalize_spacefast_modules(body: &mut [Stmt], commonjs: Option<&mut CommonJs
             "@spacefast/spacepress/admin" => ADMIN_MODULE,
             "@spacefast/spacepress/server/wp" => WORDPRESS_MODULE,
             "@spacefast/spacepress/danger" => DANGER_MODULE,
+            "@spacefast/spacepress/styles" => STYLES_MODULE,
             _ => continue,
         };
         *spec = canonical.to_owned();

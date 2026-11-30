@@ -51,7 +51,7 @@ pub struct Built {
     /// With `runtimeSchema`: which fields the project's source names (`sp/app/references.php`).
     pub references: Option<serde_json::Value>,
     /// `sp/theme.json`, when the project has one: shipped as the app plugin's `sp/app/theme.json`.
-    /// With `defineConfig({ theme })` the runtime applies `crate::theme::PRESET_SHIPPED` in its place.
+    /// With `defineConfig({ style })` the runtime applies `crate::theme::PRESET_SHIPPED` in its place.
     pub theme: Option<serde_json::Value>,
     /// `sp/_generated/theme.css`: Tailwind v4 tokens on WordPress's preset
     /// variables ([`crate::theme`]).
@@ -213,6 +213,7 @@ pub fn build(
     let route_calls;
     let catalog = crate::wordpress::abilities::Catalog::new(&ext.schema, &read_lock(program)?);
     let theme = read_theme(program)?;
+    resolve_meta(program, root, &mut ext)?;
     // Each collection hook kind: its compiled functions, by owning plugin (None: the app).
     let mut hooks: HookFunctions = indexmap::IndexMap::new();
     let plugin_lock_rel = program.layout.plugins_lock();
@@ -529,13 +530,10 @@ pub fn build(
         .is_some()
         .then(|| crate::runtime_schema::references(&schema, &program.root));
     // Tailwind's names come from both layers, the project's file over the generated one, as WordPress merges them.
-    let layered = crate::theme::combine(
-        schema.theme.as_ref().map(crate::theme::Resolved::theme_json),
-        theme.clone(),
-    );
+    let layered = crate::theme::combine(schema.style.as_ref().map(crate::theme::theme_json), theme.clone());
     let theme_css = crate::theme::tokens(
         layered.as_ref().unwrap_or(&serde_json::Value::Null),
-        schema.theme.as_ref(),
+        schema.style.as_ref(),
     );
     let lint_warnings = crate::lint::check_project_with_layout(root, &program.layout);
     Ok(Built {
@@ -754,6 +752,35 @@ fn read_lock(program: &loader::Program) -> Result<Vec<crate::wordpress::abilitie
     crate::wordpress::abilities::parse_lock(&text).map_err(|m| Diag::new(Span::NONE, m).phase(diag::Code::Import))
 }
 
+/// `defineConfig({ meta })`'s images, read beside `spacepress.config.ts` through the program's files
+/// (so the CLI, the browser and a host see the same ones), and the conventional favicon and Open
+/// Graph files when it leaves those out. Project images outside `public/` become app assets.
+fn resolve_meta(program: &loader::Program, root: &Path, ext: &mut extract::Extracted) -> Result<(), Diag> {
+    let (config, span) = ext.meta.take().unwrap_or((crate::meta::Config::default(), Span::NONE));
+    let dir = program.layout.rel("");
+    let read = |rel: &str| -> Option<Vec<u8>> {
+        let path = root.join(rel);
+        (program.fs.is_file(&path) && !program.fs.is_symlink(&path))
+            .then(|| program.fs.read(&path).ok())
+            .flatten()
+    };
+    let meta = config
+        .resolve(&dir, read)
+        .map_err(|e| Diag::new(span, e).phase(diag::Code::Schema))?;
+    if meta.is_empty() {
+        return Ok(());
+    }
+    for (file, bytes) in meta.assets() {
+        let ext_name = file.rsplit_once('.').map_or("", |(_, e)| e);
+        if let Some(info) = crate::assets::probe_image(ext_name, bytes) {
+            ext.schema.assets_meta.insert(file.to_string(), info);
+        }
+        ext.schema.assets.insert(file.to_string(), bytes.to_vec());
+    }
+    ext.schema.meta = Some(meta);
+    Ok(())
+}
+
 /// `<dir>/theme.json` beside the program's `spacepress.config.ts`, read like the abilities lock so the
 /// command line, the browser and a hosted source bundle see the same file. Absent means no styles of
 /// the project's own.
@@ -774,6 +801,14 @@ fn read_theme(program: &loader::Program) -> Result<Option<serde_json::Value>, Di
 }
 
 impl Built {
+    /// The site's light palette: `defineConfig({ style })`'s with `sp/theme.json`'s colors over it.
+    pub fn light_palette(&self) -> crate::style::Colors {
+        let generated = self.schema.style.as_ref().map(crate::theme::theme_json);
+        crate::theme::combine(generated, self.theme.clone())
+            .map(|layer| crate::theme::palette(&layer))
+            .unwrap_or_default()
+    }
+
     /// One line for the command line: what was built.
     pub fn summary(&self) -> String {
         let s = &self.schema;

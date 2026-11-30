@@ -207,6 +207,15 @@ final class Schema {
 		return is_array( $sealed ) ? array_values( array_filter( (array) ( $sealed['plugins'] ?? array() ), 'is_string' ) ) : null;
 	}
 
+	/**
+	 * `meta`: the site's public title, description and images, as the build resolved them.
+	 *
+	 * @return array<string, mixed>
+	 */
+	public function meta(): array {
+		return is_array( $this->raw['meta'] ?? null ) ? $this->raw['meta'] : array();
+	}
+
 	/** `publicAuthors`: core's author archives and user listings stay public (spec §6). */
 	public function publicAuthors(): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return ( $this->raw['publicAuthors'] ?? false ) === true;

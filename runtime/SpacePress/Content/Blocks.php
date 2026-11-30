@@ -214,15 +214,28 @@ final class Blocks {
 			return '';
 		}
 		$plugin->app();
-		$props = array();
-		foreach ( self::props( $spec, $attrs ) as $key => $value ) {
-			$value         = self::$marking ? self::mark( $value, $spec['fields'][ $key ] ?? array(), (string) $key ) : $value;
-			$props[ $key ] = self::js( $value, $spec['attributes'][ $key ] ?? array() );
+		$fn   = '\\SpacePressApp\\' . $function;
+		$call = static function ( bool $marked ) use ( $spec, $attrs, $content, $fn ): string {
+			$props = array();
+			foreach ( self::props( $spec, $attrs ) as $key => $value ) {
+				$value         = $marked ? self::mark( $value, $spec['fields'][ $key ] ?? array(), (string) $key ) : $value;
+				$props[ $key ] = self::js( $value, $spec['attributes'][ $key ] ?? array() );
+			}
+			// The editor places the block's inner blocks where the component puts its children.
+			$props['children'] = Html::raw( $marked && ! empty( $spec['children'] ) ? '<div data-sp-children=""></div>' : $content );
+
+			return Html::child( Html::component( $fn( ... ), new JsObject( $props ) ) );
+		};
+		try {
+			$html = $call( self::$marking );
+		} catch ( \Throwable $error ) {
+			// A component that uses a prop as a key (`ICONS[name]`) can't read a marked value: the
+			// preview renders unmarked, and its props are edited in the sidebar.
+			if ( ! self::$marking ) {
+				throw $error;
+			}
+			$html = $call( false );
 		}
-		// The editor places the block's inner blocks where the component puts its children.
-		$props['children'] = Html::raw( self::$marking && ! empty( $spec['children'] ) ? '<div data-sp-children=""></div>' : $content );
-		$fn                = '\\SpacePressApp\\' . $function;
-		$html              = Html::child( Html::component( $fn( ... ), new JsObject( $props ) ) );
 
 		// The editor's preview (core's block renderer) puts the block's own box on the output's one
 		// root element. Output with none (nothing, or bare text) or several gets one, so the block
@@ -423,6 +436,11 @@ final class Blocks {
 				array_keys( $value ),
 				static fn ( bool $ok, int|string $key ): bool => $ok && isset( $schema['properties'][ $key ] ) && ( null === $value[ $key ] || self::fits( $value[ $key ], $schema['properties'][ $key ] ) ),
 				true
+			) && array_reduce(
+				// Every field the component needs is there and set.
+				(array) ( $schema['required'] ?? array() ),
+				static fn ( bool $ok, mixed $key ): bool => $ok && is_string( $key ) && isset( $value[ $key ] ),
+				true
 			),
 			default => false,
 		};
@@ -433,7 +451,7 @@ final class Blocks {
 		return match ( true ) {
 			isset( $schema['enum'] ) => implode( ' | ', array_map( static fn ( $v ) => "\"$v\"", $schema['enum'] ) ),
 			'array' === ( $schema['type'] ?? null ) => 'a list of ' . self::takes( $schema['items'] ?? array() ),
-			'object' === ( $schema['type'] ?? null ) => 'an object with ' . implode( ', ', array_keys( $schema['properties'] ?? array() ) ),
+			'object' === ( $schema['type'] ?? null ) => 'an object with ' . implode( ', ', array_keys( $schema['properties'] ?? array() ) ) . ( array() === ( $schema['required'] ?? array() ) ? '' : ' (' . implode( ', ', (array) $schema['required'] ) . ' required)' ),
 			default => (string) ( $schema['type'] ?? 'nothing' ),
 		};
 	}
@@ -455,7 +473,8 @@ final class Blocks {
 				throw new \SpacePress\HttpError( 422, 'invalid_input', "<$tag> needs `$key`" );
 			}
 		}
-		$comment = array() === $attrs ? '' : ' ' . (string) wp_json_encode( $attrs, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE );
+		// serialize_block_attributes escapes `--`, `<`, `>` and `&`, so a value holding `} -->` can't end the comment.
+		$comment = array() === $attrs ? '' : ' ' . serialize_block_attributes( $attrs );
 		return "<!-- wp:$name$comment -->\n" . ( '' === $inner ? '' : rtrim( $inner, "\n" ) . "\n" ) . "<!-- /wp:$name -->\n\n";
 	}
 

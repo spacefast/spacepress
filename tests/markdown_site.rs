@@ -81,3 +81,31 @@ fn a_folder_with_nothing_to_build_says_what_to_add() {
         "nothing written"
     );
 }
+
+/// A link through a symlinked folder (`img/` pointing outside the project) never ships the file it
+/// reaches: the build resolves the folder and the project before it copies anything public.
+#[cfg(unix)]
+#[test]
+fn a_symlinked_folder_never_ships_a_file_from_outside_the_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let outside = dir.path().join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("secret.png"), b"\x89PNG\r\n\x1a\nsecret").unwrap();
+    let project = dir.path().join("notes");
+    std::fs::create_dir_all(&project).unwrap();
+    std::os::unix::fs::symlink(&outside, project.join("img")).unwrap();
+    std::fs::write(project.join("index.md"), "# Notes\n\n![leak](img/secret.png)\n").unwrap();
+
+    let out = first().arg("build").arg(&project).output().unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let plugin = project.join("sp/dist/wp-content/plugins/spacepress-app-notes");
+    assert!(
+        !plugin.join("public/img/secret.png").exists(),
+        "the outside file stays out"
+    );
+    let bodies = std::fs::read_to_string(plugin.join("sp/app/content.php")).unwrap();
+    assert!(
+        bodies.contains("![leak](img/secret.png)"),
+        "the link is left as written: {bodies}"
+    );
+}

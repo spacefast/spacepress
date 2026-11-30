@@ -58,9 +58,21 @@ impl Page {
 }
 
 /// Whether `project` is a zero-config Markdown site: no config, no `package.json`, no authored
-/// `sp/` files, and at least one Markdown file. `Ok(None)` when it is not one.
+/// `sp/` files, no code the loader would run anyway (an `emails/` template or Astro's
+/// `src/content.config.ts`), and at least one Markdown file. `Ok(None)` when it is not one, so a
+/// folder that holds code always builds as a project, never as plain Markdown.
 pub fn detect(fs: &dyn Fs, project: &Path) -> Result<Option<Site>, Diag> {
-    if fs.exists(&project.join(crate::layout::CONFIG)) || fs.exists(&project.join("package.json")) {
+    let root = crate::project_root::ProjectRoot::new(fs, project).map_err(|e| Diag::new(Span::NONE, e.to_string()))?;
+    let scoped = root.scoped(fs);
+    detect_within(&scoped, root.real())
+}
+
+fn detect_within(fs: &dyn Fs, project: &Path) -> Result<Option<Site>, Diag> {
+    if fs.exists(&project.join(crate::layout::CONFIG))
+        || fs.exists(&project.join("package.json"))
+        || fs.exists(&project.join(crate::astro_content::CONFIG))
+        || holds_tsx(fs, &project.join(crate::loader::EMAILS_DIR))
+    {
         return Ok(None);
     }
     let sp = project.join(crate::layout::ROOT);
@@ -86,7 +98,7 @@ pub fn detect(fs: &dyn Fs, project: &Path) -> Result<Option<Site>, Diag> {
     for (rel, real) in files {
         pages.push(read_page(fs, project, rel, real)?);
     }
-    place(&mut pages)?;
+    place(fs, &mut pages)?;
     let routes: BTreeMap<PathBuf, String> = pages.iter().map(|p| (p.real.clone(), p.route())).collect();
     let mut assets = BTreeSet::new();
     let mut out = BTreeMap::new();
@@ -116,13 +128,40 @@ pub fn detect(fs: &dyn Fs, project: &Path) -> Result<Option<Site>, Diag> {
 /// The static files a zero-config site's pages link to, as public files (path, bytes). Empty for
 /// any other project.
 pub fn public_files(project: &Path) -> std::io::Result<Vec<(String, Vec<u8>)>> {
-    let Some(site) = detect(&crate::loader::Disk, project).map_err(|d| std::io::Error::other(d.message))? else {
+    let root = crate::project_root::ProjectRoot::new(&crate::loader::Disk, project)?;
+    let fs = root.scoped(&crate::loader::Disk);
+    let Some(site) = detect_within(&fs, root.real()).map_err(|d| std::io::Error::other(d.message))? else {
         return Ok(Vec::new());
     };
     site.assets
         .into_iter()
-        .map(|(rel, real)| Ok((rel, std::fs::read(real)?)))
+        .map(|(rel, real)| Ok((rel, fs.read(&real)?)))
         .collect()
+}
+
+/// Whether `dir` holds a `.tsx` file at any depth, walked as the loader finds email templates: never
+/// through a symlink, so a link cycle can't loop and a file only a link reaches doesn't count.
+fn holds_tsx(fs: &dyn Fs, dir: &Path) -> bool {
+    if fs.is_symlink(dir) {
+        return false;
+    }
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        if !fs.is_dir(&dir) {
+            continue;
+        }
+        for path in fs.read_dir(&dir).unwrap_or_default() {
+            if fs.is_symlink(&path) {
+                continue;
+            }
+            if fs.is_dir(&path) {
+                stack.push(path);
+            } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("tsx")) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn markdown_files(fs: &dyn Fs, project: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) -> Result<(), Diag> {
@@ -249,7 +288,7 @@ fn humanize(name: &str) -> String {
 
 /// Settles each page's URL: `index.md` over `README.md` in a folder, a home page when none is at
 /// `/`, and one file per URL.
-fn place(pages: &mut [Page]) -> Result<(), Diag> {
+fn place(fs: &dyn Fs, pages: &mut [Page]) -> Result<(), Diag> {
     // `index.md` and `README.md` in one folder: the README keeps its own name.
     let indexes: BTreeSet<Vec<String>> = pages
         .iter()
@@ -274,7 +313,7 @@ fn place(pages: &mut [Page]) -> Result<(), Diag> {
     let mut seen: BTreeMap<String, &str> = BTreeMap::new();
     for page in pages.iter() {
         if let Some(other) = seen.insert(page.route(), &page.rel) {
-            let text = std::fs::read_to_string(&page.real).unwrap_or_default();
+            let text = fs.read_to_string(&page.real).unwrap_or_default();
             return Err(at(
                 &page.real,
                 &text,
@@ -337,7 +376,8 @@ fn rewrite_links(
             let shippable = crate::assets::kind(&target) == Some(crate::assets::Kind::File)
                 && crate::assets::root_public_path(&rel)
                 && !fs.is_symlink(&target)
-                && fs.is_file(&target);
+                && fs.is_file(&target)
+                && fs.canonicalize(&target).is_ok();
             if !shippable {
                 continue;
             }
@@ -478,7 +518,8 @@ impl Fs for Overlay {
         self.generated(path) || self.virtual_dir(path) || self.inner.exists(path)
     }
     fn canonicalize(&self, path: &Path) -> std::io::Result<PathBuf> {
-        if self.generated(path) || self.virtual_dir(path) {
+        // A folder that is also on disk (the project itself) is the one on disk.
+        if self.generated(path) || (self.virtual_dir(path) && !self.inner.is_dir(path)) {
             Ok(path.to_path_buf())
         } else {
             self.inner.canonicalize(path)
@@ -490,11 +531,14 @@ impl Fs for Overlay {
 /// with none, the project SpacePress writes for it. The second value is the generated paths, which
 /// no lint fix may write to.
 pub fn load(fs: Rc<dyn Fs>, project: &Path) -> Result<(crate::loader::Program, BTreeSet<PathBuf>), Vec<Diag>> {
+    let root =
+        crate::project_root::ProjectRoot::new(&*fs, project).map_err(|e| vec![Diag::new(Span::NONE, e.to_string())])?;
+    let project = root.real();
     let entry = project.join(crate::layout::CONFIG);
     if fs.is_file(&entry) {
         return crate::loader::load_from(fs, &entry).map(|program| (program, BTreeSet::new()));
     }
-    let Some(site) = detect(&*fs, project).map_err(|d| vec![d])? else {
+    let Some(site) = detect_within(&root.scoped(&*fs), project).map_err(|d| vec![d])? else {
         return Err(vec![
             Diag::new(Span::NONE, format!("no spacepress.config.ts in {}", project.display()))
                 .help("add spacepress.config.ts, or put Markdown files (`index.md`, `about.md`) in the folder to build them as a site"),
@@ -604,6 +648,16 @@ mod tests {
             &[("/p/a.md", ""), ("/p/package.json", "{}")],
             &[("/p/a.md", ""), ("/p/sp/app/page.tsx", "")],
             &[("/p/notes.txt", "")],
+            // Code the loader runs whether or not there is a config.
+            &[("/p/a.md", ""), ("/p/emails/welcome.tsx", "export default () => null;")],
+            &[
+                ("/p/a.md", ""),
+                ("/p/emails/team/invite.tsx", "export default () => null;"),
+            ],
+            &[
+                ("/p/a.md", ""),
+                ("/p/src/content.config.ts", "export const collections = {};"),
+            ],
         ] {
             assert!(detect(&memory(files), Path::new("/p")).unwrap().is_none(), "{files:?}");
         }

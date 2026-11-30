@@ -83,19 +83,25 @@ fn read_previous(project: &Path, layout: &layout::Layout) -> Result<pipeline::Pr
     if project.join(layout.old_ledger()).exists() {
         return Err(pipeline::moved_ledger_for(layout));
     }
-    read_migrations_dir_with_label(&migrations_dir(project, layout), &layout.migrations())
+    let root = crate::project_root::ProjectRoot::new(&loader::Disk, project)
+        .map_err(|e| Diag::new(Span::NONE, format!("can't read the project: {e}")))?;
+    read_migrations_dir_with_label(&root, &migrations_dir(project, layout), &layout.migrations())
 }
 
-pub(crate) fn read_migrations_dir_with_label(dir: &Path, ledger: &str) -> Result<pipeline::Previous, Diag> {
-    let entries_iter = match std::fs::read_dir(dir) {
+/// The ledger at `dir`, read inside `root`: a migration folder linked from elsewhere is refused.
+pub(crate) fn read_migrations_dir_with_label(
+    root: &crate::project_root::ProjectRoot,
+    dir: &Path,
+    ledger: &str,
+) -> Result<pipeline::Previous, Diag> {
+    let entries = match root.read_dir(&loader::Disk, dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(pipeline::Previous::none()),
         Err(e) => return Err(Diag::new(Span::NONE, format!("can't read {ledger}/: {e}"))),
     };
     let mut ops_entries = Vec::new();
-    for entry in entries_iter {
-        let entry = entry.map_err(|e| Diag::new(Span::NONE, format!("can't read {ledger}/: {e}")))?;
-        let raw_name = entry.file_name();
+    for path in entries {
+        let raw_name = path.file_name().unwrap_or_default();
         let Some(name) = raw_name.to_str() else {
             return Err(Diag::new(
                 Span::NONE,
@@ -105,7 +111,6 @@ pub(crate) fn read_migrations_dir_with_label(dir: &Path, ledger: &str) -> Result
                 ),
             ));
         };
-        let path = entry.path();
         if path.is_dir() && matches!(name, "wp" | "sqlite") {
             return Err(Diag::new(
                 Span::NONE,
@@ -134,7 +139,8 @@ pub(crate) fn read_migrations_dir_with_label(dir: &Path, ledger: &str) -> Result
             ));
         }
         let ops_path = path.join("ops.json");
-        let text = std::fs::read_to_string(&ops_path)
+        let text = root
+            .read_to_string(&loader::Disk, &ops_path)
             .map_err(|e| Diag::new(Span::NONE, format!("can't read {ledger}/{name}/ops.json: {e}")))?;
         let ops: serde_json::Value = serde_json::from_str(&text)
             .map_err(|e| Diag::new(Span::NONE, format!("{ledger}/{name}/ops.json is not valid JSON: {e}")))?;
@@ -238,6 +244,17 @@ pub(super) fn emit_project(project: &Path, built: &Built) -> std::io::Result<()>
     }
     write(&project.join(layout.openapi()), crate::openapi::render(&built.openapi))?;
     write(&project.join(layout.theme_tokens()), &built.theme_css)?;
+    match &built.schema.style {
+        Some(style) => {
+            write(
+                &project.join(layout.theme_host_tokens()),
+                crate::theme::host_css(style, &built.light_palette()),
+            )?;
+        }
+        None => {
+            let _ = std::fs::remove_file(project.join(layout.theme_host_tokens()));
+        }
+    }
     let client_dir = project.join(layout.client());
     for (name, content) in &built.client_files {
         write(&client_dir.join(name), content)?;
@@ -401,6 +418,14 @@ pub(super) fn emit_wp_content(project: &Path, root: &Path, built: &Built) -> std
     let mut manifest = serde_json::json!({"spacepress":env!("CARGO_PKG_VERSION"),"runtime":platform::SERIES,"runtimeRevision":revision,"app":built.schema.name,"plugins":versions,"requires":requires,"dependencies":prepared.dependencies().collect::<Vec<_>>(),"locales":built.schema.locales});
     if built.schema.store.is_some() {
         manifest["maxTablePrefix"] = serde_json::json!(20);
+    }
+    // The Space's look and public identity for a host's own UI and sign-in screen: no key without one.
+    if let Some(style) = &built.schema.style {
+        let sheet = format!("spacepress-app-{}/{}", built.schema.name, crate::theme::HOST_SHIPPED);
+        manifest["style"] = crate::theme::summary(style, &built.light_palette(), &sheet);
+    }
+    if let Some(meta) = &built.schema.meta {
+        manifest["meta"] = meta.json();
     }
     // Sealed mode (docs/sealed.md): the plugin slugs this site runs, for a host to enforce. No key
     // when the app isn't sealed.

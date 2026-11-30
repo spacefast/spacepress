@@ -1,32 +1,79 @@
-jest.mock( '@spacepress-admin/admin-toolkit', () => ( {
-	HOST_THEME_PRESETS: {
-		light: { app: { background: '#fcfcfc' } },
-		dark: { app: { background: '#1e1e1e' } },
-	},
-	setHostThemeColorSettings: jest.fn(),
+jest.mock( '@spacepress-admin/admin-toolkit', () => {
+	const { __dangerousOptInToUnstableAPIsOnlyForCoreModules } =
+		jest.requireActual< {
+			__dangerousOptInToUnstableAPIsOnlyForCoreModules: (
+				consent: string,
+				mod: string
+			) => { unlock: ( apis: unknown ) => Record< string, unknown > };
+		} >( '@wordpress/private-apis' );
+	const { unlock } = __dangerousOptInToUnstableAPIsOnlyForCoreModules(
+		'I acknowledge private features are not for use in themes or plugins and doing so will break in the next version of WordPress.',
+		'@wordpress/boot'
+	);
+	return {
+		HOST_THEME_PRESETS: {
+			light: { app: { background: '#fcfcfc' } },
+			dark: { app: { background: '#1e1e1e' } },
+		},
+		setHostThemeColorSettings: jest.fn(),
+		Page: () => null,
+		useColorPreference: () => ( { themeColorSettings: { app: {} } } ),
+		unlock,
+	};
+} );
+jest.mock( '@spacepress-admin/design-system', () => ( {
+	Stack: () => null,
+} ) );
+jest.mock( '@wordpress/theme', () => ( {
+	ThemeProvider: () => null,
+} ) );
+jest.mock( '@wordpress/data', () => ( {
+	resolveSelect: () => ( {
+		getEntityRecord: async () => ( {} ),
+		getCurrentUser: async () => ( {} ),
+	} ),
+} ) );
+jest.mock( '@wordpress/core-data', () => ( {
+	store: 'core',
+} ) );
+jest.mock( '../components/root', () => ( {
+	__esModule: true,
+	default: () => null,
+	OutletContext: {},
+} ) );
+jest.mock( '../components/error-boundary', () => ( {
+	ErrorBoundary: () => null,
+} ) );
+jest.mock( '../components/app/canvas-loader', () => ( {
+	canvasLoader: () => Promise.resolve(),
 } ) );
 
 type ReturnLink = typeof import( '../return-link' );
 type SiteMod = typeof import( '../site' );
 type EmbedMod = typeof import( '../embed' );
+type RouterMod = typeof import( '../components/app/router' );
 
 function loadModules(): {
 	returnLink: ReturnLink;
 	site: SiteMod;
 	embed: EmbedMod;
+	routerMod: RouterMod;
 } {
 	let returnLink: ReturnLink | undefined;
 	let site: SiteMod | undefined;
 	let embed: EmbedMod | undefined;
+	let routerMod: RouterMod | undefined;
 	jest.isolateModules( () => {
 		site = jest.requireActual< SiteMod >( '../site' );
 		embed = jest.requireActual< EmbedMod >( '../embed' );
 		returnLink = jest.requireActual< ReturnLink >( '../return-link' );
+		routerMod = jest.requireActual< RouterMod >( '../components/app/router' );
 	} );
 	return {
 		returnLink: returnLink as ReturnLink,
 		site: site as SiteMod,
 		embed: embed as EmbedMod,
+		routerMod: routerMod as RouterMod,
 	};
 }
 
@@ -166,43 +213,7 @@ describe( 'return link', () => {
 		).toBe( 'https://fieldnotes.example/' );
 	} );
 
-	it( 'preserves returnPath atomically on push/replace for both mount and nested p forms even while a loader is pending', async () => {
-		const { __dangerousOptInToUnstableAPIsOnlyForCoreModules } = jest.requireActual< {
-			__dangerousOptInToUnstableAPIsOnlyForCoreModules: (
-				consent: string,
-				mod: string
-			) => { unlock: ( apis: unknown ) => Record< string, unknown > };
-		} >( '@wordpress/private-apis' );
-		const { unlock } = __dangerousOptInToUnstableAPIsOnlyForCoreModules(
-			'I acknowledge private features are not for use in themes or plugins and doing so will break in the next version of WordPress.',
-			'@wordpress/boot'
-		);
-		const { privateApis: routePrivateApis } = jest.requireActual<
-			typeof import( '@wordpress/route' )
-		>( '@wordpress/route' );
-		const {
-			createRootRoute,
-			createRoute,
-			createRouter,
-			createBrowserHistory,
-			parseHref,
-		} = unlock( routePrivateApis ) as unknown as {
-			createRootRoute: ( opts: Record< string, unknown > ) => {
-				addChildren: ( routes: unknown[] ) => unknown;
-			};
-			createRoute: ( opts: Record< string, unknown > ) => unknown;
-			createRouter: ( opts: Record< string, unknown > ) => {
-				load: () => Promise< void >;
-				navigate: ( opts: { to: string } ) => Promise< void >;
-				state: { location: { pathname: string } };
-			};
-			createBrowserHistory: ( opts?: Record< string, unknown > ) => {
-				push: ( path: string, state?: unknown, navigateOpts?: unknown ) => void;
-				replace: ( path: string, state?: unknown, navigateOpts?: unknown ) => void;
-			};
-			parseHref: ( href: string, state: unknown ) => unknown;
-		};
-
+	it( 'production getRouter preserves returnPath on push and replace for both mount and nested p forms while a loader is pending', async () => {
 		if ( typeof globalThis.Response === 'undefined' ) {
 			( globalThis as unknown as Record< string, unknown > ).Response = class {};
 		}
@@ -214,75 +225,80 @@ describe( 'return link', () => {
 					? '/wp-admin/new/posts?return=%2Fposts%2Fhello'
 					: '/wp-admin/admin.php?page=spacepress-admin&p=%2Fposts%3Freturn%3D%252Fposts%252Fhello'
 			);
-			const { returnLink } = loadModules();
+			const { returnLink, site, routerMod } = loadModules();
+			site.configureSite( {
+				mount_url: 'http://localhost/wp-admin/new/',
+				admin_url: 'http://localhost/wp-admin/',
+			} );
 			returnLink.configureReturnPath( {} );
 			expect( returnLink.returnPath() ).toBe( '/posts/hello' );
 
-			let releaseLoader!: () => void;
-			const loaderStarted = new Promise< void >( ( resolveStarted ) => {
-				const rootRoute = createRootRoute( {} );
-				const postsRoute = createRoute( { getParentRoute: () => rootRoute, path: '/posts' } );
-				const mediaRoute = createRoute( {
-					getParentRoute: () => rootRoute,
+			let releaseMediaLoader!: () => void;
+			let mediaLoaderStarted!: () => void;
+			const mediaStarted = new Promise< void >( ( resolve ) => {
+				mediaLoaderStarted = resolve;
+			} );
+			let releaseSettingsLoader!: () => void;
+			let settingsLoaderStarted!: () => void;
+			const settingsStarted = new Promise< void >( ( resolve ) => {
+				settingsLoaderStarted = resolve;
+			} );
+
+			const router = routerMod.getRouter( [
+				{ path: '/posts' },
+				{
 					path: '/media',
 					loader: () =>
 						new Promise< void >( ( resolve ) => {
-							releaseLoader = resolve;
-							resolveStarted();
+							releaseMediaLoader = resolve;
+							mediaLoaderStarted();
 						} ),
-				} );
-				const routeTree = rootRoute.addChildren( [ postsRoute, mediaRoute ] );
-				const mountPath = '/wp-admin/new';
-				const history =
-					mode === 'mount'
-						? createBrowserHistory( {
-								parseLocation: () =>
-									parseHref(
-										returnLink.withoutReturnQuery(
-											`${ window.location.pathname }${ window.location.search }${ window.location.hash }`
-										),
-										window.history.state
-									),
-						  } )
-						: createBrowserHistory( {
-								parseLocation: () => {
-									const url = new URL( window.location.href );
-									const p = returnLink.withoutReturnQuery(
-										url.searchParams.get( 'p' ) || '/'
-									);
-									const prefixed = p.startsWith( mountPath ) ? p : `${ mountPath }${ p }`;
-									return parseHref( `${ prefixed }${ url.hash }`, window.history.state );
-								},
-								createHref: ( href: string ) => {
-									const p = href.startsWith( mountPath ) ? href.slice( mountPath.length ) : href;
-									const params = new URLSearchParams( window.location.search );
-									params.set( 'p', p || '/' );
-									return `${ window.location.pathname }?${ params }`;
-								},
-						  } );
-				const origPush = history.push.bind( history );
-				const origReplace = history.replace.bind( history );
-				history.push = ( p, state, opts ) => origPush( p, returnLink.withReturnPathState( state ), opts );
-				history.replace = ( p, state, opts ) => origReplace( p, returnLink.withReturnPathState( state ), opts );
+				},
+				{
+					path: '/settings',
+					loader: () =>
+						new Promise< void >( ( resolve ) => {
+							releaseSettingsLoader = resolve;
+							settingsLoaderStarted();
+						} ),
+				},
+			] );
 
-				const router = createRouter( { history, routeTree, basepath: mountPath } );
-				void router.load().then( () => {
-					const navPromise = router.navigate( { to: '/media' } );
-					void navPromise;
-				} );
-			} );
+			await router.load();
 
-			await loaderStarted;
-			// Even while /media's loader is still pending, history.state ALREADY carries spAdminReturnPath!
+			// 1. Push navigation to /media: assert history.state BEFORE releasing the pending loader.
+			const pushNav = router.navigate( { to: '/media' } );
+			await mediaStarted;
 			if ( mode === 'mount' ) {
 				expect( window.location.pathname ).toBe( '/wp-admin/new/media' );
 			} else {
 				expect( new URLSearchParams( window.location.search ).get( 'p' ) ).toBe( '/media' );
 			}
-			const reloadedPending = loadModules();
-			reloadedPending.returnLink.configureReturnPath( {} );
-			expect( reloadedPending.returnLink.returnPath() ).toBe( '/posts/hello' );
-			releaseLoader();
+			expect(
+				( window.history.state as Record< string, unknown > | null )?.spAdminReturnPath
+			).toBe( '/posts/hello' );
+			const reloadedDuringPush = loadModules();
+			reloadedDuringPush.returnLink.configureReturnPath( {} );
+			expect( reloadedDuringPush.returnLink.returnPath() ).toBe( '/posts/hello' );
+			releaseMediaLoader();
+			await pushNav;
+
+			// 2. Replace navigation to /settings: assert history.state BEFORE releasing the pending loader.
+			const replaceNav = router.navigate( { to: '/settings', replace: true } );
+			await settingsStarted;
+			if ( mode === 'mount' ) {
+				expect( window.location.pathname ).toBe( '/wp-admin/new/settings' );
+			} else {
+				expect( new URLSearchParams( window.location.search ).get( 'p' ) ).toBe( '/settings' );
+			}
+			expect(
+				( window.history.state as Record< string, unknown > | null )?.spAdminReturnPath
+			).toBe( '/posts/hello' );
+			const reloadedDuringReplace = loadModules();
+			reloadedDuringReplace.returnLink.configureReturnPath( {} );
+			expect( reloadedDuringReplace.returnLink.returnPath() ).toBe( '/posts/hello' );
+			releaseSettingsLoader();
+			await replaceNav;
 		}
 	} );
 } );

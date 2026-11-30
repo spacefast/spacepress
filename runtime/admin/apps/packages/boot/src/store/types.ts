@@ -298,10 +298,13 @@ export interface DashboardContext {
 	declarative_widgets?: DeclarativeWidgetDefinition[];
 	dashboards?: CustomDashboardDefinition[];
 	managed?: boolean;
-	embed?: boolean;
 	sealed?: boolean;
 	has_store?: boolean;
 	identity_active?: boolean;
+	/** `?embed=1`: framed by a host page, rendered without the sidebar. */
+	embed?: boolean;
+	/** `?theme=light|dark` on an embedded page. */
+	theme?: 'light' | 'dark' | null;
 	logout_url: string;
 	overrideRoute?: string;
 	partner: { slug: string; dashboard_url: string; dashboard_name: string };

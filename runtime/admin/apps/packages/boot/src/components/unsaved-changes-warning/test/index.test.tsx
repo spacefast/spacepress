@@ -6,6 +6,7 @@ let mockEntityValidity: {
 	isEntityValid: boolean;
 	documentChanges?: { dirty?: boolean; valid?: boolean };
 } = { isEntityValid: true };
+const mockAnnounceDirty = jest.fn();
 
 jest.mock( '@wordpress/data', () => ( {
 	useSelect: ( selector: ( select: () => unknown ) => unknown ) =>
@@ -22,34 +23,35 @@ jest.mock( '@spacepress-admin/admin-toolkit', () => ( {
 	useEntityValidity: () => mockEntityValidity,
 } ) );
 
-describe( 'UnsavedChangesWarning embed dirty event', () => {
+jest.mock( '../../../embed', () => ( {
+	announceDirty: ( dirty: boolean ) => mockAnnounceDirty( dirty ),
+} ) );
+
+describe( 'UnsavedChangesWarning', () => {
 	beforeEach( () => {
 		mockDirtyRecords = [];
 		mockEntityValidity = { isEntityValid: true };
+		mockAnnounceDirty.mockClear();
 	} );
 
-	it( 'dispatches spacefast:embed:dirty when dirty state changes', () => {
-		const observed: boolean[] = [];
-		const onDirty = ( event: Event ) => {
-			observed.push(
-				Boolean( ( event as CustomEvent< { dirty?: boolean } > ).detail?.dirty )
-			);
-		};
-		window.addEventListener( 'spacefast:embed:dirty', onDirty );
+	it( 'tells the embedding host when unsaved changes appear and clear', () => {
+		const { rerender } = render( <UnsavedChangesWarning /> );
+		mockDirtyRecords = [ { key: 'post:1' } ];
+		rerender( <UnsavedChangesWarning /> );
+		mockDirtyRecords = [];
+		rerender( <UnsavedChangesWarning /> );
+		expect( mockAnnounceDirty.mock.calls.map( ( [ dirty ] ) => dirty ) ).toEqual( [
+			false,
+			true,
+			false,
+		] );
+	} );
 
-		try {
-			const { rerender } = render( <UnsavedChangesWarning /> );
-			expect( observed ).toEqual( [ false ] );
-
-			mockDirtyRecords = [ { key: 'post:1' } ];
-			rerender( <UnsavedChangesWarning /> );
-			expect( observed ).toEqual( [ false, true ] );
-
-			mockDirtyRecords = [];
-			rerender( <UnsavedChangesWarning /> );
-			expect( observed ).toEqual( [ false, true, false ] );
-		} finally {
-			window.removeEventListener( 'spacefast:embed:dirty', onDirty );
-		}
+	it( 'warns before unload while there are unsaved changes', () => {
+		mockDirtyRecords = [ { key: 'post:1' } ];
+		render( <UnsavedChangesWarning /> );
+		const event = new Event( 'beforeunload', { cancelable: true } );
+		window.dispatchEvent( event );
+		expect( event.defaultPrevented ).toBe( true );
 	} );
 } );

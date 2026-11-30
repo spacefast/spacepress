@@ -2,6 +2,7 @@ import { useEffect } from '@wordpress/element';
 import { useSelect } from '@wordpress/data';
 import { store as coreStore } from '@wordpress/core-data';
 import { useEntityValidity } from '@spacepress-admin/admin-toolkit';
+import { announceDirty } from '../../embed';
 
 /**
  * Warns the user if there are unsaved changes before leaving the editor.
@@ -22,11 +23,7 @@ export default function UnsavedChangesWarning() {
 	const isDirty = hasUnsavedChanges || documentDirty || !valid;
 
 	useEffect(() => {
-		window.dispatchEvent(
-			new CustomEvent('spacefast:embed:dirty', {
-				detail: { dirty: isDirty },
-			})
-		);
+		announceDirty(isDirty);
 	}, [isDirty]);
 
 	useEffect(() => {

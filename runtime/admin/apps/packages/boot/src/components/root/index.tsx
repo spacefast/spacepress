@@ -54,6 +54,7 @@ import { store as rootStore } from '../../store';
 import UnsavedChangesWarning from '../unsaved-changes-warning';
 import { findClosestMenuItem } from '../sidebar/path-matching';
 import NavigationProgressBar from '../navigation-progress-bar';
+import { announceRoute, announceTitle, isEmbedded } from '../../embed';
 const AIAgent = lazy(() => import('@spacepress-admin/ai-agent'));
 const Canvas = lazy( () => import('../canvas') );
 import UnsavedChangesModal from '../unsaved-changes-modal';
@@ -140,17 +141,13 @@ function useDocumentTitleManager( currentRouteId: string ) {
 		if ( fullTitle ) {
 			document.title = fullTitle;
 		}
-		if ( leafTitle || fullTitle ) {
-			window.dispatchEvent(
-				new CustomEvent( 'spacefast:embed:title', {
-					detail: {
-						title: leafTitle ?? fullTitle,
-						fullTitle: fullTitle ?? leafTitle,
-					},
-				} )
-			);
+	}, [ fullTitle ] );
+
+	useEffect( () => {
+		if ( leafTitle ) {
+			announceTitle( leafTitle );
 		}
-	}, [ fullTitle, leafTitle ] );
+	}, [ leafTitle ] );
 
 	useEffect( () => {
 		if ( ! hasNavigatedRef.current ) {
@@ -165,15 +162,6 @@ function useDocumentTitleManager( currentRouteId: string ) {
 
 function Root() {
 	const agentEnabled = useSelect(select => select(rootStore).getDashboardContext().ai_agent_enabled === true, []);
-	const contextEmbedded = useSelect(select => select(rootStore).getDashboardContext().embed === true, []);
-	const [ queryEmbedded ] = useState( () => {
-		if ( typeof window === 'undefined' ) {
-			return false;
-		}
-		const value = new URLSearchParams( window.location.search ).get( 'embed' );
-		return value === '1' || value === 'true';
-	} );
-	const isEmbedded = contextEmbedded || queryEmbedded;
 	const { themeColorSettings } = useColorPreference();
 	const isMobileViewport = useViewportMatch( 'medium', '<' );
 	const [ isMobileSidebarOpen, setIsMobileSidebarOpen ] = useState( false );
@@ -183,18 +171,6 @@ function Root() {
 	const currentRouteId = String( matches.at( -1 )?.routeId ?? '' );
 	useDocumentTitleManager( currentRouteId );
 	useCommands();
-
-	useEffect( () => {
-		if ( ! isEmbedded ) {
-			return;
-		}
-		const search = typeof location.searchStr === 'string' ? location.searchStr : '';
-		window.dispatchEvent(
-			new CustomEvent( 'spacefast:embed:route', {
-				detail: { route: `${ location.pathname }${ search }` },
-			} )
-		);
-	}, [ isEmbedded, location.pathname, location.searchStr ] );
 
 	// eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
 	const { createErrorNotice } = useDispatch( noticesStore );
@@ -221,6 +197,12 @@ function Root() {
 	useEffect( () => {
 		setIsMobileSidebarOpen( false );
 	}, [ location.pathname, isMobileViewport ] );
+
+	// Embed mode: the host frame shows its own navigation, so the admin shows none.
+	const embedded = isEmbedded();
+	useEffect( () => {
+		announceRoute( location.pathname );
+	}, [ location.pathname ] );
 
 	useEffect(() => {
         if (!agentEnabled) return;
@@ -256,7 +238,7 @@ function Root() {
 						// The inner ThemeProvider applies the chosen scheme to its children
 					 }
 					<ThemeProvider color={ themeColorSettings.sidebar }>
-						{ ! isEmbedded && isMobileViewport && (
+						{ isMobileViewport && ! embedded && (
 							<Page.SidebarToggleFill>
 								<IconButton
 									variant="minimal"
@@ -282,7 +264,7 @@ function Root() {
 								'spacepress-admin-layout',
 								navigateRegionsProps.className,
 								{
-									'is-embedded': isEmbedded,
+									'is-embedded': embedded,
 									'has-full-canvas':
 										canvas && ! canvas.isPreview,
 									'is-canvas-compact':
@@ -292,8 +274,7 @@ function Root() {
 						>
 							<div className="spacepress-admin-layout__content">
 								<AnimatePresence>
-									{ ! isEmbedded &&
-										isMobileViewport &&
+									{ isMobileViewport &&
 										isMobileSidebarOpen && (
 											<motion.div
 												initial={ { opacity: '0' } }
@@ -327,9 +308,9 @@ function Root() {
 										) }
 								</AnimatePresence>
 								<AnimatePresence>
-									{ ! isEmbedded &&
-										isMobileViewport &&
-										isMobileSidebarOpen && (
+									{ isMobileViewport &&
+										isMobileSidebarOpen &&
+										! embedded && (
 											<motion.div
 												initial={ { x: '-100%' } }
 												animate={ { x: 0 } }
@@ -347,7 +328,7 @@ function Root() {
 											</motion.div>
 										) }
 								</AnimatePresence>
-								{ ! isEmbedded && ! isMobileViewport && (
+								{ ! isMobileViewport && ! embedded && (
 									<NavigableRegion
 										ariaLabel={ __(
 											'Navigation',
@@ -377,8 +358,7 @@ function Root() {
 										color={ themeColorSettings.app }
 									>
 										<div className="spacepress-admin-layout__canvas-container">
-											{ ! isEmbedded &&
-												canvas.isPreview &&
+											{ canvas.isPreview &&
 												isMobileViewport && (
 													<div className="spacepress-admin-layout__mobile-sidebar-drawer">
 														<IconButton
@@ -405,7 +385,6 @@ function Root() {
 														'is-full-canvas':
 															! canvas.isPreview,
 														'has-mobile-drawer':
-															! isEmbedded &&
 															canvas.isPreview &&
 															isMobileViewport,
 													}

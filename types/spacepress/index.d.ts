@@ -1153,8 +1153,8 @@ export interface Mail {
   render<P>(template: (props: P) => unknown, props: P): { html: string; text: string };
 }
 
-/** Host-managed connectors (passed on `ctx.connectors`). */
-export interface Connectors {
+/** The explicit connector calls, always available and untyped. */
+export interface ConnectorCalls {
   call(role: string, tool: string, args?: Record<string, unknown>): Promise<unknown>;
   enqueue(
     role: string,
@@ -1163,6 +1163,72 @@ export interface Connectors {
     options?: { key?: string; delay?: number },
   ): Promise<{ id: string }>;
 }
+
+/** One declared connector tool: `{ input, output }` (both optional). */
+export interface ConnectorToolSpec {
+  input?: Record<string, unknown>;
+  output?: unknown;
+}
+
+/**
+ * A connector tool called by its path: `connectors.crm.deals.list(args?)` runs it now and
+ * `connectors.crm.deals.list.enqueue(args?, { key?, delay? })` queues it after commit. Both compile to
+ * `connectors.call("crm", "deals.list", args)` / `connectors.enqueue("crm", "deals.list", args, opts)`.
+ */
+export type ConnectorTool<T extends ConnectorToolSpec = ConnectorToolSpec> = ConnectorToolCall<
+  T extends { input: infer I extends Record<string, unknown> } ? I : Record<string, unknown>,
+  T extends { output: infer O } ? O : unknown
+>;
+type ConnectorToolCall<I, O> = ({} extends I ? (args?: I) => Promise<O> : (args: I) => Promise<O>) & {
+  enqueue: {} extends I
+    ? (args?: I, options?: { key?: string; delay?: number }) => Promise<{ id: string }>
+    : (args: I, options?: { key?: string; delay?: number }) => Promise<{ id: string }>;
+};
+
+/** A role or tool path nobody declared: any further segment is a tool path. */
+export type UntypedConnectorPath = ConnectorTool & { readonly [segment: string]: UntypedConnectorPath };
+
+type ConnectorHead<K> = K extends `${infer H}.${string}` ? H : K;
+/** Dotted tool names (`"deals.list"`) as nested members (`deals.list`). */
+type ConnectorToolTree<Tools> = {
+  readonly [H in ConnectorHead<keyof Tools & string>]: (H extends keyof Tools
+    ? Tools[H] extends ConnectorToolSpec
+      ? ConnectorTool<Tools[H]>
+      : {}
+    : {}) &
+    ConnectorToolTree<{ [K in keyof Tools & string as K extends `${H}.${infer R}` ? R : never]: Tools[K] }>;
+};
+
+/**
+ * Connector roles and their tools, declared by the host (for example in
+ * `sp/_generated/connectors.d.ts`):
+ *
+ * ```ts
+ * declare module "spacepress" {
+ *   interface Register {
+ *     connectors: {
+ *       crm: { "deals.list": { input: { stage?: string }; output: { id: string }[] } };
+ *       slack: { post_message: { input: { channel: string; text: string } } };
+ *     };
+ *   }
+ * }
+ * ```
+ *
+ * With none declared, every `connectors.<role>.<tool>` path is accepted and untyped.
+ */
+type RegisteredConnectors = Register extends { connectors: infer C } ? C : never;
+
+/**
+ * `connectors` for a set of declared roles: each declared tool is typed, and an undeclared role is a
+ * type error (reach it with `call(role, tool, args?)`). With none declared, any path is accepted.
+ */
+export type ConnectorsFor<C> = ConnectorCalls &
+  ([C] extends [never]
+    ? { readonly [role: string]: UntypedConnectorPath }
+    : { readonly [R in keyof C]: ConnectorToolTree<C[R]> });
+
+/** Host-managed connectors (passed on `ctx.connectors`). */
+export type Connectors = ConnectorsFor<RegisteredConnectors>;
 
 /** Idempotent side-effect guard inside jobs and crons (passed on `ctx.once`). */
 export type Once = <T>(key: string, fn: () => Awaitable<T>) => Promise<T>;

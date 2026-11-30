@@ -255,6 +255,42 @@ assets included: `spacepress-plugin-widget/src/Counter.tsx@sha256-…`. A new or
 changed island shows up as a lock change to review, and
 `spacepress build --frozen` refuses one the lock doesn't list.
 
+## Theme
+
+Set `theme` in `defineConfig()` to give the site a look without writing a theme.json:
+
+```ts
+export default defineConfig({
+  theme: {
+    preset: "indigo", // default, slate, zinc, stone, indigo, emerald, amber, rose
+    primary: "#4f46e5", // a #hex color also picks readable text on it
+    radius: "md", // none, sm, md, lg, full, or a length
+    dark: "auto", // light (default), dark, or auto: follows the system; .dark/.light force one
+    fonts: { sans: "Inter, sans-serif", heading: "Fraunces, serif" },
+    tokens: { sidebar: "#fafafa" }, // extra variables, or a role's value in both modes
+  },
+});
+```
+
+`spacepress build` compiles it into three outputs:
+
+- **WordPress Global Styles.** A generated theme.json in the app plugin holds the palette
+  (`background`, `foreground`, `card`, `muted`, `border`, `primary`, `primary-foreground`,
+  `accent`, …), the font families, and the radius sizes. It is merged into the theme layer, so the
+  public site and the block editor canvas render with the same values, and the site owner can still
+  change them in the Styles screen. `sp/theme.json`, when you have one, is merged over it by preset
+  slug: your colors are added to the generated ones, and a color with the same slug replaces it.
+- **CSS variables and Tailwind v4.** The site and the editor canvas get `--background`, `--primary`,
+  `--radius`, `--font-sans`, `--font-heading`, `--font-mono` and the rest, with the dark variant.
+  `sp/_generated/theme.css` maps them to Tailwind utilities (`bg-primary`, `text-muted-foreground`,
+  `rounded-lg`, `font-heading`).
+- **Host tokens.** `sp/_generated/theme-tokens.css` (also shipped as the app plugin's
+  `sp/app/theme-tokens.css`) holds the same variable names with fixed values and no WordPress
+  variables. The `theme` entry of `spacepress-manifest.json` lists the preset, colors, fonts and radius
+  and the sheet's path, so a hosting platform can style its own UI to match the site.
+
+A config without `theme` builds as before.
+
 ## Static export
 
 Set `output: "static"` in `defineConfig()` and export `staticParams()` on dynamic routes, then run `spacepress export` to emit a standalone static site to `sp/dist/static/`.

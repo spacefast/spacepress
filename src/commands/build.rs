@@ -228,6 +228,14 @@ pub(super) fn emit_project(project: &Path, built: &Built) -> std::io::Result<()>
     }
     write(&project.join(layout.openapi()), crate::openapi::render(&built.openapi))?;
     write(&project.join(layout.theme_tokens()), &built.theme_css)?;
+    match &built.schema.theme {
+        Some(theme) => {
+            write(&project.join(layout.theme_host_tokens()), theme.host_css())?;
+        }
+        None => {
+            let _ = std::fs::remove_file(project.join(layout.theme_host_tokens()));
+        }
+    }
     let client_dir = project.join(layout.client());
     for (name, content) in &built.client_files {
         write(&client_dir.join(name), content)?;
@@ -393,6 +401,11 @@ pub(super) fn emit_wp_content(project: &Path, root: &Path, built: &Built) -> std
     let mut manifest = serde_json::json!({"spacepress":env!("CARGO_PKG_VERSION"),"runtime":platform::SERIES,"runtimeRevision":revision,"app":built.schema.name,"plugins":versions,"requires":requires,"dependencies":prepared.dependencies().collect::<Vec<_>>(),"locales":built.schema.locales});
     if built.schema.store.is_some() {
         manifest["maxTablePrefix"] = serde_json::json!(20);
+    }
+    // The Space's theme for a host's own UI (docs: defineConfig `theme`): no key without one.
+    if let Some(theme) = &built.schema.theme {
+        let sheet = format!("spacepress-app-{}/{}", built.schema.name, crate::theme::HOST_SHIPPED);
+        manifest["theme"] = theme.summary(&sheet);
     }
     // Sealed mode (docs/sealed.md): the plugin slugs this site runs, for a host to enforce. No key
     // when the app isn't sealed.

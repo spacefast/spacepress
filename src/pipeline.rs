@@ -51,6 +51,7 @@ pub struct Built {
     /// With `runtimeSchema`: which fields the project's source names (`sp/app/references.php`).
     pub references: Option<serde_json::Value>,
     /// `sp/theme.json`, when the project has one: shipped as the app plugin's `sp/app/theme.json`.
+    /// With `defineConfig({ theme })` the runtime applies `crate::theme::PRESET_SHIPPED` in its place.
     pub theme: Option<serde_json::Value>,
     /// `sp/_generated/theme.css`: Tailwind v4 tokens on WordPress's preset
     /// variables ([`crate::theme`]).
@@ -507,7 +508,15 @@ pub fn build(
         .runtime_schema
         .is_some()
         .then(|| crate::runtime_schema::references(&schema, &program.root));
-    let theme_css = crate::theme::tokens(theme.as_ref().unwrap_or(&serde_json::Value::Null));
+    // Tailwind's names come from both layers, the project's file over the generated one, as WordPress merges them.
+    let layered = crate::theme::combine(
+        schema.theme.as_ref().map(crate::theme::Resolved::theme_json),
+        theme.clone(),
+    );
+    let theme_css = crate::theme::tokens(
+        layered.as_ref().unwrap_or(&serde_json::Value::Null),
+        schema.theme.as_ref(),
+    );
     let lint_warnings = crate::lint::check_project_with_layout(root, &program.layout);
     Ok(Built {
         theme,

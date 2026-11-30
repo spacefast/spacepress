@@ -226,6 +226,11 @@ impl Layout {
         self.rel("_generated/theme.css")
     }
 
+    /// `defineConfig({ theme })`'s host token sheet (`crate::theme::Resolved::host_css`).
+    pub fn theme_host_tokens(&self) -> String {
+        self.rel("_generated/theme-tokens.css")
+    }
+
     pub fn frontend_styles(&self) -> String {
         self.rel("_generated/frontend-styles.json")
     }

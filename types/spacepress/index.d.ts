@@ -47,6 +47,31 @@ export type RetentionConfig =
       revisions?: "forever" | RevisionRetention;
     };
 
+/** A `theme.preset`: a gray base (`default` is neutral) or a brand color on one. */
+export type ThemePreset = "default" | "slate" | "zinc" | "stone" | "indigo" | "emerald" | "amber" | "rose";
+
+/**
+ * `defineConfig({ theme })`: a preset and a few overrides. Every value is one CSS value (a color in any
+ * syntax, a length, a font stack). The build generates the site's theme.json from it, so no theme.json is
+ * written by hand.
+ */
+export interface ThemeConfig {
+  /** Default `"default"`. */
+  preset?: ThemePreset;
+  /** Buttons, links and focus rings. A `#hex` color also picks readable text on it. */
+  primary?: string;
+  /** Hover and highlight surfaces. */
+  accent?: string;
+  /** The base radius: a size name, or any length. Default `0.625rem`. */
+  radius?: "none" | "sm" | "md" | "lg" | "full" | (string & {});
+  /** `"light"` (the default) or `false`; `"auto"` or `true` follows the visitor's system, with `.dark`/`.light` to force one; `"dark"` only. */
+  dark?: "auto" | "light" | "dark" | boolean;
+  /** Font stacks. `heading` defaults to `sans`. */
+  fonts?: { sans?: string; heading?: string; mono?: string };
+  /** More variables, or a role's value (`muted`, `border`, …) in both modes. Lowercase names. */
+  tokens?: Record<string, string>;
+}
+
 /** Which rows a query includes when soft deletes are enabled. Default: `"exclude"`. */
 export type DeletedMode = "exclude" | "include" | "only";
 
@@ -1469,6 +1494,12 @@ export interface ConfigInput<TLocales extends LocalesConfig = LocalesConfig> {
    * writes a site that needs no WordPress to serve it.
    */
   output?: "server" | "static";
+  /**
+   * The site's look, compiled at build time into WordPress Global Styles (the public site and the block
+   * editor canvas), Tailwind v4 tokens in `sp/_generated/theme.css`, and `sp/_generated/theme-tokens.css`
+   * for hosts. `sp/theme.json`, when it exists, still applies over it.
+   */
+  theme?: ThemeConfig;
   /**
    * Global retention policy for soft-deleted rows and revisions. Default `"forever"` (never auto-purge;
    * WordPress's 30-day `wp_scheduled_delete` is unhooked for SpacePress post types unless configured).

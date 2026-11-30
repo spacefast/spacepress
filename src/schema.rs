@@ -739,6 +739,9 @@ pub struct Schema {
     pub retention: Option<Retention>,
     /// Opt-in migration providers registered by plugins (`use: [destructiveMigrations()]`).
     pub migration_providers: Vec<MigrationProviderConfig>,
+    /// `defineConfig({ theme })` resolved (`crate::theme`): `None` when the config sets no theme, and the
+    /// build ships only `sp/theme.json`, as before.
+    pub theme: Option<crate::theme::Resolved>,
 }
 
 /// Configuration for a CLI-only opt-in migration provider declared by a plugin package.
@@ -811,6 +814,7 @@ impl Default for Schema {
             runtime_schema: None,
             retention: None,
             migration_providers: Vec::new(),
+            theme: None,
         }
     }
 }

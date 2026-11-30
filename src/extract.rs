@@ -151,6 +151,7 @@ const CONFIG_KEYS: &[&str] = &[
     "runtimeSchema",
     "seed",
     "retention",
+    "theme",
 ];
 /// `wp.posts.extend(fields, options)`: what may change about WordPress's own posts.
 const POST_OPTIONS: &[&str] = &[
@@ -389,6 +390,18 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
         ev,
         span_of(ev, config, "retention", config_span),
     )?;
+    out.schema.theme = match cfg_map.get("theme") {
+        None | Some(Value::Undef) => None,
+        Some(value) => {
+            let span = span_of(ev, config, "theme", config_span);
+            let json = plain_json(value, span, "theme")?;
+            let config = crate::theme::Config::from_json(&json).map_err(|e| {
+                Diag::new(span, e)
+                    .help("theme: { preset: \"zinc\", primary: \"#4f46e5\", radius: \"md\", dark: \"auto\" }")
+            })?;
+            Some(config.resolve())
+        }
+    };
     let runtime_schema = span_of(ev, config, "runtimeSchema", config_span);
     out.schema.runtime_schema = bool_option(&cfg_map, "runtimeSchema", false, runtime_schema)?.then(Default::default);
     out.schema.frontend = match cfg_map.get("frontend") {

@@ -172,5 +172,55 @@ foreach ( array( '--sp--color--background:Canvas;', '--sp--color--foreground:Can
 }
 check( 'theme values cannot close the style or inject declarations', ! str_contains( $empty, '<' ) && ! str_contains( $empty, 'injected' ), $empty );
 
+// `defineConfig({ theme })`: the build's generated layer is merged into the theme origin in place of
+// sp/app/theme.json, and its token sheet is inlined wherever block assets load (the site and the
+// editor canvas).
+$plugin = \SpacePress\Wp\Runtime::plugin();
+@mkdir( $plugin->dir . '/sp/app', 0777, true );
+file_put_contents(
+	$plugin->dir . '/' . \SpacePress\Wp\ThemeStyles::LAYER,
+	wp_json_encode(
+		array(
+			'version'  => 3,
+			'settings' => array(
+				'color'  => array(
+					'palette' => array(
+						array(
+							'slug'  => 'primary',
+							'color' => '#4f46e5',
+							'name'  => 'Primary',
+						),
+					),
+				),
+				'border' => array(
+					'radiusSizes' => array(
+						array(
+							'slug' => 'lg',
+							'name' => 'LG',
+							'size' => '0.75rem',
+						),
+					),
+				),
+			),
+			'styles'   => array( 'color' => array( 'background' => 'var:preset|color|primary' ) ),
+		)
+	)
+);
+file_put_contents( $plugin->dir . '/' . \SpacePress\Wp\ThemeStyles::TOKENS, ':root{--primary:var(--wp--preset--color--primary);--radius:0.75rem;}' );
+\SpacePress\Wp\ThemeStyles::register( $plugin );
+wp_clean_theme_json_cache();
+$merged  = WP_Theme_JSON_Resolver::get_merged_data()->get_settings();
+$palette = array_column( $merged['color']['palette']['theme'] ?? array(), 'color', 'slug' );
+eq( 'the generated palette reaches the theme origin', $palette['primary'] ?? null, '#4f46e5' );
+$radius = array_column( $merged['border']['radiusSizes']['theme'] ?? array(), 'size', 'slug' );
+eq( 'the generated radius sizes reach the theme origin', $radius['lg'] ?? null, '0.75rem' );
+$sheet = wp_get_global_stylesheet( array( 'variables' ) );
+check( 'WordPress prints the generated presets', str_contains( $sheet, '--wp--preset--color--primary: #4f46e5' ) && str_contains( $sheet, '--wp--preset--border-radius--lg: 0.75rem' ), $sheet );
+do_action( 'enqueue_block_assets' );
+check( 'the token sheet loads with block assets', wp_style_is( 'spacepress-theme-tokens', 'enqueued' ) );
+eq( 'the token sheet is the build\'s file', implode( '', wp_styles()->get_data( 'spacepress-theme-tokens', 'after' ) ), ':root{--primary:var(--wp--preset--color--primary);--radius:0.75rem;}' );
+unlink( $plugin->dir . '/' . \SpacePress\Wp\ThemeStyles::LAYER );
+unlink( $plugin->dir . '/' . \SpacePress\Wp\ThemeStyles::TOKENS );
+
 $site->destroy();
 finish( 'theme_styles' );

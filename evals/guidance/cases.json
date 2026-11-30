@@ -54,6 +54,7 @@
     "id": "reject-node-builtin-import",
     "prompt": "Negative check: importing node:fs inside a server action must be caught by the TS->PHP compiler.",
     "expectOk": false,
+    "expectErrorCode": "F1102",
     "files": {
       "spacepress.config.ts": "import fs from \"node:fs\";\nimport { defineConfig, query } from \"spacepress\";\nexport const bad = query({ access: \"admin\" }, async () => ({ text: fs.readFileSync(\"notes.txt\", \"utf8\") }));\nexport default defineConfig({ name: \"eval-reject-node\" });\n"
     }

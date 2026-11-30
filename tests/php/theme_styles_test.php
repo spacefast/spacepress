@@ -275,7 +275,7 @@ ob_start();
 eq( 'the favicon link', ob_get_clean(), "<link rel=\"icon\" href=\"https://cdn.example.test/icon.svg\">\n" );
 
 // `style`'s sign-in fonts: only WordPress.com's font CDN, and only single CSS values.
-\SpacePress\Wp\ThemeStyles::login( \SpacePress\Wp\Runtime::plugin()->schema->loginFonts() );
+\SpacePress\Wp\ThemeStyles::login( \SpacePress\Wp\Runtime::plugin()->schema->login_fonts() );
 check( 'the CDN font loads', wp_style_is( 'spacepress-login-font-0', 'enqueued' ) );
 check( 'another host does not', ! wp_style_is( 'spacepress-login-font-1', 'registered' ) );
 $login = implode( '', wp_styles()->get_data( 'spacepress-login', 'after' ) );

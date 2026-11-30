@@ -57,7 +57,7 @@ final class ThemeStyles {
 			// render with the same variables. App pages also add it with their own styles (`enqueue`).
 			add_action( 'enqueue_block_assets', array( self::class, 'tokens' ) );
 		}
-		$fonts = $plugin->schema->loginFonts();
+		$fonts = $plugin->schema->login_fonts();
 		if ( array() !== $fonts ) {
 			add_action( 'login_enqueue_scripts', static fn () => self::login( $fonts ) );
 		}

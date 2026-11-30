@@ -221,7 +221,7 @@ final class Schema {
 	 *
 	 * @return array{stylesheets?: list<string>, families?: array<string, string>}
 	 */
-	public function loginFonts(): array {
+	public function login_fonts(): array {
 		return is_array( $this->raw['loginFonts'] ?? null ) ? $this->raw['loginFonts'] : array();
 	}
 

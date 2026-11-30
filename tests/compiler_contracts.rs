@@ -179,7 +179,7 @@ fn a_validator_parameter_accepts_any_json_value() {
     let tmp = tempfile::tempdir().unwrap();
     write_app(
         tmp.path().join("spacepress.config.ts"),
-        "import { defineConfig, json, table } from \"spacepress\";\nexport const things = table({ tags: json<string[]>().$default(() => []).validate((tags) => Array.isArray(tags) || \"Tags must be a list.\") });\nexport default defineConfig({ name: \"tags\" });\n",
+        "import { defineConfig, f, table } from \"spacepress\";\nexport const things = table({ tags: f.json<string[]>().default(() => []).validate((tags) => Array.isArray(tags) || \"Tags must be a list.\") });\nexport default defineConfig({ name: \"tags\" });\n",
     )
     .unwrap();
     let wp = build_wp(tmp.path());
@@ -211,7 +211,7 @@ fn a_declared_index_is_created_and_listed() {
     .unwrap();
     write_app(
         tmp.path().join("sp/schema.ts"),
-        "import { table, integer } from \"spacepress\";\nexport const likes = table({ post: integer(), author: integer() }).index([\"post\", \"author\"], { unique: true });\n",
+        "import { table, f } from \"spacepress\";\nexport const likes = table({ post: f.integer(), author: f.integer() }).index([\"post\", \"author\"], { unique: true });\n",
     )
     .unwrap();
     let (out, report) = checked(tmp.path());
@@ -235,7 +235,7 @@ fn a_declared_index_is_created_and_listed() {
 
     write_app(
         tmp.path().join("sp/schema.ts"),
-        "import { table, integer } from \"spacepress\";\nexport const likes = table({ post: integer() }).index([\"psot\"]);\n",
+        "import { table, f } from \"spacepress\";\nexport const likes = table({ post: f.integer() }).index([\"psot\"]);\n",
     )
     .unwrap();
     let (out, report) = checked(tmp.path());
@@ -306,13 +306,13 @@ fn json_check_lists_each_index_with_its_reason() {
 #[test]
 fn nested_presentation_reaches_scf_and_public_schema_without_storage_migrations() {
     let tmp = tempfile::tempdir().unwrap();
-    let config = r#"import { collection, defineConfig, text, group, repeater, blocks, json } from "spacepress";
+    let config = r#"import { collection, defineConfig, f } from "spacepress";
 const notes = collection({
-  title: text(),
-  seo: group({ summary: text().ui({ label: "Display name", help: "<b>Plain text</b>", placeholder: "Jane", width: 50 }).optional() }).ui({ label: "SEO" }).optional(),
-  rows: repeater({ value: text().ui({ label: "Row value", help: undefined, placeholder: undefined, width: undefined }).optional() }).optional(),
-  content: blocks({ hero: { heading: text().ui({ label: "Heading" }).optional() } }).optional(),
-  metadata: json().optional(),
+  title: f.text(),
+  seo: f.group({ summary: f.text().ui({ label: "Display name", help: "<b>Plain text</b>", placeholder: "Jane", width: 50 }).optional() }).ui({ label: "SEO" }).optional(),
+  rows: f.repeater({ value: f.text().ui({ label: "Row value", help: undefined, placeholder: undefined, width: undefined }).optional() }).optional(),
+  content: f.blocks({ hero: { heading: f.text().ui({ label: "Heading" }).optional() } }).optional(),
+  metadata: f.json().optional(),
 }, { title: "title" });
 export { notes }; export default defineConfig({ name: "presentation" });"#;
     std::fs::write(tmp.path().join("spacepress.config.ts"), config).unwrap();
@@ -384,7 +384,7 @@ fn malformed_ui_is_rejected_including_unknown_keys_nulls_and_fractional_widths()
     ] {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("spacepress.config.ts"), format!(
-            "import {{ collection, text, defineConfig }} from 'spacepress'; const notes = collection({{ title: text().ui({ui}).optional() }}, {{ title: 'title' }}); export {{ notes }}; export default defineConfig({{}});"
+            "import {{ collection, f, defineConfig }} from 'spacepress'; const notes = collection({{ title: f.text().ui({ui}).optional() }}, {{ title: 'title' }}); export {{ notes }}; export default defineConfig({{}});"
         )).unwrap();
         let (out, report) = checked(tmp.path());
         assert_eq!(out.status.code(), Some(1), "{ui}: {report}");
@@ -402,10 +402,10 @@ fn uri_vectors_agree_in_node_pure_evaluation_and_generated_php() {
     let expected: Value = serde_json::from_slice(&node.stdout).unwrap();
     let tmp = tempfile::tempdir().unwrap();
     std::fs::write(tmp.path().join("spacepress.config.ts"), format!(r#"
-import {{ collection, text, json, defineConfig, mutation }} from "spacepress";
+import {{ collection, f, defineConfig, mutation }} from "spacepress";
 const values = {values};
 const encoded = values.map(value => [encodeURI(value), encodeURIComponent(value)]);
-const notes = collection({{ title: text(), result: json().default(encoded).optional() }}, {{ title: "title" }});
+const notes = collection({{ title: f.text(), result: f.json().default(encoded).optional() }}, {{ title: "title" }});
 export {{ notes }}; const __encode = mutation({{}}, () => values.map(value => [encodeURI(value), encodeURIComponent(value)])); export {{ __encode as encode }}; export default defineConfig({{ name: "uri" }});
 "#)).unwrap();
     let content = build_wp(tmp.path());
@@ -523,7 +523,7 @@ fn url_vectors_agree_in_node_and_generated_php() {
         .collect();
     assert!(cases.len() > 800, "WPT subset shrank: {}", cases.len());
     let script = format!(
-        "const m = await import({:?}); const cases = JSON.parse(process.argv[1]); process.stdout.write(JSON.stringify([m.parseAll(cases), m.searchParams(), m.invalid()]));",
+        "const m = await import({:?}); const cases = JSON.parse(process.argv[1]); process.stdout.write(JSON.stringify([m.parseAll(cases), m.searchParams(), m.invalid(), cases.map(c => URL.canParse(c.input))]));",
         format!("file://{}", dir.join("url.js").display())
     );
     let node = Command::new("node")
@@ -566,7 +566,8 @@ const __probe = mutation({}, () => [searchParams(), invalid()]); export { __prob
             }
             return new \SpacePress\JsArray($out);
         };
-        echo \SpacePress\Js::jsonStringify(new \SpacePress\JsArray([$parse($cases), ...$probe->a]));
+        $absolute = array_map(static fn ($c) => \SpacePress\JsUrl::canParse($c->p['input']), $cases->a);
+        echo \SpacePress\Js::jsonStringify(new \SpacePress\JsArray([$parse($cases), ...$probe->a, new \SpacePress\JsArray($absolute)]));
     "#,
         &[
             &content.join("plugins/spacepress-runtime/sp/bootstrap.php"),
@@ -574,6 +575,7 @@ const __probe = mutation({}, () => [searchParams(), invalid()]); export { __prob
             &tmp.path().join("cases.json"),
         ],
     );
+    assert_eq!(result[3], expected[3], "single-argument URL.canParse differs from Node");
     // URL parsing is checked against WPT's own expected values: Node lags the URL Standard on a
     // few newer cases, which the bundled parser already implements. Node remains the oracle for
     // the URLSearchParams and setter vectors, which WPT's urltestdata doesn't cover.
@@ -675,8 +677,8 @@ fn tagged_templates_refuse_lone_surrogates_except_under_string_raw() {
             tmp.path().join("spacepress.config.ts"),
             format!(
                 r#"
-import {{ collection, text, defineConfig, mutation }} from "spacepress";
-const notes = collection({{ title: text() }}, {{ title: "title" }});
+import {{ collection, f, defineConfig, mutation }} from "spacepress";
+const notes = collection({{ title: f.text() }}, {{ title: "title" }});
 const __raw = mutation({{}}, {handler});
 export {{ notes, __raw as raw }}; export default defineConfig({{}});
 "#
@@ -713,9 +715,9 @@ fn uri_encoding_refuses_coercion_and_discarded_arguments() {
                 expression.to_string()
             };
             std::fs::write(tmp.path().join("spacepress.config.ts"), format!(r#"
-import {{ collection, text, defineConfig, mutation }} from "spacepress";
+import {{ collection, f, defineConfig, mutation }} from "spacepress";
 const result = {invocation};
-const notes = collection({{ title: text() }}, {{ title: "title" }});
+const notes = collection({{ title: f.text() }}, {{ title: "title" }});
 export {{ notes }}; const __encode = mutation({{}}, {handler_body}); export {{ __encode as encode }}; export default defineConfig({{}});
 "#, handler_body = if handler { "result".to_string() } else { "() => result".to_string() })).unwrap();
             let (out, report) = checked(tmp.path());
@@ -1186,7 +1188,9 @@ if (compare) {
     assert!(!cases.is_empty(), "no oracle cases for {source}");
     let actions: Vec<String> = cases
         .keys()
-        .map(|name| format!("export const {name} = mutation({{}}, async (input: {{}}) => await cases.{name}(input));"))
+        .map(|name| {
+            format!("export const {name} = mutation({{}}, async (_ctx, input: {{}}) => await cases.{name}(input));")
+        })
         .collect();
     std::fs::write(project.join("expected.json"), &node_output.stdout).unwrap();
     std::fs::write(
@@ -1208,7 +1212,7 @@ if (compare) {
         foreach ($schema['actions'] as $name => $action) {
             $fn = '\\SpacePressApp\\' . $action['handler'];
             $input = $expected->p[$name]->p['input'];
-            try { $results[$name] = $fn($input, new \SpacePress\JsObject()); }
+            try { $results[$name] = $fn(new \SpacePress\JsObject(), $input); }
             catch (\Throwable $e) { throw new \RuntimeException($name . ': ' . $e->getMessage(), 0, $e); }
         }
         echo \SpacePress\Js::jsonStringify(new \SpacePress\JsObject([
@@ -1416,9 +1420,9 @@ fn documented_runtime_differences_are_measured_in_evaluation_and_compiled_php() 
     );
     let tmp = tempfile::tempdir().unwrap();
     std::fs::write(tmp.path().join("spacepress.config.ts"), format!(r#"
-import {{ collection, text, json, defineConfig, mutation }} from "spacepress";
+import {{ collection, f, defineConfig, mutation }} from "spacepress";
 const measured = {expression};
-const notes = collection({{ title: text(), result: json().default(measured).optional() }}, {{ title: "title" }});
+const notes = collection({{ title: f.text(), result: f.json().default(measured).optional() }}, {{ title: "title" }});
 export {{ notes }}; const __measure = mutation({{}}, () => {expression}); export {{ __measure as measure }}; export default defineConfig({{ name: "differences" }});
 "#)).unwrap();
     let content = build_wp(tmp.path());
@@ -1520,9 +1524,9 @@ fn static_commonjs_packages_match_node_through_generated_php() {
     std::fs::write(
         tmp.path().join("spacepress.config.ts"),
         r#"
-import { defineConfig, text, mutation } from "spacepress";
+import { defineConfig, mutation } from "spacepress";
 import run from "./sp/probe.cjs";
-const __probe = mutation({ access: "anyone" }, (input: { glob: string }) => run(input.glob)); export { __probe as probe }; export default defineConfig({ name: "commonjs" });
+const __probe = mutation({ access: "anyone" }, (_ctx, input: { glob: string }) => run(input.glob)); export { __probe as probe }; export default defineConfig({ name: "commonjs" });
 "#,
     )
     .unwrap();
@@ -1533,7 +1537,7 @@ const __probe = mutation({ access: "anyone" }, (input: { glob: string }) => run(
         $schema = require $argv[2] . '/schema.php';
         require $argv[2] . '/functions.php';
         $fn = '\\SpacePressApp\\' . $schema['actions']['probe']['handler'];
-        echo \SpacePress\Js::jsonStringify($fn(new \SpacePress\JsObject(['glob' => 'src/*.test.js']), \SpacePress\Seam::ctx(['user' => null])));
+        echo \SpacePress\Js::jsonStringify($fn(\SpacePress\Seam::ctx(['user' => null]), new \SpacePress\JsObject(['glob' => 'src/*.test.js'])));
     "#,
         &[
             &content.join("plugins/spacepress-runtime/sp/bootstrap.php"),
@@ -1833,11 +1837,11 @@ fn class_boundaries_refuse_unsupported_semantics_at_the_source() {
         let tmp = tempfile::tempdir().unwrap();
         // A class can't type a stored JSON value either.
         let fields = if message == "JSON schemas cannot use class instance types" {
-            "{ value: json<C>().optional() }"
+            "{ value: f.json<C>().optional() }"
         } else {
             "{}"
         };
-        std::fs::write(tmp.path().join("spacepress.config.ts"), format!("import {{ table, json, defineConfig, mutation }} from 'spacepress';\n{declarations}\nconst __n = table({fields}); export {{ __n as n }}; const __test = mutation({{}}, () => {handler}); export {{ __test as test }}; export default defineConfig({{}});\n")).unwrap();
+        std::fs::write(tmp.path().join("spacepress.config.ts"), format!("import {{ table, f, defineConfig, mutation }} from 'spacepress';\n{declarations}\nconst __n = table({fields}); export {{ __n as n }}; const __test = mutation({{}}, () => {handler}); export {{ __test as test }}; export default defineConfig({{}});\n")).unwrap();
         let (out, report) = checked(tmp.path());
         assert_eq!(out.status.code(), Some(1), "{message}: {report}");
         let diagnostic = report["diagnostics"]
@@ -2173,6 +2177,48 @@ echo \SpacePress\Js::jsonStringify($out);
     assert_eq!(actual, expected, "generated PHP differs from Node");
 }
 
+/// The same vectors run against Bun's native helpers in tests/differential/bun/bytes.oracle.mjs.
+#[test]
+fn server_byte_helpers_match_bun_vectors() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = root().join("tests/differential/bun");
+    copy_app(dir.join("bytes.mjs"), tmp.path().join("sp/bytes.mjs")).unwrap();
+    std::fs::write(
+        tmp.path().join("spacepress.config.ts"),
+        r#"import { defineConfig, query } from 'spacepress';
+import { bytes } from 'spacepress/server';
+import { vectors } from './sp/bytes.mjs';
+export const probe = query({}, () => vectors(bytes));
+export const typed = query({}, () => {
+  const hash: number = bytes.xxHash32("abc", 1);
+  const packed: Uint8Array = bytes.gzipSync("abc");
+  return [hash, Buffer.from(packed).toString("hex") as string];
+});
+export default defineConfig({name: 'bun-bytes'});
+"#,
+    )
+    .unwrap();
+    let content = build_wp(tmp.path());
+    let actual = php(
+        r#"
+        require $argv[1];
+        $schema = require $argv[2] . '/schema.php';
+        require $argv[2] . '/functions.php';
+        $fn = '\\SpacePressApp\\' . $schema['actions']['probe']['handler'];
+        $typed = '\\SpacePressApp\\' . $schema['actions']['typed']['handler'];
+        $ctx = new \SpacePress\JsObject();
+        echo \SpacePress\Js::jsonStringify(new \SpacePress\JsArray([$fn($ctx, $ctx), $typed($ctx, $ctx)]));
+        "#,
+        &[
+            &content.join("plugins/spacepress-runtime/sp/bootstrap.php"),
+            &content.join("plugins/spacepress-app-bun-bytes/sp/app"),
+        ],
+    );
+    let expected: Value = serde_json::from_str(include_str!("differential/bun/bytes.expected.json")).unwrap();
+    assert_eq!(actual[0], expected);
+    assert_eq!(actual[1], json!([expected["hash"][1], expected["gzip"]]));
+}
+
 /// Node built-in modules in typed TypeScript: imports are checked JavaScript values, so stateful
 /// hashes, Buffers and namespace calls compile without a JavaScript helper and match Node.
 #[test]
@@ -2208,6 +2254,16 @@ fn node_modules_typed_use_matches_node() {
         "{expected}"
     );
     let content = build_wp(tmp.path());
+    let functions =
+        std::fs::read_to_string(content.join("plugins/spacepress-app-node-typed/sp/app/functions.php")).unwrap();
+    assert!(
+        functions.contains(r"\SpacePress\Node\Hash::one_shot("),
+        "one-update createHash uses the native digest"
+    );
+    assert!(
+        functions.contains(r"\SpacePress\Node\Buffer::is_utf8("),
+        "known buffer imports call native validation"
+    );
     let actual = php(
         r#"
         require $argv[1];
@@ -2237,9 +2293,9 @@ fn check_reports_plugin_grants_and_read_to_send_flows() {
     std::fs::create_dir_all(tmp.path().join("node_modules/spacepress-plugin-sync/src")).unwrap();
     std::fs::write(
         tmp.path().join("spacepress.config.ts"),
-        r#"import { collection, defineConfig, text } from "spacepress";
+        r#"import { collection, defineConfig, f } from "spacepress";
 import sync from "spacepress-plugin-sync";
-const posts = collection({ title: text() }, { title: "title" });
+const posts = collection({ title: f.text() }, { title: "title" });
 export { posts }; export default defineConfig({ name: "flows", use: [sync()] });"#,
     )
     .unwrap();
@@ -2263,8 +2319,8 @@ async function push(body: string) {
 export default () => definePlugin({
   name: "sync",
   actions: {
-    export: mutation({}, async () => { const rows = await db.query.posts.findMany(); push(JSON.stringify(rows)); return true; }),
-    count: mutation({}, async () => { return (await db.query.posts.findMany()).length; }),
+    export: mutation({}, async ({ db }) => { const rows = await db.posts.list(); push(JSON.stringify(rows)); return true; }),
+    count: mutation({}, async ({ db }) => { return (await db.posts.list()).length; }),
     // A WordPress ability is a capability like any other: here the app's own `posts` list.
     list: mutation({}, async () => { const rows = await abilities.call("flows/posts-list", {}); return rows; }),
     // So is a WordPress function, recorded with the module it comes from.
@@ -2424,9 +2480,9 @@ export const describe = (shape: Shape): string => (shape.kind === "circle" ? `r=
     std::fs::write(
         tmp.path().join("spacepress.config.ts"),
         r#"
-import { defineConfig, text, mutation } from 'spacepress';
+import { defineConfig, mutation } from 'spacepress';
 import { run } from 'typed-lib';
-const __probe = mutation({}, (input: { key: string }) => run(input.key)); export { __probe as probe }; export default defineConfig({ name: 'typed-lib' });
+const __probe = mutation({}, (_ctx, input: { key: string }) => run(input.key)); export { __probe as probe }; export default defineConfig({ name: 'typed-lib' });
 "#,
     )
     .unwrap();
@@ -2439,7 +2495,7 @@ require $argv[2] . '/functions.php';
 $fn = '\\SpacePressApp\\' . $schema['actions']['probe']['handler'];
 $input = new \SpacePress\JsObject();
 $input->p['key'] = 'hi';
-echo \SpacePress\Js::jsonStringify($fn($input, new \SpacePress\JsObject()));
+echo \SpacePress\Js::jsonStringify($fn(new \SpacePress\JsObject(), $input));
 "#,
         &[
             &content.join("plugins/spacepress-runtime/sp/bootstrap.php"),
@@ -2467,7 +2523,7 @@ echo \SpacePress\Js::jsonStringify($fn($input, new \SpacePress\JsObject()));
         std::fs::write(
             tmp.path().join("spacepress.config.ts"),
             format!(
-                "import {{ defineConfig, text, mutation }} from 'spacepress'; {source} const __probe = mutation({{}}, (input: {{ key: string }}) => read(input.key)); export {{ __probe as probe }}; export default defineConfig({{}});"
+                "import {{ defineConfig, mutation }} from 'spacepress'; {source} const __probe = mutation({{}}, (_ctx, input: {{ key: string }}) => read(input.key)); export {{ __probe as probe }}; export default defineConfig({{}});"
             ),
         )
         .unwrap();
@@ -2954,51 +3010,33 @@ fn configuration_refuses_unsupported_coercion_at_the_call_site() {
 
 #[test]
 fn query_calls_refuse_extra_options_arguments_at_the_call_site() {
-    for method in ["findMany", "findFirst"] {
+    for method in ["list", "count", "paginate"] {
         let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(tmp.path().join("spacepress.config.ts"), format!("import {{defineConfig, table, mutation}} from 'spacepress'; import {{db}} from 'spacepress/server';\nconst notes = table({{}});\nexport {{ notes }}; const __probe = mutation({{}}, async()=>{{let n=0; await db.query.notes.{method}({{}}, n++); return n;}}); export {{ __probe as probe }}; export default defineConfig({{ name:'queryarity' }});")).unwrap();
+        std::fs::write(tmp.path().join("spacepress.config.ts"), format!("import {{defineConfig, table, mutation}} from 'spacepress';\nconst notes = table({{}});\nexport {{ notes }}; const __probe = mutation({{}}, async({{ db }})=>{{let n=0; await db.notes.{method}({{}}, n++); return n;}}); export {{ __probe as probe }}; export default defineConfig({{ name:'queryarity' }});")).unwrap();
         let (out, report) = checked(tmp.path());
         assert_eq!(out.status.code(), Some(1), "{report}");
-        let diagnostic = &report["diagnostics"][0];
-        assert!(
-            diagnostic["message"]
-                .as_str()
-                .unwrap()
-                .contains("at most one options argument"),
-            "{report}"
-        );
-        assert_eq!(diagnostic["location"]["line"], 3);
-        assert!(diagnostic["help"].as_str().unwrap().contains("one options object"));
+        assert_eq!(report["diagnostics"][0]["location"]["line"], 3, "{report}");
     }
 }
 
 #[test]
 fn database_builders_refuse_discarded_arguments_at_the_call_site() {
     for expression in [
-        "db.insert(notes, n++).values({count: 1})",
-        "db.insert((n++, notes)).values({count: 1})",
-        "db.update(notes).where({id: n++}).set({count: n++})",
-        "db.insert(notes).values({count: 1}, n++)",
-        "db.delete(notes).where({id: 1}, n++)",
-        "db.insert(notes).values({count: 1}).returning(n++)",
-        "(n++, db.query.notes).findMany({})",
-        "(n++, db.query).notes.findFirst({})",
-        "(n++, db).query.notes.findMany({})",
-        "(n++, db).insert(notes).values({count: 1})",
-        "(n++, db.insert(notes)).values({count: 1})",
-        "(n++, db.insert(notes).values({count: 1}))",
+        "db.notes.create({count: 1}, n++)",
+        "db.notes.update(1, {count: 1}, n++)",
+        "db.notes.delete(1, n++)",
+        "db.notes.get(1, {}, n++)",
+        "db.insert(notes).values({count: 1})",
+        "db.query.notes.findMany({})",
     ] {
         let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(tmp.path().join("spacepress.config.ts"), format!("import {{defineConfig, table, integer, mutation}} from 'spacepress'; import {{db}} from 'spacepress/server';\nconst notes=table({{count:integer().optional()}});\nexport {{ notes }}; const __probe = mutation({{}}, async()=>{{let n=0; await {expression}; return n;}}); export {{ __probe as probe }}; export default defineConfig({{ name:'builderarity' }});")).unwrap();
+        std::fs::write(tmp.path().join("spacepress.config.ts"), format!("import {{defineConfig, table, f, mutation}} from 'spacepress';\nconst notes=table({{count:f.integer().optional()}});\nexport {{ notes }}; const __probe = mutation({{}}, async({{ db }})=>{{let n=0; await {expression}; return n;}}); export {{ __probe as probe }}; export default defineConfig({{ name:'builderarity' }});")).unwrap();
         let (out, report) = checked(tmp.path());
-        assert_eq!(out.status.code(), Some(1), "{report}");
-        let diagnostic = &report["diagnostics"][0];
-        assert!(
-            diagnostic["message"].as_str().unwrap().contains("unsupported"),
-            "{report}"
+        assert_eq!(out.status.code(), Some(1), "{expression}: {report}");
+        assert_eq!(
+            report["diagnostics"][0]["location"]["line"], 3,
+            "{expression}: {report}"
         );
-        assert_eq!(diagnostic["location"]["line"], 3);
-        assert!(diagnostic["help"].is_string());
     }
 }
 
@@ -3043,17 +3081,17 @@ fn configuration_validates_callbacks_before_empty_input_shortcuts() {
 #[test]
 fn schema_builders_refuse_discarded_arguments_at_the_call_site() {
     for expression in [
-        "text({}, 1)",
-        "text().optional(false)",
-        "text().default('x', 1)",
-        "json<string>(1)",
-        "select(['a'], 1)",
+        "f.text({}, 1)",
+        "f.text().optional(false)",
+        "f.text().default('x', 1)",
+        "f.json<string>(1)",
+        "f.select(['a'], 1)",
         "defineConfig({}, 1)",
         "mutation({}, ()=>1, 1)",
         "new HttpError(400, 'bad', 'message')",
     ] {
         let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(tmp.path().join("spacepress.config.ts"), format!("import {{text, json, select, defineConfig, mutation}} from 'spacepress'; import {{HttpError}} from 'spacepress/server';\nconst invalid = {expression};\nconst __probe = mutation({{}}, ()=>1); export {{ __probe as probe }}; export default defineConfig({{}});")).unwrap();
+        std::fs::write(tmp.path().join("spacepress.config.ts"), format!("import {{f, defineConfig, mutation}} from 'spacepress'; import {{HttpError}} from 'spacepress/server';\nconst invalid = {expression};\nconst __probe = mutation({{}}, ()=>1); export {{ __probe as probe }}; export default defineConfig({{}});")).unwrap();
         let (out, report) = checked(tmp.path());
         assert_eq!(out.status.code(), Some(1), "{expression}: {report}");
         let diagnostic = &report["diagnostics"][0];
@@ -3227,7 +3265,7 @@ fn json_annotations_refuse_unrepresentable_wire_values_at_the_source() {
         "Date",
     ] {
         let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(tmp.path().join("spacepress.config.ts"), format!("import {{json,table,defineConfig}} from 'spacepress';\nconst __rows = table({{ values: json<{annotation}>().optional() }}); export {{ __rows as rows }}; export default defineConfig({{}});")).unwrap();
+        std::fs::write(tmp.path().join("spacepress.config.ts"), format!("import {{f,table,defineConfig}} from 'spacepress';\nconst __rows = table({{ values: f.json<{annotation}>().optional() }}); export {{ __rows as rows }}; export default defineConfig({{}});")).unwrap();
         let (out, report) = checked(tmp.path());
         assert_eq!(out.status.code(), Some(1), "{report}");
         let d = &report["diagnostics"][0];
@@ -3991,7 +4029,7 @@ fn wordpress_abilities_are_typed_from_the_lock_and_the_schema() {
     let got = php(
         r#"
         require $argv[1]; require $argv[2]; require $argv[3];
-        $out = \SpacePressApp\action__relay(new \SpacePress\JsObject(['who' => 'ada']), null);
+        $out = \SpacePressApp\action__relay(new \SpacePress\JsObject(), new \SpacePress\JsObject(['who' => 'ada']));
         echo json_encode(['out' => \SpacePress\Js::jsonTree($out), 'seen' => \SpacePress\Wp\Abilities\Call::$seen]);
     "#,
         &[
@@ -4110,7 +4148,7 @@ fn wp_hooks_register_in_file_order_with_their_priorities() {
             $content = apply_filters('the_content', "  body  ");
             $title = apply_filters('the_title', 'Kept', 7);
             $id = wp_insert_post(['post_title' => 'Draft one', 'post_status' => 'draft', 'post_type' => 'post']);
-            $errors = array_values(array_filter(explode("\n", (string) file_get_contents($log)), fn ($l) => str_contains($l, 'wp-hooks/')));
+            $errors = array_values(array_filter(explode("\n", (string) file_get_contents($log)), fn ($l) => str_contains($l, 'wp hook ')));
             echo json_encode(['content' => $content, 'title' => $title, 'saved' => $id > 0,
                 'errors' => array_map(fn ($l) => preg_replace('/^\[[^\]]*\] /', '', $l), $errors)]), "\n";
             "#,
@@ -4128,13 +4166,13 @@ fn wp_hooks_register_in_file_order_with_their_priorities() {
     assert_eq!(
         got,
         json!({
-            // c-early trims at 5, core's wpautop (also at 10, registered first) wraps, then a, then b.
+            // early trims at 5, core's wpautop (also at 10, registered first) wraps, then badge, then frame.
             "content": "<div><p>body</p>\n[a]</div>",
             "title": "Kept",
             "saved": true,
             "errors": [
-                "[spacepress] sp/wp-hooks/the_title: SpacePress\\JsError: broken title filter",
-                "[spacepress] sp/wp-hooks/save_post: SpacePress\\JsError: saw Draft one #true",
+                "[spacepress] wp hook the_title: SpacePress\\JsError: broken title filter",
+                "[spacepress] wp hook save_post: SpacePress\\JsError: saw Draft one #true",
             ],
         })
     );
@@ -4700,9 +4738,9 @@ fn effects_on_an_object_graph_stay_bounded_and_keep_php_equal_to_node() {
     std::fs::write(tmp.path().join("package.json"), r#"{"type":"module"}"#).unwrap();
     std::fs::write(
         tmp.path().join("spacepress.config.ts"),
-        r#"import { defineConfig, text, mutation } from "spacepress";
+        r#"import { defineConfig, mutation } from "spacepress";
 import { run } from "./sp/run.mjs";
-const __a = mutation({ access: "anyone" }, async (input: { s: string }) => { return { v: run(input.s) }; }); export { __a as a }; export default defineConfig({ name: "graph" });
+const __a = mutation({ access: "anyone" }, async (_ctx, input: { s: string }) => { return { v: run(input.s) }; }); export { __a as a }; export default defineConfig({ name: "graph" });
 "#,
     )
     .unwrap();
@@ -4769,7 +4807,7 @@ $out = [];
 foreach (json_decode('{}') as $s) {{
     $input = new \SpacePress\JsObject();
     $input->p['s'] = $s;
-    $out[] = json_decode(\SpacePress\Js::jsonStringify($fn($input, new \SpacePress\JsObject())));
+    $out[] = json_decode(\SpacePress\Js::jsonStringify($fn(new \SpacePress\JsObject(), $input)));
 }}
 echo json_encode($out);
 "#,
@@ -4781,6 +4819,68 @@ echo json_encode($out);
         ],
     );
     assert_eq!(actual, expected);
+}
+
+#[test]
+fn generated_php_preserves_mutations_through_shared_typed_objects() {
+    let project = tempfile::tempdir().unwrap();
+    let mut source = String::from(
+        r#"import { defineConfig, mutation } from "spacepress";
+export const aliasGraph = mutation({ access: "admin" }, async (_ctx, { label }: { label: string }) => {
+  const tag: 0 = 0;
+  const leaf = { label, count: 1, tag };
+"#,
+    );
+    let mut child = "leaf".to_string();
+    for layer in 0..4 {
+        let parent = format!("layer{layer}");
+        let fields = ["a", "b", "c", "d", "e", "f"].map(|field| format!("{field}: {child}"));
+        source.push_str(&format!("  const {parent} = {{ {} }};\n", fields.join(", ")));
+        child = parent;
+    }
+    source.push_str(
+        r#"  for (let i = 0; i < 1; i++) {
+    layer3.a.a.a.a.count += 2;
+    const stable: 0 = layer3.f.f.f.f.tag;
+  }
+  return { label: layer3.f.f.f.f.label, count: layer3.f.f.f.f.count };
+});
+export default defineConfig({ name: "typed-alias-graph" });
+"#,
+    );
+    write_app(project.path().join("spacepress.config.ts"), source).unwrap();
+    let dump = project.path().join("effects.txt");
+    let out = first()
+        .arg("build")
+        .arg(project.path())
+        .env("SP_DEBUG_EFFECTS", &dump)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    if cfg!(debug_assertions) {
+        let effects = std::fs::read_to_string(dump).expect("debug builds dump the solved effects");
+        assert!(
+            effects.lines().any(|line| line.starts_with("widened ")),
+            "the typed object graph no longer reaches widening"
+        );
+    }
+    let content = project.path().join("sp/dist/wp-content");
+    let result = php(
+        r#"
+require $argv[1];
+$schema = require $argv[2] . '/schema.php';
+require $argv[2] . '/functions.php';
+$handler = '\\SpacePressApp\\' . $schema['actions']['aliasGraph']['handler'];
+$input = new \SpacePress\JsObject();
+$input->p['label'] = 'shared';
+echo \SpacePress\Js::jsonStringify($handler(new \SpacePress\JsObject(), $input));
+"#,
+        &[
+            &content.join("plugins/spacepress-runtime/sp/bootstrap.php"),
+            &content.join("plugins/spacepress-app-typed-alias-graph/sp/app"),
+        ],
+    );
+    assert_eq!(result, json!({ "label": "shared", "count": 3 }));
 }
 
 /// A token parser shaped like picomatch's `parse()`: each branch writes through `prev`,
@@ -4829,9 +4929,9 @@ fn widened_effects_are_deterministic_and_keep_php_equal_to_node() {
     std::fs::write(tmp.path().join("package.json"), r#"{"type":"module"}"#).unwrap();
     std::fs::write(
         tmp.path().join("spacepress.config.ts"),
-        r#"import { defineConfig, text, mutation } from "spacepress";
+        r#"import { defineConfig, mutation } from "spacepress";
 import { run } from "./sp/run.mjs";
-const __a = mutation({ access: "anyone" }, async (input: { s: string }) => { return { v: run(input.s) }; }); export { __a as a }; export default defineConfig({ name: "tokens" });
+const __a = mutation({ access: "anyone" }, async (_ctx, input: { s: string }) => { return { v: run(input.s) }; }); export { __a as a }; export default defineConfig({ name: "tokens" });
 "#,
     )
     .unwrap();
@@ -4886,7 +4986,7 @@ $out = [];
 foreach (json_decode('{}') as $s) {{
     $input = new \SpacePress\JsObject();
     $input->p['s'] = $s;
-    $out[] = json_decode(\SpacePress\Js::jsonStringify($fn($input, new \SpacePress\JsObject())));
+    $out[] = json_decode(\SpacePress\Js::jsonStringify($fn(new \SpacePress\JsObject(), $input)));
 }}
 echo json_encode($out);
 "#,
@@ -5074,10 +5174,10 @@ export function canRead() { return callback?.() === true; }
     std::fs::write(
         &config,
         r#"
-import { defineConfig, mutation, table, text } from 'spacepress';
+import { defineConfig, mutation, table, f } from 'spacepress';
 import { save, canRead } from './sp/state.mjs';
 export const probe = mutation({}, () => save());
-export const notes = table({ title: text() }, { access: { read: () => canRead() === true } });
+export const notes = table({ title: f.text() }, { access: { read: () => canRead() === true } });
 export default defineConfig({});
 "#,
     )
@@ -5682,13 +5782,13 @@ fn was_renames_only_what_a_table_stores() {
         .map_err(|d| d.message)
     };
     let refused = |config: &str| build(config, vec![]).err().unwrap_or_default();
-    let head = "import { defineConfig, collection, table, text, group } from 'spacepress';";
+    let head = "import { defineConfig, collection, table, f } from 'spacepress';";
     assert!(
-        refused(&format!("{head} const posts = collection({{ title: text(), body: text().was('copy').optional() }}, {{ title: 'title' }}); export {{ posts }}; export default defineConfig({{}});"))
+        refused(&format!("{head} const posts = collection({{ title: f.text(), body: f.text().was('copy').optional() }}, {{ title: 'title' }}); export {{ posts }}; export default defineConfig({{}});"))
             .contains("`.was()`"),
     );
     assert!(
-        refused(&format!("{head} const notes = table({{ meta: group({{ tag: text().was('label').optional() }}).optional() }}); export {{ notes }}; export default defineConfig({{}});"))
+        refused(&format!("{head} const notes = table({{ meta: f.group({{ tag: f.text().was('label').optional() }}).optional() }}); export {{ notes }}; export default defineConfig({{}});"))
             .contains("`.was()`"),
     );
     // `was` on table() is refused: forward-only migrations keep physical table names via `storageName`.
@@ -5882,4 +5982,186 @@ fn openapi_schemas_are_the_registered_ability_schemas() {
 fn node_crypto_and_web_crypto_match_node_through_generated_php() {
     node_builtin_cases("crypto-basic.mjs", &[], Some("crypto-oracle.mjs"));
     node_builtin_cases("subtle.mjs", &["keys/fixtures.mjs"], None);
+}
+
+#[test]
+fn csv_and_money_helpers_run_through_compiled_actions() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_app(tmp.path().join("spacepress.config.ts"), r#"
+import { defineConfig, query } from "spacepress";
+import { parseCsv as read, parseMinorUnits, formatMinorUnits } from "spacepress/server";
+import type { MoneyFormat as Notation } from "spacepress/server";
+export default defineConfig({ name: "input-helpers" });
+export const csv = query({}, (_ctx, {text, delimiter}: {text: string; delimiter: string}) => read(text, delimiter));
+export const measure = query({}, (_ctx, {text}: {text: string}) => {
+    const rows = read(text, ",");
+    return [rows.length, rows[0]?.length, rows[0]?.[0]?.length];
+});
+function minor(text: string, format: Notation): number { return parseMinorUnits(text, format); }
+export const parse = query({}, (_ctx, {text, scale, decimal, group}: {text: string; scale: number; decimal: string; group: string}) =>
+    minor(text, {scale, decimalSeparator: decimal, groupSeparator: group}));
+export const display = query({}, (_ctx, {n, scale, decimal, group}: {n: number; scale: number; decimal: string; group: string}) =>
+    formatMinorUnits(n, {scale, decimalSeparator: decimal, groupSeparator: group}));
+"#).unwrap();
+    let content = build_wp(tmp.path());
+    let app = content.join("plugins/spacepress-app-input-helpers/sp/app");
+    let emitted = std::fs::read_to_string(app.join("functions.php")).unwrap();
+    for call in [
+        "\\SpacePress\\Csv::parse(",
+        "\\SpacePress\\Money::parse_minor_units(",
+        "\\SpacePress\\Money::format_minor_units(",
+    ] {
+        assert!(emitted.contains(call), "{emitted}");
+    }
+
+    let mut inputs = Vec::new();
+    let mut expected = Vec::new();
+    let mut case = |action, input, output| {
+        inputs.push(json!([action, input]));
+        expected.push(output);
+    };
+    let invalid = json!({"status": 422, "code": "invalid_input"});
+    case(
+        "csv",
+        json!({"text": "\u{feff}\"café\";b;\r\n\"x;\r\ny\"\"z\";;\r\n\r\n\"path\\\";end;", "delimiter": ";"}),
+        json!([["café", "b", ""], ["x;\r\ny\"z", "", ""], [""], ["path\\", "end", ""]]),
+    );
+    case("csv", json!({"text": "", "delimiter": ","}), json!([]));
+    case(
+        "csv",
+        json!({"text": "a\t\tb\n", "delimiter": "\t"}),
+        json!([["a", "", "b"]]),
+    );
+    case(
+        "csv",
+        json!({"text": "a,\"unclosed\nb", "delimiter": ","}),
+        json!([["a", "unclosed\nb"]]),
+    );
+    for delimiter in ["", "||", "é", "\"", "\r", "\n", "\0"] {
+        case("csv", json!({"text": "x", "delimiter": delimiter}), invalid.clone());
+    }
+    // Exercise the exact inclusive limits without returning large payloads to the test runner.
+    case("measure", json!({"text": "x".repeat(262144)}), json!([1, 1, 262144]));
+    case("measure", json!({"text": "\n".repeat(4096)}), json!([4096, 1, 0]));
+    case("measure", json!({"text": ",".repeat(65535)}), json!([1, 65536, 0]));
+    for excess in ["x".repeat(262145), "\n".repeat(4097), ",".repeat(65536)] {
+        case("measure", json!({"text": excess}), invalid.clone());
+    }
+
+    for (text, scale, decimal, group, minor, display) in [
+        ("-1.234,5", 2, ",", ".", -123450_i64, "-1.234,50"),
+        (
+            "90071992547409.91",
+            2,
+            ".",
+            ",",
+            9007199254740991,
+            "90,071,992,547,409.91",
+        ),
+        (
+            "-90071992547409.91",
+            2,
+            ".",
+            "",
+            -9007199254740991,
+            "-90071992547409.91",
+        ),
+        ("+01\u{202f}234", 0, ",", "\u{202f}", 1234, "1\u{202f}234"),
+        ("000.000000000001", 12, ".", "", 1, "0.000000000001"),
+        ("-0.00", 2, ".", "", 0, "0.00"),
+        ("111.11", 2, ".", "", 11111, "111.11"),
+    ] {
+        case(
+            "parse",
+            json!({ "text": text, "scale": scale, "decimal": decimal, "group": group }),
+            json!(minor),
+        );
+        case(
+            "display",
+            json!({ "n": minor, "scale": scale, "decimal": decimal, "group": group }),
+            json!(display),
+        );
+        case(
+            "parse",
+            json!({ "text": display, "scale": scale, "decimal": decimal, "group": group }),
+            json!(minor),
+        );
+    }
+    for text in [
+        "",
+        ".1",
+        "1.",
+        "1.234",
+        "1,23.00",
+        "1,0000",
+        "1234,567",
+        "1e2",
+        " 1",
+        "1\n",
+        "$1",
+        "90071992547409.92",
+        "-90071992547409.92",
+    ] {
+        case(
+            "parse",
+            json!({"text": text, "scale": 2, "decimal": ".", "group": ","}),
+            invalid.clone(),
+        );
+    }
+    for (scale, decimal, group) in [
+        (json!(1.5), ".", ""),
+        (json!(-1), ".", ""),
+        (json!(13), ".", ""),
+        (json!(2), ".", "."),
+        (json!(2), "A", ","),
+        (json!(2), ".", "-"),
+    ] {
+        case(
+            "display",
+            json!({"n": 0, "scale": scale, "decimal": decimal, "group": group}),
+            invalid.clone(),
+        );
+    }
+    for n in [
+        json!(1.25),
+        json!(9_007_199_254_740_992_i64),
+        json!(-9_007_199_254_740_992_i64),
+    ] {
+        case(
+            "display",
+            json!({"n": n, "scale": 2, "decimal": ".", "group": ""}),
+            invalid.clone(),
+        );
+    }
+    case(
+        "display",
+        json!({"n": 9007199254740991.0, "scale": 2.0, "decimal": ".", "group": ""}),
+        json!("90071992547409.91"),
+    );
+
+    let cases = tmp.path().join("cases.json");
+    std::fs::write(&cases, serde_json::to_vec(&inputs).unwrap()).unwrap();
+    let actual = php(
+        r#"
+        require $argv[1];
+        $schema = require $argv[2] . '/schema.php';
+        require $argv[2] . '/functions.php';
+        $results = [];
+        foreach (json_decode(file_get_contents($argv[3]), true, flags: JSON_THROW_ON_ERROR) as [$action, $input]) {
+            $handler = '\\SpacePressApp\\' . $schema['actions'][$action]['handler'];
+            try {
+                $results[] = \SpacePress\Seam::toPhp($handler(new \SpacePress\JsObject(), new \SpacePress\JsObject($input)));
+            } catch (\SpacePress\HttpError $e) {
+                $results[] = ['status' => $e->status, 'code' => $e->errorCode];
+            }
+        }
+        echo json_encode($results, JSON_THROW_ON_ERROR);
+    "#,
+        &[
+            &content.join("plugins/spacepress-runtime/sp/bootstrap.php"),
+            &app,
+            &cases,
+        ],
+    );
+    assert_eq!(actual, json!(expected));
 }

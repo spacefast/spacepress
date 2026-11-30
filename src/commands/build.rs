@@ -244,8 +244,6 @@ pub(super) fn emit_project(project: &Path, built: &Built) -> std::io::Result<()>
 }
 
 fn zip_plugin(directory: &Path) -> std::io::Result<()> {
-    use std::io::Write;
-    let root = directory.parent().unwrap();
     let name = directory.file_name().unwrap().to_string_lossy();
     let mut files = Vec::new();
     listing(directory, directory, &mut files)?;
@@ -265,7 +263,7 @@ fn zip_plugin(directory: &Path) -> std::io::Result<()> {
                 zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated),
             )
             .map_err(std::io::Error::other)?;
-        writer.write_all(&std::fs::read(root.join(&*name).join(&rel))?)?;
+        std::io::copy(&mut std::fs::File::open(directory.join(&rel))?, &mut writer)?;
     }
     writer.finish().map_err(std::io::Error::other)?;
     Ok(())

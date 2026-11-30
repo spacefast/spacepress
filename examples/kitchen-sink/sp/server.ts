@@ -1,6 +1,6 @@
 import { cron, mutation, query } from "spacepress";
 import { adminDashboard, adminScreen, adminWidget, item } from "spacepress/admin";
-import { HttpError } from "spacepress/server";
+import { HttpError, parseCsv } from "spacepress/server";
 import {
   abilities, esc_attr, esc_html, esc_url, get_current_user_id, get_option, get_permalink, get_post, get_userdata,
   home_url, sanitize_text_field, wp, wp_insert_post,
@@ -44,7 +44,7 @@ export const bookSeats = mutation({ access: "authenticated" }, async ({ db, user
   }
   const existing = await db.system.registrations.get({ eventId, memberId: member.id });
   if (existing) throw new HttpError(409, "already_registered", "You already have a reservation.");
-  const allergens = (allergies ?? "").split(",").map((entry) => sanitize_text_field(entry)).filter((entry) => entry !== "");
+  const allergens = parseCsv(allergies ?? "", ",").flat().map((entry) => sanitize_text_field(entry)).filter((entry) => entry !== "");
   const booking = await db.system.registrations.create({ eventId, memberId: member.id, seats, preferences: { allergens } });
   const kitchen = await db.settings.get();
   const body = mail.render(Reservation, {

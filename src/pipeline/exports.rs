@@ -239,7 +239,13 @@ fn builder(value: &Value) -> &'static str {
         Value::Screen(_) => "adminScreen",
         Value::Widget(_) => "adminWidget",
         Value::Dashboard(_) => "adminDashboard",
-        Value::WpHook(h) => if h.filter { "wp.filter" } else { "wp.action" },
+        Value::WpHook(h) => {
+            if h.filter {
+                "wp.filter"
+            } else {
+                "wp.action"
+            }
+        }
         _ => "job",
     }
 }

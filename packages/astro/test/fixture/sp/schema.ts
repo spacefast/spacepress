@@ -13,4 +13,4 @@ export const notes = collection({
 }, { title: "title", content: "body", access: { read: "anyone", create: "editor", update: "editor", delete: "editor" } });
 
 // A kind whose client key (`fieldNotes`) differs from its storage name (`field_notes`).
-export const fieldNotes = collection({ title: f.text(), slug: f.slug({ source: "title" }), site: f.text() }, { title: "title", access: { read: "anyone", create: "editor", update: "editor", delete: "editor" } });
+export const fieldNotes = collection({ title: f.text(), slug: f.slug({ source: "title" }), site: f.text(), note: f.ref(notes).optional().reverse("observations") }, { title: "title", access: { read: "anyone", create: "editor", update: "editor", delete: "editor" } });

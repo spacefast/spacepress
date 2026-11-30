@@ -91,11 +91,7 @@ fn rejects_code_outside_the_subset_with_a_location_and_fix() {
         "sp/b.ts:3:22",
     );
     // "spacepress/server/db" is removed in 1.0: refused with migration guidance.
-    rejects(
-        "reject-db-unknown",
-        "\"spacepress/server/db\" is gone",
-        "sp/app.ts:3:1",
-    );
+    rejects("reject-db-unknown", "\"spacepress/server/db\" is gone", "sp/app.ts:3:1");
     // An exported name is unique across the app: an action listed under it is refused too.
     rejects(
         "reject-action-named-like-table",
@@ -120,11 +116,7 @@ fn rejects_code_outside_the_subset_with_a_location_and_fix() {
         "sp/notes.ts:3:16",
     );
     // wp-hooks/ beside spacepress.config.ts is refused.
-    rejects(
-        "reject-wp-hooks-root",
-        "wp-hooks/",
-        "wp-hooks:1:1",
-    );
+    rejects("reject-wp-hooks-root", "wp-hooks/", "wp-hooks:1:1");
 }
 
 /// The `defineConfig` registry keys are refused at the key, each with the export that replaces it
@@ -468,11 +460,7 @@ fn rejects_what_wordpress_posts_do_not_take() {
             "`extend(\"comments\")` isn't supported",
             "sp/schema.ts:2:25",
         ),
-        (
-            "reject-wp-posts-url",
-            "`url`",
-            "sp/schema.ts:2:",
-        ),
+        ("reject-wp-posts-url", "`url`", "sp/schema.ts:2:"),
         (
             "reject-wp-posts-field",
             "`excerpt` is built into WordPress `posts`; delete this field",
@@ -1123,11 +1111,7 @@ fn rejects_hooks_that_would_misbehave_in_php() {
         "spacepress.config.ts:2:",
     );
     // db.<global> is typed from the global's fields, like db.<kind> from a collection's.
-    rejects(
-        "reject-db-globals-key",
-        "setings",
-        "spacepress.config.ts:5:",
-    );
+    rejects("reject-db-globals-key", "setings", "spacepress.config.ts:5:");
     rejects(
         "reject-db-globals-patch",
         "`stats` must be { visits: number } | null | undefined, not number",
@@ -2051,6 +2035,60 @@ export const m = mutation({}, async (_ctx, { a, b }: { a: "x" | "y"; b: "b" | "c
         assert_eq!(out.status.code(), Some(1), "{source}\n{stderr}");
         assert!(stderr.contains(message), "{source}\nexpected {message:?} in:\n{stderr}");
     }
+
+    // A type guard's fact holds after its own call, even when the guard escaped (`const guard =
+    // isNamed`) so the call may write its argument. Only a write in the other operand drops it.
+    let out = check(
+        r#"type Candidate = { kind: string; label?: string };
+type Named = Candidate & { kind: "named"; label: string };
+function isNamed(item: Candidate): item is Named {
+  return item.kind === "named" && typeof item.label === "string";
+}
+function guardedLabel(item: Candidate | undefined): string {
+  if (!item || !isNamed(item)) return "";
+  return item.label;
+}
+export const m = mutation({}, async (_ctx, { items }: { items: Candidate[] }) => {
+  const guard = isNamed;
+  return [guardedLabel(items[0]), items.filter(guard).length];
+});"#,
+    );
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let out = check(
+        r#"export const m = mutation({}, async (_ctx, { start }: { start: string | null }) => {
+  let x: string | null = start;
+  if (x !== null && ((x = null), true)) return x.length;
+  return 0;
+});"#,
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("can't read `length`: this might be null (string | null)"),
+        "{stderr}"
+    );
+    // A guard's own argument that writes the narrowed path runs after the guard read it.
+    for test in [
+        "if (isStr(x, (x = null))) return x.length;",
+        "if (isStr(x, (x = null)) && true) return x.length;",
+        "if (true && isStr(x, (x = null))) return x.length;",
+        "if (!isStr(x, (x = null)) || false) return 0; return x.length;",
+        "if (isStr(x, clear()) && true) return x.length;",
+    ] {
+        let out = check(&format!(
+            r#"function isStr(v: unknown, _w?: unknown): v is string {{ return typeof v === "string"; }}
+export const m = mutation({{}}, async (_ctx, {{ start }}: {{ start: string | null }}) => {{
+  let x: string | null = start;
+  const clear = () => {{ x = null; return true; }};
+  {test}
+  return 0;
+}});"#
+        ));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("can't read `length`: this might be null (string | null)"),
+            "{test}\n{stderr}"
+        );
+    }
 }
 
 #[test]
@@ -2534,11 +2572,7 @@ fn compiled_php_matches_node_on_every_differential_case() {
             .unwrap()
     };
     assert!(body("nativeParameter").contains("$input->p['n'] ?? \\SpacePress\\Js::dataGet( $input, 'n' )"));
-    assert!(
-        body("nativeParameter")
-            .lines()
-            .any(|line| line.contains("->p[") && line.contains("] = "))
-    );
+    assert!(body("nativeParameter").contains("->write_data("));
     assert!(body("nativeMissing").contains("$input->p["));
     assert!(
         body("reboundParameter").contains("\\SpacePress\\Js::dataGet( $input, 'n' )")
@@ -6888,7 +6922,11 @@ export default async function PostPage({ params, db }: PageProps) {
         .arg(project.join("sp/dist/wp-content/plugins/spacepress-app-v1surface/sp/app/schema.php"))
         .output()
         .unwrap();
-    assert!(schema_out.status.success(), "{}", String::from_utf8_lossy(&schema_out.stderr));
+    assert!(
+        schema_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&schema_out.stderr)
+    );
     let schema: serde_json::Value = serde_json::from_slice(&schema_out.stdout).unwrap();
     assert_eq!(schema["collections"]["posts"]["url"], "/blog/:slug");
     assert_eq!(schema["collections"]["pages"]["wp"]["postType"], "page");

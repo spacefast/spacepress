@@ -1623,6 +1623,8 @@ fn prebuilt_pages_serve_before_wordpress_and_rebuild_after_writes() {
     for key in ["signed in", "query", "forged"] {
         assert_eq!(seen[key], false, "{key}");
     }
+    // Tracking tags alone are no query of the page's: the page's file and its twin's answer.
+    assert_eq!(seen["tagged"], json!([true, true]));
     // An edit: the note renders per request with the new title at once, other prebuilt pages keep
     // their files, and the action writes the new file.
     assert_eq!(seen["after write"], json!([false, "<h1>Hello again"]));
@@ -1690,10 +1692,7 @@ fn modes(variant: &str, frontend: Option<&str>, app: bool) -> serde_json::Value 
         let text = std::fs::read_to_string(&config).unwrap();
         std::fs::write(
             &config,
-            text.replace(
-                r#"name: "modes","#,
-                &format!(r#"name: "modes", frontend: {frontend},"#),
-            ),
+            text.replace(r#"name: "modes","#, &format!(r#"name: "modes", frontend: {frontend},"#)),
         )
         .unwrap();
     }
@@ -2041,6 +2040,19 @@ fn client_components_compile_to_interactivity_stores() {
         "{islands}"
     );
     assert_eq!(islands["clients/Effects"]["actions"], serde_json::json!([]));
+    assert!(
+        islands["clients/Cancel"].get("entry").is_none(),
+        "synchronous DOM events stay eager"
+    );
+    assert!(
+        islands["clients/LikeButton"].get("entry").is_none(),
+        "default stays eager"
+    );
+    assert!(
+        islands["clients/OpenWindow"].get("entry").is_none(),
+        "transient user activation stays eager"
+    );
+    assert!(islands["clients/Visible"]["entry"].is_string(), "{islands}");
     // A store that calls an action runs it through the typed client: the runtime gives it the
     // Ability's run route. One built before (no `client`) keeps the API's action URL and a nonce.
     assert_eq!(islands["clients/LikeButton"]["client"], true, "{islands}");
@@ -2188,6 +2200,15 @@ fn refuses_client_code_outside_the_subset() {
             &component("export function A() { const [n] = useState(0); return <><b>{n}</b></>; }"),
         )],
         "a client component returns one element",
+        "sp/components/A.tsx:3:",
+    );
+    rejects(
+        &dir,
+        &[(
+            "sp/components/A.tsx",
+            &component("export const islandLoading = { media: \"\" };\nexport function A() { return <button />; }"),
+        )],
+        "invalid islandLoading policy",
         "sp/components/A.tsx:3:",
     );
     let refs = |body: &str| format!("\"use client\";\nimport {{ useRef, useState }} from \"react\";\n{body}\n");
@@ -2700,6 +2721,11 @@ fn forms_submit_in_place_in_the_browser() {
     );
     let seen: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(seen["errors"], serde_json::json!([]), "{seen}");
+    assert_eq!(
+        seen["linkScroll"],
+        serde_json::json!({ "scrolledBefore": true, "after": 0, "marker": "same document", "missingFragment": ["#missing", 0], "selectorFragment": ["#1note", true] }),
+        "{seen}"
+    );
     assert_eq!(
         seen["prefetch"],
         serde_json::json!([["Form", true], ["Bare template", false]]),
@@ -4001,9 +4027,15 @@ fn app_pages_cache_and_purge_by_what_they_read() {
         .map(|v| v.as_str().unwrap().to_string())
         .collect();
     for expected in ["/", "/index.md", "/notes/hello/", "/notes/hello.md"] {
-        assert!(purged_list.iter().any(|p| p == expected), "missing {expected} in {purged_list:?}");
+        assert!(
+            purged_list.iter().any(|p| p == expected),
+            "missing {expected} in {purged_list:?}"
+        );
     }
-    assert!(!purged_list.iter().any(|p| p.contains("/notes/other")), "untouched note purged: {purged_list:?}");
+    assert!(
+        !purged_list.iter().any(|p| p.contains("/notes/other")),
+        "untouched note purged: {purged_list:?}"
+    );
     // The runtime's own listener cleared those paths in Batcache (keyed as `http://`, no query),
     // the VIP edge and Jetpack Boost; `/*` reaches Boost's clear-all.
     let mut cleared: Vec<String> = seen["cleared"]
@@ -4037,7 +4069,10 @@ fn app_pages_cache_and_purge_by_what_they_read() {
         .map(|v| v.as_str().unwrap().to_string())
         .collect();
     for expected in ["/", "/index.md", "/notes/third.md"] {
-        assert!(twin_purged.iter().any(|p| p == expected), "missing {expected} in {twin_purged:?}");
+        assert!(
+            twin_purged.iter().any(|p| p == expected),
+            "missing {expected} in {twin_purged:?}"
+        );
     }
     assert_eq!(seen["cleared all"], serde_json::json!(["vip *", "boost *", "edge *"]));
     // Over VIP's 100 URLs a request: one site ban, and every path still for Batcache.
@@ -4382,6 +4417,23 @@ fn page_caches_drop_what_a_write_changed() {
     }
     assert_eq!(seen["junk"]["recorded"], json!([]), "{seen}");
     assert_eq!(seen["junk"]["announced"], json!([]), "{seen}");
+    // Tracking tags alone (`utm_*`, `fbclid`): the untagged page's shared copy, under its URL, so
+    // no tagged URL joins the index and the untagged URL's purge covers the tagged links.
+    for (path, answer) in seen["tagged"]["answers"].as_object().unwrap() {
+        assert_eq!(answer, &json!([200, shared, "cache"]), "{path}: {seen}");
+    }
+    assert_eq!(seen["tagged"]["recorded"], json!([]), "{seen}");
+    assert_eq!(seen["tagged"]["tagged"], json!([]), "{seen}");
+    // Nor does the shared copy hand one visitor's tags to the next: its `Link` header and `<link>`
+    // tag name the untagged page's twin.
+    assert_eq!(
+        seen["tagged"]["twins"],
+        json!({
+            "/drives/alpha/?utm_source=x&fbclid=1": ["/drives/alpha.md", "/drives/alpha.md"],
+            "/catalog/?utm_campaign=y&media=nvme": ["/catalog.md?media=nvme", "/catalog.md?media=nvme"],
+        }),
+        "{seen}"
+    );
     // Declared parameters: 20 recorded variants of one path, the rest private; a write names those
     // 20 (and their twins), not the whole host; a variant unconfirmed for two windows gives way.
     assert_eq!(
@@ -4632,11 +4684,11 @@ fn modern_asset_pipeline_works_end_to_end_on_wordpress() {
         "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"modernassets\", admin: false });\n",
     )
     .unwrap();
-    // Valid 40x20 PNG (IHDR header) + WOFF2/TTF font bytes + SVG.
-    let png_bytes: Vec<u8> = vec![
-        0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, b'I', b'H', b'D', b'R', 0x00, 0x00,
-        0x00, 40, 0x00, 0x00, 0x00, 20, 0x08, 0x02, 0x00, 0x00, 0x00,
-    ];
+    // A real raster large enough to ship a responsive candidate.
+    let pixels = image::RgbImage::from_fn(800, 400, |x, y| image::Rgb([x as u8, y as u8, (x ^ y) as u8]));
+    let mut png_bytes = std::io::Cursor::new(Vec::new());
+    pixels.write_to(&mut png_bytes, image::ImageFormat::Png).unwrap();
+    let png_bytes = png_bytes.into_inner();
     let woff2_bytes: Vec<u8> = vec![b'w', b'O', b'F', b'2', 0x00, 0xff, 0x01, 0x02];
     let ttf_bytes: Vec<u8> = vec![0x00, 0x01, 0x00, 0x00, 0xaa, 0xbb];
     std::fs::write(project.join("sp/app/hero.png"), &png_bytes).unwrap();
@@ -4660,6 +4712,7 @@ fn modern_asset_pipeline_works_end_to_end_on_wordpress() {
     }
     std::fs::write(project.join("sp/app/large.css"), &big_css).unwrap();
     std::fs::write(project.join("sp/app/standalone.css"), ".only-url { color: #aabbcc; }\n").unwrap();
+    std::fs::write(project.join("sp/app/client.js"), "export const hydrated = true;\n").unwrap();
     std::fs::write(
         project.join("sp/components/icon.svg"),
         "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 16 16\"><rect width=\"16\" height=\"16\"/></svg>",
@@ -4672,7 +4725,7 @@ fn modern_asset_pipeline_works_end_to_end_on_wordpress() {
     .unwrap();
     std::fs::write(
         project.join("sp/app/page.tsx"),
-        "import { Image } from \"spacepress/app\";\nimport \"./small.css\";\nimport \"./large.css\";\nimport heroUrl from \"./hero.png\";\nimport heroMeta from \"./hero.png?meta\";\nimport heroInline from \"./hero.png?inline\";\nimport rawNote from \"./note.txt?raw\";\nimport standaloneCssUrl from \"./standalone.css?url\";\nimport { Badge } from \"../components/Badge\";\nexport default function Home() {\n  return (\n    <main data-raw={rawNote} data-css-url={standaloneCssUrl}>\n      <Image className=\"priority-img\" src={heroMeta} alt=\"Hero\" priority />\n      <Image className=\"lazy-img\" src={heroUrl} alt=\"Lazy\" />\n      <img className=\"plain-img\" src={heroUrl} alt=\"Plain\" />\n      <img className=\"inline-img\" src={heroInline} alt=\"Inline\" />\n      <Badge />\n    </main>\n  );\n}\n",
+        "import { Image } from \"spacepress/app\";\nimport \"./small.css\";\nimport \"./large.css\";\nimport heroUrl from \"./hero.png\";\nimport heroMeta from \"./hero.png?meta\";\nimport heroInline from \"./hero.png?inline\";\nimport rawNote from \"./note.txt?raw\";\nimport standaloneCssUrl from \"./standalone.css?url\";\nimport clientScriptUrl from \"./client.js?url\";\nimport iconUrl from \"../components/icon.svg\";\nimport { Badge } from \"../components/Badge\";\nexport const metadata = {\n  openGraph: { image: heroUrl },\n  links: [{ rel: \"icon\", href: iconUrl, type: \"image/svg+xml\" }],\n  scripts: [clientScriptUrl],\n};\nexport default function Home() {\n  return (\n    <main data-raw={rawNote} data-css-url={standaloneCssUrl}>\n      <Image className=\"priority-img\" src={heroMeta} alt=\"Hero\" priority />\n      <Image className=\"lazy-img\" src={heroUrl} alt=\"Lazy\" />\n      <img className=\"plain-img\" src={heroUrl} alt=\"Plain\" />\n      <img className=\"inline-img\" src={heroInline} alt=\"Inline\" />\n      <Badge />\n    </main>\n  );\n}\n",
     )
     .unwrap();
 
@@ -4729,18 +4782,19 @@ fn modern_asset_pipeline_works_end_to_end_on_wordpress() {
     );
     assert_eq!(img_preload["status"], 200);
     // <Image priority>, <Image lazy>, plain <img> auto-dimensions, ?inline data URI, and client component asset!
+    assert_eq!(seen["forcedExternal"], 1, "the site can opt out of CSS inlining");
     let imgs = &seen["imgs"];
-    assert_eq!(imgs["priority-img"]["width"], "40");
-    assert_eq!(imgs["priority-img"]["height"], "20");
+    assert_eq!(imgs["priority-img"]["width"], "800");
+    assert_eq!(imgs["priority-img"]["height"], "400");
     assert_eq!(imgs["priority-img"]["loading"], "eager");
     assert_eq!(imgs["priority-img"]["decoding"], "async");
     assert_eq!(imgs["priority-img"]["fetchpriority"], "high");
     assert_eq!(imgs["priority-img"]["status"], 200);
-    assert_eq!(imgs["lazy-img"]["width"], "40");
-    assert_eq!(imgs["lazy-img"]["height"], "20");
+    assert_eq!(imgs["lazy-img"]["width"], "800");
+    assert_eq!(imgs["lazy-img"]["height"], "400");
     assert_eq!(imgs["lazy-img"]["loading"], "lazy");
-    assert_eq!(imgs["plain-img"]["width"], "40");
-    assert_eq!(imgs["plain-img"]["height"], "20");
+    assert_eq!(imgs["plain-img"]["width"], "800");
+    assert_eq!(imgs["plain-img"]["height"], "400");
     assert!(
         imgs["inline-img"]["src"]
             .as_str()
@@ -4750,6 +4804,21 @@ fn modern_asset_pipeline_works_end_to_end_on_wordpress() {
     assert_eq!(imgs["client-img"]["width"], "16");
     assert_eq!(imgs["client-img"]["height"], "16");
     assert_eq!(imgs["client-img"]["status"], 200);
+    let srcset = imgs["priority-img"]["srcset"].as_str().unwrap();
+    assert!(
+        srcset.contains(".webp 480w, ") && srcset.ends_with(".png 800w"),
+        "{srcset}"
+    );
+    assert_eq!(seen["variantStatus"], 200);
+    assert_eq!(
+        seen["preloads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["as"] == "image")
+            .unwrap()["srcset"],
+        srcset
+    );
     // ?raw and ?url on CSS (without auto-enqueuing standalone.css).
     assert_eq!(seen["raw"], "hello raw text");
     assert_eq!(seen["cssUrlStatus"], 200);
@@ -4760,6 +4829,36 @@ fn modern_asset_pipeline_works_end_to_end_on_wordpress() {
         client_icon.contains("/wp-content/plugins/spacepress-app-modernassets/sp/app/assets/icon-"),
         "{client_icon}"
     );
+    // Static metadata asset imports (.js?url in scripts, icon in links, hero in openGraph.image) resolve to wp-content/.
+    let scripts = seen["scripts"].as_array().unwrap();
+    assert_eq!(scripts.len(), 1, "{seen}");
+    assert!(
+        scripts[0]["src"]
+            .as_str()
+            .unwrap()
+            .contains("/wp-content/plugins/spacepress-app-modernassets/sp/app/assets/client-"),
+        "{seen}"
+    );
+    assert_eq!(scripts[0]["status"], 200);
+    assert!(scripts[0]["type"].as_str().unwrap().contains("javascript"), "{seen}");
+    assert_eq!(scripts[0]["body"], "export const hydrated = true;\n");
+    let meta_icons = seen["metaIcons"].as_array().unwrap();
+    assert!(
+        meta_icons.iter().any(|ic| ic["href"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("/wp-content/plugins/spacepress-app-modernassets/sp/app/assets/icon-")
+            && ic["status"] == 200),
+        "{seen}"
+    );
+    assert!(
+        seen["ogImage"]
+            .as_str()
+            .unwrap()
+            .contains("/wp-content/plugins/spacepress-app-modernassets/sp/app/assets/hero-"),
+        "{seen}"
+    );
+    assert_eq!(seen["ogImageStatus"], 200);
 }
 
 /// `spacepress doctor --site <url> --links` on a served SpacePress site: every link and `#anchor` the docs
@@ -4899,9 +4998,14 @@ fn api_reference_renders_openapi_as_pages() {
     assert_eq!(list["response"][0], "depth-0 data Note[]");
     assert_eq!(list["response"][2], "depth-1 title string");
     assert_eq!(list["response"][3], "depth-1 body string | null");
-    assert_eq!(
-        list["response"].as_array().unwrap().last().unwrap(),
-        "depth-0 cursor string | null"
+    let response = list["response"].as_array().unwrap();
+    assert!(
+        response.contains(&serde_json::json!("depth-0 cursor string | null")),
+        "{response:?}"
+    );
+    assert!(
+        response.contains(&serde_json::json!("depth-0 total integer")),
+        "{response:?}"
     );
     assert!(
         list["curl"][0].as_str().unwrap().starts_with("curl -g -X GET 'http://"),
@@ -5944,7 +6048,7 @@ fn docs_example_reads_in_the_browser() {
         .as_str()
         .unwrap()
         .to_string();
-    let seen = read_docs(&url);
+    let seen = read_docs(&url, false);
     let _ = Command::new("kill").arg(server.id().to_string()).output();
     let _ = server.wait();
     docs_read_as_published(&seen, &url, &url, "/");
@@ -5966,10 +6070,16 @@ fn docs_example_exports_to_a_static_site() {
     let work = tempfile::tempdir().unwrap();
     let project = work.path().join("docs");
     copy(&root().join("examples/docs"), &project);
+    // Exercise both faces of a composite font in the real export. Ahem includes the CJK test glyph.
+    std::fs::write(project.join("sp/app/font-test.ttf"), font_test_data::AHEM).unwrap();
+    let sheet = project.join("sp/app/site.css");
+    let css = std::fs::read_to_string(&sheet).unwrap();
+    std::fs::write(&sheet, format!("{css}\n@font-face {{ font-family: ExportFont; src: url('./font-test.ttf') }} .home h1 {{ font-family: ExportFont }}")).unwrap();
     let out = first()
         .args([
             "export".as_ref(),
             project.as_os_str(),
+            "--subset-fonts".as_ref(),
             "--site-url".as_ref(),
             "https://docs.example.test".as_ref(),
         ])
@@ -5998,7 +6108,7 @@ fn docs_example_exports_to_a_static_site() {
     let pages: Vec<&str> = files
         .iter()
         .map(String::as_str)
-        .filter(|f| !f.starts_with("wp-"))
+        .filter(|f| !f.starts_with("wp-") && !f.starts_with("sp-font-"))
         .collect();
     // `.spacepress-export` marks the folder as an export, the only kind of folder a later export replaces.
     assert_eq!(
@@ -6097,9 +6207,10 @@ fn docs_example_exports_to_a_static_site() {
         .as_str()
         .unwrap()
         .to_string();
-    let seen = read_docs(&url);
+    let seen = read_docs(&url, true);
     let _ = server.kill();
     let _ = server.wait();
+    assert_eq!(seen["fontSubset"], serde_json::json!([true, false, true]), "{seen}");
     docs_read_as_published(&seen, &url, "https://docs.example.test", "");
     // Below a path, as a GitHub Pages project site serves it: every same-site URL starts with it.
     let base = work.path().join("base");
@@ -6433,10 +6544,11 @@ fn drive_store_example_sells_on_wordpress() {
 }
 
 /// examples/docs in Chromium as an anonymous visitor (tests/differential/client/docs.mjs).
-fn read_docs(url: &str) -> serde_json::Value {
+fn read_docs(url: &str, check_font_subset: bool) -> serde_json::Value {
     let out = Command::new("node")
         .arg(root().join("tests/differential/client/docs.mjs"))
         .arg(url)
+        .args(check_font_subset.then_some("--font-subset"))
         .output()
         .unwrap();
     assert!(
@@ -7682,17 +7794,26 @@ export default function Page() { return <p>With scripts</p>; }"#,
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         let seen: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
         let base = seen["base"].as_str().unwrap();
+        let app_hash = seen["appHash"].as_str().unwrap();
         use sha2::Digest;
         let version: String = sha2::Sha256::digest(body)[..6]
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect();
-        let expected = serde_json::json!([
-            format!("{base}/scripts/module%20name.mjs?mode=one&mode=two&spv={version}#ready"),
+        let expected_loose = serde_json::json!([
+            format!(
+                "{base}/wp-content/plugins/spacepress-app-publicmodules/public/scripts/module%20name.mjs?mode=one&mode=two&spv={version}#ready"
+            ),
             "https://cdn.example/remote.js?mode=one#ready",
         ]);
-        assert_eq!(seen["scripts"], expected);
-        assert_eq!(seen["managedScripts"], expected);
+        let expected_managed = serde_json::json!([
+            format!(
+                "{base}/wp-content/spacepress-assets/app/{app_hash}/plugins/spacepress-app-publicmodules/public/scripts/module%20name.mjs?mode=one&mode=two&spv={version}#ready"
+            ),
+            "https://cdn.example/remote.js?mode=one#ready",
+        ]);
+        assert_eq!(seen["scripts"], expected_loose);
+        assert_eq!(seen["managedScripts"], expected_managed);
         assert_eq!(seen["plain"], serde_json::json!([]));
         assert_eq!(seen["body"], body);
         version
@@ -7738,13 +7859,10 @@ fn fixed_script_modules_carry_a_build_version() {
     let seen: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     let plugins = content.join("plugins");
     let runtime = std::fs::read_to_string(plugins.join("spacepress-runtime/spacepress-runtime.php")).unwrap();
-    let runtime_hash = runtime
-        .split("define('SP_RUNTIME_HASH', '")
-        .nth(1)
+    let runtime_hash = regex::Regex::new(r"define\s*\(\s*'SP_RUNTIME_HASH'\s*,\s*'([0-9a-f]+)'")
         .unwrap()
-        .split('\'')
-        .next()
-        .unwrap()
+        .captures(&runtime)
+        .expect("the runtime plugin declares its build hash")[1]
         .to_string();
     let client = std::fs::read(plugins.join("spacepress-app-clients/sp/app/client/spacepress-client.js")).unwrap();
     let client_hash: String = {
@@ -7806,4 +7924,141 @@ fn fixed_script_modules_carry_a_build_version() {
     let version = std::fs::read_to_string(plugins.join("spacepress-app-clients/sp/app/client-version.php")).unwrap();
     assert!(version.contains(&format!("return '{client_hash}';")), "{version}");
     let _ = std::fs::remove_dir_all(project);
+}
+
+/// Generated frontend asset directories in `public/` (`spacepress-assets/`, `spacepress-styles/`,
+/// `typedpress-styles/`) are never symlinked into the document root, stale links left by an older
+/// runtime are cleaned up on a runtime-only upgrade via the symlink policy fingerprint, and cached
+/// HTML or saved links requesting those older root URLs still receive HTTP 200 through
+/// `PublicFiles::serve_fallback()` (tests/php/public_generated_fallback.php).
+#[test]
+fn generated_public_asset_dirs_skip_symlinks_and_fallback_cleanly() {
+    let project = tempfile::tempdir().unwrap();
+    let project = project.path();
+    std::fs::create_dir_all(project.join("sp/app/[...slug]")).unwrap();
+    std::fs::create_dir_all(project.join("public/spacepress-styles/assets")).unwrap();
+    std::fs::create_dir_all(project.join("public/spacepress-assets")).unwrap();
+    std::fs::create_dir_all(project.join("public/typedpress-styles/assets")).unwrap();
+    std::fs::write(
+        project.join("spacepress.config.ts"),
+        r#"import { defineConfig } from "spacepress";
+export default defineConfig({ name: "legacyassets", admin: false });"#,
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("sp/app/page.tsx"),
+        "export default function Home() { return <h1>Home</h1>; }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("sp/app/[...slug]/page.tsx"),
+        "export default function CatchAll() { return <p>catch-all</p>; }\n",
+    )
+    .unwrap();
+    let style_body = "body{color:rebeccapurple}\n";
+    let asset_body = "export const legacy = true;\n";
+    let typed_style_body = "main{margin:0}\n";
+    std::fs::write(
+        project.join("public/logo.svg"),
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"/>\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("public/spacepress-styles/assets/app-abc123.css"),
+        style_body,
+    )
+    .unwrap();
+    std::fs::write(project.join("public/spacepress-assets/chunk-def456.js"), asset_body).unwrap();
+    std::fs::write(
+        project.join("public/typedpress-styles/assets/theme-7890ab.css"),
+        typed_style_body,
+    )
+    .unwrap();
+
+    build(project);
+    let out = Command::new("php")
+        .args(["-d", "memory_limit=512M"])
+        .arg(root().join("tests/php/public_generated_fallback.php"))
+        .arg(project.join("sp/dist/wp-content"))
+        .env("SP_WP_THEMES", "1")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let seen: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        seen["initial"],
+        serde_json::json!({
+            "logoSymlinked": true,
+            "stylesSymlinked": false,
+            "assetsSymlinked": false,
+            "typedStylesSymlinked": false,
+            "stylesDirExists": false,
+            "assetsDirExists": false,
+            "typedStylesDirExists": false,
+            "policyPresent": true,
+            "recordedLinks": ["logo.svg"],
+        })
+    );
+    assert_eq!(
+        seen["plantedBeforeUpgrade"],
+        serde_json::json!({
+            "stylesSymlinked": true,
+            "assetsSymlinked": true,
+            "typedStylesSymlinked": true,
+        })
+    );
+    assert_eq!(
+        seen["afterRuntimeUpgrade"],
+        serde_json::json!({
+            "homeStatus": 200,
+            "stylesRemoved": true,
+            "assetsRemoved": true,
+            "typedStylesRemoved": true,
+            "stylesDirRemoved": true,
+            "assetsDirRemoved": true,
+            "typedStylesDirRemoved": true,
+            "logoStillSymlinked": true,
+            "policyRestored": true,
+            "recordedLinks": ["logo.svg"],
+        })
+    );
+    assert_eq!(
+        seen["fallback"],
+        serde_json::json!({
+            "style": {
+                "status": 200,
+                "type": "text/css; charset=utf-8",
+                "body": style_body,
+                "cache": "public, max-age=300",
+                "nosniff": "nosniff",
+                "cors": "*",
+                "hasEtag": true,
+            },
+            "asset": {
+                "status": 200,
+                "type": "text/javascript; charset=utf-8",
+                "body": asset_body,
+                "nosniff": "nosniff",
+            },
+            "typedStyle": {
+                "status": 200,
+                "type": "text/css; charset=utf-8",
+                "body": typed_style_body,
+                "nosniff": "nosniff",
+            },
+            "head": {
+                "status": 200,
+                "body": "",
+                "length": style_body.len().to_string(),
+            },
+            "notModified": 304,
+            "missingIsCss": false,
+            "missingBody": true,
+        })
+    );
 }

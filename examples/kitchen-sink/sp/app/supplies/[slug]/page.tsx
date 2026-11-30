@@ -1,5 +1,6 @@
 import { Content, Link, notFound } from "spacepress/app";
 import type { PageProps } from "./$types";
+import { displayPrice } from "../../../shop";
 
 export const metadata = async ({ params, db }: PageProps) => {
   const item = await db.supplies.get({ slug: params.slug });
@@ -13,7 +14,7 @@ export default async function Supply({ params, db }: PageProps) {
   return (
     <article>
       <h1>{item.name}</h1>
-      <p>USD {item.price}{item.sku && ` · SKU ${item.sku}`}</p>
+      <p>USD {displayPrice(item.price)}{item.sku && ` · SKU ${item.sku}`}</p>
       <Content value={item.description} />
       {item.purchasable && <a href={`/cart/?add-to-cart=${item.id}`}>Add to cart</a>}
       <Link href="/shop">All supplies</Link>

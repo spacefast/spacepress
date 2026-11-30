@@ -1045,20 +1045,6 @@ export interface RevisionDiff<TRow = Record<string, unknown>> {
   changes: { field: keyof TRow & string; from: unknown; to: unknown }[];
 }
 
-interface KindNavItem {
-  id: number;
-  title: string;
-  href: string;
-  current: boolean;
-  open: boolean;
-  children: KindNavItem[];
-}
-interface KindPagerLink {
-  id: number;
-  title: string;
-  href: string;
-}
-
 type KindGetTarget<TSchema extends Schema, TRels, K extends keyof TSchema> =
   | (TSchema[K]["$inferSelect"] extends { id: infer Id } ? Id : never)
   | RelationsFilter<TSchema, TRels, K>
@@ -1068,9 +1054,9 @@ type HierarchicalMethods<TSchema extends Schema, K extends keyof TSchema> =
   IsHierarchical<TSchema[K]> extends true
     ? {
         /** The kind's published items as a tree, siblings by `order` then title. */
-        nav(current?: { id: number } | number | null): Promise<KindNavItem[]>;
+        nav(current?: { id: number } | number | null): Promise<import("./app.d.ts").NavItem[]>;
         /** Previous and next items around `current` in the tree. */
-        pager(current: { id: number } | number): Promise<{ prev: KindPagerLink | null; next: KindPagerLink | null }>;
+        pager(current: { id: number } | number): Promise<{ prev: import("./app.d.ts").PagerLink | null; next: import("./app.d.ts").PagerLink | null }>;
       }
     : {};
 
@@ -1089,6 +1075,12 @@ export type ReadOnlyKindApi<TSchema extends Schema, TRels, K extends keyof TSche
     q?: { locale?: Locale | "*"; deleted?: DeletedMode; columns?: TCols; with?: TWith },
   ): Promise<QueryRow<TSchema, TRels, K, TCols, TWith> | null>;
   count(q?: { locale?: Locale | "*"; deleted?: DeletedMode; where?: RelationsFilter<TSchema, TRels, K>; search?: string }): Promise<number>;
+  /** Native revision history. */
+  readonly revisions: {
+    list(id: TSchema[K]["$inferSelect"] extends { id: infer Id } ? Id : never): Promise<RevisionSummary[]>;
+    get(id: TSchema[K]["$inferSelect"] extends { id: infer Id } ? Id : never, version: number): Promise<TSchema[K]["$inferSelect"]>;
+    diff(id: TSchema[K]["$inferSelect"] extends { id: infer Id } ? Id : never, fromVersion: number, toVersion: number): Promise<RevisionDiff<TSchema[K]["$inferSelect"]>>;
+  };
 } & HierarchicalMethods<TSchema, K>;
 
 /** Full read/write API of one kind (`mutation()`, `route.ts`, `job()`, `cron()`, `.on()` hooks, `wp.*`). */
@@ -1102,11 +1094,7 @@ export type KindApi<TSchema extends Schema, TRels, K extends keyof TSchema> = Re
   restore(id: TSchema[K]["$inferSelect"] extends { id: infer Id } ? Id : never): Promise<TSchema[K]["$inferSelect"]>;
   /** Permanently deletes a row (active or soft-deleted). Default access is `"system"`. */
   purge(id: TSchema[K]["$inferSelect"] extends { id: infer Id } ? Id : never): Promise<TSchema[K]["$inferSelect"]>;
-  /** Native revision history. */
-  readonly revisions: {
-    list(id: TSchema[K]["$inferSelect"] extends { id: infer Id } ? Id : never): Promise<RevisionSummary[]>;
-    get(id: TSchema[K]["$inferSelect"] extends { id: infer Id } ? Id : never, version: number): Promise<TSchema[K]["$inferSelect"]>;
-    diff(id: TSchema[K]["$inferSelect"] extends { id: infer Id } ? Id : never, fromVersion: number, toVersion: number): Promise<RevisionDiff<TSchema[K]["$inferSelect"]>>;
+  readonly revisions: ReadOnlyKindApi<TSchema, TRels, K>["revisions"] & {
     restore(id: TSchema[K]["$inferSelect"] extends { id: infer Id } ? Id : never, version: number): Promise<TSchema[K]["$inferSelect"]>;
   };
 };
@@ -1603,7 +1591,13 @@ export interface MailMessage {
 
 export interface EnvValue { readonly [envBrand]: true }
 export declare function env(name: string): EnvValue;
-export interface Webhook { url: EnvValue | string; secret: EnvValue; events: WebhookEvent[] }
+export interface Webhook {
+  url: EnvValue | string;
+  secret: EnvValue;
+  /** Adds an Authorization header to signed deliveries. Resolved at delivery time. */
+  bearerToken?: EnvValue;
+  events: WebhookEvent[];
+}
 export type WebhookEvent = `${string}.created` | `${string}.updated` | `${string}.deleted` | "*";
 export type FileRule = AccessShorthand | "owner" | ((ctx: AccessCtx) => Awaitable<boolean>);
 export interface PrivateFileInfo {

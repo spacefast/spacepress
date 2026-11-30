@@ -8,95 +8,83 @@ namespace SpacePress;
  * What `await fetch(...)` returns: the WHATWG Response fields a handler reads. The body was read
  * in full before the call returned; `text()` and `json()` may consume it once, as in fetch.
  */
-final class FetchResponse implements \JsonSerializable, \Stringable
-{
-    public readonly bool $ok;
-    private bool $used = false;
+final class FetchResponse implements \JsonSerializable, \Stringable {
 
-    public function __construct(
-        public readonly int $status,
-        public readonly string $statusText,
-        public readonly string $url,
-        public readonly bool $redirected,
-        public readonly FetchHeaders $headers,
-        private readonly string $body,
-    ) {
-        $this->ok = $status >= 200 && $status <= 299;
-    }
+	public readonly bool $ok;
+	private bool $used = false;
 
-    public function bodyUsed(): bool
-    {
-        return $this->used;
-    }
+	public function __construct(
+		public readonly int $status,
+		public readonly string $statusText, // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		public readonly string $url,
+		public readonly bool $redirected,
+		public readonly FetchHeaders $headers,
+		private readonly string $body,
+	) {
+		$this->ok = $status >= 200 && $status <= 299;
+	}
 
-    public function text(): string
-    {
-        if ($this->used) {
-            throw new JsError('Body is unusable: Body has already been read', 'TypeError');
-        }
-        $this->used = true;
+	public function bodyUsed(): bool {
+		return $this->used;
+	}
 
-        return $this->body;
-    }
+	public function text(): string {
+		if ( $this->used ) {
+			throw new JsError( 'Body is unusable: Body has already been read', 'TypeError' );
+		}
+		$this->used = true;
 
-    public function json(): mixed
-    {
-        return Js::jsonParse($this->text());
-    }
+		return $this->body;
+	}
 
-    public function jsonSerialize(): \stdClass
-    {
-        return new \stdClass();
-    }
+	public function json(): mixed {
+		return Js::jsonParse( $this->text() );
+	}
 
-    public function __toString(): string
-    {
-        return '[object Response]';
-    }
+	public function jsonSerialize(): \stdClass {
+		return new \stdClass();
+	}
 
-    /** `Response.json(data, init?)` in route handlers. */
-    public static function fromJson(mixed $data, mixed $init = null): self
-    {
-        $body = Js::jsonStringify(JsBinary::refuseWire($data, 'Response.json')) ?? 'null';
-        $resp = self::from($body, $init);
-        if (!$resp->headers->has('content-type')) {
-            $resp->headers->set('content-type', 'application/json; charset=utf-8');
-        }
+	public function __toString(): string {
+		return '[object Response]';
+	}
 
-        return $resp;
-    }
+	/** Build a JSON response from a route handler. */
+	public static function from_json( mixed $data, mixed $init = null ): self {
+		$body     = Js::jsonStringify( JsBinary::refuseWire( $data, 'Response.json' ) ) ?? 'null';
+		$response = self::from( $body, $init );
+		if ( ! $response->headers->has( 'content-type' ) ) {
+			$response->headers->set( 'content-type', 'application/json; charset=utf-8' );
+		}
+		return $response;
+	}
 
-    /** `new Response(body?, init?)` in route handlers. */
-    public static function from(string $body = '', mixed $init = null): self
-    {
-        $initArr = is_array($init) ? $init : ($init instanceof JsObject ? $init->p : []);
-        $status = $initArr['status'] ?? 200;
-        if ($status === JsUndefined::Value) {
-            $status = 200;
-        }
-        $status = (int) $status;
-        $statusText = $initArr['statusText'] ?? '';
-        if ($statusText === JsUndefined::Value) {
-            $statusText = '';
-        }
-        $rawHeaders = $initArr['headers'] ?? null;
-        if ($rawHeaders === JsUndefined::Value) {
-            $rawHeaders = null;
-        }
-        $headers = $rawHeaders instanceof FetchHeaders
-            ? $rawHeaders
-            : new FetchHeaders($rawHeaders);
+	/** Construct a Response from authored route code. */
+	public static function from( string $body = '', mixed $init = null ): self {
+		$options     = is_array( $init ) ? $init : ( $init instanceof JsObject ? $init->p : array() );
+		$status      = $options['status'] ?? 200;
+		$status_text = $options['statusText'] ?? '';
+		$raw_headers = $options['headers'] ?? null;
+		$headers     = $raw_headers instanceof FetchHeaders
+			? new FetchHeaders( $raw_headers->sorted() )
+			: new FetchHeaders( JsUndefined::Value === $raw_headers ? null : $raw_headers );
 
-        return new self($status, (string) $statusText, '', false, $headers, $body);
-    }
+		return new self(
+			JsUndefined::Value === $status ? 200 : (int) $status,
+			JsUndefined::Value === $status_text ? '' : (string) $status_text,
+			'',
+			false,
+			$headers,
+			$body
+		);
+	}
 
-    /** Raw body + headers array for App::routeResponse(). */
-    public function toRouteArray(): array
-    {
-        return [
-            'status' => $this->status,
-            'headers' => $this->headers->sorted(),
-            'body' => $this->body,
-        ];
-    }
+	/** Route transport representation. */
+	public function to_route_array(): array {
+		return array(
+			'status'  => $this->status,
+			'headers' => $this->headers->sorted(),
+			'body'    => $this->body,
+		);
+	}
 }

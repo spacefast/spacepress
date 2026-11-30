@@ -165,11 +165,7 @@ export default async function Home({ db }: PageProps) {
 
 #[test]
 fn use_client_refuses_direct_and_transitive_server_imports() {
-    for server_spec in [
-        "spacepress/server",
-        "spacepress/app",
-        "spacepress/server/wp",
-    ] {
+    for server_spec in ["spacepress/server", "spacepress/app", "spacepress/server/wp"] {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         write(

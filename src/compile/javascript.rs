@@ -34,8 +34,9 @@ impl Compiler<'_, '_> {
         }
         Ok(())
     }
-    /// Byte globals compile only through checked JavaScript dispatch; typed code has no static
-    /// Uint8Array/Blob types yet, and SharedArrayBuffer and the BigInt arrays are refused everywhere.
+    /// Byte globals compile through checked JavaScript dispatch. Typed code may use the ones Node
+    /// code needs for bytes (`TYPED_BINARY_GLOBALS`), as JavaScript values; SharedArrayBuffer and
+    /// the BigInt arrays are refused everywhere.
     pub(super) fn binary_global(&self, name: &str, span: Span) -> Result<()> {
         if name == "SharedArrayBuffer" {
             return err_help(
@@ -51,11 +52,13 @@ impl Compiler<'_, '_> {
                 "use a DataView with getUint32/setUint32 pairs, or a Uint8Array",
             );
         }
-        if !self.javascript_module(self.fx.as_ref().expect("fn").module) {
+        if !self.javascript_module(self.fx.as_ref().expect("fn").module)
+            && !crate::eval::TYPED_BINARY_GLOBALS.contains(&name)
+        {
             return err_help(
                 span,
                 format!("`{name}` is only available in imported JavaScript so far"),
-                "typed handlers don't have a static type for bytes yet; call a JavaScript or npm helper that uses them, and pass text across",
+                "typed code has ArrayBuffer, Uint8Array, TextEncoder, TextDecoder and Buffer; call a JavaScript or npm helper for the others, and pass text across",
             );
         }
         Ok(())
@@ -104,7 +107,7 @@ impl Compiler<'_, '_> {
         let source = if optional {
             let tmp = self.tmp_var();
             format!(
-                "(\\SpacePress\\Js::isNullish({tmp} = {}) ? \\SpacePress\\Js::undefined() : \\SpacePress\\Js::dynamicGet({tmp}, {}))",
+                "(\\SpacePress\\Js::isNullish({tmp} = {}) ? \\SpacePress\\JsUndefined::Value : \\SpacePress\\Js::dynamicGet({tmp}, {}))",
                 receiver.php, key.php
             )
         } else {
@@ -171,7 +174,7 @@ impl Compiler<'_, '_> {
             match arg {
                 ArrEl::Item(expr) => {
                     let value = if matches!(expr.kind, ExprKind::Undefined) {
-                        Out::atom("\\SpacePress\\Js::undefined()", Ty::Dynamic)
+                        Out::atom("\\SpacePress\\JsUndefined::Value", Ty::Dynamic)
                     } else {
                         self.expr(expr)?
                     };
@@ -243,7 +246,7 @@ impl Compiler<'_, '_> {
                     Ty::Unknown
                 };
                 let php = self.declare_local(name, constraint, true, span);
-                let value = "\\SpacePress\\Js::undefined()";
+                let value = "\\SpacePress\\JsUndefined::Value";
                 let _ = writeln!(source, "{}{php} = {value};", pad(indent));
                 if !dynamic {
                     self.set_local_ty(name, Ty::Undefined);
@@ -303,7 +306,7 @@ impl Compiler<'_, '_> {
                 let v = self.expr(arg)?;
                 self.finish_value(v, arg.span)?.php
             }
-            None => "\\SpacePress\\Js::undefined()".into(),
+            None => "\\SpacePress\\JsUndefined::Value".into(),
         };
         let is_async = self.fx().is_async;
         let php = match (delegate, is_async) {

@@ -49,7 +49,10 @@ impl Compiler<'_, '_> {
         if !c.hierarchical || c.url.is_none() {
             return err_help(
                 span,
-                format!("`db.{}.nav()` needs a hierarchical kind with a canonical route; `{}` isn't one", c.key, c.key),
+                format!(
+                    "`db.{}.nav()` needs a hierarchical kind with a canonical route; `{}` isn't one",
+                    c.key, c.key
+                ),
                 "declare it with `hierarchical: true` and serve it from a route like `sp/app/docs/[...path]/page.tsx`",
             );
         }
@@ -89,7 +92,10 @@ impl Compiler<'_, '_> {
         if !c.hierarchical || c.url.is_none() {
             return err_help(
                 span,
-                format!("`db.{}.pager()` needs a hierarchical kind with a canonical route; `{}` isn't one", c.key, c.key),
+                format!(
+                    "`db.{}.pager()` needs a hierarchical kind with a canonical route; `{}` isn't one",
+                    c.key, c.key
+                ),
                 "declare it with `hierarchical: true` and serve it from a route like `sp/app/docs/[...path]/page.tsx`",
             );
         }

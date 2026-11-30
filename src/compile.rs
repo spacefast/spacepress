@@ -198,6 +198,31 @@ fn validate_captured_data(v: &Value, span: Span, seen: &mut HashSet<usize>) -> R
     }
 }
 
+/// An unexported, build-initialized mutable binding in the caller's own JavaScript module.
+/// A stable seed object lets the emitter and effect analysis reuse the captured-data graph.
+fn module_binding_cell(name: &str, binding: &Binding, scope: &Scope, caller: usize) -> Option<Value> {
+    if scope.module != caller
+        || !binding.module_level
+        || !binding.mutable
+        || !binding.initialized
+        || scope.exported.borrow().contains(name)
+    {
+        return None;
+    }
+    scope
+        .module_binding_cells
+        .borrow_mut()
+        .entry(name.to_string())
+        .or_insert_with(|| {
+            validate_captured_data(&binding.value, Span::NONE, &mut HashSet::new()).ok()?;
+            Some(Value::null_prototype_object(IndexMap::from([(
+                name.to_string(),
+                binding.value.clone(),
+            )])))
+        })
+        .clone()
+}
+
 /// A build-time object or function that has no PHP form, so compiled code may only follow
 /// member chains through it: an object holding code (functions, classes, regexes, env tokens)
 /// or a function with own properties. Plain data keeps its runtime singleton.
@@ -337,6 +362,12 @@ impl Out {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NativeParameter {
+    Object,
+    String,
+}
+
 #[derive(Clone)]
 struct Local {
     php: String,
@@ -345,8 +376,8 @@ struct Local {
     mutable: bool,
     binding: Span,
     view: Vec<effects::Step>,
-    /// A PHP JsObject parameter whose binding is never replaced, including by captures.
-    native_object: bool,
+    /// The actual PHP parameter hint, retained only when no assignment can replace its value.
+    native_parameter: Option<NativeParameter>,
     initialized: bool,
     /// Set on an uninitialized `const`/`let` whose whole initializer is a function expression:
     /// closures inside that initializer may capture the binding, since none of them can run
@@ -366,6 +397,7 @@ struct BindingTypes {
 enum Resolved {
     Local(Local),
     Value(Value, Binding),
+    ModuleBinding(Value),
     Global(&'static str),
 }
 
@@ -747,7 +779,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
         let key = self.schema.collections[table].key.clone();
         let f = &root.closure.func;
         let mut fields = std::collections::BTreeSet::new();
-        let target_key = if *hook_kind == HookKind::BeforeCreate { "data" } else { "patch" };
+        let target_key = if *hook_kind == HookKind::BeforeCreate {
+            "data"
+        } else {
+            "patch"
+        };
         if let Some(p) = f.params.first() {
             let columns = &self.schema.collections[table].columns;
             match &p.pat {
@@ -825,10 +861,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
         let list = calls.join(", ");
         let body = match kind {
             HookKind::BeforeCreate => format!(
-                "function {name}(\\SpacePress\\JsObject $ctx) {{\n\tforeach ([{list}] as $hook) {{\n\t\t$result = $hook($ctx);\n\t\tif ($result instanceof \\SpacePress\\JsObject) {{\n\t\t\t$ctx->p['data'] = $result;\n\t\t}}\n\t}}\n\treturn $ctx->p['data'];\n}}\n\n"
+                "function {name}(\\SpacePress\\JsObject $ctx) {{\n\tforeach ([{list}] as $hook) {{\n\t\t$result = $hook($ctx);\n\t\tif ($result instanceof \\SpacePress\\JsObject) {{\n\t\t\t$ctx->write_data('data', $result);\n\t\t}}\n\t}}\n\treturn $ctx->p['data'];\n}}\n\n"
             ),
             HookKind::BeforeUpdate => format!(
-                "function {name}(\\SpacePress\\JsObject $ctx) {{\n\tforeach ([{list}] as $hook) {{\n\t\t$result = $hook($ctx);\n\t\tif ($result instanceof \\SpacePress\\JsObject) {{\n\t\t\t$ctx->p['patch'] = $result;\n\t\t}}\n\t}}\n\treturn $ctx->p['patch'];\n}}\n\n"
+                "function {name}(\\SpacePress\\JsObject $ctx) {{\n\tforeach ([{list}] as $hook) {{\n\t\t$result = $hook($ctx);\n\t\tif ($result instanceof \\SpacePress\\JsObject) {{\n\t\t\t$ctx->write_data('patch', $result);\n\t\t}}\n\t}}\n\treturn $ctx->p['patch'];\n}}\n\n"
             ),
             _ => format!(
                 "function {name}(\\SpacePress\\JsObject $ctx) {{\n\tforeach ([{list}] as $hook) {{\n\t\t$hook($ctx);\n\t}}\n}}\n\n"
@@ -1878,7 +1914,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 let Pat::Id(name, _) = &p.pat else {
                     return err(p.span, "rest parameters need a plain name");
                 };
-                let php = self.declare_local(name, t, true, p.pat.span());
+                let local_type = if self.javascript_module(f.module) {
+                    Ty::Dynamic
+                } else {
+                    t
+                };
+                let php = self.declare_local(name, local_type, true, p.pat.span());
                 let rest = self.tmp_var();
                 params_php.push(format!("...{rest}"));
                 parameter_docs.push((
@@ -1911,19 +1952,21 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         php.clone(),
                         format!("{language} parameter `{}`.", php_doc_text(source_name)),
                     ));
-                    if hint == "\\SpacePress\\JsObject "
-                        && matches!(t, Ty::Obj(_) | Ty::Map(_))
-                        && p.default.is_none()
-                        && !self.effects.binding_reassigned(p.pat.span())
-                    {
-                        let Pat::Id(name, _) = &p.pat else { unreachable!() };
+                    if p.default.is_none() && !self.effects.binding_reassigned(p.pat.span()) {
+                        let native = match hint {
+                            "\\SpacePress\\JsObject " if matches!(t, Ty::Obj(_) | Ty::Map(_)) => {
+                                Some(NativeParameter::Object)
+                            }
+                            "string " => Some(NativeParameter::String),
+                            _ => None,
+                        };
                         self.fx()
                             .scopes
                             .last_mut()
                             .expect("scope")
-                            .get_mut(name)
+                            .get_mut(source_name)
                             .expect("parameter")
-                            .native_object = true;
+                            .native_parameter = native;
                     }
                     params_php.push(format!("{hint}{php}{default}"));
                 }
@@ -1969,13 +2012,13 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 let rewritten = Self::client_server_body(stmts, &self.client.as_ref().expect("client").analysis);
                 body.push_str(&self.block(&rewritten, 1)?);
                 if self.note_fallthrough(&rewritten, f.span)? {
-                    body.push_str("\treturn \\SpacePress\\Js::undefined();\n");
+                    body.push_str("\treturn \\SpacePress\\JsUndefined::Value;\n");
                 }
             }
             FnBody::Block(stmts) => {
                 body.push_str(&self.block(stmts, 1)?);
                 if self.note_fallthrough(stmts, f.span)? {
-                    body.push_str("\treturn \\SpacePress\\Js::undefined();\n");
+                    body.push_str("\treturn \\SpacePress\\JsUndefined::Value;\n");
                 }
             }
         }
@@ -2053,7 +2096,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 mutable,
                 binding,
                 view: Vec::new(),
-                native_object: false,
+                native_parameter: None,
                 initialized: true,
                 self_closure: None,
             },
@@ -2159,13 +2202,20 @@ impl<'a, 'p> Compiler<'a, 'p> {
             }
             return Ok(Resolved::Local(l));
         }
-        if let Some(b) = fx.env.lookup(name) {
+        if let Some((b, scope)) = fx.env.lookup_with_scope(name) {
             if !b.initialized {
                 return err_help(
                     span,
                     format!("`{name}` isn't initialized"),
                     "initialize the lexical binding before reading or assigning it",
                 );
+            }
+            let module = fx.module;
+            if self.ev.program().modules[module].dynamic
+                && let Some(cell) = module_binding_cell(name, &b, scope, module)
+                && self.effects.module_binding_reassigned(&cell, name)
+            {
+                return Ok(Resolved::ModuleBinding(cell));
             }
             return Ok(Resolved::Value(b.value.clone(), b));
         }
@@ -2392,7 +2442,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         let php = self.declare_local(n, ty, mutable, pat.span());
                         let v = value
                             .map(|v| v.php)
-                            .unwrap_or_else(|| "\\SpacePress\\Js::undefined()".into());
+                            .unwrap_or_else(|| "\\SpacePress\\JsUndefined::Value".into());
                         self.fresh_binding(&php, pat.span(), &mut out, indent);
                         let _ = writeln!(out, "{p}{php} = {v};");
                     }
@@ -2434,7 +2484,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 }
                 None => {
                     self.note_return(&Ty::Undefined, *span)?;
-                    let _ = writeln!(out, "{p}return \\SpacePress\\Js::undefined();");
+                    let _ = writeln!(out, "{p}return \\SpacePress\\JsUndefined::Value;");
                 }
             },
             Stmt::If(test, then, otherwise) => {
@@ -3188,7 +3238,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 };
                 let tmp = self.tmp_var();
                 let _ = writeln!(out, "{p}{tmp} = {src};");
-                let _ = writeln!(out, "{p}if (\\SpacePress\\Js::undefined() === {tmp}) {{");
+                let _ = writeln!(out, "{p}if (\\SpacePress\\JsUndefined::Value === {tmp}) {{");
                 let _ = writeln!(out, "{}{tmp} = {};", pad(indent + 1), d.php);
                 let _ = writeln!(out, "{p}}}");
                 self.bind_pattern_types(inner, &tmp, types, mutable, out, indent)?;
@@ -3237,7 +3287,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         }
                         return Err(d);
                     };
-                    let access = format!("\\SpacePress\\Js::dataGet({src}, {})", php_str(key));
+                    let access = if t.all(|part| matches!(part, Ty::Obj(_) | Ty::Map(_))) {
+                        stable_object_field(src, &php_str(key))
+                    } else {
+                        format!("\\SpacePress\\Js::dataGet({src}, {})", php_str(key))
+                    };
                     let read = if optional || matches!(t, Ty::Map(_)) {
                         Ty::union([ft, Ty::Undefined])
                     } else {
@@ -3330,7 +3384,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     let _ = writeln!(out, "{p}{done} = {done} || {i} >= \\count({src}->a);");
                     if let Some(e) = e {
                         let access = format!(
-                            "({done} ? \\SpacePress\\Js::undefined() : \\SpacePress\\Js::dynamicGet({src}, {i}))"
+                            "({done} ? \\SpacePress\\JsUndefined::Value : \\SpacePress\\Js::dynamicGet({src}, {i}))"
                         );
                         let types = BindingTypes {
                             read: live_element(&ty, i, changed).expect("array read"),
@@ -3391,6 +3445,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     && let Ty::Predicate(index, target) = *result
                     && let Some(ArrEl::Item(argument)) = args.get(index)
                     && let Some((path, original)) = self.path_ty(argument)
+                    // The guard tests the value its argument had when it was read. An argument that
+                    // writes the path (`isStr(x, (x = null))`) runs after that read, so no fact holds.
+                    && args.iter().all(|(ArrEl::Item(e) | ArrEl::Spread(e))| self.refinement_survives(e, &path))
                 {
                     let refined = *target;
                     out.push(Refinement::branches(path, refined, original, negate));
@@ -3599,13 +3656,17 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 let mut left_by_path = HashMap::new();
                 let mut right_by_path = HashMap::new();
                 let mut order = Vec::new();
-                for fact in left {
+                // A fact holds when its own operand finishes. Drop a left fact on a path the right
+                // operand can change, and a right fact on a path the left operand can change (it
+                // was computed with the left facts applied). An operand's own writes don't undo its
+                // fact: `isNamed(item)` still holds after the call, even if the call may write `item`.
+                for fact in left.into_iter().filter(|fact| self.refinement_survives(r, &fact.path)) {
                     if !left_by_path.contains_key(&fact.path) {
                         order.push(fact.path.clone());
                     }
                     left_by_path.insert(fact.path, (fact.yes, fact.no));
                 }
-                for fact in right {
+                for fact in right.into_iter().filter(|fact| self.refinement_survives(l, &fact.path)) {
                     if !left_by_path.contains_key(&fact.path) && !right_by_path.contains_key(&fact.path) {
                         order.push(fact.path.clone());
                     }
@@ -3676,8 +3737,13 @@ impl<'a, 'p> Compiler<'a, 'p> {
         }
     }
 
-    fn native_object_receiver(&self, e: &Expr) -> bool {
-        matches!(&e.kind, ExprKind::Ident(name) if self.scope_local(name).is_some_and(|local| local.native_object))
+    fn native_parameter(&self, e: &Expr) -> Option<NativeParameter> {
+        let ExprKind::Ident(name) = &e.kind else { return None };
+        self.scope_local(name)?.native_parameter
+    }
+
+    fn native_string(&self, e: &Expr) -> bool {
+        matches!(e.kind, ExprKind::Str(_)) || self.native_parameter(e) == Some(NativeParameter::String)
     }
 
     /// A narrowed type recorded for a member path (`ctx.user` after `if (ctx.user)`).
@@ -3727,7 +3793,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         mutable: false,
                         binding,
                         view,
-                        native_object: false,
+                        native_parameter: None,
                         initialized: true,
                         self_closure: None,
                     },
@@ -3884,7 +3950,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     .iter()
                     .map(|c| {
                         c.as_deref()
-                            .map_or("\\SpacePress\\Js::undefined()".to_string(), php_str)
+                            .map_or("\\SpacePress\\JsUndefined::Value".to_string(), php_str)
                     })
                     .collect::<Vec<_>>()
                     .join(", ");
@@ -3924,7 +3990,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             ),
             ExprKind::Str(s) => Out::atom(php_str(s), Ty::FreshStrLit(s.clone())),
             ExprKind::Bool(b) => Out::atom(b.to_string(), Ty::FreshBoolLit(*b)),
-            ExprKind::Undefined => Out::atom("\\SpacePress\\Js::undefined()", Ty::Undefined),
+            ExprKind::Undefined => Out::atom("\\SpacePress\\JsUndefined::Value", Ty::Undefined),
             ExprKind::Null => Out::atom("null", Ty::Null),
             ExprKind::Regex { pattern, flags } => {
                 crate::builtins::check_regex(pattern, flags, span)?;
@@ -4519,7 +4585,22 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     return err(span, format!("can't treat {} as {}", v.ty.describe(), t.describe()));
                 }
                 if v.ty == Ty::Dynamic {
-                    return Ok(v);
+                    // Typed code narrows a JavaScript value to a primitive with a run-time check,
+                    // so `buf.toString("hex") as string` is a string from there on. A chained
+                    // assertion (`1n as unknown as number`) stays a checked JavaScript value.
+                    let primitive = match t {
+                        _ if matches!(x.kind, ExprKind::As(..)) => None,
+                        Ty::Str => Some("string"),
+                        Ty::Num => Some("number"),
+                        Ty::Bool => Some("boolean"),
+                        _ => None,
+                    };
+                    return Ok(match primitive {
+                        Some(kind) if !self.javascript_module(module) => {
+                            Out::atom(format!("\\SpacePress\\Js::dynamicAs({}, {})", v.php, php_str(kind)), t)
+                        }
+                        _ => v,
+                    });
                 }
                 Out { ty: t, ..v }
             }
@@ -4594,7 +4675,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 return None;
             };
             (element.is_str() && out.ty.is_nullable() && out.ty.non_null().is_str())
-                .then(|| format!("({} ?? \\SpacePress\\Js::undefined())", out.php))
+                .then(|| format!("({} ?? \\SpacePress\\JsUndefined::Value)", out.php))
         };
         let (left, right) = match (&a.ty, &b.ty) {
             (Ty::Unknown, _) => (a.php.clone(), read(b, r, self)?),
@@ -4893,10 +4974,13 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 helper: None,
             }),
             Resolved::Value(v, b) => self.captured(n, v, &b, span),
+            Resolved::ModuleBinding(cell) => Ok(self.module_binding_place(n, &cell, span)?.read),
             Resolved::Global("NaN") => Ok(Out::atom("NAN", Ty::Num)),
             Resolved::Global("Infinity") => Ok(Out::atom("INF", Ty::Num)),
             Resolved::Global("Math") => Ok(Out::atom("\\SpacePress\\Js::dynamicNamespace('Math')", Ty::Dynamic)),
             Resolved::Global("Boolean") => Ok(boolean_function()),
+            Resolved::Global("crypto") => Ok(self.web_crypto_value()),
+            Resolved::Global("CryptoKey") => Ok(self.web_crypto_key_constructor()),
             Resolved::Global("AbortSignal") if self.javascript_module(self.fx.as_ref().expect("fn").module) => Ok(
                 Out::atom("\\SpacePress\\Js::dynamicNamespace('AbortSignal')", Ty::Dynamic),
             ),
@@ -4907,6 +4991,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     Ty::Dynamic,
                 ))
             }
+            Resolved::Global("Buffer") => Ok(self.buffer_value()),
             Resolved::Global(g @ ("process" | "navigator")) => err_help(
                 span,
                 format!(
@@ -5087,16 +5172,14 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 "env() is a config reference for webhooks, signatures and upload credentials",
                 "read runtime variables in handlers with `process.env.NAME`",
             ),
-            Value::Builtin(Builtin::Once) => err_help(
+            Value::Builtin(
+                Builtin::Once | Builtin::ParseCsv | Builtin::ParseMinorUnits | Builtin::FormatMinorUnits,
+            ) => err_help(
                 span,
                 format!("`{n}` can't be used as a value"),
                 format!("call it directly: `{n}(...)`"),
             ),
-            Value::Builtin(Builtin::NodeCrypto(_)) => err_help(
-                span,
-                format!("`{n}` from \"node:crypto\" can't be used as a value"),
-                "call it where it's used, e.g. `createHash(\"sha256\").update(text).digest(\"hex\")`",
-            ),
+            Value::Builtin(Builtin::NodeModule(module, export)) => Ok(self.node_value(*module, *export)),
             Value::Builtin(Builtin::Mail) => err_help(
                 span,
                 "`mail` can't be used as a value",
@@ -5231,7 +5314,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 Ok(Out::atom(format!("\\SpacePressApp\\{name}()"), Ty::Dynamic))
             }
             Value::Native(native) => {
-                if !self.javascript_module(self.fx.as_ref().expect("fn").module) {
+                if !self.javascript_module(self.fx.as_ref().expect("fn").module)
+                    && !crate::eval::TYPED_BINARY_GLOBALS.contains(&native.constructor)
+                {
                     return err_help(
                         span,
                         format!("`{n}` is {}, which typed code can't use yet", v.describe()),
@@ -5457,7 +5542,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             Value::Object(o) => ((owner, 1, Rc::as_ptr(o) as usize), false),
             _ => {
                 return Ok(match value {
-                    Value::Undef => "\\SpacePress\\Js::undefined()".into(),
+                    Value::Undef => "\\SpacePress\\JsUndefined::Value".into(),
                     Value::Null => "null".into(),
                     Value::Bool(b) => b.to_string(),
                     Value::Num(n) => php_number(*n),
@@ -5494,6 +5579,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
         for (key, value) in fields {
             let value = self.captured_data(&value)?;
             let _ = writeln!(body, "\t\t$value->{storage}[{key}] = {value};");
+        }
+        if self.ev.is_module_namespace(value) {
+            body.push_str("\t\t$value->freeze();\n");
         }
         body.push_str("\t}\n\treturn $value;\n}\n\n");
         self.output.push_str(&body);
@@ -5550,11 +5638,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 "call the method on a plain object",
             );
         };
-        if self
-            .ev
-            .namespace_imports
-            .contains(&(Rc::as_ptr(o) as *const () as usize))
-        {
+        if self.ev.is_module_namespace(value) {
             return Err(Diag::new(
                 span,
                 format!("SpacePress code doesn't support calling a function that reads `this` through the module namespace `{path}`"),
@@ -5909,7 +5993,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 let Pat::Id(name, _) = &p.pat else {
                     return err(p.span, "rest parameters need a plain name");
                 };
-                let php = self.declare_local(name, param_tys[i].clone(), true, p.pat.span());
+                let local_type = if self.javascript_module(f.module) {
+                    Ty::Dynamic
+                } else {
+                    param_tys[i].clone()
+                };
+                let php = self.declare_local(name, local_type, true, p.pat.span());
                 let rest = self.tmp_var();
                 params.push(format!("...{rest}"));
                 let _ = writeln!(body, "\t\t{php} = new \\SpacePress\\JsArray({rest});");
@@ -5958,7 +6047,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             FnBody::Block(stmts) => {
                 body.push_str(&self.block(stmts, 2)?);
                 if self.note_fallthrough(stmts, f.span)? {
-                    body.push_str("\t\treturn \\SpacePress\\Js::undefined();\n");
+                    body.push_str("\t\treturn \\SpacePress\\JsUndefined::Value;\n");
                 }
             }
         }
@@ -6465,8 +6554,14 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         PropKey::Computed(_) => computed_literal.clone(),
                     });
                     let read = self.tmp_var();
-                    let getter = if *ty == Ty::Dynamic { "dynamicGet" } else { "dataGet" };
-                    let pending = format!("{read} = \\SpacePress\\Js::{getter}({object}, {key_php})");
+                    let access = if *ty == Ty::Dynamic {
+                        format!("\\SpacePress\\Js::dynamicGet({object}, {key_php})")
+                    } else if ty.non_null().all(|t| matches!(t, Ty::Obj(_) | Ty::Map(_))) {
+                        stable_object_field(&object, &key_php)
+                    } else {
+                        format!("\\SpacePress\\Js::dataGet({object}, {key_php})")
+                    };
+                    let pending = format!("{read} = {access}");
                     self.assign_pattern_steps(p, &read, Some(pending), &field_ty, steps)?;
                 }
                 if let Some(r) = rest {
@@ -6543,7 +6638,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         let d = self.expr(default)?;
         let d = self.finish_value(d, default.span)?;
         steps.push(format!(
-            "{value} = ({src} === \\SpacePress\\Js::undefined() ? {} : {src})",
+            "{value} = ({src} === \\SpacePress\\JsUndefined::Value ? {} : {src})",
             d.php
         ));
         Ok((value, Ty::union([defined_type(ty), d.ty])))
@@ -6641,13 +6736,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 }
             }
             CapturedPlace::Object { receiver, key } => format!("\\SpacePress\\Js::set({receiver}, {key}, {value})"),
-            CapturedPlace::NativeObject { receiver, key } => {
-                if statement {
-                    format!("{receiver}->p[{key}] = {value}")
-                } else {
-                    format!("({receiver}->p[{key}] = {value})")
-                }
-            }
+            CapturedPlace::NativeObject { receiver, key } => format!("{receiver}->write_data({key}, {value})"),
             CapturedPlace::Array { receiver, key } => format!("\\SpacePress\\Js::setAt({receiver}, {key}, {value})"),
             CapturedPlace::Dynamic { receiver, key } => {
                 format!("\\SpacePress\\Js::dynamicSet({receiver}, {key}, {value})")
@@ -6697,6 +6786,20 @@ impl<'a, 'p> Compiler<'a, 'p> {
         Ok(Out::new(Self::sequence(steps, result), Ty::Num))
     }
 
+    fn module_binding_place(&mut self, name: &str, cell: &Value, span: Span) -> Result<AssignmentPlace> {
+        // A function stored by an unrestricted handler was compiled with that handler's authority.
+        if self.fx().db_mode.is_restricted() {
+            return err_help(
+                span,
+                format!("access rules and email templates can't use mutable module binding `{name}`"),
+                "use a local variable",
+            );
+        }
+        self.writes(span, "uses mutable JavaScript module state");
+        let receiver = self.captured_data(cell)?;
+        Ok(self.javascript_place(Out::atom(receiver, Ty::Dynamic), Out::atom(php_str(name), Ty::Str)))
+    }
+
     fn place(&mut self, target: &Expr) -> Result<AssignmentPlace> {
         self.host_place(target)?;
         match &target.kind {
@@ -6711,6 +6814,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         read: Out::atom(l.php, l.ty),
                     })
                 }
+                Resolved::ModuleBinding(cell) => self.module_binding_place(n, &cell, target.span),
                 Resolved::Value(_, binding) if binding.mutable && binding.module_level => err_help(
                     target.span,
                     format!("hooks can't change `{n}`: it's a module-level `let`"),
@@ -6825,7 +6929,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     target: Some(WriteTarget {
                         receiver: o.php,
                         key: php_str(prop),
-                        kind: if self.native_object_receiver(obj) {
+                        kind: if self.native_parameter(obj) == Some(NativeParameter::Object) {
                             WriteKind::NativeObject
                         } else {
                             WriteKind::Object
@@ -6882,7 +6986,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         key,
                         kind: if array {
                             WriteKind::Array
-                        } else if self.native_object_receiver(obj) {
+                        } else if self.native_parameter(obj) == Some(NativeParameter::Object) {
                             WriteKind::NativeObject
                         } else {
                             WriteKind::Object
@@ -7034,7 +7138,26 @@ impl<'a, 'p> Compiler<'a, 'p> {
         if let Some(out) = self.host_member(obj, prop, prop_span)? {
             return Ok(out);
         }
-        let native_object = self.native_object_receiver(obj);
+        if let ExprKind::Member {
+            obj: ctor,
+            prop: prototype,
+            ..
+        } = &obj.kind
+            && prototype == "prototype"
+            && self.javascript_module(self.fx.as_ref().expect("fn").module)
+        {
+            // The Node 22 byte surface has no Uint8Array.prototype.toBase64.
+            if prop == "toBase64" && self.is_global(ctor, "Uint8Array") {
+                return Ok(Out::atom("\\SpacePress\\Js::undefined()", Ty::Undefined));
+            }
+            if prop == "has" && self.is_global(ctor, "Set") {
+                return Ok(Out::atom(
+                    "\\SpacePress\\Js::builtin_method_value('Set', 'has')",
+                    Ty::Dynamic,
+                ));
+            }
+        }
+        let native_object = self.native_parameter(obj) == Some(NativeParameter::Object);
         // A local or parameter no assignment ever replaces, captures included.
         let stable_local = matches!(&obj.kind, ExprKind::Ident(name)
             if self.scope_local(name).is_some_and(|local| !self.effects.binding_reassigned(local.binding)));
@@ -7059,8 +7182,19 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 ("Number", "MAX_SAFE_INTEGER") => Ok(Out::atom("9007199254740991", Ty::Num)),
                 ("Number", "MIN_SAFE_INTEGER") => Ok(Out::atom("-9007199254740991", Ty::Num)),
                 ("Number", "isFinite") => Ok(number_is_finite_function()),
+                ("String", "fromCharCode") if self.javascript_module(self.fx.as_ref().expect("fn").module) => {
+                    Ok(Out::atom(
+                        "\\SpacePress\\Js::builtin_method_value('String', 'fromCharCode', true)",
+                        Ty::Dynamic,
+                    ))
+                }
+                ("Object", "prototype") if self.javascript_module(self.fx.as_ref().expect("fn").module) => {
+                    Ok(Out::atom("\\SpacePress\\JsPrototype::object_prototype()", Ty::Dynamic))
+                }
                 ("globalThis", _) => match crate::eval::global_member(prop) {
-                    crate::eval::GlobalMember::Absent => Ok(Out::atom("\\SpacePress\\Js::undefined()", Ty::Undefined)),
+                    crate::eval::GlobalMember::Absent => {
+                        Ok(Out::atom("\\SpacePress\\JsUndefined::Value", Ty::Undefined))
+                    }
                     crate::eval::GlobalMember::Provided("NaN") => Ok(Out::atom("NAN", Ty::Num)),
                     crate::eval::GlobalMember::Provided("Infinity") => Ok(Out::atom("INF", Ty::Num)),
                     crate::eval::GlobalMember::Provided("Boolean") => Ok(boolean_function()),
@@ -7199,10 +7333,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 if self.schema.files.contains_key(prop) {
                     return Ok(Out::atom("null", Ty::FileBucket(prop.to_string())));
                 }
-                let mut d = Diag::new(
-                    prop_span,
-                    format!("`files.{prop}` doesn't match any `files()` bucket"),
-                );
+                let mut d = Diag::new(prop_span, format!("`files.{prop}` doesn't match any `files()` bucket"));
                 if let Some(s) = suggest(prop, self.schema.files.keys().map(String::as_str)) {
                     d = d.help(format!("did you mean `files.{s}`?"));
                 }
@@ -7252,7 +7383,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             if optional && o.ty.is_nullable() {
                 let tmp = c.tmp_var();
                 format!(
-                    "(\\SpacePress\\Js::isNullish({tmp} = {}) ? \\SpacePress\\Js::undefined() : {})",
+                    "(\\SpacePress\\Js::isNullish({tmp} = {}) ? \\SpacePress\\JsUndefined::Value : {})",
                     o.php,
                     f(&tmp)
                 )
@@ -7350,7 +7481,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         if (native_object && !map && !opt_field)
                             || (plain_objects && stable_local && is_php_variable(x))
                         {
-                            format!("({x}->p[{0}] ?? \\SpacePress\\Js::dataGet({x}, {0}))", php_str(prop))
+                            stable_object_field(x, &php_str(prop))
                         } else {
                             format!("\\SpacePress\\Js::dataGet({x}, {})", php_str(prop))
                         }
@@ -7520,7 +7651,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         };
         if guard {
             out.php = format!(
-                "(\\SpacePress\\Js::isNullish({} = {receiver}) ? \\SpacePress\\Js::undefined() : {})",
+                "(\\SpacePress\\Js::isNullish({} = {receiver}) ? \\SpacePress\\JsUndefined::Value : {})",
                 o.php, out.php
             );
             out.place = None;
@@ -8327,6 +8458,21 @@ impl<'a, 'p> Compiler<'a, 'p> {
         })
     }
 
+    fn date_milliseconds(&mut self, args: &[ArrEl], span: Span) -> Result<String> {
+        crate::builtins::check_date_literal(args, span)?;
+        match self.plain_args(args)?.as_slice() {
+            [] => {
+                self.route_opaque("new Date()");
+                Ok("\\SpacePress\\Js::now()".into())
+            }
+            [value] => Ok(format!("\\SpacePress\\Js::date({})", value.php)),
+            _ => err(
+                span,
+                "`new Date(y, m, d)` isn't supported; use an ISO string or a number",
+            ),
+        }
+    }
+
     fn new_expr(&mut self, callee: &Expr, args: &[ArrEl], type_args: &[TyAnn], span: Span) -> Result<Out> {
         if let ExprKind::Ident(name) = &callee.kind
             && let Resolved::Global(g) = self.resolve(name, callee.span)?
@@ -8427,12 +8573,15 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     Ty::Dynamic,
                 ));
             }
-            if !matches!(callee.kind, ExprKind::Ident(_)) {
+            if !matches!(&callee.kind, ExprKind::Ident(name) if self.scope_local(name).is_none()
+                && !matches!(self.resolve(name, callee.span), Ok(Resolved::ModuleBinding(_))))
+            {
                 let ctor = self.expr(callee)?;
                 if ctor.ty == Ty::Dynamic {
+                    self.class_access_guard(span)?;
                     let argv = self.javascript_args(args)?;
                     return Ok(Out::atom(
-                        format!("\\SpacePress\\Js::dynamicConstruct({}, {argv})", ctor.php),
+                        format!("\\SpacePress\\Js::construct_value({}, {argv})", ctor.php),
                         Ty::Dynamic,
                     ));
                 }
@@ -8448,24 +8597,8 @@ impl<'a, 'p> Compiler<'a, 'p> {
         };
         match self.resolve(n, callee.span)? {
             Resolved::Global("Date") => {
-                if args.is_empty() {
-                    self.route_opaque("new Date()");
-                }
-                crate::builtins::check_date_literal(args, span)?;
-                let argv = self.plain_args(args)?;
-                Ok(match argv.as_slice() {
-                    [] => Out::atom("new \\SpacePress\\JsDate(\\SpacePress\\Js::now())", Ty::Date),
-                    [a] => Out::atom(
-                        format!("new \\SpacePress\\JsDate(\\SpacePress\\Js::date({}))", a.php),
-                        Ty::Date,
-                    ),
-                    _ => {
-                        return err(
-                            span,
-                            "`new Date(y, m, d)` isn't supported; use an ISO string or a number",
-                        );
-                    }
-                })
+                let ms = self.date_milliseconds(args, span)?;
+                Ok(Out::atom(format!("new \\SpacePress\\JsDate({ms})"), Ty::Date))
             }
             Resolved::Global(g) if ERROR_CONSTRUCTORS.contains(&g) => self.error_constructor(g, args),
             Resolved::Global(g @ ("Boolean" | "String" | "Number")) => {
@@ -8566,7 +8699,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         Ok(match (&recv.ty.non_null(), m) {
             (Ty::AbortController, "abort") => {
                 let reason = match args.first() {
-                    None => "\\SpacePress\\Js::undefined()".to_string(),
+                    None => "\\SpacePress\\JsUndefined::Value".to_string(),
                     Some(ArrEl::Item(x)) => {
                         let v = self.expr(x)?;
                         self.finish_value(v, x.span)?.php
@@ -8584,7 +8717,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 let f = self.arg(args, 1, span, "a listener")?;
                 let cb = self.callback(f, &[Ty::Unknown])?;
                 let options = match args.get(2) {
-                    None => "\\SpacePress\\Js::undefined()".to_string(),
+                    None => "\\SpacePress\\JsUndefined::Value".to_string(),
                     Some(ArrEl::Item(x)) => {
                         let v = self.expr(x)?;
                         self.finish_value(v, x.span)?.php
@@ -8942,6 +9075,14 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 "check the function first: `if (f) f(...)`",
             );
         }
+        // SpacePress always provides this Error static, and global Error properties are read-only.
+        if let ExprKind::Member { obj, prop, .. } = &callee.kind
+            && prop == "captureStackTrace"
+            && let ExprKind::Ident(name) = &obj.kind
+            && matches!(self.resolve(name, obj.span)?, Resolved::Global("Error"))
+        {
+            return self.static_call("Error", prop, args, span);
+        }
         let f = self.tmp_var();
         let read = match &callee.kind {
             ExprKind::Member {
@@ -8985,10 +9126,72 @@ impl<'a, 'p> Compiler<'a, 'p> {
         let argv = self.javascript_args(args)?;
         Ok(Out::atom(
             format!(
-                "(({f} = {read}) === null ? \\SpacePress\\Js::undefined() : \\SpacePress\\Js::dynamicCall({f}, {argv}))"
+                "(({f} = {read}) === null ? \\SpacePress\\JsUndefined::Value : \\SpacePress\\Js::dynamicCall({f}, {argv}))"
             ),
             Ty::Dynamic,
         ))
+    }
+
+    /// A freshly constructed Date used by a built-in projection never exposes its object identity.
+    /// The ISO string is ASCII, so a constant slice of its first ten code units is also a byte slice.
+    fn fresh_date_call(&mut self, receiver: &Expr, method: &str, args: &[ArrEl], span: Span) -> Result<Option<Out>> {
+        let prefix = method == "slice";
+        let (receiver, method, args, method_span) = if prefix {
+            let [ArrEl::Item(start), ArrEl::Item(end)] = args else {
+                return Ok(None);
+            };
+            if !matches!(start.kind, ExprKind::Num(0.0)) || !matches!(end.kind, ExprKind::Num(10.0)) {
+                return Ok(None);
+            }
+            let ExprKind::Call {
+                callee,
+                args,
+                optional: false,
+                ..
+            } = &receiver.kind
+            else {
+                return Ok(None);
+            };
+            let ExprKind::Member {
+                obj,
+                prop,
+                optional: false,
+                ..
+            } = &callee.kind
+            else {
+                return Ok(None);
+            };
+            if prop != "toISOString" {
+                return Ok(None);
+            }
+            (obj.as_ref(), prop.as_str(), args.as_slice(), receiver.span)
+        } else {
+            (receiver, method, args, span)
+        };
+        let ExprKind::New {
+            callee,
+            args: ctor_args,
+            ..
+        } = &receiver.kind
+        else {
+            return Ok(None);
+        };
+        if !matches!(method, "getTime" | "valueOf" | "toJSON" | "toISOString")
+            || !matches!(&callee.kind, ExprKind::Ident(name) if name == "Date")
+            || self.javascript_module(self.fx.as_ref().expect("fn").module)
+            || !matches!(self.resolve("Date", callee.span)?, Resolved::Global("Date"))
+        {
+            return Ok(None);
+        }
+        self.builtin_args("constructor", "Date", ctor_args, receiver.span)?;
+        let ms = self.date_milliseconds(ctor_args, receiver.span)?;
+        self.builtin_args("date", method, args, method_span)?;
+        let result = date_projection(&ms, method, method_span)?;
+        Ok(Some(if prefix {
+            Out::atom(format!("\\substr({}, 0, 10)", result.php), Ty::Str)
+        } else {
+            result
+        }))
     }
 
     fn call(&mut self, callee: &Expr, args: &[ArrEl], optional: bool, span: Span) -> Result<Out> {
@@ -9082,6 +9285,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     let f = self.captured_use(&path, value, &binding, callee.span, true, true)?;
                     return self.call_value(f, args, span, callee.span);
                 }
+                if !opt && let Some(value) = self.fresh_date_call(obj, prop, args, span)? {
+                    return Ok(value);
+                }
                 let recv = self.expr(obj)?;
                 self.method_call(recv, obj, prop, *opt, *prop_span, args, span)
             }
@@ -9103,7 +9309,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     return Ok(Out::atom(
                         if *opt {
                             format!(
-                                "(\\SpacePress\\Js::isNullish({receiver} = {}) ? \\SpacePress\\Js::undefined() : {call})",
+                                "(\\SpacePress\\Js::isNullish({receiver} = {}) ? \\SpacePress\\JsUndefined::Value : {call})",
                                 recv.php
                             )
                         } else {
@@ -9126,7 +9332,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 let mut out = self.call_value(f, args, span, callee.span)?;
                 if *opt && recv.ty.is_nullable() {
                     out.php = format!(
-                        "(\\SpacePress\\Js::isNullish({receiver} = {}) ? \\SpacePress\\Js::undefined() : {})",
+                        "(\\SpacePress\\Js::isNullish({receiver} = {}) ? \\SpacePress\\JsUndefined::Value : {})",
                         recv.php, out.php
                     );
                 }
@@ -9160,6 +9366,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     Value::Builtin(
                         b @ (Builtin::Once
                         | Builtin::Env
+                        | Builtin::ParseCsv
+                        | Builtin::ParseMinorUnits
+                        | Builtin::FormatMinorUnits
                         | Builtin::Mail
                         | Builtin::Connectors
                         | Builtin::Abilities
@@ -9172,6 +9381,20 @@ impl<'a, 'p> Compiler<'a, 'p> {
         };
         match &callee.kind {
             ExprKind::Ident(_) => match builtin(self, callee)? {
+                Some(Builtin::ParseCsv) => self
+                    .native_input_call(
+                        "\\SpacePress\\Csv::parse",
+                        vec![Ty::Str, Ty::Str],
+                        Ty::Array(Box::new(Ty::Array(Box::new(Ty::Str)))),
+                        args, span,
+                    )
+                    .map(Some),
+                Some(Builtin::ParseMinorUnits) => self
+                    .native_input_call("\\SpacePress\\Money::parse_minor_units", vec![Ty::Str, types::money_format()], Ty::Num, args, span)
+                    .map(Some),
+                Some(Builtin::FormatMinorUnits) => self
+                    .native_input_call("\\SpacePress\\Money::format_minor_units", vec![Ty::Num, types::money_format()], Ty::Str, args, span)
+                    .map(Some),
                 Some(Builtin::Once) => self.once_call(args, span).map(Some),
                 Some(Builtin::WpFunction(name)) => self.wp_function_call(&name, args, span).map(Some),
                 Some(Builtin::Env) => err_help(
@@ -9226,6 +9449,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
             },
             _ => Ok(None),
         }
+    }
+
+    fn native_input_call(&mut self, target: &str, params: Vec<Ty>, ret: Ty, args: &[ArrEl], span: Span) -> Result<Out> {
+        let mut function = Out::atom(format!("{target}(...)"), Ty::Fn(params, Box::new(ret)));
+        function.helper = Some(format!("{target}("));
+        self.call_value(function, args, span, span)
     }
 
     fn mail_call(&mut self, name: &str, args: &[ArrEl], span: Span) -> Result<Out> {
@@ -9900,9 +10129,13 @@ impl<'a, 'p> Compiler<'a, 'p> {
         };
         let name = match &x.kind {
             ExprKind::Member { obj, prop, .. }
-                if crate::eval::HOST_OBJECTS.contains(&prop.as_str()) && global(self, obj) == Some("globalThis") =>
+                if (prop == "crypto" || crate::eval::HOST_OBJECTS.contains(&prop.as_str()))
+                    && global(self, obj) == Some("globalThis") =>
             {
                 return Ok(Some("object"));
+            }
+            ExprKind::Member { obj, prop, .. } if prop == "CryptoKey" && global(self, obj) == Some("globalThis") => {
+                return Ok(Some("function"));
             }
             ExprKind::Member {
                 obj, prop, prop_span, ..
@@ -9916,9 +10149,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 None => return Ok(None),
             },
         };
+        if name == "crypto" {
+            return Ok(Some("object"));
+        }
         if matches!(
             name,
-            "require" | "crypto" | "fetch" | "setTimeout" | "Promise" | "eval" | "Function"
+            "require" | "fetch" | "setTimeout" | "Promise" | "eval" | "Function"
         ) {
             return err_help(
                 x.span,
@@ -10047,7 +10283,14 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 format!("\\SpacePress\\Js::isFinite(\\SpacePress\\Js::toNumber({}))", v.php),
                 Ty::Bool,
             ),
-            ("process" | "navigator" | "crypto" | "Buffer", _) => {
+            ("Buffer", _) => {
+                return err_help(
+                    span,
+                    "`Buffer()` is deprecated in Node",
+                    "use `Buffer.from(value)` or `Buffer.alloc(size)`",
+                );
+            }
+            ("process" | "navigator" | "crypto", _) => {
                 return err_help(
                     span,
                     format!("`{g}` can't be called"),
@@ -10077,7 +10320,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         if g == "clearTimeout" {
             let argv = self.javascript_args(args)?;
             return Ok(Out::atom(
-                format!("\\SpacePress\\Timers::clear(({argv})->a[0] ?? \\SpacePress\\Js::undefined())"),
+                format!("\\SpacePress\\Timers::clear(({argv})->a[0] ?? \\SpacePress\\JsUndefined::Value)"),
                 Ty::Undefined,
             ));
         }
@@ -10172,7 +10415,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             ("AbortSignal", "abort") => {
                 let reason = argv
                     .first()
-                    .map_or_else(|| "\\SpacePress\\Js::undefined()".into(), |(v, _)| v.php.clone());
+                    .map_or_else(|| "\\SpacePress\\JsUndefined::Value".into(), |(v, _)| v.php.clone());
                 Out::atom(
                     format!("\\SpacePress\\JsAbortSignal::aborted({reason})"),
                     Ty::AbortSignal,
@@ -10225,7 +10468,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
             // SpacePress records no frames; the target gets Error's header-only stack.
             let argv = self.javascript_args(args)?;
             return Ok(Out::atom(
-                format!("\\SpacePress\\JsClass::captureStackTrace((({argv})->a)[0] ?? \\SpacePress\\Js::undefined())"),
+                format!(
+                    "\\SpacePress\\JsClass::captureStackTrace((({argv})->a)[0] ?? \\SpacePress\\JsUndefined::Value)"
+                ),
                 Ty::Undefined,
             ));
         }
@@ -10628,7 +10873,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     "insert" => "use `await db.<kind>.create(data)`",
                     "update" => "use `await db.<kind>.update(id, patch)`",
                     "delete" => "use `await db.<kind>.delete(id)`",
-                    _ => "access a collection or global on `db`, e.g. `await db.posts.list()` or `await db.settings.get()`",
+                    _ => {
+                        "access a collection or global on `db`, e.g. `await db.posts.list()` or `await db.settings.get()`"
+                    }
                 };
                 return err_help(m_span, format!("`db` has no method `{m}`"), help);
             }
@@ -10696,7 +10943,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             return Ok(Out::atom(
                 if optional {
                     format!(
-                        "(\\SpacePress\\Js::isNullish({receiver} = {}) ? \\SpacePress\\Js::undefined() : {call})",
+                        "(\\SpacePress\\Js::isNullish({receiver} = {}) ? \\SpacePress\\JsUndefined::Value : {call})",
                         recv.php
                     )
                 } else {
@@ -10732,7 +10979,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         };
         let base = recv.ty.non_null();
         let r = match &base {
-            t if t.is_str() => self.string_method(&recv, m, args, span, m_span)?,
+            t if t.is_str() => self.string_method(&recv, recv_expr, m, args, span, m_span)?,
             Ty::Array(_) | Ty::NonEmptyArray(_) | Ty::Tuple(_) | Ty::ArrayLiteral(_) => {
                 let constraint = self.argument_constraint(recv_expr);
                 self.array_method(&recv, constraint.as_ref(), m, args, span, m_span)?
@@ -10746,21 +10993,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 "toString" => Out::atom(format!("\\SpacePress\\Js::numStr({})", recv.php), Ty::Str),
                 _ => return err(m_span, format!("numbers have no method `{m}`")),
             },
-            Ty::Date => match m {
-                "toISOString" => Out::atom(format!("\\SpacePress\\Js::iso(({})->milliseconds)", recv.php), Ty::Str),
-                "toJSON" => Out::atom(
-                    format!("\\SpacePress\\Js::dateJSON(({})->milliseconds)", recv.php),
-                    Ty::Str.nullable(),
-                ),
-                "getTime" | "valueOf" => Out::atom(format!("({})->milliseconds", recv.php), Ty::Num),
-                _ => {
-                    return err_help(
-                        m_span,
-                        format!("`Date.{m}` isn't supported"),
-                        "use getTime() or toISOString()",
-                    );
-                }
-            },
+            Ty::Date => date_projection(&format!("({})->milliseconds", recv.php), m, m_span)?,
             Ty::Host(h) => self.host_method(h, &recv, m, args, m_span, span)?,
             Ty::Regex => match m {
                 "test" => {
@@ -10787,7 +11020,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         if let Some((receiver, source)) = nullish_guard {
             return Ok(Out::new(
                 format!(
-                    "(\\SpacePress\\Js::isNullish({receiver} = {source}) ? \\SpacePress\\Js::undefined() : {})",
+                    "(\\SpacePress\\Js::isNullish({receiver} = {source}) ? \\SpacePress\\JsUndefined::Value : {})",
                     r.php
                 ),
                 Ty::union([r.ty, Ty::Undefined]),
@@ -10811,7 +11044,15 @@ impl<'a, 'p> Compiler<'a, 'p> {
         ))
     }
 
-    fn string_method(&mut self, s: &Out, m: &str, args: &[ArrEl], span: Span, m_span: Span) -> Result<Out> {
+    fn string_method(
+        &mut self,
+        s: &Out,
+        receiver: &Expr,
+        m: &str,
+        args: &[ArrEl],
+        span: Span,
+        m_span: Span,
+    ) -> Result<Out> {
         self.builtin_args("string", m, args, span)?;
         if matches!(m, "replace" | "replaceAll") {
             let pat_e = self.arg(args, 0, span, "a pattern")?;
@@ -10909,8 +11150,21 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 );
             }
             "includes" | "startsWith" | "endsWith" => {
-                need_str(0, self)?;
-                Out::atom(dispatch(), Ty::Bool)
+                let needle = need_str(0, self)?;
+                // A TS string annotation on an unchecked property is insufficient to skip coercion.
+                let php = if self.native_string(receiver)
+                    && matches!(args, [ArrEl::Item(value)] if self.native_string(value))
+                {
+                    let builtin = match m {
+                        "includes" => "str_contains",
+                        "startsWith" => "str_starts_with",
+                        _ => "str_ends_with",
+                    };
+                    format!("\\{builtin}({}, {needle})", s.php)
+                } else {
+                    format!("\\SpacePress\\Js::stringSearch({}, {}, {needle})", s.php, php_str(m))
+                };
+                Out::atom(php, Ty::Bool)
             }
             "indexOf" | "lastIndexOf" => {
                 need_str(0, self)?;
@@ -11481,7 +11735,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         if !assignable(&v.ty, &want) {
                             return err_help(
                                 pv.span,
-                                format!("`{key}.get({{ path }})` needs a string or string[], not {}", v.ty.describe()),
+                                format!(
+                                    "`{key}.get({{ path }})` needs a string or string[], not {}",
+                                    v.ty.describe()
+                                ),
                                 "pass `params.path` from a `[...path]` route or a path string like \"guides/getting-started\"",
                             );
                         }
@@ -12340,14 +12597,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         Ok(Out::atom(php, Ty::Promise(Box::new(ty))))
     }
 
-    fn db_global_call(
-        &mut self,
-        name: &str,
-        cap: types::DbCap,
-        m: &str,
-        args: &[ArrEl],
-        m_span: Span,
-    ) -> Result<Out> {
+    fn db_global_call(&mut self, name: &str, cap: types::DbCap, m: &str, args: &[ArrEl], m_span: Span) -> Result<Out> {
         if m == "update" && (!cap.allows_write() || !self.fx().db_mode.allows_write()) {
             let msg = if !self.fx().db_mode.allows_write() {
                 "access rules can't write to the database; put that in a hook or mutation"
@@ -12409,7 +12659,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         ),
                     );
                 }
-                format!("\\SpacePress\\Seam::globalUpdate({}, {}, {trusted})", php_str(name), v.php)
+                format!(
+                    "\\SpacePress\\Seam::globalUpdate({}, {}, {trusted})",
+                    php_str(name),
+                    v.php
+                )
             }
             ("get", _) => return err(m_span, "`get()` takes no arguments"),
             ("update", _) => return err(m_span, "`update()` takes one patch object"),
@@ -12820,10 +13074,30 @@ fn is_php_variable(php: &str) -> bool {
         .is_some_and(|name| !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
 }
 
+/// Receiver and key must be stable reads: the checked fallback may evaluate them a second time.
+fn stable_object_field(receiver: &str, key: &str) -> String {
+    format!("({receiver}->p[{key}] ?? \\SpacePress\\Js::dataGet({receiver}, {key}))")
+}
+
+fn date_projection(ms: &str, method: &str, span: Span) -> Result<Out> {
+    Ok(match method {
+        "toISOString" => Out::atom(format!("\\SpacePress\\Js::iso({ms})"), Ty::Str),
+        "toJSON" => Out::atom(format!("\\SpacePress\\Js::dateJSON({ms})"), Ty::Str.nullable()),
+        "getTime" | "valueOf" => Out::atom(ms, Ty::Num),
+        _ => {
+            return err_help(
+                span,
+                format!("`Date.{method}` isn't supported"),
+                "use getTime() or toISOString()",
+            );
+        }
+    })
+}
+
 /// The PHP of a literal the compiler wrote: a quoted string, `true`/`false`, `null` or undefined.
 fn literal_php(v: &Out) -> bool {
     let php = v.php.as_str();
-    matches!(php, "true" | "false" | "null" | "\\SpacePress\\Js::undefined()")
+    matches!(php, "true" | "false" | "null" | "\\SpacePress\\JsUndefined::Value")
         || ((php.starts_with('\'') || php.starts_with('"')) && matches!(v.ty, Ty::StrLit(_) | Ty::FreshStrLit(_)))
 }
 
@@ -14085,8 +14359,12 @@ mod host_secret_tests {
     #[test]
     fn host_secrets_match_the_runtime() {
         let php = include_str!("../runtime/SpacePress/Env.php");
-        let start = php.find("HOST_SECRETS = [").expect("Env::HOST_SECRETS");
-        let list = &php[start..start + php[start..].find("];").unwrap()];
+        let list = php
+            .split_once("const HOST_SECRETS")
+            .and_then(|(_, rest)| rest.split_once('='))
+            .and_then(|(_, rest)| rest.split_once(';'))
+            .expect("Env::HOST_SECRETS")
+            .0;
         let runtime: Vec<&str> = list.split('\'').skip(1).step_by(2).collect();
         assert_eq!(
             runtime, HOST_SECRETS,
@@ -14155,6 +14433,38 @@ export default defineConfig({ name: "documentation-queue" });"#,
         assert!(built.functions_php.contains("\nfunction action__probe__root("));
         assert_eq!(built.functions_php.matches("\nfunction action__probe(").count(), 1);
         assert!(built.functions_php.contains("@return \\SpacePress\\JsPromise"));
+    }
+
+    #[test]
+    fn native_projections_emit_direct_php_and_preserve_fallbacks() {
+        let project = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/differential/language");
+        let program = crate::loader::load(&project.join("native-projections.ts")).unwrap();
+        let built =
+            crate::pipeline::build(&project, &program, || Ok(crate::pipeline::Previous::none()), |_| None).unwrap();
+        let body = |name: &str| {
+            built
+                .functions_php
+                .split(&format!("function {name}("))
+                .nth(1)
+                .unwrap()
+                .split("\n}\n")
+                .next()
+                .unwrap()
+                .replace(char::is_whitespace, "")
+        };
+        let prefix = body("date_prefix");
+        assert!(
+            prefix.contains(r"\substr(\SpacePress\Js::iso(\SpacePress\Js::date($ms)),0,10)"),
+            "{prefix}"
+        );
+        assert!(body("keep_date").contains(r"new\SpacePress\JsDate("));
+        assert!(body("ordinary_iso").contains("dynamicCallMethod"));
+        assert!(body("fields").contains("->p['name']??\\SpacePress\\Js::dataGet("));
+        assert!(body("fields").contains(r"\SpacePress\JsUndefined::Value"));
+        for builtin in ["str_contains", "str_starts_with", "str_ends_with"] {
+            assert!(body("search").contains(&format!("\\{builtin}($text,$needle)")));
+        }
+        assert!(body("search_field").contains("Js::stringSearch"));
     }
 
     #[test]
@@ -14229,7 +14539,7 @@ export default defineConfig({ name: "documentation-queue" });"#,
             assert!(declarations.contains(handler.as_str()), "missing {name}: {handler}");
             assert!(handlers.insert(handler), "shared handler for {name}: {handler}");
         }
-        assert!(!body("exits").contains("return \\SpacePress\\Js::undefined();"));
-        assert!(body("fallthrough").contains("return \\SpacePress\\Js::undefined();"));
+        assert!(!body("exits").contains("return \\SpacePress\\JsUndefined::Value;"));
+        assert!(body("fallthrough").contains("return \\SpacePress\\JsUndefined::Value;"));
     }
 }

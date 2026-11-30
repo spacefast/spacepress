@@ -382,17 +382,17 @@ pub fn materialize_builtins(program: &loader::Program, ext: &mut extract::Extrac
                 Stmt::Exported(inner) => walk_stmts(std::slice::from_ref(inner), out),
                 Stmt::ExportDefault(e) | Stmt::Expr(e) | Stmt::Throw(e) => walk_expr(e, out),
                 Stmt::Return(Some(e), _) => walk_expr(e, out),
-                Stmt::Decl { pat, init, .. } => {
-                    if let Some(init) = init {
-                        if is_db_expr(init)
-                            && let Pat::Obj { props, .. } = pat
-                        {
-                            for (k, _) in props {
-                                check_name(k, out);
-                            }
+                Stmt::Decl {
+                    pat, init: Some(init), ..
+                } => {
+                    if is_db_expr(init)
+                        && let Pat::Obj { props, .. } = pat
+                    {
+                        for (k, _) in props {
+                            check_name(k, out);
                         }
-                        walk_expr(init, out);
                     }
+                    walk_expr(init, out);
                 }
                 Stmt::Func(f) => walk_body(&f.body, out),
                 Stmt::If(t, a, b) => {
@@ -529,11 +529,10 @@ fn check_kind_url(
             .filter_map(|s| s.strip_prefix(':'))
             .find(|p| !matches!(*p, "slug" | "id" | "path"))
     {
-        return Err(Diag::new(
-            span,
-            format!("`:{bad}` in \"{pattern}\" isn't a term placeholder"),
-        )
-        .help("a term URL takes `:slug`, `:id` and, on a hierarchical taxonomy, `:path`"));
+        return Err(
+            Diag::new(span, format!("`:{bad}` in \"{pattern}\" isn't a term placeholder"))
+                .help("a term URL takes `:slug`, `:id` and, on a hierarchical taxonomy, `:path`"),
+        );
     }
     let public_slug = |target: &str| {
         schema.collections.get(target).is_some_and(|c| {
@@ -614,11 +613,7 @@ fn infer_route_kinds(
         }
     }
 
-    fn walk_expr(
-        e: &Expr,
-        param_names: &[String],
-        out: &mut Vec<(String, indexmap::IndexMap<String, String>)>,
-    ) {
+    fn walk_expr(e: &Expr, param_names: &[String], out: &mut Vec<(String, indexmap::IndexMap<String, String>)>) {
         match &e.kind {
             ExprKind::Call { callee, args, .. } => {
                 if let Some(kind) = db_kind_get(callee)
@@ -687,9 +682,7 @@ fn infer_route_kinds(
             ExprKind::Object(props) => {
                 for p in props {
                     match p {
-                        Prop::KV(PropKey::Static(_), value) | Prop::Spread(value) => {
-                            walk_expr(value, param_names, out)
-                        }
+                        Prop::KV(PropKey::Static(_), value) | Prop::Spread(value) => walk_expr(value, param_names, out),
                         Prop::KV(PropKey::Computed(key), value) => {
                             walk_expr(key, param_names, out);
                             walk_expr(value, param_names, out);
@@ -713,22 +706,14 @@ fn infer_route_kinds(
         }
     }
 
-    fn walk_body(
-        body: &FnBody,
-        param_names: &[String],
-        out: &mut Vec<(String, indexmap::IndexMap<String, String>)>,
-    ) {
+    fn walk_body(body: &FnBody, param_names: &[String], out: &mut Vec<(String, indexmap::IndexMap<String, String>)>) {
         match body {
             FnBody::Expr(e) => walk_expr(e, param_names, out),
             FnBody::Block(stmts) => walk_stmts(stmts, param_names, out),
         }
     }
 
-    fn walk_stmts(
-        stmts: &[Stmt],
-        param_names: &[String],
-        out: &mut Vec<(String, indexmap::IndexMap<String, String>)>,
-    ) {
+    fn walk_stmts(stmts: &[Stmt], param_names: &[String], out: &mut Vec<(String, indexmap::IndexMap<String, String>)>) {
         for s in stmts {
             match s {
                 Stmt::Exported(inner) => walk_stmts(std::slice::from_ref(inner), param_names, out),
@@ -819,9 +804,8 @@ fn route_to_url_pattern(
                 out.push(':');
                 if let Some(field) = param_fields.get(p) {
                     out.push_str(field);
-                } else if p == "id" || p == "slug" || p == "year" || p == "month" || p == "day" {
-                    out.push_str(p);
-                } else if coll.columns.contains_key(p) {
+                } else if matches!(p.as_str(), "id" | "slug" | "year" | "month" | "day") || coll.columns.contains_key(p)
+                {
                     out.push_str(p);
                 } else if coll.slug.is_some() {
                     out.push_str("slug");
@@ -857,7 +841,9 @@ fn bind_canonical_routes(
             continue;
         }
         let Some(file) = files.get(&route.file) else { continue };
-        let Some(module_idx) = module_of(&route.file) else { continue };
+        let Some(module_idx) = module_of(&route.file) else {
+            continue;
+        };
         let span = at(program, module_idx);
         let param_names: Vec<String> = route
             .segments
@@ -953,7 +939,11 @@ fn bind_canonical_routes(
             &candidates[0]
         } else {
             let key = &ext.schema.collections[&table].key;
-            let list = candidates.iter().map(|c| c.file.as_str()).collect::<Vec<_>>().join(", ");
+            let list = candidates
+                .iter()
+                .map(|c| c.file.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
             return Err(Diag::new(
                 candidates[1].span,
                 format!("multiple pages load `{key}` ({list}), so its canonical URL is ambiguous"),
@@ -1384,12 +1374,15 @@ const HELP: &str = "metadata takes title, description, canonical, robots: { inde
 const OPEN_GRAPH: &[&str] = &["title", "description", "image", "type"];
 const OPEN_GRAPH_SHAPE: &str = "{ title?, description?, image?, type? }, each a string";
 const LINK_SHAPE: &str = "a list of { rel: string, href: string, type?: string }";
-const SCRIPTS_SHAPE: &str =
-    "a list of script module URLs: paths on this site (`/playground.js`, a file in public/) or https:// URLs";
+const SCRIPTS_SHAPE: &str = "a list of script module URLs: imported self-contained `.js?url` / `.mjs?url` assets, paths on this site (`/playground.js`, a file in public/) or https:// URLs";
 
 /** A script a page loads: a path on this site, or an https:// URL. */
 fn script_src(src: &str) -> bool {
     (src.starts_with('/') && !src.starts_with("//")) || src.starts_with("https://")
+}
+
+fn asset_ref(file: &str) -> serde_json::Value {
+    serde_json::json!({ "$spAsset": file })
 }
 
 fn metadata_literal(v: &Value, span: Span) -> Result<serde_json::Value, Diag> {
@@ -1397,13 +1390,16 @@ fn metadata_literal(v: &Value, span: Span) -> Result<serde_json::Value, Diag> {
     let mut out = serde_json::Map::new();
     for (k, v) in o.borrow().iter() {
         let bad = |what: &str| Diag::new(span, format!("`metadata.{k}` must be {what}")).help(HELP);
-        let strings = |o: &crate::value::Obj, keys: &[&str], required: &[&str], what: &str| {
+        let strings = |o: &crate::value::Obj, keys: &[&str], required: &[&str], asset_keys: &[&str], what: &str| {
             let mut out = serde_json::Map::new();
             for (ok, ov) in o.borrow().iter() {
                 match ov {
                     Value::Undef => {}
                     Value::Str(s) if keys.contains(&ok.as_str()) => {
                         out.insert(ok.clone(), serde_json::Value::String(s.to_string()));
+                    }
+                    Value::Asset(file) if asset_keys.contains(&ok.as_str()) => {
+                        out.insert(ok.clone(), asset_ref(file));
                     }
                     _ => return Err(bad(what)),
                 }
@@ -1441,14 +1437,16 @@ fn metadata_literal(v: &Value, span: Span) -> Result<serde_json::Value, Diag> {
                 }
                 serde_json::Value::Object(robots)
             }
-            ("openGraph", Value::Object(g)) => strings(g, OPEN_GRAPH, &[], OPEN_GRAPH_SHAPE)?,
-            ("twitter", Value::Object(t)) => strings(t, &["card"], &["card"], "{ card: string }")?,
+            ("openGraph", Value::Object(g)) => strings(g, OPEN_GRAPH, &[], &["image"], OPEN_GRAPH_SHAPE)?,
+            ("twitter", Value::Object(t)) => strings(t, &["card"], &["card"], &[], "{ card: string }")?,
             ("links", Value::Array(items)) => serde_json::Value::Array(
                 items
                     .borrow()
                     .iter()
                     .map(|item| match item {
-                        Value::Object(l) => strings(l, &["rel", "href", "type"], &["rel", "href"], LINK_SHAPE),
+                        Value::Object(l) => {
+                            strings(l, &["rel", "href", "type"], &["rel", "href"], &["href"], LINK_SHAPE)
+                        }
                         _ => Err(bad(LINK_SHAPE)),
                     })
                     .collect::<Result<_, _>>()?,
@@ -1459,6 +1457,7 @@ fn metadata_literal(v: &Value, span: Span) -> Result<serde_json::Value, Diag> {
                     .iter()
                     .map(|item| match item {
                         Value::Str(src) if script_src(src) => Ok(serde_json::Value::String(src.to_string())),
+                        Value::Asset(file) if crate::assets::is_javascript(file) => Ok(asset_ref(file)),
                         _ => Err(bad(SCRIPTS_SHAPE)),
                     })
                     .collect::<Result<_, _>>()?,

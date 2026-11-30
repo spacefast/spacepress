@@ -33,7 +33,7 @@ export const inbound = mutation({ idempotent: true, agents: false, signature: { 
 export default defineConfig({
   name: "phase2",
   locales: { default: "en", all: ["en", "de"] }, media: { sizes: { thumb: { width: 300, height: 300, fit: "cover" }, wide: { width: 1600 } } },
-  webhooks: [{ url: env("HOOK_URL"), secret: env("HOOK_SECRET"), events: ["posts.created", "posts.updated", "posts.deleted", "*"] }, { url: "https://example.com/hook", secret: env("OTHER_SECRET"), events: ["members.created"] }],
+  webhooks: [{ url: env("HOOK_URL"), secret: env("HOOK_SECRET"), events: ["posts.created", "posts.updated", "posts.deleted", "*"] }, { url: "https://example.com/hook", secret: env("OTHER_SECRET"), bearerToken: env("RECEIVER_TOKEN"), events: ["members.created"] }],
 });
 
 const localizedBlocks = table({

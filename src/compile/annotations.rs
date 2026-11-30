@@ -151,7 +151,14 @@ impl Compiler<'_, '_> {
                 if let Some(imported) = self.sp_type_import(module, name).as_deref().filter(|imported| {
                     matches!(
                         *imported,
-                        "User" | "Role" | "HookCtx" | "AccessCtx" | "ValidateCtx" | "RouteRequest" | "RouteResponse"
+                        "User"
+                            | "Role"
+                            | "HookCtx"
+                            | "AccessCtx"
+                            | "ValidateCtx"
+                            | "RouteRequest"
+                            | "RouteResponse"
+                            | "MoneyFormat"
                     )
                 }) {
                     let data = match args.as_slice() {
@@ -168,6 +175,7 @@ impl Compiler<'_, '_> {
                         "HookCtx" => Some(types::hook_ctx_with(data.unwrap_or_else(any_data))),
                         "AccessCtx" => Some(types::access_ctx(data.unwrap_or_else(any_data))),
                         "ValidateCtx" if data.is_none() => Some(types::data_ctx(any_data())),
+                        "MoneyFormat" if data.is_none() => Some(types::money_format()),
                         "RouteRequest" if data.is_none() => Some(types::route_request()),
                         "RouteResponse" if data.is_none() => Some(types::route_response()),
                         _ => None,
@@ -318,6 +326,8 @@ impl Compiler<'_, '_> {
                     ("URLSearchParams", []) => Ty::UrlParams,
                     ("Response", []) => Ty::Host(types::HostTy::Response),
                     ("Headers", []) => Ty::Host(types::HostTy::Headers),
+                    // Bytes are checked JavaScript values in typed code (compile/host.rs).
+                    ("Buffer" | "Uint8Array" | "ArrayBuffer" | "TextEncoder" | "TextDecoder", []) => Ty::Dynamic,
                     // The built-in subclasses are the same runtime value as `Error`; `name` tells them apart.
                     (name, []) if ERROR_CONSTRUCTORS.contains(&name) => Ty::Error,
                     // JSX's result type, with the names TypeScript's React typings use for it.

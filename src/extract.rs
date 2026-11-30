@@ -2413,9 +2413,7 @@ fn collection_options(
     // comments are off on every kind that doesn't turn them on.
     // Posts take comments unless `comments: false` (WordPress's own posts do).
     let comment_policy = match o.get("comments") {
-        None | Some(Value::Undef) if c.post == Some(PostKind::Native) => {
-            Some(crate::schema::CommentPolicy::default())
-        }
+        None | Some(Value::Undef) if c.post == Some(PostKind::Native) => Some(crate::schema::CommentPolicy::default()),
         given => comment_policy(given, ev, span("comments"), editor)?,
     };
 
@@ -4653,8 +4651,9 @@ fn phase2_collections(ev: &Evaluator<'_>, out: &mut Extracted) -> Result<()> {
                 .is_some_and(|c| c.ty == ColType::Email && c.not_null && c.unique)
             {
                 return Err(
-                    Diag::new(b.span, "extended `users` `email` must be `f.email().unique().max(191)`")
-                        .help("omit `email` to use the built-in column, or keep it required and unique with `.max(191)`"),
+                    Diag::new(b.span, "extended `users` `email` must be `f.email().unique().max(191)`").help(
+                        "omit `email` to use the built-in column, or keep it required and unique with `.max(191)`",
+                    ),
                 );
             }
             if c.slug.is_some() || c.localized {
@@ -4777,13 +4776,24 @@ fn extract_wp_hooks(v: &Value, span: Span, ev: &Evaluator<'_>, out: &mut Extract
     for (name, value) in entries {
         let hspan = ev.key_span(v, &name).unwrap_or(span);
         let Value::WpHook(h) = value else {
-            return Err(Diag::new(hspan, format!("`wpHooks.{name}` must be `wp.action(...)` or `wp.filter(...)`")));
+            return Err(Diag::new(
+                hspan,
+                format!("`wpHooks.{name}` must be `wp.action(...)` or `wp.filter(...)`"),
+            ));
         };
-        if h.hook.is_empty() || !h.hook.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'/' | b'.')) {
+        if h.hook.is_empty()
+            || !h
+                .hook
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'/' | b'.'))
+        {
             return Err(Diag::new(h.span, format!("invalid WordPress hook name {:?}", h.hook)));
         }
         let Value::Closure(handler) = &h.handler else {
-            return Err(Diag::new(h.span, "`wp.action()`/`wp.filter()` needs a handler function"));
+            return Err(Diag::new(
+                h.span,
+                "`wp.action()`/`wp.filter()` needs a handler function",
+            ));
         };
         // Handler receives `(ctx, ...wpArgs)`: number of WordPress arguments is params.len().saturating_sub(1).
         let wp_args = handler.func.params.len().saturating_sub(1).max(usize::from(h.filter));
@@ -4814,7 +4824,10 @@ fn extract_permalinks(v: &Value, span: Span, ev: &Evaluator<'_>, out: &mut Extra
         let Value::Str(raw) = value else {
             return Err(Diag::new(
                 kspan,
-                format!("`permalinks.{kind}` must be a URL pattern like \"/blog/[slug]\", not {}", value.describe()),
+                format!(
+                    "`permalinks.{kind}` must be a URL pattern like \"/blog/[slug]\", not {}",
+                    value.describe()
+                ),
             ));
         };
         let pattern = normalize_permalink(&raw);
@@ -5012,7 +5025,7 @@ fn validate_phase2(cfg: &IndexMap<String, Value>, ev: &Evaluator<'_>, span: Span
         };
         for v in items.borrow().iter() {
             let o = object(v, span, "webhook")?;
-            keys(&o, &["url", "secret", "events"], span, "webhook")?;
+            keys(&o, &["url", "secret", "bearerToken", "events"], span, "webhook")?;
             let secret = env_value(o.get("secret"), span)?;
             let url = match o.get("url") {
                 Some(Value::Env(n)) => serde_json::json!({"env": n.as_ref()}),
@@ -5045,9 +5058,11 @@ fn validate_phase2(cfg: &IndexMap<String, Value>, ev: &Evaluator<'_>, span: Span
                 }
                 normalized.push(event);
             }
-            out.schema
-                .webhooks
-                .push(serde_json::json!({"url": url, "secret": secret, "events": normalized}));
+            let mut hook = serde_json::json!({"url": url, "secret": secret, "events": normalized});
+            if let Some(token) = o.get("bearerToken").filter(|v| !matches!(v, Value::Undef)) {
+                hook["bearerToken"] = env_value(Some(token), ev.key_span(v, "bearerToken").unwrap_or(span))?;
+            }
+            out.schema.webhooks.push(hook);
         }
     }
     // The store's own abilities are registered beside the app's, under the app's namespace. An app

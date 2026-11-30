@@ -1,4 +1,4 @@
-import { DocPage } from "@spacepress/docs";
+import { DocPage, ThemeToggle } from "@spacepress/docs";
 import { headings, notFound } from "spacepress/app";
 import { docSources } from "../../../data/doc-sources";
 import type { PageProps } from "./$types";
@@ -41,6 +41,7 @@ export default async function ReferencePage({ params, db }: PageProps) {
       site={site}
       source={docSources[path]}
       home={{ title: "Reference", href: "/docs" }}
+      headerAction={<ThemeToggle />}
     />
   );
 }

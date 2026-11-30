@@ -795,6 +795,14 @@ fn obj(fields: &[(&str, Ty)]) -> Ty {
     )
 }
 
+pub fn money_format() -> Ty {
+    obj(&[
+        ("scale", Ty::Num),
+        ("decimalSeparator", Ty::Str),
+        ("groupSeparator", Ty::Str),
+    ])
+}
+
 /// `{ id, name, role }` (§5.1).
 pub fn user() -> Ty {
     obj(&[("id", Ty::Num), ("name", Ty::Str), ("role", role())])
@@ -848,11 +856,7 @@ pub fn static_params_ctx() -> Ty {
 
 /// `ctx` for `beforeCreate` hooks: `{ data, user, db }`.
 pub fn hook_before_create_ctx(data: Ty) -> Ty {
-    obj(&[
-        ("data", data),
-        ("user", user().nullable()),
-        ("db", Ty::Db(DbCap::Full)),
-    ])
+    obj(&[("data", data), ("user", user().nullable()), ("db", Ty::Db(DbCap::Full))])
 }
 
 /// `ctx` for `beforeUpdate` hooks: `{ patch, existing, user, db }`.
@@ -867,11 +871,7 @@ pub fn hook_before_update_ctx(patch: Ty, existing: Ty) -> Ty {
 
 /// `ctx` for `beforeDelete`, `beforeRestore`, `beforePurge` hooks: `{ row, user, db }`.
 pub fn hook_before_row_ctx(row: Ty) -> Ty {
-    obj(&[
-        ("row", row),
-        ("user", user().nullable()),
-        ("db", Ty::Db(DbCap::Full)),
-    ])
+    obj(&[("row", row), ("user", user().nullable()), ("db", Ty::Db(DbCap::Full))])
 }
 
 /// `ctx` for `afterCreate`, `afterUpdate`, `afterDelete`, `afterRestore`, `afterPurge`, `onPublish`:

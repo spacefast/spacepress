@@ -68,13 +68,6 @@ export type {
   ValidateCtx,
 };
 
-/**
- * Database handle for async React Server Components (`sp/components/*.tsx`) and standalone helpers.
- * Inside `query()`, `mutation()`, `job()`, `cron()`, `page.tsx`, `route.ts`, `.on()` hooks, and
- * `access` rules, prefer the capability-typed `db` passed on `ctx` / props.
- */
-export declare const db: Db;
-
 /** Throw from a hook, query, mutation, or route to choose the HTTP response. */
 export declare class HttpError extends Error {
   /** `pointer` names the input field the error is about (`"/email"`), so a form shows it beside that field. */

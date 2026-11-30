@@ -1,5 +1,8 @@
-import { db } from "spacepress/server";
+import { getNote } from "../../../actions";
+import { notes } from "../../../schema";
 import { notFound, type PageProps, type RouteRequest } from "spacepress/app";
+
+export const canonical = notes;
 
 export const metadata = ({ params }: PageProps<"notes/[slug]">) => ({
   title: `Note ${params.slug}`,
@@ -14,7 +17,7 @@ export const metadata = ({ params }: PageProps<"notes/[slug]">) => ({
 });
 
 export default async function Note({ params }: PageProps<"notes/[slug]">) {
-  const note = await db.notes.get({ slug: params.slug });
+  const note = await getNote({ slug: params.slug });
   if (!note) notFound();
   return (
     <article>

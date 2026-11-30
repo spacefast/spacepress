@@ -1,12 +1,12 @@
-import { db } from "spacepress/server";
+import { shoppingItems } from "../server/reads";
 
 export const metadata = { title: "Shopping list" };
 
 export default async function Home() {
-  const items = await db.shoppingList.list({ orderBy: { id: "asc" } });
+  const items = await shoppingItems();
   return (
     <ul>
-      {items.map((item) => <li>{item.name}</li>)}
+      {items.map((name) => <li>{name}</li>)}
     </ul>
   );
 }

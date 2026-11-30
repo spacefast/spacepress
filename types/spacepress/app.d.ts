@@ -1,7 +1,7 @@
 // "spacepress/app": pages, layouts and HTTP routes under <dir>/app/ (docs/spec/rendering.md §2–§4).
 // Types only: the compiler lowers these to PHP; nothing here runs in Node or the browser.
 /// <reference path="./assets.d.ts" />
-import type { AccessCtx, Action, ReadOnlyDb, RouteRequest, RouteResponse, User } from "./index.d.ts";
+import type { AccessCtx, Action, RouteRequest, RouteResponse, User } from "./index.d.ts";
 import type { JSX } from "./jsx-runtime.d.ts";
 
 export type { RouteRequest, RouteResponse };
@@ -24,21 +24,19 @@ type Params<R> = R extends keyof Routes ? (Routes[R] extends { params: infer P }
 
 /**
  * What a page receives: `params` from its folder names (`[slug]` a string, `[...rest]` and
- * `[[...rest]]` arrays), `search` parsed by `export const search`, the signed-in `user` (or null),
- * and a read-only `db` bound to the current visitor.
+ * `[[...rest]]` arrays), `search` parsed by `export const search`, and the signed-in `user` (or
+ * null). Data comes from calling a `query()`: `const note = await getNote({ slug: params.slug })`.
  */
 export interface PageProps<R extends keyof Routes | string = string, S = Record<string, any>> {
   params: Params<R>;
   search: S;
   user: User | null;
-  db: ReadOnlyDb;
 }
 
-/** What a layout receives: its params, current user, read-only db, and the rendered children. */
+/** What a layout receives: its params, the current user, and the rendered children. */
 export interface LayoutProps<R extends keyof Routes | string = string> {
   params: Params<R>;
   user: User | null;
-  db: ReadOnlyDb;
   children: JSX.Element;
 }
 
@@ -49,7 +47,6 @@ export interface LayoutProps<R extends keyof Routes | string = string> {
 export interface LoginProps {
   params: Record<string, never>;
   user: User | null;
-  db: ReadOnlyDb;
   /** Why the last attempt failed: a wrong password, too many attempts, … */
   errors: string[];
   /** Notices: "You are now logged out.", "Check your email…", … */

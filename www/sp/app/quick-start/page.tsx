@@ -6,7 +6,6 @@ export const metadata = {
   title: "Quick Start", description: "Go from zero to a running SpacePress application on local WordPress in minutes.", };
 
 const STARTER_SCHEMA = `import { collection, table, mutation, defineConfig, f } from "spacepress";
-import { db, HttpError } from "spacepress/server";
 
 export const notes = collection({
   title: f.text().min(1).max(120),
@@ -14,7 +13,6 @@ export const notes = collection({
   content: f.richText().optional(),
 }, {
   label: "Notes",
-  url: "/notes/:slug",
   sync: "content/notes/*.md",
   access: { read: "anyone", create: "editor", update: "editor", delete: "editor" },
 });
@@ -27,22 +25,15 @@ export const applause = table({
 });
 
 // POST /wp-json/spacepress/v1/actions/clap; islands call it as api.clap
-export const clap = mutation({ access: "anyone" }, async ({ noteId }: { noteId: number }) => {
-  const existing = await db.query.applause.findFirst({ where: { noteId } });
+export const clap = mutation({ access: "anyone" }, async ({ db }, { noteId }: { noteId: number }) => {
+  const existing = await db.system.applause.get({ noteId });
   if (existing) {
-    const [row] = await db.update(applause)
-      .set({ count: existing.count + 1 })
-      .where({ id: existing.id })
-      .returning();
-    if (!row) throw new HttpError(404, "not_found", "Clap count not found");
-    return row;
+    return await db.system.applause.update(existing.id, { count: existing.count + 1 });
   }
-  const [row] = await db.insert(applause).values({ noteId, count: 1 }).returning();
-  if (!row) throw new HttpError(500, "insert_failed", "Could not save clap");
-  return row;
+  return await db.system.applause.create({ noteId, count: 1 });
 });
 
-export default defineConfig({ name: "my-app", seed: true });`;
+export default defineConfig({ name: "my-app", seed: true, permalinks: { notes: "/notes/[slug]" } });`;
 
 const PAGE_SNIPPET = `import { db } from "spacepress/server";
 import { Link, useFormState } from "spacepress/app";
@@ -51,7 +42,7 @@ import { greet } from "../actions";
 export const metadata = { title: "Home" };
 
 export default async function Home() {
-  const latest = await db.query.notes.findMany({
+  const latest = await db.notes.list({
     columns: { id: true, title: true, slug: true }, orderBy: { publishedAt: "desc" }, limit: 5, });
   const state = useFormState(greet);
 

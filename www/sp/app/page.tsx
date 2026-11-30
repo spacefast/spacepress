@@ -5,18 +5,16 @@ export const metadata = {
   title: "SpacePress — The TypeScript Framework for WordPress", description: "Write TypeScript schemas, queries and mutations, background jobs, and React TSX pages. SpacePress compiles them with Rust into native PHP, SQL migrations, OpenAPI, and WordPress plugins.", };
 
 const AUTHORED_TREE = `my-app/
-  spacepress.config.ts   Project config & exports
+  spacepress.config.ts   Project config
   sp/
     schema.ts            Collections, SQL tables, globals, taxonomies, stores
-    server.ts            Queries, mutations, Action Scheduler jobs & mail
+    server.ts            Queries, mutations, jobs & WordPress hooks
     app/
       layout.tsx         Root layout & shared metadata
       page.tsx           Server-rendered TSX pages
       api/feed/route.ts  Custom HTTP route handlers
     components/
       TaskList.tsx       "use client" islands (Interactivity API)
-    wp-hooks/
-      the_content.ts     Typed WordPress core filters & actions
   content/
     posts/hello.md       Two-way Git-synced Markdown
   emails/
@@ -41,14 +39,10 @@ const GENERATED_TREE = `my-app/
       spacepress-identity/ Passkeys, TOTP, JWT & tokens
       spacepress-admin/    Modern Admin at /wp-admin/new/`;
 
-const HERO_SCHEMA_CODE = `import { wp, table, mutation, defineConfig, f } from "spacepress";
-import { db, HttpError } from "spacepress/server";
-
+const HERO_SCHEMA_CODE = `import { defineConfig, extend, f, mutation, table } from "spacepress";
 // Native WordPress posts extended with typed fields, URL routing & Markdown sync
-export const posts = wp.posts.extend({
-  subtitle: f.text().max(200).optional(),
-}, {
-  url: "/blog/:slug",
+export const posts = extend("posts", {
+  fields: { subtitle: f.text().max(200).optional() },
   sync: "content/posts/*.md",
   comments: { moderation: "first-time", threaded: 2 },
 });
@@ -63,16 +57,13 @@ export const tasks = table({
 });
 
 // POST /wp-json/spacepress/v1/actions/completeTask, and a WordPress Ability
-export const completeTask = mutation({ access: "authenticated" }, async ({ id }: { id: number }) => {
-  const [row] = await db.update(tasks).set({ done: true }).where({ id }).returning();
-  if (!row) throw new HttpError(404, "not_found", "Task not found");
-  return row;
+export const completeTask = mutation({ access: "authenticated" }, async ({ db }, { id }: { id: number }) => {
+  return await db.tasks.update(id, { done: true });
 });
 
-export default defineConfig({ name: "starter" });`;
+export default defineConfig({ name: "starter", permalinks: { posts: "/blog/[slug]" } });`;
 
 const HERO_JOBS_CODE = `import { table, mutation, job, defineConfig, f } from "spacepress";
-import { db } from "spacepress/server";
 
 export const subscriptions = table({
   email: f.text().max(191).unique(),
@@ -81,33 +72,31 @@ export const subscriptions = table({
 }, {
   access: { read: "admin", create: "anyone", update: "admin", delete: "admin" },
 }).on({
-  async afterCreate(row) {
+  async afterCreate({ row }) {
     // Queued in-transaction, delivered after commit on Action Scheduler
     await sendWelcome.enqueue({ id: row.id }, { key: \`welcome-\${row.id}\` });
   },
 });
 
-export const sendWelcome = job({ retries: 3 }, async ({ id }: { id: number }) => {
-  await db.update(subscriptions)
-    .set({ welcomedAt: new Date().toISOString() })
-    .where({ id });
+export const sendWelcome = job({ retries: 3 }, async ({ db }, { id }: { id: number }) => {
+  await db.subscriptions.update(id, { welcomedAt: new Date().toISOString() });
 });
 
-export const upgradePlan = mutation({ access: "editor" }, async ({ id, plan }: { id: number; plan: string }) => {
-  const [row] = await db.update(subscriptions).set({ plan }).where({ id }).returning();
-  return row;
+export const upgradePlan = mutation({ access: "editor" }, async ({ db }, { id, plan }: { id: number; plan: string }) => {
+  return await db.subscriptions.update(id, { plan });
 });
 
 export default defineConfig({ name: "jobs-demo" });`;
 
-const HERO_ACCESS_CODE = `import { collection, userProjection, defineConfig, f } from "spacepress";
+const HERO_ACCESS_CODE = `import { collection, defineConfig, extend, f } from "spacepress";
 
 // Projects onto wp_users & wp_usermeta with declarative rules
-export const members = userProjection({
-  email: f.email().unique().max(191),
-  name: f.text().max(80),
-  tier: f.select(["free", "pro", "team"]).default("free"),
-}, {
+export const members = extend("users", {
+  fields: {
+    email: f.email().unique().max(191),
+    name: f.text().max(80),
+    tier: f.select(["free", "pro", "team"]).default("free"),
+  },
   access: { read: "self", create: "anyone", update: "self", delete: "admin" },
 });
 
@@ -154,12 +143,12 @@ export const shop = store({
   email: { fromName: "SpacePress Goods", fromAddress: "orders@example.com" },
 });
 
-export const products = product({ sync: "content/products/*.md", url: "/products/:slug" });
-export const categories = productCategory({ url: "/shop/:path" });
+export const products = product({ sync: "content/products/*.md" });
+export const categories = productCategory();
 export const tags = productTag();
 export const orders = order();
 
-export default defineConfig({ name: "storefront" });`;
+export default defineConfig({ name: "storefront", permalinks: { products: "/products/[slug]", categories: "/shop/[...path]" } });`;
 
 const MIGRATION_BASE = `import { table, defineConfig, f } from "spacepress";
 

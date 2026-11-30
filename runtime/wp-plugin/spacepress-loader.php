@@ -396,9 +396,15 @@ if ( ! class_exists( Store::class, false ) ) {
 				$plugin = \SpacePress\Wp\Runtime::plugin();
 				$run    = new \ReflectionMethod( \SpacePress\Sync\Seed::class, 'run' );
 				if ( $run->getNumberOfParameters() < 5 ) {
-					// Invalidate before an older runtime can commit a collection without updating receipts.
-					delete_option( 'sp_' . $plugin->schema->name() . '_seed_collections' );
-					$counts = \SpacePress\Sync\Seed::run( $plugin, $seed );
+					$counts = \SpacePress\Wp\Migrator::locked(
+						$plugin->connection(),
+						'seed',
+						static function () use ( $plugin, $seed ): array {
+							// An older runtime writes records without updating receipts.
+							delete_option( 'sp_' . $plugin->schema->name() . '_seed_collections' );
+							return \SpacePress\Sync\Seed::run( $plugin, $seed );
+						}
+					);
 				} else {
 					$counts = \SpacePress\Sync\Seed::run( $plugin, $seed, false, null, true, self::$loaded['manifest']['runtime'] );
 				}

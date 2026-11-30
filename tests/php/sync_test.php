@@ -1487,7 +1487,22 @@ $remembered = static fn () => \SpacePress\Sync\Seed::run( $wp->plugin(), $receip
 $names      = static fn ( string $collection, string $uid ) => $db->findFirst( $collection, array( 'where' => array( 'uid' => $uid ) ) )['name'] ?? null;
 $tamper     = static fn ( string $collection, string $uid ) => $db->update( $collection, array( 'name' => 'Edited on the site' ), array( 'uid' => $uid ) );
 $counts     = static fn ( array $receipt, string $collection ) => array_filter( $receipt[ $collection ] ?? array() );
+$lockChecks = array();
+$probeLock  = static function ( string $option ) use ( $wp, $receiptOption, &$lockChecks ): void {
+	if ( $option !== $receiptOption ) {
+		return;
+	}
+	try {
+		\SpacePress\Wp\Migrator::locked( $wp->plugin()->connection(), 'seed', static fn () => null, 0 );
+		$lockChecks[] = false;
+	} catch ( \SpacePress\Wp\LockBusy ) {
+		$lockChecks[] = true;
+	}
+};
+add_action( 'added_option', $probeLock );
 $firstRun   = $remembered();
+remove_action( 'added_option', $probeLock );
+eq( 'a remembered seed saves its receipt under the seed lock', $lockChecks, array( true ) );
 eq( 'a remembered seed creates every collection', array( $counts( $firstRun, 'seedAuthors' ), $counts( $firstRun, 'seedArticles' ), $counts( $firstRun, 'seedNodes' ) ), array( array( 'created' => 1 ), array( 'created' => 1 ), array( 'created' => 1 ) ) );
 eq( 'and keeps one receipt per committed collection', array_keys( get_option( $receiptOption )['collections'] ?? array() ), array( 'seedArticles', 'seedAuthors', 'seedNodes' ) );
 // A row edited on the site would be put back by a record-by-record run of these non-editor
@@ -1590,7 +1605,10 @@ $remembered();
 if ( ! class_exists( 'WP_CLI' ) ) {
 	$wp->wpCli( array( 'help' ) ); // Defines the recording WP_CLI stand-in.
 }
+add_action( 'deleted_option', $probeLock );
 $cliExit = \SpacePress\Sync\Seed::wpCli( $wp->plugin(), array( 'seed' ), array( 'records' => $receiptDir ) );
+remove_action( 'deleted_option', $probeLock );
+eq( 'a manual import clears receipts under the same seed lock', $lockChecks, array( true, true ) );
 eq( 'an explicit seed import forgets the receipts', array( $cliExit, get_option( $receiptOption ) ), array( 0, false ) );
 $remembered();
 $articleFile = $receiptDir . '/seedArticles.json';
@@ -1699,13 +1717,26 @@ update_option( 'sp_notes_seed_refused', $kept, false );
 $fixedVersion = $writeOwn( "Hello\n\nNo embed here.\n" );
 $fixed        = clone $own;
 $fixed->installSeed();
-eq( 'a changed seed version runs the seed again', array( $fixed->unavailable(), get_option( 'sp_notes_seed' ) ), array( null, $fixedVersion ) );
+$installed = get_option( 'sp_notes_seed' );
+eq( 'a changed seed version runs the seed again', array( $fixed->unavailable(), $installed['version'] ?? null ), array( null, $fixedVersion ) );
 eq( 'and its receipt clears the kept refusal', get_option( 'sp_notes_seed_refused' ), false );
 eq( 'the fixed record is seeded', $db->findFirst( 'notes', array( 'where' => array( 'uid' => $ownUid ) ) )['title'] ?? null, 'Seeded from a file' );
+$prior            = $installed;
+$prior['runtime'] = 'earlier-runtime';
+\SpacePress\Sync\Seed::run( $own, $ownDir, remember: true, runtime: $prior['runtime'] );
+update_option( 'sp_notes_seed', $prior, false );
+$readsBefore = $GLOBALS['spOwnSeedReads'];
+$fixed->installSeed();
+eq( 'a standalone runtime change compares the same compiled seed again', array( $GLOBALS['spOwnSeedReads'], get_option( 'sp_notes_seed' ) ), array( $readsBefore + 1, $installed ) );
+$prior           = $installed;
+$prior['schema'] = 'earlier-schema';
+update_option( 'sp_notes_seed', $prior, false );
+$fixed->installSeed();
+eq( 'a standalone schema change checks the collections and refreshes the installed marker', get_option( 'sp_notes_seed' ), $installed );
 $readsBefore = $GLOBALS['spOwnSeedReads'];
 \SpacePress\Sync\Seed::retry( $own );
 $fixed->installSeed();
-eq( 'activation processes the seed again on the same compiled version', array( $GLOBALS['spOwnSeedReads'], get_option( 'sp_notes_seed' ) ), array( $readsBefore + 1, $fixedVersion ) );
+eq( 'activation processes the seed again on the same compiled version', array( $GLOBALS['spOwnSeedReads'], get_option( 'sp_notes_seed' ) ), array( $readsBefore + 1, $installed ) );
 // An error the app's own hook throws for a record is a refusal too, with the record's file.
 $writeOwn( "Hello\n" );
 $hookSeed               = require $ownDir . '/notes.php';

@@ -19,7 +19,7 @@ final class Seed {
 	private const COUNTS = array( 'created', 'unchanged', 'skipped_existing', 'updated', 'trashed_skipped' );
 
 	/**
-	 * Install once per compiled seed version, after the app's kinds and storage are ready. Returns
+	 * Install once per compiled seed, schema and runtime, after the app's kinds and storage are ready. Returns
 	 * null once the seed is in, or the problem a previous request already found for this build.
 	 *
 	 * A record the seed refuses (a value the schema doesn't take, a body Markdown can't hold, a
@@ -38,8 +38,14 @@ final class Seed {
 		if ( ! is_array( $version ) ) {
 			throw new \RuntimeException( 'Invalid seed version' );
 		}
-		$key = self::option( $plugin );
-		if ( get_option( $key ) === $version ) {
+		$key    = self::option( $plugin );
+		$marker = array(
+			'version' => $version,
+			'schema'  => $plugin->buildHash(),
+			'runtime' => self::runtime(),
+			'scope'   => self::scope( $plugin ),
+		);
+		if ( get_option( $key ) === $marker ) {
 			return null;
 		}
 		$state   = hash(
@@ -47,10 +53,9 @@ final class Seed {
 			implode(
 				"\0",
 				array(
-					$plugin->buildHash(),
 					// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- A build without compiled functions contributes an empty digest.
 					(string) @hash_file( 'sha256', $plugin->dir . '/sp/app/functions.php' ),
-					(string) Js::jsonStringify( $version ),
+					(string) Js::jsonStringify( $marker ),
 				)
 			)
 		);
@@ -62,18 +67,18 @@ final class Seed {
 			Migrator::locked(
 				$plugin->connection(),
 				'seed',
-				static function () use ( $plugin, $key, $version, $state ): void {
+				static function () use ( $plugin, $key, $version, $marker, $state ): void {
 					// A request waiting for the first seed must see its committed marker.
 					wp_cache_delete( $key, 'options' );
 					wp_cache_delete( 'alloptions', 'options' );
 					wp_cache_delete( 'notoptions', 'options' );
-					if ( get_option( $key ) === $version ) {
+					if ( get_option( $key ) === $marker ) {
 						return;
 					}
 					$seed = $plugin->dir . '/sp/app/seed';
 					if ( is_dir( $seed ) ) {
 						try {
-							self::run( $plugin, $seed, false, $version, true );
+							self::apply( $plugin, $seed, false, $version, true, $marker['runtime'] );
 						} catch ( HttpError | JsError $error ) {
 							if ( $error instanceof HttpError && ( $error->status >= 500 || 'sync_stale' === $error->errorCode ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 								throw $error;
@@ -93,7 +98,7 @@ final class Seed {
 					} elseif ( array() !== $version ) {
 						throw new \RuntimeException( 'Missing seed directory for a nonempty seed version' );
 					}
-					update_option( $key, $version, false );
+					update_option( $key, $marker, false );
 					delete_option( $key . '_refused' );
 				},
 				$wait
@@ -125,11 +130,15 @@ final class Seed {
 				|| ( isset( $flags['dry-run'] ) && true !== $flags['dry-run'] ) ) {
 				throw new HttpError( 400, 'invalid_command', 'Usage: seed --records=<dir> [--dry-run]' );
 			}
-			if ( ! isset( $flags['dry-run'] ) ) {
-				// An earlier collection can commit even if a later one aborts the import.
-				delete_option( self::option( $plugin ) . '_collections' );
-			}
-			$receipt = self::run( $plugin, $flags['records'], isset( $flags['dry-run'] ) );
+			$receipt = isset( $flags['dry-run'] ) ? self::run( $plugin, $flags['records'], true ) : Migrator::locked(
+				$plugin->connection(),
+				'seed',
+				static function () use ( $plugin, $flags ): array {
+					// An earlier collection can commit even if a later one aborts the import.
+					delete_option( self::option( $plugin ) . '_collections' );
+					return self::apply( $plugin, $flags['records'], false, null, false, null );
+				}
+			);
 			$out     = array( 'data' => $receipt );
 			$skipped = array_sum( array_column( $receipt, 'skipped_existing' ) );
 			if ( $skipped > 0 ) {
@@ -157,8 +166,22 @@ final class Seed {
 	 * record and are remembered after commit. A dry run neither skips nor remembers.
 	 */
 	public static function run( Plugin $plugin, string $directory, bool $dry = false, ?array $expectedHashes = null, bool $remember = false, ?string $runtime = null ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		if ( $dry || ! $remember ) {
+			return self::apply( $plugin, $directory, $dry, $expectedHashes, $remember, $runtime ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		}
+		return Migrator::locked(
+			$plugin->connection(),
+			'seed',
+			static fn (): array => self::apply( $plugin, $directory, false, $expectedHashes, true, $runtime ) // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		);
+	}
+
+	private static function apply( Plugin $plugin, string $directory, bool $dry, ?array $expectedHashes, bool $remember, ?string $runtime ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		if ( ! is_dir( $directory ) ) {
 			throw new HttpError( 400, 'invalid_command', 'Seed records directory does not exist.', '/records' );
+		}
+		if ( $remember && ! $dry && $plugin->connection()->inTransaction() ) {
+			throw new \LogicException( 'Remembered seeds must commit each collection while holding the seed lock' );
 		}
 		$plugin->app();
 		$entries = @scandir( $directory );
@@ -270,9 +293,7 @@ final class Seed {
 					}
 				);
 				if ( null !== $digest ) {
-					// Runs now, or when a transaction this seed joined commits: a rollback remembers nothing.
-					$counts = $receipt[ $collection ];
-					$plugin->connection()->afterCommit( static fn () => self::remember( $plugin, $collection, $digest, $counts ) );
+					self::remember( $plugin, $collection, $digest, $receipt[ $collection ] );
 				}
 			}
 			if ( $dry ) {
@@ -302,7 +323,7 @@ final class Seed {
 			$hash           = $hashes[ basename( $file ) ] ?? false;
 			$bytes[ $name ] = false === $hash || array_key_exists( $name, $bytes ) ? null : basename( $file ) . ':' . $hash;
 		}
-		$runtime ??= defined( 'SP_RUNTIME_HASH' ) ? (string) SP_RUNTIME_HASH : \SpacePress\Wp\Runtime::VERSION;
+		$runtime ??= self::runtime();
 
 		$digests = array();
 		foreach ( self::dependencies( $plugin, array_keys( $bytes ) ) as $name => $targets ) {
@@ -378,6 +399,10 @@ final class Seed {
 		$db       = $plugin->connection();
 		$location = $db->sqlite() ? ( defined( 'DB_PATH' ) ? DB_PATH : DB_DIR . '/' . DB_FILE ) : DB_HOST;
 		return hash( 'sha256', implode( "\0", array( $db->sqlite() ? 'sqlite' : 'mysql', $location, DB_NAME, $db->prefix() ) ) );
+	}
+
+	private static function runtime(): string {
+		return defined( 'SP_RUNTIME_HASH' ) ? (string) SP_RUNTIME_HASH : \SpacePress\Wp\Runtime::VERSION;
 	}
 
 	/** Dependencies first; schema cycles stay together, in deterministic source order. */

@@ -16,6 +16,8 @@ use SpacePress\Wp\Plugin;
 /** SpacePress-sync content from compiled sources, with one transaction per collection and no deletes. */
 final class Seed {
 
+	private const COUNTS = array( 'created', 'unchanged', 'skipped_existing', 'updated', 'trashed_skipped' );
+
 	/**
 	 * Install once per compiled seed version, after the app's kinds and storage are ready. Returns
 	 * null once the seed is in, or the problem a previous request already found for this build.
@@ -71,7 +73,7 @@ final class Seed {
 					$seed = $plugin->dir . '/sp/app/seed';
 					if ( is_dir( $seed ) ) {
 						try {
-							self::run( $plugin, $seed, false, $version );
+							self::run( $plugin, $seed, false, $version, true );
 						} catch ( HttpError | JsError $error ) {
 							if ( $error instanceof HttpError && ( $error->status >= 500 || 'sync_stale' === $error->errorCode ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 								throw $error;
@@ -104,9 +106,10 @@ final class Seed {
 		return null;
 	}
 
-	/** Activating the plugin again tries a remembered seed refusal once more. */
+	/** Activating the plugin again tries a remembered seed refusal once more, and every collection. */
 	public static function retry( Plugin $plugin ): void {
 		delete_option( self::option( $plugin ) . '_refused' );
+		delete_option( self::option( $plugin ) . '_collections' );
 	}
 
 	private static function option( Plugin $plugin ): string {
@@ -140,7 +143,14 @@ final class Seed {
 		}
 	}
 
-	public static function run( Plugin $plugin, string $directory, bool $dry = false, ?array $expectedHashes = null ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+	/**
+	 * Seed the records in $directory. With $remember (the compiled seed a build installs), a
+	 * collection whose seed file, schema, referenced seed files and runtime all match what this
+	 * database last seeded from is skipped without reading its file or looking up its records, and
+	 * reported as all unchanged; the others run record by record and are remembered once their
+	 * transaction commits. A dry run neither skips nor remembers.
+	 */
+	public static function run( Plugin $plugin, string $directory, bool $dry = false, ?array $expectedHashes = null, bool $remember = false ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		if ( ! is_dir( $directory ) ) {
 			throw new HttpError( 400, 'invalid_command', 'Seed records directory does not exist.', '/records' );
 		}
@@ -156,10 +166,12 @@ final class Seed {
 			}
 		}
 		sort( $files, SORT_STRING );
-		if ( null !== $expectedHashes ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-			$actual = array();
+		$actual = array();
+		if ( null !== $expectedHashes || ( $remember && ! $dry ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			foreach ( $files as $file ) {
 				$actual[ basename( $file ) ] = hash_file( 'sha256', $file ); }
+		}
+		if ( null !== $expectedHashes ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			$mismatched = array();
 			foreach ( array_keys( $expectedHashes + $actual ) as $name ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				if ( ! isset( $expectedHashes[ $name ], $actual[ $name ] ) || $actual[ $name ] !== $expectedHashes[ $name ] ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -171,10 +183,18 @@ final class Seed {
 				throw new \RuntimeException( 'Seed files do not match the compiled seed version: ' . implode( ', ', $mismatched ) );
 			}
 		}
-		$files = self::ordered( $plugin, $files );
-		$plan  = static function () use ( $plugin, $files, $dry ): array {
+		$files   = self::ordered( $plugin, $files );
+		$digests = $remember && ! $dry ? self::digests( $plugin, $files, $actual ) : array();
+		$seeded  = array() === $digests ? array() : self::seeded( $plugin );
+		$plan    = static function () use ( $plugin, $files, $dry, $digests, $seeded ): array {
 			$receipt = array();
 			foreach ( $files as $file ) {
+				$name   = pathinfo( $file, PATHINFO_FILENAME );
+				$digest = $digests[ $name ] ?? null;
+				if ( null !== $digest && ( $seeded[ $name ]['digest'] ?? null ) === $digest && is_array( $seeded[ $name ]['counts'] ?? null ) ) {
+					$receipt[ $name ] = self::replayed( $seeded[ $name ]['counts'] );
+					continue;
+				}
 				try {
 					$input = str_ends_with( $file, '.php' ) ? require $file : Seam::container( Js::decodeJson( (string) file_get_contents( $file ) ) );
 				} catch ( \JsonException $e ) {
@@ -216,7 +236,7 @@ final class Seed {
 				}
 				$receipt[ $collection ] = $plugin->connection()->transaction(
 					static function () use ( $collection, $spec, $records ): array {
-						$counts = array_fill_keys( array( 'created', 'unchanged', 'skipped_existing', 'updated', 'trashed_skipped' ), 0 );
+						$counts = array_fill_keys( self::COUNTS, 0 );
 						$seen   = array();
 						foreach ( $records as $index => $record ) {
 							$row = Seam::container( $record );
@@ -243,6 +263,11 @@ final class Seed {
 						return $counts;
 					}
 				);
+				if ( null !== $digest ) {
+					// Runs now, or when a transaction this seed joined commits: a rollback remembers nothing.
+					$counts = $receipt[ $collection ];
+					$plugin->connection()->afterCommit( static fn () => self::remember( $plugin, $collection, $digest, $counts ) );
+				}
 			}
 			if ( $dry ) {
 				throw new SeedDryRun( $receipt ); }
@@ -255,9 +280,39 @@ final class Seed {
 			return $rollback->counts; }
 	}
 
-	/** Dependencies first; schema cycles stay together, in deterministic source order. */
-	private static function ordered( Plugin $plugin, array $files ): array {
-		$names        = array_fill_keys( array_map( static fn ( $file ) => pathinfo( $file, PATHINFO_FILENAME ), $files ), true );
+	/**
+	 * What a collection's seed depends on, per collection: this database, the runtime, the seed
+	 * file's bytes, the collection's schema and the bytes of the seed files it references (their
+	 * records are what its references resolve to). Null for a collection that can't be digested.
+	 *
+	 * @param array<string, string|false> $hashes each file's SHA-256, by basename
+	 * @return array<string, ?string>
+	 */
+	private static function digests( Plugin $plugin, array $files, array $hashes ): array {
+		$bytes = array();
+		foreach ( $files as $file ) {
+			$name           = pathinfo( $file, PATHINFO_FILENAME );
+			$hash           = $hashes[ basename( $file ) ] ?? false;
+			$bytes[ $name ] = false === $hash ? null : basename( $file ) . ':' . $hash;
+		}
+		$runtime = defined( 'SP_RUNTIME_HASH' ) ? (string) SP_RUNTIME_HASH : \SpacePress\Wp\Runtime::VERSION;
+		$digests = array();
+		foreach ( self::dependencies( $plugin, array_keys( $bytes ) ) as $name => $targets ) {
+			$spec  = wp_json_encode( $plugin->schema->collection( $name ) );
+			$parts = array( $runtime, $bytes[ $name ], false === $spec ? null : $spec );
+			sort( $targets, SORT_STRING );
+			foreach ( $targets as $target ) {
+				$parts[] = $bytes[ $target ];
+			}
+			$digests[ $name ] = in_array( null, $parts, true ) ? null : hash( 'sha256', implode( "\0", $parts ) );
+		}
+
+		return $digests;
+	}
+
+	/** @return array<string, list<string>> each collection's referenced collections among $names */
+	private static function dependencies( Plugin $plugin, array $names ): array {
+		$names        = array_fill_keys( $names, true );
 		$dependencies = array();
 		foreach ( $names as $name => $_ ) {
 			$dependencies[ $name ] = array();
@@ -267,6 +322,58 @@ final class Seed {
 					$dependencies[ $name ][] = $target; }
 			}
 		}
+
+		return $dependencies;
+	}
+
+	/**
+	 * The collections this database last seeded, by name: `{digest, counts}`. The option is kept with
+	 * the database and table prefix it was written for, so one copied into another database (a
+	 * preview cloned from production) is not taken for that database's own.
+	 */
+	private static function seeded( Plugin $plugin ): array {
+		$kept = get_option( self::option( $plugin ) . '_collections' );
+
+		return is_array( $kept ) && ( $kept['scope'] ?? null ) === self::scope( $plugin ) && is_array( $kept['collections'] ?? null ) ? $kept['collections'] : array();
+	}
+
+	private static function remember( Plugin $plugin, string $collection, string $digest, array $counts ): void {
+		$collections                = self::seeded( $plugin );
+		$collections[ $collection ] = array(
+			'digest' => $digest,
+			'counts' => $counts,
+		);
+		update_option(
+			self::option( $plugin ) . '_collections',
+			array(
+				'scope'       => self::scope( $plugin ),
+				'collections' => $collections,
+			),
+			false
+		);
+	}
+
+	/**
+	 * A skipped collection's counts: what its last run created or updated is in now, so unchanged;
+	 * the records that run kept (an edited site row, a trashed record) are reported kept again.
+	 */
+	private static function replayed( array $last ): array {
+		$counts                     = array_fill_keys( self::COUNTS, 0 );
+		$counts['unchanged']        = (int) ( $last['created'] ?? 0 ) + (int) ( $last['updated'] ?? 0 ) + (int) ( $last['unchanged'] ?? 0 );
+		$counts['skipped_existing'] = (int) ( $last['skipped_existing'] ?? 0 );
+		$counts['trashed_skipped']  = (int) ( $last['trashed_skipped'] ?? 0 );
+
+		return $counts;
+	}
+
+	private static function scope( Plugin $plugin ): string {
+		return hash( 'sha256', DB_NAME . ':' . $plugin->connection()->prefix() );
+	}
+
+	/** Dependencies first; schema cycles stay together, in deterministic source order. */
+	private static function ordered( Plugin $plugin, array $files ): array {
+		$names        = array_fill_keys( array_map( static fn ( $file ) => pathinfo( $file, PATHINFO_FILENAME ), $files ), true );
+		$dependencies = self::dependencies( $plugin, array_keys( $names ) );
 		// Tarjan's traversal emits each strongly connected component after its dependencies.
 		// Cyclic schemas can have null/omitted or already-stored references; Wire checks actual UIDs.
 		$indices = array();

@@ -49,7 +49,11 @@ function sp_admin_host_text( $named, $unnamed ) {
 	return '' === $label ? $unnamed : sprintf( $named, $label );
 }
 
-/** Why a member can't be deleted or acted on here. */
+/**
+ * Why a member can't be deleted or acted on here.
+ *
+ * @return string
+ */
 function sp_admin_member_managed_text() {
 	return sp_admin_host_text(
 		/* translators: %s: the host that keeps the Space's members. */
@@ -58,7 +62,11 @@ function sp_admin_member_managed_text() {
 	);
 }
 
-/** Why a member's email, password and role can't change here. */
+/**
+ * Why a member's email, password and role can't change here.
+ *
+ * @return string
+ */
 function sp_admin_member_credentials_text() {
 	return sp_admin_host_text(
 		/* translators: %s: the host that keeps the Space's members. */
@@ -157,11 +165,12 @@ function sp_admin_user_account( $user_id ) {
 	 * @param string|null $url     Null: no link.
 	 * @param int         $user_id The member's user ID.
 	 */
-	$url = apply_filters( 'sp_members_url', null, $user_id );
+	$url   = apply_filters( 'sp_members_url', null, $user_id );
+	$label = sp_admin_host_label();
 	return array(
 		'type'       => 'member',
 		'status'     => $status,
-		'managed_by' => '' === sp_admin_host_label() ? null : sp_admin_host_label(),
+		'managed_by' => '' === $label ? null : $label,
 		'role'       => is_string( $role ) && '' !== $role ? $role : null,
 		'manage_url' => sp_admin_https_url( $url ),
 	);

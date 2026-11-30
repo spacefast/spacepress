@@ -230,7 +230,10 @@ pub(super) fn emit_project(project: &Path, built: &Built) -> std::io::Result<()>
     write(&project.join(layout.theme_tokens()), &built.theme_css)?;
     match &built.schema.style {
         Some(style) => {
-            write(&project.join(layout.theme_host_tokens()), crate::theme::host_css(style, &built.light_palette()))?;
+            write(
+                &project.join(layout.theme_host_tokens()),
+                crate::theme::host_css(style, &built.light_palette()),
+            )?;
         }
         None => {
             let _ = std::fs::remove_file(project.join(layout.theme_host_tokens()));

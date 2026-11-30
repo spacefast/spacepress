@@ -239,7 +239,11 @@ impl Overlay {
             .into_iter()
             .map(|(path, source)| {
                 let path = Path::new(&path);
-                let path = if path.is_absolute() { path.to_path_buf() } else { root.join(path) };
+                let path = if path.is_absolute() {
+                    path.to_path_buf()
+                } else {
+                    root.join(path)
+                };
                 (normalize_path(&path), source)
             })
             .collect();

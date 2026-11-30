@@ -199,7 +199,11 @@ impl Config {
                         Value::String(s) if s == "light" => Appearance::Light,
                         Value::String(s) if s == "dark" => Appearance::Dark,
                         Value::String(s) if s == "system" => Appearance::System,
-                        other => return Err(format!("style.appearance is \"light\", \"dark\" or \"system\", not {other}")),
+                        other => {
+                            return Err(format!(
+                                "style.appearance is \"light\", \"dark\" or \"system\", not {other}"
+                            ));
+                        }
                     }
                 }
                 "colors" => {
@@ -212,7 +216,8 @@ impl Config {
                             "dark" => &mut config.dark,
                             other => return Err(format!("style.colors has no `{other}`; use light, dark")),
                         };
-                        let Some(roles) = object(v, &format!("style.colors.{mode}"), "background, primary, …")? else {
+                        let Some(roles) = object(v, &format!("style.colors.{mode}"), "background, primary, …")?
+                        else {
                             continue;
                         };
                         for (role, v) in roles {
@@ -285,7 +290,15 @@ impl Config {
             for (role, value) in set {
                 mode.insert(role.clone(), value.clone());
             }
-            for role in ["primary", "secondary", "accent", "destructive", "card", "popover", "muted"] {
+            for role in [
+                "primary",
+                "secondary",
+                "accent",
+                "destructive",
+                "card",
+                "popover",
+                "muted",
+            ] {
                 let on = format!("{role}-foreground");
                 if set.contains_key(role)
                     && !set.contains_key(&on)
@@ -365,8 +378,8 @@ pub fn base() -> (Colors, Colors) {
             .collect()
     };
     let light = pairs([
-        "#ffffff", g[10], "#ffffff", g[10], "#ffffff", g[10], g[9], g[0], g[1], g[9], g[1], g[6], g[1], g[9], "#b91c1c",
-        "#ffffff", g[2], g[2], g[4],
+        "#ffffff", g[10], "#ffffff", g[10], "#ffffff", g[10], g[9], g[0], g[1], g[9], g[1], g[6], g[1], g[9],
+        "#b91c1c", "#ffffff", g[2], g[2], g[4],
     ]);
     let dark = pairs([
         g[10], g[0], g[9], g[0], g[9], g[0], g[2], g[9], g[8], g[0], g[8], g[4], g[8], g[0], "#f87171", g[10], g[8],
@@ -385,7 +398,11 @@ pub fn luminance(color: &str) -> Option<f64> {
     };
     let channel = |i: usize| -> Option<f64> {
         let c = u8::from_str_radix(hex.get(i..i + 2)?, 16).ok()? as f64 / 255.0;
-        Some(if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) })
+        Some(if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        })
     };
     Some(0.2126 * channel(0)? + 0.7152 * channel(2)? + 0.0722 * channel(4)?)
 }
@@ -510,18 +527,91 @@ pub fn starters() -> Vec<(&'static str, Value)> {
 /// The families WordPress.com's font CDN serves (`fonts-api.wp.com/css2`, checked 2026-11-30): what
 /// the sign-in screen may load. Anything else falls back to the system stack there.
 pub const LOGIN_FONTS: &[&str] = &[
-    "Abril Fatface", "Albert Sans", "Alegreya", "Archivo", "Arvo", "Atkinson Hyperlegible", "Barlow",
-    "Bebas Neue", "Bitter", "Bricolage Grotesque", "Cabin", "Cardo", "Commissioner", "Cormorant Garamond",
-    "Crimson Pro", "Crimson Text", "DM Mono", "DM Sans", "DM Serif Display", "Domine", "EB Garamond",
-    "Epilogue", "Figtree", "Fira Code", "Fira Sans", "Fraunces", "Geist", "Geist Mono", "Hanken Grotesk",
-    "IBM Plex Mono", "IBM Plex Sans", "IBM Plex Serif", "Inconsolata", "Instrument Serif", "Inter",
-    "JetBrains Mono", "Josefin Sans", "Karla", "Lato", "Lexend", "Libre Baskerville", "Libre Caslon Text",
-    "Libre Franklin", "Literata", "Lora", "Manrope", "Merriweather", "Merriweather Sans", "Montserrat",
-    "Mulish", "Newsreader", "Noto Sans", "Noto Serif", "Nunito", "Onest", "Open Sans", "Oswald", "Outfit",
-    "Overpass", "Playfair Display", "Plus Jakarta Sans", "Poppins", "PT Sans", "PT Serif", "Public Sans",
-    "Raleway", "Red Hat Display", "Red Hat Mono", "Roboto", "Roboto Mono", "Rokkitt", "Rubik",
-    "Schibsted Grotesk", "Sora", "Source Code Pro", "Source Sans 3", "Source Serif 4", "Space Grotesk",
-    "Space Mono", "Spectral", "Syne", "Ubuntu Mono", "Unbounded", "Urbanist", "Work Sans",
+    "Abril Fatface",
+    "Albert Sans",
+    "Alegreya",
+    "Archivo",
+    "Arvo",
+    "Atkinson Hyperlegible",
+    "Barlow",
+    "Bebas Neue",
+    "Bitter",
+    "Bricolage Grotesque",
+    "Cabin",
+    "Cardo",
+    "Commissioner",
+    "Cormorant Garamond",
+    "Crimson Pro",
+    "Crimson Text",
+    "DM Mono",
+    "DM Sans",
+    "DM Serif Display",
+    "Domine",
+    "EB Garamond",
+    "Epilogue",
+    "Figtree",
+    "Fira Code",
+    "Fira Sans",
+    "Fraunces",
+    "Geist",
+    "Geist Mono",
+    "Hanken Grotesk",
+    "IBM Plex Mono",
+    "IBM Plex Sans",
+    "IBM Plex Serif",
+    "Inconsolata",
+    "Instrument Serif",
+    "Inter",
+    "JetBrains Mono",
+    "Josefin Sans",
+    "Karla",
+    "Lato",
+    "Lexend",
+    "Libre Baskerville",
+    "Libre Caslon Text",
+    "Libre Franklin",
+    "Literata",
+    "Lora",
+    "Manrope",
+    "Merriweather",
+    "Merriweather Sans",
+    "Montserrat",
+    "Mulish",
+    "Newsreader",
+    "Noto Sans",
+    "Noto Serif",
+    "Nunito",
+    "Onest",
+    "Open Sans",
+    "Oswald",
+    "Outfit",
+    "Overpass",
+    "Playfair Display",
+    "Plus Jakarta Sans",
+    "Poppins",
+    "PT Sans",
+    "PT Serif",
+    "Public Sans",
+    "Raleway",
+    "Red Hat Display",
+    "Red Hat Mono",
+    "Roboto",
+    "Roboto Mono",
+    "Rokkitt",
+    "Rubik",
+    "Schibsted Grotesk",
+    "Sora",
+    "Source Code Pro",
+    "Source Sans 3",
+    "Source Serif 4",
+    "Space Grotesk",
+    "Space Mono",
+    "Spectral",
+    "Syne",
+    "Ubuntu Mono",
+    "Unbounded",
+    "Urbanist",
+    "Work Sans",
 ];
 
 const LOGIN_CDN: &str = "https://fonts-api.wp.com/css2";
@@ -554,7 +644,11 @@ pub fn login_fonts(style: &Resolved) -> Value {
                 }
                 // A heading set in a sans family falls back to the sans stack, not Georgia.
                 let serif = stack.contains("serif") && !stack.contains("sans-serif");
-                let fallback = if slot == "heading" && !serif { "system-ui, -apple-system, sans-serif" } else { fallback };
+                let fallback = if slot == "heading" && !serif {
+                    "system-ui, -apple-system, sans-serif"
+                } else {
+                    fallback
+                };
                 format!("'{family}', {fallback}")
             }
             None => fallback.to_string(),
@@ -590,8 +684,21 @@ mod tests {
         for (name, starter) in starters() {
             let style = config(starter).resolve();
             for (mode, colors) in [("light", &style.light), ("dark", &style.dark)] {
-                for role in ["background", "card", "popover", "primary", "secondary", "muted", "accent", "destructive"] {
-                    let on = if role == "background" { "foreground".to_string() } else { format!("{role}-foreground") };
+                for role in [
+                    "background",
+                    "card",
+                    "popover",
+                    "primary",
+                    "secondary",
+                    "muted",
+                    "accent",
+                    "destructive",
+                ] {
+                    let on = if role == "background" {
+                        "foreground".to_string()
+                    } else {
+                        format!("{role}-foreground")
+                    };
                     let ratio = contrast(&colors[role], &colors[&on]).unwrap();
                     assert!(ratio >= 4.5, "{name} {mode} {on} on {role}: {ratio:.2}");
                 }
@@ -617,18 +724,32 @@ mod tests {
         assert_eq!(style.light["ring"], "#facc15");
         assert_eq!(style.light["accent-foreground"], "#ffffff", "navy takes white text");
         assert_eq!(style.light["muted"], "oklch(0.97 0 0)");
-        assert_eq!(style.light["muted-foreground"], "#525252", "a color it can't read keeps the base text");
+        assert_eq!(
+            style.light["muted-foreground"], "#525252",
+            "a color it can't read keeps the base text"
+        );
         assert_eq!(style.dark["primary"], "#e5e5e5", "dark keeps the base primary");
-        assert_eq!(style.dark["foreground"], "#0a0a0a", "a changed background picks its text");
+        assert_eq!(
+            style.dark["foreground"], "#0a0a0a",
+            "a changed background picks its text"
+        );
         assert_eq!(style.radius, "0.75rem");
         assert_eq!(style.heading, "Inter, sans-serif", "headings follow sans unless set");
         assert_eq!(style.content_width, "44rem");
         assert_eq!(style.wide_width, "64rem");
         assert_eq!(style.extra["sidebar"], "#f8fafc");
         // An explicit foreground is kept as written.
-        let set = config(json!({ "colors": { "light": { "primary": "#facc15", "primaryForeground": "#ffffff" } } })).resolve();
+        let set = config(json!({ "colors": { "light": { "primary": "#facc15", "primaryForeground": "#ffffff" } } }))
+            .resolve();
         assert_eq!(set.light["primary-foreground"], "#ffffff");
-        for (radius, value) in [("none", "0rem"), ("sm", "0.25rem"), ("md", "0.5rem"), ("xl", "1rem"), ("full", "9999px"), ("4px", "4px")] {
+        for (radius, value) in [
+            ("none", "0rem"),
+            ("sm", "0.25rem"),
+            ("md", "0.5rem"),
+            ("xl", "1rem"),
+            ("full", "9999px"),
+            ("4px", "4px"),
+        ] {
             assert_eq!(config(json!({ "radius": radius })).resolve().radius, value);
         }
     }
@@ -651,35 +772,69 @@ mod tests {
             (json!({ "preset": "zinc" }), "style has no option `preset`"),
             (json!({ "appearance": "auto" }), "style.appearance is"),
             (json!({ "colors": { "dim": {} } }), "style.colors has no `dim`"),
-            (json!({ "colors": { "light": { "brand": "#000" } } }), "has no `brand`; the roles are"),
-            (json!({ "colors": { "light": { "card-foreground": "#000" } } }), "has no `card-foreground`"),
-            (json!({ "colors": { "light": { "primary": 3 } } }), "style.colors.light.primary must be a string"),
-            (json!({ "radius": "red; } body { display: none" }), "isn't a single CSS value"),
+            (
+                json!({ "colors": { "light": { "brand": "#000" } } }),
+                "has no `brand`; the roles are",
+            ),
+            (
+                json!({ "colors": { "light": { "card-foreground": "#000" } } }),
+                "has no `card-foreground`",
+            ),
+            (
+                json!({ "colors": { "light": { "primary": 3 } } }),
+                "style.colors.light.primary must be a string",
+            ),
+            (
+                json!({ "radius": "red; } body { display: none" }),
+                "isn't a single CSS value",
+            ),
             (json!({ "radius": "</style>" }), "isn't a single CSS value"),
             (json!({ "radius": "1px /* x */" }), "isn't a single CSS value"),
             (json!({ "radius": "1px !important" }), "isn't a single CSS value"),
             (json!({ "radius": "" }), "1 to 200 characters"),
             (json!({ "tokens": { "sidebar": ")" } }), "closes nothing"),
-            (json!({ "tokens": { "sidebar": "calc(1px" } }), "leaves a quote or bracket open"),
+            (
+                json!({ "tokens": { "sidebar": "calc(1px" } }),
+                "leaves a quote or bracket open",
+            ),
             (json!({ "tokens": { "sidebar": "a]" } }), "closes nothing"),
-            (json!({ "fonts": { "sans": "\"Inter, sans-serif" } }), "leaves a quote or bracket open"),
+            (
+                json!({ "fonts": { "sans": "\"Inter, sans-serif" } }),
+                "leaves a quote or bracket open",
+            ),
             (json!({ "fonts": { "serif": "Georgia" } }), "style.fonts has no `serif`"),
             (json!({ "layout": { "width": "1px" } }), "style.layout has no `width`"),
             (json!({ "tokens": { "Brand": "#000" } }), "a token name is lowercase"),
-            (json!({ "tokens": { "wp-x": "#000" } }), "a name SpacePress or WordPress sets"),
-            (json!({ "tokens": { "primary": "#000" } }), "a name SpacePress or WordPress sets"),
+            (
+                json!({ "tokens": { "wp-x": "#000" } }),
+                "a name SpacePress or WordPress sets",
+            ),
+            (
+                json!({ "tokens": { "primary": "#000" } }),
+                "a name SpacePress or WordPress sets",
+            ),
         ] {
             let error = Config::from_json(&value).unwrap_err();
             assert!(error.contains(says), "{value}: {error}");
         }
-        for ok in ["oklch(0.6 0.2 260)", "calc(var(--radius) - 2px)", "\"Source Sans 3\", sans-serif", "'a)b', serif", "color-mix(in srgb, red 20%, blue)"] {
+        for ok in [
+            "oklch(0.6 0.2 260)",
+            "calc(var(--radius) - 2px)",
+            "\"Source Sans 3\", sans-serif",
+            "'a)b', serif",
+            "color-mix(in srgb, red 20%, blue)",
+        ] {
             assert_eq!(css_value(ok, "x").unwrap(), ok);
         }
     }
 
     #[test]
     fn appearance_takes_its_three_names() {
-        for (value, appearance) in [("light", Appearance::Light), ("dark", Appearance::Dark), ("system", Appearance::System)] {
+        for (value, appearance) in [
+            ("light", Appearance::Light),
+            ("dark", Appearance::Dark),
+            ("system", Appearance::System),
+        ] {
             assert_eq!(config(json!({ "appearance": value })).appearance, appearance);
         }
     }
@@ -700,15 +855,24 @@ mod tests {
                 "https://fonts-api.wp.com/css2?family=Fraunces:wght@400;600;700&display=swap"
             ])
         );
-        assert_eq!(fonts["families"]["sans"], "'Source Sans 3', system-ui, -apple-system, sans-serif");
+        assert_eq!(
+            fonts["families"]["sans"],
+            "'Source Sans 3', system-ui, -apple-system, sans-serif"
+        );
         assert_eq!(fonts["families"]["heading"], "'Fraunces', Georgia, serif");
-        assert_eq!(fonts["families"]["mono"], "ui-monospace, monospace", "a font the CDN doesn't serve falls back");
+        assert_eq!(
+            fonts["families"]["mono"], "ui-monospace, monospace",
+            "a font the CDN doesn't serve falls back"
+        );
         let system = login_fonts(&Config::default().resolve());
         assert_eq!(system["stylesheets"], json!([]));
         assert_eq!(system["families"]["sans"], "system-ui, -apple-system, sans-serif");
         // The same family in two slots loads once.
         let inter = login_fonts(&config(json!({ "fonts": { "sans": "Inter", "heading": "Inter" } })).resolve());
         assert_eq!(inter["stylesheets"].as_array().unwrap().len(), 1);
-        assert_eq!(inter["families"]["heading"], "'Inter', system-ui, -apple-system, sans-serif");
+        assert_eq!(
+            inter["families"]["heading"],
+            "'Inter', system-ui, -apple-system, sans-serif"
+        );
     }
 }

@@ -216,6 +216,15 @@ final class Schema {
 		return is_array( $this->raw['meta'] ?? null ) ? $this->raw['meta'] : array();
 	}
 
+	/**
+	 * `loginFonts`: the sign-in screen's font stylesheets (WordPress.com's font CDN only) and stacks.
+	 *
+	 * @return array{stylesheets?: list<string>, families?: array<string, string>}
+	 */
+	public function loginFonts(): array {
+		return is_array( $this->raw['loginFonts'] ?? null ) ? $this->raw['loginFonts'] : array();
+	}
+
 	/** `publicAuthors`: core's author archives and user listings stay public (spec §6). */
 	public function publicAuthors(): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return ( $this->raw['publicAuthors'] ?? false ) === true;

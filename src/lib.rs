@@ -30,11 +30,11 @@ pub mod lint;
 pub mod loader;
 pub mod lower;
 pub mod meta;
-#[cfg(feature = "og")]
-pub mod og;
 pub mod migrate;
 mod minify;
 pub mod num;
+#[cfg(feature = "og")]
+pub mod og;
 pub mod openapi;
 mod php_layout;
 pub mod pipeline;

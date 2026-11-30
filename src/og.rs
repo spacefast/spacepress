@@ -30,14 +30,16 @@ fn fonts() -> Result<Fonts> {
 }
 
 fn css(css: &str) -> Result<takumi::prelude::Style> {
-    css.parse().map_err(|e| format!("the card's style `{css}` isn't one takumi reads: {e}"))
+    css.parse()
+        .map_err(|e| format!("the card's style `{css}` isn't one takumi reads: {e}"))
 }
 
 fn png(node: Node, width: u32, height: u32, images: Vec<(String, Vec<u8>)>) -> Result<Vec<u8>> {
     let fonts = fonts()?;
     let mut sources = std::collections::HashMap::new();
     for (src, bytes) in images {
-        let source = ImageSource::from_bytes(&bytes).map_err(|e| format!("the card's image `{src}` doesn't decode: {e}"))?;
+        let source =
+            ImageSource::from_bytes(&bytes).map_err(|e| format!("the card's image `{src}` doesn't decode: {e}"))?;
         sources.insert(std::sync::Arc::<str>::from(src), source);
     }
     let options = RenderOptions::builder()
@@ -54,13 +56,21 @@ fn png(node: Node, width: u32, height: u32, images: Vec<(String, Vec<u8>)>) -> R
 
 /// A color takumi can read: the style's `#hex` value, or a neutral one for other syntaxes.
 fn color(value: &str, fallback: &str) -> String {
-    if crate::style::luminance(value).is_some() { value.to_string() } else { fallback.to_string() }
+    if crate::style::luminance(value).is_some() {
+        value.to_string()
+    } else {
+        fallback.to_string()
+    }
 }
 
 /// The default card for a site: its title (and description) on the style's background, with its
 /// logo when the logo is an image file in the build. A 1200×630 PNG.
 pub fn render_default_og_card(meta: &Meta, style: &Style) -> Result<Vec<u8>> {
-    let colors = if style.appearance == crate::style::Appearance::Dark { &style.dark } else { &style.light };
+    let colors = if style.appearance == crate::style::Appearance::Dark {
+        &style.dark
+    } else {
+        &style.light
+    };
     let background = color(&colors["background"], "#ffffff");
     let foreground = color(&colors["foreground"], "#0a0a0a");
     let muted = color(&colors["muted-foreground"], "#525252");
@@ -72,7 +82,9 @@ pub fn render_default_og_card(meta: &Meta, style: &Style) -> Result<Vec<u8>> {
         && !file.ends_with(".ico")
     {
         images.push(("logo".to_string(), bytes.clone()));
-        children.push(Node::image("logo").with_style(css("height: 96px; width: auto; margin-bottom: 48px;")?));
+        children.push(Node::image("logo").with_style(css(
+            "height: 96px; width: auto; align-self: flex-start; margin-bottom: 48px;",
+        )?));
     }
     // Long titles step down so a card stays two or three lines.
     let size = match title.chars().count() {
@@ -107,6 +119,358 @@ pub fn render_og_node_tree(
     png(node, width, height, images)
 }
 
+/// Where a project's own card is read from, in order: `opengraph-image.tsx` at the root, then in the
+/// app directory (`{dir}` is `sp`).
+pub const OG_SOURCES: &[&str] = &["opengraph-image.tsx", "{dir}/app/opengraph-image.tsx"];
+
+/// `opengraph-image.tsx`'s card as a takumi node tree. The file's default export returns JSX made of
+/// `<div>`, `<span>`, `<p>`, `<h1>`…`<h6>` and `<img>` with `style={{ … }}` objects, text, and these
+/// values: `meta.title`, `meta.description`, `meta.logo`, and `style.colors.<role>`, `style.radius`,
+/// `style.fonts.<slot>` (the function's parameters may be named anything; the first is meta, the second
+/// style). Anything else is a build error that names it: the card is drawn at build time, with no
+/// JavaScript runtime.
+pub fn opengraph_tree(source: &str, meta: &Meta, style: &Style) -> Result<serde_json::Value> {
+    use oxc_allocator::Allocator;
+    use oxc_ast::ast as a;
+    let allocator = Allocator::default();
+    let parsed = oxc_parser::Parser::new(&allocator, source, oxc_span::SourceType::tsx()).parse();
+    if let Some(error) = parsed.diagnostics.first() {
+        return Err(format!("opengraph-image.tsx doesn't parse: {error}"));
+    }
+    let mut function = None;
+    for statement in &parsed.program.body {
+        if let a::Statement::ExportDefaultDeclaration(export) = statement {
+            function = match &export.declaration {
+                a::ExportDefaultDeclarationKind::FunctionDeclaration(f) => Some(Callable::Function(f)),
+                a::ExportDefaultDeclarationKind::ArrowFunctionExpression(f) => Some(Callable::Arrow(f)),
+                _ => None,
+            };
+        }
+    }
+    let Some(function) = function else {
+        return Err("opengraph-image.tsx needs `export default function Image() { return <div>…</div> }`".into());
+    };
+    let params: Vec<String> = function
+        .params()
+        .items
+        .iter()
+        .map(|p| match &p.pattern {
+            a::BindingPattern::BindingIdentifier(id) => id.name.to_string(),
+            _ => String::new(),
+        })
+        .collect();
+    let colors = if style.appearance == crate::style::Appearance::Dark {
+        &style.dark
+    } else {
+        &style.light
+    };
+    let scope = Scope {
+        meta,
+        style,
+        colors,
+        meta_name: params.first().cloned(),
+        style_name: params.get(1).cloned(),
+    };
+    let body = function
+        .returned()
+        .ok_or("opengraph-image.tsx's function must return JSX directly")?;
+    let a::Expression::JSXElement(element) = body.get_inner_expression() else {
+        return Err("opengraph-image.tsx's function must return one JSX element".into());
+    };
+    scope.element(element)
+}
+
+enum Callable<'a, 'b> {
+    Function(&'b oxc_ast::ast::Function<'a>),
+    Arrow(&'b oxc_ast::ast::ArrowFunctionExpression<'a>),
+}
+
+impl<'a, 'b> Callable<'a, 'b> {
+    fn params(&self) -> &'b oxc_ast::ast::FormalParameters<'a> {
+        match self {
+            Callable::Function(f) => &f.params,
+            Callable::Arrow(f) => &f.params,
+        }
+    }
+
+    fn returned(&self) -> Option<&'b oxc_ast::ast::Expression<'a>> {
+        use oxc_ast::ast as a;
+        let body = match self {
+            Callable::Function(f) => f.body.as_ref()?,
+            Callable::Arrow(f) => match &f.body {
+                a::ArrowFunctionBody::FunctionBody(body) => body,
+                other => return other.as_expression(),
+            },
+        };
+        body.statements.iter().find_map(|s| match s {
+            a::Statement::ReturnStatement(r) => r.argument.as_ref(),
+            _ => None,
+        })
+    }
+}
+
+struct Scope<'s> {
+    meta: &'s Meta,
+    style: &'s Style,
+    colors: &'s crate::style::Colors,
+    meta_name: Option<String>,
+    style_name: Option<String>,
+}
+
+impl Scope<'_> {
+    fn element(&self, element: &oxc_ast::ast::JSXElement<'_>) -> Result<serde_json::Value> {
+        use oxc_ast::ast as a;
+        let a::JSXElementName::Identifier(name) = &element.opening_element.name else {
+            return Err("opengraph-image.tsx can use HTML elements only (`<div>`, `<span>`, `<img>`, …)".into());
+        };
+        let tag = name.name.as_str();
+        let mut style = None;
+        let mut src = None;
+        for attribute in &element.opening_element.attributes {
+            let a::JSXAttributeItem::Attribute(attribute) = attribute else {
+                return Err("opengraph-image.tsx can't spread attributes".into());
+            };
+            let a::JSXAttributeName::Identifier(key) = &attribute.name else {
+                continue;
+            };
+            match (key.name.as_str(), &attribute.value) {
+                ("style", Some(a::JSXAttributeValue::ExpressionContainer(c))) => {
+                    let Some(a::Expression::ObjectExpression(object)) = c.expression.as_expression() else {
+                        return Err("opengraph-image.tsx: `style` must be an object literal, `style={{ … }}`".into());
+                    };
+                    style = Some(self.style_object(object)?);
+                }
+                ("src", Some(a::JSXAttributeValue::StringLiteral(s))) => {
+                    src = Some(serde_json::Value::String(
+                        s.value.as_str().unwrap_or_default().to_string(),
+                    ))
+                }
+                ("src", Some(a::JSXAttributeValue::ExpressionContainer(c))) => {
+                    src = Some(self.value(c.expression.as_expression().ok_or("an empty `src`")?)?)
+                }
+                ("alt" | "key" | "width" | "height" | "tw", _) => {}
+                (other, _) => {
+                    return Err(format!(
+                        "opengraph-image.tsx: `{other}` isn't an attribute a card uses; use `style`"
+                    ));
+                }
+            }
+        }
+        let mut node = serde_json::Map::new();
+        if let Some(style) = style {
+            node.insert("style".into(), style);
+        }
+        if tag == "img" {
+            node.insert("type".into(), "image".into());
+            node.insert("src".into(), src.ok_or("opengraph-image.tsx: `<img>` needs a `src`")?);
+            return Ok(serde_json::Value::Object(node));
+        }
+        if !matches!(
+            tag,
+            "div" | "span" | "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "section" | "header" | "footer" | "main"
+        ) {
+            return Err(format!(
+                "opengraph-image.tsx can't draw `<{tag}>`; use div, span, p, h1–h6 or img"
+            ));
+        }
+        let mut children = Vec::new();
+        let mut text = String::new();
+        let flush = |text: &mut String, children: &mut Vec<serde_json::Value>| {
+            let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            if !collapsed.is_empty() {
+                children.push(serde_json::json!({ "type": "text", "text": collapsed }));
+            }
+            text.clear();
+        };
+        for child in &element.children {
+            match child {
+                a::JSXChild::Text(t) => text.push_str(t.value.as_str()),
+                a::JSXChild::ExpressionContainer(c) => match c.expression.as_expression() {
+                    None => {}
+                    Some(e) => match self.value(e)? {
+                        serde_json::Value::String(s) => text.push_str(&s),
+                        serde_json::Value::Null => {}
+                        other => text.push_str(&other.to_string()),
+                    },
+                },
+                a::JSXChild::Element(e) => {
+                    flush(&mut text, &mut children);
+                    children.push(self.element(e)?);
+                }
+                _ => return Err("opengraph-image.tsx can't use fragments or spread children".into()),
+            }
+        }
+        flush(&mut text, &mut children);
+        // An element holding only text is a text node with the element's style.
+        if children.len() == 1 && children[0]["type"] == "text" && tag != "div" {
+            let mut only = children.remove(0);
+            if let Some(style) = node.remove("style") {
+                only["style"] = style;
+            }
+            return Ok(only);
+        }
+        node.insert("type".into(), "container".into());
+        node.insert("children".into(), serde_json::Value::Array(children));
+        Ok(serde_json::Value::Object(node))
+    }
+
+    fn style_object(&self, object: &oxc_ast::ast::ObjectExpression<'_>) -> Result<serde_json::Value> {
+        use oxc_ast::ast as a;
+        let mut out = serde_json::Map::new();
+        for property in &object.properties {
+            let a::ObjectPropertyKind::ObjectProperty(p) = property else {
+                return Err("opengraph-image.tsx: a `style` object can't spread".into());
+            };
+            let Some(key) = p.key.literal_name().and_then(|n| n.as_str().map(str::to_string)) else {
+                return Err("opengraph-image.tsx: `style` keys must be names".into());
+            };
+            out.insert(key, self.value(&p.value)?);
+        }
+        Ok(serde_json::Value::Object(out))
+    }
+
+    /// A literal, a template with values, or one of the card's values.
+    fn value(&self, expression: &oxc_ast::ast::Expression<'_>) -> Result<serde_json::Value> {
+        use oxc_ast::ast as a;
+        Ok(match expression.get_inner_expression() {
+            a::Expression::StringLiteral(s) => s.value.as_str().unwrap_or_default().to_string().into(),
+            a::Expression::NumericLiteral(n) => serde_json::json!(n.value),
+            a::Expression::TemplateLiteral(t) => {
+                let mut out = String::new();
+                for (i, quasi) in t.quasis.iter().enumerate() {
+                    out.push_str(
+                        quasi
+                            .value
+                            .cooked
+                            .and_then(|c| c.as_str())
+                            .unwrap_or(quasi.value.raw.as_str()),
+                    );
+                    if let Some(e) = t.expressions.get(i) {
+                        match self.value(e)? {
+                            serde_json::Value::String(s) => out.push_str(&s),
+                            other => out.push_str(&other.to_string()),
+                        }
+                    }
+                }
+                out.into()
+            }
+            a::Expression::LogicalExpression(l)
+                if l.operator == oxc_syntax::operator::LogicalOperator::Coalesce
+                    || l.operator == oxc_syntax::operator::LogicalOperator::Or =>
+            {
+                match self.value(&l.left)? {
+                    serde_json::Value::Null => self.value(&l.right)?,
+                    serde_json::Value::String(s) if s.is_empty() => self.value(&l.right)?,
+                    left => left,
+                }
+            }
+            other => {
+                let path = member_path(other).ok_or_else(|| {
+                    format!(
+                        "opengraph-image.tsx: the card is drawn at build time, so a value must be a literal or `{}.title`, `{}.colors.primary`, …",
+                        self.meta_name.as_deref().unwrap_or("meta"),
+                        self.style_name.as_deref().unwrap_or("style")
+                    )
+                })?;
+                self.lookup(&path)?
+            }
+        })
+    }
+
+    fn lookup(&self, path: &[String]) -> Result<serde_json::Value> {
+        let image = |image: &Option<Image>| match image {
+            Some(Image::Url(url)) => url.clone().into(),
+            Some(Image::Public(path)) => path.clone().into(),
+            Some(Image::Asset { file, .. }) => format!("asset:{file}").into(),
+            None => serde_json::Value::Null,
+        };
+        let root = path.first().map(String::as_str);
+        let rest: Vec<&str> = path.iter().skip(1).map(String::as_str).collect();
+        if root.is_some() && root == self.meta_name.as_deref() {
+            return Ok(match rest.as_slice() {
+                ["title"] => self.meta.title.clone().into(),
+                ["description"] => self.meta.description.clone().into(),
+                ["logo"] => image(&self.meta.logo),
+                _ => {
+                    return Err(format!(
+                        "opengraph-image.tsx: meta has `title`, `description`, `logo`, not `{}`",
+                        rest.join(".")
+                    ));
+                }
+            });
+        }
+        if root.is_some() && root == self.style_name.as_deref() {
+            return Ok(match rest.as_slice() {
+                ["colors", role] => {
+                    let token = crate::style::COLOR_TOKENS
+                        .iter()
+                        .find(|t| crate::style::color_key(t) == *role);
+                    match token {
+                        Some(t) => self.colors[*t].clone().into(),
+                        None => return Err(format!("opengraph-image.tsx: style.colors has no `{role}`")),
+                    }
+                }
+                ["radius"] => self.style.radius.clone().into(),
+                ["fonts", "sans"] => self.style.sans.clone().into(),
+                ["fonts", "heading"] => self.style.heading.clone().into(),
+                ["fonts", "mono"] => self.style.mono.clone().into(),
+                _ => {
+                    return Err(format!(
+                        "opengraph-image.tsx: style has `colors.<role>`, `radius`, `fonts.<slot>`, not `{}`",
+                        rest.join(".")
+                    ));
+                }
+            });
+        }
+        Err(format!(
+            "opengraph-image.tsx can't read `{}` at build time",
+            path.join(".")
+        ))
+    }
+}
+
+fn member_path(expression: &oxc_ast::ast::Expression<'_>) -> Option<Vec<String>> {
+    use oxc_ast::ast as a;
+    match expression {
+        a::Expression::Identifier(id) => Some(vec![id.name.to_string()]),
+        a::Expression::StaticMemberExpression(m) => {
+            let mut path = member_path(m.object.get_inner_expression())?;
+            path.push(m.property.name.to_string());
+            Some(path)
+        }
+        a::Expression::ChainExpression(c) => match &c.expression {
+            a::ChainElement::StaticMemberExpression(m) => {
+                let mut path = member_path(m.object.get_inner_expression())?;
+                path.push(m.property.name.to_string());
+                Some(path)
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The card a build ships for the site, if it ships one: the project's `opengraph-image.tsx` drawn
+/// with its meta and style, else the default card when `meta` has a title and no Open Graph image.
+/// `read` returns a project file's source by its project-relative path.
+pub fn card(meta: &Meta, style: &Style, dir: &str, read: impl Fn(&str) -> Option<String>) -> Result<Option<Vec<u8>>> {
+    for candidate in OG_SOURCES {
+        let rel = candidate.replace("{dir}", dir);
+        if let Some(source) = read(&rel) {
+            let tree = opengraph_tree(&source, meta, style).map_err(|e| e.replacen("opengraph-image.tsx", &rel, 1))?;
+            let images = match &meta.logo {
+                Some(Image::Asset { file, bytes }) => vec![(format!("asset:{file}"), bytes.clone())],
+                _ => Vec::new(),
+            };
+            return render_og_node_tree(&tree, WIDTH, HEIGHT, images).map(Some);
+        }
+    }
+    if meta.og_image.is_some() || meta.title.is_none() {
+        return Ok(None);
+    }
+    render_default_og_card(meta, style).map(Some)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -128,25 +492,148 @@ mod tests {
         let card = render_default_og_card(&meta, &style).unwrap();
         assert_eq!(size(&card), (WIDTH, HEIGHT));
         assert!(card.len() > 4000, "the card holds text: {} bytes", card.len());
-        let blank = render_default_og_card(&Meta { title: Some(String::new()), ..Meta::default() }, &style).unwrap();
+        let blank = render_default_og_card(
+            &Meta {
+                title: Some(String::new()),
+                ..Meta::default()
+            },
+            &style,
+        )
+        .unwrap();
         assert_ne!(card, blank, "the title is drawn");
-        let dark = crate::style::Config { appearance: crate::style::Appearance::Dark, ..Default::default() }.resolve();
-        assert_ne!(card, render_default_og_card(&meta, &dark).unwrap(), "the colors come from the style");
+        let dark = crate::style::Config {
+            appearance: crate::style::Appearance::Dark,
+            ..Default::default()
+        }
+        .resolve();
+        assert_ne!(
+            card,
+            render_default_og_card(&meta, &dark).unwrap(),
+            "the colors come from the style"
+        );
     }
 
     #[test]
     fn a_logo_is_drawn_on_the_card() {
         let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" width="10" height="10"><rect width="10" height="10" fill="#b4532a"/></svg>"##;
         let style = crate::style::Config::default().resolve();
-        let plain = Meta { title: Some("Hi".into()), ..Meta::default() };
+        let plain = Meta {
+            title: Some("Hi".into()),
+            ..Meta::default()
+        };
         let logo = Meta {
-            logo: Some(Image::Asset { file: "meta-logo-0.svg".into(), bytes: svg.to_vec() }),
+            logo: Some(Image::Asset {
+                file: "meta-logo-0.svg".into(),
+                bytes: svg.to_vec(),
+            }),
             ..plain.clone()
         };
         assert_ne!(
             render_default_og_card(&plain, &style).unwrap(),
             render_default_og_card(&logo, &style).unwrap()
         );
+    }
+
+    fn kitchen() -> (Meta, Style) {
+        let meta = Meta {
+            title: Some("Kitchen".into()),
+            description: Some("Recipes".into()),
+            ..Meta::default()
+        };
+        (meta, crate::style::Config::default().resolve())
+    }
+
+    #[test]
+    fn opengraph_image_tsx_becomes_a_node_tree_with_the_sites_values() {
+        let (meta, style) = kitchen();
+        let source = r#"
+            import type { PublicMeta, StyleConfig } from "spacepress";
+            export default function Image(site: PublicMeta, look: StyleConfig) {
+              return (
+                <div style={{ display: "flex", width: "100%", height: "100%", backgroundColor: look.colors.primary, padding: 64 }}>
+                  <h1 style={{ fontSize: 80, color: look.colors.primaryForeground }}>{site.title}</h1>
+                  <p>{`${site.description} · ${site.title}`}</p>
+                  <span>{site.logo ?? "no logo"}</span>
+                </div>
+              );
+            }
+        "#;
+        let tree = opengraph_tree(source, &meta, &style).unwrap();
+        assert_eq!(tree["type"], "container");
+        assert_eq!(tree["style"]["backgroundColor"], "#171717");
+        assert_eq!(tree["style"]["padding"], 64.0);
+        assert_eq!(
+            tree["children"][0],
+            serde_json::json!({ "type": "text", "text": "Kitchen", "style": { "fontSize": 80.0, "color": "#fafafa" } })
+        );
+        assert_eq!(tree["children"][1]["text"], "Recipes · Kitchen");
+        assert_eq!(tree["children"][2]["text"], "no logo");
+        let arrow = opengraph_tree("export default (m) => <div>{m.title}</div>;", &meta, &style).unwrap();
+        assert_eq!(arrow["children"][0]["text"], "Kitchen");
+        let png = card(&meta, &style, "sp", |p| {
+            (p == "sp/app/opengraph-image.tsx").then(|| source.to_string())
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(size(&png), (WIDTH, HEIGHT));
+    }
+
+    #[test]
+    fn opengraph_image_tsx_refuses_what_it_cannot_draw_at_build_time() {
+        let (meta, style) = kitchen();
+        for (source, says) in [
+            ("export const x = 1;", "needs `export default function"),
+            ("export default function I() { return <Logo /> }", "HTML elements only"),
+            (
+                "export default function I() { return <video /> }",
+                "can't draw `<video>`",
+            ),
+            (
+                "export default function I(m) { return <div>{fetch(m.title)}</div> }",
+                "drawn at build time",
+            ),
+            (
+                "export default function I(m) { return <div>{m.author}</div> }",
+                "meta has `title`",
+            ),
+            (
+                "export default function I(m, s) { return <div style={{ color: s.colors.brand }} /> }",
+                "style.colors has no `brand`",
+            ),
+            (
+                "export default function I() { return <div onClick={1} /> }",
+                "`onClick` isn't an attribute",
+            ),
+            (
+                "export default function I() { return <div style={x} /> }",
+                "must be an object literal",
+            ),
+            (
+                "export default function I() { return <div {...p} /> }",
+                "can't spread attributes",
+            ),
+            ("export default function I() { return <img /> }", "needs a `src`"),
+            ("export default function I() { return <div>", "doesn't parse"),
+        ] {
+            let error = opengraph_tree(source, &meta, &style).unwrap_err();
+            assert!(error.contains(says), "{source}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_card_is_drawn_only_when_the_site_has_a_title_and_no_image() {
+        let (meta, style) = kitchen();
+        assert!(card(&meta, &style, "sp", |_| None).unwrap().is_some());
+        let untitled = Meta {
+            title: None,
+            ..meta.clone()
+        };
+        assert!(card(&untitled, &style, "sp", |_| None).unwrap().is_none());
+        let imaged = Meta {
+            og_image: Some(Image::Public("/og.png".into())),
+            ..meta
+        };
+        assert!(card(&imaged, &style, "sp", |_| None).unwrap().is_none());
     }
 
     #[test]

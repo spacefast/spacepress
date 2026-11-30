@@ -21,11 +21,12 @@ final class SiteMeta {
 		if ( array() === self::$meta ) {
 			return;
 		}
+		// The owner's Site Title and Tagline win; the config fills them while they are empty.
 		if ( is_string( self::$meta['title'] ?? null ) ) {
-			add_filter( 'pre_option_blogname', static fn ( $value ) => false === $value || '' === $value ? self::$meta['title'] : $value );
+			add_filter( 'option_blogname', static fn ( $value ) => '' === $value || false === $value ? self::$meta['title'] : $value );
 		}
 		if ( is_string( self::$meta['description'] ?? null ) ) {
-			add_filter( 'pre_option_blogdescription', static fn ( $value ) => false === $value || '' === $value ? self::$meta['description'] : $value );
+			add_filter( 'option_blogdescription', static fn ( $value ) => '' === $value || false === $value ? self::$meta['description'] : $value );
 		}
 		if ( null !== self::url( 'favicon' ) ) {
 			foreach ( array( 'wp_head', 'login_head', 'admin_head' ) as $hook ) {
@@ -42,8 +43,9 @@ final class SiteMeta {
 	public static function defaults(): array {
 		$out = array();
 		// The site title is a default title (`{ default }`): a layout's `title.template` doesn't wrap it.
+		// It is the Site Title WordPress holds, so an owner's rename in Settings reaches page heads.
 		if ( is_string( self::$meta['title'] ?? null ) && '' !== self::$meta['title'] ) {
-			$out['title'] = array( 'default' => self::$meta['title'] );
+			$out['title'] = array( 'default' => get_bloginfo( 'name' ) );
 		}
 		if ( is_string( self::$meta['description'] ?? null ) && '' !== self::$meta['description'] ) {
 			$out['description'] = self::$meta['description'];

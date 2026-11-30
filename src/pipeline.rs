@@ -758,15 +758,33 @@ fn read_lock(program: &loader::Program) -> Result<Vec<crate::wordpress::abilitie
 fn resolve_meta(program: &loader::Program, root: &Path, ext: &mut extract::Extracted) -> Result<(), Diag> {
     let (config, span) = ext.meta.take().unwrap_or((crate::meta::Config::default(), Span::NONE));
     let dir = program.layout.rel("");
-    let read = |rel: &str| -> Option<Vec<u8>> {
+    let read = &|rel: &str| -> Option<Vec<u8>> {
         let path = root.join(rel);
         (program.fs.is_file(&path) && !program.fs.is_symlink(&path))
             .then(|| program.fs.read(&path).ok())
             .flatten()
     };
-    let meta = config
+    #[cfg_attr(not(feature = "og"), allow(unused_mut))]
+    let mut meta = config
         .resolve(&dir, read)
         .map_err(|e| Diag::new(span, e).phase(diag::Code::Schema))?;
+    // The site's card: its `opengraph-image.tsx`, else one drawn from `meta.title` when it has no image.
+    #[cfg(feature = "og")]
+    {
+        let style = ext
+            .schema
+            .style
+            .clone()
+            .unwrap_or_else(|| crate::style::Config::default().resolve());
+        let source = |rel: &str| read(rel).and_then(|bytes| String::from_utf8(bytes).ok());
+        if let Some(png) =
+            crate::og::card(&meta, &style, &dir, source).map_err(|e| Diag::new(span, e).phase(diag::Code::Schema))?
+        {
+            use sha2::Digest;
+            let file = format!("meta-og-{}.png", crate::hex(&sha2::Sha256::digest(&png)[..6]));
+            meta.og_image = Some(crate::meta::Image::Asset { file, bytes: png });
+        }
+    }
     if meta.is_empty() {
         return Ok(());
     }

@@ -389,7 +389,11 @@ pub fn host_css(style: &Resolved, light: &Colors) -> String {
         }
         if rest {
             out.push_str(&format!("{indent}  --radius: {};\n", style.radius));
-            for (name, value) in [("sans", &style.sans), ("heading", &style.heading), ("mono", &style.mono)] {
+            for (name, value) in [
+                ("sans", &style.sans),
+                ("heading", &style.heading),
+                ("mono", &style.mono),
+            ] {
                 out.push_str(&format!("{indent}  --font-{name}: {value};\n"));
             }
             for (name, value) in &style.extra {

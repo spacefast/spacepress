@@ -131,8 +131,14 @@ fn build_files(
             at(crate::theme::PRESET_SHIPPED),
             (serde_json::to_string_pretty(&layer).expect("JSON") + "\n").into_bytes(),
         ));
-        files.push((at(crate::theme::RUNTIME_SHIPPED), crate::theme::runtime_css(style, &light).into_bytes()));
-        files.push((at(crate::theme::HOST_SHIPPED), crate::theme::host_css(style, &light).into_bytes()));
+        files.push((
+            at(crate::theme::RUNTIME_SHIPPED),
+            crate::theme::runtime_css(style, &light).into_bytes(),
+        ));
+        files.push((
+            at(crate::theme::HOST_SHIPPED),
+            crate::theme::host_css(style, &light).into_bytes(),
+        ));
     }
     // Each `page.md`'s Markdown, which the site stores as a WordPress Page on its first request.
     if let Some(bodies) = crate::content_page::bodies_php(schema) {

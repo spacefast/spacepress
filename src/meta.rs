@@ -89,7 +89,11 @@ impl Resolved {
                 out.insert(key.into(), Value::String(value.clone()));
             }
         }
-        for (key, image) in [("logo", &self.logo), ("favicon", &self.favicon), ("ogImage", &self.og_image)] {
+        for (key, image) in [
+            ("logo", &self.logo),
+            ("favicon", &self.favicon),
+            ("ogImage", &self.og_image),
+        ] {
             if let Some(image) = image {
                 out.insert(key.into(), image.json());
             }
@@ -114,9 +118,7 @@ fn text(value: &Value, what: &str, max: usize) -> Result<Option<String>, String>
         Value::Null => Ok(None),
         Value::String(s) if s.trim().is_empty() => Err(format!("meta.{what} is empty; leave it out instead")),
         Value::String(s) if s.chars().count() > max => Err(format!("meta.{what} is longer than {max} characters")),
-        Value::String(s) if s.chars().any(char::is_control) => {
-            Err(format!("meta.{what} holds a control character"))
-        }
+        Value::String(s) if s.chars().any(char::is_control) => Err(format!("meta.{what} holds a control character")),
         Value::String(s) => Ok(Some(s.trim().to_string())),
         other => Err(format!("meta.{what} must be a string, not {other}")),
     }
@@ -188,14 +190,19 @@ fn image(spec: &str, role: &str, read: &impl Fn(&str) -> Option<Vec<u8>>) -> Res
         other => other,
     };
     if let Some(rest) = spec.strip_prefix("https://") {
-        if rest.is_empty() || rest.starts_with('/') || spec.chars().any(|c| c.is_whitespace() || matches!(c, '"' | '<' | '>')) {
+        if rest.is_empty()
+            || rest.starts_with('/')
+            || spec.chars().any(|c| c.is_whitespace() || matches!(c, '"' | '<' | '>'))
+        {
             return Err(format!("meta.{key} `{spec}` isn't a URL"));
         }
         return Ok(Image::Url(spec.to_string()));
     }
     if let Some((scheme, _)) = spec.split_once(':')
         && !scheme.is_empty()
-        && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+        && scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
     {
         return Err(format!(
             "meta.{key} uses `{scheme}:`; give an https:// URL or a file in the project"
@@ -207,7 +214,10 @@ fn image(spec: &str, role: &str, read: &impl Fn(&str) -> Option<Vec<u8>>) -> Res
             if role == "og" { "og.png" } else { "favicon.svg" }
         ));
     };
-    let ext = rel.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    let ext = rel
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
     if !IMAGE_EXTENSIONS.contains(&ext.as_str()) {
         return Err(format!(
             "meta.{key} `{spec}` isn't an image; use {}",
@@ -224,7 +234,10 @@ fn image(spec: &str, role: &str, read: &impl Fn(&str) -> Option<Vec<u8>>) -> Res
     }
     use sha2::Digest;
     let hash = crate::hex(&sha2::Sha256::digest(&bytes)[..6]);
-    Ok(Image::Asset { file: format!("meta-{role}-{hash}.{ext}"), bytes })
+    Ok(Image::Asset {
+        file: format!("meta-{role}-{hash}.{ext}"),
+        bytes,
+    })
 }
 
 #[cfg(test)]
@@ -243,57 +256,99 @@ mod tests {
 
     #[test]
     fn explicit_images_resolve_by_where_they_live() {
-        let read = files(&[("logo.svg", b"<svg/>"), ("public/favicon.ico", b"ico"), ("assets/og.png", b"png")]);
+        let read = files(&[
+            ("logo.svg", b"<svg/>"),
+            ("public/favicon.svg", b"svg"),
+            ("assets/og.png", b"png"),
+        ]);
         let meta = config(json!({
             "title": "  Kitchen  ",
             "description": "Recipes",
             "logo": "./logo.svg",
-            "favicon": "./public/favicon.ico",
+            "favicon": "./public/favicon.svg",
             "ogImage": "assets/og.png"
         }))
         .resolve("sp", read)
         .unwrap();
         assert_eq!(meta.title.as_deref(), Some("Kitchen"));
-        assert_eq!(meta.favicon, Some(Image::Public("/favicon.ico".into())));
-        let Some(Image::Asset { file, bytes }) = &meta.logo else { panic!("{meta:?}") };
+        assert_eq!(meta.favicon, Some(Image::Public("/favicon.svg".into())));
+        let Some(Image::Asset { file, bytes }) = &meta.logo else {
+            panic!("{meta:?}")
+        };
         assert!(file.starts_with("meta-logo-") && file.ends_with(".svg"), "{file}");
         assert_eq!(bytes, b"<svg/>");
-        let Some(Image::Asset { file: og, .. }) = &meta.og_image else { panic!() };
+        let Some(Image::Asset { file: og, .. }) = &meta.og_image else {
+            panic!()
+        };
         assert!(og.starts_with("meta-og-") && og.ends_with(".png"));
         assert_eq!(meta.assets().count(), 2, "public files aren't copied");
         let json = meta.json();
-        assert_eq!(json["favicon"], json!({ "kind": "public", "url": "/favicon.ico" }));
+        assert_eq!(json["favicon"], json!({ "kind": "public", "url": "/favicon.svg" }));
         assert_eq!(json["logo"]["kind"], "asset");
         assert_eq!(json["logo"]["url"], format!("sp/app/assets/{file}"));
         assert_eq!(json["logo"]["asset"], file.as_str());
-        let url = config(json!({ "logo": "https://cdn.example.com/logo.svg" })).resolve("sp", files(&[])).unwrap();
-        assert_eq!(url.json()["logo"], json!({ "kind": "url", "url": "https://cdn.example.com/logo.svg" }));
+        let url = config(json!({ "logo": "https://cdn.example.com/logo.svg" }))
+            .resolve("sp", files(&[]))
+            .unwrap();
+        assert_eq!(
+            url.json()["logo"],
+            json!({ "kind": "url", "url": "https://cdn.example.com/logo.svg" })
+        );
+    }
+
+    #[test]
+    fn a_public_file_the_site_root_does_not_serve_is_copied() {
+        // WordPress answers /favicon.ico itself, so public/favicon.ico isn't linked at the root.
+        let meta = config(json!({ "favicon": "public/favicon.ico" }))
+            .resolve("sp", files(&[("public/favicon.ico", b"i")]))
+            .unwrap();
+        assert!(
+            matches!(&meta.favicon, Some(Image::Asset { file, .. }) if file.starts_with("meta-favicon-") && file.ends_with(".ico"))
+        );
     }
 
     #[test]
     fn the_same_bytes_get_the_same_asset_name() {
-        let a = config(json!({ "logo": "a.png" })).resolve("sp", files(&[("a.png", b"x")])).unwrap();
-        let b = config(json!({ "logo": "b/c.png" })).resolve("sp", files(&[("b/c.png", b"x")])).unwrap();
-        let c = config(json!({ "logo": "a.png" })).resolve("sp", files(&[("a.png", b"y")])).unwrap();
+        let a = config(json!({ "logo": "a.png" }))
+            .resolve("sp", files(&[("a.png", b"x")]))
+            .unwrap();
+        let b = config(json!({ "logo": "b/c.png" }))
+            .resolve("sp", files(&[("b/c.png", b"x")]))
+            .unwrap();
+        let c = config(json!({ "logo": "a.png" }))
+            .resolve("sp", files(&[("a.png", b"y")]))
+            .unwrap();
         assert_eq!(a.json()["logo"], b.json()["logo"]);
         assert_ne!(a.json()["logo"], c.json()["logo"]);
     }
 
     #[test]
     fn favicons_and_og_images_are_found_in_order() {
-        let read = files(&[("public/favicon.svg", b"s"), ("sp/app/icon.png", b"p"), ("public/og.png", b"o")]);
+        let read = files(&[
+            ("public/favicon.svg", b"s"),
+            ("sp/app/icon.png", b"p"),
+            ("public/og.png", b"o"),
+        ]);
         let meta = Config::default().resolve("sp", read).unwrap();
         assert_eq!(meta.favicon, Some(Image::Public("/favicon.svg".into())));
         assert_eq!(meta.og_image, Some(Image::Public("/og.png".into())));
         let root = Config::default()
-            .resolve("site", files(&[("site/app/icon.svg", b"s"), ("opengraph-image.png", b"o")]))
+            .resolve(
+                "site",
+                files(&[("site/app/icon.svg", b"s"), ("opengraph-image.png", b"o")]),
+            )
             .unwrap();
-        assert!(matches!(&root.favicon, Some(Image::Asset { file, .. }) if file.starts_with("meta-favicon-") && file.ends_with(".svg")));
+        assert!(
+            matches!(&root.favicon, Some(Image::Asset { file, .. }) if file.starts_with("meta-favicon-") && file.ends_with(".svg"))
+        );
         assert!(matches!(&root.og_image, Some(Image::Asset { .. })));
         let first = Config::default()
             .resolve("sp", files(&[("favicon.ico", b"i"), ("public/favicon.ico", b"p")]))
             .unwrap();
-        assert!(matches!(&first.favicon, Some(Image::Asset { file, .. }) if file.ends_with(".ico")), "the root file wins");
+        assert!(
+            matches!(&first.favicon, Some(Image::Asset { file, .. }) if file.ends_with(".ico")),
+            "the root file wins"
+        );
         assert!(Config::default().resolve("sp", files(&[])).unwrap().is_empty());
     }
 
@@ -317,7 +372,9 @@ mod tests {
             (json!({ "logo": "notes.txt" }), "isn't an image"),
             (json!({ "favicon": "missing.ico" }), "doesn't exist"),
         ] {
-            let error = Config::from_json(&value).and_then(|c| c.resolve("sp", &read)).unwrap_err();
+            let error = Config::from_json(&value)
+                .and_then(|c| c.resolve("sp", &read))
+                .unwrap_err();
             assert!(error.contains(says), "{value}: {error}");
         }
         assert!(Config::from_json(&json!({ "title": "x".repeat(201) })).is_err());

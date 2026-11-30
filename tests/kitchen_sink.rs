@@ -104,16 +104,46 @@ const NOT_USED: &[(&str, &str)] = &[
     ("page export PATCH", "GET and POST exercise the handler compiler"),
     ("page export DELETE", "GET and POST exercise the handler compiler"),
     // A site spreads one starter; src/style.rs tests every starter's contrast and that each composes.
-    ("spacepress/styles::amber", "a starter is an alternative to the editorial one the example spreads"),
-    ("spacepress/styles::defaultStyle", "a starter is an alternative to the editorial one the example spreads"),
-    ("spacepress/styles::docs", "a starter is an alternative to the editorial one the example spreads"),
-    ("spacepress/styles::emerald", "a starter is an alternative to the editorial one the example spreads"),
-    ("spacepress/styles::indigo", "a starter is an alternative to the editorial one the example spreads"),
-    ("spacepress/styles::rose", "a starter is an alternative to the editorial one the example spreads"),
-    ("spacepress/styles::slate", "a starter is an alternative to the editorial one the example spreads"),
-    ("spacepress/styles::stone", "a starter is an alternative to the editorial one the example spreads"),
-    ("spacepress/styles::studio", "a starter is an alternative to the editorial one the example spreads"),
-    ("spacepress/styles::zinc", "a starter is an alternative to the editorial one the example spreads"),
+    (
+        "spacepress/styles::amber",
+        "a starter is an alternative to the editorial one the example spreads",
+    ),
+    (
+        "spacepress/styles::defaultStyle",
+        "a starter is an alternative to the editorial one the example spreads",
+    ),
+    (
+        "spacepress/styles::docs",
+        "a starter is an alternative to the editorial one the example spreads",
+    ),
+    (
+        "spacepress/styles::emerald",
+        "a starter is an alternative to the editorial one the example spreads",
+    ),
+    (
+        "spacepress/styles::indigo",
+        "a starter is an alternative to the editorial one the example spreads",
+    ),
+    (
+        "spacepress/styles::rose",
+        "a starter is an alternative to the editorial one the example spreads",
+    ),
+    (
+        "spacepress/styles::slate",
+        "a starter is an alternative to the editorial one the example spreads",
+    ),
+    (
+        "spacepress/styles::stone",
+        "a starter is an alternative to the editorial one the example spreads",
+    ),
+    (
+        "spacepress/styles::studio",
+        "a starter is an alternative to the editorial one the example spreads",
+    ),
+    (
+        "spacepress/styles::zinc",
+        "a starter is an alternative to the editorial one the example spreads",
+    ),
 ];
 
 fn files(dir: &Path) -> Vec<PathBuf> {

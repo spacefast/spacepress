@@ -11,6 +11,27 @@ $site       = wpSite(
 		'schema' => array(
 			'name'        => 'theme-styles',
 			'collections' => array(),
+			// `defineConfig({ meta, style })` as the build writes them into schema.php.
+			'meta'        => array(
+				'title'       => 'Kitchen',
+				'description' => 'Recipes and more',
+				'favicon'     => array(
+					'kind' => 'url',
+					'url'  => 'https://cdn.example.test/icon.svg',
+				),
+				'ogImage'     => array(
+					'kind'  => 'asset',
+					'url'   => 'sp/app/assets/meta-og-0123456789ab.png',
+					'asset' => 'meta-og-0123456789ab.png',
+				),
+			),
+			'loginFonts'  => array(
+				'stylesheets' => array( 'https://fonts-api.wp.com/css2?family=Inter:wght@400;600;700&display=swap', 'https://evil.example.test/font.css' ),
+				'families'    => array(
+					'sans'    => "'Inter', system-ui, -apple-system, sans-serif",
+					'heading' => 'Georgia, serif;}body{display:none',
+				),
+			),
 		),
 	)
 );
@@ -172,7 +193,7 @@ foreach ( array( '--sp--color--background:Canvas;', '--sp--color--foreground:Can
 }
 check( 'theme values cannot close the style or inject declarations', ! str_contains( $empty, '<' ) && ! str_contains( $empty, 'injected' ), $empty );
 
-// `defineConfig({ theme })`: the build's generated layer is merged into the theme origin in place of
+// `defineConfig({ style })`: the build's generated layer is merged into the theme origin in place of
 // sp/app/theme.json, and its token sheet is inlined wherever block assets load (the site and the
 // editor canvas).
 $plugin = \SpacePress\Wp\Runtime::plugin();
@@ -221,6 +242,44 @@ check( 'the token sheet loads with block assets', wp_style_is( 'spacepress-theme
 eq( 'the token sheet is the build\'s file', implode( '', wp_styles()->get_data( 'spacepress-theme-tokens', 'after' ) ), ':root{--primary:var(--wp--preset--color--primary);--radius:0.75rem;}' );
 unlink( $plugin->dir . '/' . \SpacePress\Wp\ThemeStyles::LAYER );
 unlink( $plugin->dir . '/' . \SpacePress\Wp\ThemeStyles::TOKENS );
+
+// `defineConfig({ meta })`: page heads start from the site's title, description and card, and a
+// page's own metadata overrides them; a layout's title template doesn't wrap the site title.
+update_option( 'blogname', '' );
+$head = \SpacePress\Wp\AppRouter::head( array() );
+eq( 'the site title is the default title', $head['title'], 'Kitchen' );
+eq( 'the site description is the default description', $head['description'] ?? null, 'Recipes and more' );
+check( 'the site card is the default Open Graph image', str_ends_with( (string) ( $head['openGraph']['image'] ?? '' ), '/sp/app/assets/meta-og-0123456789ab.png' ), (string) wp_json_encode( $head ) );
+$head = \SpacePress\Wp\AppRouter::head(
+	array(
+		array( 'title' => array( 'template' => '%s · Kitchen' ) ),
+		array(
+			'title'       => 'Soup',
+			'description' => 'Hot',
+			'openGraph'   => array( 'image' => '/soup.png' ),
+		),
+	)
+);
+eq( 'a page title wins, inside the layout template', $head['title'], 'Soup · Kitchen' );
+eq( 'a page description wins', $head['description'], 'Hot' );
+eq( 'a page card wins', $head['openGraph']['image'], '/soup.png' );
+eq( 'a template does not wrap the site title', \SpacePress\Wp\AppRouter::head( array( array( 'title' => array( 'template' => '%s · X' ) ) ) )['title'], 'Kitchen' );
+update_option( 'blogname', '' );
+eq( 'an empty site name reads as the meta title', get_bloginfo( 'name' ), 'Kitchen' );
+update_option( 'blogname', 'Owner Name' );
+eq( 'the owner\'s site name wins', get_bloginfo( 'name' ), 'Owner Name' );
+eq( 'and reaches page heads', \SpacePress\Wp\AppRouter::head( array() )['title'], 'Owner Name' );
+update_option( 'blogname', '' );
+ob_start();
+\SpacePress\Wp\SiteMeta::favicon();
+eq( 'the favicon link', ob_get_clean(), "<link rel=\"icon\" href=\"https://cdn.example.test/icon.svg\">\n" );
+
+// `style`'s sign-in fonts: only WordPress.com's font CDN, and only single CSS values.
+\SpacePress\Wp\ThemeStyles::login( \SpacePress\Wp\Runtime::plugin()->schema->loginFonts() );
+check( 'the CDN font loads', wp_style_is( 'spacepress-login-font-0', 'enqueued' ) );
+check( 'another host does not', ! wp_style_is( 'spacepress-login-font-1', 'registered' ) );
+$login = implode( '', wp_styles()->get_data( 'spacepress-login', 'after' ) );
+eq( 'the form takes the sans stack, and an unsafe stack is dropped', $login, "body.login{font-family:'Inter', system-ui, -apple-system, sans-serif;}" );
 
 $site->destroy();
 finish( 'theme_styles' );

@@ -4940,7 +4940,11 @@ fn styles_export(name: &str, span: Span) -> R<Value> {
             format!("\"spacepress/styles\" has no export named `{name}`"),
             format!(
                 "import one of {}, or `defineStyle`",
-                crate::style::starters().iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", ")
+                crate::style::starters()
+                    .iter()
+                    .map(|(n, _)| *n)
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ),
         ),
     }

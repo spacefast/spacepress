@@ -11,7 +11,8 @@
 //   folder and never edit it.
 // - A deploy checks every change against the live rows before it runs any of them. Removing a table
 //   or field that holds rows is refused until the deploy names the row count (`--drop=tasks=12`).
-//   Rename with `was: "old_name"` on the table or `.was("old")` on a field and the rows stay.
+// - To rename a table export, keep its existing table name with `storageName`. For a field, keep
+//   its SQL column with `.column("old_column")` and accept old REST input with `.alias("oldField")`.
 import { f, table } from "spacepress";
 
 export const projects = table({

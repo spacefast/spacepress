@@ -34,7 +34,9 @@ already has, before it runs any of them:
 - A field that becomes required while rows lack it is refused, with the count.
 - Removing a table or a field that holds rows is refused until the deploy names the count:
   `wp spacepress migrate --drop=tasks=12`.
-- A rename keeps its rows: `was: "old_name"` on the table, `.was("old")` on the field.
+- When you rename a table export, set `storageName` to its existing table name.
+- When you rename a field, keep its SQL column with `.column("old_column")`. Add
+  `.alias("oldField")` if existing REST clients still send the old field name.
 
 A refusal changes nothing. `spacepress dev` is stricter with your local data: it refuses a save that
 removes a field or changes its type, whether or not the table has rows. To apply one, stop dev and

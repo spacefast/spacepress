@@ -43,11 +43,11 @@
     }
   },
   {
-    "id": "safe-rename-was",
-    "prompt": "Rename a column from title to headline using .was() for a non-destructive SQL migration.",
+    "id": "safe-rename-column",
+    "prompt": "Rename the title field to headline while keeping its SQL column and accepting title in REST input.",
     "expectOk": true,
     "files": {
-      "spacepress.config.ts": "import { table, text, defineConfig } from \"spacepress\";\nexport const issues = table({ headline: text().min(1).max(160).was(\"title\") });\nexport default defineConfig({ name: \"eval-was\" });\n"
+      "spacepress.config.ts": "import { table, f, defineConfig } from \"spacepress\";\nexport const issues = table({ headline: f.text().min(1).max(160).column(\"title\").alias(\"title\") });\nexport default defineConfig({ name: \"eval-rename\" });\n"
     }
   },
   {

@@ -33,6 +33,8 @@ pub const COMMERCE_MODULE: &str = "spacepress/commerce";
 pub const ADMIN_MODULE: &str = "spacepress/admin";
 /// Opt-in CLI-only destructive migration escape hatch (ADR 2026-11-21 §3).
 pub const DANGER_MODULE: &str = "spacepress/danger";
+/// Style starters for `defineConfig({ style })`: plain objects (`studio`, `editorial`, …) and `defineStyle`.
+pub const STYLES_MODULE: &str = "spacepress/styles";
 /// WordPress core from TypeScript: `wp.action`, `wp.filter`, `abilities`, and core functions.
 pub const WORDPRESS_MODULE: &str = "spacepress/server/wp";
 /// Standard package.json subpath import for `<dir>/_generated/api`.
@@ -138,6 +140,7 @@ pub fn builtin_module(spec: &str) -> bool {
         || spec == COMMERCE_MODULE
         || spec == ADMIN_MODULE
         || spec == DANGER_MODULE
+        || spec == STYLES_MODULE
         || crate::builtins::module(spec).is_some()
 }
 
@@ -220,6 +223,138 @@ impl Fs for Generated {
     }
 }
 
+/// A file system with files laid over another one: each path in `files` reads as its source, whatever
+/// the inner file system holds there, and the directories above it exist. A host passes the files it
+/// adapts (an `app` extracted from another config, a generated module) and builds the project in place,
+/// without copying it to a temporary directory. Paths are absolute, as every [`Fs`] path is.
+pub struct Overlay {
+    inner: Rc<dyn Fs>,
+    files: std::collections::BTreeMap<PathBuf, String>,
+}
+
+impl Overlay {
+    /// `files` by path relative to `root` (`sp/app/page.tsx`) or absolute. Each is found by its path
+    /// as given and by its path through the real `root`, so a symlinked checkout reads it either way.
+    pub fn new(inner: Rc<dyn Fs>, root: &Path, files: impl IntoIterator<Item = (String, String)>) -> Self {
+        let root = normalize_path(root);
+        let real_root = inner.canonicalize(&root).ok().filter(|real| *real != root);
+        let mut out = std::collections::BTreeMap::new();
+        for (path, source) in files {
+            let path = Path::new(&path);
+            let path = normalize_path(&if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                root.join(path)
+            });
+            if let Some(real_root) = &real_root
+                && let Ok(rest) = path.strip_prefix(&root)
+            {
+                out.insert(real_root.join(rest), source.clone());
+            }
+            out.insert(path, source);
+        }
+        Overlay { inner, files: out }
+    }
+
+    fn overlaid(&self, path: &Path) -> Option<&String> {
+        self.files.get(&normalize_path(path))
+    }
+
+    fn holds_dir(&self, path: &Path) -> bool {
+        let path = normalize_path(path);
+        self.files.keys().any(|file| file != &path && file.starts_with(&path))
+    }
+}
+
+impl Fs for Overlay {
+    fn read_dir(&self, path: &Path) -> std::io::Result<Vec<PathBuf>> {
+        let dir = normalize_path(path);
+        let mut entries: std::collections::BTreeSet<PathBuf> = match self.inner.read_dir(path) {
+            Ok(entries) => entries.into_iter().collect(),
+            Err(_) if self.holds_dir(&dir) => Default::default(),
+            Err(e) => return Err(e),
+        };
+        for file in self.files.keys() {
+            if let Ok(rest) = file.strip_prefix(&dir)
+                && let Some(first) = rest.components().next()
+            {
+                entries.insert(dir.join(first));
+            }
+        }
+        Ok(entries.into_iter().collect())
+    }
+    fn is_symlink(&self, path: &Path) -> bool {
+        self.overlaid(path).is_none() && self.inner.is_symlink(path)
+    }
+    fn allow_packages(&self) -> bool {
+        self.inner.allow_packages()
+    }
+    fn captured(&self) -> bool {
+        self.inner.captured()
+    }
+    fn read_to_string(&self, path: &Path) -> std::io::Result<String> {
+        match self.overlaid(path) {
+            Some(source) => Ok(source.clone()),
+            None => self.inner.read_to_string(path),
+        }
+    }
+    fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
+        match self.overlaid(path) {
+            Some(source) => Ok(source.as_bytes().to_vec()),
+            None => self.inner.read(path),
+        }
+    }
+    fn is_file(&self, path: &Path) -> bool {
+        self.overlaid(path).is_some() || self.inner.is_file(path)
+    }
+    fn is_dir(&self, path: &Path) -> bool {
+        self.overlaid(path).is_none() && (self.holds_dir(path) || self.inner.is_dir(path))
+    }
+    fn exists(&self, path: &Path) -> bool {
+        self.overlaid(path).is_some() || self.holds_dir(path) || self.inner.exists(path)
+    }
+    /// An overlaid file or folder resolves through its nearest ancestor on the inner file system, as
+    /// that system resolves it (a symlinked checkout, macOS's `/var` → `/private/var`), so overlaid and
+    /// on-disk modules agree on the project root.
+    fn canonicalize(&self, path: &Path) -> std::io::Result<PathBuf> {
+        if self.overlaid(path).is_none() {
+            match self.inner.canonicalize(path) {
+                result @ Ok(_) => return result,
+                Err(e) if !self.holds_dir(path) => return Err(e),
+                Err(_) => {}
+            }
+        }
+        let path = normalize_path(path);
+        let mut base = path.as_path();
+        let mut rest = Vec::new();
+        while let Some(parent) = base.parent() {
+            rest.push(base.file_name().unwrap_or_default().to_owned());
+            base = parent;
+            // The nearest real folder above it, though overlaid files sit inside it too.
+            if self.overlaid(base).is_none()
+                && let Ok(real) = self.inner.canonicalize(base)
+            {
+                return Ok(rest.iter().rev().fold(real, |out, part| out.join(part)));
+            }
+        }
+        Ok(path)
+    }
+}
+
+/// Loads the project at `entry` with `overrides` laid over the disk ([`Overlay`]): each one's source
+/// replaces or adds the file at its path, relative to the entry's directory.
+pub fn load_with_overrides(
+    entry: &Path,
+    overrides: impl IntoIterator<Item = (String, String)>,
+) -> std::result::Result<Program, Vec<Diag>> {
+    // An absolute entry, as `Disk::canonicalize` gives on-disk paths, so overlaid and on-disk
+    // modules compare as paths.
+    let entry =
+        std::path::absolute(entry).map_err(|e| vec![Diag::new(Span::NONE, format!("{}: {e}", entry.display()))])?;
+    let root = entry.parent().unwrap_or(Path::new("/"));
+    load_from(Rc::new(Overlay::new(Rc::new(Disk), root, overrides)), &entry)
+}
+
 /// The real file system.
 pub struct Disk;
 
@@ -261,6 +396,9 @@ pub struct Program {
     pub entry: usize,
     /// The source of these modules; later passes that look beside them (sync directories) ask it.
     pub fs: Rc<dyn Fs>,
+    /// [`Program::root`] as the boundary every file the build finds by walking the project, or reads
+    /// beside it, must resolve inside (imports are fenced on their own, see [`fence`]).
+    pub project: crate::project_root::ProjectRoot,
     /// `sp/wp-hooks/` handler files, in registration order (see [`wp_hook_files`]).
     pub wp_hooks: Vec<WpHookFile>,
     /// Every app module under `sp/` (see [`app_files`]), in path order. Each one's exported kinds,
@@ -343,18 +481,24 @@ struct StylesManifest {
 }
 
 fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, discover_styles: bool) -> std::result::Result<Program, Vec<Diag>> {
-    let entry = fs
-        .canonicalize(entry)
-        .map_err(|e| vec![Diag::new(Span::NONE, format!("{}: {e}", entry.display())).code(diag::Code::Import)])?;
-    let root = entry.parent().expect("entry has a directory").to_path_buf();
-    let layout = crate::layout::Layout::from_fs(&*fs, &entry).map_err(|diag| vec![diag])?;
+    let import_error = |e: std::io::Error| vec![Diag::new(Span::NONE, e.to_string()).code(diag::Code::Import)];
+    let parent = entry
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let project = crate::project_root::ProjectRoot::new(&*fs, parent).map_err(import_error)?;
+    let root = project.real().to_path_buf();
+    let entry = project.contain(&*fs, entry).map_err(import_error)?;
+    let scoped = project.scoped(&*fs);
+    let layout = crate::layout::Layout::from_fs(&scoped, &entry).map_err(|diag| vec![diag])?;
     let frontend_styles_rel = layout.frontend_styles();
     let manifest = root.join(&frontend_styles_rel);
     // A live project that names the package builds its plain stylesheets with it, and has no
     // manifest before its first build (a fresh clone). A stored capture took its manifest along.
-    let frontend = !fs.captured() && frontend_enabled(&*fs, &root).map_err(|diag| vec![diag])?;
+    let frontend = !fs.captured() && frontend_enabled(&scoped, &root).map_err(|diag| vec![diag])?;
     let frontend_styles = if !discover_styles && fs.is_file(&manifest) && (fs.captured() || frontend) {
-        fs.read_to_string(&manifest)
+        scoped
+            .read_to_string(&manifest)
             .and_then(|text| {
                 serde_json::from_str::<StylesManifest>(&text)
                     .map(|manifest| manifest.styles)
@@ -370,6 +514,7 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, discover_styles: bool) -> std:
         HashMap::new()
     };
     let mut program = Program {
+        project: project.clone(),
         root,
         layout,
         frontend_styles,
@@ -401,10 +546,12 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, discover_styles: bool) -> std:
         return Err(vec![Diag::new(Span::NONE, message).help(help).code(diag::Code::Import)]);
     }
     let sp_dir = program.layout.root_path(&program.root);
-    match app_files(&*fs, &sp_dir) {
+    match app_files(&scoped, &sp_dir) {
         Ok(files) => {
             for path in files {
-                match load_module(&*fs, &path, &mut program, &mut by_path, &mut diagnostics) {
+                match discovered(&scoped, &path)
+                    .and_then(|path| load_module(&*fs, &path, &mut program, &mut by_path, &mut diagnostics))
+                {
                     Ok(module) => program.app_modules.push(module),
                     Err(d) => diagnostics.push(d.phase(diag::Code::Import)),
                 }
@@ -413,7 +560,7 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, discover_styles: bool) -> std:
         Err(d) => diagnostics.push(d.phase(diag::Code::Import)),
     }
     // An Astro project's `src/content.config.ts`: its glob collections are kinds (crate::astro_content).
-    match crate::astro_content::module(&*fs, &program.root, &program.layout) {
+    match crate::astro_content::module(&scoped, &program.root, &program.layout) {
         Ok(Some((path, source))) => {
             let generated = Generated {
                 inner: fs.clone(),
@@ -477,10 +624,12 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, discover_styles: bool) -> std:
             .code(diag::Code::Import),
         );
     }
-    match component_files(&*fs, &sp_dir.join(COMPONENTS_DIR)) {
+    match component_files(&scoped, &sp_dir.join(COMPONENTS_DIR)) {
         Ok(files) => {
             for path in files {
-                match load_module(&*fs, &path, &mut program, &mut by_path, &mut diagnostics) {
+                match discovered(&scoped, &path)
+                    .and_then(|path| load_module(&*fs, &path, &mut program, &mut by_path, &mut diagnostics))
+                {
                     Ok(module) => {
                         let relative = path.strip_prefix(&sp_dir).unwrap_or(&path);
                         let relative = relative.to_string_lossy().replace('\\', "/");
@@ -492,10 +641,12 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, discover_styles: bool) -> std:
         }
         Err(d) => diagnostics.push(d.phase(diag::Code::Import)),
     }
-    match crate::app::discover(&*fs, &sp_dir) {
+    match crate::app::discover(&scoped, &sp_dir) {
         Ok(table) => {
             for (relative, path) in crate::app::route_paths(&sp_dir, &table) {
-                match load_module(&*fs, &path, &mut program, &mut by_path, &mut diagnostics) {
+                match discovered(&scoped, &path)
+                    .and_then(|path| load_module(&*fs, &path, &mut program, &mut by_path, &mut diagnostics))
+                {
                     Ok(module) => program.app_files.push((relative, module)),
                     Err(d) => diagnostics.push(d.phase(diag::Code::Import)),
                 }
@@ -504,7 +655,7 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, discover_styles: bool) -> std:
         }
         Err(d) => diagnostics.extend(d.into_iter().map(|d| d.phase(diag::Code::Import))),
     }
-    match component_files(&*fs, &program.root.join(EMAILS_DIR)) {
+    match component_files(&scoped, &program.root.join(EMAILS_DIR)) {
         Ok(files) => {
             for path in files {
                 let relative = path.strip_prefix(&program.root).unwrap_or(&path);
@@ -515,15 +666,12 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, discover_styles: bool) -> std:
                     continue;
                 }
                 let relative = relative.to_string_lossy().replace('\\', "/");
-                let module = fs
-                    .canonicalize(&path)
-                    .map_err(|e| Diag::new(Span::NONE, format!("{}: {e}", path.display())))
-                    .and_then(|path| {
-                        if !email_module(&program.root, &path) {
-                            return Err(Diag::new(Span::NONE, format!("{relative} must resolve inside emails/")));
-                        }
-                        load_module(&*fs, &path, &mut program, &mut by_path, &mut diagnostics)
-                    });
+                let module = discovered(&scoped, &path).and_then(|path| {
+                    if !email_module(&program.root, &path) {
+                        return Err(Diag::new(Span::NONE, format!("{relative} must resolve inside emails/")));
+                    }
+                    load_module(&*fs, &path, &mut program, &mut by_path, &mut diagnostics)
+                });
                 match module {
                     Ok(module) => program.emails.push((relative, module)),
                     Err(d) => diagnostics.push(d.phase(diag::Code::Import)),
@@ -760,6 +908,14 @@ pub fn wp_hook_files(fs: &dyn Fs, dir: &Path) -> Result<Vec<(String, usize, Path
         }
     }
     Ok(out)
+}
+
+/// A module the loader found by walking the project (not through an import) must resolve inside it:
+/// a symlinked folder or file that leads out of the project is refused by name.
+fn discovered(scoped: &dyn Fs, path: &Path) -> Result<PathBuf> {
+    scoped
+        .canonicalize(path)
+        .map_err(|e| Diag::new(Span::NONE, e.to_string()).code(diag::Code::Import))
 }
 
 fn load_module(
@@ -1621,6 +1777,7 @@ fn normalize_spacefast_modules(body: &mut [Stmt], commonjs: Option<&mut CommonJs
             "@spacefast/spacepress/admin" => ADMIN_MODULE,
             "@spacefast/spacepress/server/wp" => WORDPRESS_MODULE,
             "@spacefast/spacepress/danger" => DANGER_MODULE,
+            "@spacefast/spacepress/styles" => STYLES_MODULE,
             _ => continue,
         };
         *spec = canonical.to_owned();

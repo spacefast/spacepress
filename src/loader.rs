@@ -317,8 +317,12 @@ impl Fs for Overlay {
     /// that system resolves it (a symlinked checkout, macOS's `/var` → `/private/var`), so overlaid and
     /// on-disk modules agree on the project root.
     fn canonicalize(&self, path: &Path) -> std::io::Result<PathBuf> {
-        if self.overlaid(path).is_none() && !self.holds_dir(path) {
-            return self.inner.canonicalize(path);
+        if self.overlaid(path).is_none() {
+            match self.inner.canonicalize(path) {
+                result @ Ok(_) => return result,
+                Err(e) if !self.holds_dir(path) => return Err(e),
+                Err(_) => {}
+            }
         }
         let path = normalize_path(path);
         let mut base = path.as_path();

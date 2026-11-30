@@ -313,19 +313,25 @@ fn source_overrides_resolve_through_a_symlinked_checkout() {
     let dir = tempfile::tempdir().unwrap();
     let real = dir.path().join("real");
     std::fs::create_dir_all(real.join("sp")).unwrap();
+    // An import between on-disk modules and a meta image: both compare real paths with the root.
     std::fs::write(
-        real.join("sp/schema.ts"),
-        "import { collection, f } from \"spacepress\";\nexport const notes = collection({ title: f.text() });\n",
+        real.join("sp/lib.ts"),
+        "import { f } from \"spacepress\";\nexport const title = () => f.text();\n",
     )
     .unwrap();
+    std::fs::write(
+        real.join("sp/schema.ts"),
+        "import { collection } from \"spacepress\";\nimport { title } from \"./lib\";\nexport const notes = collection({ title: title() });\n",
+    )
+    .unwrap();
+    std::fs::write(real.join("logo.svg"), LOGO).unwrap();
     std::os::unix::fs::symlink(&real, dir.path().join("link")).unwrap();
     let root = dir.path().join("link");
     let program = spacepress::loader::load_with_overrides(
         &root.join("spacepress.config.ts"),
         [(
             "spacepress.config.ts".to_string(),
-            "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"linked\" });\n"
-                .to_string(),
+            "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"linked\", meta: { logo: \"./logo.svg\" } });\n".to_string(),
         )],
     )
     .unwrap_or_else(|d| panic!("{d:?}"));
@@ -335,6 +341,10 @@ fn source_overrides_resolve_through_a_symlinked_checkout() {
     assert!(
         built.schema.collections.values().any(|c| c.key == "notes"),
         "the on-disk module loaded"
+    );
+    assert!(
+        built.schema.meta.as_ref().is_some_and(|m| m.logo.is_some()),
+        "the logo was read"
     );
 }
 
@@ -356,4 +366,34 @@ fn a_meta_image_through_a_symlinked_folder_is_not_read() {
     assert!(!out.status.success());
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("meta.logo `./assets/x.png` doesn't exist"), "{stderr}");
+}
+
+/// A relative entry works like an absolute one: a found favicon is kept.
+#[test]
+fn source_overrides_take_a_relative_entry() {
+    let cwd = std::env::current_dir().unwrap();
+    let dir = tempfile::tempdir_in(&cwd).unwrap();
+    let root = dir.path().join("proj");
+    std::fs::create_dir_all(root.join("public")).unwrap();
+    std::fs::write(root.join("public/favicon.svg"), LOGO).unwrap();
+    let relative = root
+        .join("spacepress.config.ts")
+        .strip_prefix(&cwd)
+        .unwrap()
+        .to_path_buf();
+    assert!(relative.is_relative());
+    let program = spacepress::loader::load_with_overrides(
+        &relative,
+        [(
+            "spacepress.config.ts".to_string(),
+            "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"rel\", meta: { title: \"Rel\" } });\n".to_string(),
+        )],
+    )
+    .unwrap_or_else(|d| panic!("{d:?}"));
+    let built = spacepress::pipeline::build(&root, &program, || Ok(spacepress::pipeline::Previous::none()), |_| None)
+        .unwrap_or_else(|d| panic!("{}", d.message));
+    assert_eq!(
+        built.schema.meta.as_ref().unwrap().favicon,
+        Some(spacepress::meta::Image::Public("/favicon.svg".into()))
+    );
 }

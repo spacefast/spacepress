@@ -525,6 +525,7 @@ final class Blocks {
 			$spec  = $all[ $name ];
 			$attrs = '';
 			foreach ( self::props( $spec, (array) ( $block['attrs'] ?? array() ) ) as $key => $value ) {
+				$value  = self::complete( $value, $spec['attributes'][ $key ] ?? array() );
 				$attrs .= ' ' . $key . match ( true ) {
 					true === $value => '',
 					is_bool( $value ) => '={false}',
@@ -539,6 +540,66 @@ final class Blocks {
 		$flush();
 
 		return array() === $out ? '' : implode( "\n\n", $out ) . "\n";
+	}
+
+	/**
+	 * Parsed blocks with every component block's attributes completed ({@see complete()}), as
+	 * fromBlocks writes them; other blocks unchanged.
+	 *
+	 * @param list<array> $blocks parsed blocks
+	 * @return list<array>
+	 */
+	public static function completed( array $blocks ): array {
+		$all = self::all();
+		foreach ( $blocks as $i => $block ) {
+			$spec = $all[ $block['blockName'] ?? '' ] ?? null;
+			if ( null !== $spec && is_array( $block['attrs'] ?? null ) ) {
+				foreach ( $block['attrs'] as $key => $value ) {
+					$blocks[ $i ]['attrs'][ $key ] = self::complete( $value, $spec['attributes'][ $key ] ?? array() );
+				}
+			}
+			$blocks[ $i ]['innerBlocks'] = self::completed( $block['innerBlocks'] ?? array() );
+		}
+
+		return $blocks;
+	}
+
+	/**
+	 * A stored value with each required field of its objects present: a block saved before a field
+	 * became required (the sidebar used to remove a cleared field) is written back with that field's
+	 * empty value, as the editor now stores it, so the tag is one a Markdown file can hold.
+	 */
+	private static function complete( mixed $value, array $schema ): mixed {
+		if ( ! is_array( $value ) ) {
+			return $value;
+		}
+		if ( 'array' === ( $schema['type'] ?? null ) && array_is_list( $value ) ) {
+			return array_map( static fn ( mixed $item ): mixed => self::complete( $item, $schema['items'] ?? array() ), $value );
+		}
+		if ( 'object' !== ( $schema['type'] ?? null ) ) {
+			return $value;
+		}
+		foreach ( $value as $key => $member ) {
+			$value[ $key ] = self::complete( $member, $schema['properties'][ $key ] ?? array() );
+		}
+		foreach ( (array) ( $schema['required'] ?? array() ) as $key ) {
+			if ( is_string( $key ) && ! isset( $value[ $key ] ) ) {
+				$value[ $key ] = self::blank( $schema['properties'][ $key ] ?? array() );
+			}
+		}
+
+		return $value;
+	}
+
+	/** A schema's empty value, as client/inline.js `empty` makes it. */
+	private static function blank( array $schema ): mixed {
+		return match ( $schema['type'] ?? null ) {
+			'number' => 0,
+			'boolean' => false,
+			'array' => array(),
+			'object' => self::complete( array(), $schema ),
+			default => isset( $schema['enum'] ) ? (string) ( $schema['enum'][0] ?? '' ) : '',
+		};
 	}
 
 	/** Whether stored blocks hold a component block anywhere. */

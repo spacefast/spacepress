@@ -233,21 +233,27 @@ pub struct Overlay {
 }
 
 impl Overlay {
-    /// `files` by path relative to `root` (`sp/app/page.tsx`) or absolute.
+    /// `files` by path relative to `root` (`sp/app/page.tsx`) or absolute. Each is found by its path
+    /// as given and by its path through the real `root`, so a symlinked checkout reads it either way.
     pub fn new(inner: Rc<dyn Fs>, root: &Path, files: impl IntoIterator<Item = (String, String)>) -> Self {
-        let files = files
-            .into_iter()
-            .map(|(path, source)| {
-                let path = Path::new(&path);
-                let path = if path.is_absolute() {
-                    path.to_path_buf()
-                } else {
-                    root.join(path)
-                };
-                (normalize_path(&path), source)
-            })
-            .collect();
-        Overlay { inner, files }
+        let root = normalize_path(root);
+        let real_root = inner.canonicalize(&root).ok().filter(|real| *real != root);
+        let mut out = std::collections::BTreeMap::new();
+        for (path, source) in files {
+            let path = Path::new(&path);
+            let path = normalize_path(&if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                root.join(path)
+            });
+            if let Some(real_root) = &real_root
+                && let Ok(rest) = path.strip_prefix(&root)
+            {
+                out.insert(real_root.join(rest), source.clone());
+            }
+            out.insert(path, source);
+        }
+        Overlay { inner, files: out }
     }
 
     fn overlaid(&self, path: &Path) -> Option<&String> {
@@ -320,8 +326,8 @@ impl Fs for Overlay {
         while let Some(parent) = base.parent() {
             rest.push(base.file_name().unwrap_or_default().to_owned());
             base = parent;
+            // The nearest real folder above it, though overlaid files sit inside it too.
             if self.overlaid(base).is_none()
-                && !self.holds_dir(base)
                 && let Ok(real) = self.inner.canonicalize(base)
             {
                 return Ok(rest.iter().rev().fold(real, |out, part| out.join(part)));
@@ -337,8 +343,12 @@ pub fn load_with_overrides(
     entry: &Path,
     overrides: impl IntoIterator<Item = (String, String)>,
 ) -> std::result::Result<Program, Vec<Diag>> {
+    // An absolute entry, as `Disk::canonicalize` gives on-disk paths, so overlaid and on-disk
+    // modules compare as paths.
+    let entry =
+        std::path::absolute(entry).map_err(|e| vec![Diag::new(Span::NONE, format!("{}: {e}", entry.display()))])?;
     let root = entry.parent().unwrap_or(Path::new("/"));
-    load_from(Rc::new(Overlay::new(Rc::new(Disk), root, overrides)), entry)
+    load_from(Rc::new(Overlay::new(Rc::new(Disk), root, overrides)), &entry)
 }
 
 /// The real file system.

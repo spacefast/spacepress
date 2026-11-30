@@ -24,7 +24,7 @@ pub(super) fn build_site(project: &Path, frozen: bool) -> Result<Built, Diag> {
 }
 
 fn build_with(project: &Path, frozen: bool, site: bool) -> Result<Built, Diag> {
-    let (program, generated) = load(project).map_err(|diagnostics| first(diagnostics))?;
+    let (program, generated) = load(project).map_err(first)?;
     if site {
         crate::assets::require_frontend_styles(&program, |file| project.join("public").join(file).is_file())?;
     }

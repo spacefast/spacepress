@@ -5745,6 +5745,8 @@ fn docs_kind_serves_a_folder_tree_with_navigation() {
         serde_json::json!([2, true, { "label": "a } --> b" }, "<Badge label=\"a } --&gt; b\" />\n"]),
         "{seen}"
     );
+    // A block stored without a now-required field renders, and the registered schema has no `required`.
+    assert_eq!(seen["blocks legacy render"], serde_json::json!([true, false]), "{seen}");
     // `ICONS[name]` can't read a marked `name`: the preview renders the component unmarked.
     assert_eq!(
         seen["blocks key preview"],

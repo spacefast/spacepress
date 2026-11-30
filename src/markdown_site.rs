@@ -131,14 +131,21 @@ pub fn public_files(project: &Path) -> std::io::Result<Vec<(String, Vec<u8>)>> {
         .collect()
 }
 
-/// Whether `dir` holds a `.tsx` file at any depth, as the loader finds email templates.
+/// Whether `dir` holds a `.tsx` file at any depth, walked as the loader finds email templates: never
+/// through a symlink, so a link cycle can't loop and a file only a link reaches doesn't count.
 fn holds_tsx(fs: &dyn Fs, dir: &Path) -> bool {
+    if fs.is_symlink(dir) {
+        return false;
+    }
     let mut stack = vec![dir.to_path_buf()];
     while let Some(dir) = stack.pop() {
         if !fs.is_dir(&dir) {
             continue;
         }
         for path in fs.read_dir(&dir).unwrap_or_default() {
+            if fs.is_symlink(&path) {
+                continue;
+            }
             if fs.is_dir(&path) {
                 stack.push(path);
             } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("tsx")) {

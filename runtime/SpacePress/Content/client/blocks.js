@@ -159,19 +159,22 @@
 				target.focus();
 				// Only typing changes the prop: focusing and leaving it stores nothing, so a preview
 				// that shows the text differently from the stored value can never overwrite it.
+				// Once typed, every change is stored, typing back to the start included.
 				const start = target.textContent;
+				let typedOnce = false;
 				const end = () => {
 					target.removeEventListener('blur', end);
 					target.removeEventListener('input', typed);
 					target.removeEventListener('keydown', key);
 					target.removeAttribute('contenteditable');
-					if (target.textContent !== start) {
+					if (typedOnce || target.textContent !== start) {
 						update(path, target.textContent);
 					}
 					setEditing(null);
 				};
 				const typed = () => {
-					if (target.textContent !== start) {
+					if (typedOnce || target.textContent !== start) {
+						typedOnce = true;
 						update(path, target.textContent);
 					}
 				};

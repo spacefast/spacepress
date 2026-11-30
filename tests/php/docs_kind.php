@@ -493,6 +493,10 @@ $glyph = rest_do_request(
 );
 wp_set_current_user( 0 );
 $out['blocks key preview'] = array( $glyph->get_status(), (string) ( $glyph->get_data()['rendered'] ?? '' ) );
+// A block stored before an object field became required still renders (core validates the registered
+// attributes on render, so they carry no `required`); a Markdown tag must still give every field.
+$legacy                     = parse_blocks( '<!-- wp:docskind/plans {"heading":"Old","tiers":[{"name":"Pro"}]} /-->' )[0];
+$out['blocks legacy render'] = array( str_contains( (string) preg_replace( '/[\x{200B}-\x{200D}\x{2060}-\x{2064}]/u', '', render_block( $legacy ) ), '<b>Pro</b>' ), isset( \WP_Block_Type_Registry::get_instance()->get_registered( 'docskind/plans' )->attributes['tiers']['items']['required'] ) );
 // What a Markdown file can't say about a block is refused with the reason, never stored half.
 foreach ( array(
 	'unknown tag'  => "<Tabs>\nx\n</Tabs>\n",

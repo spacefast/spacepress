@@ -121,7 +121,10 @@ final class Blocks {
 	 * first value, so the select shows what is saved. An empty string is an unset prop (self::props).
 	 */
 	private static function attributes( array $spec ): array {
-		$attributes = $spec['attributes'];
+		// `required` inside object schemas is SpacePress's check of a Markdown tag (self::fits) and the
+		// editor's empty values, not WordPress's: core validates registered attributes on every render
+		// and would drop a block stored before a field became required.
+		$attributes = array_map( array( self::class, 'without_required' ), $spec['attributes'] );
 		foreach ( $attributes as $key => $attribute ) {
 			if ( ! isset( $attribute['enum'] ) ) {
 				continue;
@@ -134,6 +137,18 @@ final class Blocks {
 		}
 
 		return $attributes;
+	}
+
+	/** A schema with every `required` list removed, nested ones too. */
+	private static function without_required( array $schema ): array {
+		unset( $schema['required'] );
+		foreach ( array( 'items', 'properties' ) as $key ) {
+			if ( isset( $schema[ $key ] ) && is_array( $schema[ $key ] ) ) {
+				$schema[ $key ] = 'items' === $key ? self::without_required( $schema[ $key ] ) : array_map( array( self::class, 'without_required' ), $schema[ $key ] );
+			}
+		}
+
+		return $schema;
 	}
 
 	/**

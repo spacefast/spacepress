@@ -109,3 +109,26 @@ fn a_symlinked_folder_never_ships_a_file_from_outside_the_project() {
         "the link is left as written: {bodies}"
     );
 }
+
+/// An `emails/` symlink cycle can't hang detection, and a template only a symlink reaches (which the
+/// loader never loads) doesn't stop the folder building as Markdown.
+#[cfg(unix)]
+#[test]
+fn a_symlink_under_emails_neither_loops_nor_counts_as_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("notes");
+    std::fs::create_dir_all(project.join("emails")).unwrap();
+    std::os::unix::fs::symlink(&project, project.join("emails/up")).unwrap();
+    let elsewhere = dir.path().join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::write(elsewhere.join("welcome.tsx"), "export default () => null;").unwrap();
+    std::os::unix::fs::symlink(&elsewhere, project.join("emails/linked")).unwrap();
+    std::fs::write(project.join("index.md"), "# Notes\n").unwrap();
+    let out = first().arg("build").arg(&project).output().unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(
+        project
+            .join("sp/dist/wp-content/plugins/spacepress-app-notes/sp/app/content.php")
+            .is_file()
+    );
+}

@@ -206,3 +206,42 @@ tick=$(host "$first" "WP_CLI::runcommand('spacepress jobs tick --limit=10');")
 [[ $(json data.processed <<< "$tick") -ge 1 && $(json data.failures <<< "$tick") == 0 && $(json data.remaining <<< "$tick") == false ]] || fail "a tick runs the queued job: $tick"
 [[ $(json sp_mail_transport <<< "$(contract)") == 'Added Contract' ]] || fail "the job's mail went through sp_mail_transport: $(contract)"
 ok "the runtime calls the host's hooks, its Publisher, and one jobs tick runs the queue"
+
+# Keep the app and seed fixed while mounting two additional runtime fixtures.
+read -r changed_runtime legacy_runtime < <(python3 - "$store" "$first" <<'PY'
+import hashlib, json, shutil, sys
+from pathlib import Path
+
+store = Path(sys.argv[1])
+base = json.loads((store / "build" / f"{sys.argv[2]}.json").read_bytes())
+builds = []
+for variant in ("changed", "legacy"):
+    runtime = hashlib.sha256(f"{base['runtime']}:{variant}".encode()).hexdigest()
+    tree = store / "runtime" / runtime
+    shutil.copytree(store / "runtime" / base["runtime"], tree)
+    if variant == "legacy":
+        (tree / "spacepress-runtime/sp/Sync/Seed.php").write_text(r'''<?php
+namespace SpacePress\Sync;
+final class Seed {
+    public static function run($plugin, $directory, $dry = false, $expectedHashes = null): array {
+        if (false !== get_option('sp_storelane_seed_collections')) {
+            throw new \RuntimeException('A legacy seed started with stale collection receipts');
+        }
+        return ['legacy' => ['called' => true]];
+    }
+}
+''')
+    manifest = json.dumps({**base, "runtime": runtime}).encode()
+    build = hashlib.sha256(manifest).hexdigest()
+    (store / "build" / f"{build}.json").write_bytes(manifest)
+    builds.append(build)
+print(*builds)
+PY
+)
+"$here/harness.sh" sql "UPDATE wp_sp_notes SET title = 'Edited before a runtime change' WHERE uid = 'zr_00000000000000000a01'" >/dev/null
+receipt=$(initialize "$changed_runtime")
+[[ $(json seed.notes.updated <<< "$receipt") == 1 ]] || fail "a changed runtime reapplies the same seed: $receipt"
+ok "a changed runtime reapplies a collection with the same seed"
+receipt=$(initialize "$legacy_runtime")
+[[ $(json seed.legacy.called <<< "$receipt") == true ]] || fail "the legacy seed runs after receipt invalidation: $receipt"
+ok "a legacy runtime starts seeding with the collection receipts cleared"

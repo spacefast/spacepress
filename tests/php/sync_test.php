@@ -1513,6 +1513,12 @@ eq( 'or looking up a single record', array( $names( 'seedAuthors', $rAuthor ), $
 $explicit = \SpacePress\Sync\Seed::run( $wp->plugin(), $receiptDir );
 eq( 'a seed run without receipts still compares every record', array( $counts( $explicit, 'seedAuthors' ), $counts( $explicit, 'seedNodes' ) ), array( array( 'updated' => 1 ), array( 'updated' => 1 ) ) );
 eq( 'and restores the seeded values', array( $names( 'seedAuthors', $rAuthor ), $names( 'seedNodes', $rNode ) ), array( 'Receipt author', 'Receipt node' ) );
+// A changed managed runtime reprocesses byte-identical seed files.
+$tamper( 'seedNodes', $rNode );
+$readsBefore = $nodeReads();
+$newRuntime  = \SpacePress\Sync\Seed::run( $wp->plugin(), $receiptDir, remember: true, runtime: 'next-runtime' );
+eq( 'a different runtime reapplies the same seed', array( $counts( $newRuntime, 'seedNodes' ), $nodeReads(), $names( 'seedNodes', $rNode ) ), array( array( 'updated' => 1 ), $readsBefore + 1, 'Receipt node' ) );
+$remembered();
 // A changed collection runs record by record again, and so does every collection that references
 // it (their references resolve to its records); an unrelated collection stays skipped.
 $tamper( 'seedAuthors', $rAuthor );

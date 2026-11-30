@@ -152,11 +152,11 @@ final class Seed {
 	/**
 	 * Seed the records in $directory. With $remember (the compiled seed a build installs), a
 	 * collection whose seed file, schema, referenced seed files and runtime all match what this
-	 * database last seeded from is skipped without reading its file or looking up its records, and
-	 * reported as all unchanged; the others run record by record and are remembered once their
-	 * transaction commits. A dry run neither skips nor remembers.
+	 * database last seeded from is skipped. The counts reflect the saved result and report matching
+	 * seed inputs as unchanged. Site edits and removals are kept. Other collections run record by
+	 * record and are remembered after commit. A dry run neither skips nor remembers.
 	 */
-	public static function run( Plugin $plugin, string $directory, bool $dry = false, ?array $expectedHashes = null, bool $remember = false ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+	public static function run( Plugin $plugin, string $directory, bool $dry = false, ?array $expectedHashes = null, bool $remember = false, ?string $runtime = null ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		if ( ! is_dir( $directory ) ) {
 			throw new HttpError( 400, 'invalid_command', 'Seed records directory does not exist.', '/records' );
 		}
@@ -190,7 +190,7 @@ final class Seed {
 			}
 		}
 		$files   = self::ordered( $plugin, $files );
-		$digests = $remember && ! $dry ? self::digests( $plugin, $files, $actual ) : array();
+		$digests = $remember && ! $dry ? self::digests( $plugin, $files, $actual, $runtime ) : array();
 		$seeded  = array() === $digests ? array() : self::seeded( $plugin );
 		$plan    = static function () use ( $plugin, $files, $dry, $digests, $seeded ): array {
 			$receipt = array();
@@ -294,7 +294,7 @@ final class Seed {
 	 * @param array<string, string|false> $hashes each file's SHA-256, by basename
 	 * @return array<string, ?string>
 	 */
-	private static function digests( Plugin $plugin, array $files, array $hashes ): array {
+	private static function digests( Plugin $plugin, array $files, array $hashes, ?string $runtime ): array {
 		$bytes = array();
 		foreach ( $files as $file ) {
 			// Two files for one collection (`notes.json`, `notes.php`) are refused when read, never replayed.
@@ -302,7 +302,8 @@ final class Seed {
 			$hash           = $hashes[ basename( $file ) ] ?? false;
 			$bytes[ $name ] = false === $hash || array_key_exists( $name, $bytes ) ? null : basename( $file ) . ':' . $hash;
 		}
-		$runtime = defined( 'SP_RUNTIME_HASH' ) ? (string) SP_RUNTIME_HASH : \SpacePress\Wp\Runtime::VERSION;
+		$runtime ??= defined( 'SP_RUNTIME_HASH' ) ? (string) SP_RUNTIME_HASH : \SpacePress\Wp\Runtime::VERSION;
+
 		$digests = array();
 		foreach ( self::dependencies( $plugin, array_keys( $bytes ) ) as $name => $targets ) {
 			$spec  = wp_json_encode( $plugin->schema->collection( $name ) );
@@ -361,8 +362,8 @@ final class Seed {
 	}
 
 	/**
-	 * A skipped collection's counts: what its last run created or updated is in now, so unchanged;
-	 * the records that run kept (an edited site row, a trashed record) are reported kept again.
+	 * Replay the last run's counts for matching seed inputs. Report its creates and updates as
+	 * unchanged and carry over its counts for edited or trashed records that were kept.
 	 */
 	private static function replayed( array $last ): array {
 		$counts                     = array_fill_keys( self::COUNTS, 0 );

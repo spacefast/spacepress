@@ -6,6 +6,10 @@ const STUDIO: &str = "wp-studio@2.2.0";
 const TOOLS: &[(&str, &str)] = &[
     ("frontend.mjs", include_str!("../../scripts/dev/frontend.mjs")),
     ("studio.mjs", include_str!("../../scripts/dev/studio.mjs")),
+    (
+        "studio-download.mjs",
+        include_str!("../../scripts/dev/studio-download.mjs"),
+    ),
     ("setup.php", include_str!("../../scripts/dev/setup.php")),
     ("live.mjs", include_str!("../../scripts/dev/live.mjs")),
     ("live-client.js", include_str!("../../scripts/dev/live-client.js")),

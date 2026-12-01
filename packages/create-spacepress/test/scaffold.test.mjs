@@ -136,4 +136,8 @@ test('--dir rewrites every starter mention of sp/', async (t) => {
     assert.doesNotMatch(text, /(^|[^/\w])sp\/(app|actions)/m, file);
     assert.match(text, /apps\/cms\/(app|actions)/, file);
   }
+  // The folder is written into TSX, JSON and Markdown, so it takes only plain name characters.
+  for (const dir of ['cms{', 'my app', 'a/"b']) {
+    await assert.rejects(exec(process.execPath, [command, join(root, 'bad'), '--dir', dir, '--no-install'], { cwd: root, env }), /Invalid --dir/, dir);
+  }
 });

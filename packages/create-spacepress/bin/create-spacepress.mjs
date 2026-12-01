@@ -60,8 +60,8 @@ async function main() {
     }
   }
   if (directories.length !== 1) throw new Error(help);
-  if (!appDir || appDir.startsWith('/') || appDir.endsWith('/') || appDir.includes('\\') || appDir.split('/').some((s) => !s || s === '.' || s === '..' || s.startsWith('.') || s === 'node_modules') || ['public', 'emails'].includes(appDir.split('/')[0])) {
-    throw new Error(`Invalid --dir "${appDir}": use a clean relative folder name like "sp" or "cms".`);
+  if (!appDir || appDir.startsWith('/') || appDir.endsWith('/') || appDir.includes('\\') || appDir.split('/').some((s) => !/^[A-Za-z0-9_][A-Za-z0-9_-]*$/.test(s) || s === 'node_modules') || ['public', 'emails'].includes(appDir.split('/')[0])) {
+    throw new Error(`Invalid --dir "${appDir}": use letters, digits, - and _ in each folder, like "sp", "cms" or "apps/cms".`);
   }
   const destination = resolve(directories[0]);
   const name = packageName(destination);
@@ -129,7 +129,7 @@ async function main() {
   if (!noInstall) {
     const code = await new Promise((done, fail) => {
       const install = pm === 'npm' ? ['install', '--include=dev', '--no-audit', '--no-fund'] : ['install'];
-      const child = spawn(process.platform === 'win32' ? `${pm}.cmd` : pm, install, { cwd: destination, stdio: 'inherit' });
+      const child = spawn(pm, install, { cwd: destination, stdio: 'inherit', shell: process.platform === 'win32' });
       child.once('error', fail); child.once('exit', (code) => done(code));
     });
     if (code !== 0) throw new Error(`App created at ${destination}, but ${pm} install failed. Fix the reported download/tool error, then run ${pm} install there. Your app was preserved.`);

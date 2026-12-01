@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { test } from 'node:test';
-import { assetName, metadata, platformPackages, releasePage, releaseTarget, releaseTargets } from '../lib/release.mjs';
+import { assetName, metadata, platformPackages, releasePage, releaseTarget, releaseTargets, targets } from '../lib/release.mjs';
 import { platformPackageTarballs } from '../../../scripts/release/platform-packages.mjs';
 
 const exec = promisify(execFile);
@@ -95,7 +95,10 @@ test('without the platform package the launcher downloads, verifies and caches t
 });
 
 test('every downloadable target has a platform package, and package.json pins each at this version', async () => {
-  for (const target of releaseTargets.filter((target) => !target.includes('windows'))) assert.ok(platformPackages[target], target);
+  for (const target of Object.values(targets)) assert.ok(platformPackages[target], target);
+  // Linux gets the static musl build, so one package runs on every glibc and on Alpine.
+  assert.equal(platformPackages['x86_64-unknown-linux-musl'].name, '@spacepress/cli-linux-x64');
+  assert.equal(platformPackages['aarch64-unknown-linux-gnu'], undefined);
   assert.deepEqual(metadata.optionalDependencies, Object.fromEntries(Object.values(platformPackages).map(({ name }) => [name, metadata.version])));
   assert.equal(metadata.scripts.postinstall, undefined);
 });

@@ -180,7 +180,7 @@ import { api } from "../_generated/api";
 export function TaskList({ project }: { project: number }) {
   const [title, setTitle] = useState("");
   const tasks = useLive(api.tasks.list({ where: { done: false }, limit: 20 }));
-  const add = useMutation(api.actions.addTask);
+  const add = useMutation(api.addTask);
   const problem = add.error?.message;
   return (
     <div>
@@ -205,7 +205,7 @@ export function TaskList({ project }: { project: number }) {
 ```
 
 - **`useLive(api.<kind>.list(query))`** or **`useLive(api.<kind>.get(id))`** returns `{ data, error, loading }`. The server answers the read as the visitor in the first render, so `data` is there before any script runs. The browser then subscribes to the same read and updates `data` when the rows change. The query takes `where`, `orderBy`, `limit`, `offset`, `with` and `columns`, typed by the kind.
-- **`useMutation(api.actions.<name>)`** returns `{ mutate, pending, error, reset }`. `mutate(input)` runs the query or mutation as the app's WordPress Ability, with the visitor's REST nonce, and resolves to its result. `pending` and `error` are reactive state.
+- **`useMutation(api.<name>)`** returns `{ mutate, pending, error, reset }`. `mutate(input)` runs the query or mutation as the app's WordPress Ability, with the visitor's REST nonce, and resolves to its result. `pending` and `error` are reactive state.
 - A string such as `useLive("tasks")` is refused. So is importing these hooks from `"spacepress/client"`.
 
 ### Upload a file from an island

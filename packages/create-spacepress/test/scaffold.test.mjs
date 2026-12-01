@@ -128,14 +128,15 @@ test('names keep their base letters, missing parent folders are created, and the
 test('the README and MCP config run the local compiler with the invoking package manager', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'spacepress-scaffold-runner-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  for (const [pm, runner, executable, args] of [
-    ['pnpm', 'pnpm exec', 'pnpm', ['exec', 'spacepress', 'mcp']],
-    ['bun', 'bunx', 'bunx', ['--no-install', 'spacepress', 'mcp']],
-    ['yarn', 'yarn exec', 'yarn', ['exec', 'spacepress', 'mcp']],
+  for (const [userAgent, runner, executable, args] of [
+    ['pnpm/11.22.0', 'pnpm exec', 'pnpm', ['--silent', 'exec', 'spacepress', 'mcp']],
+    ['bun/1.4.3', 'bunx', 'bunx', ['--no-install', 'spacepress', 'mcp']],
+    ['yarn/1.22.22', 'yarn exec', 'yarn', ['--silent', 'exec', 'spacepress', 'mcp']],
+    ['yarn/4.9.2', 'yarn exec', 'yarn', ['exec', 'spacepress', 'mcp']],
   ]) {
-    const app = join(root, pm);
+    const app = join(root, userAgent.replace('/', '-'));
     await exec(process.execPath, [command, app, '--no-install'], {
-      env: { ...process.env, npm_config_user_agent: `${pm}/1.0` },
+      env: { ...process.env, npm_config_user_agent: userAgent },
     });
     const config = JSON.parse(await readFile(join(app, '.mcp.json'), 'utf8'));
     assert.deepEqual(config.mcpServers.spacepress, { command: executable, args });

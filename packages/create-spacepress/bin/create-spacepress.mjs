@@ -118,6 +118,8 @@ async function main() {
     // init preserves an existing server entry, including when it runs later after --no-install.
     if (pm !== 'npm') {
       const [command, ...args] = runner;
+      // pnpm and Yarn Classic print status lines to stdout, which MCP reserves for JSON-RPC.
+      if (pm === 'pnpm' || /^yarn\/1\./.test(process.env.npm_config_user_agent ?? '')) args.unshift('--silent');
       if (pm === 'bun') args.push('--no-install');
       const spacepress = { command, args: [...args, 'spacepress', 'mcp'] };
       await writeFile(join(destination, '.mcp.json'), JSON.stringify({ mcpServers: { spacepress } }, null, 2) + '\n', { flag: 'wx' });

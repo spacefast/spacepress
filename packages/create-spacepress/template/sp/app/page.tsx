@@ -1,13 +1,14 @@
-import { db } from "spacepress/server";
+import { notes as publicNotes } from "spacepress/server/db";
 import { Link, useFormState } from "spacepress/app";
-import { greet } from "../actions";
+import { greet } from "../server";
 
 export default async function Home() {
-  const latest = await db.query.notes.findFirst({
+  const [latest] = await publicNotes.list({
+    limit: 1,
     columns: { title: true, slug: true },
     orderBy: { publishedAt: "desc" },
   });
-  // The action returns to this page with a result or a validation error.
+  // The form returns to this page with a result or a validation error.
   const state = useFormState(greet);
   return (
     <>

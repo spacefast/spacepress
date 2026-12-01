@@ -33,6 +33,21 @@ const row = await db.query.posts.findFirst({ where: { slug: "hello" } });
 const [created] = await db.insert(tasks).values({ title: "Ship v1" }).returning();
 ```
 
+Globals use `db.globals.<name>.get()` on this release. A page that displays a public global setting should select the field it needs, as the starter does for the site name.
+
+## Filtering with `where`
+
+A bare scalar tests equality. For example, `where: { published: true, score: { gte: 3, lt: 5 } }` requires all three conditions. Use `AND` and `OR` with arrays of filters and `NOT` with one filter.
+
+| Field or comparison | Operators |
+|---|---|
+| Scalar equality and ordering | `eq`, `ne`, `gt`, `gte`, `lt`, `lte` |
+| Membership in an array of scalar values | `in`, `notIn` |
+| String patterns | `like`, `notLike`, `ilike`, `notIlike`. The latter two ignore case. Use `%` for any sequence, as in `{ title: { ilike: "ship%" } }`. |
+| Null checks | `isNull: true`, `isNotNull: true` |
+| List fields | `has` for one item, `eq: []` for an empty list |
+| JSON fields | `eq` and `ne` compare the whole value. For a post-backed group, repeater or blocks field, filter on a scalar field instead. |
+
 ## Search
 
 `list({ search })` and `count({ search })` on a kind, `?search=` on its API and core list routes, `GET /search` and core's `/wp/v2/search` match words at the start of a word in the kind's searchable fields. Results keep the list's own order.

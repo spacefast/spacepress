@@ -1,6 +1,6 @@
 {
   "name": "spacepress",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "The SpacePress compiler and local WordPress development command, without a Rust toolchain",
   "license": "MIT",
   "homepage": "https://github.com/spacefast/spacepress/tree/main/packages/cli#readme",
@@ -61,10 +61,10 @@
   },
   "files": ["bin", "client", "lib", "types", "LICENSE", "README.md"],
   "optionalDependencies": {
-    "@spacepress/cli-darwin-arm64": "0.3.2",
-    "@spacepress/cli-darwin-x64": "0.3.2",
-    "@spacepress/cli-linux-arm64": "0.3.2",
-    "@spacepress/cli-linux-x64": "0.3.2"
+    "@spacepress/cli-darwin-arm64": "0.3.3",
+    "@spacepress/cli-darwin-x64": "0.3.3",
+    "@spacepress/cli-linux-arm64": "0.3.3",
+    "@spacepress/cli-linux-x64": "0.3.3"
   },
   "scripts": {
     "prepack": "node scripts/prepare.mjs",

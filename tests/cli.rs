@@ -1551,6 +1551,34 @@ fn mcp_commands_is_the_command_table_and_dev_status_reports_a_project_with_no_si
         no_site
     );
     assert!(!project.path().join(".sp").exists());
+    // Text status and stop on an untouched project work even without Node or npx on PATH.
+    for mode in ["status", "stop"] {
+        let out = first()
+            .args(["dev", mode])
+            .arg(project.path())
+            .env("PATH", project.path())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        assert!(text(&out.stdout).contains("No dev site is running for this project."));
+    }
+    assert!(!project.path().join(".sp").exists());
+    // A previous start failed before Studio registered the site.
+    let dev = project.path().join(".sp/dev");
+    std::fs::create_dir_all(&dev).unwrap();
+    std::fs::write(dev.join("owner.json"), r#"{"version":1,"created":false}"#).unwrap();
+    let expected = serde_json::json!({ "state": "none", "start": "spacepress dev", "failed": true });
+    assert_eq!(mcp.ok("dev_status", serde_json::json!({})), expected);
+    let status = first()
+        .args(["dev", "status", "--json"])
+        .arg(project.path())
+        .output()
+        .unwrap();
+    assert!(status.status.success(), "{}", text(&status.stderr));
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&status.stdout).unwrap(),
+        expected
+    );
     mcp.finish();
 }
 
@@ -3117,23 +3145,20 @@ fn every_skill_has_the_agent_skills_layout_and_names_only_commands_and_pages_tha
                 }
             }
         }
-        // Every documentation page it points to is one `spacepress mcp`'s `docs_read` serves, unless the
-        // skill says it is not.
-        for prefix in ["`docs", "`www/content/docs"] {
-            for (at, _) in every_file.match_indices(prefix) {
-                let path: &str = every_file[at + 1..].split('`').next().unwrap();
-                if path.ends_with(".md") || path.ends_with(".mdx") {
-                    assert!(root().join(path).is_file(), "{name} points to {path}");
-                    let line = every_file[at..].lines().next().unwrap();
-                    if !line.contains("not served by `docs_read`") {
-                        let read = embedded.call("docs_read", serde_json::json!({ "path": path }));
-                        assert_eq!(
-                            read["isError"], false,
-                            "{name} points to {path}, which docs_read does not serve"
-                        );
-                    }
-                }
-            }
+        // The public Markdown twins link to the same pages the installed compiler serves over MCP.
+        assert!(
+            !every_file.contains("www/content/docs/"),
+            "{name} links to the source checkout"
+        );
+        for link in every_file.split("](https://spacepress.dev/md/docs/").skip(1) {
+            let (page, _) = link.split_once(')').expect("closing Markdown link");
+            let path = format!("www/content/docs/{page}");
+            assert!(root().join(&path).is_file(), "{name} points to {path}");
+            let read = embedded.call("docs_read", serde_json::json!({ "path": path }));
+            assert_eq!(
+                read["isError"], false,
+                "{name} points to {path}, which docs_read does not serve"
+            );
         }
         names.push(name);
     }
@@ -3612,6 +3637,38 @@ fn mcp_killed_by_its_client_leaves_no_command_running() {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn dev_refuses_musl_before_launching_npx() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let project = tempfile::tempdir().unwrap();
+    let tools = tempfile::tempdir().unwrap();
+    let npx = tools.path().join("npx");
+    std::fs::write(&npx, "#!/bin/sh\necho 'npx unexpectedly ran' >&2\nexit 91\n").unwrap();
+    std::fs::set_permissions(&npx, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut command = first();
+    with_path(&mut command, tools.path());
+    let result = command
+        .args(["dev", "--no-watch"])
+        .current_dir(project.path())
+        .env(
+            "NODE_OPTIONS",
+            "--import=data:text/javascript,process.report.getReport%3D()%3D%3E({header%3A{}})",
+        )
+        .output()
+        .unwrap();
+    let error = text(&result.stderr);
+    assert_eq!(result.status.code(), Some(1), "{error}");
+    assert!(error.contains("PHP needs glibc"), "{error}");
+    assert!(
+        error.contains("Alpine/musl") && error.contains("Debian/Ubuntu"),
+        "{error}"
+    );
+    assert!(!error.contains("npx unexpectedly ran"), "{error}");
+    assert!(!project.path().join(".sp").exists());
+}
+
 /// `dev_status` on a site with no state file asks Studio through `npx`; a hung `npx` (offline, a
 /// stalled registry) is stopped at the server's timeout, and the next request is answered.
 #[cfg(unix)]
@@ -3750,8 +3807,17 @@ fn dev_status_reports_the_failed_build_of_the_process_that_is_watching() {
     assert_eq!(watching["log"], "/work/dev.log");
 
     // A process that has ended: its log and its error are not this site's any more.
-    let mut ended = Command::new("true").spawn().unwrap();
+    let mut ended = if cfg!(windows) {
+        Command::new("cmd.exe").args(["/C", "exit", "0"]).spawn().unwrap()
+    } else {
+        Command::new("true").spawn().unwrap()
+    };
     ended.wait().unwrap();
+    std::fs::write(
+        dev.join("session.json"),
+        serde_json::json!({ "pid": ended.id() }).to_string(),
+    )
+    .unwrap();
     std::fs::write(dev.join("state.json"), state(ended.id()).to_string()).unwrap();
     let stopped = status();
     assert_eq!(stopped["pid"], serde_json::Value::Null);

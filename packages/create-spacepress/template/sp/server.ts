@@ -1,5 +1,5 @@
 import { mutation } from "spacepress";
-import { HttpError } from "spacepress/server";
+import { db, HttpError } from "spacepress/server";
 
 // The server validates input before calling the handler.
 export const greet = mutation({ access: "anyone" }, ({ name }: { name: string }) => {
@@ -8,3 +8,9 @@ export const greet = mutation({ access: "anyone" }, ({ name }: { name: string })
   }
   return { message: `Hello, ${name}!` };
 });
+
+// Globals use the trusted API. Only the public site name is rendered.
+export async function publicSiteName() {
+  const site = await db.globals.site.get();
+  return site.name;
+}

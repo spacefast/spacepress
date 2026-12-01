@@ -91,7 +91,7 @@ export default defineConfig({
 });
 ```
 
-The compiler, the route scanner (`cms/app/`), `cms/wp-hooks/`, `cms/_generated/`, `cms/dist/`, `spacepress add`, `spacepress init` and `npm create spacepress@0.3.0 my-app -- --dir cms` all follow it. `content/`, `emails/` and `public/` stay at the project root.
+The compiler, the route scanner (`cms/app/`), `cms/wp-hooks/`, `cms/_generated/`, `cms/dist/`, `spacepress add` and `spacepress init` all follow it. To scaffold that layout, append `-- --dir cms` to the [scaffold command](/quick-start). `content/`, `emails/` and `public/` stay at the project root.
 
 ## Per-route types (`./$types`)
 

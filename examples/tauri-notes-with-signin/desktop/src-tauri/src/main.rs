@@ -9,6 +9,8 @@ mod menu;
 mod sign_in;
 mod space;
 
+use tauri_plugin_opener::OpenerExt;
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -22,6 +24,7 @@ fn main() {
             space::sign_out,
             space::call,
             page_log,
+            open_link,
             sign_in::sign_in,
         ])
         .run(tauri::generate_context!())
@@ -45,4 +48,17 @@ fn page_log(message: String) {
     println!("page: {message}");
     #[cfg(not(debug_assertions))]
     drop(message);
+}
+
+/// Open a link the person clicked in a note (../src/editor.ts), in their browser or mail app.
+/// A note is text from anywhere, so only web and mail addresses open.
+#[tauri::command]
+fn open_link(address: String, app: tauri::AppHandle) -> Result<(), String> {
+    let link = url::Url::parse(&address).map_err(|_| "Not a link.")?;
+    if !matches!(link.scheme(), "http" | "https" | "mailto") {
+        return Err("Only web and mail links open.".into());
+    }
+    app.opener()
+        .open_url(link.as_str(), None::<&str>)
+        .map_err(|error| error.to_string())
 }

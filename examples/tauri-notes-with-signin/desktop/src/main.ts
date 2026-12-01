@@ -12,7 +12,7 @@ shell.installPageLog();
 shell.installWindowChrome();
 shell.installFetch();
 
-const notes = createNotes();
+const notes = createNotes(shell.openLink);
 const spaceNotes = {
   account: shell.account,
   async signIn() {

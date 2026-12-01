@@ -143,7 +143,9 @@ window before the page loads and gives it `window.spaceNotes`:
 - who is signed in, signing in and out, the menu bar's items and the Dock badge
   ([`shell.ts`](desktop/src/shell.ts));
 - the editor, which is CodeMirror ([`editor.ts`](desktop/src/editor.ts)): `# Hello` is drawn as a
-  heading with its `#` still there, dimmed, and what is typed is what is stored;
+  heading with its `#` still there, dimmed, and what is typed is what is stored. A task
+  (`- [ ] Coffee`) is drawn with a checkbox that ticks the `[ ]` in the text, and a link opens
+  in the browser when it is clicked;
 - the order of saves ([`saving.ts`](desktop/src/saving.ts)): one at a time, the newest text last,
   and what a save could not deliver is kept and tried again every few seconds. It is kept in
   memory only, so quitting the app before a save got through loses that text. `npm test` in

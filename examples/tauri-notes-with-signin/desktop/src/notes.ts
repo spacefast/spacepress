@@ -28,7 +28,8 @@ export interface Notes {
   reset(): void;
 }
 
-export function createNotes(): Notes {
+/** `openLink` opens a link the person clicked in a note. */
+export function createNotes(openLink: (address: string) => void): Notes {
   let editor: Editor | null = null;
   let save: (id: number, text: string) => Promise<void> = () => Promise.reject(new Error("No editor"));
   const savings = new Map<number, Saving>();
@@ -55,10 +56,14 @@ export function createNotes(): Notes {
   return {
     mount(host, send) {
       save = send;
-      editor = createEditor(host, () => {
-        window.clearTimeout(timer);
-        timer = window.setTimeout(flush, 600);
-      });
+      editor = createEditor(
+        host,
+        () => {
+          window.clearTimeout(timer);
+          timer = window.setTimeout(flush, 600);
+        },
+        openLink,
+      );
       window.addEventListener("blur", flush);
     },
     open(id, text) {

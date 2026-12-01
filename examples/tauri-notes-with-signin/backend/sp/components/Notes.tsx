@@ -109,10 +109,12 @@ export function Notes() {
       ? date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
       : date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
   };
-  /** The first text after a note's first line. */
+  /** The first text after a note's first line, without the marks of a heading, a list or a task. */
   const excerpt = (body: string) => {
     const lines = body.split("\n").filter((line) => line.trim() !== "");
-    return lines[1]?.trim() ?? "No additional text";
+    const second = lines[1]?.trim() ?? "";
+    const words = second.replace(/^(#{1,6}|[-*+]|\d+\.)\s+/, "").replace(/^\[[ xX]\]\s+/, "");
+    return words || "No additional text";
   };
   const toRow = (note: { id: number; title: string; body: string; pinned: boolean; updatedAt: string }) => ({
     id: note.id,

@@ -41,6 +41,11 @@ export function setBadge(count: number): void {
   void getCurrentWindow().setBadgeCount(count > 0 ? count : undefined);
 }
 
+/** Open a link from a note in the person's browser, or their mail app. */
+export function openLink(address: string): void {
+  void invoke("open_link", { address }).catch(() => {});
+}
+
 /** Listen for something the shell reports: a `menu` item, or the `sign-in-link` it opened. */
 export function on(event: string, listener: (payload: string) => void): void {
   void listen<string>(event, (received) => listener(received.payload));

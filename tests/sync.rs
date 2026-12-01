@@ -2747,7 +2747,7 @@ fn sync_pr_opens_one_pull_request_with_the_sites_changes_and_keeps_it_up_to_date
         Some(serde_json::json!({"title": "Site title"})),
     );
     assert_eq!(s, 200);
-    let conflicted = pr(5);
+    let conflicted = pr(0);
     assert_eq!(conflicted["pr"]["action"], "opened", "{conflicted}");
     assert_eq!(conflicted["conflicts"].as_array().unwrap().len(), 1, "{conflicted}");
     let branch = branch_of(&conflicted);
@@ -2773,7 +2773,7 @@ fn sync_pr_opens_one_pull_request_with_the_sites_changes_and_keeps_it_up_to_date
     }
     // Run again: the same conflict, no second comment, nothing pushed.
     let comments = github.lock().unwrap().comments.len();
-    assert_eq!(pr(5)["pr"]["action"], "unchanged");
+    assert_eq!(pr(0)["pr"]["action"], "unchanged");
     assert_eq!(github.lock().unwrap().comments.len(), comments);
     // Another site edit updates the pull request; the conflicts are the same, so still one comment.
     let (s, _) = site.call(
@@ -2782,7 +2782,7 @@ fn sync_pr_opens_one_pull_request_with_the_sites_changes_and_keeps_it_up_to_date
         Some(serde_json::json!({"title": "Renamed again"})),
     );
     assert_eq!(s, 200);
-    assert_eq!(pr(5)["pr"]["action"], "updated");
+    assert_eq!(pr(0)["pr"]["action"], "updated");
     assert_eq!(github.lock().unwrap().comments.len(), comments);
 
     // A description or comment that failed after the push is written by the next run, which pushes
@@ -2806,13 +2806,13 @@ fn sync_pr_opens_one_pull_request_with_the_sites_changes_and_keeps_it_up_to_date
     // The failed run's description was never stored: plant a stale one, as GitHub would still show.
     github.lock().unwrap().pulls[1]["body"] = "stale".into();
     let calls = github.lock().unwrap().calls.len();
-    let retried = pr(5);
+    let retried = pr(0);
     assert_eq!(retried["pr"]["action"], "unchanged", "{retried}");
     let made: Vec<String> = github.lock().unwrap().calls[calls..].to_vec();
     assert!(made.iter().any(|c| c == "PATCH /repos/acme/site/pulls/2"), "{made:?}");
     assert_ne!(github.lock().unwrap().pulls[1]["body"], "stale");
     let n = github.lock().unwrap().comments.len();
-    assert_eq!(pr(5)["pr"]["action"], "unchanged");
+    assert_eq!(pr(0)["pr"]["action"], "unchanged");
     assert_eq!(
         github.lock().unwrap().comments.len(),
         n,

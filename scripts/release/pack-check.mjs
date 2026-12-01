@@ -88,7 +88,7 @@ export async function check(name, pack, read) {
   if (!manifest.homepage) problems.push('no homepage');
   if (name.startsWith('@') && manifest.publishConfig?.access !== 'public') problems.push('a scoped package needs publishConfig.access "public"');
   for (const file of files) {
-    if (!/\.(m?[jt]sx?|c?js|json|md|txt|astro|d\.ts)$|(^|\/)(LICENSE[^/]*|gitignore|\.editorconfig)$/.test(file)) continue;
+    if (!/\.(m?[jt]sx?|c?js|json|md|txt|astro|d\.ts)$|(^|\/)(LICEN[CS]E[^/]*|COPYING[^/]*|NOTICE[^/]*|gitignore|\.editorconfig)$/.test(file)) continue;
     const text = await read(file);
     for (const [pattern, what] of SECRETS) if (pattern.test(text)) problems.push(`${file} contains ${what}`);
   }

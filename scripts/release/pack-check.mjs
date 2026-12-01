@@ -12,6 +12,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
+import { platformPackages } from '../../packages/cli/lib/release.mjs';
 
 const exec = promisify(execFile);
 const repo = fileURLToPath(new URL('../../', import.meta.url));
@@ -20,7 +21,7 @@ const repo = fileURLToPath(new URL('../../', import.meta.url));
 export const PACKAGES = {
   spacepress: {
     directory: 'packages/cli', license: 'MIT',
-    required: ['package.json', 'README.md', 'LICENSE', 'bin/spacepress.mjs', 'bin/install.mjs', 'lib/release.mjs', 'lib/commands.json', 'types/index.d.ts'],
+    required: ['package.json', 'README.md', 'LICENSE', 'bin/spacepress.mjs', 'lib/release.mjs', 'lib/commands.json', 'types/index.d.ts'],
   },
   'create-spacepress': {
     directory: 'packages/create-spacepress', license: 'MIT',
@@ -34,6 +35,11 @@ export const PACKAGES = {
     directory: 'packages/blocks', license: 'MIT AND GPL-2.0-or-later',
     required: ['package.json', 'README.md', 'LICENSE', 'LICENSE-GPL', 'CHANGELOG.md', 'bin/spacepress-blocks.mjs', 'dist/index.js', 'dist/index.d.ts', 'vendor/wp.cjs', 'vendor/NOTICE.md', 'vendor/wp.cjs.LEGAL.txt', 'vendor/licenses/@wordpress/blocks/'],
   },
+  // Packed by platform-packages.mjs from the release archives, so they exist only as tarballs.
+  ...Object.fromEntries(Object.values(platformPackages).map(({ name }) => [name, {
+    directory: 'packages/cli', license: 'MIT AND GPL-2.0-or-later', platform: true,
+    required: ['package.json', 'README.md', 'LICENSE', 'LICENSING.md', 'SOURCE.json', 'spacepress', 'licenses/'],
+  }])),
 };
 
 /** Paths no published package may contain. */
@@ -105,9 +111,11 @@ async function tarball(directory, name) {
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
-  const [source = '--dry-run'] = process.argv.slice(2);
+  const [source = '--dry-run', scope] = process.argv.slice(2);
+  // --platform-packages checks the compiler packages too, once platform-packages.mjs has packed them.
+  const names = Object.keys(PACKAGES).filter((name) => !PACKAGES[name].platform || (source !== '--dry-run' && scope === '--platform-packages'));
   let failed = false;
-  for (const name of Object.keys(PACKAGES)) {
+  for (const name of names) {
     const { pack, read } = source === '--dry-run' ? await dryRun(name) : await tarball(resolve(source), name);
     const problems = await check(name, pack, read);
     process.stdout.write(`${problems.length ? 'FAIL' : 'ok'}: ${name} (${pack.files.length} files)\n`);

@@ -79,8 +79,8 @@ export async function check(name, pack, read) {
   }
   for (const file of files) {
     // Third-party notices keep their upstream paths, which may sit under tests/ (html5gum's do).
-    if (/^licenses\/(.*\/)?(LICEN[CS]E|COPYING|NOTICE)[^/]*$/i.test(file)) continue;
-    for (const [pattern, what] of FORBIDDEN) if (pattern.test(file)) problems.push(`${file} is ${what}`);
+    const notice = /^licenses\/(.*\/)?(LICEN[CS]E|COPYING|NOTICE)[^/]*$/i.test(file);
+    for (const [pattern, what] of FORBIDDEN) if (pattern.test(file) && !(notice && what === 'tests or fixtures')) problems.push(`${file} is ${what}`);
   }
   const manifest = JSON.parse(await read('package.json'));
   if (manifest.license !== spec.license) problems.push(`license is ${manifest.license}, expected ${spec.license}`);

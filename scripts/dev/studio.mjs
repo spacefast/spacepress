@@ -62,15 +62,19 @@ async function studioBinary() {
 
 // Studio 2.2.0 writes an update box before lifecycle output. Updating a global npm
 // package cannot update the pinned version.
-function studioStderr(stream, write) {
+export function studioStderr(stream, write) {
   let pending = '';
   stream.setEncoding('utf8');
   stream.on('data', (chunk) => {
     if (pending === null) return write(chunk);
     pending += chunk;
-    const plain = pending.replace(/\x1b\[[\d;]*m/g, '');
-    const firstLine = plain.trimStart().split('\n', 1)[0];
-    if ((!firstLine || /^╭─+╮?$/.test(firstLine.trimEnd())) && pending.length < 8192) {
+    // Chunks need not end on a line or an escape sequence: until the first line is complete, keep
+    // holding output that could still be the start of the box's top border.
+    const plain = pending.replace(/\x1b\[[\d;]*m/g, '').replace(/\x1b(?:\[[\d;]*)?$/, '').trimStart();
+    const newline = plain.indexOf('\n');
+    const firstLine = (newline === -1 ? plain : plain.slice(0, newline)).trimEnd();
+    const banner = newline === -1 ? /^(?:╭─*╮?)?$/.test(firstLine) : /^╭─+╮?$/.test(firstLine);
+    if (banner && pending.length < 8192) {
       const end = /╰─+╯(?:\x1b\[[\d;]*m)*\r?\n/.exec(pending);
       if (!end) return;
       if (pending.slice(0, end.index).includes('npm update -g wp-studio')) {

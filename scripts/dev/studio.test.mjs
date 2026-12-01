@@ -101,6 +101,25 @@ test('lifecycle commands use the site list for missing registrations and leave W
   assert.equal(wp.stderr, updateBox);
 });
 
+test('the update box is hidden even when it arrives split across chunks', async () => {
+  const { studioStderr } = await import('./studio.mjs');
+  const { PassThrough } = await import('node:stream');
+  const run = async (chunks) => {
+    const stream = new PassThrough();
+    let out = '';
+    studioStderr(stream, (text) => { out += text; });
+    for (const chunk of chunks) { stream.write(chunk); await new Promise((done) => setImmediate(done)); }
+    stream.end();
+    await new Promise((done) => stream.on('end', done));
+    return out;
+  };
+  const box = '╭──────╮\n│ Run npm update -g wp-studio │\n╰──────╯\n';
+  assert.equal(await run(['\n╭', box.slice(1), 'real error\n']), 'real error\n');
+  assert.equal(await run(['\x1b[33m', '\n╭──', box.slice(3), 'real\n']), 'real\n');
+  assert.equal(await run(['╭─ not a box', ' at all\n', 'more\n']), '╭─ not a box at all\nmore\n');
+  assert.equal(await run(['Error: boom\n']), 'Error: boom\n');
+});
+
 test('a failed export startup reports the PHP download and exits with stdin still open', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'spacepress-studio-export-'));
   t.after(() => rm(root, { recursive: true, force: true }));

@@ -43,7 +43,11 @@ test('a failed export startup reports the PHP download and exits with stdin stil
   await mkdir(bin); await mkdir(join(studio, 'dist/cli'), { recursive: true });
   await writeFile(join(studio, 'package.json'), JSON.stringify({ name: 'wp-studio', version: '2.2.0' }));
   await writeFile(join(studio, 'dist/cli/main.mjs'), `
+    import assert from 'node:assert/strict';
+    import { getDefaultResultOrder } from 'node:dns';
     import { channel } from 'node:diagnostics_channel';
+    assert.equal(process.env.NODE_OPTIONS, '--trace-warnings --dns-result-order=ipv6first --dns-result-order=ipv4first');
+    assert.equal(getDefaultResultOrder(), 'ipv4first');
     const request = {
       origin: 'https://appscdn.wordpress.com',
       path: '/downloads/wordpress-com-studio-php-cli/linux-arm64/8.4.27-studio-1/full-install',
@@ -61,7 +65,8 @@ test('a failed export startup reports the PHP download and exits with stdin stil
   `);
   const fetchStub = 'data:text/javascript,' + encodeURIComponent('globalThis.fetch = async () => ({ ok: true, json: async () => ({ offers: [] }) });');
   const child = spawn(process.execPath, ['--import', fetchStub, fileURLToPath(new URL('./studio.mjs', import.meta.url)), 'export', root], {
-    env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, stdio: ['pipe', 'ignore', 'pipe'],
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, NODE_OPTIONS: '--trace-warnings --dns-result-order=ipv6first' },
+    stdio: ['pipe', 'ignore', 'pipe'],
   });
   t.after(() => child.kill('SIGKILL'));
   let stderr = ''; child.stderr.on('data', (data) => { stderr += data; });

@@ -78,11 +78,19 @@ function execute(file, args, { capture = false, log = false, timeout = 180000, e
   });
 }
 
+function studioEnvironment(env = process.env) {
+  // Studio binds localhost using normal DNS lookup, while Node's connections can ignore ::1
+  // on a host with only IPv6 loopback. Prefer IPv4 for Studio and its workers.
+  return { ...env, NODE_OPTIONS: [env.NODE_OPTIONS, '--dns-result-order=ipv4first'].filter(Boolean).join(' ') };
+}
+
 function executeStudio(studio, site, args, options) {
   const preload = ['create', 'start'].includes(args[0])
     ? ['--import', pathToFileURL(join(here, 'studio-download.mjs')).href]
     : [];
-  return execute(process.execPath, [...preload, studio, ...args, '--path', site], { ...options, label: studio });
+  return execute(process.execPath, [...preload, studio, ...args, '--path', site], {
+    ...options, label: studio, env: studioEnvironment(options?.env),
+  });
 }
 
 async function plainDirectory(path) {
@@ -651,7 +659,7 @@ async function exportSite(content, seed) {
   async function cleanup() {
     if (created) {
       await run(['stop'], { capture: true }).catch(() => {});
-      await execute(process.execPath, [studio, 'delete', site, '--no-files'], { capture: true }).catch(() => {});
+      await execute(process.execPath, [studio, 'delete', site, '--no-files'], { capture: true, env: studioEnvironment() }).catch(() => {});
       created = false;
     }
     await rm(work, { recursive: true, force: true });
@@ -709,7 +717,9 @@ async function main() {
   const runStudio = (args, options) => executeStudio(studio, managed.owner.site, args, { env: studioEnv, ...options });
   if (mode === 'wp') {
     // `spacepress wp` and the site commands: WP-CLI's own stdio and exit status, untouched.
-    const child = spawn(process.execPath, [studio, 'wp', ...process.argv.slice(4), '--path', managed.owner.site], { stdio: 'inherit' });
+    const child = spawn(process.execPath, [studio, 'wp', ...process.argv.slice(4), '--path', managed.owner.site], {
+      stdio: 'inherit', env: studioEnvironment(studioEnv),
+    });
     const [code, signal] = await once(child, 'exit');
     process.exitCode = code ?? (signal === 'SIGINT' ? 130 : 1);
     return;

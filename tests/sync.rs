@@ -3448,18 +3448,16 @@ fn adopt_records_only_agreed_bases_so_a_first_edit_syncs_instead_of_conflicting(
     assert_eq!(git(&project, &["rev-parse", "HEAD"]), head, "--adopt commits nothing");
     assert_eq!(sync(&project, &site, &["--adopt", "--check"]).status.code(), Some(3));
 
-    // The first edit to an adopted record syncs like any other.
+    // The first edit to the adopted record syncs while the unadopted record still conflicts.
     let a = read(&project, "content/notes/a.md").replace("title: A", "title: A edited");
     std::fs::write(project.join("content/notes/a.md"), a).unwrap();
     let out = sync(&project, &site, &["--only", "notes"]);
-    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stdout));
+    assert_eq!(out.status.code(), Some(5), "{}", String::from_utf8_lossy(&out.stdout));
     let report = data(&out);
+    let conflicts = report["conflicts"].as_array().unwrap();
+    assert_eq!(conflicts.len(), 1, "{report}");
     assert!(
-        report["conflicts"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|c| !c.to_string().contains(&uid("content/notes/a.md"))),
+        conflicts[0].as_str().unwrap().contains(&uid("content/notes/b.md")),
         "{report}"
     );
     assert!(site.rows("notes").iter().any(|r| r["title"] == "A edited"));

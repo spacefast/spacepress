@@ -153,9 +153,15 @@ pub fn run(args: &[String]) -> ExitCode {
         eprintln!("{e}");
         return ExitCode::from(3);
     }
-    let stored = match super::remote::require(&site) {
-        Ok(signed) => Some(signed.credential),
-        Err(_) if dev_site => None,
+    // Only a missing credential falls back to minting; a misconfigured one (both env vars set) is reported.
+    let stored = match super::remote::sign_in(&site) {
+        Ok(Some(signed)) => Some(signed.credential),
+        Ok(None) if dev_site => None,
+        Ok(None) => {
+            let e = super::remote::require(&site).err().unwrap_or_default();
+            eprintln!("{e}\n{USAGE}\n{}", super::remote::SIGN_IN);
+            return ExitCode::from(3);
+        }
         Err(e) => {
             eprintln!("{e}\n{USAGE}\n{}", super::remote::SIGN_IN);
             return ExitCode::from(3);

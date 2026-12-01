@@ -176,6 +176,10 @@ jobs:
         with:
           name: compiler-wasm
           path: release
+      - name: Pack and check the per-platform compiler npm packages
+        run: |
+          node scripts/release/platform-packages.mjs release
+          node scripts/release/pack-check.mjs release --platform-packages
       - run: node scripts/release/compiler-assets.mjs release "$GITHUB_SHA"
       - run: node scripts/release/homebrew.mjs release release/homebrew/Formula/spacepress.rb
       - name: Include exact compiler/runtime source and dependency provenance

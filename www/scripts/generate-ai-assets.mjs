@@ -6,6 +6,8 @@ import { createHash } from "node:crypto";
 import { join, dirname, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { releaseVersion } from "../../scripts/release/version.mjs";
+
 const here = dirname(fileURLToPath(import.meta.url));
 const site = join(here, "..");
 const out = join(site, "public");
@@ -72,7 +74,9 @@ const HANDBOOK_SECTIONS = [
   { id: "deploy-cli", num: "14", title: "Hosting, Deploy & CLI", desc: "Deploy to Spacefast, Pressable, WordPress.com, or self-hosted WordPress with spacepress push." },
 ];
 
-export function generateAiAssets() {
+export async function generateAiAssets() {
+  const scaffold = `npm create spacepress@${await releaseVersion()}`;
+  const scaffoldCommand = `${scaffold} my-app`;
   const docsDir = join(site, "content", "docs");
   const postsDir = join(site, "content", "posts");
 
@@ -114,6 +118,7 @@ export function generateAiAssets() {
 
   const sourceDir = join(site, "sp", "data");
   mkdirSync(sourceDir, { recursive: true });
+  writeFileSync(join(sourceDir, "scaffold.ts"), `export const scaffoldCommand = ${JSON.stringify(scaffoldCommand)};\n`);
   writeFileSync(join(sourceDir, "doc-sources.ts"), `export const docSources: Record<string, string> = ${JSON.stringify(docSources, null, 2)};\n`);
 
   docEntries.sort((a, b) => a.section.localeCompare(b.section) || a.order - b.order || a.title.localeCompare(b.title));
@@ -149,7 +154,7 @@ export function generateAiAssets() {
     "## 1. Scaffold a new project",
     "",
     "```sh",
-    "npm create spacepress@latest my-app",
+    scaffoldCommand,
     "cd my-app",
     "```",
     "",
@@ -253,7 +258,7 @@ export function generateAiAssets() {
     "",
     "- **Already a SpacePress project (`spacepress.config.ts` exists):** Read `AGENTS.md` and use the `spacepress` MCP server (`schema`, `check`, `docs_search`, `docs_read`). Do not scaffold over it.",
     "- **Migrating an existing schema (EmDash, Payload, Sanity, or Zero):** Run `npx spacepress migrate config --from emdash|payload|sanity|zero <input> --out spacepress.config.ts` to convert statically without executing source code.",
-    `- **Brand new project:** With Node.js 22 or later, run \`npm create spacepress@latest <dir>\`. The starter runs \`spacepress init\` to write \`AGENTS.md\`, \`.mcp.json\`, and the installed compiler’s skills. This source ships ${skillEntries.length} skills in both \`.agents/skills/\` and \`.claude/skills/\`.`,
+    `- **Brand new project:** With Node.js 22 or later, run \`${scaffold} <dir>\`. The starter runs \`spacepress init\` to write \`AGENTS.md\`, \`.mcp.json\`, and the installed compiler’s skills. This source ships ${skillEntries.length} skills in both \`.agents/skills/\` and \`.claude/skills/\`.`,
     "- **Different existing app:** Ask before replacing its framework or files.",
     "",
     "## 2. Read the compiler rules first",

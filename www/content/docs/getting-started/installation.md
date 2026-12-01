@@ -15,10 +15,7 @@ publishedAt: 2026-11-21T09:01:00.000Z
 
 <Steps>
 <Step title="Scaffold the project">
-```bash
-npm create spacepress@latest my-app
-cd my-app
-```
+Run the [scaffold command for this release](https://spacepress.dev/md/quick-start.md#1-scaffold-a-new-project), then change into the new directory with `cd my-app`.
 
 Add `-- --dir cms` to put the app's sources in `cms/` instead of `sp/`, or `-- --no-install` to skip `npm install`.
 </Step>

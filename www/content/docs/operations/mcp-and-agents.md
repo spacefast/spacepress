@@ -19,7 +19,7 @@ Point any coding agent or LLM directly at:
 
 ## Project setup (`spacepress init`)
 
-`npm create spacepress@latest my-app` runs `spacepress init` automatically. Re-run it after changing `spacepress.config.ts` or `sp/`:
+The [scaffold command for this release](https://spacepress.dev/md/quick-start.md#1-scaffold-a-new-project) runs `spacepress init` automatically. Re-run it after changing `spacepress.config.ts` or `sp/`:
 
 ```bash
 npx spacepress init

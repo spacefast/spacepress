@@ -55,6 +55,8 @@ export async function archive({ binary, target, output, revision, workingTree = 
     })).stdout);
     const dependencies = [];
     const upstreamNotices = new Map();
+    /** Standard license texts kept in this repository, for dependencies that ship none. */
+    const canonical = { 'MPL-2.0': 'licenses/MPL-2.0.txt' };
     for (const dependency of metadata.packages.filter((dependency) => dependency.source !== null)) {
       const directory = dirname(dependency.manifest_path);
       const retained = new Set();
@@ -79,6 +81,14 @@ export async function archive({ binary, target, output, revision, workingTree = 
         retained.add(relative);
       }
       let upstreamNotice;
+      if (!retained.size && canonical[dependency.license]) {
+        // Some crates (servo's selectors) ship no license file in the tarball or the repository;
+        // their files carry the notice header, and the license itself is the standard text.
+        const destination = join(stage, 'licenses/rust', `${dependency.name}-${dependency.version}`, 'LICENSE');
+        await mkdir(dirname(destination), { recursive: true });
+        await copyFile(new URL(canonical[dependency.license], root), destination);
+        retained.add('LICENSE');
+      }
       if (!retained.size) {
         // Some Oxc crates omit the workspace license from their registry tarball.
         // Recover it only from the exact Git revision recorded by Cargo's package.

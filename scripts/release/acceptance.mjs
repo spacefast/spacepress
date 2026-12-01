@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { spawn, execFile } from 'node:child_process';
 import { once } from 'node:events';
-import { access, mkdir, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, mkdir, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { basename, delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -27,7 +27,7 @@ const pathTools = join(work, 'path-tools');
 for (const directory of [tools, temp, pathTools, join(work, 'studio-config')]) await mkdir(directory);
 await writeFile(join(work, 'studio-config/shared.json'), JSON.stringify({ version: 1, analyticsOptOut: true }));
 const { stdout: head } = await exec('git', ['rev-parse', 'HEAD'], { cwd: repo });
-await archive({ binary: compiler, target: releaseTarget(), output: release, revision: head.trim(), workingTree: true });
+const artifact = await archive({ binary: compiler, target: releaseTarget(), output: release, revision: head.trim(), workingTree: true });
 await symlink(process.execPath, join(pathTools, 'node'));
 for (const name of ['npm', 'npx', 'sh', 'bash', 'uname', 'tar', 'gzip', 'unzip', 'chmod']) {
   for (const directory of process.env.PATH.split(delimiter)) {
@@ -67,7 +67,10 @@ try {
   await run('npm', ['install', '--prefix', tools, '--no-audit', '--no-fund', createPackage], { cwd: work });
   const scaffold = join(tools, 'node_modules/.bin/create-spacepress');
   assert.match(await run(scaffold, ['--help'], { cwd: work }), /npm run dev/);
-  await run(scaffold, [project], { cwd: work, env: { ...env, SP_CLI_PACKAGE: cliPackage } });
+  // Exercise this checkout's download and offline cache even when npm has published the same version.
+  await run(scaffold, [project], { cwd: work, env: { ...env, SP_CLI_PACKAGE: cliPackage, npm_config_omit: 'optional' } });
+  const receipt = JSON.parse(await readFile(join(cache, artifact.version, artifact.target, 'receipt.json'), 'utf8'));
+  assert.equal(receipt.archiveSha256, artifact.sha256, 'the starter cached the branch compiler archive');
   await assert.rejects(run(scaffold, [project, '--no-install']), (error) => /already exists/.test(error.stderr));
   const first = join(project, 'node_modules/.bin/spacepress');
   const offline = { ...env, SP_OFFLINE: '1', SP_RELEASE_BASE_URL: 'http://127.0.0.1:1/' };

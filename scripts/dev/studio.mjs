@@ -958,9 +958,19 @@ async function main() {
     await atomicJson(statePath, state);
     // The records the build seeded from content/ match their files: record that agreement as the sync
     // base, so the first edit to a seeded file syncs instead of conflicting. It changes nothing else.
+    // After a failed first build, the first successful rebuild seeds the site and adopts instead.
+    let adopted = false;
+    const adopt = () => execute(first, ['sync', project, '--adopt'], { capture: true, env: studioEnv })
+      .then(() => { adopted = true; return null; })
+      .catch((error) => {
+        const warning = `Could not record the sync bases, so a first edit to a starter file may conflict on spacepress sync: ${error.message.split('\n').slice(0, 2).join(' ')}`;
+        console.warn(warning);
+        return warning;
+      });
     if (!startupError) {
-      await execute(first, ['sync', project, '--adopt'], { capture: true, env: studioEnv })
-        .catch((error) => console.warn(`Could not record the sync bases: ${error.message.split('\n').slice(0, 2).join(' ')}`));
+      // --detach prints the summary, not this log: the warning goes in both.
+      const warning = await adopt();
+      if (warning) summary.push(warning);
     }
     // Started by --detach: tell the waiting command the site is ready, and whether the first build
     // failed, then let it go.
@@ -991,6 +1001,7 @@ async function main() {
             if (changed) {
               await configure(allowDestructive);
               allowDestructive = false;
+              if (!adopted) await adopt();
             }
             await live.updated(changed);
             publishedRevision = revision;

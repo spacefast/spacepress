@@ -63,13 +63,26 @@ pub(super) fn wp_command(project: &Path) -> Result<Command, String> {
 /// HTTP to it (`sync`). Minted with WP-CLI on first use and kept in `.sp/dev/credential.json`, next to
 /// the site, for this URL; `fresh` mints a new one (the kept one was refused).
 pub(crate) fn credential(project: &Path, url: &str, fresh: bool) -> Result<String, String> {
+    // The password goes out as Basic auth: plain http only to this machine.
+    let parsed = url::Url::parse(url).map_err(|e| format!("dev site URL {url}: {e}"))?;
+    let local = matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
+    if !(parsed.scheme() == "https" || parsed.scheme() == "http" && local) {
+        return Err(format!(
+            "{url} is plain http on another host, so signing in would send an administrator password unencrypted. Serve the dev site over https, or sign in with spacepress login."
+        ));
+    }
     let path = project.join(".sp/dev/credential.json");
     if !fresh
         && let Some(kept) = std::fs::read(&path)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
             .filter(|kept| kept["url"] == url)
-            .and_then(|kept| kept["credential"].as_str().map(String::from))
+            .and_then(|kept| {
+                kept["credential"]
+                    .as_str()
+                    .filter(|c| c.contains(':'))
+                    .map(String::from)
+            })
     {
         return Ok(kept);
     }
@@ -325,6 +338,15 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::agent_drives;
+
+    #[test]
+    fn dev_credentials_never_go_to_another_host_over_plain_http() {
+        let project = std::env::temp_dir().join("spacepress-dev-credential-guard");
+        for url in ["http://192.168.1.5:8881", "http://example.test"] {
+            let error = super::credential(&project, url, false).unwrap_err();
+            assert!(error.contains("plain http on another host"), "{url}: {error}");
+        }
+    }
 
     #[test]
     fn only_an_agent_without_a_terminal_and_outside_ci_puts_dev_in_the_background() {

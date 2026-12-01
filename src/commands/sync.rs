@@ -173,7 +173,13 @@ pub fn run(args: &[String]) -> ExitCode {
         }
     };
     // A minted password outlives a dev site that was deleted and created again: mint a new one once.
-    if minted && client.get("/me").is_err_and(|p| matches!(p.status, 401 | 403)) {
+    // An anonymous answer is a refused credential too.
+    if minted
+        && match client.get("/me") {
+            Err(p) => matches!(p.status, 401 | 403),
+            Ok(me) => me.is_null(),
+        }
+    {
         client = match connect(true) {
             Ok(c) => c,
             Err(e) => {

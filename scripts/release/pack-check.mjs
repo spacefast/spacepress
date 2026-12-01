@@ -102,7 +102,7 @@ async function dryRun(name) {
   return { pack, read: (path) => readFile(join(directory, path), 'utf8') };
 }
 
-async function tarball(directory, name) {
+export async function tarball(directory, name) {
   const prefix = name.replace(/^@/, '').replace('/', '-');
   const files = (await readdir(directory)).filter((file) => new RegExp(`^${prefix}-\\d+\\.\\d+\\.\\d+.*\\.tgz$`).test(file));
   if (files.length !== 1) throw new Error(`Expected one ${prefix}-<version>.tgz in ${directory}, found ${files.length}.`);

@@ -956,6 +956,12 @@ async function main() {
       error: buildError,
     };
     await atomicJson(statePath, state);
+    // The records the build seeded from content/ match their files: record that agreement as the sync
+    // base, so the first edit to a seeded file syncs instead of conflicting. It changes nothing else.
+    if (!startupError) {
+      await execute(first, ['sync', project, '--adopt'], { capture: true, env: studioEnv })
+        .catch((error) => console.warn(`Could not record the sync bases: ${error.message.split('\n').slice(0, 2).join(' ')}`));
+    }
     // Started by --detach: tell the waiting command the site is ready, and whether the first build
     // failed, then let it go.
     if (process.send) {

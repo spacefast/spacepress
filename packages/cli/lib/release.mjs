@@ -13,34 +13,26 @@ export const metadata = JSON.parse(await readFile(new URL('../package.json', imp
 export const targets = Object.freeze({
   'darwin-arm64': 'aarch64-apple-darwin',
   'darwin-x64': 'x86_64-apple-darwin',
-  'linux-arm64': 'aarch64-unknown-linux-gnu',
-  'linux-x64': 'x86_64-unknown-linux-gnu',
+  // Statically linked, so one build runs on any Linux: glibc of any age, musl/Alpine, emulators.
+  'linux-arm64': 'aarch64-unknown-linux-musl',
+  'linux-x64': 'x86_64-unknown-linux-musl',
 });
-/** Every archive the release workflow builds: the downloadable targets plus musl and Windows, for SP_BIN. */
-export const releaseTargets = Object.freeze([...Object.values(targets), 'aarch64-unknown-linux-musl', 'x86_64-unknown-linux-musl', 'x86_64-pc-windows-msvc']);
+/** Every archive the release workflow builds: the downloadable targets plus glibc Linux and Windows, for SP_BIN. */
+export const releaseTargets = Object.freeze([...Object.values(targets), 'aarch64-unknown-linux-gnu', 'x86_64-unknown-linux-gnu', 'x86_64-pc-windows-msvc']);
 export const releasePage = (version) => `https://github.com/spacefast/spacepress/releases/tag/v${version}`;
 /**
- * The npm package that carries each target's compiler. package.json lists them all as
- * optionalDependencies at this package's exact version; npm installs only the one whose os, cpu
- * and libc match the machine, so installing needs no download and no install script.
+ * The npm package that carries each downloadable target's compiler. package.json lists them all
+ * as optionalDependencies at this package's exact version; npm installs only the one whose os and
+ * cpu match the machine, so installing needs no download and no install script.
  */
-export const platformPackages = Object.freeze({
-  'aarch64-apple-darwin': { name: '@spacepress/cli-darwin-arm64', os: 'darwin', cpu: 'arm64' },
-  'x86_64-apple-darwin': { name: '@spacepress/cli-darwin-x64', os: 'darwin', cpu: 'x64' },
-  'aarch64-unknown-linux-gnu': { name: '@spacepress/cli-linux-arm64', os: 'linux', cpu: 'arm64', libc: 'glibc' },
-  'x86_64-unknown-linux-gnu': { name: '@spacepress/cli-linux-x64', os: 'linux', cpu: 'x64', libc: 'glibc' },
-  'aarch64-unknown-linux-musl': { name: '@spacepress/cli-linux-arm64-musl', os: 'linux', cpu: 'arm64', libc: 'musl' },
-  'x86_64-unknown-linux-musl': { name: '@spacepress/cli-linux-x64-musl', os: 'linux', cpu: 'x64', libc: 'musl' },
-});
+export const platformPackages = Object.freeze(Object.fromEntries(Object.entries(targets).map(([key, target]) => {
+  const [os, cpu] = key.split('-');
+  return [target, { name: `@spacepress/cli-${key}`, os, cpu }];
+})));
 
 export function releaseTarget({ platform = process.platform, arch = process.arch } = {}) {
   const target = targets[`${platform}-${arch}`];
-  if (!target) throw new Error(`No prebuilt SpacePress compiler for ${platform}/${arch}. Supported: macOS and glibc Linux, arm64 or x64. Set SP_BIN to an absolute path to your own compatible compiler.`);
-  if (platform === 'linux' && platform === process.platform && arch === process.arch) {
-    const glibc = process.report.getReport().header.glibcVersionRuntime;
-    const [major, minor] = (glibc || '').split('.').map(Number);
-    if (!glibc || major < 2 || (major === 2 && minor < 39)) throw new Error('The glibc Linux compiler requires glibc 2.39+ (Ubuntu 24.04 or newer). On older glibc, set SP_BIN to a compatible compiler, such as the static spacepress binary from @spacepress/cli-linux-<arch>-musl.');
-  }
+  if (!target) throw new Error(`No prebuilt SpacePress compiler for ${platform}/${arch}. Supported: macOS and Linux, arm64 or x64. Set SP_BIN to an absolute path to your own compatible compiler.`);
   return target;
 }
 
@@ -126,14 +118,11 @@ async function cached(directory, { version, target }) {
 
 /** The compiler from the platform package npm installed for this machine, or undefined. */
 export async function packaged({ platform = process.platform, arch = process.arch } = {}) {
-  const libc = platform === 'linux' ? (process.report.getReport().header.glibcVersionRuntime ? 'glibc' : 'musl') : undefined;
-  const entry = Object.values(platformPackages).find((entry) => entry.os === platform && entry.cpu === arch && entry.libc === libc);
+  const entry = platformPackages[targets[`${platform}-${arch}`]];
   if (!entry) return undefined;
   let manifest;
   try { manifest = createRequire(import.meta.url).resolve(`${entry.name}/package.json`); }
   catch { return undefined; }
-  // npm installs the glibc build on any glibc; say so plainly when this one is too old to run it.
-  if (libc === 'glibc') releaseTarget({ platform, arch });
   const { version } = JSON.parse(await readFile(manifest, 'utf8'));
   if (version !== metadata.version) throw new Error(`${entry.name} is ${version}, but spacepress is ${metadata.version}. Reinstall your dependencies.`);
   return executable(join(dirname(manifest), 'spacepress'));

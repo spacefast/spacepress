@@ -72,6 +72,7 @@ export default function Contact() {
   action's inputs, or the build fails at that field. Controls the browser never
   sends (`type="button"`, `disabled`, a `formAction` elsewhere) aren't checked. `state.values` and
   `state.error.fields` are typed by the same inputs.
+- **Numeric inputs.** For a mutation input typed `number`, the form decoder trims the submitted text and parses signed decimals and exponents (for example, `-1.5` or `2e3`). An empty control is omitted. Invalid text reaches validation as a field error. An HTML `type="number"` control bound to a `string` input still supplies text.
 - **Field errors.** An `HttpError` with a `pointer` (`"/email"`), or an input
   the action's types refuse, comes back in `state.error.fields`. The field it
   names gets `aria-invalid="true"`.
@@ -125,7 +126,9 @@ the same WordPress comment thread.
 
 ## "use client" interactive islands
 
-Start a component file with `"use client";`. Import standard React hooks (`useState`, `useEffect`, `useRef`) from `"react"`, SpacePress client hooks (`useLive`, `useMutation`, `useMount`, `useEvent`, `sharedState`, `uploadFile`) from `"spacepress/react"`, and typed references (`api`) from `"../_generated/api"`. SpacePress renders the initial HTML in PHP and compiles the interactive logic into a WordPress Interactivity API store. No React ships to the page.
+Put the island in its own `.tsx` file under `sp/components/`, start it with `"use client";`, and export a capitalized function by name. Import that component into the server page. Destructure any props at the top level, call hooks in the component body, and return a single HTML element such as `<div>` so the compiler can attach interactivity directives.
+
+Import standard React hooks (`useState`, `useEffect`, `useRef`) from `"react"`, SpacePress client hooks (`useLive`, `useMutation`, `useMount`, `useEvent`, `sharedState`, `uploadFile`) from `"spacepress/react"`, and typed references (`api`) from `"../_generated/api"`. SpacePress renders the initial HTML in PHP and compiles the interactive logic into a WordPress Interactivity API store. No React ships to the page.
 
 <Warning title="Server modules stay on the server">
 A `"use client"` file can't import `"spacepress/server"`, `"spacepress/server/*"`, `"spacepress/app"` or `"spacepress/content"`, directly or through another module. The build refuses it. Read and write data through `api` instead.

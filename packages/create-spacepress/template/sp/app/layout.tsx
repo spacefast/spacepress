@@ -1,4 +1,4 @@
-import { db } from "spacepress/server";
+import { publicSiteName } from "../server";
 import { Link, type LayoutProps } from "spacepress/app";
 import "./site.css";
 
@@ -6,16 +6,16 @@ import "./site.css";
 export const template = "blank";
 // The browser title follows the site name an editor sets in Site settings, as the header does.
 export const metadata = async () => {
-  const site = await db.globals.site.get();
-  return { title: { default: site.name, template: `%s · ${site.name}` } };
+  const name = await publicSiteName();
+  return { title: { default: name, template: `%s · ${name}` } };
 };
 
 export default async function Layout({ children }: LayoutProps) {
-  const site = await db.globals.site.get();
+  const name = await publicSiteName();
   return (
     <div className="site">
       <header className="masthead">
-        <Link className="brand" href="/">{site.name}</Link>
+        <Link className="brand" href="/">{name}</Link>
         <nav aria-label="Site">
           <Link href="/notes">Notes</Link>
           <Link href="/account">Account</Link>

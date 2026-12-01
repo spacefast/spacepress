@@ -1,11 +1,11 @@
-import { db } from "spacepress/server";
+import { notes as publicNotes } from "spacepress/server/db";
 import { Link } from "spacepress/app";
 
 export const metadata = { title: "Notes" };
 
 export default async function Notes() {
   // Page queries use the current visitor's access rules.
-  const notes = await db.query.notes.findMany({
+  const notes = await publicNotes.list({
     columns: { title: true, slug: true, summary: true },
     orderBy: { publishedAt: "desc" },
     limit: 20,

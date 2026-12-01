@@ -131,7 +131,9 @@ try {
   // Exercise the actual supplied-compiler escape hatch independently of the cache.
   await run(first, ['check'], { env: { ...env, SP_BIN: compiler, SP_OFFLINE: '1', SP_CACHE_DIR: join(work, 'unused-cache') } });
   await run('npm', ['run', 'stop']);
-  await once(session, 'exit', { signal: AbortSignal.timeout(15000) }).catch((error) => { if (session.exitCode === null) throw error; });
+  if (session.exitCode === null && session.signalCode === null) {
+    await once(session, 'exit', { signal: AbortSignal.timeout(15000) });
+  }
   assert.equal(JSON.parse(await run('npm', ['run', '--silent', 'status'])).isOnline, false);
   await writeFile(join(work, 'dev-output.txt'), redacted().replaceAll(password, '[redacted]'));
   await writeFile(join(work, 'result.json'), JSON.stringify({ passed: true, sourceHead: head.trim(), target: releaseTarget(), node: process.version, checks: ['no cargo/rustc/docker/host PHP on PATH', 'npm pack/install', 'automatic scaffold install', 'offline cached compiler', 'typecheck generated client', 'npm run dev foreground', 'WordPress renders starter pages and seeded notes', 'SQLite schema ready', 'anonymous write rejected', 'native WordPress write visible through typed client', 'SP_BIN override', 'site stopped'] }, null, 2) + '\n');

@@ -8,7 +8,7 @@ The official npm launcher for the **SpacePress** (`spacepress.dev`) compiler and
 
 ## Installation
 
-Install as a dev dependency in your SpacePress project (or scaffold a new project with `npm create spacepress@0.3.0 my-app`):
+Install as a dev dependency in your SpacePress project (or scaffold a new project with `npm create spacepress@0.3.1 my-app`):
 
 ```bash
 npm install -D spacepress

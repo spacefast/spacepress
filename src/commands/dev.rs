@@ -59,18 +59,23 @@ pub(super) fn wp_command(project: &Path) -> Result<Command, String> {
     command(project, "wp")
 }
 
+/// Credentials go out as Basic auth: to a dev site, plain http only on this machine.
+pub(crate) fn secure(url: &str) -> Result<(), String> {
+    let parsed = url::Url::parse(url).map_err(|e| format!("dev site URL {url}: {e}"))?;
+    let local = matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
+    if parsed.scheme() == "https" || parsed.scheme() == "http" && local {
+        return Ok(());
+    }
+    Err(format!(
+        "{url} is plain http on another host, so signing in would send an administrator password unencrypted. Serve the dev site over https, or sign in with spacepress login."
+    ))
+}
+
 /// `user:application-password` of the dev site's first administrator, for the commands that speak
 /// HTTP to it (`sync`). Minted with WP-CLI on first use and kept in `.sp/dev/credential.json`, next to
 /// the site, for this URL; `fresh` mints a new one (the kept one was refused).
 pub(crate) fn credential(project: &Path, url: &str, fresh: bool) -> Result<String, String> {
-    // The password goes out as Basic auth: plain http only to this machine.
-    let parsed = url::Url::parse(url).map_err(|e| format!("dev site URL {url}: {e}"))?;
-    let local = matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
-    if !(parsed.scheme() == "https" || parsed.scheme() == "http" && local) {
-        return Err(format!(
-            "{url} is plain http on another host, so signing in would send an administrator password unencrypted. Serve the dev site over https, or sign in with spacepress login."
-        ));
-    }
+    secure(url)?;
     let path = project.join(".sp/dev/credential.json");
     if !fresh
         && let Some(kept) = std::fs::read(&path)

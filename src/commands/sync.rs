@@ -149,6 +149,10 @@ pub fn run(args: &[String]) -> ExitCode {
     let project = flags.project.canonicalize().unwrap_or(flags.project.clone());
     // The project's own dev site needs no `spacepress login`: one is minted for it on first use.
     let dev_site = flags.site.is_none();
+    if dev_site && let Err(e) = super::dev::secure(&site) {
+        eprintln!("{e}");
+        return ExitCode::from(3);
+    }
     let stored = match super::remote::require(&site) {
         Ok(signed) => Some(signed.credential),
         Err(_) if dev_site => None,

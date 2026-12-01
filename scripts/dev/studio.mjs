@@ -960,7 +960,9 @@ async function main() {
     // base, so the first edit to a seeded file syncs instead of conflicting. It changes nothing else.
     // After a failed first build, the first successful rebuild seeds the site and adopts instead.
     let adopted = false;
-    const adopt = () => execute(first, ['sync', project, '--adopt'], { capture: true, env: studioEnv })
+    // Only the dev site's own minted credential: a SP_APP_PASSWORD or SP_TOKEN here is meant for another site.
+    const { SP_APP_PASSWORD: _password, SP_TOKEN: _token, ...adoptEnv } = studioEnv;
+    const adopt = () => execute(first, ['sync', project, '--adopt'], { capture: true, env: adoptEnv })
       .then(() => { adopted = true; return null; })
       .catch((error) => {
         const warning = `Could not record the sync bases, so a first edit to a starter file may conflict on spacepress sync: ${error.message.split('\n').slice(0, 2).join(' ')}`;

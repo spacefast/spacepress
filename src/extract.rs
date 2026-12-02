@@ -4769,7 +4769,10 @@ fn phase2_collections(ev: &Evaluator<'_>, out: &mut Extracted) -> Result<()> {
                     span,
                     format!("`{}` holds terms, which sync can't carry yet", col.name),
                 )
-                .help("leave the taxonomy off synced kinds (its `on` and `terms()` fields), or turn sync off for this kind"));
+                .help(format!(
+                    "add `sync: \"content/{0}/*.json\"` to the `{0}` taxonomy so its terms sync too, and references by their uid",
+                    col.references.as_ref().unwrap().collection
+                )));
             }
             if col.ty == ColType::RefList {
                 return Err(Diag::new(

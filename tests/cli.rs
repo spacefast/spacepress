@@ -1579,6 +1579,38 @@ fn mcp_commands_is_the_command_table_and_dev_status_reports_a_project_with_no_si
         serde_json::from_slice::<serde_json::Value>(&status.stdout).unwrap(),
         expected
     );
+    // A start in progress: the site is registered and a `spacepress dev` process (this test, for a
+    // live pid) holds the session, but has not recorded the site as ready. Studio may already
+    // answer on the port; the report still says `starting`, and `sync` waits for it.
+    std::fs::write(dev.join("owner.json"), r#"{"version":1,"created":true}"#).unwrap();
+    let pid = std::process::id();
+    std::fs::write(dev.join("session.json"), format!(r#"{{"pid":{pid}}}"#)).unwrap();
+    let starting = mcp.ok("dev_status", serde_json::json!({}));
+    assert_eq!(starting["state"], "starting", "{starting}");
+    assert_eq!(starting["pid"], pid);
+    std::fs::write(
+        dev.join("state.json"),
+        r#"{"version":1,"url":"http://localhost:9","port":9,"session":1,"pid":null}"#,
+    )
+    .unwrap();
+    assert_eq!(mcp.ok("dev_status", serde_json::json!({}))["state"], "starting");
+    let sync = first()
+        .args(["sync", "--check"])
+        .arg(project.path())
+        .output()
+        .unwrap();
+    assert!(
+        text(&sync.stderr).contains("the dev site is still starting"),
+        "{}",
+        text(&sync.stderr)
+    );
+    // Once that process records the site as ready, the report is the port's.
+    std::fs::write(
+        dev.join("state.json"),
+        format!(r#"{{"version":1,"url":"http://localhost:9","port":9,"session":{pid},"pid":null}}"#),
+    )
+    .unwrap();
+    assert_eq!(mcp.ok("dev_status", serde_json::json!({}))["state"], "stopped");
     mcp.finish();
 }
 

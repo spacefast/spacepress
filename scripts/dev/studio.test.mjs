@@ -58,7 +58,7 @@ test('lifecycle commands use the site list for missing registrations and leave W
   await Promise.all([mkdir(project), mkdir(bin), mkdir(studio, { recursive: true })]);
   const { marker, owner } = await ownedState(project, true);
   await writeFile(marker, JSON.stringify({ ...owner, created: true }));
-  await writeFile(join(studio, '../../package.json'), '{"name":"wp-studio","version":"2.2.0"}');
+  await writeFile(join(studio, '../../package.json'), '{"name":"wp-studio","version":"2.5.0"}');
   const updateBox = '\n╭───────────────────────────────────╮\n│ Run npm update -g wp-studio       │\n╰───────────────────────────────────╯\n';
   await writeFile(join(studio, 'main.mjs'), `
     const mode = process.argv[2];
@@ -126,7 +126,7 @@ test('a failed export startup reports the PHP download and exits with stdin stil
   const bin = join(root, 'bin');
   const studio = join(root, 'wp-studio');
   await mkdir(bin); await mkdir(join(studio, 'dist/cli'), { recursive: true });
-  await writeFile(join(studio, 'package.json'), JSON.stringify({ name: 'wp-studio', version: '2.2.0' }));
+  await writeFile(join(studio, 'package.json'), JSON.stringify({ name: 'wp-studio', version: '2.5.0' }));
   await writeFile(join(studio, 'dist/cli/main.mjs'), `
     import assert from 'node:assert/strict';
     import { getDefaultResultOrder } from 'node:dns';
@@ -173,7 +173,7 @@ test('a preserved file symlink gives Studio the physical setup file', async (t) 
   const studio = join(root, 'wp-studio');
   const content = join(root, 'content');
   await mkdir(bin); await mkdir(content); await mkdir(join(studio, 'dist/cli'), { recursive: true });
-  await writeFile(join(studio, 'package.json'), JSON.stringify({ name: 'wp-studio', version: '2.2.0' }));
+  await writeFile(join(studio, 'package.json'), JSON.stringify({ name: 'wp-studio', version: '2.5.0' }));
   await writeFile(join(studio, 'dist/cli/main.mjs'), `
     import { readFileSync } from 'node:fs';
     if (process.argv[2] === 'wp' && process.argv[3] === 'eval-file') {

@@ -13,7 +13,7 @@ Node 22.18+, npm, and TypeScript 5.9
 (`npm install --global typescript@5.9.3`). `cargo build --release` produces
 `target/release/spacepress`, stripped of debug symbols (`[profile.release]` in `Cargo.toml`).
 
-`spacepress dev` uses pinned WordPress Studio CLI 2.2.0 through npm and needs no
+`spacepress dev` uses pinned WordPress Studio CLI 2.5.0 through npm and needs no
 Docker or host PHP. It selects the stable WordPress update offered from the 7.1 floor,
 then pins that version for the site, with PHP 8.4 and SQLite Database
 Integration 3.1.3. The host PHP requirements above are for the PHP suites.

@@ -256,12 +256,17 @@ fn setup() -> (PathBuf, Site) {
 
 /// `setup()`, with `env` in the served site's environment (its `php -S` reads it).
 fn setup_with(env: &[(&str, &str)]) -> (PathBuf, Site) {
+    setup_config(CONFIG, env)
+}
+
+/// `setup_with()`, for a project whose config is `config`.
+fn setup_config(config: &str, env: &[(&str, &str)]) -> (PathBuf, Site) {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let project = std::env::temp_dir().join(format!("spacepress-sync-{}-{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&project);
     std::fs::create_dir_all(project.join("content/notes")).unwrap();
-    std::fs::write(project.join("spacepress.config.ts"), CONFIG).unwrap();
+    std::fs::write(project.join("spacepress.config.ts"), config).unwrap();
     // A component content may use as a block (`<Note kind="tip">…</Note>` in a Markdown file).
     std::fs::create_dir_all(project.join("sp/components")).unwrap();
     std::fs::write(
@@ -596,6 +601,48 @@ fn syncs_files_and_records_both_ways_against_a_wordpress_site() {
         "{}",
         String::from_utf8_lossy(&denied.stderr)
     );
+    let _ = std::fs::remove_dir_all(&project);
+}
+
+#[test]
+fn a_synced_collection_carries_the_terms_of_a_synced_taxonomy() {
+    let (project, site) = setup_config(
+        r#"import { collection, defineConfig, f, taxonomy } from "spacepress";
+export const recipes = collection({ title: f.text(), slug: f.slug({ source: "title" }).optional(), body: f.richText().optional() },
+  { title: "title", content: "body", sync: "content/recipes/*.md", access: { read: "anyone" } });
+export const cuisine = taxonomy({}, { on: [recipes], sync: "content/cuisines/*.json" });
+export default defineConfig({});
+"#,
+        &[],
+    );
+    std::fs::create_dir_all(project.join("content/cuisines")).unwrap();
+    std::fs::create_dir_all(project.join("content/recipes")).unwrap();
+    // A term with no description: its empty body is the empty text the column stores.
+    std::fs::write(
+        project.join("content/cuisines/italian.json"),
+        "{\n  \"uid\": \"zr_000000000000000000a1\",\n  \"name\": \"Italian\",\n  \"slug\": \"italian\",\n  \"body\": null\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("content/recipes/pasta.md"),
+        "---\ntitle: Pasta\nslug: pasta\ncuisine: [zr_000000000000000000a1]\n---\nBoil.\n",
+    )
+    .unwrap();
+    let out = sync(&project, &site, &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stdout));
+    let terms = site.rows("cuisine");
+    assert_eq!(terms.len(), 1);
+    assert_eq!(terms[0]["description"], "");
+    let (s, recipes) = site.call("GET", "/recipes?with=cuisine", None);
+    assert_eq!(s, 200, "{recipes}");
+    assert_eq!(recipes["data"][0]["cuisine"][0]["uid"], "zr_000000000000000000a1");
+    // A term made in WordPress comes down as a file, and a second run has nothing to do.
+    let (s, _) = site.call("POST", "/cuisine", Some(serde_json::json!({"name": "Thai", "slug": "thai"})));
+    assert_eq!(s, 201);
+    assert_eq!(sync(&project, &site, &[]).status.code(), Some(0));
+    let pulled = std::fs::read_dir(project.join("content/cuisines")).unwrap().count();
+    assert_eq!(pulled, 2);
+    assert_eq!(data(&sync(&project, &site, &[]))["applied"], 0);
     let _ = std::fs::remove_dir_all(&project);
 }
 
@@ -1779,6 +1826,70 @@ fn a_conflict_draft_is_never_rewritten_and_a_kept_draft_resolves_again() {
         String::from_utf8_lossy(&second.stderr)
     );
     assert_eq!(site.rows("notes")[0]["title"], "Agreed, then reconsidered");
+    assert!(!draft.exists());
+    let _ = std::fs::remove_dir_all(&project);
+}
+
+#[test]
+fn a_draft_that_lost_its_header_gets_it_back_and_resolves() {
+    let (project, site) = setup();
+    std::fs::write(
+        project.join("content/notes/n.md"),
+        "---\ntitle: Note\nslug: n\nlevel: null\nauthorId: null\n---\nFirst.\n",
+    )
+    .unwrap();
+    assert_eq!(sync(&project, &site, &["--only", "notes"]).status.code(), Some(0));
+    let file = project.join("content/notes/n.md");
+    let id = site.rows("notes")[0]["id"].as_i64().unwrap();
+    let uid = site.rows("notes")[0]["uid"].as_str().unwrap().to_string();
+    std::fs::write(
+        &file,
+        std::fs::read_to_string(&file)
+            .unwrap()
+            .replace("title: Note", "title: Local"),
+    )
+    .unwrap();
+    let (s, _) = site.call(
+        "PATCH",
+        &format!("/notes/{id}"),
+        Some(serde_json::json!({"title": "Remote"})),
+    );
+    assert_eq!(s, 200);
+    assert_eq!(sync(&project, &site, &["--only", "notes"]).status.code(), Some(5));
+    let draft = project.join(format!(".sp/conflicts/{uid}.md"));
+    let conflict = std::fs::read_to_string(&draft).unwrap();
+    let theirs = conflict
+        .split("=======\n")
+        .nth(1)
+        .unwrap()
+        .split(">>>>>>>")
+        .next()
+        .unwrap();
+    // The whole draft replaced with the merged record: no header left.
+    let merged = theirs.replace("title: Remote", "title: Agreed");
+    std::fs::write(&draft, &merged).unwrap();
+    let refused = sync(&project, &site, &["resolve", &uid]);
+    assert_eq!(refused.status.code(), Some(1));
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&refused.stdout),
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    assert!(said.contains("run spacepress sync to put it back"), "{said}");
+    // A rerun keeps the user's text and puts the header back above it.
+    assert_eq!(sync(&project, &site, &["--only", "notes"]).status.code(), Some(5));
+    let restored = std::fs::read_to_string(&draft).unwrap();
+    assert!(restored.starts_with(&format!("# Conflict: {uid}\n")), "{restored}");
+    assert!(restored.ends_with(&merged), "{restored}");
+    let resolved = sync(&project, &site, &["resolve", &uid]);
+    assert_eq!(
+        resolved.status.code(),
+        Some(0),
+        "{}{}",
+        String::from_utf8_lossy(&resolved.stdout),
+        String::from_utf8_lossy(&resolved.stderr)
+    );
+    assert_eq!(site.rows("notes")[0]["title"], "Agreed");
     assert!(!draft.exists());
     let _ = std::fs::remove_dir_all(&project);
 }

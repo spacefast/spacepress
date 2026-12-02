@@ -28,7 +28,7 @@ test('React Fast Refresh preserves state on a real Studio WordPress page', { tim
       await exited;
     }
     const site = join(root, '.sp/dev/wordpress');
-    const studio = (...args) => exec('npx', ['--yes', '--package', 'wp-studio@2.2.0', '--', 'studio', ...args], { timeout: 60000 });
+    const studio = (...args) => exec('npx', ['--yes', '--package', 'wp-studio@2.5.0', '--', 'studio', ...args], { timeout: 60000 });
     const { stdout } = await studio('list', '--format=json');
     if (JSON.parse(stdout).some((entry) => entry.path === site)) await studio('delete', site, '--no-files', '--format=json');
     await rm(root, { recursive: true, force: true });

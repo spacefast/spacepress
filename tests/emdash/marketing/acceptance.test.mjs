@@ -155,7 +155,7 @@ test(
       assert.equal(status.isOnline, false);
       const deleted = await exec(
         "npx",
-        ["--yes", "--package", "wp-studio@2.2.0", "--", "studio", "delete", "--path", site, "--no-files"],
+        ["--yes", "--package", "wp-studio@2.5.0", "--", "studio", "delete", "--path", site, "--no-files"],
         { timeout: 120000 },
       );
       await writeFile(

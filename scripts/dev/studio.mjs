@@ -9,7 +9,7 @@ import { lookup } from 'node:dns/promises';
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const STUDIO_VERSION = '2.2.0';
+const STUDIO_VERSION = '2.5.0';
 const NO_SITE = 'No dev site is running for this project.';
 // The supported floor (src/platform.rs WORDPRESS). Studio's version picker only offers current releases,
 // so the floor resolves to the stable update WordPress offers from it; setup.php also runs Platform::problems().
@@ -60,7 +60,7 @@ async function studioBinary() {
   throw new Error(`Cannot find wp-studio@${STUDIO_VERSION}. Run spacepress dev with Node.js 22+ and npm installed.`);
 }
 
-// Studio 2.2.0 writes an update box before lifecycle output. Updating a global npm
+// Studio writes an update box before lifecycle output. Updating a global npm
 // package cannot update the pinned version.
 export function studioStderr(stream, write) {
   let pending = '';
@@ -300,7 +300,7 @@ export async function publishPlugins(content, managed, changed = () => true) {
 }
 
 // `spacepress dev --url` and `--host`: the address WordPress writes into every page (`url`), and the
-// address of this machine SpacePress listens on (`listen`). Studio 2.2.0 serves a site on localhost
+// address of this machine SpacePress listens on (`listen`). Studio 2.5.0 serves a site on localhost
 // only, and names it http://localhost:<port> or a `.local` domain behind its own proxy on ports
 // 80 and 443, so neither is Studio's to set.
 // A host name as DNS spells it: letters, digits and hyphens between dots. Nothing else reaches the
@@ -701,7 +701,7 @@ async function exportSite(content, seed) {
     await rm(work, { recursive: true, force: true });
   }
   try {
-    await run(['create', '--name', `SpacePress export ${randomUUID().slice(0, 8)}`, '--wp', await wordpressVersion(), '--php', '8.4',
+    await run(['create', '--name', `SpacePress export ${randomUUID().slice(0, 8)}`, '--wp', await wordpressVersion(), '--php', '8.4', '--file-access', 'site-directory',
       '--admin-username', 'admin', '--admin-password', randomUUID(), '--skip-browser', '--skip-log-details'],
       { capture: true, timeout: 600000, env: { ...process.env, STUDIO_BASE_PORT: String(port) } });
     created = true;
@@ -795,6 +795,12 @@ async function main() {
     return;
   }
   if (mode === 'status') {
+    // A start in progress holds the session and has not yet recorded the site as ready.
+    const session = await json(join(managed.state, 'session.json')).catch(() => null);
+    const ready = await json(join(managed.state, 'state.json')).catch(() => null);
+    if (Number.isSafeInteger(session?.pid) && session.pid > 0 && processAlive(session.pid) && ready?.session !== session.pid) {
+      return console.log('The dev site is starting.');
+    }
     if (!await runRegistered(['status', '--format', 'json'])) noStatus();
     return;
   }
@@ -975,7 +981,7 @@ async function main() {
       if (await exists(managed.owner.site) && (await readdir(managed.owner.site)).length) {
         throw new Error('A previous Studio creation was interrupted. Inspect .sp/dev/wordpress; SpacePress will not adopt or delete it automatically.');
       }
-      await runStudio(['create', '--name', `SpacePress ${project.split(sep).at(-1)}`, '--wp', await wordpressVersion(), '--php', '8.4',
+      await runStudio(['create', '--name', `SpacePress ${project.split(sep).at(-1)}`, '--wp', await wordpressVersion(), '--php', '8.4', '--file-access', 'site-directory',
         '--admin-username', 'admin', '--admin-password', 'spacepress-test-admin', '--skip-browser', '--skip-log-details'],
         { timeout: 600000, env: { ...studioEnv, STUDIO_BASE_PORT: requestedPort } });
       managed.owner.created = true;
@@ -1041,7 +1047,7 @@ async function main() {
     // What `spacepress dev status --json` and `spacepress mcp` read without starting Studio: where the site
     // is, and the process that rebuilds it on save (none after --no-watch).
     state = {
-      version: 1, url, local, port,
+      version: 1, url, local, port, session: process.pid,
       pid: noWatch ? null : process.pid, log: process.send ? join(managed.state, 'dev.log') : null,
       wordpress: status.wpVersion ?? null, php: status.phpVersion ?? null, startedAt: new Date().toISOString(),
       error: buildError,

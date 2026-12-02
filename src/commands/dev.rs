@@ -2,7 +2,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-const STUDIO: &str = "wp-studio@2.2.0";
+const STUDIO: &str = "wp-studio@2.5.0";
 const NO_SITE: &str = "No dev site is running for this project.";
 const TOOLS: &[(&str, &str)] = &[
     ("frontend.mjs", include_str!("../../scripts/dev/frontend.mjs")),
@@ -213,7 +213,9 @@ fn alive(pid: u64) -> bool {
 }
 
 /// The project's dev site as data, for `spacepress dev status --json` and `spacepress mcp`'s `dev_status`.
-/// `state` is `none` (unregistered), `stopped` or `running`. `failed` marks a start that ended before
+/// `state` is `none` (unregistered), `starting`, `stopped` or `running`. `starting` is a `spacepress dev`
+/// process that holds the site but has not reported it ready (SpacePress answering) yet, even when
+/// Studio already serves the port. `failed` marks a start that ended before
 /// registration. `watching` says whether a `spacepress dev`
 /// process is rebuilding it on save, and `pid` is that process. `error` is that process's last build
 /// when it failed (`message`, and the compiler's `diagnostics`), so a running site that does not
@@ -257,6 +259,10 @@ pub(super) fn status_with(
         }
         return Ok(no_site);
     }
+    // The process starting the site now, if any: it holds the session until it exits.
+    let session = read("session.json")
+        .and_then(|session| session["pid"].as_u64())
+        .filter(|pid| alive(*pid));
     let report =
         |url: &str, port: u16, running: bool, pid: Option<u64>, [log, error]: [Value; 2], versions: [&Value; 2]| {
             json!({
@@ -273,7 +279,28 @@ pub(super) fn status_with(
                 "php": versions[1],
             })
         };
-    if let Some(state) = read("state.json").filter(|state| state["version"] == 1)
+    let state = read("state.json").filter(|state| state["version"] == 1);
+    // A live session that did not write the state file is a start in progress: Studio may already
+    // answer on the port while SpacePress is still being installed and configured.
+    // (A watcher from before `session` was recorded names itself as `pid`.)
+    let ready = |pid: u64| state.as_ref().is_some_and(|s| s["session"].as_u64().or(s["pid"].as_u64()) == Some(pid));
+    if let Some(starting) = session.filter(|pid| !ready(*pid)) {
+        let url = state.as_ref().and_then(|s| s["url"].as_str());
+        return Ok(json!({
+            "state": "starting",
+            "url": url,
+            "port": state.as_ref().map_or(Value::Null, |s| s["port"].clone()),
+            "admin": url.map(|url| format!("{url}/wp-admin/")),
+            "site": dir.join("wordpress"),
+            "watching": false,
+            "pid": starting,
+            "log": Value::Null,
+            "error": Value::Null,
+            "wordpress": state.as_ref().map_or(Value::Null, |s| s["wordpress"].clone()),
+            "php": state.as_ref().map_or(Value::Null, |s| s["php"].clone()),
+        }));
+    }
+    if let Some(state) = state
         && let (Some(url), Some(port)) = (state["url"].as_str(), state["port"].as_u64())
         && let Ok(port) = u16::try_from(port)
     {
@@ -343,6 +370,9 @@ pub(super) fn url(project: &Path) -> Result<String, String> {
     let status = status(&project)?;
     match status["url"].as_str() {
         Some(url) if status["state"] == "running" => Ok(url.to_string()),
+        _ if status["state"] == "starting" => {
+            Err("the dev site is still starting; wait for spacepress dev to print its address, then run this again".into())
+        }
         _ => Err("the dev site is not running; start it with spacepress dev, or pass --site <url>".into()),
     }
 }

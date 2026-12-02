@@ -1022,11 +1022,26 @@ fn perform(
                         record: theirs.map(|t| &t.record),
                     },
                 });
-                // An existing draft is the user's, edited or not: never rewrite it. If either side
-                // moved since it was written, `resolve` says so (its header digests no longer match),
-                // and deleting the draft makes the next run write a fresh one.
-                if !path.exists()
-                    && let Err(e) = write_atomic(&path, text.as_bytes())
+                // An existing draft is the user's, edited or not: never rewrite what they wrote. If
+                // either side moved since it was written, `resolve` says so (its header digests no
+                // longer match), and deleting the draft makes the next run write a fresh one. A draft
+                // that lost its header gets the current one back above the user's text.
+                let kept = match std::fs::read(&path) {
+                    Ok(bytes) => Some(bytes),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(e) => {
+                        report.fail(format!("{}: {e}", report.rel(&path)));
+                        return Ok(());
+                    }
+                };
+                let write = match &kept {
+                    None => Some(text),
+                    Some(bytes) => std::str::from_utf8(bytes)
+                        .ok()
+                        .and_then(|draft| conflict::with_header(draft, &text)),
+                };
+                if let Some(write) = write
+                    && let Err(e) = write_atomic(&path, write.as_bytes())
                 {
                     report.fail(format!("{}: {e}", report.rel(&path)));
                     return Ok(());
@@ -1175,7 +1190,7 @@ pub fn resolve(project: &Path, client: &Client, uid: &str, report: &mut Report) 
     let draft = bytes_digest(&raw);
     let text = String::from_utf8(raw).map_err(|_| format!("{}: not UTF-8 text", report.rel(&path)))?;
     let (files_digest, site_digest) =
-        conflict::digests(&text).ok_or("the conflict file's header is missing; rerun spacepress sync")?;
+        conflict::digests(&text).ok_or("the conflict file's header is missing; run spacepress sync to put it back above your edit")?;
     let resolved = conflict::resolved(&text)?;
     let schema = client.get("").map_err(|p| report.problem("site", &p))?;
     let site = schema["site"]["id"]

@@ -25,7 +25,7 @@ const tools = join(work, 'tools');
 const temp = join(work, 'tmp');
 const pathTools = join(work, 'path-tools');
 for (const directory of [tools, temp, pathTools, join(work, 'studio-config')]) await mkdir(directory);
-await writeFile(join(work, 'studio-config/shared.json'), JSON.stringify({ version: 1, analyticsOptOut: true }));
+await writeFile(join(work, 'studio-config/config.json'), JSON.stringify({ version: 2, preferences: { analyticsOptOut: true } }));
 const { stdout: head } = await exec('git', ['rev-parse', 'HEAD'], { cwd: repo });
 const artifact = await archive({ binary: compiler, target: releaseTarget(), output: release, revision: head.trim(), workingTree: true });
 await symlink(process.execPath, join(pathTools, 'node'));
@@ -58,7 +58,7 @@ const run = async (file, args, options = {}) => {
   return result.stdout;
 };
 let session, siteCreated = false, primary;
-const studio = (args) => run('npx', ['--yes', '--package', 'wp-studio@2.2.0', '--', 'studio', ...args], { cwd: work });
+const studio = (args) => run('npx', ['--yes', '--package', 'wp-studio@2.5.0', '--', 'studio', ...args], { cwd: work });
 try {
   for (const unavailable of ['cargo', 'rustc', 'docker', 'php']) await assert.rejects(exec(unavailable, ['--version'], { env }), (error) => error.code === 'ENOENT');
   const pack = async (directory) => JSON.parse(await run('npm', ['pack', directory, '--json', '--pack-destination', work], { cwd: repo }))[0].filename;

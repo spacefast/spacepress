@@ -25,6 +25,29 @@ export const docs = collection({
 
 On a `hierarchical` collection, a `**` pattern maps folders to parents and children; a folder's `index.md` is the folder's own page. Every synced record gets a `uid` in its front matter that never changes, so renames and slug changes stay linked.
 
+A synced kind can carry terms when the taxonomy syncs too. Each term is a file with its own `uid`, and the record lists the terms it has by those uids:
+
+```ts
+import { collection, f, taxonomy } from "spacepress";
+
+export const recipes = collection({ title: f.text(), body: f.richText().optional() }, {
+  title: "title", content: "body", sync: "content/recipes/*.md",
+});
+export const cuisine = taxonomy({}, { on: [recipes], sync: "content/cuisines/*.json" });
+```
+
+```md
+---
+title: Pasta
+cuisine: [zr_3f0c9e1a2b4d5e6f7a8b]
+---
+Boil the water.
+```
+
+A term's description is its `body`. `spacepress check` refuses terms on a synced kind whose taxonomy doesn't sync, because the record would have no way to name them.
+
+When a sync stops on a conflict, edit the draft under `.sp/conflicts/<uid>.md` below its `#` header lines, then run `spacepress sync resolve <uid>`. If the header is lost, the next `spacepress sync` puts it back above your edit.
+
 A synced page can use the app's [block components](/docs/core/pages-and-islands#components-as-blocks) as tags on lines of their own, such as `<Callout type="warning">` or `<Pricing tiers={[{"name":"Pro","price":9}]} />`, and code fences with `title="…"`, marked lines `{2,4-5}` and `group="…"`. `spacepress sync` writes them back the same way. [`@spacepress/docs`](/docs/integrations/docs-package) ships a ready-made set.
 
 ## Running sync & CI workflows

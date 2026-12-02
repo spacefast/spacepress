@@ -257,7 +257,7 @@ export async function generateAiAssets() {
     "Choose the matching path:",
     "",
     "- **Already a SpacePress project (`spacepress.config.ts` exists):** Read `AGENTS.md` and use the `spacepress` MCP server (`schema`, `check`, `docs_search`, `docs_read`). Do not scaffold over it.",
-    "- **Migrating an existing schema (EmDash, Payload, Sanity, or Zero):** Build and run `spacepress-migrate --from emdash|payload|sanity|zero config <input> --out spacepress.config.ts` from this repository's `migrate/` crate to convert statically without executing source code.",
+    "- **Migrating an existing schema (EmDash, Payload, Sanity, or Zero):** Build `spacepress-migrate` from this repository's `migrate/` crate and run `spacepress-migrate --from emdash|payload|sanity|zero config <input> --out <project>/spacepress.config.ts` to convert statically without executing source code.",
     `- **Brand new project:** With Node.js 22 or later, run \`${scaffold} <dir>\`. The starter runs \`spacepress init\` to write \`AGENTS.md\`, \`.mcp.json\`, and the installed compiler’s skills. This source ships ${skillEntries.length} skills in both \`.agents/skills/\` and \`.claude/skills/\`.`,
     "- **Different existing app:** Ask before replacing its framework or files.",
     "",

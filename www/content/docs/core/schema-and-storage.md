@@ -45,7 +45,7 @@ Migrations only move forward and never lose data:
 
 Dropping retired columns and tables and purging soft-deleted rows happen only through the CLI's `spacepress danger` commands, after you list `destructiveMigrations()` from `"spacepress/danger"` in `defineConfig({ use })`.
 
-<Warning title="Don't regenerate committed migrations">
+<Warning title="Don&apos;t regenerate committed migrations">
 A deployed site records which migrations it applied. Renumbering or rewriting a committed folder makes the site's history disagree with the project.
 </Warning>
 

@@ -1,7 +1,7 @@
 ---
 uid: zr_e76e7a887030c99a122b
 title: Project Structure
-description: Layout of a SpacePress repository, authored files vs generated artifacts.
+description: "Layout of a SpacePress repository, authored files vs generated artifacts."
 order: 2
 status: published
 publishedAt: 2026-11-21T09:02:00.000Z
@@ -24,11 +24,9 @@ publishedAt: 2026-11-21T09:02:00.000Z
 <File name="page.tsx" />
 </Folder>
 
-<Folder name="components" defaultOpen={false}>
-</Folder>
+<Folder name="components" defaultOpen={false} />
 
-<Folder name="wp-hooks" defaultOpen={false}>
-</Folder>
+<Folder name="wp-hooks" defaultOpen={false} />
 
 <Folder name="_generated" defaultOpen={false}>
 <File name="api.js" />
@@ -41,42 +39,35 @@ publishedAt: 2026-11-21T09:02:00.000Z
 
 <File name="openapi.json" />
 
-<Folder name="client">
+<Folder name="client" />
+
+<Folder name="types" />
+
+<Folder name="migrations" />
 </Folder>
 
-<Folder name="types">
+<Folder name="dist" defaultOpen={false} />
 </Folder>
 
-<Folder name="migrations">
-</Folder>
-</Folder>
+<Folder name="content" defaultOpen={false} />
 
-<Folder name="dist" defaultOpen={false}>
-</Folder>
-</Folder>
+<Folder name="emails" defaultOpen={false} />
 
-<Folder name="content" defaultOpen={false}>
-</Folder>
-
-<Folder name="emails" defaultOpen={false}>
-</Folder>
-
-<Folder name="public" defaultOpen={false}>
-</Folder>
+<Folder name="public" defaultOpen={false} />
 </FileTree>
 
-| Path | What it holds |
-|---|---|
-| `spacepress.config.ts` | `export default defineConfig({ name, dir?, ... })`. It can also define kinds itself. |
-| `sp/*.ts` | App modules. Every `.ts` file under `sp/` outside the reserved folders loads, whatever its name: `schema.ts` for kinds, `server.ts` for queries, mutations and jobs is a convention, not a rule. |
-| `sp/app/` | File-based TSX pages and layouts, and `route.ts` handlers. |
-| `sp/components/` | Server components, `"use client"` islands, and block components for Markdown. |
-| `sp/wp-hooks/` | Typed WordPress action and filter handlers. |
-| `sp/_generated/` | What the compiler writes and you commit: `api`, `db.d.ts`, `routes.d.ts`, per-route `types/`, the typed `client/`, `openapi.json`, migrations, and locks. |
-| `sp/dist/wp-content/` | The compiled WordPress plugins. Build output; git ignores it. |
-| `content/` | Markdown and JSON content synced with WordPress. |
-| `emails/` | React Email (`.tsx`) templates. |
-| `public/` | Static files served from the site root. |
+| Path                   | What it holds                                                                                                                                                                                    |
+|------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `spacepress.config.ts` | `export default defineConfig({ name, dir?, ... })`. It can also define kinds itself.                                                                                                             |
+| `sp/*.ts`              | App modules. Every `.ts` file under `sp/` outside the reserved folders loads, whatever its name: `schema.ts` for kinds, `server.ts` for queries, mutations and jobs is a convention, not a rule. |
+| `sp/app/`              | File-based TSX pages and layouts, and `route.ts` handlers.                                                                                                                                       |
+| `sp/components/`       | Server components, `"use client"` islands, and block components for Markdown.                                                                                                                    |
+| `sp/wp-hooks/`         | Typed WordPress action and filter handlers.                                                                                                                                                      |
+| `sp/_generated/`       | What the compiler writes and you commit: `api`, `db.d.ts`, `routes.d.ts`, per-route `types/`, the typed `client/`, `openapi.json`, migrations, and locks.                                        |
+| `sp/dist/wp-content/`  | The compiled WordPress plugins. Build output; git ignores it.                                                                                                                                    |
+| `content/`             | Markdown and JSON content synced with WordPress.                                                                                                                                                 |
+| `emails/`              | React Email (`.tsx`) templates.                                                                                                                                                                  |
+| `public/`              | Static files served from the site root.                                                                                                                                                          |
 
 ## Customizing the app directory (`dir`)
 
@@ -122,18 +113,18 @@ export default function Note({ item, params }: PageProps) {
 
 The import path says where the code runs:
 
-| Import path | Runs on | What it provides |
-|---|---|---|
-| `"spacepress"` | Build time (schema and config) | `defineConfig`, `definePlugin`, `collection`, `table`, `global`, `taxonomy`, `userProjection`, `wp`, `files`, field builders, `query`, `mutation`, `job`, `cron`, `env`, `store` and the other commerce builders, `adminScreen`, shared types |
-| `"spacepress/server"` | Server (PHP) | `db`, `HttpError`, `once`, `mail`, `connectors` |
-| `"spacepress/server/db"` | Server (PHP) | The app's kinds by export name, visitor-scoped: `import { posts } from "spacepress/server/db"` |
-| `"spacepress/server/wp"` | Server (PHP) | WordPress core functions, `abilities`, `Handler<"...">`, `WP_Post` / `WP_User` / `WP_Query` |
-| `"spacepress/app"` | Pages and layouts | `Link`, `Content`, `Html`, `Image`, `Live`, `Comments`, `Pagination`, `Search`, `LoginForm`, `useFormState`, `notFound`, `redirect`, and the `PageProps` / `LayoutProps` / `RouteRequest` types |
-| `"spacepress/content"` | Pages and layouts | `nav`, `pager`, `headings`, `apiReference` |
-| `"react"` | `"use client"` islands | `useState`, `useEffect`, `useRef`, compiled to the WordPress Interactivity API |
-| `"spacepress/react"` | `"use client"` islands and external React apps | `useLive`, `useMutation`, `useMount`, `useEvent`, `sharedState`, `uploadFile` |
-| `"./_generated/api"` | Anywhere | Typed references for `useLive` and `useMutation`: `api.<kind>.list()`, `api.actions.<name>` |
-| `"spacepress/client"` (also `@spacepress/client`) | Browser, Node, Bun, Deno | `createClient`, `bind`, `SpacePressError`, `watch`, `registerRealtimeTransport` |
+| Import path                                       | Runs on                                        | What it provides                                                                                                                                                                                                                              |
+|---------------------------------------------------|------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `"spacepress"`                                    | Build time (schema and config)                 | `defineConfig`, `definePlugin`, `collection`, `table`, `global`, `taxonomy`, `userProjection`, `wp`, `files`, field builders, `query`, `mutation`, `job`, `cron`, `env`, `store` and the other commerce builders, `adminScreen`, shared types |
+| `"spacepress/server"`                             | Server (PHP)                                   | `db`, `HttpError`, `once`, `mail`, `connectors`                                                                                                                                                                                               |
+| `"spacepress/server/db"`                          | Server (PHP)                                   | The app's kinds by export name, visitor-scoped: `import { posts } from "spacepress/server/db"`                                                                                                                                                |
+| `"spacepress/server/wp"`                          | Server (PHP)                                   | WordPress core functions, `abilities`, `Handler<"...">`, `WP_Post` / `WP_User` / `WP_Query`                                                                                                                                                   |
+| `"spacepress/app"`                                | Pages and layouts                              | `Link`, `Content`, `Html`, `Image`, `Live`, `Comments`, `Pagination`, `Search`, `LoginForm`, `useFormState`, `notFound`, `redirect`, and the `PageProps` / `LayoutProps` / `RouteRequest` types                                               |
+| `"spacepress/content"`                            | Pages and layouts                              | `nav`, `pager`, `headings`, `apiReference`                                                                                                                                                                                                    |
+| `"react"`                                         | `"use client"` islands                         | `useState`, `useEffect`, `useRef`, compiled to the WordPress Interactivity API                                                                                                                                                                |
+| `"spacepress/react"`                              | `"use client"` islands and external React apps | `useLive`, `useMutation`, `useMount`, `useEvent`, `sharedState`, `uploadFile`                                                                                                                                                                 |
+| `"./_generated/api"`                              | Anywhere                                       | Typed references for `useLive` and `useMutation`: `api.<kind>.list()`, `api.actions.<name>`                                                                                                                                                   |
+| `"spacepress/client"` (also `@spacepress/client`) | Browser, Node, Bun, Deno                       | `createClient`, `bind`, `SpacePressError`, `watch`, `registerRealtimeTransport`                                                                                                                                                               |
 
 A `"use client"` file that imports `"spacepress/server"`, `"spacepress/server/*"`, `"spacepress/app"` or `"spacepress/content"`, directly or through another module, fails the build. Outside the compiler, those modules throw when imported.
 

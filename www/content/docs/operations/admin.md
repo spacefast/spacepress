@@ -6,7 +6,6 @@ order: 6
 status: published
 publishedAt: 2026-11-22T00:00:00.000Z
 ---
-
 ## Content editing
 
 SpacePress Admin uses the WordPress block editor, typed native REST fields, and SpacePress's existing authorization for native content collections. Taxonomy assignments use native REST taxonomy properties. Classic wp-admin continues to use Secure Custom Fields.

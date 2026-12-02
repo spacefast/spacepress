@@ -1,17 +1,17 @@
 ---
 uid: zr_989fad54379af473492f
 title: Astro & Generated Typed Clients
-description: The generated api references and typed client, how calls reach WordPress, React hooks, and @spacepress/astro.
+description: "The generated api references and typed client, how calls reach WordPress, React hooks, and @spacepress/astro."
 order: 4
 status: published
 publishedAt: 2026-11-21T09:12:00.000Z
 ---
 Every `spacepress build` writes two things a frontend can import from `sp/_generated/` (or `<dir>/_generated/` with `defineConfig({ dir })`). Neither contains server code.
 
-| File | What it is | Use it from |
-|---|---|---|
-| `api.js` / `api.d.ts` | Typed references: `api.<kind>.list(query)`, `api.<kind>.get(id, query)`, `api.actions.<name>`, `api.globals.<name>`, `api.files.<bucket>` | `"use client"` islands with `useLive` and `useMutation` from `"spacepress/react"`, and external React apps |
-| `client/` | A dependency-free `fetch` client: `createClient(options)` for kinds, actions, globals, media, revisions, uploads, sign-in and live subscriptions; `react.ts` with `createHooks(React)` | Next.js, Vite, Astro, Node, Bun, Deno, mobile |
+| File                  | What it is                                                                                                                                                                             | Use it from                                                                                                |
+|-----------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|------------------------------------------------------------------------------------------------------------|
+| `api.js` / `api.d.ts` | Typed references: `api.<kind>.list(query)`, `api.<kind>.get(id, query)`, `api.actions.<name>`, `api.globals.<name>`, `api.files.<bucket>`                                              | `"use client"` islands with `useLive` and `useMutation` from `"spacepress/react"`, and external React apps |
+| `client/`             | A dependency-free `fetch` client: `createClient(options)` for kinds, actions, globals, media, revisions, uploads, sign-in and live subscriptions; `react.ts` with `createHooks(React)` | Next.js, Vite, Astro, Node, Bun, Deno, mobile                                                              |
 
 ## How calls reach WordPress
 

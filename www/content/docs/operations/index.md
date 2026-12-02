@@ -1,17 +1,17 @@
 ---
 uid: zr_a7d6c52b331334a07c9f
 title: Operations & Tooling
-description: CLI commands, deployment, packaging, WordPress Admin screens, MCP, and AI agents.
+description: "CLI commands, deployment, packaging, WordPress Admin screens, MCP, and AI agents."
 order: 4
 status: published
 publishedAt: 2026-11-21T09:13:00.000Z
 ---
 <CardGroup cols={2}>
-<Card title="CLI & Deployment" icon="square-terminal" href="/docs/operations/cli-and-deploy">
+<Card title="CLI &amp; Deployment" icon="square-terminal" href="/docs/operations/cli-and-deploy">
 The command reference, plugin packaging, `spacepress push`, `doctor`, and sealed mode.
 </Card>
 
-<Card title="MCP & AI Agents" icon="bot" href="/docs/operations/mcp-and-agents">
+<Card title="MCP &amp; AI Agents" icon="bot" href="/docs/operations/mcp-and-agents">
 `spacepress init`, `spacepress mcp`, the agent skills, and WordPress Abilities.
 </Card>
 
@@ -31,7 +31,7 @@ Move a project and a site from a pre-release build to the SpacePress names.
 Managed hosting built for SpacePress.
 </Card>
 
-<Card title="Pressable & WordPress.com" icon="cloud" href="/docs/operations/deploy-wp-cloud">
+<Card title="Pressable &amp; WordPress.com" icon="cloud" href="/docs/operations/deploy-wp-cloud">
 WP Cloud sites with plugins enabled.
 </Card>
 

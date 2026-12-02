@@ -1,8 +1,10 @@
 ---
 uid: zr_c0f65a9c5941e13d8ec8
 title: Storage migrations and revisions
-description: Design decisions for forward-only migrations, soft deletes, and revisions.
+description: "Design decisions for forward-only migrations, soft deletes, and revisions."
+order: 0
 status: draft
+publishedAt: null
 ---
 # Decision Record: Forward-Only Migrations, Aliasing, Soft Deletes, Native Revisions, and Destructive Plugin Escape Hatch
 
@@ -14,6 +16,7 @@ Status: Accepted
 SpacePress compiles TypeScript schema declarations (`collection()`, `table()`, `userProjection()`, `taxonomy()`, `global()`) into a WordPress plugin with custom InnoDB tables (`{prefix}sp_*`) and WordPress post/meta/user storage.
 
 Previously:
+
 - Migrations used sequential `0001_init.sql`, `0002_update.sql` files alongside a single mutable `sp/_generated/migrations/snapshot.json`, guaranteeing git merge conflicts whenever two branches both changed the schema.
 - Removing a column or table generated destructive `DROP COLUMN` / `DROP TABLE` statements in core migrations, and `.was()` emitted in-place `RENAME COLUMN` / `RENAME TABLE` DDL that broke rolling deploys and required SQLite copy workarounds.
 - Soft deletes existed only implicitly for `collection()` via WordPress Trash (while `table()` hard-deleted immediately), and WordPress's 30-day `wp_scheduled_delete` cron silently purged trashed items.
@@ -21,6 +24,7 @@ Previously:
 - Join tables for `ref().many()` used `{prefix}sp_<owner>_<field>`, which could collide with user-declared tables of the same name.
 
 Since SpacePress is pre-release with no external production deployments yet, we take a clean break without carrying legacy `0001_init.sql` / `snapshot.json` upgrade shims.
+
 
 ---
 
@@ -69,9 +73,9 @@ Since SpacePress is pre-release with no external production deployments yet, we 
 - Plugs into `Wp\Migrator`'s `MigrationProvider` registry, **CLI-only** (never auto-runs on HTTP boot or plugin activation).
 - Enforces:
   1. Two-phase retirement prerequisite (cannot drop an active column/table—must be retired in a prior migration first).
-  2. Live row-count / non-null value inspection before execution, requiring explicit operator confirmation (`--confirm-rows=<count>` or interactive confirmation).
-  3. Optional `--archive-to=<path>` JSONL export before destructive execution.
-  4. Audit row in `sp__migrations` with `kind = 'destructive'`, `actor`, `reason`, and `rows_affected`.
+  1. Live row-count / non-null value inspection before execution, requiring explicit operator confirmation (`--confirm-rows=<count>` or interactive confirmation).
+  1. Optional `--archive-to=<path>` JSONL export before destructive execution.
+  1. Audit row in `sp__migrations` with `kind = 'destructive'`, `actor`, `reason`, and `rows_affected`.
 
 ### 4. Native Soft Deletes (Default ON) & Config-Driven Retention (Default `"forever"`)
 

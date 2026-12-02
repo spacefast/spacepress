@@ -1,7 +1,7 @@
 ---
 uid: zr_8ef18da62562fe42af48
-title: Pages, Layouts & Interactive Islands
-description: File-based TSX routing compiled to PHP, progressive forms, "use client" Interactivity API islands, and static export.
+title: "Pages, Layouts & Interactive Islands"
+description: "File-based TSX routing compiled to PHP, progressive forms, \"use client\" Interactivity API islands, and static export."
 order: 4
 status: published
 publishedAt: 2026-11-21T09:07:00.000Z
@@ -263,12 +263,12 @@ Set `output: "static"` in `defineConfig()` and export `staticParams()` on dynami
 
 Run `spacepress check --json` and inspect `routePlan` for each route's cache class, shared cache window, declared query parameters, and dependencies. The plan includes the route's layouts and metadata.
 
-| Cache class | Meaning |
-|---|---|
-| `immutable` | A fixed route with literal markup and a blank template. |
-| `anonymous-public` | A route with known data dependencies. |
-| `request-private` | A route that uses viewer state or has a guard. |
-| `unknown` | The compiler could not establish the route's dependencies. |
+| Cache class        | Meaning                                                    |
+|--------------------|------------------------------------------------------------|
+| `immutable`        | A fixed route with literal markup and a blank template.    |
+| `anonymous-public` | A route with known data dependencies.                      |
+| `request-private`  | A route that uses viewer state or has a guard.             |
+| `unknown`          | The compiler could not establish the route's dependencies. |
 
 WordPress can make a response private at runtime. Examples include signed-in requests, WooCommerce cart requests, and pages that set a cookie.
 

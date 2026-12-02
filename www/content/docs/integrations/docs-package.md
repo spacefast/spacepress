@@ -12,12 +12,12 @@ Pages work without JavaScript. Two islands add to them: `DocsSearch` (the search
 
 ## What the package exports
 
-| Import | What it gives you |
-|---|---|
-| `@spacepress/docs/schema` | `createDocsCollection({ label?, url?, sync? })`: a hierarchical collection with `title`, `slug`, `content` and `description`, synced from `content/docs/**/*.md` by default. Anyone can read it; editors write it. |
-| `@spacepress/docs/blocks` | The Markdown components, plus the `blocks` list that makes them usable as tags. |
-| `@spacepress/docs/docs.css` | The theme. Every color, radius and font is a `--sd-*` CSS variable on `:root`, for light and dark. |
-| `@spacepress/docs` | The page parts: `DocsShell`, `DocPage`, `Sidebar`, `Breadcrumbs`, `TableOfContents`, `PageActions`, `Pager`, `ThemeToggle`; the islands `DocsSearch` and `DocsEnhancements`; `themeScript`; `searchEntries(tree)`; `hasIcon(name)`. |
+| Import                      | What it gives you                                                                                                                                                                                                                   |
+|-----------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `@spacepress/docs/schema`   | `createDocsCollection({ label?, url?, sync? })`: a hierarchical collection with `title`, `slug`, `content` and `description`, synced from `content/docs/**/*.md` by default. Anyone can read it; editors write it.                  |
+| `@spacepress/docs/blocks`   | The Markdown components, plus the `blocks` list that makes them usable as tags.                                                                                                                                                     |
+| `@spacepress/docs/docs.css` | The theme. Every color, radius and font is a `--sd-*` CSS variable on `:root`, for light and dark.                                                                                                                                  |
+| `@spacepress/docs`          | The page parts: `DocsShell`, `DocPage`, `Sidebar`, `Breadcrumbs`, `TableOfContents`, `PageActions`, `Pager`, `ThemeToggle`; the islands `DocsSearch` and `DocsEnhancements`; `themeScript`; `searchEntries(tree)`; `hasIcon(name)`. |
 
 ## Set up a docs site
 
@@ -121,17 +121,17 @@ Add `content/docs/introduction.md` with `title`, `description` and `order` in it
 
 A component is a tag on lines of its own. What sits between its tags is Markdown, so a callout can hold lists, code and links. Props take text (`title="…"`), numbers (`cols={3}`) and booleans (`defaultOpen`).
 
-| Component | Use it for |
-|---|---|
-| `Callout` (`type`: note, tip, warning, danger or check; `title`; `icon`), and the shorthands `Note`, `Tip`, `Warning`, `Danger` | An aside the reader should notice. |
-| `CardGroup` (`cols`) with `Card` (`title`, `icon`, `href`, `cta`, `horizontal`) | Link grids on section pages. |
-| `Columns` and `Column` | Content side by side. |
-| `Steps` with `Step` (`title`) | A numbered procedure. |
-| `Tabs` (`param`) with `Tab` (`title`) | Alternatives such as package managers or platforms. With `param="os"` the chosen tab is kept in the address (`?os=Linux`). |
-| `Accordion` with `AccordionItem` (`title`, `description`, `icon`, `defaultOpen`), `Expandable` | Content the reader opens on demand. |
-| `FileTree` with `Folder` (`name`, `defaultOpen`) and `File` (`name`, `highlight`) | A project layout. |
-| `Field` (`name`, `type`, `required`, `defaultValue`) | One documented prop or option. |
-| `Badge` (`variant`), `Kbd`, `Tooltip`, `Panel`, `Frame`, `Tile`, `Icon`, `YouTube` | Smaller pieces. |
+| Component                                                                                                                       | Use it for                                                                                                                 |
+|---------------------------------------------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------|
+| `Callout` (`type`: note, tip, warning, danger or check; `title`; `icon`), and the shorthands `Note`, `Tip`, `Warning`, `Danger` | An aside the reader should notice.                                                                                         |
+| `CardGroup` (`cols`) with `Card` (`title`, `icon`, `href`, `cta`, `horizontal`)                                                 | Link grids on section pages.                                                                                               |
+| `Columns` and `Column`                                                                                                          | Content side by side.                                                                                                      |
+| `Steps` with `Step` (`title`)                                                                                                   | A numbered procedure.                                                                                                      |
+| `Tabs` (`param`) with `Tab` (`title`)                                                                                           | Alternatives such as package managers or platforms. With `param="os"` the chosen tab is kept in the address (`?os=Linux`). |
+| `Accordion` with `AccordionItem` (`title`, `description`, `icon`, `defaultOpen`), `Expandable`                                  | Content the reader opens on demand.                                                                                        |
+| `FileTree` with `Folder` (`name`, `defaultOpen`) and `File` (`name`, `highlight`)                                               | A project layout.                                                                                                          |
+| `Field` (`name`, `type`, `required`, `defaultValue`)                                                                            | One documented prop or option.                                                                                             |
+| `Badge` (`variant`), `Kbd`, `Tooltip`, `Panel`, `Frame`, `Tile`, `Icon`, `YouTube`                                              | Smaller pieces.                                                                                                            |
 
 ```md
 <Callout type="warning" title="Back up first">

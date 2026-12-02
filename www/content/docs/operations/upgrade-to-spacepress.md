@@ -28,14 +28,14 @@ It refuses to run when a renamed path already exists. Review the staged diff and
 
 The rename keeps each import's shape, but the current compiler splits server imports by where the code runs. Run `spacepress check` and fix what it names; each message gives the new import:
 
-| Before | Now |
-|---|---|
-| `import { db, HttpError, once, mail } from "spacepress"` | `from "spacepress/server"` |
-| `"spacepress:db"` | `"spacepress/server/db"` |
-| `"php/wordpress"` | `"spacepress/server/wp"` |
-| `useLive`, `useMount`, `useEvent`, `sharedState` from `"spacepress/client"` | `from "spacepress/react"`, and `useState`, `useEffect`, `useRef` from `"react"` |
-| `useLive("notes", { limit: 10 })` | `useLive(api.notes.list({ limit: 10 }))` with `api` from `"../_generated/api"` |
-| `PageProps<"notes/[slug]">` | `import type { PageProps } from "./$types"` (with `rootDirs`; see [Project Structure](/docs/getting-started/project-structure#per-route-types-types)) |
+| Before                                                                      | Now                                                                                                                                                   |
+|-----------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `import { db, HttpError, once, mail } from "spacepress"`                    | `from "spacepress/server"`                                                                                                                            |
+| `"spacepress:db"`                                                           | `"spacepress/server/db"`                                                                                                                              |
+| `"php/wordpress"`                                                           | `"spacepress/server/wp"`                                                                                                                              |
+| `useLive`, `useMount`, `useEvent`, `sharedState` from `"spacepress/client"` | `from "spacepress/react"`, and `useState`, `useEffect`, `useRef` from `"react"`                                                                       |
+| `useLive("notes", { limit: 10 })`                                           | `useLive(api.notes.list({ limit: 10 }))` with `api` from `"../_generated/api"`                                                                        |
+| `PageProps<"notes/[slug]">`                                                 | `import type { PageProps } from "./$types"` (with `rootDirs`; see [Project Structure](/docs/getting-started/project-structure#per-route-types-types)) |
 
 Then run `spacepress build` and commit. Your committed migrations under `sp/_generated/migrations/` keep their IDs, and the table names inside them change to match the site's renamed tables. Don't regenerate or renumber them. The site's ledger keeps the hash each one had when it was applied, and it already counts them as applied.
 
@@ -53,16 +53,15 @@ The new plugins move the site's stored state on their first request. This covers
 **Sites deployed with `push`.** The deploy plugin of a pre-release build accepts only its own archive, so `spacepress push` can't replace it. Update it once by hand:
 
 1. Run `spacepress plugin --out spacepress.zip`.
-2. Install it in **wp-admin → Plugins → Add Plugin → Upload Plugin**, or with WP-CLI: `wp plugin install spacepress.zip --activate`.
-3. Deactivate the previous deploy plugin. Its build store stays where it is until your first push.
-4. Run `spacepress login <site-url>`, then `spacepress push`.
+1. Install it in **wp-admin → Plugins → Add Plugin → Upload Plugin**, or with WP-CLI: `wp plugin install spacepress.zip --activate`.
+1. Deactivate the previous deploy plugin. Its build store stays where it is until your first push.
+1. Run `spacepress login <site-url>`, then `spacepress push`.
 
 **Sites that run the built plugins directly** (Git, CI or Docker):
 
 1. Copy the new `sp/dist/wp-content/plugins/spacepress-*` folders next to the previous ones.
-2. Find the previous runtime, identity, app and admin plugins with `wp plugin list --status=active`.
-3. Activate the new plugins without loading the previous ones, then deactivate the previous ones:
-
+1. Find the previous runtime, identity, app and admin plugins with `wp plugin list --status=active`.
+1. Activate the new plugins without loading the previous ones, then deactivate the previous ones:
    ```bash
    wp plugin activate spacepress-runtime spacepress-identity spacepress-app-<name> spacepress-admin \
      --skip-plugins=<the previous four, comma-separated>
@@ -70,8 +69,7 @@ The new plugins move the site's stored state on their first request. This covers
    ```
 
    In wp-admin, deactivate the previous four plugins first, then activate the new ones.
-
-4. Remove the previous plugin folders once the site serves the app. Don't use **Delete** in wp-admin: it runs the previous plugin's uninstaller.
+1. Remove the previous plugin folders once the site serves the app. Don't use **Delete** in wp-admin: it runs the previous plugin's uninstaller.
 
 Environment constants in `wp-config.php` take the `SP_` prefix, for example `SP_STORE_DIR` and `SP_GITHUB_DISPATCH_TOKEN`. Rename the ones you set.
 

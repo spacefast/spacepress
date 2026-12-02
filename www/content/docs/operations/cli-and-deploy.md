@@ -1,7 +1,7 @@
 ---
 uid: zr_3f4039830d3c09ef98d3
 title: CLI & Deployment
-description: Build, check, export, push, doctor, plugin packaging, and production hosting options.
+description: "Build, check, export, push, doctor, plugin packaging, and production hosting options."
 order: 1
 status: published
 publishedAt: 2026-11-21T09:14:00.000Z
@@ -10,20 +10,20 @@ publishedAt: 2026-11-21T09:14:00.000Z
 
 These run on the project's files. `spacepress help <command>` shows each one's arguments.
 
-| Command | What it does |
-|---|---|
-| `spacepress dev` / `dev stop` / `dev status` | Start the local WordPress + SQLite site and rebuild on change; stop it, keeping its data; report it. |
-| `spacepress check [--json] [--frozen] [--fix]` | Compile and report problems without writing output. `--fix` applies lint fixes. `--json` includes each route's cache plan. |
-| `spacepress build [--frozen]` | Write the WordPress plugins to `sp/dist/wp-content/plugins/`, plus migrations, types, `api`, the typed client and OpenAPI. `--frozen` fails when a lock would change. |
-| `spacepress export [--site <url>]` | Write `sp/app/` as a static site to `sp/dist/static/` (`output: "static"`). |
-| `spacepress add <module>` | Copy `shop`, `db` or `api-reference` into the project as files you own. |
-| `spacepress init [--github] [--check]` | Write `AGENTS.md`, `.mcp.json` and the agent skills. See [MCP & AI Agents](/docs/operations/mcp-and-agents). |
-| `spacepress sync` | Sync content files with site records. See [Markdown sync](/docs/integrations/markdown-sync). |
-| `spacepress plugin [--out spacepress.zip]` | Write the SpacePress plugin to upload in wp-admin. |
-| `spacepress login <site-url>` / `logout` | Approve an application password for a site in the browser, or forget it. |
-| `spacepress push [--dry-run]` | Compile, install the plugins the build needs, upload it, show what it changes, and make it live. |
-| `spacepress doctor [--site <url> [--links]]` | Check a build and a running site. `--links` follows every link and `#anchor` its pages make. |
-| `spacepress pull` / `styles pull` / `abilities pull` | Write a site's runtime schema versions, Global Styles, or Abilities into `sp/`. |
+| Command                                              | What it does                                                                                                                                                          |
+|------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `spacepress dev` / `dev stop` / `dev status`         | Start the local WordPress + SQLite site and rebuild on change; stop it, keeping its data; report it.                                                                  |
+| `spacepress check [--json] [--frozen] [--fix]`       | Compile and report problems without writing output. `--fix` applies lint fixes. `--json` includes each route's cache plan.                                            |
+| `spacepress build [--frozen]`                        | Write the WordPress plugins to `sp/dist/wp-content/plugins/`, plus migrations, types, `api`, the typed client and OpenAPI. `--frozen` fails when a lock would change. |
+| `spacepress export [--site <url>]`                   | Write `sp/app/` as a static site to `sp/dist/static/` (`output: "static"`).                                                                                           |
+| `spacepress add <module>`                            | Copy `shop`, `db` or `api-reference` into the project as files you own.                                                                                               |
+| `spacepress init [--github] [--check]`               | Write `AGENTS.md`, `.mcp.json` and the agent skills. See [MCP & AI Agents](/docs/operations/mcp-and-agents).                                                          |
+| `spacepress sync`                                    | Sync content files with site records. See [Markdown sync](/docs/integrations/markdown-sync).                                                                          |
+| `spacepress plugin [--out spacepress.zip]`           | Write the SpacePress plugin to upload in wp-admin.                                                                                                                    |
+| `spacepress login <site-url>` / `logout`             | Approve an application password for a site in the browser, or forget it.                                                                                              |
+| `spacepress push [--dry-run]`                        | Compile, install the plugins the build needs, upload it, show what it changes, and make it live.                                                                      |
+| `spacepress doctor [--site <url> [--links]]`         | Check a build and a running site. `--links` follows every link and `#anchor` its pages make.                                                                          |
+| `spacepress pull` / `styles pull` / `abilities pull` | Write a site's runtime schema versions, Global Styles, or Abilities into `sp/`.                                                                                       |
 
 In CI, set `SP_APP_PASSWORD=user:application-password` (or `SP_TOKEN`) instead of running `spacepress login`.
 

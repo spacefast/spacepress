@@ -1,7 +1,7 @@
 ---
 uid: zr_cafaa9320a72607c6f4f
-title: Queries, Mutations, Jobs, Hooks & HTTP Routes
-description: Server functions with query() and mutation(), Action Scheduler jobs, transactional hooks, custom routes, connectors, and file buckets.
+title: "Queries, Mutations, Jobs, Hooks & HTTP Routes"
+description: "Server functions with query() and mutation(), Action Scheduler jobs, transactional hooks, custom routes, connectors, and file buckets."
 order: 3
 status: published
 publishedAt: 2026-11-21T09:06:00.000Z
@@ -27,14 +27,14 @@ export const completeTask = mutation({ access: "authenticated", idempotent: true
 });
 ```
 
-| Option | On | What it does |
-|---|---|---|
-| `access` | both | Who may call it. Default `"editor"`. A function rule can run read-only queries; see [access rules](/docs/core/queries-and-access#declarative-access-rules). |
-| `rateLimit` | both | Calls per user (or per address when signed out), such as `"10/min"`. A mutation open to `"anyone"` defaults to `"30/min"`; `false` turns it off. |
-| `agents` | both | Publish it as an Ability agents can discover. Default `true`. |
-| `idempotent` | mutation | Safe to retry with the same input. |
-| `destructive` | mutation | Deletes or overwrites data; agents confirm before calling it. |
-| `signature` | mutation | Verify a signed webhook (`{ secret, header, scheme }`) instead of an access rule. |
+| Option        | On       | What it does                                                                                                                                                |
+|---------------|----------|-------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `access`      | both     | Who may call it. Default `"editor"`. A function rule can run read-only queries; see [access rules](/docs/core/queries-and-access#declarative-access-rules). |
+| `rateLimit`   | both     | Calls per user (or per address when signed out), such as `"10/min"`. A mutation open to `"anyone"` defaults to `"30/min"`; `false` turns it off.            |
+| `agents`      | both     | Publish it as an Ability agents can discover. Default `true`.                                                                                               |
+| `idempotent`  | mutation | Safe to retry with the same input.                                                                                                                          |
+| `destructive` | mutation | Deletes or overwrites data; agents confirm before calling it.                                                                                               |
+| `signature`   | mutation | Verify a signed webhook (`{ secret, header, scheme }`) instead of an access rule.                                                                           |
 
 A query may not write, in its own body or in anything it calls; the build refuses it. A mutation runs in one database transaction: a throw rolls back its writes, its queued jobs and its queued mail.
 

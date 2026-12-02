@@ -14,7 +14,7 @@ async function request(url, options = {}) {
   return response.json();
 }
 const build = JSON.parse(readFileSync(new URL("public/play-data.json", site), "utf8"));
-const featured = ["website", "reading-list", "pantry", "blog", "full-site"];
+const featured = ["website", "todo", "drive-store", "docs-site", "full-site"];
 let added = 0;
 for (const [position, name] of featured.entries()) {
   const current = await request(`${api}?limit=1&where=${encodeURIComponent(JSON.stringify({ name }))}`);

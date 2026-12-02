@@ -76,8 +76,24 @@ for (const { name, landing, seed } of siteExamples) {
 	const from = path.join(repo, "examples", name);
 	const to = path.join(showcaseRoot, name);
 	// What the site says about the example (playground.json, the seed) is the site's, not the app's.
-	cpSync(from, to, { recursive: true, filter: (file) => !/[/\\](node_modules|\.sp|dist)$/.test(file) && !(path.dirname(file) === from && siteFiles.has(path.basename(file))) });
-	if (existsSync(path.join(to, "package-lock.json"))) run("npm", ["ci", "--ignore-scripts", "--no-audit", "--no-fund"], to);
+	cpSync(from, to, { recursive: true, filter: (file) => !/[/\\](node_modules|\.sp|dist|screenshots|browser)$/.test(file) && !(path.dirname(file) === from && siteFiles.has(path.basename(file))) });
+	// Install external npm deps first, then stage local file: deps from the original example path
+	// so shifted copies resolve them without npm ci wiping node_modules/.
+	const pkgFile = path.join(from, "package.json");
+	const localDeps: Array<[string, string]> = [];
+	let hasExternalDeps = false;
+	if (existsSync(pkgFile)) {
+		const pkg = JSON.parse(readFileSync(pkgFile, "utf8")) as { dependencies?: Record<string, string> };
+		for (const [depName, spec] of Object.entries(pkg.dependencies ?? {})) {
+			if (spec.startsWith("file:")) localDeps.push([depName, path.resolve(from, spec.slice("file:".length))]);
+			else hasExternalDeps = true;
+		}
+	}
+	if (hasExternalDeps && existsSync(path.join(to, "package-lock.json"))) run("npm", ["ci", "--ignore-scripts", "--no-audit", "--no-fund"], to);
+	for (const [depName, depSrc] of localDeps) {
+		const depDest = path.join(to, "node_modules", ...depName.split("/"));
+		cpSync(depSrc, depDest, { recursive: true, filter: (file) => !/[/\\](node_modules|\.git|test|tests)$/.test(file) });
+	}
 	run(binary, ["build", to, "--quiet"], repo);
 	const plugins = path.join(to, "sp/dist/wp-content/plugins");
 	// `sp/app/` pages route on the path (`/notes/`), so their site needs pretty permalinks.

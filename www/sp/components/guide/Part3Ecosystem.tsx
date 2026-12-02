@@ -23,12 +23,15 @@ export const shop = store({
   email: { fromName: "SpacePress Store", fromAddress: "store@example.com" },
 });
 
-export const products = product({ sync: "content/products/*.md", url: "/products/:slug" });
-export const categories = productCategory({ sync: "content/product-categories/*.md", url: "/shop/:path" });
+export const products = product({ sync: "content/products/*.md" });
+export const categories = productCategory({ sync: "content/product-categories/*.md" });
 export const tags = productTag();
 export const orders = order();
 
-export default defineConfig({ name: "eu-shop" });`;
+export default defineConfig({
+  name: "eu-shop",
+  permalinks: { products: "/products/[slug]", categories: "/shop/[...path]" },
+});`;
 
 const WOO_CART_HOOKS = `import * as React from "react";
 import { createCartHooks } from "./sp/_generated/client/cart-react";
@@ -61,25 +64,27 @@ export default function Invitation({ name, url }: InvitationProps) {
 
 // sp/server.ts — transactional send queued in-transaction & retried after commit
 import { mutation } from "spacepress";
-import { mail } from "spacepress/server";
 import Invitation from "../emails/invitation";
 
-export const inviteMember = mutation({ access: "admin" }, async ({ to, name }: { to: string; name: string }) => {
-  const rendered = mail.render(Invitation, {
-    name,
-    url: "https://example.com/accept",
-  });
-  return await mail.send({
-    to,
-    subject: \`You're invited, \${name}\`,
-    html: rendered.html,
-    text: rendered.text,
-  });
-});`;
+export const inviteMember = mutation(
+  { access: "admin" },
+  async ({ mail }, { to, name }: { to: string; name: string }) => {
+    const rendered = mail.render(Invitation, {
+      name,
+      url: "https://example.com/accept",
+    });
+    return await mail.send({
+      to,
+      subject: \`You're invited, \${name}\`,
+      html: rendered.html,
+      text: rendered.text,
+    });
+  },
+);`;
 
 const ADMIN_SCREEN_SANDBOX = `import { table, query, mutation, defineConfig, f } from "spacepress";
 import { adminScreen, item } from "spacepress/admin";
-import { db, HttpError } from "spacepress/server";
+import { HttpError } from "spacepress/server";
 
 export const tickets = table({
   subject: f.text().max(160),
@@ -87,11 +92,11 @@ export const tickets = table({
   state: f.text().default("open"),
 });
 
-export const listOpenTickets = query({ access: "editor" }, async () =>
-  await db.query.tickets.findMany({ where: { state: "open" }, orderBy: { priority: "asc" } }));
+export const listOpenTickets = query({ access: "editor" }, async ({ db }) =>
+  await db.tickets.list({ where: { state: "open" }, orderBy: { priority: "asc" } }));
 
-export const closeTicket = mutation({ access: "editor", destructive: true }, async ({ id }: { id: number }) => {
-  const [row] = await db.update(tickets).set({ state: "closed" }).where({ id }).returning();
+export const closeTicket = mutation({ access: "editor", destructive: true }, async ({ db }, { id }: { id: number }) => {
+  const row = await db.tickets.update(id, { state: "closed" });
   if (!row) throw new HttpError(404, "not_found", "Ticket not found");
   return row;
 });
@@ -152,7 +157,7 @@ export function Part3Ecosystem() {
         </p>
         <ul>
           <li><strong>Declarative Store Settings:</strong> Currency, store country &amp; address, selling regions, weight/dimension units, shipping zones &amp; methods (<code>flatRate</code>, <code>freeShipping</code>, <code>localPickup</code>), payment gateways, and store email sender.</li>
-          <li><strong>Synced Catalogs:</strong> Products, categories, and tags support <code>sync: &quot;content/products/*.md&quot;</code> and clean URL patterns like <code>/products/:slug</code>.</li>
+          <li><strong>Synced Catalogs:</strong> Products, categories, and tags support <code>sync: &quot;content/products/*.md&quot;</code> and route-owned URLs like <code>sp/app/products/[slug]/page.tsx</code> (or <code>permalinks</code> for headless frontends).</li>
           <li><strong>Optimistic Cart Client &amp; React Hooks:</strong> Whenever a project exports a <code>store()</code>, <code>spacepress build</code> automatically emits <code>commerce.ts</code>, <code>cart-store.ts</code>, and <code>cart-react.ts</code> into <code>sp/_generated/client/</code> with optimistic quantity updates and rollback.</li>
         </ul>
 

@@ -18,7 +18,7 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const names = ["reading-list", "pantry", "blog", "full-site"] as const;
+const names = ["todo", "drive-store", "docs-site", "full-site"] as const;
 
 /** The site's own files in an example's root. They are not app sources: the compiler, the file explorer and the playground leave them out. */
 export const siteFiles = new Set(["playground.json", "playground-seed.php"]);

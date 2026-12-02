@@ -54,7 +54,7 @@ export default defineConfig({ name: "bookmarks" });`;
 
 const MIGRATION_EVOLVED_GUIDE = `import { table, defineConfig, f } from "spacepress";
 
-// Try adding a column, or rename \`title\` to \`label: text().max(140).column("title")\` (no SQL needed)
+// Try adding a column, or rename \`title\` to \`label: f.text().max(140).column("title")\` (no SQL needed)
 export const bookmarks = table({
   title: f.text().max(140),
   url: f.text().max(191).unique(),
@@ -143,12 +143,12 @@ export function Part1Foundation() {
             <tbody>
               <tr>
                 <td><code>collection()</code>, <code>table()</code>, <code>global()</code>, <code>taxonomy()</code>, <code>store()</code></td>
-                <td><code>sp/app/schema.php</code> + forward-only SQL migrations in <code>sp/_generated/migrations/</code></td>
+                <td><code>sp/app/schema.php</code> inside <code>spacepress-app-&lt;name&gt;</code> + forward-only SQL migrations in <code>sp/_generated/migrations/</code></td>
                 <td>WordPress PHP runtime &amp; MySQL/SQLite</td>
               </tr>
               <tr>
                 <td><code>query()</code>, <code>mutation()</code>, <code>job()</code>, <code>.on()</code> hooks, <code>.validate()</code>, access functions, <code>route.ts</code></td>
-                <td><code>sp/app/functions.php</code></td>
+                <td><code>sp/app/functions.php</code> inside <code>spacepress-app-&lt;name&gt;</code></td>
                 <td>Native PHP in WordPress / Action Scheduler</td>
               </tr>
               <tr>
@@ -221,7 +221,7 @@ export function Part1Foundation() {
               <tr>
                 <td><code>extend(&quot;posts&quot;, options)</code></td>
                 <td>WordPress built-in <code>post</code> type</td>
-                <td>Extending native WordPress blog posts with typed custom fields, URL pattern, and sync</td>
+                <td>Extending native WordPress blog posts with typed custom fields, comments, and Markdown sync</td>
               </tr>
               <tr>
                 <td><code>extend(&quot;users&quot;, options)</code></td>
@@ -231,7 +231,7 @@ export function Part1Foundation() {
               <tr>
                 <td><code>taxonomy(fields, opts)</code></td>
                 <td>WordPress taxonomy &amp; term tables</td>
-                <td>Hierarchical or flat vocabularies attached to collections via <code>on: [posts]</code> or <code>terms(tax)</code></td>
+                <td>Hierarchical or flat vocabularies attached to collections via <code>on: [posts]</code> or <code>f.terms(tax)</code></td>
               </tr>
             </tbody>
           </table>
@@ -239,7 +239,7 @@ export function Part1Foundation() {
 
         <h3>Field Builders &amp; Modifiers</h3>
         <p>
-          Every field is <strong>required (NOT NULL) by default</strong> unless marked <code>.optional()</code>. Defaults (<code>.default()</code>, <code>.defaultNow()</code>, <code>.default()</code>, <code>.onUpdate()</code>) make fields omittable on insert.
+          Every field is <strong>required (NOT NULL) by default</strong> unless marked <code>.optional()</code>. Defaults (<code>.default()</code>, <code>.defaultNow()</code>, <code>.onUpdate()</code>) make fields omittable on insert.
         </p>
         <div className="sp-table-wrap">
           <table className="sp-table">
@@ -253,22 +253,22 @@ export function Part1Foundation() {
             <tbody>
               <tr>
                 <td>Scalars</td>
-                <td><code>f.text(&#123; multiline? &#125;)</code>, <code>f.integer()</code>, <code>number()</code>, <code>f.boolean()</code>, <code>date()</code>, <code>f.timestamp()</code>, <code>json&lt;T&gt;()</code></td>
-                <td><code>.optional()</code>, <code>.default(v)</code>, <code>.defaultNow()</code>, <code>.default(fn)</code>, <code>.onUpdate(fn)</code>, <code>.unique()</code>, <code>.min(n)</code>, <code>.max(n)</code>, <code>.pattern(/re/)</code></td>
+                <td><code>f.text(&#123; multiline? &#125;)</code>, <code>f.integer()</code>, <code>f.number()</code>, <code>f.boolean()</code>, <code>f.date()</code>, <code>f.timestamp()</code>, <code>f.json&lt;T&gt;()</code></td>
+                <td><code>.optional()</code>, <code>.default(v | fn)</code>, <code>.defaultNow()</code>, <code>.onUpdate(fn)</code>, <code>.unique()</code>, <code>.min(n)</code>, <code>.max(n)</code>, <code>.pattern(/re/)</code></td>
               </tr>
               <tr>
                 <td>Semantic &amp; Editorial</td>
-                <td><code>f.email()</code>, <code>url()</code>, <code>f.slug(&#123; source &#125;)</code>, <code>richText()</code>, <code>f.select([...])</code></td>
+                <td><code>f.email()</code>, <code>f.url()</code>, <code>f.slug(&#123; source &#125;)</code>, <code>f.richText()</code>, <code>f.select([...])</code></td>
                 <td><code>f.select([...]).many()</code> (JSON list filtered with <code>&#123; has: x &#125;</code>), <code>.validate((v, ctx) =&gt; ...)</code></td>
               </tr>
               <tr>
                 <td>Media, Files &amp; Relations</td>
-                <td><code>media(&#123; accept &#125;)</code>, <code>file(bucket)</code>, <code>f.ref(kind)</code>, <code>terms(tax)</code></td>
+                <td><code>f.media(&#123; accept &#125;)</code>, <code>f.file(bucket)</code>, <code>f.ref(kind)</code>, <code>f.terms(tax)</code></td>
                 <td><code>.many()</code>, <code>.onDelete(&quot;cascade&quot; | &quot;restrict&quot; | &quot;setNull&quot;)</code>, <code>.reverse(&quot;name&quot;)</code></td>
               </tr>
               <tr>
                 <td>Structured &amp; Flexible</td>
-                <td><code>group(fields)</code>, <code>repeater(fields)</code>, <code>blocks(layouts)</code></td>
+                <td><code>f.group(fields)</code>, <code>f.repeater(fields)</code>, <code>f.blocks(layouts)</code></td>
                 <td><code>.min(n)</code> / <code>.max(n)</code> item counts, <code>.ui(&#123; label, help, placeholder, width &#125;)</code>, <code>.showIf(&#123; ... &#125;)</code></td>
               </tr>
               <tr>
@@ -320,7 +320,7 @@ const { rows, cursor } = await db.posts.paginate({
   limit: 20,
 });
 
-// Trusted system query inside a mutation or background job
+// Trusted system query inside a mutation (jobs already receive a system-scoped db)
 const draftCount = await db.system.posts.count({
   where: { OR: [{ status: "draft" }, { status: "scheduled" }] },
 });`}

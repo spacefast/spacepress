@@ -18,10 +18,12 @@ These run on the project's files. `spacepress help <command>` shows each one's a
 | `spacepress export [--site <url>] [--subset-fonts]` | Write `sp/app/` as a static site to `sp/dist/static/` (`output: "static"`). |
 | `spacepress add <module>` | Copy `shop`, `db` or `api-reference` into the project as files you own. |
 | `spacepress init [--github] [--check]` | Write `AGENTS.md`, `.mcp.json` and the agent skills. See [MCP & AI Agents](/docs/operations/mcp-and-agents). |
+| `spacepress mcp [--allow-remote-read] [--allow-writes]` | Start the local stdio MCP server with embedded docs, schema inspection, and compiler checks. |
 | `spacepress sync` | Sync content files with site records. See [Markdown sync](/docs/integrations/markdown-sync). |
 | `spacepress plugin [--out spacepress.zip]` | Write the SpacePress plugin to upload in wp-admin. |
 | `spacepress login <site-url>` / `logout` | Approve an application password for a site in the browser, or forget it. |
 | `spacepress push [--dry-run]` | Compile, install the plugins the build needs, upload it, show what it changes, and make it live. |
+| `spacepress deploy <inspect \| publish \| init \| status \| backup \| restore>` | Run the offline PHP deployment adapter against a local workspace. |
 | `spacepress doctor [--site <url> [--links]]` | Check a build and a running site. `--links` follows every link and `#anchor` its pages make. |
 | `spacepress pull` / `styles pull` / `abilities pull` | Write a site's runtime schema versions, Global Styles, or Abilities into `sp/`. |
 
@@ -48,5 +50,16 @@ SpacePress runs anywhere WordPress 7.1+ and PHP 8.2+ run:
 ## Sealed mode & plugin lockfile
 
 Declare third-party WordPress plugins in `defineConfig({ plugins: { ... }, sealed: true })`. Exact versions and SHA-256 checksums are locked in `sp/_generated/wp-plugins.lock.json`, and sealed mode refuses activation of undeclared plugins.
+
+A managed host that enforces the allow-list before WordPress loads active plugins can wire `SpacePress\Loader\Loader::sealed()` from a must-use plugin or `sunrise.php`:
+
+```php
+$sealed = \SpacePress\Loader\Loader::sealed($root, $build);
+if ($sealed !== null) {
+    define('SP_SEALED_ENFORCED', true);
+    add_filter('option_active_plugins', static fn ($active) => \SpacePress\Loader\Loader::allowedPlugins($active, $sealed));
+    add_filter('pre_update_option_active_plugins', static fn ($new, $old) => \SpacePress\Loader\Loader::keepUnlisted($new, $old, $sealed), 10, 2);
+}
+```
 
 [Gutenberg](https://wordpress.org/plugins/gutenberg/) is optional. Add `gutenberg: "24.4.1"` under `plugins` to install the supported version. The allowed range is 24.4.1 up to, but excluding, 24.4.2. [Enable experimental collaboration in SpacePress Admin](/docs/operations/admin#enable-experimental-collaborative-editing).

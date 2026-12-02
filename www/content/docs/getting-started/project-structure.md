@@ -27,9 +27,6 @@ publishedAt: 2026-11-21T09:02:00.000Z
 <Folder name="components" defaultOpen={false}>
 </Folder>
 
-<Folder name="wp-hooks" defaultOpen={false}>
-</Folder>
-
 <Folder name="_generated" defaultOpen={false}>
 <File name="api.js" />
 
@@ -71,7 +68,6 @@ publishedAt: 2026-11-21T09:02:00.000Z
 | `sp/*.ts` | App modules. Every `.ts` file under `sp/` outside the reserved folders loads, whatever its name: `schema.ts` for kinds, `server.ts` for queries, mutations and jobs is a convention, not a rule. |
 | `sp/app/` | File-based TSX pages and layouts, and `route.ts` handlers. |
 | `sp/components/` | Server components, `"use client"` islands, and block components for Markdown. |
-| `sp/wp-hooks/` | Typed WordPress action and filter handlers. |
 | `sp/_generated/` | What the compiler writes and you commit: `api`, `db.d.ts`, `routes.d.ts`, per-route `types/`, the typed `client/`, `openapi.json`, migrations, and locks. |
 | `sp/dist/wp-content/` | The compiled WordPress plugins. Build output; git ignores it. |
 | `content/` | Markdown and JSON content synced with WordPress. |
@@ -110,7 +106,7 @@ export default defineConfig({
 });
 ```
 
-The compiler, the route scanner (`cms/app/`), `cms/wp-hooks/`, `cms/_generated/`, `cms/dist/`, `spacepress add` and `spacepress init` all follow it. To scaffold that layout, append `-- --dir cms` to the [scaffold command](/quick-start). `content/`, `emails/` and `public/` stay at the project root.
+The compiler, the route scanner (`cms/app/`), `cms/_generated/`, `cms/dist/`, `spacepress add` and `spacepress init` all follow it. To scaffold that layout, append `-- --dir cms` to the [scaffold command](/quick-start). `content/`, `emails/` and `public/` stay at the project root.
 
 ## Per-route types (`./$types`)
 
@@ -128,10 +124,13 @@ The compiler, the route scanner (`cms/app/`), `cms/wp-hooks/`, `cms/_generated/`
 ```
 
 ```tsx title="sp/app/notes/[slug]/page.tsx"
+import { notFound } from "spacepress/app";
 import type { PageProps } from "./$types";
 
-export default function Note({ item, params }: PageProps) {
-  return <h1>{item.title} ({params.slug})</h1>;
+export default async function Note({ db, params }: PageProps) {
+  const note = await db.notes.get({ slug: params.slug });
+  if (!note) notFound();
+  return <h1>{note.title} ({params.slug})</h1>;
 }
 ```
 
@@ -145,15 +144,15 @@ The import path says where the code runs:
 |---|---|---|
 | `"spacepress"` | Build time (schema and config) | `defineConfig`, `definePlugin`, `collection`, `table`, `global`, `taxonomy`, `extend`, `files`, `f` field builders, `query`, `mutation`, `job`, `cron`, `env`, shared types |
 | `"spacepress/server"` | Server (PHP) | `db` for standalone server components and helpers, `HttpError` |
-| `"spacepress/server/wp"` | Server (PHP) | WordPress core functions, `abilities`, `Handler<"...">`, `WP_Post` / `WP_User` / `WP_Query` |
+| `"spacepress/server/wp"` | Server (PHP) | `wp` (`wp.action`, `wp.filter`), `abilities`, WordPress core functions, `WP_Post` / `WP_User` / `WP_Query` |
 | `"spacepress/app"` | Pages and layouts | `Link`, `Content`, `Html`, `Image`, `Live`, `Comments`, `Pagination`, `Search`, `LoginForm`, `headings`, `apiReference`, `useFormState`, `notFound`, `redirect`, and the `PageProps` / `LayoutProps` / `RouteRequest` types |
-| `"spacepress/commerce"`, `"spacepress/admin"` | Build time | Commerce builders such as `store` and admin builders such as `adminScreen` |
+| `"spacepress/commerce"`, `"spacepress/admin"`, `"spacepress/styles"`, `"spacepress/danger"` | Build time | Commerce builders (`store`), admin builders (`adminScreen`), theme presets (`defineStyle`), and destructive-migration opt-in (`destructiveMigrations`) |
 | `"react"` | `"use client"` islands | `useState`, `useEffect`, `useRef`, compiled to the WordPress Interactivity API |
 | `"spacepress/react"` | `"use client"` islands and external React apps | `useLive`, `useMutation`, `useMount`, `useEvent`, `sharedState`, `uploadFile` |
 | `"#sp/api"` | Anywhere | Typed references for `useLive` and `useMutation`: `api.<kind>.list()`, `api.<name>` |
 | `"spacepress/client"` (also `@spacepress/client`) | Browser, Node, Bun, Deno | `createClient`, `bind`, `SpacePressError`, `watch`, `registerRealtimeTransport` |
 
-A `"use client"` file that imports `"spacepress/server"`, `"spacepress/server/*"`, `"spacepress/app"` or `"spacepress/content"`, directly or through another module, fails the build. Outside the compiler, those modules throw when imported.
+A `"use client"` file that imports `"spacepress/server"`, `"spacepress/server/*"`, or `"spacepress/app"`, directly or through another module, fails the build. Outside the compiler, those modules throw when imported.
 
 Pages and layouts receive a visitor-scoped `db` in their props. Queries and mutations receive `db` in their first handler argument. Use `db.<kind>` for visitor access and `db.system.<kind>` for an explicit trusted operation. Hierarchical kinds expose `nav()` and `pager()` on the same handle.
 

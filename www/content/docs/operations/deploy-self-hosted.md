@@ -2,7 +2,7 @@
 uid: zr_41c9d0b1a28e7f34c004
 title: Deploy on Self-hosted WordPress
 description: Run SpacePress on your own VPS, Docker stack, or any LAMP/LEMP host with zero lock-in — via spacepress push or standalone plugins.
-order: 6
+order: 5
 status: published
 publishedAt: 2026-11-21T10:03:00.000Z
 ---
@@ -12,7 +12,7 @@ Because SpacePress compiles into standard PHP and WordPress plugins with **zero 
 
 - **WordPress 7.1+**
 - **PHP 8.2+** with the `zip` (`ZipArchive`), `openssl`, and `mbstring` extensions
-- **MySQL 8.0+**, **MariaDB 10.6+**, or **SQLite** (via `sqlite-database-integration` 3.1.2+)
+- **MySQL 8.0+**, **MariaDB 10.11+**, or **SQLite** (via `sqlite-database-integration` 3.1.2+)
 - HTTPS enabled (required by WordPress for Application Passwords)
 - Pretty permalinks enabled (`/%postname%/`)
 
@@ -59,7 +59,7 @@ Deploy every generated plugin from `sp/dist/wp-content/plugins/` into your WordP
 wp plugin activate action-scheduler secure-custom-fields two-factor mcp-adapter
 wp plugin activate spacepress-runtime spacepress-identity spacepress-app-my-app spacepress-admin
 wp spacepress migrate
-wp spacepress seed
+wp spacepress seed --records=/path/to/compiled/seed
 ```
 
 ## Web server & cron tips

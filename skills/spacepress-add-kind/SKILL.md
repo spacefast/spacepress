@@ -1,6 +1,6 @@
 ---
 name: spacepress-add-kind
-description: "Use when adding or changing data in a SpacePress project: a new kind (`collection()` or `table()`), a new field on a kind, a reference between kinds with `ref()`, an access rule, or a renamed or removed field."
+description: "Use when adding or changing data in a SpacePress project: a new kind (`collection()` or `table()`), a new field on a kind, a reference between kinds with `f.ref()`, an access rule, or a renamed or removed field."
 compatibility: "Targets SpacePress 0.3 (WordPress 7.1+, PHP 8.2+). Requires the `spacepress` CLI and Node.js 22+."
 ---
 

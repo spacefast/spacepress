@@ -14,7 +14,7 @@ const describe = (file, existed) => {
   if (file.endsWith("/schema.php")) return "Your collections, tables, fields, access rules, and routes as PHP arrays. WordPress registers post types, tables, and URLs from it.";
   if (file.endsWith("/functions.php")) return "Every hook, action, job, HTTP route, page, and component compiled to native PHP.";
   if (file.includes("/migrations/")) return existed ? "A file from the project's migration history." : "A migration file generated live for your schema change.";
-  if (file.endsWith("db.d.ts")) return "Generated TypeScript definitions for spacepress/server/db and db.query so editors type-check your app.";
+  if (file.endsWith("db.d.ts")) return "Generated TypeScript definitions augmenting SpacePress Register types for ctx.db and spacepress/server.";
   if (file.endsWith("openapi.json")) return "OpenAPI 3.1 specification of the app's REST API.";
   if (file.includes("/client/")) return "Generated typed TypeScript client for browsers and external frontends.";
   return "Generated from your TypeScript source. Rebuilds automatically as you edit.";

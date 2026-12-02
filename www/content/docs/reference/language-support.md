@@ -19,7 +19,7 @@ String semantics here describe the current implementation; changes require updat
 
 Status: **supported**.
 
-Named module-level classes compile inside callbacks: constructors, public fields and typed parameter properties, methods, lexical this in arrows, static members, named inheritance, super and instanceof. Constructors and methods accept rest parameters. Private names (#field, #method, static #x, #x in value) are per declaring class: subclasses get separate slots, private state is invisible to enumeration/JSON/clone, and foreign receivers throw TypeError. Classes extending Error/TypeError/RangeError/SyntaxError get non-enumerable message/cause/stack, prototype name/message/toString, instanceof along the chain, and keep their identity through throw/catch; stack is the header line without frames and Error.captureStackTrace sets it. Class and static get/set accessors dispatch after own data and before methods; getter-only writes are refused or throw TypeError; super reads parent getters; class toJSON methods run in JSON.stringify. Classes in imported JavaScript need no annotations and use checked values; class method values keep one identity per class. Instances share object identity; JSON and clone boundaries expose only own fields and drop class identity. See config-api.md for initialization, inference and refusal limits.
+Named module-level classes compile inside callbacks: constructors, public fields and typed parameter properties, methods, lexical this in arrows, static members, named inheritance, super and instanceof. Constructors and methods accept rest parameters. Private names (#field, #method, static #x, #x in value) are per declaring class: subclasses get separate slots, private state is invisible to enumeration/JSON/clone, and foreign receivers throw TypeError. Classes extending Error/TypeError/RangeError/SyntaxError get non-enumerable message/cause/stack, prototype name/message/toString, instanceof along the chain, and keep their identity through throw/catch; stack is the header line without frames and Error.captureStackTrace sets it. Class and static get/set accessors dispatch after own data and before methods; getter-only writes are refused or throw TypeError; super reads parent getters; class toJSON methods run in JSON.stringify. Classes in imported JavaScript need no annotations and use checked values; class method values keep one identity per class. Instances share object identity; JSON and clone boundaries expose only own fields and drop class identity.
 
 Evidence: `tests/compiler_contracts.rs` (`classes_match_node_through_generated_php_and_wire_client_types`)
 
@@ -59,7 +59,7 @@ Evidence: `tests/compiler_contracts.rs` (`promise_jobs_generators_and_async_iter
 
 Status: **refused**. Diagnostic: `F1101`.
 
-Use concrete named classes with public fields and methods. See config-api.md for the supported surface.
+Use concrete named classes with public fields and methods.
 
 Evidence: `tests/fixtures/reject-class`
 
@@ -755,7 +755,7 @@ Evidence: `tests/compiler_contracts.rs` (`wp_hooks_register_in_file_order_with_t
 
 Status: **refused**. Diagnostic: `F2001`.
 
-"spacepress/server/wp" exports the catalog's WordPress functions only: each is admitted when its PHP signature maps soundly (no by-reference parameters, no echoing template tags, no reliance on request globals). Anything else is refused at the import with the list of admitted functions. Template tags such as the_title echo; use their get_ form (get_the_title, once admitted) or a wp-hooks/ filter.
+"spacepress/server/wp" exports the catalog's WordPress functions only: each is admitted when its PHP signature maps soundly (no by-reference parameters, no echoing template tags, no reliance on request globals). Anything else is refused at the import with the list of admitted functions. Template tags such as the_title echo; use their get_ form (get_the_title, once admitted) or wp.filter() from "spacepress/server/wp".
 
 Evidence: `tests/fixtures/reject-wp-function-unknown`
 
@@ -819,7 +819,7 @@ Evidence: `tests/fixtures/reject-plugin-db`
 
 Status: **supported**.
 
-Handlers use the standard host forms, type-checked by @types/node: the global fetch(url, { method, headers, body, redirect }) with a Response (status, statusText, ok, url, redirected, bodyUsed, headers.get/has/forEach, text(), json()), Headers and URLSearchParams; process.env.NAME and process.env["NAME"] (string | undefined); the Web Crypto global; and the Node built-in modules (see node-modules). They lower in src/compile/host.rs onto SpacePress\Fetch (HTTPS-only egress policy), SpacePress\Env, SpacePress\Crypto and SpacePress\Node\Module. See config-api.md.
+Handlers use the standard host forms, type-checked by @types/node: the global fetch(url, { method, headers, body, redirect }) with a Response (status, statusText, ok, url, redirected, bodyUsed, headers.get/has/forEach, text(), json()), Headers and URLSearchParams; process.env.NAME and process.env["NAME"] (string | undefined); the Web Crypto global; and the Node built-in modules (see node-modules). They lower in src/compile/host.rs onto SpacePress\Fetch (HTTPS-only egress policy), SpacePress\Env, SpacePress\Crypto and SpacePress\Node\Module.
 
 Evidence: `tests/compiler_contracts.rs` (`host_globals_match_node_through_generated_php`)
 
@@ -1339,7 +1339,7 @@ Evidence: `tests/app_router.rs` (`forms_work_without_javascript`)
 
 Status: **refused**. Diagnostic: `F1003`.
 
-Client components run in the browser without a bundler: import "react", "spacepress/react", "../_generated/api", and relative modules only.
+Client components run in the browser without a bundler: import "react", "spacepress/react", "#sp/api" (or "../_generated/api"), and relative modules only.
 
 Evidence: `tests/fixtures/reject-client-npm`
 

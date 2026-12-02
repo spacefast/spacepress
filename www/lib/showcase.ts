@@ -27,7 +27,7 @@ export interface Manifest {
 
 // Not app sources: the README is the page's own text, tsconfig.json is editor setup, and the
 // lockfile is npm's. They are in the tree, and are not counted as files you write.
-const notSources = new Set(["README.md", "tsconfig.json", "package-lock.json", ".gitignore"]);
+const notSources = new Set(["README.md", "tsconfig.json", "package-lock.json", "bun.lock", ".npmrc", ".gitignore"]);
 
 /** A path `spacepress build` writes: the generated files and the WordPress output under `sp/`. */
 export const isBuilt = (file: string) => file.startsWith("sp/_generated/") || file.startsWith("sp/dist/");
@@ -54,7 +54,7 @@ function sourcesOf(dir: string, rel = ""): string[] {
   for (const name of readdirSync(path.join(dir, rel))) {
     const sub = rel ? `${rel}/${name}` : name;
     // Build output: `spacepress build` writes sp/_generated/ and sp/dist/. App code under sp/ counts.
-    if ([".sp", "node_modules", "sp/_generated", "sp/dist", ...siteFiles].includes(sub)) continue;
+    if ([".sp", "node_modules", "screenshots", "browser", "sp/_generated", "sp/dist", ...siteFiles].includes(sub)) continue;
     if (lstatSync(path.join(dir, sub)).isDirectory()) found.push(...sourcesOf(dir, sub));
     else found.push(sub);
   }

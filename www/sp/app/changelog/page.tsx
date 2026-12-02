@@ -27,7 +27,7 @@ export default function ChangelogPage() {
       <div className="sp-container-narrow sp-changelog">
         <article className="sp-release-entry" id="v0-istanbul">
           <header className="sp-release-head">
-            <span className="sp-mono-label">v0 &ldquo;Istanbul&rdquo; · CLI 0.3.0</span>
+            <span className="sp-mono-label">v0 &ldquo;Istanbul&rdquo; · CLI 0.3.2</span>
             <h2>First release</h2>
             <p>
               Write a WordPress application in TypeScript. SpacePress compiles its schema, server functions and TSX pages into plugins that run on PHP.

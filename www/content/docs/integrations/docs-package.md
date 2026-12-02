@@ -14,7 +14,7 @@ Pages work without JavaScript. Two islands add to them: `DocsSearch` (the search
 
 | Import | What it gives you |
 |---|---|
-| `@spacepress/docs/schema` | `createDocsCollection({ label?, url?, sync? })`: a hierarchical collection with `title`, `slug`, `content` and `description`, synced from `content/docs/**/*.md` by default. Anyone can read it; editors write it. |
+| `@spacepress/docs/schema` | `createDocsCollection({ label?, sync? })`: a hierarchical collection with `title`, `slug`, `content` and `description`, synced from `content/docs/**/*.md` by default. Anyone can read it; editors write it. |
 | `@spacepress/docs/blocks` | The Markdown components, plus the `blocks` list that makes them usable as tags. |
 | `@spacepress/docs/docs.css` | The theme. Every color, radius and font is a `--sd-*` CSS variable on `:root`, for light and dark. |
 | `@spacepress/docs` | The page parts: `DocsShell`, `DocPage`, `Sidebar`, `Breadcrumbs`, `TableOfContents`, `PageActions`, `Pager`, `ThemeToggle`; the islands `DocsSearch` and `DocsEnhancements`; `themeScript`; `searchEntries(tree)`; `hasIcon(name)`. |
@@ -34,7 +34,7 @@ To use the package from a local SpacePress checkout instead, depend on `"file:<p
 ```ts title="sp/schema.ts"
 import { createDocsCollection } from "@spacepress/docs/schema";
 
-export const docs = createDocsCollection({ url: "/docs/:path", sync: "content/docs/**/*.md" });
+export const docs = createDocsCollection({ label: "Docs", sync: "content/docs/**/*.md" });
 ```
 
 A file's name is its slug, its folder is its parent, and a folder's `index.md` is the page the folder stands for. `content/docs/guides/writing.md` is served at `/docs/guides/writing`.
@@ -162,7 +162,7 @@ Icons are a bundled subset of 100 [Lucide](https://lucide.dev) icons drawn as CS
 
 ## Search and page actions
 
-`searchEntries(tree)` lists every page of the `nav(docs)` tree with its top-level section. Pass a map from page address to description as the second argument to show a line under each result. Search runs in the browser over that list.
+`searchEntries(tree)` lists every page of the `await db.docs.nav()` tree with its top-level section. Pass a map from page address to description as the second argument to show a line under each result. Search runs in the browser over that list.
 
 The **Copy page** button copies the page's Markdown, read from the `markdown` address you pass to `DocPage`. Its menu opens the Markdown, asks ChatGPT or Claude about the page, lists `site.resources`, and links to the file on GitHub. Set `site.url` to your public origin so the chat links carry absolute addresses.
 
@@ -194,4 +194,4 @@ Dark mode sets its own values under `:root[data-theme="dark"]` and the dark colo
 </Card>
 </CardGroup>
 
-A package exports factories such as `createDocsCollection()` rather than finished kinds, so the app chooses the export name, URL and sync folder. The kinds belong to the app: its migrations, access rules and generated client include them like any other kind.
+A package exports factories such as `createDocsCollection()` rather than finished kinds, so the app chooses the export name, route, and sync folder. The kinds belong to the app: its migrations, access rules and generated client include them like any other kind.

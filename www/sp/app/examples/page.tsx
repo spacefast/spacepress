@@ -69,6 +69,60 @@ export default async function ExamplesPage({ db }: PageProps) {
           </div>
         )}
 
+        <section style={{ marginTop: "48px" }}>
+          <h2 style={{ marginBottom: "12px" }}>More in the repository</h2>
+          <p style={{ color: "var(--ink-secondary)", marginBottom: "20px" }}>
+            Examples that run alongside a native desktop shell or external frontend rather than inside browser WordPress Playground:
+          </p>
+          <div className="sp-card-grid" style={{ marginTop: 0 }}>
+            <div className="sp-card">
+              <span className="sp-mono-label">tauri-notes-with-signin</span>
+              <h3>Space Notes (macOS Tauri)</h3>
+              <p style={{ flex: 1 }}>
+                Native macOS desktop notes app whose backend and static-exported window UI are both written in SpacePress, with OIDC PKCE sign-in and Keychain sessions.
+              </p>
+              <a
+                href="https://github.com/spacefast/spacepress/tree/main/examples/tauri-notes-with-signin"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="sp-btn sp-btn-secondary sp-btn-sm"
+              >
+                Source ↗
+              </a>
+            </div>
+            <div className="sp-card">
+              <span className="sp-mono-label">astro-garden</span>
+              <h3>Astro 7+ Twin</h3>
+              <p style={{ flex: 1 }}>
+                External Astro 7+ frontend consuming a SpacePress site through <code>@spacepress/astro</code> content loaders, paired with the native <code>examples/garden</code> app.
+              </p>
+              <a
+                href="https://github.com/spacefast/spacepress/tree/main/examples/astro-garden"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="sp-btn sp-btn-secondary sp-btn-sm"
+              >
+                Source ↗
+              </a>
+            </div>
+            <div className="sp-card">
+              <span className="sp-mono-label">kitchen-sink</span>
+              <h3>Kitchen Sink Reference</h3>
+              <p style={{ flex: 1 }}>
+                Comprehensive feature reference covering <code>defineStyle()</code>, <code>definePlugin()</code>, React Email, WooCommerce, revisions, soft deletes, WordPress hooks, and custom Admin dashboards.
+              </p>
+              <a
+                href="https://github.com/spacefast/spacepress/tree/main/examples/kitchen-sink"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="sp-btn sp-btn-secondary sp-btn-sm"
+              >
+                Source ↗
+              </a>
+            </div>
+          </div>
+        </section>
+
         <div className="sp-callout" style={{ marginTop: "32px" }}>
           <strong>How this page works:</strong> These cards are stored in the <code>examples</code> SQL table defined in <code>www/sp/schema.ts</code>. GitHub star counts are refreshed asynchronously in the background via the <code>refreshStars</code> job on Action Scheduler, and the same data is exposed as JSON at <a href="/api/examples.json"><code>/api/examples.json</code></a>.
         </div>

@@ -1,8 +1,8 @@
 {
   "notes": {
-    "spacepress.config.ts": "Exports schema, actions, and config",
+    "spacepress.config.ts": "Project config (`defineConfig`)",
     "sp/schema.ts": "WordPress collection + SQL table",
-    "sp/actions.ts": "Server action compiled to PHP",
+    "sp/actions.ts": "Server mutation compiled to PHP",
     "sp/app/layout.tsx": "Shared shell for all pages",
     "sp/app/articles/[slug]/page.tsx": "Server-rendered article page",
     "sp/components/ClapButton.tsx": "Compiled to WordPress Interactivity API"

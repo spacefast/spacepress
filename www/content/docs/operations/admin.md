@@ -39,7 +39,7 @@ Save a document, then open its SpacePress Admin editor in two separate WordPress
 
 Each participant needs an ordinary WordPress session, the `unfiltered_html` capability, and permission to read and update the document. Scoped agent credentials cannot join sessions or read stored sync documents. Only the author can join an auto-draft before its first save. Users with create permission only use ordinary editing.
 
-Collections need static read and update rules, a content column, and the default `wp/v2` REST namespace. WordPress posts extended with `wp.posts.extend()` use ordinary editing because publishing permissions can differ between participants. Password-protected posts use ordinary editing. Field access rules at any depth and reference, media, file, or reference-list fields also disable collaboration.
+Collections need static read and update rules, a content column, and the default `wp/v2` REST namespace. WordPress posts and pages extended with `extend("posts", ...)` or `extend("pages", ...)` use ordinary editing because publishing permissions can differ between participants. Password-protected posts use ordinary editing. Field access rules at any depth and reference, media, file, or reference-list fields also disable collaboration.
 
 The server enforces these restrictions on sync endpoints and stored documents. The relay carries opaque Yjs updates, which SpacePress cannot redact or authorize field by field. Hooks run as the user who saves. Participants see each other's WordPress profile name, avatar, and presence. Use ordinary editing if each participant's changes need separate save attribution.
 
@@ -72,7 +72,7 @@ https://<site>/wp-admin/new/users?embed=1&theme=dark
 frame.contentWindow.postMessage({ type: "spacepress:theme", theme: "light" }, "https://<site>");
 ```
 
-The admin reads messages only from the window that frames it. It posts `{ type: "spacepress:ready", route }` to its parent once it listens, and `{ type: "spacepress:route", route }` after each navigation.
+The admin reads messages only from the window that frames it. It posts `{ type: "spacepress:ready", route }` to its parent once it listens, `{ type: "spacepress:route", route }` after each navigation, `{ type: "spacepress:title", title }` when the screen title changes, and `{ type: "spacepress:dirty", dirty }` as unsaved editor state changes.
 
 The admin page sends `Content-Security-Policy: frame-ancestors 'self'` and never `X-Frame-Options`. Add the framing page's origin with the `sp_admin_frame_ancestors` filter. On a build a host mounts, the default list is empty and the host's own policy applies.
 

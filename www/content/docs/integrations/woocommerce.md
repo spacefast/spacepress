@@ -19,7 +19,7 @@ npx spacepress add shop
 Export `store()`, `product()`, `productCategory()`, `productTag()` and `order()` from `sp/shop.ts`, which `spacepress add shop` writes. Like every `.ts` file under `sp/`, it loads without an import from the config:
 
 ```ts
-import { store, product, productCategory, productTag, order } from "spacepress";
+import { store, product, productCategory, productTag, order } from "spacepress/commerce";
 
 export const shop = store({
   currency: "EUR",
@@ -38,8 +38,8 @@ export const shop = store({
   payments: ["cod"],
 });
 
-export const products = product({ sync: "content/products/*.md", url: "/products/:slug" });
-export const categories = productCategory({ url: "/shop/:path" });
+export const products = product({ sync: "content/products/*.md" });
+export const categories = productCategory();
 export const tags = productTag();
 export const orders = order();
 ```

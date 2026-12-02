@@ -10,7 +10,7 @@ The primitives SpacePress compiles from TypeScript into PHP and SQL:
 
 <CardGroup cols={2}>
 <Card title="Schema & Storage" icon="database" href="/docs/core/schema-and-storage">
-`collection()`, `table()`, `global()`, `userProjection()`, `taxonomy()`, `wp.posts`, fields, and migrations.
+`collection()`, `table()`, `global()`, `taxonomy()`, `extend()`, `f.*` fields, and migrations.
 </Card>
 
 <Card title="Queries & Access Control" icon="shield-check" href="/docs/core/queries-and-access">

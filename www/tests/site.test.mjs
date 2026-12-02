@@ -180,7 +180,7 @@ test("seeded examples match the JSON API and open in the playground", async (t) 
   const response = await fetch(`${base}/api/examples.json`, { redirect: "manual" });
   assert.equal(response.status, 200);
   const { examples } = await response.json();
-  assert.deepEqual(examples.map(({ name }) => name), ["website", "reading-list", "pantry", "blog", "full-site"]);
+  assert.deepEqual(examples.map(({ name }) => name), ["website", "todo", "drive-store", "docs-site", "full-site"]);
   assert.deepEqual(await cards.locator("h3").allTextContents(), examples.map(({ title }) => title));
   assert.equal(await cards.first().getByRole("link", { name: /Source/ }).getAttribute("href"), examples[0].githubUrl);
   await cards.first().getByRole("link", { name: /Open in Playground/ }).click();

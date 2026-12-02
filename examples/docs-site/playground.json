@@ -1,0 +1,5 @@
+{
+  "title": "Docs Site (@spacepress/docs)",
+  "summary": "Three-column documentation site powered by @spacepress/docs: hierarchical Markdown sync, search, table of contents, dark mode, and block components.",
+  "landing": "/"
+}

@@ -398,6 +398,69 @@ fn context_values_pass_through_typed_helpers() {
     let _ = std::fs::remove_dir_all(tmp);
 }
 
+/// A value typed as a function only by a type assertion or a parsed JSON field can be a string at
+/// run time. Passed to a callback-taking method, called directly, or called as an object field, it
+/// is refused as a JavaScript TypeError (422); PHP never calls the PHP function the request named.
+/// `sprintf`, `max` and `Zero\Js::typeOf` accept any argument count, so unchecked they would run.
+/// Compiled closures still pass through every one of those paths.
+#[test]
+fn a_string_from_input_is_never_called_as_a_php_function() {
+    let tmp = std::env::temp_dir().join(format!("zero-callback-closures-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    copy(&root().join("tests/fixtures/callback-closures"), &tmp);
+    let built = zero().arg("build").arg(&tmp).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let got = wp_eval_json(
+        &tmp.join(".zero/wp-content"),
+        r#"$out = [];
+           foreach ($arg as [$action, $input]) {
+               [$status, $body] = $wp->call("POST", "/actions/$action", $input === [] ? "{}" : $input);
+               $out[] = [$action, $status, $body["detail"] ?? $body];
+           }
+           echo json_encode($out);"#,
+        &serde_json::json!([
+            ["map", { "fn": "sprintf" }],
+            ["map", { "fn": "Zero\\Js::typeOf" }],
+            ["filter", { "fn": "strrev" }],
+            ["find", { "fn": "strrev" }],
+            ["some", { "fn": "strrev" }],
+            ["flatMap", { "fn": "str_split" }],
+            ["reduce", { "fn": "max" }],
+            ["replace", { "fn": "max" }],
+            ["from", { "fn": "max" }],
+            ["range", { "fn": "max" }],
+            ["passed", { "fn": "strrev" }],
+            ["call", { "fn": "strrev", "arg": "abc" }],
+            ["field", { "body": "{\"fn\":\"strrev\"}" }],
+            ["json", { "body": "{\"fn\":\"sprintf\"}" }],
+            ["ok", {}],
+        ]),
+    );
+    let refused = "Callback is not a function";
+    assert_eq!(
+        got,
+        serde_json::json!([
+            ["map", 422, refused],
+            ["map", 422, refused],
+            ["filter", 422, refused],
+            ["find", 422, refused],
+            ["some", 422, refused],
+            ["flatMap", 422, refused],
+            ["reduce", 422, refused],
+            ["replace", 422, refused],
+            ["from", 422, refused],
+            ["range", 422, refused],
+            ["passed", 422, refused],
+            ["call", 422, refused],
+            // The object-field read refuses it first, before the call's own check.
+            ["field", 422, "Value is not a function"],
+            ["json", 422, refused],
+            ["ok", 200, [["a!"], "b!", "c!", "d!", ["e!"]]],
+        ])
+    );
+    let _ = std::fs::remove_dir_all(tmp);
+}
+
 /// §1.6: access rules are compiled like hooks, but return a boolean or a filter on the collection.
 #[test]
 fn rejects_access_rules_that_cant_hold() {

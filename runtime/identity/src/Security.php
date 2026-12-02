@@ -100,12 +100,29 @@ final class Security
     }
     /**
      * A code a person reads from an email can be guessed. Code challenges name a budget: every
-     * wrong code counts against it across challenges and windows, and once it is spent no code
-     * for that budget is accepted until the window ends. Issuing a new one voids the budget's
-     * earlier challenges of the same purpose.
+     * wrong code counts against it across challenges, and once it is spent no code for that
+     * budget is accepted until a full window passes without a wrong one. Issuing a new code voids
+     * the earlier ones the same browser or session holds for that budget, never another's.
      */
     public const CODE_FAILURES = 10;
     public const CODE_FAILURE_WINDOW = 86400;
+    /**
+     * The budget's wrong codes so far. The counter row stays locked until the caller's
+     * transaction ends, so concurrent guesses on several challenges are counted one at a time.
+     */
+    private function codeFailures(string $budget): int
+    {
+        $id = self::hash("code-failures:" . $budget);
+        $this->db->run(
+            "INSERT INTO {$this->db->prefix}limits (id,hits,expires_at) VALUES (%s,0,0) ON DUPLICATE KEY UPDATE hits=IF(expires_at<=%d,0,hits)",
+            $id,
+            time(),
+        );
+        return (int) $this->db->row(
+            "SELECT hits FROM {$this->db->prefix}limits WHERE id=%s FOR UPDATE",
+            $id,
+        )["hits"];
+    }
     public function challenge(
         string $purpose,
         int $uid,
@@ -118,8 +135,9 @@ final class Security
         if ($budget !== null) {
             $payload["budget"] = $budget;
             $this->db->run(
-                "UPDATE {$this->db->prefix}challenges SET expires_at=0 WHERE purpose=%s AND payload=%s AND consumed_at IS NULL",
+                "UPDATE {$this->db->prefix}challenges SET expires_at=0 WHERE purpose=%s AND session_id=%s AND payload=%s AND consumed_at IS NULL",
                 $purpose,
+                $session,
                 wp_json_encode($payload),
             );
         }
@@ -170,7 +188,7 @@ final class Security
             )["budget"] ?? null;
             if (
                 is_string($budget) &&
-                $this->hits("code-failures:" . $budget, self::CODE_FAILURE_WINDOW) >= self::CODE_FAILURES
+                $this->codeFailures($budget) >= self::CODE_FAILURES
             ) {
                 throw new Failure(
                     "rate_limited",
@@ -184,7 +202,11 @@ final class Security
             );
             if (!hash_equals($row["secret_hash"], self::hash($secret))) {
                 if (is_string($budget)) {
-                    $this->hit("code-failures:" . $budget, self::CODE_FAILURE_WINDOW);
+                    $this->db->run(
+                        "UPDATE {$this->db->prefix}limits SET hits=hits+1, expires_at=%d WHERE id=%s",
+                        time() + self::CODE_FAILURE_WINDOW,
+                        self::hash("code-failures:" . $budget),
+                    );
                 }
                 return null;
             }

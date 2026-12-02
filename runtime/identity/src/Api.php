@@ -177,8 +177,12 @@ final class Api
             $this->security->limit("mail:" . $email, 5);
             $code = (string) random_int(100000, 999999);
             // The code is bound to this browser, as the second factor is: a guesser must also hold
-            // the cookie the request that mailed it received.
-            $binding = Security::token();
+            // the cookie the request that mailed it received. A browser keeps its binding, so its
+            // newer code voids its earlier one while another browser's request leaves it alone.
+            $binding = (string) ($_COOKIE[Sessions::cookieName("zi_signin")] ?? "");
+            if (!preg_match('/^[A-Za-z0-9_-]{43}$/', $binding)) {
+                $binding = Security::token();
+            }
             $id = $this->security->challenge(
                 "login",
                 0,

@@ -152,8 +152,8 @@ test("MFA: a primary factor yields only a browser-bound challenge; completing it
 
 test("email codes: bound to the requesting browser, voided by a newer code, and a shared failure budget", async () => {
   const email = `budget-${Date.now().toString(36)}@example.test`;
-  const request = async () => {
-    const start = await identity("sign-in/email", { email });
+  const request = async (cookie = "") => {
+    const start = await identity("sign-in/email", { email }, cookie);
     assert.equal(start.status, 200, JSON.stringify(start.json));
     assert.match(start.cookie, /^zi_signin=/, "the code is bound to this browser by a cookie");
     return { id: start.json.data.challenge_id, cookie: start.cookie, code: await codeFor(email) };
@@ -165,9 +165,13 @@ test("email codes: bound to the requesting browser, voided by a newer code, and 
   const first = await request();
   const elsewhere = await verify(first, first.code, "");
   assert.deepEqual([elsewhere.status, elsewhere.json.error.code], [400, "invalid_challenge"], "another browser cannot use the code");
-  const second = await request();
-  const voided = await verify(first, first.code);
-  assert.deepEqual([voided.status, voided.json.error.code], [400, "invalid_challenge"], "a newer code voids the earlier one");
+  const stranger = await request();
+  const kept = await verify(first, first.code);
+  assert.deepEqual(kept.json, { data: { kind: "signed_in" } }, "another browser's request leaves this browser's code alone");
+  const second = await request(stranger.cookie);
+  assert.equal(second.cookie, stranger.cookie, "a browser keeps its binding across code requests");
+  const voided = await verify(stranger, stranger.code);
+  assert.deepEqual([voided.status, voided.json.error.code], [400, "invalid_challenge"], "a newer code voids this browser's earlier one");
 
   // Wrong codes count across challenges and code requests: once the budget is spent, the right code is refused.
   const miss = async (c: { id: string; cookie: string; code: string }) => {

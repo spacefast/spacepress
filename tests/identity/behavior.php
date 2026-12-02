@@ -54,6 +54,13 @@ $miss($code('333333'));
 $last = $code('444444');
 rejects(fn () => $security->consume($last, 'reverify', '444444', $bound), 'rate_limited', 'a spent code budget refuses the right code');
 check($security->consume($security->challenge('reverify', $other, $bound, [], '555555', 300, 'reverify:' . $other), 'reverify', '555555', $bound) !== [], "another account's budget is untouched");
+// Another session's newer code leaves this one's alone: the budget, not voiding, bounds guessing.
+$mine = $code('666666');
+$security->challenge('reverify', $uid, bin2hex(random_bytes(16)), [], '777777', 300, 'reverify:' . $uid);
+rejects(fn () => $security->consume($mine, 'reverify', '666666', $bound), 'rate_limited', "another session's code leaves this one live, and still locked");
+// The budget lapses only a full window after its last wrong code (here, that window has passed).
+$db->run("UPDATE {$db->prefix}limits SET expires_at=%d WHERE id=%s", time(), Security::hash('code-failures:reverify:' . $uid));
+check($security->consume($mine, 'reverify', '666666', $bound) !== [], 'a lapsed budget accepts the right code again');
 
 // Revocation serializes before a concurrent provider link that already read the session.
 $session = $sessions->create($uid)['session'];

@@ -164,6 +164,26 @@
     }
   },
   {
+    "component": "components/review.tsx#Selects",
+    "props": {
+      "d": "",
+      "label": "B & C",
+      "tags": [
+        "x",
+        "z"
+      ]
+    }
+  },
+  {
+    "component": "components/review.tsx#Selects",
+    "props": {
+      "v": "a",
+      "d": "b",
+      "label": "Plain",
+      "tags": []
+    }
+  },
+  {
     "component": "components/review.tsx#Pre",
     "props": {
       "s": "\nfoo"

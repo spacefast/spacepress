@@ -8217,7 +8217,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 Some(Some(v)) => ("checked", Some(v)),
                 Some(None) => ("none", None),
             },
-            Some("password" | "hidden" | "file") | Some("select") | None => ("none", None),
+            Some("password" | "hidden" | "file") | None => ("none", None),
+            Some("select") if attr("multiple").is_some_and(|v| !matches!(v.kind, ExprKind::Bool(false))) => {
+                ("none", None)
+            }
             _ if *list || name.ends_with("[]") || set(&["value"]) => ("none", None),
             _ => ("value", None),
         };

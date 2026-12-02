@@ -1,11 +1,11 @@
 import { mutation } from "spacepress";
 import { HttpError } from "spacepress/server";
 
-export const subscribe = mutation({ access: "anyone" }, async (_ctx, { email, seats, weekly, note }: { email: string; seats: number; weekly: boolean; note?: string; password?: string }) => {
+export const subscribe = mutation({ access: "anyone" }, async (_ctx, { email, seats, weekly, note, plan }: { email: string; seats: number; weekly: boolean; note?: string; plan?: string; password?: string }) => {
   if (!Number.isInteger(seats)) throw new HttpError(422, "invalid_input", "seats must be an integer", "/seats");
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new HttpError(422, "invalid_input", "email must be an email address", "/email");
   if (seats > 5) throw new HttpError(422, "too_many", "Five seats at most");
-  return { email, seats, weekly, note: note ?? null };
+  return { email, seats, weekly, note: note ?? null, plan: plan ?? null };
 });
 
 // Only a signed-in user may run it: a signed-out form post comes back with the refusal.

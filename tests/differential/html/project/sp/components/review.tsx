@@ -39,6 +39,58 @@ export function Inputs({ v, c }: { v?: string; c?: boolean }) {
   );
 }
 
+function OptionLabel() {
+  return "Plain";
+}
+
+// `<select>` marks matching `<option>` descendants from `value` (winning over `defaultValue`),
+// across `<optgroup>`, text-content fallback, and `multiple` array values.
+export function Selects({ v, d, label, tags }: { v?: string; d: string; label: string; tags: string[] }) {
+  return (
+    <form>
+      <select name="controlled" value={v}>
+        <option value="a">A</option>
+        <option value="b">B</option>
+      </select>
+      <select name="uncontrolled" defaultValue={d}>
+        <option value="">Choose</option>
+        <option value="a">A</option>
+        <option value="b">B</option>
+      </select>
+      <select name="precedence" value={v} defaultValue={d}>
+        <option value="">Choose</option>
+        <option value="a">A</option>
+        <option value="b">B</option>
+      </select>
+      <select name="grouped" defaultValue={d}>
+        <optgroup label="First">
+          <option value="a">A</option>
+        </optgroup>
+        <optgroup label="Second">
+          <option value="b">B</option>
+        </optgroup>
+      </select>
+      <select name="text" defaultValue={label}>
+        <option>Plain</option>
+        <option>B &amp; C</option>
+      </select>
+      <select name="component-child" defaultValue={label}>
+        <option>Other</option>
+        <option><OptionLabel /></option>
+      </select>
+      <select name="multi" multiple defaultValue={tags}>
+        <option value="x">X</option>
+        <option value="y">Y</option>
+        <option value="z">Z</option>
+      </select>
+      <select name="override" value={v}>
+        <option value="a">A</option>
+        <option value="b" selected>B</option>
+      </select>
+    </form>
+  );
+}
+
 // `<pre>` doubles a leading newline only when its one child is a string.
 export function Pre({ s }: { s: string }) {
   return (

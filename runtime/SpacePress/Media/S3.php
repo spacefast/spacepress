@@ -37,11 +37,13 @@ final class S3 {
 			$this->client = new S3Client(
 				$options,
 				$credentials,
-				HttpClient::create(
-					array(
-						'timeout'      => 15,
-						'max_duration' => 120,
-						'buffer'       => false,
+				new S3Egress(
+					HttpClient::create(
+						array(
+							'timeout'      => 15,
+							'max_duration' => 120,
+							'buffer'       => false,
+						)
 					)
 				)
 			);

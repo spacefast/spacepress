@@ -198,11 +198,29 @@ final class Fetch {
 		return $out;
 	}
 
-	/** @return array{string, int, string} host, port and the checked address to connect to */
-	public static function target( string $url, ?array $hosts = null ): array {
-		$parts = parse_url( $url );
-		if ( ! is_array( $parts ) || strtolower( $parts['scheme'] ?? '' ) !== 'https' || ! isset( $parts['host'] ) ) {
-			throw self::refuse( 'sp_fetch_scheme_denied', 'fetch() reaches HTTPS URLs only.' );
+	/**
+	 * One platform-owned request to a URL the app configured (webhook delivery, the git dispatch):
+	 * the same address policy and pinned connection as fetch(), one hop and no redirect. Plain HTTP
+	 * is allowed here, because the address policy, not the scheme, keeps it off the network.
+	 *
+	 * @param array<string, string> $headers
+	 * @return array{status: int, statusText: string, headers: array<string, string>, body: string}
+	 */
+	public static function request( string $method, string $url, array $headers, ?string $body, int $timeout ): array {
+		[$host, $port, $address] = self::target( $url, null, array( 'http', 'https' ) );
+
+		return self::send( $url, $host, $port, $address, $method, $headers, $body, $timeout );
+	}
+
+	/**
+	 * @param list<string> $schemes the schemes this caller may reach; fetch() itself is HTTPS only
+	 * @return array{string, int, string} host, port and the checked address to connect to
+	 */
+	public static function target( string $url, ?array $hosts = null, array $schemes = array( 'https' ) ): array {
+		$parts  = parse_url( $url );
+		$scheme = strtolower( is_array( $parts ) ? (string) ( $parts['scheme'] ?? '' ) : '' );
+		if ( ! is_array( $parts ) || ! in_array( $scheme, $schemes, true ) || ! isset( $parts['host'] ) ) {
+			throw self::refuse( 'sp_fetch_scheme_denied', array( 'https' ) === $schemes ? 'fetch() reaches HTTPS URLs only.' : 'The URL must use HTTP or HTTPS.' );
 		}
 		if ( isset( $parts['user'] ) || isset( $parts['pass'] ) ) {
 			throw self::refuse( 'sp_fetch_credentials_denied', 'fetch() URLs cannot carry credentials.' );
@@ -219,7 +237,7 @@ final class Fetch {
 				throw self::refuse( 'sp_fetch_host_denied', 'The fetch host is not permitted.' );
 			}
 		}
-		$port      = (int) ( $parts['port'] ?? 443 );
+		$port      = (int) ( $parts['port'] ?? ( 'http' === $scheme ? 80 : 443 ) );
 		$addresses = filter_var( $host, FILTER_VALIDATE_IP ) !== false ? array( $host ) : self::resolve( $host );
 		if ( array() === $addresses ) {
 			throw self::refuse( 'sp_fetch_upstream_unavailable', 'The fetch target could not be reached.' );
@@ -310,7 +328,7 @@ final class Fetch {
 		// Pin the connection to the address checked above. Only the cURL transport can pin: any
 		// other transport would resolve the name again, and could connect to a rebound address. So
 		// the request is sent with cURL or not at all, and the pin runs before cURL connects.
-		if ( ! class_exists( \WpOrg\Requests\Transport\Curl::class ) || ! \WpOrg\Requests\Transport\Curl::test( array( 'ssl' => true ) ) ) {
+		if ( ! class_exists( \WpOrg\Requests\Transport\Curl::class ) || ! \WpOrg\Requests\Transport\Curl::test( array( 'ssl' => 'https' === strtolower( (string) parse_url( $url, PHP_URL_SCHEME ) ) ) ) ) {
 			throw self::refuse( 'sp_fetch_upstream_unavailable', 'Outbound fetch needs the cURL transport to pin the checked address.' );
 		}
 		// The URL cURL sees names exactly the host the pin covers: `example.com.` and `EXAMPLE.com`
@@ -318,9 +336,10 @@ final class Fetch {
 		$url    = self::with_host( $url, $host );
 		$pinned = false;
 		$handle = null;
-		$pin    = static function ( $curl ) use ( $host, $port, $address, &$pinned, &$handle ): void {
+		$scheme = strtolower( (string) parse_url( $url, PHP_URL_SCHEME ) );
+		$pin    = static function ( $curl ) use ( $host, $port, $address, $scheme, &$pinned, &$handle ): void {
 			$handle = $curl;
-			$pinned = self::pin( $curl, $host, $port, $address );
+			$pinned = self::pin( $curl, $host, $port, $address, null, $scheme );
 		};
 		$force  = static function ( &$url, &$headers, &$data, &$type, &$options ): void {
 			$options['transport'] = \WpOrg\Requests\Transport\Curl::class;
@@ -395,7 +414,7 @@ final class Fetch {
 		$parts     = parse_url( $url );
 		$authority = ( str_contains( $host, ':' ) ? '[' . $host . ']' : $host ) . ( isset( $parts['port'] ) ? ':' . $parts['port'] : '' );
 
-		return 'https://' . $authority . ( $parts['path'] ?? '' ) . ( isset( $parts['query'] ) ? '?' . $parts['query'] : '' );
+		return strtolower( $parts['scheme'] ) . '://' . $authority . ( $parts['path'] ?? '' ) . ( isset( $parts['query'] ) ? '?' . $parts['query'] : '' );
 	}
 
 	/**
@@ -406,12 +425,13 @@ final class Fetch {
 	 * before the request is sent.
 	 *
 	 * @param null|callable(\CurlHandle, int, mixed): bool $setopt `curl_setopt` unless a test replaces it
+	 * @param string $scheme the one scheme the handle may speak: https, or http for Fetch::request()
 	 */
-	public static function pin( \CurlHandle $curl, string $host, int $port, string $address, ?callable $setopt = null ): bool {
+	public static function pin( \CurlHandle $curl, string $host, int $port, string $address, ?callable $setopt = null, string $scheme = 'https' ): bool {
 		$setopt ??= curl_setopt( ... );
 		$ip       = str_contains( $address, ':' ) ? '[' . $address . ']' : $address;
 		$pinned   = $setopt( $curl, CURLOPT_RESOLVE, array( "$host:$port:$ip" ) )
-			&& $setopt( $curl, CURLOPT_PROTOCOLS, CURLPROTO_HTTPS );
+			&& $setopt( $curl, CURLOPT_PROTOCOLS, 'http' === $scheme ? CURLPROTO_HTTP : CURLPROTO_HTTPS );
 		if ( $pinned && defined( 'CURLOPT_PREREQFUNCTION' ) ) {
 			$pinned = $setopt( $curl, CURLOPT_PREREQFUNCTION, static fn ( $h, string $connected ): int => self::same_address( $connected, $address ) ? CURL_PREREQFUNC_OK : CURL_PREREQFUNC_ABORT );
 		}
@@ -423,7 +443,7 @@ final class Fetch {
 		return $pinned;
 	}
 
-	private static function same_address( string $a, string $b ): bool {
+	public static function same_address( string $a, string $b ): bool {
 		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Handle invalid addresses via the false return value.
 		$a = @inet_pton( trim( $a, '[]' ) );
 		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Handle invalid addresses via the false return value.
@@ -444,7 +464,7 @@ final class Fetch {
 	 * use: lowercase, brackets off, and a trailing root dot dropped (`Example.COM.` is
 	 * `example.com`). A name with an empty label (`.a.com`, `a..com`) normalizes to '' and is refused.
 	 */
-	private static function host( string $host ): string {
+	public static function host( string $host ): string {
 		$host = strtolower( rtrim( trim( $host, "[] \t\n\r\0\x0B" ), '.' ) );
 
 		return str_starts_with( $host, '.' ) || str_contains( $host, '..' ) ? '' : $host;

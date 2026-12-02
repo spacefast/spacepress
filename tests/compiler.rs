@@ -2286,18 +2286,18 @@ fn pantry_example_builds_and_its_hooks_run_in_php() {
     let again = first().arg("build").arg(&project).output().unwrap();
     assert!(again.status.success());
     assert_eq!(migration_dirs(&project.join("sp/_generated/migrations")), init_dirs);
-    for example in ["pantry", "blog", "site"] {
-        let original = migration_dirs(&root().join(format!("examples/{example}/sp/_generated/migrations")));
-        let persisted = tmp.join(format!("preserved-{example}"));
-        copy(&root().join(format!("examples/{example}")), &persisted);
+    for rel in ["examples/pantry", "examples/blog", "tests/site"] {
+        let original = migration_dirs(&root().join(format!("{rel}/sp/_generated/migrations")));
+        let persisted = tmp.join(format!("preserved-{}", rel.replace('/', "-")));
+        copy(&root().join(rel), &persisted);
         let result = first().arg("build").arg(&persisted).output().unwrap();
         assert!(
             result.status.success(),
-            "{example}: {}",
+            "{rel}: {}",
             String::from_utf8_lossy(&result.stderr)
         );
         let actual = migration_dirs(&persisted.join("sp/_generated/migrations"));
-        assert_eq!(actual, original, "{example}: no new migration for an unchanged build");
+        assert_eq!(actual, original, "{rel}: no new migration for an unchanged build");
     }
     // Historical storage-upgrade fixture keeps its committed migrations unchanged on rebuild.
     let upgraded = tmp.join("storage-upgrade");

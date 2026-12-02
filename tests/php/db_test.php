@@ -4563,7 +4563,7 @@ CODE
 	}
 } )();
 
-// Owner-scoped apps (examples/pet-food, stuff-drawer, subscriptions, drive-locker): every table reads
+// Owner-scoped apps: every table reads
 // `{ ownerId: user.id }`. A delete checks only the rows that reference this row: an owner deletes
 // their own rows and applies onDelete to their own children; another owner's row pointing here (which
 // an app hook should prevent, but the database allows) refuses with the generic 409, untouched.

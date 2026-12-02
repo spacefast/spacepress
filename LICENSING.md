@@ -74,7 +74,7 @@ Third-party code keeps its own license and is not relicensed by this file:
 | `runtime/identity/vendor-prefixed/` | passkey, JWT and TOTP libraries |
 | `runtime/identity/build/` | the bundled identity screens |
 | `runtime/admin/build/` | the bundled admin screens |
-| `examples/emdash/` | examples adapted from EmDash (MIT, Copyright Cloudflare Inc.); each keeps its upstream license file |
+| `tests/emdash/` | examples adapted from EmDash (MIT, Copyright Cloudflare Inc.); each keeps its upstream license file |
 | `migrate/src/zero/client08/preact/` | Preact (MIT), for imported client pages |
 
 | `runtime/client/commerce.ts`, `runtime/client/cart-store.ts`, `runtime/client/cart-react.ts` | the Woo cart client, its optimistic store and its React hooks, adapted from Spacefast's Woo Store SDK ([spacefast/woo-store-sdk](https://github.com/spacefast/woo-store-sdk), MIT): the cart contracts, the error handling and the optimistic quantity and removal updates follow `@woo/storefront-core` (`packages/core/src/contracts.ts`, `transport.ts` and `resources/cart.ts`). That repository has no root LICENSE file; each of its packages declares MIT in its `package.json`. |

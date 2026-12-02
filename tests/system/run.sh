@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The system suite: examples/site end to end. Boots a fresh WordPress that has users and nothing
+# The system suite: tests/site end to end. Boots a fresh WordPress that has users and nothing
 # else; tests/system/wp.test.ts installs the `spacepress build` artifact into it as a site
 # owner would and walks the whole journey and plugin lifecycle. The tests build their own copies of
 # the example under tests/system/.work. A second site serves examples/blog with its Markdown posts.
@@ -16,10 +16,10 @@ export SP_WP_PLUGIN_CACHE="${SP_WP_PLUGIN_CACHE:-$repo/.sp/cache/plugins}"
 
 cargo build -q
 # The committed client and migrations must be what this compiler produces: the journey imports them.
-"${CARGO_TARGET_DIR:-target}/debug/spacepress" build examples/site --out "$here/.work/check" --quiet >/dev/null
-if [[ -n $(git status --porcelain -- examples/site) ]]; then
-  git status --short -- examples/site >&2
-  echo 'examples/site is stale: commit the output of `spacepress build examples/site`' >&2
+"${CARGO_TARGET_DIR:-target}/debug/spacepress" build tests/site --out "$here/.work/check" --quiet >/dev/null
+if [[ -n $(git status --porcelain -- tests/site) ]]; then
+  git status --short -- tests/site >&2
+  echo 'tests/site is stale: commit the output of `spacepress build tests/site`' >&2
   exit 1
 fi
 

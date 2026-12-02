@@ -74,7 +74,7 @@ template also reads repeater fields, project tags and media galleries. The adapt
 uses the collection schema to resolve nested attachment IDs and translate EmDash
 checkbox filters into WordPress booleans.
 
-From the repository root, run `node examples/emdash/test.mjs official-source`
+From the repository root, run `node tests/emdash/test.mjs official-source`
 to build the pinned templates and exercise them against local WordPress sites.
 Set `OFFICIAL_TEMPLATE` to `blank`, `starter`, `blog`, `marketing` or `portfolio`
 to run one template.

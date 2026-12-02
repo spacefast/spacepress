@@ -6,7 +6,8 @@ declare(strict_types=1);
  * Webhooks (§6.1, D2) on WordPress, in-process (tests/php/wp.php): committed writes become signed
  * deliveries to a real local receiver (a `php -S`-free socket server), a 500 retries with backoff, and
  * `signature` actions accept a valid `spacepress` / `hmac-sha256` signature and reject stale or forged ones.
- * Delivery goes through wp_safe_remote_post, as on every WordPress site.
+ * Delivery gets fetch()'s address policy and pinned connection: the receiver is reached by a name a
+ * site plugin opens (`sp_fetch_resolve`, `sp_fetch_allow_address`); every other private address is refused.
  */
 
 use SpacePress\Jobs\Runner;
@@ -24,7 +25,7 @@ $cert = "$inbox/receiver.crt";
 $key  = "$inbox/receiver.key";
 $tls = proc_open(
 	array( 'openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
-		'-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1', '-keyout', $key, '-out', $cert ),
+		'-subj', '/CN=hooks.test', '-addext', 'subjectAltName=DNS:hooks.test', '-keyout', $key, '-out', $cert ),
 	array( 2 => array( 'file', '/dev/null', 'w' ) ), $pipes
 );
 if ( ! is_resource( $tls ) || 0 !== proc_close( $tls ) ) {
@@ -95,7 +96,9 @@ register_shutdown_function(
 $received = static fn (): array => is_file( "$inbox/log" ) ? array_map( static fn ( $l ) => json_decode( $l, true ), file( "$inbox/log", FILE_IGNORE_NEW_LINES ) ) : array();
 
 // The app's configuration comes from constants on WordPress (wp-config.php); Env::get reads them too.
-$receiver_url = "https://127.0.0.1:$port/";
+// `hooks.test` has no DNS answer: the test resolves it to the receiver, and only a site plugin's
+// sp_fetch_allow_address opens that loopback address, as fetch()'s address policy requires.
+$receiver_url = "https://hooks.test:$port/";
 putenv( 'SP_HOOK_URL=' . $receiver_url );
 define( 'SP_HOOK_SECRET', 'whsec_test' );
 putenv( 'SP_HOOK_RECEIVER_TOKEN=fixture.first' );
@@ -199,6 +202,16 @@ $wp      = wpSite(
 		'users'     => array( 'ann' => 'admin' ),
 	)
 );
+$receiver_open = true;
+add_filter( 'sp_fetch_resolve', static fn ( $answer, $host ) => 'hooks.test' === $host ? array( '127.0.0.1' ) : $answer, 10, 2 );
+add_filter(
+	'sp_fetch_allow_address',
+	static function ( $open, $address, $host ) use ( &$receiver_open ) {
+		return $open || ( $receiver_open && 'hooks.test' === $host && '127.0.0.1' === $address );
+	},
+	10,
+	3
+);
 add_filter(
 	'http_request_args',
 	static function ( array $args, string $url ) use ( $receiver_url, $cert ): array {
@@ -295,7 +308,7 @@ check(
 	$retried
 );
 // A configuration change to HTTP must fail before the next attempt reaches a transport.
-putenv( "SP_HOOK_URL=http://127.0.0.1:$port/" );
+putenv( "SP_HOOK_URL=http://hooks.test:$port/" );
 try {
 	Webhooks::deliver( json_decode( $job['input'], true ), array( 'jobId' => $job['id'] ) );
 	$error = null;
@@ -306,6 +319,36 @@ try {
 }
 eq( 'HTTP refuses bearer authentication', $error, 'webhook bearer authentication requires an HTTPS URL' );
 eq( 'webhook jobs retry up to 8 times', Webhooks::spec()['retries'], 8 );
+
+// A webhook URL gets fetch()'s address policy: loopback, private and link-local targets are refused
+// before any connection, and the attempt fails with the reason.
+$receiver_open = false;
+$refused       = $db->transaction(
+	static fn () => $db->insert(
+		'comments',
+		array(
+			'postId' => $post['id'],
+			'name'   => 'c',
+			'body'   => 'nowhere',
+		),
+		true
+	)[0]
+);
+$attempt       = Runner::run( array_values( array_filter( $jobs(), static fn ( $j ) => ( json_decode( $j['input'], true )['row']['id'] ?? null ) === $refused['id'] ) )[0]['id'] );
+check( 'a webhook to a loopback address fails the attempt as not permitted', 'failed' === $attempt['state'] && str_contains( $attempt['error'], 'not permitted' ), $attempt );
+$before  = count( $received() );
+$outcome = array();
+foreach ( array( "http://127.0.0.1:$port/", 'http://10.0.0.5:8080/admin', 'http://169.254.169.254/latest', 'http://[::1]:' . $port . '/', 'gopher://hooks.test/' ) as $url ) {
+	try {
+		\SpacePress\Http::post( $url, '{}', array( 'Content-Type' => 'application/json' ) );
+		$outcome[] = 'sent';
+	} catch ( \RuntimeException $e ) {
+		$outcome[] = str_contains( $e->getMessage(), 'not permitted' ) || str_contains( $e->getMessage(), 'HTTP or HTTPS' ) ? 'refused' : $e->getMessage();
+	}
+}
+eq( 'loopback, private, link-local and non-HTTP webhook targets are refused', $outcome, array_fill( 0, 5, 'refused' ) );
+eq( '…and none reaches the receiver', count( $received() ), $before );
+$receiver_open = true;
 
 // ---- the seed on a preview binding (Loader::load's `preview`) ----------------------------------------------------
 $seed_dir = sys_get_temp_dir() . '/sp-webhooks-seed-' . bin2hex( random_bytes( 4 ) );

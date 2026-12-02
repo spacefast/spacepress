@@ -140,7 +140,7 @@ The host answers through the `sp_connectors_call` filter; see the [Host Contract
 
 ## Private files
 
-Define a private upload bucket with `files({ accept, maxBytes, access })`. Files live on local disk or in S3-compatible storage (`uploads: { backend: "s3", ... }` in `defineConfig()`).
+Define a private upload bucket with `files({ accept, maxBytes, access })`. Files live on local disk or in S3-compatible storage (`uploads: { backend: "s3", ... }` in `defineConfig()`). The S3 endpoint, like a webhook URL, gets the same address policy as `fetch`: loopback, private and link-local addresses are refused and redirects are not followed; a site plugin can open one with `sp_fetch_allow_address`.
 
 ```ts
 import { files } from "spacepress";

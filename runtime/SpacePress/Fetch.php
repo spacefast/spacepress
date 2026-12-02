@@ -315,11 +315,29 @@ final class Fetch {
 		return $out;
 	}
 
-	/** @return array{string, int, string} host, port and the checked address to connect to */
-	public static function target( string $url, ?array $hosts = null ): array {
-		$parts = parse_url( $url );
-		if ( ! is_array( $parts ) || strtolower( $parts['scheme'] ?? '' ) !== 'https' || ! isset( $parts['host'] ) ) {
-			throw self::refuse( 'sp_fetch_scheme_denied', 'fetch() reaches HTTPS URLs only.' );
+	/**
+	 * One platform-owned request to a URL the app configured (webhook delivery, the git dispatch):
+	 * the same address policy and pinned connection as fetch(), one hop and no redirect. Plain HTTP
+	 * is allowed here, because the address policy, not the scheme, keeps it off the network.
+	 *
+	 * @param array<string, string> $headers
+	 * @return array{status: int, statusText: string, headers: array<string, string>, body: string}
+	 */
+	public static function request( string $method, string $url, array $headers, ?string $body, int $timeout ): array {
+		[$host, $port, $address] = self::target( $url, null, array( 'http', 'https' ) );
+
+		return self::send( $url, $host, $port, $address, $method, $headers, $body, $timeout );
+	}
+
+	/**
+	 * @param list<string> $schemes the schemes this caller may reach; fetch() itself is HTTPS only
+	 * @return array{string, int, string} host, port and the checked address to connect to
+	 */
+	public static function target( string $url, ?array $hosts = null, array $schemes = array( 'https' ) ): array {
+		$parts  = parse_url( $url );
+		$scheme = strtolower( is_array( $parts ) ? (string) ( $parts['scheme'] ?? '' ) : '' );
+		if ( ! is_array( $parts ) || ! in_array( $scheme, $schemes, true ) || ! isset( $parts['host'] ) ) {
+			throw self::refuse( 'sp_fetch_scheme_denied', array( 'https' ) === $schemes ? 'fetch() reaches HTTPS URLs only.' : 'The URL must use HTTP or HTTPS.' );
 		}
 		if ( isset( $parts['user'] ) || isset( $parts['pass'] ) ) {
 			throw self::refuse( 'sp_fetch_credentials_denied', 'fetch() URLs cannot carry credentials.' );
@@ -339,7 +357,7 @@ final class Fetch {
 		if ( self::is_blocked_by_wp( self::with_host( $url, $host ) ) ) {
 			throw self::refuse( 'sp_fetch_blocked_host', 'The fetch host is blocked by WP_HTTP_BLOCK_EXTERNAL.' );
 		}
-		$port      = (int) ( $parts['port'] ?? 443 );
+		$port      = (int) ( $parts['port'] ?? ( 'http' === $scheme ? 80 : 443 ) );
 		$addresses = filter_var( $host, FILTER_VALIDATE_IP ) !== false ? array( $host ) : self::resolve( $host );
 		if ( array() === $addresses ) {
 			throw self::refuse( 'sp_fetch_upstream_unavailable', 'The fetch target could not be reached.' );
@@ -431,6 +449,95 @@ final class Fetch {
 		$mask = ( 0xff << ( 8 - $bits ) ) & 0xff;
 
 		return ( ord( $address[ $bytes ] ) & $mask ) === ( ord( $network[ $bytes ] ) & $mask );
+	}
+
+	/** @return array{status: int, statusText: string, headers: array<string, string>, body: string} */
+	private static function send( string $url, string $host, int $port, string $address, string $method, array $headers, ?string $body, float $timeout ): array {
+		if ( ! function_exists( 'wp_remote_request' ) ) {
+			throw new \LogicException( 'fetch() needs WordPress loaded (wp_remote_request)' );
+		}
+		// Pin the connection to the address checked above. Only the cURL transport can pin: any
+		// other transport would resolve the name again, and could connect to a rebound address. So
+		// the request is sent with cURL or not at all, and the pin runs before cURL connects.
+		if ( ! class_exists( \WpOrg\Requests\Transport\Curl::class ) || ! \WpOrg\Requests\Transport\Curl::test( array( 'ssl' => 'https' === strtolower( (string) parse_url( $url, PHP_URL_SCHEME ) ) ) ) ) {
+			throw self::refuse( 'sp_fetch_upstream_unavailable', 'Outbound fetch needs the cURL transport to pin the checked address.' );
+		}
+		// The URL cURL sees names exactly the host the pin covers: `example.com.` and `EXAMPLE.com`
+		// would otherwise miss the CURLOPT_RESOLVE entry and let cURL resolve the name itself.
+		$url    = self::with_host( $url, $host );
+		$pinned = false;
+		$handle = null;
+		$scheme = strtolower( (string) parse_url( $url, PHP_URL_SCHEME ) );
+		$pin    = static function ( $curl ) use ( $host, $port, $address, $scheme, &$pinned, &$handle ): void {
+			$handle = $curl;
+			$pinned = self::pin( $curl, $host, $port, $address, null, null, $scheme );
+		};
+		$force  = static function ( &$url, &$headers, &$data, &$type, &$options ): void {
+			$options['transport'] = \WpOrg\Requests\Transport\Curl::class;
+		};
+		add_action( 'http_api_curl', $pin, PHP_INT_MAX );
+		add_action( 'requests-requests.before_request', $force, PHP_INT_MAX, 5 );
+		$max_body = self::maxBody();
+		try {
+			$response = wp_remote_request(
+				$url,
+				array(
+					'method'              => $method,
+					'headers'             => $headers,
+					'body'                => $body,
+					'timeout'             => max( 1, (int) ceil( $timeout ) ),
+					'redirection'         => 0,
+					'limit_response_size' => $max_body + 1,
+					'reject_unsafe_urls'  => false,
+					'sslverify'           => true,
+					'user-agent'          => 'SpacePress (WordPress)',
+					'decompress'          => true,
+				)
+			);
+		} finally {
+			remove_action( 'http_api_curl', $pin, PHP_INT_MAX );
+			remove_action( 'requests-requests.before_request', $force, PHP_INT_MAX );
+		}
+		// Fail closed: a request the pin did not reach, or that connected anywhere but the checked
+		// address (a later `http_api_curl` hook rewrote the handle), returns nothing to the handler.
+		if ( ! $pinned || ! $handle instanceof \CurlHandle || ! self::same_address( (string) curl_getinfo( $handle, CURLINFO_PRIMARY_IP ), $address ) ) {
+			throw self::refuse( 'sp_fetch_upstream_unavailable', 'Outbound fetch needs the cURL transport to pin the checked address.' );
+		}
+		if ( is_wp_error( $response ) ) {
+			throw self::refuse( 'sp_fetch_upstream_unavailable', 'The fetch target could not be reached.' );
+		}
+		$raw = (string) wp_remote_retrieve_body( $response );
+		if ( strlen( $raw ) > $max_body ) {
+			throw self::refuse( 'sp_fetch_response_too_large', 'The fetch response is too large.' );
+		}
+		$out = array();
+		foreach ( wp_remote_retrieve_headers( $response ) as $name => $value ) {
+			$name = strtolower( (string) $name );
+			if ( ! in_array( $name, self::DROP_RESPONSE, true ) ) {
+				$out[ $name ] = is_array( $value ) ? implode( ', ', $value ) : (string) $value;
+			}
+		}
+
+		return array(
+			'status'     => (int) wp_remote_retrieve_response_code( $response ),
+			'statusText' => self::status_text( $response ),
+			'headers'    => $out,
+			'body'       => $raw,
+		);
+	}
+
+	/**
+	 * The reason phrase the server sent, as fetch's `statusText`. WordPress replaces it with its own
+	 * text for the code, so read the status line of the raw response when Requests kept it.
+	 */
+	private static function status_text( array $response ): string {
+		$object = $response['http_response'] ?? null;
+		$raw    = is_object( $object ) && method_exists( $object, 'get_response_object' ) ? $object->get_response_object()->raw ?? null : null;
+		if ( is_string( $raw ) && preg_match( '#\AHTTP/\S+ \d{3}(?: ([^\r\n]*))?\r?\n#', $raw, $m ) === 1 ) {
+			return $m[1] ?? '';
+		}
+
+		return (string) wp_remote_retrieve_response_message( $response );
 	}
 
 	/**
@@ -841,7 +948,7 @@ final class Fetch {
 		$parts     = parse_url( $url );
 		$authority = ( str_contains( $host, ':' ) ? '[' . $host . ']' : $host ) . ( isset( $parts['port'] ) ? ':' . $parts['port'] : '' );
 
-		return 'https://' . $authority . ( $parts['path'] ?? '' ) . ( isset( $parts['query'] ) ? '?' . $parts['query'] : '' );
+		return strtolower( $parts['scheme'] ) . '://' . $authority . ( $parts['path'] ?? '' ) . ( isset( $parts['query'] ) ? '?' . $parts['query'] : '' );
 	}
 
 	/**
@@ -854,13 +961,14 @@ final class Fetch {
 	 *
 	 * @param null|callable(\CurlHandle, int, mixed): bool $setopt     `curl_setopt` unless a test replaces it.
 	 * @param null|bool                                    $has_prereq Override `defined( 'CURLOPT_PREREQFUNCTION' )` in tests.
+	 * @param string                                       $scheme     The one scheme the handle may speak: https, or http for Fetch::request().
 	 */
-	public static function pin( \CurlHandle $curl, string $host, int $port, string $address, ?callable $setopt = null, ?bool $has_prereq = null ): bool {
+	public static function pin( \CurlHandle $curl, string $host, int $port, string $address, ?callable $setopt = null, ?bool $has_prereq = null, string $scheme = 'https' ): bool {
 		$setopt     ??= curl_setopt( ... );
 		$has_prereq ??= defined( 'CURLOPT_PREREQFUNCTION' );
 		$ip           = str_contains( $address, ':' ) ? '[' . $address . ']' : $address;
 		$pinned       = $setopt( $curl, CURLOPT_RESOLVE, array( "$host:$port:$ip" ) )
-			&& $setopt( $curl, CURLOPT_PROTOCOLS, CURLPROTO_HTTPS );
+			&& $setopt( $curl, CURLOPT_PROTOCOLS, 'http' === $scheme ? CURLPROTO_HTTP : CURLPROTO_HTTPS );
 		if ( $pinned ) {
 			if ( $has_prereq && defined( 'CURLOPT_PREREQFUNCTION' ) ) {
 				$pinned = $setopt( $curl, CURLOPT_PREREQFUNCTION, static fn ( $h, string $connected ): int => self::same_address( $connected, $address ) ? CURL_PREREQFUNC_OK : CURL_PREREQFUNC_ABORT );
@@ -877,7 +985,7 @@ final class Fetch {
 		return $pinned;
 	}
 
-	private static function same_address( string $a, string $b ): bool {
+	public static function same_address( string $a, string $b ): bool {
 		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Handle invalid addresses via the false return value.
 		$a = @inet_pton( trim( $a, '[]' ) );
 		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Handle invalid addresses via the false return value.
@@ -898,7 +1006,7 @@ final class Fetch {
 	 * use: lowercase, brackets off, and a trailing root dot dropped (`Example.COM.` is
 	 * `example.com`). A name with an empty label (`.a.com`, `a..com`) normalizes to '' and is refused.
 	 */
-	private static function host( string $host ): string {
+	public static function host( string $host ): string {
 		$host = strtolower( rtrim( trim( $host, "[] \t\n\r\0\x0B" ), '.' ) );
 
 		return str_starts_with( $host, '.' ) || str_contains( $host, '..' ) ? '' : $host;

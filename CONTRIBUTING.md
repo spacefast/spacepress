@@ -256,8 +256,9 @@ and runs the packed starter end to end on WordPress. Every archive carries its s
 revision, editor types, `Cargo.lock`, both license texts and every upstream notice.
 
 PRs and manual runs keep everything as an Actions artifact. A tag also attaches the archives,
-checksums, wasm, `compiler-assets.json` (the revision and SHA-256 of each asset), the exact
-source archive and the four npm tarballs to a GitHub release. The workflow never publishes
+checksums, wasm, the trimmed `spacepress-source.zip` (with `SOURCE.json`), `compiler-assets.json`
+(the revision and SHA-256 of each asset), the exact full source archive and the npm tarballs to a
+GitHub release. The workflow never publishes
 to npm: a maintainer publishes the reviewed tarballs from that release, `spacepress` first.
 The [installation guide](docs/installation.md#maintainer-release-steps) has the steps.
 

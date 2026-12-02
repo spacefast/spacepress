@@ -1,0 +1,1 @@
+-- Forward-only schema metadata migration (20261202171157_pw56eb_update); no SQL DDL required.

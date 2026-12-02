@@ -1588,6 +1588,14 @@ export interface ConfigInput<TLocales extends LocalesConfig = LocalesConfig> {
    */
   frontend?: false | `https://${string}` | `http://localhost${string}` | `http://127.0.0.1${string}`;
   /**
+   * Browser code and Tailwind, built with Vite by the build the compiler ships (no
+   * `@spacepress/frontend` install). `true` builds `browser/index.ts`; an object names entries
+   * (`{ site: "browser/site.tsx" }`). Pages load an entry with
+   * `export const metadata = frontend.site` from `sp/_generated/frontend`. A plain stylesheet a page
+   * imports may `@import "tailwindcss"`. Written out literally: the build reads it before compiling.
+   */
+  browser?: boolean | Record<string, string>;
+  /**
    * `"server"` (the default): `sp/app/` pages render on WordPress per request, and a page that
    * exports `prerender = true` is prebuilt. `"static"`: every page is prebuilt, and `spacepress export`
    * writes a site that needs no WordPress to serve it.

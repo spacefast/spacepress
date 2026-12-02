@@ -985,39 +985,156 @@ fn refuses_stylesheets_it_cannot_copy_with_a_fix() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A fresh clone of a project that builds its stylesheets with `@spacepress/frontend` has no
+/// A fresh clone of a project that builds its stylesheets with the frontend build has no
 /// `sp/_generated/frontend-styles.json` (it stays out of Git). `check` and `check --json` compile it
 /// without reading `@import "tailwindcss"` as a copied stylesheet; `build` needs the built file.
+/// `browser` in the config turns the build on with no package.json at all; a project from before
+/// the build shipped with the compiler names `@spacepress/frontend` in its package.json instead.
 #[test]
 fn checks_a_fresh_clone_before_its_first_frontend_build() {
-    let dir = std::env::temp_dir().join(format!("spacepress-app-fresh-styles-{}", std::process::id()));
+    for (variant, config, package) in [
+        ("config", "browser: true", None),
+        (
+            "package",
+            "",
+            Some(r#"{"devDependencies":{"@spacepress/frontend":"0.1.0"}}"#),
+        ),
+    ] {
+        let dir = std::env::temp_dir().join(format!("spacepress-app-fresh-styles-{variant}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let config = format!(
+            "import {{ defineConfig }} from \"spacepress\";\nexport default defineConfig({{ name: \"fresh\", {config} }});\n"
+        );
+        let mut files = vec![
+            ("spacepress.config.ts", config.as_str()),
+            (
+                "sp/app/page.tsx",
+                "import \"./site.css\";\nexport default function P() { return <h1 className=\"text-4xl\">Hi</h1>; }\n",
+            ),
+            ("sp/app/site.css", "@import \"tailwindcss\" source(\"../\");\n"),
+        ];
+        if let Some(package) = package {
+            files.push(("package.json", package));
+        }
+        for (path, source) in files {
+            let path = dir.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, source).unwrap();
+        }
+        let check = first().arg("check").arg(&dir).output().unwrap();
+        assert!(
+            check.status.success(),
+            "{variant}: {}",
+            String::from_utf8_lossy(&check.stderr)
+        );
+        let json = first().arg("check").arg(&dir).arg("--json").output().unwrap();
+        assert!(
+            json.status.success(),
+            "{variant}: {}",
+            String::from_utf8_lossy(&json.stdout)
+        );
+        // No frontend build ran: `check` writes nothing.
+        assert!(!dir.join("sp/_generated/frontend-styles.json").exists());
+        assert!(!dir.join("public/spacepress-styles").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// `browser: true` with no package.json, no node_modules and no Tailwind install: `spacepress
+/// frontend` builds the page's Tailwind stylesheet with the build the compiler ships, and the
+/// page links the built file. A project with nothing to build is told how to turn it on.
+#[test]
+fn builds_tailwind_with_the_bundled_frontend_and_no_install() {
+    let dir = std::env::temp_dir().join(format!("spacepress-app-bundled-frontend-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     for (path, source) in [
         (
             "spacepress.config.ts",
-            "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"fresh\" });\n",
-        ),
-        (
-            "package.json",
-            r#"{"devDependencies":{"@spacepress/frontend":"0.1.0"}}"#,
+            "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"bundled\", browser: true });\n",
         ),
         (
             "sp/app/page.tsx",
-            "import \"./site.css\";\nexport default function P() { return <h1 className=\"text-4xl\">Hi</h1>; }\n",
+            "import \"./site.css\";\nimport { frontend } from \"../_generated/frontend\";\nexport const metadata = frontend.main;\nexport default function P() { return <h1 className=\"text-[19px]\">Hi</h1>; }\n",
         ),
         ("sp/app/site.css", "@import \"tailwindcss\" source(\"../\");\n"),
+        (
+            "browser/index.ts",
+            "document.documentElement.dataset.entry = \"ran\";\n",
+        ),
     ] {
         let path = dir.join(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, source).unwrap();
     }
-    let check = first().arg("check").arg(&dir).output().unwrap();
-    assert!(check.status.success(), "{}", String::from_utf8_lossy(&check.stderr));
-    let json = first().arg("check").arg(&dir).arg("--json").output().unwrap();
-    assert!(json.status.success(), "{}", String::from_utf8_lossy(&json.stdout));
-    // No frontend build ran: `check` writes nothing.
-    assert!(!dir.join("sp/_generated/frontend-styles.json").exists());
-    assert!(!dir.join("public/spacepress-styles").exists());
+    let cache = root().join("target/sp-frontend");
+    let frontend = first()
+        .arg("frontend")
+        .arg(&dir)
+        .env("SP_FRONTEND_CACHE", &cache)
+        .output()
+        .unwrap();
+    assert!(
+        frontend.status.success(),
+        "{}",
+        String::from_utf8_lossy(&frontend.stderr)
+    );
+    assert!(!dir.join("node_modules").exists());
+    let generated = std::fs::read_to_string(dir.join("sp/_generated/frontend.ts")).unwrap();
+    assert!(
+        generated.contains("/spacepress-assets/entrypoints/main-"),
+        "{generated}"
+    );
+    let styles: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("sp/_generated/frontend-styles.json")).unwrap())
+            .unwrap();
+    let css = styles["styles"]["sp/app/site.css"].as_str().unwrap();
+    let built = std::fs::read_to_string(dir.join("public").join(&css[1..])).unwrap();
+    assert!(built.contains("font-size:19px"), "{built}");
+    // `build` runs the same step first, then compiles the page against what it wrote.
+    let build = first()
+        .arg("build")
+        .arg(&dir)
+        .env("SP_FRONTEND_CACHE", &cache)
+        .output()
+        .unwrap();
+    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+    // The build reads `browser` before compiling, so it must be written out.
+    for (config, message) in [
+        (
+            "browser: \"yes\"",
+            "`browser` in defineConfig() must be `true`, `false`, or an object",
+        ),
+        ("browser: { Site: \"browser/site.tsx\" }", "browser entry `Site`"),
+        (
+            "browser: { site: \"../outside.tsx\" }",
+            "must be a lowercase name and a file inside the project",
+        ),
+    ] {
+        std::fs::write(
+            dir.join("spacepress.config.ts"),
+            format!("import {{ defineConfig }} from \"spacepress\";\nexport default defineConfig({{ name: \"bundled\", {config} }});\n"),
+        )
+        .unwrap();
+        let refused = first().arg("check").arg(&dir).output().unwrap();
+        assert!(!refused.status.success(), "{config}");
+        assert!(
+            String::from_utf8_lossy(&refused.stderr).contains(message),
+            "{config}: {}",
+            String::from_utf8_lossy(&refused.stderr)
+        );
+    }
+    std::fs::write(
+        dir.join("spacepress.config.ts"),
+        "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"bundled\" });\n",
+    )
+    .unwrap();
+    let off = first().arg("frontend").arg(&dir).output().unwrap();
+    assert_eq!(off.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&off.stderr).contains("Set `browser: true`"),
+        "{}",
+        String::from_utf8_lossy(&off.stderr)
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -3680,6 +3797,106 @@ fn refuses_pagination_without_its_numbers() {
         "sp/app/page.tsx:3:",
     );
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A React island over a page PHP renders (G4 of the spacefast.com rebuild): `browser` in the
+/// config builds the entry with the Vite the compiler ships, with no `@spacepress/frontend` in the
+/// project, and bundles the project's own npm dependency (Motion). The page prints a pure view
+/// (`Counter.view.tsx`) in PHP; that markup is React's `renderToStaticMarkup` of the same view and
+/// props byte for byte; `hydrateRoot` adopts it with no recoverable error, keeps the server's
+/// nodes, and the island responds to a click.
+#[test]
+fn react_islands_hydrate_server_rendered_views() {
+    assert!(
+        root()
+            .join("tests/differential/client/node_modules/playwright-core")
+            .is_dir(),
+        "run: npm ci --prefix tests/differential/client && npx --prefix tests/differential/client playwright-core install chromium-headless-shell"
+    );
+    let project = fixture("react-islands", "hydrate");
+    // The project's own dependencies (React, Motion); the build tools come with the compiler.
+    let installed = Command::new(if cfg!(windows) { "npm.cmd" } else { "npm" })
+        .args(["ci", "--ignore-scripts", "--no-audit", "--no-fund"])
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    assert!(
+        installed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&installed.stderr)
+    );
+    assert!(!project.join("node_modules/@spacepress").exists());
+    // One toolchain install for every run on this checkout.
+    let cache = root().join("target/sp-frontend");
+    let out = first()
+        .arg("build")
+        .arg(&project)
+        .env("SP_FRONTEND_CACHE", &cache)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let mut server = Command::new("php")
+        .args(["-d", "memory_limit=512M"])
+        .arg(root().join("tests/php/serve_built.php"))
+        .arg(project.join("sp/dist/wp-content"))
+        .env("SP_WP_THEMES", "1")
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(server.stdout.take().unwrap()), &mut line).unwrap();
+    let url = serde_json::from_str::<serde_json::Value>(&line).unwrap_or_else(|_| panic!("serve: {line}"))["url"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let out = Command::new("node")
+        .arg(root().join("tests/differential/client/react-islands.mjs"))
+        .arg(&url)
+        .output()
+        .unwrap();
+    let _ = Command::new("kill").arg(server.id().to_string()).output();
+    let _ = server.wait();
+    let _ = std::fs::remove_dir_all(project);
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let seen: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        seen["server"], seen["oracle"],
+        "PHP and React render the view differently: {seen}"
+    );
+    assert!(
+        seen["server"]
+            .as_str()
+            .unwrap()
+            .starts_with(r#"<section class="counter" data-count="1""#),
+        "{seen}"
+    );
+    assert_eq!(seen["recoverable"], serde_json::json!([]), "{seen}");
+    assert_eq!(seen["console"], serde_json::json!([]), "{seen}");
+    assert_eq!(seen["kept"], true, "{seen}");
+    assert_eq!(
+        (&seen["before"], &seen["after"], &seen["added"]),
+        (
+            &serde_json::json!("1"),
+            &serde_json::json!("Visits: 2 clicks"),
+            &serde_json::json!("Added 1")
+        ),
+        "{seen}"
+    );
+    // The page loads only its own entry, from the app plugin.
+    let scripts = seen["scripts"].as_array().unwrap();
+    assert_eq!(scripts.len(), 1, "{seen}");
+    assert!(
+        scripts[0]
+            .as_str()
+            .unwrap()
+            .contains("/spacepress-assets/entrypoints/counter-"),
+        "{seen}"
+    );
 }
 
 /// The record's browser check: compiled client components on a real WordPress page, in Chromium

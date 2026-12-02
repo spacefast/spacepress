@@ -264,6 +264,30 @@ export function CopyButtons({ label }: { label: string }) {
 }
 ```
 
+## React islands with npm packages
+
+A `"use client"` island compiles to the Interactivity API and ships no React. When an island needs
+React itself or a React library from npm (Motion, Radix UI, a chart library), bundle it with
+Vite instead. The compiler ships that build, so the project installs only the libraries.
+
+```ts
+// spacepress.config.ts
+export default defineConfig({ name: "site", browser: { counter: "browser/counter.tsx" } });
+```
+
+`browser: true` builds `browser/index.ts`. `spacepress build`, `dev`, `push` and `export` build the
+entries first, and `spacepress frontend` runs that step alone. A page loads an entry through the
+generated metadata: `export const metadata = frontend.counter`, imported from
+`sp/_generated/frontend`.
+
+To render the island's first frame on the server, keep its markup in a pure view: a server
+component with props and no hooks or event handlers, such as `sp/components/Counter.view.tsx`. The
+page renders the view in PHP. The browser entry imports the same file and calls `hydrateRoot` on
+that markup. PHP prints what React's `renderToStaticMarkup` prints. It doesn't print React's `<!-- -->`
+markers between adjacent text nodes, so in a view write `{`${label}: `}`, never `{label}: `.
+The [frontend package README](https://github.com/spacefast/spacepress/tree/main/packages/frontend#readme)
+has the whole example, including Tailwind stylesheets.
+
 ## Components as blocks
 
 A file in `sp/components/` can list components that content may use as blocks:

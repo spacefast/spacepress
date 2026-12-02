@@ -87,7 +87,7 @@ files under `runtime/` are picked up without code changes.
 ## The commands
 
 `spacepress help` prints every command, grouped. **Build** commands (`dev`, `build`,
-`check`, `add`, `doctor`, `init`, `mcp`, `sync`, `abilities pull`, `styles pull`, `deploy`) run in the `spacepress`
+`check`, `frontend`, `add`, `doctor`, `init`, `mcp`, `sync`, `abilities pull`, `styles pull`, `deploy`) run in the `spacepress`
 binary against the project's files (`abilities pull` reads a site's abilities
 into the committed `sp/_generated/abilities.json`; `styles pull` reads a site's Global Styles
 into `sp/theme.json`). **Site** commands (`migrate`, `seed`,
@@ -241,6 +241,11 @@ The repository publishes four npm packages:
 | `create-spacepress` | `packages/create-spacepress` | the Cargo version | `npm create spacepress` |
 | `@spacepress/astro` | `packages/astro` | its own | the Astro content loaders |
 | `@spacepress/blocks` | `packages/blocks` | its own | TSX for Gutenberg content and block themes |
+
+`packages/frontend` is not published: the binary embeds it (`src/frontend.rs`) and installs its
+locked dependencies once per machine into `~/.cache/sp/frontend/<hash>` (`SP_FRONTEND_CACHE`
+overrides), so a project turns it on with `browser` in `spacepress.config.ts` and installs only what
+its browser code imports. A change to its source or lockfile is a change to the compiler.
 
 `spacepress` and `create-spacepress` share the compiler's version: root `Cargo.toml` and both
 manifests must agree (`node scripts/release/version.mjs` checks them). The adapters are

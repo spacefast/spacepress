@@ -285,6 +285,120 @@ impl Layout {
     }
 }
 
+/// `defineConfig({ browser })`, read before module discovery like `dir`: whether the bundled
+/// frontend build (Vite and Tailwind, shipped with the compiler) builds this project's browser
+/// entries and authored stylesheets. `true` builds `browser/index.ts`; an object names entries
+/// (`{ site: "browser/site.tsx" }`). Absent or `false`: off, unless an older project still names
+/// `@spacepress/frontend` in its package.json.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Browser {
+    #[default]
+    Off,
+    /// The entries to build, by name, in source order.
+    Entries(Vec<(String, String)>),
+}
+
+/// The default browser entry, `browser: true`.
+pub const BROWSER_ENTRY: &str = "browser/index.ts";
+
+impl Browser {
+    pub fn on(&self) -> bool {
+        matches!(self, Browser::Entries(_))
+    }
+
+    pub fn from_fs(fs: &dyn crate::loader::Fs, entry: &Path) -> Result<Self> {
+        match fs.read_to_string(entry) {
+            Ok(source) => Self::from_config_source(entry, &source),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::Off),
+            Err(e) => Err(Diag::new(Span::NONE, format!("can't read {}: {e}", entry.display())).code(Code::Import)),
+        }
+    }
+
+    pub fn from_config_source(path: &Path, source: &str) -> Result<Self> {
+        let allocator = Allocator::default();
+        let source_type = SourceType::from_path(path).unwrap_or_else(|_| SourceType::ts());
+        let parsed = Parser::new(&allocator, source, source_type).parse();
+        if !parsed.diagnostics.is_empty() {
+            return Ok(Self::Off);
+        }
+        let file = diag::register_file(path, source);
+        let span_of = |s: oxc_span::Span| Span {
+            file,
+            start: s.start,
+            end: s.end,
+        };
+        let Some(Expression::ObjectExpression(obj)) = find_default_config_object(&parsed.program.body) else {
+            return Ok(Self::Off);
+        };
+        let shape = |span: oxc_span::Span| {
+            Diag::new(
+                span_of(span),
+                "`browser` in defineConfig() must be `true`, `false`, or an object of entry names to project-relative files, written out literally",
+            )
+            .help("write `browser: true` for browser/index.ts, or `browser: { site: \"browser/site.tsx\" }`")
+            .code(Code::Schema)
+        };
+        for prop in &obj.properties {
+            let ObjectPropertyKind::ObjectProperty(prop) = prop else {
+                continue;
+            };
+            let is_browser = match &prop.key {
+                PropertyKey::StaticIdentifier(id) => id.name == "browser",
+                PropertyKey::StaticStringLiteral(s) | PropertyKey::StringLiteral(s) => s.value == "browser",
+                _ => false,
+            };
+            if !is_browser {
+                continue;
+            }
+            return match unwrap_expr(&prop.value) {
+                Expression::BooleanLiteral(b) if b.value => {
+                    Ok(Self::Entries(vec![("main".into(), BROWSER_ENTRY.into())]))
+                }
+                Expression::BooleanLiteral(_) => Ok(Self::Off),
+                Expression::Identifier(id) if id.name == "undefined" => Ok(Self::Off),
+                Expression::ObjectExpression(entries) => {
+                    let mut out = Vec::new();
+                    for entry in &entries.properties {
+                        let ObjectPropertyKind::ObjectProperty(entry) = entry else {
+                            return Err(shape(entry.span()));
+                        };
+                        let name = match &entry.key {
+                            PropertyKey::StaticIdentifier(id) => id.name.to_string(),
+                            PropertyKey::StaticStringLiteral(s) | PropertyKey::StringLiteral(s) => {
+                                s.value.as_str().unwrap_or("").to_string()
+                            }
+                            _ => return Err(shape(entry.span())),
+                        };
+                        let Expression::StringLiteral(file) = unwrap_expr(&entry.value) else {
+                            return Err(shape(entry.value.span()));
+                        };
+                        let valid = name.starts_with(|c: char| c.is_ascii_lowercase())
+                            && name
+                                .chars()
+                                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
+                        let file = file.value.as_str().unwrap_or("").to_string();
+                        if !valid || file.starts_with('/') || file.split('/').any(|part| part == "..") {
+                            return Err(Diag::new(
+                                span_of(entry.span()),
+                                format!("browser entry `{name}`: \"{file}\" must be a lowercase name and a file inside the project"),
+                            )
+                            .help("e.g. `browser: { site: \"browser/site.tsx\" }`")
+                            .code(Code::Schema));
+                        }
+                        out.push((name, file));
+                    }
+                    if out.is_empty() {
+                        return Err(shape(entries.span()));
+                    }
+                    Ok(Self::Entries(out))
+                }
+                other => Err(shape(other.span())),
+            };
+        }
+        Ok(Self::Off)
+    }
+}
+
 /// Validates `defineConfig({ dir })`: a clean relative path with forward slashes, no traversal,
 /// no dot-directories, and not colliding with reserved root directories (`node_modules`, `public`,
 /// `emails`).

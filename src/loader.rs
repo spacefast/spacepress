@@ -463,7 +463,13 @@ fn authored_stylesheet(source: &str, layout: &crate::layout::Layout) -> bool {
     layout.is_under_root(source) && !source.split('/').any(|part| part == "node_modules")
 }
 
+/// Whether the bundled frontend build (`crate::frontend`) builds this project's authored plain
+/// stylesheets and browser entries: `defineConfig({ browser })` turns it on. A project from before
+/// it was bundled turned it on by naming `@spacepress/frontend` in package.json; that still does.
 pub(crate) fn frontend_enabled(fs: &dyn Fs, root: &Path) -> Result<bool> {
+    if crate::layout::Browser::from_fs(fs, &root.join(crate::layout::CONFIG))?.on() {
+        return Ok(true);
+    }
     let package = match fs.read_to_string(&root.join("package.json")) {
         Ok(text) => serde_json::from_str::<serde_json::Value>(&text).map_err(std::io::Error::other),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
@@ -2627,14 +2633,22 @@ fn resolve_source(fs: &dyn Fs, base: &Path, spec: &str, span: Span) -> Result<Pa
         candidates.push(stripped.with_extension("ts"));
         candidates.push(stripped.with_extension("mts"));
     }
+    // An extension is added, as TypeScript and bundlers add it: `./Counter.view` is
+    // `Counter.view.tsx`, never `Counter.tsx`.
+    let with = |extension: &str| {
+        let mut path = base.as_os_str().to_owned();
+        path.push(".");
+        path.push(extension);
+        PathBuf::from(path)
+    };
     candidates.extend([
         base.to_path_buf(),
-        base.with_extension("ts"),
-        base.with_extension("tsx"),
-        base.with_extension("mts"),
-        base.with_extension("mjs"),
-        base.with_extension("js"),
-        base.with_extension("cjs"),
+        with("ts"),
+        with("tsx"),
+        with("mts"),
+        with("mjs"),
+        with("js"),
+        with("cjs"),
         base.join("index.ts"),
         base.join("index.tsx"),
         base.join("index.mts"),

@@ -373,6 +373,19 @@ test('watch inputs include imported TypeScript, public files and Markdown pages 
   const tailwind = await sourceDigest(project);
   assert.notEqual(tailwind, frontend);
   await waitForDigest(tailwind);
+  // `browser` in the config turns the same build on with no package.json entry.
+  await writeFile(join(project, 'package.json'), '{}');
+  await writeFile(join(project, 'sp/app/about/notes.md'), '<aside class="text-xl">Notes</aside>');
+  const off = await sourceDigest(project);
+  await writeFile(join(project, 'sp/app/about/notes.md'), '<aside class="text-2xl">Notes</aside>');
+  assert.equal(await sourceDigest(project), off);
+  const config = join(project, 'spacepress.config.ts');
+  const previous = await readFile(config, 'utf8').catch(() => null);
+  await writeFile(config, 'export default defineConfig({ name: "watch", browser: true });');
+  const on = await sourceDigest(project);
+  await writeFile(join(project, 'sp/app/about/notes.md'), '<aside class="text-3xl">Notes</aside>');
+  assert.notEqual(await sourceDigest(project), on);
+  if (previous === null) await rm(config); else await writeFile(config, previous);
 });
 
 test('--url and --host name one address for WordPress and one for SpacePress to listen on, and refuse what names none', () => {

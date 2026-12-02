@@ -151,6 +151,7 @@ const CONFIG_KEYS: &[&str] = &[
     "sealed",
     "use",
     "frontend",
+    "browser",
     "output",
     "runtimeSchema",
     "seed",

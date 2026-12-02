@@ -567,8 +567,14 @@ export async function sourceDigest(project) {
   const digest = createHash('sha256');
   let frontend = false;
   try {
+    // `browser` in the config turns the compiler's bundled frontend build on (src/layout.rs `Browser`).
+    frontend = /\bbrowser\s*:\s*(?:true|\{)/.test(await readFile(join(project, 'spacepress.config.ts'), 'utf8'));
+  } catch {
+    // No config: the compiler reports it when it builds.
+  }
+  try {
     const pkg = JSON.parse(await readFile(join(project, 'package.json'), 'utf8'));
-    frontend = ['dependencies', 'devDependencies'].some((key) => typeof pkg?.[key]?.['@spacepress/frontend'] === 'string');
+    frontend ||= ['dependencies', 'devDependencies'].some((key) => typeof pkg?.[key]?.['@spacepress/frontend'] === 'string');
   } catch {
     // The compiler reports a malformed package.json when it builds.
   }

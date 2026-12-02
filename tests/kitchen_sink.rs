@@ -76,6 +76,12 @@ const NOT_USED: &[(&str, &str)] = &[
     ),
     // The example renders its own pages; `frontend` hands rendering to another site or turns it off.
     ("defineConfig.frontend", "the app renders its own pages"),
+    // `browser` runs the bundled Vite build, which needs npm to install its packages; the browser
+    // lane covers it (tests/app_router.rs `react_islands_hydrate_server_rendered_views`).
+    (
+        "defineConfig.browser",
+        "it bundles browser entries with Vite; tests/fixtures/react-islands uses it",
+    ),
     // The example defines its own routes in sp/app/; `permalinks` is for headless sites without sp/app/.
     ("defineConfig.permalinks", "the app defines routes in sp/app/"),
     // The schedule screen lives in SpacePress Admin, which `admin: false` leaves out of the build.

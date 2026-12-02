@@ -26,7 +26,7 @@ function wasmPath(): string {
 export function sources(dir: string, roots = readdirSync(dir)): Request["files"] {
   // Skipped at the project root only (web page, tests, content), except `.sp` and `node_modules`
   // at any depth: app code under `sp/` may import from its own `sp/content/` or `sp/public/`.
-  const skip = new Set([".sp", "node_modules", "public", "client-tests", "content", "sp/_generated", "sp/dist", ...siteFiles]);
+  const skip = new Set([".sp", "node_modules", "public", "client-tests", "content", "screenshots", "browser", "bun.lock", ".npmrc", "sp/_generated", "sp/dist", ...siteFiles]);
   const anyDepth = new Set([".sp", "node_modules"]);
   const files: Request["files"] = {};
   const lock = path.join(dir, "sp/_generated/abilities.json");

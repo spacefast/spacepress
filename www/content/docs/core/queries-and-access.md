@@ -37,7 +37,7 @@ A bare scalar tests equality. For example, `where: { published: true, score: { g
 
 `list({ search })` and `count({ search })` on a kind, `?search=` on its API and core list routes, `GET /search` and core's `/wp/v2/search` match words at the start of a word in the kind's searchable fields. Results keep the list's own order.
 
-By default the searchable fields are the title, the content and every `text()` or `richText()` field. Mark fields with `.searchable()` to choose them yourself. Once any field of a kind is marked, only the title, the content and the marked fields are searched. `.searchable(false)` removes a field, including the title or content:
+By default the searchable fields are the title, the content and every `f.text()` or `f.richText()` field. Mark fields with `.searchable()` to choose them yourself. Once any field of a kind is marked, only the title, the content and the marked fields are searched. `.searchable(false)` removes a field, including the title or content:
 
 ```ts
 import { collection, f } from "spacepress";
@@ -53,7 +53,7 @@ export const recipes = collection({
 });
 ```
 
-`.searchable()` takes `text()`, `richText()`, `email()`, `url()` and `slug()` fields of a collection or table. It isn't valid on `select()`, numbers or other kinds, nor inside a group, repeater or blocks field, a global or a taxonomy.
+`.searchable()` takes `f.text()`, `f.richText()`, `f.email()`, `f.url()` and `f.slug()` fields of a collection or table. It isn't valid on `f.select()`, numbers or other kinds, nor inside a group, repeater or blocks field, a global or a taxonomy.
 
 Access still applies to every search. A reader matches only the rows their read rule returns and only the fields they may read. A word found only in a field hidden from the reader never matches. When a build changes a kind's searchable fields, a queued job rebuilds that kind's index.
 
@@ -101,7 +101,7 @@ export const tasks = table({
 ```
 
 - A rule's result is kept for the rest of the request when the rule ran without row `data`. Any database write or rollback in the request clears the kept results.
-- Writes, visitor-scoped kind reads (`tasks.list()`), `fetch`, mail, jobs, `once`, connectors, Abilities and WordPress functions are refused in access rules.
+- Writes, visitor-scoped `db` reads (imported from `"spacepress/server"`), `fetch`, mail, jobs, `once`, connectors, Abilities and WordPress functions are refused in access rules.
 - Field rules (`.access()` on a column) stay synchronous and can't query, so they never run one query per row.
 
 ### Field masks

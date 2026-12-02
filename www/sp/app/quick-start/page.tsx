@@ -36,13 +36,12 @@ export const clap = mutation({ access: "anyone" }, async ({ db }, { noteId }: { 
 
 export default defineConfig({ name: "my-app", seed: true, permalinks: { notes: "/notes/[slug]" } });`;
 
-const PAGE_SNIPPET = `import { db } from "spacepress/server";
-import { Link, useFormState } from "spacepress/app";
-import { greet } from "../actions";
+const PAGE_SNIPPET = `import { Link, useFormState, type PageProps } from "spacepress/app";
+import { greet } from "../server";
 
 export const metadata = { title: "Home" };
 
-export default async function Home() {
+export default async function Home({ db }: PageProps) {
   const latest = await db.notes.list({
     columns: { id: true, title: true, slug: true }, orderBy: { publishedAt: "desc" }, limit: 5, });
   const state = useFormState(greet);
@@ -70,7 +69,7 @@ export default async function Home() {
 const ISLAND_SNIPPET = `"use client";
 import { useState } from "react";
 import { useMutation } from "spacepress/react";
-import { api } from "../_generated/api";
+import { api } from "#sp/api";
 
 export function ClapButton({ noteId, initial }: { noteId: number; initial: number }) {
   const [count, setCount] = useState(initial);
@@ -110,7 +109,7 @@ export default function QuickStartPage() {
 
       <div className="sp-container-narrow">
         <div className="sp-callout" style={{ marginTop: "32px" }}>
-          You need <strong>Node.js 22+</strong> and npm. The <code>spacepress</code> package downloads the compiler for your platform during installation.
+          You need <strong>Node.js 22+</strong> and npm. The <code>spacepress</code> package installs the matching prebuilt Rust compiler package for your platform automatically.
         </div>
 
         <div className="sp-steps">

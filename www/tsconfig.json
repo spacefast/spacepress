@@ -20,14 +20,8 @@
       "spacepress/server": [
         "../types/spacepress/server.d.ts"
       ],
-      "spacepress/server/db": [
-        "../types/spacepress/server-db.d.cts"
-      ],
       "spacepress/app": [
         "../types/spacepress/app.d.ts"
-      ],
-      "spacepress/content": [
-        "../types/spacepress/content.d.ts"
       ],
       "spacepress/server/wp": [
         "../types/spacepress/server-wp.d.ts"

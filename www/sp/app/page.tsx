@@ -23,24 +23,25 @@ const AUTHORED_TREE = `my-app/
 
 const GENERATED_TREE = `my-app/
   sp/
-    app/
-      schema.php         Post types, tables, routes & access rules
-      functions.php      Compiled PHP handlers, hooks, jobs & SSR pages
     _generated/
       migrations/
         <id>/            Forward-only migration entry
           ops.json       Schema operations
           migration.sql  SQL applied to the database
       db.d.ts            Strict TypeScript database types
+      routes.d.ts        Typed app routes
+      api.js, api.d.ts   Typed #sp/api bridge for islands
       openapi.json       Validated OpenAPI 3.1 specification
       client/
         index.ts         Typed fetch client, React & Woo cart hooks
     dist/wp-content/plugins/
-      spacepress-runtime/  Native PHP runtime — zero Node.js
-      spacepress-identity/ Passkeys, TOTP, JWT & tokens
-      spacepress-admin/    Modern Admin at /wp-admin/new/`;
+      spacepress-runtime/    Native PHP runtime — zero Node.js
+      spacepress-identity/   Passkeys, TOTP, JWT & tokens
+      spacepress-admin/      Modern Admin at /wp-admin/new/
+      spacepress-app-<name>/ Compiled schema.php, functions.php & assets`;
 
 const HERO_SCHEMA_CODE = `import { defineConfig, extend, f, mutation, table } from "spacepress";
+import { HttpError } from "spacepress/server";
 // Native WordPress posts extended with typed fields, URL routing & Markdown sync
 export const posts = extend("posts", {
   fields: { subtitle: f.text().max(200).optional() },
@@ -59,7 +60,9 @@ export const tasks = table({
 
 // POST /wp-json/spacepress/v1/actions/completeTask, and a WordPress Ability
 export const completeTask = mutation({ access: "authenticated" }, async ({ db }, { id }: { id: number }) => {
-  return await db.tasks.update(id, { done: true });
+  const row = await db.tasks.update(id, { done: true });
+  if (!row) throw new HttpError(404, "not_found", "Task not found");
+  return row;
 });
 
 export default defineConfig({ name: "starter", permalinks: { posts: "/blog/[slug]" } });`;
@@ -287,7 +290,7 @@ export default function HomePage() {
             ]}
           />
           <p className="sp-sandbox-hint">
-            Try editing line 25: change <code>&quot;Task not found&quot;</code> to <code>&quot;Word{"p"}ress task not found&quot;</code> for an inline <code>capital_P_dangit</code> warning + Auto-fix, or change <code>id: number</code> on line 23 to <code>id: Date</code> to see inline compiler errors.
+            Try editing line 22: change <code>&quot;Task not found&quot;</code> to <code>&quot;Word{"p"}ress task not found&quot;</code> for an inline <code>capital_P_dangit</code> warning + Auto-fix, or change <code>id: number</code> on line 20 to <code>id: Date</code> to see inline compiler errors.
           </p>
         </div>
       </section>
@@ -548,13 +551,13 @@ export default function HomePage() {
             <details className="sp-faq-item">
               <summary>Do existing WordPress plugins, WooCommerce, and Gutenberg still work?</summary>
               <p>
-                Yes. <Link href="/docs/core/schema-and-storage" className="sp-inline-link">Collections</Link> compile to standard post types, so Gutenberg, drafts, revisions, comments, and media work natively. Model <Link href="/docs/integrations/woocommerce" className="sp-inline-link">WooCommerce</Link> with <code>store()</code>, <code>product()</code>, and <code>order()</code>, and wire third-party plugins through <code>defineConfig(&#123; plugins &#125;)</code>, <code>sp/wp-hooks/</code>, or the <Link href="/docs/operations/mcp-and-agents" className="sp-inline-link">WordPress Abilities API</Link>.
+                Yes. <Link href="/docs/core/schema-and-storage" className="sp-inline-link">Collections</Link> compile to standard post types, so Gutenberg, drafts, revisions, comments, and media work natively. Model <Link href="/docs/integrations/woocommerce" className="sp-inline-link">WooCommerce</Link> with <code>store()</code>, <code>product()</code>, and <code>order()</code>, and wire third-party plugins through <code>defineConfig(&#123; plugins &#125;)</code>, <code>wp.action()</code> / <code>wp.filter()</code>, or the <Link href="/docs/operations/mcp-and-agents" className="sp-inline-link">WordPress Abilities API</Link>.
               </p>
             </details>
             <details className="sp-faq-item">
               <summary>Can I inspect the generated PHP or eject later?</summary>
               <p>
-                Yes. Every build writes readable PHP, SQL migrations, OpenAPI 3.1, and GPL-2.0-or-later plugins under <code>sp/</code> and <code>sp/dist/wp-content/plugins/</code>. Your data lives in standard WordPress posts and SQL tables, so you can edit the PHP directly or stop using the compiler anytime. See <Link href="/docs/operations/cli-and-deploy" className="sp-inline-link">CLI &amp; Deployment</Link>.
+                Yes. Every build writes readable PHP, SQL migrations, OpenAPI 3.1, and GPL-2.0-or-later plugins under <code>sp/_generated/</code> and <code>sp/dist/wp-content/plugins/</code>. Your data lives in standard WordPress posts and SQL tables, so you can edit the PHP directly or stop using the compiler anytime. See <Link href="/docs/operations/cli-and-deploy" className="sp-inline-link">CLI &amp; Deployment</Link>.
               </p>
             </details>
           </div>

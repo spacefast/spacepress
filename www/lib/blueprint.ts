@@ -85,8 +85,15 @@ $wp_rewrite->set_permalink_structure('/%postname%/');
 flush_rewrite_rules();
 `;
 
+const commerceMu = `<?php
+// Keep WooCommerce in legacy order storage mode and skip auto-created pages in Playground.
+add_filter('woocommerce_create_pages', '__return_empty_array', PHP_INT_MAX);
+add_filter('woocommerce_enable_hpos_by_default_for_new_shops', '__return_false', PHP_INT_MAX);
+`;
+
 export function blueprint({ platform, spPlugins, wordpressPlugins, landingPage, seed, syncSeed = {}, prettyPermalinks = false }: BlueprintInput) {
 	const wordpressOrg = (slug: string, version: string) => ({ resource: "url", url: `https://downloads.wordpress.org/plugin/${slug}.${version}.zip` });
+	const hasWoo = wordpressPlugins.some(({ slug }) => slug === "woocommerce");
 	return {
 		$schema: "https://playground.wordpress.net/blueprint-schema.json",
 		meta: { title: "SpacePress example", author: "SpacePress" },
@@ -98,6 +105,7 @@ export function blueprint({ platform, spPlugins, wordpressPlugins, landingPage, 
 		steps: [
 			{ step: "unzip", zipFile: wordpressOrg("sqlite-database-integration", platform.sqlite), extractToPath: "/internal/shared" },
 			{ step: "writeFile", path: "/wordpress/wp-content/mu-plugins/spacepress-playground-openssl.php", data: openssl },
+			...(hasWoo ? [{ step: "writeFile", path: "/wordpress/wp-content/mu-plugins/spacepress-commerce.php", data: commerceMu }] : []),
 			...wordpressPlugins.map(({ slug, version }) => ({ step: "installPlugin", pluginData: wordpressOrg(slug, version) })),
 			// installPlugin activates each one as it goes, so the order is the activation order.
 			...spPlugins.map((plugin) => ({

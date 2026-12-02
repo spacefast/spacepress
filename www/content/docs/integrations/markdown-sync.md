@@ -8,18 +8,17 @@ publishedAt: 2026-11-21T09:09:00.000Z
 ---
 ## Configuring sync
 
-Add a `sync` glob to any `collection()`, `wp.posts.extend()`, `taxonomy()`, `product()`, or `table()`:
+Add a `sync` glob to any `collection()`, `extend("posts" | "pages", ...)`, `taxonomy()`, `product()`, or `table()`:
 
 ```ts
-import { collection, richText, slug, text } from "spacepress";
+import { collection, f } from "spacepress";
 
 export const docs = collection({
-  title: text(),
-  slug: slug({ source: "title" }),
-  content: richText().optional(),
+  title: f.text(),
+  slug: f.slug({ source: "title" }),
+  content: f.richText().optional(),
 }, {
   hierarchical: true,
-  url: "/docs/:path",
   sync: "content/docs/**/*.md",
 });
 ```

@@ -10,7 +10,7 @@ Every `spacepress build` writes two things a frontend can import from `sp/_gener
 
 | File | What it is | Use it from |
 |---|---|---|
-| `api.js` / `api.d.ts` | Typed references: `api.<kind>.list(query)`, `api.<kind>.get(id, query)`, `api.<name>`, `api.<global>.get()`, `api.<bucket>` | `"use client"` islands with `useLive(api.<kind>.list(...))`, `useMutation(api.<name>)` and `uploadFile(api.<bucket>, file)` from `"spacepress/react"`, and external React apps |
+| `api.js` / `api.d.ts` (`#sp/api`) | Typed references: `api.<kind>.list(query)`, `api.<kind>.get(id, query)`, `api.<query>(input)`, `api.<mutation>`, `api.<global>.get()`, `api.<bucket>` | `"use client"` islands with `useLive(api.<kind>.list(...))`, `useMutation(api.<name>)` and `uploadFile(api.<bucket>, file)` from `"spacepress/react"`, and external React apps |
 | `client/` | A dependency-free `fetch` client: `createClient(options)` for kinds, actions, globals, media, revisions, uploads, sign-in and live subscriptions; `react.ts` with `createHooks(React)` | Next.js, Vite, Astro, Node, Bun, Deno, mobile |
 
 ## How calls reach WordPress
@@ -51,7 +51,7 @@ Every read is a `Query`: `await` it for one answer, or call `.subscribe()` to ke
 
 ## React hooks
 
-**In SpacePress `"use client"` islands**, import `useLive`, `useMutation` and `uploadFile` from `"spacepress/react"` and pass them references from `_generated/api`. They compile to WordPress Interactivity API state; no React ships to the page. See [Pages, Layouts & Interactive Islands](/docs/core/pages-and-islands#use-client-interactive-islands).
+**In SpacePress `"use client"` islands**, import `useLive`, `useMutation` and `uploadFile` from `"spacepress/react"` and pass them references from `"#sp/api"` (`sp/_generated/api`). They compile to WordPress Interactivity API state; no React ships to the page. See [Pages, Layouts & Interactive Islands](/docs/core/pages-and-islands#use-client-interactive-islands).
 
 **In an external React app** (React 18+, or Preact through `preact/compat`), use the generated `client/react.ts`. You pass it your React, so the hooks use the React your app already bundles:
 

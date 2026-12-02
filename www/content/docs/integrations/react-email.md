@@ -27,19 +27,21 @@ export default function Invitation({ name, url }: { name: string; url: string })
 
 ## Transactional sending
 
-Import the template's default export and `mail` from `"spacepress/server"`. `mail.render(Template, props)` returns `{ html, text }`; `mail.send()` queues the message:
+Import the template's default export and use `mail` from the handler context. `mail.render(Template, props)` returns `{ html, text }`; `mail.send()` queues the message:
 
 ```ts
 // sp/server.ts
 import { mutation } from "spacepress";
-import { mail } from "spacepress/server";
 import Invitation from "../emails/invitation";
 
-export const invite = mutation({ access: "editor" }, async ({ name, email, url }: { name: string; email: string; url: string }) => {
-  const rendered = mail.render(Invitation, { name, url });
-  await mail.send({ to: email, subject: "You're invited", html: rendered.html, text: rendered.text });
-  return { sent: true };
-});
+export const invite = mutation(
+  { access: "editor" },
+  async ({ mail }, { name, email, url }: { name: string; email: string; url: string }) => {
+    const rendered = mail.render(Invitation, { name, url });
+    await mail.send({ to: email, subject: "You're invited", html: rendered.html, text: rendered.text });
+    return { sent: true };
+  },
+);
 ```
 
 `mail.send()` queues the message in the current database transaction and hands it to the site's mail transport after commit, retrying a refusal. If the hook, query or mutation rolls back, nothing is sent. Without a host transport, messages go through WordPress's `wp_mail()`.

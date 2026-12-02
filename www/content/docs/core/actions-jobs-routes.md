@@ -8,7 +8,7 @@ publishedAt: 2026-11-21T09:06:00.000Z
 ---
 ## Server functions
 
-Export `query(options, handler)` for a function that reads and `mutation(options, handler)` for one that writes. The handler receives a context first and its typed input second: the server validates it before the handler runs. Any `.ts` file under `sp/` outside the reserved folders (`app/`, `components/`, `wp-hooks/`, `content/`, `public/`, `dist/`, `_generated/`, `node_modules/`) can export them; `sp/server.ts` is the usual place.
+Export `query(options, handler)` for a function that reads and `mutation(options, handler)` for one that writes. The handler receives a context first and its typed input second: the server validates it before the handler runs. Any `.ts` file under `sp/` outside the reserved folders (`app/`, `components/`, `content/`, `public/`, `dist/`, `_generated/`, `node_modules/`) can export them; `sp/server.ts` is the usual place.
 
 ```ts
 // sp/server.ts
@@ -91,8 +91,8 @@ export const nightly = cron("0 3 * * *", async () => {
 
 ## Transactional hooks & WordPress hooks
 
-- Chain `.on({ beforeCreate, afterCreate, beforeUpdate, afterUpdate, beforeDelete, afterDelete, beforeRestore, afterRestore, beforePurge, afterPurge, afterPublish })` onto a collection or table. Hooks run inside the write's transaction; a throw aborts the request and rolls it back.
-- Put typed WordPress core actions and filters in `sp/wp-hooks/<hook>.ts`, each default-exporting a `Handler<"<hook>">` from `"spacepress/server/wp"`.
+- Chain `.on({ beforeCreate, afterCreate, beforeUpdate, afterUpdate, beforeDelete, afterDelete, beforeRestore, afterRestore, beforePurge, afterPurge, onPublish })` onto a collection or table (`onPublish` applies to collections). Hooks run inside the write's transaction; a throw aborts the request and rolls it back.
+- Declare typed WordPress core actions and filters with `wp.action(hook, (ctx, ...args) => ...)` and `wp.filter(hook, (ctx, value, ...args) => ...)` imported from `"spacepress/server/wp"` and exported from `sp/server.ts` (or any `sp/*.ts` module).
 
 ## Custom HTTP routes
 
@@ -152,9 +152,9 @@ export const attachments = files({
 });
 ```
 
-- Islands upload with [`uploadFile("attachments", file)`](/docs/core/pages-and-islands#upload-a-file-from-an-island); external clients use `client.files.attachments.upload(file)`.
-- Loading a `file(bucket)` column through `with` gives a signed URL that lasts 5 minutes.
-- Hooks, queries, mutations, routes and jobs read files directly: `await attachments.get(id)` returns the metadata and a signed URL (or `null`), `await attachments.readText(id)` the UTF-8 text, and `await attachments.readBase64(id)` the bytes as base64, up to 16 MiB. Access rules can't read files.
+- Islands upload with [`uploadFile(api.attachments, file)`](/docs/core/pages-and-islands#upload-a-file-from-an-island); external clients use `client.files.attachments.upload(file)`.
+- Loading a `f.file(bucket)` column through `with` gives a signed URL that lasts 5 minutes.
+- Hooks, queries, mutations, routes and jobs read files through `ctx.files`: `await files.attachments.get(id)` returns the metadata and a signed URL (or `null`), `await files.attachments.readText(id)` the UTF-8 text, and `await files.attachments.readBase64(id)` the bytes as base64, up to 16 MiB. Access rules can't read files.
 
 ## Reading CSV and decimal amounts
 

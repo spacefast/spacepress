@@ -42,14 +42,14 @@ npx spacepress init --check   # fails CI if AGENTS.md or skills are stale
 
 | Skill                       | When an agent uses it                                                                                                      |
 |-----------------------------|----------------------------------------------------------------------------------------------------------------------------|
-| `spacepress-add-kind`       | Adding or updating `collection()` / `table()` kinds, fields, `ref()`, access rules, or physical storage names                    |
+| `spacepress-add-kind`       | Adding or updating `collection()` / `table()` kinds, fields, `f.ref()`, access rules, or physical storage names                  |
 | `spacepress-add-page`       | Building headful `sp/app/**/page.tsx`, `layout.tsx`, dynamic segments, or custom `route.ts` endpoints                      |
 | `spacepress-write-action`   | Adding typed `query()` and `mutation()` server functions and retryable Action Scheduler `job()` queues                     |
 | `spacepress-dev-site`       | Starting, inspecting, querying, or resetting the local WordPress + SQLite dev site                                         |
 | `spacepress-fix-diagnostic` | Reading `spacepress check --json` diagnostics and fixing TS-to-PHP compiler errors or lint warnings                        |
 | `spacepress-woocommerce`    | Scaffolding and configuring `store()`, `product()`, shipping zones, orders, and optimistic cart hooks                      |
 | `spacepress-markdown-sync`  | Configuring `sync: "content/**/*.md"`, UIDs, `spacepress sync`, conflict resolution, and GitHub sync                       |
-| `spacepress-security-audit` | Auditing `.access()` rules, field-level leaks, visitor-scoped and system database reads, route guards, and Abilities flags                  |
+| `spacepress-security-audit` | Auditing `.access()` rules, field-level leaks, visitor-scoped and system database reads, route `access` rules, and Abilities flags |
 | `spacepress-deploy`         | Safe preflight (`check`, `push --dry-run`), explicit production consent, WP Cloud static-asset notes, and `doctor --links` |
 | `spacepress-connect-mcp`    | Connecting an agent to a running site's authenticated WordPress MCP endpoint                                               |
 

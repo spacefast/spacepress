@@ -23,7 +23,7 @@ SpacePress bridges both worlds without running a Node.js server in production:
 
 Everything you are reading on **spacepress.dev** is itself a real SpacePress application:
 
-- This blog post is synced from `www/content/posts/introducing-spacepress.md` via `wp.posts.extend()` and rendered through `sp/app/blog/[slug]/page.tsx` with WordPress's native `<Comments>` component.
+- This blog post is synced from `www/content/posts/introducing-spacepress.md` via `extend("posts", ...)` and rendered through `sp/app/blog/[slug]/page.tsx` with WordPress's native `<Comments>` component.
 - The `/docs` section is synced from `www/content/docs/**/*.md` into a hierarchical `docs` collection rendered by the `@spacepress/docs` package with `nav()`, `pager()`, and `headings()`.
 - The `/examples` directory lives in a custom SQL `table()` whose GitHub star counts refresh asynchronously on Action Scheduler via the `refreshStars` job.
 - Saved links in the `/play` browser playground are stored in the `shares` SQL table via the `share` mutation, while the live compiler sandboxes across `/`, `/quick-start`, `/handbook`, and `/play` run our real Rust compiler compiled to WebAssembly (`compiler.wasm`).

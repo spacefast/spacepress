@@ -6,7 +6,7 @@ import { Part3Ecosystem } from "../../components/guide/Part3Ecosystem";
 
 export const metadata = {
   title: "Handbook",
-  description: "The complete end-to-end interactive handbook for SpacePress: Rust/OXC compiler, schemas, SQL migrations, access control, actions, jobs, TSX pages, WooCommerce, React Email, Markdown sync, MCP, and deployment.",
+  description: "The complete end-to-end interactive handbook for SpacePress: Rust/OXC compiler, schemas, SQL migrations, access control, queries, mutations, jobs, TSX pages, WooCommerce, React Email, Markdown sync, MCP, and deployment.",
 };
 
 const SECTIONS = [
@@ -15,7 +15,7 @@ const SECTIONS = [
   { id: "data-modeling", num: "03", title: "Data Modeling & Migrations" },
   { id: "queries-access", num: "04", title: "Queries, Validation & Access" },
   { id: "hooks", num: "05", title: "Hooks & Lifecycle Events" },
-  { id: "actions-jobs-routes", num: "06", title: "Actions, Jobs, Routes & Files" },
+  { id: "actions-jobs-routes", num: "06", title: "Queries, Mutations, Jobs, Routes & Files" },
   { id: "pages-islands", num: "07", title: "Pages, Layouts & Islands" },
   { id: "clients-astro", num: "08", title: "Typed Client, React & Astro" },
   { id: "woocommerce", num: "09", title: "WooCommerce Storefront" },

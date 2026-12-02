@@ -13,9 +13,9 @@ SpacePress compiles TSX pages and layouts in `sp/app/` directly into server-rend
 - `sp/app/layout.tsx` — shared shell, `export const template = "theme" | "blank" | "<slug>"`, `metadata`, and CSS imports.
 - `sp/app/page.tsx`, `[slug]/page.tsx`, `[...path]/page.tsx`, `(group)/` — static, dynamic, catch-all, and grouped routes.
 - `sp/app/not-found.tsx` and `sp/app/login.tsx` — custom 404 and custom WordPress sign-in screens.
-- `export const search = { page: integer().default(1) }` — typed query string parsing.
-- `export const guard = "authenticated"` — route-level authorization.
-- `import type { PageProps, LayoutProps, StaticParams } from "./$types"` — the route's own props, generated per folder; see [Per-route types](/docs/getting-started/project-structure#per-route-types-types). On a route bound to a kind's `url`, `item` is the matched row.
+- `export const search = { page: f.integer().default(1) }` — typed query string parsing.
+- `export const access = "authenticated"` — route-level authorization.
+- `import type { PageProps, LayoutProps, StaticParams } from "./$types"` — the route's own props, generated per folder; see [Per-route types](/docs/getting-started/project-structure#per-route-types-types).
 
 With `template = "theme"`, WordPress renders the TSX page in the block theme's
 **Page content** block (`<!-- wp:sp/page /-->`). Use the Site Editor to change
@@ -137,7 +137,7 @@ Put the island in its own `.tsx` file under `sp/components/`, start it with `"us
 Import standard React hooks (`useState`, `useEffect`, `useRef`) from `"react"`, SpacePress client hooks (`useLive`, `useMutation`, `useMount`, `useEvent`, `sharedState`, `uploadFile`) from `"spacepress/react"`, and typed references (`api`) from `"#sp/api"`. SpacePress renders the initial HTML in PHP and compiles the interactive logic into a WordPress Interactivity API store. No React ships to the page.
 
 <Warning title="Server modules stay on the server">
-A `"use client"` file can't import `"spacepress/server"`, `"spacepress/server/*"`, `"spacepress/app"` or `"spacepress/content"`, directly or through another module. The build refuses it. Read and write data through `api` instead.
+A `"use client"` file can't import `"spacepress/server"`, `"spacepress/server/*"`, or `"spacepress/app"`, directly or through another module. The build refuses it. Read and write data through `api` instead.
 </Warning>
 
 ### Defer an island
@@ -175,7 +175,7 @@ SpacePress keeps a component eager when it uses a global event listener, accepts
 "use client";
 import { useState } from "react";
 import { useLive, useMutation } from "spacepress/react";
-import { api } from "../_generated/api";
+import { api } from "#sp/api";
 
 export function TaskList({ project }: { project: number }) {
   const [title, setTitle] = useState("");
@@ -210,7 +210,7 @@ export function TaskList({ project }: { project: number }) {
 
 ### Upload a file from an island
 
-`uploadFile(bucket, file)` sends a browser `File` or `Blob` to a [`files()` bucket](/docs/core/actions-jobs-routes#private-files) and resolves to the stored file's `id`, `filename`, `mime`, `size` and a signed `url`. The bucket must be a string literal naming an exported bucket; the build checks it. Call it in an event handler or effect:
+`uploadFile(bucket, file)` sends a browser `File` or `Blob` to a [`files()` bucket](/docs/core/actions-jobs-routes#private-files) and resolves to the stored file's `id`, `filename`, `mime`, `size` and a signed `url`. Pass a typed bucket reference from `#sp/api` (`uploadFile(api.attachments, file)`) or a string literal naming an exported bucket; the build checks it. Call it in an event handler or effect:
 
 ```tsx
 "use client";
@@ -450,7 +450,7 @@ Run `spacepress check --json` and inspect `routePlan` for each route's cache cla
 |---|---|
 | `immutable` | A fixed route with literal markup and a blank template. |
 | `anonymous-public` | A route with known data dependencies. |
-| `request-private` | A route that uses viewer state or has a guard. |
+| `request-private` | A route that uses viewer state or has an `access` rule. |
 | `unknown` | The compiler could not establish the route's dependencies. |
 
 WordPress can make a response private at runtime. Examples include signed-in requests, WooCommerce cart requests, and pages that set a cookie.

@@ -430,7 +430,10 @@ final class Fetch {
 	public static function pin( \CurlHandle $curl, string $host, int $port, string $address, ?callable $setopt = null, string $scheme = 'https' ): bool {
 		$setopt ??= curl_setopt( ... );
 		$ip       = str_contains( $address, ':' ) ? '[' . $address . ']' : $address;
-		$pinned   = $setopt( $curl, CURLOPT_RESOLVE, array( "$host:$port:$ip" ) )
+		// An IP-literal host is the checked address itself, so there is no name to pin (and libcurl
+		// can't parse an IPv6 literal as a CURLOPT_RESOLVE host); the address check below still holds.
+		$literal = filter_var( $host, FILTER_VALIDATE_IP ) !== false;
+		$pinned  = ( $literal || $setopt( $curl, CURLOPT_RESOLVE, array( "$host:$port:$ip" ) ) )
 			&& $setopt( $curl, CURLOPT_PROTOCOLS, 'http' === $scheme ? CURLPROTO_HTTP : CURLPROTO_HTTPS );
 		if ( $pinned && defined( 'CURLOPT_PREREQFUNCTION' ) ) {
 			$pinned = $setopt( $curl, CURLOPT_PREREQFUNCTION, static fn ( $h, string $connected ): int => self::same_address( $connected, $address ) ? CURL_PREREQFUNC_OK : CURL_PREREQFUNC_ABORT );

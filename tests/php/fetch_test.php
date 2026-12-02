@@ -256,8 +256,9 @@ foreach ( array(
 $server = stream_socket_server( 'tcp://127.0.0.1:0', $errno, $errstr );
 $port   = (int) substr( strrchr( stream_socket_get_name( $server, false ), ':' ), 1 );
 stream_set_blocking( $server, false );
-$attempt              = static function ( ?callable $setopt, string $host = 'localhost' ) use ( $port ): array {
-	$curl = curl_init( "https://$host:$port/secret?token=1" );
+$attempt              = static function ( ?callable $setopt, string $host = 'localhost', string $address = '127.0.0.1', ?int $to = null ) use ( $port ): array {
+	$to ??= $port;
+	$curl = curl_init( 'https://' . ( str_contains( $host, ':' ) ? "[$host]" : $host ) . ":$to/secret?token=1" );
 	curl_setopt_array(
 		$curl,
 		array(
@@ -274,8 +275,8 @@ $attempt              = static function ( ?callable $setopt, string $host = 'loc
 	$pinned   = Fetch::pin(
 		$curl,
 		$host,
-		$port,
-		'127.0.0.1',
+		$to,
+		$address,
 		static function ( $handle, int $option, mixed $value ) use ( $setopt, &$options ): bool {
 			$options[ $option ] = $value;
 			return $setopt( $handle, $option, $value );
@@ -284,10 +285,11 @@ $attempt              = static function ( ?callable $setopt, string $host = 'loc
 	curl_exec( $curl );
 	return array( $pinned, (int) curl_getinfo( $curl, CURLINFO_REQUEST_SIZE ), $options );
 };
-$accepted             = static function () use ( $server ): int {
-	$n = 0;
+$accepted             = static function ( $listener = null ) use ( $server ): int {
+	$listener ??= $server;
+	$n          = 0;
 	// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- An empty nonblocking accept ends the drain loop.
-	while ( ( $peer = @stream_socket_accept( $server, 0 ) ) !== false ) {
+	while ( ( $peer = @stream_socket_accept( $listener, 0 ) ) !== false ) {
 		++$n;
 		fclose( $peer );
 	}
@@ -303,5 +305,17 @@ $failing         = static fn ( \CurlHandle $c, int $option, mixed $value ): bool
 [$pinned, $sent] = $attempt( $failing );
 eq( 'when the pin can\'t be set, the handle never reaches the target and sends no request', array( $pinned, $accepted(), $sent ), array( false, 0, 0 ) );
 fclose( $server );
+// An IP-literal host is the checked address: no name to pin, and libcurl can't parse an IPv6
+// literal as a CURLOPT_RESOLVE host, so the handle connects to it directly over HTTPS only.
+$server6 = stream_socket_server( 'tcp://[::1]:0', $errno, $errstr );
+$port6   = (int) substr( strrchr( stream_socket_get_name( $server6, false ), ':' ), 1 );
+stream_set_blocking( $server6, false );
+[$pinned, , $options] = $attempt( null, '::1', '::1', $port6 );
+eq(
+	'a pinned IPv6-literal handle connects to that address with no resolve entry',
+	array( $pinned, array_key_exists( CURLOPT_RESOLVE, $options ), $options[ CURLOPT_PROTOCOLS ], $accepted( $server6 ) ),
+	array( true, false, CURLPROTO_HTTPS, 1 )
+);
+fclose( $server6 );
 
 finish( 'fetch' );

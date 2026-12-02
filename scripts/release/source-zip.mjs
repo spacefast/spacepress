@@ -2,8 +2,7 @@
 // downstream hosts that compile SpacePress as a Rust library crate alongside its PHP runtime.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { deflateRawSync } from 'node:zlib';
@@ -13,6 +12,8 @@ const REPOSITORY = 'spacefast/spacepress';
 const DOS_TIME_1980 = 0x0000;
 const DOS_DATE_1980 = 0x0021; // 1980-01-01
 const UTF8_FLAG = 0x0800;
+const MODE_FILE = 0o100644;
+const MODE_EXEC = 0o100755;
 
 const CRC_TABLE = new Uint32Array(256);
 for (let i = 0; i < 256; i++) {
@@ -104,7 +105,7 @@ export function buildZip(entries) {
     const payload = useDeflate ? deflated : raw;
     const method = useDeflate ? 8 : 0;
     const checksum = crc32(raw);
-    const externalAttrs = (((entry.mode ?? 0o100644) & 0xffff) << 16) >>> 0;
+    const externalAttrs = (((entry.mode ?? MODE_FILE) & 0xffff) << 16) >>> 0;
 
     if (offset > 0xffffffff || raw.length > 0xffffffff || payload.length > 0xffffffff) {
       throw new Error(`ZIP entry exceeds classic ZIP 4 GiB limit: ${entry.name}`);
@@ -164,6 +165,39 @@ export function buildZip(entries) {
   return Buffer.concat([...localParts, centralDirectory, eocd]);
 }
 
+function readGitBlobs(checkout, selected) {
+  const input = `${selected.map((entry) => entry.object).join('\n')}\n`;
+  const output = execFileSync('git', ['-C', checkout, 'cat-file', '--batch'], {
+    input,
+    maxBuffer: 256 * 1024 * 1024,
+  });
+  const blobs = new Array(selected.length);
+  let cursor = 0;
+  for (let i = 0; i < selected.length; i++) {
+    const newline = output.indexOf(0x0a, cursor);
+    if (newline === -1) {
+      throw new Error(`Unexpected EOF reading Git blob for ${selected[i].name}.`);
+    }
+    const header = output.subarray(cursor, newline).toString('utf8');
+    const [oid, type, sizeText] = header.split(' ');
+    const size = Number(sizeText);
+    if (oid !== selected[i].object || type !== 'blob' || !Number.isInteger(size) || size < 0) {
+      throw new Error(`Unexpected Git cat-file header for ${selected[i].name}: ${header}`);
+    }
+    const start = newline + 1;
+    const end = start + size;
+    if (end + 1 > output.length || output[end] !== 0x0a) {
+      throw new Error(`Truncated Git blob for ${selected[i].name}.`);
+    }
+    blobs[i] = output.subarray(start, end);
+    cursor = end + 1;
+  }
+  if (cursor !== output.length) {
+    throw new Error(`Unexpected trailing bytes from git cat-file (${output.length - cursor}).`);
+  }
+  return blobs;
+}
+
 export async function packageSourceZip({
   output,
   revision,
@@ -175,56 +209,56 @@ export async function packageSourceZip({
     throw new Error('Usage: source-zip.mjs <output-directory> <source-revision>');
   }
   const resolvedVersion = version ?? (await releaseVersion());
-  const git = (args, options = {}) =>
-    execFileSync('git', ['-C', checkout, ...args], { maxBuffer: 128 * 1024 * 1024, ...options });
+  const rawTree = execFileSync('git', ['-C', checkout, 'ls-tree', '-rz', revision], {
+    encoding: 'utf8',
+    maxBuffer: 128 * 1024 * 1024,
+  });
 
-  const names = git(['ls-tree', '-rz', '--name-only', revision], { encoding: 'utf8' })
-    .split('\0')
-    .filter(Boolean)
-    .filter(includeSourcePath);
-  if (!names.includes('src/host.rs')) {
+  const selected = [];
+  for (const record of rawTree.split('\0')) {
+    if (!record) continue;
+    const tab = record.indexOf('\t');
+    if (tab === -1) throw new Error(`Malformed git ls-tree record: ${record}`);
+    const name = record.slice(tab + 1);
+    if (!includeSourcePath(name)) continue;
+    const [gitMode, type, object] = record.slice(0, tab).split(' ');
+    if (type !== 'blob' || (gitMode !== '100644' && gitMode !== '100755')) {
+      throw new Error(`Refusing non-regular Git entry in source archive: ${name} (${gitMode} ${type})`);
+    }
+    selected.push({ name, object, mode: gitMode === '100755' ? MODE_EXEC : MODE_FILE });
+  }
+
+  if (!selected.some((entry) => entry.name === 'src/host.rs')) {
     throw new Error(`Revision ${revision} has no src/host.rs host entry.`);
   }
 
-  const scratch = await mkdtemp(path.join(tmpdir(), 'spacepress-source-zip-'));
-  try {
-    execFileSync('tar', ['-xf', '-', '-C', scratch], {
-      input: git(['archive', revision, '--', ...names]),
-    });
+  const blobs = readGitBlobs(checkout, selected);
+  const entries = selected.map((entry, index) => {
+    const data =
+      entry.name === 'Cargo.toml'
+        ? Buffer.from(stripCargoWorkspace(blobs[index].toString('utf8')), 'utf8')
+        : blobs[index];
+    return { name: entry.name, data, mode: entry.mode };
+  });
 
-    const manifestPath = path.join(scratch, 'Cargo.toml');
-    const manifest = await readFile(manifestPath, 'utf8');
-    await writeFile(manifestPath, stripCargoWorkspace(manifest));
+  const provenance = {
+    repository,
+    revision,
+    version: resolvedVersion,
+    sourceKind: 'git-commit',
+  };
+  entries.push({
+    name: 'SOURCE.json',
+    data: Buffer.from(`${JSON.stringify(provenance, null, 2)}\n`, 'utf8'),
+    mode: MODE_FILE,
+  });
 
-    const provenance = {
-      repository,
-      revision,
-      version: resolvedVersion,
-      sourceKind: 'git-commit',
-    };
-    await writeFile(path.join(scratch, 'SOURCE.json'), `${JSON.stringify(provenance, null, 2)}\n`);
-
-    const entries = [];
-    for (const rel of (await readdir(scratch, { recursive: true })).sort()) {
-      const fullPath = path.join(scratch, rel);
-      const info = await stat(fullPath);
-      if (!info.isFile()) continue;
-      entries.push({
-        name: rel.split(path.sep).join('/'),
-        data: await readFile(fullPath),
-        mode: info.mode,
-      });
-    }
-
-    const archive = buildZip(entries);
-    const sha256 = createHash('sha256').update(archive).digest('hex');
-    await mkdir(output, { recursive: true });
-    const archivePath = path.join(output, 'spacepress-source.zip');
-    await writeFile(archivePath, archive);
-    return { archivePath, sha256, fileCount: entries.length, version: resolvedVersion, revision };
-  } finally {
-    await rm(scratch, { recursive: true, force: true });
-  }
+  const archive = buildZip(entries);
+  const sha256 = createHash('sha256').update(archive).digest('hex');
+  await mkdir(output, { recursive: true });
+  const archivePath = path.join(output, 'spacepress-source.zip');
+  await writeFile(archivePath, archive);
+  return { archivePath, sha256, fileCount: entries.length, version: resolvedVersion, revision };
 }
 
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {

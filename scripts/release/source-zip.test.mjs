@@ -62,15 +62,27 @@ test('packageSourceZip emits a deterministic, unzippable trimmed archive with SO
   try {
     const out1 = path.join(dir, 'run1');
     const out2 = path.join(dir, 'run2');
-    const first = await packageSourceZip({ output: out1, revision });
-    const second = await packageSourceZip({ output: out2, revision });
+    const previousMask = process.umask(0o022);
+    let first;
+    let second;
+    try {
+      first = await packageSourceZip({ output: out1, revision });
+      process.umask(0o077);
+      second = await packageSourceZip({ output: out2, revision });
+    } finally {
+      process.umask(previousMask);
+    }
 
-    assert.equal(first.sha256, second.sha256, 'archive bytes must be deterministic across runs');
+    assert.equal(first.sha256, second.sha256, 'archive bytes must be deterministic across umasks');
     assert.equal(first.fileCount, second.fileCount);
     assert.ok(first.fileCount > 100, `expected >100 files, got ${first.fileCount}`);
 
     // Verify with the system unzip tool that headers, CRCs, and extraction are valid.
     execFileSync('unzip', ['-t', '-q', first.archivePath]);
+    const zipInfo = execFileSync('unzip', ['-Z', first.archivePath, 'SOURCE.json'], {
+      encoding: 'utf8',
+    });
+    assert.match(zipInfo, /^-rw-r--r--/);
     const extracted = path.join(dir, 'extracted');
     execFileSync('unzip', ['-q', first.archivePath, '-d', extracted]);
 
@@ -90,6 +102,63 @@ test('packageSourceZip emits a deterministic, unzippable trimmed archive with SO
     await readFile(path.join(extracted, 'scripts/dev/studio-download.mjs'), 'utf8');
     await readFile(path.join(extracted, 'runtime/SpacePress/Wp/Plugin.php'), 'utf8');
     await assert.rejects(readFile(path.join(extracted, 'CONTRIBUTING.md'), 'utf8'));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('packageSourceZip refuses symlinks in allowlisted paths and normalizes git file modes', async () => {
+  const { chmod, mkdir, symlink } = await import('node:fs/promises');
+  const dir = await mkdtemp(path.join(tmpdir(), 'spacepress-source-zip-git-'));
+  try {
+    const repo = path.join(dir, 'repo');
+    await mkdir(path.join(repo, 'src'), { recursive: true });
+    await writeFile(path.join(repo, 'Cargo.toml'), '[package]\nname = "spacepress"\n');
+    await writeFile(path.join(repo, 'src/host.rs'), 'pub fn host() {}\n');
+    await writeFile(path.join(repo, 'src/run.sh'), '#!/bin/sh\necho ok\n');
+    await chmod(path.join(repo, 'src/run.sh'), 0o755);
+    const git = (args) =>
+      execFileSync('git', ['-C', repo, ...args], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          GIT_AUTHOR_NAME: 'Test',
+          GIT_AUTHOR_EMAIL: 'test@example.com',
+          GIT_COMMITTER_NAME: 'Test',
+          GIT_COMMITTER_EMAIL: 'test@example.com',
+        },
+      });
+    git(['init', '-q']);
+    git(['add', '.']);
+    git(['commit', '-q', '-m', 'base']);
+    const cleanRev = git(['rev-parse', 'HEAD']).trim();
+
+    const cleanOut = path.join(dir, 'out-clean');
+    const clean = await packageSourceZip({
+      output: cleanOut,
+      revision: cleanRev,
+      checkout: repo,
+      version: '0.3.2',
+    });
+    const modes = execFileSync('unzip', ['-Z', clean.archivePath], { encoding: 'utf8' });
+    assert.match(modes, /^-rwxr-xr-x.*src\/run\.sh$/m);
+    assert.match(modes, /^-rw-r--r--.*src\/host\.rs$/m);
+    assert.match(modes, /^-rw-r--r--.*SOURCE\.json$/m);
+
+    await symlink('/etc/hosts', path.join(repo, 'src/link.rs'));
+    git(['add', 'src/link.rs']);
+    git(['commit', '-q', '-m', 'symlink']);
+    const linkRev = git(['rev-parse', 'HEAD']).trim();
+
+    await assert.rejects(
+      packageSourceZip({
+        output: path.join(dir, 'out-link'),
+        revision: linkRev,
+        checkout: repo,
+        version: '0.3.2',
+      }),
+      /Refusing non-regular Git entry in source archive: src\/link\.rs \(120000 blob\)/,
+    );
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

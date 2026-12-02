@@ -59,7 +59,7 @@ Deploy every generated plugin from `sp/dist/wp-content/plugins/` into your WordP
 wp plugin activate action-scheduler secure-custom-fields two-factor mcp-adapter
 wp plugin activate spacepress-runtime spacepress-identity spacepress-app-my-app spacepress-admin
 wp spacepress migrate
-wp spacepress seed --records=/path/to/compiled/seed
+wp spacepress seed --records=/path/to/wp-content/plugins/spacepress-app-my-app/sp/app/seed
 ```
 
 ## Web server & cron tips

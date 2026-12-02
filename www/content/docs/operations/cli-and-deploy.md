@@ -51,14 +51,20 @@ SpacePress runs anywhere WordPress 7.1+ and PHP 8.2+ run:
 
 Declare third-party WordPress plugins in `defineConfig({ plugins: { ... }, sealed: true })`. Exact versions and SHA-256 checksums are locked in `sp/_generated/wp-plugins.lock.json`, and sealed mode refuses activation of undeclared plugins.
 
-A managed host that enforces the allow-list before WordPress loads active plugins can wire `SpacePress\Loader\Loader::sealed()` from a must-use plugin or `sunrise.php`:
+A managed host that enforces the allow-list on single-site WordPress before plugins load can wire `SpacePress\Loader\Loader::sealed()` from a must-use plugin or `sunrise.php` (reading the unfiltered option before calling `keepUnlisted()`, so hidden entries stay stored; multisite hosts must also filter `site_option_active_sitewide_plugins`):
 
 ```php
 $sealed = \SpacePress\Loader\Loader::sealed($root, $build);
 if ($sealed !== null) {
     define('SP_SEALED_ENFORCED', true);
-    add_filter('option_active_plugins', static fn ($active) => \SpacePress\Loader\Loader::allowedPlugins($active, $sealed));
-    add_filter('pre_update_option_active_plugins', static fn ($new, $old) => \SpacePress\Loader\Loader::keepUnlisted($new, $old, $sealed), 10, 2);
+    $filter = static fn ($active) => \SpacePress\Loader\Loader::allowedPlugins((array) $active, $sealed);
+    add_filter('option_active_plugins', $filter, PHP_INT_MAX);
+    add_filter('pre_update_option_active_plugins', static function ($new) use ($filter, $sealed) {
+        remove_filter('option_active_plugins', $filter, PHP_INT_MAX);
+        $stored = (array) get_option('active_plugins', []);
+        add_filter('option_active_plugins', $filter, PHP_INT_MAX);
+        return \SpacePress\Loader\Loader::keepUnlisted((array) $new, $stored, $sealed);
+    }, PHP_INT_MAX);
 }
 ```
 

@@ -2,8 +2,14 @@ import type { RouteCtx, RouteRequest } from "spacepress";
 
 export const access = "anyone";
 
+const FEATURED_EXAMPLES = ["website", "todo", "drive-store", "docs-site", "full-site"];
+
 export async function GET(_req: RouteRequest, { db }: RouteCtx) {
-  const rows = await db.examples.list({ orderBy: { position: "asc", id: "asc" }, limit: 100 });
+  const rows = await db.examples.list({
+    where: { name: { in: FEATURED_EXAMPLES } },
+    orderBy: { position: "asc", id: "asc" },
+    limit: 100,
+  });
   const data = rows.map((row) => ({
     name: row.name,
     title: row.title,

@@ -436,19 +436,18 @@ final class Html {
 			);
 		}
 		if ( 'option' === $tag ) {
-			$has_value    = ! self::nullish( $attributes['value'] ?? null );
-			$option_value = $has_value ? Js::str( $attributes['value'] ) : null;
-			$selected     = $attributes['selected'] ?? null;
+			$raw_value = $attributes['value'] ?? null;
+			$selected  = $attributes['selected'] ?? null;
 			unset( $attributes['selected'] );
 			$open .= self::attributes( $attributes, false, $tag );
 			return new self(
-				static function () use ( $open, $children, $has_value, $option_value, $selected ): string {
+				static function () use ( $open, $children, $raw_value, $selected ): string {
 					$body = '';
 					foreach ( $children as $child ) {
 						$body .= self::child( $child );
 					}
 					if ( null !== self::$select_value ) {
-						$value       = $has_value ? $option_value : self::unescape( $body );
+						$value       = ! self::nullish( $raw_value ) ? Js::str( $raw_value ) : self::option_text( $children );
 						$is_selected = self::select_matches( self::$select_value, $value );
 					} else {
 						$is_selected = Js::truthy( $selected );
@@ -529,6 +528,28 @@ final class Html {
 				}
 			}
 			$out .= $custom ? self::custom_attribute( $name, $value ) : self::attribute( $name, $value, $tag );
+		}
+		return $out;
+	}
+
+	/** React's `flattenOptionChildren`: text from primitive and literal-text children only. */
+	private static function option_text( array $children ): string {
+		$out = '';
+		foreach ( $children as $child ) {
+			if ( null === $child || JsUndefined::Value === $child || is_bool( $child ) ) {
+				continue;
+			}
+			if ( is_string( $child ) ) {
+				$out .= $child;
+			} elseif ( is_int( $child ) || is_float( $child ) || $child instanceof JsBigInt ) {
+				$out .= Js::str( $child );
+			} elseif ( $child instanceof JsArray ) {
+				$out .= self::option_text( $child->a );
+			} elseif ( $child instanceof self && is_string( $child->body ) && ! str_contains( $child->body, '<' ) ) {
+				$out .= self::unescape( $child->body );
+			} else {
+				$out .= '[object Object]';
+			}
 		}
 		return $out;
 	}

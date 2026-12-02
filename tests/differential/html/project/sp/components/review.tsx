@@ -39,6 +39,10 @@ export function Inputs({ v, c }: { v?: string; c?: boolean }) {
   );
 }
 
+function OptionLabel() {
+  return "Plain";
+}
+
 // `<select>` marks matching `<option>` descendants from `value` (winning over `defaultValue`),
 // across `<optgroup>`, text-content fallback, and `multiple` array values.
 export function Selects({ v, d, label, tags }: { v?: string; d: string; label: string; tags: string[] }) {
@@ -69,6 +73,10 @@ export function Selects({ v, d, label, tags }: { v?: string; d: string; label: s
       <select name="text" defaultValue={label}>
         <option>Plain</option>
         <option>B &amp; C</option>
+      </select>
+      <select name="component-child" defaultValue={label}>
+        <option>Other</option>
+        <option><OptionLabel /></option>
       </select>
       <select name="multi" multiple defaultValue={tags}>
         <option value="x">X</option>

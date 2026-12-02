@@ -15,7 +15,7 @@ export default function Page() {
         <input name="seats" defaultValue={state.values.seats ?? "1"} />
         <input name="weekly" type="checkbox" />
         <input name="note" />
-        <select name="plan" defaultValue="free">
+        <select name="plan" multiple={false} defaultValue="free">
           <option value="free">Free</option>
           <option value="pro">Pro</option>
         </select>

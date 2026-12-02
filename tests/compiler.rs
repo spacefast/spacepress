@@ -3054,6 +3054,20 @@ fn html_runtime_select_value_and_default_value() {
             Html::element("option", ["value" => "b"], "B"),
             Html::element("option", ["value" => 2], "2")
         )->html(), "\n";
+        echo Html::element("select", ["multiple" => true, "value" => ["a", "c"]],
+            Html::element("option", ["value" => "a"], "A"),
+            Html::element("option", ["value" => "b"], "B"),
+            Html::element("option", ["value" => "c"], "C")
+        )->html(), "\n";
+
+        // Component child in <option> is not flattened as plain text; closure value on uncontrolled <option> does not throw
+        echo Html::element("select", ["defaultValue" => "Blue"],
+            Html::element("option", [], Html::raw("Red")),
+            Html::element("option", [], Html::component(static fn () => "Blue", null))
+        )->html(), "\n";
+        echo Html::element("select", [],
+            Html::element("option", ["value" => static fn () => 1], "A")
+        )->html(), "\n";
 
         // Nested select without value does not inherit outer select value; exception restores state
         echo Html::element("select", ["value" => "a"],
@@ -3076,6 +3090,9 @@ fn html_runtime_select_value_and_default_value() {
          <select name=\"s\"><option value=\"a\" selected=\"\">A</option><option value=\"b\">B</option></select>\n\
          <select><optgroup label=\"G\"><option>A</option><option selected=\"\">B &amp; C</option></optgroup></select>\n\
          <select multiple=\"\"><option value=\"a\" selected=\"\">A</option><option value=\"b\">B</option><option value=\"2\" selected=\"\">2</option></select>\n\
+         <select multiple=\"\"><option value=\"a\" selected=\"\">A</option><option value=\"b\">B</option><option value=\"c\" selected=\"\">C</option></select>\n\
+         <select><option>Red</option><option>Blue</option></select>\n\
+         <select><option>A</option></select>\n\
          <select><option value=\"a\" selected=\"\">A</option><select><option value=\"a\">InnerA</option><option value=\"b\" selected=\"\">InnerB</option></select></select>\n\
          <option value=\"a\">After</option>\n"
     );

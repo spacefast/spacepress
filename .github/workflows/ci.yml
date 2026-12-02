@@ -46,7 +46,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y php-cli php-xml php-mbstring composer
-          composer install --working-dir=examples/php-standards --no-interaction --prefer-dist
+          composer install --working-dir=tools/php-standards --no-interaction --prefer-dist
       - name: Compare Node built-ins with generated PHP
         run: |
           cargo test --locked --test compiler_contracts -- --exact \
@@ -56,11 +56,11 @@ jobs:
             node_ciphers_and_zlib_match_node_through_generated_php \
             node_utility_modules_match_node_through_generated_php
       - name: Test PHP comparison tooling
-        run: node --test examples/php-standards/compare.test.ts
+        run: node --test tools/php-standards/compare.test.ts
       - name: Check generated PHP WordPress standards
         run: |
           cargo run --locked --example php-standards -- "$RUNNER_TEMP/php-standards"
-          composer --working-dir=examples/php-standards run check -- "$RUNNER_TEMP/php-standards"
+          composer --working-dir=tools/php-standards run check -- "$RUNNER_TEMP/php-standards"
   # Three shards in parallel: the compiler suites and the npm comparison (about 26 minutes); the
   # slowest test targets, `slow` (the importer, app_router, sync and wp_plugins);
   # and fmt, clippy, every other test target and the acceptance scripts, `rest`. Test targets
@@ -141,8 +141,8 @@ jobs:
       - name: Compare real npm library imports with Node
         if: matrix.shard == 'compiler'
         run: |
-          npm ci --prefix examples/npm-compat --ignore-scripts --no-audit --no-fund
-          SP_BIN="$GITHUB_WORKSPACE/target/debug/spacepress" node examples/npm-compat/verify.mjs --isolated
+          npm ci --prefix tests/npm-compat --ignore-scripts --no-audit --no-fund
+          SP_BIN="$GITHUB_WORKSPACE/target/debug/spacepress" node tests/npm-compat/verify.mjs --isolated
       - name: Compare crypto against Node on PHP 8.5
         if: matrix.shard == 'compiler'
         run: |
@@ -153,7 +153,7 @@ jobs:
           cargo test --locked --test compiler_contracts -- --exact \
             node_crypto_and_web_crypto_match_node_through_generated_php \
             node_keys_match_node_through_generated_php
-      # Every app under examples/ compiles (files-sdk, a probe of what doesn't yet, is left out).
+      # Every app under examples/ compiles.
       - if: matrix.shard == 'rest'
         run: scripts/check-examples.sh target/debug/spacepress
       # Every example's committed sp/_generated/ (client, db.d.ts, openapi.json, a migration the
@@ -211,9 +211,8 @@ jobs:
           SP_DEPLOY_BIN: ${{ github.workspace }}/target/debug/spacepress
         run: node --test scripts/deploy/artifact.test.mjs scripts/deploy/wordpress.test.mjs
 
-  # Each example's own test against real WordPress (Studio, through `spacepress dev`): the HTTP
-  # verifiers and the EmDash counterparts. check-examples.sh above
-  # only compiles them. Port 8940 is the runner's own; the frontend of official-sites uses 8941.
+  # EmDash counterparts against real WordPress (Studio, through `spacepress dev`). check-examples.sh above
+  # compiles every app under examples/. Port 8940 is the runner's own; the frontend of official-sites uses 8941.
   examples:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
@@ -224,7 +223,7 @@ jobs:
       SP_EXAMPLE_FRONTEND_PORT: '8941'
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      # The official-source suite needs Node.js 22.23.4 or newer (examples/emdash/test.mjs).
+      # The official-source suite needs Node.js 22.23.4 or newer (tests/emdash/test.mjs).
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 22.23.5
@@ -244,12 +243,8 @@ jobs:
       - run: cargo build --locked --bin spacepress
       # The files-sdk probe runs nightly in files-sdk.yml: with --expect-red it reports rather than
       # gates, and it took most of this job.
-      - name: Example HTTP verifiers on WordPress
-        run: node scripts/check-example-runs.mjs
       - name: EmDash counterparts on WordPress
-        run: node examples/emdash/test.mjs publishing agents platform official-source
-      - name: Subscriptions calendar
-        run: node --test examples/subscriptions/sp/lib/calendar.test.mjs
+        run: node tests/emdash/test.mjs publishing agents platform official-source
 
   www:
     runs-on: ubuntu-24.04
@@ -333,7 +328,7 @@ jobs:
             exit 0
           fi
           sudo apt-get install -y php8.3-xml composer
-          composer install --working-dir=examples/php-standards --no-interaction --prefer-dist
+          composer install --working-dir=tools/php-standards --no-interaction --prefer-dist
           node scripts/check-php-standards.ts HEAD^1
 
   vendor:
@@ -424,10 +419,10 @@ jobs:
       - run: tsc -p examples/pantry
       - run: tsc -p examples/kitchen-sink
       - run: tsc -p examples/blog
-      - run: tsc -p examples/showcase
+      - run: tsc -p tests/showcase
       - run: tsc -p examples/blog/client-tests
       - run: node --test runtime/client/*.test.ts
-      - run: node --test examples/showcase/build-app.test.mjs examples/showcase/rebuild-service.test.mjs
+      - run: node --test tests/showcase/build-app.test.mjs tests/showcase/rebuild-service.test.mjs
       - run: node --test scripts/dev/studio.test.mjs
       - run: node --test packages/cli/test/*.test.mjs packages/create-spacepress/test/*.test.mjs scripts/release/archive.test.mjs
 

@@ -23,7 +23,7 @@ projects=()
 while IFS= read -r config; do
 	dir=$(dirname "$config")
 	[[ -n $(git ls-files -- "$dir/sp/_generated") ]] && projects+=("$dir")
-done < <(git ls-files -- 'examples/**/spacepress.config.ts' 'examples/*/spacepress.config.ts' | sort -u)
+done < <(git ls-files -- 'examples/**/spacepress.config.ts' 'examples/*/spacepress.config.ts' 'tests/showcase/spacepress.config.ts' 'tests/site/spacepress.config.ts' | sort -u)
 ((${#projects[@]})) || { echo "no example commits sp/_generated/" >&2; exit 2; }
 
 failed=()

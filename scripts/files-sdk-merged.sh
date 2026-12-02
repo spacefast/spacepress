@@ -2,7 +2,7 @@
 # Measure the merged state of every files-sdk branch. Merges each pushed
 # origin/ branch whose name matches the pattern (with or without a PR) into a
 # local scratch worktree off origin/main, never pushed, builds the compiler,
-# and prints the examples/files-sdk diagnostic and host-API tables, the merged
+# and prints the tests/files-sdk diagnostic and host-API tables, the merged
 # branches, and each conflicting branch with the files it conflicts in.
 #
 #   scripts/files-sdk-merged.sh [scratch-dir]
@@ -99,12 +99,12 @@ done
 
 cargo build --release --quiet --manifest-path "$scratch/Cargo.toml" --target-dir "$scratch/target"
 # The harness files come from this checkout so every run measures the same probe.
-harness="$scratch/examples/files-sdk"
+harness="$scratch/tests/files-sdk"
 mkdir -p "$harness"
-rsync -a --delete --exclude node_modules --exclude .work "$repo/examples/files-sdk/" "$harness/"
+rsync -a --delete --exclude node_modules --exclude .work "$repo/tests/files-sdk/" "$harness/"
 [ -d "$harness/node_modules" ] || (cd "$harness" && npm ci --ignore-scripts --no-audit --no-fund --silent)
 mkdir -p "$harness/.work"
-for archive in "$repo"/examples/files-sdk/.work/files-sdk-*.tar.gz; do
+for archive in "$repo"/tests/files-sdk/.work/files-sdk-*.tar.gz; do
   if [ -f "$archive" ] && [ ! -f "$harness/.work/${archive##*/}" ]; then cp "$archive" "$harness/.work/"; fi
 done
 

@@ -33,8 +33,8 @@ for (const file of files) {
 }
 
 if (changedLines.size > 0) {
-    const result = spawnSync(process.env.SP_PHPCS ?? 'examples/php-standards/vendor/bin/phpcs', [
-        '--standard=examples/php-standards/runtime.xml',
+    const result = spawnSync(process.env.SP_PHPCS ?? 'tools/php-standards/vendor/bin/phpcs', [
+        '--standard=tools/php-standards/runtime.xml',
         '--report=json',
         ...changedLines.keys(),
     ], { cwd: root, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });

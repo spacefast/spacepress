@@ -1,4 +1,4 @@
-// The WordPress half of the system suite. tests/system/run.sh builds examples/site with
+// The WordPress half of the system suite. tests/system/run.sh builds tests/site with
 // `spacepress build` and boots a fresh WordPress with users and nothing else; this file installs
 // the artifact the way a site owner would (copy wp-content/plugins in, activate with WP-CLI), checks
 // the install, runs the shared journey through the generated client against core /wp/v2 (the
@@ -10,7 +10,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cpSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { createClient, type Client } from "../../examples/site/sp/_generated/client/index.ts";
+import { createClient, type Client } from "../../tests/site/sp/_generated/client/index.ts";
 import { siteJourney, type EditorPost, type Role } from "./journey.ts";
 import { clientOf, copySite, doctor, failing, receiver, repo, sync, upgrade, work, first } from "./project.ts";
 
@@ -28,7 +28,7 @@ const harness = join(repo, "tests/wp/harness.sh");
 const project = join(work, "wp-site");
 const artifact = join(work, "wp-artifact");
 const migrationIds = (dir: string) => readdirSync(join(dir, "sp/_generated/migrations")).sort();
-const initialMigrations = migrationIds(join(repo, "examples/site"));
+const initialMigrations = migrationIds(join(repo, "tests/site"));
 
 /** The order a site owner activates in: each plugin after every plugin its header requires. */
 // SpacePress Admin ships with every build and registers only once the app has (plugins_loaded order): last.

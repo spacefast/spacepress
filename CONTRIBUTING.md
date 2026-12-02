@@ -32,14 +32,14 @@ three generated example outputs runs separately.
 Run the changed-line check locally against your branch's base commit:
 
 ```sh
-composer install --working-dir=examples/php-standards
+composer install --working-dir=tools/php-standards
 node scripts/check-php-standards.ts "$(git merge-base origin/main HEAD)"
 ```
 
 To format a runtime file before committing:
 
 ```sh
-examples/php-standards/vendor/bin/phpcbf --standard=examples/php-standards/runtime.xml runtime/SpacePress/Fetch.php
+tools/php-standards/vendor/bin/phpcbf --standard=tools/php-standards/runtime.xml runtime/SpacePress/Fetch.php
 ```
 
 ## How it works
@@ -147,7 +147,7 @@ SP_DEPLOY_BIN="$PWD/target/debug/spacepress" node --test scripts/deploy/artifact
 tests/php/run.sh                 # runtime: JS parity (checked against node) + the suites on an in-process WordPress
 tsc -p types/spacepress/tests          # the "spacepress" types catch real mistakes
 tests/wp/run.sh                  # the runtime on real WordPress (Docker)
-tests/system/run.sh              # examples/site end to end on WordPress
+tests/system/run.sh              # tests/site end to end on WordPress
 (cd www && npm run wasm && npm run showcase && bun run build && ../target/release/spacepress check .) # the website & browser compiler
 ```
 
@@ -284,7 +284,8 @@ The [installation guide](docs/installation.md#maintainer-release-steps) has the 
 | `runtime/wp-plugin/` | the `spacepress-runtime` and `spacepress-app` plugin templates |
 | `runtime/client/` | the handwritten half of the typed client |
 | `types/spacepress/` | TypeScript declarations for `"spacepress"` |
-| `examples/` | pantry, blog, site, wp-plugins, reusable field recipes |
+| `examples/` | todo, drive-store, docs-site, full-site, tauri-notes-with-signin, astro-garden, garden, kitchen-sink, blog, pantry, docs |
+| `tools/` | `php-standards` WordPress Coding Standards check harness |
 | `tests/` | Rust, PHP, WordPress and system suites, fixtures |
 | `packages/` | the npm packages (see [Releases](#releases)) |
 | `www/` | the SpacePress website and documentation (`www/content/docs/`), itself a SpacePress app |

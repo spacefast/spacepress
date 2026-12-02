@@ -1,4 +1,4 @@
-// The site project as a user handles it: a working copy of examples/site, the `spacepress` binary that
+// The site project as a user handles it: a working copy of tests/site, the `spacepress` binary that
 // tests/system/run.sh built, the additive upgrade a later release of the app makes, and `spacepress doctor`.
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
@@ -14,10 +14,10 @@ export const repo = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 export const work = join(repo, "tests/system/.work");
 const spBin = join(process.env.CARGO_TARGET_DIR ?? join(repo, "target"), "debug/spacepress");
 
-/** A fresh copy of examples/site (config, committed migrations and client; no build output). */
+/** A fresh copy of tests/site (config, committed migrations and client; no build output). */
 export function copySite(dest: string): string {
   rmSync(dest, { recursive: true, force: true });
-  cpSync(join(repo, "examples/site"), dest, { recursive: true, filter: (src) => !src.includes("/.sp") });
+  cpSync(join(repo, "tests/site"), dest, { recursive: true, filter: (src) => !src.includes("/.sp") });
   return dest;
 }
 

@@ -1,5 +1,5 @@
 import { f, type ColumnBuilder, type FieldUi } from "spacepress";
-import { seoFields } from "../../../examples/recipes/sp/seo";
+import { seoFields } from "../../../tests/recipes/sp/seo";
 
 const presentation = { label: "Display name", help: "Shown to visitors", placeholder: "Jane", width: 50 } satisfies FieldUi;
 const title = f.text().ui(presentation);

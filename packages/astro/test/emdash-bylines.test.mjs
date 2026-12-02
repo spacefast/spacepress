@@ -9,7 +9,7 @@ import { parseHTML } from "linkedom";
 import { entryBylines } from "../src/emdash/bylines.js";
 
 const repo = resolve(import.meta.dirname, "../../..");
-const official = join(repo, "examples/emdash/official-sites");
+const official = join(repo, "tests/emdash/official-sites");
 
 test("older credit terms and native author profiles keep their public fields", () => {
   const authorId = { id: 3, name: "Pen Name", email: "private@example.test", userId: 4 };
@@ -82,9 +82,9 @@ test("published WordPress credits render through the pinned Astro byline compone
   assert.ok(!bySlug.has("secret-draft"));
   assert.equal((await getEmDashEntry("posts", "secret-draft")).entry, null);
 
-  cpSync(join(repo, "examples/emdash/starter/theme"), join(site.dir, "content/themes/spacepress-publication"), { recursive: true });
+  cpSync(join(repo, "tests/emdash/starter/theme"), join(site.dir, "content/themes/spacepress-publication"), { recursive: true });
   const wp = (...args) => execFileSync("php", [site.wpCli.phar, `--path=${site.wpCli.path}`, `--url=${site.url}`, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
-  wp("eval-file", join(repo, "examples/emdash/starter/configure.php"), "blog", site.wpCli.path);
+  wp("eval-file", join(repo, "tests/emdash/starter/configure.php"), "blog", site.wpCli.path);
   const sample = (await getEmDashEntry("posts", "the-pleasure-of-a-small-beginning")).entry;
   assert.deepEqual(sample.data.bylines.map((c) => [c.byline.displayName, c.roleLabel]), [
     ["Field Notes Desk", null], ["Guest Contributor", "Guest essay"],

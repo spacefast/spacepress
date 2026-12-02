@@ -82,6 +82,10 @@ oxc-browserslist = { path = "crates/oxc-browserslist" }
 name = "spacepress"
 required-features = ["cli"]
 
+[[example]]
+name = "php-standards"
+path = "tools/php-standards/main.rs"
+
 # Tests and dev builds keep line tables only (file and line in panics and backtraces, no variable
 # info for a debugger). Each test target links the whole crate, and with full debuginfo the `rest`
 # CI shard's target/ reached 7.4 GB, filling the runner's disk before its last steps. For a debugger

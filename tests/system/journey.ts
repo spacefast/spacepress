@@ -1,4 +1,4 @@
-// The system journey: one publication site (examples/site) from first post to plugin upgrade, driven
+// The system journey: one publication site (tests/site) from first post to plugin upgrade, driven
 // only through the generated typed client. tests/system/wp.test.ts runs it on a WordPress built from
 // the installed wp-content artifact.
 //
@@ -22,7 +22,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { SpacePressError, type Client, type PostInsert } from "../../examples/site/sp/_generated/client/index.ts";
+import { SpacePressError, type Client, type PostInsert } from "../../tests/site/sp/_generated/client/index.ts";
 import { pngCentre, splitPng, type Delivery } from "./project.ts";
 
 export type Role = "anonymous" | "subscriber" | "author" | "editor" | "admin";

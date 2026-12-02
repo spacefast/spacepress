@@ -161,7 +161,7 @@ fn json_check_groups_independent_module_errors_and_reports_utf16_columns() {
 fn successful_json_check_and_the_reusable_recipe_write_nothing() {
     let tmp = tempfile::tempdir().unwrap();
     for file in ["spacepress.config.ts", "sp/seo.ts"] {
-        copy_app(root().join("examples/recipes").join(file), tmp.path().join(file)).unwrap();
+        copy_app(root().join("tests/recipes").join(file), tmp.path().join(file)).unwrap();
     }
     let (out, report) = checked(tmp.path());
     assert!(out.status.success(), "{report}");

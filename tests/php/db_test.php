@@ -669,6 +669,11 @@ file_put_contents($wp->plugin()->dir . '/zero/app/migrations/0004_adopt.sql', "-
 eq('the step the compiler writes adopts the table', $wp->wpCli(['migrate'])[1]['data']['applied'] ?? null, ['0004_adopt']);
 unlink($wp->plugin()->dir . '/zero/app/migrations/0004_adopt.sql');
 $wp->exec('DELETE FROM {prefix}zero__migrations WHERE `app` = ? AND `id` LIKE ?', ['dbtest', '0004%']);
+// A checkout that rewrote line endings to CRLF still adopts.
+file_put_contents($wp->plugin()->dir . '/zero/app/migrations/0004_adopt.sql', "-- zero-adopt $record\r\nSELECT `id` FROM `adopt_probe` LIMIT 0;\r\n--> statement-breakpoint\r\nSELECT 1;\r\n");
+eq('the step the compiler writes adopts the table from a CRLF file', $wp->wpCli(['migrate'])[1]['data']['applied'] ?? null, ['0004_adopt']);
+unlink($wp->plugin()->dir . '/zero/app/migrations/0004_adopt.sql');
+$wp->exec('DELETE FROM {prefix}zero__migrations WHERE `app` = ? AND `id` LIKE ?', ['dbtest', '0004%']);
 $wp->exec('DROP TABLE `adopt_probe`');
 
 // ================================================================ CLI

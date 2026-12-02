@@ -9,7 +9,20 @@ export const metadata = {
   description: "Notes.",
   openGraph: { type: "article" },
   twitter: { card: "summary_large_image" },
-  links: [{ rel: "describedby", href: "/llms.txt", type: "text/plain" }],
+  links: [
+    { rel: "describedby", href: "/llms.txt", type: "text/plain" },
+    { rel: "alternate", href: "/es/", hreflang: "es-ES" },
+    { rel: "preload", href: "/fonts/brand.woff2", as: "font", type: "font/woff2", crossorigin: "" },
+    { rel: "icon", href: "/favicon.png", type: "image/png", sizes: "32x32" },
+    { rel: "alternate", href: "/feed.xml", type: "application/rss+xml", title: "Field Notes" },
+  ],
+  // A site-wide JSON-LD graph; the page adds its own document.
+  jsonLd: { "@context": "https://schema.org", "@graph": [{ "@type": "WebSite", name: "Field Notes", url: "/" }] },
+  // Runs in <head> before the page paints: a hint from localStorage on <html>.
+  scripts: [
+    { inline: 'document.documentElement.dataset.hint = localStorage.getItem("hint") || "none";' },
+    { src: "/consent.js", strategy: "defer" },
+  ],
 };
 
 export default function Root({ children }: LayoutProps) {

@@ -685,7 +685,7 @@ fn rejects_jsx_outside_the_subset_with_a_location_and_fix() {
     // The fix a `<script>` gets is the one that loads a script, not the one for a title.
     rejects(
         "reject-jsx-script-case",
-        "load a script module with `scripts` in `export const metadata`",
+        "load a script with `scripts` in `export const metadata`",
         "sp/components/Search.tsx:2:15",
     );
     rejects(

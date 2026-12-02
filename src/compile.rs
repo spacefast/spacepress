@@ -7824,7 +7824,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             // The fix differs by tag, and `metadata` is where each of them goes.
             let help = match folded_tag.as_str() {
                 "script" => {
-                    "load a script module with `scripts` in `export const metadata`: `scripts: [\"/app.js\"]` is public/app.js, and an https:// URL also works"
+                    "load a script with `scripts` in `export const metadata`: `scripts: [\"/app.js\"]` is the module public/app.js (an https:// URL also works), `{ inline: \"...\" }` runs in <head> before the page paints, `{ src, strategy: \"defer\" }` is a classic script; JSON-LD goes in `jsonLd`"
                 }
                 "style" => "put the rules in a .css file and import it: `import \"./site.css\"`",
                 "link" => {

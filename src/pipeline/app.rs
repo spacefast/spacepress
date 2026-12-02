@@ -1369,12 +1369,17 @@ fn prebuilt(
 /// A literal `metadata` object, checked: strings for `title`, `description`, `canonical`, and a
 /// layout's `title: { default, template }`; `robots: { index, follow }` booleans;
 /// `openGraph: { title, description, image, type }` and `twitter: { card }` strings; `links`, a
-/// list of `{ rel, href, type? }` for the head; and `scripts`, script modules the page loads.
-const HELP: &str = "metadata takes title, description, canonical, robots: { index, follow }, openGraph, twitter: { card }, links and scripts";
+/// list of `{ rel, href, type?, hreflang?, title?, sizes?, as?, crossorigin? }` for the head;
+/// `jsonLd`, JSON-LD documents; and `scripts`, script modules or classic scripts the page loads.
+const HELP: &str = "metadata takes title, description, canonical, robots: { index, follow }, openGraph, twitter: { card }, links, jsonLd and scripts";
 const OPEN_GRAPH: &[&str] = &["title", "description", "image", "type"];
 const OPEN_GRAPH_SHAPE: &str = "{ title?, description?, image?, type? }, each a string";
-const LINK_SHAPE: &str = "a list of { rel: string, href: string, type?: string }";
-const SCRIPTS_SHAPE: &str = "a list of script module URLs: imported self-contained `.js?url` / `.mjs?url` assets, paths on this site (`/playground.js`, a file in public/) or https:// URLs";
+const LINK_KEYS: &[&str] = &["rel", "href", "type", "hreflang", "title", "sizes", "as", "crossorigin"];
+const LINK_SHAPE: &str =
+    "a list of { rel: string, href: string, type?, hreflang?, title?, sizes?, as?, crossorigin? }, each a string";
+const SCRIPTS_SHAPE: &str = "a list of script module URLs (imported self-contained `.js?url` / `.mjs?url` assets, paths on this site such as `/playground.js` for a file in public/, or https:// URLs), or classic scripts: `{ inline: string }` (runs in <head> before the page paints; no `</script` or `<!--` in it) or `{ src: string, strategy?: \"blocking\" | \"defer\" | \"async\" }`";
+const JSON_LD_SHAPE: &str = "a JSON-LD object (`{ \"@context\": \"https://schema.org\", \"@graph\": [...] }`), or a list of them, holding only strings, numbers, booleans, null, arrays and objects";
+const STRATEGIES: &[&str] = &["blocking", "defer", "async"];
 
 /** A script a page loads: a path on this site, or an https:// URL. */
 fn script_src(src: &str) -> bool {
@@ -1383,6 +1388,59 @@ fn script_src(src: &str) -> bool {
 
 fn asset_ref(file: &str) -> serde_json::Value {
     serde_json::json!({ "$spAsset": file })
+}
+
+/// A JSON-LD document as its JSON text: plain data only, so the head prints what the source wrote.
+fn json_ld(v: &Value) -> Option<serde_json::Value> {
+    fn plain(v: &Value) -> bool {
+        match v {
+            Value::Null | Value::Bool(_) | Value::Num(_) | Value::Str(_) => true,
+            Value::Array(items) => items.borrow().iter().all(plain),
+            Value::Object(o) => o.borrow().values().all(|x| matches!(x, Value::Undef) || plain(x)),
+            _ => false,
+        }
+    }
+    if plain(v) {
+        eval::to_json(v).map(|json| serde_json::Value::String(json.to_string()))
+    } else {
+        None
+    }
+}
+
+/// A classic script entry: `{ inline }`, or `{ src, strategy? }` with the default strategy
+/// `"blocking"`, which runs in <head> before the page paints. An inline script always blocks.
+fn classic_script(o: &crate::value::Obj) -> Option<serde_json::Value> {
+    let o = o.borrow();
+    let mut out = serde_json::Map::new();
+    for (k, v) in o.iter() {
+        match (k.as_str(), v) {
+            (_, Value::Undef) => {}
+            // Text a `<script>` element can hold: HTML ends it at `</script` and changes how it
+            // parses after `<!--`.
+            ("inline", Value::Str(text))
+                if !text.to_ascii_lowercase().contains("</script") && !text.contains("<!--") =>
+            {
+                out.insert("inline".into(), serde_json::Value::String(text.to_string()));
+            }
+            ("src", Value::Str(src)) if script_src(src) => {
+                out.insert("src".into(), serde_json::Value::String(src.to_string()));
+            }
+            ("src", Value::Asset(file)) if crate::assets::is_javascript(file) => {
+                out.insert("src".into(), asset_ref(file));
+            }
+            ("strategy", Value::Str(s)) if STRATEGIES.contains(&&**s) => {
+                out.insert("strategy".into(), serde_json::Value::String(s.to_string()));
+            }
+            _ => return None,
+        }
+    }
+    let inline = out.contains_key("inline");
+    if inline == out.contains_key("src") || (inline && out.get("strategy").is_some_and(|s| s != "blocking")) {
+        return None;
+    }
+    out.entry("strategy")
+        .or_insert_with(|| serde_json::Value::String("blocking".into()));
+    Some(serde_json::Value::Object(out))
 }
 
 fn metadata_literal(v: &Value, span: Span) -> Result<serde_json::Value, Diag> {
@@ -1444,10 +1502,22 @@ fn metadata_literal(v: &Value, span: Span) -> Result<serde_json::Value, Diag> {
                     .borrow()
                     .iter()
                     .map(|item| match item {
-                        Value::Object(l) => {
-                            strings(l, &["rel", "href", "type"], &["rel", "href"], &["href"], LINK_SHAPE)
-                        }
+                        Value::Object(l) => strings(l, LINK_KEYS, &["rel", "href"], &["href"], LINK_SHAPE),
                         _ => Err(bad(LINK_SHAPE)),
+                    })
+                    .collect::<Result<_, _>>()?,
+            ),
+            // Stored as JSON text, so the head prints exactly the document written (`{}` stays `{}`).
+            ("jsonLd", Value::Object(_)) => {
+                serde_json::Value::Array(vec![json_ld(v).ok_or_else(|| bad(JSON_LD_SHAPE))?])
+            }
+            ("jsonLd", Value::Array(items)) => serde_json::Value::Array(
+                items
+                    .borrow()
+                    .iter()
+                    .map(|item| match item {
+                        Value::Object(_) => json_ld(item).ok_or_else(|| bad(JSON_LD_SHAPE)),
+                        _ => Err(bad(JSON_LD_SHAPE)),
                     })
                     .collect::<Result<_, _>>()?,
             ),
@@ -1458,10 +1528,12 @@ fn metadata_literal(v: &Value, span: Span) -> Result<serde_json::Value, Diag> {
                     .map(|item| match item {
                         Value::Str(src) if script_src(src) => Ok(serde_json::Value::String(src.to_string())),
                         Value::Asset(file) if crate::assets::is_javascript(file) => Ok(asset_ref(file)),
+                        Value::Object(o) => classic_script(o).ok_or_else(|| bad(SCRIPTS_SHAPE)),
                         _ => Err(bad(SCRIPTS_SHAPE)),
                     })
                     .collect::<Result<_, _>>()?,
             ),
+            ("jsonLd", _) => return Err(bad(JSON_LD_SHAPE)),
             ("scripts", _) => return Err(bad(SCRIPTS_SHAPE)),
             ("openGraph", _) => return Err(bad(OPEN_GRAPH_SHAPE)),
             ("twitter", _) => return Err(bad("{ card: string }")),

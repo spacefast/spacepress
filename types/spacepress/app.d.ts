@@ -79,11 +79,45 @@ export interface Metadata {
   openGraph?: { title?: string; description?: string; image?: string; type?: string };
   /** `<meta name="twitter:card">`: `"summary"` or `"summary_large_image"`. */
   twitter?: { card: string };
-  /** More `<link>`s for the head (`rel="alternate"`, `rel="describedby"`, …). Each layout's and the page's all appear. */
-  links?: { rel: string; href: string; type?: string }[];
-  /** Script modules the page loads: paths on this site (a file in `public/`) or https:// URLs. Each layout's and the page's all load, once each. */
-  scripts?: string[];
+  /**
+   * More `<link>`s for the head (`rel="alternate"` with `hreflang`, `rel="preload"` with `as` and
+   * `crossorigin`, icons with `sizes`, …). Each layout's and the page's all appear, each once.
+   */
+  links?: MetadataLink[];
+  /**
+   * JSON-LD for the head, each document in its own `<script type="application/ld+json">`:
+   * `{ "@context": "https://schema.org", "@graph": [...] }`. Each layout's and the page's all appear.
+   */
+  jsonLd?: JsonLd | JsonLd[];
+  /**
+   * Scripts the page loads, each once, layouts' first. A string is a script module: a path on this
+   * site (a file in `public/`), an https:// URL or an imported `.js?url` asset. An object is a
+   * classic script: `{ inline }` runs in `<head>` before the page paints (a theme or signed-in
+   * hint), and `{ src, strategy }` loads one, blocking in `<head>` by default, or `"defer"`/`"async"`.
+   */
+  scripts?: (string | MetadataScript)[];
 }
+
+/** One `<link>` in the head. */
+export interface MetadataLink {
+  rel: string;
+  href: string;
+  type?: string;
+  hreflang?: string;
+  title?: string;
+  sizes?: string;
+  as?: string;
+  crossorigin?: "" | "anonymous" | "use-credentials";
+}
+
+/** A classic (non-module) script in `metadata.scripts`. */
+export type MetadataScript =
+  | { inline: string; src?: never; strategy?: "blocking" }
+  | { src: string; inline?: never; strategy?: "blocking" | "defer" | "async" };
+
+/** A JSON-LD document: plain JSON data. */
+export type JsonLd = { [key: string]: JsonLdValue };
+type JsonLdValue = string | number | boolean | null | JsonLdValue[] | { [key: string]: JsonLdValue };
 
 type AccessRule = "anyone" | "authenticated" | "guest" | "subscriber" | "author" | "editor" | "admin" | boolean | ((ctx: AccessCtx) => boolean);
 

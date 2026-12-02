@@ -10,7 +10,15 @@ export const metadata = ({ params }: PageProps<"notes/[slug]">) => ({
     { rel: "alternate", href: `/notes/${params.slug}.md`, type: "text/markdown" },
     { type: "text/plain", href: "/llms.txt", rel: "describedby" },
   ],
-  scripts: ["/note.js", "https://cdn.example/a.js"],
+  // A module, a URL, the layout's inline hint again (it loads once) and a blocking classic script.
+  scripts: [
+    "/note.js",
+    "https://cdn.example/a.js",
+    { inline: 'document.documentElement.dataset.hint = localStorage.getItem("hint") || "none";' },
+    { src: "https://cdn.example/blocking.js" },
+  ],
+  // A value that tries to close the script and open a comment stays inside the JSON.
+  jsonLd: [{ "@context": "https://schema.org", "@type": "Article", headline: `</script><!-- ${params.slug} & more` }],
 });
 
 export default async function Note({ params }: PageProps<"notes/[slug]">) {

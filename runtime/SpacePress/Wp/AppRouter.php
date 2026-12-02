@@ -6,7 +6,9 @@ namespace SpacePress\Wp;
 
 use SpacePress\Html;
 use SpacePress\Js;
+use SpacePress\JsArray;
 use SpacePress\JsObject;
+use SpacePress\JsUndefined;
 use SpacePress\Render\Halt;
 use SpacePress\Render\Navigation;
 use SpacePress\Render\Reads;
@@ -1363,7 +1365,7 @@ final class AppRouter {
 			$meta = $file['metadata'] ?? null;
 			if ( is_array( $meta ) && isset( $meta['fn'] ) ) {
 				$fn   = '\\SpacePressApp\\' . $meta['fn'];
-				$meta = Seam::toPhp( $fn( $props ) );
+				$meta = self::metadata_value( $fn( $props ) );
 			}
 			$metadata[] = is_array( $meta ) ? self::resolve_metadata_assets( $meta ) : array();
 		}
@@ -1388,6 +1390,33 @@ final class AppRouter {
 		return array( self::head( $metadata ), $body );
 	}
 
+	/**
+	 * What a `metadata` function returned, as a literal `metadata` compiles: `jsonLd` as a list of
+	 * JSON texts, so an empty object stays `{}` and the head prints the document as written.
+	 *
+	 * @return mixed
+	 */
+	private static function metadata_value( mixed $value ): mixed {
+		$documents = $value instanceof JsObject ? ( $value->p['jsonLd'] ?? null ) : null;
+		$meta      = Seam::toPhp( $value );
+		if ( ! is_array( $meta ) || ! array_key_exists( 'jsonLd', $meta ) ) {
+			return $meta;
+		}
+		unset( $meta['jsonLd'] );
+		if ( null !== $documents && JsUndefined::Value !== $documents ) {
+			$meta['jsonLd'] = array_values(
+				array_filter(
+					array_map(
+						static fn ( mixed $document ): ?string => $document instanceof JsObject ? Js::jsonStringify( $document ) : null,
+						$documents instanceof JsArray ? $documents->a : array( $documents )
+					),
+					'is_string'
+				)
+			);
+		}
+		return $meta;
+	}
+
 	private static function user_prop( Viewer $viewer ): ?JsObject {
 		if ( null === $viewer->user ) {
 			return null;
@@ -1403,8 +1432,8 @@ final class AppRouter {
 
 	/**
 	 * Metadata from the root layout down: later files override earlier ones field by field
-	 * (`openGraph` and `twitter` too), `links` add up, and the nearest layout's `title.template`
-	 * wraps the page's own title.
+	 * (`openGraph` and `twitter` too), `links`, `scripts` and `jsonLd` add up (each once), and the
+	 * nearest layout's `title.template` wraps the page's own title.
 	 *
 	 * @param list<array<string, mixed>> $metadata
 	 * @return array<string, mixed>
@@ -1427,9 +1456,9 @@ final class AppRouter {
 					}
 					continue;
 				}
-				if ( 'scripts' === $key && is_array( $value ) ) {
-					// Each layout's scripts and the page's all load, each once, layouts' first.
-					$out['scripts'] = array_values( array_unique( array( ...( $out['scripts'] ?? array() ), ...array_values( $value ) ) ) );
+				if ( ( 'scripts' === $key || 'jsonLd' === $key ) && is_array( $value ) ) {
+					// Each layout's scripts and JSON-LD and the page's all appear, each once, layouts' first.
+					$out[ $key ] = self::once( array( ...( $out[ $key ] ?? array() ), ...array_values( $value ) ) );
 					continue;
 				}
 				if ( 'links' === $key && is_array( $value ) ) {
@@ -1474,6 +1503,29 @@ final class AppRouter {
 	}
 
 	/**
+	 * Each value once, the first as written: two entries are the same whatever order their keys are in.
+	 *
+	 * @param list<mixed> $values
+	 * @return list<mixed>
+	 */
+	private static function once( array $values ): array {
+		$seen = array();
+		$out  = array();
+		foreach ( $values as $value ) {
+			$key = $value;
+			if ( is_array( $key ) ) {
+				ksort( $key );
+			}
+			$key = json_encode( $key, JSON_INVALID_UTF8_SUBSTITUTE ) ?: serialize( $key ); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- An unencodable value still has an identity.
+			if ( ! isset( $seen[ $key ] ) ) {
+				$seen[ $key ] = true;
+				$out[]        = $value;
+			}
+		}
+		return $out;
+	}
+
+	/**
 	 * Resolve compiled static metadata asset references (`['$spAsset' => '<file>']`) to their
 	 * runtime `wp-content/` URLs via {@see \SpacePress\Assets::url()}.
 	 *
@@ -1496,31 +1548,49 @@ final class AppRouter {
 			foreach ( $meta['scripts'] as $i => $src ) {
 				if ( is_array( $src ) && is_string( $src['$spAsset'] ?? null ) ) {
 					$meta['scripts'][ $i ] = \SpacePress\Assets::url( $src['$spAsset'] );
+				} elseif ( is_array( $src ) && is_array( $src['src'] ?? null ) && is_string( $src['src']['$spAsset'] ?? null ) ) {
+					$meta['scripts'][ $i ]['src'] = \SpacePress\Assets::url( $src['src']['$spAsset'] );
 				}
 			}
 		}
 		return $meta;
 	}
 
+	/** A script URL from `metadata.scripts`: a path on this site, an https:// URL or an app asset URL. */
+	private static function script_src( mixed $src ): bool {
+		return is_string( $src ) && ( ( str_starts_with( $src, '/' ) && ! str_starts_with( $src, '//' ) )
+			|| str_starts_with( $src, 'https://' )
+			|| \SpacePress\Assets::is_plugin_url( $src ) );
+	}
+
 	/**
-	 * `metadata.scripts`: script modules the page loads, through WordPress's script-module API so
-	 * plugins that manage scripts see them. Accepts imported app asset URLs (`wp-content/...`),
-	 * site-relative paths (files in `public/` resolve directly to `wp-content/.../public/...` with
-	 * `?spv=<hash>`), and `https://` URLs.
+	 * `metadata.scripts`, through WordPress's script APIs so plugins that manage scripts (and add
+	 * CSP nonces) see them. A string is a script module (the script-module API). An object is a
+	 * classic script: `inline` text, or a `src` that blocks (`strategy` "blocking") or loads with
+	 * `defer`/`async`. Blocking ones print first in `<head>`, in order, before any stylesheet, so a
+	 * theme or signed-in hint is in place before the page paints and never waits on CSS.
+	 * Sources are imported app asset URLs (`wp-content/...`), site-relative paths (files in
+	 * `public/` resolve directly to `wp-content/.../public/...` with `?spv=<hash>`), and `https://` URLs.
 	 *
 	 * @param array<string, mixed> $head
 	 */
 	private function scripts( array $head ): void {
-		foreach ( is_array( $head['scripts'] ?? null ) ? $head['scripts'] : array() as $src ) {
-			if ( ! is_string( $src ) || ! ( ( str_starts_with( $src, '/' ) && ! str_starts_with( $src, '//' ) )
-				|| str_starts_with( $src, 'https://' )
-				|| \SpacePress\Assets::is_plugin_url( $src ) ) ) {
+		$blocking = array();
+		foreach ( is_array( $head['scripts'] ?? null ) ? $head['scripts'] : array() as $entry ) {
+			if ( is_array( $entry ) ) {
+				// Keyed by what runs, so a script a layout and its page both name runs once.
+				[$key, $classic] = $this->classic_script( $entry ) ?? array( null, null );
+				if ( null !== $classic ) {
+					$blocking[ $key ] = $classic;
+				}
 				continue;
 			}
+			if ( ! self::script_src( $entry ) ) {
+				continue;
+			}
+			$src    = $entry;
 			$handle = 'spacepress-app-script-' . substr( md5( $src ), 0, 12 );
-			$url    = str_starts_with( $src, '/' )
-				? ( PublicFiles::script_url( $this->plugin, $src ) ?? self::absolute( $src ) )
-				: $src;
+			$url    = $this->script_url( $src );
 			$client = Plugin::instance()?->schema->commerce() !== null && \SpacePress\Islands::registerClient();
 			wp_register_script_module( $handle, $url, $client ? array( \SpacePress\Islands::CLIENT ) : array(), null );
 			wp_enqueue_script_module( $handle );
@@ -1528,6 +1598,56 @@ final class AppRouter {
 				\SpacePress\Islands::useClient();
 			}
 		}
+		if ( array() !== $blocking ) {
+			// After the document's charset, viewport and title (priorities 0 and 1), before the styles (8).
+			add_action(
+				'wp_head',
+				static function () use ( $blocking ): void {
+					foreach ( $blocking as $print ) {
+						$print();
+					}
+				},
+				2
+			);
+		}
+	}
+
+	/** A `metadata.scripts` path or URL as the URL the page loads. */
+	private function script_url( string $src ): string {
+		return str_starts_with( $src, '/' )
+			? ( PublicFiles::script_url( $this->plugin, $src ) ?? self::absolute( $src ) )
+			: $src;
+	}
+
+	/**
+	 * One classic `metadata.scripts` entry. A deferred or async one is enqueued for the head's
+	 * scripts; a blocking one answers its identity and the callback that prints it at the top of
+	 * `<head>`.
+	 *
+	 * @param array<string, mixed> $entry
+	 * @return array{0: string, 1: ?\Closure}|null
+	 */
+	private function classic_script( array $entry ): ?array {
+		$strategy = $entry['strategy'] ?? 'blocking';
+		if ( is_string( $entry['inline'] ?? null ) ) {
+			$code = $entry['inline'];
+			$id   = 'spacepress-app-inline-' . substr( md5( $code ), 0, 12 );
+			return array( $id, static fn () => wp_print_inline_script_tag( $code, array( 'id' => $id ) ) );
+		}
+		if ( ! self::script_src( $entry['src'] ?? null ) || ! in_array( $strategy, array( 'blocking', 'defer', 'async' ), true ) ) {
+			return null;
+		}
+		$handle = 'spacepress-app-classic-' . substr( md5( $entry['src'] ), 0, 12 );
+		$args   = 'blocking' === $strategy ? array( 'in_footer' => false ) : array(
+			'in_footer' => false,
+			'strategy'  => $strategy,
+		);
+		wp_register_script( $handle, $this->script_url( $entry['src'] ), array(), null, $args ); // phpcs:ignore WordPress.WP.EnqueuedResourceParameters.MissingVersion -- The URL carries its own content version.
+		if ( 'blocking' !== $strategy ) {
+			wp_enqueue_script( $handle );
+			return array( $handle, null );
+		}
+		return array( $handle, static fn () => wp_print_scripts( array( $handle ) ) );
 	}
 
 	/** A path on this site (`/og/a.png`) as an absolute URL; anything else as it is. */
@@ -1596,8 +1716,39 @@ final class AppRouter {
 			if ( ! is_array( $link ) || ! is_string( $link['rel'] ?? null ) || ! is_string( $link['href'] ?? null ) || '' === $link['rel'] || '' === $link['href'] ) {
 				continue;
 			}
-			$type = is_string( $link['type'] ?? null ) && '' !== $link['type'] ? ' type="' . esc_attr( $link['type'] ) . '"' : '';
-			$out .= '<link rel="' . esc_attr( $link['rel'] ) . '" href="' . esc_url( self::public_asset_url( $link['href'] ) ) . '"' . $type . ">\n";
+			$attributes = '';
+			foreach ( array( 'type', 'hreflang', 'title', 'sizes', 'as' ) as $name ) {
+				if ( is_string( $link[ $name ] ?? null ) && '' !== $link[ $name ] ) {
+					$attributes .= ' ' . $name . '="' . esc_attr( $link[ $name ] ) . '"';
+				}
+			}
+			// `crossorigin` with no value is `anonymous`, as fonts are fetched.
+			if ( is_string( $link['crossorigin'] ?? null ) ) {
+				$attributes .= '' === $link['crossorigin'] ? ' crossorigin' : ' crossorigin="' . esc_attr( $link['crossorigin'] ) . '"';
+			}
+			$out .= '<link rel="' . esc_attr( $link['rel'] ) . '" href="' . esc_url( self::public_asset_url( $link['href'] ) ) . '"' . $attributes . ">\n";
+		}
+		return $out . self::json_ld( $head );
+	}
+
+	/**
+	 * `metadata.jsonLd`: each document in its own `<script type="application/ld+json">`, printed
+	 * through WordPress so CSP filters see it. `<`, `>` and `&` are escaped inside the JSON, so no
+	 * value can close the script or open a comment.
+	 *
+	 * @param array<string, mixed> $head
+	 */
+	private static function json_ld( array $head ): string {
+		$out = '';
+		foreach ( is_array( $head['jsonLd'] ?? null ) ? $head['jsonLd'] : array() as $text ) {
+			$document = is_string( $text ) ? json_decode( $text ) : null;
+			if ( ! is_object( $document ) ) {
+				continue;
+			}
+			$json = wp_json_encode( $document, JSON_HEX_TAG | JSON_HEX_AMP | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE );
+			if ( is_string( $json ) ) {
+				$out .= wp_get_inline_script_tag( $json, array( 'type' => 'application/ld+json' ) );
+			}
 		}
 		return $out;
 	}

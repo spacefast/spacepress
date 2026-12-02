@@ -266,6 +266,43 @@ $out  = array(
 			'scripts' => $scripts[1],
 		);
 	} )( fetch( "$url/notes/hello/" )['body'] ),
+	// The head as a browser parses it: every link's attributes, the scripts in document order before
+	// the first stylesheet, and each JSON-LD document's parsed value.
+	'note head'           => ( static function ( string $body ): array {
+		$doc     = \Dom\HTMLDocument::createFromString( $body, LIBXML_NOERROR );
+		$links   = array();
+		$scripts = array();
+		$json_ld = array();
+		$styled  = false;
+		foreach ( $doc->head->children as $node ) {
+			if ( 'LINK' === $node->tagName && $node->getAttribute( 'rel' ) === 'stylesheet' ) {
+				$styled = true;
+			}
+			if ( 'LINK' === $node->tagName && in_array( $node->getAttribute( 'rel' ), array( 'alternate', 'preload', 'icon' ), true ) ) {
+				$attributes = array();
+				foreach ( $node->attributes as $attribute ) {
+					$attributes[ $attribute->name ] = $attribute->value;
+				}
+				$links[] = $attributes;
+			}
+			if ( 'SCRIPT' === $node->tagName && $node->getAttribute( 'type' ) === 'application/ld+json' ) {
+				$json_ld[] = array( 'raw' => $node->textContent, 'value' => json_decode( $node->textContent, true ) );
+			} elseif ( 'SCRIPT' === $node->tagName && $node->getAttribute( 'type' ) !== 'module' && $node->getAttribute( 'type' ) !== 'importmap' ) {
+				$scripts[] = array(
+					'src'          => $node->getAttribute( 'src' ),
+					'inline'       => trim( $node->textContent ),
+					'defer'        => $node->hasAttribute( 'defer' ) || $node->getAttribute( 'data-wp-strategy' ) === 'defer',
+					'async'        => $node->hasAttribute( 'async' ),
+					'beforeStyles' => ! $styled,
+				);
+			}
+		}
+		return array(
+			'links'   => $links,
+			'scripts' => array_values( array_filter( $scripts, static fn ( $s ) => str_contains( $s['src'] . $s['inline'], 'hint' ) || str_contains( $s['src'], 'consent' ) || str_contains( $s['src'], 'blocking' ) ) ),
+			'jsonLd'  => $json_ld,
+		);
+	} )( fetch( "$url/notes/hello/" )['body'] ),
 	'note as editor'      => page( fetch( "$url/notes/hello/", headers: array( $cookie( 'chief' ) ) ) ),
 	'draft'               => page( fetch( "$url/notes/draft/" ) ),
 	'missing'             => page( fetch( "$url/notes/nope/" ) ),

@@ -269,6 +269,46 @@ fn app_router_serves_pages_on_wordpress() {
         serde_json::json!([format!("{base}/note.js"), "https://cdn.example/a.js"]),
         "{social}"
     );
+    let head = &seen["note head"];
+    // `links` carry `hreflang`, `as`, `crossorigin` (bare: anonymous), `sizes` and `title`.
+    for link in [
+        serde_json::json!({ "rel": "alternate", "href": format!("{base}/es/"), "hreflang": "es-ES" }),
+        serde_json::json!({ "rel": "preload", "href": format!("{base}/fonts/brand.woff2"), "type": "font/woff2", "as": "font", "crossorigin": "" }),
+        serde_json::json!({ "rel": "icon", "href": format!("{base}/favicon.png"), "type": "image/png", "sizes": "32x32" }),
+        serde_json::json!({ "rel": "alternate", "href": format!("{base}/feed.xml"), "type": "application/rss+xml", "title": "Field Notes" }),
+    ] {
+        assert!(
+            head["links"].as_array().unwrap().contains(&link),
+            "{link} not in {head}"
+        );
+    }
+    // Classic scripts: the hint both files name runs once, inline, and the blocking script loads
+    // plainly (no defer, async or module), both before any stylesheet; the deferred one defers.
+    let hint = r#"document.documentElement.dataset.hint = localStorage.getItem("hint") || "none";"#;
+    assert_eq!(
+        head["scripts"],
+        serde_json::json!([
+            { "src": null, "inline": hint, "defer": false, "async": false, "beforeStyles": true },
+            { "src": "https://cdn.example/blocking.js", "inline": "", "defer": false, "async": false, "beforeStyles": true },
+            { "src": format!("{base}/consent.js"), "inline": "", "defer": true, "async": false, "beforeStyles": true },
+        ]),
+        "{head}"
+    );
+    // `jsonLd`: the layout's graph and the page's document, each its own script. A value that
+    // tries to close the script or open a comment stays a string inside the JSON.
+    let json_ld = head["jsonLd"].as_array().unwrap();
+    assert_eq!(
+        json_ld.iter().map(|d| d["value"].clone()).collect::<Vec<_>>(),
+        [
+            serde_json::json!({ "@context": "https://schema.org", "@graph": [{ "@type": "WebSite", "name": "Field Notes", "url": "/" }] }),
+            serde_json::json!({ "@context": "https://schema.org", "@type": "Article", "headline": "</script><!-- hello & more" }),
+        ],
+        "{head}"
+    );
+    for document in json_ld {
+        let raw = document["raw"].as_str().unwrap();
+        assert!(!raw.contains('<') && !raw.contains('>') && !raw.contains('&'), "{raw}");
+    }
     assert!(
         page("note as editor")
             .2
@@ -1290,7 +1330,37 @@ fn refuses_route_shapes_and_exports_with_a_fix() {
     for (metadata, message) in [
         (
             "{ links: [{ rel: \"alternate\" }] }",
-            "`metadata.links` must be a list of { rel: string, href: string, type?: string }",
+            "`metadata.links` must be a list of { rel: string, href: string, type?, hreflang?, title?, sizes?, as?, crossorigin? }",
+        ),
+        (
+            "{ links: [{ rel: \"alternate\", href: \"/es/\", media: \"print\" }] }",
+            "`metadata.links` must be a list of",
+        ),
+        ("{ jsonLd: \"{}\" }", "`metadata.jsonLd` must be a JSON-LD object"),
+        ("{ jsonLd: [1] }", "`metadata.jsonLd` must be a JSON-LD object"),
+        (
+            "{ jsonLd: { name: () => \"x\" } }",
+            "`metadata.jsonLd` must be a JSON-LD object",
+        ),
+        (
+            "{ scripts: [{ inline: \"a()\", src: \"/a.js\" }] }",
+            "`metadata.scripts` must be a list of",
+        ),
+        (
+            "{ scripts: [{ inline: \"a()\", strategy: \"defer\" }] }",
+            "`metadata.scripts` must be a list of",
+        ),
+        (
+            "{ scripts: [{ inline: \"a('</script>')\" }] }",
+            "`metadata.scripts` must be a list of",
+        ),
+        (
+            "{ scripts: [{ src: \"/a.js\", strategy: \"lazy\" }] }",
+            "`metadata.scripts` must be a list of",
+        ),
+        (
+            "{ scripts: [{ src: \"http://cdn.example/a.js\" }] }",
+            "`metadata.scripts` must be a list of",
         ),
         (
             "{ links: { rel: \"a\", href: \"/b\" } }",

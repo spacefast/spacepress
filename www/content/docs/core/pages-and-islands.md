@@ -22,6 +22,48 @@ With `template = "theme"`, WordPress renders the TSX page in the block theme's
 the header, footer, or other blocks around it. Use `template = "blank"` when
 your layout supplies those elements.
 
+### Head tags with `metadata`
+
+`export const metadata` (an object, or a function of the page props) sets the
+document head. A page's fields override its layouts' field by field; `links`,
+`jsonLd` and `scripts` add up from the root layout down, each entry once.
+
+```tsx
+export const metadata = {
+  title: { default: "Field Notes", template: "%s · Field Notes" },
+  description: "Notes.",
+  canonical: "/",
+  openGraph: { type: "website", image: "/og.png" },
+  twitter: { card: "summary_large_image" },
+  links: [
+    { rel: "alternate", href: "/es/", hreflang: "es-ES" },
+    { rel: "preload", href: "/fonts/brand.woff2", as: "font", type: "font/woff2", crossorigin: "" },
+    { rel: "icon", href: "/favicon.png", type: "image/png", sizes: "32x32" },
+  ],
+  jsonLd: { "@context": "https://schema.org", "@graph": [{ "@type": "WebSite", name: "Field Notes" }] },
+  scripts: [
+    "/app.js", // a script module: public/app.js
+    { inline: 'document.documentElement.dataset.theme = localStorage.getItem("theme") ?? "dark";' },
+    { src: "/consent.js", strategy: "defer" },
+  ],
+};
+```
+
+- `links` take `rel` and `href`, and optionally `type`, `hreflang`, `title`,
+  `sizes`, `as` and `crossorigin` (`""` prints a bare `crossorigin`).
+- `jsonLd` is one JSON-LD document or a list of them. Each prints in its own
+  `<script type="application/ld+json">`, with `<`, `>` and `&` escaped inside
+  the JSON.
+- A string in `scripts` is a script module: a path on this site (a file in
+  `public/`), an `https://` URL, or an imported `.js?url` asset. An object is
+  a classic script. `{ inline }` (a string, or an imported `./hint.js?raw`)
+  runs at the top of `<head>`, before any stylesheet, so a theme or signed-in
+  hint is in place before the page paints. `{ src }` loads a script there the
+  same way; add `strategy: "defer"` or `"async"` to load it without blocking.
+
+All of them print through WordPress's script and head APIs, so plugins that
+add nonces or manage scripts see them.
+
 ## Built-in server components (`spacepress/app`)
 
 Use `<Link>` (Interactivity Router navigation), `<Content>` (block content via `the_content`), `<Html>` (sanitized HTML), `<Comments>`, `<Pagination>`, `<Search>`, `<SearchResults>`, `<LoginForm>`, `<TemplatePart>`, `<Live id="...">`, and `useFormState(action)` for `<form action={myAction}>` submissions that work without JavaScript.

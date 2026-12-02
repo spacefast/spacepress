@@ -5083,6 +5083,101 @@ fn api_reference_renders_openapi_as_pages() {
     );
 }
 
+/// A docs page whose content is a JSON document tree from an API, as spacefast.com's docs read the
+/// control plane's: the page and its `metadata` `fetch()` the tree at request time over HTTPS, and
+/// recursive server components (`tests/fixtures/docs-tree/sp/components/`) render every node type,
+/// on WordPress (tests/php/docs_tree.php). A tree of about 700 KB renders well inside the 10 s fetch
+/// budget; the 1 MiB fetch limit counts the decoded body, so a gzip-encoded tree over 1 MiB is
+/// refused too.
+#[test]
+fn docs_tree_renders_a_fetched_document() {
+    let project = fixture("docs-tree", "serve");
+    build(&project);
+    let out = Command::new("php")
+        .args(["-d", "memory_limit=512M"])
+        .arg(root().join("tests/php/docs_tree.php"))
+        .arg(project.join("sp/dist/wp-content"))
+        .env("SP_WP_THEMES", "1")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let seen: serde_json::Value =
+        serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stdout)));
+    let sizes = &seen["sizes"];
+    assert!(sizes["big"]["json"].as_u64().unwrap() > 700_000, "{sizes}");
+    assert!(sizes["over"]["json"].as_u64().unwrap() > 1_048_576, "{sizes}");
+    assert!(sizes["over"]["gzip"].as_u64().unwrap() < 1_048_576, "{sizes}");
+    for page in ["big", "big-gz"] {
+        let p = &seen["pages"][page];
+        assert_eq!(p["status"], 200, "{page}: {p}");
+        // `metadata` read the same tree.
+        assert_eq!(p["title"], "Big page", "{page}: {p}");
+        assert_eq!(p["description"], true, "{page}: {p}");
+        // Every section rendered, every node type at its depth.
+        let sections = p["h2"].as_u64().unwrap();
+        assert!(sections >= 20, "{page}: {p}");
+        for (key, per_section) in [
+            ("h3", 1),
+            ("tables", 1),
+            ("tabs", 1),
+            ("tokens", 54),
+            ("nestedLists", 9),
+        ] {
+            assert_eq!(p[key].as_u64().unwrap(), sections * per_section, "{page} {key}: {p}");
+        }
+        // Inline nodes nest, and text from the API is escaped.
+        assert_eq!(
+            p["paragraph"],
+            "<p>Deploy step 1 writes <strong>the build</strong> with <code class=\"inline-code\">sf publish</code>, see <a href=\"/docs/step-1\" class=\"link\"><em>the guide</em></a>. Press <kbd>Enter</kbd><br><img src=\"/i.png\" alt=\"diagram\"> &lt;script&gt;alert(1)&lt;/script&gt; &amp; done.</p>",
+            "{page}: {p}"
+        );
+        // A highlighted token's colors for both themes.
+        assert_eq!(
+            p["token"], "<span style=\"--l:#D73A49;--d:#F97583\">const </span>",
+            "{page}: {p}"
+        );
+        // `<Html>` keeps `class` on a `<span>`.
+        assert_eq!(
+            p["note"], "<div class=\"note\"><span class=\"badge\">New</span></div>",
+            "{page}: {p}"
+        );
+    }
+    // Over 1 MiB decoded: refused, plain or gzip-encoded, and the page fails as a 500.
+    for page in ["over", "over-gz"] {
+        assert_eq!(seen["pages"][page]["status"], 500, "{page}: {}", seen["pages"][page]);
+    }
+    // Recursion depth: 200 nested blockquotes render to the bottom.
+    assert_eq!(seen["pages"]["deep"]["status"], 200);
+    assert_eq!(seen["pages"]["deep"]["deepest"], 1, "{}", seen["pages"]["deep"]);
+    // The server's own cost for the 700 KB page (both fetches, the render and WordPress): well
+    // inside the fetch budget and PHP's default 128 MB.
+    for request in seen["server"].as_array().unwrap() {
+        if request["uri"] == "/docs/big/" || request["uri"] == "/docs/big-gz/" {
+            assert!(request["ms"].as_f64().unwrap() < 5_000.0, "{request}");
+            assert!(request["peak"].as_u64().unwrap() < 96 * 1024 * 1024, "{request}");
+        }
+    }
+    // The page and its metadata each fetched the tree; the gzip pages went over the wire compressed.
+    let origin = seen["origin"].as_array().unwrap();
+    assert_eq!(
+        origin.iter().filter(|r| r["path"] == "GET /pages/big HTTP").count(),
+        2,
+        "{origin:?}"
+    );
+    assert!(
+        origin
+            .iter()
+            .filter(|r| r["path"] == "GET /pages/big-gz HTTP")
+            .all(|r| r["sent"] == sizes["big"]["gzip"]),
+        "{origin:?}"
+    );
+}
+
 /// A hierarchical kind at the site root (`url: "/:path"`), rendered by `sp/app/[...path]` beside the
 /// app's own pages, on WordPress over HTTP (tests/php/docs_root.php).
 #[test]

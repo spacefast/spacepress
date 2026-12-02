@@ -106,6 +106,9 @@ pub enum Ty {
     Files,
     /// A `files({ ... })` private file bucket: `bucket.get(id)`, `bucket.readText(id)`, `bucket.readBase64(id)`.
     FileBucket(String),
+    /// A reference back into a recursive type alias that is being defined (`children: Inline[]`
+    /// inside `type Inline = ...`). The alias's body is in [`REC_TYPES`]; [`Ty::unfold`] reads it.
+    Rec(usize),
 }
 
 /// Compile-time capability carried by a `db` handle.
@@ -398,11 +401,16 @@ impl Ty {
             Ty::Once => "Once".into(),
             Ty::Files => "Files".into(),
             Ty::FileBucket(b) => format!("file bucket \"{b}\""),
+            Ty::Rec(id) => REC_TYPES
+                .with(|t| t.borrow().get(*id).map(|(name, _)| name.clone()))
+                .unwrap_or_default(),
         }
     }
 
     pub fn field(&self, name: &str) -> Option<(Ty, bool)> {
         match self {
+            Ty::Rec(_) => self.unfold().field(name),
+            Ty::Union(items) if items.iter().any(|t| matches!(t, Ty::Rec(_))) => self.unfold().field(name),
             Ty::Instance(_, fields) => fields.field(name),
             Ty::Obj(fields) => fields.get(name).cloned(),
             Ty::Map(t) => Some(((**t).clone(), false)),
@@ -503,6 +511,25 @@ fn col_select(c: &Column, json_ty: &dyn Fn(&Column) -> Ty, insert: bool) -> Ty {
 pub struct JsonType {
     pub authored: Ty,
     pub runtime: Ty,
+}
+
+thread_local! {
+    /// The bodies of recursive type aliases by `Ty::Rec` id, with their names, reset for each compilation.
+    pub static REC_TYPES: std::cell::RefCell<Vec<(String, Ty)>> = Default::default();
+}
+
+impl Ty {
+    /// The type with a recursive alias reference at its top (alone or in a union) replaced by the
+    /// alias's body, one level: what reading a value of the type sees.
+    pub fn unfold(&self) -> Ty {
+        match self {
+            Ty::Rec(id) => REC_TYPES.with(|t| t.borrow()[*id].1.clone()),
+            Ty::Union(items) if items.iter().any(|t| matches!(t, Ty::Rec(_))) => {
+                Ty::union(items.iter().map(Ty::unfold))
+            }
+            other => other.clone(),
+        }
+    }
 }
 
 thread_local! {

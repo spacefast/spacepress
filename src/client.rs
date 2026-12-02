@@ -419,8 +419,37 @@ fn ty_ts(t: &Ty, rows: &[(String, Ty)]) -> String {
         ),
         Ty::Map(v) => format!("Record<string, {}>", ty_ts(v, rows)),
         Ty::Union(ts) => ts.iter().map(|t| ty_ts(t, rows)).collect::<Vec<_>>().join(" | "),
+        Ty::Rec(id) => rec_name(*id),
         _ => "unknown".into(),
     }
+}
+
+/// The generated name of recursive alias `id`: its own name, numbered so two apps' modules can't clash.
+fn rec_name(id: usize) -> String {
+    let name = crate::types::REC_TYPES
+        .with(|t| t.borrow().get(id).map(|(name, _)| name.clone()))
+        .unwrap_or_default();
+    format!("{name}_{id}")
+}
+
+/// `export type Inline_0 = ...;` for every recursive alias `s` names, and those their bodies name.
+fn rec_types(s: &str, rows: &[(String, Ty)]) -> String {
+    let count = crate::types::REC_TYPES.with(|t| t.borrow().len());
+    let mut wanted: Vec<usize> = (0..count).filter(|id| s.contains(&rec_name(*id))).collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < wanted.len() {
+        let body = crate::types::REC_TYPES.with(|t| t.borrow()[wanted[i]].1.clone());
+        let ts = ty_ts(&crate::types::json_wire_type(&body), rows);
+        let _ = writeln!(out, "export type {} = {ts};", rec_name(wanted[i]));
+        for id in 0..count {
+            if !wanted.contains(&id) && ts.contains(&rec_name(id)) {
+                wanted.push(id);
+            }
+        }
+        i += 1;
+    }
+    out
 }
 
 pub fn types_ts(schema: &Schema, results: &HashMap<String, Ty>) -> String {
@@ -493,6 +522,11 @@ pub fn types_ts(schema: &Schema, results: &HashMap<String, Ty>) -> String {
         let _ = writeln!(s, "export type {n}Output = {out};\n");
     }
 
+    let recursive = rec_types(&s, &rows);
+    if !recursive.is_empty() {
+        s.push_str(&recursive);
+        s.push('\n');
+    }
     s.push_str("export interface Collections {\n");
     for c in schema.collections.values() {
         let n = &names.collections[&c.table];

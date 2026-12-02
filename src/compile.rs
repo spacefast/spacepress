@@ -499,6 +499,10 @@ pub struct Compiler<'a, 'p> {
     duplicate_type_aliases: HashSet<(usize, String)>,
     annotation_depth: usize,
     annotation_steps: usize,
+    /// Non-generic type aliases being resolved, with the `Ty::Rec` id a reference back into one
+    /// got (`type Inline = ... | { children: Inline[] }`), and each recursive alias resolved.
+    resolving_aliases: Vec<((usize, String), Option<usize>)>,
+    recursive_aliases: HashMap<(usize, String), Ty>,
     resolving_json_types: HashSet<usize>,
     /// Compiled module-level helpers, separated by their database authority mode.
     helpers: HashMap<(usize, usize, DbMode), String>,
@@ -681,6 +685,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         for m in &program.modules {
             collect_aliases(&m.body, m.id, &mut type_aliases, &mut duplicate_type_aliases);
         }
+        types::REC_TYPES.with(|t| t.borrow_mut().clear());
         Compiler {
             classes: HashMap::new(),
             class_ids: HashMap::new(),
@@ -693,6 +698,8 @@ impl<'a, 'p> Compiler<'a, 'p> {
             duplicate_type_aliases,
             annotation_depth: 0,
             annotation_steps: 0,
+            resolving_aliases: Vec::new(),
+            recursive_aliases: HashMap::new(),
             resolving_json_types: HashSet::new(),
             async_callback: false,
             implicit_this: None,
@@ -2947,7 +2954,48 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 let tmp = self.tmp_var();
                 let _ = writeln!(out, "{p}{tmp} = {};", d.php);
                 let _ = writeln!(out, "{p}switch (true) {{");
+                // `switch (node.type)` over an object union: each case body sees the members whose
+                // `type` can be one of the literals that reach it, fall-through cases included.
+                let subject = match &disc.kind {
+                    ExprKind::Member {
+                        obj,
+                        prop,
+                        optional: false,
+                        ..
+                    } => self.path_ty(obj).map(|(path, ty)| (path, ty, prop.clone())),
+                    _ => None,
+                };
+                let mut reaching: Vec<String> = Vec::new();
                 for (test, body) in cases {
+                    match test {
+                        Some(Expr {
+                            kind: ExprKind::Str(lit),
+                            ..
+                        }) => reaching.push(lit.clone()),
+                        _ => reaching.clear(),
+                    }
+                    let mut facts = Vec::new();
+                    if let Some((path, ty, prop)) = &subject
+                        && test.is_some()
+                        && !reaching.is_empty()
+                    {
+                        let mut hits = Vec::new();
+                        for lit in &reaching {
+                            match discriminate(ty, prop, lit) {
+                                Some((hit, _)) => hits.push(hit),
+                                None => {
+                                    hits.clear();
+                                    break;
+                                }
+                            }
+                        }
+                        if !hits.is_empty() {
+                            facts.push(Refinement::branches(path.clone(), Ty::union(hits), ty.clone(), false));
+                        }
+                    }
+                    if ends_with_exit(body) {
+                        reaching.clear();
+                    }
                     match test {
                         Some(t) => {
                             let tv = self.expr(t)?;
@@ -2964,7 +3012,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         labels: labels.clone(),
                     });
                     self.fx().conditional_depth += 1;
+                    self.fx().scopes.push(HashMap::new());
+                    self.apply_narrowing(&facts, true);
                     let inner = self.block(body, indent + 2);
+                    self.fx().scopes.pop();
                     self.fx().conditional_depth -= 1;
                     self.fx().jumps.pop();
                     out.push_str(&inner?);
@@ -3576,6 +3627,37 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     };
                     out.push(Refinement::branches(n, yes, no, false));
                     return;
+                }
+                // `node.type === "list"` keeps the members of an object union whose `type` can be
+                // that literal (TypeScript's discriminated unions); the other side keeps the members
+                // whose `type` can be anything else. Narrowing the object first lets the literal
+                // check below still narrow the property itself.
+                let discriminant = match (&l.kind, &r.kind) {
+                    (
+                        ExprKind::Member {
+                            obj,
+                            prop,
+                            optional: false,
+                            ..
+                        },
+                        ExprKind::Str(s),
+                    )
+                    | (
+                        ExprKind::Str(s),
+                        ExprKind::Member {
+                            obj,
+                            prop,
+                            optional: false,
+                            ..
+                        },
+                    ) => Some((obj, prop, s)),
+                    _ => None,
+                };
+                if let Some((obj, prop, lit)) = discriminant
+                    && let Some((n, t)) = self.path_ty(obj)
+                    && let Some((hit, miss)) = discriminate(&t, prop, lit)
+                {
+                    out.push(Refinement::branches(n, hit, miss, (*op == BinOp::Ne) != negate));
                 }
                 // `user === false` and `user !== false` split a union on its boolean literal, as
                 // WordPress's "or false" results need (`get_userdata`, `get_permalink`).
@@ -4609,6 +4691,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 let t = v.ty.non_null();
                 Out { ty: t, ..v }
             }
+        };
+        // A value read through a recursive alias's edge (`node.children[0]`) is the alias's body.
+        let out = Out {
+            ty: out.ty.unfold(),
+            ..out
         };
         if out.ty == Ty::Never {
             self.fx().diverging.insert(span);
@@ -13421,7 +13508,9 @@ fn truthiness_part(t: &Ty, truthy: bool) -> Ty {
         Ty::Str | Ty::StrLit(_) | Ty::FreshStrLit(_) | Ty::Num | Ty::BigInt | Ty::Unknown | Ty::Dynamic | Ty::Never => {
             t.clone()
         }
-        Ty::Arguments
+        // A recursive alias stands for an object or array type: always truthy.
+        Ty::Rec(_)
+        | Ty::Arguments
         | Ty::Array(_)
         | Ty::NonEmptyArray(_)
         | Ty::Instance(..)
@@ -13795,6 +13884,7 @@ fn widen_fresh_literals(t: &Ty) -> Ty {
         | Ty::Dynamic
         | Ty::Arguments
         | Ty::Never
+        | Ty::Rec(_)
         | Ty::Date
         | Ty::Regex
         | Ty::Host(_)
@@ -13841,9 +13931,25 @@ fn protected_option_literal(function: &str, access: &str, name: &Ty, span: Span)
     Ok(())
 }
 
+thread_local! {
+    /// Pairs of recursive alias references being compared: assumed assignable while their bodies
+    /// are (the comparison of two recursive types is co-inductive).
+    static REC_ASSUMED: std::cell::RefCell<Vec<(Ty, Ty)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 pub fn assignable(a: &Ty, b: &Ty) -> bool {
     if a == b || *b == Ty::Unknown || *b == Ty::Dynamic || *a == Ty::Never {
         return true;
+    }
+    if matches!(a, Ty::Rec(_)) || matches!(b, Ty::Rec(_)) {
+        let pair = (a.clone(), b.clone());
+        if REC_ASSUMED.with(|s| s.borrow().contains(&pair)) {
+            return true;
+        }
+        REC_ASSUMED.with(|s| s.borrow_mut().push(pair));
+        let ok = assignable(&a.unfold(), &b.unfold());
+        REC_ASSUMED.with(|s| s.borrow_mut().pop());
+        return ok;
     }
     match (a, b) {
         (Ty::Instance(id, fields), Ty::Instance(other, want)) => {
@@ -13970,6 +14076,46 @@ fn followed_by(mut first: HashSet<Completion>, second: HashSet<Completion>) -> H
         first.extend(second);
     }
     first
+}
+
+/// Splits an object union on a literal property: the members whose `prop` can strictly equal
+/// `lit`, and the members whose `prop` can be something else. None unless `t` (nullish members
+/// aside) is a union of objects where at least one member's `prop` is a literal: a plain
+/// `string` field says nothing about which member a value is.
+fn discriminate(t: &Ty, prop: &str, lit: &str) -> Option<(Ty, Ty)> {
+    let Ty::Union(items) = t else { return None };
+    let objects: Vec<&Ty> = items
+        .iter()
+        .filter(|i| !matches!(i, Ty::Null | Ty::Undefined))
+        .collect();
+    if objects.len() < 2 || !objects.iter().all(|i| matches!(i, Ty::Obj(_))) {
+        return None;
+    }
+    let field = |i: &Ty| i.field(prop).filter(|(_, optional)| !optional).map(|(ty, _)| ty);
+    if !objects
+        .iter()
+        .any(|i| field(i).is_some_and(|f| f.str_literal().is_some()))
+    {
+        return None;
+    }
+    let (mut hit, mut miss) = (Vec::new(), Vec::new());
+    for item in objects {
+        match field(item) {
+            Some(f) => {
+                if f.can_be_str_literal(lit) {
+                    hit.push(item.clone());
+                }
+                if f.without_str(lit) != Ty::Never {
+                    miss.push(item.clone());
+                }
+            }
+            None => {
+                hit.push(item.clone());
+                miss.push(item.clone());
+            }
+        }
+    }
+    Some((Ty::union(hit), Ty::union(miss)))
 }
 
 fn switch_is_exhaustive(ty: &Ty, case_types: &[Ty]) -> bool {

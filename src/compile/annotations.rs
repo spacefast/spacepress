@@ -652,6 +652,44 @@ impl Compiler<'_, '_> {
             .map(|a| self.resolve_ann(a, module, generics))
             .collect::<Result<Vec<_>>>()?;
         if let Some((params, body)) = self.type_aliases.get(&(owner, local.to_string())).cloned() {
+            // A non-generic alias may refer to itself (a tree's `children: Node[]`): the reference
+            // is `Ty::Rec`, which reads as the alias's body one level at a time.
+            if params.is_empty() && args.is_empty() {
+                let key = (owner, local.to_string());
+                if let Some(ty) = self.recursive_aliases.get(&key) {
+                    return Ok(ty.clone());
+                }
+                if let Some(at) = self.resolving_aliases.iter().position(|(k, _)| *k == key) {
+                    let id = match self.resolving_aliases[at].1 {
+                        Some(id) => id,
+                        None => {
+                            let id = types::REC_TYPES.with(|t| {
+                                let mut t = t.borrow_mut();
+                                t.push((name.to_string(), Ty::Unknown));
+                                t.len() - 1
+                            });
+                            self.resolving_aliases[at].1 = Some(id);
+                            id
+                        }
+                    };
+                    return Ok(Ty::Rec(id));
+                }
+                self.resolving_aliases.push((key.clone(), None));
+                let result = self.resolve_ann(&body, owner, &HashMap::new());
+                let (_, rec) = self.resolving_aliases.pop().expect("pushed above");
+                let ty = result?;
+                if let Some(id) = rec {
+                    if !recursion_is_guarded(&ty, id) {
+                        return err(
+                            span,
+                            format!("`{name}` refers to itself without an object or array between"),
+                        );
+                    }
+                    types::REC_TYPES.with(|t| t.borrow_mut()[id].1 = ty.clone());
+                    self.recursive_aliases.insert(key, ty.clone());
+                }
+                return Ok(ty);
+            }
             if resolved.len() > params.len() {
                 return err(span, format!("`{name}` takes at most {} type arguments", params.len()));
             }
@@ -995,6 +1033,16 @@ fn literal_key_domain(a: &TyAnn) -> bool {
         TyAnn::StrLit(_) | TyAnn::Never => true,
         TyAnn::Union(parts) => parts.iter().all(literal_key_domain),
         _ => false,
+    }
+}
+
+/// Whether every reference to recursive alias `id` in `t` sits inside an object field, array or
+/// map element: `type A = A | string` has no finite reading, `type A = { next: A | null }` does.
+fn recursion_is_guarded(t: &Ty, id: usize) -> bool {
+    match t {
+        Ty::Rec(r) => *r != id,
+        Ty::Union(items) => items.iter().all(|t| recursion_is_guarded(t, id)),
+        _ => true,
     }
 }
 

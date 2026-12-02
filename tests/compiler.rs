@@ -1850,6 +1850,95 @@ export default async function EntityPage({ params }: PageProps<"entities/[slug]"
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+/// A document tree, as a docs renderer reads one: a non-generic type alias may refer to itself
+/// through an object field or array, and `node.type === "x"` (or `switch (node.type)`) keeps the
+/// members of an object union whose `type` can be that literal. Generic self-reference and
+/// recursion with no object or array between stay refused.
+#[test]
+fn recursive_aliases_and_discriminated_unions() {
+    let check = |source: &str| {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("spacepress.config.ts"),
+            format!("import {{ defineConfig, query }} from \"spacepress\";\n{source}\nexport default defineConfig({{ name: \"tree\" }});\n"),
+        )
+        .unwrap();
+        let out = first().arg("build").arg(tmp.path()).output().unwrap();
+        let types = std::fs::read_to_string(tmp.path().join("sp/_generated/client/types.ts")).unwrap_or_default();
+        (out, types)
+    };
+    let tree = r#"type Inline = { type: "text"; value: string } | { type: "strong"; children: Inline[] } | { type: "link"; href: string; children: Inline[] };
+type Block = { type: "paragraph"; children: Inline[] } | { type: "list"; items: Block[][] } | { type: "rule" };
+const text = (nodes: Inline[]): string =>
+  nodes.map((n) => (n.type === "text" ? n.value : n.type === "link" ? `[${text(n.children)}](${n.href})` : `**${text(n.children)}**`)).join("");
+function render(node: Block): string {
+  switch (node.type) {
+    case "paragraph":
+      return text(node.children);
+    case "list":
+      return node.items.map((item) => "- " + item.map(render).join(" ")).join("\n");
+    case "rule":
+      return "---";
+  }
+}
+function first(nodes: Inline[]): string {
+  const n = nodes[0];
+  if (!n) return "";
+  if (n.type !== "text") return first(n.children);
+  return n.value;
+}
+const doc: Block[] = [
+  { type: "paragraph", children: [{ type: "text", value: "a " }, { type: "strong", children: [{ type: "link", href: "/x", children: [{ type: "text", value: "b" }] }] }] },
+  { type: "list", items: [[{ type: "paragraph", children: [{ type: "text", value: "c" }] }], [{ type: "rule" }]] },
+];
+export const page = query({}, async () => ({ markdown: doc.map(render).join("\n\n"), first: first([{ type: "strong", children: [{ type: "text", value: "deep" }] }]), doc }));"#;
+    let (out, types) = check(tree);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    // The generated client names the recursive types instead of erasing the edges to `unknown`.
+    assert!(types.contains("export type Block_"), "{types}");
+    assert!(types.contains("children: Inline_"), "{types}");
+    assert!(!types.contains("unknown[]"), "{types}");
+
+    for (source, message) in [
+        // The narrowed member has no such field.
+        (
+            r#"type N = { type: "a"; items: string[] } | { type: "b"; count: number };
+const f = (n: N): number => (n.type === "a" ? n.count : 0);
+export const q = query({}, async () => f({ type: "b", count: 1 }));"#,
+            "has no field `count`",
+        ),
+        // Each `case` sees only the members whose literal reaches it.
+        (
+            r#"type N = { type: "a"; items: string[] } | { type: "b"; count: number };
+function f(n: N): number { switch (n.type) { case "a": return n.count; case "b": return 0; } }
+export const q = query({}, async () => f({ type: "b", count: 1 }));"#,
+            "has no field `count`",
+        ),
+        // A nested literal must match the recursive type all the way down.
+        (
+            r#"type L = { v: number; next: L | null };
+export const q = query({}, async () => { const l: L = { v: 1, next: { v: "2", next: null } }; return l.v; });"#,
+            "isn't assignable to",
+        ),
+        (
+            r#"type A = A | string;
+const f = (a: A): string => "x";
+export const q = query({}, async () => f("y"));"#,
+            "`A` refers to itself without an object or array between",
+        ),
+        (
+            r#"type R<T> = { value: R<T> };
+export const q = query({}, async () => { const r: R<number> | null = null; return r; });"#,
+            "96-level limit",
+        ),
+    ] {
+        let (out, _) = check(source);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{source}");
+        assert!(stderr.contains(message), "{source}\nexpected {message:?} in:\n{stderr}");
+    }
+}
+
 /// String literal equality (`x === "a"`) and same-path disjunctions (`x === "a" || x === "b"`)
 /// narrow `x` to the matched literals on the true branch and remove them on the false branch.
 /// Disjunctions over different paths (`a === "x" || b === "y"`) stay conservative, a literal

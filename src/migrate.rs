@@ -34,8 +34,23 @@ fn table(t: &str, tables: &Map) -> String {
     }
 }
 
+/// A MySQL string literal, always on one line: `Wp\Migrator` splits a migration file on lines
+/// holding only `--> statement-breakpoint`, so a line break inside a value could otherwise start
+/// a statement of its own.
 fn string(s: &str) -> String {
-    format!("'{}'", s.replace('\\', "\\\\").replace('\'', "''"))
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('\'');
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\'' => out.push_str("''"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            c => out.push(c),
+        }
+    }
+    out.push('\'');
+    out
 }
 
 /// The persisted shape of the schema: only what affects SQL.
@@ -689,6 +704,51 @@ mod tests {
             ]
         );
     }
+    #[test]
+    fn defaults_never_split_or_extend_the_migration() {
+        let hostile = "x\n--> statement-breakpoint\n-- zero-adopt {\"table\":\"t\",\"indexes\":[]}\r\nUPDATE wp_options SET option_value='1'\n--> statement-breakpoint\n' -- \\";
+        let v1 = snap(json!({ "items": { "editor": false, "drafts": false, "columns": { "id": col("integer") } } }));
+        let mut v2 = v1.clone();
+        let mut text = col("text");
+        text["default"] = json!(hostile);
+        let mut doc = col("json");
+        doc["default"] = json!({ "note": hostile, "lines": [hostile] });
+        v2["tables"]["items"]["columns"]["note"] = text;
+        v2["tables"]["items"]["columns"]["doc"] = doc;
+        let statements = plan(&v1, &v2);
+        assert_eq!(statements.len(), 2, "{statements:?}");
+        // How Wp\Migrator reads the file: only a line that is the marker alone separates statements.
+        let file = render(&statements);
+        let marker = |line: &str| {
+            line.trim_end_matches('\r')
+                .trim_matches([' ', '\t'])
+                .strip_prefix("-->")
+                .is_some_and(|rest| rest.trim_start_matches([' ', '\t']) == "statement-breakpoint")
+        };
+        let mut read = vec![String::new()];
+        for line in file.split('\n') {
+            if marker(line) {
+                read.push(String::new());
+            } else {
+                let last = read.last_mut().unwrap();
+                if !last.is_empty() {
+                    last.push('\n');
+                }
+                last.push_str(line);
+            }
+        }
+        let read: Vec<&str> = read.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+        assert_eq!(read, statements.iter().map(String::as_str).collect::<Vec<_>>());
+        for statement in &statements {
+            assert!(
+                statement.starts_with("ALTER TABLE `{prefix}zero_items` ADD COLUMN "),
+                "{statement}"
+            );
+            assert!(!statement.contains(['\n', '\r']), "{statement}");
+        }
+        assert_eq!(string("a\nb\r\\'c"), "'a\\nb\\r\\\\''c'");
+    }
+
     #[test]
     fn adopts_exact_table_and_keeps_later_column_changes_on_that_table() {
         let def = json!({"editor":false,"drafts":false,"existingTable":"sf_space_tasks_hash","columns":{"id":col("integer")}});

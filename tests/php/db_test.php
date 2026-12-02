@@ -644,6 +644,33 @@ $wp->exec('DELETE FROM {prefix}zero__migrations WHERE `app` = ? AND `id` LIKE ?'
 eq('with the file gone, migrate is a no-op and the CLI serves again', [$wp->wpCli(['migrate'])[1], $wp->wpCli(['find', 'items', '{"where":{"name":"Hammer"},"columns":{"name":true}}'])[1]],
     [['data' => ['applied' => []]], ['data' => [['name' => 'Hammer']]]]);
 
+// An adoption step runs before every other statement, so only the exact step the compiler writes is
+// accepted: its record, then a SELECT of plain columns from that table. Anything else refuses the
+// whole migration before any of it runs.
+$wp->exec('CREATE TABLE `adopt_probe` (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, PRIMARY KEY (`id`))');
+$record = '{"table":"adopt_probe","indexes":[{"name":"PRIMARY","unique":true,"columns":["id"]}],"foreignKeys":[],"integerColumns":[{"name":"id","unsigned":true}]}';
+$blogname = get_option('blogname');
+foreach ([
+    "-- zero-adopt $record\nSELECT `id` FROM `adopt_probe` LIMIT 0;\nUPDATE `{prefix}options` SET `option_value` = 'taken' WHERE `option_name` = 'blogname';",
+    "-- zero-adopt $record\nUPDATE `{prefix}options` SET `option_value` = 'taken' WHERE `option_name` = 'blogname';",
+    "-- zero-adopt $record\nSELECT `id` FROM `{prefix}options` LIMIT 0;",
+] as $i => $forged) {
+    file_put_contents($wp->plugin()->dir . '/zero/app/migrations/0004_adopt.sql', "$forged\n--> statement-breakpoint\nDELETE FROM `{prefix}zero_logs`;\n");
+    putenv('ZERO_DEBUG=1');
+    [$code, $out] = $wp->wpCli(['migrate']);
+    putenv('ZERO_DEBUG');
+    wp_cache_delete('alloptions', 'options');
+    check("a forged adoption step ($i) is refused and nothing in the file runs", $code === 1
+        && str_contains($out['error']['detail'] ?? '', 'Not an adoption step the compiler writes')
+        && get_option('blogname') === $blogname && count($db->findMany('logs')) > 0
+        && $wp->sql('SELECT `id` FROM {prefix}zero__migrations WHERE `app` = ? AND `id` LIKE ?', ['dbtest', '0004%']) === [], $out);
+}
+file_put_contents($wp->plugin()->dir . '/zero/app/migrations/0004_adopt.sql', "-- zero-adopt $record\nSELECT `id` FROM `adopt_probe` LIMIT 0;\n");
+eq('the step the compiler writes adopts the table', $wp->wpCli(['migrate'])[1]['data']['applied'] ?? null, ['0004_adopt']);
+unlink($wp->plugin()->dir . '/zero/app/migrations/0004_adopt.sql');
+$wp->exec('DELETE FROM {prefix}zero__migrations WHERE `app` = ? AND `id` LIKE ?', ['dbtest', '0004%']);
+$wp->exec('DROP TABLE `adopt_probe`');
+
 // ================================================================ CLI
 
 $cli = fn (string ...$args) => $wp->cli(...$args);

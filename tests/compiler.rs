@@ -3020,6 +3020,67 @@ fn html_runtime_drops_unsafe_attribute_names_from_any_source() {
     );
 }
 
+#[test]
+fn html_runtime_select_value_and_default_value() {
+    let runtime = root().join("runtime/SpacePress/bootstrap.php");
+    let script = r#"
+        require $argv[1];
+        use SpacePress\Html;
+        use SpacePress\JsArray;
+        use SpacePress\JsError;
+        use SpacePress\JsUndefined;
+
+        // value vs defaultValue, precedence, nullish fallback, no value/defaultValue attribute emitted
+        echo Html::element("select", ["name" => "s", "value" => "b", "defaultValue" => "a"],
+            Html::element("option", ["value" => "a"], "A"),
+            Html::element("option", ["value" => "b", "disabled" => true], "B")
+        )->html(), "\n";
+        echo Html::element("select", ["name" => "s", "value" => JsUndefined::Value, "defaultValue" => "a"],
+            Html::element("option", ["value" => "a"], "A"),
+            Html::element("option", ["value" => "b"], "B")
+        )->html(), "\n";
+
+        // optgroup and option text-content fallback (including compiler-escaped Html::raw)
+        echo Html::element("select", ["defaultValue" => "B & C"],
+            Html::element("optgroup", ["label" => "G"],
+                Html::element("option", [], Html::raw("A")),
+                Html::element("option", [], Html::raw("B &amp; C"))
+            )
+        )->html(), "\n";
+
+        // multiple with JsArray and PHP array
+        echo Html::element("select", ["multiple" => true, "defaultValue" => new JsArray(["a", 2])],
+            Html::element("option", ["value" => "a"], "A"),
+            Html::element("option", ["value" => "b"], "B"),
+            Html::element("option", ["value" => 2], "2")
+        )->html(), "\n";
+
+        // Nested select without value does not inherit outer select value; exception restores state
+        echo Html::element("select", ["value" => "a"],
+            Html::element("option", ["value" => "a"], "A"),
+            Html::element("select", [],
+                Html::element("option", ["value" => "a"], "InnerA"),
+                Html::element("option", ["value" => "b", "selected" => true], "InnerB")
+            )
+        )->html(), "\n";
+        try {
+            Html::element("select", ["value" => "a"], Html::component(static function () { throw new JsError("boom"); }, null))->html();
+        } catch (JsError $e) {}
+        echo Html::element("option", ["value" => "a"], "After")->html(), "\n";
+    "#;
+    let out = Command::new("php").args(["-r", script]).arg(&runtime).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "<select name=\"s\"><option value=\"a\">A</option><option value=\"b\" disabled=\"\" selected=\"\">B</option></select>\n\
+         <select name=\"s\"><option value=\"a\" selected=\"\">A</option><option value=\"b\">B</option></select>\n\
+         <select><optgroup label=\"G\"><option>A</option><option selected=\"\">B &amp; C</option></optgroup></select>\n\
+         <select multiple=\"\"><option value=\"a\" selected=\"\">A</option><option value=\"b\">B</option><option value=\"2\" selected=\"\">2</option></select>\n\
+         <select><option value=\"a\" selected=\"\">A</option><select><option value=\"a\">InnerA</option><option value=\"b\" selected=\"\">InnerB</option></select></select>\n\
+         <option value=\"a\">After</option>\n"
+    );
+}
+
 /// Server HTML with generator B's additions removed: every `data-wp-*` attribute, the
 /// `<span data-wp-text="…">` wrappers it puts around dynamic text that shares its parent, and the
 /// `<template data-wp-each--…>` a reactive list or conditional re-renders from (templates nest

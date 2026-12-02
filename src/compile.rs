@@ -8217,7 +8217,8 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 Some(Some(v)) => ("checked", Some(v)),
                 Some(None) => ("none", None),
             },
-            Some("password" | "hidden" | "file") | Some("select") | None => ("none", None),
+            Some("password" | "hidden" | "file") | None => ("none", None),
+            Some("select") if set(&["multiple"]) => ("none", None),
             _ if *list || name.ends_with("[]") || set(&["value"]) => ("none", None),
             _ => ("value", None),
         };

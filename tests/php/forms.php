@@ -209,6 +209,7 @@ $state              = static function ( array $back ): array {
 		'invalid'  => array_values( array_map( static fn ( DOMElement $n ) => $n->getAttribute( 'name' ), iterator_to_array( $xpath->query( ".//*[@aria-invalid='true']", $form ) ) ) ),
 		'note'     => $attr( 'note', 'value' ),
 		'weekly'   => $attr( 'weekly', 'checked' ) !== null,
+		'plan'     => ( $opt = $xpath->query( ".//select[@name='plan']//option[@selected]", $form )->item( 0 ) ) instanceof DOMElement ? $opt->getAttribute( 'value' ) : null,
 		'password' => $attr( 'password', 'value' ),
 	);
 };
@@ -219,6 +220,7 @@ $typed              = submit(
 		'seats'    => '2',
 		'weekly'   => 'on',
 		'note'     => 'Keep me',
+		'plan'     => 'pro',
 		'password' => 'hunter2',
 	)
 );
@@ -229,6 +231,7 @@ $fresh              = submit(
 		'seats'  => '2',
 		'weekly' => 'on',
 		'note'   => 'Gone',
+		'plan'   => 'pro',
 	)
 );
 $out['field state'] = array(

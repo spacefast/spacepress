@@ -2608,9 +2608,9 @@ export const typo = state.values.emial;
     assert_eq!(
         seen["field state"],
         serde_json::json!({
-            "initial": { "form": null, "invalid": [], "note": null, "weekly": false, "password": "" },
-            "error": { "form": "error", "invalid": ["email"], "note": "Keep me", "weekly": true, "password": "" },
-            "success": { "form": "success", "invalid": [], "note": null, "weekly": false, "password": "" },
+            "initial": { "form": null, "invalid": [], "note": null, "weekly": false, "plan": "free", "password": "" },
+            "error": { "form": "error", "invalid": ["email"], "note": "Keep me", "weekly": true, "plan": "pro", "password": "" },
+            "success": { "form": "success", "invalid": [], "note": null, "weekly": false, "plan": "free", "password": "" },
         }),
         "{seen}"
     );

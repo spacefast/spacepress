@@ -2450,16 +2450,11 @@ fn sync_config(pattern: &str, span: Span) -> Result<Json> {
     } else {
         return Err(Diag::new(span, "sync must end in /*.md or /*.json").help("use content/posts/*.md"));
     };
-    if dir.is_empty()
-        || dir.starts_with('/')
-        || dir.contains(['\\', ':', '*'])
-        || dir.split('/').any(|p| p == ".." || p.is_empty())
-    {
+    let Some(dir) = crate::sync::files::project_dir(dir) else {
         return Err(Diag::new(span, "sync directory must stay inside the project")
             .help("use a project-relative directory without .. or wildcards"));
-    }
-    let normalized = dir.split('/').filter(|p| *p != ".").collect::<Vec<_>>().join("/");
-    Ok(serde_json::json!({"dir": if normalized.is_empty() { "." } else { &normalized }, "format": format}))
+    };
+    Ok(serde_json::json!({"dir": dir, "format": format}))
 }
 
 fn has_localized(c: &Column) -> bool {

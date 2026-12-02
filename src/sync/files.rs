@@ -25,3 +25,17 @@ pub fn json_record(text: &str, content: bool) -> Parsed {
     };
     Ok((map, body))
 }
+
+/// A sync directory as `zero build` accepts it: project-relative, with no `..` or empty segment,
+/// backslash, drive colon or wildcard. `.` segments are dropped; `.` alone is the project itself.
+pub fn project_dir(dir: &str) -> Option<String> {
+    if dir.is_empty()
+        || dir.starts_with('/')
+        || dir.contains(['\\', ':', '*'])
+        || dir.split('/').any(|p| p == ".." || p.is_empty())
+    {
+        return None;
+    }
+    let normalized = dir.split('/').filter(|p| *p != ".").collect::<Vec<_>>().join("/");
+    Some(if normalized.is_empty() { ".".into() } else { normalized })
+}

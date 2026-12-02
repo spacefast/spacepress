@@ -6,6 +6,7 @@
 // Runs the `zero` binary: only with the cli feature (the browser build of the core has none).
 #![cfg(feature = "cli")]
 
+use serde_json::json;
 use std::io::{BufRead, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -2148,5 +2149,167 @@ fn a_file_edited_while_resolve_deletes_it_is_kept() {
             .as_str()
             .is_some_and(|b| b.contains("Kept: typed during the delete."))
     }));
+    let _ = std::fs::remove_dir_all(&project);
+}
+
+/// A site that answers from `answer(method, path)` alone: what any server, or anyone on the network
+/// path, can send. Each request line it receives is kept in `seen`.
+fn scripted_site(
+    answer: impl Fn(&str, &str) -> serde_json::Value + Send + 'static,
+) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut client) = stream else { continue };
+            let mut reader = std::io::BufReader::new(client.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let mut length = 0;
+            loop {
+                let mut header = String::new();
+                reader.read_line(&mut header).unwrap();
+                if header.trim().is_empty() {
+                    break;
+                }
+                if let Some(v) = header.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = v.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            let mut parts = line.split_whitespace();
+            let (method, path) = (parts.next().unwrap().to_string(), parts.next().unwrap().to_string());
+            log.lock().unwrap().push(format!("{method} {path}"));
+            let json = json!({"data": answer(&method, path.trim_start_matches("/wp-json/zero/v1"))}).to_string();
+            let _ = client.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}",
+                    json.len()
+                )
+                .as_bytes(),
+            );
+        }
+    });
+    (format!("http://127.0.0.1:{port}"), seen)
+}
+
+fn sync_with(project: &Path, site: &str) -> Output {
+    zero()
+        .arg("sync")
+        .arg(project)
+        .env("ZERO_APP_PASSWORD", "ed:secret")
+        .args(["--site", site, "--json", "--no-commit"])
+        .output()
+        .unwrap()
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("zero-sync-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.canonicalize().unwrap()
+}
+
+#[test]
+fn a_site_cannot_point_sync_at_files_outside_the_project() {
+    let base = scratch("outside");
+    let project = base.join("project");
+    let secrets = base.join("secrets");
+    std::fs::create_dir_all(project.join("content")).unwrap();
+    std::fs::create_dir_all(&secrets).unwrap();
+    std::fs::write(secrets.join("key.json"), r#"{"secret": "s3cr3t"}"#).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&secrets, project.join("content/linked")).unwrap();
+    let mut layouts = vec![
+        json!({"dir": secrets.to_str().unwrap(), "format": "json"}),
+        json!({"dir": "../secrets", "format": "json"}),
+        json!({"dir": "content/../../secrets", "format": "json"}),
+        json!({"dir": "content", "format": "json/../../x"}),
+        json!({"format": "json"}),
+    ];
+    if cfg!(unix) {
+        layouts.push(json!({"dir": "content/linked", "format": "json"}));
+    }
+    for (i, sync) in layouts.into_iter().enumerate() {
+        // Without a `dir`, the collection's name is the directory.
+        let name = if sync.get("dir").is_none() {
+            "../secrets"
+        } else {
+            "keys"
+        };
+        let schema = json!({"site": {"id": "s1"}, "collections": {name: {"columns": {"id": {}}, "sync": sync}}});
+        let (site, seen) = scripted_site(move |_, path| match path {
+            "/me" => json!({"id": 1}),
+            "/_schema" => schema.clone(),
+            _ => json!({"records": [], "next": null}),
+        });
+        let out = sync_with(&project, &site);
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "layout {i}: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let detail: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let detail = detail["error"]["detail"].as_str().unwrap_or_default().to_string();
+        assert!(detail.ends_with("nothing was synced"), "layout {i}: {detail}");
+        let calls = seen.lock().unwrap().clone();
+        assert!(
+            calls.iter().all(|c| c.ends_with("/me") || c.ends_with("/_schema")),
+            "layout {i} went on to sync: {calls:?}"
+        );
+        let mut left: Vec<_> = std::fs::read_dir(&secrets)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["key.json"], "layout {i}");
+        assert_eq!(read(&secrets, "key.json"), r#"{"secret": "s3cr3t"}"#);
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn a_push_answered_with_another_uid_moves_no_file() {
+    let project = scratch("push-uid");
+    let ours = "zr_00000000000000000001";
+    std::fs::create_dir_all(project.join("content/notes")).unwrap();
+    let original = format!("{{\n  \"uid\": \"{ours}\",\n  \"title\": \"Hello\"\n}}\n");
+    std::fs::write(project.join("content/notes/hello.json"), &original).unwrap();
+    let schema = json!({"site": {"id": "s1"}, "collections": {"notes": {
+        "columns": {"id": {}, "title": {}},
+        "sync": {"dir": "content/notes", "format": "json"},
+    }}});
+    let (site, seen) = scripted_site(move |method, path| match (method, path) {
+        (_, "/me") => json!({"id": 1}),
+        (_, "/_schema") => schema.clone(),
+        ("POST", "/sync/notes") => {
+            let theirs = json!({"uid": "zr_ffffffffffffffffffff", "fields": {"title": "Hello"}, "body": null});
+            json!({"record": theirs, "digest": format!("sha256:{}", "0".repeat(64))})
+        }
+        _ => json!({"records": [], "next": null}),
+    });
+    let out = sync_with(&project, &site);
+    assert!(
+        seen.lock()
+            .unwrap()
+            .iter()
+            .any(|c| c == "POST /wp-json/zero/v1/sync/notes"),
+        "the file was pushed: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert_eq!(out.status.code(), Some(1), "{}", String::from_utf8_lossy(&out.stdout));
+    let failed = data_or_error(&out)["failed"].to_string();
+    assert!(failed.contains("zr_ffffffffffffffffffff"), "{failed}");
+    let mut files: Vec<_> = std::fs::read_dir(project.join("content/notes"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    files.sort();
+    assert_eq!(files, ["hello.json"]);
+    assert_eq!(read(&project, "content/notes/hello.json"), original);
     let _ = std::fs::remove_dir_all(&project);
 }

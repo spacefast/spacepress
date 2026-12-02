@@ -128,7 +128,8 @@ export default async function Home({ db }: PageProps) {
         ))}
       </ul>
       <form action={createTask}>
-        <input name="title" defaultValue={form.values.title ?? ""} required maxLength={120} />
+        <label htmlFor="task-title">Task</label>
+        <input id="task-title" name="title" defaultValue={form.values.title ?? ""} required maxLength={120} />
         <button type="submit">Add task</button>
       </form>
       {form.error && <p role="alert">{form.error.fields.title ?? form.error.message}</p>}
@@ -220,7 +221,7 @@ Run `spacepress help` or `spacepress help <command>` for full flags and usage.
 ## Deploying to WordPress
 
 - **Deploy to an existing WordPress 7.1+ / PHP 8.2+ site** (Spacefast, Pressable / WordPress.com on WP Cloud, or self-hosted): run `spacepress plugin` to build `spacepress.zip`, upload and activate it once in `wp-admin`, then run `spacepress login <site-url>` and `spacepress push`.
-- **Deploy built plugins directly:** run `spacepress build` and deploy `sp/dist/wp-content/plugins/` following `spacepress-manifest.json`, or use `spacepress deploy` for offline staging.
+- **Deploy built plugins directly:** run `spacepress build` and deploy `sp/dist/wp-content/plugins/` (and `sp/dist/wp-content/mu-plugins/` before activating WooCommerce when the app declares a `store()`) following `spacepress-manifest.json`, or use `spacepress deploy` for offline staging.
 - **Static export & desktop shells:** set `output: "static"` and run `spacepress export` to ship static HTML or bundle screens into a desktop app (see [`examples/tauri-notes-with-signin`](examples/tauri-notes-with-signin/README.md)).
 
 ---

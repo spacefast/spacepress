@@ -159,4 +159,21 @@ $tokens = $oauth->token(['code' => $result['code']] + $body);
 $sessions->revoke($uid);
 rejects(fn () => $oauth->userinfo($tokens['access_token']), 'invalid_token', 'global session revocation ends access');
 rejects(fn () => $oauth->token(['grant_type' => 'refresh_token', 'client_id' => $client, 'refresh_token' => $tokens['refresh_token']]), 'invalid_grant', 'global session revocation ends refresh');
+// Only a proven address names an account. An identity account's user_email can be rewritten
+// without proof (core REST, the Zero data layer), so it never signs anyone else into that account.
+$planter = $accounts->emailLogin('planter_' . $tag . '@example.test');
+$planted = 'planted_' . $tag . '@example.test';
+check(!is_wp_error(wp_update_user(['ID' => $planter, 'user_email' => $planted])), 'an unverified user_email lands on an identity account');
+$owner = $accounts->emailLogin($planted);
+clean_user_cache($planter);
+check($owner !== $planter && $accounts->owner($planted) === $owner, 'signing in with that address makes a new account, not the one holding it unverified');
+check(get_userdata($planter)->user_email === 'planter_' . $tag . '@example.test' && get_userdata($owner)->user_email === $planted, 'the proven address takes the unverified copy back to its own');
+// A WordPress user identity never managed still signs in as itself, also after identity took it over.
+$legacyEmail = 'legacy_' . $tag . '@example.test';
+$legacy = wp_insert_user(['user_login' => 'legacy_' . $tag, 'user_pass' => Security::token(), 'user_email' => $legacyEmail, 'role' => 'author']);
+check($accounts->emailLogin($legacyEmail) === $legacy, 'a WordPress user identity never managed signs in by its own address');
+$adoptedEmail = 'adopted_' . $tag . '@example.test';
+$adopted = wp_insert_user(['user_login' => 'adopted_' . $tag, 'user_pass' => Security::token(), 'user_email' => $adoptedEmail, 'role' => 'author']);
+$accounts->ensure($adopted);
+check($accounts->owner($adoptedEmail) === $adopted && $accounts->emailLogin($adoptedEmail) === $adopted, 'taking over a WordPress user carries its address over');
 echo "All behavior checks passed.\n";

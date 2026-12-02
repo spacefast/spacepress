@@ -28,11 +28,51 @@ final class Accounts
                 404,
             );
         }
-        $this->db->run(
+        $created = $this->db->run(
             "INSERT IGNORE INTO {$this->db->prefix}accounts (wp_user_id,created_at) VALUES (%d,%d)",
             $uid,
             time(),
         );
+        // From here on only verified addresses name this account, so the address WordPress gave
+        // the user before identity took it over carries over, unless someone else holds it.
+        $address = strtolower(trim((string) get_userdata($uid)->user_email));
+        if ($created === 1 && $address !== "" && self::valid($address) && !$this->owner($address)
+            && array_diff($this->unmanaged($address), [$uid]) === []) {
+            $this->db->transaction(fn () => $this->claim($uid, $address, "wordpress"));
+        }
+    }
+    private static function valid(string $email): bool
+    {
+        try {
+            self::email($email);
+            return true;
+        } catch (Failure) {
+            return false;
+        }
+    }
+    /**
+     * WordPress users with this `user_email` that identity has never managed. Only their address
+     * is the one WordPress gave them; a managed account's `user_email` can be rewritten without
+     * proof (core REST, the Zero data layer), so for those only the verified emails count.
+     *
+     * @return list<int>
+     */
+    private function unmanaged(string $email): array
+    {
+        return array_map(
+            "intval",
+            array_column(
+                $this->db->rows(
+                    "SELECT u.ID FROM {$this->db->wp->users} u LEFT JOIN {$this->db->prefix}accounts a ON a.wp_user_id=u.ID WHERE LOWER(TRIM(u.user_email))=%s AND a.wp_user_id IS NULL",
+                    $email,
+                ),
+                "ID",
+            ),
+        );
+    }
+    public function managed(int $uid): bool
+    {
+        return $this->status($uid) !== "none";
     }
     public function owner(string $email): int
     {
@@ -96,18 +136,28 @@ final class Accounts
             }
             return (int) $existing["id"];
         }
-        $legacy = $this->db->rows(
-            "SELECT ID FROM {$this->db->wp->users} WHERE LOWER(TRIM(user_email))=%s",
+        if (array_diff($this->unmanaged($email), [$uid]) !== []) {
+            throw new Failure(
+                "link_required",
+                "Sign in to the existing account before linking this email.",
+                409,
+            );
+        }
+        // Another account that only claims this address in `user_email` loses it to the proof: it
+        // goes back to that account's own primary address.
+        $stale = $this->db->rows(
+            "SELECT u.ID, e.normalized FROM {$this->db->wp->users} u JOIN {$this->db->prefix}accounts a ON a.wp_user_id=u.ID LEFT JOIN {$this->db->prefix}emails e ON e.id=a.primary_email_id WHERE LOWER(TRIM(u.user_email))=%s AND u.ID<>%d",
             $email,
+            $uid,
         );
-        foreach ($legacy as $user) {
-            if ((int) $user["ID"] !== $uid) {
-                throw new Failure(
-                    "link_required",
-                    "Sign in to the existing account before linking this email.",
-                    409,
-                );
-            }
+        foreach ($stale as $user) {
+            $this->db->run(
+                "UPDATE {$this->db->wp->users} SET user_email=%s WHERE ID=%d",
+                (string) ($user["normalized"] ?? ""),
+                (int) $user["ID"],
+            );
+            $this->db->touch((int) $user["ID"]);
+            clean_user_cache((int) $user["ID"]);
         }
         $id = $this->db->insert("emails", [
             "wp_user_id" => $uid,
@@ -444,10 +494,8 @@ final class Accounts
         return $this->db->transaction(function () use ($email) {
             $uid = $this->owner($email);
             if (!$uid) {
-                $legacy = $this->db->rows(
-                    "SELECT ID FROM {$this->db->wp->users} WHERE LOWER(TRIM(user_email))=%s",
-                    $email,
-                );
+                // A user WordPress already had, that identity never managed, signs in as itself.
+                $legacy = $this->unmanaged($email);
                 if (count($legacy) > 1) {
                     throw new Failure(
                         "ownership_conflict",
@@ -455,7 +503,7 @@ final class Accounts
                         409,
                     );
                 }
-                $uid = (int) ($legacy[0]["ID"] ?? 0);
+                $uid = $legacy[0] ?? 0;
             }
             if (!$uid) {
                 $uid = $this->create($email);
@@ -559,7 +607,7 @@ final class Accounts
                         409,
                     );
                 }
-                if ($this->owner($email) || get_user_by("email", $email)) {
+                if ($this->owner($email) || $this->unmanaged($email)) {
                     throw new Failure(
                         "link_required",
                         "Sign in to your existing account, then link this provider in Account.",
@@ -638,7 +686,7 @@ final class Accounts
             return $this->emailLogin($email);
         }
         return $this->db->transaction(function () use ($email, $guest, $session) {
-            if ($this->owner($email) || get_user_by("email", $email)) {
+            if ($this->owner($email) || $this->unmanaged($email)) {
                 return $this->emailLogin($email);
             }
             $this->ensure($guest);

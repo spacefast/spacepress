@@ -967,7 +967,10 @@ final class Fetch {
 		$setopt     ??= curl_setopt( ... );
 		$has_prereq ??= defined( 'CURLOPT_PREREQFUNCTION' );
 		$ip           = str_contains( $address, ':' ) ? '[' . $address . ']' : $address;
-		$pinned       = $setopt( $curl, CURLOPT_RESOLVE, array( "$host:$port:$ip" ) )
+		// An IP-literal host is the checked address itself, so there is no name to pin (and libcurl
+		// can't parse an IPv6 literal as a CURLOPT_RESOLVE host); the address check below still holds.
+		$literal = filter_var( $host, FILTER_VALIDATE_IP ) !== false;
+		$pinned  = ( $literal || $setopt( $curl, CURLOPT_RESOLVE, array( "$host:$port:$ip" ) ) )
 			&& $setopt( $curl, CURLOPT_PROTOCOLS, 'http' === $scheme ? CURLPROTO_HTTP : CURLPROTO_HTTPS );
 		if ( $pinned ) {
 			if ( $has_prereq && defined( 'CURLOPT_PREREQFUNCTION' ) ) {

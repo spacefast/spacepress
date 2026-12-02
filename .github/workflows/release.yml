@@ -101,7 +101,7 @@ jobs:
         env:
           REQUESTED_VERSION: ${{ inputs.version || (startsWith(github.ref, 'refs/tags/') && github.ref_name) || '' }}
         run: node scripts/release/version.mjs "$REQUESTED_VERSION"
-      - run: node --test packages/cli/test/*.test.mjs packages/create-spacepress/test/*.test.mjs scripts/release/archive.test.mjs scripts/release/pack-check.test.mjs
+      - run: node --test packages/cli/test/*.test.mjs packages/create-spacepress/test/*.test.mjs scripts/release/archive.test.mjs scripts/release/pack-check.test.mjs scripts/release/source-zip.test.mjs
       - name: Install adapter build dependencies
         run: |
           npm ci --prefix packages/astro --ignore-scripts --no-audit --no-fund
@@ -180,6 +180,8 @@ jobs:
         run: |
           node scripts/release/platform-packages.mjs release
           node scripts/release/pack-check.mjs release --platform-packages
+      - name: Build trimmed compiler/runtime source archive for downstream hosts
+        run: node scripts/release/source-zip.mjs release "$GITHUB_SHA"
       - run: node scripts/release/compiler-assets.mjs release "$GITHUB_SHA"
       - run: node scripts/release/homebrew.mjs release release/homebrew/Formula/spacepress.rb
       - name: Include exact compiler/runtime source and dependency provenance
@@ -199,4 +201,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes "Unsigned compiler assets. See compiler-assets.json for source and checksums."
-          gh release upload "$GITHUB_REF_NAME" release/spacepress-v*.tar.gz release/spacepress-v*.tar.gz.sha256 release/spacepress.wasm release/compiler-assets.json release/spacepress-source.tar.gz release/*.tgz
+          gh release upload "$GITHUB_REF_NAME" release/spacepress-v*.tar.gz release/spacepress-v*.tar.gz.sha256 release/spacepress.wasm release/spacepress-source.zip release/compiler-assets.json release/spacepress-source.tar.gz release/*.tgz

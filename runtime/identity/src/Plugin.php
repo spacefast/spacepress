@@ -228,14 +228,26 @@ final class Plugin
         // Core's users controller ignores an error from rest_pre_insert_user on update, so stop
         // the request before its callback runs.
         add_filter("rest_request_before_callbacks", static function ($response, $handler, $request) {
-            if (!$request instanceof \WP_REST_Request || $request->get_param("password") === null
+            if (!$request instanceof \WP_REST_Request || $request->get_method() === "GET"
                 || !preg_match('#^/wp/v2/users/(me|\d+)$#i', $request->get_route(), $m)) {
                 return $response;
             }
             $id = strtolower($m[1]) === "me" ? get_current_user_id() : (int) $m[1];
-            return $id > 0 && Accounts::isGuest($id)
-                ? new \WP_Error("guest_account", "Add your email first to save this account.", ["status" => 403])
-                : $response;
+            if ($id <= 0) {
+                return $response;
+            }
+            if ($request->get_param("password") !== null && Accounts::isGuest($id)) {
+                return new \WP_Error("guest_account", "Add your email first to save this account.", ["status" => 403]);
+            }
+            // Core saves `user_email` without asking the new address. Identity accounts, and anyone
+            // changing their own, add and verify an address through identity instead.
+            $email = $request->get_param("email");
+            $current = strtolower(trim((string) get_userdata($id)?->user_email));
+            if ($email !== null && strtolower(trim((string) $email)) !== $current
+                && ($id === get_current_user_id() || self::$accounts->managed($id))) {
+                return new \WP_Error("email_change_unverified", "Add and verify the new email from your account instead.", ["status" => 403]);
+            }
+            return $response;
         }, 10, 3);
         add_action("user_profile_update_errors", static function ($errors, $update, $user) {
             if ($update && !empty($user->user_pass) && Accounts::isGuest((int) $user->ID)) {

@@ -282,20 +282,22 @@ fn app_router_serves_pages_on_wordpress() {
             "{link} not in {head}"
         );
     }
-    // Classic scripts: the hint both files name runs once, inline, and the blocking script loads
-    // plainly (no defer, async or module), both before any stylesheet; the deferred one defers.
+    // Classic scripts: the hint both files name runs once, inline, and the blocking script (its
+    // `strategy: undefined` the default) loads plainly (no defer, async or module), both before
+    // the layout's stylesheet link; the deferred one has `defer`.
     let hint = r#"document.documentElement.dataset.hint = localStorage.getItem("hint") || "none";"#;
     assert_eq!(
         head["scripts"],
         serde_json::json!([
-            { "src": null, "inline": hint, "defer": false, "async": false, "beforeStyles": true },
+            { "src": "", "inline": hint, "defer": false, "async": false, "beforeStyles": true },
             { "src": "https://cdn.example/blocking.js", "inline": "", "defer": false, "async": false, "beforeStyles": true },
-            { "src": format!("{base}/consent.js"), "inline": "", "defer": true, "async": false, "beforeStyles": true },
+            { "src": format!("{base}/consent.js"), "inline": "", "defer": true, "async": false, "beforeStyles": false },
         ]),
         "{head}"
     );
-    // `jsonLd`: the layout's graph and the page's document, each its own script. A value that
-    // tries to close the script or open a comment stays a string inside the JSON.
+    // `jsonLd`: the layout's graph (which the page repeats with its keys in another order) once,
+    // and the page's article. A value that tries to close the script or open a comment stays a
+    // string inside the JSON.
     let json_ld = head["jsonLd"].as_array().unwrap();
     assert_eq!(
         json_ld.iter().map(|d| d["value"].clone()).collect::<Vec<_>>(),
@@ -7850,14 +7852,15 @@ fn pages_render_in_block_templates() {
     // dropped render's scripts, each head tag once.
     assert_eq!(
         seen["page render dropped"],
-        serde_json::json!({ "status": 200, "page": "Bare", "template": "sp-page", "dropped text": false, "descriptions": 1, "scripts": false }),
+        serde_json::json!({ "status": 200, "page": "Bare", "template": "sp-page", "dropped text": false, "descriptions": 1, "scripts": false, "hint first": [1, true] }),
         "{seen}"
     );
     // When neither the chosen template nor sp-page places it, the page is SpacePress's own document:
-    // one title, one description, none of the failed renders' scripts.
+    // one title, one description, none of the failed renders' scripts. In both documents the
+    // page's before-paint script prints once, before its stylesheet link.
     assert_eq!(
         seen["no template places the page"],
-        serde_json::json!({ "status": 200, "page": "Bare", "template": "document", "titles": 1, "descriptions": 1, "scripts": false }),
+        serde_json::json!({ "status": 200, "page": "Bare", "template": "document", "titles": 1, "descriptions": 1, "scripts": false, "hint first": [1, true] }),
         "{seen}"
     );
     // Core's lazy default navigation menu, made while a page renders, is no Site Editor edit.

@@ -96,6 +96,8 @@ final class AppRouter {
 	private array $templates = array();
 	/** The wp_head callback that prints the head's description, canonical and social tags in a block template. */
 	private ?\Closure $headTags = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
+	/** The wp_head callback that prints `metadata.scripts`' blocking classic scripts, when there are any. */
+	private ?\Closure $headScripts = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Matches the headTags property.
 	/** @var list<string> the stylesheets of the route being rendered, linked by document() */
 	private array $styles = array();
 	/** @var list<array{file: string, type: string}> font preloads for the route being rendered */
@@ -1458,7 +1460,11 @@ final class AppRouter {
 				}
 				if ( ( 'scripts' === $key || 'jsonLd' === $key ) && is_array( $value ) ) {
 					// Each layout's scripts and JSON-LD and the page's all appear, each once, layouts' first.
-					$out[ $key ] = self::once( array( ...( $out[ $key ] ?? array() ), ...array_values( $value ) ) );
+					// A JSON-LD document is the same one whatever order its keys are written in.
+					$out[ $key ] = self::once(
+						array( ...( $out[ $key ] ?? array() ), ...array_values( $value ) ),
+						'jsonLd' === $key ? static fn ( mixed $text ): mixed => is_string( $text ) ? self::sorted_keys( json_decode( $text ) ) : $text : null
+					);
 					continue;
 				}
 				if ( 'links' === $key && is_array( $value ) ) {
@@ -1503,16 +1509,17 @@ final class AppRouter {
 	}
 
 	/**
-	 * Each value once, the first as written: two entries are the same whatever order their keys are in.
+	 * Each value once, the first as written: two entries are the same whatever order their keys are
+	 * in. `$identity` maps a value to what it is compared by.
 	 *
 	 * @param list<mixed> $values
 	 * @return list<mixed>
 	 */
-	private static function once( array $values ): array {
+	private static function once( array $values, ?\Closure $identity = null ): array {
 		$seen = array();
 		$out  = array();
 		foreach ( $values as $value ) {
-			$key = $value;
+			$key = null === $identity ? $value : $identity( $value );
 			if ( is_array( $key ) ) {
 				ksort( $key );
 			}
@@ -1523,6 +1530,16 @@ final class AppRouter {
 			}
 		}
 		return $out;
+	}
+
+	/** Decoded JSON with every object's keys in order (lists keep theirs), to compare documents by. */
+	private static function sorted_keys( mixed $value ): mixed {
+		if ( $value instanceof \stdClass ) {
+			$fields = array_map( self::sorted_keys( ... ), get_object_vars( $value ) );
+			ksort( $fields, SORT_STRING );
+			return array( 'object' => $fields );
+		}
+		return is_array( $value ) ? array_map( self::sorted_keys( ... ), $value ) : $value;
 	}
 
 	/**
@@ -1599,16 +1616,15 @@ final class AppRouter {
 			}
 		}
 		if ( array() !== $blocking ) {
-			// After the document's charset, viewport and title (priorities 0 and 1), before the styles (8).
-			add_action(
-				'wp_head',
-				static function () use ( $blocking ): void {
-					foreach ( $blocking as $print ) {
-						$print();
-					}
-				},
-				2
-			);
+			// After the document's charset, viewport and title (priorities 0 and 1), before the
+			// metadata's links (2, added after this) and the styles (8). SpacePress's own document
+			// prints them itself, before its links ({@see plain()}).
+			$this->headScripts = static function () use ( $blocking ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Matches the headTags property.
+				foreach ( $blocking as $print ) {
+					$print();
+				}
+			};
+			add_action( 'wp_head', $this->headScripts, 2 ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Matches the headTags property.
 		}
 	}
 
@@ -1628,7 +1644,9 @@ final class AppRouter {
 	 * @return array{0: string, 1: ?\Closure}|null
 	 */
 	private function classic_script( array $entry ): ?array {
-		$strategy = $entry['strategy'] ?? 'blocking';
+		// A metadata function's `strategy: undefined` is the default, as a literal's is.
+		$strategy = $entry['strategy'] ?? JsUndefined::Value;
+		$strategy = JsUndefined::Value === $strategy ? 'blocking' : $strategy;
 		if ( is_string( $entry['inline'] ?? null ) ) {
 			$code = $entry['inline'];
 			$id   = 'spacepress-app-inline-' . substr( md5( $code ), 0, 12 );
@@ -1956,6 +1974,11 @@ final class AppRouter {
 		echo "<!DOCTYPE html>\n<html " . get_language_attributes() . ">\n<head>\n<meta charset=\"" . esc_attr( (string) get_option( 'blog_charset' ) ) . "\">\n";
 		echo "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n";
 		echo '<title>' . esc_html( (string) $head['title'] ) . "</title>\n";
+		// Blocking classic scripts before any link (a stylesheet in `metadata.links` included).
+		if ( null !== $this->headScripts ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Matches the headTags property.
+			remove_action( 'wp_head', $this->headScripts, 2 ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Matches the headTags property.
+			( $this->headScripts )(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Matches the headTags property.
+		}
 		if ( is_string( $head['description'] ?? null ) && '' !== $head['description'] ) {
 			echo '<meta name="description" content="' . esc_attr( $head['description'] ) . "\">\n";
 		}

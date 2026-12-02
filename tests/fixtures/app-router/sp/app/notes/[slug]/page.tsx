@@ -15,10 +15,15 @@ export const metadata = ({ params }: PageProps<"notes/[slug]">) => ({
     "/note.js",
     "https://cdn.example/a.js",
     { inline: 'document.documentElement.dataset.hint = localStorage.getItem("hint") || "none";' },
-    { src: "https://cdn.example/blocking.js" },
+    // `strategy: undefined` is the default, as in a literal.
+    { src: "https://cdn.example/blocking.js", strategy: undefined },
   ],
-  // A value that tries to close the script and open a comment stays inside the JSON.
-  jsonLd: [{ "@context": "https://schema.org", "@type": "Article", headline: `</script><!-- ${params.slug} & more` }],
+  jsonLd: [
+    // The layout's graph with its keys in another order: it prints once.
+    { "@graph": [{ url: "/", name: "Field Notes", "@type": "WebSite" }], "@context": "https://schema.org" },
+    // A value that tries to close the script and open a comment stays inside the JSON.
+    { "@context": "https://schema.org", "@type": "Article", headline: `</script><!-- ${params.slug} & more` },
+  ],
 });
 
 export default async function Note({ params }: PageProps<"notes/[slug]">) {

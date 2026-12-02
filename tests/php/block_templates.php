@@ -356,6 +356,12 @@ $out['page render dropped']         = array(
 	'scripts'      => str_contains( $dropped['body'], 'block-library/search/view' ),
 );
 $plain                              = fetch( "$url/bare/?drop=all" );
+// Where the page's before-paint script prints against its stylesheet link, once each.
+$hint_first                         = static function ( string $body ): array {
+	$script = strpos( $body, 'document.documentElement.dataset.bare' );
+	$link   = strpos( $body, '/bare.css' );
+	return array( substr_count( $body, 'document.documentElement.dataset.bare' ), false !== $script && false !== $link && $script < $link );
+};
 $out['no template places the page'] = array(
 	'status'       => $plain['status'],
 	'page'         => shape( $plain )['page'],
@@ -363,7 +369,9 @@ $out['no template places the page'] = array(
 	'titles'       => substr_count( $plain['body'], '<title>' ),
 	'descriptions' => substr_count( $plain['body'], '<meta name="description"' ),
 	'scripts'      => str_contains( $plain['body'], 'block-library/search/view' ),
+	'hint first'   => $hint_first( $plain['body'] ),
 );
+$out['page render dropped']['hint first'] = $hint_first( $dropped['body'] );
 unlink( $site->dir . '/content/mu-plugins/drop-page.php' );
 fetch( "$url/wp-json/wp/v2/templates/$stylesheet//sp-blank", 'POST', $admin, json_encode( array( 'content' => $noPage ) ) );
 // B. A wp_navigation post created while a page renders (core's lazy fallback menu): no purge.

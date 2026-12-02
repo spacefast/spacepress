@@ -94,6 +94,9 @@ export interface Metadata {
    * site (a file in `public/`), an https:// URL or an imported `.js?url` asset. An object is a
    * classic script: `{ inline }` runs in `<head>` before the page paints (a theme or signed-in
    * hint), and `{ src, strategy }` loads one, blocking in `<head>` by default, or `"defer"`/`"async"`.
+   * A classic script runs when the document loads: `<Link>` navigation within one template keeps
+   * the document, so it doesn't run a classic script that only the next page names. Put
+   * behaviour a page needs after such a navigation in a script module or a client component.
    */
   scripts?: (string | MetadataScript)[];
 }

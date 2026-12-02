@@ -60,6 +60,10 @@ export const metadata = {
   runs at the top of `<head>`, before any stylesheet, so a theme or signed-in
   hint is in place before the page paints. `{ src }` loads a script there the
   same way; add `strategy: "defer"` or `"async"` to load it without blocking.
+  Classic scripts run when the document loads. `<Link>` navigation within one
+  template swaps only the page and keeps the document, so it doesn't run a
+  classic script that only the next page names: put behaviour a page needs
+  after such a navigation in a script module or a `"use client"` component.
 
 All of them print through WordPress's script and head APIs, so plugins that
 add nonces or manage scripts see them.

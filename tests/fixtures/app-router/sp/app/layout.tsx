@@ -15,6 +15,8 @@ export const metadata = {
     { rel: "preload", href: "/fonts/brand.woff2", as: "font", type: "font/woff2", crossorigin: "" },
     { rel: "icon", href: "/favicon.png", type: "image/png", sizes: "32x32" },
     { rel: "alternate", href: "/feed.xml", type: "application/rss+xml", title: "Field Notes" },
+    // A stylesheet link: the blocking scripts still come before it.
+    { rel: "stylesheet", href: "/print.css" },
   ],
   // A site-wide JSON-LD graph; the page adds its own document.
   jsonLd: { "@context": "https://schema.org", "@graph": [{ "@type": "WebSite", name: "Field Notes", url: "/" }] },

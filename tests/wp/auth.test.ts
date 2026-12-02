@@ -149,11 +149,12 @@ test("guests: created on first write, below subscriber, upgraded in place with t
     method: "POST", headers: { "content-type": "application/json", origin: site, cookie }, body: JSON.stringify({ email }),
   });
   const { data: { challenge_id } } = await start.json();
+  const signin = start.headers.getSetCookie().find((c) => c.startsWith("zi_signin="))!.split(";")[0];
   // The harness keeps outgoing mail on disk (tests/wp/mu-plugins/capture-mail.php).
   const secret = /Your code is (\d{6})/.exec(wp("eval", `echo file_get_contents(WP_CONTENT_DIR . '/zero-test-mail/' . sanitize_file_name(${JSON.stringify(email)}) . '.txt');`))?.[1];
   assert.ok(secret, "the sign-in code was mailed");
   const verify = await fetch(`${site}/wp-json/zero-identity/v1/sign-in/verify`, {
-    method: "POST", headers: { "content-type": "application/json", origin: site, cookie }, body: JSON.stringify({ challenge_id, code: secret }),
+    method: "POST", headers: { "content-type": "application/json", origin: site, cookie: `${cookie}; ${signin}` }, body: JSON.stringify({ challenge_id, code: secret }),
   });
   assert.deepEqual(await verify.json(), { data: { kind: "signed_in" } });
   const upgraded = sql(`SELECT u.user_email, m.meta_value FROM wp_users u JOIN wp_usermeta m ON m.user_id = u.ID AND m.meta_key = 'wp_capabilities' WHERE u.ID = ${id}`)[0];
@@ -280,9 +281,10 @@ test("a hosted sign-up (no Zero create) is a member with the collection's defaul
     method: "POST", headers: { "content-type": "application/json", origin: site }, body: JSON.stringify({ email }),
   });
   const { data: { challenge_id } } = await start.json();
+  const cookie = start.headers.getSetCookie().find((c) => c.startsWith("zi_signin="))!.split(";")[0];
   const code = /Your code is (\d{6})/.exec(wp("eval", `echo file_get_contents(WP_CONTENT_DIR . '/zero-test-mail/' . sanitize_file_name(${JSON.stringify(email)}) . '.txt');`))?.[1];
   const verify = await fetch(`${site}/wp-json/zero-identity/v1/sign-in/verify`, {
-    method: "POST", headers: { "content-type": "application/json", origin: site }, body: JSON.stringify({ challenge_id, code }),
+    method: "POST", headers: { "content-type": "application/json", origin: site, cookie }, body: JSON.stringify({ challenge_id, code }),
   });
   assert.deepEqual(await verify.json(), { data: { kind: "signed_in" } });
   const id = Number(sql(`SELECT ID FROM wp_users WHERE user_email = '${email}'`)[0].ID);

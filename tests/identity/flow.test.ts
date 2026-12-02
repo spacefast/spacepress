@@ -45,7 +45,7 @@ async function identity(op: string, body: unknown, cookie = ""): Promise<{ statu
     headers: { "content-type": "application/json", origin: site, cookie },
     body: JSON.stringify(body),
   });
-  const set = res.headers.getSetCookie().find((c) => c.startsWith("zi_session=") || c.startsWith("zi_factor="));
+  const set = res.headers.getSetCookie().find((c) => /^zi_(session|factor|signin)=/.test(c));
   return { status: res.status, json: await res.json(), cookie: set ? set.split(";")[0] : cookie };
 }
 
@@ -53,7 +53,7 @@ async function identity(op: string, body: unknown, cookie = ""): Promise<{ statu
 async function signIn(email: string): Promise<string> {
   const start = await identity("sign-in/email", { email });
   assert.equal(start.status, 200, JSON.stringify(start.json));
-  const done = await identity("sign-in/verify", { challenge_id: start.json.data.challenge_id, code: await codeFor(email) });
+  const done = await identity("sign-in/verify", { challenge_id: start.json.data.challenge_id, code: await codeFor(email) }, start.cookie);
   assert.deepEqual(done.json, { data: { kind: "signed_in" } });
   return done.cookie;
 }
@@ -138,16 +138,49 @@ test("MFA: a primary factor yields only a browser-bound challenge; completing it
   await signIn(email);
   const recovery = php("enable-mfa.php", email);
   const start = await identity("sign-in/email", { email });
-  const primary = await identity("sign-in/verify", { challenge_id: start.json.data.challenge_id, code: await codeFor(email) });
+  const primary = await identity("sign-in/verify", { challenge_id: start.json.data.challenge_id, code: await codeFor(email) }, start.cookie);
   assert.equal(primary.json.data.kind, "mfa_required");
   assert.match(primary.cookie, /^zi_factor=/, "the challenge is bound to this browser by a cookie");
   const elsewhere = await identity("sign-in/mfa", { challenge_id: primary.json.data.challenge_id, code: recovery });
   assert.deepEqual([elsewhere.status, elsewhere.json.error.code], [400, "invalid_challenge"], "another browser cannot complete it");
   const second = await identity("sign-in/email", { email });
-  const again = await identity("sign-in/verify", { challenge_id: second.json.data.challenge_id, code: await codeFor(email) });
+  const again = await identity("sign-in/verify", { challenge_id: second.json.data.challenge_id, code: await codeFor(email) }, second.cookie);
   const done = await identity("sign-in/mfa", { challenge_id: again.json.data.challenge_id, code: recovery }, again.cookie);
   assert.deepEqual(done.json, { data: { kind: "signed_in" } });
   assert.match(done.cookie, /^zi_session=/, "the session cookie arrives only after the second factor");
+});
+
+test("email codes: bound to the requesting browser, voided by a newer code, and a shared failure budget", async () => {
+  const email = `budget-${Date.now().toString(36)}@example.test`;
+  const request = async () => {
+    const start = await identity("sign-in/email", { email });
+    assert.equal(start.status, 200, JSON.stringify(start.json));
+    assert.match(start.cookie, /^zi_signin=/, "the code is bound to this browser by a cookie");
+    return { id: start.json.data.challenge_id, cookie: start.cookie, code: await codeFor(email) };
+  };
+  const verify = (c: { id: string; cookie: string }, code: string, cookie = c.cookie) =>
+    identity("sign-in/verify", { challenge_id: c.id, code }, cookie);
+  const wrong = (code: string) => String(((Number(code) - 99_999) % 900_000) + 100_000);
+
+  const first = await request();
+  const elsewhere = await verify(first, first.code, "");
+  assert.deepEqual([elsewhere.status, elsewhere.json.error.code], [400, "invalid_challenge"], "another browser cannot use the code");
+  const second = await request();
+  const voided = await verify(first, first.code);
+  assert.deepEqual([voided.status, voided.json.error.code], [400, "invalid_challenge"], "a newer code voids the earlier one");
+
+  // Wrong codes count across challenges and code requests: once the budget is spent, the right code is refused.
+  const miss = async (c: { id: string; cookie: string; code: string }) => {
+    const res = await verify(c, wrong(c.code));
+    assert.deepEqual([res.status, res.json.error.code], [400, "invalid_challenge"]);
+  };
+  for (let i = 0; i < 5; i++) await miss(second);
+  const third = await request();
+  for (let i = 0; i < 5; i++) await miss(third);
+  const fourth = await request();
+  const locked = await verify(fourth, fourth.code);
+  assert.deepEqual([locked.status, locked.json.error.code], [429, "rate_limited"], "a spent budget refuses even the right code");
+  assert.doesNotMatch(locked.cookie, /^zi_session=/, "and no session is issued");
 });
 
 test("a guest can't plant WordPress credentials, and the upgrade clears what exists", async () => {

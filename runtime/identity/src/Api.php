@@ -176,14 +176,26 @@ final class Api
             );
             $this->security->limit("mail:" . $email, 5);
             $code = (string) random_int(100000, 999999);
+            // The code is bound to this browser, as the second factor is: a guesser must also hold
+            // the cookie the request that mailed it received.
+            $binding = Security::token();
             $id = $this->security->challenge(
                 "login",
                 0,
-                "",
+                Security::binding($binding),
                 ["email" => $email],
                 $code,
+                300,
+                "sign-in:" . $email,
             );
             $this->security->mail($email, $code, "sign in", 0);
+            setcookie(Sessions::cookieName("zi_signin"), $binding, [
+                "expires" => time() + 300,
+                "path" => "/",
+                "secure" => is_ssl(),
+                "httponly" => true,
+                "samesite" => "Strict",
+            ]);
             return ["challenge_id" => $id];
         }
         if ($op === "sign-in/verify" && $method === "POST") {
@@ -191,6 +203,7 @@ final class Api
                 $this->field($r, "challenge_id"),
                 "login",
                 $this->field($r, "code", 12),
+                Security::binding((string) ($_COOKIE[Sessions::cookieName("zi_signin")] ?? "")),
             );
             $current = $this->sessions->find(
                 (string) ($_COOKIE[Sessions::cookieName()] ?? ""),
@@ -351,6 +364,8 @@ final class Api
                 $s["id"],
                 [],
                 $code,
+                300,
+                "reverify:" . $uid,
             );
             $this->security->mail(
                 $email["normalized"],

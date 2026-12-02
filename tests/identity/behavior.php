@@ -37,6 +37,23 @@ check($security->consume($c, 'test', '123456')['payload']['hello'] === 'world', 
 rejects(fn () => $security->consume($c, 'test', '123456'), 'invalid_challenge', 'used challenge rejected');
 $c = $security->challenge('test', $uid, '', [], '123456', -1);
 rejects(fn () => $security->consume($c, 'test', '123456'), 'invalid_challenge', 'expired challenge rejected');
+// Emailed codes name a failure budget: a newer code voids the earlier one, and wrong codes count across
+// challenges until even the right code is refused (the step-up reverify route uses this budget).
+$bound = bin2hex(random_bytes(16));
+$code = fn (string $secret) => $security->challenge('reverify', $uid, $bound, [], $secret, 300, 'reverify:' . $uid);
+$older = $code('111111');
+$newer = $code('222222');
+rejects(fn () => $security->consume($older, 'reverify', '111111', $bound), 'invalid_challenge', 'a newer code voids the earlier one');
+$miss = function (string $c) use ($security, $bound): void {
+    for ($i = 0; $i < 5; $i++) {
+        rejects(fn () => $security->consume($c, 'reverify', '000000', $bound), 'invalid_challenge');
+    }
+};
+$miss($newer);
+$miss($code('333333'));
+$last = $code('444444');
+rejects(fn () => $security->consume($last, 'reverify', '444444', $bound), 'rate_limited', 'a spent code budget refuses the right code');
+check($security->consume($security->challenge('reverify', $other, $bound, [], '555555', 300, 'reverify:' . $other), 'reverify', '555555', $bound) !== [], "another account's budget is untouched");
 
 // Revocation serializes before a concurrent provider link that already read the session.
 $session = $sessions->create($uid)['session'];

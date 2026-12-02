@@ -18,6 +18,11 @@ final class Security
     {
         return wp_hash($value, "auth", "sha256");
     }
+    /** A challenge stores this digest of its browser-binding cookie, never the cookie itself. */
+    public static function binding(string $cookie): string
+    {
+        return substr(self::hash("binding:" . $cookie), 0, 32);
+    }
     public static function seal(string $value): string
     {
         $nonce = random_bytes(SODIUM_CRYPTO_SECRETBOX_NONCEBYTES);
@@ -68,17 +73,8 @@ final class Security
         int $max = 10,
         int $window = 300,
     ): void {
-        $id = self::hash($bucket . ":" . intdiv(time(), $window));
-        $this->db->run(
-            "INSERT INTO {$this->db->prefix}limits (id,hits,expires_at) VALUES (%s,1,%d) ON DUPLICATE KEY UPDATE hits=hits+1",
-            $id,
-            time() + $window,
-        );
-        $row = $this->db->row(
-            "SELECT hits FROM {$this->db->prefix}limits WHERE id=%s",
-            $id,
-        );
-        if ((int) $row["hits"] > $max) {
+        $this->hit($bucket, $window);
+        if ($this->hits($bucket, $window) > $max) {
             throw new Failure(
                 "rate_limited",
                 "Too many attempts. Try again later.",
@@ -86,6 +82,30 @@ final class Security
             );
         }
     }
+    private function hit(string $bucket, int $window): void
+    {
+        $this->db->run(
+            "INSERT INTO {$this->db->prefix}limits (id,hits,expires_at) VALUES (%s,1,%d) ON DUPLICATE KEY UPDATE hits=hits+1",
+            self::hash($bucket . ":" . intdiv(time(), $window)),
+            time() + $window,
+        );
+    }
+    private function hits(string $bucket, int $window): int
+    {
+        $row = $this->db->row(
+            "SELECT hits FROM {$this->db->prefix}limits WHERE id=%s",
+            self::hash($bucket . ":" . intdiv(time(), $window)),
+        );
+        return (int) ($row["hits"] ?? 0);
+    }
+    /**
+     * A code a person reads from an email can be guessed. Code challenges name a budget: every
+     * wrong code counts against it across challenges and windows, and once it is spent no code
+     * for that budget is accepted until the window ends. Issuing a new one voids the budget's
+     * earlier challenges of the same purpose.
+     */
+    public const CODE_FAILURES = 10;
+    public const CODE_FAILURE_WINDOW = 86400;
     public function challenge(
         string $purpose,
         int $uid,
@@ -93,7 +113,16 @@ final class Security
         array $payload,
         string $secret,
         int $ttl = 300,
+        ?string $budget = null,
     ): string {
+        if ($budget !== null) {
+            $payload["budget"] = $budget;
+            $this->db->run(
+                "UPDATE {$this->db->prefix}challenges SET expires_at=0 WHERE purpose=%s AND payload=%s AND consumed_at IS NULL",
+                $purpose,
+                wp_json_encode($payload),
+            );
+        }
         $id = bin2hex(random_bytes(16));
         $this->db->insert("challenges", [
             "id" => $id,
@@ -133,11 +162,30 @@ final class Security
             ) {
                 return null;
             }
+            $budget = json_decode(
+                $row["payload"],
+                true,
+                32,
+                JSON_THROW_ON_ERROR,
+            )["budget"] ?? null;
+            if (
+                is_string($budget) &&
+                $this->hits("code-failures:" . $budget, self::CODE_FAILURE_WINDOW) >= self::CODE_FAILURES
+            ) {
+                throw new Failure(
+                    "rate_limited",
+                    "Too many incorrect codes. Try again later.",
+                    429,
+                );
+            }
             $this->db->run(
                 "UPDATE {$this->db->prefix}challenges SET attempts=attempts+1 WHERE id=%s",
                 $id,
             );
             if (!hash_equals($row["secret_hash"], self::hash($secret))) {
+                if (is_string($budget)) {
+                    $this->hit("code-failures:" . $budget, self::CODE_FAILURE_WINDOW);
+                }
                 return null;
             }
             $this->db->run(

@@ -674,6 +674,14 @@ file_put_contents($wp->plugin()->dir . '/zero/app/migrations/0004_adopt.sql', "-
 eq('the step the compiler writes adopts the table from a CRLF file', $wp->wpCli(['migrate'])[1]['data']['applied'] ?? null, ['0004_adopt']);
 unlink($wp->plugin()->dir . '/zero/app/migrations/0004_adopt.sql');
 $wp->exec('DELETE FROM {prefix}zero__migrations WHERE `app` = ? AND `id` LIKE ?', ['dbtest', '0004%']);
+// A CRLF ends a marker line only: one inside a literal (an older compiler wrote line breaks there as
+// they were) reaches the database byte for byte.
+file_put_contents($wp->plugin()->dir . '/zero/app/migrations/0004_crlf.sql', "CREATE TABLE `crlf_probe` (`v` TEXT NOT NULL);\r\n--> statement-breakpoint\r\nINSERT INTO `crlf_probe` (`v`) VALUES ('a\r\nb');\r\n");
+eq('a CRLF inside a literal of a CRLF file survives', [$wp->wpCli(['migrate'])[1]['data']['applied'] ?? null, $wp->sql('SELECT `v` FROM `crlf_probe`')[0]['v'] ?? null],
+    [['0004_crlf'], "a\r\nb"]);
+unlink($wp->plugin()->dir . '/zero/app/migrations/0004_crlf.sql');
+$wp->exec('DELETE FROM {prefix}zero__migrations WHERE `app` = ? AND `id` LIKE ?', ['dbtest', '0004%']);
+$wp->exec('DROP TABLE `crlf_probe`');
 $wp->exec('DROP TABLE `adopt_probe`');
 
 // ================================================================ CLI

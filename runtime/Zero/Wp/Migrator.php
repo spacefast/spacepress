@@ -27,10 +27,14 @@ final class Migrator
     {
     }
 
-    /** The statements of a migration file: split on the compiler's `--> statement-breakpoint` lines. */
+    /**
+     * The statements of a migration file: split on lines holding only the compiler's
+     * `--> statement-breakpoint`. The compiler writes each string literal on one line, so a value
+     * can never form such a line, while text inside a literal stays part of its statement.
+     */
     public static function statements(string $sql): array
     {
-        $parts = preg_split('/-->[ \t]*statement-breakpoint/', $sql) ?: [];
+        $parts = preg_split('/(*LF)^[ \t]*-->[ \t]*statement-breakpoint[ \t]*\r?$/m', $sql) ?: [];
 
         return array_values(array_filter(array_map('trim', $parts), static fn ($s) => $s !== ''));
     }
@@ -134,13 +138,21 @@ final class Migrator
         }
     }
 
-    /** Adoption records compiler names in the snapshot; verify those names before recording the step. */
+    /**
+     * Adoption records compiler names in the snapshot; verify those names before recording the step.
+     * The step runs before every other statement, so it must be exactly what the compiler writes: its
+     * record, then a `SELECT` of plain column names from the adopted table with `LIMIT 0`.
+     */
     private function validateAdoption(string $statement): void
     {
-        if (!str_starts_with($statement, '-- zero-adopt ')) {
-            return;
+        $ident = '`[A-Za-z][A-Za-z0-9_]{0,63}`';
+        if (preg_match("/\\A-- zero-adopt (\\{[^\\n]*\\})\\nSELECT $ident(?:, $ident)* FROM `([A-Za-z][A-Za-z0-9_]{0,63})` LIMIT 0;\\z/", $statement, $m) !== 1) {
+            throw new DbError('Not an adoption step the compiler writes: ' . strtok($statement, "\n"));
         }
-        $expected = json_decode(explode("\n", substr($statement, strlen('-- zero-adopt ')), 2)[0], true, flags: JSON_THROW_ON_ERROR);
+        $expected = json_decode($m[1], true, flags: JSON_THROW_ON_ERROR);
+        if (!is_array($expected) || ($expected['table'] ?? null) !== $m[2]) {
+            throw new DbError("Not an adoption step the compiler writes: its record does not name `{$m[2]}`");
+        }
         $table = $expected['table'];
         $indexes = [];
         foreach ($this->db->run('SELECT INDEX_NAME AS n, NON_UNIQUE AS u, COLUMN_NAME AS c, SUB_PART AS p FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? ORDER BY INDEX_NAME, SEQ_IN_INDEX', [$table]) as $row) {

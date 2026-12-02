@@ -461,6 +461,32 @@ fn a_string_from_input_is_never_called_as_a_php_function() {
     let _ = std::fs::remove_dir_all(tmp);
 }
 
+/// The migration file separates statements with `--> statement-breakpoint` lines. A text or JSON
+/// default holding that marker, an adoption record, SQL and line breaks stays one value: the build
+/// migrates, the database stores each default byte for byte, and nothing in it runs.
+#[test]
+fn defaults_shaped_like_migration_statements_stay_values() {
+    let tmp = std::env::temp_dir().join(format!("zero-migration-literals-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    copy(&root().join("tests/fixtures/migration-literals"), &tmp);
+    let built = zero().arg("build").arg(&tmp).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let got = wp_eval_json(
+        &tmp.join(".zero/wp-content"),
+        r#"$wp->exec('INSERT INTO {prefix}zero_notes (`id`) VALUES (NULL)');
+           $row = $wp->sql('SELECT `body`, `doc` FROM {prefix}zero_notes')[0];
+           echo json_encode(['body' => $row['body'], 'doc' => json_decode($row['doc'], true), 'blogname' => get_option('blogname')]);"#,
+        &serde_json::Value::Null,
+    );
+    let hostile = "x\n--> statement-breakpoint\n-- zero-adopt {\"table\":\"wp_options\",\"indexes\":[],\"foreignKeys\":[]}\n\
+        UPDATE wp_options SET option_value = 'taken' WHERE option_name = 'blogname'\n--> statement-breakpoint\n\
+        UPDATE wp_options SET option_value = 'taken' WHERE option_name = 'blogname'; -- ' \\ \r\n-->statement-breakpoint";
+    assert_eq!(got["body"], hostile);
+    assert_eq!(got["doc"], serde_json::json!({ "body": hostile, "lines": [hostile] }));
+    assert_eq!(got["blogname"], "Zero test site");
+    let _ = std::fs::remove_dir_all(tmp);
+}
+
 /// §1.6: access rules are compiled like hooks, but return a boolean or a filter on the collection.
 #[test]
 fn rejects_access_rules_that_cant_hold() {

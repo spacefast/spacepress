@@ -30,11 +30,12 @@ final class Migrator
     /**
      * The statements of a migration file: split on lines holding only the compiler's
      * `--> statement-breakpoint`. The compiler writes each string literal on one line, so a value
-     * can never form such a line, while text inside a literal stays part of its statement.
+     * can never form such a line, while text inside a literal stays part of its statement. That also
+     * means every CRLF is a line ending, so a file saved with CRLF reads exactly like the compiler's.
      */
     public static function statements(string $sql): array
     {
-        $parts = preg_split('/(*LF)^[ \t]*-->[ \t]*statement-breakpoint[ \t]*\r?$/m', $sql) ?: [];
+        $parts = preg_split('/(*LF)^[ \t]*-->[ \t]*statement-breakpoint[ \t]*$/m', str_replace("\r\n", "\n", $sql)) ?: [];
 
         return array_values(array_filter(array_map('trim', $parts), static fn ($s) => $s !== ''));
     }

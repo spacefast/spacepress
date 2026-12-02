@@ -1,10 +1,11 @@
 //! One `zero sync` run (design §5.4): for every synced collection, references first, read the files,
 //! the site and the bases, plan each uid, apply, and record the new bases.
 
+use crate::extract::{SyncDirRefusal, sync_dir};
 use crate::sync::base::Bases;
 use crate::sync::client::{Client, Problem};
 use crate::sync::conflict::{self, Side};
-use crate::sync::files::{json_record, md_record, project_dir};
+use crate::sync::files::{json_record, md_record};
 use crate::sync::plan::{self, Action, Item, Remote};
 use crate::sync::uid::{for_file, valid as valid_uid};
 use crate::sync::{Deferred, Report, write_atomic, yaml_out};
@@ -33,7 +34,8 @@ struct Collection {
 
 /// Where a collection's files live, from its `/_schema` entry. The site's answer names paths on this
 /// machine, so it gets the checks `zero build` gives the authored pattern: md or json, a project-relative
-/// directory without `..`, and every part of it that exists resolves inside the project, symlinks too.
+/// directory without `..` or hidden and `node_modules` parts, and every part of it that exists resolves
+/// inside the project, symlinks too.
 fn sync_location(project: &Path, name: &str, sync: &Map<String, Value>) -> Result<(PathBuf, String), String> {
     let refuse = |what: String| format!("{name}: the site's /_schema {what}; nothing was synced");
     let format = match sync.get("format") {
@@ -46,7 +48,10 @@ fn sync_location(project: &Path, name: &str, sync: &Map<String, Value>) -> Resul
         Some(Value::String(d)) => d.as_str(),
         Some(other) => return Err(refuse(format!("gives the sync directory {other}"))),
     };
-    let dir = project_dir(dir).ok_or_else(|| refuse(format!("puts its files in {dir:?}, outside the project")))?;
+    let dir = sync_dir(dir).map_err(|refusal| match refusal {
+        SyncDirRefusal::Outside => refuse(format!("puts its files in {dir:?}, outside the project")),
+        SyncDirRefusal::Hidden => refuse(format!("puts its files in {dir:?}, a hidden or node_modules directory")),
+    })?;
     let root = project
         .canonicalize()
         .map_err(|e| format!("{}: {e}", project.display()))?;

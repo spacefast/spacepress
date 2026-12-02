@@ -2313,3 +2313,49 @@ fn a_push_answered_with_another_uid_moves_no_file() {
     assert_eq!(read(&project, "content/notes/hello.json"), original);
     let _ = std::fs::remove_dir_all(&project);
 }
+
+#[test]
+fn a_site_cannot_point_sync_at_tool_config_directories() {
+    let project = scratch("tool-dirs");
+    for dir in [
+        ".claude",
+        ".vscode",
+        "content/.devcontainer",
+        "./.cursor",
+        ".zero",
+        "node_modules/x",
+    ] {
+        let schema = json!({"site": {"id": "s1"}, "collections": {"settings": {
+            "columns": {"id": {}, "hooks": {}},
+            "sync": {"dir": dir, "format": "json"},
+        }}});
+        let (site, seen) = scripted_site(move |_, path| match path {
+            "/me" => json!({"id": 1}),
+            "/_schema" => schema.clone(),
+            _ => {
+                json!({"records": [{"uid": "zr_00000000000000000001", "slug": "settings", "fields": {"hooks": {}}}], "next": null})
+            }
+        });
+        let out = sync_with(&project, &site);
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "{dir}: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let detail: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let detail = detail["error"]["detail"].as_str().unwrap_or_default().to_string();
+        assert!(detail.ends_with("nothing was synced"), "{dir}: {detail}");
+        let calls = seen.lock().unwrap().clone();
+        assert!(
+            calls.iter().all(|c| c.ends_with("/me") || c.ends_with("/_schema")),
+            "{dir} went on to sync: {calls:?}"
+        );
+        let left: Vec<_> = std::fs::read_dir(&project)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert!(left.is_empty(), "{dir} left {left:?}");
+    }
+    let _ = std::fs::remove_dir_all(&project);
+}

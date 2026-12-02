@@ -1274,6 +1274,7 @@ fn rejects_phase2_static_contracts() {
         ),
         ("reject-sync-directory", "two collections sync into the same directory"),
         ("reject-sync-outside", "sync directory must stay inside the project"),
+        ("reject-sync-tool-dir", "sync directory can't be hidden or node_modules"),
         ("reject-sync-content", "Markdown sync needs a content designation"),
         ("reject-sync-uid", "uid: false cannot be combined with sync"),
         (

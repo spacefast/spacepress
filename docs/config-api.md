@@ -954,6 +954,9 @@ For `editor: false` collections the file wins; files without a `uid` use a stabl
 { sync: "content/posts/*.md" }
 ```
 
+The directory is project-relative, and no part of it can be hidden (`.vscode`)
+or `node_modules`.
+
 `zero sync [--site <url>]`, with `ZERO_APP_PASSWORD=user:pass` (or `ZERO_TOKEN=<jwt>`) in the environment, keeps
 `content/posts/<slug>.md` and the site in step: front matter for fields, the
 body as Markdown for the `content` column. Both sides may change; it merges
@@ -965,8 +968,8 @@ matches records and deletes nothing. It commits the files it wrote unless
 `.gitignore`, because the sync base is committed.
 A plain `http://` site must be on this machine (`localhost` or a loopback
 address) unless you pass `--allow-http`. Sync refuses a site whose schema puts
-a collection's files outside the project, and a push answer that changes the
-record's uid.
+a collection's files outside the project or in a hidden or `node_modules`
+directory, and a push answer that changes the record's uid.
 
 What sync leaves out: `$onUpdate` columns, derived and hidden system columns,
 and fields the viewer's field access hides. A synced collection needs `id()`

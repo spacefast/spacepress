@@ -56,7 +56,8 @@ Run `spacepress check` and `spacepress sync --check` to confirm front matter val
 
 ## Failure modes / debugging
 
-- If a local sync exits with code `5`, edit the conflict draft under `.sp/conflicts/<uid>.md` to keep the desired version. Run `spacepress sync resolve <uid>` followed by `spacepress sync`.
+- If a local sync exits with code `5`, edit the conflict draft under `.sp/conflicts/<uid>.md` below its `#` header lines to keep the desired version. Run `spacepress sync resolve <uid>` followed by `spacepress sync`. If the header was lost, `spacepress sync` puts it back above the edit.
+- Terms on a synced kind sync only when the taxonomy has its own `sync` glob; records list their terms by uid (`cuisine: [zr_…]`).
 - If `spacepress sync --pr` reports conflicts, read the conflict draft on the sync pull request branch. Make the record agree in WordPress and on the default branch, then rerun `spacepress sync --pr`.
 - **Deleted remote post conflicts with local edit:** If replacing a deleted doc with a new page, assign a fresh `uid` instead of reusing the deleted post's `uid`.
 - **`core/html can't be written as Markdown`:** Remove raw HTML comments or unsupported raw HTML blocks from the `.md` body.

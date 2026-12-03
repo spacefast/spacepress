@@ -751,6 +751,9 @@ pub struct Schema {
     pub meta: Option<crate::meta::Resolved>,
     /// `defineConfig({ permalinks })`: optional explicit permalink map for headless sites (`frontend: "https://..."`).
     pub permalinks: IndexMap<String, String>,
+    /// `defineConfig({ agentSkills: skills })`: the one kind whose published items the site lists at
+    /// `/.well-known/agent-skills/` (agentskills.io discovery). Its storage name; `None` lists nothing.
+    pub agent_skills: Option<String>,
 }
 
 /// Configuration for a CLI-only opt-in migration provider declared by a plugin package.
@@ -826,6 +829,7 @@ impl Default for Schema {
             style: None,
             meta: None,
             permalinks: IndexMap::new(),
+            agent_skills: None,
         }
     }
 }

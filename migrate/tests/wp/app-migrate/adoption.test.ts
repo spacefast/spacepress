@@ -105,6 +105,10 @@ test("adopts original rows and keeps legacy action results and mutation atomicit
   const ledgerBefore = sql("SELECT app, id FROM wp_sp__migrations ORDER BY app, id");
   // Legacy prefix indexes exceed MyISAM's key limit; restore them after the engine probe.
   sql(`ALTER TABLE ${table} DROP INDEX by_owner, DROP INDEX by_done, ENGINE=MyISAM`);
+  // The runtime caches its InnoDB check per schema version, so writes don't query information_schema
+  // each time (#700). DDL made outside SpacePress is seen at the next revalidation: a deploy, a schema
+  // change (the stale-option case below), or this explicit forget.
+  wp("eval", "\\SpacePress\\Wp\\Runtime::plugin()->forgetStorageCheckCache();");
   try {
     const write = await fetch(`${api}/actions/setDone`, {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: "41", done: true }),

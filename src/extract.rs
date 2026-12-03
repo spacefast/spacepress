@@ -4640,9 +4640,30 @@ fn system_column(name: &str, ty: ColType) -> Column {
     c
 }
 
+/// Whether two syncs, each a resolved directory, a shape and a file format, can both claim one file.
+/// Root files (`AGENTS.md`, `DESIGN.md`) may share a folder with each other, never with a kind that
+/// reads every file of that format there. A bundle owns everything below each record folder, and a
+/// folder tree every file of its format in the folders below it.
+fn sync_overlap(
+    (a_dir, a, a_format): (&std::path::Path, &crate::sync::files::Shape, &str),
+    (b_dir, b, b_format): (&std::path::Path, &crate::sync::files::Shape, &str),
+) -> bool {
+    use crate::sync::files::Shape;
+    if a_dir == b_dir {
+        return !matches!((a, b), (Shape::File(x), Shape::File(y)) if x != y);
+    }
+    let claims = |outer: &Shape, outer_format: &str, inner: &Shape, inner_format: &str| match outer {
+        Shape::Bundle(_) => true,
+        Shape::Tree => matches!(inner, Shape::Bundle(_)) || inner_format == outer_format,
+        Shape::Flat | Shape::File(_) => false,
+    };
+    (b_dir.starts_with(a_dir) && claims(a, a_format, b, b_format))
+        || (a_dir.starts_with(b_dir) && claims(b, b_format, a, a_format))
+}
+
 fn phase2_collections(ev: &Evaluator<'_>, out: &mut Extracted) -> Result<()> {
     let mut auth_owner = None;
-    let mut dirs: Vec<(std::path::PathBuf, crate::sync::files::Shape)> = Vec::new();
+    let mut dirs: Vec<(std::path::PathBuf, crate::sync::files::Shape, String)> = Vec::new();
     for b in &out.collections {
         let c = out.schema.collections.get_mut(b.table()).unwrap();
         for name in ["locale", "translations", "translationOf", "translationGroup"] {
@@ -4689,22 +4710,16 @@ fn phase2_collections(ev: &Evaluator<'_>, out: &mut Extracted) -> Result<()> {
                     }
                 }
             }
-            // Root files (`AGENTS.md`, `DESIGN.md`) may share a folder with each other, never with a
-            // kind that reads every file of that format there.
-            use crate::sync::files::Shape;
             let shape = crate::sync::files::shape(sync);
-            if dirs.iter().any(|(dir, other)| {
-                if dir == &resolved {
-                    return !matches!((other, &shape), (Shape::File(a), Shape::File(b)) if a != b);
-                }
-                // A bundle owns its entry and the companions below each record folder.
-                (matches!(other, Shape::Bundle(_)) && resolved.starts_with(dir))
-                    || (matches!(shape, Shape::Bundle(_)) && dir.starts_with(&resolved))
-            }) {
+            let format = sync["format"].as_str().unwrap_or("md");
+            if dirs
+                .iter()
+                .any(|(dir, other, other_format)| sync_overlap((dir, other, other_format), (&resolved, &shape, format)))
+            {
                 return Err(Diag::new(b.span, "two collections sync into the same directory")
                     .help("choose sync paths that do not overlap"));
             }
-            dirs.push((resolved, shape));
+            dirs.push((resolved, shape, format.to_string()));
             if sync.get("bundle").is_some() {
                 if c.slug.is_none() {
                     return Err(Diag::new(b.span, "a folder-per-record sync needs a slug field")
@@ -5250,6 +5265,45 @@ fn validate_phase2(cfg: &IndexMap<String, Value>, ev: &Evaluator<'_>, span: Span
 #[cfg(test)]
 mod tests {
     use super::{is_date, is_iso_timestamp};
+
+    #[test]
+    fn syncs_overlap_when_one_can_claim_the_others_files() {
+        use crate::sync::files::Shape;
+        let (tree, bundle, flat) = (Shape::Tree, Shape::Bundle("index.md".into()), Shape::Flat);
+        let (agents, design) = (Shape::File("AGENTS.md".into()), Shape::File("DESIGN.md".into()));
+        fn at(dir: &str) -> &std::path::Path {
+            std::path::Path::new(dir)
+        }
+        let overlap = |a: (&str, &Shape, &str), b: (&str, &Shape, &str)| {
+            let one = super::sync_overlap((at(a.0), a.1, a.2), (at(b.0), b.1, b.2));
+            assert_eq!(one, super::sync_overlap((at(b.0), b.1, b.2), (at(a.0), a.1, a.2)));
+            one
+        };
+        // `content/**/*.md` reads every Markdown file below it, a bundle's entry and companions too.
+        assert!(overlap(
+            ("/p/content", &tree, "md"),
+            ("/p/content/skills", &bundle, "md")
+        ));
+        assert!(overlap(
+            ("/p/content", &tree, "json"),
+            ("/p/content/skills", &bundle, "md")
+        ));
+        assert!(overlap(("/p/content", &tree, "md"), ("/p/content/notes", &flat, "md")));
+        assert!(overlap(("/p/content", &tree, "md"), ("/p/content/sub", &agents, "md")));
+        assert!(!overlap(
+            ("/p/content", &tree, "md"),
+            ("/p/content/data", &flat, "json")
+        ));
+        // A bundle owns everything below its folder; a flat folder only its own files.
+        assert!(overlap(("/p/skills", &bundle, "md"), ("/p/skills/a", &flat, "json")));
+        assert!(!overlap(("/p/content", &flat, "md"), ("/p/content/notes", &flat, "md")));
+        assert!(!overlap(("/p/content", &tree, "md"), ("/p/docs", &bundle, "md")));
+        assert!(!overlap(("/p/content", &tree, "md"), ("/p/content-old", &flat, "md")));
+        // Distinct named files share a folder; nothing else does.
+        assert!(!overlap(("/p", &agents, "md"), ("/p", &design, "md")));
+        assert!(overlap(("/p", &agents, "md"), ("/p", &agents, "md")));
+        assert!(overlap(("/p", &agents, "md"), ("/p", &tree, "md")));
+    }
 
     #[test]
     fn literal_dates_and_timestamps_follow_the_runtime_codec() {

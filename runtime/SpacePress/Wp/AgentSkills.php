@@ -19,14 +19,19 @@ use function SpacePress\db;
  * - `/.well-known/agent-skills/<slug>.zip` is the folder, for an item with companion files (its
  *   `files` field, as `spacepress sync` keeps it from `skills/<slug>/`).
  *
- * `/.well-known/skills/` answers the same, for clients of the 0.1 path. Nothing else is ever listed:
- * drafts, private and password-protected items, other kinds and every non-public field stay out,
- * because each item is read as an anonymous viewer through the kind's own rules.
+ * `/.well-known/skills/` answers in the 0.1 format for older clients: an index whose entries list their
+ * `files` (`SKILL.md` first), and each of those files at `/.well-known/skills/<slug>/<path>`. Nothing
+ * else is ever listed: drafts, private and password-protected items, other kinds and every non-public
+ * field stay out, because each item is read as an anonymous viewer through the kind's own rules.
  */
 final class AgentSkills {
 
-	public const SCHEMA    = 'https://schemas.agentskills.io/discovery/0.2.0/schema.json';
-	private const PREFIXES = array( '/.well-known/agent-skills/', '/.well-known/skills/' );
+	public const SCHEMA = 'https://schemas.agentskills.io/discovery/0.2.0/schema.json';
+	/** Each discovery prefix, and whether it answers in the 0.1 format. */
+	private const PREFIXES = array(
+		'/.well-known/agent-skills/' => false,
+		'/.well-known/skills/'       => true,
+	);
 	/** Items listed at most; the index is one document. */
 	private const LIMIT = 500;
 	/** Zip timestamps are fixed, so the archive's bytes, and so its digest, depend on its files alone. */
@@ -44,9 +49,9 @@ final class AgentSkills {
 		}
 		$base = rtrim( (string) ( wp_parse_url( home_url( '/' ), PHP_URL_PATH ) ?? '/' ), '/' );
 		$path = (string) ( wp_parse_url( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ), PHP_URL_PATH ) ?? '/' );
-		foreach ( self::PREFIXES as $prefix ) {
+		foreach ( self::PREFIXES as $prefix => $legacy ) {
 			if ( str_starts_with( $path, $base . $prefix ) ) {
-				$answer = self::answer( $kind, substr( $path, strlen( $base . $prefix ) ) );
+				$answer = self::answer( $kind, rawurldecode( substr( $path, strlen( $base . $prefix ) ) ), $legacy );
 				self::emit( $answer, 'HEAD' === $method );
 			}
 		}
@@ -59,44 +64,40 @@ final class AgentSkills {
 	 *
 	 * @return array{0: int, 1: array<string, string>, 2: string}
 	 */
-	public static function answer( string $kind, string $rest ): array {
+	public static function answer( string $kind, string $rest, bool $legacy = false ): array {
 		MarkdownTwins::anonymous();
 		if ( 'index.json' === $rest ) {
 			$entries = array();
 			foreach ( self::skills( $kind ) as $skill ) {
-				$slug      = $skill['name'];
-				$entries[] = array(
-					'name'        => $slug,
-					'type'        => null === $skill['zip'] ? 'skill-md' : 'archive',
-					'description' => $skill['description'],
-					'url'         => null === $skill['zip'] ? "$slug/SKILL.md" : "$slug.zip",
-					'digest'      => 'sha256:' . hash( 'sha256', $skill['zip'] ?? $skill['md'] ),
-				);
+				$entries[] = $legacy ? self::legacy_entry( $skill ) : self::entry( $skill );
 			}
-			$body = (string) wp_json_encode(
-				array(
-					'$schema' => self::SCHEMA,
-					'skills'  => $entries,
-				),
-				JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT
+			$index = $legacy ? array( 'skills' => $entries ) : array(
+				'$schema' => self::SCHEMA,
+				'skills'  => $entries,
 			);
+			$body  = (string) wp_json_encode( $index, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT );
 
 			return array( 200, array( 'Content-Type' => 'application/json; charset=UTF-8' ) + self::headers(), $body . "\n" );
 		}
-		if ( preg_match( '#^([a-z0-9]+(?:-[a-z0-9]+)*)(?:/SKILL\.md|\.zip)$#D', $rest, $m ) === 1 && strlen( $m[1] ) <= 64 ) {
-			$archive = str_ends_with( $rest, '.zip' );
-			foreach ( self::skills( $kind, $m[1], $archive ) as $skill ) {
-				if ( ! $archive ) {
+		$file = $legacy ? '/(.+)' : '(?:/SKILL\.md|\.zip)';
+		if ( preg_match( "#^([a-z0-9]+(?:-[a-z0-9]+)*)$file\$#D", $rest, $m ) === 1 && strlen( $m[1] ) <= 64 ) {
+			$path = $legacy ? $m[2] : ( str_ends_with( $rest, '.zip' ) ? null : 'SKILL.md' );
+			foreach ( self::skills( $kind, $m[1], 'SKILL.md' !== $path ) as $skill ) {
+				if ( 'SKILL.md' === $path ) {
 					return array( 200, array( 'Content-Type' => MarkdownTwins::CONTENT_TYPE ) + self::headers(), $skill['md'] );
 				}
-				if ( null !== $skill['zip'] ) {
+				if ( null !== $path && isset( $skill['files'][ $path ] ) && self::legacy_path( $path ) ) {
+					return array( 200, array( 'Content-Type' => self::content_type( $path, $skill['files'][ $path ] ) ) + self::headers(), $skill['files'][ $path ] );
+				}
+				$zip = null === $path ? self::zip( $skill ) : null;
+				if ( null !== $zip ) {
 					return array(
 						200,
 						array(
 							'Content-Type'        => 'application/zip',
 							'Content-Disposition' => 'attachment; filename="' . $m[1] . '.zip"',
 						) + self::headers(),
-						$skill['zip'],
+						$zip,
 					);
 				}
 			}
@@ -105,15 +106,51 @@ final class AgentSkills {
 		return array( 404, array( 'Content-Type' => 'text/plain; charset=UTF-8' ) + self::headers(), "Not found\n" );
 	}
 
+	/** A 0.2.0 index entry: one artifact, `SKILL.md` alone or the folder as a zip, with its digest. */
+	private static function entry( array $skill ): array {
+		$slug = $skill['name'];
+		$zip  = self::zip( $skill );
+
+		return array(
+			'name'        => $slug,
+			'type'        => null === $zip ? 'skill-md' : 'archive',
+			'description' => $skill['description'],
+			'url'         => null === $zip ? "$slug/SKILL.md" : "$slug.zip",
+			'digest'      => 'sha256:' . hash( 'sha256', $zip ?? $skill['md'] ),
+		);
+	}
+
+	/** A 0.1 index entry: every file the folder serves, `SKILL.md` first. */
+	private static function legacy_entry( array $skill ): array {
+		return array(
+			'name'        => $skill['name'],
+			'description' => $skill['description'],
+			'files'       => array_merge( array( 'SKILL.md' ), array_values( array_filter( array_keys( $skill['files'] ), self::legacy_path( ... ) ) ) ),
+		);
+	}
+
+	/** 0.1 file paths are printable ASCII without `\`, `?`, `#`, `[` or `]`: others stay out of that index. */
+	private static function legacy_path( string $path ): bool {
+		return preg_match( '/^[\x20-\x7E]+$/D', $path ) === 1 && strpbrk( $path, '\\?#[]' ) === false;
+	}
+
+	private static function content_type( string $path, string $bytes ): string {
+		if ( str_ends_with( strtolower( $path ), '.md' ) ) {
+			return MarkdownTwins::CONTENT_TYPE;
+		}
+
+		return mb_check_encoding( $bytes, 'UTF-8' ) ? 'text/plain; charset=UTF-8' : 'application/octet-stream';
+	}
+
 	/** Render the requested resource, or yield one index entry's bytes at a time. */
-	private static function skills( string $kind, ?string $requested = null, bool $archive = true ): \Generator {
+	private static function skills( string $kind, ?string $requested = null, bool $files = true ): \Generator {
 		$spec  = db()->schema()->collection( $kind );
 		$slug  = (string) ( $spec['slug'] ?? 'slug' );
 		$where = array( 'status' => 'published' );
 		if ( null !== $requested ) {
 			$where[ $slug ] = $requested;
 		}
-		$columns = ! $archive && isset( $spec['columns']['files'] ) ? array( 'files' => false ) : null;
+		$columns = ! $files && isset( $spec['columns']['files'] ) ? array( 'files' => false ) : null;
 		$seen    = array();
 		$viewer  = new Viewer( null );
 		// Rows may themselves contain megabytes of companion data. Read the index in bounded batches.
@@ -147,13 +184,11 @@ final class AgentSkills {
 				}
 				$seen[ $name ] = true;
 				$description   = self::description( $spec, $row, $post );
-				$md            = self::skill_md( $name, $description, $post );
-				$companions    = $archive && ( $spec['columns']['files']['type'] ?? null ) === 'json' ? self::companions( $row['files'] ?? null ) : array();
 				yield array(
 					'name'        => $name,
 					'description' => $description,
-					'md'          => $md,
-					'zip'         => array() === $companions ? null : self::zip( $name, $md, $companions ),
+					'md'          => self::skill_md( $name, $description, $post ),
+					'files'       => $files && ( $spec['columns']['files']['type'] ?? null ) === 'json' ? self::companions( $row['files'] ?? null ) : array(),
 				);
 				if ( null !== $requested ) {
 					return;
@@ -223,9 +258,12 @@ final class AgentSkills {
 		return preg_match( '/\.(pem|key|p12)$|^id_(rsa|ed25519|ecdsa|dsa)/', $name ) !== 1;
 	}
 
-	/** The folder as a zip with fixed timestamps and stored entries: the same files give the same bytes. */
-	private static function zip( string $name, string $md, array $companions ): ?string {
-		if ( ! class_exists( \ZipArchive::class ) ) {
+	/**
+	 * The folder as a zip, `SKILL.md` and its companions at the archive root, with fixed timestamps and
+	 * stored entries: the same files give the same bytes. None for a skill without companion files.
+	 */
+	private static function zip( array $skill ): ?string {
+		if ( array() === $skill['files'] || ! class_exists( \ZipArchive::class ) ) {
 			return null;
 		}
 		$tmp = tempnam( get_temp_dir(), 'sp-skill-' );
@@ -237,11 +275,10 @@ final class AgentSkills {
 			unlink( $tmp ); // phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink -- A temporary file this request made.
 			return null;
 		}
-		foreach ( array( 'SKILL.md' => $md ) + $companions as $path => $bytes ) {
-			$entry = "$name/$path";
-			$zip->addFromString( $entry, $bytes );
-			$zip->setCompressionName( $entry, \ZipArchive::CM_STORE );
-			$zip->setMtimeName( $entry, self::EPOCH );
+		foreach ( array( 'SKILL.md' => $skill['md'] ) + $skill['files'] as $path => $bytes ) {
+			$zip->addFromString( $path, $bytes );
+			$zip->setCompressionName( $path, \ZipArchive::CM_STORE );
+			$zip->setMtimeName( $path, self::EPOCH );
 		}
 		$zip->close();
 		$bytes = (string) file_get_contents( $tmp );

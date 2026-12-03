@@ -538,15 +538,15 @@ fn companions(dir: &Path, entry: &str) -> Result<Vec<(String, PathBuf)>, String>
         for item in entries {
             let item = item.map_err(|e| format!("{}: {e}", at.display()))?;
             let path = item.path();
-            let rel = path
-                .strip_prefix(dir)
-                .unwrap_or(&path)
-                .to_string_lossy()
-                .replace('\\', "/");
+            let below = path.strip_prefix(dir).unwrap_or(&path);
             let kind = item.file_type().map_err(|e| format!("{}: {e}", path.display()))?;
-            if layout::hidden(&rel) || kind.is_symlink() {
+            let hidden = below
+                .components()
+                .any(|part| part.as_os_str().to_string_lossy().starts_with('.'));
+            if hidden || kind.is_symlink() {
                 continue;
             }
+            let rel = manifest_key(below).map_err(|why| format!("{}: {why}", path.display()))?;
             if kind.is_dir() {
                 pending.push(path);
             } else if rel != entry {
@@ -556,6 +556,22 @@ fn companions(dir: &Path, entry: &str) -> Result<Vec<(String, PathBuf)>, String>
     }
     out.sort();
     Ok(out)
+}
+
+/// A path below a bundle folder as its manifest key: its parts joined with `/`. A name the manifest
+/// can't hold as it is (not UTF-8, or with a `\` in it) is refused, never folded into another file's key.
+fn manifest_key(below: &Path) -> Result<String, String> {
+    let mut parts = Vec::new();
+    for part in below.components() {
+        match part {
+            std::path::Component::Normal(name) => match name.to_str() {
+                Some(name) if !name.contains('\\') => parts.push(name),
+                _ => return Err("a companion file's path is UTF-8 without `\\`; rename it".into()),
+            },
+            _ => return Err("a companion path stays inside its folder".into()),
+        }
+    }
+    Ok(parts.join("/"))
 }
 
 /// `skills/*/SKILL.md`: each folder holding the entry file is one record, slugged by the folder,
@@ -1394,7 +1410,10 @@ fn perform(
                         .ok()
                         .and_then(|draft| conflict::with_header(draft, &text)),
                 };
-                if let Some(write) = write
+                // A draft saved again since it was read is newer than what was read: keep it, and let
+                // the next run put the header back.
+                let read = kept.as_deref().map(bytes_digest);
+                if let Some(write) = write.filter(|_| unchanged(&path, read.as_deref()))
                     && let Err(e) = write_atomic(&path, write.as_bytes())
                 {
                     report.fail(format!("{}: {e}", report.rel(&path)));
@@ -1605,21 +1624,22 @@ fn write_bundle(c: &Collection, current: Option<&File>, target: &Path, record: &
         record["fields"].as_object().unwrap_or(&empty),
         record["body"].as_str(),
     );
-    if let Err(e) = write_atomic(target, text.as_bytes()) {
-        report.fail(format!("{}: {e}", report.rel(target)));
-        return false;
-    }
-    report.written(target);
-    for (rel, bytes) in &files {
-        let path = folder.join(rel);
-        if std::fs::read(&path).is_ok_and(|now| now == *bytes) {
+    // The entry file goes last: a folder holds a record only once every companion file is in place.
+    let mut writes: Vec<(PathBuf, &[u8])> = files
+        .iter()
+        .map(|(rel, bytes)| (folder.join(rel), bytes.as_slice()))
+        .collect();
+    writes.push((target.to_path_buf(), text.as_bytes()));
+    let mut undo = Undo::default();
+    for (path, bytes) in &writes {
+        if std::fs::read(path).is_ok_and(|now| now == *bytes) {
             continue;
         }
-        if let Err(e) = write_atomic(&path, bytes) {
-            report.fail(format!("{}: {e}", report.rel(&path)));
+        if let Err(e) = undo.write(path, bytes) {
+            report.fail(format!("{}: {e}", report.rel(path)));
+            undo.roll_back(&c.dir, report);
             return false;
         }
-        report.written(&path);
     }
     // What was read but is no longer listed (or everything, when the folder moved) goes.
     let keep: Vec<PathBuf> = if moved {
@@ -1636,14 +1656,71 @@ fn write_bundle(c: &Collection, current: Option<&File>, target: &Path, record: &
         gone.push(f.path.clone());
     }
     for path in &gone {
-        if let Err(e) = std::fs::remove_file(path) {
+        if let Err(e) = undo.remove(path) {
             report.fail(format!("{}: couldn't remove it: {e}", report.rel(path)));
+            undo.roll_back(&c.dir, report);
             return false;
         }
+    }
+    for (path, _, now) in &undo.0 {
         report.written(path);
-        remove_empty_parents(path, &c.dir);
+        if now.is_none() {
+            remove_empty_parents(path, &c.dir);
+        }
     }
     true
+}
+
+/// What a bundle write has changed so far: each path, the bytes it held before (None: no file) and
+/// the digest of what it holds now (None: removed). A step that fails puts the folder back as it was,
+/// so a half-written or half-moved bundle never reads as a record (or two) on the next run.
+#[derive(Default)]
+struct Undo(Vec<(PathBuf, Option<Vec<u8>>, Option<String>)>);
+
+impl Undo {
+    fn before(path: &Path) -> Result<Option<Vec<u8>>, String> {
+        match std::fs::read(path) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    fn write(&mut self, path: &Path, bytes: &[u8]) -> Result<(), String> {
+        let before = Self::before(path)?;
+        write_atomic(path, bytes)?;
+        self.0.push((path.to_path_buf(), before, Some(bytes_digest(bytes))));
+        Ok(())
+    }
+
+    fn remove(&mut self, path: &Path) -> Result<(), String> {
+        let before = Self::before(path)?;
+        std::fs::remove_file(path).map_err(|e| e.to_string())?;
+        self.0.push((path.to_path_buf(), before, None));
+        Ok(())
+    }
+
+    /// Newest change first. A file changed again since (someone's edit) is left as it is.
+    fn roll_back(self, dir: &Path, report: &mut Report) {
+        for (path, before, now) in self.0.into_iter().rev() {
+            if !unchanged(&path, now.as_deref()) {
+                report.fail(format!(
+                    "{}: changed while spacepress sync ran; left as it is",
+                    report.rel(&path)
+                ));
+                continue;
+            }
+            let restored = match &before {
+                Some(bytes) => write_atomic(&path, bytes),
+                None => std::fs::remove_file(&path).map_err(|e| e.to_string()),
+            };
+            match restored {
+                Ok(()) if before.is_none() => remove_empty_parents(&path, dir),
+                Ok(()) => {}
+                Err(e) => report.fail(format!("{}: couldn't put it back: {e}", report.rel(&path))),
+            }
+        }
+    }
 }
 
 /// The entry can already be gone after an interrupted deletion. Remove only companions still
@@ -1869,6 +1946,154 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         assert!(!unchanged(&path, Some(&read)), "a deletion since the read");
         assert!(unchanged(&path, None), "still no file");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn companion_paths_that_differ_only_by_a_backslash_stay_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("notes")).unwrap();
+        std::fs::write(dir.path().join("notes/draft.txt"), "a").unwrap();
+        let listed = companions(dir.path(), "SKILL.md").unwrap();
+        assert_eq!(listed[0].0, "notes/draft.txt");
+        std::fs::write(dir.path().join("notes\\draft.txt"), "b").unwrap();
+        assert!(companions(dir.path(), "SKILL.md").unwrap_err().contains("without `\\`"));
+    }
+
+    fn bundle_kind(project: &Path) -> Collection {
+        Collection {
+            name: "skills".into(),
+            dir: project.join("skills"),
+            format: "md".into(),
+            slug: Some("slug".into()),
+            content: true,
+            commerce: false,
+            fields: vec!["title".into(), "slug".into(), "files".into()],
+            references: Vec::new(),
+            nested: false,
+            shape: Shape::Bundle("SKILL.md".into()),
+            tree: Default::default(),
+        }
+    }
+
+    /// A bundle folder as the last run read it.
+    fn read_bundle(c: &Collection, slug: &str, files: &[(&str, &str)]) -> File {
+        let folder = c.dir.join(slug);
+        let mut companions = Vec::new();
+        for (rel, text) in files {
+            let path = folder.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            if *rel != "SKILL.md" {
+                companions.push((path, bytes_digest(text.as_bytes())));
+            }
+        }
+        let entry = folder.join("SKILL.md");
+        File {
+            bytes: bytes_digest(&std::fs::read(&entry).unwrap()),
+            path: entry,
+            item: Item::new(json!({})),
+            companions,
+        }
+    }
+
+    fn skill(slug: &str, files: &[(&str, &str)]) -> Value {
+        let entries: Vec<(String, Vec<u8>)> = files
+            .iter()
+            .map(|(p, t)| (p.to_string(), t.as_bytes().to_vec()))
+            .collect();
+        json!({
+            "uid": crate::sync::uid::for_tree_file("skills", "sample"),
+            "fields": {"title": "Sample", "slug": slug, "files": layout::manifest(&entries).unwrap()},
+            "body": "New body\n",
+        })
+    }
+
+    /// A folder this process can't write into; None when it can anyway (running as root).
+    #[cfg(unix)]
+    fn read_only(dir: &Path) -> Option<()> {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let probe = dir.join("probe");
+        if std::fs::write(&probe, "").is_ok() {
+            let _ = std::fs::remove_file(probe);
+            return None;
+        }
+        Some(())
+    }
+
+    #[cfg(unix)]
+    fn writable(dir: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_bundle_write_that_fails_halfway_puts_the_folder_back() {
+        let project = tempfile::tempdir().unwrap();
+        let c = bundle_kind(project.path());
+        let folder = c.dir.join("sample");
+        let current = read_bundle(&c, "sample", &[("SKILL.md", "Old body\n"), ("a.txt", "old a")]);
+        let locked = folder.join("locked");
+        if read_only(&locked).is_none() {
+            return;
+        }
+        let record = skill("sample", &[("a.txt", "new a"), ("locked/b.txt", "b")]);
+        let mut report = Report::new(project.path());
+        assert!(!write_bundle(&c, Some(&current), &current.path, &record, &mut report));
+        writable(&locked);
+        assert!(current.unchanged(), "{:?}", report.failures);
+        assert!(!locked.join("b.txt").exists());
+        assert!(report.written.is_empty(), "{:?}", report.written);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_bundle_move_that_cannot_remove_the_old_folder_is_undone() {
+        let project = tempfile::tempdir().unwrap();
+        let c = bundle_kind(project.path());
+        let current = read_bundle(&c, "old", &[("SKILL.md", "Old body\n"), ("ro/x.txt", "x")]);
+        let ro = c.dir.join("old/ro");
+        if read_only(&ro).is_none() {
+            return;
+        }
+        let record = skill("new", &[("ro/x.txt", "x")]);
+        let target = c.dir.join("new/SKILL.md");
+        let mut report = Report::new(project.path());
+        assert!(!write_bundle(&c, Some(&current), &target, &record, &mut report));
+        writable(&ro);
+        // One folder holds the record, as before: the next run can try the move again.
+        assert!(current.unchanged(), "{:?}", report.failures);
+        assert!(!c.dir.join("new").exists());
+        assert!(
+            report.failures.iter().any(|f| f.contains("couldn't remove it")),
+            "{:?}",
+            report.failures
+        );
+    }
+
+    #[test]
+    fn a_bundle_lands_whole_with_its_entry_last() {
+        let project = tempfile::tempdir().unwrap();
+        let c = bundle_kind(project.path());
+        let current = read_bundle(&c, "old", &[("SKILL.md", "Old body\n"), ("gone.txt", "g")]);
+        let record = skill("new", &[("docs/intro.md", "intro")]);
+        let target = c.dir.join("new/SKILL.md");
+        let mut report = Report::new(project.path());
+        assert!(
+            write_bundle(&c, Some(&current), &target, &record, &mut report),
+            "{:?}",
+            report.failures
+        );
+        assert!(!c.dir.join("old").exists());
+        assert_eq!(
+            std::fs::read_to_string(c.dir.join("new/docs/intro.md")).unwrap(),
+            "intro"
+        );
+        assert!(std::fs::read_to_string(&target).unwrap().contains("New body"));
+        assert_eq!(report.written.len(), 4, "{:?}", report.written);
     }
 
     #[test]

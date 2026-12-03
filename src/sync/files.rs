@@ -131,19 +131,14 @@ pub fn manifest(entries: &[(String, Vec<u8>)]) -> Result<Value, String> {
     if entries.is_empty() {
         return Ok(Value::Null);
     }
+    collisions(entries.iter().map(|(rel, _)| rel.as_str()))?;
     let mut total = 0usize;
     let mut out = Map::new();
     for (rel, bytes) in entries {
         if let Some(why) = companion_refused(rel) {
             return Err(why);
         }
-        if bytes.len() > BUNDLE_FILE_MAX {
-            return Err(format!("{rel}: a companion file is at most 1 MiB"));
-        }
-        total += bytes.len();
-        if total > BUNDLE_MAX {
-            return Err(format!("{rel}: a bundle's companion files are at most 2 MiB together"));
-        }
+        within_limits(rel, bytes.len(), &mut total)?;
         let mut entry = Map::new();
         entry.insert("sha256".into(), Value::String(crate::hex(Sha256::digest(bytes))));
         entry.insert("size".into(), Value::from(bytes.len()));
@@ -166,6 +161,8 @@ pub fn unpack(manifest: &Value) -> Result<Vec<(String, Vec<u8>)>, String> {
             Err("files must be an object of path → file".into())
         };
     };
+    collisions(map.keys().map(String::as_str))?;
+    let mut total = 0usize;
     let mut out = Vec::new();
     for (rel, entry) in map {
         if let Some(why) = companion_refused(rel) {
@@ -183,9 +180,42 @@ pub fn unpack(manifest: &Value) -> Result<Vec<(String, Vec<u8>)>, String> {
         {
             return Err(format!("{rel}: its bytes don't match its sha256 and size"));
         }
+        within_limits(rel, bytes.len(), &mut total)?;
         out.push((rel.clone(), bytes));
     }
     Ok(out)
+}
+
+/// One companion file's size against the per-file limit, and the running total against the folder's.
+fn within_limits(rel: &str, size: usize, total: &mut usize) -> Result<(), String> {
+    if size > BUNDLE_FILE_MAX {
+        return Err(format!("{rel}: a companion file is at most 1 MiB"));
+    }
+    *total += size;
+    if *total > BUNDLE_MAX {
+        return Err(format!("{rel}: a bundle's companion files are at most 2 MiB together"));
+    }
+    Ok(())
+}
+
+/// Two companion paths that would land on the same file, or a file where another needs a folder
+/// (`docs` and `docs/intro.md`). Letter case is ignored: a folder that can't be written on every
+/// machine can't travel.
+fn collisions<'a>(paths: impl Iterator<Item = &'a str>) -> Result<(), String> {
+    let paths: Vec<(String, &str)> = paths.map(|p| (p.to_ascii_lowercase(), p)).collect();
+    let mut files = std::collections::HashMap::new();
+    for (lower, rel) in &paths {
+        if let Some(other) = files.insert(lower.as_str(), *rel) {
+            return Err(format!("{rel}: the same file as {other}"));
+        }
+    }
+    for (lower, rel) in &paths {
+        let folders = lower.match_indices('/').map(|(at, _)| &lower[..at]);
+        if let Some(file) = folders.filter_map(|folder| files.get(folder)).next() {
+            return Err(format!("{rel}: {file} is a file, so it can't also be a folder"));
+        }
+    }
+    Ok(())
 }
 
 pub fn valid_slug(s: &str) -> bool {
@@ -286,6 +316,48 @@ mod bundle_tests {
             assert!(unpack(&entry).is_err(), "{path}");
         }
         assert!(super::manifest(&[("big".into(), vec![0; BUNDLE_FILE_MAX + 1])]).is_err());
+    }
+
+    #[test]
+    fn a_manifest_holds_files_and_folders_up_to_their_limits_exactly() {
+        use sha2::{Digest, Sha256};
+        let entry = |size: usize| {
+            let bytes = vec![b'a'; size];
+            serde_json::json!({"sha256": crate::hex(Sha256::digest(&bytes)), "size": size, "text": String::from_utf8(bytes).unwrap()})
+        };
+        let at_file_limit = serde_json::json!({"a.txt": entry(BUNDLE_FILE_MAX)});
+        assert_eq!(unpack(&at_file_limit).unwrap()[0].1.len(), BUNDLE_FILE_MAX);
+        let over_file_limit = serde_json::json!({"a.txt": entry(BUNDLE_FILE_MAX + 1)});
+        assert!(unpack(&over_file_limit).unwrap_err().contains("at most 1 MiB"));
+        let at_folder_limit =
+            serde_json::json!({"a.txt": entry(BUNDLE_FILE_MAX), "b.txt": entry(BUNDLE_MAX - BUNDLE_FILE_MAX)});
+        assert_eq!(unpack(&at_folder_limit).unwrap().len(), 2);
+        let over_folder_limit = serde_json::json!({
+            "a.txt": entry(BUNDLE_FILE_MAX), "b.txt": entry(BUNDLE_MAX - BUNDLE_FILE_MAX), "c.txt": entry(1)
+        });
+        assert!(
+            unpack(&over_folder_limit)
+                .unwrap_err()
+                .contains("at most 2 MiB together")
+        );
+    }
+
+    #[test]
+    fn a_manifest_path_cannot_be_both_a_file_and_a_folder() {
+        let file = |rel: &str| (rel.to_string(), b"x".to_vec());
+        for paths in [
+            ["docs", "docs/intro.md"],
+            ["docs/intro.md", "Docs"],
+            ["guide/a/b.md", "guide/a"],
+            ["README.md", "readme.md"],
+        ] {
+            let entries = paths.map(file);
+            assert!(manifest(&entries).is_err(), "{paths:?}");
+            let json = serde_json::json!({paths[0]: manifest(&entries[..1]).unwrap()[paths[0]], paths[1]: manifest(&entries[1..]).unwrap()[paths[1]]});
+            assert!(unpack(&json).is_err(), "{paths:?}");
+        }
+        // Names that only share a prefix are distinct files.
+        assert!(manifest(&["docs", "docs-old/a.md", "docsx"].map(file)).is_ok());
     }
 
     fn manifest_err(path: &str) -> bool {

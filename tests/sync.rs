@@ -3742,7 +3742,19 @@ fn root_files_and_skill_folders_sync_both_ways_and_publish_public_skills() {
     );
     assert_eq!(s, 200);
     assert_eq!(entries[0]["digest"], format!("sha256:{}", sha256_hex(&zip)));
-    assert!(zip.starts_with(b"PK"));
+    // The archive is the skill folder itself: `SKILL.md` and its companions at the root.
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&zip)).unwrap();
+    let names: Vec<String> = (0..archive.len())
+        .map(|i| archive.by_index(i).unwrap().name().unwrap().to_string())
+        .collect();
+    assert_eq!(names, ["SKILL.md", "README.md"]);
+    let mut readme_entry = String::new();
+    archive
+        .by_name("README.md")
+        .unwrap()
+        .read_to_string(&mut readme_entry)
+        .unwrap();
+    assert_eq!(readme_entry, readme);
     let (s, _, md) = public_get(site.port, "/.well-known/agent-skills/deploy-app/SKILL.md");
     assert_eq!(s, 200);
     let md = String::from_utf8(md).unwrap();
@@ -3750,6 +3762,37 @@ fn root_files_and_skill_folders_sync_both_ways_and_publish_public_skills() {
         md.starts_with("---\nname: deploy-app\ndescription: \"Ship the app safely.\"\n---\n"),
         "{md}"
     );
+    let mut skill_entry = String::new();
+    archive
+        .by_name("SKILL.md")
+        .unwrap()
+        .read_to_string(&mut skill_entry)
+        .unwrap();
+    assert_eq!(skill_entry, md);
+    // The 0.1 prefix answers in its own format: each folder's files, each one served under it.
+    let (s, _, legacy) = public_get(site.port, "/.well-known/skills/index.json");
+    assert_eq!(s, 200);
+    let legacy: serde_json::Value = serde_json::from_slice(&legacy).unwrap();
+    assert_eq!(
+        legacy,
+        serde_json::json!({"skills": [{
+            "name": "deploy-app",
+            "description": "Ship the app safely.",
+            "files": ["SKILL.md", "README.md"],
+        }]})
+    );
+    let (s, _, legacy_md) = public_get(site.port, "/.well-known/skills/deploy-app/SKILL.md");
+    assert_eq!((s, legacy_md), (200, md.clone().into_bytes()));
+    let (s, _, legacy_readme) = public_get(site.port, "/.well-known/skills/deploy-app/README.md");
+    assert_eq!((s, legacy_readme), (200, readme.as_bytes().to_vec()));
+    for missing in [
+        "/.well-known/skills/deploy-app.zip",
+        "/.well-known/skills/deploy-app/.env",
+        "/.well-known/skills/deploy-app/missing.md",
+        "/.well-known/agent-skills/deploy-app/README.md",
+    ] {
+        assert_eq!(public_get(site.port, missing).0, 404, "{missing}");
+    }
     for hidden in [
         "/.well-known/agent-skills/secret-plan/SKILL.md",
         "/.well-known/skills/secret-plan/SKILL.md",
@@ -4038,6 +4081,9 @@ add_filter('the_content', static function ($html) {
         "/.well-known/agent-skills/index.json",
         "/.well-known/agent-skills/sample/SKILL.md",
         "/.well-known/agent-skills/sample.zip",
+        "/.well-known/skills/index.json",
+        "/.well-known/skills/sample/SKILL.md",
+        "/.well-known/skills/sample/a.txt",
     ] {
         let (anon_status, _, anon_bytes) = public_get(site.port, path);
         let (signed_status, _, signed_bytes) = public_get_with_headers(site.port, path, "X-Signed-In: 1\r\n");

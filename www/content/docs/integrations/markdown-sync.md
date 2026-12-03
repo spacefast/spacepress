@@ -53,7 +53,7 @@ A companion file is at most 1 MiB, and a folder's companion files at most 2 MiB 
 
 ### Public agent skills
 
-`defineConfig({ agentSkills: skills })` publishes that one kind at `/.well-known/agent-skills/index.json` ([Agent Skills discovery 0.2.0](https://github.com/cloudflare/agent-skills-discovery-rfc)). Each published item is listed with the SHA-256 of the bytes its URL serves: `/<slug>/SKILL.md`, or `/<slug>.zip` when it has companion files. The kind must be readable by anyone. Drafts, private items, password-protected items and every other kind stay out. `/.well-known/skills/` answers the same for older clients.
+`defineConfig({ agentSkills: skills })` publishes that one kind at `/.well-known/agent-skills/index.json` ([Agent Skills discovery 0.2.0](https://github.com/cloudflare/agent-skills-discovery-rfc)). Each published item is listed with the SHA-256 of the bytes its URL serves: `/<slug>/SKILL.md`, or `/<slug>.zip` when it has companion files. The kind must be readable by anyone. Drafts, private items, password-protected items and every other kind stay out. Older clients of discovery 0.1 read `/.well-known/skills/index.json` instead: each entry lists its folder's `files`, and each file is served at `/.well-known/skills/<slug>/<path>`.
 
 ### Markdown export
 

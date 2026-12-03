@@ -144,7 +144,7 @@ final class App {
 										function () use ( $name, $fn, $request ): array {
 											$result = $fn( $request, Seam::ctx( $this->db->hookCtx() ) );
 											if ( $result instanceof JsPromise ) {
-												$result = JsJobs::await( $result );
+												$result = JsJobs::settle( $result );
 											}
 											return self::route_response( $name, $result );
 										},

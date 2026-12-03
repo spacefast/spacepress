@@ -300,7 +300,7 @@ final class Html {
 				static function () use ( $component, $props ): string {
 					$result = $component( $props );
 					if ( $result instanceof JsPromise ) {
-						$result = JsJobs::await( $result );
+						$result = JsJobs::settle( $result );
 					}
 					return self::child( $result );
 				},

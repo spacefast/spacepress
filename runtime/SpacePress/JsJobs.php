@@ -53,10 +53,11 @@ final class JsJobs {
 				}
 			}
 		);
-		// The body keeps its viewer across every await: the one it started under, or the one an
-		// asViewer() inside it had bound when it suspended, whoever resumes it.
-		$viewer = new \ArrayObject( array( Seam::viewer() ) );
-		self::step( $fiber, static fn () => $fiber->start(), $viewer );
+		// The body keeps its viewer and once() scope across every await: the ones it started under,
+		// or the ones bound when it suspended, whoever resumes it.
+		$viewer     = new \ArrayObject( array( Seam::viewer() ) );
+		$once_scope = new \ArrayObject( array( class_exists( Jobs\Receipts::class, false ) ? Jobs\Receipts::scope() : 0 ) );
+		self::step( $fiber, static fn () => $fiber->start(), $viewer, $once_scope );
 		return $promise;
 	}
 
@@ -64,12 +65,23 @@ final class JsJobs {
 
 	/**
 	 * A handler root. The outermost root starts on an empty queue and finishes it; a root
-	 * called from another (a hook during an action) shares the caller's queue.
+	 * called from another (a hook during an action) shares the caller's queue and settles in place
+	 * without suspending the caller's fiber (so open SQL savepoints stay balanced).
 	 */
 	public static function run( \Closure $root, array $args ): mixed {
 		if ( self::$depth > 0 ) {
-			$result = $root( ...$args );
-			return $result instanceof JsPromise ? self::await( $result ) : $result;
+			++self::$depth;
+			try {
+				$exec = static function () use ( $root, $args ): mixed {
+					$result = $root( ...$args );
+					return $result instanceof JsPromise ? self::settle( $result ) : $result;
+				};
+				return class_exists( Jobs\Receipts::class, false )
+					? Jobs\Receipts::inFreshScope( $exec )
+					: $exec();
+			} finally {
+				--self::$depth;
+			}
 		}
 		self::$queue     = new \SplQueue();
 		self::$unhandled = null;
@@ -85,6 +97,9 @@ final class JsJobs {
 			if ( class_exists( Fetch::class, false ) ) {
 				Fetch::reset();
 			}
+			if ( class_exists( Jobs\Receipts::class, false ) ) {
+				Jobs\Receipts::reset();
+			}
 		}
 	}
 
@@ -97,16 +112,21 @@ final class JsJobs {
 	/**
 	 * Resumes a fiber and lets the value it suspended with (a promise) schedule the next resume.
 	 *
-	 * @param \ArrayObject<int, ?Viewer> $viewer the body's viewer, updated at each suspension
+	 * @param \ArrayObject<int, ?Viewer> $viewer     the body's viewer, updated at each suspension
+	 * @param \ArrayObject<int, int>     $once_scope the body's once() scope, updated at each suspension
 	 */
-	private static function step( \Fiber $fiber, \Closure $resume, \ArrayObject $viewer ): void {
+	private static function step( \Fiber $fiber, \Closure $resume, \ArrayObject $viewer, \ArrayObject $once_scope ): void {
+		$run     = static function () use ( $resume, $viewer, $once_scope ): mixed {
+			$awaited       = $resume();
+			$viewer[0]     = Seam::viewer();
+			$once_scope[0] = class_exists( Jobs\Receipts::class, false ) ? Jobs\Receipts::scope() : 0;
+			return $awaited;
+		};
 		$awaited = Seam::asViewer(
 			$viewer[0],
-			static function () use ( $resume, $viewer ): mixed {
-				$awaited   = $resume();
-				$viewer[0] = Seam::viewer();
-				return $awaited;
-			}
+			static fn (): mixed => class_exists( Jobs\Receipts::class, false )
+				? Jobs\Receipts::inScope( $once_scope[0], $run )
+				: $run()
 		);
 		if ( $fiber->isTerminated() ) {
 			return; }
@@ -114,12 +134,12 @@ final class JsJobs {
 			throw new \LogicException( 'An async body suspended without a promise' );
 		}
 		$awaited->then(
-			static function ( $value ) use ( $fiber, $viewer ): JsUndefined {
-				self::step( $fiber, static fn () => $fiber->resume( array( false, $value ) ), $viewer );
+			static function ( $value ) use ( $fiber, $viewer, $once_scope ): JsUndefined {
+				self::step( $fiber, static fn () => $fiber->resume( array( false, $value ) ), $viewer, $once_scope );
 				return JsUndefined::Value;
 			},
-			static function ( $reason ) use ( $fiber, $viewer ): JsUndefined {
-				self::step( $fiber, static fn () => $fiber->resume( array( true, $reason ) ), $viewer );
+			static function ( $reason ) use ( $fiber, $viewer, $once_scope ): JsUndefined {
+				self::step( $fiber, static fn () => $fiber->resume( array( true, $reason ) ), $viewer, $once_scope );
 				return JsUndefined::Value;
 			},
 			false,

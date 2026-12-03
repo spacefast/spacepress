@@ -38,8 +38,8 @@ unset SP_TOKEN
 app() {
   mkdir -p "$work/$1"
   cat > "$work/$1/spacepress.config.ts" <<TS
-import { defineConfig, table, text } from "spacepress";
-export const $2 = table({ title: text() }, { access: { read: "anyone", create: "editor", update: "editor", delete: "editor" } });
+import { defineConfig, table, f } from "spacepress";
+export const $2 = table({ title: f.text() }, { access: { read: "anyone", create: "editor", update: "editor", delete: "editor" } });
 export default defineConfig({ name: "$1" });
 TS
 }
@@ -124,8 +124,8 @@ ok "on a network, only its super admins deploy"
 
 # ---- a second version on one site leaves the other alone ----------------------------------------
 cat > "$work/newsapp/spacepress.config.ts" <<'TS'
-import { defineConfig, table, text } from "spacepress";
-export const stories = table({ title: text(), section: text().default("front") }, { access: { read: "anyone", create: "editor", update: "editor", delete: "editor" } });
+import { defineConfig, table, f } from "spacepress";
+export const stories = table({ title: f.text(), section: f.text().default("front") }, { access: { read: "anyone", create: "editor", update: "editor", delete: "editor" } });
 export default defineConfig({ name: "newsapp" });
 TS
 out=$(push newsapp "$super" "$news") || fail "the second push to /news: $out"

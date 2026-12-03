@@ -19,13 +19,12 @@ const exec = promisify(execFile);
 const first = resolve(process.env.SP_BIN ?? 'target/debug/spacepress');
 const command = async (args, env = process.env) => (await exec(first, args, { env, timeout: 600000, maxBuffer: 4 * 1024 * 1024 })).stdout.trim();
 const config = (version, extra = '', admin = true) => `
-import { defineConfig, table, collection, text, boolean, json, richText, job, mutation } from 'spacepress';
-import { db } from 'spacepress/server';
-export const items = table({ name: text(), processed: boolean().default(false), ${extra} })
-  .on({ afterCreate: async (item) => { await stamp.enqueue({ itemId: item.id }); } });
-export const stories = collection({ title: text().max(160), body: richText().optional(), details: json().optional() }, { title: 'title', content: 'body', access: { read: 'anyone', create: 'editor', update: 'editor', delete: 'editor' } });
-export const stamp = job({}, async ({ itemId }: { itemId: number }) => {
-  await db.update(items).set({ processed: true }).where({ id: itemId });
+import { defineConfig, table, collection, job, mutation, f } from 'spacepress';
+export const items = table({ name: f.text(), processed: f.boolean().default(false), ${extra} })
+  .on({ afterCreate: async ({ row }) => { await stamp.enqueue({ itemId: row.id }); } });
+export const stories = collection({ title: f.text().max(160), body: f.richText().optional(), details: f.json().optional() }, { title: 'title', content: 'body', access: { read: 'anyone', create: 'editor', update: 'editor', delete: 'editor' } });
+export const stamp = job({}, async ({ db }, { itemId }: { itemId: number }) => {
+  await db.items.update(itemId, { processed: true });
 });
 export const version = mutation({}, () => { return '${version}'; });
 export default defineConfig({ admin: ${admin} });
@@ -345,7 +344,7 @@ test('Docker-free dev supports editing, jobs, identity, uploads, rebuild recover
 if (defined('WP_CLI') && WP_CLI) {
   WP_CLI::error('Acceptance configuration interruption');
 }`);
-  await writeFile(join(project, 'spacepress.config.ts'), config('second', 'shelf: text().optional(),'));
+  await writeFile(join(project, 'spacepress.config.ts'), config('second', 'shelf: f.text().optional(),'));
   cursor = await session.wait('Acceptance configuration interruption', cursor);
   cursor = await session.wait('Fix the error and save to retry.', cursor);
   const interrupted = JSON.parse(await readFile(join(project, '.sp/dev/owner.json'), 'utf8'));
@@ -377,7 +376,7 @@ if (defined('WP_CLI') && WP_CLI) {
   cursor = await session.wait('Local data was preserved.', cursor);
   assert.equal((await api('/items')).find((row) => row.id === item.id).shelf, 'A2');
   // Restoring the config must not replay a hidden DROP migration from the rejected save.
-  await writeFile(join(project, 'spacepress.config.ts'), config('third', 'shelf: text().optional(),', false));
+  await writeFile(join(project, 'spacepress.config.ts'), config('third', 'shelf: f.text().optional(),', false));
   cursor = await session.wait('Updated.', cursor);
   assert.equal((await api('/items')).find((row) => row.id === item.id).shelf, 'A2');
   const plugins = JSON.parse(await wp('plugin', 'list', '--status=active', '--format=json'));
@@ -411,7 +410,7 @@ if (defined('WP_CLI') && WP_CLI) {
   // A second start, attached or not, is refused and leaves the running session's log alone.
   await assert.rejects(command(['dev', project, '--detach'], env), /Another spacepress dev command owns this project/);
   assert.match(await readFile(log, 'utf8'), /Website:/);
-  await writeFile(join(project, 'spacepress.config.ts'), config('background', 'shelf: text().optional(),', false));
+  await writeFile(join(project, 'spacepress.config.ts'), config('background', 'shelf: f.text().optional(),', false));
   await waitForLog('Updated.');
   assert.equal(await api('/actions/version', { method: 'POST', body: {} }), 'background');
   // An agent's shell (no terminal, CLAUDECODE set) gets the same without the flag; here the

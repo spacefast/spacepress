@@ -60,8 +60,8 @@ ${asset(targets['linux-x64'], '      ')}
 
   test do
     (testpath/"spacepress.config.ts").write <<~TS
-      import { defineConfig, table, text } from 'spacepress';
-      export const notes = table({ title: text() });
+      import { defineConfig, table, f } from 'spacepress';
+      export const notes = table({ title: f.text() });
       export default defineConfig({});
     TS
     system "#{bin}/spacepress", "check", testpath

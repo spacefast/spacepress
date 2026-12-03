@@ -33,7 +33,7 @@ test('host capture gives npm imports an actionable stable diagnostic', () => {
 
 test('wasm capture and check refuse a ledger still at sp/migrations/', () => {
   const files = {
-    'spacepress.config.ts': "import { defineConfig, table, text, mutation } from 'spacepress'; export const notes = table({ body: text().optional() }); export default defineConfig({});",
+    'spacepress.config.ts': "import { defineConfig, table, mutation, f } from 'spacepress'; export const notes = table({ body: f.text().optional() }); export default defineConfig({});",
     'sp/migrations/snapshot.json': '{"version":2,"tables":{}}',
   };
   const moved = 'sp/migrations/ moved to sp/_generated/migrations/';
@@ -48,7 +48,7 @@ test('wasm and native capture include the same synced Markdown files', () => {
   try {
     const project = path.join(temp, 'project');
     const files = {
-      'spacepress.config.ts': "import { defineConfig, collection, text, richText } from 'spacepress'; export const posts = collection({ title: text(), body: richText().optional() }, { title: 'title', content: 'body', sync: 'content/posts/*.md' }); export default defineConfig({});",
+      'spacepress.config.ts': "import { defineConfig, collection, f } from 'spacepress'; export const posts = collection({ title: f.text(), body: f.richText().optional() }, { title: 'title', content: 'body', sync: 'content/posts/*.md' }); export default defineConfig({});",
       'content/posts/hello.md': '---\ntitle: Hello\n---\nA **seed**.\n',
       'content/posts/ignored.txt': 'not synced',
     };

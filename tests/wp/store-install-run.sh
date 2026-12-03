@@ -67,7 +67,7 @@ url=$(json url < "$work/harness.json")
 probe_route() { wp eval 'wp_mkdir_p(WPMU_PLUGIN_DIR); file_put_contents(WPMU_PLUGIN_DIR . "/test-probe-route.php", "<?php\nadd_filter(\"sp_private_probe_url\", fn (\$u) => str_replace(home_url(), \"http://wordpress\", \$u));\n");' >/dev/null; }
 probe_route
 
-# A boot runs the app's own `init` hook (tests/wp/store/install/sp/wp-hooks/init), which writes an
+# A boot runs the app's own `init` hook (tests/wp/store/install/sp/mark.ts), which writes an
 # option: that is the app serving, not SpacePress installing. So the boot checks here leave that one
 # option out, and the hook gets its own checks.
 fresh=$(site)
@@ -143,7 +143,7 @@ done
 ok "rules WordPress rebuilds itself keep every kind URL and /wp-admin/new/ working"
 
 # Inspecting a candidate that changes only a URL pattern plans exactly one step; the same build plans none.
-sed -i.bak 's#url: "/notes/:id"#url: "/memos/:id"#' "$work/installlane/spacepress.config.ts" && rm "$work/installlane/spacepress.config.ts.bak"
+sed -i.bak 's#notes: "/notes/:id"#notes: "/memos/:id"#' "$work/installlane/spacepress.config.ts" && rm "$work/installlane/spacepress.config.ts.bak"
 "$bin" sources "$work/installlane" --out "$work/sources-url"
 moved=$("$bin" compile-to-store "$work/sources-url" "$store" "$work/sources-url" "$build" | json build)
 before=$(site)
@@ -157,8 +157,7 @@ steps=$(inspect "$moved" "['install']")
 ok "a candidate that changes only a URL pattern plans one step; the initialized build plans none"
 
 # The same for a taxonomy's pattern alone: its rule is part of what initialize flushes.
-sed -i.bak 's#url: "/memos/:id"#url: "/notes/:id"#' "$work/installlane/spacepress.config.ts" && rm "$work/installlane/spacepress.config.ts.bak"
-sed -i.bak 's#url: "/topics/:slug"#url: "/subjects/:slug"#' "$work/installlane/sp/topics.ts" && rm "$work/installlane/sp/topics.ts.bak"
+sed -i.bak -e 's#notes: "/memos/:id"#notes: "/notes/:id"#' -e 's#topics: "/topics/:slug"#topics: "/subjects/:slug"#' "$work/installlane/spacepress.config.ts" && rm "$work/installlane/spacepress.config.ts.bak"
 "$bin" sources "$work/installlane" --out "$work/sources-term-url"
 moved=$("$bin" compile-to-store "$work/sources-term-url" "$store" "$work/sources-term-url" "$build" | json build)
 steps=$(wp --exec="define('SP_TEST_BUILD', '$moved');" eval "echo json_encode(SpacePress\\Loader\\Loader::inspect('$root', '$moved')['install']);")
@@ -170,6 +169,7 @@ ok "a candidate that changes only a taxonomy URL pattern plans one step"
 # has no taxonomy plans no step: with no taxonomy the digest's input is the kind patterns alone, so a
 # deployment of this runtime to such a site needs no rewrite rebuild.
 rm "$work/installlane/sp/topics.ts"
+sed -i.bak '/topics: "\/subjects\/:slug",/d' "$work/installlane/spacepress.config.ts" && rm "$work/installlane/spacepress.config.ts.bak"
 "$bin" sources "$work/installlane" --out "$work/sources-no-term"
 plain=$("$bin" compile-to-store "$work/sources-no-term" "$store" "$work/sources-no-term" "$build" | json build)
 host "update_option('sp_kind_urls', md5((string) json_encode(['/notes/:id'])), true);" >/dev/null

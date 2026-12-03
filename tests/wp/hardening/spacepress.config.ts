@@ -1,18 +1,18 @@
-import { collection, defineConfig, email, global, integer, richText, table, text, query, mutation } from "spacepress";
+import { collection, defineConfig, global, table, query, mutation, f } from "spacepress";
 
 // One collection that turns comments on and one that doesn't, for the comments switch.
 // `mood` is a field SCF renders, for the schema lock.
-export const notes = collection({ title: text(), body: richText().optional(), mood: text().optional() }, { title: "title", content: "body", comments: true });
-export const memos = collection({ title: text(), body: richText().optional() }, { title: "title", content: "body" });
+export const notes = collection({ title: f.text(), body: f.richText().optional(), mood: f.text().optional() }, { title: "title", content: "body", comments: true });
+export const memos = collection({ title: f.text(), body: f.richText().optional() }, { title: "title", content: "body" });
 
 // A global, for the options page SCF shows it on (the schema lock).
-export const banner = global({ motto: text().default("") });
+export const banner = global({ motto: f.text().default("") });
 
 // Personal data for agent credentials: an email field and a field with a read rule.
 export const contacts = table({
-  name: text(),
-  email: email().optional(),
-  salary: integer().access({ read: "editor" }).optional(),
+  name: f.text(),
+  email: f.email().optional(),
+  salary: f.integer().access({ read: "editor" }).optional(),
 }, { access: { read: "subscriber", create: "editor", update: "editor", delete: "editor" } });
 
 // A readonly action (an agent credential without writes may run it) and a writing one.

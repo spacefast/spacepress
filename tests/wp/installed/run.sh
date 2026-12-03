@@ -23,8 +23,8 @@ CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}" CARGO_TARGET_DIR="$target" \
 cp "$target/release/spacepress" "$bin/spacepress"
 rm -rf "$src"
 cat > "$project/spacepress.config.ts" <<'CONFIG'
-import { defineConfig, table, text } from 'spacepress';
-export const notes = table({ title: text() });
+import { defineConfig, table, f } from 'spacepress';
+export const notes = table({ title: f.text() });
 export default defineConfig({});
 CONFIG
 cd "$work"

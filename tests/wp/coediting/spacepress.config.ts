@@ -1,22 +1,21 @@
-import { collection, defineConfig, integer, richText, table, taxonomy, terms, text } from "spacepress";
-import { db } from "spacepress/server";
+import { collection, defineConfig, table, taxonomy, f } from "spacepress";
 
 export const hiddenTags = taxonomy({});
-export const articles = collection({ title: text(), labels: terms(hiddenTags) });
+export const articles = collection({ title: f.text(), labels: f.terms(hiddenTags) });
 
 export const edits = table({
-  documentId: integer(), title: text(), summary: text().optional(), actor: text(),
+  documentId: f.integer(), title: f.text(), summary: f.text().optional(), actor: f.text(),
 }, { access: { read: "admin", create: "admin", update: "admin", delete: false } });
 
 export const documents = collection({
-  title: text(), body: richText().optional(), summary: text().optional(),
+  title: f.text(), body: f.richText().optional(), summary: f.text().optional(),
 }, { title: "title", content: "body" });
 
 documents.on({
-  async afterUpdate(row, previous, ctx) {
-    await db.insert(edits).values({
+  async afterUpdate({ row, user, db }) {
+    await db.edits.create({
       documentId: row.id, title: row.title, summary: row.summary,
-      actor: ctx.user ? ctx.user.name : "anonymous",
+      actor: user ? user.name : "anonymous",
     });
   },
 });

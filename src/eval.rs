@@ -26,6 +26,17 @@ pub enum Ctl {
     Short,
 }
 
+impl Ctl {
+    /// The same control result again, for a later import of a module that ended with it.
+    fn replay(&self) -> Ctl {
+        match self {
+            Ctl::Err(d) => Ctl::Err(d.clone()),
+            Ctl::Throw(v, span) => Ctl::Throw(v.clone(), *span),
+            Ctl::Short => Ctl::Short,
+        }
+    }
+}
+
 impl From<Diag> for Ctl {
     fn from(d: Diag) -> Self {
         Ctl::Err(d)
@@ -654,8 +665,8 @@ pub struct Evaluator<'p> {
     exports: Vec<IndexMap<String, Value>>,
     namespaces: Vec<Option<Value>>,
     evaluating: Vec<bool>,
-    /// A module whose evaluation failed, by id: importing it again reports this, not a cycle.
-    failed_modules: Vec<Option<Diag>>,
+    /// How a module's evaluation failed, by id: importing it again ends the same way, not as a cycle.
+    failed_modules: Vec<Option<Ctl>>,
     steps: u64,
     depth: usize,
     /// Span of each property in an object literal: (allocation, key).
@@ -709,7 +720,7 @@ impl<'p> Evaluator<'p> {
             exports: vec![IndexMap::new(); n],
             namespaces: vec![None; n],
             evaluating: vec![false; n],
-            failed_modules: vec![None; n],
+            failed_modules: (0..n).map(|_| None).collect(),
             steps: 0,
             depth: 0,
             key_spans: HashMap::new(),
@@ -930,15 +941,16 @@ impl<'p> Evaluator<'p> {
     }
 
     fn eval_module(&mut self, id: usize) -> R<()> {
-        if let Some(d) = &self.failed_modules[id] {
-            return Err(Ctl::Err(d.clone()));
+        if let Some(ctl) = &self.failed_modules[id] {
+            return Err(ctl.replay());
         }
         let fresh = self.module_scopes[id].is_none();
         match self.eval_module_once(id) {
-            Err(Ctl::Err(d)) if fresh => {
+            // Any failure, a catchable throw included, ends this evaluation: it is no longer in progress.
+            Err(ctl) if fresh => {
                 self.evaluating[id] = false;
-                self.failed_modules[id] = Some(d.clone());
-                Err(Ctl::Err(d))
+                self.failed_modules[id] = Some(ctl.replay());
+                Err(ctl)
             }
             result => result,
         }

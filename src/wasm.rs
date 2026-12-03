@@ -1049,6 +1049,21 @@ export const reversed = mutation({ access: "anyone" }, async ({ name }: { name: 
     }
 
     #[test]
+    fn a_module_that_threw_reports_the_throw_to_every_importer() {
+        let diags = source_diagnostics(serde_json::json!({
+            "spacepress.config.ts": NOTES_CONFIG,
+            "sp/lib.ts": "export const v = 1;\nthrow new Error(\"boom\");\n",
+            "sp/app/page.tsx": "import { v } from \"../lib\";\nexport default function Home() { return <main>{v}</main>; }\n",
+            "sp/app/about/page.tsx": "import { v } from \"../../lib\";\nexport default function About() { return <main>{v}</main>; }\n",
+        }));
+        assert_eq!(
+            messages(&diags),
+            ["the config threw while being evaluated: Error: boom"],
+            "{diags:#?}"
+        );
+    }
+
+    #[test]
     fn an_import_error_keeps_its_place_before_a_later_specifiers_migration_hint() {
         let diags = source_diagnostics(serde_json::json!({
             "spacepress.config.ts": "import { missing, text, defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"one-pass\" });\n",

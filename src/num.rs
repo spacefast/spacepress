@@ -827,12 +827,23 @@ impl JsBigInt {
         if exp.neg {
             return None;
         }
-        let mut e = exp.to_usize()?;
-        if e == 0 {
+        if exp.is_zero() {
             return Some(Self::from_i128(1));
         }
         if self.is_zero() {
             return Some(Self::zero());
+        }
+        if self.limbs.as_slice() == [1] {
+            return Some(if self.neg && (exp.limbs[0] & 1) == 1 {
+                Self::from_i128(-1)
+            } else {
+                Self::from_i128(1)
+            });
+        }
+        let mut e = exp.to_usize()?;
+        let base_bits = Self::bit_len_mag(&self.limbs);
+        if base_bits.saturating_sub(1).saturating_mul(e) > 1_000_000 {
+            return None;
         }
         let mut base = self.clone();
         let mut acc = Self::from_i128(1);
@@ -942,9 +953,15 @@ impl JsBigInt {
         Some(minus_one.shr_mag(bits).add(&Self::from_i128(1)).neg())
     }
 
-    pub fn as_uint_n(bits: usize, val: &Self) -> Self {
+    pub fn as_uint_n(bits: usize, val: &Self) -> Option<Self> {
         if bits == 0 {
-            return Self::zero();
+            return Some(Self::zero());
+        }
+        if !val.neg && bits >= Self::bit_len_mag(&val.limbs) {
+            return Some(val.clone());
+        }
+        if bits > 1_000_000 {
+            return None;
         }
         let words = bits.div_ceil(32);
         let mut tc = val.to_twos_complement(words);
@@ -954,22 +971,25 @@ impl JsBigInt {
         }
         let mut out = Self { neg: false, limbs: tc };
         out.normalize();
-        out
+        Some(out)
     }
 
-    pub fn as_int_n(bits: usize, val: &Self) -> Self {
+    pub fn as_int_n(bits: usize, val: &Self) -> Option<Self> {
         if bits == 0 {
-            return Self::zero();
+            return Some(Self::zero());
         }
-        let u = Self::as_uint_n(bits, val);
+        if bits > Self::bit_len_mag(&val.limbs) {
+            return Some(val.clone());
+        }
+        let u = Self::as_uint_n(bits, val)?;
         let sign_word = (bits - 1) / 32;
         let sign_bit = (bits - 1) % 32;
         let is_neg = u.limbs.get(sign_word).is_some_and(|w| (w >> sign_bit) & 1 != 0);
         if !is_neg {
-            return u;
+            return Some(u);
         }
         let modulus = Self::from_i128(1).shl_usize(bits);
-        u.sub(&modulus)
+        Some(u.sub(&modulus))
     }
 }
 

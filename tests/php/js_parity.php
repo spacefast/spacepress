@@ -1225,6 +1225,7 @@ $deviations = array_merge(
 		array( 'prototype writes are refused by the shared setter', fn () => Js::set( new JsObject(), '__proto__', 1 ), array( '$err' => 'TypeError' ) ),
 		array( 'invalid Date strings return NaN', fn () => array( is_nan( (float) Js::date( 'nope' ) ), is_nan( (float) Js::date( new JsArray() ) ), is_nan( (float) Js::date( new JsObject( array( 'x' => 1 ) ) ) ), is_nan( (float) Js::date( '2000T00:00:00Z' ) ), is_nan( (float) Js::date( '2000-01-01 24:00:00.0001Z' ) ) ), array( true, true, true, true, true ) ),
 		array( 'non-ASCII ignore-case regexes and Unicode property escapes work via PCRE2', fn () => array( Js::re( 'café', 'i' )->test( 'CAFÉ' ), Js::re( 'É', 'iu' )->test( 'é' ), Js::re( '\\u00e9', 'iu' )->test( 'É' ), Js::re( '\\p{L}+', 'u' )->test( 'İstanbul' ), Js::re( '\\p{Letter}+', 'u' )->test( 'Ωμέγα' ), Js::re( '\\p{Script=Greek}+', 'u' )->test( 'αβγ' ), Js::re( '\\P{ASCII}', 'u' )->test( 'é' ), Js::re( '[\\p{Lu}\\p{Nd}]', 'u' )->test( 'É' ), Js::re( '\\p{Assigned}', 'u' )->test( 'A' ) ), array( true, true, true, true, true, true, true, true, true ) ),
+		array( 'lowercase or malformed Unicode script property names are refused', fn () => Js::re( '\\p{sc=latin}', 'u' ), array( '$err' => 'SyntaxError' ) ),
 		array( 'Math libm functions and guards work on floats and special values', fn () => array( round( (float) Js::mathTranscendental( 'log', M_E ), 10 ), round( (float) Js::mathTranscendental( 'exp', 1 ), 10 ), round( (float) Js::pow( 45.29, -1 ), 10 ), round( (float) Js::mathTranscendental( 'sin', M_PI_2 ), 10 ), round( (float) Js::mathTranscendental( 'cos', M_PI ), 10 ), round( (float) Js::mathTranscendental( 'cbrt', -27 ), 10 ), round( (float) Js::mathTranscendental( 'log2', 1024 ), 10 ), round( (float) Js::mathTranscendental( 'log10', 1000 ), 10 ), Js::hypot( 3, 4 ), Js::hypot( NAN, INF ), Js::imul( 0xffffffff, 5 ), Js::clz32( 1 ), Js::clz32( 0 ), is_nan( (float) Js::mathTranscendental( 'acos', 2 ) ), is_nan( (float) Js::mathTranscendental( 'sin', INF ) ) ), array( 1.0, round( M_E, 10 ), round( 1 / 45.29, 10 ), 1.0, -1.0, -3.0, 10.0, 3.0, 5.0, INF, -5, 31, 32, true, true ) ),
 		array( 'Date calendar getters, setters, UTC, parse, and formatters work', function () {
 			$d = new \SpacePress\JsDate( \SpacePress\JsDate::utc( 2024, 1, 29, 14, 30, 45, 123 ) );
@@ -1236,17 +1237,26 @@ $deviations = array_merge(
 		}, array( array( 2024, 1, 29, 4, 14, 30, 45, 123, 'Thu, 29 Feb 2024 14:30:45 GMT', 'Thu Feb 29 2024', 0 ), '2024-03-01T09:15:00.500Z', 1709284500000 ) ),
 		array( 'Intl formatters, collator, plural rules, and toLocaleString work via ext-intl', function () {
 			$dtf = \SpacePress\JsIntl::construct( 'DateTimeFormat', 'en-US', new JsObject( array( 'timeZone' => 'UTC', 'year' => 'numeric', 'month' => 'long', 'day' => 'numeric' ) ) );
+			$dtf_frac = \SpacePress\JsIntl::construct( 'DateTimeFormat', 'en-US', new JsObject( array( 'timeZone' => 'UTC', 'hour' => 'numeric', 'minute' => '2-digit', 'second' => '2-digit', 'fractionalSecondDigits' => 3 ) ) );
 			$nf  = \SpacePress\JsIntl::construct( 'NumberFormat', 'en-US', new JsObject( array( 'style' => 'currency', 'currency' => 'USD' ) ) );
+			$nf_round = \SpacePress\JsIntl::construct( 'NumberFormat', 'en-US', new JsObject( array( 'style' => 'currency', 'currency' => 'USD', 'minimumFractionDigits' => 0, 'maximumFractionDigits' => 0 ) ) );
+			$nf_ext = \SpacePress\JsIntl::construct( 'NumberFormat', 'en-US-u-nu-arab', new JsObject( array() ) );
+			$nf_inf = array_map( static fn ( $o ) => $o->p, $nf->formatToParts( -INF )->a );
 			$col = \SpacePress\JsIntl::construct( 'Collator', 'en', new JsObject( array( 'numeric' => true ) ) );
 			$pr  = \SpacePress\JsIntl::construct( 'PluralRules', 'en', new JsObject( array( 'type' => 'ordinal' ) ) );
 			return array(
 				$dtf->format( new \SpacePress\JsDate( 1704067200000 ) ),
+				str_contains( $dtf_frac->format( new \SpacePress\JsDate( 123 ) ), '12:00:00.123' ),
 				$nf->format( 1234.5 ),
+				$nf_round->format( 1234.5 ),
+				$nf_ext->resolvedOptions()->p['locale'],
+				$nf_inf,
 				$col->compare( 'file2', 'file10' ),
 				array( $pr->select( 1 ), $pr->select( 2 ), $pr->select( 3 ), $pr->select( 4 ), $pr->select( 11 ), $pr->select( 21 ) ),
 				Js::toLocaleString( 1234567.89, 'en-US' ),
 			);
-		}, array( 'January 1, 2024', '$1,234.50', -1, array( 'one', 'two', 'few', 'other', 'other', 'one' ), '1,234,567.89' ) ),
+		}, array( 'January 1, 2024', true, '$1,234.50', '$1,235', 'en-US-u-nu-arab', array( array( 'type' => 'minusSign', 'value' => '-' ), array( 'type' => 'infinity', 'value' => "\u{221E}" ) ), -1, array( 'one', 'two', 'few', 'other', 'other', 'one' ), '1,234,567.89' ) ),
+		array( 'Intl supportedLocalesOf rejects null options with TypeError', fn () => \SpacePress\JsIntl::supported_locales_of( 'NumberFormat', 'en', null ), array( '$err' => 'TypeError' ) ),
 		array( 'loose function comparison requiring source text is refused', fn () => Js::looseEq( static fn () => 1, '()=>1' ), array( '$err' => 'TypeError' ) ),
 		array( 'function string conversion is refused', fn () => Js::str( static fn () => 1 ), array( '$err' => 'TypeError' ) ),
 		array( 'function metadata reads are refused', fn () => Js::dynamicGet( static fn () => 1, 'length' ), array( '$err' => 'TypeError' ) ),

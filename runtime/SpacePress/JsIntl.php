@@ -26,7 +26,6 @@ final class JsIntl {
 	private string $sign_display                = 'auto';
 	private string $notation                    = 'standard';
 	private string $compact_display             = 'short';
-	private ?int $fractional_second_digits      = null;
 	private string $plural_type                 = 'cardinal';
 	private ?\Closure $bound_format             = null;
 	private ?\Closure $bound_compare            = null;
@@ -63,7 +62,7 @@ final class JsIntl {
 		if ( ! in_array( $kind, array( 'DateTimeFormat', 'NumberFormat', 'Collator', 'PluralRules' ), true ) ) {
 			throw new JsError( "Intl.$kind is not supported", 'TypeError' );
 		}
-		if ( JsUndefined::Value !== $options && null !== $options ) {
+		if ( JsUndefined::Value !== $options ) {
 			$opts = self::read_options( $options );
 			if ( array_key_exists( 'localeMatcher', $opts ) && ! in_array( $opts['localeMatcher'], array( 'lookup', 'best fit' ), true ) ) {
 				throw new JsError( 'Invalid localeMatcher option', 'RangeError' );
@@ -237,7 +236,6 @@ final class JsIntl {
 			'timeZone'        => $tz->getName(),
 		);
 
-		$frac_digits = null;
 		if ( null !== $date_style || null !== $time_style ) {
 			$date_const = self::date_time_style_const( $date_style );
 			$time_const = self::date_time_style_const( $time_style );
@@ -249,7 +247,7 @@ final class JsIntl {
 			}
 			$formatter = new \IntlDateFormatter( $icu_locale, $date_const, $time_const, $tz, \IntlDateFormatter::GREGORIAN );
 		} else {
-			$skeleton = self::build_date_skeleton( $opts, $mode, $resolved, $frac_digits );
+			$skeleton = self::build_date_skeleton( $opts, $mode, $resolved );
 			$pattern  = null;
 			if ( class_exists( \IntlDatePatternGenerator::class ) ) {
 				$gen     = new \IntlDatePatternGenerator( $icu_locale );
@@ -261,9 +259,8 @@ final class JsIntl {
 			$formatter = new \IntlDateFormatter( $icu_locale, \IntlDateFormatter::NONE, \IntlDateFormatter::NONE, $tz, \IntlDateFormatter::GREGORIAN, $pattern );
 		}
 
-		$instance                           = new self( 'DateTimeFormat', $locale, $icu_locale, $resolved );
-		$instance->date_formatter           = $formatter;
-		$instance->fractional_second_digits = $frac_digits;
+		$instance                 = new self( 'DateTimeFormat', $locale, $icu_locale, $resolved );
+		$instance->date_formatter = $formatter;
 		return $instance;
 	}
 
@@ -282,7 +279,7 @@ final class JsIntl {
 	 * @param array<string, mixed> $opts
 	 * @param array<string, mixed> $resolved
 	 */
-	private static function build_date_skeleton( array $opts, string $mode, array &$resolved, ?int &$frac_digits ): string {
+	private static function build_date_skeleton( array $opts, string $mode, array &$resolved ): string {
 		$skeleton = '';
 		$str_opt  = static fn ( string $k ): ?string => isset( $opts[ $k ] ) && JsUndefined::Value !== $opts[ $k ] ? Js::str( $opts[ $k ] ) : null;
 
@@ -390,15 +387,12 @@ final class JsIntl {
 			$resolved['second'] = $second;
 		}
 		if ( isset( $opts['fractionalSecondDigits'] ) && JsUndefined::Value !== $opts['fractionalSecondDigits'] ) {
-			$fd = (int) Js::toNumber( $opts['fractionalSecondDigits'] );
-			if ( $fd < 1 || $fd > 3 ) {
-				throw new JsError( 'fractionalSecondDigits must be between 1 and 3', 'RangeError' );
-			}
-			$frac_digits                        = $fd;
+			$fd                                 = self::digit_opt( $opts['fractionalSecondDigits'], 1, 3, 'fractionalSecondDigits' );
 			$resolved['fractionalSecondDigits'] = $fd;
 			if ( null === $second ) {
 				$skeleton .= 's';
 			}
+			$skeleton .= str_repeat( 'S', $fd );
 		}
 		$tz_opt = $str_opt( 'timeZoneName' );
 		if ( null !== $tz_opt ) {
@@ -457,14 +451,13 @@ final class JsIntl {
 			--$sec;
 			$rem_ms += 1000;
 		}
-		$dt  = new \DateTimeImmutable( '@' . $sec );
+		$dt = \DateTimeImmutable::createFromFormat( 'U.u', sprintf( '%d.%06d', $sec, $rem_ms * 1000 ) );
+		if ( false === $dt ) {
+			$dt = new \DateTimeImmutable( '@' . $sec );
+		}
 		$out = $this->date_formatter->format( $dt );
 		if ( false === $out ) {
 			throw new JsError( 'Failed to format date', 'RangeError' );
-		}
-		if ( null !== $this->fractional_second_digits ) {
-			$frac = substr( sprintf( '%03d', $rem_ms ), 0, $this->fractional_second_digits );
-			$out .= '.' . $frac;
 		}
 		return $out;
 	}
@@ -549,6 +542,7 @@ final class JsIntl {
 		};
 
 		$nf = new \NumberFormatter( $icu_locale, $nf_style );
+		$nf->setAttribute( \NumberFormatter::ROUNDING_MODE, \NumberFormatter::ROUND_HALFUP );
 		if ( 'currency' === $style && null !== $currency ) {
 			$nf->setTextAttribute( \NumberFormatter::CURRENCY_CODE, $currency );
 			if ( 'code' === $currency_display ) {
@@ -736,6 +730,32 @@ final class JsIntl {
 					),
 				)
 			);
+		}
+		if ( is_infinite( $n ) ) {
+			$inf_sym = $this->number_formatter->getSymbol( \NumberFormatter::INFINITY_SYMBOL );
+			$parts   = array();
+			if ( $n < 0.0 && 'never' !== $this->sign_display ) {
+				$parts[] = new JsObject(
+					array(
+						'type'  => 'minusSign',
+						'value' => '-',
+					)
+				);
+			} elseif ( $n > 0.0 && ( 'always' === $this->sign_display || 'exceptZero' === $this->sign_display ) ) {
+				$parts[] = new JsObject(
+					array(
+						'type'  => 'plusSign',
+						'value' => '+',
+					)
+				);
+			}
+			$parts[] = new JsObject(
+				array(
+					'type'  => 'infinity',
+					'value' => '' !== $inf_sym ? $inf_sym : "\u{221E}",
+				)
+			);
+			return new JsArray( $parts );
 		}
 		$formatted = $this->format_number( $value );
 		$dec_sep   = $this->number_formatter->getSymbol( \NumberFormatter::DECIMAL_SEPARATOR_SYMBOL );
@@ -972,20 +992,47 @@ final class JsIntl {
 	}
 
 	private static function validate_locale_tag( string $tag ): string {
-		// Validate basic BCP 47 structure (language[-script][-region][-variant][-extension]).
-		if ( preg_match( '/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/D', $tag ) !== 1 ) {
+		// Validate BCP 47 structure (language[-script][-region][-variant]*[-(singleton(-subtag)+)]*[-x(-subtag)+]).
+		if ( preg_match( '/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8})*$/D', $tag ) !== 1 ) {
 			throw new JsError( "Invalid language tag: $tag", 'RangeError' );
 		}
-		$parts    = explode( '-', $tag );
-		$parts[0] = strtolower( $parts[0] );
-		$count    = count( $parts );
+		$parts        = explode( '-', $tag );
+		$parts[0]     = strtolower( $parts[0] );
+		$count        = count( $parts );
+		$in_extension = false;
+		$in_private   = false;
+		$singletons   = array();
 		for ( $i = 1; $i < $count; $i++ ) {
-			if ( 4 === strlen( $parts[ $i ] ) && ctype_alpha( $parts[ $i ] ) ) {
-				$parts[ $i ] = ucfirst( strtolower( $parts[ $i ] ) );
-			} elseif ( 2 === strlen( $parts[ $i ] ) && ctype_alpha( $parts[ $i ] ) ) {
-				$parts[ $i ] = strtoupper( $parts[ $i ] );
+			$sub = $parts[ $i ];
+			$len = strlen( $sub );
+			if ( ! $in_private && 1 === $len ) {
+				$s_low = strtolower( $sub );
+				if ( $i + 1 >= $count || ( 'x' !== $s_low && strlen( $parts[ $i + 1 ] ) < 2 ) ) {
+					throw new JsError( "Invalid language tag: $tag", 'RangeError' );
+				}
+				if ( 'x' === $s_low ) {
+					$in_private = true;
+				} else {
+					if ( isset( $singletons[ $s_low ] ) ) {
+						throw new JsError( "Invalid language tag: $tag", 'RangeError' );
+					}
+					$singletons[ $s_low ] = true;
+				}
+				$in_extension = true;
+				$parts[ $i ]  = $s_low;
+				continue;
+			}
+			if ( $in_extension ) {
+				if ( ! $in_private && $len < 2 ) {
+					throw new JsError( "Invalid language tag: $tag", 'RangeError' );
+				}
+				$parts[ $i ] = strtolower( $sub );
+			} elseif ( 4 === $len && ctype_alpha( $sub ) ) {
+				$parts[ $i ] = ucfirst( strtolower( $sub ) );
+			} elseif ( 2 === $len && ctype_alpha( $sub ) ) {
+				$parts[ $i ] = strtoupper( $sub );
 			} else {
-				$parts[ $i ] = strtolower( $parts[ $i ] );
+				$parts[ $i ] = strtolower( $sub );
 			}
 		}
 		return implode( '-', $parts );

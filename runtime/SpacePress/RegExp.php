@@ -764,12 +764,12 @@ final class RegExp implements \Stringable {
 				}
 				$spec = $gc_map[ $val ];
 			} elseif ( 'Script' === $prop || 'sc' === $prop ) {
-				if ( '' === $val || ! preg_match( '/^[A-Za-z_]+$/D', $val ) ) {
+				if ( '' === $val || ! preg_match( '/^(?:SignWriting|[A-Z][a-z]+(?:_[A-Z][a-z]*)*)$/D', $val ) ) {
 					throw new JsError( "Invalid Unicode property name '$spec'", 'SyntaxError' );
 				}
 				$spec = 'sc=' . $val;
 			} elseif ( 'Script_Extensions' === $prop || 'scx' === $prop ) {
-				if ( '' === $val || ! preg_match( '/^[A-Za-z_]+$/D', $val ) ) {
+				if ( '' === $val || ! preg_match( '/^(?:SignWriting|[A-Z][a-z]+(?:_[A-Z][a-z]*)*)$/D', $val ) ) {
 					throw new JsError( "Invalid Unicode property name '$spec'", 'SyntaxError' );
 				}
 				$spec = 'scx=' . $val;

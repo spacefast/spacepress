@@ -4158,8 +4158,14 @@ impl<'p> Evaluator<'p> {
                 );
             }
             ("BigInt", "asIntN" | "asUintN") => {
-                let bits_f = to_number(&arg(0));
-                if !bits_f.is_finite() || bits_f < 0.0 {
+                let bits_arg = arg(0);
+                let bits_f = if matches!(bits_arg, Value::Undef) {
+                    0.0
+                } else {
+                    let n = to_number(&bits_arg);
+                    if n.is_nan() || n == 0.0 { 0.0 } else { n.trunc() }
+                };
+                if !bits_f.is_finite() || bits_f < 0.0 || bits_f > 9_007_199_254_740_991.0 {
                     return Err(Ctl::Throw(
                         Value::Error(Rc::new(crate::value::ErrorVal::new(
                             "RangeError",
@@ -4169,7 +4175,7 @@ impl<'p> Evaluator<'p> {
                         span,
                     ));
                 }
-                let bits = bits_f.trunc() as usize;
+                let bits = bits_f as usize;
                 let Value::BigInt(val) = arg(1) else {
                     return Err(Ctl::Throw(
                         Value::Error(Rc::new(crate::value::ErrorVal::new(
@@ -4184,6 +4190,16 @@ impl<'p> Evaluator<'p> {
                     crate::num::JsBigInt::as_int_n(bits, &val)
                 } else {
                     crate::num::JsBigInt::as_uint_n(bits, &val)
+                };
+                let Some(res) = res else {
+                    return Err(Ctl::Throw(
+                        Value::Error(Rc::new(crate::value::ErrorVal::new(
+                            "RangeError",
+                            "Maximum BigInt size exceeded",
+                            true,
+                        ))),
+                        span,
+                    ));
                 };
                 Value::BigInt(Rc::new(res))
             }
@@ -4216,10 +4232,12 @@ impl<'p> Evaluator<'p> {
                 }
                 let gap = match arg(2) {
                     Value::Num(n) => {
-                        let count = if n.is_finite() {
-                            (n.trunc() as i64).clamp(0, 10) as usize
-                        } else {
+                        let count = if n.is_nan() || n <= 0.0 {
                             0
+                        } else if n >= 10.0 {
+                            10
+                        } else {
+                            n.trunc() as usize
                         };
                         " ".repeat(count)
                     }
@@ -5695,7 +5713,10 @@ fn call_global(g: &str, args: &[Value], span: Span) -> R<Value> {
         "String" if args.is_empty() => Value::str(""),
         "Number" if args.is_empty() => Value::Num(0.0),
         "String" => Value::str(&arg(0).to_js_string().unwrap_or_else(|| "[object]".into())),
-        "Number" => Value::Num(to_number(&arg(0))),
+        "Number" => Value::Num(match arg(0) {
+            Value::BigInt(n) => n.to_f64(),
+            other => to_number(&other),
+        }),
         "Boolean" => Value::Bool(arg(0).truthy()),
         "encodeURI" | "encodeURIComponent" => match arg(0) {
             Value::Str(value) => Value::str(&crate::uri::encode(&value, g == "encodeURIComponent")),
@@ -7160,12 +7181,13 @@ fn binary(op: BinOp, a: &Value, b: &Value, span: Span) -> R<Value> {
             BinOp::Exp => match x.pow(y) {
                 Some(p) => p,
                 None => {
+                    let msg = if y.is_negative() {
+                        "Exponent must be positive"
+                    } else {
+                        "Maximum BigInt size exceeded"
+                    };
                     return Err(Ctl::Throw(
-                        Value::Error(Rc::new(crate::value::ErrorVal::new(
-                            "RangeError",
-                            "Exponent must be positive",
-                            true,
-                        ))),
+                        Value::Error(Rc::new(crate::value::ErrorVal::new("RangeError", msg, true))),
                         span,
                     ));
                 }
@@ -7317,6 +7339,8 @@ fn binary(op: BinOp, a: &Value, b: &Value, span: Span) -> R<Value> {
                 (Value::Bool(x), Value::BigInt(y)) => {
                     Some(crate::num::JsBigInt::from_i128(i128::from(*x)).cmp(y.as_ref()))
                 }
+                (Value::BigInt(x), Value::Null) => Some(x.as_ref().cmp(&crate::num::JsBigInt::zero())),
+                (Value::Null, Value::BigInt(y)) => Some(crate::num::JsBigInt::zero().cmp(y.as_ref())),
                 _ => to_number(&a).partial_cmp(&to_number(&b)),
             };
             Value::Bool(ord.is_some_and(|o| match op {
@@ -7545,15 +7569,35 @@ try {
 const big = (1n << 64n) + BigInt("12345678901234567890");
 const masked = BigInt.asUintN(32, -1n);
 const signed = BigInt.asIntN(8, 255n);
+const infPretty = JSON.stringify({ x: 1 }, null, Infinity);
+let bigPowErr = "";
+try {
+    void (2n ** 100000000n);
+} catch (e) {
+    bigPowErr = e.name;
+}
 export default {
     text,
     pretty,
+    infPretty,
     parseErr,
     bigStr: big.toString(),
     bigHex: (255n).toString(16),
     masked: masked.toString(),
     signed: signed.toString(),
-    cmp: [10n > 5, 10n == 10, 10n === 10, typeof big],
+    bigNum: Number(42n),
+    asNEdge: [
+        BigInt.asUintN(NaN, 1n).toString(),
+        BigInt.asUintN(-0.5, 1n).toString(),
+        BigInt.asUintN(Number.MAX_SAFE_INTEGER, 5n).toString(),
+        BigInt.asIntN(Number.MAX_SAFE_INTEGER, -5n).toString(),
+    ],
+    unitPow: [
+        (1n ** (1n << 100n)).toString(),
+        ((-1n) ** ((1n << 100n) + 1n)).toString(),
+        bigPowErr,
+    ],
+    cmp: [10n > 5, 10n == 10, 10n === 10, typeof big, 1n > null, 0n >= null, 0n <= null, -1n < null],
 };
 "#,
         )
@@ -7565,12 +7609,16 @@ export default {
             serde_json::json!({
                 "text": "{\"a\":1,\"b\":[true,null,\"ok\"]}",
                 "pretty": "{\n  \"x\": 1\n}",
+                "infPretty": "{\n          \"x\": 1\n}",
                 "parseErr": "SyntaxError:true",
                 "bigStr": "30792422974944119506",
                 "bigHex": "ff",
                 "masked": "4294967295",
                 "signed": "-1",
-                "cmp": [true, true, false, "bigint"],
+                "bigNum": 42,
+                "asNEdge": ["0", "0", "5", "-5"],
+                "unitPow": ["1", "-1", "RangeError"],
+                "cmp": [true, true, false, "bigint", true, true, true, true],
             })
         );
     }

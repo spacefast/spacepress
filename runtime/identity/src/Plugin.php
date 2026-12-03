@@ -14,7 +14,7 @@ final class Plugin {
 	 * class that extends Two Factor's (a site without Two Factor has none).
 	 */
 	public const TWO_FACTOR_KEY                     = 'SpacePress_Identity_TwoFactorProvider';
-	public const VERSION                            = '0.3.0';
+	public const VERSION                            = '1.0.0';
 	private static ?\WP_Error $authentication_error = null;
 	public static DB $db;
 	public static Accounts $accounts;

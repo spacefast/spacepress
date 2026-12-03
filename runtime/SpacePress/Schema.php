@@ -17,7 +17,8 @@ namespace SpacePress;
  */
 final class Schema {
 
-	public const SERIES = '0.3';
+	public const SERIES            = '1.0';
+	public const COMPATIBLE_SERIES = array( self::SERIES, '0.3' );
 
 	/** The role ladder, lowest first; guests (§6.2) sit below subscribers. */
 	public const ROLES         = array( 'guest', 'subscriber', 'author', 'editor', 'admin' );
@@ -39,7 +40,7 @@ final class Schema {
 			throw new \RuntimeException( 'schema.php version 5 required; rebuild with this SpacePress version' );
 		}
 
-		if ( ( $raw['runtime'] ?? null ) !== self::SERIES ) {
+		if ( ! in_array( $raw['runtime'] ?? null, self::COMPATIBLE_SERIES, true ) ) {
 			$series = $raw['runtime'] ?? '(missing)';
 			throw new \RuntimeException( "schema.php built for runtime $series; this runtime is " . self::SERIES . '; rebuild with this SpacePress version' );
 		}

@@ -1,7 +1,7 @@
 ---
 name: spacepress-write-action
 description: "Use when adding server logic to a SpacePress project: a `query()` or `mutation()` a client or agent calls (a computed read, a write), a `job()` that runs in the background after a request (send mail, recompute, call another service), or a `cron()` or repeating job."
-compatibility: "Targets SpacePress 0.3 (WordPress 7.1+, PHP 8.2+). Requires the `spacepress` CLI and Node.js 22+."
+compatibility: "Targets SpacePress 1.0 (WordPress 7.1+, PHP 8.2+). Requires the `spacepress` CLI and Node.js 22+."
 ---
 
 # Write a query, a mutation or a job

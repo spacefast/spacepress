@@ -3,8 +3,9 @@
 //
 // Lane K1 (runtime gaps): `legs` is a post-backed localized child of the localized `tours` (lane
 // H), for `with` resolving each parent row's children in that row's locale through Polylang.
-// `bulkTourPrice` is one trusted update of a translation group's synced price, reaching rows `a` and `b`
-// (and the rest of the group) with each row's hooks once.
+// `bulkTourPrice` writes a price to row `a`, then a second price to row `b` of the same translation
+// group, as two trusted updates: each write syncs the whole group, and each row's hooks run once per
+// write. (A one-call update of several rows of a group is the runtime's, tests/php/locales_test.php.)
 // `guest_carts` (cascade) and `guest_notes` (set null) are rows a member owns, for guest pruning.
 // `big_counts` holds integers past 2^53 (BIGINT): compiled arithmetic on them must match JS.
 import { collection, table, mutation, f } from "spacepress";
@@ -53,10 +54,9 @@ export const bulkTourPrice = mutation({ access: "editor", agents: false }, async
   if (!Number.isInteger(a)) throw new HttpError(422, "invalid_input", "a must be an integer", "/a");
   if (!Number.isInteger(b)) throw new HttpError(422, "invalid_input", "b must be an integer", "/b");
   if (!Number.isInteger(price)) throw new HttpError(422, "invalid_input", "price must be an integer", "/price");
-  // One update of `a`: the synced price reaches `b` and the rest of the group in the same write.
-  await db.system.tours.update(a, { price });
-  const rows = await db.system.tours.list({ locale: "*", where: { id: { in: [a, b] }, price } });
-  return rows.length;
+  const first = await db.system.tours.update(a, { price });
+  const second = await db.system.tours.update(b, { price: price + 1 });
+  return [first.price, second.price];
 });
 /** Top-level options this lane owns (e.g. webhooks, media, locales). */
 export const config = {};

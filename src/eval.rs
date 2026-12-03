@@ -654,6 +654,8 @@ pub struct Evaluator<'p> {
     exports: Vec<IndexMap<String, Value>>,
     namespaces: Vec<Option<Value>>,
     evaluating: Vec<bool>,
+    /// A module whose evaluation failed, by id: importing it again reports this, not a cycle.
+    failed_modules: Vec<Option<Diag>>,
     steps: u64,
     depth: usize,
     /// Span of each property in an object literal: (allocation, key).
@@ -707,6 +709,7 @@ impl<'p> Evaluator<'p> {
             exports: vec![IndexMap::new(); n],
             namespaces: vec![None; n],
             evaluating: vec![false; n],
+            failed_modules: vec![None; n],
             steps: 0,
             depth: 0,
             key_spans: HashMap::new(),
@@ -927,6 +930,21 @@ impl<'p> Evaluator<'p> {
     }
 
     fn eval_module(&mut self, id: usize) -> R<()> {
+        if let Some(d) = &self.failed_modules[id] {
+            return Err(Ctl::Err(d.clone()));
+        }
+        let fresh = self.module_scopes[id].is_none();
+        match self.eval_module_once(id) {
+            Err(Ctl::Err(d)) if fresh => {
+                self.evaluating[id] = false;
+                self.failed_modules[id] = Some(d.clone());
+                Err(Ctl::Err(d))
+            }
+            result => result,
+        }
+    }
+
+    fn eval_module_once(&mut self, id: usize) -> R<()> {
         if self.module_scopes[id].is_some() {
             if self.evaluating[id] {
                 let path = self.program.modules[id].path.display().to_string();
@@ -995,14 +1013,17 @@ impl<'p> Evaluator<'p> {
         hoist_vars(&module.body, &scope);
         // Imports bind before the body runs, as in ES modules. Every failing statement is
         // reported; the body then doesn't run, so unbound names add no errors of their own.
-        let mut import_err = None;
+        let mut import_failed = false;
         for stmt in &module.body {
             if let Stmt::Import { source, specs, .. } = stmt {
-                self.bind_imports(id, source, specs, &scope, &mut import_err);
+                self.bind_imports(id, source, specs, &scope, &mut import_failed)?;
             }
         }
-        if let Some(ctl) = import_err {
-            return Err(ctl);
+        if import_failed {
+            // Each failure is recorded as it happens, in source order. The last diagnostic goes
+            // back as the module's error, which callers report after the recorded ones.
+            let last = self.diagnostics.pop().expect("a failed import records its error");
+            return Err(Ctl::Err(last));
         }
         for stmt in &module.body {
             match stmt {
@@ -1401,16 +1422,16 @@ impl<'p> Evaluator<'p> {
         Ok(namespace)
     }
 
-    /// Binds one import statement's names. A failure becomes `last_err`, and the one it replaces
-    /// is recorded, so every failure across the module's imports keeps source order.
+    /// Binds one import statement's names. Each name that fails is recorded at once, with the
+    /// diagnostics resolving a name records, and sets `failed`; the others still bind.
     fn bind_imports(
         &mut self,
         id: usize,
         source: &str,
         specs: &[ImportSpec],
         scope: &Rc<Scope>,
-        last_err: &mut Option<Ctl>,
-    ) {
+        failed: &mut bool,
+    ) -> R<()> {
         for spec in specs {
             if spec.type_only {
                 continue;
@@ -1441,12 +1462,12 @@ impl<'p> Evaluator<'p> {
             };
             let value = match value {
                 Ok(v) => v,
-                Err(ctl) => {
-                    if let Some(Ctl::Err(d)) = last_err.replace(ctl) {
-                        self.diagnostics.push(d.phase(crate::diag::Code::Evaluation));
-                    }
+                Err(Ctl::Err(d)) => {
+                    self.diagnostics.push(d.phase(crate::diag::Code::Evaluation));
+                    *failed = true;
                     continue;
                 }
+                Err(ctl) => return Err(ctl),
             };
             let ann = match &spec.imported {
                 ImportName::Named(n) => self.import_ann(id, source, n),
@@ -1464,6 +1485,7 @@ impl<'p> Evaluator<'p> {
                 },
             );
         }
+        Ok(())
     }
 
     fn bind_pattern(&mut self, pat: &Pat, value: Value, scope: &Rc<Scope>, mutable: bool) -> R<()> {

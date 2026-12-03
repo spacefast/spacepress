@@ -1037,6 +1037,33 @@ export const reversed = mutation({ access: "anyone" }, async ({ name }: { name: 
     }
 
     #[test]
+    fn a_module_whose_import_failed_reports_that_failure_to_every_importer() {
+        let diags = source_diagnostics(serde_json::json!({
+            "spacepress.config.ts": NOTES_CONFIG,
+            "sp/lib.ts": "import { nope } from \"./b\";\nexport const v = 1;\n",
+            "sp/b.ts": "export const y = 1;\n",
+            "sp/app/page.tsx": "import { v } from \"../lib\";\nexport default function Home() { return <main>{v}</main>; }\n",
+            "sp/app/about/page.tsx": "import { v } from \"../../lib\";\nexport default function About() { return <main>{v}</main>; }\n",
+        }));
+        assert_eq!(messages(&diags), ["\"./b\" has no export named `nope`"], "{diags:#?}");
+    }
+
+    #[test]
+    fn an_import_error_keeps_its_place_before_a_later_specifiers_migration_hint() {
+        let diags = source_diagnostics(serde_json::json!({
+            "spacepress.config.ts": "import { missing, text, defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"one-pass\" });\n",
+        }));
+        assert_eq!(
+            messages(&diags),
+            [
+                "\"spacepress\" has no export named `missing`",
+                "`text()` moved onto the `f` field namespace: use `f.text(...)`"
+            ],
+            "{diags:#?}"
+        );
+    }
+
+    #[test]
     fn a_not_null_column_is_reported_and_evaluation_continues() {
         let diags = source_diagnostics(serde_json::json!({
             "spacepress.config.ts": r#"import { collection, defineConfig, f } from "spacepress";

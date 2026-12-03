@@ -33,7 +33,7 @@ class SpacePress < Formula
   desc "Compile a typed backend and run native WordPress locally"
   homepage "https://github.com/spacefast/spacepress"
   version "${version}"
-  license all_of: ["MIT", "GPL-2.0-or-later"]
+  license "MIT"
 
   depends_on "node"
 

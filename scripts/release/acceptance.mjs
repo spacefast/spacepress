@@ -2,12 +2,13 @@
 import assert from 'node:assert/strict';
 import { spawn, execFile } from 'node:child_process';
 import { once } from 'node:events';
-import { access, mkdir, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, copyFile, mkdir, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { basename, delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { archive } from './archive.mjs';
+import { runtimeArchive } from './runtime-archive.mjs';
 import { root } from './version.mjs';
 import { releaseTarget } from '../../packages/cli/lib/release.mjs';
 import { studioJson, studioPassword } from '../dev/studio.mjs';
@@ -18,7 +19,7 @@ const repo = fileURLToPath(root);
 const compiler = process.env.SP_SETUP_BINARY;
 const work = process.env.SP_SETUP_EVIDENCE;
 if (!compiler || !work || !resolve(work).startsWith('/tmp/spacepress-framework-setup-')) throw new Error('Set SP_SETUP_BINARY to your real built compiler and SP_SETUP_EVIDENCE to a NEW /tmp/spacepress-framework-setup-* directory.');
-await mkdir(work); // Exclusive ownership, never adopt a pre-existing test directory.
+await mkdir(work, { mode: 0o700 }); // Exclusive ownership, never adopt a pre-existing test directory.
 const release = join(work, 'release');
 const cache = join(work, 'cache');
 const project = join(work, 'my-app');
@@ -29,6 +30,13 @@ for (const directory of [tools, temp, pathTools, join(work, 'studio-config')]) a
 await writeFile(join(work, 'studio-config/config.json'), JSON.stringify({ version: 2, preferences: { analyticsOptOut: true } }));
 const { stdout: head } = await exec('git', ['rev-parse', 'HEAD'], { cwd: repo });
 const artifact = await archive({ binary: compiler, target: releaseTarget(), output: release, revision: head.trim(), workingTree: true });
+if (process.env.SP_SETUP_RUNTIME_ARCHIVE) {
+  const src = resolve(process.env.SP_SETUP_RUNTIME_ARCHIVE);
+  await copyFile(src, join(release, basename(src)));
+  await copyFile(`${src}.sha256`, join(release, `${basename(src)}.sha256`));
+} else {
+  await runtimeArchive({ output: release, revision: head.trim(), workingTree: true });
+}
 await symlink(process.execPath, join(pathTools, 'node'));
 for (const name of ['npm', 'npx', 'sh', 'bash', 'uname', 'tar', 'gzip', 'unzip', 'chmod']) {
   for (const directory of process.env.PATH.split(delimiter)) {

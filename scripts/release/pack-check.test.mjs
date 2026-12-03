@@ -16,19 +16,21 @@ test('a package with its required files and nothing else passes', async () => {
   assert.deepEqual(problems, []);
 });
 
-test('missing licenses, tests, fixtures, environment files, secrets and wrong metadata fail', async () => {
+test('missing licenses, tests, fixtures, environment files, secrets, vendored GPL bundles and wrong metadata fail', async () => {
   const name = '@spacepress/blocks';
-  const files = [...PACKAGES[name].required.filter((path) => path !== 'LICENSE-GPL' && !path.endsWith('/')), 'vendor/licenses/@wordpress/blocks/15.24.0/LICENSE.md',
+  const files = [...PACKAGES[name].required.filter((path) => path !== 'LICENSE' && !path.endsWith('/')),
+    'vendor/wp.cjs', 'LICENSE-GPL',
     'tests/unit/a.test.ts', 'fixtures/site.sql', '.env', 'vendor/wp-entry.mjs', 'dist/key.js', 'dist/host.js'];
   const contents = {
-    'package.json': manifest(name, { license: 'MIT', publishConfig: undefined }),
+    'package.json': manifest(name, { license: 'MIT AND GPL-2.0-or-later', publishConfig: undefined }),
     'dist/key.js': '-----BEGIN PRIVATE KEY-----\n',
     'dist/host.js': 'fetch("https://box.example.ts.net/")',
   };
   const problems = await check(name, pack(name, files), async (path) => contents[path] ?? '');
   for (const expected of [
-    'missing LICENSE-GPL', 'tests/unit/a.test.ts is tests or fixtures', 'fixtures/site.sql is tests or fixtures', '.env is an environment file',
-    'vendor/wp-entry.mjs is a build-only bundle entry', 'license is MIT, expected MIT AND GPL-2.0-or-later',
+    'missing LICENSE', 'vendor/wp.cjs is a vendored GPL WordPress bundle', 'LICENSE-GPL is a GPL license file inside an MIT npm package',
+    'tests/unit/a.test.ts is tests or fixtures', 'fixtures/site.sql is tests or fixtures', '.env is an environment file',
+    'vendor/wp-entry.mjs is a build-only bundle entry', 'license is MIT AND GPL-2.0-or-later, expected MIT',
     'a scoped package needs publishConfig.access "public"', 'dist/key.js contains a private key', 'dist/host.js contains a private host name or local user path',
   ]) assert.ok(problems.includes(expected), `${expected}\n${problems.join('\n')}`);
 });

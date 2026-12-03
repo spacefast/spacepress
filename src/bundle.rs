@@ -1276,7 +1276,7 @@ pub(crate) fn compile_tree(
         Path::new(&name),
         &program,
         || pipeline::Previous::from_entries(prev_entries),
-        crate::emit::runtime_file,
+        crate::client::embedded_file,
     )
     .map_err(|mut d| d.remove(0))?;
     if built.plugins.as_ref().is_some_and(|p| !p.plugins.is_empty()) {

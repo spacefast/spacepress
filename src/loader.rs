@@ -462,10 +462,9 @@ pub fn load_from(fs: Rc<dyn Fs>, entry: &Path) -> std::result::Result<Program, V
 }
 
 #[cfg(feature = "cli")]
-pub(crate) fn stylesheet_inputs(project: &Path) -> Result<Vec<String>> {
+pub(crate) fn stylesheet_inputs(project: &Path) -> std::result::Result<Vec<String>, Vec<Diag>> {
     let entry = project.join(crate::layout::CONFIG);
-    let program = load_with_styles(Rc::new(Disk), &entry, true)
-        .map_err(|diagnostics| diagnostics.into_iter().next().expect("failed load has diagnostics"))?;
+    let program = load_with_styles(Rc::new(Disk), &entry, true)?;
     let layout = program.layout.clone();
     let mut styles: Vec<_> = program
         .assets
@@ -843,13 +842,12 @@ fn collect_static_island_calls(
 /// Discovers all Tier 3 `"use client"` React 19 islands in `project` for `@spacepress/frontend`
 /// bundling and optional build-time `renderToString` SSR.
 #[cfg(feature = "cli")]
-pub fn react_island_inputs(project: &Path) -> Result<Vec<ReactIslandInput>> {
+pub fn react_island_inputs(project: &Path) -> std::result::Result<Vec<ReactIslandInput>, Vec<Diag>> {
     let entry = project.join(crate::layout::CONFIG);
     if !entry.is_file() {
         return Ok(Vec::new());
     }
-    let program = load_with_styles(Rc::new(Disk), &entry, true)
-        .map_err(|diagnostics| diagnostics.into_iter().next().expect("failed load has diagnostics"))?;
+    let program = load_with_styles(Rc::new(Disk), &entry, true)?;
     let has_react_islands = program.modules.iter().any(|m| m.react_island);
     if !has_react_islands {
         return Ok(Vec::new());
@@ -932,7 +930,7 @@ pub fn react_island_inputs(project: &Path) -> Result<Vec<ReactIslandInput>> {
                     }
                 }
                 "islandLoading" => {
-                    loading = crate::client_component::parse_island_loading(resolved)?;
+                    loading = crate::client_component::parse_island_loading(resolved).map_err(|d| vec![d])?;
                 }
                 "islandSsr" => {
                     if let ExprKind::Bool(b) = &resolved.kind {

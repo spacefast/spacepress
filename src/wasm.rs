@@ -332,6 +332,9 @@ fn compile_request(request: Request) -> String {
                     .iter()
                     .map(|(rel, text)| (rel.clone(), text.clone().into_bytes())),
             );
+            // Browser builds return `app_plugin::package` directly: unlike CLI `emit::app_files`,
+            // they do not attach the external GPL-2.0 `LICENSE` text from runtime assets because
+            // the MIT WASM binary neither reads runtime archives nor embeds GPL text.
             let (schema_php, packaged) = crate::app_plugin::package(&built, migrations, public);
             let mut app_plugin = BTreeMap::new();
             let mut app_plugin_binary = BTreeMap::new();

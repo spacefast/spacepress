@@ -1240,6 +1240,12 @@ fn perform(
             }
         }
         Action::Push { record, expect } => {
+            if matches!(c.shape, Shape::Bundle(_))
+                && let Err(why) = layout::unpack(&record["fields"][layout::BUNDLE_FILES])
+            {
+                report.fail(format!("{name} {uid}: {why}"));
+                return Ok(());
+            }
             if options.check {
                 pending(report, "push to the site");
                 return Ok(());

@@ -125,7 +125,7 @@ final class AgentSkills {
 		return array(
 			'name'        => $skill['name'],
 			'description' => $skill['description'],
-			'files'       => array_merge( array( 'SKILL.md' ), array_values( array_filter( array_keys( $skill['files'] ), self::legacy_path( ... ) ) ) ),
+			'files'       => array_merge( array( 'SKILL.md' ), array_values( array_filter( array_map( 'strval', array_keys( $skill['files'] ) ), self::legacy_path( ... ) ) ) ),
 		);
 	}
 
@@ -212,9 +212,12 @@ final class AgentSkills {
 
 	/** SKILL.md: `name` and `description` front matter, then the content as WordPress shows it. */
 	private static function skill_md( string $name, string $description, \WP_Post $post ): string {
-		$body = MarkdownTwins::post( $post );
+		$body      = MarkdownTwins::post( $post );
+		$yaml_name = preg_match( '/^(?:null|true|false|yes|no|on|off|~|\d+)$/i', $name ) === 1
+			? (string) wp_json_encode( $name, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE )
+			: $name;
 
-		return "---\nname: $name\ndescription: " . wp_json_encode( $description, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE ) . "\n---\n" . ( '' === $body ? '' : "\n" . $body );
+		return "---\nname: $yaml_name\ndescription: " . wp_json_encode( $description, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE ) . "\n---\n" . ( '' === $body ? '' : "\n" . $body );
 	}
 
 	/**
@@ -276,6 +279,7 @@ final class AgentSkills {
 			return null;
 		}
 		foreach ( array( 'SKILL.md' => $skill['md'] ) + $skill['files'] as $path => $bytes ) {
+			$path = (string) $path;
 			$zip->addFromString( $path, $bytes );
 			$zip->setCompressionName( $path, \ZipArchive::CM_STORE );
 			$zip->setMtimeName( $path, self::EPOCH );

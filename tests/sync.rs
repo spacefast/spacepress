@@ -3946,12 +3946,16 @@ fn a_bundle_pull_checks_the_entry_and_finishes_an_interrupted_deletion() {
 #[test]
 fn public_skill_requests_render_only_the_requested_visible_content() {
     let (project, site) = setup_config(KNOWLEDGE, &[]);
-    for (title, slug) in [("Numeric", "123"), ("Another", "another")] {
-        let (status, response) = site.call(
-            "POST",
-            "/skills",
-            Some(serde_json::json!({"title":title,"slug":slug,"body":"Sample"})),
-        );
+    let neg = serde_json::json!({"sha256": sha256_hex(b"minus-one"), "size": 9, "text": "minus-one"});
+    for (title, slug, files) in [
+        ("Numeric", "123", Some(serde_json::json!({"-1": neg}))),
+        ("Another", "another", None),
+    ] {
+        let mut payload = serde_json::json!({"title":title,"slug":slug,"body":"Sample"});
+        if let Some(files) = files {
+            payload["files"] = files;
+        }
+        let (status, response) = site.call("POST", "/skills", Some(payload));
         assert_eq!(status, 201, "{response}");
     }
     std::fs::write(
@@ -3966,12 +3970,23 @@ add_filter('the_content', static function ($html) {
     let rendered = site.dir.join("content/rendered-skills");
     assert_eq!(public_get(site.port, "/.well-known/skills/missing/SKILL.md").0, 404);
     assert!(!rendered.exists());
-    assert_eq!(public_get(site.port, "/.well-known/skills/123/SKILL.md").0, 200);
+    let (status, _, md) = public_get(site.port, "/.well-known/skills/123/SKILL.md");
+    assert_eq!(status, 200);
+    assert!(String::from_utf8_lossy(&md).starts_with("---\nname: \"123\"\n"));
     assert_eq!(std::fs::read_to_string(rendered).unwrap(), "123\n");
     let (status, _, bytes) = public_get(site.port, "/.well-known/skills/index.json");
     assert_eq!(status, 200);
     let index: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(index["skills"][0]["name"], "123");
+    assert_eq!(index["skills"][0]["files"], serde_json::json!(["SKILL.md", "-1"]));
+    let (status, _, neg_bytes) = public_get(site.port, "/.well-known/skills/123/-1");
+    assert_eq!(status, 200);
+    assert_eq!(neg_bytes, b"minus-one");
+    let (status, _, v2_bytes) = public_get(site.port, "/.well-known/agent-skills/index.json");
+    assert_eq!(status, 200);
+    let v2: serde_json::Value = serde_json::from_slice(&v2_bytes).unwrap();
+    assert_eq!(v2["skills"][0]["name"], "123");
+    assert_eq!(public_get(site.port, "/.well-known/agent-skills/123.zip").0, 200);
     let _ = std::fs::remove_dir_all(project);
 }
 

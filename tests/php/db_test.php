@@ -6544,6 +6544,25 @@ CODE
 	}
 	check( 'an active sp__locks lease held by another worker throws LockBusy', $busy_caught );
 
+	// Lease fencing: if a held lease is expired/stolen externally, assertLeases() aborts with LockBusy.
+	$fenced_caught = false;
+	try {
+		$conn->locked(
+			'phase5:fenced',
+			0,
+			static function () use ( $conn, $locksTable ): void {
+				// Simulate expiry/takeover by another worker directly in sp__locks.
+				$conn->run( "UPDATE `$locksTable` SET `owner` = ?, `expires_at` = ? WHERE `name` = ?", array( str_repeat( 'd', 32 ), time() + 60, 'phase5:fenced' ) );
+				$conn->assertLeases( true );
+			}
+		);
+	} catch ( \SpacePress\Wp\LockBusy ) {
+		$fenced_caught = true;
+	} finally {
+		$conn->run( "DELETE FROM `$locksTable` WHERE `name` = ?", array( 'phase5:fenced' ) );
+	}
+	check( 'assertLeases() throws LockBusy when a lease was lost to another holder', $fenced_caught );
+
 	// 2. Online DDL stripping on SQLite + crash-recovery idempotent Migrator::migrate().
 	eq(
 		'Migrator::stripOnlineDdl strips ALGORITHM=INPLACE, LOCK=NONE cleanly',
@@ -6577,6 +6596,68 @@ CODE
 	$conn->run( "DROP TABLE IF EXISTS `$tbl`" );
 	$conn->run( 'DELETE FROM `' . $conn->prefix() . 'sp__migrations` WHERE `id` LIKE ?', array( $crash_id . '%' ) );
 	exec( 'rm -rf ' . escapeshellarg( $mig_dir ) );
+
+	// 2b. Crash-recovery MUST refuse incompatible existing objects (missing PK, wrong column width/default, wrong FK rule).
+	$bad_mig_dir = sys_get_temp_dir() . '/spacepress-crash-reject-' . bin2hex( random_bytes( 4 ) );
+	$bad_tbl     = $conn->prefix() . 'sp_crash_bad';
+	$bad_parent  = $conn->prefix() . 'sp_crash_parent';
+	$bad_id_pk   = '20261201000002_badpk_reject';
+	mkdir( "$bad_mig_dir/$bad_id_pk", 0755, true );
+	file_put_contents(
+		"$bad_mig_dir/$bad_id_pk/migration.sql",
+		"CREATE TABLE `{prefix}sp_crash_bad` (\n\t`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,\n\t`name` VARCHAR(64) NOT NULL,\n\tPRIMARY KEY (`id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;\n"
+	);
+	// Table exists with the same column names, but lacks PRIMARY KEY and AUTO_INCREMENT.
+	$conn->run( "CREATE TABLE `$bad_tbl` (`id` BIGINT UNSIGNED NOT NULL, `name` VARCHAR(64) NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4" );
+	$pk_rejected = false;
+	try {
+		( new \SpacePress\Wp\Migrator( $conn, $bad_mig_dir, $wp->plugin()->schema ) )->migrate();
+	} catch ( \RuntimeException ) {
+		$pk_rejected = true;
+	}
+	check( 'CREATE TABLE recovery rejects an existing table missing PRIMARY KEY / AUTO_INCREMENT', $pk_rejected );
+	$conn->run( "DROP TABLE IF EXISTS `$bad_tbl`" );
+	exec( 'rm -rf ' . escapeshellarg( $bad_mig_dir ) );
+
+	// ADD COLUMN with mismatched width/nullability/default must be rejected.
+	$bad_col_dir = sys_get_temp_dir() . '/spacepress-crash-badcol-' . bin2hex( random_bytes( 4 ) );
+	$bad_col_id  = '20261201000003_badcol_reject';
+	mkdir( "$bad_col_dir/$bad_col_id", 0755, true );
+	file_put_contents(
+		"$bad_col_dir/$bad_col_id/migration.sql",
+		"ALTER TABLE `{prefix}sp_crash_bad` ADD COLUMN `tag` VARCHAR(64) DEFAULT '' NOT NULL;\n"
+	);
+	$conn->run( "CREATE TABLE `$bad_tbl` (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, `tag` VARCHAR(8) NULL, PRIMARY KEY (`id`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4" );
+	$col_rejected = false;
+	try {
+		( new \SpacePress\Wp\Migrator( $conn, $bad_col_dir, $wp->plugin()->schema ) )->migrate();
+	} catch ( \RuntimeException ) {
+		$col_rejected = true;
+	}
+	check( 'ADD COLUMN recovery rejects a column with different width/nullability/default', $col_rejected );
+	$conn->run( "DROP TABLE IF EXISTS `$bad_tbl`" );
+	exec( 'rm -rf ' . escapeshellarg( $bad_col_dir ) );
+
+	// ADD CONSTRAINT FOREIGN KEY with mismatched ON DELETE action must be rejected, while matching CASCADE recovers.
+	$bad_fk_dir = sys_get_temp_dir() . '/spacepress-crash-badfk-' . bin2hex( random_bytes( 4 ) );
+	$bad_fk_id  = '20261201000004_badfk_reject';
+	mkdir( "$bad_fk_dir/$bad_fk_id", 0755, true );
+	file_put_contents(
+		"$bad_fk_dir/$bad_fk_id/migration.sql",
+		"ALTER TABLE `{prefix}sp_crash_bad` ADD CONSTRAINT `sp_crash_parent_fk` FOREIGN KEY (`parent_id`) REFERENCES `{prefix}sp_crash_parent` (`id`) ON DELETE CASCADE;\n"
+	);
+	$conn->run( "CREATE TABLE `$bad_parent` (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, PRIMARY KEY (`id`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4" );
+	$conn->run( "CREATE TABLE `$bad_tbl` (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, `parent_id` BIGINT UNSIGNED NULL, PRIMARY KEY (`id`), CONSTRAINT `sp_crash_parent_fk` FOREIGN KEY (`parent_id`) REFERENCES `$bad_parent` (`id`) ON DELETE RESTRICT) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4" );
+	$fk_rejected = false;
+	try {
+		( new \SpacePress\Wp\Migrator( $conn, $bad_fk_dir, $wp->plugin()->schema ) )->migrate();
+	} catch ( \RuntimeException ) {
+		$fk_rejected = true;
+	}
+	check( 'ADD CONSTRAINT recovery rejects a foreign key with a different ON DELETE rule', $fk_rejected );
+	$conn->run( "DROP TABLE IF EXISTS `$bad_tbl`" );
+	$conn->run( "DROP TABLE IF EXISTS `$bad_parent`" );
+	exec( 'rm -rf ' . escapeshellarg( $bad_fk_dir ) );
 
 	// 3. Opting out of live-traffic init auto-migration via `sp_auto_migrate_on_init` filter.
 	eq( 'Runtime::autoMigrates() defaults to true', \SpacePress\Wp\Runtime::autoMigrates(), true );

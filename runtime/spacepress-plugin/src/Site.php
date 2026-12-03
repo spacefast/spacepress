@@ -15,6 +15,8 @@ final class Site {
 	public const HISTORY = 'sp_deployments';
 	/** Option: deployments that are uploading or waiting to be made live, by ID. */
 	public const PENDING = 'sp_pending_deployments';
+	/** Option: the build ID that has prepared (migrated) the database and is awaiting finalization. */
+	public const PREPARED = 'sp_prepared_build';
 
 	/** Option: the random part of the store directory's name. */
 	public const KEY = 'sp_store_key';
@@ -312,6 +314,7 @@ final class Site {
 		};
 		$add( self::live() );
 		$add( self::baseline() );
+		$add( self::prepared() );
 		foreach ( array_reverse( self::history() ) as $entry ) {
 			if ( count( $kept ) >= $retain ) {
 				break;
@@ -349,6 +352,13 @@ final class Site {
 		return is_array( $pending ) ? array_filter( $pending, 'is_array' ) : array();
 	}
 
+	/** Build ID that has already run migrations during `prepare` and owns the migrated baseline until finalized. */
+	public static function prepared(): ?string {
+		$build = get_option( self::PREPARED );
+
+		return self::validId( $build ) ? $build : null;
+	}
+
 	/**
 	 * The build the next one is compiled against: the one deployed last, whether or not its files are
 	 * still in the store, because the database is at its schema. Making an earlier build live again
@@ -370,11 +380,15 @@ final class Site {
 	 * MySQL), and also takes `<store>/.lock` when a local build store exists for single-node compiler
 	 * coordination. What another request wrote while this one waited is read from the database again.
 	 */
-	public static function locked( callable $fn, string $name = 'deploy', int $seconds = 30, int $lease_seconds = 180 ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP parameter name.
+	public static function locked( callable $fn, string $name = 'deploy', int $seconds = 30, int $lease_seconds = 180, bool $store_lock = true ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP parameter name.
 		global $wpdb;
 		$table = $wpdb->prefix . 'sp__locks';
 		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name is derived from $wpdb->prefix.
-		$wpdb->query( "CREATE TABLE IF NOT EXISTS `$table` (`name` VARCHAR(191) NOT NULL, `owner` CHAR(32) NOT NULL, `acquired_at` BIGINT UNSIGNED NOT NULL, `expires_at` BIGINT UNSIGNED NOT NULL, PRIMARY KEY (`name`), KEY `expires_at` (`expires_at`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4" );
+		$created = $wpdb->query( "CREATE TABLE IF NOT EXISTS `$table` (`name` VARCHAR(191) NOT NULL, `owner` CHAR(32) NOT NULL, `acquired_at` BIGINT UNSIGNED NOT NULL, `expires_at` BIGINT UNSIGNED NOT NULL, PRIMARY KEY (`name`), KEY `expires_at` (`expires_at`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4" );
+		if ( false === $created ) {
+			$err = '' !== $wpdb->last_error ? $wpdb->last_error : 'database error';
+			throw new \RuntimeException( "Cannot prepare SpacePress deployment lock table $table: $err" );
+		}
 		$lock_key = 'spacepress:site:' . substr( hash( 'sha256', DB_NAME . ':' . $wpdb->prefix . ':' . $name ), 0, 40 );
 		$owner    = bin2hex( random_bytes( 16 ) );
 		$ttl      = max( $lease_seconds, $seconds + 60, 120 );
@@ -384,17 +398,34 @@ final class Site {
 			$now     = time();
 			$expires = $now + $ttl;
 			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name is derived from $wpdb->prefix.
-			$wpdb->query( $wpdb->prepare( "DELETE FROM `$table` WHERE `name` = %s AND `expires_at` <= %d", $lock_key, $now ) );
+			$deleted = $wpdb->query( $wpdb->prepare( "DELETE FROM `$table` WHERE `name` = %s AND `expires_at` <= %d", $lock_key, $now ) );
+			if ( false === $deleted ) {
+				$del_err = (string) $wpdb->last_error;
+				if ( ! str_contains( $del_err, 'database is locked' ) && ! str_contains( $del_err, 'database table is locked' ) ) {
+					throw new \RuntimeException( 'Cannot clean expired SpacePress deployment locks: ' . ( '' !== $del_err ? $del_err : 'database error' ) );
+				}
+			}
 			$previous = $wpdb->suppress_errors( true );
 			try {
 				// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name is derived from $wpdb->prefix.
 				$inserted = $wpdb->query( $wpdb->prepare( "INSERT INTO `$table` (`name`, `owner`, `acquired_at`, `expires_at`) VALUES (%s, %s, %d, %d)", $lock_key, $owner, $now, $expires ) );
+				$err      = (string) $wpdb->last_error;
+				$errno    = $wpdb->dbh instanceof \mysqli ? (int) $wpdb->dbh->errno : 0;
 			} finally {
 				$wpdb->suppress_errors( $previous );
 			}
 			if ( 1 === $inserted ) {
 				$acquired = true;
 				break;
+			}
+			$contention = 1062 === $errno
+				|| str_contains( $err, 'Duplicate entry' )
+				|| str_contains( $err, 'UNIQUE constraint failed' )
+				|| str_contains( $err, 'PRIMARY KEY constraint failed' )
+				|| str_contains( $err, 'database is locked' )
+				|| str_contains( $err, 'database table is locked' );
+			if ( ! $contention ) {
+				throw new \RuntimeException( 'Cannot acquire SpacePress deployment lock: ' . ( '' !== $err ? $err : 'database error' ) );
 			}
 			if ( microtime( true ) >= $deadline ) {
 				throw new \RuntimeException( 'Another SpacePress deployment operation is currently in progress; try again shortly.' );
@@ -403,7 +434,7 @@ final class Site {
 		}
 		$handle = null;
 		try {
-			if ( 'deploy' === $name ) {
+			if ( 'deploy' === $name && $store_lock ) {
 				// A site with no store has no deployment to lock: {@see Receiver::create()} makes it first.
 				$root = self::root() ?? throw new \RuntimeException( 'This site has no SpacePress build store yet' );
 				Trees::prepare( $root );
@@ -412,7 +443,7 @@ final class Site {
 					throw new \RuntimeException( 'Cannot lock the SpacePress build store' );
 				}
 			}
-			foreach ( array( self::LIVE, self::HISTORY, self::PENDING, 'alloptions', 'notoptions' ) as $cached ) {
+			foreach ( array( self::LIVE, self::HISTORY, self::PENDING, self::PREPARED, 'alloptions', 'notoptions' ) as $cached ) {
 				wp_cache_delete( $cached, 'options' );
 			}
 
@@ -446,6 +477,9 @@ final class Site {
 		);
 		update_option( self::HISTORY, $history, false );
 		update_option( self::LIVE, $build, true );
+		if ( 'deploy' === $kind || self::prepared() === $build ) {
+			delete_option( self::PREPARED );
+		}
 		// Every page may render differently now: page caches and the edge purge the whole host, once,
 		// when this request ends (nothing is announced where no page cache listens).
 		if ( method_exists( \SpacePress\Wp\Purges::class, 'everything' ) ) {

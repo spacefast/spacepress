@@ -151,8 +151,15 @@ fn is_unique_scalar_list(items: &[Value]) -> bool {
     true
 }
 
+fn push_unique_conflict(conflicts: &mut Vec<String>, pointer: &str) {
+    if !conflicts.iter().any(|c| c == pointer) {
+        conflicts.push(pointer.to_string());
+    }
+}
+
 /// Computes merged ordering for elements identified by string keys, preserving neighbor-anchored
-/// additions (so prepending on one side and appending on the other merge cleanly).
+/// additions (so prepending on one side and appending on the other merge cleanly) while recording
+/// a list-level conflict when shared additions disagree on relative order or anchor position.
 fn merge_key_order(
     base_keys: &[String],
     ours_keys: &[String],
@@ -172,70 +179,129 @@ fn merge_key_order(
     } else if t_common == b_common {
         o_common.into_iter().cloned().collect()
     } else {
-        conflicts.push(at.to_string());
+        push_unique_conflict(conflicts, at);
         o_common.into_iter().cloned().collect()
     };
 
     // Group additions from each side by the surviving base key immediately preceding them
-    // (`None` = before the first surviving base element).
-    let collect_additions = |keys: &[String]| -> (Vec<String>, HashMap<String, Vec<String>>) {
+    // (`None` = before the first surviving base element), also recording each added key's anchor.
+    struct Additions {
+        leading: Vec<String>,
+        after: HashMap<String, Vec<String>>,
+        anchors: HashMap<String, Option<String>>,
+    }
+    let base_set: HashSet<&String> = base_keys.iter().collect();
+    let collect_additions = |keys: &[String]| -> Additions {
         let mut leading = Vec::new();
         let mut after: HashMap<String, Vec<String>> = HashMap::new();
+        let mut anchors: HashMap<String, Option<String>> = HashMap::new();
         let mut anchor: Option<&String> = None;
         for k in keys {
             if surviving_base.contains(k) {
                 anchor = Some(k);
-            } else if !base_keys.contains(k) {
+            } else if !base_set.contains(k) {
+                anchors.insert(k.clone(), anchor.cloned());
                 match anchor {
                     None => leading.push(k.clone()),
                     Some(prev) => after.entry(prev.clone()).or_default().push(k.clone()),
                 }
             }
         }
-        (leading, after)
+        Additions {
+            leading,
+            after,
+            anchors,
+        }
     };
 
-    let (o_lead, o_after) = collect_additions(ours_keys);
-    let (t_lead, t_after) = collect_additions(theirs_keys);
+    let ours_add = collect_additions(ours_keys);
+    let theirs_add = collect_additions(theirs_keys);
+
+    let shared_added: HashSet<String> = ours_add
+        .anchors
+        .keys()
+        .filter(|k| theirs_add.anchors.contains_key(*k))
+        .cloned()
+        .collect();
+    let mut shared_order_compatible = true;
+    if !shared_added.is_empty() {
+        let anchor_conflict = shared_added
+            .iter()
+            .any(|k| ours_add.anchors.get(k) != theirs_add.anchors.get(k));
+        let o_shared: Vec<&String> = ours_keys.iter().filter(|k| shared_added.contains(*k)).collect();
+        let t_shared: Vec<&String> = theirs_keys.iter().filter(|k| shared_added.contains(*k)).collect();
+        if anchor_conflict || o_shared != t_shared {
+            shared_order_compatible = false;
+            push_unique_conflict(conflicts, at);
+        }
+    }
 
     let mut out = Vec::new();
     let mut emitted = HashSet::new();
-    let mut push = |k: &String| {
+    let merge_slot = |o_items: &[String], t_items: &[String], out: &mut Vec<String>, emitted: &mut HashSet<String>| {
+        let mut emit = |k: &String| {
+            if emitted.insert(k.clone()) {
+                out.push(k.clone());
+            }
+        };
+        if shared_order_compatible && !shared_added.is_empty() {
+            let mut oi = 0;
+            let mut ti = 0;
+            while oi < o_items.len() && ti < t_items.len() {
+                if shared_added.contains(&o_items[oi]) && shared_added.contains(&t_items[ti]) {
+                    emit(&o_items[oi]);
+                    oi += 1;
+                    ti += 1;
+                } else if !shared_added.contains(&o_items[oi]) {
+                    emit(&o_items[oi]);
+                    oi += 1;
+                } else {
+                    emit(&t_items[ti]);
+                    ti += 1;
+                }
+            }
+            for k in &o_items[oi..] {
+                emit(k);
+            }
+            for k in &t_items[ti..] {
+                emit(k);
+            }
+        } else {
+            for k in o_items {
+                emit(k);
+            }
+            for k in t_items {
+                emit(k);
+            }
+        }
+    };
+
+    merge_slot(&ours_add.leading, &theirs_add.leading, &mut out, &mut emitted);
+    for k in &backbone {
         if emitted.insert(k.clone()) {
             out.push(k.clone());
         }
-    };
-    for k in &o_lead {
-        push(k);
-    }
-    for k in &t_lead {
-        push(k);
-    }
-    for k in &backbone {
-        push(k);
-        if let Some(items) = o_after.get(k) {
-            for a in items {
-                push(a);
-            }
-        }
-        if let Some(items) = t_after.get(k) {
-            for a in items {
-                push(a);
-            }
-        }
+        let o_slot = ours_add.after.get(k).map(Vec::as_slice).unwrap_or(&[]);
+        let t_slot = theirs_add.after.get(k).map(Vec::as_slice).unwrap_or(&[]);
+        merge_slot(o_slot, t_slot, &mut out, &mut emitted);
     }
     out
 }
 
-fn index_by_object_key<'a>(items: &'a [Value], field: &str) -> (Vec<String>, HashMap<String, &'a Value>) {
+fn index_by_object_key<'a>(
+    items: &'a [Value],
+    field: &str,
+) -> (Vec<String>, HashMap<String, &'a Value>, HashMap<String, usize>) {
     let mut keys = Vec::with_capacity(items.len());
     let mut map = HashMap::with_capacity(items.len());
-    for item in items {
+    let mut positions = HashMap::with_capacity(items.len());
+    for (idx, item) in items.iter().enumerate() {
         let k = item_key(item, field).expect("validated object key");
         keys.push(k.clone());
-        map.insert(k, item);
+        map.insert(k.clone(), item);
+        positions.insert(k, idx);
     }
-    (keys, map)
+    (keys, map, positions)
 }
 
 fn index_scalars(items: &[Value]) -> (Vec<String>, HashMap<String, &Value>) {
@@ -257,9 +323,9 @@ fn merge_keyed_objects(
     at: &str,
     conflicts: &mut Vec<String>,
 ) -> Vec<Value> {
-    let (b_keys, b_map) = index_by_object_key(base, key_field);
-    let (o_keys, o_map) = index_by_object_key(ours, key_field);
-    let (t_keys, t_map) = index_by_object_key(theirs, key_field);
+    let (b_keys, b_map, b_pos) = index_by_object_key(base, key_field);
+    let (o_keys, o_map, o_pos) = index_by_object_key(ours, key_field);
+    let (t_keys, t_map, t_pos) = index_by_object_key(theirs, key_field);
 
     // Base keys present in both sides determine clean relative ordering; base keys modified on one
     // side and deleted on the other must still be visited so `value()` records their conflict.
@@ -280,24 +346,36 @@ fn merge_keyed_objects(
         }
     }
 
+    let single_position = |k: &str| -> Option<usize> {
+        match (o_pos.get(k).copied(), t_pos.get(k).copied(), b_pos.get(k).copied()) {
+            (Some(oi), Some(ti), _) => (oi == ti).then_some(oi),
+            (Some(oi), None, Some(bi)) => (oi == bi).then_some(oi),
+            (None, Some(ti), Some(bi)) => (ti == bi).then_some(ti),
+            (Some(oi), None, None) => Some(oi),
+            (None, Some(ti), None) => Some(ti),
+            _ => None,
+        }
+    };
+
     let ordered = merge_key_order(&b_keys, &o_keys, &t_keys, &both_present, at, conflicts);
     let mut out = Vec::with_capacity(ordered.len() + conflict_deleted.len());
-    for k in ordered {
+    for k in ordered.into_iter().chain(conflict_deleted) {
         let b = b_map.get(&k).copied();
         let o = o_map.get(&k).copied();
         let t = t_map.get(&k).copied();
-        let pointer = format!("{at}/{}", escape_pointer(&k));
-        if let Some(merged) = value(b, o, t, &pointer, conflicts) {
-            out.push(merged);
-        }
-    }
-    for k in conflict_deleted {
-        let b = b_map.get(&k).copied();
-        let o = o_map.get(&k).copied();
-        let t = t_map.get(&k).copied();
-        let pointer = format!("{at}/{}", escape_pointer(&k));
-        if let Some(merged) = value(b, o, t, &pointer, conflicts) {
-            out.push(merged);
+        let merged = if let Some(idx) = single_position(&k) {
+            let pointer = format!("{at}/{idx}");
+            value(b, o, t, &pointer, conflicts)
+        } else {
+            let mut item_conflicts = Vec::new();
+            let v = value(b, o, t, at, &mut item_conflicts);
+            if !item_conflicts.is_empty() {
+                push_unique_conflict(conflicts, at);
+            }
+            v
+        };
+        if let Some(m) = merged {
+            out.push(m);
         }
     }
     out
@@ -419,6 +497,41 @@ mod tests {
             ),
             Outcome::Conflict(vec!["/fields/tags".into()])
         );
+        // Conflicting relative orders of shared additions conflict cleanly (leading and anchored).
+        assert_eq!(
+            merge(
+                json!({"tags": []}),
+                json!({"tags": ["a", "b"]}),
+                json!({"tags": ["b", "a"]})
+            ),
+            Outcome::Conflict(vec!["/fields/tags".into()])
+        );
+        assert_eq!(
+            merge(
+                json!({"tags": ["x"]}),
+                json!({"tags": ["x", "a", "b"]}),
+                json!({"tags": ["x", "b", "a"]})
+            ),
+            Outcome::Conflict(vec!["/fields/tags".into()])
+        );
+        // Shared addition placed at different anchors conflicts cleanly.
+        assert_eq!(
+            merge(
+                json!({"tags": ["x", "y"]}),
+                json!({"tags": ["a", "x", "y"]}),
+                json!({"tags": ["x", "a", "y"]})
+            ),
+            Outcome::Conflict(vec!["/fields/tags".into()])
+        );
+        // Compatible shared additions merge while preserving relative order around shared keys.
+        assert_eq!(
+            merge(
+                json!({"tags": []}),
+                json!({"tags": ["a", "x"]}),
+                json!({"tags": ["b", "x"]})
+            ),
+            Outcome::Merged(obj(json!({"tags": ["a", "b", "x"]})))
+        );
     }
 
     #[test]
@@ -436,23 +549,32 @@ mod tests {
                 {"uid": "u4", "name": "Four"}
             ]})))
         );
-        // Same field on the same id edited differently conflicts with a pinpoint JSON pointer.
+        // Same field on the same item at a consistent index conflicts with its zero-based array JSON Pointer.
         assert_eq!(
             merge(
                 json!({"items": [{"id": 1, "name": "A"}]}),
                 json!({"items": [{"id": 1, "name": "B"}]}),
                 json!({"items": [{"id": 1, "name": "C"}]})
             ),
-            Outcome::Conflict(vec!["/fields/items/1/name".into()])
+            Outcome::Conflict(vec!["/fields/items/0/name".into()])
         );
-        // Modify vs delete on the same item conflicts at the item pointer.
+        // Modify vs delete on the same item at index 0 conflicts at /fields/items/0.
         assert_eq!(
             merge(
                 json!({"items": [{"id": 1, "name": "A"}]}),
                 json!({"items": [{"id": 1, "name": "B"}]}),
                 json!({"items": []})
             ),
-            Outcome::Conflict(vec!["/fields/items/1".into()])
+            Outcome::Conflict(vec!["/fields/items/0".into()])
+        );
+        // When an item shifted positions across sides, fall back to the list-level JSON Pointer.
+        assert_eq!(
+            merge(
+                json!({"items": [{"uid": "u1", "name": "A"}]}),
+                json!({"items": [{"uid": "u1", "name": "B"}]}),
+                json!({"items": [{"uid": "u0", "name": "Z"}, {"uid": "u1", "name": "C"}]})
+            ),
+            Outcome::Conflict(vec!["/fields/items".into()])
         );
     }
 

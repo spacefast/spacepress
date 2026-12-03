@@ -77,60 +77,59 @@ if ( ! class_exists( Store::class, false ) ) {
 		 * @param list<string> $keep
 		 * @return list<string> removed paths
 		 */
-		public static function gc( string $root, array $keep, bool $dry = false ): array {
-			return self::locked(
-				$root,
-				static function () use ( $root, $keep, $dry ): array {
-					$kept = array();
-					foreach ( $keep as $id ) {
-						$kept[ (string) $id ] = true;
-					}
-					$live = array(
-						'build'   => $kept,
-						'ready'   => $kept,
-						'runtime' => array(),
-						'app'     => array(),
-					);
-					foreach ( array_keys( $kept ) as $id ) {
-						// An unknown kept ID is a caller mistake; collecting around it could delete a live build.
-						$manifest                                = self::manifest( $root, (string) $id );
-						$live['runtime'][ $manifest['runtime'] ] = true;
-						$live['app'][ $manifest['app'] ]         = true;
-					}
-					$doomed = array();
-					foreach ( $live as $dir => $names ) {
-						$entries = @scandir( $root . '/' . $dir ) ?: array(); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
-						sort( $entries, SORT_STRING );
-						foreach ( $entries as $name ) {
-							if ( 'ready' === $dir && str_ends_with( $name, '.progress.json' ) ) {
-								$id = substr( $name, 0, -14 );
-							} else {
-								$id = str_ends_with( $name, '.json' ) ? substr( $name, 0, -5 ) : $name;
-							}
-							if ( self::validId( $id ) && ! isset( $names[ $id ] ) ) {
-								$doomed[] = $root . '/' . $dir . '/' . $name;
-							}
-						}
-					}
-					if ( ! $dry ) {
-						foreach ( $doomed as $path ) {
-							// Out of the store first: a reader sees the whole tree or none of it.
-							$trash = self::staging( $root, 'gc' );
-							if ( ! rename( $path, $trash ) ) {
-								throw new \RuntimeException( "Cannot collect $path" );
-							}
-							self::remove( $trash );
-						}
-						// Staging left by an interrupted writer; every live writer holds this lock.
-						foreach ( @scandir( $root . '/.tmp' ) ?: array() as $name ) { // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
-							if ( '.' !== $name && '..' !== $name ) {
-								self::remove( $root . '/.tmp/' . $name );
-							}
-						}
-					}
-					return $doomed;
+		public static function gc( string $root, array $keep, bool $dry = false, bool $locked = false ): array {
+			$run = static function () use ( $root, $keep, $dry ): array {
+				$kept = array();
+				foreach ( $keep as $id ) {
+					$kept[ (string) $id ] = true;
 				}
-			);
+				$live = array(
+					'build'   => $kept,
+					'ready'   => $kept,
+					'runtime' => array(),
+					'app'     => array(),
+				);
+				foreach ( array_keys( $kept ) as $id ) {
+					// An unknown kept ID is a caller mistake; collecting around it could delete a live build.
+					$manifest                                = self::manifest( $root, (string) $id );
+					$live['runtime'][ $manifest['runtime'] ] = true;
+					$live['app'][ $manifest['app'] ]         = true;
+				}
+				$doomed = array();
+				foreach ( $live as $dir => $names ) {
+					$entries = @scandir( $root . '/' . $dir ) ?: array(); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
+					sort( $entries, SORT_STRING );
+					foreach ( $entries as $name ) {
+						if ( 'ready' === $dir && str_ends_with( $name, '.progress.json' ) ) {
+							$id = substr( $name, 0, -14 );
+						} else {
+							$id = str_ends_with( $name, '.json' ) ? substr( $name, 0, -5 ) : $name;
+						}
+						if ( self::validId( $id ) && ! isset( $names[ $id ] ) ) {
+							$doomed[] = $root . '/' . $dir . '/' . $name;
+						}
+					}
+				}
+				if ( ! $dry ) {
+					foreach ( $doomed as $path ) {
+						// Out of the store first: a reader sees the whole tree or none of it.
+						$trash = self::staging( $root, 'gc' );
+						if ( ! rename( $path, $trash ) ) {
+							throw new \RuntimeException( "Cannot collect $path" );
+						}
+						self::remove( $trash );
+					}
+					// Staging left by an interrupted writer; every live writer holds this lock.
+					foreach ( @scandir( $root . '/.tmp' ) ?: array() as $name ) { // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
+						if ( '.' !== $name && '..' !== $name ) {
+							self::remove( $root . '/.tmp/' . $name );
+						}
+					}
+				}
+				return $doomed;
+			};
+
+			return $locked ? $run() : self::locked( $root, $run );
 		}
 
 		/** Run $fn holding flock(<root>/.lock), the compiler's writer lock. */
@@ -183,6 +182,8 @@ if ( ! class_exists( Store::class, false ) ) {
 
 		/** Action Scheduler hook for background seeding deferred from synchronous deploy activation. */
 		public const DEFERRED_SEED_HOOK = 'sp_deploy_seed';
+		/** Option recording a deferred deploy seed until the target build actually runs it. */
+		public const PENDING_SEED_OPTION = 'sp_pending_deploy_seed';
 
 		private static ?array $loaded              = null;
 		private static ?\SpacePress\Schema $schema = null;
@@ -280,6 +281,7 @@ if ( ! class_exists( Store::class, false ) ) {
 			if ( ! self::$seed_hook_registered ) {
 				self::$seed_hook_registered = true;
 				add_action( self::DEFERRED_SEED_HOOK, array( self::class, 'runDeferredSeed' ), 10, 3 );
+				add_action( 'init', array( self::class, 'ensureDeferredSeed' ), 20 );
 			}
 		}
 
@@ -388,10 +390,35 @@ if ( ! class_exists( Store::class, false ) ) {
 			if ( self::$loaded['inspect'] ) {
 				throw new \LogicException( 'A build mounted to inspect is not initialized: load it again without `inspect`' );
 			}
-			$phase      = is_string( $options['phase'] ?? null ) ? $options['phase'] : 'all';
+			$phase = is_string( $options['phase'] ?? null ) ? $options['phase'] : 'all';
+			if ( ! in_array( $phase, array( 'all', 'migrate', 'seed' ), true ) ) {
+				throw new \InvalidArgumentException( "Invalid SpacePress initialization phase: $phase" );
+			}
 			$defer_seed = ! empty( $options['deferSeed'] );
 			$receipt    = Store::receipt( $root, $build );
 			if ( null !== $receipt ) {
+				if ( 'migrate' !== $phase && is_array( $receipt['seed'] ?? null ) && ! empty( $receipt['seed']['deferred'] ) ) {
+					$seed = $root . '/app/' . self::$loaded['manifest']['app'] . '/seed';
+					if ( is_dir( $seed ) ) {
+						$runtime = (string) self::$loaded['manifest']['runtime'];
+						if ( $defer_seed && self::can_defer_seed() ) {
+							$receipt['seed'] = self::queue_deferred_seed( $root, $build, $runtime, $seed );
+							if ( empty( $receipt['seed']['deferred'] ) ) {
+								$receipt['seededAt'] = gmdate( 'c' );
+								Store::writeJson( $root, 'ready/' . $build . '.json', $receipt );
+							}
+						} else {
+							$counts              = self::run_seed( $seed, $runtime );
+							$receipt['seed']     = $counts;
+							$receipt['seededAt'] = gmdate( 'c' );
+							Store::writeJson( $root, 'ready/' . $build . '.json', $receipt );
+							self::clear_pending_seed( $root, $build );
+						}
+					} else {
+						self::clear_pending_seed( $root, $build );
+					}
+				}
+
 				return array(
 					'migrations' => $receipt['migrations'] ?? array(),
 					'seed'       => $receipt['seed'] ?? null,
@@ -413,6 +440,9 @@ if ( ! class_exists( Store::class, false ) ) {
 				if ( is_array( $decoded ) ) {
 					$progress = array_merge( $progress, $decoded );
 				}
+			}
+			if ( 'seed' === $phase && ( empty( $progress['brand'] ) || empty( $progress['identity'] ) || empty( $progress['runtime'] ) ) ) {
+				throw new \RuntimeException( "Cannot run seed phase for SpacePress build $build before migrations and runtime setup complete" );
 			}
 			if ( 'seed' !== $phase ) {
 				// Phase 1: storage under the pre-release name moves before identity or the app read it.
@@ -451,32 +481,18 @@ if ( ! class_exists( Store::class, false ) ) {
 				);
 			}
 			// Phase 4: content seed (either deferred to Action Scheduler for large HTTP deploys or inline).
-			$seed   = $root . '/app/' . self::$loaded['manifest']['app'] . '/seed';
-			$counts = null;
+			$seed    = $root . '/app/' . self::$loaded['manifest']['app'] . '/seed';
+			$runtime = (string) self::$loaded['manifest']['runtime'];
+			$counts  = null;
 			if ( is_dir( $seed ) ) {
-				$can_defer = $defer_seed
-					&& function_exists( 'as_enqueue_async_action' )
-					&& class_exists( \ActionScheduler::class )
-					&& \ActionScheduler::is_initialized();
-				if ( $can_defer ) {
-					$args = array( $root, $build, (string) self::$loaded['manifest']['runtime'] );
-					if ( ! function_exists( 'as_has_scheduled_action' ) || ! as_has_scheduled_action( self::DEFERRED_SEED_HOOK, $args, 'spacepress' ) ) {
-						$action_id = as_enqueue_async_action( self::DEFERRED_SEED_HOOK, $args, 'spacepress' );
-						if ( 0 === $action_id ) {
-							// Fall back to inline seeding if Action Scheduler refused to enqueue.
-							$counts = self::run_seed( $seed, (string) self::$loaded['manifest']['runtime'] );
-						} else {
-							$counts = array(
-								'deferred' => true,
-								'actionId' => $action_id,
-							);
-						}
-					} else {
-						$counts = array( 'deferred' => true );
-					}
+				if ( $defer_seed && self::can_defer_seed() ) {
+					$counts = self::queue_deferred_seed( $root, $build, $runtime, $seed );
 				} else {
-					$counts = self::run_seed( $seed, (string) self::$loaded['manifest']['runtime'] );
+					$counts = self::run_seed( $seed, $runtime );
+					self::clear_pending_seed( $root, $build );
 				}
+			} else {
+				self::clear_pending_seed( $root, $build );
 			}
 			$result = array(
 				'migrations' => $migrations,
@@ -492,6 +508,73 @@ if ( ! class_exists( Store::class, false ) ) {
 			);
 			@unlink( $progress_path );
 			return $result;
+		}
+
+		private static function can_defer_seed(): bool {
+			return function_exists( 'as_enqueue_async_action' )
+				&& class_exists( \ActionScheduler::class )
+				&& \ActionScheduler::is_initialized();
+		}
+
+		/** Persist pending deferred seed metadata and enqueue the Action Scheduler job (or run inline on failure). */
+		private static function queue_deferred_seed( string $root, string $build, string $runtime, string $seed ): array {
+			$args = array( $root, $build, $runtime );
+			update_option(
+				self::PENDING_SEED_OPTION,
+				array(
+					'root'    => $root,
+					'build'   => $build,
+					'runtime' => $runtime,
+				),
+				true
+			);
+			if ( function_exists( 'as_has_scheduled_action' ) && as_has_scheduled_action( self::DEFERRED_SEED_HOOK, $args, 'spacepress' ) ) {
+				return array( 'deferred' => true );
+			}
+			$action_id = as_enqueue_async_action( self::DEFERRED_SEED_HOOK, $args, 'spacepress' );
+			if ( 0 === $action_id ) {
+				// Fall back to inline seeding if Action Scheduler refused to enqueue.
+				$counts = self::run_seed( $seed, $runtime );
+				self::clear_pending_seed( $root, $build );
+
+				return $counts;
+			}
+
+			return array(
+				'deferred' => true,
+				'actionId' => $action_id,
+			);
+		}
+
+		private static function clear_pending_seed( string $root, string $build ): void {
+			$pending = get_option( self::PENDING_SEED_OPTION );
+			if ( is_array( $pending ) && ( $pending['root'] ?? null ) === $root && ( $pending['build'] ?? null ) === $build ) {
+				delete_option( self::PENDING_SEED_OPTION );
+			}
+		}
+
+		/**
+		 * Re-enqueues a pending deferred deploy seed once the target build is live and mounted,
+		 * ensuring an action that raced before activation or was dropped is never silently lost.
+		 */
+		public static function ensureDeferredSeed(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name style.
+			if ( null === self::$loaded || ! empty( self::$loaded['inspect'] ) || ! self::can_defer_seed() ) {
+				return;
+			}
+			$pending = get_option( self::PENDING_SEED_OPTION );
+			if ( ! is_array( $pending ) ) {
+				return;
+			}
+			$root    = rtrim( (string) ( $pending['root'] ?? '' ), '/' );
+			$build   = (string) ( $pending['build'] ?? '' );
+			$runtime = (string) ( $pending['runtime'] ?? '' );
+			if ( '' === $root || '' === $build || '' === $runtime || self::$loaded['root'] !== $root || self::$loaded['build'] !== $build ) {
+				return;
+			}
+			$args = array( $root, $build, $runtime );
+			if ( ! function_exists( 'as_has_scheduled_action' ) || ! as_has_scheduled_action( self::DEFERRED_SEED_HOOK, $args, 'spacepress' ) ) {
+				as_enqueue_async_action( self::DEFERRED_SEED_HOOK, $args, 'spacepress' );
+			}
 		}
 
 		/** Execute the build's seed directory synchronously. */
@@ -516,14 +599,26 @@ if ( ! class_exists( Store::class, false ) ) {
 		/** Action Scheduler callback (`sp_deploy_seed`): runs deferred content seeding in the background. */
 		public static function runDeferredSeed( string $root, string $build, string $runtime ): ?array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name style.
 			$root = rtrim( $root, '/' );
-			if ( null === self::$loaded || self::$loaded['root'] !== $root || self::$loaded['build'] !== $build ) {
-				return null;
-			}
-			if ( ! class_exists( \SpacePress\Wp\Runtime::class, false ) || \SpacePress\Wp\Runtime::plugin() === null ) {
+			if ( null === self::$loaded || self::$loaded['root'] !== $root || self::$loaded['build'] !== $build
+				|| ! class_exists( \SpacePress\Wp\Runtime::class, false ) || \SpacePress\Wp\Runtime::plugin() === null ) {
+				// Another worker may still have the previous build loaded before/during cutover.
+				// Keep the pending seed queued for retry once a worker mounts the target build.
+				wp_cache_delete( self::PENDING_SEED_OPTION, 'options' );
+				$pending = get_option( self::PENDING_SEED_OPTION );
+				$matches = is_array( $pending ) && rtrim( (string) ( $pending['root'] ?? '' ), '/' ) === $root && ( $pending['build'] ?? null ) === $build;
+				if ( $matches && function_exists( 'as_schedule_single_action' ) ) {
+					$args = array( $root, $build, $runtime );
+					if ( ! function_exists( 'as_has_scheduled_action' ) || ! as_has_scheduled_action( self::DEFERRED_SEED_HOOK, $args, 'spacepress' ) ) {
+						as_schedule_single_action( time() + 5, self::DEFERRED_SEED_HOOK, $args, 'spacepress' );
+					}
+				}
+
 				return null;
 			}
 			$seed = $root . '/app/' . self::$loaded['manifest']['app'] . '/seed';
 			if ( ! is_dir( $seed ) ) {
+				self::clear_pending_seed( $root, $build );
+
 				return null;
 			}
 			$counts  = self::run_seed( $seed, $runtime );
@@ -533,6 +628,7 @@ if ( ! class_exists( Store::class, false ) ) {
 				$receipt['seededAt'] = gmdate( 'c' );
 				Store::writeJson( $root, 'ready/' . $build . '.json', $receipt );
 			}
+			self::clear_pending_seed( $root, $build );
 
 			return $counts;
 		}

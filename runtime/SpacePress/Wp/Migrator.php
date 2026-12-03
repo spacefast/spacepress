@@ -334,6 +334,7 @@ final class Migrator {
 				}
 				try {
 					self::assertForwardOnly( $statement, (string) $id );
+					$this->db->assertLeases( true );
 					$this->execute( $statement );
 				} catch ( DbError $e ) {
 					if ( $this->statement_already_applied( $statement ) ) {
@@ -342,8 +343,10 @@ final class Migrator {
 						throw new \RuntimeException( "Migration $id failed at statement " . ( $i + 1 ) . ': ' . $e->getMessage(), 0, $e );
 					}
 				}
+				$this->db->assertLeases( true );
 				$this->db->run( "INSERT INTO `$ledger` (`app`, `id`, `kind`, `applied_at`) VALUES (?, ?, 'schema', ?)", array( $app, $step, gmdate( 'Y-m-d\TH:i:s.000\Z' ) ) );
 			}
+			$this->db->assertLeases( true );
 			$this->db->run( "INSERT INTO `$ledger` (`app`, `id`, `kind`, `applied_at`, `sql`) VALUES (?, ?, 'schema', ?, ?)", array( $app, $id, gmdate( 'Y-m-d\TH:i:s.000\Z' ), $hashes[ $id ] ) );
 			$this->db->run( "DELETE FROM `$ledger` WHERE `app` = ? AND `id` LIKE ?", array( $app, $this->db->wpdb()->esc_like( $id . ':' ) . '%' ) );
 			$applied[] = $id;
@@ -426,18 +429,37 @@ final class Migrator {
 		$sql = rtrim( $sql, "; \t\n\r" );
 
 		// 1. CREATE TABLE [IF NOT EXISTS] `tbl` (...)
-		if ( preg_match( '/\ACREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?`((?:[^`]|``)+)`\s*\(([\s\S]+)\)/i', $sql, $m ) === 1 ) {
+		if ( preg_match( '/\ACREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?`((?:[^`]|``)+)`\s*\(([\s\S]+)\)(?:\s+[\s\S]*)?\z/i', $sql, $m ) === 1 ) {
 			$table = str_replace( '``', '`', $m[1] );
 			if ( ! $this->table_exists( $table ) ) {
 				return false;
 			}
-			$existing_cols = array_flip( array_column( $this->table_columns( $table ), 'n' ) );
-			$expected_cols = self::parse_create_table_columns( $m[2] );
-			if ( array() === $expected_cols ) {
+			$parsed = self::parse_create_table_body( $m[2] );
+			if ( null === $parsed || array() === $parsed['columns'] ) {
 				return false;
 			}
-			foreach ( $expected_cols as $col ) {
-				if ( ! isset( $existing_cols[ $col ] ) ) {
+			$existing_cols = array_column( $this->table_columns( $table ), null, 'n' );
+			foreach ( $parsed['columns'] as $col_name => $col_def ) {
+				if ( ! isset( $existing_cols[ $col_name ] ) ) {
+					return false;
+				}
+				if ( in_array( $col_name, $parsed['primary'], true ) ) {
+					$col_def['nullable'] = false;
+				}
+				if ( ! self::column_matches( $existing_cols[ $col_name ], $col_def ) ) {
+					return false;
+				}
+			}
+			if ( array() !== $parsed['primary'] && ! $this->index_matches( $table, 'PRIMARY', true, $parsed['primary'] ) ) {
+				return false;
+			}
+			foreach ( $parsed['indexes'] as $index ) {
+				if ( ! $this->index_matches( $table, $index['name'], $index['unique'], $index['cols'] ) ) {
+					return false;
+				}
+			}
+			foreach ( $parsed['foreignKeys'] as $fk ) {
+				if ( ! $this->foreign_key_matches( $table, $fk['name'], $fk['col'], $fk['ref'], $fk['rcol'], $fk['onDelete'], $fk['onUpdate'] ) ) {
 					return false;
 				}
 			}
@@ -445,14 +467,18 @@ final class Migrator {
 			return true;
 		}
 
-		// 2. ALTER TABLE `tbl` ADD COLUMN `col` <type>...
-		if ( preg_match( '/\AALTER\s+TABLE\s+`((?:[^`]|``)+)`\s+ADD\s+COLUMN\s+`((?:[^`]|``)+)`\s+([A-Z]+)/i', $sql, $m ) === 1 ) {
+		// 2. ALTER TABLE `tbl` ADD COLUMN `col` <full column definition>
+		if ( preg_match( '/\AALTER\s+TABLE\s+`((?:[^`]|``)+)`\s+ADD\s+(?:COLUMN\s+)?`((?:[^`]|``)+)`\s+([\s\S]+)\z/i', $sql, $m ) === 1 ) {
 			$table = str_replace( '``', '`', $m[1] );
 			$col   = str_replace( '``', '`', $m[2] );
-			$want  = strtolower( $m[3] );
+			$def   = (string) preg_replace( '/\s+(?:FIRST|AFTER\s+`(?:[^`]|``)+`)\s*\z/i', '', trim( $m[3] ) );
+			$want  = self::parse_column_def( $def );
+			if ( null === $want ) {
+				return false;
+			}
 			foreach ( $this->table_columns( $table ) as $row ) {
 				if ( (string) $row['n'] === $col ) {
-					return self::column_type_compatible( (string) $row['t'], $want );
+					return self::column_matches( $row, $want );
 				}
 			}
 
@@ -460,21 +486,16 @@ final class Migrator {
 		}
 
 		// 3. ALTER TABLE `tbl` ADD [UNIQUE] (INDEX|KEY) `idx` (`c1`, `c2`)
-		if ( preg_match( '/\AALTER\s+TABLE\s+`((?:[^`]|``)+)`\s+ADD\s+(UNIQUE\s+)?(?:INDEX|KEY)\s+`((?:[^`]|``)+)`\s*\(([^)]+)\)/i', $sql, $m ) === 1 ) {
-			$table  = str_replace( '``', '`', $m[1] );
-			$unique = '' !== trim( $m[2] );
-			$idx    = str_replace( '``', '`', $m[3] );
-			preg_match_all( '/`((?:[^`]|``)+)`/', $m[4], $col_matches );
-			$want_cols = array_map( static fn ( string $c ): string => str_replace( '``', '`', $c ), $col_matches[1] );
-			$rows      = $this->db->run(
-				'SELECT NON_UNIQUE AS u, COLUMN_NAME AS c FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ? ORDER BY SEQ_IN_INDEX',
-				array( $table, $idx )
-			);
-			if ( array() === $rows || array_column( $rows, 'c' ) !== $want_cols ) {
+		if ( preg_match( '/\AALTER\s+TABLE\s+`((?:[^`]|``)+)`\s+ADD\s+(UNIQUE\s+)?(?:INDEX|KEY)\s+`((?:[^`]|``)+)`\s*\(([^)]+)\)\z/i', $sql, $m ) === 1 ) {
+			$table     = str_replace( '``', '`', $m[1] );
+			$unique    = '' !== trim( $m[2] );
+			$idx       = str_replace( '``', '`', $m[3] );
+			$want_cols = self::parse_identifier_list( $m[4] );
+			if ( null === $want_cols ) {
 				return false;
 			}
 
-			return array() === array_filter( $rows, static fn ( array $r ): bool => (int) ! $unique !== (int) $r['u'] );
+			return $this->index_matches( $table, $idx, $unique, $want_cols );
 		}
 
 		// 4. ALTER TABLE `tbl` DROP INDEX `idx`
@@ -492,19 +513,15 @@ final class Migrator {
 			return array() === $rows;
 		}
 
-		// 5. ALTER TABLE `tbl` ADD CONSTRAINT `fk` FOREIGN KEY (`col`) REFERENCES `ref` (`rcol`)
-		if ( preg_match( '/\AALTER\s+TABLE\s+`((?:[^`]|``)+)`\s+ADD\s+CONSTRAINT\s+`((?:[^`]|``)+)`\s+FOREIGN\s+KEY\s*\(`((?:[^`]|``)+)`\)\s+REFERENCES\s+`((?:[^`]|``)+)`\s*\(`((?:[^`]|``)+)`\)/i', $sql, $m ) === 1 ) {
+		// 5. ALTER TABLE `tbl` ADD CONSTRAINT `fk` FOREIGN KEY (`col`) REFERENCES `ref` (`rcol`) [ON DELETE ...] [ON UPDATE ...]
+		if ( preg_match( '/\AALTER\s+TABLE\s+`((?:[^`]|``)+)`\s+ADD\s+(CONSTRAINT\s+[\s\S]+)\z/i', $sql, $m ) === 1 ) {
 			$table = str_replace( '``', '`', $m[1] );
-			$fk    = str_replace( '``', '`', $m[2] );
-			$col   = str_replace( '``', '`', $m[3] );
-			$ref   = str_replace( '``', '`', $m[4] );
-			$rcol  = str_replace( '``', '`', $m[5] );
-			$rows  = $this->db->run(
-				'SELECT COLUMN_NAME AS c, REFERENCED_TABLE_NAME AS t, REFERENCED_COLUMN_NAME AS r FROM information_schema.KEY_COLUMN_USAGE WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = ? AND CONSTRAINT_NAME = ?',
-				array( $table, $fk )
-			);
+			$fk    = self::parse_foreign_key_clause( $m[2] );
+			if ( null === $fk ) {
+				return false;
+			}
 
-			return count( $rows ) === 1 && $rows[0]['c'] === $col && $rows[0]['t'] === $ref && $rows[0]['r'] === $rcol;
+			return $this->foreign_key_matches( $table, $fk['name'], $fk['col'], $fk['ref'], $fk['rcol'], $fk['onDelete'], $fk['onUpdate'] );
 		}
 
 		// 6. ALTER TABLE `tbl` DROP FOREIGN KEY `fk`
@@ -534,45 +551,412 @@ final class Migrator {
 		return array() !== $rows;
 	}
 
-	/** @return list<array{n: string, t: string}> */
+	/** @return list<array{n: string, t: string, ct: string, nul: string, def: mixed, ex: string}> */
 	private function table_columns( string $table ): array {
 		return $this->db->run(
-			'SELECT COLUMN_NAME AS n, DATA_TYPE AS t FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?',
+			'SELECT COLUMN_NAME AS n, DATA_TYPE AS t, COLUMN_TYPE AS ct, IS_NULLABLE AS nul, COLUMN_DEFAULT AS def, EXTRA AS ex FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?',
 			array( $table )
 		);
 	}
 
-	/** Extracts column names declared in a CREATE TABLE (...) body, ignoring KEY/CONSTRAINT clauses. */
-	private static function parse_create_table_columns( string $body ): array {
-		$cols = array();
-		foreach ( explode( "\n", $body ) as $line ) {
-			$trimmed = trim( $line );
-			if ( '' === $trimmed || preg_match( '/\A(?:PRIMARY|UNIQUE|KEY|INDEX|CONSTRAINT|FULLTEXT|SPATIAL|CHECK)\b/i', $trimmed ) === 1 ) {
-				continue;
-			}
-			if ( preg_match( '/\A`((?:[^`]|``)+)`\s+[A-Z]/i', $trimmed, $m ) === 1 ) {
-				$cols[] = str_replace( '``', '`', $m[1] );
-			}
+	/** @param list<string> $want_cols */
+	private function index_matches( string $table, string $idx, bool $unique, array $want_cols ): bool {
+		$rows = $this->db->run(
+			'SELECT NON_UNIQUE AS u, COLUMN_NAME AS c, SUB_PART AS p FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ? ORDER BY SEQ_IN_INDEX',
+			array( $table, $idx )
+		);
+		if ( array() === $rows || array_column( $rows, 'c' ) !== $want_cols ) {
+			return false;
 		}
 
-		return $cols;
+		return array() === array_filter( $rows, static fn ( array $r ): bool => ( (int) ! $unique !== (int) $r['u'] ) || null !== $r['p'] );
 	}
 
-	/** Compares an existing information_schema DATA_TYPE against an expected DDL column type family. */
-	private static function column_type_compatible( string $actual, string $want ): bool {
-		$actual = strtolower( $actual );
-		$want   = strtolower( $want );
-		if ( $actual === $want ) {
+	private function foreign_key_matches( string $table, string $fk, string $col, string $ref, string $rcol, string $on_delete, string $on_update ): bool {
+		$rows = $this->db->run(
+			'SELECT k.COLUMN_NAME AS c, k.REFERENCED_TABLE_NAME AS t, k.REFERENCED_COLUMN_NAME AS r, r.DELETE_RULE AS d, r.UPDATE_RULE AS u FROM information_schema.KEY_COLUMN_USAGE k JOIN information_schema.REFERENTIAL_CONSTRAINTS r ON r.CONSTRAINT_SCHEMA = k.CONSTRAINT_SCHEMA AND r.TABLE_NAME = k.TABLE_NAME AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME WHERE k.CONSTRAINT_SCHEMA = DATABASE() AND k.REFERENCED_TABLE_SCHEMA = DATABASE() AND k.TABLE_NAME = ? AND k.CONSTRAINT_NAME = ? ORDER BY k.ORDINAL_POSITION',
+			array( $table, $fk )
+		);
+		$rule = static fn ( string $value ): string => 'NO ACTION' === strtoupper( $value ) ? 'RESTRICT' : strtoupper( $value );
+
+		return count( $rows ) === 1
+			&& $rows[0]['c'] === $col
+			&& $rows[0]['t'] === $ref
+			&& $rows[0]['r'] === $rcol
+			&& $rule( (string) $rows[0]['d'] ) === $rule( $on_delete )
+			&& $rule( (string) $rows[0]['u'] ) === $rule( $on_update );
+	}
+
+	/**
+	 * Parses a comma-separated list of backtick-quoted column names (rejecting prefix lengths or expressions).
+	 *
+	 * @return ?list<string>
+	 */
+	private static function parse_identifier_list( string $raw ): ?array {
+		$cols = array();
+		foreach ( explode( ',', $raw ) as $part ) {
+			$part = trim( $part );
+			if ( preg_match( '/\A`((?:[^`]|``)+)`\z/', $part, $m ) !== 1 ) {
+				return null;
+			}
+			$cols[] = str_replace( '``', '`', $m[1] );
+		}
+
+		return array() === $cols ? null : $cols;
+	}
+
+	/**
+	 * Splits a CREATE TABLE (...) body on top-level commas (outside quotes and parentheses).
+	 *
+	 * @return list<string>
+	 */
+	private static function split_top_level_commas( string $body ): array {
+		$parts = array();
+		$cur   = '';
+		$depth = 0;
+		$len   = strlen( $body );
+		$i     = 0;
+		while ( $i < $len ) {
+			$ch = $body[ $i ];
+			if ( '\'' === $ch || '"' === $ch || '`' === $ch ) {
+				$quote = $ch;
+				$cur  .= $ch;
+				++$i;
+				while ( $i < $len ) {
+					$c    = $body[ $i ];
+					$cur .= $c;
+					if ( '\\' === $c && '`' !== $quote && $i + 1 < $len ) {
+						++$i;
+						$cur .= $body[ $i ];
+						++$i;
+						continue;
+					}
+					if ( $c === $quote ) {
+						if ( $i + 1 < $len && $body[ $i + 1 ] === $quote ) {
+							++$i;
+							$cur .= $body[ $i ];
+							++$i;
+							continue;
+						}
+						++$i;
+						break;
+					}
+					++$i;
+				}
+				continue;
+			}
+			if ( '(' === $ch ) {
+				++$depth;
+				$cur .= $ch;
+			} elseif ( ')' === $ch ) {
+				--$depth;
+				$cur .= $ch;
+			} elseif ( ',' === $ch && 0 === $depth ) {
+				$trimmed = trim( $cur );
+				if ( '' !== $trimmed ) {
+					$parts[] = $trimmed;
+				}
+				$cur = '';
+			} else {
+				$cur .= $ch;
+			}
+			++$i;
+		}
+		$trimmed = trim( $cur );
+		if ( '' !== $trimmed ) {
+			$parts[] = $trimmed;
+		}
+
+		return $parts;
+	}
+
+	/**
+	 * Parses a CREATE TABLE (...) body into columns, primary key, secondary indexes, and foreign keys.
+	 * Returns null if any clause is unrecognized so recovery never assumes an unchecked constraint matches.
+	 *
+	 * @return ?array{columns: array<string, array>, primary: list<string>, indexes: list<array{name: string, unique: bool, cols: list<string>}>, foreignKeys: list<array{name: string, col: string, ref: string, rcol: string, onDelete: string, onUpdate: string}>}
+	 */
+	private static function parse_create_table_body( string $body ): ?array {
+		$columns      = array();
+		$primary      = array();
+		$indexes      = array();
+		$foreign_keys = array();
+		foreach ( self::split_top_level_commas( $body ) as $clause ) {
+			if ( preg_match( '/\APRIMARY\s+KEY\s*\(([^)]+)\)\z/i', $clause, $m ) === 1 ) {
+				$pk = self::parse_identifier_list( $m[1] );
+				if ( null === $pk || array() !== $primary ) {
+					return null;
+				}
+				$primary = $pk;
+				continue;
+			}
+			if ( preg_match( '/\A(UNIQUE\s+)?(?:KEY|INDEX)\s+`((?:[^`]|``)+)`\s*\(([^)]+)\)\z/i', $clause, $m ) === 1 ) {
+				$cols = self::parse_identifier_list( $m[3] );
+				if ( null === $cols ) {
+					return null;
+				}
+				$indexes[] = array(
+					'name'   => str_replace( '``', '`', $m[2] ),
+					'unique' => '' !== trim( $m[1] ),
+					'cols'   => $cols,
+				);
+				continue;
+			}
+			if ( preg_match( '/\ACONSTRAINT\s+/i', $clause ) === 1 ) {
+				$fk = self::parse_foreign_key_clause( $clause );
+				if ( null === $fk ) {
+					return null;
+				}
+				$foreign_keys[] = $fk;
+				continue;
+			}
+			if ( preg_match( '/\A`((?:[^`]|``)+)`\s+([\s\S]+)\z/', $clause, $m ) === 1 ) {
+				$col_name = str_replace( '``', '`', $m[1] );
+				$col_def  = self::parse_column_def( $m[2] );
+				if ( null === $col_def ) {
+					return null;
+				}
+				$columns[ $col_name ] = $col_def;
+				continue;
+			}
+
+			return null;
+		}
+
+		return array(
+			'columns'     => $columns,
+			'primary'     => $primary,
+			'indexes'     => $indexes,
+			'foreignKeys' => $foreign_keys,
+		);
+	}
+
+	/**
+	 * Parses `CONSTRAINT `fk` FOREIGN KEY (`col`) REFERENCES `ref` (`rcol`) [ON DELETE ...] [ON UPDATE ...]`.
+	 *
+	 * @return ?array{name: string, col: string, ref: string, rcol: string, onDelete: string, onUpdate: string}
+	 */
+	private static function parse_foreign_key_clause( string $clause ): ?array {
+		if ( preg_match( '/\ACONSTRAINT\s+`((?:[^`]|``)+)`\s+FOREIGN\s+KEY\s*\(`((?:[^`]|``)+)`\)\s+REFERENCES\s+`((?:[^`]|``)+)`\s*\(`((?:[^`]|``)+)`\)([\s\S]*)\z/i', trim( $clause ), $m ) !== 1 ) {
+			return null;
+		}
+		$rest      = trim( $m[5] );
+		$on_delete = 'RESTRICT';
+		$on_update = 'RESTRICT';
+		while ( '' !== $rest ) {
+			if ( preg_match( '/\AON\s+(DELETE|UPDATE)\s+(RESTRICT|CASCADE|SET\s+NULL|NO\s+ACTION|SET\s+DEFAULT)(?:\s+|\z)/i', $rest, $rm ) !== 1 ) {
+				return null;
+			}
+			$action = (string) preg_replace( '/\s+/', ' ', strtoupper( $rm[2] ) );
+			if ( 'DELETE' === strtoupper( $rm[1] ) ) {
+				$on_delete = $action;
+			} else {
+				$on_update = $action;
+			}
+			$rest = ltrim( substr( $rest, strlen( $rm[0] ) ) );
+		}
+
+		return array(
+			'name'     => str_replace( '``', '`', $m[1] ),
+			'col'      => str_replace( '``', '`', $m[2] ),
+			'ref'      => str_replace( '``', '`', $m[3] ),
+			'rcol'     => str_replace( '``', '`', $m[4] ),
+			'onDelete' => $on_delete,
+			'onUpdate' => $on_update,
+		);
+	}
+
+	/**
+	 * Parses a DDL column definition (`VARCHAR(64) NOT NULL DEFAULT ''`, `BIGINT UNSIGNED NOT NULL AUTO_INCREMENT`, etc.).
+	 * Returns null on unrecognized clauses so recovery stays conservative.
+	 *
+	 * @return ?array{type: string, params: ?string, unsigned: bool, nullable: bool, autoIncrement: bool, defaultKind: string, defaultValue: ?string}
+	 */
+	private static function parse_column_def( string $def ): ?array {
+		$def = trim( $def );
+		if ( preg_match( '/\A([A-Z]+)(?:\s*\(([^)]+)\))?(?:\s+(UNSIGNED))?(?=\s|\z)/i', $def, $m ) !== 1 ) {
+			return null;
+		}
+		$raw_type = strtolower( $m[1] );
+		$type     = match ( $raw_type ) {
+			'integer' => 'int',
+			'bool', 'boolean' => 'tinyint',
+			'numeric' => 'decimal',
+			'real'    => 'double',
+			default   => $raw_type,
+		};
+		$params   = isset( $m[2] ) && '' !== trim( $m[2] ) ? (string) preg_replace( '/\s+/', '', trim( $m[2] ) ) : null;
+		$unsigned = isset( $m[3] ) && '' !== $m[3];
+		$rest     = ltrim( substr( $def, strlen( $m[0] ) ) );
+
+		$nullable       = true;
+		$auto_increment = false;
+		$default_kind   = 'none';
+		$default_value  = null;
+
+		while ( '' !== $rest ) {
+			if ( preg_match( '/\ANOT\s+NULL(?=\s|\z)/i', $rest, $tok ) === 1 ) {
+				$nullable = false;
+				$rest     = ltrim( substr( $rest, strlen( $tok[0] ) ) );
+				continue;
+			}
+			if ( preg_match( '/\ANULL(?=\s|\z)/i', $rest, $tok ) === 1 ) {
+				$nullable = true;
+				$rest     = ltrim( substr( $rest, strlen( $tok[0] ) ) );
+				continue;
+			}
+			if ( preg_match( '/\AAUTO_INCREMENT(?=\s|\z)/i', $rest, $tok ) === 1 ) {
+				$auto_increment = true;
+				$rest           = ltrim( substr( $rest, strlen( $tok[0] ) ) );
+				continue;
+			}
+			if ( preg_match( '/\ADEFAULT\s+/i', $rest, $tok ) === 1 ) {
+				$after = substr( $rest, strlen( $tok[0] ) );
+				if ( preg_match( '/\ANULL(?=\s|\z)/i', $after, $dm ) === 1 ) {
+					$default_kind  = 'null';
+					$default_value = null;
+					$rest          = ltrim( substr( $after, strlen( $dm[0] ) ) );
+					continue;
+				}
+				if ( preg_match( "/\A'((?:[^'\\\\]|\\\\.|'')*)'/", $after, $dm ) === 1 ) {
+					$default_kind  = 'literal';
+					$default_value = self::unescape_sql_string( $dm[1] );
+					$rest          = ltrim( substr( $after, strlen( $dm[0] ) ) );
+					continue;
+				}
+				if ( preg_match( "/\A\(\s*'((?:[^'\\\\]|\\\\.|'')*)'\s*\)/", $after, $dm ) === 1 ) {
+					$default_kind  = 'expr';
+					$default_value = self::unescape_sql_string( $dm[1] );
+					$rest          = ltrim( substr( $after, strlen( $dm[0] ) ) );
+					continue;
+				}
+				if ( preg_match( '/\A(TRUE|FALSE|-?\d+(?:\.\d+)?)(?=\s|\z)/i', $after, $dm ) === 1 ) {
+					$raw_val       = strtoupper( $dm[1] );
+					$default_kind  = 'literal';
+					$default_value = match ( $raw_val ) {
+						'TRUE'  => '1',
+						'FALSE' => '0',
+						default => $dm[1],
+					};
+					$rest          = ltrim( substr( $after, strlen( $dm[0] ) ) );
+					continue;
+				}
+
+				return null;
+			}
+
+			return null;
+		}
+
+		return array(
+			'type'          => $type,
+			'params'        => $params,
+			'unsigned'      => $unsigned,
+			'nullable'      => $nullable,
+			'autoIncrement' => $auto_increment,
+			'defaultKind'   => $default_kind,
+			'defaultValue'  => $default_value,
+		);
+	}
+
+	private static function unescape_sql_string( string $inner ): string {
+		$out = '';
+		$len = strlen( $inner );
+		$i   = 0;
+		while ( $i < $len ) {
+			$ch = $inner[ $i ];
+			if ( '\'' === $ch && $i + 1 < $len && '\'' === $inner[ $i + 1 ] ) {
+				$out .= '\'';
+				$i   += 2;
+				continue;
+			}
+			if ( '\\' === $ch && $i + 1 < $len ) {
+				$next = $inner[ $i + 1 ];
+				$out .= match ( $next ) {
+					'n'  => "\n",
+					'r'  => "\r",
+					't'  => "\t",
+					'0'  => "\0",
+					default => $next,
+				};
+				$i   += 2;
+				continue;
+			}
+			$out .= $ch;
+			++$i;
+		}
+
+		return $out;
+	}
+
+	/**
+	 * Compares a live `information_schema.COLUMNS` row against a parsed DDL column definition:
+	 * exact type, length/precision, signedness, nullability, AUTO_INCREMENT, and DEFAULT must all match.
+	 */
+	private static function column_matches( array $actual, array $want ): bool {
+		$actual_type = strtolower( (string) ( $actual['t'] ?? '' ) );
+		$actual_ct   = strtolower( (string) ( $actual['ct'] ?? '' ) );
+		if ( $actual_type !== $want['type'] ) {
+			return false;
+		}
+		if ( str_contains( $actual_ct, 'unsigned' ) !== $want['unsigned'] ) {
+			return false;
+		}
+		$actual_params = null;
+		if ( preg_match( '/\(([^)]+)\)/', $actual_ct, $pm ) === 1 ) {
+			$actual_params = (string) preg_replace( '/\s+/', '', trim( $pm[1] ) );
+		}
+		$int_types = array( 'tinyint', 'smallint', 'mediumint', 'int', 'bigint' );
+		if ( in_array( $want['type'], $int_types, true ) ) {
+			// MySQL 8 omits integer display widths except TINYINT(1), while MariaDB reports e.g. bigint(20).
+			if ( null !== $want['params'] && null !== $actual_params && $actual_params !== $want['params'] ) {
+				return false;
+			}
+		} elseif ( $actual_params !== $want['params'] ) {
+			return false;
+		}
+
+		$actual_nullable = 'YES' === strtoupper( (string) ( $actual['nul'] ?? '' ) );
+		if ( $actual_nullable !== $want['nullable'] ) {
+			return false;
+		}
+		$actual_extra = strtolower( (string) ( $actual['ex'] ?? '' ) );
+		$actual_auto  = str_contains( $actual_extra, 'auto_increment' );
+		if ( $actual_auto !== $want['autoIncrement'] ) {
+			return false;
+		}
+
+		$actual_def = $actual['def'] ?? null;
+		if ( 'none' === $want['defaultKind'] ) {
+			return null === $actual_def;
+		}
+		if ( 'null' === $want['defaultKind'] ) {
+			return $want['nullable'] && ( null === $actual_def || 'NULL' === strtoupper( (string) $actual_def ) );
+		}
+		if ( null === $actual_def ) {
+			return false;
+		}
+		$norm_def = (string) $actual_def;
+		if ( 'expr' === $want['defaultKind'] ) {
+			// MySQL 8 reports expression string defaults such as `_utf8mb4\'foo\'` or `('foo')` with DEFAULT_GENERATED.
+			$stripped = trim( $norm_def, " \t\n\r()" );
+			$stripped = (string) preg_replace( '/\A_[a-z0-9_]+(?=\'|\\\\\')/i', '', $stripped );
+			$stripped = str_replace( "\\'", "'", $stripped );
+			if ( strlen( $stripped ) >= 2 && '\'' === $stripped[0] && '\'' === $stripped[ strlen( $stripped ) - 1 ] ) {
+				$stripped = self::unescape_sql_string( substr( $stripped, 1, -1 ) );
+			}
+
+			return $stripped === $want['defaultValue'];
+		}
+		if ( $norm_def === $want['defaultValue'] ) {
 			return true;
 		}
-		$family = static fn ( string $t ): string => match ( $t ) {
-			'bigint', 'int', 'integer', 'mediumint', 'smallint', 'tinyint' => 'int',
-			'double', 'float', 'real', 'decimal', 'numeric' => 'float',
-			'char', 'varchar', 'text', 'tinytext', 'mediumtext', 'longtext', 'json' => 'text',
-			default => $t,
-		};
+		// MariaDB and SQLite may quote string defaults as `'value'` in information_schema.COLUMNS.
+		if ( strlen( $norm_def ) >= 2 && '\'' === $norm_def[0] && '\'' === $norm_def[ strlen( $norm_def ) - 1 ] ) {
+			return self::unescape_sql_string( substr( $norm_def, 1, -1 ) ) === $want['defaultValue'];
+		}
 
-		return $family( $actual ) === $family( $want );
+		return false;
 	}
 
 	/**

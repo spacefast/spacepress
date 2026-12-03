@@ -472,66 +472,116 @@ final class Plugin {
 
 	/**
 	 * Existing WordPress users are members too (§6.2): give them the member columns' defaults in
-	 * bounded batches via Action Scheduler instead of loading every user synchronously (`number => -1`).
-	 * On live-traffic `init` requests (`$defer_first_batch`), sites with more than one batch of users
-	 * enqueue batch 0 asynchronously so `init` never stalls on user backfills.
+	 * bounded keyset-paginated batches instead of loading every user at once (`number => -1`).
+	 * Explicit migrations (`$defer_first_batch === false`) drain every batch inline before returning
+	 * success; live-traffic `init` requests (`$defer_first_batch === true`) enqueue async Action Scheduler
+	 * / WP-Cron continuations when more than one batch exists and preserve progress if scheduling fails.
 	 */
 	private function backfill_members( bool $defer_first_batch = false ): void {
 		if ( ( $this->schema->auth()['collection'] ?? null ) === null ) {
 			return;
 		}
 		$schema_hash = $this->schemaHash();
-		if ( $defer_first_batch ) {
-			global $wpdb;
-			$total_users = (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->users}" );
-			if ( $total_users > self::BACKFILL_BATCH_SIZE && $this->schedule_backfill_batch( 0, $schema_hash, self::BACKFILL_BATCH_SIZE ) ) {
-				return;
+		if ( ! $defer_first_batch ) {
+			$after = 0;
+			while ( true ) {
+				['lastId' => $after, 'hasMore' => $has_more] = $this->run_backfill_batch( $after, self::BACKFILL_BATCH_SIZE );
+				if ( ! $has_more ) {
+					break;
+				}
 			}
+			delete_option( $this->backfill_cursor_option() );
+
+			return;
 		}
-		$this->backfillMembersBatch( 0, $schema_hash, self::BACKFILL_BATCH_SIZE );
+		$saved = get_option( $this->backfill_cursor_option() );
+		$after = is_array( $saved ) && ( $saved['schema'] ?? null ) === $schema_hash ? max( 0, (int) ( $saved['after'] ?? 0 ) ) : 0;
+		global $wpdb;
+		$remaining = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$wpdb->users} WHERE ID > %d", $after ) );
+		if ( $remaining > self::BACKFILL_BATCH_SIZE && $this->schedule_backfill_batch( $after, $schema_hash, self::BACKFILL_BATCH_SIZE ) ) {
+			return;
+		}
+		$this->backfillMembersBatch( $after, $schema_hash, self::BACKFILL_BATCH_SIZE );
 	}
 
 	/**
 	 * Backfill one bounded batch of WordPress users (`ID > $afterId`), scheduling the next batch via
-	 * Action Scheduler (or WP-Cron fallback) when more users remain.
+	 * Action Scheduler (or WP-Cron fallback) when more users remain. If scheduling the continuation
+	 * fails, persists the cursor and throws so callers do not mark the schema migration complete.
 	 */
 	public function backfillMembersBatch( int $afterId = 0, ?string $schemaHash = null, int $batchSize = self::BACKFILL_BATCH_SIZE ): int { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP naming style.
 		if ( ( $this->schema->auth()['collection'] ?? null ) === null ) {
 			return 0;
 		}
-		global $wpdb;
 		$limit = max( 1, $batchSize ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		['count' => $processed, 'lastId' => $last_id, 'hasMore' => $has_more] = $this->run_backfill_batch( $afterId, $limit ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		if ( $has_more ) {
+			$hash = $schemaHash ?? $this->schemaHash(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			if ( ! $this->schedule_backfill_batch( $last_id, $hash, $limit ) ) {
+				update_option(
+					$this->backfill_cursor_option(),
+					array(
+						'after'  => $last_id,
+						'schema' => $hash,
+					),
+					false
+				);
+				throw new \RuntimeException( "Cannot schedule remaining SpacePress member backfill batch after user ID $last_id." );
+			}
+		} else {
+			delete_option( $this->backfill_cursor_option() );
+		}
+
+		return $processed;
+	}
+
+	/**
+	 * Processes one keyset-paginated batch of users (`ID > $after_id`), fetching `$limit + 1` rows
+	 * so `$hasMore` accurately reflects whether additional users remain.
+	 *
+	 * @return array{count: int, lastId: int, hasMore: bool}
+	 */
+	private function run_backfill_batch( int $after_id, int $limit ): array {
+		global $wpdb;
+		$fetch = $limit + 1;
 		if ( is_multisite() ) {
 			$cap_key = $wpdb->get_blog_prefix() . 'capabilities';
 			$ids     = $wpdb->get_col(
 				$wpdb->prepare(
 					"SELECT u.ID FROM {$wpdb->users} u INNER JOIN {$wpdb->usermeta} m ON m.user_id = u.ID AND m.meta_key = %s WHERE u.ID > %d ORDER BY u.ID ASC LIMIT %d",
 					$cap_key,
-					$afterId, // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-					$limit
+					$after_id,
+					$fetch
 				)
 			);
 		} else {
 			$ids = $wpdb->get_col(
 				$wpdb->prepare(
 					"SELECT ID FROM {$wpdb->users} WHERE ID > %d ORDER BY ID ASC LIMIT %d",
-					$afterId, // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-					$limit
+					$after_id,
+					$fetch
 				)
 			);
 		}
-		$ids     = is_array( $ids ) ? array_map( 'intval', $ids ) : array();
-		$last_id = $afterId; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		foreach ( $ids as $id ) {
+		$ids      = is_array( $ids ) ? array_map( 'intval', $ids ) : array();
+		$has_more = count( $ids ) > $limit;
+		$batch    = $has_more ? array_slice( $ids, 0, $limit ) : $ids;
+		$last_id  = $after_id;
+		foreach ( $batch as $id ) {
 			WpUserStore::fillDefaults( $this->schema, $id );
 			WpUserStore::syncRole( $id );
 			$last_id = $id;
 		}
-		if ( count( $ids ) >= $limit ) {
-			$this->schedule_backfill_batch( $last_id, $schemaHash ?? $this->schemaHash(), $limit ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		}
 
-		return count( $ids );
+		return array(
+			'count'   => count( $batch ),
+			'lastId'  => $last_id,
+			'hasMore' => $has_more,
+		);
+	}
+
+	private function backfill_cursor_option(): string {
+		return 'sp_' . $this->schema->name() . '_backfill_after';
 	}
 
 	/** Enqueue a member backfill batch into Action Scheduler (with WP-Cron fallback). */
@@ -561,6 +611,23 @@ final class Plugin {
 			return;
 		}
 		if ( ! Runtime::autoMigrates() && ! ( defined( 'WP_CLI' ) && WP_CLI ) ) {
+			try {
+				$runtime = SchemaVersions::of( $this )?->verify();
+				if ( ( $runtime['refusals'] ?? array() ) !== array() ) {
+					$refused           = new SchemaRefused( array_map( static fn ( array $r ): array => $r + array( 'rows' => 0 ), $runtime['refusals'] ) );
+					$drop              = $refused->drops();
+					$this->unavailable = 'Schema change refused: ' . $refused->getMessage()
+						. ( array() === $drop ? '' : ' To confirm: wp spacepress migrate --drop=' . implode( ',', $drop ) );
+					$this->notice( $this->unavailable );
+
+					return;
+				}
+			} catch ( \Throwable $error ) {
+				$this->unavailable = $error->getMessage();
+				$this->notice( $this->unavailable );
+
+				return;
+			}
 			if ( $this->pendingMigrations() !== array() ) {
 				$this->unavailable = 'Pending SpacePress migrations require explicit execution (wp spacepress migrate).';
 				$this->notice( $this->unavailable );

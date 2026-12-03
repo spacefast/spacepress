@@ -353,6 +353,35 @@ file_put_contents( "$root/runtime/$runtime/spacepress-loader.php", '<?php' );
 update_option( \SpacePressPlugin\Site::HISTORY, $orig_history, false );
 update_option( \SpacePressPlugin\Site::LIVE, $orig_live, true );
 
+// Prepared-build reservation blocks another build until finalized and is retained by GC.
+$prep_build = $hist_builds[5]['build'];
+update_option( \SpacePressPlugin\Site::PREPARED, $prep_build, false );
+check( 'Site::retainedBuilds() retains a prepared build', in_array( $prep_build, \SpacePressPlugin\Site::retainedBuilds( 1 ), true ) );
+$other_manifest = json_encode(
+	array(
+		'format'   => 'spacepress.build.v1',
+		'name'     => 'example',
+		'runtime'  => $runtime,
+		'app'      => $app,
+		'baseline' => \SpacePressPlugin\Site::baseline(),
+	)
+);
+$other_req      = new WP_REST_Request( 'POST' );
+$other_req->set_header( 'content-type', 'application/json' );
+$other_req->set_body( json_encode( array( 'manifest' => $other_manifest ) ) );
+$deployed_filter = static fn ( array $active ): array => array_values( array_filter( $active, static fn ( string $f ): bool => ! str_starts_with( $f, 'spacepress-' ) ) );
+add_filter( 'option_active_plugins', $deployed_filter );
+$prep_problem = null;
+try {
+	\SpacePressPlugin\Receiver::create( $other_req );
+} catch ( \SpacePressPlugin\Refusal $refusal ) {
+	$prep_problem = $refusal->problem;
+} finally {
+	remove_filter( 'option_active_plugins', $deployed_filter );
+	delete_option( \SpacePressPlugin\Site::PREPARED );
+}
+eq( 'a prepared build reserves the baseline and blocks competing builds', $prep_problem, 'sp_prepared_pending' );
+
 // The running app's name, checked against a pushed build's: a pre-release build named a renamed app
 // for the earlier brand, a current build names an app as it is, whatever its name.
 $create = static function ( array $running, string $name ): string {

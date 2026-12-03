@@ -205,6 +205,25 @@ check(
 );
 eq( 'rich core Gutenberg blocks round-trip with identical document key', Markdown::key( Markdown::toBlocks( $rich_md ) ), Markdown::key( $rich_gutenberg ) );
 eq( 'rich core Gutenberg Markdown is a byte-stable fixed point', Markdown::fromBlocks( Markdown::toBlocks( $rich_md ) ), $rich_md );
+// Thread 5: a container holding blank-line-delimited literal Markdown with no innerBlocks must not silently mutate.
+$ambiguous_group = "<!-- wp:group -->\n<div class=\"wp-block-group\">\n\n**Literal**\n\n</div>\n<!-- /wp:group -->";
+$ambiguous_code  = null;
+try {
+	Markdown::fromBlocks( $ambiguous_group );
+} catch ( \SpacePress\HttpError $e ) {
+	$ambiguous_code = array( $e->status, $e->errorCode );
+}
+eq( 'ambiguous container with literal Markdown refuses with 422 instead of mutating', $ambiguous_code, array( 422, 'not_representable' ) );
+// Thread 6: indented code blocks inside a container next to nested native blocks keep their 4-space indentation.
+$indented_container = "<!-- wp:group -->\n<div class=\"wp-block-group\">\n\n    first_code();\n\n<!-- wp:html --><span>mid</span><!-- /wp:html -->\n\n    middle_code();\n\n<!-- wp:html --><span>end</span><!-- /wp:html -->\n\n    last_code();\n\n</div>\n<!-- /wp:group -->";
+$hydrated_indented  = Markdown::toBlocks( $indented_container );
+check(
+	'indented code blocks in leading, middle, and trailing container chunks hydrate as core/code',
+	substr_count( $hydrated_indented, '<!-- wp:code -->' ) === 3
+	&& str_contains( $hydrated_indented, 'first_code();' )
+	&& str_contains( $hydrated_indented, 'middle_code();' )
+	&& str_contains( $hydrated_indented, 'last_code();' )
+);
 $quoted_block = Markdown::toBlocks( "```html\n<!-- wp:woocommerce/checkout /-->\n```\n\n" . $native_checkout );
 check( 'serialized block examples inside fences remain code', str_contains( $quoted_block, '<!-- wp:code' ) && str_contains( $quoted_block, '&lt;!-- wp:woocommerce/checkout /--&gt;' ) && substr_count( $quoted_block, '<!-- wp:woocommerce/checkout' ) === 1 );
 foreach ( array( 'Use `<!-- wp:woocommerce/checkout /-->` to add checkout.', '    <!-- wp:woocommerce/checkout /-->' ) as $example ) {

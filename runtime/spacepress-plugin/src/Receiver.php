@@ -298,19 +298,21 @@ final class Receiver {
 		if ( null !== $running && ( Legacy::build( $running ) ? Legacy::appName( $running['name'] ) : $running['name'] ) !== $manifest['name'] ) {
 			throw new Refusal( 'sp_other_app', "This site runs the app \"{$running['name']}\". A site runs one SpacePress app; this build is \"{$manifest['name']}\".", 409 );
 		}
-		self::current( $manifest );
 		$build = hash( 'sha256', $bytes );
+		self::current( $manifest, $build );
 		// The first build a site takes names its store.
 		$root = Site::store();
 		Trees::prepare( $root );
-		if ( ! is_file( "$root/build/$build.json" ) ) {
-			Trees::write( $root, "build/$build.json", $bytes );
-		}
 		$id    = bin2hex( random_bytes( 16 ) );
 		$token = bin2hex( random_bytes( 32 ) );
-		// Two pushes at once each add their own record to what the other stored.
+		// Coordinate manifest writes, baseline/prepared checks, and pending registration under the
+		// deployment lock so GC cannot collect a newly written manifest before it is marked pending.
 		Site::locked(
-			static function () use ( $id, $token, $build ): void {
+			static function () use ( $root, $bytes, $manifest, $id, $token, $build ): void {
+				self::current( $manifest, $build );
+				if ( ! is_file( "$root/build/$build.json" ) ) {
+					Trees::write( $root, "build/$build.json", $bytes );
+				}
 				$pending        = array_filter( Site::pending(), static fn ( array $record ): bool => (int) ( $record['expires'] ?? 0 ) > time() );
 				$pending[ $id ] = array(
 					'build'   => $build,
@@ -338,7 +340,7 @@ final class Receiver {
 	 * of that build: when another deployment went live in between, its migrations would be numbered
 	 * and planned against a schema the database no longer has.
 	 */
-	private static function current( array $manifest ): void {
+	private static function current( array $manifest, ?string $build = null ): void {
 		$baseline = Site::baseline();
 		if ( ( $manifest['baseline'] ?? null ) !== $baseline ) {
 			throw new Refusal(
@@ -348,6 +350,18 @@ final class Receiver {
 				: 'Another deployment went live after this build was compiled. Run spacepress push again.',
 				409,
 				array( 'baseline' => $baseline )
+			);
+		}
+		$prepared = Site::prepared();
+		if ( null !== $prepared && $prepared !== $build ) {
+			throw new Refusal(
+				'sp_prepared_pending',
+				"Build $prepared has already prepared database migrations on this site and must be finalized before another build can be deployed.",
+				409,
+				array(
+					'prepared' => $prepared,
+					'baseline' => $baseline,
+				)
 			);
 		}
 	}
@@ -414,7 +428,11 @@ final class Receiver {
 		global $wpdb;
 		$table = $wpdb->prefix . 'sp__deploy_parts';
 		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name is derived from $wpdb->prefix.
-		$wpdb->query( "CREATE TABLE IF NOT EXISTS `$table` (`deployment` CHAR(32) NOT NULL, `kind` VARCHAR(16) NOT NULL, `part_index` INT NOT NULL, `total` INT NOT NULL, `sha256` CHAR(64) NOT NULL, `bytes` BIGINT UNSIGNED NOT NULL, `body` LONGTEXT NOT NULL, `expires_at` BIGINT UNSIGNED NOT NULL, PRIMARY KEY (`deployment`, `kind`, `part_index`), KEY `expires_at` (`expires_at`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4" );
+		$created = $wpdb->query( "CREATE TABLE IF NOT EXISTS `$table` (`deployment` CHAR(32) NOT NULL, `kind` VARCHAR(16) NOT NULL, `part_index` INT NOT NULL, `total` INT NOT NULL, `sha256` CHAR(64) NOT NULL, `bytes` BIGINT UNSIGNED NOT NULL, `body` LONGTEXT NOT NULL, `expires_at` BIGINT UNSIGNED NOT NULL, PRIMARY KEY (`deployment`, `kind`, `part_index`), KEY `expires_at` (`expires_at`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4" );
+		if ( false === $created ) {
+			$err = '' !== $wpdb->last_error ? $wpdb->last_error : 'database error';
+			throw new \RuntimeException( "Cannot prepare SpacePress deployment parts table $table: $err" );
+		}
 
 		return $table;
 	}
@@ -467,7 +485,7 @@ final class Receiver {
 			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Hosts can enforce their own execution limit.
 			@set_time_limit( 300 );
 		}
-		$zip = Trees::staging( $root, "deploy-$id-$kind" ) . '.zip';
+		$zip = rtrim( sys_get_temp_dir(), '/\\' ) . '/sp-deploy-' . $id . '-' . $kind . '-' . bin2hex( random_bytes( 8 ) ) . '.zip';
 		try {
 			$out = fopen( $zip, 'wb' );
 			if ( false === $out ) {
@@ -500,7 +518,11 @@ final class Receiver {
 				throw new Refusal( 'sp_invalid', "The $kind tree did not arrive whole; send it again.", 409 );
 			}
 			try {
-				Trees::publish( $root, $kind, $deployment['manifest'][ $kind ], $zip );
+				Site::locked(
+					static function () use ( $root, $kind, $deployment, $zip ): void {
+						Trees::publish( $root, $kind, $deployment['manifest'][ $kind ], $zip );
+					}
+				);
 			} catch ( \RuntimeException $error ) {
 				throw new Refusal( 'sp_invalid', $error->getMessage(), 422 );
 			}
@@ -569,8 +591,11 @@ final class Receiver {
 			// compiled against the same build can't both install.
 			$receipt = Site::locked(
 				static function () use ( $root, $build, $deployment, $id, $phase ): array {
-					self::current( $deployment['manifest'] );
-					$init_method  = new \ReflectionMethod( \SpacePress\Loader\Loader::class, 'initialize' );
+					self::current( $deployment['manifest'], $build );
+					$init_method = new \ReflectionMethod( \SpacePress\Loader\Loader::class, 'initialize' );
+					if ( 'prepare' === $phase && $init_method->getNumberOfParameters() < 3 ) {
+						throw new Refusal( 'sp_unsupported', 'This build runtime does not support staged activation phases; activate with phase=all.', 409 );
+					}
 					$init_options = array(
 						'deferSeed' => true,
 						'phase'     => 'prepare' === $phase ? 'migrate' : 'all',
@@ -579,6 +604,8 @@ final class Receiver {
 						? \SpacePress\Loader\Loader::initialize( $root, $build, $init_options )
 						: \SpacePress\Loader\Loader::initialize( $root, $build );
 					if ( 'prepare' === $phase ) {
+						update_option( Site::PREPARED, $build, false );
+
 						return $receipt;
 					}
 					$canSyncPublic = class_exists( \SpacePress\Wp\PublicFiles::class ) && \SpacePress\Wp\Runtime::plugin() !== null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -630,60 +657,86 @@ final class Receiver {
 	}
 
 	/**
-	 * Run Store::gc() retaining the last `$retain` valid builds (plus live, baseline, and active pending
-	 * builds), and prune unreferenced public asset trees on single-site installs.
+	 * Run Store::gc() retaining the last `$retain` valid builds (plus live, baseline, prepared, and
+	 * active pending builds), and prune unreferenced public asset trees on single-site installs.
+	 * Serialized under the deployment DB lock (and the store flock once) so retention selection and
+	 * deletion are atomic with manifest writes, activation, and rollback.
 	 *
 	 * @return list<string> removed store and asset paths
 	 */
 	public static function gc( int $retain = self::RETAIN_BUILDS ): array {
-		$root = Site::root();
-		if ( null === $root ) {
+		if ( null === Site::root() ) {
 			return array();
-		}
-		$keep = Site::retainedBuilds( $retain );
-		if ( array() === $keep ) {
-			return array();
-		}
-		if ( ! class_exists( \SpacePress\Loader\Store::class, false ) ) {
-			$live     = Site::live();
-			$manifest = null === $live ? null : Site::manifest( $live );
-			$loader   = null === $manifest ? null : $root . '/runtime/' . $manifest['runtime'] . '/spacepress-loader.php';
-			if ( null === $loader || ! is_file( $loader ) ) {
-				return array();
-			}
-			require_once $loader;
-		}
-		$removed = \SpacePress\Loader\Store::gc( $root, $keep );
-		// On multisite, Site::assets() is shared across sites in the network; only prune on single-site.
-		if ( ! is_multisite() ) {
-			$kept_trees = array(
-				'runtime' => array(),
-				'app'     => array(),
-			);
-			foreach ( $keep as $build_id ) {
-				$manifest = Site::manifest( $build_id );
-				if ( null !== $manifest ) {
-					$kept_trees['runtime'][ $manifest['runtime'] ] = true;
-					$kept_trees['app'][ $manifest['app'] ]         = true;
-				}
-			}
-			$assets = Site::assets();
-			foreach ( array( 'runtime', 'app' ) as $kind ) {
-				$dir = "$assets/$kind";
-				if ( ! is_dir( $dir ) ) {
-					continue;
-				}
-				foreach ( @scandir( $dir ) ?: array() as $entry ) { // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
-					if ( Site::validId( $entry ) && ! isset( $kept_trees[ $kind ][ $entry ] ) ) {
-						$target = "$dir/$entry";
-						Trees::remove( $target );
-						$removed[] = $target;
-					}
-				}
-			}
 		}
 
-		return $removed;
+		// Hold the site-wide DB deployment lock without pre-acquiring the store flock here so
+		// Store::locked() / Store::gc() acquires the local flock at most once in the same order.
+		return Site::locked(
+			static function () use ( $retain ): array {
+				$root = Site::root();
+				if ( null === $root ) {
+					return array();
+				}
+				if ( ! class_exists( \SpacePress\Loader\Store::class, false ) ) {
+					$live     = Site::live();
+					$manifest = null === $live ? null : Site::manifest( $live );
+					$loader   = null === $manifest ? null : $root . '/runtime/' . $manifest['runtime'] . '/spacepress-loader.php';
+					if ( null === $loader || ! is_file( $loader ) ) {
+						return array();
+					}
+					require_once $loader;
+				}
+				$gc_method          = new \ReflectionMethod( \SpacePress\Loader\Store::class, 'gc' );
+				$supports_prelocked = $gc_method->getNumberOfParameters() >= 4;
+				$collect            = static function () use ( $root, $retain, $supports_prelocked ): array {
+					$keep = Site::retainedBuilds( $retain );
+					if ( array() === $keep ) {
+						return array();
+					}
+					$removed = $supports_prelocked
+						? \SpacePress\Loader\Store::gc( $root, $keep, false, true )
+						: \SpacePress\Loader\Store::gc( $root, $keep );
+					// On multisite, Site::assets() is shared across sites in the network; only prune on single-site.
+					if ( ! is_multisite() ) {
+						$kept_trees = array(
+							'runtime' => array(),
+							'app'     => array(),
+						);
+						foreach ( $keep as $build_id ) {
+							$manifest = Site::manifest( $build_id );
+							if ( null !== $manifest ) {
+								$kept_trees['runtime'][ $manifest['runtime'] ] = true;
+								$kept_trees['app'][ $manifest['app'] ]         = true;
+							}
+						}
+						$assets = Site::assets();
+						foreach ( array( 'runtime', 'app' ) as $kind ) {
+							$dir = "$assets/$kind";
+							if ( ! is_dir( $dir ) ) {
+								continue;
+							}
+							foreach ( @scandir( $dir ) ?: array() as $entry ) { // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
+								if ( Site::validId( $entry ) && ! isset( $kept_trees[ $kind ][ $entry ] ) ) {
+									$target = "$dir/$entry";
+									Trees::remove( $target );
+									$removed[] = $target;
+								}
+							}
+						}
+					}
+
+					return $removed;
+				};
+
+				return $supports_prelocked
+					? \SpacePress\Loader\Store::locked( $root, $collect )
+					: $collect();
+			},
+			'deploy',
+			30,
+			180,
+			false
+		);
 	}
 
 	/** Make an earlier build live again. It must have been initialized here; nothing is installed. */

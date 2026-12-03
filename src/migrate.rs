@@ -751,13 +751,10 @@ fn sql_type_token(c: &Json) -> String {
     rest.to_string()
 }
 
-fn can_add_column_inplace(col_sql: &str) -> bool {
-    !col_sql.contains(" DEFAULT (") && !col_sql.contains("AUTO_INCREMENT")
-}
-
 /// True when MySQL 8 InnoDB supports `ALTER TABLE ... MODIFY COLUMN ..., ALGORITHM=INPLACE, LOCK=NONE`
 /// without requiring strict SQL mode or table copy (e.g., relaxing NOT NULL on retirement, changing a
-/// literal default, or widening VARCHAR within the 1-byte length boundary <= 255).
+/// literal default, or widening VARCHAR without crossing the 255-byte length-prefix boundary, which is
+/// 63 characters in `utf8mb4`).
 fn can_modify_column_inplace(prev: &Json, next: &Json) -> bool {
     if prev["primaryKey"] == true
         || next["primaryKey"] == true
@@ -786,7 +783,9 @@ fn can_modify_column_inplace(prev: &Json, next: &Json) -> bool {
             .and_then(|s| s.strip_suffix(')'))
             .and_then(|s| s.parse::<u32>().ok()),
     ) {
-        return a <= b && b <= 255;
+        // In utf8mb4 (4 bytes/char), 0..=63 chars use a 1-byte length prefix (<= 255 bytes)
+        // and >= 64 chars use a 2-byte length prefix (>= 256 bytes). Crossing 63 -> 64 requires COPY.
+        return a <= b && ((a <= 63 && b <= 63) || a >= 64);
     }
     false
 }
@@ -1513,8 +1512,9 @@ pub fn plan_forward_only(
                         .code(Code::Schema));
                     }
                     ops.push(json!({ "op": "addColumn", "table": t, "column": k, "def": c }));
-                    let suffix = if can_add_column_inplace(&sql) { ONLINE_DDL } else { "" };
-                    statements.push(format!("ALTER TABLE {tbl_sql} ADD COLUMN {sql}{suffix};"));
+                    // Leave ADD COLUMN unsuffixed so MySQL 8.0.12+ uses ALGORITHM=INSTANT (metadata-only)
+                    // instead of forcing a full-table INPLACE rebuild.
+                    statements.push(format!("ALTER TABLE {tbl_sql} ADD COLUMN {sql};"));
                 }
                 Some(prev_col) => {
                     let psql = column_sql(k, prev_col);
@@ -1869,17 +1869,12 @@ mod tests {
         // Rebuild with no changes produces nothing.
         assert!(apply_step(&mut history, &v1).unwrap().is_none());
 
-        // Adding a nullable column succeeds.
+        // Adding a nullable column succeeds and stays unsuffixed so MySQL 8 can use ALGORITHM=INSTANT.
         let mut v2 = v1.clone();
         v2["tables"]["items"]["columns"]["note"] = col("text");
         let (m2, _) = apply_step(&mut history, &v2).unwrap().unwrap();
         assert!(m2.id > m1.id, "{} > {}", m2.id, m1.id);
-        assert!(
-            m2.sql
-                .contains("ADD COLUMN `note` LONGTEXT, ALGORITHM=INPLACE, LOCK=NONE;"),
-            "{}",
-            m2.sql
-        );
+        assert!(m2.sql.contains("ADD COLUMN `note` LONGTEXT;"), "{}", m2.sql);
 
         // Tightening to NOT NULL without a default is refused at build time.
         let mut v3_bad = v2.clone();
@@ -2216,8 +2211,8 @@ mod tests {
         }));
         apply_step(&mut history, &v1).unwrap().unwrap();
 
-        // 1. Add column (nullable), widen VARCHAR(64) -> VARCHAR(128), retire column (relax NOT NULL),
-        //    drop index, add index: all support ALGORITHM=INPLACE, LOCK=NONE.
+        // 1. Add column stays unsuffixed (preserving MySQL 8 ALGORITHM=INSTANT); widen VARCHAR(64) -> VARCHAR(128)
+        //    (both >= 256 bytes in utf8mb4), retire column (relax NOT NULL), drop index, add index all emit online DDL.
         let mut v2 = v1.clone();
         v2["tables"]["items"]["columns"]["tag"] = json!({ "type": "text", "notNull": false, "primaryKey": false, "autoIncrement": false, "unique": false, "max": 50, "default": null, "references": null });
         v2["tables"]["items"]["columns"]["slug"]["max"] = json!(128);
@@ -2232,12 +2227,7 @@ mod tests {
             "{}",
             m2.sql
         );
-        assert!(
-            m2.sql
-                .contains("ADD COLUMN `tag` VARCHAR(50), ALGORITHM=INPLACE, LOCK=NONE;"),
-            "{}",
-            m2.sql
-        );
+        assert!(m2.sql.contains("ADD COLUMN `tag` VARCHAR(50);"), "{}", m2.sql);
         assert!(
             m2.sql
                 .contains("MODIFY COLUMN `slug` VARCHAR(128) NOT NULL, ALGORITHM=INPLACE, LOCK=NONE;"),
@@ -2257,18 +2247,24 @@ mod tests {
             m2.sql
         );
 
-        // 2. Type change VARCHAR -> LONGTEXT and tightening NULL -> NOT NULL must NOT emit ALGORITHM=INPLACE.
+        // 2. Crossing the utf8mb4 255-byte VARCHAR boundary (50 -> 100), type change VARCHAR -> LONGTEXT,
+        //    and tightening NULL -> NOT NULL must NOT emit ALGORITHM=INPLACE.
         v1 = v2.clone();
         v1["tables"]["items"]["columns"]["slug"]["max"] = json!(null);
-        v1["tables"]["items"]["columns"]["tag"]["notNull"] = json!(true);
-        v1["tables"]["items"]["columns"]["tag"]["default"] = json!("general");
+        v1["tables"]["items"]["columns"]["tag"]["max"] = json!(100);
         let (m3, _) = apply_step(&mut history, &v1).unwrap().unwrap();
         assert!(m3.sql.contains("MODIFY COLUMN `slug` LONGTEXT NOT NULL;"), "{}", m3.sql);
+        assert!(m3.sql.contains("MODIFY COLUMN `tag` VARCHAR(100);"), "{}", m3.sql);
+
+        let mut v4 = v1.clone();
+        v4["tables"]["items"]["columns"]["tag"]["notNull"] = json!(true);
+        v4["tables"]["items"]["columns"]["tag"]["default"] = json!("general");
+        let (m4, _) = apply_step(&mut history, &v4).unwrap().unwrap();
         assert!(
-            m3.sql
-                .contains("MODIFY COLUMN `tag` VARCHAR(50) DEFAULT 'general' NOT NULL;"),
+            m4.sql
+                .contains("MODIFY COLUMN `tag` VARCHAR(100) DEFAULT 'general' NOT NULL;"),
             "{}",
-            m3.sql
+            m4.sql
         );
     }
 }

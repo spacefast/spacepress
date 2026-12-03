@@ -181,16 +181,21 @@ final class Markdown {
 		$markdown = implode( "\n\n", $pieces ) . "\n";
 		$reparsed = self::key( self::toBlocks( $markdown ) );
 		if ( ! self::is_lossless( $reparsed, $blocks ) ) {
-			// Guaranteed lossless fixed-point fallback: preserve each block verbatim separated by blank lines.
-			$verbatim = array();
+			// Fall back to verbatim serialization only if it passes the same losslessness check.
+			$verbatim_pieces = array();
 			foreach ( $parsed as $block ) {
 				if ( null === ( $block['blockName'] ?? null ) && trim( (string) ( $block['innerHTML'] ?? '' ) ) === '' ) {
 					continue;
 				}
-				$verbatim[] = trim( serialize_block( $block ) );
+				$verbatim_pieces[] = trim( serialize_block( $block ) );
 			}
-
-			return implode( "\n\n", $verbatim ) . "\n";
+			$verbatim = implode( "\n\n", $verbatim_pieces ) . "\n";
+			$checked  = self::key( self::toBlocks( $verbatim ) );
+			if ( self::is_lossless( $checked, $blocks ) ) {
+				return $verbatim;
+			}
+			$lost = self::first_loss( $checked, self::key( $blocks ) ) ?? 'content';
+			throw new HttpError( 422, 'not_representable', "$lost can't be written as Markdown; use *.html" );
 		}
 
 		return $markdown;
@@ -323,7 +328,7 @@ final class Markdown {
 						$before_close = substr( $after_open, 2, (int) $cm[1][1] - 2 );
 						if ( str_ends_with( $before_close, "\n\n" ) ) {
 							$md_body = trim( substr( $before_close, 0, -2 ), "\n" );
-							if ( '' !== $md_body ) {
+							if ( '' !== trim( $md_body ) ) {
 								$parsed_sub = self::parse_inner_markdown( str_replace( $marker, '<!--', $md_body ) );
 								if ( array() !== $parsed_sub ) {
 									$new_content[] = str_replace( $marker, '<!--', $om[1] );
@@ -349,8 +354,8 @@ final class Markdown {
 				if ( preg_match( $open_re, $chunk, $om ) === 1 ) {
 					$tail = substr( $chunk, strlen( $om[1] ) );
 					if ( str_starts_with( $tail, "\n\n" ) ) {
-						$md_body = trim( $tail );
-						if ( '' !== $md_body ) {
+						$md_body = trim( $tail, "\n" );
+						if ( '' !== trim( $md_body ) ) {
 							$parsed_sub = self::parse_inner_markdown( str_replace( $marker, '<!--', $md_body ) );
 							if ( array() !== $parsed_sub ) {
 								$new_content[] = str_replace( $marker, '<!--', $om[1] );
@@ -375,8 +380,8 @@ final class Markdown {
 				if ( preg_match( $close_re, $chunk, $cm, PREG_OFFSET_CAPTURE ) === 1 ) {
 					$head = substr( $chunk, 0, (int) $cm[1][1] );
 					if ( str_ends_with( $head, "\n\n" ) ) {
-						$md_body = trim( $head );
-						if ( '' !== $md_body ) {
+						$md_body = trim( $head, "\n" );
+						if ( '' !== trim( $md_body ) ) {
 							$parsed_sub = self::parse_inner_markdown( str_replace( $marker, '<!--', $md_body ) );
 							if ( array() !== $parsed_sub ) {
 								$new_content[] = "\n\n";
@@ -398,8 +403,8 @@ final class Markdown {
 				continue;
 			}
 			// Middle chunk between two nested native blocks.
-			$md_body = trim( $chunk );
-			if ( '' !== $md_body ) {
+			$md_body = trim( $chunk, "\n" );
+			if ( '' !== trim( $md_body ) ) {
 				$parsed_sub = self::parse_inner_markdown( str_replace( $marker, '<!--', $md_body ) );
 				if ( array() !== $parsed_sub ) {
 					$new_content[] = "\n\n";

@@ -24,6 +24,7 @@ test('includeSourcePath keeps compiler/runtime inputs and drops site, docs, and 
     'scripts/dev/studio-download.mjs',
     'packages/frontend/src/index.mjs',
     'packages/frontend/package-lock.json',
+    'packages/ui/src/index.mjs',
     'crates/oxc-browserslist/Cargo.toml',
     'runtime/SpacePress/Wp/Plugin.php',
     'runtime/admin/.manifest.json',

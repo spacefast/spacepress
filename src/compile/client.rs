@@ -159,11 +159,11 @@ impl Compiler<'_, '_> {
             } else {
                 "callbacks"
             };
-            for (name, _) in &ctx.analysis.watch {
+            for effect in &ctx.analysis.watch {
                 extra.push(format!(
                     "{} => {}",
-                    php_str(&format!("data-wp-watch---{name}")),
-                    php_str(&format!("{watch}.{name}"))
+                    php_str(&format!("data-wp-watch---{}", effect.name)),
+                    php_str(&format!("{watch}.{}", effect.name))
                 ));
             }
             if !ctx.analysis.deferred() {
@@ -173,6 +173,9 @@ impl Compiler<'_, '_> {
                         php_str(&format!("data-wp-init---{name}")),
                         php_str(&format!("callbacks.{name}"))
                     ));
+                }
+                if ctx.analysis.has_dep_effects() {
+                    extra.push("'data-wp-init---sp-cleanup' => 'callbacks.__spCleanup'".into());
                 }
                 for (field, ..) in &ctx.analysis.live {
                     extra.push(format!(
@@ -607,7 +610,7 @@ impl Compiler<'_, '_> {
                     };
                     let template = self.client_template(branch, None)?;
                     out.push(format!(
-                        "\\SpacePress\\Html::children(({php_test}) ? \\SpacePress\\Islands::eachChild({}, {}) : null, \\SpacePress\\Islands::template({}, {}, {template}, 'context.firstShown'))",
+                        "\\SpacePress\\Html::children(({php_test}) ? \\SpacePress\\Islands::eachChild({}, {}) : null, \\SpacePress\\Islands::template({}, {}, {template}, 'context.spShown'))",
                         rendered,
                         php_str(&format!("{}::{}", self.client.as_ref().expect("client").analysis.namespace, path)),
                         php_str("data-wp-each--sp-shown"),

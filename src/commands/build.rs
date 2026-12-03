@@ -704,10 +704,12 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
     let _frontend = if args.command == "build" {
         match crate::frontend::prepare_styles(&project) {
             Ok(guard) => guard,
-            Err(d) => {
-                report(std::slice::from_ref(&d));
-                eprint!("{}", diag::render(&d, &project));
-                return ExitCode::FAILURE;
+            Err(diagnostics) => {
+                report(&diagnostics);
+                for d in &diagnostics {
+                    eprint!("{}", diag::render_with_code(d, &project));
+                }
+                return ExitCode::from(1);
             }
         }
     } else {

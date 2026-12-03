@@ -1945,7 +1945,7 @@ $out = [];
 foreach (json_decode(file_get_contents('php://stdin'), true) as [$name, $input, $env]) {
   \SpacePress\Env::isolate($env);
   $fn = '\\SpacePressApp\\' . $schema['actions'][$name]['handler'];
-  try { $out[] = ['data' => $fn(\SpacePress\Seam::toJs($input, ['type' => 'json']), \SpacePress\Seam::ctx(['user' => null]))]; }
+  try { $out[] = ['data' => $fn(\SpacePress\Seam::ctx(['user' => null]), \SpacePress\Seam::toJs($input, ['type' => 'json']))]; }
   catch (\SpacePress\HttpError $e) { $out[] = ['error' => $e->errorCode]; }
 }
 echo \SpacePress\Js::jsonStringify($out);
@@ -2135,7 +2135,7 @@ fn ctx_email_send_maps_to_mail_send_and_queries_still_refuse() {
             && e["reason"]
                 .as_str()
                 .unwrap()
-                .starts_with("ctx.email.send becomes mail.send")
+                .starts_with("ctx.email.send becomes ctx.mail.send")
     }));
     build(&out);
     let root = temp.path().join("query");

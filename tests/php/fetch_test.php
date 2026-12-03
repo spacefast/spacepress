@@ -286,7 +286,7 @@ foreach ( array(
 $server = stream_socket_server( 'tcp://127.0.0.1:0', $errno, $errstr );
 $port   = (int) substr( strrchr( stream_socket_get_name( $server, false ), ':' ), 1 );
 stream_set_blocking( $server, false );
-$attempt              = static function ( ?callable $setopt, string $host = 'localhost' ) use ( $port ): array {
+$attempt              = static function ( ?callable $setopt, string $host = 'localhost', ?bool $has_prereq = null ) use ( $port ): array {
 	$curl = curl_init( "https://$host:$port/secret?token=1" );
 	curl_setopt_array(
 		$curl,
@@ -309,7 +309,8 @@ $attempt              = static function ( ?callable $setopt, string $host = 'loc
 		static function ( $handle, int $option, mixed $value ) use ( $setopt, &$options ): bool {
 			$options[ $option ] = $value;
 			return $setopt( $handle, $option, $value );
-		}
+		},
+		$has_prereq
 	);
 	curl_exec( $curl );
 	return array( $pinned, (int) curl_getinfo( $curl, CURLINFO_REQUEST_SIZE ), $options );
@@ -329,6 +330,35 @@ eq(
 	array( $pinned, $options[ CURLOPT_RESOLVE ], $options[ CURLOPT_PROTOCOLS ], $accepted() ),
 	array( true, array( "spacepress-pin.invalid:$port:127.0.0.1" ), CURLPROTO_HTTPS, 1 )
 );
+if ( defined( 'CURLOPT_PREREQFUNCTION' ) ) {
+	eq(
+		'on PHP 8.4+, Fetch::pin uses CURLOPT_PREREQFUNCTION and preserves connection reuse',
+		array(
+			isset( $options[ CURLOPT_PREREQFUNCTION ] ),
+			isset( $options[ CURLOPT_FRESH_CONNECT ] ),
+			isset( $options[ CURLOPT_FORBID_REUSE ] ),
+		),
+		array( true, false, false )
+	);
+}
+[$pinned_legacy, , $legacy_options] = $attempt( null, 'spacepress-pin-legacy.invalid', false );
+eq(
+	'without CURLOPT_PREREQFUNCTION (PHP < 8.4), Fetch::pin disables connection pooling while keeping HTTPS working',
+	array(
+		$pinned_legacy,
+		$legacy_options[ CURLOPT_FRESH_CONNECT ] ?? null,
+		$legacy_options[ CURLOPT_FORBID_REUSE ] ?? null,
+		defined( 'CURLOPT_PREREQFUNCTION' ) ? isset( $legacy_options[ CURLOPT_PREREQFUNCTION ] ) : false,
+		$accepted(),
+	),
+	array( true, true, true, false, 1 )
+);
+$failing_fresh               = static fn ( \CurlHandle $c, int $option, mixed $value ): bool => $option === CURLOPT_FRESH_CONNECT ? false : curl_setopt( $c, $option, $value );
+[$pinned_fresh, $sent_fresh] = $attempt( $failing_fresh, 'localhost', false );
+eq( 'when CURLOPT_FRESH_CONNECT fails on PHP < 8.4, pin fails closed with zero bytes sent', array( $pinned_fresh, $accepted(), $sent_fresh ), array( false, 0, 0 ) );
+$failing_reuse               = static fn ( \CurlHandle $c, int $option, mixed $value ): bool => $option === CURLOPT_FORBID_REUSE ? false : curl_setopt( $c, $option, $value );
+[$pinned_reuse, $sent_reuse] = $attempt( $failing_reuse, 'localhost', false );
+eq( 'when CURLOPT_FORBID_REUSE fails on PHP < 8.4, pin fails closed with zero bytes sent', array( $pinned_reuse, $accepted(), $sent_reuse ), array( false, 0, 0 ) );
 $failing         = static fn ( \CurlHandle $c, int $option, mixed $value ): bool => $option === CURLOPT_RESOLVE ? false : curl_setopt( $c, $option, $value );
 [$pinned, $sent] = $attempt( $failing );
 eq( 'when the pin can\'t be set, the handle never reaches the target and sends no request', array( $pinned, $accepted(), $sent ), array( false, 0, 0 ) );
@@ -436,6 +466,11 @@ while (true) {
 					$part2 = "\x00\x80\x81";
 					$c['queue'][] = [$now, $hdr . dechex(strlen($part1)) . "\r\n" . $part1 . "\r\n"];
 					$c['queue'][] = [$now + 0.04, dechex(strlen($part2)) . "\r\n" . $part2 . "\r\n0\r\n\r\n"];
+				} elseif ($route === '/gzip') {
+					$plain = 'decoded-gzip-payload-for-route-forwarding';
+					$gz = gzencode($plain);
+					$resp = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Encoding: gzip\r\nContent-Length: " . strlen($gz) . "\r\nX-Upstream: kept\r\nConnection: close\r\n\r\n" . $gz;
+					$c['queue'][] = [$now, $resp];
 				} elseif ($route === '/no-content') {
 					$resp = "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n";
 					$c['queue'][] = [$now, $resp];
@@ -967,6 +1002,79 @@ try {
 	);
 	eq( 'App::serveRoute returns 200 for a route returning an in-flight streaming FetchResponse', $proxy_status, 200 );
 	eq( 'App::serveRoute preserves raw binary bytes and UTF-8 BOM without UTF-8 decoding', bin2hex( $proxy_b ), bin2hex( "\xEF\xBB\xBF\xFF\xFE\x00\x80\x81" ) );
+
+	// 8b. Routed gzip responses strip content-encoding and content-length while keeping JS response.headers intact.
+	$gzip_direct = JsJobs::run(
+		static fn () => JsJobs::async(
+			static function () use ( $test_origin ): array {
+				$res = JsJobs::await( Fetch::call( $test_origin . '/gzip' ) );
+				return array(
+					'encoding' => $res->headers->get( 'content-encoding' ),
+					'length'   => $res->headers->get( 'content-length' ),
+					'upstream' => $res->headers->get( 'x-upstream' ),
+					'body'     => JsJobs::await( $res->text() ),
+				);
+			}
+		),
+		array()
+	);
+	eq(
+		'direct fetch() decodes gzip body while exposing wire headers on response.headers',
+		array(
+			$gzip_direct['encoding'],
+			ctype_digit( (string) $gzip_direct['length'] ),
+			$gzip_direct['upstream'],
+			$gzip_direct['body'],
+		),
+		array( 'gzip', true, 'kept', 'decoded-gzip-payload-for-route-forwarding' )
+	);
+	[$gz_status, $gz_headers, $gz_body] = $route_app->serveRoute(
+		array(
+			'name'   => 'gzip_proxy',
+			'params' => array(),
+			'route'  => array(
+				'handler' => 'route__stream_binary_proxy',
+				'access'  => array( 'role' => 'anyone' ),
+			),
+		),
+		'GET',
+		'/gzip-proxy',
+		'',
+		'',
+		array( 'X-Target' => $test_origin . '/gzip' ),
+		null,
+		'https://site.example/gzip-proxy'
+	);
+	$gz_headers_lower                   = array_change_key_case( $gz_headers, CASE_LOWER );
+	eq(
+		'App::serveRoute strips content-encoding and content-length when forwarding a fetched gzip response',
+		array(
+			$gz_status,
+			$gz_body,
+			array_key_exists( 'content-encoding', $gz_headers_lower ),
+			array_key_exists( 'content-length', $gz_headers_lower ),
+			$gz_headers_lower['content-type'] ?? null,
+			$gz_headers_lower['x-upstream'] ?? null,
+		),
+		array( 200, 'decoded-gzip-payload-for-route-forwarding', false, false, 'text/plain', 'kept' )
+	);
+	$authored_route = FetchResponse::from(
+		'hello',
+		array(
+			'headers' => array(
+				'content-length' => '5',
+				'x-custom'       => '1',
+			),
+		)
+	)->to_route_array();
+	eq(
+		'authored FetchResponse::from keeps explicit headers in to_route_array()',
+		$authored_route['headers'],
+		array(
+			'content-length' => '5',
+			'x-custom'       => '1',
+		)
+	);
 
 	// 9. Nested Html::component keeps the fetch scheduler alive until placed children finish reading streamed bodies.
 	$child_component  = static fn ( JsObject $props ): JsPromise => JsJobs::async(

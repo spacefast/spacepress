@@ -648,7 +648,8 @@ final class Fetch {
 				$transfer->url,
 				$transfer->hop > 0,
 				FetchHeaders::received( $transfer->headers ),
-				$stream
+				$stream,
+				true
 			)
 		);
 	}
@@ -833,17 +834,26 @@ final class Fetch {
 	 * Pins `$curl` to the checked address before it connects. When an option can't be set, the
 	 * handle is pointed at an address nothing listens on and limited to connecting, so no request
 	 * byte leaves. Where cURL offers a pre-request hook (PHP 8.4+), the connected address is
-	 * checked again there, and a mismatch aborts before the request is sent.
+	 * checked again there, and a mismatch aborts before the request is sent. On older PHP without
+	 * `CURLOPT_PREREQFUNCTION`, connection reuse is disabled so a pooled socket from an earlier
+	 * call with a different host/IP policy is never reused without verifying its peer IP.
 	 *
-	 * @param null|callable(\CurlHandle, int, mixed): bool $setopt `curl_setopt` unless a test replaces it
+	 * @param null|callable(\CurlHandle, int, mixed): bool $setopt     `curl_setopt` unless a test replaces it.
+	 * @param null|bool                                    $has_prereq Override `defined( 'CURLOPT_PREREQFUNCTION' )` in tests.
 	 */
-	public static function pin( \CurlHandle $curl, string $host, int $port, string $address, ?callable $setopt = null ): bool {
-		$setopt ??= curl_setopt( ... );
-		$ip       = str_contains( $address, ':' ) ? '[' . $address . ']' : $address;
-		$pinned   = $setopt( $curl, CURLOPT_RESOLVE, array( "$host:$port:$ip" ) )
+	public static function pin( \CurlHandle $curl, string $host, int $port, string $address, ?callable $setopt = null, ?bool $has_prereq = null ): bool {
+		$setopt     ??= curl_setopt( ... );
+		$has_prereq ??= defined( 'CURLOPT_PREREQFUNCTION' );
+		$ip           = str_contains( $address, ':' ) ? '[' . $address . ']' : $address;
+		$pinned       = $setopt( $curl, CURLOPT_RESOLVE, array( "$host:$port:$ip" ) )
 			&& $setopt( $curl, CURLOPT_PROTOCOLS, CURLPROTO_HTTPS );
-		if ( $pinned && defined( 'CURLOPT_PREREQFUNCTION' ) ) {
-			$pinned = $setopt( $curl, CURLOPT_PREREQFUNCTION, static fn ( $h, string $connected ): int => self::same_address( $connected, $address ) ? CURL_PREREQFUNC_OK : CURL_PREREQFUNC_ABORT );
+		if ( $pinned ) {
+			if ( $has_prereq && defined( 'CURLOPT_PREREQFUNCTION' ) ) {
+				$pinned = $setopt( $curl, CURLOPT_PREREQFUNCTION, static fn ( $h, string $connected ): int => self::same_address( $connected, $address ) ? CURL_PREREQFUNC_OK : CURL_PREREQFUNC_ABORT );
+			} else {
+				$pinned = $setopt( $curl, CURLOPT_FRESH_CONNECT, true )
+					&& $setopt( $curl, CURLOPT_FORBID_REUSE, true );
+			}
 		}
 		if ( ! $pinned ) {
 			curl_setopt( $curl, CURLOPT_URL, 'https://0.0.0.0:0/' );

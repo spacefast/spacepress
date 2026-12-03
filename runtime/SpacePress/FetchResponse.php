@@ -11,6 +11,7 @@ namespace SpacePress;
 final class FetchResponse implements \JsonSerializable, \Stringable {
 
 	public readonly bool $ok;
+	private readonly bool $decoded_transport;
 	private bool $used = false;
 	private ?string $raw_body;
 	private ?JsReadableStream $stream;
@@ -22,10 +23,12 @@ final class FetchResponse implements \JsonSerializable, \Stringable {
 		public readonly bool $redirected,
 		public readonly FetchHeaders $headers,
 		string|JsReadableStream|null $body = null,
+		?bool $decoded_transport = null,
 	) {
-		$this->ok       = $status >= 200 && $status <= 299;
-		$this->raw_body = is_string( $body ) ? $body : null;
-		$this->stream   = $body instanceof JsReadableStream ? $body : null;
+		$this->ok                = $status >= 200 && $status <= 299;
+		$this->raw_body          = is_string( $body ) ? $body : null;
+		$this->stream            = $body instanceof JsReadableStream ? $body : null;
+		$this->decoded_transport = $decoded_transport ?? ( '' !== $url );
 	}
 
 	public function body(): ?JsReadableStream {
@@ -183,9 +186,16 @@ final class FetchResponse implements \JsonSerializable, \Stringable {
 			? $this->raw_body
 			: (string) JsJobs::await( $this->read_bytes() );
 
+		$headers = $this->headers->sorted();
+		if ( $this->decoded_transport ) {
+			// cURL decodes compressed responses (CURLOPT_ENCODING => ''), so wire content-encoding
+			// and content-length headers no longer describe the decoded body forwarded to clients.
+			unset( $headers['content-encoding'], $headers['content-length'] );
+		}
+
 		return array(
 			'status'  => $this->status,
-			'headers' => $this->headers->sorted(),
+			'headers' => $headers,
 			'body'    => $body,
 		);
 	}

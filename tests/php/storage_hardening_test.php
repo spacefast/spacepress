@@ -709,6 +709,22 @@ eq(
 	)
 );
 
+// A write or locking read inside onTransactionHandle() still gets the cross-dataset check.
+$multi_hyper->log->exchangeArray( array() );
+$pinned_err = null;
+try {
+	$multi_conn->transaction(
+		static function () use ( $multi_conn ): void {
+			$multi_conn->run( 'UPDATE wp_site_posts SET post_title = ?', array( 'site-ok' ) );
+			$multi_conn->onTransactionHandle( static fn () => $multi_conn->run( 'UPDATE wp_global_opts SET option_value = ?', array( 'bad' ) ) );
+		}
+	);
+} catch ( DbError $e ) {
+	$pinned_err = $e->getMessage();
+}
+check( 'onTransactionHandle() still refuses a cross-dataset write', is_string( $pinned_err ) && str_contains( $pinned_err, 'cross-dataset' ), $pinned_err );
+check( 'the refused pinned write never reached a writer', ! in_array( 'site:stmt:UPDATE wp_global_opts SET option_value = ?', $multi_hyper->log->getArrayCopy(), true ) && ! in_array( 'global:stmt:UPDATE wp_global_opts SET option_value = ?', $multi_hyper->log->getArrayCopy(), true ), $multi_hyper->log->getArrayCopy() );
+
 $multi_hyper->log->exchangeArray( array() );
 $cross_err = null;
 try {

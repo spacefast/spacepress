@@ -234,7 +234,8 @@ final class Connection {
 		}
 		$values = array_map( static fn ( $v ) => $v instanceof Bytes ? $v->value : $v, $values );
 		if ( $this->depth > 0 && ! $this->deferred && $this->handle instanceof \mysqli ) {
-			if ( $this->pinnedRead ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			if ( $this->pinnedRead && self::plain_read( $sql ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+				// Only plain reads: a write or locking read keeps the dataset check below.
 				$mysqli = $this->handle;
 			} elseif ( $this->is_hyperdb() ) {
 				$writer = $this->resolve_mysqli( $sql, true );

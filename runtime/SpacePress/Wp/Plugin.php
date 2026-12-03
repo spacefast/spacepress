@@ -43,8 +43,12 @@ final class Plugin {
 	private array $drops = array();
 	/** @var array<string, list<int>> Pending post IDs captured before `delete_post_meta_by_key()` deletes rows. */
 	private array $pending_bulk_meta_deletes = array();
+	/** @var array<int, array{post_id: int, original_key: string, target_key: string}> Pending key renames captured before `update_metadata_by_mid()` runs. */
+	private array $pending_mid_renames = array();
 	/** Re-entrancy guard while wrapping direct `add_post_meta`/`update_post_meta` in a transaction. */
 	private bool $wrapping_shadow_meta = false;
+	/** Re-entrancy guard while wrapping direct `update_metadata_by_mid('post', ...)` in a transaction. */
+	private ?int $wrapping_shadow_meta_mid = null;
 
 	/** A standalone deploy can replace schema.php mid-request. A managed build's files are immutable. */
 	private ?string $loadedHash       = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
@@ -312,6 +316,9 @@ final class Plugin {
 		// Direct postmeta & post deletion write-through for `{prefix}sp__meta_<kind>` shadow index tables.
 		add_filter( 'add_post_metadata', array( $this, 'wrap_direct_add_meta' ), PHP_INT_MAX, 5 );
 		add_filter( 'update_post_metadata', array( $this, 'wrap_direct_update_meta' ), PHP_INT_MAX, 5 );
+		add_filter( 'update_post_metadata_by_mid', array( $this, 'wrap_direct_update_meta_by_mid' ), PHP_INT_MAX, 4 );
+		add_filter( 'delete_post_metadata', array( $this, 'refuse_unavailable_delete_meta' ), PHP_INT_MAX, 5 );
+		add_filter( 'delete_post_metadata_by_mid', array( $this, 'refuse_unavailable_delete_meta_by_mid' ), PHP_INT_MAX, 2 );
 		add_action( 'delete_post_meta', array( $this, 'capture_bulk_shadow_meta_delete' ), 10, 4 );
 		add_action( 'added_post_meta', array( $this, 'sync_shadow_meta' ), 10, 4 );
 		add_action( 'updated_post_meta', array( $this, 'sync_shadow_meta' ), 10, 4 );
@@ -1329,19 +1336,26 @@ final class Plugin {
 
 	/**
 	 * Wrap direct `add_post_meta()` calls outside an open transaction when writing a shadowed column
-	 * so a shadow SQL `UNIQUE` violation rolls back both `wp_postmeta` and its cache atomically.
+	 * so a shadow SQL `UNIQUE` violation rolls back both `wp_postmeta` and its cache atomically, and
+	 * refuse writes to shadowed columns while storage is unavailable.
 	 */
 	public function wrap_direct_add_meta( mixed $check, mixed $object_id, mixed $meta_key, mixed $meta_value, mixed $unique ): mixed {
 		if ( null !== $check || $this->wrapping_shadow_meta || ! is_string( $meta_key ) ) {
 			return $check;
 		}
 		$conn = $this->connection();
-		if ( $conn->busy() || $conn->inTransaction() || null !== $this->unavailable() ) {
+		if ( $conn->busy() ) {
 			return $check;
 		}
 		$post_id    = (int) $object_id;
 		$collection = $this->collection_of( $post_id );
 		if ( null === $collection || ! $this->post_meta_shadow()->owns_meta_key( $collection, $meta_key ) ) {
+			return $check;
+		}
+		if ( null !== $this->unavailable() ) {
+			return false;
+		}
+		if ( $conn->inTransaction() ) {
 			return $check;
 		}
 		$conn->watchPostWrites();
@@ -1361,19 +1375,26 @@ final class Plugin {
 
 	/**
 	 * Wrap direct `update_post_meta()` calls outside an open transaction when writing a shadowed column
-	 * so a shadow SQL `UNIQUE` violation rolls back both `wp_postmeta` and its cache atomically.
+	 * so a shadow SQL `UNIQUE` violation rolls back both `wp_postmeta` and its cache atomically, and
+	 * refuse writes to shadowed columns while storage is unavailable.
 	 */
 	public function wrap_direct_update_meta( mixed $check, mixed $object_id, mixed $meta_key, mixed $meta_value, mixed $prev_value ): mixed {
 		if ( null !== $check || $this->wrapping_shadow_meta || ! is_string( $meta_key ) ) {
 			return $check;
 		}
 		$conn = $this->connection();
-		if ( $conn->busy() || $conn->inTransaction() || null !== $this->unavailable() ) {
+		if ( $conn->busy() ) {
 			return $check;
 		}
 		$post_id    = (int) $object_id;
 		$collection = $this->collection_of( $post_id );
 		if ( null === $collection || ! $this->post_meta_shadow()->owns_meta_key( $collection, $meta_key ) ) {
+			return $check;
+		}
+		if ( null !== $this->unavailable() ) {
+			return false;
+		}
+		if ( $conn->inTransaction() ) {
 			return $check;
 		}
 		$conn->watchPostWrites();
@@ -1389,6 +1410,117 @@ final class Plugin {
 		} finally {
 			$this->wrapping_shadow_meta = false;
 		}
+	}
+
+	/**
+	 * Wrap direct `update_metadata_by_mid('post', ...)` calls so postmeta updates and shadow
+	 * synchronization share one transaction boundary, key renames resync both original and target
+	 * keys, and shadowed mutations are refused while storage is unavailable.
+	 */
+	public function wrap_direct_update_meta_by_mid( mixed $check, mixed $meta_id, mixed $meta_value, mixed $meta_key ): mixed {
+		$mid = is_numeric( $meta_id ) ? (int) $meta_id : 0;
+		if ( null !== $check || $mid <= 0 || $this->wrapping_shadow_meta_mid === $mid ) {
+			return $check;
+		}
+		$conn = $this->connection();
+		if ( $conn->busy() ) {
+			return $check;
+		}
+		$meta = get_metadata_by_mid( 'post', $mid );
+		if ( ! is_object( $meta ) ) {
+			return $check;
+		}
+		$post_id      = (int) ( $meta->post_id ?? 0 );
+		$original_key = is_string( $meta->meta_key ?? null ) ? $meta->meta_key : '';
+		$target_key   = false === $meta_key ? $original_key : ( is_string( $meta_key ) ? $meta_key : null );
+		if ( $post_id <= 0 || '' === $original_key || null === $target_key ) {
+			return $check;
+		}
+		$collection = $this->collection_of( $post_id );
+		if ( null === $collection ) {
+			return $check;
+		}
+		$shadow         = $this->post_meta_shadow();
+		$original_owned = $shadow->owns_meta_key( $collection, $original_key );
+		$target_owned   = $target_key === $original_key ? $original_owned : $shadow->owns_meta_key( $collection, $target_key );
+		if ( ! $original_owned && ! $target_owned ) {
+			return $check;
+		}
+		if ( null !== $this->unavailable() ) {
+			return false;
+		}
+		if ( $original_owned && $target_key !== $original_key ) {
+			$this->pending_mid_renames[ $mid ] = array(
+				'post_id'      => $post_id,
+				'original_key' => $original_key,
+				'target_key'   => $target_key,
+			);
+		} else {
+			unset( $this->pending_mid_renames[ $mid ] );
+		}
+		if ( $conn->inTransaction() ) {
+			return $check;
+		}
+		$conn->watchPostWrites();
+		$prev_mid                       = $this->wrapping_shadow_meta_mid;
+		$this->wrapping_shadow_meta_mid = $mid;
+		try {
+			return $conn->transaction(
+				static function () use ( $conn, $post_id, $mid, $meta_value, $meta_key ): bool {
+					$conn->touchPost( $post_id );
+
+					return update_metadata_by_mid( 'post', $mid, $meta_value, $meta_key );
+				}
+			);
+		} finally {
+			unset( $this->pending_mid_renames[ $mid ] );
+			$this->wrapping_shadow_meta_mid = $prev_mid;
+		}
+	}
+
+	/**
+	 * Refuse direct `delete_post_meta()` / `delete_post_meta_by_key()` on shadowed columns while
+	 * storage is unavailable so ready shadow collections cannot diverge from `wp_postmeta`.
+	 */
+	public function refuse_unavailable_delete_meta( mixed $check, mixed $object_id, mixed $meta_key, mixed $meta_value, mixed $delete_all ): mixed {
+		if ( null !== $check || $this->connection()->busy() || null === $this->unavailable() || ! is_string( $meta_key ) ) {
+			return $check;
+		}
+		$shadow = $this->post_meta_shadow();
+		if ( (bool) $delete_all ) {
+			return $shadow->has_any_shadow_owner( $meta_key ) ? false : $check;
+		}
+		$collection = $this->collection_of( (int) $object_id );
+		if ( null !== $collection && $shadow->owns_meta_key( $collection, $meta_key ) ) {
+			return false;
+		}
+
+		return $check;
+	}
+
+	/**
+	 * Refuse direct `delete_metadata_by_mid('post', ...)` on shadowed columns while storage is
+	 * unavailable so ready shadow collections cannot diverge from `wp_postmeta`.
+	 */
+	public function refuse_unavailable_delete_meta_by_mid( mixed $check, mixed $meta_id ): mixed {
+		if ( null !== $check || $this->connection()->busy() || null === $this->unavailable() ) {
+			return $check;
+		}
+		$mid = is_numeric( $meta_id ) ? (int) $meta_id : 0;
+		if ( $mid <= 0 ) {
+			return $check;
+		}
+		$meta = get_metadata_by_mid( 'post', $mid );
+		if ( ! is_object( $meta ) || ! is_string( $meta->meta_key ?? null ) ) {
+			return $check;
+		}
+		$post_id    = (int) ( $meta->post_id ?? 0 );
+		$collection = $post_id > 0 ? $this->collection_of( $post_id ) : null;
+		if ( null !== $collection && $this->post_meta_shadow()->owns_meta_key( $collection, $meta->meta_key ) ) {
+			return false;
+		}
+
+		return $check;
 	}
 
 	/**
@@ -1449,12 +1581,25 @@ final class Plugin {
 
 			return;
 		}
+		$mid          = doing_action( 'updated_post_meta' ) && is_numeric( $meta_id ) ? (int) $meta_id : 0;
+		$renamed_from = null;
+		if ( $mid > 0 && isset( $this->pending_mid_renames[ $mid ] ) ) {
+			$pending = $this->pending_mid_renames[ $mid ];
+			unset( $this->pending_mid_renames[ $mid ] );
+			if ( $pending['post_id'] === $post_id && $pending['target_key'] === $meta_key && $pending['original_key'] !== $meta_key ) {
+				$renamed_from = $pending['original_key'];
+			}
+		}
 		$collection = $this->collection_of( $post_id );
 		if ( null === $collection ) {
 			return;
 		}
 		try {
-			$this->post_meta_shadow()->sync_meta_key( $collection, $post_id, $meta_key );
+			$shadow = $this->post_meta_shadow();
+			$shadow->sync_meta_key( $collection, $post_id, $meta_key );
+			if ( null !== $renamed_from ) {
+				$shadow->sync_meta_key( $collection, $post_id, $renamed_from );
+			}
 		} catch ( HttpError | DbError $e ) {
 			if ( EditorSave::is_open() ) {
 				EditorSave::fail( $e );

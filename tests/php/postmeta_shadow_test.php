@@ -1312,6 +1312,136 @@ eq(
 	'SKU-DIRECT-ORIG'
 );
 
+// 6j-4. update_metadata_by_mid() shares one transaction boundary with shadow sync (distinct succeeds, duplicate rolls back).
+$mid_post_a = (int) $db->insert(
+	'wide_items',
+	array(
+		'title' => 'MID Target A',
+		'sku'   => 'SKU-MID-A',
+		'code'  => 'CODE-MID-A',
+	),
+	true,
+	$editor
+)[0]['id'];
+$mid_post_b = (int) $db->insert(
+	'wide_items',
+	array(
+		'title' => 'MID Target B',
+		'sku'   => 'SKU-MID-B',
+	),
+	true,
+	$editor
+)[0]['id'];
+$mid_sku_a = (int) $wpdb->get_var(
+	$wpdb->prepare(
+		"SELECT meta_id FROM {$wpdb->postmeta} WHERE post_id = %d AND meta_key = %s ORDER BY meta_id ASC LIMIT 1",
+		$mid_post_a,
+		'sp_sku'
+	)
+);
+check( 'located meta_id for sp_sku on MID Target A', $mid_sku_a > 0 );
+eq( 'update_metadata_by_mid distinct value succeeds', update_metadata_by_mid( 'post', $mid_sku_a, 'SKU-MID-A2' ), true );
+eq( 'update_metadata_by_mid updated wp_postmeta', get_post_meta( $mid_post_a, 'sp_sku', true ), 'SKU-MID-A2' );
+eq(
+	'update_metadata_by_mid synced shadow table',
+	$conn->run( 'SELECT `sku` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?', array( $mid_post_a ) )[0]['sku'],
+	'SKU-MID-A2'
+);
+$mid_dup_code = null;
+try {
+	update_metadata_by_mid( 'post', $mid_sku_a, 'SKU-MID-B' );
+} catch ( \SpacePress\HttpError $e ) {
+	$mid_dup_code = $e->errorCode; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+}
+eq( 'update_metadata_by_mid duplicate SKU throws unique_violation', $mid_dup_code, 'unique_violation' );
+eq( 'update_metadata_by_mid rollback leaves wp_postmeta and cache unchanged', get_post_meta( $mid_post_a, 'sp_sku', true ), 'SKU-MID-A2' );
+eq(
+	'update_metadata_by_mid rollback leaves shadow table unchanged',
+	$conn->run( 'SELECT `sku` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?', array( $mid_post_a ) )[0]['sku'],
+	'SKU-MID-A2'
+);
+
+// 6j-5. update_metadata_by_mid() key renames resync both original and new keys (clearing stale values & unique reservations).
+delete_post_meta( $mid_post_a, 'sp_code' );
+eq( 'renaming sp_sku -> sp_code via update_metadata_by_mid succeeds', update_metadata_by_mid( 'post', $mid_sku_a, 'CODE-MID-RENAMED', 'sp_code' ), true );
+$mid_row_after_rename = $conn->run( 'SELECT `sku`, `code` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?', array( $mid_post_a ) )[0];
+eq( 'renaming sp_sku -> sp_code clears old sku shadow column', $mid_row_after_rename['sku'], null );
+eq( 'renaming sp_sku -> sp_code populates new code shadow column', $mid_row_after_rename['code'], 'CODE-MID-RENAMED' );
+// Released SKU-MID-A2 can now be claimed by another post.
+eq( 'SKU released by update_metadata_by_mid rename can be reused', update_post_meta( $mid_post_b, 'sp_sku', 'SKU-MID-A2' ), true );
+eq(
+	'shadow table reflects reused SKU on post B',
+	$conn->run( 'SELECT `sku` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?', array( $mid_post_b ) )[0]['sku'],
+	'SKU-MID-A2'
+);
+// Renaming a shadowed key to an unmanaged key clears the old shadow column and releases uniqueness.
+eq( 'renaming sp_code -> unmanaged_backup_key succeeds', update_metadata_by_mid( 'post', $mid_sku_a, 'BACKUP-VAL', 'unmanaged_backup_key' ), true );
+eq(
+	'renaming shadowed key to unmanaged key nulls old shadow column',
+	$conn->run( 'SELECT `code` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?', array( $mid_post_a ) )[0]['code'],
+	null
+);
+eq( 'code released by rename to unmanaged key can be reused', (bool) update_post_meta( $mid_post_b, 'sp_code', 'CODE-MID-RENAMED' ), true );
+// Renaming an unmanaged key back to a shadowed unique key with a duplicate value rolls back wp_postmeta cleanly.
+$mid_rename_dup = null;
+try {
+	update_metadata_by_mid( 'post', $mid_sku_a, 'SKU-MID-A2', 'sp_sku' );
+} catch ( \SpacePress\HttpError $e ) {
+	$mid_rename_dup = $e->errorCode; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+}
+eq( 'renaming unmanaged key into conflicting shadowed unique key throws unique_violation', $mid_rename_dup, 'unique_violation' );
+$meta_after_failed_rename = get_metadata_by_mid( 'post', $mid_sku_a );
+eq( 'failed rename rollback preserves original unmanaged meta_key', $meta_after_failed_rename->meta_key ?? null, 'unmanaged_backup_key' );
+eq( 'failed rename rollback preserves original unmanaged meta_value', $meta_after_failed_rename->meta_value ?? null, 'BACKUP-VAL' );
+// Renaming one of two duplicate shadowed meta rows keeps the remaining row synced in the shadow table, including inside an open transaction.
+$mid_sku_dup_1 = (int) add_post_meta( $mid_post_a, 'sp_sku', 'SKU-MID-FIRST' );
+$conn->core( static fn () => add_post_meta( $mid_post_a, 'sp_sku', 'SKU-MID-REMAINING' ) );
+$conn->transaction(
+	static function () use ( $mid_sku_dup_1 ): void {
+		eq( 'rename inside open transaction succeeds', update_metadata_by_mid( 'post', $mid_sku_dup_1, 'MOVED', 'unmanaged_moved_key' ), true );
+	}
+);
+eq(
+	'renaming first duplicate sp_sku row inside transaction syncs shadow column to remaining row',
+	$conn->run( 'SELECT `sku` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?', array( $mid_post_a ) )[0]['sku'],
+	'SKU-MID-REMAINING'
+);
+
+// 6j-6. While Plugin::unavailable() is set, direct shadowed postmeta writes/deletes are refused so ready shadow rows never go stale.
+$unavail_prop = new \ReflectionProperty( Plugin::class, 'unavailable' );
+$unavail_prop->setValue( $plugin, 'Simulated storage upgrade in progress' );
+$mid_sku_b = (int) $wpdb->get_var(
+	$wpdb->prepare(
+		"SELECT meta_id FROM {$wpdb->postmeta} WHERE post_id = %d AND meta_key = %s ORDER BY meta_id ASC LIMIT 1",
+		$mid_post_b,
+		'sp_sku'
+	)
+);
+try {
+	eq( 'update_post_meta on shadowed key is refused while unavailable()', update_post_meta( $mid_post_b, 'sp_sku', 'SKU-STALE-UPDATE' ), false );
+	eq( 'add_post_meta on shadowed key is refused while unavailable()', add_post_meta( $mid_post_b, 'sp_f06', 999 ), false );
+	eq( 'update_metadata_by_mid on shadowed key is refused while unavailable()', update_metadata_by_mid( 'post', $mid_sku_b, 'SKU-STALE-MID' ), false );
+	eq( 'delete_post_meta on shadowed key is refused while unavailable()', delete_post_meta( $mid_post_b, 'sp_sku' ), false );
+	eq( 'delete_metadata_by_mid on shadowed key is refused while unavailable()', delete_metadata_by_mid( 'post', $mid_sku_b ), false );
+	eq( 'delete_post_meta_by_key on shadowed key is refused while unavailable()', delete_post_meta_by_key( 'sp_sku' ), false );
+	check( 'non-shadowed meta write still succeeds while unavailable()', (bool) update_post_meta( $mid_post_b, 'unrelated_non_shadow_key', 'still-ok' ) );
+} finally {
+	$unavail_prop->setValue( $plugin, null );
+}
+eq( 'wp_postmeta sp_sku remained untouched across unavailable() refusals', get_post_meta( $mid_post_b, 'sp_sku', true ), 'SKU-MID-A2' );
+eq( 'wp_postmeta sp_f06 was not added during unavailable()', metadata_exists( 'post', $mid_post_b, 'sp_f06' ), false );
+eq(
+	'shadow table sp_sku still matches wp_postmeta after unavailable() clears',
+	$conn->run( 'SELECT `sku`, `f06` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?', array( $mid_post_b ) ),
+	array(
+		array(
+			'sku' => 'SKU-MID-A2',
+			'f06' => null,
+		),
+	)
+);
+eq( 'non-shadowed meta persisted while unavailable()', get_post_meta( $mid_post_b, 'unrelated_non_shadow_key', true ), 'still-ok' );
+
 // 6k. DestructiveMigrations::dropTable() protects active shadow tables and allows retired shadow tables.
 $danger_dir = $wp->dir . '/danger-shadow-migrations';
 mkdir( $danger_dir . '/20261203031000_aaaaaa_create_shadow', 0777, true );

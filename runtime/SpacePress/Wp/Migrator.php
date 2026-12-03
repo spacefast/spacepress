@@ -838,7 +838,7 @@ final class Migrator {
 						'FALSE' => '0',
 						default => $dm[1],
 					};
-					$rest          = ltrim( substr( $after, strlen( $dm[0] ) ) );
+					$rest = ltrim( substr( $after, strlen( $dm[0] ) ) );
 					continue;
 				}
 
@@ -879,7 +879,7 @@ final class Migrator {
 					'0'  => "\0",
 					default => $next,
 				};
-				$i   += 2;
+				$i += 2;
 				continue;
 			}
 			$out .= $ch;

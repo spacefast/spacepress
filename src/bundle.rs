@@ -205,8 +205,8 @@ pub struct Capture {
 }
 
 /// Capture exactly the files read by loading and compiling, through the caller's filesystem.
-pub fn capture(fs: Rc<dyn Fs>, project: &Path, packages: bool) -> Result<Capture, Diag> {
-    let root = crate::project_root::ProjectRoot::new(&*fs, project).map_err(io)?;
+pub fn capture(fs: Rc<dyn Fs>, project: &Path, packages: bool) -> Result<Capture, Vec<Diag>> {
+    let root = crate::project_root::ProjectRoot::new(&*fs, project).map_err(|e| vec![io(e)])?;
     let project = root.real().to_path_buf();
     let recording = Rc::new(Recording {
         project: root,
@@ -216,8 +216,18 @@ pub fn capture(fs: Rc<dyn Fs>, project: &Path, packages: bool) -> Result<Capture
         packages,
     });
     let entry = project.join(crate::layout::CONFIG);
-    let program = loader::load_from(recording.clone(), &entry).map_err(|mut d| d.remove(0))?;
+    let program = loader::load_from(recording.clone(), &entry)?;
     let built = pipeline::build(&project, &program, || Ok(pipeline::Previous::none()), |_| None)?;
+    capture_after_build(fs, &project, recording, &program, &built).map_err(|d| vec![d])
+}
+
+fn capture_after_build(
+    fs: Rc<dyn Fs>,
+    project: &Path,
+    recording: Rc<Recording>,
+    program: &loader::Program,
+    built: &pipeline::Built,
+) -> Result<Capture, Diag> {
     if built.plugins.as_ref().is_some_and(|p| !p.plugins.is_empty()) {
         return Err(failure(
             "hosted apps cannot install WordPress plugins; the host provides the platform",
@@ -249,7 +259,7 @@ pub fn capture(fs: Rc<dyn Fs>, project: &Path, packages: bool) -> Result<Capture
     let mut sync_bytes = 0usize;
     for collection in built.schema.collections.values() {
         let Some(sync) = &collection.sync else { continue };
-        for path in sync_files(&scoped, &project, sync)? {
+        for path in sync_files(&scoped, project, sync)? {
             let text = recording.read_to_string(&path).map_err(io)?;
             sync_bytes += text.len();
             if sync_bytes > 8 * 1024 * 1024 {
@@ -281,9 +291,9 @@ pub fn capture(fs: Rc<dyn Fs>, project: &Path, packages: bool) -> Result<Capture
     let vendor = serde_json::to_string(&vendor).map_err(|e| failure(e.to_string()))?;
     let manifest = manifest_for(&built.schema.name, &app, &vendor);
     let mut public_files = Vec::new();
-    capture_assets(&scoped, &project.join("public"), &project, &mut public_files)?;
+    capture_assets(&scoped, &project.join("public"), project, &mut public_files)?;
     public_files.sort();
-    crate::assets::require_frontend_styles(&program, |file| {
+    crate::assets::require_frontend_styles(program, |file| {
         public_files.binary_search(&format!("public/{file}")).is_ok()
     })?;
     Ok(Capture {
@@ -359,7 +369,7 @@ pub fn sources(project: &Path, destination: &Path) -> Result<Manifest, Diag> {
 
 #[cfg(feature = "host")]
 pub(crate) fn write_sources(project: &Path, destination: &Path, packages: bool) -> Result<Manifest, Diag> {
-    let captured = capture(Rc::new(loader::Disk), project, packages)?;
+    let captured = capture(Rc::new(loader::Disk), project, packages).map_err(|mut d| d.remove(0))?;
     write_capture(
         project,
         destination,
@@ -1110,7 +1120,8 @@ pub(crate) fn compile_tree(
         &program,
         || pipeline::Previous::from_entries(prev_entries),
         crate::emit::runtime_file,
-    )?;
+    )
+    .map_err(|mut d| d.remove(0))?;
     if built.plugins.as_ref().is_some_and(|p| !p.plugins.is_empty()) {
         return Err(failure("hosted apps cannot install WordPress plugins"));
     }

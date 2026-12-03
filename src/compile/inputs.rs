@@ -23,8 +23,9 @@ impl Compiler<'_, '_> {
     /// The input fields and parameter type of every action and job whose input is its handler's
     /// parameter type, by slot. Runs before roots compile and before admin screens read inputs;
     /// [`apply_inputs`] stores them in the schema.
-    pub fn infer_inputs(&mut self, roots: &[Root]) -> Result<Vec<Inferred>> {
+    pub fn infer_inputs(&mut self, roots: &[Root]) -> (Vec<Inferred>, Vec<Diag>) {
         let mut out = Vec::new();
+        let mut errors = Vec::new();
         for root in roots {
             let (what, typed, scheduled) = match &root.slot {
                 Slot::ActionHandler { action } => ("query or mutation", self.schema.actions[action].typed_input, false),
@@ -37,23 +38,34 @@ impl Compiler<'_, '_> {
             if !typed {
                 continue;
             }
-            let (input, ty) = self.inferred_input(&root.closure.func, what)?;
+            let (input, ty) = match self.inferred_input(&root.closure.func, what) {
+                Ok(inferred) => inferred,
+                Err(d) => {
+                    errors.push(d.phase(crate::diag::Code::Compile));
+                    continue;
+                }
+            };
             if scheduled && input.values().any(|c| !c.optional_on_insert()) {
-                return err_help(
-                    root.closure.func.span,
-                    "a job on a schedule runs with no input, so its handler can't require one",
-                    "drop the parameter, or make every field optional with a default: `async ({ days = 7 }: { days?: number }) => ...`",
+                errors.push(
+                    Diag::new(
+                        root.closure.func.span,
+                        "a job on a schedule runs with no input, so its handler can't require one",
+                    )
+                    .help("drop the parameter, or make every field optional with a default: `async (ctx, { days = 7 }: { days?: number }) => ...`")
+                    .phase(crate::diag::Code::Compile),
                 );
+                continue;
             }
             out.push((root.slot.clone(), input, ty));
         }
-        Ok(out)
+        (out, errors)
     }
 
     /// The input fields of one handler, and the type its second parameter (after `ctx`) has inside the handler.
     fn inferred_input(&mut self, f: &Func, what: &str) -> Result<(IndexMap<String, Column>, Ty)> {
         // Param 0 is `ctx` (after hidden `this` if present); param 1 is the typed input.
-        let Some(p) = f.params.get(usize::from(receives_this(f)) + 1) else {
+        let first_idx = usize::from(receives_this(f));
+        let Some(p) = f.params.get(first_idx + 1) else {
             return Ok((IndexMap::new(), Ty::Obj(IndexMap::new())));
         };
         let help = "type the second parameter after `ctx`: `async (ctx, { id, limit = 10 }: { id: number; limit?: number }) => ...`";
@@ -66,6 +78,17 @@ impl Compiler<'_, '_> {
         }
         // Installed package TypeScript is type-erased; its declared parameter type still names the input.
         let Some(ann) = p.ann.as_ref().or(p.declared.as_ref()) else {
+            let first_has_ann = f
+                .params
+                .get(first_idx)
+                .is_some_and(|first| first.ann.is_some() || first.declared.is_some());
+            if first_has_ann {
+                return err_help(
+                    p.span,
+                    "SpacePress 1.0 handlers take `(ctx, input)`: move `ctx` to the first parameter and the typed input/form fields to the second parameter",
+                    help,
+                );
+            }
             return err_help(
                 p.span,
                 format!("the input of a {what} is its parameter's type, and this parameter has none"),

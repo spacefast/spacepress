@@ -962,16 +962,34 @@ pub fn register(
     ev: &mut eval::Evaluator,
     ext: &mut extract::Extracted,
     block_modules: &[usize],
-) -> Result<(), Diag> {
+    diagnostics: &mut Vec<Diag>,
+) {
     if program.app.routes.is_empty() && program.app.not_found.is_none() && program.app.login.is_none() {
-        return Ok(());
+        return;
     }
     let mut files = indexmap::IndexMap::new();
     // Explicit route ids (`export const route = { id }`), by route file.
     let mut ids: indexmap::IndexMap<String, (String, Span)> = indexmap::IndexMap::new();
     for (path, module) in &program.app_files {
         let span = at(program, *module);
-        let exports = ev.run_module(*module)?;
+        let exports = match ev.run_module(*module) {
+            Ok(exports) => exports,
+            Err(d) => {
+                diagnostics.extend(
+                    ev.take_diagnostics()
+                        .into_iter()
+                        .map(|e| e.phase(crate::diag::Code::Evaluation)),
+                );
+                diagnostics.push(d.phase(crate::diag::Code::Evaluation));
+                files.insert(path.clone(), AppFile::default());
+                continue;
+            }
+        };
+        diagnostics.extend(
+            ev.take_diagnostics()
+                .into_iter()
+                .map(|e| e.phase(crate::diag::Code::Evaluation)),
+        );
         let allowed = app::allowed_exports(path);
         for name in exports.keys() {
             if !allowed.contains(&name.as_str()) {
@@ -990,7 +1008,7 @@ pub fn register(
                 } else {
                     format!("{path} can't export `{name}`")
                 };
-                return Err(Diag::new(span, msg).help(help));
+                diagnostics.push(Diag::new(span, msg).help(help).phase(crate::diag::Code::Schema));
             }
         }
         let stem = stem(path);
@@ -998,12 +1016,20 @@ pub fn register(
         let handler = path.ends_with("route.ts");
         if let Some(v) = exports.get("route") {
             let span = export_at(program, *module, "route");
-            let id = route_id(v, span)?;
-            if let Some((other, _)) = ids.iter().find(|(_, (i, _))| *i == id) {
-                return Err(Diag::new(span, format!("route id `{id}` is already {other}'s"))
-                    .help("give each page its own id; an id keeps the page's WordPress Page when the file moves"));
+            match route_id(v, span) {
+                Ok(id) => {
+                    if let Some((other, _)) = ids.iter().find(|(_, (i, _))| *i == id) {
+                        diagnostics.push(
+                            Diag::new(span, format!("route id `{id}` is already {other}'s"))
+                                .help("give each page its own id; an id keeps the page's WordPress Page when the file moves")
+                                .phase(crate::diag::Code::Schema),
+                        );
+                    } else {
+                        ids.insert(path.clone(), (id, span));
+                    }
+                }
+                Err(d) => diagnostics.push(d.phase(crate::diag::Code::Schema)),
             }
-            ids.insert(path.clone(), (id, span));
         }
         match exports.get("default") {
             Some(Value::Closure(c)) if !handler => {
@@ -1016,15 +1042,21 @@ pub fn register(
                 });
             }
             Some(other) if !handler => {
-                return Err(Diag::new(
-                    span,
-                    format!("{path}'s default export is {}, not a component", other.describe()),
-                )
-                .help("write `export default function Page(props) { return <main>…</main>; }`"));
+                diagnostics.push(
+                    Diag::new(
+                        span,
+                        format!("{path}'s default export is {}, not a component", other.describe()),
+                    )
+                    .help("write `export default function Page(props) { return <main>…</main>; }`")
+                    .phase(crate::diag::Code::Schema),
+                );
             }
             None if !handler => {
-                return Err(Diag::new(span, format!("{path} needs a default-exported component"))
-                    .help("write `export default function Page() { return <main>…</main>; }`"));
+                diagnostics.push(
+                    Diag::new(span, format!("{path} needs a default-exported component"))
+                        .help("write `export default function Page() { return <main>…</main>; }`")
+                        .phase(crate::diag::Code::Schema),
+                );
             }
             _ => {}
         }
@@ -1039,27 +1071,40 @@ pub fn register(
                         plugin: None,
                     });
                 }
-                Value::Object(_) => file.metadata = Some(metadata_literal(meta, span)?),
+                Value::Object(_) => match metadata_literal(meta, span) {
+                    Ok(m) => file.metadata = Some(m),
+                    Err(d) => diagnostics.push(d.phase(crate::diag::Code::Schema)),
+                },
                 other => {
-                    return Err(
+                    diagnostics.push(
                         Diag::new(span, format!("`metadata` is {}, not an object", other.describe()))
-                            .help("export `const metadata = { title: \"…\" }`, or a function of the page props"),
+                            .help("export `const metadata = { title: \"…\" }`, or a function of the page props")
+                            .phase(crate::diag::Code::Schema),
                     );
                 }
             }
         }
         if let Some(search) = exports.get("search") {
-            file.search = Some(search_fields(search, span, ev, ext)?);
+            match search_fields(search, span, ev, ext) {
+                Ok(fields) => file.search = Some(fields),
+                Err(d) => diagnostics.push(d.phase(crate::diag::Code::Schema)),
+            }
         }
         match exports.get("prerender") {
             None | Some(Value::Undef) => {}
             Some(Value::Bool(b)) => file.prerender = Some(*b),
             Some(other) => {
-                return Err(Diag::new(span, format!("`prerender` is {}, not true or false", other.describe()))
-                    .help("write `export const prerender = true` to prebuild the page, or `false` to render it per request"));
+                diagnostics.push(
+                    Diag::new(span, format!("`prerender` is {}, not true or false", other.describe()))
+                        .help("write `export const prerender = true` to prebuild the page, or `false` to render it per request")
+                        .phase(crate::diag::Code::Schema),
+                );
             }
         }
-        file.template = template(path, exports.get("template"), program, *module, span)?;
+        match template(path, exports.get("template"), program, *module, span) {
+            Ok(t) => file.template = t,
+            Err(d) => diagnostics.push(d.phase(crate::diag::Code::Schema)),
+        }
         // A root layout that draws chrome of its own doesn't render under the theme's header and
         // footer (docs/pages.md "Block templates"): say so, once, at build time.
         if file.template.is_none()
@@ -1086,9 +1131,10 @@ pub fn register(
                 });
             }
             Some(other) => {
-                return Err(
+                diagnostics.push(
                     Diag::new(span, format!("`staticParams` is {}, not a function", other.describe()))
-                        .help("write `export async function staticParams() { return [{ slug: \"hello\" }]; }`"),
+                        .help("write `export async function staticParams() { return [{ slug: \"hello\" }]; }`")
+                        .phase(crate::diag::Code::Schema),
                 );
             }
         }
@@ -1107,59 +1153,80 @@ pub fn register(
                     });
                 }
                 Some(other) => {
-                    return Err(
-                        Diag::new(span, format!("`{method}` is {}, not a handler", other.describe())).help(format!(
-                            "write `export async function {method}(req) {{ return {{ status: 200, body: \"…\" }}; }}`"
-                        )),
+                    diagnostics.push(
+                        Diag::new(span, format!("`{method}` is {}, not a handler", other.describe()))
+                            .help(format!(
+                                "write `export async function {method}(req) {{ return {{ status: 200, body: \"…\" }}; }}`"
+                            ))
+                            .phase(crate::diag::Code::Schema),
                     );
                 }
                 None => {}
             }
         }
         if handler && file.methods.is_empty() {
-            return Err(Diag::new(span, format!("{path} exports no HTTP handler"))
-                .help("export `GET`, `POST`, `PUT`, `PATCH` or `DELETE`"));
+            diagnostics.push(
+                Diag::new(span, format!("{path} exports no HTTP handler"))
+                    .help("export `GET`, `POST`, `PUT`, `PATCH` or `DELETE`")
+                    .phase(crate::diag::Code::Schema),
+            );
         }
         match exports.get("canonical") {
             None | Some(Value::Undef) => {}
             Some(Value::Bool(false)) => file.canonical = Some(None),
             Some(Value::Str(s)) => file.canonical = Some(Some(s.to_string())),
             Some(other) => {
-                return Err(Diag::new(
-                    export_at(program, *module, "canonical"),
-                    format!("`canonical` is {}, not a collection name or false", other.describe()),
-                )
-                .help("write `export const canonical = \"posts\"` to claim a kind's canonical URL, or `export const canonical = false` to opt out"));
+                diagnostics.push(
+                    Diag::new(
+                        export_at(program, *module, "canonical"),
+                        format!("`canonical` is {}, not a collection name or false", other.describe()),
+                    )
+                    .help("write `export const canonical = \"posts\"` to claim a kind's canonical URL, or `export const canonical = false` to opt out")
+                    .phase(crate::diag::Code::Schema),
+                );
             }
         }
         // A signed webhook proves its sender with an HMAC over the raw body and runs as the system.
         if let Some(signature) = exports.get("signature") {
             let span = export_at(program, *module, "signature");
             if file.methods.is_empty() {
-                return Err(
-                    Diag::new(span, format!("{path} exports `signature` but no HTTP handler")).help(
-                        "a signature authenticates HTTP handlers such as `POST`; use `access` for the page itself",
-                    ),
+                diagnostics.push(
+                    Diag::new(span, format!("{path} exports `signature` but no HTTP handler"))
+                        .help(
+                            "a signature authenticates HTTP handlers such as `POST`; use `access` for the page itself",
+                        )
+                        .phase(crate::diag::Code::Schema),
                 );
+            } else {
+                match extract::signature_config(signature, span) {
+                    Ok(sig) => file.signature = Some(sig),
+                    Err(d) => diagnostics.push(d.phase(crate::diag::Code::Schema)),
+                }
             }
-            file.signature = Some(extract::signature_config(signature, span)?);
         }
         if let Some(value) = exports.get("access") {
-            register_guard(
+            if let Err(d) = register_guard(
                 path,
                 export_at(program, *module, "access"),
                 value,
                 handler,
                 &mut file,
                 &mut ext.roots,
-            )?;
-        } else if !file.methods.is_empty() && file.signature.is_none() {
-            return Err(Diag::new(span, format!("{path} has HTTP handlers but no `access`"))
-                .help("say who may call them: `export const access = \"anyone\"` (or a role), or `export const signature = { secret: env(\"…\"), header, scheme }` for a signed webhook"));
+            ) {
+                diagnostics.push(d.phase(crate::diag::Code::Schema));
+            }
+        } else if !file.methods.is_empty() && file.signature.is_none() && !exports.contains_key("guard") {
+            diagnostics.push(
+                Diag::new(span, format!("{path} has HTTP handlers but no `access`"))
+                    .help("say who may call them: `export const access = \"anyone\"` (or a role), or `export const signature = { secret: env(\"…\"), header, scheme }` for a signed webhook")
+                    .phase(crate::diag::Code::Schema),
+            );
         }
         files.insert(path.clone(), file);
     }
-    bind_canonical_routes(program, &files, ext)?;
+    if let Err(d) = bind_canonical_routes(program, &files, ext) {
+        diagnostics.push(d.phase(crate::diag::Code::Schema));
+    }
     let kinds: Vec<(String, String)> = ext
         .schema
         .collections
@@ -1169,7 +1236,9 @@ pub fn register(
     // A page's stylesheets: what its layouts (root first) and the page itself import, then the
     // block components content may render on it.
     let module_of = |file: &str| program.app_files.iter().find(|(p, _)| p == file).map(|(_, m)| *m);
-    prebuilt(program, &files, &kinds, ext.schema.output)?;
+    if let Err(d) = prebuilt(program, &files, &kinds, ext.schema.output) {
+        diagnostics.push(d.phase(crate::diag::Code::Schema));
+    }
     let output = ext.schema.output;
     let route = |r: &app::Route| {
         let roots: Vec<usize> = r
@@ -1218,7 +1287,6 @@ pub fn register(
         files,
         content: indexmap::IndexMap::new(),
     });
-    Ok(())
 }
 
 /// WordPress functions whose answer depends on who is asking: a prebuilt page is one file for every

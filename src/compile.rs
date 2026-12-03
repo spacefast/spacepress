@@ -891,8 +891,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
         self.writes.entry(self.current.clone()).or_default().push((span, what));
     }
 
-    /// A query may not write: refuses the first write its handler, or anything it calls, makes.
-    fn check_queries(&self, out: &[(Slot, String)]) -> Result<()> {
+    /// A query may not write: refuses the first write each query handler, or anything it calls, makes.
+    fn check_queries(&self, out: &[(Slot, String)]) -> Vec<Diag> {
+        let mut errors = Vec::new();
         for (slot, name) in out {
             let Slot::ActionHandler { action } = slot else { continue };
             if !self.schema.actions[action].query {
@@ -907,13 +908,17 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     } else {
                         " (in a function the query calls)"
                     };
-                    return err_help(
-                        *span,
-                        format!("`{action}` is a query, so it can't write: this {what}{via}"),
-                        format!(
+                    errors.push(
+                        Diag::new(
+                            *span,
+                            format!("`{action}` is a query, so it can't write: this {what}{via}"),
+                        )
+                        .help(format!(
                             "make it a mutation (`export const {action} = mutation({{ ... }}, ...)`), which runs in one transaction; or move the write into a mutation or a job"
-                        ),
+                        ))
+                        .phase(crate::diag::Code::Compile),
                     );
+                    break;
                 }
                 for callee in self.calls.get(&f).into_iter().flatten() {
                     if seen.insert(callee.clone()) {
@@ -922,7 +927,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 }
             }
         }
-        Ok(())
+        errors
     }
 
     fn route_dep(&mut self, dep: RouteDependency) {
@@ -1172,280 +1177,298 @@ impl<'a, 'p> Compiler<'a, 'p> {
     }
 
     /// Compiles every root (hooks, actions, defaults) and returns slot → PHP function name.
-    pub fn compile_roots(&mut self, roots: &[Root]) -> Result<Vec<(Slot, String)>> {
+    /// Collects diagnostics across all roots and pending helpers instead of stopping at the first.
+    pub fn compile_roots(&mut self, roots: &[Root]) -> std::result::Result<Vec<(Slot, String)>, Vec<Diag>> {
         // Solve all roots together before emitting shared helper signatures.
         self.effects = effects::Effects::analyze(roots, self.schema, self.ev_program());
         let mut out = Vec::new();
+        let mut errors = Vec::new();
         for i in 0..self.plugin_names.len() {
             self.plugin = Some((i, self.plugin_names[i].clone()));
             let name = self.unique_name("fetch_hosts");
             self.host_functions.push(name);
         }
         for root in roots {
-            self.plugin = root.plugin.map(|i| (i, self.plugin_names[i].clone()));
-            let params = self.root_params(&root.slot);
-            let name = self.unique_name(&root.name);
-            // A `"use client"` component: analyse it for generator B before its server body compiles.
             self.client = None;
-            if let Slot::Component { name: component } = &root.slot
-                && self.ev_program().modules[root.closure.func.module].use_client
-            {
-                let module = &self.ev_program().modules[root.closure.func.module];
-                let export = component.rsplit('#').next().unwrap_or_default();
-                let export = if export == "default" {
-                    root.closure.func.name.clone().unwrap_or_else(|| "Component".into())
-                } else {
-                    export.to_string()
-                };
-                let namespace = format!("{}/{export}", self.schema.name);
-                if let Some(other) = self.islands.iter().find(|a| a.namespace == namespace) {
-                    let _ = other;
-                    return err_help(
-                        root.closure.func.span,
-                        format!("two \"use client\" components are named `{export}`"),
-                        "give each client component its own name; the name is its Interactivity store namespace",
-                    );
-                }
-                let actions: std::collections::BTreeSet<String> = self.schema.actions.keys().cloned().collect();
-                let file_buckets: std::collections::BTreeSet<String> = self.schema.files.keys().cloned().collect();
-                let program = self.ev_program();
-                let assets: Vec<(String, &crate::assets::Asset)> = module
-                    .body
-                    .iter()
-                    .filter_map(|s| match s {
-                        crate::ir::Stmt::Import { source, specs, .. } => Some((source, specs)),
-                        _ => None,
-                    })
-                    .filter_map(|(source, specs)| {
-                        let target = program.resolved.get(&(module.id, source.clone()))?;
-                        let asset = program.assets.get(target)?;
-                        let local = specs
-                            .iter()
-                            .find(|s| matches!(s.imported, crate::ir::ImportName::Default))
-                            .map(|s| s.local.clone())?;
-                        Some((local, asset))
-                    })
-                    .collect();
-                // Refuse transitive server-only imports reached through non-action relative helpers.
-                for stmt in &module.body {
-                    let Stmt::Import {
-                        source,
-                        specs,
-                        type_only,
-                        span,
-                    } = stmt
-                    else {
-                        continue;
-                    };
-                    if *type_only || !source.starts_with('.') {
-                        continue;
-                    }
-                    let Some(&target_id) = program.resolved.get(&(module.id, source.clone())) else {
-                        continue;
-                    };
-                    if program.assets.contains_key(&target_id) {
-                        continue;
-                    }
-                    // If every non-type imported binding is a registered server action, the helper
-                    // runs on the server and is called over RPC, never bundled to the browser.
-                    let value_specs: Vec<_> = specs.iter().filter(|s| !s.type_only).collect();
-                    let all_actions = !value_specs.is_empty()
-                        && value_specs.iter().all(|s| match &s.imported {
-                            crate::ir::ImportName::Named(n) => actions.contains(n),
-                            _ => false,
-                        });
-                    if all_actions {
-                        continue;
-                    }
-                    // BFS over the helper's transitive imports for any server-only module.
-                    let mut seen = std::collections::HashSet::new();
-                    let mut queue = std::collections::VecDeque::from([target_id]);
-                    while let Some(mid) = queue.pop_front() {
-                        if !seen.insert(mid) {
-                            continue;
-                        }
-                        let m = &program.modules[mid];
-                        for s in &m.body {
-                            let Stmt::Import {
-                                source: dep,
-                                specs: dep_specs,
-                                type_only: dep_type_only,
-                                span: dep_span,
-                            } = s
-                            else {
-                                continue;
-                            };
-                            if *dep_type_only || (!dep_specs.is_empty() && dep_specs.iter().all(|d| d.type_only)) {
-                                continue;
-                            }
-                            if crate::loader::is_server_only_module(dep) {
-                                let helper_rel = m.path.strip_prefix(&program.root).unwrap_or(&m.path).display();
-                                return err_help(
-                                    *span,
-                                    format!(
-                                        "a \"use client\" component can't import \"{source}\" because {helper_rel} imports server-only module \"{dep}\""
-                                    ),
-                                    format!(
-                                        "move server work into a query() or mutation() action and call it from the client component, or read data via @spacepress/client (server import at line {})",
-                                        dep_span.start
-                                    ),
-                                );
-                            }
-                            if let Some(&next) = program.resolved.get(&(mid, dep.clone())) {
-                                queue.push_back(next);
-                            }
-                        }
-                    }
-                }
-                let analysis = crate::client_component::analyse(
-                    namespace,
-                    &root.closure.func,
-                    module,
-                    program,
-                    &actions,
-                    &file_buckets,
-                    &assets,
-                )?;
-                self.client = Some(client::ClientCtx {
-                    analysis,
-                    root_pending: true,
-                    template: false,
-                });
-            }
-            self.current = name.clone();
-            self.root_capabilities(root);
-            // A hook given by reference (`afterCreate: restock`) reuses the helper's compiled body.
-            let key = closure_key(&root.closure);
-            let db_mode = match root.slot {
-                Slot::Access { .. } | Slot::AppAccess { .. } => DbMode::ReadOnly,
-                Slot::FieldAccess { .. } | Slot::Email { .. } => DbMode::None,
-                _ => DbMode::Full,
-            };
-            self.compile_function(&root.closure, &name, Some(params), Some(&root.slot), db_mode)?;
-            if let Some(ctx) = self.client.take() {
-                if ctx.root_pending {
-                    return err_help(
-                        root.closure.func.span,
-                        "a client component returns one element",
-                        "wrap what it returns in an element, e.g. `<div>…</div>`; React's fragments and components can't carry the Interactivity directives",
-                    );
-                }
-                if let Some(name) = ctx.analysis.unattached_ref() {
-                    return err_help(
-                        root.closure.func.span,
-                        format!("`{name}` is a `useRef()` no element has"),
-                        format!("attach it: `<div ref={{{name}}}>`, or remove it"),
-                    );
-                }
-                self.islands.push(ctx.analysis);
-            }
-            if let Slot::Component { name: component } = &root.slot
-                && let Some(Ty::Fn(params, _)) = self.helper_types.get(&key)
-            {
-                let props = params.first().cloned().unwrap_or(Ty::Obj(IndexMap::new()));
-                self.component_props.insert(component.clone(), props);
-            }
-            if let Slot::Email { .. } = &root.slot {
-                if !matches!(self.helper_types.get(&key), Some(Ty::Fn(_, ret)) if **ret == Ty::Html) {
-                    return err(root.closure.func.span, "an email template must return JSX");
-                }
-                self.email_templates.insert(key, name.clone());
-            }
-            if let Slot::ActionHandler { action } = &root.slot
-                && let Some(Ty::Fn(_, ret)) = self.helper_types.get(&key)
-            {
-                let ret = match &**ret {
-                    Ty::Promise(t) => (**t).clone(),
-                    t => t.clone(),
-                };
-                crate::builtins::check_json_serialization_type(&ret, root.closure.func.span)?;
-                self.check_class_wire_type(&ret, root.closure.func.span)?;
-                self.action_results.insert(action.clone(), ret);
-            }
-            if let Slot::WpHook { index } = &root.slot {
-                let hook = &self.schema.wp_hooks[*index];
-                let catalog = crate::wordpress::hook(&hook.hook).expect("catalog hook");
-                let returns = catalog.returns;
-                let ret = match self.helper_types.get(&key) {
-                    Some(Ty::Fn(_, ret)) => (**ret).clone(),
-                    _ => Ty::Unknown,
-                };
-                if matches!(ret, Ty::Promise(_)) && !catalog.async_handler {
-                    return err_help(
-                        root.closure.func.span,
-                        format!("a `{}` handler can't be async", hook.hook),
-                        "WordPress calls hooks synchronously; remove `async` and `await`",
-                    );
-                }
-                if hook.filter && !assignable(&ret, &returns) {
-                    return err_help(
-                        root.closure.func.span,
-                        format!(
-                            "the `{}` filter must return {}, not {}",
-                            hook.hook,
-                            returns.describe(),
-                            ret.describe()
-                        ),
-                        "return the filtered value, changed or not",
-                    );
-                }
-                self.use_wordpress(WordPressKind::Hook, &hook.hook, root.closure.func.span);
-            }
-            if let Slot::AppStaticParams { file } = &root.slot {
-                let ret = match self.helper_types.get(&key) {
-                    Some(Ty::Fn(_, ret)) => match &**ret {
-                        Ty::Promise(t) => (**t).clone(),
-                        t => t.clone(),
-                    },
-                    _ => Ty::Unknown,
-                };
-                let Ty::Obj(props) = self.app_props(file) else {
-                    unreachable!()
-                };
-                let params = props["params"].0.clone();
-                if !assignable(&ret, &Ty::Array(Box::new(params.clone()))) {
-                    return err_help(
-                        root.closure.func.span,
-                        format!(
-                            "staticParams in {file} returns {}, not a list of {}",
-                            ret.describe(),
-                            params.describe()
-                        ),
-                        "return one object per page to build, with a string for each `[name]` folder and a string[] for each `[...name]`",
-                    );
+            match self.compile_root(root) {
+                Ok(compiled) => out.push(compiled),
+                Err(d) => {
+                    self.client = None;
+                    errors.push(d.phase(crate::diag::Code::Compile));
                 }
             }
-            if let Slot::AppHandler { file, method } = &root.slot {
-                let ret = match self.helper_types.get(&key) {
-                    Some(Ty::Fn(_, ret)) => match &**ret {
-                        Ty::Promise(t) => (**t).clone(),
-                        t => t.clone(),
-                    },
-                    _ => Ty::Unknown,
-                };
-                if !assignable(&ret, &types::route_response()) {
-                    return err_help(
-                        root.closure.func.span,
-                        format!("{method} in {file} returns {}, not a route response", ret.describe()),
-                        "return { status?: number, headers?: Record<string, string>, body?: string }",
-                    );
-                }
-            }
-            self.helpers
-                .entry((self.owner(), key, db_mode))
-                .or_insert_with(|| name.clone());
-            self.hook_writes(root);
-            out.push((root.slot.clone(), name));
         }
         self.plugin = None;
         while let Some((closure, name, params)) = self.pending.pop() {
-            self.compile_function(&closure, &name, params, None, DbMode::Full)?;
+            if let Err(d) = self.compile_function(&closure, &name, params, None, DbMode::Full) {
+                errors.push(d.phase(crate::diag::Code::Compile));
+            }
         }
-        self.check_queries(&out)?;
+        errors.extend(self.check_queries(&out));
+        if !errors.is_empty() {
+            return Err(errors);
+        }
         if self.uses_jobs {
             self.wrap_roots_with_job_queue(&out);
         }
         Ok(out)
+    }
+
+    fn compile_root(&mut self, root: &Root) -> Result<(Slot, String)> {
+        self.plugin = root.plugin.map(|i| (i, self.plugin_names[i].clone()));
+        let params = self.root_params(&root.slot);
+        let name = self.unique_name(&root.name);
+        // A `"use client"` component: analyse it for generator B before its server body compiles.
+        self.client = None;
+        if let Slot::Component { name: component } = &root.slot
+            && self.ev_program().modules[root.closure.func.module].use_client
+        {
+            let module = &self.ev_program().modules[root.closure.func.module];
+            let export = component.rsplit('#').next().unwrap_or_default();
+            let export = if export == "default" {
+                root.closure.func.name.clone().unwrap_or_else(|| "Component".into())
+            } else {
+                export.to_string()
+            };
+            let namespace = format!("{}/{export}", self.schema.name);
+            if let Some(other) = self.islands.iter().find(|a| a.namespace == namespace) {
+                let _ = other;
+                return err_help(
+                    root.closure.func.span,
+                    format!("two \"use client\" components are named `{export}`"),
+                    "give each client component its own name; the name is its Interactivity store namespace",
+                );
+            }
+            let actions: std::collections::BTreeSet<String> = self.schema.actions.keys().cloned().collect();
+            let file_buckets: std::collections::BTreeSet<String> = self.schema.files.keys().cloned().collect();
+            let program = self.ev_program();
+            let assets: Vec<(String, &crate::assets::Asset)> = module
+                .body
+                .iter()
+                .filter_map(|s| match s {
+                    crate::ir::Stmt::Import { source, specs, .. } => Some((source, specs)),
+                    _ => None,
+                })
+                .filter_map(|(source, specs)| {
+                    let target = program.resolved.get(&(module.id, source.clone()))?;
+                    let asset = program.assets.get(target)?;
+                    let local = specs
+                        .iter()
+                        .find(|s| matches!(s.imported, crate::ir::ImportName::Default))
+                        .map(|s| s.local.clone())?;
+                    Some((local, asset))
+                })
+                .collect();
+            // Refuse transitive server-only imports reached through non-action relative helpers.
+            for stmt in &module.body {
+                let Stmt::Import {
+                    source,
+                    specs,
+                    type_only,
+                    span,
+                } = stmt
+                else {
+                    continue;
+                };
+                if *type_only || !source.starts_with('.') {
+                    continue;
+                }
+                let Some(&target_id) = program.resolved.get(&(module.id, source.clone())) else {
+                    continue;
+                };
+                if program.assets.contains_key(&target_id) {
+                    continue;
+                }
+                // If every non-type imported binding is a registered server action, the helper
+                // runs on the server and is called over RPC, never bundled to the browser.
+                let value_specs: Vec<_> = specs.iter().filter(|s| !s.type_only).collect();
+                let all_actions = !value_specs.is_empty()
+                    && value_specs.iter().all(|s| match &s.imported {
+                        crate::ir::ImportName::Named(n) => actions.contains(n),
+                        _ => false,
+                    });
+                if all_actions {
+                    continue;
+                }
+                // BFS over the helper's transitive imports for any server-only module.
+                let mut seen = std::collections::HashSet::new();
+                let mut queue = std::collections::VecDeque::from([target_id]);
+                while let Some(mid) = queue.pop_front() {
+                    if !seen.insert(mid) {
+                        continue;
+                    }
+                    let m = &program.modules[mid];
+                    for s in &m.body {
+                        let Stmt::Import {
+                            source: dep,
+                            specs: dep_specs,
+                            type_only: dep_type_only,
+                            span: dep_span,
+                        } = s
+                        else {
+                            continue;
+                        };
+                        if *dep_type_only || (!dep_specs.is_empty() && dep_specs.iter().all(|d| d.type_only)) {
+                            continue;
+                        }
+                        if crate::loader::is_server_only_module(dep) {
+                            let helper_rel = m.path.strip_prefix(&program.root).unwrap_or(&m.path).display();
+                            return err_help(
+                                *span,
+                                format!(
+                                    "a \"use client\" component can't import \"{source}\" because {helper_rel} imports server-only module \"{dep}\""
+                                ),
+                                format!(
+                                    "move server work into a query() or mutation() action and call it from the client component, or read data via @spacepress/client (server import at line {})",
+                                    dep_span.start
+                                ),
+                            );
+                        }
+                        if let Some(&next) = program.resolved.get(&(mid, dep.clone())) {
+                            queue.push_back(next);
+                        }
+                    }
+                }
+            }
+            let analysis = crate::client_component::analyse(
+                namespace,
+                &root.closure.func,
+                module,
+                program,
+                &actions,
+                &file_buckets,
+                &assets,
+            )?;
+            self.client = Some(client::ClientCtx {
+                analysis,
+                root_pending: true,
+                template: false,
+            });
+        }
+        self.current = name.clone();
+        self.root_capabilities(root);
+        // A hook given by reference (`afterCreate: restock`) reuses the helper's compiled body.
+        let key = closure_key(&root.closure);
+        let db_mode = match root.slot {
+            Slot::Access { .. } | Slot::AppAccess { .. } => DbMode::ReadOnly,
+            Slot::FieldAccess { .. } | Slot::Email { .. } => DbMode::None,
+            _ => DbMode::Full,
+        };
+        self.compile_function(&root.closure, &name, Some(params), Some(&root.slot), db_mode)?;
+        if let Some(ctx) = self.client.take() {
+            if ctx.root_pending {
+                return err_help(
+                    root.closure.func.span,
+                    "a client component returns one element",
+                    "wrap what it returns in an element, e.g. `<div>…</div>`; React's fragments and components can't carry the Interactivity directives",
+                );
+            }
+            if let Some(name) = ctx.analysis.unattached_ref() {
+                return err_help(
+                    root.closure.func.span,
+                    format!("`{name}` is a `useRef()` no element has"),
+                    format!("attach it: `<div ref={{{name}}}>`, or remove it"),
+                );
+            }
+            self.islands.push(ctx.analysis);
+        }
+        if let Slot::Component { name: component } = &root.slot
+            && let Some(Ty::Fn(params, _)) = self.helper_types.get(&key)
+        {
+            let props = params.first().cloned().unwrap_or(Ty::Obj(IndexMap::new()));
+            self.component_props.insert(component.clone(), props);
+        }
+        if let Slot::Email { .. } = &root.slot {
+            if !matches!(self.helper_types.get(&key), Some(Ty::Fn(_, ret)) if **ret == Ty::Html) {
+                return err(root.closure.func.span, "an email template must return JSX");
+            }
+            self.email_templates.insert(key, name.clone());
+        }
+        if let Slot::ActionHandler { action } = &root.slot
+            && let Some(Ty::Fn(_, ret)) = self.helper_types.get(&key)
+        {
+            let ret = match &**ret {
+                Ty::Promise(t) => (**t).clone(),
+                t => t.clone(),
+            };
+            crate::builtins::check_json_serialization_type(&ret, root.closure.func.span)?;
+            self.check_class_wire_type(&ret, root.closure.func.span)?;
+            self.action_results.insert(action.clone(), ret);
+        }
+        if let Slot::WpHook { index } = &root.slot {
+            let hook = &self.schema.wp_hooks[*index];
+            let catalog = crate::wordpress::hook(&hook.hook).expect("catalog hook");
+            let returns = catalog.returns;
+            let ret = match self.helper_types.get(&key) {
+                Some(Ty::Fn(_, ret)) => (**ret).clone(),
+                _ => Ty::Unknown,
+            };
+            if matches!(ret, Ty::Promise(_)) && !catalog.async_handler {
+                return err_help(
+                    root.closure.func.span,
+                    format!("a `{}` handler can't be async", hook.hook),
+                    "WordPress calls hooks synchronously; remove `async` and `await`",
+                );
+            }
+            if hook.filter && !assignable(&ret, &returns) {
+                return err_help(
+                    root.closure.func.span,
+                    format!(
+                        "the `{}` filter must return {}, not {}",
+                        hook.hook,
+                        returns.describe(),
+                        ret.describe()
+                    ),
+                    "return the filtered value, changed or not",
+                );
+            }
+            self.use_wordpress(WordPressKind::Hook, &hook.hook, root.closure.func.span);
+        }
+        if let Slot::AppStaticParams { file } = &root.slot {
+            let ret = match self.helper_types.get(&key) {
+                Some(Ty::Fn(_, ret)) => match &**ret {
+                    Ty::Promise(t) => (**t).clone(),
+                    t => t.clone(),
+                },
+                _ => Ty::Unknown,
+            };
+            let Ty::Obj(props) = self.app_props(file) else {
+                unreachable!()
+            };
+            let params = props["params"].0.clone();
+            if !assignable(&ret, &Ty::Array(Box::new(params.clone()))) {
+                return err_help(
+                    root.closure.func.span,
+                    format!(
+                        "staticParams in {file} returns {}, not a list of {}",
+                        ret.describe(),
+                        params.describe()
+                    ),
+                    "return one object per page to build, with a string for each `[name]` folder and a string[] for each `[...name]`",
+                );
+            }
+        }
+        if let Slot::AppHandler { file, method } = &root.slot {
+            let ret = match self.helper_types.get(&key) {
+                Some(Ty::Fn(_, ret)) => match &**ret {
+                    Ty::Promise(t) => (**t).clone(),
+                    t => t.clone(),
+                },
+                _ => Ty::Unknown,
+            };
+            if !assignable(&ret, &types::route_response()) {
+                return err_help(
+                    root.closure.func.span,
+                    format!("{method} in {file} returns {}, not a route response", ret.describe()),
+                    "return { status?: number, headers?: Record<string, string>, body?: string }",
+                );
+            }
+        }
+        self.helpers
+            .entry((self.owner(), key, db_mode))
+            .or_insert_with(|| name.clone());
+        self.hook_writes(root);
+        Ok((root.slot.clone(), name))
     }
 
     fn root_params(&self, slot: &Slot) -> Vec<Ty> {
@@ -1704,7 +1727,14 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         ),
                         _ => g,
                     };
-                    check_parameter_argument(&g, &parameter_input_type(p, d.clone()), p.span)?;
+                    let expected = parameter_input_type(p, d.clone());
+                    if matches!(slot, Some(Slot::ActionHandler { .. } | Slot::JobHandler { .. }))
+                        && i == usize::from(receives_this(&f))
+                    {
+                        check_handler_ctx_parameter(&g, &expected, p.span)?;
+                    } else {
+                        check_parameter_argument(&g, &expected, p.span)?;
+                    }
                     d
                 }
                 (Some(d), None) => d,
@@ -7343,20 +7373,8 @@ impl<'a, 'p> Compiler<'a, 'p> {
             Ty::Db(cap) if prop == "system" => {
                 return Ok(Out::atom("\\SpacePress\\db()", Ty::Db(cap.as_system())));
             }
-            Ty::Db(_) if matches!(prop, "query" | "globals" | "insert" | "update" | "delete") => {
-                let help = match prop {
-                    "query" => "use `await db.<kind>.list(...)` or `await db.<kind>.get(...)` directly",
-                    "globals" => "globals are directly on `db`: use `await db.<global>.get()` / `.update(patch)`",
-                    "insert" => "use `await db.<kind>.create(data)`",
-                    "update" => "use `await db.<kind>.update(id, patch)`",
-                    "delete" => "use `await db.<kind>.delete(id)`",
-                    _ => unreachable!(),
-                };
-                return err_help(
-                    prop_span,
-                    format!("`db.{prop}` was removed in the unified `db` API"),
-                    help,
-                );
+            Ty::Db(_) if let Some(diag) = removed_db_api(prop, prop_span) => {
+                return Err(diag);
             }
             Ty::Db(cap) => {
                 if let Some(c) = self.schema.by_key(prop) {
@@ -11238,15 +11256,14 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 return self.kind_revisions_call(&table, cap.is_system(), m, args, span, m_span);
             }
             Ty::Db(_) => {
-                let help = match m {
-                    "insert" => "use `await db.<kind>.create(data)`",
-                    "update" => "use `await db.<kind>.update(id, patch)`",
-                    "delete" => "use `await db.<kind>.delete(id)`",
-                    _ => {
-                        "access a collection or global on `db`, e.g. `await db.posts.list()` or `await db.settings.get()`"
-                    }
-                };
-                return err_help(m_span, format!("`db` has no method `{m}`"), help);
+                if let Some(diag) = removed_db_api(m, m_span) {
+                    return Err(diag);
+                }
+                return err_help(
+                    m_span,
+                    format!("`db` has no method `{m}`"),
+                    "access a collection or global on `db`, e.g. `await db.posts.list()` or `await db.settings.get()`",
+                );
             }
             Ty::DbGlobal(name, cap) => return self.db_global_call(&name, cap, m, args, m_span),
             Ty::Collection(table) => {
@@ -13946,6 +13963,61 @@ fn replacement_parameters(ty: &Ty, pattern: Option<&str>, count: usize) -> Vec<T
     }
     params.extend([Ty::Num, Ty::Str]);
     params
+}
+
+fn removed_db_api(prop: &str, span: Span) -> Option<Diag> {
+    let (replacement, help) = match prop {
+        "query" => (
+            "use `db.<kind>.list(...)` or `db.<kind>.get(...)` instead",
+            "replace `db.query.<kind>.findMany(...)` / `.findFirst(...)` with `await db.<kind>.list(...)` or `await db.<kind>.get(...)`",
+        ),
+        "globals" => (
+            "use `db.<global>.get()` or `db.<global>.update(patch)` instead",
+            "globals live directly on `db`: use `await db.<global>.get()` / `.update(patch)`",
+        ),
+        "insert" => (
+            "use `db.<kind>.create(data)` instead",
+            "replace `db.insert(<kind>).values(data)` with `await db.<kind>.create(data)`",
+        ),
+        "update" => (
+            "use `db.<kind>.update(id, patch)` instead",
+            "replace `db.update(<kind>).set(patch)...` with `await db.<kind>.update(id, patch)`",
+        ),
+        "delete" => (
+            "use `db.<kind>.delete(id)` instead",
+            "replace `db.delete(<kind>)...` with `await db.<kind>.delete(id)`",
+        ),
+        _ => return None,
+    };
+    Some(
+        Diag::new(
+            span,
+            format!("`db.{prop}` was removed in the unified `db` API; {replacement}"),
+        )
+        .help(help),
+    )
+}
+
+fn check_handler_ctx_parameter(given: &Ty, declared: &Ty, span: Span) -> Result<()> {
+    let widened = widen_fresh_literals(given);
+    if assignable(&widened, declared) {
+        return Ok(());
+    }
+    let declared_is_ctx_subset = matches!(
+        (declared, &widened),
+        (Ty::Obj(d), Ty::Obj(g)) if !d.is_empty() && d.keys().all(|k| g.contains_key(k))
+    );
+    if declared_is_ctx_subset {
+        return check_parameter_argument(given, declared, span);
+    }
+    let shape = declared.describe();
+    err_help(
+        span,
+        format!(
+            "SpacePress 1.0 handlers take `(ctx, input)`: the first parameter receives `ctx`, not {shape}; move input and form fields to the second parameter"
+        ),
+        format!("write `async (ctx, input: {shape}) => ...` (or `async ({{ db }}, input: {shape}) => ...`)"),
+    )
 }
 
 fn check_parameter_argument(given: &Ty, declared: &Ty, span: Span) -> Result<()> {

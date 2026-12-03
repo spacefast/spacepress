@@ -5,7 +5,7 @@
 import { test, expect, type APIRequestContext, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { submitSignIn } from './sign-in';
+import { adminAt, submitSignIn } from './sign-in';
 const harness = JSON.parse(
 	readFileSync(
 		process.env.SP_WP_HARNESS ??
@@ -41,7 +41,7 @@ async function comment( request: APIRequestContext, postId: number, body: string
 async function signIn( page: Page, role: 'admin' | 'subscriber' ) {
 	await page.goto( `${ site }/wp-login.php` );
 	await submitSignIn( page, role, `spacepress-test-${ role }` );
-	await expect( page ).toHaveURL( `${ site }/wp-admin/new/` );
+	await expect( page ).toHaveURL(adminAt(site, `/`));
 }
 
 /**

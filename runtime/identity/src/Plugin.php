@@ -44,7 +44,13 @@ final class Plugin
             new Mfa(self::$db, self::$security),
         );
         if ((int) get_option("zero_identity_schema_version", 0) < Schema::VERSION) {
-            Schema::migrate(self::$db);
+            // As an ordinary active plugin this file loads before WordPress's pluggable functions;
+            // migrations run with the whole API, so they wait for plugins_loaded when it's still ahead.
+            if (did_action("plugins_loaded")) {
+                Schema::migrate(self::$db);
+            } else {
+                add_action("plugins_loaded", static fn() => Schema::migrate(self::$db), 0);
+            }
         }
         add_action("rest_api_init", [self::$api, "register"]);
         add_filter(

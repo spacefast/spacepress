@@ -59,17 +59,17 @@ final class Accounts
     /**
      * Accounts identity took over before only verified addresses named them have no emails rows:
      * their address lived in `user_email`. Each keeps it as a verified address once, when it is
-     * valid and no other user, managed or not, holds it. Runs under the schema lock.
+     * valid and no other user, managed or not, holds it. Runs under the schema lock, possibly
+     * before WordPress loads its pluggable functions, so it reads users straight from the database.
      */
     public function backfill(): void
     {
         $rows = $this->db->rows(
-            "SELECT a.wp_user_id FROM {$this->db->prefix}accounts a WHERE NOT EXISTS (SELECT 1 FROM {$this->db->prefix}emails e WHERE e.wp_user_id=a.wp_user_id)",
+            "SELECT a.wp_user_id, u.user_email FROM {$this->db->prefix}accounts a JOIN {$this->db->wp->users} u ON u.ID=a.wp_user_id WHERE NOT EXISTS (SELECT 1 FROM {$this->db->prefix}emails e WHERE e.wp_user_id=a.wp_user_id)",
         );
         foreach ($rows as $row) {
             $uid = (int) $row["wp_user_id"];
-            $user = get_userdata($uid);
-            $address = $user ? strtolower(trim((string) $user->user_email)) : "";
+            $address = strtolower(trim((string) $row["user_email"]));
             if ($address === "" || !self::valid($address) || $this->owner($address) || $this->holders($address) !== [$uid]) {
                 continue;
             }

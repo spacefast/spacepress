@@ -299,8 +299,10 @@ final class Local {
 				...array_values( array_filter( $slugs, static fn ( $slug ) => ! str_starts_with( $slug, 'spacepress-' ) ) ),
 				...array_values( array_filter( array( 'spacepress-runtime', 'spacepress-identity', 'spacepress-admin', 'spacepress-app-' . $artifact['app'] ), static fn ( $slug ) => in_array( $slug, $slugs, true ) ) ),
 			);
+			// In the CLI context: WP-CLI 3 runs `plugin` commands in the admin context by default, where a
+			// plugin's activation redirect (Polylang's setup wizard) ends the process part way.
 			foreach ( $order as $slug ) {
-				self::native( $root, $owner, array( 'plugin', 'activate', $slug ) );
+				self::native( $root, $owner, array( 'plugin', 'activate', $slug, '--context=cli' ) );
 			}
 			Files::writeJson( $root . '/artifact.json', $artifact );
 		}

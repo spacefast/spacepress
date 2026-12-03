@@ -1109,9 +1109,11 @@ pub(super) fn app(
             "ctx.crypto becomes node:crypto: createHash and createHmac give the same lowercase-hex SHA-256 and HMAC-SHA-256 over UTF-8, a key named by a variable is read from process.env (trimmed, refused when unset), and timingSafeEqual compares in constant time; calls are synchronous",
         ));
     }
+    // A helper the context was passed to can send too.
     if handlers
         .iter()
         .chain(endpoints.iter())
+        .chain(ctx_helpers.values())
         .any(|h| h.contains("__z08ctx.mail.send("))
     {
         entries.push(entry(
@@ -1161,6 +1163,13 @@ pub(super) fn app(
     }
     for t in tables.values() {
         config.push_str(&table_code(t));
+    }
+    if !tables.is_empty() {
+        entries.push(entry(
+            "/schema",
+            "review",
+            "A table write keeps 0.8's answers for a row that isn't there (update answers null, delete false), checked just before the write; a row removed by another request between that check and the write now fails the call with 404 instead. A delete is a permanent purge as in 0.8, but the purged row's last data is kept as a `purge` revision, and a table's beforePurge and afterPurge hooks run",
+        ));
     }
     if has_users {
         config.push_str(IDENTITY);

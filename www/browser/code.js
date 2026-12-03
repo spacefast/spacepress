@@ -55,6 +55,11 @@ function drawCode(node) {
     const meta = Object.assign(document.createElement("span"), { slot: "header-metadata", className: "sp-note", textContent: note });
     node.querySelector("diffs-container")?.append(meta);
   }
+  if (!node.hasAttribute("data-sp-native-copy")) addCopyButton(node, file);
+  markDrawn(node);
+}
+
+function addCopyButton(node, file) {
   const copy = Object.assign(document.createElement("button"), {
     type: "button",
     className: "sp-copy-btn",
@@ -74,7 +79,6 @@ function drawCode(node) {
     }, () => {});
   };
   node.append(copy);
-  markDrawn(node);
 }
 
 function drawDiff(node) {

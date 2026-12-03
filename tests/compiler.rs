@@ -1899,6 +1899,34 @@ export const page = query({}, async () => ({ markdown: doc.map(render).join("\n\
     assert!(types.contains("children: Inline_"), "{types}");
     assert!(!types.contains("unknown[]"), "{types}");
 
+    // A narrowed member keeps its own field types after a call that may write below it: the
+    // write can't change its literal `type`, so restoring the field checks it against that
+    // member, not the union of every member's field (a component taking one member type).
+    let (out, _) = check(
+        r#"type I = { t: string };
+type H = { type: "h"; children: I[] };
+type Q = { type: "q"; children: B[] };
+type B = H | Q | { type: "r" };
+function count(nodes: I[]): number { return nodes.length; }
+function heading(node: H): number { return count(node.children); }
+function all(nodes: B[]): number { return nodes.reduce((n, b) => n + one(b), 0); }
+function one(node: B): number {
+  switch (node.type) {
+    case "h": return heading(node);
+    case "q": return all(node.children);
+    default: return 0;
+  }
+}
+function top(node: B): number {
+  switch (node.type) {
+    case "h": return count(node.children);
+    default: return one(node);
+  }
+}
+export const q = query({}, async () => all([{ type: "q", children: [{ type: "h", children: [] }] }]) + top({ type: "r" }));"#,
+    );
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
     // A braced case body that returns doesn't fall into the next case.
     let (out, _) = check(
         r#"type N = { kind: "a"; v: string } | { kind: "b"; v: number };
@@ -1985,6 +2013,19 @@ type Obj = { kind: "a"; v: string } | { kind: Tag; v: number };
 function read(o: Obj): string { return o.kind === "a" ? o.v : ""; }
 export const q = query({}, async () => read({ kind: "a", v: 3 }));"#,
             "but the function is declared to return string",
+        ),
+        // A write that replaces the narrowed object itself undoes the narrowing.
+        (
+            r#"type N = { type: "h"; children: string[] } | { type: "q"; children: number[] };
+function swap(holder: { node: N }): number { holder.node = { type: "q", children: [1] }; return 0; }
+function first(holder: { node: N }): string {
+  if (holder.node.type !== "h") return "";
+  swap(holder);
+  const kids: string[] = holder.node.children;
+  return kids[0] ?? "";
+}
+export const q = query({}, async () => first({ node: { type: "h", children: ["a"] } }));"#,
+            "isn't assignable to string[]",
         ),
         // Serialization checks see every level of a recursive result.
         (

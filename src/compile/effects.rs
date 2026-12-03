@@ -474,7 +474,56 @@ fn descendant_constraint(ty: &Ty, constraint: &Ty) -> Ty {
     }
 }
 
+/// The members of a declared object union that a narrowed object can still be after a write
+/// below it: those whose literal fields (`type: "heading"`) can hold the narrowed value's
+/// literals. A write at `path` that doesn't reach one of those literal fields leaves them, so
+/// restoring a field of a narrowed `heading` against the whole union would merge every
+/// member's field type into it. None when the write can replace a literal field or the object.
+fn member_constraint(ty: &Ty, constraint: &Ty, path: &[Step]) -> Option<Ty> {
+    let Ty::Obj(fields) = ty else { return None };
+    let written = match path.first() {
+        Some(Step::Field(field) | Step::TypedDescendants(Some(field))) => field,
+        _ => return None,
+    };
+    if fields.get(written).is_some_and(|(t, _)| t.str_literal().is_some()) {
+        return None;
+    }
+    let constraint = constraint.unfold();
+    let Ty::Union(members) = &constraint else { return None };
+    let literals: Vec<(&String, &Ty)> = fields
+        .iter()
+        .filter(|(_, (t, _))| t.str_literal().is_some())
+        .map(|(k, (t, _))| (k, t))
+        .collect();
+    if literals.is_empty() {
+        return None;
+    }
+    let matching: Vec<Ty> = members
+        .iter()
+        .filter(|m| {
+            matches!(m, Ty::Obj(_))
+                && literals.iter().all(|(key, lit)| {
+                    m.field(key).is_some_and(|(declared, _)| {
+                        declared
+                            .unfold()
+                            .can_be_str_literal(lit.str_literal().expect("literal"))
+                    })
+                })
+        })
+        .cloned()
+        .collect();
+    (!matching.is_empty() && matching.len() < members.len()).then(|| Ty::union(matching))
+}
+
 fn restore(ty: &Ty, constraint: &Ty, path: &[Step]) -> Ty {
+    let member;
+    let constraint = match member_constraint(ty, constraint, path) {
+        Some(m) => {
+            member = m;
+            &member
+        }
+        None => constraint,
+    };
     let narrowed;
     let constraint =
         if matches!(path.first(), Some(Step::TypedDescendants(Some(_)))) && matches!(constraint, Ty::Union(_)) {

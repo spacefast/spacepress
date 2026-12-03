@@ -260,8 +260,8 @@ fn capture_after_build(
     for collection in built.schema.collections.values() {
         let Some(sync) = &collection.sync else { continue };
         for path in sync_files(&scoped, project, sync)? {
-            let text = recording.read_to_string(&path).map_err(io)?;
-            sync_bytes += text.len();
+            let bytes = recording.read(&path).map_err(io)?;
+            sync_bytes += bytes.len();
             if sync_bytes > 8 * 1024 * 1024 {
                 return Err(failure("synced files exceed the 8 MiB source bundle limit")
                     .code(crate::diag::Code::SyncFilesTooLarge));
@@ -311,14 +311,56 @@ fn sync_files(fs: &dyn Fs, root: &Path, sync: &serde_json::Value) -> Result<Vec<
         return Ok(Vec::new());
     }
     let mut paths = Vec::new();
-    // `content/docs/**/*.md` walks the folders below too (`crate::sync::tree`), never a symlink.
-    let mut pending = vec![directory];
-    while let Some(dir) = pending.pop() {
-        for path in fs.read_dir(&dir).map_err(io)? {
-            if sync["nested"] == true && !fs.is_symlink(&path) && fs.is_dir(&path) {
-                pending.push(path);
-            } else if path.extension().and_then(|e| e.to_str()) == sync["format"].as_str() {
+    match crate::sync::files::shape(sync) {
+        // `AGENTS.md`: the one file, when it is there.
+        crate::sync::files::Shape::File(name) => {
+            let path = directory.join(name);
+            if fs.is_symlink(&path) {
+                return Err(failure(format!("{}: sync entry is a symbolic link", path.display())));
+            }
+            if fs.exists(&path) {
                 paths.push(path);
+            }
+        }
+        // `skills/*/SKILL.md`: every folder with the entry file, and every file in it but hidden ones.
+        crate::sync::files::Shape::Bundle(entry) => {
+            for folder in fs.read_dir(&directory).map_err(io)? {
+                if fs.is_symlink(&folder) || !fs.is_dir(&folder) || !fs.exists(&folder.join(&entry)) {
+                    continue;
+                }
+                if fs.is_symlink(&folder.join(&entry)) {
+                    return Err(failure(format!(
+                        "{}: sync entry is a symbolic link",
+                        folder.join(&entry).display()
+                    )));
+                }
+                let mut pending = vec![folder.clone()];
+                while let Some(dir) = pending.pop() {
+                    for path in fs.read_dir(&dir).map_err(io)? {
+                        let rel = relative(&folder, &path).map_err(io)?;
+                        if crate::sync::files::hidden(&rel) || fs.is_symlink(&path) {
+                            continue;
+                        }
+                        if fs.is_dir(&path) {
+                            pending.push(path);
+                        } else {
+                            paths.push(path);
+                        }
+                    }
+                }
+            }
+        }
+        // `content/docs/**/*.md` walks the folders below too (`crate::sync::tree`), never a symlink.
+        crate::sync::files::Shape::Flat | crate::sync::files::Shape::Tree => {
+            let mut pending = vec![directory];
+            while let Some(dir) = pending.pop() {
+                for path in fs.read_dir(&dir).map_err(io)? {
+                    if sync["nested"] == true && !fs.is_symlink(&path) && fs.is_dir(&path) {
+                        pending.push(path);
+                    } else if path.extension().and_then(|e| e.to_str()) == sync["format"].as_str() {
+                        paths.push(path);
+                    }
+                }
             }
         }
     }
@@ -833,6 +875,24 @@ fn markdown_html_block(body: &str, components: bool) -> Option<(usize, String)> 
     None
 }
 
+#[cfg(feature = "host")]
+fn seed_diagnostic(path: &Path, text: &str, line: usize, message: String) -> Diag {
+    let file = crate::diag::register_file(path, text);
+    let start = text
+        .split_inclusive('\n')
+        .take(line.saturating_sub(1))
+        .map(str::len)
+        .sum::<usize>() as u32;
+    Diag::new(
+        Span {
+            file,
+            start,
+            end: start,
+        },
+        message,
+    )
+}
+
 /// Each synced kind's files as seed records (`wp spacepress seed --records`), as a publish seeds a Space:
 /// one `{collection, format, records}` document per kind, by kind name, parents before children.
 ///
@@ -856,8 +916,62 @@ pub(crate) fn seed_records(
         let mut records = Vec::new();
         // uid → the file that has it, so a copied file's error names both.
         let mut uids: BTreeMap<String, String> = BTreeMap::new();
+        let mut validate = |path: &Path,
+                            text: &str,
+                            uid: &str,
+                            fields: &serde_json::Map<String, serde_json::Value>,
+                            body: Option<&str>| {
+            let diagnostic = |line, message| seed_diagnostic(path, text, line, message);
+            let shown = relative(root, path).map_err(io)?;
+            if let Some(other) = uids.insert(uid.to_owned(), shown.clone()) {
+                return Err(diagnostic(
+                    field_line(text, "uid"),
+                    format!("{shown} and {other} have the same uid {uid}"),
+                )
+                .help("a copied file keeps its `uid` line: delete that line from the copy"));
+            }
+            // What the seed would refuse, found here so the build names the file and the field.
+            if check
+                && let Some((field, message, help)) =
+                    seed_field_problem(collection, fields, schema.runtime_schema.is_some())
+            {
+                let problem = diagnostic(field_line(text, &field), message);
+                return Err(match help {
+                    Some(help) => problem.help(help),
+                    None => problem,
+                });
+            }
+            if check
+                && sync["format"] == "md"
+                && collection
+                    .content
+                    .as_ref()
+                    .is_some_and(|c| collection.columns.get(c).is_some_and(|c| c.ty == ColType::RichText))
+                && let Some(body) = body
+                && let Some((line, html)) = markdown_html_block(body, !schema.blocks.is_empty())
+            {
+                // The body is the end of the file, so its lines count from where the front matter stops.
+                let first = text.lines().count().saturating_sub(body.lines().count());
+                return Err(diagnostic(
+                    first + line,
+                    format!("`{html}` is an HTML block, which a Markdown file can't hold: WordPress stores it as a Custom HTML block that can't be written back as Markdown"),
+                )
+                .help("write it in Markdown, or put the markup in a component the content may use (`export const blocks` in sp/components/) and write its tag"));
+            }
+            Ok(shown)
+        };
         let nested = sync["nested"] == true;
         let sync_dir = root.join(sync["dir"].as_str().unwrap_or("."));
+        if let shape @ (crate::sync::files::Shape::File(_) | crate::sync::files::Shape::Bundle(_)) =
+            crate::sync::files::shape(sync)
+        {
+            let records = placed_seed_records(&scoped, root, name, collection, &shape, &mut validate)?;
+            seeds.push((
+                name.clone(),
+                serde_json::json!({"collection":name,"format":sync["format"],"records":records}),
+            ));
+            continue;
+        }
         // A folder tree: (record index, the file holding its parent), resolved once every file is read.
         let mut parents: Vec<(usize, Option<String>)> = Vec::new();
         let mut by_path: BTreeMap<String, String> = BTreeMap::new();
@@ -868,22 +982,7 @@ pub(crate) fn seed_records(
             } else {
                 crate::sync::files::json_record(&text, collection.content.is_some())
             };
-            let diagnostic = |line: usize, message: String| {
-                let file = crate::diag::register_file(&path, &text);
-                let start = text
-                    .split_inclusive('\n')
-                    .take(line.saturating_sub(1))
-                    .map(str::len)
-                    .sum::<usize>() as u32;
-                Diag::new(
-                    Span {
-                        file,
-                        start,
-                        end: start,
-                    },
-                    message,
-                )
-            };
+            let diagnostic = |line, message| seed_diagnostic(&path, &text, line, message);
             let (mut fields, body) = parsed.map_err(|(line, message)| diagnostic(line, message))?;
             if collection.commerce.as_deref() == Some("product")
                 && fields.get("price").is_some_and(|v| !v.is_string() && !v.is_null())
@@ -946,43 +1045,7 @@ pub(crate) fn seed_records(
                     ));
                 }
             };
-            let shown = relative(root, &path).map_err(io)?;
-            if let Some(other) = uids.insert(uid.clone(), shown.clone()) {
-                return Err(diagnostic(
-                    field_line(&text, "uid"),
-                    format!("{shown} and {other} have the same uid {uid}"),
-                )
-                .help("a copied file keeps its `uid` line: delete that line from the copy"));
-            }
-            // What the seed would refuse, found here so the build names the file and the field.
-            if check
-                && let Some((field, message, help)) =
-                    seed_field_problem(collection, &fields, schema.runtime_schema.is_some())
-            {
-                let problem = diagnostic(field_line(&text, &field), message);
-                return Err(match help {
-                    Some(help) => problem.help(help),
-                    None => problem,
-                });
-            }
-            if check
-                && sync["format"] == "md"
-                && collection
-                    .content
-                    .as_ref()
-                    .is_some_and(|c| collection.columns.get(c).is_some_and(|c| c.ty == ColType::RichText))
-                && let Some(body) = &body
-                && let Some((line, html)) = markdown_html_block(body, !schema.blocks.is_empty())
-            {
-                // The body is the end of the file, so its lines count from where the front matter stops.
-                let unix = text.replace("\r\n", "\n");
-                let first = unix[..unix.len() - body.len()].matches('\n').count();
-                return Err(diagnostic(
-                    first + line,
-                    format!("`{html}` is an HTML block, which a Markdown file can't hold: WordPress stores it as a Custom HTML block that can't be written back as Markdown"),
-                )
-                .help("write it in Markdown, or put the markup in a component the content may use (`export const blocks` in sp/components/) and write its tag"));
-            }
+            let shown = validate(&path, &text, &uid, &fields, body.as_deref())?;
             if let Some(parent) = place {
                 parents.push((records.len(), parent));
                 by_path.insert(below, uid.clone());
@@ -1019,6 +1082,100 @@ pub(crate) fn seed_records(
         ));
     }
     Ok(seeds)
+}
+
+/// Seed records of a single-file (`AGENTS.md`) or folder-per-record (`skills/*/SKILL.md`) sync,
+/// each with the uid `spacepress sync` gives it: from its front matter, else from its place.
+#[cfg(feature = "host")]
+fn placed_seed_records(
+    fs: &dyn Fs,
+    root: &Path,
+    name: &str,
+    collection: &crate::schema::Collection,
+    shape: &crate::sync::files::Shape,
+    validate: &mut impl FnMut(
+        &Path,
+        &str,
+        &str,
+        &serde_json::Map<String, serde_json::Value>,
+        Option<&str>,
+    ) -> Result<String, Diag>,
+) -> Result<Vec<serde_json::Value>, Diag> {
+    use crate::sync::files::{self as layout, Shape};
+    let sync = collection.sync.as_ref().expect("a placed sync");
+    let sync_dir = root.join(sync["dir"].as_str().unwrap_or("."));
+    let mut grouped: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
+    for path in sync_files(fs, root, sync)? {
+        let key = match shape {
+            Shape::Bundle(_) => {
+                let below = relative(&sync_dir, &path).map_err(io)?;
+                sync_dir.join(below.split('/').next().unwrap_or_default())
+            }
+            _ => path.clone(),
+        };
+        grouped.entry(key).or_default().push(path);
+    }
+    let slug_col = collection.slug.clone().unwrap_or_else(|| "slug".into());
+    let mut out = Vec::new();
+    for (key, paths) in grouped {
+        let (entry_path, slug) = match shape {
+            Shape::File(file) => (sync_dir.join(file), None),
+            Shape::Bundle(entry) => (
+                key.join(entry),
+                Some(key.file_name().unwrap_or_default().to_string_lossy().into_owned()),
+            ),
+            _ => unreachable!("only placed shapes"),
+        };
+        let shown = relative(root, &entry_path).map_err(io)?;
+        let text = fs.read_to_string(&entry_path).map_err(io)?;
+        let parsed = if sync["format"] == "json" {
+            layout::json_record(&text, collection.content.is_some())
+        } else {
+            layout::md_record_plain(&text)
+        };
+        let (mut fields, body) = parsed.map_err(|(line, message)| failure(format!("{shown}:{line}: {message}")))?;
+        let derived = match (&slug, shape) {
+            (Some(slug), _) => {
+                if !layout::valid_slug(slug) {
+                    return Err(failure(format!(
+                        "{shown}: `{slug}` isn't a slug: name folders with lowercase letters, digits and single hyphens"
+                    )));
+                }
+                for key in [slug_col.as_str(), layout::BUNDLE_FILES] {
+                    if fields.contains_key(key) {
+                        return Err(failure(format!(
+                            "{shown}: `{key}` comes from the folder; remove it from the front matter"
+                        )));
+                    }
+                }
+                let mut companions = Vec::new();
+                for path in paths.iter().filter(|p| **p != entry_path) {
+                    companions.push((relative(&key, path).map_err(io)?, fs.read(path).map_err(io)?));
+                }
+                fields.insert(slug_col.clone(), serde_json::Value::String(slug.clone()));
+                fields.insert(
+                    layout::BUNDLE_FILES.into(),
+                    layout::manifest(&companions)
+                        .map_err(|why| failure(format!("{}/{why}", relative(root, &key).unwrap_or_default())))?,
+                );
+                crate::sync::uid::for_tree_file(name, slug)
+            }
+            (None, Shape::File(file)) => crate::sync::uid::for_file(name, file),
+            _ => unreachable!("only placed shapes"),
+        };
+        let uid = match fields.shift_remove("uid") {
+            None => derived,
+            Some(serde_json::Value::String(uid)) if crate::sync::uid::valid(&uid) => uid,
+            Some(_) => {
+                return Err(failure(format!(
+                    "{shown}: uid must be zr_ followed by 20 lowercase hex characters"
+                )));
+            }
+        };
+        validate(&entry_path, &text, &uid, &fields, body.as_deref())?;
+        out.push(serde_json::json!({"uid": uid, "fields": fields, "body": body, "path": shown}));
+    }
+    Ok(out)
 }
 
 /// `compile`, optionally without the schema-independent runtime plugins (a build store keeps

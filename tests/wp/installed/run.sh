@@ -71,10 +71,10 @@ try {
 } finally {
   const errors = [];
   if (!stopped) await run(['dev', 'stop', project]).catch((error) => errors.push(error));
-  await exec('npx', ['--yes', '--package', 'wp-studio@2.2.0', '--', 'studio', 'delete', '--path', `${project}/.sp/dev/wordpress`, '--no-files'], { timeout: 60000 })
+  await exec('npx', ['--yes', '--package', 'wp-studio@2.5.0', '--', 'studio', 'delete', '--path', `${project}/.sp/dev/wordpress`, '--no-files'], { timeout: 60000 })
     .catch((error) => errors.push(error));
   // Both HOME and the daemon belong only to this test; stop its daemon as well as its site.
-  await exec('npx', ['--yes', '--package', 'wp-studio@2.2.0', '--', 'studio', 'stop', '--all'], { timeout: 60000 })
+  await exec('npx', ['--yes', '--package', 'wp-studio@2.5.0', '--', 'studio', 'stop', '--all'], { timeout: 60000 })
     .catch((error) => errors.push(error));
   if (errors.length) {
     for (const error of errors) console.error('Cleanup:', error.message);

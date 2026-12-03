@@ -32,6 +32,20 @@ final class CoreAccess {
 
 	private const META       = array( 'read_post', 'edit_post', 'publish_post', 'delete_post' );
 	private const STRUCTURED = array( 'group', 'repeater', 'blocks' );
+	/** Legacy/deprecated XML-RPC read methods that bypass xmlrpc_prepare_post / xmlrpc_prepare_user. */
+	private const UNFILTERED_XMLRPC = array(
+		'metaWeblog.getPost',
+		'metaWeblog.getRecentPosts',
+		'blogger.getPost',
+		'blogger.getRecentPosts',
+		'blogger.getUserInfo',
+		'mt.getRecentPostTitles',
+		'mt.getPostCategories',
+		'wp.getPage',
+		'wp.getPages',
+		'wp.getPageList',
+		'wp.getAuthors',
+	);
 
 	/** @var ?array<string, array{string, string}> primitive cap => [collection, kind] */
 	private static ?array $primitives = null;
@@ -54,6 +68,13 @@ final class CoreAccess {
 		// Last: SCF adds its field links on the same filters at 10, registered later in the request.
 		add_filter( 'rest_prepare_revision', array( self::class, 'prepareChild' ), PHP_INT_MAX, 3 );
 		add_filter( 'rest_prepare_autosave', array( self::class, 'prepareChild' ), PHP_INT_MAX, 3 );
+		// Even when a site explicitly enables XML-RPC (`xmlrpc: true`), disable unfiltered legacy read
+		// methods, restrict XML-RPC post queries/searches to readable rows/columns, and strip hidden
+		// SpacePress fields from post, revision, and user payloads.
+		add_filter( 'xmlrpc_methods', array( self::class, 'xmlrpcMethods' ), 100 );
+		add_filter( 'xmlrpc_prepare_post', array( self::class, 'xmlrpcPost' ), PHP_INT_MAX, 3 );
+		add_filter( 'xmlrpc_prepare_user', array( self::class, 'xmlrpcUser' ), PHP_INT_MAX, 3 );
+		add_action( 'pre_get_posts', array( self::class, 'xmlrpcQuery' ) );
 		add_action( 'pre_get_posts', array( self::class, 'adminList' ) );
 		add_filter( 'acf/prepare_field', array( self::class, 'formField' ), 20 );
 		// SpacePress's columns are written through SpacePress, SCF or core REST's `acf`, never wp-admin's generic
@@ -615,6 +636,254 @@ final class CoreAccess {
 	}
 
 	/**
+	 * xmlrpc_methods: disable legacy XML-RPC read methods that bypass xmlrpc_prepare_post /
+	 * xmlrpc_prepare_user even when a site explicitly enables XML-RPC (`xmlrpc: true`).
+	 * Modern `wp.*` methods (`wp.getPost`, `wp.getPosts`, `wp.getRevisions`, `wp.getUser`, etc.)
+	 * remain available and enforce SpacePress row and field access rules.
+	 *
+	 * @param array<string, mixed> $methods
+	 * @return array<string, mixed>
+	 */
+	public static function xmlrpcMethods( array $methods ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		foreach ( self::UNFILTERED_XMLRPC as $name ) {
+			unset( $methods[ $name ] );
+		}
+
+		return $methods;
+	}
+
+	/**
+	 * pre_get_posts: restrict XML-RPC queries (`wp.getPosts`, etc.) on SpacePress post types so
+	 * searches never match hidden post content/excerpts and unreadable rows are excluded before
+	 * pagination or preparation.
+	 */
+	public static function xmlrpcQuery( \WP_Query $query ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		if ( ! defined( 'XMLRPC_REQUEST' ) || ! XMLRPC_REQUEST || null === Plugin::instance() ) {
+			return;
+		}
+		$type = $query->get( 'post_type' );
+		if ( is_array( $type ) && count( $type ) === 1 ) {
+			$type = reset( $type );
+		}
+		if ( ! is_string( $type ) || ( $collection = self::collection( $type ) ) === null ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
+			return;
+		}
+		$viewer = self::viewer();
+		$keys   = null === $viewer ? false : self::keys( $collection, 'read', $viewer );
+		if ( is_array( $keys ) || false === $keys ) {
+			$allowed  = false === $keys || array() === $keys ? array( 0 ) : array_map( 'intval', $keys );
+			$existing = array_values( array_filter( array_map( 'intval', (array) $query->get( 'post__in' ) ) ) );
+			if ( array() !== $existing ) {
+				$allowed = array_values( array_intersect( $existing, $allowed ) );
+				if ( array() === $allowed ) {
+					$allowed = array( 0 );
+				}
+			}
+			$query->set( 'post__in', $allowed );
+		}
+		$spec = self::schema()->collection( $collection );
+		if ( $query->get( 's' ) !== '' ) {
+			$content      = $spec['content'] ?? null;
+			$excerpt      = $spec['excerpt'] ?? null;
+			$hide_content = null !== $content && ( null === $viewer || FieldAccess::mayHide( $spec['columns'][ $content ], $viewer ) );
+			$hide_excerpt = null !== $excerpt
+				? ( null === $viewer || FieldAccess::mayHide( $spec['columns'][ $excerpt ], $viewer ) )
+				: $hide_content;
+			$cols         = array( 'post_title' );
+			if ( ! $hide_excerpt ) {
+				$cols[] = 'post_excerpt';
+			}
+			if ( ! $hide_content ) {
+				$cols[] = 'post_content';
+			}
+			if ( count( $cols ) < 3 ) {
+				$query->set( 'search_columns', $cols );
+				// WordPress's relevance ORDER BY (parse_search_order) still inspects post_excerpt and
+				// post_content even when search_columns excludes them; use a safe ordering instead.
+				$orderby = $query->get( 'orderby' );
+				if ( '' === $orderby || null === $orderby || 'relevance' === $orderby ) {
+					$query->set( 'orderby', 'date' );
+				}
+			}
+		}
+		$slug = $spec['slug'] ?? null;
+		if ( null !== $slug && ( null === $viewer || FieldAccess::mayHide( $spec['columns'][ $slug ], $viewer ) ) ) {
+			$orderby = $query->get( 'orderby' );
+			if ( self::orders_by_slug( $orderby ) ) {
+				$query->set( 'orderby', 'date' );
+			}
+		}
+	}
+
+	private static function orders_by_slug( mixed $orderby ): bool {
+		if ( is_string( $orderby ) ) {
+			foreach ( preg_split( '/\s+/', trim( $orderby ) ) ?: array() as $part ) { // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep falsey fallback.
+				if ( in_array( $part, array( 'name', 'post_name', 'post_name__in' ), true ) ) {
+					return true;
+				}
+			}
+			return false;
+		}
+		if ( is_array( $orderby ) ) {
+			foreach ( array_keys( $orderby ) as $part ) {
+				if ( in_array( (string) $part, array( 'name', 'post_name', 'post_name__in' ), true ) ) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * xmlrpc_prepare_post: strip fields the viewer cannot read when a site explicitly enables XML-RPC,
+	 * including revisions evaluated against their own historical snapshot.
+	 */
+	public static function xmlrpcPost( mixed $prepared, mixed $post, mixed $fields ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		if ( ! is_array( $prepared ) || ! is_array( $post ) ) {
+			return $prepared;
+		}
+		$post_type   = (string) ( $post['post_type'] ?? '' );
+		$is_revision = 'revision' === $post_type;
+		$post_id     = (int) ( $post['ID'] ?? 0 );
+		$parent_id   = $is_revision ? (int) ( $post['post_parent'] ?? 0 ) : $post_id;
+		$collection  = $is_revision
+			? ( $parent_id > 0 ? self::collection( (string) get_post_type( $parent_id ) ) : null )
+			: self::collection( $post_type );
+		if ( null === $collection ) {
+			return $prepared;
+		}
+		$viewer = self::viewer();
+		if ( null === $viewer || ( $parent_id > 0 && ! self::covers( $collection, 'read', $parent_id, $viewer ) ) ) {
+			if ( ! class_exists( \IXR_Error::class, false ) && defined( 'ABSPATH' ) && defined( 'WPINC' ) && is_file( ABSPATH . WPINC . '/IXR/class-IXR-error.php' ) ) {
+				require_once ABSPATH . WPINC . '/IXR/class-IXR-error.php';
+			}
+			if ( class_exists( \IXR_Error::class ) ) {
+				return new \IXR_Error( 403, __( 'Sorry, you are not allowed to read this post.' ) );
+			}
+
+			return array();
+		}
+		$spec   = self::schema()->collection( $collection );
+		$stored = null;
+		if ( $is_revision ) {
+			if ( $parent_id > 0 && $post_id > 0 ) {
+				try {
+					$stored = Plugin::instance()?->db()->revisionRow( $collection, $parent_id, $post_id );
+				} catch ( HttpError ) {
+					$stored = null;
+				}
+			}
+		} elseif ( $post_id > 0 ) {
+			$stored = Plugin::instance()?->db()->editorRow( $collection, $post_id );
+		}
+		$visible           = null === $stored ? null : self::visible_fields( $stored, $collection, $viewer );
+		$hidden_taxonomies = array();
+		$hidden_meta       = array();
+		foreach ( $spec['columns'] as $col => $def ) {
+			$col = (string) $col;
+			if ( $col === $spec['primaryKey'] || ( $def['system'] ?? false ) || $col === ( $spec['title'] ?? null ) ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
+				continue;
+			}
+			$hidden = null === $visible
+				? FieldAccess::mayHide( $def, $viewer )
+				: array_key_exists( $col, $stored ) && ( ! array_key_exists( $col, $visible ) || $visible[ $col ] !== $stored[ $col ] );
+			if ( ! $hidden ) {
+				continue;
+			}
+			if ( PostMeta::terms( $def ) ) {
+				$tax = (string) ( self::schema()->collection( $def['references']['collection'] )['wp']['taxonomy'] ?? '' );
+				if ( '' !== $tax ) {
+					$hidden_taxonomies[ $tax ] = true;
+				}
+			}
+			match ( $col ) {
+				$spec['content'] ?? null => self::unset( $prepared, ( $spec['excerpt'] ?? null ) === null ? array( 'post_content', 'post_excerpt' ) : array( 'post_content' ) ),
+				$spec['excerpt'] ?? null => self::unset( $prepared, array( 'post_excerpt' ) ),
+				$spec['slug'] ?? null => self::unset( $prepared, array( 'post_name', 'link', 'guid' ) ),
+				default => $hidden_meta[] = strtolower( remove_accents( $spec['wp']['metaPrefix'] . $col ) ),
+			};
+		}
+		if ( array() !== $hidden_taxonomies && is_array( $prepared['terms'] ?? null ) ) {
+			$prepared['terms'] = array_values(
+				array_filter(
+					$prepared['terms'],
+					static fn ( mixed $term ): bool => ! is_array( $term ) || ! isset( $hidden_taxonomies[ (string) ( $term['taxonomy'] ?? '' ) ] )
+				)
+			);
+		}
+		if ( is_array( $prepared['custom_fields'] ?? null ) ) {
+			$hide_coedit = ! Coediting::readable( $collection, $parent_id );
+			$coedit_key  = strtolower( remove_accents( Coediting::DOCUMENT ) );
+			if ( $hide_coedit || array() !== $hidden_meta ) {
+				$prepared['custom_fields'] = array_values(
+					array_filter(
+						$prepared['custom_fields'],
+						static function ( mixed $entry ) use ( $hidden_meta, $hide_coedit, $coedit_key ): bool {
+							if ( ! is_array( $entry ) || ! is_string( $entry['key'] ?? null ) ) {
+								return true;
+							}
+							$key = strtolower( remove_accents( $entry['key'] ) );
+							if ( $hide_coedit && $key === $coedit_key ) {
+								return false;
+							}
+							foreach ( $hidden_meta as $prefix ) {
+								if ( $key === $prefix || '_' . $prefix === $key || str_starts_with( $key, $prefix . '_' ) || str_starts_with( $key, '_' . $prefix . '_' ) ) {
+									return false;
+								}
+							}
+
+							return true;
+						}
+					)
+				);
+			}
+		}
+
+		return $prepared;
+	}
+
+	/**
+	 * xmlrpc_prepare_user: strip fields the viewer cannot read from XML-RPC user responses.
+	 */
+	public static function xmlrpcUser( mixed $prepared, mixed $user, mixed $fields ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		if ( ! is_array( $prepared ) || ! $user instanceof \WP_User ) {
+			return $prepared;
+		}
+		$viewer = self::viewer();
+		if ( null === $viewer ) {
+			return array_intersect_key( $prepared, array( 'user_id' => true ) );
+		}
+		$collection = self::schema()->auth()['collection'] ?? null;
+		if ( ! is_string( $collection ) ) {
+			return $prepared;
+		}
+		$row = null;
+		try {
+			$row = Plugin::instance()?->db()->findFirst( $collection, array( 'where' => array( 'id' => (int) $user->ID ) ), $viewer );
+		} catch ( HttpError ) {
+			$row = null;
+		}
+		if ( null === $row ) {
+			return array_intersect_key( $prepared, array( 'user_id' => true ) );
+		}
+		$spec = self::schema()->collection( $collection );
+		foreach ( $spec['columns'] as $col => $def ) {
+			$col = (string) $col;
+			if ( $col === $spec['primaryKey'] || ( $def['system'] ?? false ) || array_key_exists( $col, $row ) ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
+				continue;
+			}
+			match ( $col ) {
+				'email' => self::unset( $prepared, array( 'email' ) ),
+				'name' => self::unset( $prepared, array( 'display_name', 'first_name', 'last_name', 'nickname' ) ),
+				'role' => self::unset( $prepared, array( 'roles' ) ),
+				default => self::unset( $prepared, array( $col, WpUserStore::META . $col ) ),
+			};
+		}
+
+		return $prepared;
+	}
+
+	/**
 	 * A list query naming a column the viewer may not read (slug) is refused. `search` isn't: it
 	 * matches only the fields the viewer may read ({@see \SpacePress\Search\Index::predicate()}).
 	 */
@@ -690,6 +959,10 @@ final class CoreAccess {
 		$content = self::schema()->collection( $collection )['content'] ?? null;
 		if ( $query->get( 's' ) !== '' && null !== $content && ( null === $viewer || FieldAccess::mayHide( self::schema()->collection( $collection )['columns'][ $content ], $viewer ) ) ) {
 			$query->set( 'search_columns', array( 'post_title' ) );
+			$orderby = $query->get( 'orderby' );
+			if ( '' === $orderby || null === $orderby || 'relevance' === $orderby ) {
+				$query->set( 'orderby', 'date' );
+			}
 		}
 	}
 

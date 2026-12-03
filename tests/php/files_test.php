@@ -87,7 +87,7 @@ $schema = array(
 				'update' => true,
 				'delete' => true,
 			),
-			'revisions'  => false,
+			'revisions'  => true,
 		),
 	),
 );
@@ -422,9 +422,21 @@ isProblem( 'a hook on a later column cannot restore an already nulled one', call
 eq( '… and nothing changed', array( call( 'GET', "/files/decks/{$twice['id']}", 'alice' )[0], call( 'GET', "/talks/{$restore['id']}" )[1]['deck'] ), array( 200, $twice['id'] ) );
 call( 'DELETE', "/talks/{$restore['id']}", 'alice' );
 
+$rev = \SpacePress\db()->revisions( 'talks', $talk['id'] )[0]['id'];
 [$s, $gone] = call( 'DELETE', "/files/decks/{$deck['id']}", 'alice' );
 eq( 'owner deletes; referencing columns are nulled', array( $s, $gone['id'], call( 'GET', "/talks/{$talk['id']}" )[1]['deck'] ), array( 200, $deck['id'], null ) );
-check( 'bytes removed after commit', ! is_file( $deckFile ) );
+eq( 'upload and metadata reads expose the same SHA-256', array( $deck['sha256'], $again['sha256'] ), array_fill( 0, 2, hash( 'sha256', "Slide one\n" ) ) );
+eq( 'unlink retains bytes and revokes signed reads', array( file_get_contents( $deckFile ), $download( $deck['url'] )[0] ), array( "Slide one\n", 404 ) );
+$restore_url = "/talks/{$talk['id']}/revisions/$rev/restore";
+isProblem( 'a record editor cannot reactivate another owner’s unlinked file', call( 'POST', $restore_url, 'bob' ), 403, 'forbidden' );
+rename( $deckFile, "$deckFile.saved" );
+isProblem( 'missing revision bytes', call( 'POST', $restore_url, 'alice' ), 409, 'revision_file_missing', '/deck' );
+eq( 'failed restore leaves record and visibility alone', array( call( 'GET', "/talks/{$talk['id']}" )[1]['deck'], $download( $deck['url'] )[0] ), array( null, 404 ) );
+file_put_contents( $deckFile, "Slide two\n" );
+isProblem( 'same-size corrupt revision bytes', call( 'POST', $restore_url, 'alice' ), 409, 'revision_file_missing', '/deck' );
+rename( "$deckFile.saved", $deckFile );
+[$status, $restored] = call( 'POST', $restore_url, 'alice' );
+eq( 'revision restores the file identity and bytes', array( $status, $restored['deck'] ?? null, $download( call( 'GET', "/files/decks/{$deck['id']}", 'alice' )[1]['url'] )[2] ), array( 200, $deck['id'], "Slide one\n" ) );
 [, $fresh] = $upload( 'decks', 'temp', 't.txt', 'alice' );
 call( 'DELETE', "/files/decks/{$fresh['id']}", 'alice' );
 [$s] = $download( $fresh['url'] );

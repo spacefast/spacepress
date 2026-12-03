@@ -70,6 +70,7 @@ pub fn md_record_plain(text: &str) -> Parsed {
 /// The front matter a file-or-bundle record is written with. The uid line is left out when the
 /// file's place already gives that uid (`derived`), and a record with nothing in its front matter
 /// is its body alone, so `AGENTS.md` stays a plain Markdown file.
+#[cfg(any(feature = "cli", test))]
 pub fn md_plain(uid: &str, derived: &str, fields: &Map<String, Value>, body: Option<&str>) -> String {
     if uid != derived {
         return crate::sync::yaml_out::markdown(uid, fields, body);

@@ -1393,30 +1393,86 @@ final class AppRouter {
 	}
 
 	/**
-	 * What a `metadata` function returned, as a literal `metadata` compiles: `jsonLd` as a list of
-	 * JSON texts, so an empty object stays `{}` and the head prints the document as written.
+	 * What a `metadata` function returned, as a literal `metadata` compiles: an undefined field is
+	 * absent, `jsonLd` is a list of JSON texts (so an empty object stays `{}`), and `jsonLd` and the
+	 * classic `scripts` entries pass the checks the compiler gives a literal. A value that doesn't
+	 * is the page's error, as it would be the build's.
 	 *
 	 * @return mixed
 	 */
 	private static function metadata_value( mixed $value ): mixed {
 		$documents = $value instanceof JsObject ? ( $value->p['jsonLd'] ?? null ) : null;
 		$meta      = Seam::toPhp( $value );
-		if ( ! is_array( $meta ) || ! array_key_exists( 'jsonLd', $meta ) ) {
+		if ( ! is_array( $meta ) ) {
 			return $meta;
 		}
+		$meta = array_filter( $meta, static fn ( mixed $field ): bool => JsUndefined::Value !== $field );
 		unset( $meta['jsonLd'] );
 		if ( null !== $documents && JsUndefined::Value !== $documents ) {
-			$meta['jsonLd'] = array_values(
-				array_filter(
-					array_map(
-						static fn ( mixed $document ): ?string => $document instanceof JsObject ? Js::jsonStringify( $document ) : null,
-						$documents instanceof JsArray ? $documents->a : array( $documents )
-					),
-					'is_string'
-				)
-			);
+			$list = $documents instanceof JsArray ? $documents->a : array( $documents );
+			foreach ( $list as $document ) {
+				if ( ! $document instanceof JsObject || ! self::plain_json( $document, new \SplObjectStorage() ) ) {
+					throw new \SpacePress\JsError( '`metadata.jsonLd` must be a JSON-LD object, or a list of them, holding only strings, numbers, booleans, null, arrays and objects', 'TypeError' );
+				}
+			}
+			$meta['jsonLd'] = array_map( static fn ( JsObject $document ): string => (string) Js::jsonStringify( $document ), $list );
+		}
+		foreach ( is_array( $meta['scripts'] ?? null ) ? $meta['scripts'] : array() as $entry ) {
+			if ( is_array( $entry ) && null === self::classic_entry( $entry ) ) {
+				throw new \SpacePress\JsError( '`metadata.scripts` must be a list of script module URLs, or classic scripts: { inline } (no `</script` or `<!--` in it) or { src, strategy?: "blocking" | "defer" | "async" }', 'TypeError' );
+			}
 		}
 		return $meta;
+	}
+
+	/** Plain JSON data, as the compiler accepts for a literal `jsonLd`: no functions, dates or cycles. */
+	private static function plain_json( mixed $value, \SplObjectStorage $path ): bool {
+		if ( null === $value || is_bool( $value ) || is_string( $value ) || ( ( is_int( $value ) || is_float( $value ) ) && is_finite( (float) $value ) ) ) {
+			return true;
+		}
+		if ( ! $value instanceof JsObject && ! $value instanceof JsArray ) {
+			return false;
+		}
+		if ( $path->offsetExists( $value ) ) {
+			return false;
+		}
+		$path[ $value ] = true;
+		$items          = $value instanceof JsArray ? $value->a : $value->p;
+		foreach ( $items as $item ) {
+			// An undefined property is left out of the JSON, as the compiler leaves it out.
+			if ( ! ( $value instanceof JsObject && JsUndefined::Value === $item ) && ! self::plain_json( $item, $path ) ) {
+				return false;
+			}
+		}
+		unset( $path[ $value ] );
+		return true;
+	}
+
+	/**
+	 * A classic `metadata.scripts` entry checked as the compiler checks a literal one: `{ inline }`
+	 * (text a `<script>` can hold, blocking only) or `{ src, strategy? }`, never both and nothing
+	 * else. Answers the entry with its strategy, or null when it isn't one.
+	 *
+	 * @param array<mixed> $entry
+	 * @return array{inline?: string, src?: string, strategy: string}|null
+	 */
+	private static function classic_entry( array $entry ): ?array {
+		$entry = array_filter( $entry, static fn ( mixed $field ): bool => JsUndefined::Value !== $field && null !== $field );
+		if ( array() !== array_diff( array_keys( $entry ), array( 'inline', 'src', 'strategy' ) ) ) {
+			return null;
+		}
+		$strategy = $entry['strategy'] ?? 'blocking';
+		if ( ! in_array( $strategy, array( 'blocking', 'defer', 'async' ), true ) ) {
+			return null;
+		}
+		$entry['strategy'] = $strategy;
+		if ( array_key_exists( 'inline', $entry ) ) {
+			$code = $entry['inline'];
+			$ok   = is_string( $code ) && ! array_key_exists( 'src', $entry ) && 'blocking' === $strategy
+				&& ! str_contains( strtolower( $code ), '</script' ) && ! str_contains( $code, '<!--' );
+			return $ok ? $entry : null;
+		}
+		return self::script_src( $entry['src'] ?? null ) ? $entry : null;
 	}
 
 	private static function user_prop( Viewer $viewer ): ?JsObject {
@@ -1447,6 +1503,10 @@ final class AppRouter {
 		// `defineConfig({ meta })` first, so the root layout and the page override it field by field.
 		foreach ( array( SiteMeta::defaults(), ...$metadata ) as $meta ) {
 			foreach ( $meta as $key => $value ) {
+				// An undefined field is absent: it keeps what a layout set.
+				if ( JsUndefined::Value === $value ) {
+					continue;
+				}
 				if ( 'title' === $key ) {
 					if ( is_array( $value ) ) {
 						$template              = $value['template'] ?? null;
@@ -1592,13 +1652,19 @@ final class AppRouter {
 	 * @param array<string, mixed> $head
 	 */
 	private function scripts( array $head ): void {
-		$blocking = array();
+		$classic = array();
 		foreach ( is_array( $head['scripts'] ?? null ) ? $head['scripts'] : array() as $entry ) {
 			if ( is_array( $entry ) ) {
-				// Keyed by what runs, so a script a layout and its page both name runs once.
-				[$key, $classic] = $this->classic_script( $entry ) ?? array( null, null );
-				if ( null !== $classic ) {
-					$blocking[ $key ] = $classic;
+				$entry = self::classic_entry( $entry );
+				if ( null === $entry ) {
+					continue;
+				}
+				// One tag per script: named twice (a layout and its page), the stricter strategy
+				// wins, blocking over defer over async, at the place it was first named.
+				$key  = isset( $entry['inline'] ) ? 'inline:' . $entry['inline'] : 'src:' . $entry['src'];
+				$rank = array_flip( array( 'async', 'defer', 'blocking' ) );
+				if ( ! isset( $classic[ $key ] ) || $rank[ $entry['strategy'] ] > $rank[ $classic[ $key ]['strategy'] ] ) {
+					$classic[ $key ] = isset( $classic[ $key ] ) ? array( 'strategy' => $entry['strategy'] ) + $classic[ $key ] : $entry;
 				}
 				continue;
 			}
@@ -1611,8 +1677,18 @@ final class AppRouter {
 			$client = Plugin::instance()?->schema->commerce() !== null && \SpacePress\Islands::registerClient();
 			wp_register_script_module( $handle, $url, $client ? array( \SpacePress\Islands::CLIENT ) : array(), null );
 			wp_enqueue_script_module( $handle );
+			// A <Link> that swaps the router region onto a page naming this module loads it then,
+			// as it loads a client component's store.
+			wp_interactivity()->add_client_navigation_support_to_script_module( $handle );
 			if ( $client ) {
 				\SpacePress\Islands::useClient();
+			}
+		}
+		$blocking = array();
+		foreach ( $classic as $entry ) {
+			$print = $this->classic_script( $entry );
+			if ( null !== $print ) {
+				$blocking[] = $print;
 			}
 		}
 		if ( array() !== $blocking ) {
@@ -1636,36 +1712,31 @@ final class AppRouter {
 	}
 
 	/**
-	 * One classic `metadata.scripts` entry. A deferred or async one is enqueued for the head's
-	 * scripts; a blocking one answers its identity and the callback that prints it at the top of
-	 * `<head>`.
+	 * One checked classic `metadata.scripts` entry ({@see classic_entry()}). A deferred or async one
+	 * is enqueued for the head's scripts; a blocking one answers the callback that prints it at the
+	 * top of `<head>`. That prints the one handle through WP_Scripts, without firing the
+	 * `wp_print_scripts` action again for each script.
 	 *
-	 * @param array<string, mixed> $entry
-	 * @return array{0: string, 1: ?\Closure}|null
+	 * @param array{inline?: string, src?: string, strategy: string} $entry
 	 */
-	private function classic_script( array $entry ): ?array {
-		// A metadata function's `strategy: undefined` is the default, as a literal's is.
-		$strategy = $entry['strategy'] ?? JsUndefined::Value;
-		$strategy = JsUndefined::Value === $strategy ? 'blocking' : $strategy;
-		if ( is_string( $entry['inline'] ?? null ) ) {
+	private function classic_script( array $entry ): ?\Closure {
+		if ( isset( $entry['inline'] ) ) {
 			$code = $entry['inline'];
 			$id   = 'spacepress-app-inline-' . substr( md5( $code ), 0, 12 );
-			return array( $id, static fn () => wp_print_inline_script_tag( $code, array( 'id' => $id ) ) );
+			return static fn () => wp_print_inline_script_tag( $code, array( 'id' => $id ) );
 		}
-		if ( ! self::script_src( $entry['src'] ?? null ) || ! in_array( $strategy, array( 'blocking', 'defer', 'async' ), true ) ) {
-			return null;
-		}
-		$handle = 'spacepress-app-classic-' . substr( md5( $entry['src'] ), 0, 12 );
-		$args   = 'blocking' === $strategy ? array( 'in_footer' => false ) : array(
+		$strategy = $entry['strategy'];
+		$handle   = 'spacepress-app-classic-' . substr( md5( $entry['src'] ), 0, 12 );
+		$args     = 'blocking' === $strategy ? array( 'in_footer' => false ) : array(
 			'in_footer' => false,
 			'strategy'  => $strategy,
 		);
 		wp_register_script( $handle, $this->script_url( $entry['src'] ), array(), null, $args ); // phpcs:ignore WordPress.WP.EnqueuedResourceParameters.MissingVersion -- The URL carries its own content version.
 		if ( 'blocking' !== $strategy ) {
 			wp_enqueue_script( $handle );
-			return array( $handle, null );
+			return null;
 		}
-		return array( $handle, static fn () => wp_print_scripts( array( $handle ) ) );
+		return static fn () => wp_scripts()->do_items( array( $handle ) );
 	}
 
 	/** A path on this site (`/og/a.png`) as an absolute URL; anything else as it is. */
@@ -1974,6 +2045,12 @@ final class AppRouter {
 		echo "<!DOCTYPE html>\n<html " . get_language_attributes() . ">\n<head>\n<meta charset=\"" . esc_attr( (string) get_option( 'blog_charset' ) ) . "\">\n";
 		echo "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n";
 		echo '<title>' . esc_html( (string) $head['title'] ) . "</title>\n";
+		// The enqueue phase wp_head would run first (priority 1), run now and once: what plugins set
+		// up there (a CSP nonce for inline scripts, say) applies to the tags printed before wp_head.
+		if ( ! did_action( 'wp_enqueue_scripts' ) ) {
+			wp_enqueue_scripts();
+		}
+		remove_action( 'wp_head', 'wp_enqueue_scripts', 1 );
 		// Blocking classic scripts before any link (a stylesheet in `metadata.links` included).
 		if ( null !== $this->headScripts ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Matches the headTags property.
 			remove_action( 'wp_head', $this->headScripts, 2 ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Matches the headTags property.

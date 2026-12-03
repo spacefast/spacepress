@@ -1392,15 +1392,28 @@ fn asset_ref(file: &str) -> serde_json::Value {
 
 /// A JSON-LD document as its JSON text: plain data only, so the head prints what the source wrote.
 fn json_ld(v: &Value) -> Option<serde_json::Value> {
-    fn plain(v: &Value) -> bool {
-        match v {
-            Value::Null | Value::Bool(_) | Value::Num(_) | Value::Str(_) => true,
-            Value::Array(items) => items.borrow().iter().all(plain),
-            Value::Object(o) => o.borrow().values().all(|x| matches!(x, Value::Undef) || plain(x)),
-            _ => false,
+    /// `path` holds the containers being walked: one that contains itself is no JSON.
+    fn plain(v: &Value, path: &mut Vec<*const ()>) -> bool {
+        let id = match v {
+            Value::Null | Value::Bool(_) | Value::Str(_) => return true,
+            Value::Num(n) => return n.is_finite(),
+            Value::Array(items) => std::rc::Rc::as_ptr(items).cast::<()>(),
+            Value::Object(o) => std::rc::Rc::as_ptr(o).cast::<()>(),
+            _ => return false,
+        };
+        if path.contains(&id) {
+            return false;
         }
+        path.push(id);
+        let ok = match v {
+            Value::Array(items) => items.borrow().iter().all(|x| plain(x, path)),
+            Value::Object(o) => o.borrow().values().all(|x| matches!(x, Value::Undef) || plain(x, path)),
+            _ => unreachable!(),
+        };
+        path.pop();
+        ok
     }
-    if plain(v) {
+    if plain(v, &mut Vec::new()) {
         eval::to_json(v).map(|json| serde_json::Value::String(json.to_string()))
     } else {
         None

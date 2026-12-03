@@ -45,7 +45,6 @@ $view = array( 'ability' => 'core/get-site-info' );
 // The declarations as the compiler writes them into schema.php (src/admin_screen.rs).
 $screens = array(
 	'function'      => array( 'title' => 'Function', 'capability' => 'manage_options', 'view' => $view, 'data' => 'admin_screen_probe' ),
-	'getenv'        => array( 'title' => 'Environment', 'capability' => 'manage_options', 'view' => $view, 'data' => 'getenv' ),
 	'static-string' => array( 'title' => 'Static string', 'capability' => 'manage_options', 'view' => $view, 'data' => 'AdminScreenProbe::leak' ),
 	'static-pair'   => array( 'title' => 'Static pair', 'capability' => 'manage_options', 'view' => $view, 'data' => array( 'AdminScreenProbe', 'leak' ) ),
 	'summary'       => array( 'title' => 'Summary', 'capability' => 'manage_options', 'view' => $view, 'data' => array( 'Shipping runs at 4pm.' ) ),

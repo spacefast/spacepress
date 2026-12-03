@@ -1168,7 +1168,7 @@ pub(super) fn app(
         entries.push(entry(
             "/schema",
             "review",
-            "A table write keeps 0.8's answers for a row that isn't there (update answers null, delete false), checked just before the write; a row removed by another request between that check and the write now fails the call with 404 instead. A delete is a permanent purge as in 0.8, but the purged row's last data is kept as a `purge` revision, and a table's beforePurge and afterPurge hooks run",
+            "A table write keeps 0.8's answers for a row that isn't there (update answers null, delete false), checked just before the write; a row removed by another request between that check and the write now fails the call with 404 instead",
         ));
     }
     if has_users {
@@ -1452,8 +1452,10 @@ fn table_code(t: &Table) -> String {
         .as_deref()
         .map(|p| format!("existingTable: {}, ", q(p)))
         .unwrap_or_default();
-    out.push_str(&format!("}}, {{ {existing}api: {{ list:false, get:false, create:false, update:false, delete:false }}, agents:false }});\n"));
-    out.push_str(&format!("function __z08_{n}_row(row: InferSelectModel<typeof __z08_{n}>) {{ return {{ id: String(row.id), createdAt: row.createdAt, updatedAt: row.updatedAt,"));
+    // 0.8 deleted rows outright: no Trash, so a delete is the physical delete it was.
+    out.push_str(&format!("}}, {{ {existing}softDelete: false, api: {{ list:false, get:false, create:false, update:false, delete:false }}, agents:false }});\n"));
+    // The table has no soft-delete fields (`softDelete: false`), which the editor types still list.
+    out.push_str(&format!("type __z08_{n}_Row = Omit<InferSelectModel<typeof __z08_{n}>, \"deletedAt\" | \"deletedBy\">;\nfunction __z08_{n}_row(row: __z08_{n}_Row) {{ return {{ id: String(row.id), createdAt: row.createdAt, updatedAt: row.updatedAt,"));
     for f in &t.fields {
         out.push_str(&format!(
             "{}: row.{}{},",
@@ -1467,7 +1469,7 @@ fn table_code(t: &Table) -> String {
         ));
     }
     out.push_str("}; }\n");
-    out.push_str(&format!("function __z08_{n}_nullable(row: InferSelectModel<typeof __z08_{n}> | null | undefined) {{ return row == null ? null : __z08_{n}_row(row); }}\n"));
+    out.push_str(&format!("function __z08_{n}_nullable(row: __z08_{n}_Row | null | undefined) {{ return row == null ? null : __z08_{n}_row(row); }}\n"));
     let patch = t
         .fields
         .iter()
@@ -1513,7 +1515,7 @@ fn table_code(t: &Table) -> String {
         out.push_str(&format!("set.{} = {fallback};\n}}\n", f.name));
     }
     out.push_str(&format!("const current = await __z08Db.system.{n}.get(__z08Key(id));\nif (current == null) return null;\nreturn __z08_{n}_row(await __z08Db.system.{n}.update(__z08Key(id), set));\n}}\n"));
-    out.push_str(&format!("async function __z08_{n}_get(id: string) {{ const row = await __z08Db.system.{n}.get(__z08Key(id)); return row == null ? null : __z08_{n}_row(row); }}\nasync function __z08_{n}_delete(id: string) {{ const key = __z08Key(id); if ((await __z08Db.system.{n}.get(key)) == null) return false; await __z08Db.system.{n}.purge(key); return true; }}\n"));
+    out.push_str(&format!("async function __z08_{n}_get(id: string) {{ const row = await __z08Db.system.{n}.get(__z08Key(id)); return row == null ? null : __z08_{n}_row(row); }}\nasync function __z08_{n}_delete(id: string) {{ const key = __z08Key(id); if ((await __z08Db.system.{n}.get(key)) == null) return false; await __z08Db.system.{n}.delete(key); return true; }}\n"));
     let insert = t
         .fields
         .iter()

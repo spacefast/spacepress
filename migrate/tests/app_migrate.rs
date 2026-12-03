@@ -134,8 +134,8 @@ fn generates_compiled_app_and_adoption_snapshot_without_touching_source() {
     assert!(!out.exists());
     let (ok, written) = migrate(&fixture("board"), &out, &["--space", "spc_migrate_test"]);
     assert!(ok, "{written:#}");
-    // The report says how a table write differs from 0.8: the purge revision and its hooks, and the
-    // 404 when a row is removed between the existence check and the write.
+    // The report says how a table write differs from 0.8: the 404 when a row is removed between
+    // the existence check and the write.
     let table_writes = written["entries"]
         .as_array()
         .unwrap()
@@ -144,7 +144,7 @@ fn generates_compiled_app_and_adoption_snapshot_without_touching_source() {
         .unwrap_or_else(|| panic!("{written:#}"));
     let reason = table_writes["reason"].as_str().unwrap();
     assert!(
-        reason.contains("`purge` revision") && reason.contains("now fails the call with 404"),
+        reason.contains("now fails the call with 404") && !reason.contains("revision"),
         "{reason}"
     );
     assert_eq!(written["status"], "written");
@@ -237,7 +237,15 @@ fn fresh_tables_for_a_new_space() {
         .arg(
             r#"$r = fn ($n, $in) => $wp->call("POST", "/actions/$n", (object) $in, "admin")[1];
                $added = $r("add", ["input" => ["title" => "  Hello  "]]);
-               echo json_encode(["added" => [$added["title"], $added["done"], $added["score"], $added["category"]], "count" => $r("count", [])]), "\n";"#,
+               $count = $r("count", []);
+               // A 0.8 delete removed the row outright: true, then false, no row left and no Trash
+               // or purge revision behind it.
+               global $wpdb;
+               $gone = $r("add", ["input" => ["title" => "Gone"]])["id"];
+               $removed = [$r("remove", ["id" => $gone]), $r("remove", ["id" => $gone])];
+               $rows = (int) $wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM {$wpdb->prefix}sp_tasks WHERE id = %d", $gone));
+               $revisions = $wpdb->get_col($wpdb->prepare("SELECT op FROM {$wpdb->prefix}sp__revisions WHERE collection = 'tasks' AND pk = %s ORDER BY id", (string) $gone));
+               echo json_encode(["added" => [$added["title"], $added["done"], $added["score"], $added["category"]], "count" => $count, "removed" => $removed, "rows" => $rows, "revisions" => $revisions]), "\n";"#,
         )
         .arg("null")
         .output()
@@ -247,7 +255,7 @@ fn fresh_tables_for_a_new_space() {
         .unwrap_or_else(|_| panic!("{stdout}{}", String::from_utf8_lossy(&run.stderr)));
     assert_eq!(
         got,
-        serde_json::json!({ "added": ["Hello", false, 2, "inbox"], "count": 1 })
+        serde_json::json!({ "added": ["Hello", false, 2, "inbox"], "count": 1, "removed": [true, false], "rows": 0, "revisions": ["create"] })
     );
     // A Space binding still adopts, and the two modes exclude each other.
     let (ok, adopted) = migrate(

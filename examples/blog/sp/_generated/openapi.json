@@ -5491,6 +5491,7 @@
           "filename": { "type": "string" },
           "mime": { "type": "string" },
           "size": { "type": "integer" },
+          "sha256": { "type": ["string", "null"] },
           "ownerId": { "type": ["integer", "null"] },
           "createdAt": { "type": "string", "format": "date-time" },
           "url": { "type": "string", "description": "A signed link to the file's bytes, valid for a short time." }

@@ -478,9 +478,9 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
             crate::compile::php_json(&crate::style::login_fonts(style))
         );
     }
-    // Written only when the config turns them off: absent is WordPress's own behaviour (spec §6).
-    if !schema.xmlrpc {
-        out.push_str("    'xmlrpc' => false,\n");
+    // `xmlrpc` is off by default (written only when enabled); `pings` is WordPress's own unless off.
+    if schema.xmlrpc {
+        out.push_str("    'xmlrpc' => true,\n");
     }
     if !schema.pings {
         out.push_str("    'pings' => false,\n");

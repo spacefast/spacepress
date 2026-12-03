@@ -206,6 +206,14 @@ test("an identity account can't set an unverified email through core REST", asyn
   assert.equal(change.status, 403, "no email change through core REST");
   const byId = await fetch(`${site}/wp-json/wp/v2/users/${wp("user", "get", email, "--field=ID")}`, { method: "PUT", headers, body: JSON.stringify({ email: `planted-${email}` }) });
   assert.equal(byId.status, 403, "nor through the numeric route");
+  // Core updates the user the body's id names, so a body id other than the route's is refused.
+  const own = Number(wp("user", "get", email, "--field=ID"));
+  const unmanaged = Number(wp("user", "get", "identity-admin", "--field=ID"));
+  for (const route of [0, unmanaged]) {
+    const smuggled = await fetch(`${site}/wp-json/wp/v2/users/${route}`, { method: "POST", headers, body: JSON.stringify({ id: own, email: `planted-${email}` }) });
+    assert.equal(smuggled.status, 400, `no email change through /users/${route} naming another user in the body`);
+    assert.equal((await smuggled.json()).code, "user_id_mismatch");
+  }
   const same = await fetch(`${site}/wp-json/wp/v2/users/me`, { method: "POST", headers, body: JSON.stringify({ email, name: "Renamed" }) });
   assert.equal(same.status, 200, "sending the current address back is not a change");
   const me = await (await fetch(`${site}/wp-json/wp/v2/users/me?context=edit`, { headers })).json();

@@ -20,10 +20,14 @@ fn compile_err(dir: &Path) -> String {
             .collect::<Vec<_>>()
             .join("\n"),
         Ok(program) => {
-            let err = pipeline::build(dir, &program, || Ok(pipeline::Previous::none()), |_| None)
+            let diags = pipeline::build(dir, &program, || Ok(pipeline::Previous::none()), |_| None)
                 .err()
                 .expect("expected compilation to fail");
-            format!("{} {}", err.message, err.help.as_deref().unwrap_or(""))
+            diags
+                .iter()
+                .map(|d| format!("{} {}", d.message, d.help.as_deref().unwrap_or("")))
+                .collect::<Vec<_>>()
+                .join("\n")
         }
     }
 }

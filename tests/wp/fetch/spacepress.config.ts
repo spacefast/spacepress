@@ -1,7 +1,7 @@
 import { defineConfig, mutation } from "spacepress";
 
 // Each action calls fetch() and reports what a handler sees, or the refusal code.
-export const get = mutation({ access: "anyone" }, async (input: { url: string }) => {
+export const get = mutation({ access: "anyone" }, async (_ctx, input: { url: string }) => {
   const response = await fetch(input.url);
   return {
     status: response.status,
@@ -16,17 +16,17 @@ export const get = mutation({ access: "anyone" }, async (input: { url: string })
   };
 });
 
-export const manual = mutation({ access: "anyone" }, async (input: { url: string; mode: string }) => {
+export const manual = mutation({ access: "anyone" }, async (_ctx, input: { url: string; mode: string }) => {
   const response = await fetch(input.url, { redirect: input.mode === "manual" ? "manual" : "error" });
   return { status: response.status, location: response.headers.get("location") };
 });
 
-export const form = mutation({ access: "anyone" }, async (input: { url: string }) => {
+export const form = mutation({ access: "anyone" }, async (_ctx, input: { url: string }) => {
   const response = await fetch(input.url, { method: "POST", headers: [["x-pair", "1"]], body: new URLSearchParams({ q: "a b" }) });
   return (await response.json()) as { received: string };
 });
 
-export const post = mutation({ access: "anyone" }, async (input: { url: string; payload: string }) => {
+export const post = mutation({ access: "anyone" }, async (_ctx, input: { url: string; payload: string }) => {
   const response = await fetch(input.url, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: "Bearer lane-token", cookie: "lane=1", host: "evil.test" },

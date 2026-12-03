@@ -1190,7 +1190,7 @@ impl Compiler<'_, '_> {
                 Ty::Instance(identity, fields) => {
                     classes[&identity.id].methods.contains_key(&(false, "toJSON".into())) || custom(classes, fields)
                 }
-                Ty::Obj(fields) => fields.values().any(|(t, _)| custom(classes, t)),
+                Ty::Obj(fields) | Ty::ObjLiteral(fields) => fields.values().any(|(t, _)| custom(classes, t)),
                 Ty::Array(t) | Ty::NonEmptyArray(t) | Ty::Map(t) => custom(classes, t),
                 Ty::Tuple(items) | Ty::ArrayLiteral(items) | Ty::Union(items) => {
                     items.iter().any(|t| custom(classes, t))
@@ -1212,7 +1212,7 @@ impl Compiler<'_, '_> {
 pub(super) fn wire_type(ty: &Ty) -> Ty {
     match ty {
         Ty::Instance(_, fields) => wire_type(fields),
-        Ty::Obj(fields) => Ty::Obj(
+        Ty::Obj(fields) | Ty::ObjLiteral(fields) => Ty::Obj(
             fields
                 .iter()
                 .map(|(k, (t, opt))| (k.clone(), (wire_type(t), *opt)))

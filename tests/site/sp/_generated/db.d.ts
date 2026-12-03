@@ -75,6 +75,7 @@ type Entities = {
   }, false, 'table', false>;
   'members': Collection<'members', {
     'id': ColumnBuilder<'id', Id<'members'>, true, true, false, true>;
+    'name': ColumnBuilder<'text', string, true, false, false, false>;
     'plan': ColumnBuilder<'text', "free" | "supporter", true, true, false, false>;
     'email': ColumnBuilder<'email', string, true, false, false, false>;
     'role': ColumnBuilder<'text', "guest" | "subscriber" | "author" | "editor" | "admin", true, true, false, false>;

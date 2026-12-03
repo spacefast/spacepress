@@ -35,6 +35,7 @@ export interface PrivateFile {
 	filename: string;
 	mime: string;
 	size: number;
+	sha256?: string | null;
 	ownerId: number | null;
 	createdAt: string;
 	url: string;

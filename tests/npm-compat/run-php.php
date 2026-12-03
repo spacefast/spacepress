@@ -7,5 +7,5 @@ $schema = require $output . '/plugins/spacepress-app-npm-compat/sp/app/schema.ph
 require $output . '/plugins/spacepress-app-npm-compat/sp/app/functions.php';
 $fn     = '\\SpacePressApp\\' . $schema['actions']['probe']['handler'];
 $input  = isset( $argv[2] ) ? \SpacePress\Js::jsonParse( $argv[2] ) : new \SpacePress\JsObject();
-$result = $fn( $input, new \SpacePress\JsObject( array( 'user' => null ) ) );
+$result = $fn( new \SpacePress\JsObject( array( 'user' => null ) ), $input );
 echo \SpacePress\Js::jsonStringify( $result ), "\n";

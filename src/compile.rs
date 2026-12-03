@@ -19,6 +19,7 @@ mod inputs;
 pub use inputs::apply_inputs;
 mod javascript;
 mod projection;
+pub(crate) mod sourcemaps;
 
 use crate::builtins::ERROR_CONSTRUCTORS;
 use crate::diag::{Diag, Result, Span, suggest};
@@ -520,6 +521,7 @@ pub struct Compiler<'a, 'p> {
     used_names: HashSet<String>,
     pending: Vec<(Rc<Closure>, String, Option<Vec<Ty>>)>,
     pub output: String,
+    source_files: sourcemaps::SourceFileTable,
     /// The `"use client"` component being compiled (generator B), if any.
     client: Option<client::ClientCtx>,
     /// Inside `<form action={name}>`: the action's name and its input fields, which the form's
@@ -535,6 +537,8 @@ pub struct Compiler<'a, 'p> {
     pub component_props: HashMap<String, Ty>,
     /// Each compiled `emails/` template's function, by its closure, for `mail.render()`.
     email_templates: HashMap<usize, String>,
+    /// `emails/` templates whose own compile failed, by closure: `mail.render()` of one adds no error.
+    failed_email_templates: HashSet<usize>,
     /// Set for the one callback `once()` runs in place, which may be async (lane D).
     async_callback: bool,
     /// The `this` type for the next object-literal method compiled (the literal's own type).
@@ -715,6 +719,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             action_results: HashMap::new(),
             component_props: HashMap::new(),
             email_templates: HashMap::new(),
+            failed_email_templates: HashSet::new(),
             plugin: None,
             current: String::new(),
             uses: Vec::new(),
@@ -732,7 +737,17 @@ impl<'a, 'p> Compiler<'a, 'p> {
             client: None,
             form_scope: None,
             islands: Vec::new(),
+            source_files: sourcemaps::SourceFileTable::default(),
         }
+    }
+
+    pub(crate) fn source_files(&self) -> Vec<String> {
+        self.source_files.files()
+    }
+
+    fn source_marker(&mut self, span: Span, indent: usize) -> String {
+        let root = self.ev_program().root.clone();
+        self.source_files.marker(span, &root, indent)
     }
 
     /// What registering a plugin root itself uses: the collection a hook sees, its own action or
@@ -838,7 +853,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             for t in parts {
                 match t {
                     Ty::Void | Ty::Undefined | Ty::Null | Ty::Never => {}
-                    Ty::Obj(f) => fields.extend(f.keys().cloned()),
+                    Ty::Obj(f) | Ty::ObjLiteral(f) => fields.extend(f.keys().cloned()),
                     _ => {
                         fields.insert("*".to_string());
                     }
@@ -879,8 +894,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
         self.writes.entry(self.current.clone()).or_default().push((span, what));
     }
 
-    /// A query may not write: refuses the first write its handler, or anything it calls, makes.
-    fn check_queries(&self, out: &[(Slot, String)]) -> Result<()> {
+    /// A query may not write: refuses the first write each query handler, or anything it calls, makes.
+    fn check_queries(&self, out: &[(Slot, String)]) -> Vec<Diag> {
+        let mut errors = Vec::new();
         for (slot, name) in out {
             let Slot::ActionHandler { action } = slot else { continue };
             if !self.schema.actions[action].query {
@@ -895,13 +911,17 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     } else {
                         " (in a function the query calls)"
                     };
-                    return err_help(
-                        *span,
-                        format!("`{action}` is a query, so it can't write: this {what}{via}"),
-                        format!(
+                    errors.push(
+                        Diag::new(
+                            *span,
+                            format!("`{action}` is a query, so it can't write: this {what}{via}"),
+                        )
+                        .help(format!(
                             "make it a mutation (`export const {action} = mutation({{ ... }}, ...)`), which runs in one transaction; or move the write into a mutation or a job"
-                        ),
+                        ))
+                        .phase(crate::diag::Code::Compile),
                     );
+                    break;
                 }
                 for callee in self.calls.get(&f).into_iter().flatten() {
                     if seen.insert(callee.clone()) {
@@ -910,7 +930,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 }
             }
         }
-        Ok(())
+        errors
     }
 
     fn route_dep(&mut self, dep: RouteDependency) {
@@ -1160,280 +1180,301 @@ impl<'a, 'p> Compiler<'a, 'p> {
     }
 
     /// Compiles every root (hooks, actions, defaults) and returns slot → PHP function name.
-    pub fn compile_roots(&mut self, roots: &[Root]) -> Result<Vec<(Slot, String)>> {
+    /// Collects diagnostics across all roots and pending helpers instead of stopping at the first.
+    pub fn compile_roots(&mut self, roots: &[Root]) -> std::result::Result<Vec<(Slot, String)>, Vec<Diag>> {
         // Solve all roots together before emitting shared helper signatures.
         self.effects = effects::Effects::analyze(roots, self.schema, self.ev_program());
         let mut out = Vec::new();
+        let mut errors = Vec::new();
         for i in 0..self.plugin_names.len() {
             self.plugin = Some((i, self.plugin_names[i].clone()));
             let name = self.unique_name("fetch_hosts");
             self.host_functions.push(name);
         }
         for root in roots {
-            self.plugin = root.plugin.map(|i| (i, self.plugin_names[i].clone()));
-            let params = self.root_params(&root.slot);
-            let name = self.unique_name(&root.name);
-            // A `"use client"` component: analyse it for generator B before its server body compiles.
             self.client = None;
-            if let Slot::Component { name: component } = &root.slot
-                && self.ev_program().modules[root.closure.func.module].use_client
-            {
-                let module = &self.ev_program().modules[root.closure.func.module];
-                let export = component.rsplit('#').next().unwrap_or_default();
-                let export = if export == "default" {
-                    root.closure.func.name.clone().unwrap_or_else(|| "Component".into())
-                } else {
-                    export.to_string()
-                };
-                let namespace = format!("{}/{export}", self.schema.name);
-                if let Some(other) = self.islands.iter().find(|a| a.namespace == namespace) {
-                    let _ = other;
-                    return err_help(
-                        root.closure.func.span,
-                        format!("two \"use client\" components are named `{export}`"),
-                        "give each client component its own name; the name is its Interactivity store namespace",
-                    );
-                }
-                let actions: std::collections::BTreeSet<String> = self.schema.actions.keys().cloned().collect();
-                let file_buckets: std::collections::BTreeSet<String> = self.schema.files.keys().cloned().collect();
-                let program = self.ev_program();
-                let assets: Vec<(String, &crate::assets::Asset)> = module
-                    .body
-                    .iter()
-                    .filter_map(|s| match s {
-                        crate::ir::Stmt::Import { source, specs, .. } => Some((source, specs)),
-                        _ => None,
-                    })
-                    .filter_map(|(source, specs)| {
-                        let target = program.resolved.get(&(module.id, source.clone()))?;
-                        let asset = program.assets.get(target)?;
-                        let local = specs
-                            .iter()
-                            .find(|s| matches!(s.imported, crate::ir::ImportName::Default))
-                            .map(|s| s.local.clone())?;
-                        Some((local, asset))
-                    })
-                    .collect();
-                // Refuse transitive server-only imports reached through non-action relative helpers.
-                for stmt in &module.body {
-                    let Stmt::Import {
-                        source,
-                        specs,
-                        type_only,
-                        span,
-                    } = stmt
-                    else {
-                        continue;
-                    };
-                    if *type_only || !source.starts_with('.') {
-                        continue;
+            match self.compile_root(root) {
+                Ok(compiled) => out.push(compiled),
+                Err(d) => {
+                    self.client = None;
+                    if let Slot::Email { .. } = &root.slot {
+                        self.failed_email_templates.insert(closure_key(&root.closure));
                     }
-                    let Some(&target_id) = program.resolved.get(&(module.id, source.clone())) else {
-                        continue;
-                    };
-                    if program.assets.contains_key(&target_id) {
-                        continue;
-                    }
-                    // If every non-type imported binding is a registered server action, the helper
-                    // runs on the server and is called over RPC, never bundled to the browser.
-                    let value_specs: Vec<_> = specs.iter().filter(|s| !s.type_only).collect();
-                    let all_actions = !value_specs.is_empty()
-                        && value_specs.iter().all(|s| match &s.imported {
-                            crate::ir::ImportName::Named(n) => actions.contains(n),
-                            _ => false,
-                        });
-                    if all_actions {
-                        continue;
-                    }
-                    // BFS over the helper's transitive imports for any server-only module.
-                    let mut seen = std::collections::HashSet::new();
-                    let mut queue = std::collections::VecDeque::from([target_id]);
-                    while let Some(mid) = queue.pop_front() {
-                        if !seen.insert(mid) {
-                            continue;
-                        }
-                        let m = &program.modules[mid];
-                        for s in &m.body {
-                            let Stmt::Import {
-                                source: dep,
-                                specs: dep_specs,
-                                type_only: dep_type_only,
-                                span: dep_span,
-                            } = s
-                            else {
-                                continue;
-                            };
-                            if *dep_type_only || (!dep_specs.is_empty() && dep_specs.iter().all(|d| d.type_only)) {
-                                continue;
-                            }
-                            if crate::loader::is_server_only_module(dep) {
-                                let helper_rel = m.path.strip_prefix(&program.root).unwrap_or(&m.path).display();
-                                return err_help(
-                                    *span,
-                                    format!(
-                                        "a \"use client\" component can't import \"{source}\" because {helper_rel} imports server-only module \"{dep}\""
-                                    ),
-                                    format!(
-                                        "move server work into a query() or mutation() action and call it from the client component, or read data via @spacepress/client (server import at line {})",
-                                        dep_span.start
-                                    ),
-                                );
-                            }
-                            if let Some(&next) = program.resolved.get(&(mid, dep.clone())) {
-                                queue.push_back(next);
-                            }
-                        }
-                    }
-                }
-                let analysis = crate::client_component::analyse(
-                    namespace,
-                    &root.closure.func,
-                    module,
-                    program,
-                    &actions,
-                    &file_buckets,
-                    &assets,
-                )?;
-                self.client = Some(client::ClientCtx {
-                    analysis,
-                    root_pending: true,
-                    template: false,
-                });
-            }
-            self.current = name.clone();
-            self.root_capabilities(root);
-            // A hook given by reference (`afterCreate: restock`) reuses the helper's compiled body.
-            let key = closure_key(&root.closure);
-            let db_mode = match root.slot {
-                Slot::Access { .. } | Slot::AppAccess { .. } => DbMode::ReadOnly,
-                Slot::FieldAccess { .. } | Slot::Email { .. } => DbMode::None,
-                _ => DbMode::Full,
-            };
-            self.compile_function(&root.closure, &name, Some(params), Some(&root.slot), db_mode)?;
-            if let Some(ctx) = self.client.take() {
-                if ctx.root_pending {
-                    return err_help(
-                        root.closure.func.span,
-                        "a client component returns one element",
-                        "wrap what it returns in an element, e.g. `<div>…</div>`; React's fragments and components can't carry the Interactivity directives",
-                    );
-                }
-                if let Some(name) = ctx.analysis.unattached_ref() {
-                    return err_help(
-                        root.closure.func.span,
-                        format!("`{name}` is a `useRef()` no element has"),
-                        format!("attach it: `<div ref={{{name}}}>`, or remove it"),
-                    );
-                }
-                self.islands.push(ctx.analysis);
-            }
-            if let Slot::Component { name: component } = &root.slot
-                && let Some(Ty::Fn(params, _)) = self.helper_types.get(&key)
-            {
-                let props = params.first().cloned().unwrap_or(Ty::Obj(IndexMap::new()));
-                self.component_props.insert(component.clone(), props);
-            }
-            if let Slot::Email { .. } = &root.slot {
-                if !matches!(self.helper_types.get(&key), Some(Ty::Fn(_, ret)) if **ret == Ty::Html) {
-                    return err(root.closure.func.span, "an email template must return JSX");
-                }
-                self.email_templates.insert(key, name.clone());
-            }
-            if let Slot::ActionHandler { action } = &root.slot
-                && let Some(Ty::Fn(_, ret)) = self.helper_types.get(&key)
-            {
-                let ret = match &**ret {
-                    Ty::Promise(t) => (**t).clone(),
-                    t => t.clone(),
-                };
-                crate::builtins::check_json_serialization_type(&ret, root.closure.func.span)?;
-                self.check_class_wire_type(&ret, root.closure.func.span)?;
-                self.action_results.insert(action.clone(), ret);
-            }
-            if let Slot::WpHook { index } = &root.slot {
-                let hook = &self.schema.wp_hooks[*index];
-                let catalog = crate::wordpress::hook(&hook.hook).expect("catalog hook");
-                let returns = catalog.returns;
-                let ret = match self.helper_types.get(&key) {
-                    Some(Ty::Fn(_, ret)) => (**ret).clone(),
-                    _ => Ty::Unknown,
-                };
-                if matches!(ret, Ty::Promise(_)) && !catalog.async_handler {
-                    return err_help(
-                        root.closure.func.span,
-                        format!("a `{}` handler can't be async", hook.hook),
-                        "WordPress calls hooks synchronously; remove `async` and `await`",
-                    );
-                }
-                if hook.filter && !assignable(&ret, &returns) {
-                    return err_help(
-                        root.closure.func.span,
-                        format!(
-                            "the `{}` filter must return {}, not {}",
-                            hook.hook,
-                            returns.describe(),
-                            ret.describe()
-                        ),
-                        "return the filtered value, changed or not",
-                    );
-                }
-                self.use_wordpress(WordPressKind::Hook, &hook.hook, root.closure.func.span);
-            }
-            if let Slot::AppStaticParams { file } = &root.slot {
-                let ret = match self.helper_types.get(&key) {
-                    Some(Ty::Fn(_, ret)) => match &**ret {
-                        Ty::Promise(t) => (**t).clone(),
-                        t => t.clone(),
-                    },
-                    _ => Ty::Unknown,
-                };
-                let Ty::Obj(props) = self.app_props(file) else {
-                    unreachable!()
-                };
-                let params = props["params"].0.clone();
-                if !assignable(&ret, &Ty::Array(Box::new(params.clone()))) {
-                    return err_help(
-                        root.closure.func.span,
-                        format!(
-                            "staticParams in {file} returns {}, not a list of {}",
-                            ret.describe(),
-                            params.describe()
-                        ),
-                        "return one object per page to build, with a string for each `[name]` folder and a string[] for each `[...name]`",
-                    );
+                    errors.push(d.phase(crate::diag::Code::Compile));
                 }
             }
-            if let Slot::AppHandler { file, method } = &root.slot {
-                let ret = match self.helper_types.get(&key) {
-                    Some(Ty::Fn(_, ret)) => match &**ret {
-                        Ty::Promise(t) => (**t).clone(),
-                        t => t.clone(),
-                    },
-                    _ => Ty::Unknown,
-                };
-                if !assignable(&ret, &types::route_response()) {
-                    return err_help(
-                        root.closure.func.span,
-                        format!("{method} in {file} returns {}, not a route response", ret.describe()),
-                        "return { status?: number, headers?: Record<string, string>, body?: string }",
-                    );
-                }
-            }
-            self.helpers
-                .entry((self.owner(), key, db_mode))
-                .or_insert_with(|| name.clone());
-            self.hook_writes(root);
-            out.push((root.slot.clone(), name));
         }
         self.plugin = None;
         while let Some((closure, name, params)) = self.pending.pop() {
-            self.compile_function(&closure, &name, params, None, DbMode::Full)?;
+            if let Err(d) = self.compile_function(&closure, &name, params, None, DbMode::Full) {
+                errors.push(d.phase(crate::diag::Code::Compile));
+            }
         }
-        self.check_queries(&out)?;
+        errors.extend(self.check_queries(&out));
+        if !errors.is_empty() {
+            return Err(errors);
+        }
         if self.uses_jobs {
             self.wrap_roots_with_job_queue(&out);
         }
         Ok(out)
+    }
+
+    fn compile_root(&mut self, root: &Root) -> Result<(Slot, String)> {
+        self.plugin = root.plugin.map(|i| (i, self.plugin_names[i].clone()));
+        let params = self.root_params(&root.slot);
+        let name = self.unique_name(&root.name);
+        // A `"use client"` component: analyse it for generator B before its server body compiles.
+        self.client = None;
+        if let Slot::Component { name: component } = &root.slot
+            && self.ev_program().modules[root.closure.func.module].use_client
+        {
+            let module = &self.ev_program().modules[root.closure.func.module];
+            let export = component.rsplit('#').next().unwrap_or_default();
+            let export = if export == "default" {
+                root.closure.func.name.clone().unwrap_or_else(|| "Component".into())
+            } else {
+                export.to_string()
+            };
+            let namespace = format!("{}/{export}", self.schema.name);
+            if let Some(other) = self.islands.iter().find(|a| a.namespace == namespace) {
+                let _ = other;
+                return err_help(
+                    root.closure.func.span,
+                    format!("two \"use client\" components are named `{export}`"),
+                    "give each client component its own name; the name is its Interactivity store namespace",
+                );
+            }
+            let actions: std::collections::BTreeSet<String> = self.schema.actions.keys().cloned().collect();
+            let file_buckets: std::collections::BTreeSet<String> = self.schema.files.keys().cloned().collect();
+            let program = self.ev_program();
+            let assets: Vec<(String, &crate::assets::Asset)> = module
+                .body
+                .iter()
+                .filter_map(|s| match s {
+                    crate::ir::Stmt::Import { source, specs, .. } => Some((source, specs)),
+                    _ => None,
+                })
+                .filter_map(|(source, specs)| {
+                    let target = program.resolved.get(&(module.id, source.clone()))?;
+                    let asset = program.assets.get(target)?;
+                    let local = specs
+                        .iter()
+                        .find(|s| matches!(s.imported, crate::ir::ImportName::Default))
+                        .map(|s| s.local.clone())?;
+                    Some((local, asset))
+                })
+                .collect();
+            // Refuse transitive server-only imports reached through non-action relative helpers.
+            for stmt in &module.body {
+                let Stmt::Import {
+                    source,
+                    specs,
+                    type_only,
+                    span,
+                } = stmt
+                else {
+                    continue;
+                };
+                if *type_only || !source.starts_with('.') {
+                    continue;
+                }
+                let Some(&target_id) = program.resolved.get(&(module.id, source.clone())) else {
+                    continue;
+                };
+                if program.assets.contains_key(&target_id) {
+                    continue;
+                }
+                // If every non-type imported binding is a registered server action, the helper
+                // runs on the server and is called over RPC, never bundled to the browser.
+                let value_specs: Vec<_> = specs.iter().filter(|s| !s.type_only).collect();
+                let all_actions = !value_specs.is_empty()
+                    && value_specs.iter().all(|s| match &s.imported {
+                        crate::ir::ImportName::Named(n) => actions.contains(n),
+                        _ => false,
+                    });
+                if all_actions {
+                    continue;
+                }
+                // BFS over the helper's transitive imports for any server-only module.
+                let mut seen = std::collections::HashSet::new();
+                let mut queue = std::collections::VecDeque::from([target_id]);
+                while let Some(mid) = queue.pop_front() {
+                    if !seen.insert(mid) {
+                        continue;
+                    }
+                    let m = &program.modules[mid];
+                    for s in &m.body {
+                        let Stmt::Import {
+                            source: dep,
+                            specs: dep_specs,
+                            type_only: dep_type_only,
+                            span: dep_span,
+                        } = s
+                        else {
+                            continue;
+                        };
+                        if *dep_type_only || (!dep_specs.is_empty() && dep_specs.iter().all(|d| d.type_only)) {
+                            continue;
+                        }
+                        if crate::loader::is_server_only_module(dep) {
+                            let helper_rel = m.path.strip_prefix(&program.root).unwrap_or(&m.path).display();
+                            return err_help(
+                                *span,
+                                format!(
+                                    "a \"use client\" component can't import \"{source}\" because {helper_rel} imports server-only module \"{dep}\""
+                                ),
+                                format!(
+                                    "move server work into a query() or mutation() action and call it from the client component, or read data via @spacepress/client (server import at line {})",
+                                    dep_span.start
+                                ),
+                            );
+                        }
+                        if let Some(&next) = program.resolved.get(&(mid, dep.clone())) {
+                            queue.push_back(next);
+                        }
+                    }
+                }
+            }
+            let analysis = crate::client_component::analyse(
+                namespace,
+                &root.closure.func,
+                module,
+                program,
+                &actions,
+                &file_buckets,
+                &assets,
+            )?;
+            self.client = Some(client::ClientCtx {
+                analysis,
+                root_pending: true,
+                template: false,
+            });
+        }
+        self.current = name.clone();
+        self.root_capabilities(root);
+        // A hook given by reference (`afterCreate: restock`) reuses the helper's compiled body.
+        let key = closure_key(&root.closure);
+        let db_mode = match root.slot {
+            Slot::Access { .. } | Slot::AppAccess { .. } => DbMode::ReadOnly,
+            Slot::FieldAccess { .. } | Slot::Email { .. } => DbMode::None,
+            _ => DbMode::Full,
+        };
+        self.compile_function(&root.closure, &name, Some(params), Some(&root.slot), db_mode)?;
+        if let Some(ctx) = self.client.take() {
+            if ctx.root_pending {
+                return err_help(
+                    root.closure.func.span,
+                    "a client component returns one element",
+                    "wrap what it returns in an element, e.g. `<div>…</div>`; React's fragments and components can't carry the Interactivity directives",
+                );
+            }
+            if let Some(name) = ctx.analysis.unattached_ref() {
+                return err_help(
+                    root.closure.func.span,
+                    format!("`{name}` is a `useRef()` no element has"),
+                    format!("attach it: `<div ref={{{name}}}>`, or remove it"),
+                );
+            }
+            self.islands.push(ctx.analysis);
+        }
+        if let Slot::Component { name: component } = &root.slot
+            && let Some(Ty::Fn(params, _)) = self.helper_types.get(&key)
+        {
+            let props = params.first().cloned().unwrap_or(Ty::Obj(IndexMap::new()));
+            self.component_props.insert(component.clone(), props);
+        }
+        if let Slot::Email { .. } = &root.slot {
+            if !matches!(self.helper_types.get(&key), Some(Ty::Fn(_, ret)) if **ret == Ty::Html) {
+                return err(root.closure.func.span, "an email template must return JSX");
+            }
+            self.email_templates.insert(key, name.clone());
+        }
+        if let Slot::ActionHandler { action } = &root.slot
+            && let Some(Ty::Fn(_, ret)) = self.helper_types.get(&key)
+        {
+            let ret = match &**ret {
+                Ty::Promise(t) => (**t).clone(),
+                t => t.clone(),
+            };
+            crate::builtins::check_json_serialization_type(&ret, root.closure.func.span)?;
+            self.check_class_wire_type(&ret, root.closure.func.span)?;
+            self.action_results.insert(action.clone(), ret);
+        }
+        if let Slot::WpHook { index } = &root.slot {
+            let hook = &self.schema.wp_hooks[*index];
+            let catalog = crate::wordpress::hook(&hook.hook).expect("catalog hook");
+            let returns = catalog.returns;
+            let ret = match self.helper_types.get(&key) {
+                Some(Ty::Fn(_, ret)) => (**ret).clone(),
+                _ => Ty::Unknown,
+            };
+            if matches!(ret, Ty::Promise(_)) && !catalog.async_handler {
+                return err_help(
+                    root.closure.func.span,
+                    format!("a `{}` handler can't be async", hook.hook),
+                    "WordPress calls hooks synchronously; remove `async` and `await`",
+                );
+            }
+            if hook.filter && !assignable(&ret, &returns) {
+                return err_help(
+                    root.closure.func.span,
+                    format!(
+                        "the `{}` filter must return {}, not {}",
+                        hook.hook,
+                        returns.describe(),
+                        ret.describe()
+                    ),
+                    "return the filtered value, changed or not",
+                );
+            }
+            self.use_wordpress(WordPressKind::Hook, &hook.hook, root.closure.func.span);
+        }
+        if let Slot::AppStaticParams { file } = &root.slot {
+            let ret = match self.helper_types.get(&key) {
+                Some(Ty::Fn(_, ret)) => match &**ret {
+                    Ty::Promise(t) => (**t).clone(),
+                    t => t.clone(),
+                },
+                _ => Ty::Unknown,
+            };
+            let Ty::Obj(props) = self.app_props(file) else {
+                unreachable!()
+            };
+            let params = props["params"].0.clone();
+            if !assignable(&ret, &Ty::Array(Box::new(params.clone()))) {
+                return err_help(
+                    root.closure.func.span,
+                    format!(
+                        "staticParams in {file} returns {}, not a list of {}",
+                        ret.describe(),
+                        params.describe()
+                    ),
+                    "return one object per page to build, with a string for each `[name]` folder and a string[] for each `[...name]`",
+                );
+            }
+        }
+        if let Slot::AppHandler { file, method } = &root.slot {
+            let ret = match self.helper_types.get(&key) {
+                Some(Ty::Fn(_, ret)) => match &**ret {
+                    Ty::Promise(t) => (**t).clone(),
+                    t => t.clone(),
+                },
+                _ => Ty::Unknown,
+            };
+            if !assignable(&ret, &types::route_response()) {
+                return err_help(
+                    root.closure.func.span,
+                    format!("{method} in {file} returns {}, not a route response", ret.describe()),
+                    "return { status?: number, headers?: Record<string, string>, body?: string }",
+                );
+            }
+        }
+        self.helpers
+            .entry((self.owner(), key, db_mode))
+            .or_insert_with(|| name.clone());
+        self.hook_writes(root);
+        Ok((root.slot.clone(), name))
     }
 
     fn root_params(&self, slot: &Slot) -> Vec<Ty> {
@@ -1692,7 +1733,14 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         ),
                         _ => g,
                     };
-                    check_parameter_argument(&g, &parameter_input_type(p, d.clone()), p.span)?;
+                    let expected = parameter_input_type(p, d.clone());
+                    if matches!(slot, Some(Slot::ActionHandler { .. } | Slot::JobHandler { .. }))
+                        && i == usize::from(receives_this(&f))
+                    {
+                        check_handler_ctx_parameter(&g, &expected, &d, p.span)?;
+                    } else {
+                        check_parameter_argument(&g, &expected, p.span)?;
+                    }
                     d
                 }
                 (Some(d), None) => d,
@@ -1800,7 +1848,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 " * @throws {exception} When the source callback throws."
             );
         }
-        let ret_ty = predicate.unwrap_or_else(|| fx.ret.clone().unwrap_or_else(|| Ty::union(fx.returns.clone())));
+        let ret_ty = predicate.unwrap_or_else(|| {
+            fx.ret
+                .clone()
+                .unwrap_or_else(|| strip_fresh_obj(&Ty::union(fx.returns.clone())))
+        });
         let source = crate::diag::position(f.span, &self.ev_program().root)
             .filter(|(file, _, _)| !std::path::Path::new(file).is_absolute())
             .map(|(file, line, _)| format!(" at `{file}:{line}`"))
@@ -1954,7 +2006,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     ));
                     if p.default.is_none() && !self.effects.binding_reassigned(p.pat.span()) {
                         let native = match hint {
-                            "\\SpacePress\\JsObject " if matches!(t, Ty::Obj(_) | Ty::Map(_)) => {
+                            "\\SpacePress\\JsObject " if matches!(t, Ty::Obj(_) | Ty::ObjLiteral(_) | Ty::Map(_)) => {
                                 Some(NativeParameter::Object)
                             }
                             "string " => Some(NativeParameter::String),
@@ -2004,6 +2056,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         body.push_str(&self.generator_prologue(f, 1));
         match &f.body {
             FnBody::Expr(e) => {
+                body.push_str(&self.source_marker(e.span, 1));
                 let v = self.return_value(e)?;
                 self.note_return(&v.ty, e.span)?;
                 let _ = writeln!(body, "\treturn {};", v.php);
@@ -2327,7 +2380,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
 
     fn stmt(&mut self, s: &Stmt, indent: usize) -> Result<String> {
         let p = pad(indent);
-        let mut out = String::new();
+        let mut out = self.source_marker(stmt_span(s), indent);
         // Labels written directly on this statement (only a loop or switch receives them).
         let labels = std::mem::take(&mut self.fx().pending_labels);
         match s {
@@ -3280,14 +3333,14 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 for (key, p2) in props {
                     let Some((ft, optional)) = t.field(key) else {
                         let mut d = Diag::new(p2.span(), format!("{} has no field `{key}`", t.describe()));
-                        if let Ty::Obj(f) = &t
+                        if let Ty::Obj(f) | Ty::ObjLiteral(f) = &t
                             && let Some(s) = suggest(key, f.keys().map(String::as_str))
                         {
                             d = d.help(format!("did you mean `{s}`?"));
                         }
                         return Err(d);
                     };
-                    let access = if t.all(|part| matches!(part, Ty::Obj(_) | Ty::Map(_))) {
+                    let access = if t.all(|part| matches!(part, Ty::Obj(_) | Ty::ObjLiteral(_) | Ty::Map(_))) {
                         stable_object_field(src, &php_str(key))
                     } else {
                         format!("\\SpacePress\\Js::dataGet({src}, {})", php_str(key))
@@ -3309,7 +3362,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 if let Some((name, span)) = rest {
                     let keys: Vec<String> = props.iter().map(|(k, _)| php_str(k)).collect();
                     let omit = |ty: &Ty| match ty.non_null() {
-                        Ty::Obj(f) => Ty::Obj(
+                        Ty::Obj(f) | Ty::ObjLiteral(f) => Ty::Obj(
                             f.into_iter()
                                 .filter(|(k, _)| !props.iter().any(|(pk, _)| pk == k))
                                 .collect(),
@@ -3491,9 +3544,13 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     && let Ty::Union(items) = &original
                 {
                     let declares = |item: &Ty| match item {
-                        Ty::Obj(fields) => fields.get(key.as_str()).map(|(_, optional)| !optional),
+                        Ty::Obj(fields) | Ty::ObjLiteral(fields) => {
+                            fields.get(key.as_str()).map(|(_, optional)| !optional)
+                        }
                         Ty::Instance(_, fields) => match &**fields {
-                            Ty::Obj(fields) => fields.get(key.as_str()).map(|(_, optional)| !optional),
+                            Ty::Obj(fields) | Ty::ObjLiteral(fields) => {
+                                fields.get(key.as_str()).map(|(_, optional)| !optional)
+                            }
                             _ => None,
                         },
                         _ => None,
@@ -3501,7 +3558,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     let (mut hit, mut miss) = (Vec::new(), Vec::new());
                     for item in items {
                         match item {
-                            Ty::Obj(_) | Ty::Instance(..) => match declares(item) {
+                            Ty::Obj(_) | Ty::ObjLiteral(_) | Ty::Instance(..) => match declares(item) {
                                 Some(true) => hit.push(item.clone()),
                                 Some(false) => {
                                     hit.push(item.clone());
@@ -4256,7 +4313,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                                 ty => ty,
                             };
                             match shape {
-                                Ty::Obj(f) => {
+                                Ty::Obj(f) | Ty::ObjLiteral(f) => {
                                     for (key, (ty, optional)) in f {
                                         if optional {
                                             // An absent spread key leaves the previous value in place.
@@ -4320,12 +4377,15 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         typing.compile(self, i, false)?;
                     }
                 }
+                let has_spread = props.iter().any(|p| matches!(p, Prop::Spread(_)));
                 let ty = if is_map {
                     Ty::Map(Box::new(Ty::union(
                         fields.values().map(|(t, _)| t.clone()).chain(map_values),
                     )))
-                } else {
+                } else if has_spread {
                     Ty::Obj(fields)
+                } else {
+                    Ty::ObjLiteral(fields)
                 };
                 let null_prototype = props.iter().any(|p| matches!(p, Prop::NullPrototype));
                 let php = if props
@@ -5354,6 +5414,27 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 };
                 Ok(Out::atom(format!("\\SpacePressApp\\{name}()"), Ty::Dynamic))
             }
+            Value::BigInt(bi) => Ok(Out::atom(
+                format!("\\SpacePress\\JsBigInt::literal({})", php_str(&bi.to_string())),
+                if self.javascript_module(self.fx.as_ref().expect("fn").module) {
+                    Ty::Dynamic
+                } else {
+                    Ty::BigInt
+                },
+            )),
+            Value::Error(e) => Ok(Out::atom(
+                format!(
+                    "new \\SpacePress\\JsError({}, {}, {})",
+                    php_str(&e.message),
+                    php_str(&e.name),
+                    if e.has_message { "true" } else { "false" }
+                ),
+                if self.javascript_module(self.fx.as_ref().expect("fn").module) {
+                    Ty::Dynamic
+                } else {
+                    Ty::Error
+                },
+            )),
             Value::Regex(p, f) => {
                 let key = (self.owner(), 2, Rc::as_ptr(p) as *const () as usize);
                 let name = if let Some(name) = self.data_helpers.get(&key) {
@@ -5865,6 +5946,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         // These records are read after compilation. Stage additions without copying the call graphs.
         let calls = std::mem::take(&mut self.calls);
         let ability_calls = std::mem::take(&mut self.ability_calls);
+        let writes = std::mem::take(&mut self.writes);
         let personal = std::mem::take(&mut self.personal);
         let route_effects = std::mem::take(&mut self.route_effects);
         let built = build(self);
@@ -5874,6 +5956,13 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 for (caller, targets) in added {
                     graph.entry(caller).or_default().extend(targets);
                 }
+            }
+        }
+        // A discarded helper's name can be reused, so its writes mustn't outlive it.
+        let added = std::mem::replace(&mut self.writes, writes);
+        if built.is_ok() {
+            for (function, records) in added {
+                self.writes.entry(function).or_default().extend(records);
             }
         }
         let added = std::mem::replace(&mut self.route_effects, route_effects);
@@ -6238,7 +6327,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
         let mut inner = self.fx.take().expect("inner");
         self.fx = Some(*inner.outer.take().expect("outer"));
         let (params_php, body) = result?;
-        let ret = predicate.unwrap_or_else(|| inner.ret.clone().unwrap_or_else(|| Ty::union(inner.returns.clone())));
+        let ret = predicate.unwrap_or_else(|| {
+            inner
+                .ret
+                .clone()
+                .unwrap_or_else(|| strip_fresh_obj(&Ty::union(inner.returns.clone())))
+        });
         let caps = inner.captures.take().unwrap_or_default();
         let uses: Vec<String> = caps
             .iter()
@@ -6251,7 +6345,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         };
         // Single-expression arrows become PHP arrow functions (auto-capture by value).
         let php = match (&f.body, caps.iter().any(|(_, m)| *m)) {
-            (FnBody::Expr(_), false) => {
+            (FnBody::Expr(e), false) => {
                 let ret_line = body
                     .trim()
                     .trim_start_matches("return ")
@@ -6260,8 +6354,13 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 if body.trim().lines().count() == 1 {
                     format!("fn({params_php}) => {ret_line}")
                 } else {
-                    format!("function ({params_php}){use_clause} {{\n{body}{}}}", pad(1))
+                    let marker = self.source_marker(e.span, 2);
+                    format!("function ({params_php}){use_clause} {{\n{marker}{body}{}}}", pad(1))
                 }
+            }
+            (FnBody::Expr(e), true) => {
+                let marker = self.source_marker(e.span, 2);
+                format!("function ({params_php}){use_clause} {{\n{marker}{body}{}}}", pad(1))
             }
             _ => format!("function ({params_php}){use_clause} {{\n{body}{}}}", pad(1)),
         };
@@ -6311,7 +6410,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         if let Some(receiver) = prototype_receiver {
             let own = self
                 .argument_constraint(receiver)
-                .is_some_and(|ty| matches!(ty.non_null(), Ty::Obj(fields) if fields.contains_key("__proto__")));
+                .is_some_and(|ty| matches!(ty.non_null(), Ty::Obj(fields) | Ty::ObjLiteral(fields) if fields.contains_key("__proto__")));
             if !own {
                 return err_help(
                     target.span,
@@ -6528,7 +6627,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                             let field = match ty.non_null() {
                                 Ty::Dynamic => Ty::Dynamic,
                                 Ty::Map(t) => Ty::union([*t, Ty::Undefined]),
-                                fields @ (Ty::Obj(_) | Ty::Instance(..)) if literal.is_some() => {
+                                fields @ (Ty::Obj(_) | Ty::ObjLiteral(_) | Ty::Instance(..)) if literal.is_some() => {
                                     let name = literal.expect("literal key");
                                     let Some((t, optional)) = fields.field(&name) else {
                                         return Err(self.no_field(ty, &name, k.span));
@@ -6556,7 +6655,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     let read = self.tmp_var();
                     let access = if *ty == Ty::Dynamic {
                         format!("\\SpacePress\\Js::dynamicGet({object}, {key_php})")
-                    } else if ty.non_null().all(|t| matches!(t, Ty::Obj(_) | Ty::Map(_))) {
+                    } else if ty
+                        .non_null()
+                        .all(|t| matches!(t, Ty::Obj(_) | Ty::ObjLiteral(_) | Ty::Map(_)))
+                    {
                         stable_object_field(&object, &key_php)
                     } else {
                         format!("\\SpacePress\\Js::dataGet({object}, {key_php})")
@@ -6568,7 +6670,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     let value = self.tmp_var();
                     let pending = format!("{value} = \\SpacePress\\Js::omit({object}, [{}])", keys.join(", "));
                     let rest_ty = match ty.non_null() {
-                        Ty::Obj(f) => Ty::Obj(
+                        Ty::Obj(f) | Ty::ObjLiteral(f) => Ty::Obj(
                             f.into_iter()
                                 .filter(|(k, _)| !literal_keys.iter().flatten().any(|taken| taken == k))
                                 .collect(),
@@ -6895,7 +6997,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 }
                 if !matches!(
                     o.ty.non_null(),
-                    Ty::Obj(_) | Ty::Map(_) | Ty::Union(_) | Ty::Instance(..)
+                    Ty::Obj(_) | Ty::ObjLiteral(_) | Ty::Map(_) | Ty::Union(_) | Ty::Instance(..)
                 ) {
                     return err(target.span, "can't assign this property");
                 }
@@ -7061,7 +7163,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             _ => None,
         }) {
             let required = |ty: &Ty| match ty {
-                Ty::Obj(fields) => fields.get(&prop).is_some_and(|(_, optional)| !optional),
+                Ty::Obj(fields) | Ty::ObjLiteral(fields) => fields.get(&prop).is_some_and(|(_, optional)| !optional),
                 Ty::Instance(_, fields) => {
                     matches!(&**fields, Ty::Obj(f) if f.get(&prop).is_some_and(|(_, optional)| !optional))
                 }
@@ -7082,14 +7184,17 @@ impl<'a, 'p> Compiler<'a, 'p> {
             // A closed object type without the property: TypeScript rejects the read, and a typo
             // here would silently delete nothing.
             let closed_without = |ty: &Ty| match ty {
-                Ty::Obj(fields) => !fields.contains_key(&prop),
+                Ty::Obj(fields) | Ty::ObjLiteral(fields) => !fields.contains_key(&prop),
                 Ty::Instance(_, fields) => matches!(&**fields, Ty::Obj(f) if !f.contains_key(&prop)),
                 _ => false,
             };
             if members.iter().any(closed_without) {
                 return Err(self.no_field(&receiver_ty, &prop, span));
             }
-        } else if matches!(receiver_ty.non_null(), Ty::Obj(_) | Ty::Instance(..)) {
+        } else if matches!(
+            receiver_ty.non_null(),
+            Ty::Obj(_) | Ty::ObjLiteral(_) | Ty::Instance(..)
+        ) {
             return err_help(
                 span,
                 "`delete` with a computed key needs an open map type",
@@ -7120,7 +7225,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
 
     fn no_field(&self, t: &Ty, prop: &str, span: Span) -> Diag {
         let mut d = Diag::new(span, format!("{} has no field `{prop}`", t.non_null().describe()));
-        if let Ty::Obj(f) = t.non_null()
+        if let Ty::Obj(f) | Ty::ObjLiteral(f) = t.non_null()
             && let Some(s) = suggest(prop, f.keys().map(String::as_str))
         {
             d = d.help(format!("did you mean `{s}`?"));
@@ -7179,6 +7284,16 @@ impl<'a, 'p> Compiler<'a, 'p> {
             return match (g, prop) {
                 ("Math", "PI") => Ok(Out::atom("M_PI", Ty::Num)),
                 ("Math", "E") => Ok(Out::atom("M_E", Ty::Num)),
+                ("Math", "LN2") => Ok(Out::atom("M_LN2", Ty::Num)),
+                ("Math", "LN10") => Ok(Out::atom("M_LN10", Ty::Num)),
+                ("Math", "LOG2E") => Ok(Out::atom("M_LOG2E", Ty::Num)),
+                ("Math", "LOG10E") => Ok(Out::atom("M_LOG10E", Ty::Num)),
+                ("Math", "SQRT1_2") => Ok(Out::atom("M_SQRT1_2", Ty::Num)),
+                ("Math", "SQRT2") => Ok(Out::atom("M_SQRT2", Ty::Num)),
+                ("Intl", name @ ("DateTimeFormat" | "NumberFormat" | "Collator" | "PluralRules")) => Ok(Out::atom(
+                    format!("\\SpacePress\\JsConstructor::of({})", php_str(&format!("Intl.{name}"))),
+                    Ty::Dynamic,
+                )),
                 ("Number", "MAX_SAFE_INTEGER") => Ok(Out::atom("9007199254740991", Ty::Num)),
                 ("Number", "MIN_SAFE_INTEGER") => Ok(Out::atom("-9007199254740991", Ty::Num)),
                 ("Number", "isFinite") => Ok(number_is_finite_function()),
@@ -7272,20 +7387,8 @@ impl<'a, 'p> Compiler<'a, 'p> {
             Ty::Db(cap) if prop == "system" => {
                 return Ok(Out::atom("\\SpacePress\\db()", Ty::Db(cap.as_system())));
             }
-            Ty::Db(_) if matches!(prop, "query" | "globals" | "insert" | "update" | "delete") => {
-                let help = match prop {
-                    "query" => "use `await db.<kind>.list(...)` or `await db.<kind>.get(...)` directly",
-                    "globals" => "globals are directly on `db`: use `await db.<global>.get()` / `.update(patch)`",
-                    "insert" => "use `await db.<kind>.create(data)`",
-                    "update" => "use `await db.<kind>.update(id, patch)`",
-                    "delete" => "use `await db.<kind>.delete(id)`",
-                    _ => unreachable!(),
-                };
-                return err_help(
-                    prop_span,
-                    format!("`db.{prop}` was removed in the unified `db` API"),
-                    help,
-                );
+            Ty::Db(_) if let Some(diag) = removed_db_api(prop, prop_span) => {
+                return Err(diag);
             }
             Ty::Db(cap) => {
                 if let Some(c) = self.schema.by_key(prop) {
@@ -7452,6 +7555,30 @@ impl<'a, 'p> Compiler<'a, 'p> {
             (Ty::AbortController | Ty::AbortSignal | Ty::Url | Ty::UrlParams, _) => {
                 return err(prop_span, format!("{} has no property `{prop}`", base.describe()));
             }
+            (Ty::Intl(crate::types::IntlKind::DateTimeFormat), "format") => {
+                let php = guarded(self, &|x| format!("({x})->get_property('format')"));
+                Out::atom(
+                    php,
+                    suffix_null(Ty::Fn(
+                        vec![Ty::union([Ty::Date, Ty::Num, Ty::Undefined])],
+                        Box::new(Ty::Str),
+                    )),
+                )
+            }
+            (Ty::Intl(crate::types::IntlKind::NumberFormat), "format") => {
+                let php = guarded(self, &|x| format!("({x})->get_property('format')"));
+                Out::atom(
+                    php,
+                    suffix_null(Ty::Fn(vec![Ty::union([Ty::Num, Ty::BigInt])], Box::new(Ty::Str))),
+                )
+            }
+            (Ty::Intl(crate::types::IntlKind::Collator), "compare") => {
+                let php = guarded(self, &|x| format!("({x})->get_property('compare')"));
+                Out::atom(php, suffix_null(Ty::Fn(vec![Ty::Str, Ty::Str], Box::new(Ty::Num))))
+            }
+            (Ty::Intl(_), _) => {
+                return err(prop_span, format!("{} has no property `{prop}`", base.describe()));
+            }
             (Ty::MapOf(..) | Ty::SetOf(_), "size") => {
                 let php = guarded(self, &|x| format!("({x})->size()"));
                 Out::atom(php, suffix_null(Ty::Num))
@@ -7460,7 +7587,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 return err(prop_span, format!("{} has no property `{prop}`", base.describe()));
             }
             (Ty::Host(h), _) => self.host_property(h, &o, prop, prop_span)?,
-            (Ty::Obj(_) | Ty::Map(_) | Ty::Union(_), _) => {
+            (Ty::Obj(_) | Ty::ObjLiteral(_) | Ty::Map(_) | Ty::Union(_), _) => {
                 let Some((ft, opt_field)) = base.field(prop) else {
                     if matches!(base, Ty::Union(_)) {
                         return err(prop_span, format!("{} has no property `{prop}`", base.describe()));
@@ -7469,7 +7596,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 };
                 let map = matches!(base, Ty::Map(_));
                 // Every shape the receiver can have is a plain object (`JsObject`), never an array.
-                let plain_objects = base.all(|t| matches!(t, Ty::Obj(_) | Ty::Map(_)));
+                let plain_objects = base.all(|t| matches!(t, Ty::Obj(_) | Ty::ObjLiteral(_) | Ty::Map(_)));
                 let php = if optional && o.ty.is_nullable() {
                     format!("\\SpacePress\\Js::optionalDataGet({}, {})", o.php, php_str(prop))
                 } else {
@@ -7604,7 +7731,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 format!("\\SpacePress\\Js::dataGet({}, {})", o.php, i.php),
                 wrap(Ty::union([(**t).clone(), Ty::Undefined])),
             ),
-            (Ty::Obj(fields), key_ty) if key_ty.is_str() => {
+            (Ty::Obj(fields) | Ty::ObjLiteral(fields), key_ty) if key_ty.is_str() => {
                 if let ExprKind::Str(k) = &index.kind {
                     return self.member(obj, k, optional, index.span, span);
                 }
@@ -7824,7 +7951,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             // The fix differs by tag, and `metadata` is where each of them goes.
             let help = match folded_tag.as_str() {
                 "script" => {
-                    "load a script module with `scripts` in `export const metadata`: `scripts: [\"/app.js\"]` is public/app.js, and an https:// URL also works"
+                    "load a script with `scripts` in `export const metadata`: `scripts: [\"/app.js\"]` is the module public/app.js (an https:// URL also works), `{ inline: \"...\" }` runs in <head> before the page paints, `{ src, strategy: \"defer\" }` is a classic script; JSON-LD goes in `jsonLd`"
                 }
                 "style" => "put the rules in a .css file and import it: `import \"./site.css\"`",
                 "link" => {
@@ -7960,9 +8087,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     let v = self.finish_value(v, value.span)?;
                     // Only a spread with a closed set of keys: each key meets the rules as if written out.
                     let fields = match v.ty.non_null() {
-                        Ty::Obj(fields) => fields,
+                        Ty::Obj(fields) | Ty::ObjLiteral(fields) => fields,
                         Ty::Instance(_, fields) => match *fields {
-                            Ty::Obj(fields) => fields,
+                            Ty::Obj(fields) | Ty::ObjLiteral(fields) => fields,
                             other => {
                                 return err(value.span, format!("can't spread {} into attributes", other.describe()));
                             }
@@ -8096,8 +8223,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
             (children, None) => {
                 // The fields of `<form action={name}>` are the ones its children name.
                 let outer = form_action.as_ref().map(|action| {
+                    let act = &self.schema.actions[action];
                     // Each input field, and whether it holds a list (several values of one name).
-                    let fields = self.schema.actions[action]
+                    let fields = act
                         .input
                         .values()
                         .map(|c| {
@@ -8106,7 +8234,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
                             (c.name.clone(), list)
                         })
                         .collect();
-                    self.form_scope.replace((action.clone(), fields))
+                    // A typed input that couldn't be read has its own error: its fields are unknown.
+                    let known = !act.typed_input || act.input_ty.is_some();
+                    std::mem::replace(&mut self.form_scope, known.then(|| (action.clone(), fields)))
                 });
                 let children = self.jsx_children(children);
                 if let Some(outer) = outer {
@@ -8395,7 +8525,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
     /// values (which `\SpacePress\Html` escapes), never choose properties.
     fn jsx_style_type(&self, ty: &Ty, span: Span) -> Result<()> {
         match ty.non_null() {
-            Ty::Obj(fields)
+            Ty::Obj(fields) | Ty::ObjLiteral(fields)
                 if fields.values().all(|(t, _)| {
                     t.all(|t| {
                         t.is_str() || t.is_num() || matches!(t, Ty::Undefined | Ty::Null | Ty::Bool | Ty::BoolLit(_))
@@ -8462,21 +8592,73 @@ impl<'a, 'p> Compiler<'a, 'p> {
     }
 
     fn date_milliseconds(&mut self, args: &[ArrEl], span: Span) -> Result<String> {
-        crate::builtins::check_date_literal(args, span)?;
-        match self.plain_args(args)?.as_slice() {
+        let argv = self.plain_args(args)?;
+        match argv.as_slice() {
             [] => {
                 self.route_opaque("new Date()");
                 Ok("\\SpacePress\\Js::now()".into())
             }
             [value] => Ok(format!("\\SpacePress\\Js::date({})", value.php)),
-            _ => err(
-                span,
-                "`new Date(y, m, d)` isn't supported; use an ISO string or a number",
-            ),
+            many => {
+                for (i, a) in many.iter().enumerate() {
+                    if !a.ty.is_num() && a.ty != Ty::Dynamic && a.ty != Ty::Unknown {
+                        return err(
+                            span,
+                            format!(
+                                "argument {} of new Date() must be a number, not {}",
+                                i + 1,
+                                a.ty.describe()
+                            ),
+                        );
+                    }
+                }
+                let list = many.iter().map(|a| a.php.clone()).collect::<Vec<_>>().join(", ");
+                Ok(format!("(\\SpacePress\\JsDate::from_components({list}))->milliseconds"))
+            }
         }
     }
 
     fn new_expr(&mut self, callee: &Expr, args: &[ArrEl], type_args: &[TyAnn], span: Span) -> Result<Out> {
+        if let ExprKind::Member {
+            obj,
+            prop,
+            optional: false,
+            ..
+        } = &callee.kind
+            && let ExprKind::Ident(ns) = &obj.kind
+            && ns == "Intl"
+            && matches!(self.resolve("Intl", obj.span)?, Resolved::Global("Intl"))
+            && let Some(kind) = match prop.as_str() {
+                "DateTimeFormat" => Some(crate::types::IntlKind::DateTimeFormat),
+                "NumberFormat" => Some(crate::types::IntlKind::NumberFormat),
+                "Collator" => Some(crate::types::IntlKind::Collator),
+                "PluralRules" => Some(crate::types::IntlKind::PluralRules),
+                _ => None,
+            }
+        {
+            self.builtin_args("constructor", &format!("Intl.{prop}"), args, span)?;
+            let argv = self.plain_args(args)?;
+            let locales = argv
+                .first()
+                .map(|a| a.php.as_str())
+                .unwrap_or("\\SpacePress\\JsUndefined::Value");
+            let options = argv
+                .get(1)
+                .map(|a| a.php.as_str())
+                .unwrap_or("\\SpacePress\\JsUndefined::Value");
+            let ty = if self.javascript_module(self.fx.as_ref().expect("fn").module) {
+                Ty::Dynamic
+            } else {
+                Ty::Intl(kind)
+            };
+            return Ok(Out::atom(
+                format!(
+                    "\\SpacePress\\JsIntl::construct({}, {locales}, {options})",
+                    php_str(prop)
+                ),
+                ty,
+            ));
+        }
         if let ExprKind::Ident(name) = &callee.kind
             && let Resolved::Global(g) = self.resolve(name, callee.span)?
             && BINARY_GLOBALS.contains(&g)
@@ -8748,7 +8930,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 v.ty.is_str()
                     || v.ty == Ty::UrlParams
                     || match v.ty.non_null() {
-                        Ty::Obj(fields) => fields.values().all(|(t, optional)| !optional && t.is_str()),
+                        Ty::Obj(fields) | Ty::ObjLiteral(fields) => fields.values().all(|(t, optional)| !optional && t.is_str()),
                         Ty::Map(t) => t.is_str(),
                         _ => false,
                     }
@@ -9036,7 +9218,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         ])),
                         _ => Some(Ty::union(ts.into_iter().chain([Ty::Undefined]))),
                     },
-                    Ty::Obj(fields) => match &index.kind {
+                    Ty::Obj(fields) | Ty::ObjLiteral(fields) => match &index.kind {
                         ExprKind::Str(key) => fields.get(key).map(|(t, optional)| {
                             if *optional || missing {
                                 Ty::union([t.clone(), Ty::Undefined])
@@ -9198,6 +9380,44 @@ impl<'a, 'p> Compiler<'a, 'p> {
     }
 
     fn call(&mut self, callee: &Expr, args: &[ArrEl], optional: bool, span: Span) -> Result<Out> {
+        if let ExprKind::Member {
+            obj,
+            prop,
+            optional: false,
+            ..
+        } = &callee.kind
+            && prop == "supportedLocalesOf"
+            && let ExprKind::Member {
+                obj: ns_expr,
+                prop: kind_name,
+                optional: false,
+                ..
+            } = &obj.kind
+            && let ExprKind::Ident(ns) = &ns_expr.kind
+            && ns == "Intl"
+            && matches!(self.resolve("Intl", ns_expr.span)?, Resolved::Global("Intl"))
+            && matches!(
+                kind_name.as_str(),
+                "DateTimeFormat" | "NumberFormat" | "Collator" | "PluralRules"
+            )
+        {
+            let argv = self.plain_args(args)?;
+            let locales = argv
+                .first()
+                .map(|a| a.php.as_str())
+                .unwrap_or("\\SpacePress\\JsUndefined::Value");
+            let options = argv
+                .get(1)
+                .map(|a| a.php.as_str())
+                .unwrap_or("\\SpacePress\\JsUndefined::Value");
+            return Ok(Out::atom(
+                format!(
+                    "\\SpacePress\\JsIntl::supported_locales_of({}, {locales}, {options})",
+                    php_str(kind_name)
+                ),
+                Ty::Array(Box::new(Ty::Str)),
+            ));
+        }
         if let ExprKind::Member { obj, prop, .. } = &callee.kind
             && prop == "call"
             && let ExprKind::Member {
@@ -9493,7 +9713,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         let v = self.finish_value(v, e.span)?;
         let address = |t: &Ty| {
             t.is_str() && !t.is_nullable()
-                || matches!(t, Ty::Obj(f) if f.keys().all(|k| k == "email" || k == "name")
+                || matches!(t, Ty::Obj(f) | Ty::ObjLiteral(f) if f.keys().all(|k| k == "email" || k == "name")
                     && f.get("email").is_some_and(|(t, o)| !o && t.is_str() && !t.is_nullable()))
         };
         let list = |t: &Ty| {
@@ -9503,7 +9723,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         };
         let optional = |t: &Ty, ok: &dyn Fn(&Ty) -> bool| t.all(|t| matches!(t, Ty::Null | Ty::Undefined) || ok(t));
         let ok = match &v.ty {
-            Ty::Obj(f) => {
+            Ty::Obj(f) | Ty::ObjLiteral(f) => {
                 f.keys().all(|k| {
                     [
                         "from", "to", "subject", "text", "html", "cc", "bcc", "replyTo", "headers",
@@ -9518,7 +9738,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         "text" | "html" => optional(t, &|t| t.is_str()),
                         "from" | "replyTo" => optional(t, &address),
                         "cc" | "bcc" => optional(t, &list),
-                        "headers" => optional(t, &|t| matches!(t, Ty::Obj(_) | Ty::Map(_))),
+                        "headers" => optional(t, &|t| matches!(t, Ty::Obj(_) | Ty::ObjLiteral(_) | Ty::Map(_))),
                         _ => false,
                     })
             }
@@ -9691,7 +9911,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         while ty != Ty::Connectors {
             let prop = props.pop()?;
             ty = match ty {
-                Ty::Obj(fields) => fields.get(prop)?.0.clone(),
+                Ty::Obj(fields) | Ty::ObjLiteral(fields) => fields.get(prop)?.0.clone(),
                 _ => return None,
             };
         }
@@ -9807,6 +10027,17 @@ impl<'a, 'p> Compiler<'a, 'p> {
             },
             _ => None,
         };
+        let rendered = types::obj_pub(&[("html", Ty::Str), ("text", Ty::Str)]);
+        // The template's own error already fails the build; blaming this call would hide it.
+        if closure
+            .as_ref()
+            .is_some_and(|c| self.failed_email_templates.contains(&closure_key(c)))
+        {
+            let e = self.arg(args, 1, span, "props")?;
+            let props = self.expr(e)?;
+            self.finish_value(props, e.span)?;
+            return Ok(Out::atom("null", rendered));
+        }
         let Some((function, Some(Ty::Fn(params, _)))) = closure
             .map(|c| {
                 let key = closure_key(&c);
@@ -9848,7 +10079,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 php_str(&format!("\\SpacePressApp\\{function}")),
                 props.php
             ),
-            types::obj_pub(&[("html", Ty::Str), ("text", Ty::Str)]),
+            rendered,
         ))
     }
 
@@ -10117,7 +10348,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         let input = self.expr(input_expr)?;
         let input = self.finish_value(input, input_expr.span)?;
         if !assignable(&input.ty, &want) {
-            if let (Ty::Obj(have), Ty::Obj(need)) = (&input.ty, &want) {
+            if let (Ty::Obj(have) | Ty::ObjLiteral(have), Ty::Obj(need)) = (&input.ty, &want) {
                 if let Some(k) = have.keys().find(|k| !need.contains_key(*k)) {
                     return Err(self.no_field(&want, k, input_expr.span));
                 }
@@ -10838,11 +11069,16 @@ impl<'a, 'p> Compiler<'a, 'p> {
         };
         let a0 = argv.first();
         Ok(match (g, m) {
-            ("Math", "max" | "min") => {
+            ("Math", "max" | "min" | "hypot") => {
                 all_num(&format!("Math.{m}"))?;
                 Out::atom(format!("\\SpacePress\\Js::{m}({})", php_args()), Ty::Num)
             }
-            ("Math", "floor" | "ceil" | "abs" | "sqrt" | "trunc" | "round" | "sign" | "pow" | "log" | "exp") => {
+            (
+                "Math",
+                "floor" | "ceil" | "abs" | "sqrt" | "trunc" | "round" | "sign" | "pow" | "log" | "exp" | "log2"
+                | "log10" | "log1p" | "expm1" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "atan2" | "sinh"
+                | "cosh" | "tanh" | "asinh" | "acosh" | "atanh" | "cbrt" | "imul" | "clz32",
+            ) => {
                 all_num(&format!("Math.{m}"))?;
                 let x = php_args();
                 let php = match m {
@@ -10858,13 +11094,50 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         argv[0].php,
                         argv.get(1).map(|a| a.php.as_str()).unwrap_or("NAN")
                     ),
-                    "log" | "exp" => format!("\\SpacePress\\Js::mathTranscendental('{}', {x})", m),
-                    _ => unreachable!(),
+                    "atan2" => format!(
+                        "\\SpacePress\\Js::atan2({}, {})",
+                        argv[0].php,
+                        argv.get(1).map(|a| a.php.as_str()).unwrap_or("NAN")
+                    ),
+                    "imul" => format!(
+                        "\\SpacePress\\Js::imul({}, {})",
+                        argv[0].php,
+                        argv.get(1).map(|a| a.php.as_str()).unwrap_or("0")
+                    ),
+                    "clz32" => format!("\\SpacePress\\Js::clz32({x})"),
+                    _ => format!("\\SpacePress\\Js::mathTranscendental('{}', {x})", m),
                 };
                 Out::atom(php, Ty::Num)
             }
             ("Math", "random") => Out::atom("\\SpacePress\\Js::random()", Ty::Num),
             ("Date", "now") => Out::atom("\\SpacePress\\Js::now()", Ty::Num),
+            ("Date", "UTC") => {
+                all_num("Date.UTC")?;
+                Out::atom(format!("\\SpacePress\\Js::dateUTC({})", php_args()), Ty::Num)
+            }
+            ("Date", "parse") => {
+                let s = a0.map(|a| a.php.as_str()).unwrap_or("''");
+                Out::atom(format!("\\SpacePress\\Js::dateParse({s})"), Ty::Num)
+            }
+            ("Intl", kind_name @ ("DateTimeFormat" | "NumberFormat" | "Collator")) => {
+                let kind = match kind_name {
+                    "DateTimeFormat" => crate::types::IntlKind::DateTimeFormat,
+                    "NumberFormat" => crate::types::IntlKind::NumberFormat,
+                    _ => crate::types::IntlKind::Collator,
+                };
+                let locales = a0.map(|a| a.php.as_str()).unwrap_or("\\SpacePress\\JsUndefined::Value");
+                let options = argv
+                    .get(1)
+                    .map(|a| a.php.as_str())
+                    .unwrap_or("\\SpacePress\\JsUndefined::Value");
+                Out::atom(
+                    format!(
+                        "\\SpacePress\\JsIntl::construct({}, {locales}, {options})",
+                        php_str(kind_name)
+                    ),
+                    Ty::Intl(kind),
+                )
+            }
             ("Object", "keys") => Out::atom(
                 format!("\\SpacePress\\Js::keys({})", self.obj_arg(a0, span)?),
                 Ty::Array(Box::new(Ty::Str)),
@@ -10975,7 +11248,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
 
     fn obj_arg(&self, a: Option<&Out>, span: Span) -> Result<String> {
         match a {
-            Some(v) if v.ty.all(|t| matches!(t, Ty::Obj(_) | Ty::Map(_) | Ty::Instance(..))) && !v.ty.is_nullable() => {
+            Some(v)
+                if v.ty
+                    .all(|t| matches!(t, Ty::Obj(_) | Ty::ObjLiteral(_) | Ty::Map(_) | Ty::Instance(..)))
+                    && !v.ty.is_nullable() =>
+            {
                 Ok(v.php.clone())
             }
             Some(v) => err(span, format!("this needs an object, not {}", v.ty.describe())),
@@ -11007,15 +11284,14 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 return self.kind_revisions_call(&table, cap.is_system(), m, args, span, m_span);
             }
             Ty::Db(_) => {
-                let help = match m {
-                    "insert" => "use `await db.<kind>.create(data)`",
-                    "update" => "use `await db.<kind>.update(id, patch)`",
-                    "delete" => "use `await db.<kind>.delete(id)`",
-                    _ => {
-                        "access a collection or global on `db`, e.g. `await db.posts.list()` or `await db.settings.get()`"
-                    }
-                };
-                return err_help(m_span, format!("`db` has no method `{m}`"), help);
+                if let Some(diag) = removed_db_api(m, m_span) {
+                    return Err(diag);
+                }
+                return err_help(
+                    m_span,
+                    format!("`db` has no method `{m}`"),
+                    "access a collection or global on `db`, e.g. `await db.posts.list()` or `await db.settings.get()`",
+                );
             }
             Ty::DbGlobal(name, cap) => return self.db_global_call(&name, cap, m, args, m_span),
             Ty::Collection(table) => {
@@ -11029,7 +11305,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
             Ty::Mail => return self.mail_call(m, args, span),
             Ty::Connectors => return self.connectors_call(m, args, span),
             Ty::FileBucket(bucket) => return self.file_bucket_call(&bucket, m, args, span, m_span),
-            Ty::Obj(_) if m == "once" && recv.ty.field("once").is_some_and(|(t, _)| t == Ty::Once) => {
+            Ty::Obj(_) | Ty::ObjLiteral(_)
+                if m == "once" && recv.ty.field("once").is_some_and(|(t, _)| t == Ty::Once) =>
+            {
                 return self.once_call(args, span);
             }
             _ => {}
@@ -11045,6 +11323,20 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     },
                     Ty::Str,
                 )),
+                "toLocaleString" => {
+                    let locales = argv
+                        .first()
+                        .map(|a| a.php.as_str())
+                        .unwrap_or("\\SpacePress\\JsUndefined::Value");
+                    let options = argv
+                        .get(1)
+                        .map(|a| a.php.as_str())
+                        .unwrap_or("\\SpacePress\\JsUndefined::Value");
+                    Ok(Out::atom(
+                        format!("\\SpacePress\\Js::toLocaleString({}, {locales}, {options})", recv.php),
+                        Ty::Str,
+                    ))
+                }
                 _ => err(m_span, format!("bigint has no method `{m}` in SpacePress code")),
             };
         }
@@ -11129,9 +11421,25 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     Out::atom(format!("\\SpacePress\\Js::toFixed({}, {d})", recv.php), Ty::Str)
                 }
                 "toString" => Out::atom(format!("\\SpacePress\\Js::numStr({})", recv.php), Ty::Str),
+                "toLocaleString" => {
+                    let argv = self.plain_args(args)?;
+                    let locales = argv
+                        .first()
+                        .map(|a| a.php.as_str())
+                        .unwrap_or("\\SpacePress\\JsUndefined::Value");
+                    let options = argv
+                        .get(1)
+                        .map(|a| a.php.as_str())
+                        .unwrap_or("\\SpacePress\\JsUndefined::Value");
+                    Out::atom(
+                        format!("\\SpacePress\\Js::toLocaleString({}, {locales}, {options})", recv.php),
+                        Ty::Str,
+                    )
+                }
                 _ => return err(m_span, format!("numbers have no method `{m}`")),
             },
-            Ty::Date => date_projection(&format!("({})->milliseconds", recv.php), m, m_span)?,
+            Ty::Date => self.date_method(&recv, m, args, span, m_span)?,
+            Ty::Intl(kind) => self.intl_method(*kind, &recv, m, args, span, m_span)?,
             Ty::Host(h) => self.host_method(h, &recv, m, args, m_span, span)?,
             Ty::Regex => match m {
                 "test" => {
@@ -11147,7 +11455,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             Ty::MapOf(..) | Ty::SetOf(_) | Ty::Iter(_) => self.collection_method(&recv, m, args, span, m_span)?,
             Ty::AbortController | Ty::AbortSignal => self.abort_method(&recv, m, args, span, m_span)?,
             Ty::Url | Ty::UrlParams => self.url_method(&recv, m, args, span, m_span)?,
-            Ty::Map(_) | Ty::Obj(_) => {
+            Ty::Map(_) | Ty::Obj(_) | Ty::ObjLiteral(_) => {
                 // Calling a function stored in an object field.
                 let mut f = self.member_of_out(&recv, m, m_span)?;
                 f.php = format!("\\SpacePress\\Js::dataMethod({}, {})", recv.php, php_str(m));
@@ -11165,6 +11473,136 @@ impl<'a, 'p> Compiler<'a, 'p> {
             ));
         }
         Ok(r)
+    }
+
+    fn date_method(&mut self, recv: &Out, m: &str, args: &[ArrEl], span: Span, m_span: Span) -> Result<Out> {
+        let argv = self.plain_args(args)?;
+        let php_args = argv.iter().map(|a| a.php.clone()).collect::<Vec<_>>().join(", ");
+        let target = recv.wrapped();
+        match m {
+            "toISOString" => Ok(Out::atom(
+                format!("\\SpacePress\\Js::iso(({target})->milliseconds)"),
+                Ty::Str,
+            )),
+            "toJSON" => Ok(Out::atom(
+                format!("\\SpacePress\\Js::dateJSON(({target})->milliseconds)"),
+                Ty::Str.nullable(),
+            )),
+            "getTime" | "valueOf" => Ok(Out::atom(format!("({target})->milliseconds"), Ty::Num)),
+            "toString" | "toDateString" | "toTimeString" | "toUTCString" | "toGMTString" => {
+                Ok(Out::atom(format!("{target}->{m}()"), Ty::Str))
+            }
+            "toLocaleString" | "toLocaleDateString" | "toLocaleTimeString" => {
+                let locales = argv
+                    .first()
+                    .map(|a| a.php.as_str())
+                    .unwrap_or("\\SpacePress\\JsUndefined::Value");
+                let options = argv
+                    .get(1)
+                    .map(|a| a.php.as_str())
+                    .unwrap_or("\\SpacePress\\JsUndefined::Value");
+                Ok(Out::atom(format!("{target}->{m}({locales}, {options})"), Ty::Str))
+            }
+            "getFullYear" | "getYear" | "getMonth" | "getDate" | "getDay" | "getHours" | "getMinutes"
+            | "getSeconds" | "getMilliseconds" | "getTimezoneOffset" | "getUTCFullYear" | "getUTCMonth"
+            | "getUTCDate" | "getUTCDay" | "getUTCHours" | "getUTCMinutes" | "getUTCSeconds" | "getUTCMilliseconds" => {
+                Ok(Out::atom(format!("{target}->{m}()"), Ty::Num))
+            }
+            "setTime" | "setYear" | "setMilliseconds" | "setSeconds" | "setMinutes" | "setHours" | "setDate"
+            | "setMonth" | "setFullYear" | "setUTCMilliseconds" | "setUTCSeconds" | "setUTCMinutes" | "setUTCHours"
+            | "setUTCDate" | "setUTCMonth" | "setUTCFullYear" => {
+                for (i, a) in argv.iter().enumerate() {
+                    if !a.ty.is_num() && a.ty != Ty::Dynamic && a.ty != Ty::Unknown {
+                        return err(
+                            span,
+                            format!(
+                                "argument {} of Date.{m}() must be a number, not {}",
+                                i + 1,
+                                a.ty.describe()
+                            ),
+                        );
+                    }
+                }
+                Ok(Out::atom(format!("{target}->{m}({php_args})"), Ty::Num))
+            }
+            _ => err_help(
+                m_span,
+                format!("`Date.{m}` isn't supported"),
+                "use a standard Date getter, setter, or formatting method",
+            ),
+        }
+    }
+
+    fn intl_method(
+        &mut self,
+        kind: crate::types::IntlKind,
+        recv: &Out,
+        m: &str,
+        args: &[ArrEl],
+        span: Span,
+        m_span: Span,
+    ) -> Result<Out> {
+        use crate::types::IntlKind;
+        let argv = self.plain_args(args)?;
+        let target = recv.wrapped();
+        let part_ty = Ty::Obj(IndexMap::from([
+            ("type".into(), (Ty::Str, false)),
+            ("value".into(), (Ty::Str, false)),
+        ]));
+        match (kind, m) {
+            (IntlKind::DateTimeFormat, "format") => {
+                let v = argv
+                    .first()
+                    .map(|a| a.php.as_str())
+                    .unwrap_or("\\SpacePress\\JsUndefined::Value");
+                Ok(Out::atom(format!("{target}->format({v})"), Ty::Str))
+            }
+            (IntlKind::DateTimeFormat, "formatToParts") => {
+                let v = argv
+                    .first()
+                    .map(|a| a.php.as_str())
+                    .unwrap_or("\\SpacePress\\JsUndefined::Value");
+                Ok(Out::atom(
+                    format!("{target}->formatToParts({v})"),
+                    Ty::Array(Box::new(part_ty)),
+                ))
+            }
+            (IntlKind::NumberFormat, "format") => {
+                let v = argv
+                    .first()
+                    .ok_or_else(|| Diag::new(span, "Intl.NumberFormat.format() needs a number"))?;
+                Ok(Out::atom(format!("{target}->format({})", v.php), Ty::Str))
+            }
+            (IntlKind::NumberFormat, "formatToParts") => {
+                let v = argv
+                    .first()
+                    .ok_or_else(|| Diag::new(span, "Intl.NumberFormat.formatToParts() needs a number"))?;
+                Ok(Out::atom(
+                    format!("{target}->formatToParts({})", v.php),
+                    Ty::Array(Box::new(part_ty)),
+                ))
+            }
+            (IntlKind::Collator, "compare") => {
+                let a = argv
+                    .first()
+                    .ok_or_else(|| Diag::new(span, "Intl.Collator.compare() needs two strings"))?;
+                let b = argv
+                    .get(1)
+                    .ok_or_else(|| Diag::new(span, "Intl.Collator.compare() needs two strings"))?;
+                Ok(Out::atom(format!("{target}->compare({}, {})", a.php, b.php), Ty::Num))
+            }
+            (IntlKind::PluralRules, "select") => {
+                let v = argv
+                    .first()
+                    .ok_or_else(|| Diag::new(span, "Intl.PluralRules.select() needs a number"))?;
+                Ok(Out::atom(format!("{target}->select({})", v.php), Ty::Str))
+            }
+            (_, "resolvedOptions") => Ok(Out::atom(
+                format!("{target}->resolvedOptions()"),
+                Ty::Map(Box::new(Ty::Unknown)),
+            )),
+            _ => err(m_span, format!("Intl.{} has no method `{m}`", kind.name())),
+        }
     }
 
     fn member_of_out(&self, o: &Out, prop: &str, span: Span) -> Result<Out> {
@@ -11347,11 +11785,30 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 }
             }
             "localeCompare" => {
-                return err_help(
-                    span,
-                    "localeCompare() isn't supported",
-                    "use < or > for deterministic UTF-16 ordering; locale collation depends on the host",
-                );
+                let that = argv
+                    .first()
+                    .ok_or_else(|| Diag::new(span, "localeCompare() needs a comparison string"))?;
+                if !that.ty.is_str() {
+                    return err(
+                        span,
+                        format!("localeCompare() needs a string, not {}", that.ty.describe()),
+                    );
+                }
+                let locales = argv
+                    .get(1)
+                    .map(|a| a.php.as_str())
+                    .unwrap_or("\\SpacePress\\JsUndefined::Value");
+                let options = argv
+                    .get(2)
+                    .map(|a| a.php.as_str())
+                    .unwrap_or("\\SpacePress\\JsUndefined::Value");
+                Out::atom(
+                    format!(
+                        "\\SpacePress\\JsIntl::locale_compare({}, {}, {locales}, {options})",
+                        s.php, that.php
+                    ),
+                    Ty::Num,
+                )
             }
             "match" => {
                 if argv.first().map(|x| &x.ty) != Some(&Ty::Regex) {
@@ -11661,6 +12118,21 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         Out::atom(dispatch(), Ty::Array(Box::new(el)))
                     }
                 }
+            }
+            "toLocaleString" => {
+                let argv = self.plain_args(args)?;
+                let locales = argv
+                    .first()
+                    .map(|a| a.php.as_str())
+                    .unwrap_or("\\SpacePress\\JsUndefined::Value");
+                let options = argv
+                    .get(1)
+                    .map(|a| a.php.as_str())
+                    .unwrap_or("\\SpacePress\\JsUndefined::Value");
+                Out::atom(
+                    format!("\\SpacePress\\Js::toLocaleString({}, {locales}, {options})", a.php),
+                    Ty::Str,
+                )
             }
             _ => return err(m_span, format!("arrays have no method `{m}` in SpacePress code")),
         })
@@ -12397,7 +12869,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
     fn filter(&mut self, table: &str, e: &Expr, allow_relations: bool) -> Result<String> {
         let ExprKind::Object(props) = &e.kind else {
             let v = self.expr(e)?;
-            if !matches!(v.ty.non_null(), Ty::Obj(_) | Ty::Map(_)) {
+            if !matches!(v.ty.non_null(), Ty::Obj(_) | Ty::ObjLiteral(_) | Ty::Map(_)) {
                 return err(e.span, format!("a filter must be an object, not {}", v.ty.describe()));
             }
             return Ok(v.php);
@@ -12774,7 +13246,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 let v = self.finish_value(v, patch.span)?;
                 let want = types::storage_input(types::partial(row.clone()));
                 if !assignable(&v.ty, &want) {
-                    if let (Ty::Obj(have), Ty::Obj(need)) = (&v.ty, &want) {
+                    if let (Ty::Obj(have) | Ty::ObjLiteral(have), Ty::Obj(need)) = (&v.ty, &want) {
                         for (k, (t, _)) in have {
                             match need.get(k) {
                                 None => return Err(self.no_field(&want, k, patch.span)),
@@ -12834,15 +13306,15 @@ impl<'a, 'p> Compiler<'a, 'p> {
         let v = self.finish_value(v, e.span)?;
         let key = self.schema.collections[table].key.clone();
         let fields: Vec<String> = match v.ty.non_null() {
-            Ty::Obj(f) => f.keys().cloned().collect(),
+            Ty::Obj(f) | Ty::ObjLiteral(f) => f.keys().cloned().collect(),
             Ty::Array(el) | Ty::NonEmptyArray(el) => match *el {
-                Ty::Obj(f) => f.keys().cloned().collect(),
+                Ty::Obj(f) | Ty::ObjLiteral(f) => f.keys().cloned().collect(),
                 _ => vec!["*".into()],
             },
             Ty::Tuple(ts) | Ty::ArrayLiteral(ts) => ts
                 .iter()
                 .flat_map(|t| match t {
-                    Ty::Obj(f) => f.keys().cloned().collect(),
+                    Ty::Obj(f) | Ty::ObjLiteral(f) => f.keys().cloned().collect(),
                     _ => vec!["*".to_string()],
                 })
                 .collect(),
@@ -12863,7 +13335,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         };
         if !ok {
             // Point at the exact field when we can.
-            if let (Ty::Obj(have), Ty::Obj(need)) = (&v.ty, &want) {
+            if let (Ty::Obj(have) | Ty::ObjLiteral(have), Ty::Obj(need)) = (&v.ty, &want) {
                 for (k, (t, _)) in have {
                     match need.get(k) {
                         None => return Err(self.no_field(&want, k, e.span)),
@@ -13115,7 +13587,7 @@ fn col_value_ty(c: &crate::schema::Column) -> Ty {
 
 fn obj_values_ty(t: Option<&Ty>) -> Ty {
     match t.map(Ty::non_null) {
-        Some(Ty::Obj(f)) => Ty::union(f.values().map(|(t, _)| t.clone())),
+        Some(Ty::Obj(f) | Ty::ObjLiteral(f)) => Ty::union(f.values().map(|(t, _)| t.clone())),
         Some(Ty::Map(t)) => *t,
         _ => Ty::Unknown,
     }
@@ -13262,7 +13734,7 @@ fn php_function_doc(summary: &str, parameters: &str, returns: &str) -> String {
 fn php_doc_type(t: &Ty, access_filter: bool) -> String {
     match t {
         // Access filters bypass JsObject construction, including declared object return types.
-        Ty::Map(_) | Ty::Obj(_) if access_filter => "array".to_string(),
+        Ty::Map(_) | Ty::Obj(_) | Ty::ObjLiteral(_) if access_filter => "array".to_string(),
         Ty::Null => "null".to_string(),
         // A TypeScript void function returns the runtime undefined sentinel.
         Ty::Undefined | Ty::Void => "\\SpacePress\\JsUndefined".to_string(),
@@ -13294,9 +13766,9 @@ fn php_hint(t: &Ty) -> &'static str {
     match t {
         Ty::Instance(..) => "\\SpacePress\\JsObject ",
         Ty::Class(_) => "\\SpacePress\\JsClass ",
-        Ty::Obj(_) | Ty::Map(_) => "\\SpacePress\\JsObject ",
+        Ty::Obj(_) | Ty::ObjLiteral(_) | Ty::Map(_) => "\\SpacePress\\JsObject ",
         Ty::Array(_) | Ty::NonEmptyArray(_) | Ty::Tuple(_) | Ty::ArrayLiteral(_) => "\\SpacePress\\JsArray ",
-        t if t.is_nullable() && matches!(t.non_null(), Ty::Obj(_) | Ty::Map(_)) => {
+        t if t.is_nullable() && matches!(t.non_null(), Ty::Obj(_) | Ty::ObjLiteral(_) | Ty::Map(_)) => {
             "\\SpacePress\\JsObject|\\SpacePress\\JsUndefined|null "
         }
         t if t.is_nullable()
@@ -13429,6 +13901,7 @@ fn truthiness_part(t: &Ty, truthy: bool) -> Ty {
         | Ty::Tuple(_)
         | Ty::ArrayLiteral(_)
         | Ty::Obj(_)
+        | Ty::ObjLiteral(_)
         | Ty::Map(_)
         | Ty::MapOf(..)
         | Ty::SetOf(_)
@@ -13441,6 +13914,7 @@ fn truthiness_part(t: &Ty, truthy: bool) -> Ty {
         | Ty::Rest(_)
         | Ty::Promise(_)
         | Ty::Date
+        | Ty::Intl(_)
         | Ty::Regex
         | Ty::Host(_)
         | Ty::Error
@@ -13517,6 +13991,63 @@ fn replacement_parameters(ty: &Ty, pattern: Option<&str>, count: usize) -> Vec<T
     }
     params.extend([Ty::Num, Ty::Str]);
     params
+}
+
+fn removed_db_api(prop: &str, span: Span) -> Option<Diag> {
+    let (replacement, help) = match prop {
+        "query" => (
+            "use `db.<kind>.list(...)` or `db.<kind>.get(...)` instead",
+            "replace `db.query.<kind>.findMany({ where, orderBy })` with `await db.<kind>.list({ where, orderBy })`, and `.findFirst({ where, orderBy })` with `(await db.<kind>.list({ where, orderBy, limit: 1 }))[0]`; `await db.<kind>.get(id)` or `.get({ slug })` looks a row up by id or a unique field",
+        ),
+        "globals" => (
+            "use `db.<global>.get()` or `db.<global>.update(patch)` instead",
+            "globals live directly on `db`: use `await db.<global>.get()` / `.update(patch)`",
+        ),
+        "insert" => (
+            "use `db.<kind>.create(data)` instead",
+            "replace `db.insert(<kind>).values(data)` with `await db.<kind>.create(data)`",
+        ),
+        "update" => (
+            "use `db.<kind>.update(id, patch)` instead",
+            "replace `db.update(<kind>).set(patch)...` with `await db.<kind>.update(id, patch)`",
+        ),
+        "delete" => (
+            "use `db.<kind>.delete(id)` instead",
+            "replace `db.delete(<kind>)...` with `await db.<kind>.delete(id)`",
+        ),
+        _ => return None,
+    };
+    Some(
+        Diag::new(
+            span,
+            format!("`db.{prop}` was removed in the unified `db` API; {replacement}"),
+        )
+        .help(help),
+    )
+}
+
+/// `expected` is what the parameter accepts (with `undefined` when it is optional); `annotated` is
+/// its written type, whose shape tells a mistyped `ctx` from a 0.3 input parameter.
+fn check_handler_ctx_parameter(given: &Ty, expected: &Ty, annotated: &Ty, span: Span) -> Result<()> {
+    let widened = widen_fresh_literals(given);
+    if assignable(&widened, expected) {
+        return Ok(());
+    }
+    let declared_is_ctx_subset = matches!(
+        (annotated, &widened),
+        (Ty::Obj(d), Ty::Obj(g)) if !d.is_empty() && d.keys().all(|k| g.contains_key(k))
+    );
+    if declared_is_ctx_subset {
+        return check_parameter_argument(given, expected, span);
+    }
+    let shape = annotated.describe();
+    err_help(
+        span,
+        format!(
+            "SpacePress 1.0 handlers take `(ctx, input)`: the first parameter receives `ctx`, not {shape}; move input and form fields to the second parameter"
+        ),
+        format!("write `async (ctx, input: {shape}) => ...` (or `async ({{ db }}, input: {shape}) => ...`)"),
+    )
 }
 
 fn check_parameter_argument(given: &Ty, declared: &Ty, span: Span) -> Result<()> {
@@ -13734,7 +14265,7 @@ fn awaited_element(t: &Ty) -> Option<Ty> {
         Ty::Dynamic | Ty::Unknown => None,
         // PromiseResolve adopts an object with a callable (or possibly callable) `then`, so a
         // thenable element binds its settled value in JavaScript; only the job queue can settle it.
-        Ty::Obj(_) | Ty::Map(_) if thenable(t) => None,
+        Ty::Obj(_) | Ty::ObjLiteral(_) | Ty::Map(_) if thenable(t) => None,
         // A class instance's `then` may be a method, which its field type doesn't show.
         Ty::Instance(..) | Ty::Class(_) => None,
         other => Some(other.clone()),
@@ -13746,6 +14277,30 @@ fn thenable(t: &Ty) -> bool {
         then.non_null()
             .all(|t| matches!(t, Ty::Fn(..) | Ty::Unknown | Ty::Dynamic))
     })
+}
+
+fn strip_fresh_obj(t: &Ty) -> Ty {
+    match t {
+        Ty::Instance(id, fields) => Ty::Instance(id.clone(), Box::new(strip_fresh_obj(fields))),
+        Ty::Obj(f) | Ty::ObjLiteral(f) => Ty::Obj(
+            f.iter()
+                .map(|(k, (t, o))| (k.clone(), (strip_fresh_obj(t), *o)))
+                .collect(),
+        ),
+        Ty::Array(t) => Ty::Array(Box::new(strip_fresh_obj(t))),
+        Ty::NonEmptyArray(t) => Ty::NonEmptyArray(Box::new(strip_fresh_obj(t))),
+        Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(strip_fresh_obj).collect()),
+        Ty::ArrayLiteral(ts) => Ty::ArrayLiteral(ts.iter().map(strip_fresh_obj).collect()),
+        Ty::Rest(t) => Ty::Rest(Box::new(strip_fresh_obj(t))),
+        Ty::Union(ts) => Ty::union(ts.iter().map(strip_fresh_obj)),
+        Ty::Map(t) => Ty::Map(Box::new(strip_fresh_obj(t))),
+        Ty::Fn(params, ret) => Ty::Fn(
+            params.iter().map(strip_fresh_obj).collect(),
+            Box::new(strip_fresh_obj(ret)),
+        ),
+        Ty::Promise(t) => Ty::Promise(Box::new(strip_fresh_obj(t))),
+        _ => t.clone(),
+    }
 }
 
 fn widen_fresh_literals(t: &Ty) -> Ty {
@@ -13762,7 +14317,7 @@ fn widen_fresh_literals(t: &Ty) -> Ty {
         Ty::NonEmptyArray(t) => Ty::NonEmptyArray(Box::new(widen_fresh_literals(t))),
         Ty::Rest(t) => Ty::Rest(Box::new(widen_fresh_literals(t))),
         Ty::Union(ts) => Ty::union(ts.iter().map(widen_fresh_literals)),
-        Ty::Obj(f) => Ty::Obj(
+        Ty::Obj(f) | Ty::ObjLiteral(f) => Ty::Obj(
             f.iter()
                 .map(|(k, (t, o))| (k.clone(), (widen_fresh_literals(t), *o)))
                 .collect(),
@@ -13796,6 +14351,7 @@ fn widen_fresh_literals(t: &Ty) -> Ty {
         | Ty::Arguments
         | Ty::Never
         | Ty::Date
+        | Ty::Intl(_)
         | Ty::Regex
         | Ty::Host(_)
         | Ty::Error
@@ -13855,7 +14411,7 @@ pub fn assignable(a: &Ty, b: &Ty) -> bool {
                     _ => false,
                 }
         }
-        (Ty::Instance(_, fields), Ty::Obj(_)) => assignable(fields, b),
+        (Ty::Instance(_, fields), Ty::Obj(_) | Ty::ObjLiteral(_)) => assignable(fields, b),
         (Ty::NumLit(_) | Ty::FreshNumLit(_), Ty::Num) => true,
         (Ty::NumLit(x), Ty::FreshNumLit(y)) | (Ty::FreshNumLit(x), Ty::NumLit(y)) => x == y,
         (Ty::StrLit(_) | Ty::FreshStrLit(_), Ty::Str) => true,
@@ -13874,7 +14430,28 @@ pub fn assignable(a: &Ty, b: &Ty) -> bool {
         (Ty::Tuple(xs) | Ty::ArrayLiteral(xs), Ty::Tuple(ys) | Ty::ArrayLiteral(ys)) => {
             xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| assignable(x, y))
         }
-        (Ty::Obj(have), Ty::Obj(need)) => {
+        (Ty::Obj(have), Ty::Obj(need) | Ty::ObjLiteral(need)) => {
+            let weak_mismatch = !need.is_empty()
+                && need.values().all(|(_, opt)| *opt)
+                && !have.is_empty()
+                && !have.keys().any(|k| need.contains_key(k));
+            !weak_mismatch
+                && need.iter().all(|(k, (t, optional))| match have.get(k) {
+                    Some((ht, have_optional)) => {
+                        (!have_optional || *optional)
+                            && assignable(
+                                ht,
+                                &if *optional {
+                                    Ty::union([t.clone(), Ty::Undefined])
+                                } else {
+                                    t.clone()
+                                },
+                            )
+                    }
+                    None => *optional,
+                })
+        }
+        (Ty::ObjLiteral(have), Ty::Obj(need) | Ty::ObjLiteral(need)) => {
             need.iter().all(|(k, (t, optional))| match have.get(k) {
                 Some((ht, have_optional)) => {
                     (!have_optional || *optional)
@@ -13890,7 +14467,7 @@ pub fn assignable(a: &Ty, b: &Ty) -> bool {
                 None => *optional,
             }) && have.keys().all(|k| need.contains_key(k))
         }
-        (Ty::Obj(have), Ty::Map(v)) => have.values().all(|(t, _)| assignable(t, v)),
+        (Ty::Obj(have) | Ty::ObjLiteral(have), Ty::Map(v)) => have.values().all(|(t, _)| assignable(t, v)),
         (Ty::Map(x), Ty::Map(y)) => assignable(x, y),
         (Ty::Rest(x), Ty::Rest(y)) => assignable(x, y),
         (Ty::Promise(x), Ty::Promise(y)) => assignable(x, y),
@@ -14443,7 +15020,7 @@ fn valid_attribute_name(name: &str) -> bool {
 /// `\SpacePress\Html::styleOf`: a `style` value narrowed to the property names its type declares.
 fn style_of(php: &str, ty: &Ty) -> String {
     let names = match ty.non_null() {
-        Ty::Obj(fields) => fields.keys().map(|k| php_str(k)).collect::<Vec<_>>(),
+        Ty::Obj(fields) | Ty::ObjLiteral(fields) => fields.keys().map(|k| php_str(k)).collect::<Vec<_>>(),
         _ => Vec::new(),
     };
     format!("\\SpacePress\\Html::styleOf({php}, [{}])", names.join(", "))

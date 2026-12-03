@@ -187,8 +187,9 @@ export async function lock(state) {
 async function projectAppDir(project) {
   try {
     const src = await readFile(join(project, 'spacepress.config.ts'), 'utf8');
-    const match = src.match(/\bdir\s*:\s*["']([^"']+)["']/);
-    if (match?.[1]) return match[1];
+    const stripped = src.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, '');
+    const match = stripped.match(/(?:^|[{,\s])(?:["']dir["']|dir)\s*:\s*(['"`])([^'"`]+)\1/);
+    if (match?.[2]) return match[2];
   } catch {
     // Default to "sp".
   }
@@ -563,15 +564,32 @@ ini_set('opcache.revalidate_freq', '0');
 })();
 `;
 
-export async function sourceDigest(project) {
-  const digest = createHash('sha256');
-  let frontend = false;
+// Whether the frontend build reads more than sources (`.md`, `.html`, images: Tailwind scans them).
+// Reread on each digest so enabling `browser` in spacepress.config.ts or adding
+// `@spacepress/frontend` in package.json while `spacepress dev` watches takes effect immediately.
+async function frontendEnabled(project) {
+  if (process.env.SP_DEV_FRONTEND === '1') return true;
   try {
     const pkg = JSON.parse(await readFile(join(project, 'package.json'), 'utf8'));
-    frontend = ['dependencies', 'devDependencies'].some((key) => typeof pkg?.[key]?.['@spacepress/frontend'] === 'string');
+    if (['dependencies', 'devDependencies'].some((key) => typeof pkg?.[key]?.['@spacepress/frontend'] === 'string')) {
+      return true;
+    }
   } catch {
     // The compiler reports a malformed package.json when it builds.
   }
+  try {
+    const src = await readFile(join(project, 'spacepress.config.ts'), 'utf8');
+    const stripped = src.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, '');
+    if (/(?:^|[{,\s])(?:["']browser["']|browser)\s*:\s*(?:true\b|\{)/.test(stripped)) return true;
+  } catch {
+    // No config file.
+  }
+  return false;
+}
+
+export async function sourceDigest(project, frontend) {
+  const includeFrontend = typeof frontend === 'boolean' ? frontend : await frontendEnabled(project);
+  const digest = createHash('sha256');
   const appDir = await projectAppDir(project);
   const generated = generatedFor(appDir);
   const ignoredPath = ignoredPathFor(generated);
@@ -584,7 +602,7 @@ export async function sourceDigest(project) {
       if (ignoredPath(name) || entry.isSymbolicLink()) continue;
       const path = join(directory, entry.name);
       if (entry.isDirectory()) await visit(path, `${name}/`);
-      else if (isSource(name) || (frontend && isFrontendSource(name))) {
+      else if (isSource(name) || (includeFrontend && isFrontendSource(name))) {
         digest.update(name); digest.update(await readFile(path));
       }
     }

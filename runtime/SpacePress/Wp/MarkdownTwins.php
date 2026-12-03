@@ -743,7 +743,7 @@ final class MarkdownTwins {
 	 * block then see what a signed-out visitor sees, and every password-protected post stays locked,
 	 * a `wp-postpass_*` cookie notwithstanding (a Query Loop's post content included).
 	 */
-	private static function anonymous(): void {
+	public static function anonymous(): void {
 		wp_set_current_user( 0 );
 		add_filter( 'determine_current_user', static fn (): int => 0, PHP_INT_MAX );
 		add_filter(

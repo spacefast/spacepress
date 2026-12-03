@@ -60,6 +60,7 @@ final class AgentSkills {
 	 * @return array{0: int, 1: array<string, string>, 2: string}
 	 */
 	public static function answer( string $kind, string $rest ): array {
+		MarkdownTwins::anonymous();
 		if ( 'index.json' === $rest ) {
 			$entries = array();
 			foreach ( self::skills( $kind ) as $skill ) {

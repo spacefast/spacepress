@@ -3581,8 +3581,12 @@ fn adopt_records_only_agreed_bases_so_a_first_edit_syncs_instead_of_conflicting(
 
 /// A plain GET of a public URL on the served site, as a signed-out visitor: (status, headers, body).
 fn public_get(port: u16, path: &str) -> (u16, String, Vec<u8>) {
+    public_get_with_headers(port, path, "")
+}
+
+fn public_get_with_headers(port: u16, path: &str, extra_headers: &str) -> (u16, String, Vec<u8>) {
     let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    let request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    let request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n{extra_headers}Connection: close\r\n\r\n");
     s.write_all(request.as_bytes()).unwrap();
     let mut raw = Vec::new();
     s.read_to_end(&mut raw).unwrap();
@@ -4000,6 +4004,51 @@ add_action('init', static function () {
     )
     .unwrap();
     assert_eq!(description(), "Sample skill");
+    let _ = std::fs::remove_dir_all(project);
+}
+
+#[test]
+fn signed_in_skill_requests_render_as_a_signed_out_visitor() {
+    let (project, site) = setup_config(KNOWLEDGE, &[]);
+    let (status, response) = site.call(
+        "POST",
+        "/skills",
+        Some(serde_json::json!({
+            "title": "Sample",
+            "body": "Public body",
+            "files": {"a.txt": {"text": "a", "size": 1, "sha256": sha256_hex(b"a")}}
+        })),
+    );
+    assert_eq!(status, 201, "{response}");
+    std::fs::write(
+        site.dir.join("content/mu-plugins/signed-in-content.php"),
+        r#"<?php
+add_filter('determine_current_user', static function ($user_id) {
+    return ($_SERVER['HTTP_X_SIGNED_IN'] ?? '') === '1' ? 1 : $user_id;
+});
+add_action('init', static function () {
+    wp_get_current_user();
+});
+add_filter('the_content', static function ($html) {
+    return is_user_logged_in() ? $html . '<p>MEMBER_ONLY_SECRET</p>' : $html;
+});"#,
+    )
+    .unwrap();
+    for path in [
+        "/.well-known/agent-skills/index.json",
+        "/.well-known/agent-skills/sample/SKILL.md",
+        "/.well-known/agent-skills/sample.zip",
+    ] {
+        let (anon_status, _, anon_bytes) = public_get(site.port, path);
+        let (signed_status, _, signed_bytes) = public_get_with_headers(site.port, path, "X-Signed-In: 1\r\n");
+        assert_eq!(anon_status, 200, "{path}");
+        assert_eq!(signed_status, 200, "{path}");
+        assert_eq!(signed_bytes, anon_bytes, "signed-in response diverged for {path}");
+        assert!(
+            !String::from_utf8_lossy(&signed_bytes).contains("MEMBER_ONLY_SECRET"),
+            "private content leaked in {path}"
+        );
+    }
     let _ = std::fs::remove_dir_all(project);
 }
 

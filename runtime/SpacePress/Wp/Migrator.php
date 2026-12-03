@@ -355,6 +355,9 @@ final class Migrator {
 		}
 
 		$this->require_compatible_tables();
+		if ( function_exists( 'get_option' ) ) {
+			( new PostMetaShadow( $this->db, $this->schema ) )->after_migrate();
+		}
 		return $applied;
 	}
 

@@ -1,0 +1,75 @@
+{
+  "version": 1,
+  "id": "20261203184648_q480es_create_sp_meta_plants",
+  "ops": [
+    {
+      "op": "createTable",
+      "table": "sp__meta_plants",
+      "physicalTable": "{prefix}sp__meta_plants",
+      "def": {
+        "editor": false,
+        "drafts": false,
+        "softDelete": true,
+        "shadow": {
+          "collection": "plants"
+        },
+        "columns": {
+          "post_id": {
+            "type": "integer",
+            "notNull": true,
+            "primaryKey": true,
+            "autoIncrement": false,
+            "unique": false,
+            "unsigned": true,
+            "max": null,
+            "default": null,
+            "references": null
+          },
+          "_live": {
+            "type": "boolean",
+            "notNull": false,
+            "primaryKey": false,
+            "autoIncrement": false,
+            "unique": false,
+            "max": null,
+            "default": true,
+            "references": null
+          },
+          "family": {
+            "type": "text",
+            "notNull": false,
+            "primaryKey": false,
+            "autoIncrement": false,
+            "unique": false,
+            "max": null,
+            "enum": null,
+            "default": null,
+            "references": null
+          },
+          "summary": {
+            "type": "text",
+            "notNull": false,
+            "primaryKey": false,
+            "autoIncrement": false,
+            "unique": false,
+            "max": null,
+            "enum": null,
+            "default": null,
+            "references": null
+          },
+          "height": {
+            "type": "integer",
+            "notNull": false,
+            "primaryKey": false,
+            "autoIncrement": false,
+            "unique": false,
+            "max": null,
+            "enum": null,
+            "default": null,
+            "references": null
+          }
+        }
+      }
+    }
+  ]
+}

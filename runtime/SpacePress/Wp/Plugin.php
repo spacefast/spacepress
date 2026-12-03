@@ -44,6 +44,14 @@ final class Plugin {
 	private array $filled = array();
 	/** @var array<string, int> `--drop` confirmations for this process's migration (SchemaCheck) */
 	private array $drops = array();
+	/** @var array<string, list<int>> Pending post IDs captured before `delete_post_meta_by_key()` deletes rows. */
+	private array $pending_bulk_meta_deletes = array();
+	/** @var array<int, array{post_id: int, original_key: string, target_key: string}> Pending key renames captured before `update_metadata_by_mid()` runs. */
+	private array $pending_mid_renames = array();
+	/** Re-entrancy guard while wrapping direct `add_post_meta`/`update_post_meta` in a transaction. */
+	private bool $wrapping_shadow_meta = false;
+	/** Re-entrancy guard while wrapping direct `update_metadata_by_mid('post', ...)` in a transaction. */
+	private ?int $wrapping_shadow_meta_mid = null;
 
 	/** A standalone deploy can replace schema.php mid-request. A managed build's files are immutable. */
 	private ?string $loadedHash       = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
@@ -148,7 +156,7 @@ final class Plugin {
 			PHP_INT_MAX,
 			2
 		);
-		// Keep SpacePress soft-delete metadata in sync when a post is trashed or untrashed via wp-admin or core REST.
+		// Keep SpacePress soft-delete metadata and shadow index `_live` in sync when a post is trashed or untrashed via wp-admin or core REST.
 		add_action(
 			'trashed_post',
 			function ( int $postId ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -156,7 +164,13 @@ final class Plugin {
 					return;
 				}
 				$collection = $this->collection_of( $postId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-				if ( null === $collection || ! ( $this->schema->collection( $collection )['softDelete'] ?? false ) ) {
+				if ( null === $collection ) {
+					return;
+				}
+				if ( null === $this->unavailable() ) {
+					$this->post_meta_shadow()->set_live( $collection, $postId, false ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+				}
+				if ( ! ( $this->schema->collection( $collection )['softDelete'] ?? false ) ) {
 					return;
 				}
 				update_post_meta( $postId, WpPostStore::DELETED_AT_META, \SpacePress\Js::iso( \SpacePress\Js::now() ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -177,7 +191,20 @@ final class Plugin {
 					return;
 				}
 				$collection = $this->collection_of( $postId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-				if ( null === $collection || ! ( $this->schema->collection( $collection )['softDelete'] ?? false ) ) {
+				if ( null === $collection ) {
+					return;
+				}
+				if ( null === $this->unavailable() ) {
+					try {
+						$this->post_meta_shadow()->set_live( $collection, $postId, true ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+					} catch ( HttpError | DbError $e ) {
+						if ( EditorSave::is_open() ) {
+							EditorSave::fail( $e );
+						}
+						throw $e;
+					}
+				}
+				if ( ! ( $this->schema->collection( $collection )['softDelete'] ?? false ) ) {
 					return;
 				}
 				delete_post_meta( $postId, WpPostStore::DELETED_AT_META ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -285,10 +312,36 @@ final class Plugin {
 		}
 
 		// Editor saves (wp-admin, core /wp/v2/<type>): hooks run after the post and its fields are saved.
-		// Generated values are filled before core snapshots its revision (wp_after_insert_post, 9).
+		// Shadow index rows sync at priority 7 before defaults (8), authorization (9), and after hooks (20).
 		add_action( 'pre_post_update', array( $this, 'capturePrevious' ), 10, 1 );
+		add_action( 'wp_after_insert_post', array( $this, 'sync_shadow_post' ), 7, 4 );
 		add_action( 'wp_after_insert_post', array( $this, 'fillEditorDefaults' ), 8, 4 );
 		add_action( 'wp_after_insert_post', array( $this, 'afterEditorSave' ), 20, 4 );
+		// Direct postmeta & post deletion write-through for `{prefix}sp__meta_<kind>` shadow index tables.
+		add_filter( 'add_post_metadata', array( $this, 'wrap_direct_add_meta' ), PHP_INT_MAX, 5 );
+		add_filter( 'update_post_metadata', array( $this, 'wrap_direct_update_meta' ), PHP_INT_MAX, 5 );
+		add_filter( 'update_post_metadata_by_mid', array( $this, 'wrap_direct_update_meta_by_mid' ), PHP_INT_MAX, 4 );
+		add_filter( 'delete_post_metadata', array( $this, 'refuse_unavailable_delete_meta' ), PHP_INT_MAX, 5 );
+		add_filter( 'delete_post_metadata_by_mid', array( $this, 'refuse_unavailable_delete_meta_by_mid' ), PHP_INT_MAX, 2 );
+		add_action( 'delete_post_meta', array( $this, 'capture_bulk_shadow_meta_delete' ), 10, 4 );
+		add_action( 'added_post_meta', array( $this, 'sync_shadow_meta' ), 10, 4 );
+		add_action( 'updated_post_meta', array( $this, 'sync_shadow_meta' ), 10, 4 );
+		add_action( 'deleted_post_meta', array( $this, 'sync_shadow_meta' ), 10, 4 );
+		add_action( 'delete_post', array( $this, 'delete_shadow_post' ), 10, 1 );
+		// Action Scheduler / WP-Cron batched backfill for `{prefix}sp__meta_<kind>` shadow index tables.
+		add_action(
+			PostMetaShadow::BACKFILL_HOOK,
+			function ( string $collection, int $after_id = 0, int $batch_size = PostMetaShadow::DEFAULT_BATCH_SIZE, ?string $signature = null ): void {
+				if ( null !== $this->unavailable() ) {
+					PostMetaShadow::schedule_batch( $this->schema->name(), $collection, $after_id, $batch_size, $signature, time() + 60 );
+
+					return;
+				}
+				$this->post_meta_shadow()->run_batch( $collection, $after_id, $batch_size, true, $signature );
+			},
+			10,
+			4
+		);
 		// §6.3: WP cron's scheduled publish is promotion, not an edit: no hooks, no generated values, no revision.
 		add_action( 'publish_future_post', array( $this, 'promoting' ), 9, 1 );
 		add_action( 'publish_future_post', array( $this, 'promoted' ), 11, 1 );
@@ -345,6 +398,18 @@ final class Plugin {
 		// (Runtime's `wp spacepress` dispatcher already refused everything but `migrate` while storage is behind.)
 		if ( ( $args[0] ?? '' ) === 'danger' ) {
 			[$code, $out] = DestructiveMigrations::wpCli( $this, array_slice( $args, 1 ), $assocArgs ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		} elseif ( ( $args[0] ?? '' ) === 'backfill-meta' ) {
+			try {
+				$target       = isset( $args[1] ) && ! str_starts_with( $args[1], '--' ) ? $args[1] : null;
+				$batch_size   = isset( $assocArgs['batch-size'] ) ? max( 1, (int) $assocArgs['batch-size'] ) : PostMetaShadow::DEFAULT_BATCH_SIZE; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+				$shadow       = $this->post_meta_shadow();
+				$result       = null !== $target
+					? array( $target => $shadow->backfill_all( $target, $batch_size ) )
+					: $shadow->backfill_all_collections( $batch_size );
+				[$code, $out] = array( 0, \SpacePress\Js::jsonStringify( array( 'data' => $result ) ) );
+			} catch ( \Throwable $e ) {
+				[$code, $out] = array( 1, \SpacePress\Js::jsonStringify( array( 'error' => \SpacePress\App::problem( $e ) ) ) );
+			}
 		} elseif ( ( $args[0] ?? '' ) === 'migrate' ) {
 			try {
 				// `--drop=likes=1204,likes.note=12`: WP-CLI keeps the last of repeated flags, so values are comma-separated.
@@ -1425,10 +1490,10 @@ final class Plugin {
 				$viewer = get_current_user_id() === 0 ? null : ( CoreAccess::viewer() ?? throw new HttpError( 403, 'suspended', 'This account is suspended' ) );
 				$this->db()->requireUniqueVisibility( $collection, $values, $viewer );
 				$this->db()->validateWriteReferences( $collection, $values, $viewer );
-			} catch ( HttpError $e ) {
+				$store->update( $collection, $postId, $values ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			} catch ( HttpError | DbError $e ) {
 				EditorSave::fail( $e );
 			}
-			$store->update( $collection, $postId, $values ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		}
 	}
 
@@ -1471,6 +1536,341 @@ final class Plugin {
 		}
 
 		return null;
+	}
+
+	/** 1:1 shadow index coordinator for post-backed collections. */
+	public function post_meta_shadow(): PostMetaShadow {
+		return new PostMetaShadow( $this->connection(), $this->schema );
+	}
+
+	/**
+	 * Wrap direct `add_post_meta()` calls outside an open transaction when writing a shadowed column
+	 * so a shadow SQL `UNIQUE` violation rolls back both `wp_postmeta` and its cache atomically, and
+	 * refuse writes to shadowed columns while storage is unavailable.
+	 */
+	public function wrap_direct_add_meta( mixed $check, mixed $object_id, mixed $meta_key, mixed $meta_value, mixed $unique ): mixed {
+		if ( null !== $check || $this->wrapping_shadow_meta || ! is_string( $meta_key ) ) {
+			return $check;
+		}
+		$conn = $this->connection();
+		if ( $conn->busy() ) {
+			return $check;
+		}
+		$post_id    = (int) $object_id;
+		$collection = $this->collection_of( $post_id );
+		if ( null === $collection || ! $this->post_meta_shadow()->owns_meta_key( $collection, $meta_key ) ) {
+			return $check;
+		}
+		if ( null !== $this->unavailable() ) {
+			return false;
+		}
+		if ( $conn->inTransaction() ) {
+			return $check;
+		}
+		$conn->watchPostWrites();
+		$this->wrapping_shadow_meta = true;
+		try {
+			return $conn->transaction(
+				static function () use ( $conn, $post_id, $meta_key, $meta_value, $unique ): mixed {
+					$conn->touchPost( $post_id );
+
+					return add_metadata( 'post', $post_id, wp_slash( $meta_key ), wp_slash( $meta_value ), (bool) $unique );
+				}
+			);
+		} finally {
+			$this->wrapping_shadow_meta = false;
+		}
+	}
+
+	/**
+	 * Wrap direct `update_post_meta()` calls outside an open transaction when writing a shadowed column
+	 * so a shadow SQL `UNIQUE` violation rolls back both `wp_postmeta` and its cache atomically, and
+	 * refuse writes to shadowed columns while storage is unavailable.
+	 */
+	public function wrap_direct_update_meta( mixed $check, mixed $object_id, mixed $meta_key, mixed $meta_value, mixed $prev_value ): mixed {
+		if ( null !== $check || $this->wrapping_shadow_meta || ! is_string( $meta_key ) ) {
+			return $check;
+		}
+		$conn = $this->connection();
+		if ( $conn->busy() ) {
+			return $check;
+		}
+		$post_id    = (int) $object_id;
+		$collection = $this->collection_of( $post_id );
+		if ( null === $collection || ! $this->post_meta_shadow()->owns_meta_key( $collection, $meta_key ) ) {
+			return $check;
+		}
+		if ( null !== $this->unavailable() ) {
+			return false;
+		}
+		if ( $conn->inTransaction() ) {
+			return $check;
+		}
+		$conn->watchPostWrites();
+		$this->wrapping_shadow_meta = true;
+		try {
+			return $conn->transaction(
+				static function () use ( $conn, $post_id, $meta_key, $meta_value, $prev_value ): mixed {
+					$conn->touchPost( $post_id );
+
+					return update_metadata( 'post', $post_id, wp_slash( $meta_key ), wp_slash( $meta_value ), $prev_value );
+				}
+			);
+		} finally {
+			$this->wrapping_shadow_meta = false;
+		}
+	}
+
+	/**
+	 * Wrap direct `update_metadata_by_mid('post', ...)` calls so postmeta updates and shadow
+	 * synchronization share one transaction boundary, key renames resync both original and target
+	 * keys, and shadowed mutations are refused while storage is unavailable.
+	 */
+	public function wrap_direct_update_meta_by_mid( mixed $check, mixed $meta_id, mixed $meta_value, mixed $meta_key ): mixed {
+		$mid = is_numeric( $meta_id ) ? (int) $meta_id : 0;
+		if ( null !== $check || $mid <= 0 || $this->wrapping_shadow_meta_mid === $mid ) {
+			return $check;
+		}
+		$conn = $this->connection();
+		if ( $conn->busy() ) {
+			return $check;
+		}
+		$meta = get_metadata_by_mid( 'post', $mid );
+		if ( ! is_object( $meta ) ) {
+			return $check;
+		}
+		$post_id      = (int) ( $meta->post_id ?? 0 );
+		$original_key = is_string( $meta->meta_key ?? null ) ? $meta->meta_key : '';
+		$target_key   = false === $meta_key ? $original_key : ( is_string( $meta_key ) ? $meta_key : null );
+		if ( $post_id <= 0 || '' === $original_key || null === $target_key ) {
+			return $check;
+		}
+		$collection = $this->collection_of( $post_id );
+		if ( null === $collection ) {
+			return $check;
+		}
+		$shadow         = $this->post_meta_shadow();
+		$original_owned = $shadow->owns_meta_key( $collection, $original_key );
+		$target_owned   = $target_key === $original_key ? $original_owned : $shadow->owns_meta_key( $collection, $target_key );
+		if ( ! $original_owned && ! $target_owned ) {
+			return $check;
+		}
+		if ( null !== $this->unavailable() ) {
+			return false;
+		}
+		if ( $original_owned && $target_key !== $original_key ) {
+			$this->pending_mid_renames[ $mid ] = array(
+				'post_id'      => $post_id,
+				'original_key' => $original_key,
+				'target_key'   => $target_key,
+			);
+		} else {
+			unset( $this->pending_mid_renames[ $mid ] );
+		}
+		if ( $conn->inTransaction() ) {
+			return $check;
+		}
+		$conn->watchPostWrites();
+		$prev_mid                       = $this->wrapping_shadow_meta_mid;
+		$this->wrapping_shadow_meta_mid = $mid;
+		try {
+			return $conn->transaction(
+				static function () use ( $conn, $post_id, $mid, $meta_value, $meta_key ): bool {
+					$conn->touchPost( $post_id );
+
+					return update_metadata_by_mid( 'post', $mid, $meta_value, $meta_key );
+				}
+			);
+		} finally {
+			unset( $this->pending_mid_renames[ $mid ] );
+			$this->wrapping_shadow_meta_mid = $prev_mid;
+		}
+	}
+
+	/**
+	 * Refuse direct `delete_post_meta()` / `delete_post_meta_by_key()` on shadowed columns while
+	 * storage is unavailable so ready shadow collections cannot diverge from `wp_postmeta`.
+	 */
+	public function refuse_unavailable_delete_meta( mixed $check, mixed $object_id, mixed $meta_key, mixed $meta_value, mixed $delete_all ): mixed {
+		if ( null !== $check || $this->connection()->busy() || null === $this->unavailable() || ! is_string( $meta_key ) ) {
+			return $check;
+		}
+		$shadow = $this->post_meta_shadow();
+		if ( (bool) $delete_all ) {
+			return $shadow->has_any_shadow_owner( $meta_key ) ? false : $check;
+		}
+		$collection = $this->collection_of( (int) $object_id );
+		if ( null !== $collection && $shadow->owns_meta_key( $collection, $meta_key ) ) {
+			return false;
+		}
+
+		return $check;
+	}
+
+	/**
+	 * Refuse direct `delete_metadata_by_mid('post', ...)` on shadowed columns while storage is
+	 * unavailable so ready shadow collections cannot diverge from `wp_postmeta`.
+	 */
+	public function refuse_unavailable_delete_meta_by_mid( mixed $check, mixed $meta_id ): mixed {
+		if ( null !== $check || $this->connection()->busy() || null === $this->unavailable() ) {
+			return $check;
+		}
+		$mid = is_numeric( $meta_id ) ? (int) $meta_id : 0;
+		if ( $mid <= 0 ) {
+			return $check;
+		}
+		$meta = get_metadata_by_mid( 'post', $mid );
+		if ( ! is_object( $meta ) || ! is_string( $meta->meta_key ?? null ) ) {
+			return $check;
+		}
+		$post_id    = (int) ( $meta->post_id ?? 0 );
+		$collection = $post_id > 0 ? $this->collection_of( $post_id ) : null;
+		if ( null !== $collection && $this->post_meta_shadow()->owns_meta_key( $collection, $meta->meta_key ) ) {
+			return false;
+		}
+
+		return $check;
+	}
+
+	/**
+	 * Capture affected post IDs before bulk metadata deletion (`delete_post_meta_by_key()`), where
+	 * WordPress fires `delete_post_meta` / `deleted_post_meta` with `$object_id === 0`.
+	 */
+	public function capture_bulk_shadow_meta_delete( mixed $meta_ids, mixed $object_id, mixed $meta_key, mixed $meta_value = null ): void {
+		if ( 0 !== (int) $object_id || ! is_array( $meta_ids ) || array() === $meta_ids || ! is_string( $meta_key ) ) {
+			return;
+		}
+		if ( $this->connection()->busy() || null !== $this->unavailable() ) {
+			return;
+		}
+		if ( ! $this->post_meta_shadow()->has_any_shadow_owner( $meta_key ) ) {
+			return;
+		}
+		$ids = array_values( array_unique( array_filter( array_map( 'intval', $meta_ids ), static fn ( int $id ): bool => $id > 0 ) ) );
+		if ( array() === $ids ) {
+			return;
+		}
+		$placeholders = implode( ', ', array_fill( 0, count( $ids ), '?' ) );
+		$postmeta_tbl = '`' . str_replace( '`', '``', $this->connection()->wpdb()->postmeta ) . '`';
+		$rows         = $this->connection()->run_on_primary(
+			"SELECT DISTINCT post_id FROM $postmeta_tbl WHERE meta_id IN ($placeholders)",
+			$ids,
+			$this->connection()->wpdb()->postmeta
+		);
+		$post_ids     = array_values( array_unique( array_filter( array_map( static fn ( array $r ): int => (int) ( $r['post_id'] ?? 0 ), $rows ), static fn ( int $id ): bool => $id > 0 ) ) );
+		if ( array() !== $post_ids ) {
+			$this->pending_bulk_meta_deletes[ self::bulk_meta_token( $ids, $meta_key ) ] = $post_ids;
+		}
+	}
+
+	/** @param list<int> $meta_ids */
+	private static function bulk_meta_token( array $meta_ids, string $meta_key ): string {
+		sort( $meta_ids, SORT_NUMERIC );
+
+		return $meta_key . "\0" . implode( ',', $meta_ids );
+	}
+
+	/** Write-through sync for `added_post_meta`, `updated_post_meta`, and `deleted_post_meta`. */
+	public function sync_shadow_meta( mixed $meta_id, mixed $object_id, mixed $meta_key, mixed $meta_value = null ): void {
+		if ( $this->connection()->busy() || null !== $this->unavailable() || ! is_string( $meta_key ) ) {
+			return;
+		}
+		$post_id = (int) $object_id;
+		if ( 0 === $post_id && is_array( $meta_id ) ) {
+			$ids   = array_values( array_unique( array_filter( array_map( 'intval', $meta_id ), static fn ( int $id ): bool => $id > 0 ) ) );
+			$token = self::bulk_meta_token( $ids, $meta_key );
+			$pids  = $this->pending_bulk_meta_deletes[ $token ] ?? array();
+			unset( $this->pending_bulk_meta_deletes[ $token ] );
+			foreach ( $pids as $pid ) {
+				$collection = $this->collection_of( $pid );
+				if ( null !== $collection ) {
+					$this->post_meta_shadow()->sync_meta_key( $collection, $pid, $meta_key );
+				}
+			}
+
+			return;
+		}
+		$mid          = doing_action( 'updated_post_meta' ) && is_numeric( $meta_id ) ? (int) $meta_id : 0;
+		$renamed_from = null;
+		if ( $mid > 0 && isset( $this->pending_mid_renames[ $mid ] ) ) {
+			$pending = $this->pending_mid_renames[ $mid ];
+			unset( $this->pending_mid_renames[ $mid ] );
+			if ( $pending['post_id'] === $post_id && $pending['target_key'] === $meta_key && $pending['original_key'] !== $meta_key ) {
+				$renamed_from = $pending['original_key'];
+			}
+		}
+		$collection = $this->collection_of( $post_id );
+		if ( null === $collection ) {
+			return;
+		}
+		try {
+			$shadow = $this->post_meta_shadow();
+			$shadow->sync_meta_key( $collection, $post_id, $meta_key );
+			if ( null !== $renamed_from ) {
+				$shadow->sync_meta_key( $collection, $post_id, $renamed_from );
+			}
+		} catch ( HttpError | DbError $e ) {
+			if ( EditorSave::is_open() ) {
+				EditorSave::fail( $e );
+			}
+			throw $e;
+		}
+	}
+
+	/** Write-through sync on `wp_after_insert_post` (ensures shadow row + `_live` status match `wp_posts`). */
+	public function sync_shadow_post( int $post_id, \WP_Post $post, bool $update = false, ?\WP_Post $before = null ): void {
+		if ( $this->connection()->busy() || null !== $this->unavailable() ) {
+			return;
+		}
+		$collection      = $this->collection_for_type( (string) $post->post_type );
+		$prev_collection = null !== $before ? $this->collection_for_type( (string) $before->post_type ) : null;
+		if ( null !== $prev_collection && $prev_collection !== $collection ) {
+			$this->post_meta_shadow()->delete_row( $prev_collection, $post_id );
+		}
+		if ( null === $collection ) {
+			return;
+		}
+		if ( in_array( $post->post_status, array( 'auto-draft', 'inherit' ), true ) ) {
+			if ( null !== $before && ! in_array( $before->post_status, array( 'auto-draft', 'inherit' ), true ) ) {
+				$this->post_meta_shadow()->set_live( $collection, $post_id, false );
+			}
+
+			return;
+		}
+		try {
+			$this->post_meta_shadow()->sync_post( $collection, $post_id );
+		} catch ( HttpError | DbError $e ) {
+			if ( EditorSave::is_open() ) {
+				EditorSave::fail( $e );
+			}
+			throw $e;
+		}
+	}
+
+	/** Resolve the SpacePress post-backed collection name for a WordPress `post_type`, or null. */
+	private function collection_for_type( string $type ): ?string {
+		if ( '' === $type ) {
+			return null;
+		}
+		foreach ( $this->post_backed() as $name => $spec ) {
+			if ( $spec['wp']['postType'] === $type ) {
+				return (string) $name;
+			}
+		}
+
+		return null;
+	}
+
+	/** Remove `{prefix}sp__meta_<kind>` row when a post is permanently deleted (`delete_post`). */
+	public function delete_shadow_post( int $post_id ): void {
+		if ( $this->connection()->busy() || null !== $this->unavailable() ) {
+			return;
+		}
+		$collection = $this->collection_of( $post_id );
+		if ( null === $collection ) {
+			return;
+		}
+		$this->post_meta_shadow()->delete_row( $collection, $post_id );
 	}
 
 	/** Db for code that runs outside a First request (WP-CLI helpers, tests). */

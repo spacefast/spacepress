@@ -18,9 +18,9 @@ before(async () => {
     { title: `C ${run}`, seats: 100, price: 0.75, open: true, day: "2025-12-31", kinds: [] },
   ];
   for (const r of rows) ids[r.title[0]] = (await ok("POST", "/events", { as: "editor", body: r })).id;
-  // An event with no `seats` meta row at all (as wp-admin leaves a never-saved field) next to C's ''.
-  sql(`DELETE FROM wp_postmeta WHERE post_id = ${ids.A} AND meta_key = 'sp_price'`);
-  sql(`UPDATE wp_postmeta SET meta_value = '' WHERE post_id = ${ids.C} AND meta_key = 'sp_startsAt'`);
+  // An event with no `price` meta row at all (as wp-admin leaves a never-saved field) next to C's ''.
+  // Use WordPress's meta API so write-through hooks keep the shadow index table in step with wp_postmeta.
+  wp("eval", `delete_post_meta(${ids.A}, 'sp_price'); update_post_meta(${ids.C}, 'sp_startsAt', '');`);
 });
 
 const titles = async (where: object, extra: object = {}) =>

@@ -1,55 +1,181 @@
 {
   "version": 1,
-  "id": "20261127033417_nc3q0m_init",
+  "id": "20261203184730_8pfmbz_create_sp_meta_tasks",
   "ops": [
     {
       "op": "createTable",
-      "table": "cheers",
-      "physicalTable": "{prefix}sp_cheers",
+      "table": "sp__meta_tasks",
+      "physicalTable": "{prefix}sp__meta_tasks",
       "def": {
         "editor": false,
         "drafts": false,
+        "softDelete": true,
+        "shadow": {
+          "collection": "tasks"
+        },
         "columns": {
-          "id": {
+          "post_id": {
             "type": "integer",
             "notNull": true,
             "primaryKey": true,
-            "autoIncrement": true,
+            "autoIncrement": false,
+            "unique": false,
+            "unsigned": true,
+            "max": null,
+            "default": null,
+            "references": null
+          },
+          "_live": {
+            "type": "boolean",
+            "notNull": false,
+            "primaryKey": false,
+            "autoIncrement": false,
+            "unique": false,
+            "max": null,
+            "default": true,
+            "references": null
+          },
+          "notes": {
+            "type": "text",
+            "notNull": false,
+            "primaryKey": false,
+            "autoIncrement": false,
+            "unique": false,
+            "max": 600.0,
+            "enum": null,
+            "default": null,
+            "references": null
+          },
+          "url": {
+            "type": "url",
+            "notNull": false,
+            "primaryKey": false,
+            "autoIncrement": false,
             "unique": false,
             "max": null,
             "enum": null,
             "default": null,
             "references": null
           },
-          "noteId": {
-            "type": "integer",
-            "notNull": true,
+          "priority": {
+            "type": "text",
+            "notNull": false,
             "primaryKey": false,
             "autoIncrement": false,
-            "unique": true,
+            "unique": false,
+            "max": null,
+            "enum": [
+              "none",
+              "low",
+              "medium",
+              "high"
+            ],
+            "default": null,
+            "references": null
+          },
+          "visibility": {
+            "type": "text",
+            "notNull": false,
+            "primaryKey": false,
+            "autoIncrement": false,
+            "unique": false,
+            "max": null,
+            "enum": [
+              "private",
+              "team"
+            ],
+            "default": null,
+            "references": null
+          },
+          "assigneeId": {
+            "type": "integer",
+            "notNull": false,
+            "primaryKey": false,
+            "autoIncrement": false,
+            "unique": false,
+            "max": null,
+            "enum": null,
+            "default": null,
+            "references": null
+          },
+          "checklist": {
+            "type": "repeater",
+            "notNull": false,
+            "primaryKey": false,
+            "autoIncrement": false,
+            "unique": false,
+            "max": null,
+            "enum": null,
+            "default": null,
+            "references": null
+          },
+          "ownerId": {
+            "type": "integer",
+            "notNull": false,
+            "primaryKey": false,
+            "autoIncrement": false,
+            "unique": false,
+            "max": null,
+            "enum": null,
+            "default": null,
+            "references": null
+          },
+          "completedAt": {
+            "type": "timestamp",
+            "notNull": false,
+            "primaryKey": false,
+            "autoIncrement": false,
+            "unique": false,
+            "max": null,
+            "enum": null,
+            "default": null,
+            "references": null
+          },
+          "scheduledAt": {
+            "type": "timestamp",
+            "notNull": false,
+            "primaryKey": false,
+            "autoIncrement": false,
+            "unique": false,
+            "max": null,
+            "enum": null,
+            "default": null,
+            "references": null
+          },
+          "pendingBucket": {
+            "type": "text",
+            "notNull": false,
+            "primaryKey": false,
+            "autoIncrement": false,
+            "unique": false,
+            "max": null,
+            "enum": [
+              "inbox",
+              "now",
+              "later",
+              "follow-up"
+            ],
+            "default": null,
+            "references": null
+          },
+          "blockedBy": {
+            "type": "integer",
+            "notNull": false,
+            "primaryKey": false,
+            "autoIncrement": false,
+            "unique": false,
             "max": null,
             "enum": null,
             "default": null,
             "references": {
-              "table": "notes",
+              "table": "tasks",
               "column": "id",
-              "onDelete": "cascade",
+              "onDelete": "set null",
               "onUpdate": null,
               "unsigned": true
             }
           },
-          "count": {
-            "type": "integer",
-            "notNull": true,
-            "primaryKey": false,
-            "autoIncrement": false,
-            "unique": false,
-            "max": null,
-            "enum": null,
-            "default": 0,
-            "references": null
-          },
-          "author": {
+          "recurringDays": {
             "type": "integer",
             "notNull": false,
             "primaryKey": false,
@@ -62,28 +188,17 @@
           },
           "createdAt": {
             "type": "timestamp",
-            "notNull": true,
+            "notNull": false,
             "primaryKey": false,
             "autoIncrement": false,
             "unique": false,
             "max": null,
             "enum": null,
-            "default": "1970-01-01T00:00:00.000Z",
+            "default": null,
             "references": null
           },
           "updatedAt": {
             "type": "timestamp",
-            "notNull": true,
-            "primaryKey": false,
-            "autoIncrement": false,
-            "unique": false,
-            "max": null,
-            "enum": null,
-            "default": "1970-01-01T00:00:00.000Z",
-            "references": null
-          },
-          "deletedAt": {
-            "type": "timestamp",
             "notNull": false,
             "primaryKey": false,
             "autoIncrement": false,
@@ -91,158 +206,18 @@
             "max": null,
             "enum": null,
             "default": null,
-            "references": null
-          },
-          "deletedBy": {
-            "type": "integer",
-            "notNull": false,
-            "primaryKey": false,
-            "autoIncrement": false,
-            "unique": false,
-            "max": null,
-            "enum": null,
-            "default": null,
-            "references": null
-          },
-          "deletedGroup": {
-            "type": "text",
-            "notNull": false,
-            "primaryKey": false,
-            "autoIncrement": false,
-            "unique": false,
-            "max": 36.0,
-            "enum": null,
-            "default": null,
-            "references": null
-          },
-          "_live": {
-            "type": "boolean",
-            "notNull": false,
-            "primaryKey": false,
-            "autoIncrement": false,
-            "unique": false,
-            "max": null,
-            "enum": null,
-            "default": true,
             "references": null
           }
         },
-        "softDelete": true,
         "queried": [
-          "noteId"
+          "assigneeId",
+          "blockedBy",
+          "completedAt",
+          "ownerId",
+          "scheduledAt",
+          "updatedAt",
+          "visibility"
         ]
-      }
-    },
-    {
-      "op": "createTable",
-      "table": "sp__revisions",
-      "physicalTable": "{prefix}sp__revisions",
-      "def": {
-        "editor": false,
-        "drafts": false,
-        "system": true,
-        "columns": {
-          "id": {
-            "type": "integer",
-            "notNull": true,
-            "primaryKey": true,
-            "autoIncrement": true,
-            "unique": false,
-            "max": null,
-            "default": null,
-            "references": null
-          },
-          "collection": {
-            "type": "text",
-            "notNull": true,
-            "primaryKey": false,
-            "autoIncrement": false,
-            "unique": false,
-            "max": 64,
-            "default": null,
-            "references": null
-          },
-          "pk": {
-            "type": "text",
-            "notNull": true,
-            "primaryKey": false,
-            "autoIncrement": false,
-            "unique": false,
-            "max": 191,
-            "default": null,
-            "references": null
-          },
-          "version": {
-            "type": "integer",
-            "notNull": true,
-            "primaryKey": false,
-            "autoIncrement": false,
-            "unique": false,
-            "max": null,
-            "default": 1,
-            "references": null
-          },
-          "op": {
-            "type": "text",
-            "notNull": true,
-            "primaryKey": false,
-            "autoIncrement": false,
-            "unique": false,
-            "max": 16,
-            "default": "update",
-            "references": null
-          },
-          "at": {
-            "type": "timestamp",
-            "notNull": true,
-            "primaryKey": false,
-            "autoIncrement": false,
-            "unique": false,
-            "max": null,
-            "default": null,
-            "references": null
-          },
-          "userId": {
-            "type": "integer",
-            "notNull": false,
-            "primaryKey": false,
-            "autoIncrement": false,
-            "unique": false,
-            "max": null,
-            "default": null,
-            "references": null
-          },
-          "schemaMigration": {
-            "type": "text",
-            "notNull": false,
-            "primaryKey": false,
-            "autoIncrement": false,
-            "unique": false,
-            "max": 191,
-            "default": null,
-            "references": null
-          },
-          "row": {
-            "type": "json",
-            "notNull": true,
-            "primaryKey": false,
-            "autoIncrement": false,
-            "unique": false,
-            "max": null,
-            "default": null,
-            "references": null
-          },
-          "changed": {
-            "type": "json",
-            "notNull": false,
-            "primaryKey": false,
-            "autoIncrement": false,
-            "unique": false,
-            "max": null,
-            "default": null,
-            "references": null
-          }
-        }
       }
     }
   ]

@@ -663,6 +663,7 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
                     commerce: kind.commerce().then(|| kind.builder().to_string()),
                     indexes: Vec::new(),
                     ui: None,
+                    runtime_added: false,
                     api: Api {
                         list: true,
                         get: true,
@@ -3630,6 +3631,7 @@ fn column(
         inferred: None,
         shape: None,
         required: false,
+        runtime_added: false,
     })
 }
 

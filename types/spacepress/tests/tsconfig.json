@@ -2,7 +2,8 @@
   "compilerOptions": {
     "target": "ES2022",
     "lib": [
-      "ES2022"
+      "ES2022",
+      "DOM"
     ],
     "module": "ESNext",
     "moduleResolution": "bundler",
@@ -39,6 +40,12 @@
       ],
       "spacepress/jsx-dev-runtime": [
         "../jsx-dev-runtime.d.ts"
+      ],
+      "spacepress/client": [
+        "../../../packages/client/src/index.d.ts"
+      ],
+      "spacepress/react": [
+        "../../../packages/client/src/react.d.ts"
       ],
       "@spacepress/client": [
         "../../../packages/client/src/index.d.ts"

@@ -289,5 +289,35 @@ file_put_contents( $schemaFile, file_get_contents( $schemaFile ) . "\n// another
 [$rebuilt]        = post( $url, array( $page( '/', 'notes', $held['token'] ) ) );
 $out['new build'] = array( $shape( $rebuilt ), isset( $rebuilt['data'] ) );
 
+// Targeted `<Live>` fragment endpoint: `GET /wp-json/spacepress/v1/_live/region?url=/&region=notes`.
+$get_region = static function ( string $base, string $path, string $region, ?string $tok = null ): array {
+	$qs = http_build_query(
+		array(
+			'url'    => $path,
+			'region' => $region,
+		) + ( null === $tok ? array() : array( 'token' => $tok ) )
+	);
+	$ch = curl_init( "$base/wp-json/spacepress/v1/_live/region?$qs" );
+	curl_setopt_array(
+		$ch,
+		array(
+			CURLOPT_RETURNTRANSFER => true,
+			CURLOPT_TIMEOUT        => 30,
+		)
+	);
+	$body   = (string) curl_exec( $ch );
+	$status = (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE );
+
+	return array( $status, '' === $body ? null : json_decode( $body, true ) );
+};
+[$frag_status, $frag_body] = $get_region( $url, '/', 'notes' );
+$was                       = $renders();
+[$frag_304, $frag_empty]   = $get_region( $url, '/', 'notes', $frag_body['data']['token'] ?? null );
+$out['region endpoint']    = array(
+	'first'    => array( $frag_status, $frag_body['data']['id'] ?? null, str_contains( $frag_body['data']['html'] ?? '', '<h1>' ), $frag_body['data']['kinds'] ?? null ),
+	'second'   => array( $frag_304, $frag_empty ),
+	'rendered' => $renders() - $was,
+);
+
 echo json_encode( $out, JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT ), "\n";
 $site->destroy();

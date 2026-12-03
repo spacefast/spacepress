@@ -31,9 +31,36 @@ export interface RealtimeTransport {
   connect(onNotice: (notice: ChangeNotice) => void, onStatus?: (status: "connecting" | "live" | "offline") => void): () => void;
 }
 
+export interface EventSourceLike {
+  readonly readyState: number;
+  addEventListener(type: string, listener: (event: { data?: string; lastEventId?: string }) => void): void;
+  removeEventListener?(type: string, listener: (event: { data?: string; lastEventId?: string }) => void): void;
+  close(): void;
+}
+
 export interface RealtimeOptions {
-  transport?: RealtimeTransport;
-  pollMs?: number | false;
+  transport?: RealtimeTransport | false;
+  pollMs?: number | false | { min?: number; max?: number };
+  livePollMs?: number | false;
+  sync?: boolean;
+  sse?: boolean;
+  EventSource?: new (url: string, init?: { withCredentials?: boolean }) => EventSourceLike;
+}
+
+export type CacheTarget<T = unknown> =
+  | Query<T>
+  | { readonly __sp: "query"; readonly kind: string; readonly op: "list" | "get" | "count" | "paginate"; readonly id?: string | number; readonly args?: Record<string, unknown> }
+  | string;
+
+export interface ClientCache {
+  get<T = unknown>(target: CacheTarget<T>): T | undefined;
+  set<T = unknown>(target: CacheTarget<T>, valueOrUpdater: T | ((current: T | undefined) => T)): { settle(): void; rollback(): void };
+  optimistic<T = unknown>(target: CacheTarget<T>, update: (current: T) => T): { settle(): void; rollback(): void };
+  updateKind(kind: string, update: (current: unknown, descriptor: { kind?: string; op: string; id?: string | number; args?: Record<string, unknown> }) => unknown): { settle(): void; rollback(): void };
+  invalidate(topics?: string | readonly string[]): void;
+  revisions(): Record<string, number>;
+  applyRevisions(revs: Record<string, number>): string[];
+  sync(topics?: Record<string, number>): Promise<{ status: number; revisions: Record<string, number>; changed: string[] }>;
 }
 
 export declare function registerRealtimeTransport(transport: RealtimeTransport): void;
@@ -139,9 +166,9 @@ export interface CollectionClient<
   TOrder = Record<string, "asc" | "desc"> | string,
   TWith = Record<string, unknown>,
 > {
-  list(query?: { where?: TFilter; orderBy?: TOrder; limit?: number; offset?: number; with?: TWith; deleted?: "exclude" | "include" | "only"; status?: string; locale?: string }): Query<TRow[]>;
+  list(query?: { where?: TFilter; orderBy?: TOrder; limit?: number; offset?: number; search?: string; with?: TWith; deleted?: "exclude" | "include" | "only"; status?: string; locale?: string }): Query<TRow[]>;
   get(id: number | string, options?: { with?: TWith; deleted?: "exclude" | "include" | "only"; locale?: string }): Query<TRow>;
-  count(query?: { where?: TFilter; deleted?: "exclude" | "include" | "only"; status?: string; locale?: string }): Query<number>;
+  count(query?: { where?: TFilter; search?: string; deleted?: "exclude" | "include" | "only"; status?: string; locale?: string }): Query<number>;
   create(data: TInsert): Promise<TRow>;
   update(id: number | string, patch: TPatch, conditions?: { ifMatch?: string; ifUnmodifiedSince?: string }): Promise<TRow>;
   delete(id: number | string, conditions?: { ifMatch?: string; ifUnmodifiedSince?: string }): Promise<{ deleted: true; id: number | string }>;
@@ -204,6 +231,7 @@ export type BoundClient<TApp extends AppDefinition = AppDefinition> = {
       : { get(): Query<Record<string, unknown>>; update(patch: Record<string, unknown>): Promise<Record<string, unknown>> };
   };
   readonly auth: AuthClient;
+  readonly cache: ClientCache;
   readonly schema: () => Promise<unknown>;
   [collection: string]: any;
 };

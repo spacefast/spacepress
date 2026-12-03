@@ -146,6 +146,7 @@ final class Islands {
 		$data    += array(
 			'root' => $relative,
 			'api'  => '/' . Wp\Facade::apiNamespace(),
+			'sse'  => Wp\SyncTransport::sse_enabled(),
 		);
 		if ( is_user_logged_in() ) {
 			$data['nonce'] = wp_create_nonce( 'wp_rest' );
@@ -223,13 +224,16 @@ final class Islands {
 	 * unless something changed since the render. `{ data, error, loading }` with the read beside it
 	 * (`$live`), as context the store reads.
 	 */
-	public static function live( string $kind, mixed $args, bool $enabled ): JsObject {
+	public static function live( string $kind, mixed $args, bool $enabled, string $op = 'list', int|string|null $id = null ): JsObject {
 		$wire       = Seam::toWire( $args );
 		$descriptor = array(
 			'kind' => $kind,
-			'op'   => 'list',
+			'op'   => $op,
 			'args' => is_array( $wire ) ? $wire : (array) $wire,
 		);
+		if ( null !== $id ) {
+			$descriptor['id'] = $id;
+		}
 		if ( ! $enabled ) {
 			return new JsObject(
 				array(
@@ -250,15 +254,18 @@ final class Islands {
 				),
 			)
 			: Live\Module::evaluate( $plugin->app()->db, $viewer, array( $descriptor ) )[0];
-		// The browser asks for the same read through the typed client (`first.<kind>.list(query)`),
+		// The browser asks for the same read through the typed client (`first.<kind>.<op>(query)`),
 		// which builds the same descriptor from the same query, so the token answers it.
-		$live = new JsObject(
-			array(
-				'kind'  => $kind,
-				'query' => $args,
-				'token' => $result['token'] ?? null,
-			)
+		$live_meta = array(
+			'kind'  => $kind,
+			'op'    => $op,
+			'query' => $args,
+			'token' => $result['token'] ?? null,
 		);
+		if ( null !== $id ) {
+			$live_meta['id'] = $id;
+		}
+		$live = new JsObject( $live_meta );
 		if ( isset( $result['error'] ) ) {
 			return new JsObject(
 				array(

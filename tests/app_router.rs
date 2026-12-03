@@ -2402,7 +2402,7 @@ fn refuses_client_code_outside_the_subset() {
             "sp/components/A.tsx:3:",
         );
     }
-    // `useLive`: a typed query from `_generated/api` (props and literals only, no string kind, no `seed`).
+    // `useLive` / `useQuery`: typed queries from `_generated/api` (no function/await in args, no string kind, no `seed`).
     let live = |body: &str| {
         component(&format!(
             "import {{ useLive }} from \"spacepress/react\";\nimport {{ api }} from \"../_generated/api\";\nexport function A({{ n }}: {{ n: number }}) {{ {body} }}"
@@ -2418,11 +2418,11 @@ fn refuses_client_code_outside_the_subset() {
             (
                 "sp/components/A.tsx",
                 &live(
-                    "const [k, setK] = useState(5); const xs = useLive(api.notes.list({ limit: k })); return <b onClick={() => setK(1)}>{xs.loading ? 1 : 0}</b>;",
+                    "const xs = useLive(api.notes.list({ limit: (() => 1) as any })); return <b>{xs.loading ? 1 : 0}</b>;",
                 ),
             ),
         ],
-        "a `useLive` query reads props and literals only",
+        "`useLive` arguments must be synchronous data values",
         "sp/components/A.tsx:5:",
     );
     rejects(
@@ -3502,6 +3502,12 @@ fn live_regions_answer_page_reads() {
             "aged seed": { "0": "unchanged", "rendered": 1 },
             // Same data, new build: the region renders again.
             "new build": ["changed", true],
+            // Targeted fragment endpoint: 200 with only the region's HTML, then 304 without re-rendering.
+            "region endpoint": {
+                "first": [200, "notes", false, ["notes"]],
+                "second": [304, null],
+                "rendered": 0,
+            },
         })
     );
 }

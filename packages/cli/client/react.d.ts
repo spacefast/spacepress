@@ -72,10 +72,19 @@ export interface UseQueryOptions<T> {
   seed?: { token: string; data: T };
 }
 
-export type Apply = <T>(query: Query<T>, update: (current: T) => T) => void;
+export type Apply = <T>(query: Query<T> | LiveQueryRef<T>, update: (current: T) => T) => void;
+
+export interface OptimisticStore {
+  <T>(query: Query<T> | LiveQueryRef<T>, update: (current: T) => T): void;
+  getQuery<T>(query: Query<T> | LiveQueryRef<T>): T | undefined;
+  setQuery<T>(query: Query<T> | LiveQueryRef<T>, valueOrUpdater: T | ((current: T | undefined) => T)): void;
+  update<T>(query: Query<T> | LiveQueryRef<T>, update: (current: T) => T): void;
+  updateKind(kind: string, update: (current: unknown) => unknown): void;
+  invalidate(topics?: string | readonly string[]): void;
+}
 
 export interface UseMutationOptions<A extends unknown[]> {
-  optimistic?: (apply: Apply, ...args: A) => void;
+  optimistic?: (store: OptimisticStore, ...args: A) => void;
 }
 
 export interface Mutation<A extends unknown[], R> {
@@ -87,7 +96,9 @@ export interface Mutation<A extends unknown[], R> {
 
 export interface Hooks {
   useQuery<T>(query: Query<T> | LiveQueryRef<T> | LiveActionQueryRef<T> | LiveGlobalRef<T> | null | undefined | false, options?: UseQueryOptions<T>): QueryState<T>;
+  useQuery<Args, T>(queryFn: (args?: Args) => Query<T> | LiveQueryRef<T>, args?: Args | "skip" | null | false, options?: UseQueryOptions<T>): QueryState<T>;
   useLive<T>(query: LiveQueryRef<T> | LiveActionQueryRef<T> | LiveGlobalRef<T> | Query<T> | null | undefined | false, options?: UseQueryOptions<T>): LiveState<T>;
+  useLive<Args, T>(queryFn: (args?: Args) => Query<T> | LiveQueryRef<T>, args?: Args | "skip" | null | false, options?: UseQueryOptions<T>): LiveState<T>;
   useMutation<Input, Output, Kind extends "query" | "mutation">(
     action: ActionRef<Input, Output, Kind>,
     options?: UseMutationOptions<MutationArgs<Input>>,
@@ -126,21 +137,43 @@ export interface LiveState<T> {
 }
 
 /**
- * A typed live read kept current by SpacePress: `useLive(api.todos.list({ where: { done: false }, limit: 20 }))`.
- * In `"use client"` components, the server answers it in the first render as the visitor and the browser
- * subscribes to the same read automatically.
+ * A typed reactive query kept current by SpacePress:
+ * - `useQuery(api.todos.list, { where: { done }, search })` (Convex-style reactive args)
+ * - `useQuery(api.todos.list({ where: { done }, limit: 20 }))`
+ * In `"use client"` components, the server answers the initial render synchronously and the browser
+ * subscribes reactively to argument changes with automatic AbortController cancellation.
  */
-export declare function useLive<T>(
-  query: LiveQueryRef<T> | LiveActionQueryRef<T> | LiveGlobalRef<T> | Query<T>,
+export declare function useQuery<T>(
+  query: LiveQueryRef<T> | LiveActionQueryRef<T> | LiveGlobalRef<T> | Query<T> | null | undefined | false,
+  options?: { enabled?: boolean },
+): LiveState<T>;
+export declare function useQuery<Args, T>(
+  queryFn: (args?: Args) => LiveQueryRef<T> | Query<T>,
+  args?: Args | "skip" | null | false,
   options?: { enabled?: boolean },
 ): LiveState<T>;
 
 /**
- * Bind a typed action reference from `#sp/api` (`useMutation(api.addNote)`):
+ * Compatible alias for `useQuery`: `useLive(api.todos.list({ where: { done: false }, limit: 20 }))`
+ * or `useLive(api.todos.list, reactiveArgs)`.
+ */
+export declare function useLive<T>(
+  query: LiveQueryRef<T> | LiveActionQueryRef<T> | LiveGlobalRef<T> | Query<T> | null | undefined | false,
+  options?: { enabled?: boolean },
+): LiveState<T>;
+export declare function useLive<Args, T>(
+  queryFn: (args?: Args) => LiveQueryRef<T> | Query<T>,
+  args?: Args | "skip" | null | false,
+  options?: { enabled?: boolean },
+): LiveState<T>;
+
+/**
+ * Bind a typed action reference from `#sp/api` (`useMutation(api.addNote, { optimistic(store, args) { ... } })`):
  * returns `{ mutate, pending, error, reset }`.
  */
 export declare function useMutation<Input, Output, Kind extends "query" | "mutation">(
   action: ActionRef<Input, Output, Kind>,
+  options?: UseMutationOptions<MutationArgs<Input>>,
 ): Mutation<MutationArgs<Input>, Output>;
 
 /** Metadata returned by `uploadFile(bucket, file, opts?)`. */

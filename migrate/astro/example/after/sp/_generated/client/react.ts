@@ -50,13 +50,27 @@ export interface UseQueryOptions<T> {
 /** Changes what subscribers of `query` are shown until the write is answered. */
 export type Apply = <T>(query: Query<T>, update: (current: T) => T) => void;
 
+/**
+ * Optimistic cache store handed to `useMutation(..., { optimistic(store, ...args) { ... } })`.
+ * Callable as `store(query, updater)` (backwards compatible) and exposes Convex-style helpers
+ * (`getQuery`, `setQuery`, `update`, `updateKind`, `invalidate`).
+ */
+export interface OptimisticStore {
+  <T>(query: Query<T>, update: (current: T) => T): void;
+  getQuery<T>(query: Query<T>): T | undefined;
+  setQuery<T>(query: Query<T>, valueOrUpdater: T | ((current: T | undefined) => T)): void;
+  update<T>(query: Query<T>, update: (current: T) => T): void;
+  updateKind(kind: string, update: (current: unknown) => unknown): void;
+  invalidate(topics?: string | readonly string[]): void;
+}
+
 export interface UseMutationOptions<A extends unknown[]> {
   /**
-   * Runs before the write is sent: call `apply(query, update)` for each read the write will change.
-   * The updates are kept until the server's next answer when the write succeeds, and taken back
-   * when it fails.
+   * Runs synchronously before the write is sent: mutate cached queries through `store`
+   * (`store.setQuery(...)`, `store.update(...)`, or `store(query, updater)`). Updates stay until
+   * the server's next answer on success and automatically roll back on failure.
    */
-  optimistic?: (apply: Apply, ...args: A) => void;
+  optimistic?: (store: OptimisticStore, ...args: A) => void;
 }
 
 export interface Mutation<A extends unknown[], R> {
@@ -71,11 +85,15 @@ export interface Mutation<A extends unknown[], R> {
 
 export interface Hooks {
   /**
-   * Keeps a read current: `useQuery(first.todos.list({ where: { done: false } }))`. Pass the read
-   * inline; it is re-subscribed only when its `key` (the call and its arguments) changes.
-   * `null`, `undefined` or `false` in place of the read subscribes to nothing.
+   * Keeps a read current: `useQuery(first.todos.list({ where: { done: false } }))` or Convex-style
+   * `useQuery(first.todos.list, { where: { done } })`. Re-subscribes automatically when its
+   * normalized `key` changes, cancelling stale in-flight requests.
    */
   useQuery<T>(query: Query<T> | null | undefined | false, options?: UseQueryOptions<T>): QueryState<T>;
+  useQuery<Args, T>(queryFn: (args?: Args) => Query<T>, args?: Args | "skip" | null | false, options?: UseQueryOptions<T>): QueryState<T>;
+  /** Compatible alias for `useQuery`. */
+  useLive<T>(query: Query<T> | null | undefined | false, options?: UseQueryOptions<T>): QueryState<T>;
+  useLive<Args, T>(queryFn: (args?: Args) => Query<T>, args?: Args | "skip" | null | false, options?: UseQueryOptions<T>): QueryState<T>;
   /** Wraps a write: `useMutation((title: string) => first.todos.create({ title }), { optimistic })`. */
   useMutation<A extends unknown[], R>(run: (...args: A) => Promise<R>, options?: UseMutationOptions<A>): Mutation<A, R>;
 }
@@ -87,7 +105,20 @@ export function createHooks(React: ReactLike): Hooks {
   // effects warn and never run, a plain effect stands in.
   const useLatestEffect = typeof document === "undefined" ? React.useEffect : React.useLayoutEffect;
 
-  function useQuery<T>(query: Query<T> | null | undefined | false, options: UseQueryOptions<T> = {}): QueryState<T> {
+  function useQuery<T>(
+    queryOrFn: Query<T> | ((args?: any) => Query<T>) | null | undefined | false,
+    argsOrOptions?: any,
+    maybeOptions?: UseQueryOptions<T>,
+  ): QueryState<T> {
+    let query: Query<T> | null | undefined | false;
+    let options: UseQueryOptions<T>;
+    if (typeof queryOrFn === "function") {
+      options = maybeOptions ?? {};
+      query = argsOrOptions === "skip" || argsOrOptions === false || argsOrOptions === null ? null : queryOrFn(argsOrOptions);
+    } else {
+      query = queryOrFn;
+      options = (argsOrOptions ?? {}) as UseQueryOptions<T>;
+    }
     const active = query && options.enabled !== false ? query : null;
     const key = active?.key ?? null;
     const seed = options.seed;
@@ -133,15 +164,30 @@ export function createHooks(React: ReactLike): Hooks {
     });
     const mutate = React.useCallback(async (...args: A): Promise<R> => {
       const updates: { settle(): void; rollback(): void }[] = [];
+      const apply = <T,>(query: Query<T>, update: (current: T) => T) => {
+        updates.push(query.optimistic(update));
+      };
+      const store = Object.assign(apply, {
+        getQuery<T>(_query: Query<T>): T | undefined {
+          return undefined;
+        },
+        setQuery<T>(query: Query<T>, valueOrUpdater: T | ((current: T | undefined) => T)): void {
+          const fn = typeof valueOrUpdater === "function" ? (valueOrUpdater as (current: T) => T) : () => valueOrUpdater;
+          updates.push(query.optimistic(fn));
+        },
+        update: apply,
+        updateKind(_kind: string, _update: (current: unknown) => unknown): void {},
+        invalidate(_topics?: string | readonly string[]): void {},
+      }) as OptimisticStore;
       setState((s) => ({ pending: s.pending + 1, error: undefined }));
       try {
-        latest.current.options.optimistic?.((query, update) => void updates.push(query.optimistic(update)), ...args);
+        latest.current.options.optimistic?.(store, ...args);
         const result = await latest.current.run(...args);
         for (const update of updates) update.settle();
         setState((s) => ({ ...s, pending: s.pending - 1 }));
         return result;
       } catch (e) {
-        for (const update of updates) update.rollback();
+        for (let i = updates.length - 1; i >= 0; i--) updates[i].rollback();
         const error = e instanceof Error ? e : new Error(String(e));
         setState((s) => ({ pending: s.pending - 1, error }));
         throw e;
@@ -151,5 +197,5 @@ export function createHooks(React: ReactLike): Hooks {
     return { mutate, pending: state.pending > 0, error: state.error, reset };
   }
 
-  return { useQuery, useMutation };
+  return { useQuery, useLive: useQuery, useMutation };
 }

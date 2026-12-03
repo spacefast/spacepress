@@ -106,8 +106,13 @@ final class Module {
 			throw HttpError::invalidInput( 'At most ' . self::MAX_QUERIES . ' queries per request', '/queries' );
 		}
 		$viewer  = CoreAccess::viewer() ?? throw new HttpError( 403, 'suspended', 'This account is suspended' );
-		$results = self::evaluate( $plugin->app()->db, $viewer, $queries );
+		$db      = $plugin->app()->db;
+		$results = self::evaluate( $db, $viewer, $queries );
 		$poll    = array_map( 'intval', array_intersect_key( (array) apply_filters( 'sp_live_poll', self::POLL ), self::POLL ) + self::POLL );
+
+		// Collect safe viewer-authorized topic revisions for the queried kinds/regions so clients can
+		// switch to lightweight `GET /_sync?topics=...` 304 checks on subsequent ticks.
+		$topic_revisions = self::revisions_for_batch( $db, $viewer, $queries, $results );
 
 		// Results are spliced in as the JSON their hash was taken of.
 		$parts = array_map(
@@ -121,15 +126,91 @@ final class Module {
 			$results
 		);
 
+		$headers = array(
+			'Content-Type'  => 'application/json; charset=utf-8',
+			'Cache-Control' => 'private, no-store',
+			'Vary'          => 'Origin, Cookie, Authorization',
+		);
+		if ( array() !== $topic_revisions ) {
+			$rev_header = \SpacePress\Wp\SyncTransport::format_revisions_header( $topic_revisions );
+			if ( '' !== $rev_header ) {
+				$headers[ \SpacePress\Wp\SyncTransport::HEADER_REVISIONS ] = $rev_header;
+			}
+		}
+		$rev_json = array() !== $topic_revisions
+			? ',"revisions":' . (string) json_encode( $topic_revisions, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE )
+			: '';
+
 		return array(
 			200,
-			array(
-				'Content-Type'  => 'application/json; charset=utf-8',
-				'Cache-Control' => 'private, no-store',
-				'Vary'          => 'Origin, Cookie, Authorization',
-			),
-			'{"data":{"results":[' . implode( ',', $parts ) . '],"poll":' . json_encode( $poll ) . '}}',
+			$headers,
+			'{"data":{"results":[' . implode( ',', $parts ) . '],"poll":' . json_encode( $poll ) . $rev_json . '}}',
 		);
+	}
+
+	/**
+	 * Targeted `<Live>` fragment endpoint: `GET /wp-json/spacepress/v1/_live/region?url=/path&region=id[&token=...]`.
+	 *
+	 * Re-renders ONLY the targeted `<Live>` region without wrapping layouts or page metadata,
+	 * answering `304 Not Modified` when the token is still current or `200 OK` JSON with the
+	 * fragment HTML, dependencies, and fresh token.
+	 *
+	 * @param array<string, mixed> $query
+	 * @return array{int, array<string, string>, string}
+	 */
+	public static function serve_region( Plugin $plugin, string $method, array $query ): array {
+		App::allow( $method, array( 'GET', 'HEAD' ) );
+		$viewer = CoreAccess::viewer() ?? throw new HttpError( 403, 'suspended', 'This account is suspended' );
+		$url    = $query['url'] ?? null;
+		$region = $query['region'] ?? null;
+		$token  = isset( $query['token'] ) && is_string( $query['token'] ) && '' !== $query['token'] ? $query['token'] : null;
+
+		$descriptor = array(
+			'op'   => 'page',
+			'args' => array(
+				'url'    => $url,
+				'region' => $region,
+			),
+		);
+		if ( null !== $token ) {
+			$descriptor['token'] = $token;
+		}
+		$db     = $plugin->app()->db;
+		$result = self::evaluate( $db, $viewer, array( $descriptor ) )[0];
+		if ( isset( $result['error'] ) ) {
+			$err = $result['error'];
+			throw new HttpError(
+				(int) ( $err['status'] ?? 500 ),
+				(string) ( $err['code'] ?? 'error' ),
+				(string) ( $err['detail'] ?? 'Live region failed' ),
+				isset( $err['pointer'] ) && is_string( $err['pointer'] ) ? $err['pointer'] : null
+			);
+		}
+		$headers = array(
+			'Cache-Control' => 'private, no-store',
+			'Vary'          => 'Origin, Cookie, Authorization',
+		);
+		if ( isset( $result['changed'] ) && false === $result['changed'] ) {
+			if ( isset( $result['token'] ) && is_string( $result['token'] ) ) {
+				$headers['X-SpacePress-Live-Token'] = $result['token'];
+			}
+
+			return array( 304, $headers, '' );
+		}
+		$data                    = is_array( $result['data'] ?? null ) ? $result['data'] : array();
+		$payload                 = array(
+			'data' => array(
+				'id'      => (string) $region,
+				'url'     => (string) $url,
+				'html'    => (string) ( $data['html'] ?? '' ),
+				'kinds'   => is_array( $data['kinds'] ?? null ) ? $data['kinds'] : array(),
+				'token'   => (string) ( $result['token'] ?? '' ),
+				'changed' => true,
+			),
+		);
+		$headers['Content-Type'] = 'application/json; charset=utf-8';
+
+		return array( 200, $headers, (string) json_encode( $payload, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE ) );
 	}
 
 	/**
@@ -187,7 +268,7 @@ final class Module {
 				}
 				// Every counter this request may look at, in one read, before any query runs: a write
 				// that commits meanwhile leaves the token behind, never ahead.
-				$versions = array_combine( array_keys( $pairs ), Versions::read( $store->db, array_values( $pairs ) ) );
+				$versions = array_combine( array_keys( $pairs ), Versions::read_fast( $store->db, array_values( $pairs ) ) );
 				$now      = intdiv( Js::now(), 1000 );
 				$spent    = 0.0;
 				$ran      = 0;
@@ -559,6 +640,82 @@ final class Module {
 		}
 
 		return 1 + $deepest;
+	}
+
+	/** The collection of a client schema key (`client.<key>`), or null. */
+	public static function collection_for_key( Db $db, string $key ): ?string {
+		return self::collection( $db, $key );
+	}
+
+	/** The counter scope (`all`, `published`, or `null`) that may answer `$viewer` for `$collection`. */
+	public static function scope_for_viewer( Db $db, Viewer $viewer, string $collection ): ?string {
+		return self::scope( $db, $viewer, $collection );
+	}
+
+	/**
+	 * Safe viewer-authorized topic revisions for the queries answered by one `/_live` batch.
+	 *
+	 * @param list<mixed>               $queries
+	 * @param list<array<string,mixed>> $results
+	 * @return array<string, int>
+	 */
+	private static function revisions_for_batch( Db $db, Viewer $viewer, array $queries, array $results ): array {
+		$topics = array();
+		foreach ( $queries as $i => $query ) {
+			$result = $results[ $i ] ?? array();
+			if ( isset( $result['error'] ) ) {
+				continue;
+			}
+			$q = Seam::container( $query );
+			if ( ! is_array( $q ) ) {
+				continue;
+			}
+			if ( is_string( $q['kind'] ?? null ) && '' !== $q['kind'] ) {
+				$topics[ $q['kind'] ] = true;
+			} elseif ( ( $q['op'] ?? null ) === 'page' ) {
+				$kinds = is_array( $result['data']['kinds'] ?? null ) ? $result['data']['kinds'] : array();
+				foreach ( $kinds as $k ) {
+					if ( is_string( $k ) && '' !== $k ) {
+						$topics[ $k ] = true;
+					}
+				}
+			}
+		}
+		if ( array() === $topics ) {
+			return array();
+		}
+		$store = $db->store();
+		if ( ! $store instanceof CompositeStore ) {
+			return array();
+		}
+		$pairs = array();
+		$keys  = array();
+		foreach ( array_keys( $topics ) as $topic ) {
+			$collection = self::collection( $db, $topic );
+			if ( null === $collection ) {
+				continue;
+			}
+			try {
+				$scope = self::scope( $db, $viewer, $collection );
+			} catch ( HttpError | \SpacePress\JsError | \LogicException ) {
+				continue;
+			}
+			if ( null !== $scope ) {
+				$pairs[] = array( $collection, $scope );
+				$keys[]  = $topic;
+			}
+		}
+		if ( array() === $pairs ) {
+			return array();
+		}
+		$values = Versions::read_fast( $store->db, $pairs );
+		$out    = array();
+		foreach ( $keys as $idx => $topic ) {
+			$out[ $topic ] = $values[ $idx ] ?? 0;
+		}
+		ksort( $out, SORT_STRING );
+
+		return $out;
 	}
 
 	/** The collection of a client schema key (`client.<key>`), or null. */

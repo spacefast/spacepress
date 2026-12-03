@@ -4,6 +4,9 @@
 function liveQuery(kind, op, args, id) {
   return id === undefined ? { __sp: "query", kind, op, args: args ?? {} } : { __sp: "query", kind, op, id, args: args ?? {} };
 }
+function liveQueryFn(kind, op, fn) {
+  return Object.freeze(Object.assign(fn, { __sp: "queryFn", kind, op }));
+}
 function actionRef(name, kind, ability) {
   return Object.freeze({ __sp: "action", name, kind, ability });
 }
@@ -14,12 +17,14 @@ function queryRef(name, ability) {
 
 export const api = Object.freeze({
   tasks: Object.freeze({
-    list: (query) => liveQuery("tasks", "list", query),
-    get: (id, query) => liveQuery("tasks", "get", query, id),
+    list: liveQueryFn("tasks", "list", (query) => liveQuery("tasks", "list", query)),
+    get: liveQueryFn("tasks", "get", (id, query) => liveQuery("tasks", "get", query, id)),
+    count: liveQueryFn("tasks", "count", (query) => liveQuery("tasks", "count", query)),
   }),
   buckets: Object.freeze({
-    list: (query) => liveQuery("buckets", "list", query),
-    get: (id, query) => liveQuery("buckets", "get", query, id),
+    list: liveQueryFn("buckets", "list", (query) => liveQuery("buckets", "list", query)),
+    get: liveQueryFn("buckets", "get", (id, query) => liveQuery("buckets", "get", query, id)),
+    count: liveQueryFn("buckets", "count", (query) => liveQuery("buckets", "count", query)),
   }),
   createTask: actionRef("createTask", "mutation", "todo/create-task"),
   toggleTask: actionRef("toggleTask", "mutation", "todo/toggle-task"),

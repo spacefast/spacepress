@@ -5183,11 +5183,11 @@ fn client_react_export(source: &str, name: &str, span: Span) -> R<Value> {
             format!("write `import {{ {name} }} from \"react\"`"),
         );
     }
-    if matches!(name, "useQuery" | "createHooks" | "useCart") {
+    if matches!(name, "createHooks" | "useCart") {
         return err_help(
             span,
             format!("`{name}` is for external React frontends or @spacepress/frontend islands"),
-            "in SpacePress Interactivity API \"use client\" components, use `useLive(api.<kind>.list(...))` and `useMutation(api.actions.<name>)` from \"spacepress/react\"",
+            "in SpacePress Interactivity API \"use client\" components, use `useQuery(api.<kind>.list, args)` (or `useLive(...)`) and `useMutation(api.<name>)` from \"spacepress/react\"",
         );
     }
     let mut d = Diag::new(span, format!("\"{source}\" has no export named `{name}`"));

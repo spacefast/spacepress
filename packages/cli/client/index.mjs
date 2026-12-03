@@ -93,6 +93,7 @@ function listParams(q) {
     }
     if (typeof q.limit === "number") p.set("limit", String(q.limit));
     if (typeof q.offset === "number") p.set("offset", String(q.offset));
+    if (typeof q.search === "string" && q.search !== "") p.set("search", q.search);
     const w = withParam(q.with);
     if (w) p.set("with", w);
     return p;
@@ -116,10 +117,35 @@ function liveArgs(q) {
     if (typeof q.limit === "number") args.limit = q.limit;
     if (typeof q.offset === "number") args.offset = q.offset;
     if (typeof q.cursor === "string") args.cursor = q.cursor;
+    if (typeof q.search === "string" && q.search !== "") args.search = q.search;
     if (typeof q.locale === "string") args.locale = q.locale;
     if (typeof q.deleted === "string") args.deleted = q.deleted;
     if (isObject(q.with) && Object.keys(withJson(q.with)).length > 0) args.with = withJson(q.with);
     return args;
+}
+function stableStringify(value) {
+    if (value === null || typeof value !== "object") return JSON.stringify(value);
+    if (Array.isArray(value)) return `[${value.map((item)=>item === undefined ? "null" : stableStringify(item)).join(",")}]`;
+    const entries = Object.entries(value).filter(([, v])=>v !== undefined).sort(([a], [b])=>a < b ? -1 : a > b ? 1 : 0);
+    return `{${entries.map(([k, v])=>`${JSON.stringify(k)}:${stableStringify(v)}`).join(",")}}`;
+}
+function parseRevisionsHeader(header) {
+    if (!header) return null;
+    const out = {};
+    let count = 0;
+    for (const part of header.split(",")){
+        const trimmed = part.trim();
+        if (!trimmed) continue;
+        const colon = trimmed.lastIndexOf(":");
+        if (colon <= 0) continue;
+        const topic = trimmed.slice(0, colon).trim();
+        const rev = Number(trimmed.slice(colon + 1).trim());
+        if (topic && Number.isInteger(rev) && rev >= 0) {
+            out[topic] = rev;
+            count++;
+        }
+    }
+    return count > 0 ? out : null;
 }
 const seg = (v)=>encodeURIComponent(String(v));
 function inputQuery(input) {
@@ -297,6 +323,7 @@ export function createClient(SCHEMA, options = {}) {
         });
     }
     const expiresAt = (expiresIn)=>Date.now() + expiresIn * 1000;
+    let onResponseRevisions = null;
     async function call(url, init, label) {
         let res;
         let text;
@@ -304,6 +331,7 @@ export function createClient(SCHEMA, options = {}) {
             res = await doFetch(url, init);
             text = await res.text();
         } catch (e) {
+            if (init.signal?.aborted || e instanceof Error && e.name === "AbortError") throw e;
             throw networkError(`${label}: ${e instanceof Error ? e.message : String(e)}`);
         }
         try {
@@ -335,7 +363,10 @@ export function createClient(SCHEMA, options = {}) {
         const init = {
             method,
             headers,
-            body
+            body,
+            ...send.signal ? {
+                signal: send.signal
+            } : {}
         };
         if (sendNonce) init.credentials = "same-origin";
         else if (tokens) init.credentials = "omit";
@@ -355,7 +386,11 @@ export function createClient(SCHEMA, options = {}) {
         }
         const renewed = sentPageNonce ? res.headers?.get("x-wp-nonce") : null;
         if (renewed) nonce = renewed;
-        if (res.ok) return unwrapped(parsed, send, label);
+        if (res.ok) {
+            const revs = parseRevisionsHeader(res.headers?.get("x-spacepress-revisions"));
+            if (revs) onResponseRevisions?.(path, revs);
+            return unwrapped(parsed, send, label);
+        }
         const error = toError(res, parsed);
         if (error.status === 401 && (error.code === "unauthenticated" || error.code === "invalid_token") && !send.anonymous && !retried) {
             if (tokens && headers.authorization === `Bearer ${tokens.accessToken}`) {
@@ -676,9 +711,92 @@ export function createClient(SCHEMA, options = {}) {
             syncPolling();
         }, delay);
     };
+    const EventSourceCtor = rtOpts.EventSource ?? globalThis.EventSource;
+    let sseDisabled = false;
+    let sseReconnects = 0;
+    let sseRestart = null;
+    let subscribedTopicsFn = ()=>({});
+    let applyTopicRevisionsFn = ()=>[];
+    const sseWanted = ()=>!sseDisabled && rtOpts.transport === undefined && !registry().transport && typeof EventSourceCtor === "function" && (rtOpts.sse === true || rtOpts.sse !== false && site?.sse === true);
+    const createSseTransport = ()=>({
+            connect (deliverNotice, setStatus) {
+                let source = null;
+                let closed = false;
+                let currentTopics = "";
+                const open = ()=>{
+                    if (closed || sseDisabled || typeof EventSourceCtor !== "function") return;
+                    const map = subscribedTopicsFn();
+                    const names = Object.keys(map).sort();
+                    if (names.length === 0) return;
+                    const topicsParam = names.map((t)=>`${t}:${map[t] ?? 0}`).join(",");
+                    if (source && topicsParam === currentTopics) return;
+                    source?.close();
+                    currentTopics = topicsParam;
+                    const url = restUrl(root, `${API}/_events`, new URLSearchParams({
+                        topics: topicsParam
+                    }).toString());
+                    const sendCreds = nonce !== undefined && (options.nonce !== undefined || !held());
+                    source = new EventSourceCtor(url, sendCreds ? {
+                        withCredentials: true
+                    } : undefined);
+                    source.addEventListener("open", ()=>{
+                        if (closed) return;
+                        sseReconnects = 0;
+                        setStatus("live");
+                    });
+                    source.addEventListener("ready", (ev)=>{
+                        if (closed || typeof ev.data !== "string") return;
+                        try {
+                            const payload = JSON.parse(ev.data);
+                            if (isObject(payload?.revisions)) applyTopicRevisionsFn(payload.revisions, false);
+                        } catch  {}
+                        setStatus("live");
+                    });
+                    source.addEventListener("invalidate", (ev)=>{
+                        if (closed || typeof ev.data !== "string") return;
+                        try {
+                            const payload = JSON.parse(ev.data);
+                            if (isObject(payload?.revisions)) applyTopicRevisionsFn(payload.revisions, false);
+                            const changed = Array.isArray(payload?.changed) ? payload.changed.filter((c)=>typeof c === "string") : [];
+                            if (changed.length > 0) {
+                                deliverNotice({
+                                    id: ev.lastEventId || randomString(8),
+                                    at: new Date().toISOString(),
+                                    changes: changed.map((collection)=>({
+                                            collection,
+                                            ops: [
+                                                "update"
+                                            ],
+                                            ids: null
+                                        }))
+                                });
+                            }
+                        } catch  {}
+                    });
+                    source.addEventListener("error", ()=>{
+                        if (closed) return;
+                        setStatus("down");
+                        sseReconnects++;
+                        if (source?.readyState === 2 || sseReconnects >= 3) {
+                            sseDisabled = true;
+                            source?.close();
+                            source = null;
+                        }
+                    });
+                };
+                sseRestart = open;
+                open();
+                return ()=>{
+                    closed = true;
+                    if (sseRestart === open) sseRestart = null;
+                    source?.close();
+                    source = null;
+                };
+            }
+        });
     const connect = ()=>{
         if (disconnect !== null || listeners.size === 0 || rtOpts.transport === false) return;
-        const transport = rtOpts.transport ?? registry().transport;
+        const transport = rtOpts.transport ?? registry().transport ?? (sseWanted() ? createSseTransport() : undefined);
         if (!transport || typeof transport.connect !== "function") return;
         registry().waiters.delete(connect);
         let current = true;
@@ -723,6 +841,60 @@ export function createClient(SCHEMA, options = {}) {
         }
     };
     const subscriptions = new Map();
+    const MAX_CACHE_ENTRIES = 200;
+    const cacheEntries = new Map();
+    const touchCache = (key, entry)=>{
+        cacheEntries.delete(key);
+        cacheEntries.set(key, entry);
+        if (cacheEntries.size > MAX_CACHE_ENTRIES) {
+            const oldest = cacheEntries.keys().next().value;
+            if (oldest !== undefined) cacheEntries.delete(oldest);
+        }
+    };
+    const topicRevisions = new Map();
+    const syncEnabled = rtOpts.sync !== false;
+    let syncSupported = true;
+    let lastMutationBumps = null;
+    const inFlight = new Map();
+    const abortUnsubscribed = (key)=>{
+        for (const entry of inFlight.values()){
+            entry.keys.delete(key);
+            if (entry.keys.size === 0) entry.controller.abort();
+        }
+    };
+    const subscribedTopics = ()=>{
+        const out = {};
+        for (const s of subscriptions.values()){
+            for (const dep of s.deps)out[dep] = topicRevisions.get(dep) ?? 0;
+        }
+        return out;
+    };
+    subscribedTopicsFn = subscribedTopics;
+    const applyTopicRevisions = (revs, invalidateOnBump = true)=>{
+        const bumped = [];
+        for (const [topic, rev] of Object.entries(revs)){
+            if (typeof rev !== "number" || !Number.isInteger(rev) || rev < 0) continue;
+            const prev = topicRevisions.get(topic);
+            if (prev === undefined || rev > prev) {
+                topicRevisions.set(topic, rev);
+                if (prev !== undefined || invalidateOnBump) bumped.push(topic);
+            }
+        }
+        if (invalidateOnBump && bumped.length > 0 && subscriptions.size > 0) {
+            const set = new Set(bumped);
+            markDue((s)=>[
+                    ...s.deps
+                ].some((d)=>set.has(d)));
+            if (!hidden()) kick();
+        }
+        return bumped;
+    };
+    applyTopicRevisionsFn = applyTopicRevisions;
+    onResponseRevisions = (path, revs)=>{
+        const isRead = path === `${API}/_live` || path === `${API}/_sync`;
+        const bumped = applyTopicRevisions(revs, !isRead);
+        if (!isRead && bumped.length > 0) lastMutationBumps = bumped;
+    };
     let serverWindow = {
         min: 2_000,
         max: 30_000
@@ -762,6 +934,7 @@ export function createClient(SCHEMA, options = {}) {
             ...s.subscribers
         ])guarded(()=>to.onError?.(error));
     };
+    const effectiveData = (s)=>s.overlays.reduce((current, overlay)=>overlay.apply(current), s.data);
     const deliver = (s, to)=>{
         if (s.error) return guarded(()=>to.onError?.(s.error));
         if (!s.has) return;
@@ -772,7 +945,7 @@ export function createClient(SCHEMA, options = {}) {
                 code: "not_found",
                 detail: `No ${s.descriptor.kind} row`
             })));
-        const data = s.overlays.reduce((current, overlay)=>overlay.apply(current), s.data);
+        const data = effectiveData(s);
         guarded(()=>to.onData(data));
     };
     const emit = (s)=>{
@@ -799,7 +972,69 @@ export function createClient(SCHEMA, options = {}) {
             void ask(true);
         }, due - Date.now());
     };
-    const settle = (s, result, request)=>{
+    async function syncProbe(topicsMap, signal) {
+        const names = Object.keys(topicsMap).sort();
+        if (names.length === 0) return {
+            status: 304,
+            revisions: {},
+            changed: []
+        };
+        const topicsParam = names.map((t)=>`${t}:${topicsMap[t] ?? 0}`).join(",");
+        const headers = {
+            accept: "application/json"
+        };
+        const tokens = held();
+        if (tokens) headers.authorization = `Bearer ${tokens.accessToken}`;
+        const sendNonce = nonce !== undefined && (options.nonce !== undefined || !tokens);
+        if (sendNonce && nonce !== undefined) headers["x-wp-nonce"] = nonce;
+        for (const [k, v] of Object.entries(options.headers ?? {}))headers[k.toLowerCase()] = v;
+        const init = {
+            method: "GET",
+            headers,
+            ...signal ? {
+                signal
+            } : {}
+        };
+        if (sendNonce) init.credentials = "same-origin";
+        else if (tokens) init.credentials = "omit";
+        const address = restUrl(root, `${API}/_sync`, new URLSearchParams({
+            topics: topicsParam
+        }).toString());
+        const res = await doFetch(address, init);
+        const renewed = pageNonce && sendNonce ? res.headers?.get("x-wp-nonce") : null;
+        if (renewed) nonce = renewed;
+        if (res.status === 304) {
+            const revs = parseRevisionsHeader(res.headers?.get("x-spacepress-revisions")) ?? topicsMap;
+            applyTopicRevisions(revs, false);
+            return {
+                status: 304,
+                revisions: revs,
+                changed: []
+            };
+        }
+        if (res.status === 404 || res.status === 405) {
+            return {
+                status: res.status,
+                revisions: {},
+                changed: names
+            };
+        }
+        const text = await res.text();
+        const parsed = text === "" ? undefined : JSON.parse(text);
+        if (!res.ok) throw toError(res, parsed);
+        const data = isObject(parsed) && isObject(parsed.data) ? parsed.data : {};
+        const revisions = isObject(data.revisions) ? data.revisions : {};
+        const changed = Array.isArray(data.changed) ? data.changed.filter((c)=>typeof c === "string") : names;
+        const poll = isObject(data.poll) ? data.poll : undefined;
+        applyTopicRevisions(revisions, false);
+        return {
+            status: res.status,
+            revisions,
+            changed,
+            poll
+        };
+    }
+    const settle = (key, s, result, request)=>{
         if (!isObject(result)) {
             fail(s, networkError("POST /_live: the answer has no result for this read"));
             return false;
@@ -827,6 +1062,12 @@ export function createClient(SCHEMA, options = {}) {
             s.has = true;
             s.data = result.data;
         }
+        if (s.has) touchCache(key, {
+            descriptor: s.descriptor,
+            deps: s.deps,
+            data: s.data,
+            token: s.token
+        });
         const recovered = s.error !== undefined;
         s.error = undefined;
         if (changed || dropped || recovered) emit(s);
@@ -842,15 +1083,68 @@ export function createClient(SCHEMA, options = {}) {
             do {
                 askAgain = false;
                 if (currentSid() !== askedAs) forget();
-                const due = [
+                let due = [
                     ...subscriptions.entries()
                 ].filter(([, s])=>s.due);
                 if (due.length === 0) break;
                 let changed = false;
                 let failed = false;
+                const canSync = fromTimer && syncEnabled && syncSupported && due.every(([, s])=>s.has && s.deps.size > 0 && [
+                        ...s.deps
+                    ].every((d)=>topicRevisions.has(d)));
+                if (canSync) {
+                    const probeTopics = {};
+                    for (const [, s] of due){
+                        for (const dep of s.deps)probeTopics[dep] = topicRevisions.get(dep) ?? 0;
+                    }
+                    const controller = new AbortController();
+                    const probeNum = ++sent;
+                    inFlight.set(probeNum, {
+                        controller,
+                        keys: new Set(due.map(([k])=>k))
+                    });
+                    try {
+                        const probe = await syncProbe(probeTopics, controller.signal);
+                        const { minMs, maxMs } = probe.poll ?? {};
+                        if (typeof minMs === "number" && typeof maxMs === "number" && minMs > 0 && maxMs >= minMs) serverWindow = {
+                            min: minMs,
+                            max: maxMs
+                        };
+                        if (probe.status === 304) {
+                            for (const [, s] of due)s.due = false;
+                            due = [];
+                        } else if (probe.status === 404 || probe.status === 405) {
+                            syncSupported = false;
+                        } else if (probe.status === 200) {
+                            const bumpedSet = new Set(probe.changed);
+                            for (const [, s] of due){
+                                if (![
+                                    ...s.deps
+                                ].some((d)=>bumpedSet.has(d))) s.due = false;
+                            }
+                            due = due.filter(([, s])=>s.due);
+                        }
+                    } catch (e) {
+                        if (!controller.signal.aborted) {
+                            failed = true;
+                            const error = e instanceof SpacePressError ? e : networkError(String(e));
+                            for (const [key, s] of due)if (subscriptions.get(key) === s) fail(s, error);
+                            due = [];
+                        } else {
+                            due = [];
+                        }
+                    } finally{
+                        inFlight.delete(probeNum);
+                    }
+                }
                 for (const batch of batches(due)){
                     const number = ++sent;
                     const visitor = currentSid();
+                    const controller = new AbortController();
+                    inFlight.set(number, {
+                        controller,
+                        keys: new Set(batch.map(([k])=>k))
+                    });
                     for (const [, s] of batch){
                         s.due = false;
                         s.sent = number;
@@ -862,9 +1156,11 @@ export function createClient(SCHEMA, options = {}) {
                                         ...s.descriptor,
                                         token: s.token
                                     })
-                            }
+                            },
+                            signal: controller.signal
                         });
                         if (currentSid() !== visitor) continue;
+                        if (isObject(out.revisions)) applyTopicRevisions(out.revisions, false);
                         const { minMs, maxMs } = out.poll ?? {};
                         if (typeof minMs === "number" && typeof maxMs === "number" && minMs > 0 && maxMs >= minMs) serverWindow = {
                             min: minMs,
@@ -873,13 +1169,15 @@ export function createClient(SCHEMA, options = {}) {
                         batch.forEach(([key, s], j)=>{
                             if (subscriptions.get(key) !== s) return;
                             s.answered = Math.max(s.answered, number);
-                            changed = settle(s, out.results?.[j], number) || changed;
+                            changed = settle(key, s, out.results?.[j], number) || changed;
                         });
                     } catch (e) {
-                        if (currentSid() !== visitor) continue;
+                        if (controller.signal.aborted || currentSid() !== visitor) continue;
                         failed = true;
                         const error = e instanceof SpacePressError ? e : networkError(String(e));
                         for (const [key, s] of batch)if (subscriptions.get(key) === s) fail(s, error);
+                    } finally{
+                        inFlight.delete(number);
                     }
                 }
                 const { min, max } = bounds();
@@ -920,18 +1218,32 @@ export function createClient(SCHEMA, options = {}) {
             void ask();
         });
     };
-    const wrote = (written, collection)=>written.then((result)=>{
+    const wrote = (written, collection)=>{
+        lastMutationBumps = null;
+        return written.then((result)=>{
             writes++;
             for (const s of subscriptions.values())s.sentAtWrite = s.sent;
+            const bumped = lastMutationBumps;
+            lastMutationBumps = null;
             if (subscriptions.size > 0) {
-                markDue((s)=>collection === undefined || s.deps.has(collection));
+                if (bumped !== null && bumped.length > 0) {
+                    const set = new Set(bumped);
+                    markDue((s)=>[
+                            ...s.deps
+                        ].some((d)=>set.has(d)) || collection !== undefined && s.deps.has(collection));
+                } else {
+                    markDue((s)=>collection === undefined || s.deps.has(collection));
+                }
                 kick();
             }
             return result;
         });
+    };
     let askedAs = currentSid();
     const forget = ()=>{
         askedAs = currentSid();
+        cacheEntries.clear();
+        topicRevisions.clear();
         for (const s of subscriptions.values()){
             s.due = true;
             s.token = undefined;
@@ -955,12 +1267,14 @@ export function createClient(SCHEMA, options = {}) {
     function subscribe(key, descriptor, deps, to, seed) {
         let s = subscriptions.get(key);
         if (!s) {
+            const cached = seed === undefined ? cacheEntries.get(key) : undefined;
+            const hasInitial = seed !== undefined || cached !== undefined;
             s = {
                 descriptor,
                 deps: new Set(deps),
-                has: seed !== undefined,
-                data: seed?.data,
-                token: seed?.token,
+                has: hasInitial,
+                data: seed !== undefined ? seed.data : cached?.data,
+                token: seed !== undefined ? seed.token : cached?.token,
                 due: true,
                 subscribers: new Set(),
                 overlays: [],
@@ -968,6 +1282,12 @@ export function createClient(SCHEMA, options = {}) {
                 answered: 0,
                 sentAtWrite: 0
             };
+            if (seed !== undefined) touchCache(key, {
+                descriptor,
+                deps: s.deps,
+                data: seed.data,
+                token: seed.token
+            });
             subscriptions.set(key, s);
             if (subscriptions.size === 1) {
                 page()?.addEventListener?.("visibilitychange", shown);
@@ -987,6 +1307,8 @@ export function createClient(SCHEMA, options = {}) {
                     statusListeners.delete(onStatus);
                     stop();
                 };
+            } else {
+                sseRestart?.();
             }
         }
         const subscription = s;
@@ -997,7 +1319,11 @@ export function createClient(SCHEMA, options = {}) {
             subscription.subscribers.delete(to);
             if (subscription.subscribers.size > 0 || subscriptions.get(key) !== subscription) return;
             subscriptions.delete(key);
-            if (subscriptions.size > 0) return;
+            abortUnsubscribed(key);
+            if (subscriptions.size > 0) {
+                sseRestart?.();
+                return;
+            }
             page()?.removeEventListener?.("visibilitychange", shown);
             page()?.removeEventListener?.("prerenderingchange", shown);
             globalThis.removeEventListener?.("pageshow", restored);
@@ -1009,6 +1335,8 @@ export function createClient(SCHEMA, options = {}) {
     }
     function optimistic(key, update) {
         const s = subscriptions.get(key);
+        const cached = !s ? cacheEntries.get(key) : undefined;
+        const prevCached = cached ? cached.data : undefined;
         const overlay = {
             apply: update,
             after: null
@@ -1017,11 +1345,17 @@ export function createClient(SCHEMA, options = {}) {
         if (s) {
             s.overlays.push(overlay);
             emit(s);
+        } else if (cached) {
+            cached.data = update(cached.data);
         }
         const drop = ()=>{
-            if (!s || !s.overlays.includes(overlay)) return;
-            s.overlays = s.overlays.filter((o)=>o !== overlay);
-            if (subscriptions.get(key) === s) emit(s);
+            if (s) {
+                if (!s.overlays.includes(overlay)) return;
+                s.overlays = s.overlays.filter((o)=>o !== overlay);
+                if (subscriptions.get(key) === s) emit(s);
+            } else if (cached) {
+                cached.data = prevCached;
+            }
         };
         return {
             settle () {
@@ -1035,6 +1369,98 @@ export function createClient(SCHEMA, options = {}) {
             rollback: drop
         };
     }
+    const resolveCacheKey = (target)=>{
+        if (typeof target === "string") return target;
+        if (!target || typeof target !== "object") return null;
+        if ("key" in target && typeof target.key === "string") return target.key;
+        if ("__sp" in target && target.__sp === "query") {
+            const args = liveArgs(target.args);
+            return stableStringify([
+                target.kind,
+                target.op,
+                target.id ?? null,
+                args
+            ]);
+        }
+        return null;
+    };
+    const cache = {
+        get (target) {
+            const key = resolveCacheKey(target);
+            if (key === null) return undefined;
+            const s = subscriptions.get(key);
+            if (s && s.has) return effectiveData(s);
+            return cacheEntries.get(key)?.data;
+        },
+        set (target, valueOrUpdater) {
+            const key = resolveCacheKey(target);
+            if (key === null) return {
+                settle () {},
+                rollback () {}
+            };
+            const updater = typeof valueOrUpdater === "function" ? valueOrUpdater : ()=>valueOrUpdater;
+            return optimistic(key, updater);
+        },
+        optimistic (target, update) {
+            const key = resolveCacheKey(target);
+            if (key === null) return {
+                settle () {},
+                rollback () {}
+            };
+            return optimistic(key, update);
+        },
+        updateKind (kind, update) {
+            const handles = [];
+            for (const [key, s] of subscriptions.entries()){
+                if (s.descriptor.kind === kind || s.deps.has(kind)) {
+                    handles.push(optimistic(key, (current)=>update(current, s.descriptor)));
+                }
+            }
+            return {
+                settle () {
+                    for (const h of handles)h.settle();
+                },
+                rollback () {
+                    for (const h of handles)h.rollback();
+                }
+            };
+        },
+        invalidate (topics) {
+            if (topics === undefined) {
+                markDue(()=>true);
+            } else {
+                const set = new Set(typeof topics === "string" ? [
+                    topics
+                ] : topics);
+                markDue((s)=>[
+                        ...s.deps
+                    ].some((d)=>set.has(d)));
+            }
+            if (subscriptions.size > 0 && !hidden()) kick();
+        },
+        revisions () {
+            return Object.fromEntries(topicRevisions.entries());
+        },
+        applyRevisions (revs) {
+            return applyTopicRevisions(revs, true);
+        },
+        async sync (topics) {
+            const target = topics ?? subscribedTopics();
+            const out = await syncProbe(target);
+            if (out.status === 200 && out.changed.length > 0 && subscriptions.size > 0) {
+                const set = new Set(out.changed);
+                markDue((s)=>[
+                        ...s.deps
+                    ].some((d)=>set.has(d)));
+                if (!hidden()) kick();
+            }
+            return {
+                status: out.status,
+                revisions: out.revisions,
+                changed: out.changed
+            };
+        }
+    };
     async function once(descriptor) {
         const out = await request("POST", `${API}/_live`, {
             json: {
@@ -1051,7 +1477,7 @@ export function createClient(SCHEMA, options = {}) {
         return result.data;
     }
     function query(descriptor, deps, run, refuse, keyed) {
-        const key = JSON.stringify(descriptor.op === "page" ? [
+        const key = stableStringify(descriptor.op === "page" ? [
             "page",
             descriptor.args.url,
             descriptor.args.region
@@ -1193,6 +1619,7 @@ export function createClient(SCHEMA, options = {}) {
                     op: "count",
                     args: liveArgs(q ? {
                         where: q.where,
+                        search: q.search,
                         status: q.status,
                         locale: q.locale
                     } : undefined)
@@ -1312,6 +1739,7 @@ export function createClient(SCHEMA, options = {}) {
             ];
         })),
         auth,
+        cache,
         schema: ()=>request("GET", API)
     };
     for (const key of Object.keys(SCHEMA.collections))client[key] = collection(key);
@@ -1439,9 +1867,13 @@ function wordPressError(wpCode, message, givenStatus, body, data) {
             if (code === "") code = status ? "http_error" : "error";
     }
     const pointer = typeof data.pointer === "string" ? data.pointer : typeof body.pointer === "string" ? body.pointer : undefined;
+    let title = typeof body.title === "string" ? body.title : typeof data.title === "string" ? data.title : undefined;
+    if (title === undefined && Array.isArray(body.additional_data)) {
+        title = body.additional_data.find((entry)=>isObject(entry) && typeof entry.title === "string")?.title;
+    }
     return new SpacePressError({
         type: typeof body.type === "string" ? body.type : "about:blank",
-        title: typeof body.title === "string" ? body.title : typeof data.title === "string" ? data.title : code,
+        title: title ?? code,
         status: status || 500,
         code,
         detail: message,

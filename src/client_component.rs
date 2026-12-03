@@ -28,6 +28,7 @@ pub const CLIENT_HOOKS: &[&str] = &[
     "useMount",
     "useEvent",
     "sharedState",
+    "useQuery",
     "useLive",
     "useMutation",
     "uploadFile",
@@ -41,6 +42,7 @@ pub const HOOKS: &[&str] = &[
     "useEvent",
     "useRef",
     "sharedState",
+    "useQuery",
     "useLive",
     "useMutation",
     "uploadFile",
@@ -78,6 +80,26 @@ pub enum Binding {
     Item,
 }
 
+/// One `useQuery(...)` / `useLive(...)` subscription in a client component.
+#[derive(Debug, Clone)]
+pub struct LiveQuery {
+    pub field: String,
+    pub kind: String,
+    pub op: String,
+    pub id: Option<Expr>,
+    pub query: Expr,
+    pub enabled: Expr,
+    pub reactive: bool,
+}
+
+/// One `useMutation(api.<action>, { optimistic? })` binding in a client component.
+#[derive(Debug, Clone)]
+pub struct MutationSpec {
+    pub field: String,
+    pub action: String,
+    pub optimistic: Option<Rc<Func>>,
+}
+
 #[derive(Debug, Default)]
 pub struct Analysis {
     /// `<app>/<Component>`.
@@ -108,12 +130,12 @@ pub struct Analysis {
     pub shared: Vec<(String, Expr)>,
     /// The props the component destructures, in order.
     pub props: Vec<String>,
-    /// `const todos = useLive(api.todos.list({ where, limit }))`: (field, kind, args, enabled).
+    /// `const todos = useQuery(api.todos.list, reactiveArgs)` / `useLive(api.todos.list({ ... }))`.
     /// The field is a context value `{ data, error, loading }` the server seeds and the browser keeps current.
-    pub live: Vec<(String, String, Expr, Expr)>,
-    /// `const add = useMutation(api.actions.addNote)`: (field, action name).
+    pub live: Vec<LiveQuery>,
+    /// `const add = useMutation(api.addNote, { optimistic? })`.
     /// The field is a reactive context object `{ pending, error }`.
-    pub mutations: Vec<(String, String)>,
+    pub mutations: Vec<MutationSpec>,
     /// Each `useRef()` an element's `ref={name}` attached, with that attribute's place in the
     /// source (generator A records them; a conditional's element compiles twice).
     pub refs: BTreeMap<String, (u32, u32)>,
@@ -474,22 +496,25 @@ pub fn analyse(
                                 a.bindings.insert(s, Binding::Setter { field: name });
                             }
                         }
-                        "useLive" => {
+                        hook_name @ ("useLive" | "useQuery") => {
                             let Pat::Id(name, _) = pat else {
                                 return Err(refuse(
                                     *span,
-                                    "`useLive` is assigned to a name",
-                                    "write `const todos = useLive(api.todos.list({ where: { done: false } }))`",
+                                    format!("`{hook_name}` is assigned to a name"),
+                                    format!(
+                                        "write `const todos = {hook_name}(api.todos.list, {{ where: {{ done: false }} }})`"
+                                    ),
                                 ));
                             };
-                            let help = "import `{ api }` from \"../_generated/api\" and write `useLive(api.todos.list({ where: { done: false }, limit: 20 }))`";
-                            let (first_arg, opt_arg) = match args.as_slice() {
-                                [ArrEl::Item(first)] => (first, None),
-                                [ArrEl::Item(first), opt] => (first, Some(opt)),
+                            let help = format!(
+                                "import `{{ api }}` from \"../_generated/api\" and write `{hook_name}(api.todos.list, {{ where: {{ done: false }}, limit: 20 }})`"
+                            );
+                            let first_arg = match args.first() {
+                                Some(ArrEl::Item(first)) if args.len() <= 3 => first,
                                 _ => {
                                     return Err(refuse(
                                         init.span,
-                                        "`useLive` takes a typed query from `_generated/api` and optional `{ enabled }`",
+                                        format!("`{hook_name}` takes a typed query from `_generated/api`"),
                                         help,
                                     ));
                                 }
@@ -497,63 +522,89 @@ pub fn analyse(
                             if let ExprKind::Str(k) = &first_arg.kind {
                                 return Err(refuse(
                                     first_arg.span,
-                                    "`useLive` takes a typed query from `_generated/api`, not a string",
+                                    format!("`{hook_name}` takes a typed query from `_generated/api`, not a string"),
                                     format!(
-                                        "import `{{ api }}` from \"../_generated/api\" and write `useLive(api.{k}.list({{ limit: 20 }}))`"
+                                        "import `{{ api }}` from \"../_generated/api\" and write `{hook_name}(api.{k}.list({{ limit: 20 }}))`"
                                     ),
                                 ));
                             }
-                            let (kind, query) = match &first_arg.kind {
+                            let parse_options = |opt: Option<&ArrEl>| -> Result<Expr> {
+                                match opt {
+                                    None => Ok(Expr {
+                                        kind: ExprKind::Bool(true),
+                                        span: init.span,
+                                    }),
+                                    Some(ArrEl::Item(Expr {
+                                        kind: ExprKind::Object(props),
+                                        span: ospan,
+                                    })) => {
+                                        let mut enabled = Expr {
+                                            kind: ExprKind::Bool(true),
+                                            span: *ospan,
+                                        };
+                                        for p in props {
+                                            match p {
+                                                Prop::KV(PropKey::Static(k), v) if k == "enabled" => {
+                                                    enabled = v.clone();
+                                                }
+                                                _ => {
+                                                    return Err(refuse(
+                                                        *ospan,
+                                                        format!("`{hook_name}` options are `{{ enabled }}`"),
+                                                        "the server's answer seeds the read, so there is no `seed` option",
+                                                    ));
+                                                }
+                                            }
+                                        }
+                                        Ok(enabled)
+                                    }
+                                    Some(ArrEl::Item(o)) | Some(ArrEl::Spread(o)) => Err(refuse(
+                                        o.span,
+                                        format!("`{hook_name}` options are an object"),
+                                        "write `{ enabled: false }`",
+                                    )),
+                                }
+                            };
+                            let empty_obj = |s: Span| Expr {
+                                kind: ExprKind::Object(Vec::new()),
+                                span: s,
+                            };
+                            let (kind, op, id_expr, query, enabled) = match &first_arg.kind {
+                                // Form 1: `useQuery(api.<kind>.list(args?), { enabled }?)` / `.get(id, args?)` / `.count(args?)`
                                 ExprKind::Call {
                                     callee,
-                                    args: list_args,
+                                    args: call_args,
                                     optional: false,
                                     ..
-                                } => match &callee.kind {
-                                    ExprKind::Member {
-                                        obj,
-                                        prop,
-                                        optional: false,
-                                        ..
-                                    } if prop == "list" => match &obj.kind {
+                                } => {
+                                    if args.len() > 2 {
+                                        return Err(refuse(
+                                            init.span,
+                                            format!(
+                                                "`{hook_name}` takes a typed query from `_generated/api` and optional `{{ enabled }}`"
+                                            ),
+                                            help,
+                                        ));
+                                    }
+                                    let (kind, op) = match &callee.kind {
                                         ExprKind::Member {
-                                            obj: root,
-                                            prop: kind,
+                                            obj,
+                                            prop,
                                             optional: false,
                                             ..
-                                        } => match &root.kind {
-                                            ExprKind::Ident(api_name)
-                                                if a.bindings.get(api_name) == Some(&Binding::GeneratedApi) =>
-                                            {
-                                                let query = match list_args.as_slice() {
-                                                    [] => Expr {
-                                                        kind: ExprKind::Object(Vec::new()),
-                                                        span: first_arg.span,
-                                                    },
-                                                    [ArrEl::Item(q)] => q.clone(),
-                                                    [ArrEl::Spread(x), ..] => {
-                                                        return Err(refuse(
-                                                            x.span,
-                                                            "`useLive` takes its query as an object",
-                                                            help,
-                                                        ));
-                                                    }
-                                                    _ => {
-                                                        return Err(refuse(
-                                                            first_arg.span,
-                                                            format!(
-                                                                "`api.{kind}.list()` takes an optional query object"
-                                                            ),
-                                                            help,
-                                                        ));
-                                                    }
-                                                };
-                                                (kind.clone(), query)
+                                        } if matches!(prop.as_str(), "list" | "get" | "count") => match &obj.kind {
+                                            ExprKind::Member {
+                                                obj: root,
+                                                prop: kind,
+                                                optional: false,
+                                                ..
+                                            } if matches!(&root.kind, ExprKind::Ident(api_name) if a.bindings.get(api_name) == Some(&Binding::GeneratedApi)) => {
+                                                (kind.clone(), prop.clone())
                                             }
                                             _ => {
                                                 return Err(refuse(
                                                     first_arg.span,
-                                                    "`useLive` takes a typed query from `_generated/api`",
+                                                    format!("`{hook_name}` takes a typed query from `_generated/api`"),
                                                     help,
                                                 ));
                                             }
@@ -561,86 +612,153 @@ pub fn analyse(
                                         _ => {
                                             return Err(refuse(
                                                 first_arg.span,
-                                                "`useLive` takes a typed query from `_generated/api`",
+                                                format!(
+                                                    "`{hook_name}` takes an `api.<kind>.list(...)`, `.get(...)`, or `.count(...)` query"
+                                                ),
                                                 help,
                                             ));
                                         }
-                                    },
-                                    _ => {
-                                        return Err(refuse(
-                                            first_arg.span,
-                                            "`useLive` takes an `api.<kind>.list(...)` query",
-                                            help,
-                                        ));
-                                    }
-                                },
+                                    };
+                                    let (id_expr, query) = if op == "get" {
+                                        match call_args.as_slice() {
+                                            [ArrEl::Item(id)] => (Some(id.clone()), empty_obj(first_arg.span)),
+                                            [ArrEl::Item(id), ArrEl::Item(q)] => (Some(id.clone()), q.clone()),
+                                            _ => {
+                                                return Err(refuse(
+                                                    first_arg.span,
+                                                    format!("`api.{kind}.get()` takes an id and optional query object"),
+                                                    help,
+                                                ));
+                                            }
+                                        }
+                                    } else {
+                                        match call_args.as_slice() {
+                                            [] => (None, empty_obj(first_arg.span)),
+                                            [ArrEl::Item(q)] => (None, q.clone()),
+                                            [ArrEl::Spread(x), ..] => {
+                                                return Err(refuse(
+                                                    x.span,
+                                                    format!("`{hook_name}` takes its query as an object"),
+                                                    help,
+                                                ));
+                                            }
+                                            _ => {
+                                                return Err(refuse(
+                                                    first_arg.span,
+                                                    format!("`api.{kind}.{op}()` takes an optional query object"),
+                                                    help,
+                                                ));
+                                            }
+                                        }
+                                    };
+                                    let enabled = parse_options(args.get(1))?;
+                                    (kind, op, id_expr, query, enabled)
+                                }
+                                // Form 2 (Convex-style): `useQuery(api.<kind>.list, reactiveArgs?, { enabled }?)`
+                                ExprKind::Member {
+                                    obj,
+                                    prop,
+                                    optional: false,
+                                    ..
+                                } if matches!(prop.as_str(), "list" | "get" | "count") => {
+                                    let kind = match &obj.kind {
+                                        ExprKind::Member {
+                                            obj: root,
+                                            prop: kind,
+                                            optional: false,
+                                            ..
+                                        } if matches!(&root.kind, ExprKind::Ident(api_name) if a.bindings.get(api_name) == Some(&Binding::GeneratedApi)) => {
+                                            kind.clone()
+                                        }
+                                        _ => {
+                                            return Err(refuse(
+                                                first_arg.span,
+                                                format!("`{hook_name}` takes a typed query from `_generated/api`"),
+                                                help,
+                                            ));
+                                        }
+                                    };
+                                    let op = prop.clone();
+                                    let (id_expr, query, skipped) = match args.get(1) {
+                                        None => {
+                                            if op == "get" {
+                                                return Err(refuse(
+                                                    init.span,
+                                                    format!("`{hook_name}(api.{kind}.get, id)` takes an id argument"),
+                                                    help,
+                                                ));
+                                            }
+                                            (None, empty_obj(first_arg.span), false)
+                                        }
+                                        Some(ArrEl::Item(Expr {
+                                            kind: ExprKind::Str(s), ..
+                                        })) if s == "skip" => (None, empty_obj(first_arg.span), true),
+                                        Some(ArrEl::Item(Expr {
+                                            kind: ExprKind::Null | ExprKind::Undefined | ExprKind::Bool(false),
+                                            ..
+                                        })) => (None, empty_obj(first_arg.span), true),
+                                        Some(ArrEl::Item(arg2)) => {
+                                            if op == "get" {
+                                                (Some(arg2.clone()), empty_obj(first_arg.span), false)
+                                            } else {
+                                                (None, arg2.clone(), false)
+                                            }
+                                        }
+                                        Some(ArrEl::Spread(x)) => {
+                                            return Err(refuse(
+                                                x.span,
+                                                format!("`{hook_name}` takes its query as an object"),
+                                                help,
+                                            ));
+                                        }
+                                    };
+                                    let enabled = if skipped {
+                                        Expr {
+                                            kind: ExprKind::Bool(false),
+                                            span: init.span,
+                                        }
+                                    } else {
+                                        parse_options(args.get(2))?
+                                    };
+                                    (kind, op, id_expr, query, enabled)
+                                }
                                 _ => {
                                     return Err(refuse(
                                         first_arg.span,
-                                        "`useLive` takes a typed query from `_generated/api`",
+                                        format!("`{hook_name}` takes a typed query from `_generated/api`"),
                                         help,
                                     ));
                                 }
                             };
-                            // The browser subscribes to the read the server answered: its arguments
-                            // come from props and literals, which both sides have.
-                            let mut fixed = true;
-                            visit(&query, &mut |x| {
-                                if let ExprKind::Ident(n) = &x.kind
-                                    && !matches!(
-                                        a.bindings.get(n),
-                                        Some(Binding::Prop) | Some(Binding::Static(_)) | None
-                                    )
-                                {
-                                    fixed = false;
-                                }
-                                if matches!(x.kind, ExprKind::Func(_) | ExprKind::Await(_)) {
-                                    fixed = false;
-                                }
-                            });
-                            if !fixed {
+                            // Reactive `useState` / derived / prop / computed arguments are supported!
+                            // Only async awaits and function literals inside query arguments are refused.
+                            let mut invalid_arg: Option<Span> = None;
+                            for expr in [&query, &enabled].into_iter().chain(id_expr.iter()) {
+                                visit(expr, &mut |x| {
+                                    if matches!(x.kind, ExprKind::Func(_) | ExprKind::Await(_)) {
+                                        invalid_arg.get_or_insert(x.span);
+                                    }
+                                });
+                            }
+                            if let Some(bad_span) = invalid_arg {
                                 return Err(refuse(
-                                    query.span,
-                                    "a `useLive` query reads props and literals only",
-                                    "pass what the query depends on as a prop; a query that follows state changes isn't supported yet",
+                                    bad_span,
+                                    format!("`{hook_name}` arguments must be synchronous data values"),
+                                    "pass state, props, derived values, or plain objects/literals as query arguments",
                                 ));
                             }
-                            let enabled = match opt_arg {
-                                None => Expr {
-                                    kind: ExprKind::Bool(true),
-                                    span: init.span,
-                                },
-                                Some(ArrEl::Item(Expr {
-                                    kind: ExprKind::Object(props),
-                                    span: ospan,
-                                })) => {
-                                    let mut enabled = Expr {
-                                        kind: ExprKind::Bool(true),
-                                        span: *ospan,
-                                    };
-                                    for p in props {
-                                        match p {
-                                            Prop::KV(PropKey::Static(k), v) if k == "enabled" => enabled = v.clone(),
-                                            _ => {
-                                                return Err(refuse(
-                                                    *ospan,
-                                                    "`useLive` options are `{ enabled }`",
-                                                    "the server's answer seeds the read, so there is no `seed` option",
-                                                ));
-                                            }
-                                        }
-                                    }
-                                    enabled
-                                }
-                                Some(ArrEl::Item(o)) | Some(ArrEl::Spread(o)) => {
-                                    return Err(refuse(
-                                        o.span,
-                                        "`useLive` options are an object",
-                                        "write `{ enabled: false }`",
-                                    ));
-                                }
-                            };
-                            a.live.push((name.clone(), kind, query, enabled));
+                            let reactive = a.reactive(&query)
+                                || a.reactive(&enabled)
+                                || id_expr.as_ref().is_some_and(|id| a.reactive(id));
+                            a.live.push(LiveQuery {
+                                field: name.clone(),
+                                kind,
+                                op,
+                                id: id_expr,
+                                query,
+                                enabled,
+                                reactive,
+                            });
                             a.bindings.insert(name.clone(), Binding::State { setter: None });
                         }
                         "useMutation" => {
@@ -653,12 +771,16 @@ pub fn analyse(
                             };
                             let help =
                                 "import `{ api }` from \"#sp/api\" and write `const save = useMutation(api.saveNote)`";
-                            let [ArrEl::Item(arg)] = args.as_slice() else {
-                                return Err(refuse(
-                                    init.span,
-                                    "`useMutation` takes an action reference from `#sp/api`",
-                                    help,
-                                ));
+                            let (arg, opt_arg) = match args.as_slice() {
+                                [ArrEl::Item(arg)] => (arg, None),
+                                [ArrEl::Item(arg), opt] => (arg, Some(opt)),
+                                _ => {
+                                    return Err(refuse(
+                                        init.span,
+                                        "`useMutation` takes an action reference from `#sp/api` and optional `{ optimistic }`",
+                                        help,
+                                    ));
+                                }
                             };
                             let action_name = match &arg.kind {
                                 ExprKind::Member {
@@ -713,7 +835,58 @@ pub fn analyse(
                                 }
                                 return Err(d);
                             }
-                            a.mutations.push((name.clone(), action_name.clone()));
+                            let optimistic = match opt_arg {
+                                None => None,
+                                Some(ArrEl::Item(Expr {
+                                    kind: ExprKind::Object(props),
+                                    span: ospan,
+                                })) => {
+                                    let mut found = None;
+                                    for p in props {
+                                        match p {
+                                            Prop::KV(PropKey::Static(k), v) if k == "optimistic" => match &v.kind {
+                                                ExprKind::Func(f) => {
+                                                    if f.is_async || f.is_generator {
+                                                        return Err(refuse(
+                                                            f.span,
+                                                            "`optimistic` must be synchronous",
+                                                            "apply optimistic cache updates synchronously so the UI updates with 0 ms latency",
+                                                        ));
+                                                    }
+                                                    found = Some(f.clone());
+                                                }
+                                                _ => {
+                                                    return Err(refuse(
+                                                        v.span,
+                                                        "`optimistic` must be a function `(store, args) => { ... }`",
+                                                        "write `{ optimistic(store, args) { store.setQuery(...); } }`",
+                                                    ));
+                                                }
+                                            },
+                                            _ => {
+                                                return Err(refuse(
+                                                    *ospan,
+                                                    "`useMutation` options are `{ optimistic }`",
+                                                    "write `useMutation(api.saveNote, { optimistic(store, args) { ... } })`",
+                                                ));
+                                            }
+                                        }
+                                    }
+                                    found
+                                }
+                                Some(ArrEl::Item(o)) | Some(ArrEl::Spread(o)) => {
+                                    return Err(refuse(
+                                        o.span,
+                                        "`useMutation` options are an object `{ optimistic }`",
+                                        "write `useMutation(api.saveNote, { optimistic(store, args) { ... } })`",
+                                    ));
+                                }
+                            };
+                            a.mutations.push(MutationSpec {
+                                field: name.clone(),
+                                action: action_name.clone(),
+                                optimistic,
+                            });
                             a.bindings.insert(name.clone(), Binding::Mutation(action_name));
                         }
                         "useRef" => {
@@ -938,8 +1111,8 @@ pub fn analyse(
     if let Some(err) = upload_err {
         return Err(err);
     }
-    for (_, action) in &a.mutations {
-        called.insert(action.clone());
+    for m in &a.mutations {
+        called.insert(m.action.clone());
     }
     if a.loading.is_some() && a.needs_eager_bindings(f) {
         a.loading = None;
@@ -1104,14 +1277,21 @@ impl Analysis {
         let policy = serde_json::to_string(policy).expect("loading policy");
         let names = |items: &[(String, Rc<Func>)]| items.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
         let mut mounts = names(&self.init);
-        mounts.extend(self.live.iter().map(|(field, ..)| format!("live_{field}")));
+        let mut watches = names(&self.watch);
+        for q in &self.live {
+            if q.reactive {
+                watches.push(format!("live_{}", q.field));
+            } else {
+                mounts.push(format!("live_{}", q.field));
+            }
+        }
         Ok(Some(format!(
             "import {{ store, getContext, getConfig, withScope }} from '@wordpress/interactivity';\nimport {{ deferredIsland }} from '@spacepress/defer';\nconst ns = {};\nconst {{ state }} = store(ns, {{ state: {} }});\ndeferredIsland(ns, {policy}, () => import({}), {}, {}, {});\n",
             js_str(&self.namespace),
             self.state_source()?,
             js_str(implementation),
             serde_json::to_string(&names(&self.actions)).unwrap(),
-            serde_json::to_string(&names(&self.watch)).unwrap(),
+            serde_json::to_string(&watches).unwrap(),
             serde_json::to_string(&mounts).unwrap(),
         )))
     }
@@ -1124,10 +1304,16 @@ impl Analysis {
             "import { store, getContext, getElement, getConfig, withScope, withSyncEvent } from \"@wordpress/interactivity\";\n\n",
         );
         if !self.live.is_empty() {
-            out.push_str("import { live } from \"@spacepress/live\";\n");
+            let has_reactive = self.live.iter().any(|q| q.reactive);
+            let has_static = self.live.iter().any(|q| !q.reactive);
+            match (has_static, has_reactive) {
+                (true, true) => out.push_str("import { live, liveWatch } from \"@spacepress/live\";\n"),
+                (false, true) => out.push_str("import { liveWatch } from \"@spacepress/live\";\n"),
+                _ => out.push_str("import { live } from \"@spacepress/live\";\n"),
+            }
         }
-        // Server actions and file uploads run through the app's typed client, with the REST root
-        // and nonce the page prints for `@spacepress/client`.
+        // Server actions and file uploads run through the app's single per-page typed client, with
+        // the REST root and nonce the page prints for `@spacepress/client`.
         let uses_client = !self.server_actions.is_empty() || !self.file_uploads.is_empty();
         if uses_client {
             out.push_str("import { createClient } from \"@spacepress/client\";\n");
@@ -1140,18 +1326,18 @@ impl Analysis {
             out.push_str("const attached = (name) => {\n  const root = getElement().ref?.closest(\"[data-wp-interactive]\");\n  if (!root) return null;\n  const selector = `[data-sp-ref=\"${name}\"]`;\n  if (root.matches(selector)) return root;\n  for (const element of root.querySelectorAll(selector)) {\n    if (element.closest(\"[data-wp-interactive]\") === root) return element;\n  }\n  return null;\n};\n");
         }
         if uses_client {
-            out.push_str("let client;\n");
+            out.push_str("const __spClient = () => (globalThis[Symbol.for(\"sp/pageClient\")] ??= createClient());\n");
             if !self.server_actions.is_empty() {
-                out.push_str("const call = (name, input) => (client ??= createClient()).actions[name](input);\n");
+                out.push_str("const call = (name, input) => __spClient().actions[name](input);\n");
             }
             if !self.mutations.is_empty() {
                 out.push_str(
-                    "const __spMutate = async (state, name, input) => {\n  state.pending = true;\n  state.error = undefined;\n  try {\n    return await call(name, input);\n  } catch (e) {\n    state.error = { code: e?.code ?? \"error\", message: e?.message ?? String(e) };\n    throw e;\n  } finally {\n    state.pending = false;\n  }\n};\n",
+                    "const __spMutate = async (state, name, input, optimistic) => {\n  state.pending = true;\n  state.error = undefined;\n  const client = __spClient();\n  const updates = [];\n  if (typeof optimistic === \"function\") {\n    const apply = (query, updater) => updates.push(client.cache.optimistic(query, updater));\n    const store = Object.assign(apply, {\n      getQuery: (query) => client.cache.get(query),\n      setQuery: (query, valueOrUpdater) => updates.push(client.cache.set(query, valueOrUpdater)),\n      update: apply,\n      updateKind: (kind, updater) => updates.push(client.cache.updateKind(kind, updater)),\n      invalidate: (topics) => client.cache.invalidate(topics),\n    });\n    try {\n      optimistic(store, input);\n    } catch (e) {\n      for (let i = updates.length - 1; i >= 0; i--) updates[i].rollback();\n      state.pending = false;\n      throw e;\n    }\n  }\n  try {\n    const result = await client.actions[name](input);\n    for (const u of updates) u.settle();\n    return result;\n  } catch (e) {\n    for (let i = updates.length - 1; i >= 0; i--) updates[i].rollback();\n    state.error = { code: e?.code ?? \"error\", message: e?.message ?? String(e) };\n    throw e;\n  } finally {\n    state.pending = false;\n  }\n};\n",
                 );
             }
             if !self.file_uploads.is_empty() {
                 out.push_str(
-                    "const __spUpload = (bucket, file, opts) => (client ??= createClient()).files[bucket].upload(file, opts);\n",
+                    "const __spUpload = (bucket, file, opts) => __spClient().files[bucket].upload(file, opts);\n",
                 );
             }
             out.push('\n');
@@ -1168,14 +1354,32 @@ impl Analysis {
         for (name, f) in self.watch.iter().chain(&self.init) {
             out.push_str(&self.function(name, f, "    ")?);
         }
-        // Each `useLive` field subscribes when its element hydrates, to the read whose answer the
-        // server put in context (its descriptor and token beside it), and stops when it goes.
-        for (field, _, _, _) in &self.live {
-            let _ = writeln!(
-                out,
-                "    live_{field}() {{\n      const context = getContext();\n      return live(context, {});\n    }},",
-                js_str(field)
-            );
+        // Each `useQuery` / `useLive` field subscribes when its element hydrates (and re-subscribes
+        // automatically whenever reactive arguments change, cancelling stale in-flight requests).
+        for q in &self.live {
+            if q.reactive {
+                let query_js = self.js(&q.query, &Scope::default())?;
+                let enabled_js = self.js(&q.enabled, &Scope::default())?;
+                let id_js = match &q.id {
+                    Some(id) => self.js(id, &Scope::default())?,
+                    None => "undefined".to_string(),
+                };
+                let _ = writeln!(
+                    out,
+                    "    live_{}() {{\n      const context = getContext();\n      const {{ ref }} = getElement();\n      return liveWatch(context, ref, {}, {}, {}, {query_js}, {enabled_js}, {id_js});\n    }},",
+                    q.field,
+                    js_str(&q.field),
+                    js_str(&q.kind),
+                    js_str(&q.op),
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "    live_{}() {{\n      const context = getContext();\n      return live(context, {});\n    }},",
+                    q.field,
+                    js_str(&q.field)
+                );
+            }
         }
         out.push_str("  },\n});\n");
         Ok(out)
@@ -1818,6 +2022,67 @@ impl Analysis {
                         prop,
                         optional: false,
                         ..
+                    } if matches!(prop.as_str(), "list" | "get" | "count")
+                        && matches!(
+                            &obj.kind,
+                            ExprKind::Member {
+                                obj: root,
+                                optional: false,
+                                ..
+                            } if matches!(&root.kind, ExprKind::Ident(api_name) if !scope.locals.contains(api_name) && self.bindings.get(api_name) == Some(&Binding::GeneratedApi))
+                        ) =>
+                    {
+                        let ExprKind::Member { prop: kind, .. } = &obj.kind else {
+                            unreachable!()
+                        };
+                        match prop.as_str() {
+                            "get" => match args.as_slice() {
+                                [ArrEl::Item(id)] => format!(
+                                    "({{ __sp: \"query\", kind: {}, op: \"get\", id: {}, args: {{}} }})",
+                                    js_str(kind),
+                                    js(id)?
+                                ),
+                                [ArrEl::Item(id), ArrEl::Item(q)] => format!(
+                                    "({{ __sp: \"query\", kind: {}, op: \"get\", id: {}, args: {} }})",
+                                    js_str(kind),
+                                    js(id)?,
+                                    js(q)?
+                                ),
+                                _ => {
+                                    return Err(refuse(
+                                        e.span,
+                                        format!("`api.{kind}.get()` takes an id and optional query object"),
+                                        format!("write `api.{kind}.get(id)`"),
+                                    ));
+                                }
+                            },
+                            op => match args.as_slice() {
+                                [] => format!(
+                                    "({{ __sp: \"query\", kind: {}, op: {}, args: {{}} }})",
+                                    js_str(kind),
+                                    js_str(op)
+                                ),
+                                [ArrEl::Item(q)] => format!(
+                                    "({{ __sp: \"query\", kind: {}, op: {}, args: {} }})",
+                                    js_str(kind),
+                                    js_str(op),
+                                    js(q)?
+                                ),
+                                _ => {
+                                    return Err(refuse(
+                                        e.span,
+                                        format!("`api.{kind}.{op}()` takes an optional query object"),
+                                        format!("write `api.{kind}.{op}({{ ... }})`"),
+                                    ));
+                                }
+                            },
+                        }
+                    }
+                    ExprKind::Member {
+                        obj,
+                        prop,
+                        optional: false,
+                        ..
                     } if matches!(&obj.kind, ExprKind::Ident(n) if !scope.locals.contains(n) && matches!(self.bindings.get(n), Some(Binding::Mutation(_)))) =>
                     {
                         let ExprKind::Ident(n) = &obj.kind else { unreachable!() };
@@ -1837,7 +2102,19 @@ impl Analysis {
                                         ));
                                     }
                                 };
-                                format!("__spMutate(context.{n}, {}, {input})", js_str(action))
+                                let optimistic_js = self
+                                    .mutations
+                                    .iter()
+                                    .find(|m| m.field == *n)
+                                    .and_then(|m| m.optimistic.as_ref())
+                                    .map(|f| self.callback(f, scope, "      "))
+                                    .transpose()?;
+                                match optimistic_js {
+                                    Some(opt) => {
+                                        format!("__spMutate(context.{n}, {}, {input}, ({opt}))", js_str(action))
+                                    }
+                                    None => format!("__spMutate(context.{n}, {}, {input})", js_str(action)),
+                                }
                             }
                             "reset" => format!("(context.{n}.error = undefined)"),
                             _ => {

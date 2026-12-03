@@ -1246,7 +1246,12 @@ final class AppRouter {
 					if ( ( $page['search'] ?? null ) !== null ) {
 						$props->p['search'] = $this->search( $page['search'] );
 					}
-					Seam::asViewer( $viewer, fn (): array => $this->render( $page, $layouts, $props ) );
+					Seam::asViewer(
+						$viewer,
+						function () use ( $page, $layouts, $props ): void {
+							$this->render_region( $page, $layouts, $props );
+						}
+					);
 				}
 			);
 		} catch ( Halt ) {
@@ -1386,6 +1391,40 @@ final class AppRouter {
 		// Rendering runs every component now, so their reads happen inside the visitor binding.
 		$body = Html::child( $html );
 		return array( self::head( $metadata ), $body );
+	}
+
+	/**
+	 * Targeted render for a single `<Live>` region: skips page/layout metadata and avoids wrapping
+	 * layouts unless the targeted region itself lives inside a layout.
+	 *
+	 * @param list<array<string, mixed>> $layouts
+	 */
+	private function render_region( array $page, array $layouts, JsObject $props ): void {
+		Navigation::reset();
+		\SpacePress\Render\Forms::reset();
+		$fn   = '\\SpacePressApp\\' . $page['component'];
+		$html = Html::component( $fn( ... ), $props );
+		Html::child( $html );
+		if ( \SpacePress\Render\Live::captured_found() || array() === $layouts ) {
+			return;
+		}
+		foreach ( array_reverse( $layouts ) as $layout ) {
+			if ( ( $layout['chrome'] ?? true ) === false ) {
+				continue;
+			}
+			$layout_props = new JsObject(
+				array(
+					'params'   => $props->p['params'],
+					'user'     => $props->p['user'] ?? null,
+					'children' => Html::raw( '' ),
+				)
+			);
+			$layout_fn    = '\\SpacePressApp\\' . $layout['component'];
+			Html::child( Html::component( $layout_fn( ... ), $layout_props ) );
+			if ( \SpacePress\Render\Live::captured_found() ) {
+				return;
+			}
+		}
 	}
 
 	private static function user_prop( Viewer $viewer ): ?JsObject {

@@ -31,12 +31,16 @@ use function SpacePress\db;
  */
 final class Versions {
 
-	public const ALL       = 'all';
-	public const PUBLISHED = 'published';
+	public const ALL         = 'all';
+	public const PUBLISHED   = 'published';
+	public const CACHE_GROUP = 'sp_live_revisions';
 
 	/** @var array<string, bool> collection => whether its `published` counter moves too */
 	private static array $pending = array();
 	private static bool $armed    = false;
+
+	/** @var array<string, int> "kind\0scope" => committed revision bumped during this HTTP request */
+	private static array $request_bumps = array();
 
 	public static function register(): void {
 		$text = 'COLLATE utf8mb4_bin';
@@ -94,31 +98,161 @@ final class Versions {
 		}
 		self::$armed = true;
 		if ( ! $connection->inTransaction() ) {
-			$connection->transaction( static fn () => self::flush( $connection ) );
+			$committed = array();
+			$connection->transaction(
+				static function () use ( $connection, &$committed ): void {
+					$committed = self::flush( $connection );
+				}
+			);
+			self::bump_cache( $connection, $committed );
 
 			return;
 		}
+		$committed = array();
 		$connection->onRollback(
-			static function (): void {
+			static function () use ( &$committed ): void {
 				self::$pending = array();
 				self::$armed   = false;
+				$committed     = array();
 			}
 		);
-		$connection->beforeCommit( static fn () => self::flush( $connection ) );
+		$connection->beforeCommit(
+			static function () use ( $connection, &$committed ): void {
+				$committed = self::flush( $connection );
+			}
+		);
+		$connection->afterCommit(
+			static function () use ( $connection, &$committed ): void {
+				if ( array() !== $committed ) {
+					self::bump_cache( $connection, $committed );
+				}
+			}
+		);
 	}
 
-	/** The committing transaction's last statements. */
-	private static function flush( Connection $connection ): void {
+	/**
+	 * The committing transaction's last statements.
+	 *
+	 * @return list<array{string, string}> committed [kind, scope] pairs
+	 */
+	private static function flush( Connection $connection ): array {
 		$pending       = self::$pending;
 		self::$pending = array();
 		self::$armed   = false;
 		ksort( $pending, SORT_STRING );
-		$table = self::table( $connection );
+		$table     = self::table( $connection );
+		$committed = array();
 		foreach ( $pending as $kind => $published ) {
 			foreach ( $published ? array( self::ALL, self::PUBLISHED ) : array( self::ALL ) as $scope ) {
 				$connection->run( "INSERT INTO $table (`kind`, `scope`, `version`) VALUES (?, ?, 1) ON DUPLICATE KEY UPDATE `version` = `version` + 1", array( (string) $kind, $scope ) );
+				$committed[] = array( (string) $kind, $scope );
 			}
 		}
+
+		return $committed;
+	}
+
+	/**
+	 * Bump object-cache revisions after a transaction commits (using `wp_cache_incr` with DB
+	 * synchronization on cold cache), and record the committed revisions for response piggybacking.
+	 *
+	 * @param list<array{string, string}> $pairs [kind, scope]
+	 */
+	private static function bump_cache( Connection $connection, array $pairs ): void {
+		if ( array() === $pairs ) {
+			return;
+		}
+		$has_cache = function_exists( 'wp_cache_incr' ) && function_exists( 'wp_cache_set' );
+		$cold      = array();
+		$bumped    = array();
+		foreach ( $pairs as $i => [$kind, $scope] ) {
+			$cache_key = self::cache_key( $kind, $scope );
+			$next      = $has_cache ? wp_cache_incr( $cache_key, 1, self::CACHE_GROUP ) : false;
+			if ( is_int( $next ) && $next > 0 ) {
+				$bumped[ $i ] = $next;
+			} else {
+				$cold[ $i ] = array( $kind, $scope );
+			}
+		}
+		if ( array() !== $cold ) {
+			$from_db = self::read( $connection, array_values( $cold ) );
+			$idx     = 0;
+			foreach ( $cold as $i => [$kind, $scope] ) {
+				$version      = $from_db[ $idx++ ] ?? 1;
+				$bumped[ $i ] = $version;
+				if ( $has_cache ) {
+					wp_cache_set( self::cache_key( $kind, $scope ), $version, self::CACHE_GROUP );
+				}
+			}
+		}
+		foreach ( $pairs as $i => [$kind, $scope] ) {
+			self::$request_bumps[ "$kind\0$scope" ] = (int) ( $bumped[ $i ] ?? 1 );
+		}
+	}
+
+	/**
+	 * Read topic revisions fast from the WordPress object cache (`wp_cache_get`), falling back to
+	 * the `sp__versions` database table on misses and warming the cache.
+	 *
+	 * When `$bypass_local_cache` is true on hosts without a persistent external object cache, reads
+	 * go straight to the DB so long-lived streams (SSE) observe writes from other PHP workers.
+	 *
+	 * @param list<array{string, string}> $pairs [kind, scope]
+	 * @return list<int>
+	 */
+	public static function read_fast( Connection $connection, array $pairs, bool $bypass_local_cache = false ): array {
+		if ( array() === $pairs ) {
+			return array();
+		}
+		$ext_cache = function_exists( 'wp_using_ext_object_cache' ) && wp_using_ext_object_cache();
+		$use_cache = function_exists( 'wp_cache_get' ) && ( $ext_cache || ! $bypass_local_cache );
+		if ( ! $use_cache ) {
+			return self::read( $connection, $pairs );
+		}
+		$out     = array();
+		$missing = array();
+		foreach ( $pairs as $i => [$kind, $scope] ) {
+			$found = false;
+			$val   = wp_cache_get( self::cache_key( $kind, $scope ), self::CACHE_GROUP, false, $found );
+			if ( $found && is_numeric( $val ) ) {
+				$out[ $i ] = (int) $val;
+			} else {
+				$missing[ $i ] = array( $kind, $scope );
+			}
+		}
+		if ( array() !== $missing ) {
+			$from_db = self::read( $connection, array_values( $missing ) );
+			$idx     = 0;
+			foreach ( $missing as $i => [$kind, $scope] ) {
+				$version   = $from_db[ $idx++ ] ?? 0;
+				$out[ $i ] = $version;
+				if ( function_exists( 'wp_cache_set' ) ) {
+					wp_cache_set( self::cache_key( $kind, $scope ), $version, self::CACHE_GROUP );
+				}
+			}
+		}
+		ksort( $out );
+
+		return array_values( $out );
+	}
+
+	/**
+	 * Committed topic bumps observed during this PHP request (`"kind\0scope" => version`).
+	 *
+	 * @return array<string, int>
+	 */
+	public static function request_bumps(): array {
+		return self::$request_bumps;
+	}
+
+	/** Reset the per-request committed bump ledger (used between isolated requests and tests). */
+	public static function reset_request_bumps(): void {
+		self::$request_bumps = array();
+	}
+
+	/** Object-cache key for one `(kind, scope)` monotonic revision counter. */
+	public static function cache_key( string $kind, string $scope ): string {
+		return 'rev:' . $kind . ':' . $scope;
 	}
 
 	/**

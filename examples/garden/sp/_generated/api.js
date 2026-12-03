@@ -4,6 +4,9 @@
 function liveQuery(kind, op, args, id) {
   return id === undefined ? { __sp: "query", kind, op, args: args ?? {} } : { __sp: "query", kind, op, id, args: args ?? {} };
 }
+function liveQueryFn(kind, op, fn) {
+  return Object.freeze(Object.assign(fn, { __sp: "queryFn", kind, op }));
+}
 function actionRef(name, kind, ability) {
   return Object.freeze({ __sp: "action", name, kind, ability });
 }
@@ -14,7 +17,8 @@ function queryRef(name, ability) {
 
 export const api = Object.freeze({
   plants: Object.freeze({
-    list: (query) => liveQuery("plants", "list", query),
-    get: (id, query) => liveQuery("plants", "get", query, id),
+    list: liveQueryFn("plants", "list", (query) => liveQuery("plants", "list", query)),
+    get: liveQueryFn("plants", "get", (id, query) => liveQuery("plants", "get", query, id)),
+    count: liveQueryFn("plants", "count", (query) => liveQuery("plants", "count", query)),
   }),
 });

@@ -22,12 +22,16 @@ export function getClient() {
   return boundClient;
 }
 
-function resolveQuery(ref) {
+function resolveQuery(ref, args) {
   if (!ref) return null;
   if (typeof ref === "string") {
     throw new TypeError(
-      `useLive() takes a typed query from _generated/api (e.g. useLive(api.${ref}.list())), not a string.`,
+      `useQuery()/useLive() takes a typed query from _generated/api (e.g. useQuery(api.${ref}.list())), not a string.`,
     );
+  }
+  if (typeof ref === "function") {
+    if (args === "skip" || args === false || args === null) return null;
+    return resolveQuery(ref(args));
   }
   if (ref.__sp === "query") {
     const client = boundClient;
@@ -35,6 +39,12 @@ function resolveQuery(ref) {
     if (!collection) return null;
     if (ref.op === "get" && typeof collection.get === "function") {
       return collection.get(ref.id, ref.args);
+    }
+    if (ref.op === "count" && typeof collection.count === "function") {
+      return collection.count(ref.args);
+    }
+    if (ref.op === "paginate" && typeof collection.paginate === "function") {
+      return collection.paginate(ref.args);
     }
     if (typeof collection.list === "function") {
       return collection.list(ref.args);
@@ -48,6 +58,36 @@ function resolveQuery(ref) {
     return null;
   }
   return ref;
+}
+
+function makeOptimisticStore(updates) {
+  const apply = (query, update) => {
+    const resolved = resolveQuery(query);
+    if (resolved?.optimistic) {
+      updates.push(resolved.optimistic(update));
+    } else if (boundClient?.cache?.optimistic) {
+      updates.push(boundClient.cache.optimistic(query, update));
+    }
+  };
+  return Object.assign(apply, {
+    getQuery(query) {
+      const resolved = resolveQuery(query) ?? query;
+      return boundClient?.cache?.get?.(resolved);
+    },
+    setQuery(query, valueOrUpdater) {
+      const updater = typeof valueOrUpdater === "function" ? valueOrUpdater : () => valueOrUpdater;
+      apply(query, updater);
+    },
+    update: apply,
+    updateKind(kind, update) {
+      if (boundClient?.cache?.updateKind) {
+        updates.push(boundClient.cache.updateKind(kind, update));
+      }
+    },
+    invalidate(topics) {
+      boundClient?.cache?.invalidate?.(topics);
+    },
+  });
 }
 
 function resolveAction(ref) {
@@ -73,15 +113,26 @@ function resolveAction(ref) {
 export function createHooks(React) {
   const useLatestEffect = typeof document === "undefined" ? React.useEffect : React.useLayoutEffect;
 
-  function useQuery(query, options = {}) {
-    const resolved = options.enabled === false ? null : resolveQuery(query);
+  function useQuery(queryOrFn, argsOrOptions, maybeOptions) {
+    let resolved;
+    let options;
+    if (typeof queryOrFn === "function") {
+      options = maybeOptions ?? {};
+      resolved = options.enabled === false ? null : resolveQuery(queryOrFn, argsOrOptions);
+    } else {
+      options = argsOrOptions ?? {};
+      resolved = options.enabled === false ? null : resolveQuery(queryOrFn);
+    }
     const active = resolved && typeof resolved.subscribe === "function" ? resolved : null;
     const key = active?.key ?? null;
     const seed = options.seed;
     const store = React.useMemo(() => {
+      const cached = seed === undefined && active !== null ? boundClient?.cache?.get?.(active) : undefined;
       const initial = seed && active !== null
         ? { data: seed.data, error: undefined, loading: false }
-        : { data: undefined, error: undefined, loading: active !== null };
+        : cached !== undefined && active !== null
+          ? { data: cached, error: undefined, loading: false }
+          : { data: undefined, error: undefined, loading: active !== null };
       const held = { state: initial };
       return {
         subscribe(changed) {
@@ -115,18 +166,16 @@ export function createHooks(React) {
     });
     const mutate = React.useCallback(async (...args) => {
       const updates = [];
+      const optimisticStore = makeOptimisticStore(updates);
       setState((s) => ({ pending: s.pending + 1, error: undefined }));
       try {
-        latest.current.options.optimistic?.((query, update) => {
-          const resolved = resolveQuery(query);
-          if (resolved?.optimistic) updates.push(resolved.optimistic(update));
-        }, ...args);
+        latest.current.options.optimistic?.(optimisticStore, ...args);
         const result = await latest.current.run(...args);
         for (const update of updates) update.settle();
         setState((s) => ({ ...s, pending: s.pending - 1 }));
         return result;
       } catch (e) {
-        for (const update of updates) update.rollback();
+        for (let i = updates.length - 1; i >= 0; i--) updates[i].rollback();
         const error = e && typeof e === "object" && "code" in e && "message" in e
           ? e
           : { code: "error", message: e instanceof Error ? e.message : String(e) };
@@ -174,34 +223,66 @@ export function useEvent(event, listener, target = "window") {
 }
 
 /**
- * Live read kept current via `spacepress/client` (`useLive(api.notes.list({ limit: 20 }))`).
- * Compiles to a server-seeded Interactivity API subscription in SpacePress `"use client"` components.
+ * Reactive query kept current via `spacepress/client` (`useQuery(api.notes.list, { search })` or
+ * `useQuery(api.notes.list({ limit: 20 }))`). Compiles to a server-seeded, reactive Interactivity
+ * API subscription in SpacePress `"use client"` components.
  */
-export function useLive(query, options = {}) {
-  if (typeof query === "string") {
+export function useQuery(queryOrFn, argsOrOptions, maybeOptions) {
+  if (typeof queryOrFn === "string") {
     throw new TypeError(
-      `useLive() takes a typed query from _generated/api (e.g. useLive(api.${query}.list())), not a string.`,
+      `useQuery() takes a typed query from _generated/api (e.g. useQuery(api.${queryOrFn}.list())), not a string.`,
     );
   }
+  const options = typeof queryOrFn === "function" ? (maybeOptions ?? {}) : (argsOrOptions ?? {});
   if (options.enabled === false) {
     return { data: undefined, error: undefined, loading: false };
   }
-  const resolved = resolveQuery(query);
+  const resolved = typeof queryOrFn === "function"
+    ? resolveQuery(queryOrFn, argsOrOptions)
+    : resolveQuery(queryOrFn);
   if (!resolved) {
     return { data: undefined, error: undefined, loading: false };
+  }
+  const cached = boundClient?.cache?.get?.(resolved);
+  if (cached !== undefined) {
+    return { data: cached, error: undefined, loading: false };
   }
   return { data: undefined, error: undefined, loading: true };
 }
 
 /**
- * Bind an action reference from `_generated/api` (`useMutation(api.actions.addNote)`).
- * Compiles to reactive Interactivity API state + WP Abilities run call in `"use client"` components;
- * in non-React contexts/tests, dispatches through the bound client (`setClient`).
+ * Compatible alias for `useQuery`: `useLive(api.notes.list({ limit: 20 }))` or `useLive(api.notes.list, { search })`.
  */
-export function useMutation(action) {
+export function useLive(queryOrFn, argsOrOptions, maybeOptions) {
+  if (typeof queryOrFn === "string") {
+    throw new TypeError(
+      `useLive() takes a typed query from _generated/api (e.g. useLive(api.${queryOrFn}.list())), not a string.`,
+    );
+  }
+  return useQuery(queryOrFn, argsOrOptions, maybeOptions);
+}
+
+/**
+ * Bind an action reference from `_generated/api` (`useMutation(api.addNote, { optimistic(store, args) { ... } })`).
+ * Compiles to reactive Interactivity API state + WP Abilities run call in `"use client"` components;
+ * in non-React contexts/tests, dispatches through the bound client (`setClient`) with optimistic updates & rollback.
+ */
+export function useMutation(action, options = {}) {
   const run = resolveAction(action);
   return {
-    mutate: (...args) => run(...args),
+    async mutate(...args) {
+      const updates = [];
+      const store = makeOptimisticStore(updates);
+      try {
+        options?.optimistic?.(store, ...args);
+        const result = await run(...args);
+        for (const update of updates) update.settle();
+        return result;
+      } catch (e) {
+        for (let i = updates.length - 1; i >= 0; i--) updates[i].rollback();
+        throw e;
+      }
+    },
     pending: false,
     error: undefined,
     reset() {},

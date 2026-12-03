@@ -427,3 +427,145 @@ fn invalid_dir_values_are_refused() {
         );
     }
 }
+
+#[test]
+fn reactive_use_query_and_optimistic_use_mutation_compile() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+
+    write(
+        root,
+        "spacepress.config.ts",
+        r#"import { defineConfig } from "spacepress";
+export default defineConfig({ name: "reactive-demo", admin: false });
+"#,
+    );
+    write(
+        root,
+        "sp/schema.ts",
+        r#"import { f, mutation, table } from "spacepress";
+import { db } from "spacepress/server";
+
+export const tasks = table({
+  title: f.text(),
+  done: f.boolean().default(false),
+}, {
+  access: { read: "anyone", create: "anyone", update: "anyone", delete: "anyone" },
+});
+
+export const addTask = mutation({
+  access: "anyone",
+}, async (_ctx, { title }: { title: string }) => {
+  const row = await db.tasks.create({ title, done: false });
+  return { id: row.id, title: row.title, done: row.done };
+});
+"#,
+    );
+    write(
+        root,
+        "sp/components/TaskBoard.tsx",
+        r#""use client";
+import { useState } from "react";
+import { useLive, useMutation, useQuery } from "spacepress/react";
+import { api } from "../_generated/api";
+
+export function TaskBoard({ initialLimit }: { initialLimit: number }) {
+  const [search, setSearch] = useState("");
+  const [onlyDone, setOnlyDone] = useState(false);
+  const filtered = useQuery(api.tasks.list, {
+    search,
+    where: { done: onlyDone },
+    limit: initialLimit,
+  });
+  const liveAlias = useLive(api.tasks.list({ where: { done: onlyDone }, limit: initialLimit }));
+  const total = useQuery(api.tasks.count, { where: { done: onlyDone } });
+  const add = useMutation(api.addTask, {
+    optimistic(store, input) {
+      const current = store.getQuery(api.tasks.list({ where: { done: onlyDone }, limit: initialLimit }));
+      store.setQuery(api.tasks.list({ where: { done: onlyDone }, limit: initialLimit }), [
+        ...(current ?? []),
+        { id: -1, title: input.title, done: false },
+      ]);
+    },
+  });
+
+  return (
+    <section>
+      <input value={search} onInput={(e) => setSearch(e.currentTarget.value)} />
+      <button type="button" onClick={() => setOnlyDone(!onlyDone)}>Toggle</button>
+      <button type="button" disabled={add.pending} onClick={async () => {
+        await add.mutate({ title: search || "New task" });
+      }}>
+        Add ({filtered.data?.length ?? 0} / {liveAlias.data?.length ?? 0} / {total.data ?? 0})
+      </button>
+    </section>
+  );
+}
+"#,
+    );
+    write(
+        root,
+        "sp/app/page.tsx",
+        r#"import { TaskBoard } from "../components/TaskBoard";
+
+export default function Home() {
+  return <main><TaskBoard initialLimit={20} /></main>;
+}
+"#,
+    );
+
+    let out = compile_ok(root);
+
+    // Generated PHP seeds initial reactive queries synchronously and emits data-wp-watch directives.
+    assert!(
+        out.functions_php.contains("\\SpacePress\\Islands::live(")
+            && out.functions_php.contains("'tasks'")
+            && out.functions_php.contains("'count'"),
+        "expected synchronous PHP seeding for reactive useQuery/useLive:\n{}",
+        out.functions_php
+    );
+    assert!(
+        out.functions_php.contains("data-wp-watch---live-filtered")
+            && out.functions_php.contains("data-wp-watch---live-liveAlias")
+            && out.functions_php.contains("data-wp-watch---live-total"),
+        "expected reactive data-wp-watch directives for state-dependent queries:\n{}",
+        out.functions_php
+    );
+
+    // Generated island JS uses liveWatch, shared per-page client cache, and optimistic rollback.
+    let island = out
+        .schema
+        .islands
+        .get("reactive-demo/TaskBoard")
+        .expect("TaskBoard island compiled");
+    assert!(
+        island
+            .source
+            .contains("import { liveWatch } from \"@spacepress/live\";"),
+        "expected liveWatch import in island JS:\n{}",
+        island.source
+    );
+    assert!(
+        island.source.contains("Symbol.for(\"sp/pageClient\")"),
+        "expected shared per-page client cache in island JS:\n{}",
+        island.source
+    );
+    assert!(
+        island
+            .source
+            .contains("liveWatch(context, ref, \"filtered\", \"tasks\", \"list\"")
+            && island.source.contains("context.search")
+            && island.source.contains("context.onlyDone"),
+        "expected reactive liveWatch reading state signals in island JS:\n{}",
+        island.source
+    );
+    assert!(
+        island
+            .source
+            .contains("store.getQuery(({ __sp: \"query\", kind: \"tasks\", op: \"list\"")
+            && island.source.contains("store.setQuery((")
+            && island.source.contains("rollback()"),
+        "expected optimistic mutation callback and rollback in island JS:\n{}",
+        island.source
+    );
+}

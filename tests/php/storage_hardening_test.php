@@ -578,11 +578,12 @@ eq(
 $checked_on = array();
 $check_conn = new Connection(
 	$hyper,
-	static function () use ( &$check_conn, &$checked_on, $hyper ): void {
+	static function () use ( &$check_conn, &$checked_on, $hyper, $plugin ): void {
 		$checked_on[] = $hyper->dbh === $hyper->primary ? 'primary' : 'replica';
-		$check_conn->run( 'SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() FOR UPDATE' );
+		( new \SpacePress\Wp\Migrator( $check_conn, sys_get_temp_dir(), $plugin->schema ) )->nonInnoDb();
 	}
 );
+$engine_query = static fn ( array $log ): array => array_map( static fn ( string $line ): string => str_contains( $line, 'information_schema.TABLES' ) ? explode( ':', $line, 2 )[0] . ':engine-check' : $line, $log );
 $hyper->log->exchangeArray( array() );
 $check_conn->reading(
 	static function () use ( $check_conn ): void {
@@ -602,15 +603,15 @@ $check_conn->reading(
 );
 eq(
 	'HyperDB storage checks follow START TRANSACTION on the primary, and a rolled-back nested scope re-arms the check',
-	$hyper->log->getArrayCopy(),
+	$engine_query( $hyper->log->getArrayCopy() ),
 	array(
 		'replica:stmt:SELECT 3',
 		'primary:query:START TRANSACTION',
-		'primary:stmt:SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() FOR UPDATE',
+		'primary:engine-check',
 		'primary:stmt:SELECT id FROM wp_posts WHERE ID = 1 FOR UPDATE',
 		'primary:query:ROLLBACK',
 		'primary:query:START TRANSACTION',
-		'primary:stmt:SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() FOR UPDATE',
+		'primary:engine-check',
 		'primary:stmt:UPDATE wp_posts SET post_title = ?',
 		'primary:query:COMMIT',
 	)
@@ -679,6 +680,31 @@ eq(
 	array(
 		'site:query:START TRANSACTION',
 		'site:stmt:UPDATE wp_site_posts SET post_title = ?',
+		'site:query:COMMIT',
+	)
+);
+
+// The storage check reads information_schema, which names no dataset table: on the site writer that
+// started the transaction, not the replica HyperDB would route it to.
+$multi_hyper->log->exchangeArray( array() );
+$multi_check = new Connection(
+	$multi_hyper,
+	static function () use ( &$multi_check, $plugin ): void {
+		( new \SpacePress\Wp\Migrator( $multi_check, sys_get_temp_dir(), $plugin->schema ) )->nonInnoDb();
+	}
+);
+$multi_check->reading(
+	static function () use ( $multi_check ): void {
+		$multi_check->run( 'SELECT ID FROM wp_site_posts WHERE ID = 1 FOR UPDATE' );
+	}
+);
+eq(
+	'multi-dataset HyperDB runs the storage check on the site writer that holds the transaction',
+	$engine_query( $multi_hyper->log->getArrayCopy() ),
+	array(
+		'site:query:START TRANSACTION',
+		'site:engine-check',
+		'site:stmt:SELECT ID FROM wp_site_posts WHERE ID = 1 FOR UPDATE',
 		'site:query:COMMIT',
 	)
 );

@@ -40,6 +40,8 @@ final class Connection {
 	 * comes from. A request that only reads then sends neither it nor COMMIT.
 	 */
 	private bool $deferred                 = false;
+	/** Set while {@see onTransactionHandle()} runs: reads go to the transaction's own handle. */
+	private bool $pinnedRead = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 	private ?\Closure $pendingStorageCheck = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 	private ?\Closure $watch               = null;
 	private bool $rollbackOnly             = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
@@ -232,7 +234,9 @@ final class Connection {
 		}
 		$values = array_map( static fn ( $v ) => $v instanceof Bytes ? $v->value : $v, $values );
 		if ( $this->depth > 0 && ! $this->deferred && $this->handle instanceof \mysqli ) {
-			if ( $this->is_hyperdb() ) {
+			if ( $this->pinnedRead ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+				$mysqli = $this->handle;
+			} elseif ( $this->is_hyperdb() ) {
 				$writer = $this->resolve_mysqli( $sql, true );
 				if ( $writer !== $this->handle ) {
 					if ( ! self::plain_read( $sql ) ) {
@@ -911,6 +915,22 @@ final class Connection {
 				throw new DbError( 'cross-dataset write cannot run inside an active transaction on another HyperDB handle', 0 );
 			}
 			$this->wpdb->dbh = $this->handle;
+		}
+	}
+
+	/**
+	 * Run plain reads on the handle the open transaction writes with, not where HyperDB would route
+	 * them: a statement with no dataset table (`information_schema`) would otherwise go to the global
+	 * replica, and answer for a server the transaction doesn't write to. Outside a transaction, or
+	 * on stock wpdb, $fn runs as it would anyway.
+	 */
+	public function onTransactionHandle( callable $fn ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP method name. Preserve the existing PHP parameter name.
+		$previous         = $this->pinnedRead; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		$this->pinnedRead = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		try {
+			return $fn();
+		} finally {
+			$this->pinnedRead = $previous; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		}
 	}
 

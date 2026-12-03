@@ -1,7 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { submitSignIn } from './sign-in';
+import { adminAt, adminRoute, submitSignIn } from './sign-in';
 const harness = JSON.parse(
 	readFileSync(
 		process.env.SP_WP_HARNESS ??
@@ -17,7 +17,7 @@ async function login(page: Page, role: 'admin' | 'editor' | 'subscriber') {
 	await page.goto(`${site}/wp-admin/new/`);
 	await expect(page.locator('#user_login')).toBeVisible();
 	await submitSignIn(page, role, `spacepress-test-${role}`);
-	await expect(page).toHaveURL(`${site}/wp-admin/new/`);
+	await expect(page).toHaveURL(adminAt(site, `/`));
 	// The home route: the SpacePress composable dashboard.
 	await expect(
 		page.getByRole('heading', { name: 'Home', exact: true })
@@ -46,7 +46,7 @@ test('normal WordPress login reaches the shipped admin and root navigation', asy
 	// sidebar shows each collection once as a flat top-level item.
 	await expect(sidebar.getByRole('link', { name: 'Events', exact: true })).toHaveCount(1);
 	await sidebar.getByRole('link', { name: 'Posts', exact: true }).click();
-	await expect(page).toHaveURL(`${site}/wp-admin/new/collections/posts`);
+	await expect(page).toHaveURL(adminAt(site, `/collections/posts`));
 	await expect(
 		page.getByRole('heading', { name: 'Posts', exact: true })
 	).toBeVisible();
@@ -63,10 +63,10 @@ test('normal WordPress login reaches the shipped admin and root navigation', asy
 	const classic = sidebar.getByRole('link', { name: 'Classic admin', exact: true });
 	await expect(classic).toHaveCount(0);
 	await page.goto(`${site}/wp-admin/`);
-	await expect(page).toHaveURL(`${site}/wp-admin/new/`);
+	await expect(page).toHaveURL(adminAt(site, `/`));
 	// A classic page opened as a page is framed in SpacePress Admin at /classic/<slug>, with no wp-admin chrome around it.
 	await page.goto(`${site}/wp-admin/profile.php`);
-	await expect(page).toHaveURL(`${site}/wp-admin/new/classic/profile.php`);
+	await expect(page).toHaveURL(adminAt(site, `/classic/profile.php`));
 	const framed = page.frameLocator('iframe[title="Classic admin page"]');
 	await expect(framed.locator('#your-profile')).toBeVisible();
 	await expect(framed.locator('#adminmenu')).toBeHidden();
@@ -87,12 +87,12 @@ test('normal WordPress login reaches the shipped admin and root navigation', asy
 	await expect(wordpressMenu.getByRole('link', { name: 'Dashboard', exact: true })).toBeVisible();
 	await page.screenshot({ path: test.info().outputPath('classic-admin.png'), animations: 'disabled' });
 	await wordpressMenu.getByRole('link', { name: 'SpacePress', exact: true }).click();
-	await expect(page).toHaveURL(`${site}/wp-admin/new/`);
+	await expect(page).toHaveURL(adminAt(site, `/`));
 	await sidebar.getByRole('link', { name: 'Posts', exact: true }).click();
-	await expect(page).toHaveURL(`${site}/wp-admin/new/collections/posts`);
+	await expect(page).toHaveURL(adminAt(site, `/collections/posts`));
 	await expect(page.getByRole('heading', { name: 'Posts', exact: true })).toBeVisible();
 	await page.goto(`${site}/wp-admin/new/collections`);
-	await expect(page).toHaveURL(`${site}/wp-admin/new/collections`);
+	await expect(page).toHaveURL(adminAt(site, `/collections`));
 	await expect(page.getByRole('heading', { name: 'Collections', exact: true })).toBeVisible();
 	await page.screenshot({ path: test.info().outputPath('collections.png'), animations: 'disabled' });
 	await page.getByRole('button', { name: 'Open command palette', exact: true }).click();
@@ -146,8 +146,8 @@ if (!subdir) {
 		await page
 			.getByRole('button', { name: 'Create Post', exact: true })
 			.click();
-		await expect(page).toHaveURL(/\/collections\/posts\/\d+$/);
-		const id = new URL(page.url()).pathname.split('/').pop();
+		await expect(page).toHaveURL(/(?:\/|%2F)collections(?:\/|%2F)posts(?:\/|%2F)\d+$/);
+		const id = adminRoute(page.url()).split('/').pop();
 		// These are user interactions in the shipped Gutenberg editor, not store dispatches.
 		const editor = page.frameLocator('iframe[name="editor-canvas"]');
 		await expect(
@@ -262,11 +262,11 @@ if (!subdir) {
 		await page
 			.getByRole('button', { name: 'Create Comment', exact: true })
 			.click();
-		await expect(page).toHaveURL(/\/collections\/comments\/\d+$/);
+		await expect(page).toHaveURL(/(?:\/|%2F)collections(?:\/|%2F)comments(?:\/|%2F)\d+$/);
 		await expect(
 			page.getByRole('heading', { name: 'Edit Comment', exact: true })
 		).toBeVisible();
-		const commentId = new URL(page.url()).pathname.split('/').pop();
+		const commentId = adminRoute(page.url()).split('/').pop();
 		await page
 			.getByRole('textbox', { name: 'Body', exact: true })
 			.fill('Edited table record');
@@ -305,13 +305,13 @@ if (!subdir) {
 		await leave.getByRole('button', { name: 'Save changes', exact: true }).click();
 		expect((await refused).status()).toBe(422);
 		await expect(leave.getByRole('button', { name: 'Save changes', exact: true })).toBeEnabled();
-		await expect(page).toHaveURL(`${site}/wp-admin/new/collections/comments/${commentId}`);
+		await expect(page).toHaveURL(adminAt(site, `/collections/comments/${commentId}`));
 		await leave.getByRole('button', { name: 'Close', exact: true }).click();
 		await expect(page.getByRole('textbox', { name: 'Body', exact: true })).toHaveValue('http://rejected.example');
 		await page.getByRole('textbox', { name: 'Body', exact: true }).fill('Corrected table record');
 		await page.getByRole('link', { name: 'Back to Comments', exact: true }).click();
 		await leave.getByRole('button', { name: 'Save changes', exact: true }).click();
-		await expect(page).toHaveURL(`${site}/wp-admin/new/collections/comments`);
+		await expect(page).toHaveURL(adminAt(site, `/collections/comments`));
 		const corrected = await request.get(`${site}/wp-json/spacepress/v1/comments/${commentId}`, { headers });
 		expect((await corrected.json()).data.body).toBe('Corrected table record');
 		expect(errors).toEqual([]);
@@ -421,7 +421,7 @@ if (!subdir) {
 		expect(warning.type()).toBe('beforeunload');
 		await warning.dismiss();
 		await classicClick;
-		await expect(page).toHaveURL(`${site}/wp-admin/new/collections/events/${plainId}`);
+		await expect(page).toHaveURL(adminAt(site, `/collections/events/${plainId}`));
 		await expect(extra).toHaveValue('plain invalid-only draft');
 		await page.getByRole('link', { name: 'Back to Events', exact: true }).click();
 		await expect(page.getByRole('dialog')).toContainText('Fix errors before leaving?');
@@ -429,7 +429,7 @@ if (!subdir) {
 		await expect(extra).toHaveValue('plain invalid-only draft');
 		await page.getByRole('link', { name: 'Back to Events', exact: true }).click();
 		await page.getByRole('button', { name: 'Discard changes', exact: true }).click();
-		await expect(page).toHaveURL(`${site}/wp-admin/new/collections/events`);
+		await expect(page).toHaveURL(adminAt(site, `/collections/events`));
 		await expect(page.getByRole('heading', { name: 'Events', exact: true })).toBeVisible();
 		await expect.poll(() => page.evaluate(() => {
 			const event = new Event('beforeunload', { cancelable: true });
@@ -446,7 +446,7 @@ if (!subdir) {
 			r.request().method() === 'POST');
 		await page.getByRole('dialog').getByRole('button', { name: 'Save changes', exact: true }).click();
 		expect((await plainSaved).status()).toBe(200);
-		await expect(page).toHaveURL(`${site}/wp-admin/new/collections/events`);
+		await expect(page).toHaveURL(adminAt(site, `/collections/events`));
 		const plainRead = await request.get(`${site}/wp-json/spacepress/v1/events/${plainId}`, { headers: adminHeaders });
 		expect((await plainRead.json()).data).toMatchObject({ title: 'Plain saved on leave', extra: { saved: true } });
 		expect(errors).toEqual([]);
@@ -518,7 +518,7 @@ if (!subdir) {
 		expect((await readback.json()).data).toMatchObject({ title: `${title} edited`, body: '<p>Private original body</p>' });
 		await page.goto(`${site}/wp-admin/new/collections/claims`);
 		await page.getByRole('link', { name: claimTitle, exact: true }).first().click();
-		await expect(page).toHaveURL(`${site}/wp-admin/new/collections/claims/${claimId}`);
+		await expect(page).toHaveURL(adminAt(site, `/collections/claims/${claimId}`));
 		await expect(page.getByRole('textbox', { name: 'Title', exact: true })).toHaveValue(claimTitle);
 		await expect(page.getByRole('textbox', { name: 'Title', exact: true })).toBeDisabled();
 		await expect(page.getByRole('button', { name: 'Save changes', exact: true })).toBeDisabled();
@@ -550,7 +550,7 @@ if (!subdir) {
 			.locator('.spacepress-admin-sidebar__content')
 			.getByRole('link', { name: 'Site settings', exact: true })
 			.click();
-		await expect(page).toHaveURL(`${site}/wp-admin/new/globals/settings`);
+		await expect(page).toHaveURL(adminAt(site, `/globals/settings`));
 		await page
 			.getByRole('textbox', { name: 'Tagline', exact: true })
 			.fill(`Saved from the browser ${Date.now()}`);
@@ -604,7 +604,7 @@ if (!subdir) {
 		await expect(page.locator('.components-notice.is-error'))
 			.toContainText(/not allowed|invalid|file type|mime|upload/i);
 		await mediaLink.click();
-		await expect(page).toHaveURL(`${site}/wp-admin/new/media/${mediaId}`);
+		await expect(page).toHaveURL(adminAt(site, `/media/${mediaId}`));
 		await page
 			.getByRole('textbox', { name: 'Alt text', exact: true })
 			.fill('Browser image description');
@@ -648,7 +648,7 @@ if (!subdir) {
 		await leave.getByRole('button', { name: 'Save changes', exact: true }).click();
 		expect((await failedCaption).status()).toBe(400);
 		await expect(leave.getByRole('button', { name: 'Save changes', exact: true })).toBeEnabled();
-		await expect(page).toHaveURL(`${site}/wp-admin/new/media/${mediaId}`);
+		await expect(page).toHaveURL(adminAt(site, `/media/${mediaId}`));
 		await leave.getByRole('button', { name: 'Close', exact: true }).click();
 		await expect(caption).toHaveValue('Saved caption on leave');
 		const partial = await request.get(`${site}/wp-json/spacepress/v1/media/${mediaId}`, { headers });
@@ -663,7 +663,7 @@ if (!subdir) {
 		await caption.fill('Saved caption on leave');
 		await page.getByRole('link', { name: 'Back to Media', exact: true }).click();
 		await leave.getByRole('button', { name: 'Save changes', exact: true }).click();
-		await expect(page).toHaveURL(`${site}/wp-admin/new/media`);
+		await expect(page).toHaveURL(adminAt(site, `/media`));
 		const coreMedia = await request.get(`${site}/wp-json/wp/v2/media/${mediaId}?context=edit`, { headers });
 		expect((await coreMedia.json()).caption.raw).toBe('Saved caption on leave');
 		await expect.poll(() => page.evaluate(() => {
@@ -676,13 +676,13 @@ if (!subdir) {
 		await alt.fill('Discard this media draft');
 		await page.getByRole('link', { name: 'Back to Media', exact: true }).click();
 		await leave.getByRole('button', { name: 'Discard changes', exact: true }).click();
-		await expect(page).toHaveURL(`${site}/wp-admin/new/media`);
+		await expect(page).toHaveURL(adminAt(site, `/media`));
 		await mediaLink.click();
 		await expect(alt).toHaveValue('Saved on media leave');
 		await page.screenshot({ path: test.info().outputPath('media-details.png') });
         // The complete native image editor remains available beside SpacePress details.
         await page.getByRole('link', { name: 'Edit image', exact: true }).click();
-        await expect(page).toHaveURL(`${site}/wp-admin/new/types/attachment/edit/${mediaId}`);
+        await expect(page).toHaveURL(adminAt(site, `/types/attachment/edit/${mediaId}`));
         await page.reload();
         await page.getByRole('tab', { name: 'Edit', exact: true }).click();
         await page.getByRole('button', { name: 'Rotate 90° right', exact: true }).click();
@@ -695,7 +695,7 @@ if (!subdir) {
         const editedImage = await rotatedResponse.json();
         expect(editedImage.id).not.toBe(mediaId);
         expect(editedImage.media_details).toMatchObject({ width: 8, height: 16 });
-        await expect(page).toHaveURL(`${site}/wp-admin/new/types/attachment/edit/${editedImage.id}`);
+        await expect(page).toHaveURL(adminAt(site, `/types/attachment/edit/${editedImage.id}`));
         expect((await request.get(editedImage.source_url)).status()).toBe(200);
         await page.goto(`${site}/wp-admin/new/media/${mediaId}`);
 		// Confirmed deletion retires even dirty drafts without a second leave prompt.
@@ -706,7 +706,7 @@ if (!subdir) {
 		await page
 			.getByRole('button', { name: 'Confirm delete', exact: true })
 			.click();
-		await expect(page).toHaveURL(`${site}/wp-admin/new/media`);
+		await expect(page).toHaveURL(adminAt(site, `/media`));
 		// The rotated copy retains the title; deletion targets the original ID.
 		await expect(page.locator(`a[href$="/wp-admin/new/media/${mediaId}"]`)).toHaveCount(0);
 		expect((await request.get(`${site}/wp-json/spacepress/v1/media/${mediaId}`, { headers })).status()).toBe(404);
@@ -737,7 +737,7 @@ test('restored native WordPress routes persist settings and published content an
     await page.screenshot({ path: test.info().outputPath('native-post-list.png') });
     // The dashboard's earlier address, /dashboard, goes to the home route.
     await page.goto(`${site}/wp-admin/new/dashboard`);
-    await expect(page).toHaveURL(`${site}/wp-admin/new/`);
+    await expect(page).toHaveURL(adminAt(site, `/`));
     await expect(page.getByRole('heading', { name: 'Home', exact: true })).toBeVisible();
     // Home starts with the built-in widgets, so widgets are added from Customize, not the empty-layout button.
     await page.getByRole('button', { name: 'Customize', exact: true }).click();
@@ -793,10 +793,10 @@ test('restored native WordPress routes persist settings and published content an
     await expect(sidebar.getByRole('link', { name: 'Classic admin', exact: true })).toHaveCount(0);
     await sidebar.getByRole('link', { name: 'Settings', exact: true }).click();
     await sidebar.getByRole('link', { name: 'Permalinks', exact: true }).click();
-    await expect(page).toHaveURL(`${site}/wp-admin/new/classic/options-permalink.php`);
+    await expect(page).toHaveURL(adminAt(site, `/classic/options-permalink.php`));
     await expect(page.frameLocator('iframe[title="Classic admin page"]').locator('#permalink_structure')).toBeVisible();
     await page.goto(`${site}/wp-admin/options-general.php`);
-    await expect(page).toHaveURL(`${site}/wp-admin/new/classic/options-general.php`);
+    await expect(page).toHaveURL(adminAt(site, `/classic/options-general.php`));
     await expect(page.frameLocator('iframe[title="Classic admin page"]').locator('#blogdescription')).toHaveValue(description);
     await page.screenshot({ path: test.info().outputPath('native-classic-admin.png') });
 

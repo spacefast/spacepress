@@ -67,7 +67,9 @@ $hasLegacy = static fn (array $rows): array => array_values(array_filter(array_m
 
 check('the upgrade is recorded', BrandUpgrade_done());
 eq('no table keeps the earlier name', $tables("{$p}tp%"), []);
-eq('every table moved under the current name', count($tables("{$p}sp%")), count($before['tables']));
+// Every earlier table is here under the current name; tables this runtime adds since (file state) come on top.
+$moved = array_map(static fn (string $t): string => preg_replace("/^{$p}tp_/", "{$p}sp_", $t), $before['tables']);
+eq('every table moved under the current name', array_values(array_diff($moved, $tables("{$p}sp%"))), []);
 eq('the ledger keeps every applied file and its SHA-256', array_map(static fn (array $r): array => [$r['app'], $r['id'], $r['kind'], $r['sql']], array_values(array_filter($after['ledger'], static fn (array $r): bool => $r['kind'] === 'schema'))),
     array_map(static fn (array $r): array => [$r['app'], $r['id'], $r['kind'], $r['sql']], $before['ledger']));
 $audit = array_values(array_filter($after['ledger'], static fn (array $r): bool => $r['kind'] === 'data'));

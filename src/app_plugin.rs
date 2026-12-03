@@ -502,10 +502,10 @@ mod tests {
             r#"import { defineConfig } from 'spacepress'; export default defineConfig({ name: 'demo', license: "MIT\n */ evil" });"#,
         );
         let program = loader::load_from(fs, Path::new("/app/spacepress.config.ts")).expect("load");
-        let err = pipeline::build(Path::new("/app"), &program, || Ok(pipeline::Previous::none()), |_| None)
+        let errs = pipeline::build(Path::new("/app"), &program, || Ok(pipeline::Previous::none()), |_| None)
             .err()
             .expect("multiline license should fail");
-        assert!(err.message.contains("`license`"), "{}", err.message);
+        assert!(errs.iter().any(|d| d.message.contains("`license`")), "{errs:?}");
     }
 
     #[cfg(feature = "host")]

@@ -49,7 +49,9 @@ services:
       - ${SP_WP_CONTENT:-./empty-wp-content}/plugins:/var/www/html/wp-content/plugins
   # WP-CLI, kept running so `harness.sh wp` is an exec, not a container start.
   cli:
-    image: wordpress:cli-php8.5
+    # WP-CLI 3 runs `wp plugin` in WordPress's admin context by default, where Polylang's activation
+    # wizard redirects and ends the process: the harness activates with `--context=cli`.
+    image: wordpress:cli-3.0.1-php8.5@sha256:35dc3e279e840d8302c9c22f02d1c398942eab5949f1c31e7bfb2f19dc7fad5c
     user: "${SP_WP_UID:-1000}:${SP_WP_GID:-1000}"
     depends_on: [wordpress]
     command: ["sleep", "infinity"]

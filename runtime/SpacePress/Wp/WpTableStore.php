@@ -265,9 +265,12 @@ final class WpTableStore implements Store, Links {
 	// ================================================================ revisions (§4.7, custom tables)
 
 	public function hasRevisionsTable(): bool {
-		return $this->db->run(
-			'SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?',
-			array( $this->db->prefix() . 'sp__revisions' ),
+		// On the writer an open transaction uses: a replica may not have the table yet.
+		return $this->db->onTransactionHandle(
+			fn (): array => $this->db->run(
+				'SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?',
+				array( $this->db->prefix() . 'sp__revisions' ),
+			)
 		) !== array();
 	}
 

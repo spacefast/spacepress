@@ -726,8 +726,8 @@ pub struct Schema {
     /// `defineConfig({ publicAuthors: true })`: core's author archives, author routes and user
     /// listings stay public, as WordPress ships them (the users kind's read rule can also allow it).
     pub public_authors: bool,
-    /// `defineConfig({ xmlrpc: false })`: XML-RPC answers nothing but Jetpack's connection. `true`
-    /// (the default) leaves it as WordPress ships it.
+    /// `defineConfig({ xmlrpc: true })`: leave XML-RPC enabled (with SpacePress field stripping).
+    /// `false` (the default) turns XML-RPC off except for Jetpack's connection.
     pub xmlrpc: bool,
     /// `defineConfig({ pings: false })`: pingbacks and trackbacks closed in and out. `true` (the
     /// default) leaves them to WordPress and the site's Discussion settings.
@@ -754,6 +754,9 @@ pub struct Schema {
     /// `defineConfig({ license })`: optional SPDX identifier or license string declared on the
     /// generated `spacepress-app-<name>` plugin (`None` omits any forced license header or LICENSE file).
     pub license: Option<String>,
+    /// `defineConfig({ agentSkills: skills })`: the one kind whose published items the site lists at
+    /// `/.well-known/agent-skills/` (agentskills.io discovery). Its storage name; `None` lists nothing.
+    pub agent_skills: Option<String>,
 }
 
 /// Configuration for a CLI-only opt-in migration provider declared by a plugin package.
@@ -820,7 +823,7 @@ impl Default for Schema {
             frontend: None,
             output: Output::Server,
             public_authors: false,
-            xmlrpc: true,
+            xmlrpc: false,
             pings: true,
             sealed: None,
             runtime_schema: None,
@@ -830,6 +833,7 @@ impl Default for Schema {
             meta: None,
             permalinks: IndexMap::new(),
             license: None,
+            agent_skills: None,
         }
     }
 }

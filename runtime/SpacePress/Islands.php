@@ -116,11 +116,16 @@ final class Islands {
 			$raw_props = (array) $props;
 		}
 
-		$has_children  = array_key_exists( 'children', $raw_props ) && null !== $raw_props['children'] && JsUndefined::Value !== $raw_props['children'];
-		$children_html = $has_children ? Html::child( $raw_props['children'] ) : '';
-		$data_props    = array();
+		$raw_children    = $raw_props['children'] ?? null;
+		$scalar_children = is_string( $raw_children ) || is_int( $raw_children ) || is_float( $raw_children ) || is_bool( $raw_children );
+		$has_children    = array_key_exists( 'children', $raw_props ) && null !== $raw_children && JsUndefined::Value !== $raw_children && ! $scalar_children;
+		$children_html   = $has_children ? Html::child( $raw_children ) : '';
+		$data_props      = array();
 		foreach ( $raw_props as $key => $value ) {
-			if ( 'children' === $key || 'key' === $key || JsUndefined::Value === $value ) {
+			if ( 'key' === $key || JsUndefined::Value === $value ) {
+				continue;
+			}
+			if ( 'children' === $key && ! $scalar_children ) {
 				continue;
 			}
 			$data_props[ (string) $key ] = $value;

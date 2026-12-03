@@ -455,14 +455,26 @@ function reactIslandHydratorSource(island, importSpecifier) {
   const importLine = island.isDefault
     ? `import Component from ${JSON.stringify(importSpecifier)};`
     : `import { ${island.exportName} as Component } from ${JSON.stringify(importSpecifier)};`;
-  return `import { createElement } from "react";
+  return `import { createElement, useLayoutEffect, useRef } from "react";
 import { createRoot, hydrateRoot } from "react-dom/client";
 ${importLine}
 
 const NAMESPACE = ${JSON.stringify(island.namespace)};
 const DEFAULT_LOADING = ${JSON.stringify(island.loading ?? 'eager')};
 
-function ServerSlot({ html }) {
+function ServerSlot({ html, nodes }) {
+  const ref = useRef(null);
+  useLayoutEffect(() => {
+    if (nodes && ref.current) {
+      ref.current.replaceChildren(...nodes);
+    }
+  }, [nodes]);
+  if (nodes) {
+    return createElement("sp-slot", {
+      style: { display: "contents" },
+      ref,
+    });
+  }
   return createElement("sp-slot", {
     style: { display: "contents" },
     dangerouslySetInnerHTML: { __html: html },
@@ -470,17 +482,29 @@ function ServerSlot({ html }) {
   });
 }
 
+function findOwnSlot(el) {
+  for (const candidate of el.querySelectorAll("sp-slot")) {
+    if (candidate.closest("[data-sp-react-island]") === el) return candidate;
+  }
+  return null;
+}
+
 function mountNode(el) {
   if (!el || el.dataset.spHydrated === "1") return;
   el.dataset.spHydrated = "1";
   const props = el.dataset.spProps ? JSON.parse(el.dataset.spProps) : {};
+  const isSsr = el.dataset.spSsr === "1";
   if (el.dataset.spHasChildren === "1") {
-    const slot = el.querySelector("sp-slot");
-    const html = slot ? slot.innerHTML : "";
-    props.children = createElement(ServerSlot, { html });
+    const slot = findOwnSlot(el);
+    if (isSsr) {
+      props.children = createElement(ServerSlot, { html: slot ? slot.innerHTML : "" });
+    } else {
+      const nodes = slot ? Array.from(slot.childNodes) : [];
+      props.children = createElement(ServerSlot, { nodes });
+    }
   }
   const tree = createElement(Component, props);
-  if (el.dataset.spSsr === "1") {
+  if (isSsr) {
     hydrateRoot(el, tree);
   } else {
     createRoot(el).render(tree);
@@ -505,6 +529,13 @@ function scheduleNode(el) {
     } else {
       setTimeout(() => mountNode(el), 1);
     }
+  } else if (policy === "interaction") {
+    const events = ["pointerenter", "focusin", "click", "touchstart"];
+    const wake = () => {
+      for (const name of events) el.removeEventListener(name, wake, true);
+      mountNode(el);
+    };
+    for (const name of events) el.addEventListener(name, wake, { capture: true, once: true, passive: true });
   } else if (policy.startsWith("media:") && typeof window !== "undefined" && typeof window.matchMedia === "function") {
     const mql = window.matchMedia(policy.slice("media:".length));
     if (mql.matches) {

@@ -3,7 +3,12 @@
 // in React 19 `"use client"` islands and Gutenberg `edit()` they resolve to the React adapter.
 import type { JSX } from "./jsx-runtime.d.ts";
 
-export type ReactNode = JSX.Children;
+export type ReactNode =
+  | JSX.Children
+  | { readonly type: unknown; readonly props: unknown }
+  | Iterable<unknown>
+  | null
+  | undefined;
 
 export interface TabItem {
   id: string;
@@ -57,8 +62,8 @@ export interface ThemeToggleProps {
   className?: string;
 }
 
-export declare function Tabs(props: TabsProps): JSX.Element;
-export declare function Disclosure(props: DisclosureProps): JSX.Element;
-export declare function Modal(props: ModalProps): JSX.Element;
-export declare function CopyButton(props: CopyButtonProps): JSX.Element;
-export declare function ThemeToggle(props: ThemeToggleProps): JSX.Element;
+export declare function Tabs(props: TabsProps): any;
+export declare function Disclosure(props: DisclosureProps): any;
+export declare function Modal(props: ModalProps): any;
+export declare function CopyButton(props: CopyButtonProps): any;
+export declare function ThemeToggle(props: ThemeToggleProps): any;

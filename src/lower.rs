@@ -140,6 +140,7 @@ impl Lowerer {
     pub fn react_island_diagnostics(&self, p: &a::Program<'_>) -> (Vec<Stmt>, Vec<Diag>) {
         let mut out = Vec::new();
         let mut diagnostics = Vec::new();
+        let mut emitted_locals = std::collections::HashSet::new();
         for statement in &p.body {
             let mut decl = Vec::new();
             let res = match statement {
@@ -171,13 +172,21 @@ impl Lowerer {
                             if matches!(name, "blocks" | "islandLoading" | "islandSsr" | "islandRuntime") {
                                 if let Some(init) = &d.init {
                                     match self.expr(init) {
-                                        Ok(expr) => decl.push(Stmt::Exported(Box::new(Stmt::Decl {
-                                            kind: DeclKind::Const,
-                                            pat: Pat::Id(name.to_string(), self.sp(id.span)),
-                                            ann: None,
-                                            init: Some(expr),
-                                            span: self.sp(d.span),
-                                        }))),
+                                        Ok(expr) => {
+                                            if let Err(e) =
+                                                self.emit_local_metadata_deps(p, &expr, &mut emitted_locals, &mut decl)
+                                            {
+                                                err = Err(e);
+                                                break;
+                                            }
+                                            decl.push(Stmt::Exported(Box::new(Stmt::Decl {
+                                                kind: DeclKind::Const,
+                                                pat: Pat::Id(name.to_string(), self.sp(id.span)),
+                                                ann: None,
+                                                init: Some(expr),
+                                                span: self.sp(d.span),
+                                            })));
+                                        }
                                         Err(e) => {
                                             err = Err(e);
                                             break;
@@ -186,7 +195,8 @@ impl Lowerer {
                                 }
                             } else if name.starts_with(|c: char| c.is_ascii_uppercase())
                                 && let Some(init) = &d.init
-                                && let Some(func) = self.react_island_expr_stub(name, init)
+                                && let Some(func) =
+                                    self.react_island_expr_stub(p, name, init, &mut std::collections::HashSet::new())
                             {
                                 decl.push(Stmt::Exported(Box::new(Stmt::Func(func))));
                             }
@@ -213,7 +223,8 @@ impl Lowerer {
                             if let Ok(local) = self.export_name(&spec.local)
                                 && let Ok(exported) = self.export_name(&spec.exported)
                                 && exported.starts_with(|c: char| c.is_ascii_uppercase())
-                                && let Some(mut func) = self.find_local_react_island_stub(p, &local)
+                                && let Some(mut func) =
+                                    self.find_local_react_island_stub(p, &local, &mut std::collections::HashSet::new())
                             {
                                 if let Some(f) = Rc::get_mut(&mut func) {
                                     f.name = Some(exported);
@@ -250,13 +261,19 @@ impl Lowerer {
                         if let Some(expr) = other.as_expression() {
                             if let a::Expression::Identifier(id) = expr {
                                 // `function Foo(props: ...) {} export default Foo;`
-                                if let Some(func) = self.find_local_react_island_stub(p, id.name.as_str()) {
+                                if let Some(func) = self.find_local_react_island_stub(
+                                    p,
+                                    id.name.as_str(),
+                                    &mut std::collections::HashSet::new(),
+                                ) {
                                     decl.push(Stmt::ExportDefault(Expr {
                                         kind: ExprKind::Func(func),
                                         span: self.sp(e.span),
                                     }));
                                 }
-                            } else if let Some(func) = self.react_island_expr_stub("Component", expr) {
+                            } else if let Some(func) =
+                                self.react_island_expr_stub(p, "Component", expr, &mut std::collections::HashSet::new())
+                            {
                                 decl.push(Stmt::ExportDefault(Expr {
                                     kind: ExprKind::Func(func),
                                     span: self.sp(e.span),
@@ -274,6 +291,48 @@ impl Lowerer {
             }
         }
         (out, diagnostics)
+    }
+
+    fn emit_local_metadata_deps(
+        &self,
+        p: &a::Program<'_>,
+        expr: &Expr,
+        emitted: &mut std::collections::HashSet<String>,
+        out: &mut Vec<Stmt>,
+    ) -> Result<()> {
+        let mut refs = Vec::new();
+        crate::client_component::visit(expr, &mut |e| {
+            if let ExprKind::Ident(name) = &e.kind {
+                refs.push(name.clone());
+            }
+        });
+        for name in refs {
+            if !emitted.insert(name.clone()) {
+                continue;
+            }
+            for stmt in &p.body {
+                let a::Statement::VariableDeclaration(v) = stmt else {
+                    continue;
+                };
+                for d in &v.declarations {
+                    if let a::BindingPattern::BindingIdentifier(id) = &d.id
+                        && id.name.as_str() == name
+                        && let Some(init) = &d.init
+                    {
+                        let dep_expr = self.expr(init)?;
+                        self.emit_local_metadata_deps(p, &dep_expr, emitted, out)?;
+                        out.push(Stmt::Decl {
+                            kind: DeclKind::Const,
+                            pat: Pat::Id(name.clone(), self.sp(id.span)),
+                            ann: None,
+                            init: Some(dep_expr),
+                            span: self.sp(d.span),
+                        });
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     fn react_island_func_stub(
@@ -321,7 +380,13 @@ impl Lowerer {
         }))
     }
 
-    fn react_island_expr_stub(&self, name: &str, expr: &a::Expression<'_>) -> Option<Rc<Func>> {
+    fn react_island_expr_stub(
+        &self,
+        p: &a::Program<'_>,
+        name: &str,
+        expr: &a::Expression<'_>,
+        visited: &mut std::collections::HashSet<String>,
+    ) -> Option<Rc<Func>> {
         match expr {
             a::Expression::ArrowFunctionExpression(f) => self
                 .react_island_func_stub(Some(name.to_string()), &f.params, f.span)
@@ -329,17 +394,26 @@ impl Lowerer {
             a::Expression::FunctionExpression(f) => self
                 .react_island_func_stub(Some(name.to_string()), &f.params, f.span)
                 .ok(),
+            a::Expression::Identifier(id) => {
+                let mut func = self.find_local_react_island_stub(p, id.name.as_str(), visited)?;
+                if let Some(f) = Rc::get_mut(&mut func) {
+                    f.name = Some(name.to_string());
+                }
+                Some(func)
+            }
             a::Expression::CallExpression(call) => {
-                // `memo((props) => ...)` / `forwardRef((props, ref) => ...)`
+                // `memo((props) => ...)` / `memo(CounterImpl)` / `forwardRef((props, ref) => ...)`
                 if let Some(first) = call.arguments.first().and_then(|a| a.as_expression()) {
-                    self.react_island_expr_stub(name, first)
+                    self.react_island_expr_stub(p, name, first, visited)
                 } else {
                     None
                 }
             }
-            a::Expression::ParenthesizedExpression(p) => self.react_island_expr_stub(name, &p.expression),
-            a::Expression::TSAsExpression(e) => self.react_island_expr_stub(name, &e.expression),
-            a::Expression::TSSatisfiesExpression(e) => self.react_island_expr_stub(name, &e.expression),
+            a::Expression::ParenthesizedExpression(par) => {
+                self.react_island_expr_stub(p, name, &par.expression, visited)
+            }
+            a::Expression::TSAsExpression(e) => self.react_island_expr_stub(p, name, &e.expression, visited),
+            a::Expression::TSSatisfiesExpression(e) => self.react_island_expr_stub(p, name, &e.expression, visited),
             _ => None,
         }
     }
@@ -385,7 +459,15 @@ impl Lowerer {
         })
     }
 
-    fn find_local_react_island_stub(&self, p: &a::Program<'_>, target: &str) -> Option<Rc<Func>> {
+    fn find_local_react_island_stub(
+        &self,
+        p: &a::Program<'_>,
+        target: &str,
+        visited: &mut std::collections::HashSet<String>,
+    ) -> Option<Rc<Func>> {
+        if !visited.insert(target.to_string()) {
+            return None;
+        }
         for stmt in &p.body {
             match stmt {
                 a::Statement::FunctionDeclaration(f) if f.id.as_ref().is_some_and(|id| id.name.as_str() == target) => {
@@ -402,7 +484,7 @@ impl Lowerer {
                             && id.name.as_str() == target
                             && let Some(init) = &d.init
                         {
-                            return self.react_island_expr_stub(target, init);
+                            return self.react_island_expr_stub(p, target, init, visited);
                         }
                     }
                 }

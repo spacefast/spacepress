@@ -85,6 +85,7 @@ $modal = Html::child(
 	)
 );
 check( 'Modal binds Escape listener on document', str_contains( $modal, 'data-wp-on-document--keydown="actions.onModalKeyDown"' ) );
+check( 'Modal binds initModal and focusable dialog container', str_contains( $modal, 'data-wp-init="callbacks.initModal"' ) && str_contains( $modal, 'class="sp-modal-dialog" tabindex="-1"' ) );
 check( 'Modal emits dialog role and aria-modal', str_contains( $modal, 'role="dialog" aria-modal="true"' ) );
 check( 'Modal renders title and body SSR', str_contains( $modal, '<h2 id="confirm-modal-title" class="sp-modal-title">Confirm delete</h2>' ) && str_contains( $modal, '<p>Cannot undo.</p>' ) );
 
@@ -196,9 +197,24 @@ $closed_ssr = Html::child(
 check( 'SSR without slot placeholder omits data-sp-ssr', ! str_contains( $closed_ssr, 'data-sp-ssr=' ) );
 check( 'SSR without slot placeholder preserves server children', str_contains( $closed_ssr, '<sp-slot style="display:contents"><p>Must survive</p></sp-slot>' ) );
 
-// Gutenberg block render preserves Gutenberg save() SSR HTML directly with zero Node.
+// Scalar string children stay in JSON `data-sp-props` instead of being wrapped in `<sp-slot>`.
+$scalar_children = Html::child(
+	Islands::react(
+		'demo/Label',
+		new JsObject(
+			array(
+				'children' => 'hello',
+			)
+		)
+	)
+);
+check( 'Scalar children omit data-sp-has-children and sp-slot', ! str_contains( $scalar_children, 'data-sp-has-children' ) && ! str_contains( $scalar_children, '<sp-slot' ) );
+check( 'Scalar children preserved in data-sp-props', str_contains( $scalar_children, 'data-sp-props="{&quot;children&quot;:&quot;hello&quot;}"' ) );
+
+// Gutenberg block render preserves Gutenberg save() SSR HTML directly with zero Node,
+// and does NOT mistake a child React island inside `$content` for the parent's own saved wrapper.
 Islands::reset();
-$saved_block = '<div class="wp-block-demo-card" data-sp-react-island="demo/PricingCard" data-sp-props="{&quot;plan&quot;:&quot;Pro&quot;}" data-sp-ssr="1"><section class="pricing">Pro</section></div>';
+$saved_block  = '<div class="wp-block-demo-card" data-sp-react-island="demo/PricingCard" data-sp-props="{&quot;plan&quot;:&quot;Pro&quot;}" data-sp-ssr="1"><section class="pricing">Pro</section></div>';
 $render_block = ( new ReflectionMethod( Blocks::class, 'render' ) )->invoke(
 	null,
 	array(
@@ -214,5 +230,10 @@ $render_block = ( new ReflectionMethod( Blocks::class, 'render' ) )->invoke(
 );
 eq( 'Gutenberg React block preserves saved SSR HTML verbatim', $render_block, $saved_block );
 check( 'Gutenberg React block marks island for frontend hydrateRoot', in_array( 'demo/PricingCard', Islands::usedReactIslands(), true ) );
+
+$child_island_content = '<div data-sp-react-island="demo/ChildBadge" data-sp-props="{}"></div>';
+$is_saved             = ( new ReflectionMethod( Blocks::class, 'is_saved_react_island' ) );
+check( 'is_saved_react_island matches exact parent namespace', $is_saved->invoke( null, $saved_block, 'demo/PricingCard' ) );
+check( 'is_saved_react_island rejects child island content for parent block', ! $is_saved->invoke( null, $child_island_content, 'demo/ParentWrapper' ) );
 
 finish( 'three-tier frontend' );

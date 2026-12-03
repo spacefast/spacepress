@@ -328,6 +328,7 @@ final class Ui {
 				'class'                        => self::join_classes( 'sp-modal', self::opt_str( $props['className'] ?? null ) ),
 				'data-wp-interactive'          => self::NAMESPACE,
 				'data-wp-context'              => self::context_json( array( 'open' => $open ) ),
+				'data-wp-init'                 => 'callbacks.initModal',
 				'data-wp-on-document--keydown' => 'actions.onModalKeyDown',
 			),
 			Html::element(
@@ -347,7 +348,10 @@ final class Ui {
 				$backdrop_attrs,
 				Html::element(
 					'div',
-					array( 'class' => 'sp-modal-dialog' ),
+					array(
+						'class'    => 'sp-modal-dialog',
+						'tabindex' => '-1',
+					),
 					Html::element( 'div', array( 'class' => 'sp-modal-header' ), ...$header_children ),
 					Html::element( 'div', array( 'class' => 'sp-modal-body' ), $props['children'] ?? null )
 				)

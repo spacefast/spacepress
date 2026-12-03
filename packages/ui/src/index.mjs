@@ -106,12 +106,23 @@ export function Disclosure({ summary, defaultOpen = false, id, className, childr
   );
 }
 
+const FOCUSABLE_SELECTOR =
+  'a[href], area[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+function getFocusable(container) {
+  if (!container) return [];
+  return Array.from(container.querySelectorAll(FOCUSABLE_SELECTOR)).filter(
+    (el) => !el.hasAttribute("hidden") && el.getAttribute("aria-hidden") !== "true",
+  );
+}
+
 export function Modal({ trigger, title, defaultOpen = false, closeLabel = "Close", id, className, children }) {
   const generatedId = useId();
   const baseId = id || `sp-modal-${generatedId}`;
   const titleId = `${baseId}-title`;
   const [open, setOpen] = useState(Boolean(defaultOpen));
   const triggerRef = useRef(null);
+  const dialogRef = useRef(null);
 
   const close = () => {
     setOpen(false);
@@ -120,8 +131,37 @@ export function Modal({ trigger, title, defaultOpen = false, closeLabel = "Close
 
   useEffect(() => {
     if (!open || typeof document === "undefined") return;
+    const dialog = dialogRef.current;
+    if (dialog) {
+      const focusable = getFocusable(dialog);
+      (focusable[0] ?? dialog).focus();
+    }
     const onKeyDown = (event) => {
-      if (event.key === "Escape") close();
+      if (event.key === "Escape") {
+        event.preventDefault();
+        close();
+        return;
+      }
+      if (event.key === "Tab" && dialog) {
+        const focusable = getFocusable(dialog);
+        if (!focusable.length) {
+          event.preventDefault();
+          dialog.focus();
+          return;
+        }
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        const active = document.activeElement;
+        if (event.shiftKey) {
+          if (active === first || !dialog.contains(active)) {
+            event.preventDefault();
+            last.focus();
+          }
+        } else if (active === last || !dialog.contains(active)) {
+          event.preventDefault();
+          first.focus();
+        }
+      }
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
@@ -157,7 +197,7 @@ export function Modal({ trigger, title, defaultOpen = false, closeLabel = "Close
       },
       h(
         "div",
-        { className: "sp-modal-dialog" },
+        { ref: dialogRef, className: "sp-modal-dialog", tabIndex: -1 },
         h(
           "div",
           { className: "sp-modal-header" },

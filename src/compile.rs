@@ -93,6 +93,64 @@ fn err<T>(span: Span, msg: impl Into<String>) -> Result<T> {
     Err(Diag::new(span, msg))
 }
 
+/// Rejects non-children, non-key prop types on a Tier 3 React island that cannot round-trip
+/// through `Js::jsonStringify` / `JSON.parse` (e.g. `Date`, functions, `Html`, `Map`, `Set`,
+/// `BigInt`, `RegExp`, `URL`, `Promise`, server handles).
+fn validate_react_island_props(props_ty: &Ty, span: Span) -> Result<()> {
+    fn check_value(ty: &Ty, path: &str, span: Span) -> Result<()> {
+        match ty {
+            Ty::Str
+            | Ty::StrLit(_)
+            | Ty::FreshStrLit(_)
+            | Ty::Num
+            | Ty::NumLit(_)
+            | Ty::FreshNumLit(_)
+            | Ty::Bool
+            | Ty::BoolLit(_)
+            | Ty::FreshBoolLit(_)
+            | Ty::Null
+            | Ty::Undefined
+            | Ty::Void
+            | Ty::Never
+            | Ty::Unknown
+            | Ty::Dynamic => Ok(()),
+            Ty::Array(elem) | Ty::NonEmptyArray(elem) | Ty::Map(elem) => check_value(elem, path, span),
+            Ty::Tuple(elems) | Ty::ArrayLiteral(elems) | Ty::Union(elems) => {
+                for elem in elems {
+                    check_value(elem, path, span)?;
+                }
+                Ok(())
+            }
+            Ty::Obj(fields) => {
+                for (name, (field_ty, _)) in fields {
+                    let sub = if path.is_empty() {
+                        name.clone()
+                    } else {
+                        format!("{path}.{name}")
+                    };
+                    check_value(field_ty, &sub, span)?;
+                }
+                Ok(())
+            }
+            other => err_help(
+                span,
+                format!("React island prop `{path}` has non-JSON type `{}`", other.describe()),
+                "React island props cross the server-to-browser boundary as JSON (strings, numbers, booleans, null, arrays, and plain objects); pass a string/number representation instead (e.g. an ISO date string instead of `Date`), or use `children` for server-rendered JSX",
+            ),
+        }
+    }
+
+    if let Ty::Obj(fields) = props_ty {
+        for (name, (field_ty, _)) in fields {
+            if name == "children" || name == "key" {
+                continue;
+            }
+            check_value(field_ty, name, span)?;
+        }
+    }
+    Ok(())
+}
+
 fn err_help<T>(span: Span, msg: impl Into<String>, help: impl Into<String>) -> Result<T> {
     Err(Diag::new(span, msg).help(help))
 }
@@ -1200,7 +1258,16 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     );
                 }
                 let mut loading: Option<String> = None;
+                let mut local_inits: HashMap<&str, &Expr> = HashMap::new();
                 for stmt in &module.body {
+                    if let Stmt::Decl {
+                        pat: Pat::Id(var_name, _),
+                        init: Some(init),
+                        ..
+                    } = stmt
+                    {
+                        local_inits.insert(var_name.as_str(), init);
+                    }
                     if let Stmt::Exported(inner) = stmt
                         && let Stmt::Decl {
                             pat: Pat::Id(var_name, _),
@@ -1209,7 +1276,19 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         } = inner.as_ref()
                         && var_name == "islandLoading"
                     {
-                        loading = crate::client_component::parse_island_loading(init)?;
+                        let mut resolved = init;
+                        let mut seen = std::collections::HashSet::new();
+                        while let ExprKind::Ident(n) = &resolved.kind {
+                            if !seen.insert(n.as_str()) {
+                                break;
+                            }
+                            if let Some(next) = local_inits.get(n.as_str()) {
+                                resolved = next;
+                            } else {
+                                break;
+                            }
+                        }
+                        loading = crate::client_component::parse_island_loading(resolved)?;
                     }
                 }
                 let key = closure_key(&root.closure);
@@ -1218,6 +1297,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     Some(ann) => self.resolve_runtime_ann(ann, f.module)?,
                     None => Ty::Obj(IndexMap::new()),
                 };
+                validate_react_island_props(&props_ty, f.span)?;
                 let callable_params = if f.params.is_empty() {
                     Vec::new()
                 } else {

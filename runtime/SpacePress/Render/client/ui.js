@@ -3,6 +3,22 @@
 import { store, getContext, getElement, withSyncEvent } from "@wordpress/interactivity";
 
 const copyTimers = new WeakMap();
+const FOCUSABLE_SELECTOR =
+  'a[href], area[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+const getFocusable = (container) => {
+  if (!container) return [];
+  return [...container.querySelectorAll(FOCUSABLE_SELECTOR)].filter(
+    (el) => !el.hasAttribute("hidden") && el.getAttribute("aria-hidden") !== "true",
+  );
+};
+
+const focusModal = (root) => {
+  const dialog = root?.querySelector(".sp-modal-dialog");
+  if (!dialog) return;
+  const focusable = getFocusable(dialog);
+  (focusable[0] ?? dialog).focus();
+};
 
 const applyTheme = (theme) => {
   const root = document.documentElement;
@@ -85,6 +101,8 @@ const { actions } = store("spacepress/ui", {
     openModal() {
       const ctx = getContext();
       ctx.open = true;
+      const root = getElement().ref?.closest(".sp-modal");
+      queueMicrotask(() => focusModal(root));
     },
     closeModal() {
       const ctx = getContext();
@@ -97,12 +115,38 @@ const { actions } = store("spacepress/ui", {
         actions.closeModal();
       }
     },
-    onModalKeyDown(event) {
+    onModalKeyDown: withSyncEvent((event) => {
       const ctx = getContext();
-      if (event.key === "Escape" && ctx.open) {
+      if (!ctx.open) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
         actions.closeModal();
+        return;
       }
-    },
+      if (event.key === "Tab") {
+        const root = getElement().ref?.closest(".sp-modal");
+        const dialog = root?.querySelector(".sp-modal-dialog");
+        if (!dialog) return;
+        const focusable = getFocusable(dialog);
+        if (!focusable.length) {
+          event.preventDefault();
+          dialog.focus();
+          return;
+        }
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        const active = document.activeElement;
+        if (event.shiftKey) {
+          if (active === first || !dialog.contains(active)) {
+            event.preventDefault();
+            last.focus();
+          }
+        } else if (active === last || !dialog.contains(active)) {
+          event.preventDefault();
+          first.focus();
+        }
+      }
+    }),
     *copy() {
       const ctx = getContext();
       const el = getElement().ref;
@@ -145,6 +189,12 @@ const { actions } = store("spacepress/ui", {
     },
   },
   callbacks: {
+    initModal() {
+      const ctx = getContext();
+      if (!ctx.open) return;
+      const root = getElement().ref?.closest(".sp-modal");
+      queueMicrotask(() => focusModal(root));
+    },
     initTheme() {
       const ctx = getContext();
       let saved = null;

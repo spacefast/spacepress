@@ -153,6 +153,7 @@ pub struct Analysis {
 enum IslandLoading {
     Visible,
     Idle,
+    Interaction,
     Media(String),
 }
 
@@ -164,6 +165,7 @@ impl IslandLoading {
                 "eager" => return Ok(None),
                 "visible" => return Ok(Some(Self::Visible)),
                 "idle" => return Ok(Some(Self::Idle)),
+                "interaction" => return Ok(Some(Self::Interaction)),
                 _ => {}
             },
             ExprKind::Object(props) => {
@@ -180,7 +182,7 @@ impl IslandLoading {
         Err(refuse(
             expr.span,
             "invalid islandLoading policy",
-            "export a literal \"visible\", \"idle\", \"eager\", or { media: \"(min-width: 60rem)\" }",
+            "export a literal \"visible\", \"idle\", \"interaction\", \"eager\", or { media: \"(min-width: 60rem)\" }",
         ))
     }
 
@@ -188,6 +190,7 @@ impl IslandLoading {
         match self {
             Self::Visible => "visible".to_string(),
             Self::Idle => "idle".to_string(),
+            Self::Interaction => "interaction".to_string(),
             Self::Media(q) => format!("media:{q}"),
         }
     }
@@ -1253,7 +1256,7 @@ impl Analysis {
         }
         if self.has_dep_effects() {
             out.push_str(
-                "const __spEffects = new WeakMap();\nconst __spDepEffect = (key, deps, run) => {\n  const el = getElement().ref;\n  if (!el) return;\n  let map = __spEffects.get(el);\n  if (!map) { map = new Map(); __spEffects.set(el, map); }\n  const prev = map.get(key);\n  if (prev && prev.deps.length === deps.length && deps.every((v, i) => Object.is(v, prev.deps[i]))) return;\n  if (typeof prev?.cleanup === \"function\") { const fn = prev.cleanup; prev.cleanup = undefined; fn(); }\n  const cleanup = run();\n  map.set(key, { deps, cleanup });\n};\n",
+                "const __spEffects = new WeakMap();\nconst __spDepBegin = (key, deps) => {\n  const el = getElement().ref;\n  if (!el) return null;\n  let map = __spEffects.get(el);\n  if (!map) { map = new Map(); __spEffects.set(el, map); }\n  const prev = map.get(key);\n  if (prev && prev.deps.length === deps.length && deps.every((v, i) => Object.is(v, prev.deps[i]))) return null;\n  if (typeof prev?.cleanup === \"function\") { const fn = prev.cleanup; prev.cleanup = undefined; fn(); }\n  const entry = { deps, cleanup: undefined };\n  map.set(key, entry);\n  return entry;\n};\nconst __spDepEffect = (key, deps, run) => {\n  const entry = __spDepBegin(key, deps);\n  if (!entry) return;\n  entry.cleanup = run();\n};\n",
             );
         }
         if uses_client {
@@ -1311,27 +1314,39 @@ impl Analysis {
 
     /// A dependency-tracked `useEffect(fn, [dep1, ...])` callback: reads all dependencies synchronously
     /// inside `data-wp-watch` so Preact Signals subscribes to them, then runs the effect only when
-    /// `Object.is` detects a change in any dependency.
+    /// `Object.is` detects a change in any dependency. Async effects compile to generator callbacks
+    /// (`yield`) so `@wordpress/interactivity` restores component scope across every suspension.
     fn dep_effect_function(&self, name: &str, f: &Func, deps: &[Expr], pad: &str) -> Result<String> {
         let mut scope = Scope::default();
         let params = self.params(f, &mut scope)?.join(", ");
-        scope.awaits = if f.is_async { Awaits::Await } else { Awaits::Refuse };
+        scope.awaits = if f.is_async { Awaits::Yield } else { Awaits::Refuse };
         let inner = format!("{pad}  ");
-        let body_indent = format!("{inner}  ");
         let dep_list = deps
             .iter()
             .map(|d| self.js(d, &Scope::default()))
             .collect::<Result<Vec<_>>>()?
             .join(", ");
+        if f.is_async {
+            let body = match &f.body {
+                FnBody::Expr(e) => format!("{inner}{};\n", self.js(e, &scope)?),
+                FnBody::Block(stmts) => self.stmts(stmts, &mut scope, &inner)?,
+            };
+            let source = format!("{dep_list}\n{params}\n{body}");
+            let prologue = prologue(&source, &inner);
+            return Ok(format!(
+                "{pad}*{name}({params}) {{\n{prologue}{inner}const __spNext = [{dep_list}];\n{inner}if (!__spDepBegin({}, __spNext)) return;\n{body}{pad}}},\n",
+                js_str(name),
+            ));
+        }
+        let body_indent = format!("{inner}  ");
         let body = match &f.body {
             FnBody::Expr(e) => format!("{body_indent}return {};\n", self.js(e, &scope)?),
             FnBody::Block(stmts) => self.stmts(stmts, &mut scope, &body_indent)?,
         };
         let source = format!("{dep_list}\n{params}\n{body}");
         let prologue = prologue(&source, &inner);
-        let async_kw = if f.is_async { "async " } else { "" };
         Ok(format!(
-            "{pad}{name}() {{\n{prologue}{inner}const __spNext = [{dep_list}];\n{inner}__spDepEffect({}, __spNext, {async_kw}({params}) => {{\n{body}{inner}}});\n{pad}}},\n",
+            "{pad}{name}() {{\n{prologue}{inner}const __spNext = [{dep_list}];\n{inner}__spDepEffect({}, __spNext, ({params}) => {{\n{body}{inner}}});\n{pad}}},\n",
             js_str(name),
         ))
     }

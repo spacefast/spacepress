@@ -252,14 +252,22 @@ final class Blocks {
 		return $out;
 	}
 
+	/** Whether `$content` starts with Gutenberg's saved top-level wrapper for this exact React island. */
+	private static function is_saved_react_island( string $content, string $island_namespace ): bool {
+		return 1 === preg_match(
+			'/\A\s*<div\b[^>]*\bdata-sp-react-island="' . preg_quote( \SpacePress\Html::escape( $island_namespace ), '/' ) . '"/',
+			$content
+		);
+	}
+
 	/** The component, called with the block's attributes as props and its rendered inner blocks as `children`. */
 	private static function render( array $spec, array $attrs, string $content ): string {
 		// Tier 3 React 19 island block: when Gutenberg's `save()` already serialized static SSR HTML
-		// into `post_content` (`data-sp-react-island="..."`), serve that HTML directly with zero
-		// Node in production and enqueue the frontend hydration bundle (`hydrateRoot`).
+		// into `post_content` (`data-sp-react-island="<namespace>"`), serve that HTML directly with
+		// zero Node in production and enqueue the frontend hydration bundle (`hydrateRoot`).
 		if ( is_string( $spec['reactIsland'] ?? null ) ) {
 			\SpacePress\Islands::useReactIsland( $spec['reactIsland'] );
-			if ( ! self::previewing() && str_contains( $content, 'data-sp-react-island=' ) ) {
+			if ( ! self::previewing() && self::is_saved_react_island( $content, $spec['reactIsland'] ) ) {
 				return $content;
 			}
 		}

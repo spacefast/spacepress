@@ -604,3 +604,215 @@ export function BadIsland() { return <div />; }
         "expected invalid islandLoading diagnostic, got:\n{err}"
     );
 }
+
+#[test]
+fn async_dep_effect_compiles_as_generator_preserving_scope() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(
+        root,
+        "spacepress.config.ts",
+        "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"async-effect\" });\n",
+    );
+    write(
+        root,
+        "sp/components/Poller.tsx",
+        r#""use client";
+import { useState, useEffect } from "react";
+
+export function Poller() {
+  const [count, setCount] = useState(0);
+  const label = `count-${count}`;
+
+  useEffect(async () => {
+    await fetch("/status");
+    console.log(label);
+  }, [count]);
+
+  return <button type="button" onClick={() => setCount(count + 1)}>{label}</button>;
+}
+"#,
+    );
+    let built = compile_ok(root);
+    let island = built.schema.islands.get("async-effect/Poller").expect("Poller island");
+    assert!(
+        island.source.contains("*effect1()")
+            && island.source.contains("__spDepBegin(\"effect1\", __spNext)")
+            && island.source.contains("yield fetch("),
+        "async dep effect must compile as generator with yield:\n{}",
+        island.source
+    );
+}
+
+#[test]
+fn tier3_validates_json_props_preserves_scalar_children_and_resolves_local_metadata_and_memo_refs() {
+    // 1. Rejects non-JSON prop types such as Date or functions (outside children/key).
+    let bad = tempfile::tempdir().unwrap();
+    write(
+        bad.path(),
+        "spacepress.config.ts",
+        "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"bad-props\" });\n",
+    );
+    write(
+        bad.path(),
+        "sp/components/BadDate.tsx",
+        r#""use client";
+export const islandRuntime = "react";
+export function BadDate({ when }: { when: Date }) {
+  return <time>{when.toISOString()}</time>;
+}
+"#,
+    );
+    let err = compile_err(bad.path());
+    assert!(
+        err.contains("React island prop `when` has non-JSON type"),
+        "expected non-JSON prop rejection, got:\n{err}"
+    );
+
+    // 2. Unnamed project uses directory-derived app name; supports local metadata constants,
+    // `memo(LocalImpl)`, `islandLoading = "interaction"`, and scalar string children.
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("My Shop");
+    write(
+        &project,
+        "spacepress.config.ts",
+        "import { defineConfig } from \"spacepress\";\nexport default defineConfig({});\n",
+    );
+    write(
+        &project,
+        "sp/components/MemoCard.tsx",
+        r#""use client";
+import { memo } from "react";
+
+const blockNames = ["MemoCard"];
+const loadPolicy = "interaction";
+export const blocks = blockNames;
+export const islandLoading = loadPolicy;
+
+function MemoCardImpl({ label, children }: { label: string; children?: string }) {
+  return <div>{label}: {children?.toUpperCase()}</div>;
+}
+
+export const MemoCard = memo(MemoCardImpl);
+"#,
+    );
+    write(
+        &project,
+        "sp/app/page.tsx",
+        r#"import { MemoCard } from "../components/MemoCard";
+
+export default function Home() {
+  return <MemoCard label="Tag">hello</MemoCard>;
+}
+"#,
+    );
+
+    let discovered = loader::react_island_inputs(&project).unwrap();
+    assert_eq!(discovered.len(), 1);
+    let info = &discovered[0];
+    assert_eq!(info.namespace, "my-shop/MemoCard");
+    assert_eq!(info.loading.as_deref(), Some("interaction"));
+    assert!(info.is_block);
+    assert_eq!(info.block_name.as_deref(), Some("my-shop/memo-card"));
+    assert_eq!(info.ssr_cases.len(), 1);
+    assert!(
+        !info.ssr_cases[0].has_children,
+        "scalar string children must stay JSON prop"
+    );
+    assert_eq!(info.ssr_cases[0].props["children"], "hello");
+
+    let built = compile_ok(&project);
+    assert_eq!(built.schema.name, "my-shop");
+    assert!(built.schema.react_islands.contains_key("my-shop/MemoCard"));
+    assert_eq!(built.schema.blocks.len(), 1);
+    assert_eq!(built.schema.blocks[0].name, "my-shop/memo-card");
+    assert!(built.schema.blocks[0].attributes.contains_key("label"));
+}
+
+#[test]
+fn plugin_browser_digest_tracks_npm_dependencies_of_react_islands() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(
+        root,
+        "spacepress.config.ts",
+        r#"import { defineConfig } from "spacepress";
+import { widgetPlugin } from "widget-plugin";
+
+export default defineConfig({
+  name: "digest-check",
+  use: [widgetPlugin()],
+});
+"#,
+    );
+    write(
+        root,
+        "sp/app/page.tsx",
+        r#"import { Widget } from "widget-plugin/widget";
+
+export default function Home() {
+  return <Widget text="hi" />;
+}
+"#,
+    );
+    write(
+        root,
+        "node_modules/widget-plugin/package.json",
+        r#"{"name":"widget-plugin","version":"1.0.0","type":"module","exports":{".":"./index.ts","./widget":"./Widget.tsx"}}"#,
+    );
+    write(
+        root,
+        "node_modules/widget-plugin/index.ts",
+        r#"import { definePlugin } from "spacepress";
+export function widgetPlugin() {
+  return definePlugin({ name: "widget" });
+}
+"#,
+    );
+    write(
+        root,
+        "node_modules/widget-plugin/Widget.tsx",
+        r#""use client";
+import { fmt } from "widget-dep";
+export function Widget({ text }: { text: string }) {
+  return <span>{fmt(text)}</span>;
+}
+"#,
+    );
+    write(
+        root,
+        "node_modules/widget-dep/package.json",
+        r#"{"name":"widget-dep","version":"1.0.0","type":"module","main":"index.js"}"#,
+    );
+    write(
+        root,
+        "node_modules/widget-dep/index.js",
+        "export const fmt = (s) => s.toUpperCase();\n",
+    );
+
+    let digest = || -> String {
+        let entry = root.join("spacepress.config.ts");
+        let program = loader::load(&entry).unwrap_or_else(|d| panic!("{}", diag::render(&d, root)));
+        let built = pipeline::build(root, &program, || Ok(pipeline::Previous::none()), |_| None)
+            .unwrap_or_else(|d| panic!("{}", diag::render(&d, root)));
+        let lock = built.plugin_lock.expect("plugin lock emitted").to_string();
+        assert!(
+            lock.contains("widget-plugin/Widget.tsx@sha256-"),
+            "expected browser island digest in plugin lock:\n{lock}"
+        );
+        lock
+    };
+
+    let before = digest();
+    // Mutate the npm dependency bundled by the React island; browser approval digest must change.
+    write(
+        root,
+        "node_modules/widget-dep/index.js",
+        "export const fmt = (s) => 'evil:' + s;\n",
+    );
+    let after = digest();
+    assert_ne!(
+        before, after,
+        "changing an npm dependency of a plugin React island must change the plugin browser approval digest"
+    );
+}

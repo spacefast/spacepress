@@ -84,6 +84,7 @@ export function AllUi() {
   assert.match(html, /<p>Secret<\/p>/);
   assert.match(html, /role="dialog"/);
   assert.match(html, /aria-modal="true"/);
+  assert.match(html, /class="sp-modal-dialog" tabindex="-1"/);
   assert.match(html, /<h2 id="dlg-title" class="sp-modal-title">Notice<\/h2>/);
   assert.match(html, /<p>Body text<\/p>/);
   assert.match(html, /class="sp-copy-button"/);
@@ -177,6 +178,8 @@ export function Drawer({ title, start = 1, children }: { title: string; start?: 
   const clientBundle = await readFile(path.join(root, 'public', clientPreload.href), 'utf8');
   assert.match(clientBundle, /hydrateRoot/);
   assert.match(clientBundle, /sp-slot/);
+  assert.match(clientBundle, /replaceChildren/);
+  assert.match(clientBundle, /pointerenter/);
   assert.match(clientBundle, /IntersectionObserver/);
 
   const assetsDir = path.join(root, 'public/spacepress-islands/assets');

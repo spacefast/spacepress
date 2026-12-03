@@ -650,8 +650,19 @@ fn collect_static_island_calls(
                     for p in fields {
                         match p {
                             Prop::KV(PropKey::Static(k), v) if k == "children" => {
-                                has_children = true;
-                                visit_expr(v, local_to_ns, out);
+                                let is_scalar = matches!(
+                                    &v.kind,
+                                    ExprKind::Str(_) | ExprKind::Num(_) | ExprKind::Bool(_)
+                                ) || matches!(
+                                    &v.kind,
+                                    ExprKind::Unary(crate::ir::UnOp::Neg, inner) if matches!(&inner.kind, ExprKind::Num(_))
+                                );
+                                if is_scalar && let Some(val) = eval_static_json_expr(v) {
+                                    map.insert(k.clone(), val);
+                                } else {
+                                    has_children = true;
+                                    visit_expr(v, local_to_ns, out);
+                                }
                             }
                             Prop::KV(PropKey::Static(k), v) if k == "key" => {}
                             Prop::KV(PropKey::Static(k), v) => {
@@ -843,8 +854,16 @@ pub fn react_island_inputs(project: &Path) -> Result<Vec<ReactIslandInput>> {
     if !has_react_islands {
         return Ok(Vec::new());
     }
-    // Determine app name from spacepress.config.ts `defineConfig({ name })`.
-    let app_name = extract_app_name(&program);
+    // Determine app name from spacepress.config.ts `defineConfig({ name })`, falling back
+    // to the same slugified project directory name that `pipeline::build` uses.
+    let default_name = program
+        .root
+        .file_name()
+        .or_else(|| project.file_name())
+        .map(|n| crate::extract::slugify_name(&n.to_string_lossy()))
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "app".into());
+    let app_name = extract_app_name(&program, &default_name);
     let mut inputs = Vec::new();
     let mut targets: HashMap<(usize, String), String> = HashMap::new();
     let mut seen_ids = std::collections::HashSet::new();
@@ -860,6 +879,34 @@ pub fn react_island_inputs(project: &Path) -> Result<Vec<ReactIslandInput>> {
         let mut block_names: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut loading: Option<String> = None;
         let mut ssr_enabled = true;
+        let mut local_inits: HashMap<&str, &Expr> = HashMap::new();
+        for stmt in &module.body {
+            if let Stmt::Decl {
+                pat: Pat::Id(var_name, _),
+                init: Some(init),
+                ..
+            } = stmt
+            {
+                local_inits.insert(var_name.as_str(), init);
+            }
+        }
+        fn resolve_local<'a>(mut expr: &'a Expr, local_inits: &HashMap<&str, &'a Expr>) -> &'a Expr {
+            let mut seen = std::collections::HashSet::new();
+            loop {
+                match &expr.kind {
+                    ExprKind::As(inner, _) | ExprKind::NonNull(inner) => expr = inner,
+                    ExprKind::Ident(n) if seen.insert(n.as_str()) => {
+                        if let Some(next) = local_inits.get(n.as_str()) {
+                            expr = next;
+                        } else {
+                            break;
+                        }
+                    }
+                    _ => break,
+                }
+            }
+            expr
+        }
 
         for stmt in &module.body {
             let Stmt::Exported(inner) = stmt else { continue };
@@ -871,17 +918,13 @@ pub fn react_island_inputs(project: &Path) -> Result<Vec<ReactIslandInput>> {
             else {
                 continue;
             };
+            let resolved = resolve_local(init, &local_inits);
             match name.as_str() {
                 "blocks" => {
-                    let mut expr = init;
-                    while let ExprKind::As(inner, _) | ExprKind::NonNull(inner) = &expr.kind {
-                        expr = inner;
-                    }
-                    if let ExprKind::Array(elems) = &expr.kind {
+                    if let ExprKind::Array(elems) = &resolved.kind {
                         for el in elems {
-                            if let ArrEl::Item(Expr {
-                                kind: ExprKind::Str(s), ..
-                            }) = el
+                            if let ArrEl::Item(item) = el
+                                && let ExprKind::Str(s) = &resolve_local(item, &local_inits).kind
                             {
                                 block_names.insert(s.clone());
                             }
@@ -889,14 +932,10 @@ pub fn react_island_inputs(project: &Path) -> Result<Vec<ReactIslandInput>> {
                     }
                 }
                 "islandLoading" => {
-                    loading = crate::client_component::parse_island_loading(init)?;
+                    loading = crate::client_component::parse_island_loading(resolved)?;
                 }
                 "islandSsr" => {
-                    let mut expr = init;
-                    while let ExprKind::As(inner, _) | ExprKind::NonNull(inner) = &expr.kind {
-                        expr = inner;
-                    }
-                    if let ExprKind::Bool(b) = &expr.kind {
+                    if let ExprKind::Bool(b) = &resolved.kind {
                         ssr_enabled = *b;
                     }
                 }
@@ -966,7 +1005,7 @@ pub fn react_island_inputs(project: &Path) -> Result<Vec<ReactIslandInput>> {
 }
 
 #[cfg(feature = "cli")]
-fn extract_app_name(program: &Program) -> String {
+fn extract_app_name(program: &Program, default_name: &str) -> String {
     let entry = &program.modules[program.entry];
     fn find_name(expr: &Expr) -> Option<String> {
         match &expr.kind {
@@ -1008,7 +1047,7 @@ fn extract_app_name(program: &Program) -> String {
             }
         }
     }
-    "app".to_string()
+    default_name.to_string()
 }
 
 /// `<dir>/_generated/frontend.ts` before the frontend build first writes it (a fresh checkout, which

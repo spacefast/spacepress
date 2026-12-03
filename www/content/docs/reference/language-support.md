@@ -35,9 +35,9 @@ Evidence: `tests/compiler_contracts.rs` (`private_names_accessors_and_imported_j
 
 Status: **supported**.
 
-Imported JavaScript can hold promises as values: new Promise, then/catch/finally, Promise.resolve/reject/all/allSettled/any/race/withResolvers and async callbacks. Reactions run on a deterministic per-request job queue in ECMA-262 order, and async bodies run on PHP Fibers. The queue drains to empty at handler end; an unhandled rejection is then a runtime error, and so is a promise nothing can settle (no job or timer is left). Real I/O completes in issue order. See docs/decisions/2026-11-07-promises-generators-streams.md.
+Both authored TypeScript and imported JavaScript hold promises as real runtime values: new Promise, then/catch/finally, Promise.resolve/reject/all/allSettled/any/race/withResolvers and async callbacks. Reactions run on a deterministic per-request job queue in ECMA-262 order, async bodies run on PHP Fibers, and concurrent fetch() calls execute in parallel via curl_multi. The queue drains to empty at handler end; an unhandled rejection is then a runtime error, and so is a promise nothing can settle (no job, transfer or timer is left).
 
-Evidence: `tests/compiler_contracts.rs` (`promise_jobs_generators_and_async_iteration_match_node_in_generated_php`)
+Evidence: `tests/compiler_contracts.rs` (`authored_ts_promises_and_async_callbacks_match_js_semantics`)
 
 ## javascript-generators
 
@@ -953,27 +953,35 @@ Evidence: `tests/fixtures/reject-typed-event-emitter`
 
 ## fetch-signal
 
-Status: **refused**. Diagnostic: `F4001`.
+Status: **supported**.
 
-Every call already ends after 10 s. credentials, mode, cache and the other browser options are refused because they have no effect server-side.
+fetch() accepts an AbortSignal (`new AbortController().signal`, `AbortSignal.abort()`, `AbortSignal.timeout(ms)`), removing the in-flight curl_multi handle and rejecting with the signal's abort reason (`AbortError` by default, `TimeoutError` for `AbortSignal.timeout(ms)`, or any custom reason supplied to `AbortSignal.abort(reason)` / `controller.abort(reason)`). If the signal aborts after response headers arrive and `await fetch()` has already resolved, the body stream and subsequent body reads reject instead, so callers must handle errors from body reads too. credentials, mode, cache and the other browser options remain refused because they have no effect server-side.
 
-Evidence: `tests/fixtures/reject-fetch-signal`
+Evidence: `tests/compiler_contracts.rs` (`authored_ts_fetch_supports_abort_signal_streaming_bodies_and_try_catch`)
 
 ## fetch-binary-body
 
+Status: **supported**.
+
+fetch() request bodies support strings, URLSearchParams, FormData, Blob, ArrayBuffer, and Uint8Array (capped at 1 MiB in HTTP handlers, 16 MiB in jobs).
+
+Evidence: `tests/compiler_contracts.rs` (`authored_ts_fetch_supports_abort_signal_streaming_bodies_and_try_catch`)
+
+## fetch-object-body
+
 Status: **refused**. Diagnostic: `F4001`.
 
-Send a string (JSON.stringify(value) for JSON) or URLSearchParams. Blob, FormData, ArrayBuffer and stream bodies are not available.
+Plain objects cannot be passed directly as a fetch() body. Serialize them with JSON.stringify(value), or send URLSearchParams, FormData, Blob, ArrayBuffer, or Uint8Array.
 
 Evidence: `tests/fixtures/reject-fetch-body`
 
 ## response-streams
 
-Status: **refused**. Diagnostic: `F4001`.
+Status: **supported**.
 
-The body is read in full (at most 1 MiB) before fetch() resolves. Read it with text() or json(); arrayBuffer, blob, formData and clone are refused.
+Response.body exposes a WHATWG ReadableStream fed incrementally from libcurl's write callback (capped at 1 MiB in HTTP handlers, 16 MiB in jobs). text(), json(), arrayBuffer(), bytes() and blob() consume the body asynchronously.
 
-Evidence: `tests/fixtures/reject-response-stream`
+Evidence: `tests/compiler_contracts.rs` (`authored_ts_fetch_supports_abort_signal_streaming_bodies_and_try_catch`)
 
 ## process-env-dynamic
 

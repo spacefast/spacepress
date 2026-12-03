@@ -889,6 +889,312 @@ ActionScheduler_QueueRunner::instance()->process_action(
 );
 eq( 'the job\'s own delivery, run early by hand, runs it', (int) $job( $backoffId )['attempts'], 2 );
 
+// ---- async Receipts::once() returns a pending Promise without suspending the caller, commits before fulfilling, and cleans up on rejection ----
+$async_once = \SpacePress\JsJobs::run(
+	static fn () => \SpacePress\JsJobs::async(
+		static function (): array {
+			$deferred = \SpacePress\JsPromise::staticCall( 'withResolvers', array() );
+			$runs     = 0;
+			$saved    = \SpacePress\Jobs\Receipts::once(
+				'fn',
+				'async-deferred-key',
+				static function () use ( $deferred, &$runs ) {
+					++$runs;
+					return $deferred->p['promise'];
+				}
+			);
+			$is_pending_before_resolve = $saved instanceof \SpacePress\JsPromise && \SpacePress\JsPromise::PENDING === $saved->state;
+			( $deferred->p['resolve'] )( 7 );
+			$committed_before_then = false;
+			$checked               = $saved->then(
+				static function ( mixed $v ) use ( &$committed_before_then, &$runs ): mixed {
+					$replayed              = \SpacePress\Jobs\Receipts::once(
+						'fn',
+						'async-deferred-key',
+						static function () use ( &$runs ): int {
+							++$runs;
+							return 999;
+						}
+					);
+					$committed_before_then = ( 7 === $replayed );
+					return $v;
+				}
+			);
+			$val                   = \SpacePress\JsJobs::await( $checked );
+
+			// A rejected async once() cleans up its 'started' row so a subsequent retry succeeds.
+			$fail_runs = 0;
+			$err_msg   = '';
+			try {
+				\SpacePress\JsJobs::await(
+					\SpacePress\Jobs\Receipts::once(
+						'fn',
+						'async-retry-key',
+						static function () use ( &$fail_runs ) {
+							++$fail_runs;
+							return \SpacePress\JsPromise::rejected( new \SpacePress\JsError( 'transient', 'Error' ) );
+						}
+					)
+				);
+			} catch ( \SpacePress\JsError $e ) {
+				$err_msg = $e->getMessage();
+			}
+			$retried = \SpacePress\JsJobs::await(
+				\SpacePress\JsPromise::from(
+					\SpacePress\Jobs\Receipts::once(
+						'fn',
+						'async-retry-key',
+						static function () use ( &$fail_runs ) {
+							++$fail_runs;
+							return \SpacePress\JsPromise::from( 'recovered' );
+						}
+					)
+				)
+			);
+
+			return array(
+				'pending'   => $is_pending_before_resolve,
+				'val'       => $val,
+				'committed' => $committed_before_then,
+				'runs'      => $runs,
+				'err'       => $err_msg,
+				'retried'   => $retried,
+				'failRuns'  => $fail_runs,
+			);
+		}
+	),
+	array()
+);
+eq(
+	'Receipts::once() returns a pending Promise without suspending, commits before fulfilling, and allows retry after rejection',
+	$async_once,
+	array(
+		'pending'   => true,
+		'val'       => 7,
+		'committed' => true,
+		'runs'      => 1,
+		'err'       => 'transient',
+		'retried'   => 'recovered',
+		'failRuns'  => 2,
+	)
+);
+
+// ---- async Receipts::once() rolls back inner receipts and keyed jobs when snapshotting fails ----
+$caught_rollback = $db->transaction(
+	static fn () => \SpacePress\JsJobs::run(
+		static fn () => \SpacePress\JsJobs::async(
+			static function () use ( $pid ): array {
+				$inner    = 0;
+				$first_id = '';
+				$caught   = false;
+				try {
+					\SpacePress\JsJobs::await(
+						\SpacePress\JsPromise::from(
+							\SpacePress\Jobs\Receipts::once(
+								'fn',
+								'async-caught-outer',
+								\SpacePress\JsJobs::asyncFunction(
+									static function () use ( $pid, &$inner, &$first_id ): array {
+										\SpacePress\JsJobs::await(
+											\SpacePress\JsPromise::from(
+												\SpacePress\Jobs\Receipts::once(
+													'fn',
+													'async-caught-inner',
+													static function () use ( &$inner ): int {
+														++$inner;
+														return $inner;
+													}
+												)
+											)
+										);
+										$first_id = \SpacePress\JsJobs::await(
+											\SpacePress\JsPromise::from(
+												Jobs::enqueue( 'notify', array( 'postId' => $pid, 'note' => 'a' ), array( 'key' => 'async-caught-key' ) )
+											)
+										);
+										return array( 'f' => static fn () => 1 );
+									}
+								)
+							)
+						)
+					);
+				} catch ( \SpacePress\JsError ) {
+					$caught = true;
+				}
+				$again     = \SpacePress\JsJobs::await(
+					\SpacePress\JsPromise::from(
+						\SpacePress\Jobs\Receipts::once(
+							'fn',
+							'async-caught-inner',
+							static function () use ( &$inner ): int {
+								++$inner;
+								return $inner;
+							}
+						)
+					)
+				);
+				$second_id = \SpacePress\JsJobs::await(
+					\SpacePress\JsPromise::from(
+						Jobs::enqueue( 'notify', array( 'postId' => $pid, 'note' => 'b' ), array( 'key' => 'async-caught-key' ) )
+					)
+				);
+				return array( $caught, $inner, $again, $first_id === $second_id );
+			}
+		),
+		array()
+	)
+);
+eq(
+	'failed async Receipts::once() rolls back inner receipts and keyed jobs inside an enclosing transaction',
+	$caught_rollback,
+	array( true, 2, 2, false )
+);
+
+// ---- nested synchronous JsJobs::run() inside a DB savepoint inside async once() keeps savepoints balanced ----
+$nested_hook_once = $db->transaction(
+	static fn () => \SpacePress\JsJobs::run(
+		static fn () => \SpacePress\JsJobs::async(
+			static function () use ( $db, $pid ): array {
+				$runs = 0;
+				$call = static function () use ( $db, $pid, &$runs ): mixed {
+					return \SpacePress\JsJobs::await(
+						\SpacePress\JsPromise::from(
+							\SpacePress\Jobs\Receipts::once(
+								'fn',
+								'async-once-with-async-hook',
+								\SpacePress\JsJobs::asyncFunction(
+									static function () use ( $db, $pid, &$runs ): array {
+										++$runs;
+										$created = \SpacePress\JsJobs::await(
+											\SpacePress\JsPromise::from(
+												$db->transaction(
+													static function () use ( $db, $pid ): array {
+														$comments = $db->insert(
+															'comments',
+															array(
+																'postId' => $pid,
+																'name'   => 'once-nested-hook',
+																'body'   => 'saved',
+															),
+															true
+														);
+														// Simulate an async afterCreate hook wrapped in JsJobs::run().
+														\SpacePress\JsJobs::run(
+															static fn () => \SpacePress\JsJobs::async(
+																static function () use ( $pid ): void {
+																	\SpacePress\JsJobs::await(
+																		\SpacePress\JsPromise::from(
+																			Jobs::enqueue( 'notify', array( 'postId' => $pid, 'note' => 'hook' ) )
+																		)
+																	);
+																}
+															),
+															array()
+														);
+														return $comments[0];
+													}
+												)
+											)
+										);
+										return array( 'id' => $created['id'] );
+									}
+								)
+							)
+						)
+					);
+				};
+				$first  = $call();
+				$second = $call();
+				return array(
+					'hasId' => is_int( $first['id'] ?? null ) && $first['id'] > 0,
+					'same'  => $first === $second,
+					'runs'  => $runs,
+				);
+			}
+		),
+		array()
+	)
+);
+eq(
+	'async Receipts::once() with a nested async JsJobs::run() hook inside a savepoint commits and replays cleanly',
+	$nested_hook_once,
+	array(
+		'hasId' => true,
+		'same'  => true,
+		'runs'  => 1,
+	)
+);
+
+// ---- concurrent sibling async Receipts::once() calls serialize their savepoints without cross-rollback ----
+$sibling_once = $db->transaction(
+	static fn () => \SpacePress\JsJobs::run(
+		static fn () => \SpacePress\JsJobs::async(
+			static function () use ( $db, $pid ): array {
+				$d1 = \SpacePress\JsPromise::staticCall( 'withResolvers', array() );
+				$d2 = \SpacePress\JsPromise::staticCall( 'withResolvers', array() );
+				$p1 = \SpacePress\JsPromise::from(
+					\SpacePress\Jobs\Receipts::once(
+						'fn',
+						'sibling-fail',
+						\SpacePress\JsJobs::asyncFunction(
+							static function () use ( $db, $pid, $d1 ): string {
+								$db->insert(
+									'comments',
+									array(
+										'postId' => $pid,
+										'name'   => 'sibling-rolled-back',
+										'body'   => 'gone',
+									)
+								);
+								\SpacePress\JsJobs::await( $d1->p['promise'] );
+								throw new \SpacePress\JsError( 'sibling-1 failed', 'Error' );
+							}
+						)
+					)
+				);
+				$p2 = \SpacePress\JsPromise::from(
+					\SpacePress\Jobs\Receipts::once(
+						'fn',
+						'sibling-ok',
+						\SpacePress\JsJobs::asyncFunction(
+							static function () use ( $db, $pid, $d2 ): string {
+								$db->insert(
+									'comments',
+									array(
+										'postId' => $pid,
+										'name'   => 'sibling-kept',
+										'body'   => 'stays',
+									)
+								);
+								return (string) \SpacePress\JsJobs::await( $d2->p['promise'] );
+							}
+						)
+					)
+				);
+				// Settle sibling 2 before sibling 1 to exercise out-of-order resolution too.
+				( $d2->p['resolve'] )( 'ok-2' );
+				( $d1->p['resolve'] )( 'go-1' );
+				$err = '';
+				try {
+					\SpacePress\JsJobs::await( $p1 );
+				} catch ( \SpacePress\JsError $e ) {
+					$err = $e->getMessage();
+				}
+				$val2 = \SpacePress\JsJobs::await( $p2 );
+				$gone = count( $db->findMany( 'comments', array( 'where' => array( 'name' => 'sibling-rolled-back' ) ) ) );
+				$kept = count( $db->findMany( 'comments', array( 'where' => array( 'name' => 'sibling-kept' ) ) ) );
+				return array( $err, $val2, $gone, $kept );
+			}
+		),
+		array()
+	)
+);
+eq(
+	'concurrent sibling async Receipts::once() calls keep savepoints isolated on out-of-order settlement and rollback',
+	$sibling_once,
+	array( 'sibling-1 failed', 'ok-2', 0, 1 )
+);
+
 // ---- the job and its Action Scheduler action commit or roll back together (shared with tests/wp/jobs.test.ts) ----
 foreach ( firstJobsTransactionCases( 'notify', array( 'postId' => $pid ) ) as [$label, $actual, $expected] ) {
 	eq( $label, $actual, $expected );

@@ -135,15 +135,27 @@ final class App {
 						$fn      = '\\SpacePressApp\\' . $route['handler'];
 						// `once()` in a handler is keyed to this exact request body, as in actions.
 						$visitor = ( $route['signature'] ?? null ) !== null ? null : $viewer;
-						$result  = Jobs\Receipts::withFingerprint(
+						return Jobs\Receipts::withFingerprint(
 							hash( 'sha256', $body ),
-							fn (): mixed => Seam::asVisitor( $visitor, fn (): mixed => Timers::run( fn (): mixed => $fn( $request, Seam::ctx( $this->db->hookCtx() ) ) ) )
+							fn (): array => Seam::asVisitor(
+								$visitor,
+								fn (): array => Timers::run(
+									fn (): array => JsJobs::run(
+										function () use ( $name, $fn, $request ): array {
+											$result = $fn( $request, Seam::ctx( $this->db->hookCtx() ) );
+											if ( $result instanceof JsPromise ) {
+												$result = JsJobs::settle( $result );
+											}
+											return self::route_response( $name, $result );
+										},
+										array()
+									)
+								)
+							)
 						);
 					} finally {
 						$this->db->setActor( $previous );
 					}
-
-					return self::route_response( $name, $result );
 				}
 			);
 
@@ -559,6 +571,7 @@ final class App {
 	public static function problem( \Throwable $e ): array {
 		[$status, $code, $detail, $pointer] = match ( true ) {
 			$e instanceof HttpError => array( $e->status, $e->errorCode, $e->getMessage(), $e->pointer ), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			$e instanceof JsError && null !== $e->errorCode => array( $e->httpStatus ?? 502, $e->errorCode, $e->getMessage(), null ), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Match HttpError::$errorCode.
 			$e instanceof JsError => array( 422, 'rejected', $e->getMessage(), null ),
 			default => array( 500, 'internal', getenv( 'SP_DEBUG' ) === '1' ? $e->getMessage() : 'Internal server error', null ),
 		};

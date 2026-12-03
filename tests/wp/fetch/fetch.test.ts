@@ -81,7 +81,7 @@ test("fetch refuses private targets, including through redirects, and bounds tim
   assert.equal(seen().slice(before).filter((r) => r.path === "/loop").length, 4);
   assert.equal(await refused({ url: `${origin}/big` }), "sp_fetch_response_too_large");
   const started = Date.now();
-  assert.equal(await refused({ url: `${origin}/slow` }), "sp_fetch_upstream_unavailable");
+  assert.equal(await refused({ url: `${origin}/slow` }), "sp_fetch_timeout");
   assert.ok(Date.now() - started < 14000, "the 10 s budget ends the call before the origin answers");
 });
 

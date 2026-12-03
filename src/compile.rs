@@ -600,8 +600,6 @@ pub struct Compiler<'a, 'p> {
     email_templates: HashMap<usize, String>,
     /// `emails/` templates whose own compile failed, by closure: `mail.render()` of one adds no error.
     failed_email_templates: HashSet<usize>,
-    /// Set for the one callback `once()` runs in place, which may be async (lane D).
-    async_callback: bool,
     /// The `this` type for the next object-literal method compiled (the literal's own type).
     implicit_this: Option<Ty>,
     /// The build-time object the next `captured_use` reads a member of, as a method call's
@@ -614,8 +612,10 @@ pub struct Compiler<'a, 'p> {
     /// A named function expression passed as a callback: its inner declaration's span and the
     /// callback's parameter types.
     named_callback: Option<(Span, Vec<Ty>)>,
-    /// Generated code queues promise jobs, so each root drains them and checks rejections at its end.
+    /// Generated code queues promise jobs, so roots reaching one drain them and check rejections at their end.
     uses_jobs: bool,
+    /// Functions (and `%classN` nodes) whose body queues/awaits jobs, creates Promises, or runs async.
+    job_functions: HashSet<String>,
     /// Every ability `abilities.call` may name, typed (src/abilities.rs).
     pub abilities: crate::wordpress::abilities::Catalog,
     /// What the compiled code uses from WordPress, in source order (see [`Compiler::use_wordpress`]).
@@ -759,12 +759,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
             annotation_depth: 0,
             annotation_steps: 0,
             resolving_json_types: HashSet::new(),
-            async_callback: false,
             implicit_this: None,
             home_receiver: None,
             typing_this: HashSet::new(),
             named_callback: None,
             uses_jobs: false,
+            job_functions: HashSet::new(),
             helpers: HashMap::new(),
             failed_helpers: HashMap::new(),
             helper_values: HashMap::new(),
@@ -2027,6 +2027,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
             ),
         );
         if self.suspends(&f) {
+            if f.is_async {
+                self.uses_jobs = true;
+                self.job_functions.insert(name.to_string());
+            }
             let body_name = self.unique_name(&format!("{name}__body"));
             let wrapper = self.suspending_wrapper(&f, &format!("\\SpacePressApp\\{body_name}"));
             let body_docs = php_function_doc(
@@ -2238,8 +2242,17 @@ impl<'a, 'p> Compiler<'a, 'p> {
     }
 
     fn note_return(&mut self, t: &Ty, span: Span) -> Result<()> {
+        let (is_async, module) = {
+            let fx = self.fx();
+            (fx.is_async, fx.module)
+        };
+        let t = if is_async && !self.javascript_module(module) {
+            self.unwrap_promise_checked(t, span)?
+        } else {
+            t.clone()
+        };
         let fx = self.fx();
-        if matches!(&fx.access, Some((_, op)) if op == "field") && !assignable(t, &Ty::Bool) {
+        if matches!(&fx.access, Some((_, op)) if op == "field") && !assignable(&t, &Ty::Bool) {
             return err_help(
                 span,
                 "field rules must return a boolean on every path",
@@ -2247,7 +2260,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             );
         }
         if let Some(r) = &fx.ret {
-            if !assignable(t, r) {
+            if !assignable(&t, r) {
                 let r = r.clone();
                 return err(
                     span,
@@ -2259,7 +2272,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 );
             }
         } else {
-            fx.returns.push(t.clone());
+            fx.returns.push(t);
         }
         Ok(())
     }
@@ -2666,15 +2679,19 @@ impl<'a, 'p> Compiler<'a, 'p> {
             Stmt::Func(_) => {} // hoisted in `stmts`
             Stmt::TypeAlias { .. } => {}
             Stmt::Expr(e) => {
+                let is_assign = matches!(&e.kind, ExprKind::Assign { .. });
                 let v = match &e.kind {
                     ExprKind::Assign { op, target, value } => self.assign(*op, target, value, e.span, true)?,
                     _ => self.expr(e)?,
                 };
-                if matches!(v.ty, Ty::Promise(_)) {
+                if !is_assign
+                    && matches!(v.ty, Ty::Promise(_))
+                    && !self.javascript_module(self.fx.as_ref().expect("fn").module)
+                {
                     return err_help(
                         e.span,
                         "this async call isn't awaited",
-                        "add `await`; SpacePress runs async calls in order",
+                        "add `await`, or handle the returned Promise",
                     );
                 }
                 self.apply_effects(e.span);
@@ -2870,14 +2887,16 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         );
                     }
                 }
+                let raw_el = el;
                 // Each `for await` value is awaited, so its type is the awaited one.
                 let el = if typed_await {
-                    widen_fresh_literals(&awaited_element(&el).expect("checked above"))
+                    widen_fresh_literals(&awaited_element(&raw_el).expect("checked above"))
                 } else if *is_await {
                     Ty::Dynamic
                 } else {
-                    widen_fresh_literals(&el)
+                    widen_fresh_literals(&raw_el)
                 };
+                let await_elements = typed_await && needs_element_await(&raw_el);
                 let mutable = *kind != DeclKind::Const;
                 let source = self.tmp_var();
                 let index = self.tmp_var();
@@ -2887,7 +2906,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 if protocol {
                     let open = if *is_await { "openAsync" } else { "open" };
                     if *is_await {
-                        self.uses_jobs = true;
+                        self.mark_uses_jobs();
                     }
                     let _ = writeln!(
                         out,
@@ -2908,6 +2927,15 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         "{inner}if ({index} >= \\count({source}->a)) {{\n{inner}\tbreak;\n{inner}}}"
                     );
                     let _ = writeln!(out, "{inner}{value} = {source}->a[{index}];");
+                }
+                if await_elements {
+                    self.mark_uses_jobs();
+                    let site = php_str(&crate::diag::site(*span));
+                    let _ = writeln!(
+                        out,
+                        "{}{value} = \\SpacePress\\JsJobs::await({value}, {site});",
+                        pad(indent + 1)
+                    );
                 }
                 let mut previous = None;
                 if *kind == DeclKind::Var {
@@ -3785,6 +3813,90 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     out.push(Refinement::branches(n, yes, no, false));
                     return;
                 }
+                // `r.status === "fulfilled"` narrows a discriminated object union on a string-literal field.
+                let disc_member = match (&l.kind, &r.kind) {
+                    (
+                        ExprKind::Member {
+                            obj,
+                            prop,
+                            optional: false,
+                            ..
+                        },
+                        ExprKind::Str(s),
+                    )
+                    | (
+                        ExprKind::Str(s),
+                        ExprKind::Member {
+                            obj,
+                            prop,
+                            optional: false,
+                            ..
+                        },
+                    ) => Some((obj, prop.as_str(), s.as_str())),
+                    _ => None,
+                };
+                if let Some((obj, prop, lit)) = disc_member
+                    && let Some((n, t)) = self.path_ty(obj)
+                    && let Ty::Union(items) = &t
+                    && items.iter().any(|item| {
+                        let fields = match item {
+                            Ty::Obj(f) | Ty::ObjLiteral(f) => Some(f),
+                            Ty::Instance(_, inner) => match &**inner {
+                                Ty::Obj(f) | Ty::ObjLiteral(f) => Some(f),
+                                _ => None,
+                            },
+                            _ => None,
+                        };
+                        fields.is_some_and(|f| {
+                            f.get(prop)
+                                .is_some_and(|(ft, opt)| !opt && matches!(ft, Ty::StrLit(_) | Ty::FreshStrLit(_)))
+                        })
+                    })
+                {
+                    let (mut hit, mut miss) = (Vec::new(), Vec::new());
+                    for item in items {
+                        let field = match item {
+                            Ty::Obj(f) | Ty::ObjLiteral(f) => f.get(prop),
+                            Ty::Instance(_, inner) => match &**inner {
+                                Ty::Obj(f) | Ty::ObjLiteral(f) => f.get(prop),
+                                _ => None,
+                            },
+                            Ty::Null | Ty::Undefined | Ty::Void => continue,
+                            _ => {
+                                hit.push(item.clone());
+                                miss.push(item.clone());
+                                continue;
+                            }
+                        };
+                        match field {
+                            Some((ft, false)) if matches!(ft, Ty::StrLit(_) | Ty::FreshStrLit(_)) => {
+                                if ft.can_be_str_literal(lit) {
+                                    hit.push(item.clone());
+                                } else {
+                                    miss.push(item.clone());
+                                }
+                            }
+                            Some((ft, false)) => {
+                                if ft.can_be_str_literal(lit) {
+                                    hit.push(item.clone());
+                                }
+                                if ft.without_str(lit) != Ty::Never {
+                                    miss.push(item.clone());
+                                }
+                            }
+                            Some((ft, true)) => {
+                                if ft.can_be_str_literal(lit) {
+                                    hit.push(item.clone());
+                                }
+                                miss.push(item.clone());
+                            }
+                            None => miss.push(item.clone()),
+                        }
+                    }
+                    let (yes, no) = (Ty::union(hit), Ty::union(miss));
+                    out.push(Refinement::branches(n, yes, no, (*op == BinOp::Ne) != negate));
+                    return;
+                }
                 // `user === false` and `user !== false` split a union on its boolean literal, as
                 // WordPress's "or false" results need (`get_userdata`, `get_permalink`).
                 let literal = match (&l.kind, &r.kind) {
@@ -4068,11 +4180,6 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 span,
                 "class values can only be used with new, instanceof, typeof, or static member access",
             ),
-            Ty::Promise(_) => err_help(
-                span,
-                "this async call isn't awaited",
-                "add `await`; SpacePress runs async calls in order",
-            ),
             Ty::Collection(_) => err_help(
                 span,
                 "schema collections aren't runtime values; query through `db.<kind>`",
@@ -4091,7 +4198,8 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 // None of them can be subclassed in compiled code, so the PHP class is exact.
                 if let ExprKind::Ident(name) = &right.kind
                     && let Some(class) = builtin_instance_class(name)
-                    && self.javascript_module(self.fx.as_ref().expect("fn").module)
+                    && (self.javascript_module(self.fx.as_ref().expect("fn").module)
+                        || matches!(name.as_str(), "Promise" | "FormData"))
                     && matches!(self.resolve(name, right.span)?, Resolved::Global(_))
                 {
                     let left = self.expr(left)?;
@@ -4756,8 +4864,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
             ExprKind::Assign { op, target, value } => self.assign(*op, target, value, span, false)?,
             ExprKind::Update { inc, prefix, target } => self.update(target, *inc, *prefix)?,
             ExprKind::Call {
-                callee, args, optional, ..
-            } => self.call(callee, args, *optional, span)?,
+                callee,
+                args,
+                optional,
+                type_args,
+            } => self.call(callee, args, *optional, type_args, span)?,
             ExprKind::New {
                 callee,
                 args,
@@ -6099,6 +6210,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         let ability_calls = std::mem::take(&mut self.ability_calls);
         let writes = std::mem::take(&mut self.writes);
         let personal = std::mem::take(&mut self.personal);
+        let job_functions = std::mem::take(&mut self.job_functions);
         let route_effects = std::mem::take(&mut self.route_effects);
         let built = build(self);
         for (graph, prior) in [(&mut self.calls, calls), (&mut self.ability_calls, ability_calls)] {
@@ -6141,8 +6253,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
             self.uses_jobs = uses_jobs;
             self.used_names = used_names;
             self.personal = personal;
+            self.job_functions = job_functions;
         } else {
             self.personal.extend(personal);
+            self.job_functions.extend(job_functions);
         }
         built
     }
@@ -6454,14 +6568,6 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 "return an array, or move the generator into a .js module",
             );
         }
-        if f.is_async && !self.javascript_module(module) && !std::mem::take(&mut self.async_callback) {
-            return err_help(
-                f.span,
-                "async callbacks aren't supported",
-                "use a `for ... of` loop with `await` inside",
-            );
-        }
-        self.async_callback = false;
         let predicate = self.function_predicate(f, &param_tys)?;
         if predicate.is_some() {
             inner.ret = Some(Ty::Bool);
@@ -6537,6 +6643,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         } else {
             php
         };
+        let ret = if f.is_async { Ty::Promise(Box::new(ret)) } else { ret };
         Ok(Out::atom(
             php,
             Ty::Fn(callable_parameters(f, &param_tys), Box::new(ret)),
@@ -8707,42 +8814,35 @@ impl<'a, 'p> Compiler<'a, 'p> {
         }
         let v = self.expr(x)?;
         let module = self.fx().module;
-        // SpacePress's own typed async calls (fetch, database calls, typed helpers) block, as in
-        // TypeScript; any other awaited value from checked JavaScript goes through the job queue.
+        let site = php_str(&crate::diag::site(span));
         if self.javascript_module(module) && !matches!(v.ty, Ty::Promise(_)) {
             let v = self.finish_value(v, x.span)?;
-            self.uses_jobs = true;
+            self.mark_uses_jobs();
             return Ok(Out::atom(
-                format!(
-                    "\\SpacePress\\JsJobs::await({}, {})",
-                    v.php,
-                    php_str(&crate::diag::site(span))
-                ),
+                format!("\\SpacePress\\JsJobs::await({}, {site})", v.php),
                 Ty::Dynamic,
             ));
         }
-        Ok(match v.ty {
-            Ty::Promise(t) => Out { ty: *t, ..v },
-            // A call into imported JavaScript may return a promise; awaiting it drives the job queue.
-            Ty::Dynamic => {
-                self.uses_jobs = true;
-                Out::atom(
-                    format!(
-                        "\\SpacePress\\JsJobs::await({}, {})",
-                        v.php,
-                        php_str(&crate::diag::site(span))
-                    ),
-                    Ty::Dynamic,
-                )
+        let awaited_ty = match &v.ty {
+            Ty::Promise(_) => Some(self.unwrap_promise_checked(&v.ty, x.span)?),
+            Ty::Union(ts) if ts.iter().any(|t| matches!(t, Ty::Promise(_))) => {
+                Some(self.unwrap_promise_checked(&v.ty, x.span)?)
             }
-            other => {
-                return err_help(
-                    span,
-                    format!("awaiting {} does nothing", other.describe()),
-                    "only await SpacePress database calls and your own async functions",
-                );
+            Ty::Dynamic => Some(Ty::Dynamic),
+            Ty::Unknown => Some(Ty::Unknown),
+            _ => None,
+        };
+        match awaited_ty {
+            Some(ty) => {
+                self.mark_uses_jobs();
+                Ok(Out::atom(format!("\\SpacePress\\JsJobs::await({}, {site})", v.php), ty))
             }
-        })
+            None => err_help(
+                span,
+                format!("awaiting {} does nothing", v.ty.describe()),
+                "only await Promises, SpacePress database/fetch calls, and async functions",
+            ),
+        }
     }
 
     fn date_milliseconds(&mut self, args: &[ArrEl], span: Span) -> Result<String> {
@@ -8872,6 +8972,41 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 Ty::Regex,
             ));
         }
+        if let ExprKind::Ident(name) = &callee.kind
+            && name == "Promise"
+            && matches!(self.resolve(name, callee.span)?, Resolved::Global("Promise"))
+            && !self.javascript_module(self.fx.as_ref().expect("fn").module)
+        {
+            if let Some(ArrEl::Spread(x)) = args.iter().find(|a| matches!(a, ArrEl::Spread(_))) {
+                return err(x.span, "spread arguments aren't supported in this call");
+            }
+            let module = self.fx().module;
+            let resolved_ty = match type_args.first() {
+                Some(ann) => {
+                    let ty = self.resolve_runtime_ann(ann, module)?;
+                    self.unwrap_promise_checked(&ty, span)?
+                }
+                None => Ty::Unknown,
+            };
+            let resolve_arg = if matches!(resolved_ty, Ty::Void | Ty::Undefined | Ty::Unknown) {
+                Ty::union([
+                    resolved_ty.clone(),
+                    Ty::Promise(Box::new(resolved_ty.clone())),
+                    Ty::Undefined,
+                ])
+            } else {
+                Ty::union([resolved_ty.clone(), Ty::Promise(Box::new(resolved_ty.clone()))])
+            };
+            let resolve_fn = Ty::Fn(vec![resolve_arg], Box::new(Ty::Undefined));
+            let reject_fn = Ty::Fn(vec![Ty::union([Ty::Unknown, Ty::Undefined])], Box::new(Ty::Undefined));
+            let exec_expr = self.arg(args, 0, span, "an executor")?;
+            let exec = self.callback(exec_expr, &[resolve_fn, reject_fn])?;
+            self.mark_uses_jobs();
+            return Ok(Out::atom(
+                format!("\\SpacePress\\JsPromise::construct({})", exec.php),
+                Ty::Promise(Box::new(resolved_ty)),
+            ));
+        }
         if self.javascript_module(self.fx.as_ref().expect("fn").module)
             && let ExprKind::Ident(name) = &callee.kind
             && matches!(
@@ -8881,7 +9016,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             && matches!(self.resolve(name, callee.span)?, Resolved::Global(_))
         {
             let argv = self.javascript_args(args)?;
-            self.uses_jobs = true;
+            self.mark_uses_jobs();
             return Ok(Out::atom(
                 format!("\\SpacePress\\Js::dynamicConstruct({}, {argv})", php_str(name)),
                 Ty::Dynamic,
@@ -9420,7 +9555,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             && let ExprKind::Ident(name) = &obj.kind
             && matches!(self.resolve(name, obj.span)?, Resolved::Global("Error"))
         {
-            return self.static_call("Error", prop, args, span);
+            return self.static_call("Error", prop, args, &[], span);
         }
         let f = self.tmp_var();
         let read = match &callee.kind {
@@ -9533,7 +9668,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         }))
     }
 
-    fn call(&mut self, callee: &Expr, args: &[ArrEl], optional: bool, span: Span) -> Result<Out> {
+    fn call(&mut self, callee: &Expr, args: &[ArrEl], optional: bool, type_args: &[TyAnn], span: Span) -> Result<Out> {
         if let ExprKind::Member {
             obj,
             prop,
@@ -9636,7 +9771,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 if let ExprKind::Ident(n) = &obj.kind
                     && let Ok(Resolved::Global(g)) = self.resolve(n, obj.span)
                 {
-                    return self.static_call(g, prop, args, span);
+                    return self.static_call(g, prop, args, type_args, span);
                 }
                 // `ns.f(x)` on a build-time namespace calls the resolved function directly, unless
                 // the function reads `this`: then the namespace is its receiver, as in JavaScript.
@@ -9910,9 +10045,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
         }
         self.uses("mail", "send", span);
         self.writes(span, "sends an email");
-        Ok(Out::atom(
+        Ok(self.settled_promise(
             format!("\\SpacePress\\Mail::send({})", v.php),
-            Ty::Promise(Box::new(types::obj_pub(&[("id", Ty::Str)]))),
+            types::obj_pub(&[("id", Ty::Str)]),
         ))
     }
 
@@ -10131,9 +10266,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
         };
         self.uses("connectors", &cap, span);
         if !queued {
-            return Ok(Out::atom(
+            return Ok(self.settled_promise(
                 format!("\\SpacePress\\Connectors::call({role}, {tool}, {args_php})"),
-                Ty::Promise(Box::new(Ty::Unknown)),
+                Ty::Unknown,
             ));
         }
         self.writes(span, "queues a connector call");
@@ -10161,9 +10296,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 v.php
             }
         };
-        Ok(Out::atom(
+        Ok(self.settled_promise(
             format!("\\SpacePress\\Connectors::enqueue({role}, {tool}, {args_php}, {opts})"),
-            Ty::Promise(Box::new(types::obj_pub(&[("id", Ty::Str)]))),
+            types::obj_pub(&[("id", Ty::Str)]),
         ))
     }
 
@@ -10338,9 +10473,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
         }
         self.route_opaque(format!("ability {ability}"));
         self.use_wordpress(WordPressKind::Ability, ability, name_expr.span);
-        Ok(Out::atom(
+        Ok(self.settled_promise(
             format!("\\SpacePress\\Wp\\Abilities\\Call::run({}, {input})", php_str(ability)),
-            Ty::Promise(Box::new(output_ty)),
+            output_ty,
         ))
     }
 
@@ -10442,11 +10577,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             return err_help(key_expr.span, "once key must be a string", "use a stable string key");
         }
         let f = self.arg(args, 1, span, "a function")?;
-        // The callback runs to completion inside once(), so an async arrow is awaited in place.
-        self.async_callback = true;
-        let cb = self.callback(f, &[]);
-        self.async_callback = false;
-        let cb = cb?;
+        let cb = self.callback(f, &[])?;
         let Ty::Fn(_, ret) = cb.ty else {
             return err(f.span, "once() needs a function as its second argument");
         };
@@ -10454,7 +10585,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             Ty::Promise(t) => *t,
             t => t,
         };
-        Ok(Out::atom(
+        Ok(self.settled_promise(
             // Receipts are shared storage: each plugin keeps its own `once` keys.
             format!(
                 "\\SpacePress\\Jobs\\Receipts::once({}, {}, {})",
@@ -10467,7 +10598,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 key.php,
                 cb.php
             ),
-            Ty::Promise(Box::new(classes::wire_type(&ret))),
+            classes::wire_type(&ret),
         ))
     }
 
@@ -10540,9 +10671,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
         };
         let mut result = IndexMap::new();
         result.insert("id".to_string(), (Ty::Str, false));
-        Ok(Out::atom(
+        Ok(self.settled_promise(
             format!("\\SpacePress\\Seam::enqueue({}, {}, {opts})", php_str(job), input.php),
-            Ty::Promise(Box::new(Ty::Obj(result))),
+            Ty::Obj(result),
         ))
     }
 
@@ -10820,13 +10951,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     "use `process.env.NAME`, `crypto.randomUUID()` or \"node:crypto\"",
                 );
             }
-            ("Headers" | "URLSearchParams", _) => {
+            ("Headers" | "URLSearchParams" | "Promise" | "URL" | "Response" | "FormData" | "Blob", _) => {
                 return err_help(span, format!("`{g}` needs `new`"), format!("write `new {g}(...)`"));
             }
-            (
-                "eval" | "Function" | "globalThis" | "Promise" | "URL" | "Request" | "Response" | "FormData" | "Blob",
-                _,
-            ) => {
+            ("eval" | "Function" | "globalThis" | "Request", _) => {
                 return err_help(
                     span,
                     format!("`{g}` isn't available in SpacePress code"),
@@ -10971,7 +11099,232 @@ impl<'a, 'p> Compiler<'a, 'p> {
         })
     }
 
-    fn static_call(&mut self, g: &str, m: &str, args: &[ArrEl], span: Span) -> Result<Out> {
+    fn unwrap_promise_checked(&self, ty: &Ty, span: Span) -> Result<Ty> {
+        match ty {
+            Ty::Promise(inner) => self.unwrap_promise_checked(inner, span),
+            Ty::Union(ts) => {
+                let mut out = Vec::with_capacity(ts.len());
+                for t in ts {
+                    out.push(self.unwrap_promise_checked(t, span)?);
+                }
+                Ok(Ty::union(out))
+            }
+            Ty::Obj(_) | Ty::ObjLiteral(_) | Ty::Map(_) if may_be_thenable_obj(ty) => err_help(
+                span,
+                "custom thenable objects aren't supported in typed Promise operations",
+                "pass a real Promise or an async function",
+            ),
+            Ty::Instance(identity, fields)
+                if may_be_thenable_obj(fields)
+                    || self.class_has_then_member(identity.id)
+                    || identity.ancestors.iter().any(|&a| self.class_has_then_member(a)) =>
+            {
+                err_help(
+                    span,
+                    "custom thenable objects aren't supported in typed Promise operations",
+                    "pass a real Promise or an async function",
+                )
+            }
+            other => Ok(other.clone()),
+        }
+    }
+
+    fn settled_promise(&mut self, php: String, inner: Ty) -> Out {
+        self.mark_uses_jobs();
+        Out::atom(
+            format!("\\SpacePress\\JsPromise::from({php})"),
+            Ty::Promise(Box::new(inner)),
+        )
+    }
+
+    fn promise_static_call(&mut self, m: &str, args: &[ArrEl], type_args: &[TyAnn], span: Span) -> Result<Out> {
+        self.mark_uses_jobs();
+        let module = self.fx().module;
+        if self.javascript_module(module) {
+            let argv = self.javascript_args(args)?;
+            return Ok(Out::atom(
+                format!("\\SpacePress\\JsPromise::staticCall({}, ({argv})->a)", php_str(m)),
+                Ty::Dynamic,
+            ));
+        }
+        if let Some(ArrEl::Spread(x)) = args.iter().find(|a| matches!(a, ArrEl::Spread(_))) {
+            return err(x.span, "spread arguments aren't supported in this call");
+        }
+        match m {
+            "resolve" => match args.first() {
+                None => Ok(Out::atom(
+                    "\\SpacePress\\JsPromise::staticCall('resolve', [])",
+                    Ty::Promise(Box::new(Ty::Undefined)),
+                )),
+                Some(_) => {
+                    let e = self.arg(args, 0, span, "a value")?;
+                    let v = self.expr(e)?;
+                    let v = self.finish_value(v, e.span)?;
+                    let inner = self.unwrap_promise_checked(&v.ty, e.span)?;
+                    Ok(Out::atom(
+                        format!("\\SpacePress\\JsPromise::staticCall('resolve', [{}])", v.php),
+                        Ty::Promise(Box::new(inner)),
+                    ))
+                }
+            },
+            "reject" => match args.first() {
+                None => Ok(Out::atom(
+                    "\\SpacePress\\JsPromise::staticCall('reject', [])",
+                    Ty::Promise(Box::new(Ty::Never)),
+                )),
+                Some(_) => {
+                    let e = self.arg(args, 0, span, "a reason")?;
+                    let v = self.expr(e)?;
+                    let v = self.finish_value(v, e.span)?;
+                    Ok(Out::atom(
+                        format!("\\SpacePress\\JsPromise::staticCall('reject', [{}])", v.php),
+                        Ty::Promise(Box::new(Ty::Never)),
+                    ))
+                }
+            },
+            "withResolvers" => {
+                let resolved_ty = match type_args.first() {
+                    Some(ann) => {
+                        let ty = self.resolve_runtime_ann(ann, module)?;
+                        self.unwrap_promise_checked(&ty, span)?
+                    }
+                    None => Ty::Unknown,
+                };
+                let resolve_arg = if matches!(resolved_ty, Ty::Void | Ty::Undefined | Ty::Unknown) {
+                    Ty::union([
+                        resolved_ty.clone(),
+                        Ty::Promise(Box::new(resolved_ty.clone())),
+                        Ty::Undefined,
+                    ])
+                } else {
+                    Ty::union([resolved_ty.clone(), Ty::Promise(Box::new(resolved_ty.clone()))])
+                };
+                let mut fields = IndexMap::new();
+                fields.insert("promise".into(), (Ty::Promise(Box::new(resolved_ty)), false));
+                fields.insert(
+                    "resolve".into(),
+                    (Ty::Fn(vec![resolve_arg], Box::new(Ty::Undefined)), false),
+                );
+                fields.insert(
+                    "reject".into(),
+                    (
+                        Ty::Fn(vec![Ty::union([Ty::Unknown, Ty::Undefined])], Box::new(Ty::Undefined)),
+                        false,
+                    ),
+                );
+                Ok(Out::atom(
+                    "\\SpacePress\\JsPromise::staticCall('withResolvers', [])",
+                    Ty::Obj(fields),
+                ))
+            }
+            "all" | "allSettled" | "race" | "any" => {
+                let e = self.arg(args, 0, span, "an iterable")?;
+                let v = self.expr(e)?;
+                let v = self.finish_value(v, e.span)?;
+                let inner = match &v.ty.non_null() {
+                    Ty::Dynamic => Ty::Dynamic,
+                    Ty::Tuple(ts) | Ty::ArrayLiteral(ts) => {
+                        let mut unwrapped = Vec::with_capacity(ts.len());
+                        for t in ts {
+                            unwrapped.push(self.unwrap_promise_checked(t, e.span)?);
+                        }
+                        match m {
+                            "all" => Ty::Tuple(unwrapped),
+                            "allSettled" => Ty::Tuple(unwrapped.into_iter().map(settled_result_ty).collect()),
+                            _ => Ty::union(unwrapped),
+                        }
+                    }
+                    other => {
+                        let Some(el) = self.iterable_element(other) else {
+                            return err(
+                                e.span,
+                                format!("Promise.{m}() needs an iterable, not {}", v.ty.describe()),
+                            );
+                        };
+                        let unwrapped = self.unwrap_promise_checked(&el, e.span)?;
+                        match m {
+                            "all" => Ty::Array(Box::new(unwrapped)),
+                            "allSettled" => Ty::Array(Box::new(settled_result_ty(unwrapped))),
+                            _ => unwrapped,
+                        }
+                    }
+                };
+                Ok(Out::atom(
+                    format!("\\SpacePress\\JsPromise::staticCall({}, [{}])", php_str(m), v.php),
+                    Ty::Promise(Box::new(inner)),
+                ))
+            }
+            _ => err(span, format!("`Promise.{m}` isn't supported")),
+        }
+    }
+
+    fn promise_method(
+        &mut self,
+        recv: &Out,
+        inner: &Ty,
+        m: &str,
+        args: &[ArrEl],
+        span: Span,
+        m_span: Span,
+    ) -> Result<Out> {
+        self.mark_uses_jobs();
+        if let Some(ArrEl::Spread(x)) = args.iter().find(|a| matches!(a, ArrEl::Spread(_))) {
+            return err(x.span, "spread arguments aren't supported in this call");
+        }
+        let r = recv.wrapped();
+        let mut handler_arg = |index: usize, params: &[Ty]| -> Result<(String, Option<Ty>)> {
+            let Some(_) = args.get(index) else {
+                return Ok(("null".into(), None));
+            };
+            let e = self.arg(args, index, span, "a callback")?;
+            if matches!(e.kind, ExprKind::Null | ExprKind::Undefined) {
+                return Ok(("null".into(), None));
+            }
+            let cb = self.callback(e, params)?;
+            let ret = match &cb.ty {
+                Ty::Fn(_, ret) => self.unwrap_promise_checked(ret, e.span)?,
+                _ => Ty::Unknown,
+            };
+            Ok((cb.php, Some(ret)))
+        };
+        match m {
+            "then" => {
+                let (on_f_php, on_f_ty) = handler_arg(0, std::slice::from_ref(inner))?;
+                let (on_r_php, on_r_ty) = handler_arg(1, &[Ty::Unknown])?;
+                let out_ty = match (on_f_ty, on_r_ty) {
+                    (Some(a), Some(b)) => Ty::union([a, b]),
+                    (Some(a), None) => a,
+                    (None, Some(b)) => Ty::union([inner.clone(), b]),
+                    (None, None) => inner.clone(),
+                };
+                Ok(Out::atom(
+                    format!("({r}->call('then', [{on_f_php}, {on_r_php}]))"),
+                    Ty::Promise(Box::new(out_ty)),
+                ))
+            }
+            "catch" => {
+                let (on_r_php, on_r_ty) = handler_arg(0, &[Ty::Unknown])?;
+                let out_ty = match on_r_ty {
+                    Some(b) => Ty::union([inner.clone(), b]),
+                    None => inner.clone(),
+                };
+                Ok(Out::atom(
+                    format!("({r}->call('catch', [{on_r_php}]))"),
+                    Ty::Promise(Box::new(out_ty)),
+                ))
+            }
+            "finally" => {
+                let (on_fin_php, _) = handler_arg(0, &[])?;
+                Ok(Out::atom(
+                    format!("({r}->call('finally', [{on_fin_php}]))"),
+                    Ty::Promise(Box::new(inner.clone())),
+                ))
+            }
+            _ => err(m_span, format!("Promise has no method `{m}`")),
+        }
+    }
+
+    fn static_call(&mut self, g: &str, m: &str, args: &[ArrEl], type_args: &[TyAnn], span: Span) -> Result<Out> {
         if matches!((g, m), ("Math", "random") | ("Date", "now") | ("crypto", _)) {
             self.route_opaque(format!("{g}.{m}"));
         }
@@ -11023,13 +11376,8 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 Ty::Dynamic,
             ));
         }
-        if g == "Promise" && self.javascript_module(self.fx.as_ref().expect("fn").module) {
-            let argv = self.javascript_args(args)?;
-            self.uses_jobs = true;
-            return Ok(Out::atom(
-                format!("\\SpacePress\\JsPromise::staticCall({}, ({argv})->a)", php_str(m)),
-                Ty::Dynamic,
-            ));
+        if g == "Promise" {
+            return self.promise_static_call(m, args, type_args, span);
         }
         if (g, m) == ("Math", "pow") {
             crate::builtins::check_power_literals(args, span)?;
@@ -11507,6 +11855,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             Ty::AbortSignal => Some("abortsignal"),
             Ty::Url => Some("url"),
             Ty::UrlParams => Some("urlsearchparams"),
+            Ty::Promise(_) => Some("promise"),
             _ => None,
         };
         if let Some(family) = family {
@@ -11609,6 +11958,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             Ty::MapOf(..) | Ty::SetOf(_) | Ty::Iter(_) => self.collection_method(&recv, m, args, span, m_span)?,
             Ty::AbortController | Ty::AbortSignal => self.abort_method(&recv, m, args, span, m_span)?,
             Ty::Url | Ty::UrlParams => self.url_method(&recv, m, args, span, m_span)?,
+            Ty::Promise(inner) => self.promise_method(&recv, inner, m, args, span, m_span)?,
             Ty::Map(_) | Ty::Obj(_) | Ty::ObjLiteral(_) => {
                 // Calling a function stored in an object field.
                 let mut f = self.member_of_out(&recv, m, m_span)?;
@@ -12577,7 +12927,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 )
             }
         };
-        Ok(Out::atom(php, Ty::Promise(Box::new(ty))))
+        Ok(self.settled_promise(php, ty))
     }
 
     /// `posts.revisions.{list,get,diff,restore}` (and `.system.revisions.*`): unified native revision API.
@@ -12726,7 +13076,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 )
             }
         };
-        Ok(Out::atom(php, Ty::Promise(Box::new(ty))))
+        Ok(self.settled_promise(php, ty))
     }
 
     /// The options of a kind's list/paginate/count/get: `where`, `orderBy`, `with`, `search`, `limit`,
@@ -13358,7 +13708,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             ),
             _ => unreachable!(),
         };
-        Ok(Out::atom(php, Ty::Promise(Box::new(ty))))
+        Ok(self.settled_promise(php, ty))
     }
 
     fn db_global_call(&mut self, name: &str, cap: types::DbCap, m: &str, args: &[ArrEl], m_span: Span) -> Result<Out> {
@@ -13439,7 +13789,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 );
             }
         };
-        Ok(Out::new(php, Ty::Promise(Box::new(row))))
+        Ok(self.settled_promise(php, row))
     }
 
     /// Insert values / update patch: literal objects are checked field by field.
@@ -14426,6 +14776,15 @@ fn awaited_element(t: &Ty) -> Option<Ty> {
     }
 }
 
+/// Whether a typed `for await` element can hold a `JsPromise` at runtime and must be awaited.
+fn needs_element_await(t: &Ty) -> bool {
+    match t {
+        Ty::Promise(_) | Ty::Unknown | Ty::Dynamic => true,
+        Ty::Union(items) => items.iter().any(needs_element_await),
+        _ => false,
+    }
+}
+
 fn thenable(t: &Ty) -> bool {
     t.field("then").is_some_and(|(then, _)| {
         then.non_null()
@@ -14880,7 +15239,40 @@ fn paren(s: &str) -> String {
     format!("({s})")
 }
 
-/// The runtime class behind a built-in global, for `value instanceof Global` in imported JavaScript.
+fn has_callable_fn(ty: &Ty) -> bool {
+    match ty {
+        Ty::Fn(..) => true,
+        Ty::Union(ts) => ts.iter().any(has_callable_fn),
+        _ => false,
+    }
+}
+
+fn may_be_callable(ty: &Ty) -> bool {
+    match ty {
+        Ty::Fn(..) | Ty::Dynamic | Ty::Unknown => true,
+        Ty::Union(ts) => ts.iter().any(may_be_callable),
+        _ => false,
+    }
+}
+
+fn may_be_thenable_obj(ty: &Ty) -> bool {
+    match ty {
+        Ty::Obj(fields) | Ty::ObjLiteral(fields) => fields.get("then").is_some_and(|(then, _)| may_be_callable(then)),
+        Ty::Map(val) => has_callable_fn(val),
+        _ => false,
+    }
+}
+
+fn settled_result_ty(value: Ty) -> Ty {
+    let mut fulfilled = IndexMap::new();
+    fulfilled.insert("status".into(), (Ty::StrLit("fulfilled".into()), false));
+    fulfilled.insert("value".into(), (value, false));
+    let mut rejected = IndexMap::new();
+    rejected.insert("status".into(), (Ty::StrLit("rejected".into()), false));
+    rejected.insert("reason".into(), (Ty::Unknown, false));
+    Ty::union([Ty::Obj(fulfilled), Ty::Obj(rejected)])
+}
+
 fn builtin_instance_class(name: &str) -> Option<&'static str> {
     Some(match name {
         "Promise" => "JsPromise",
@@ -14897,6 +15289,7 @@ fn builtin_instance_class(name: &str) -> Option<&'static str> {
         "URLSearchParams" => "JsUrlSearchParams",
         "AbortController" => "JsAbortController",
         "AbortSignal" => "JsAbortSignal",
+        "FormData" => "JsFormData",
         _ => return None,
     })
 }

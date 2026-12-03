@@ -5,8 +5,14 @@ declare(strict_types=1);
 require __DIR__ . '/wp.php';
 
 function metadataScripts( string $html ): array {
-	preg_match_all( '#<script id="spacepress-app-script-[0-9a-f]+-js-module" src="([^"]*)" type="module">#', $html, $matches );
-	return array_map( 'html_entity_decode', $matches[1] );
+	// Each metadata module's tag, whatever other attributes it carries (the router's client-navigation option).
+	$doc = new DOMDocument();
+	$doc->loadHTML( $html, LIBXML_NOERROR | LIBXML_NOWARNING );
+	$out = array();
+	foreach ( ( new DOMXPath( $doc ) )->query( '//script[starts-with(@id, "spacepress-app-script-")][@type="module"]' ) as $script ) {
+		$out[] = $script->getAttribute( 'src' );
+	}
+	return $out;
 }
 
 function moduleResponse( string $url, bool $managed = false, string $method = 'GET' ): array {

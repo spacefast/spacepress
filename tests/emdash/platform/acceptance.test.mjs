@@ -61,7 +61,7 @@ test('platform editorial workflow on an owned native Studio WordPress site', { t
       try {
         await command(['dev', 'stop', project]);
         cleanup.stopped = JSON.parse(await command(['dev', 'status', project])).isOnline === false;
-        await exec('npx', ['--yes', '--package', 'wp-studio@2.2.0', '--', 'studio', 'delete', '--path', cleanup.site, '--no-files'], { cwd: repo, timeout: 120000 });
+        await exec('npx', ['--yes', '--package', 'wp-studio@2.5.0', '--', 'studio', 'delete', '--path', cleanup.site, '--no-files'], { cwd: repo, timeout: 120000 });
         cleanup.registrationDeleted = true;
       } catch (error) { cleanup.error = error.message; }
     }
@@ -223,7 +223,7 @@ test('platform editorial workflow on an owned native Studio WordPress site', { t
     const plugin = join(project, '.sp/dev/wordpress/wp-content/plugins/platform-neighbor'); await mkdir(plugin);
     await writeFile(join(plugin, 'platform-neighbor.php'), '<?php /* Plugin Name: Platform neighbor */'); await wp('plugin', 'activate', 'platform-neighbor');
     const restart = async (...args) => { await command(['dev', 'stop', project]); await command(['dev', project, '--no-watch', ...args]); };
-    const additive = initialConfig.replace('export const tasks = table({', 'export const tasks = table({ shelf: text().default(""),');
+    const additive = initialConfig.replace('export const tasks = table({', 'export const tasks = table({ shelf: f.text().default(""),');
     await writeFile(join(project, 'spacepress.config.ts'), additive); await restart();
     await api(`/tasks/${task.id}`, { method: 'PATCH', body: { shelf: 'A2' } });
     await command(['dev', 'stop', project]);

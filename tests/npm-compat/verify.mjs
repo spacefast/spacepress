@@ -129,7 +129,7 @@ for (const probe of selected) {
     await mkdir(app, { recursive: true });
     if (probe.fixture) await writeFile(path.join(app, "fixture.mjs"), probe.fixture);
     const handler = probe.inputType
-      ? `async (input: ${probe.inputType}) => await run(input)`
+      ? `async (_ctx, input: ${probe.inputType}) => await run(input)`
       : "() => run()";
     const specifier = probe.javascript ? "./sp/run.mjs" : undefined;
     await writeFile(path.join(directory, "spacepress.config.ts"), config(handler, probe.action, specifier));

@@ -13,19 +13,23 @@ fn write(root: &Path, rel: &str, content: &str) {
     fs::write(path, content).unwrap();
 }
 
+fn render_diags(ds: &[diag::Diag], root: &Path) -> String {
+    ds.iter().map(|d| diag::render(d, root)).collect::<Vec<_>>().join("\n")
+}
+
 fn compile_ok(root: &Path) -> pipeline::Built {
     let entry = root.join("spacepress.config.ts");
     let program = loader::load(&entry).unwrap_or_else(|d| panic!("load failed:\n{}", diag::render(&d, root)));
     pipeline::build(root, &program, || Ok(pipeline::Previous::none()), |_| None)
-        .unwrap_or_else(|d| panic!("build failed:\n{}", diag::render(&d, root)))
+        .unwrap_or_else(|ds| panic!("build failed:\n{}", render_diags(&ds, root)))
 }
 
 fn compile_err(root: &Path) -> String {
     let entry = root.join("spacepress.config.ts");
     match loader::load_all(&entry) {
-        Err(ds) => ds.iter().map(|d| diag::render(d, root)).collect::<Vec<_>>().join("\n"),
+        Err(ds) => render_diags(&ds, root),
         Ok(program) => match pipeline::build(root, &program, || Ok(pipeline::Previous::none()), |_| None) {
-            Err(d) => diag::render(&d, root),
+            Err(ds) => render_diags(&ds, root),
             Ok(_) => panic!("expected build failure for {}", root.display()),
         },
     }
@@ -794,7 +798,7 @@ export function Widget({ text }: { text: string }) {
         let entry = root.join("spacepress.config.ts");
         let program = loader::load(&entry).unwrap_or_else(|d| panic!("{}", diag::render(&d, root)));
         let built = pipeline::build(root, &program, || Ok(pipeline::Previous::none()), |_| None)
-            .unwrap_or_else(|d| panic!("{}", diag::render(&d, root)));
+            .unwrap_or_else(|ds| panic!("{}", render_diags(&ds, root)));
         let lock = built.plugin_lock.expect("plugin lock emitted").to_string();
         assert!(
             lock.contains("widget-plugin/Widget.tsx@sha256-"),

@@ -15,7 +15,9 @@ import { platformPackages } from '../../packages/cli/lib/release.mjs';
 import { releaseVersion } from './version.mjs';
 
 export const DEFAULT_REGISTRY = 'https://registry.npmjs.org';
-const DEFAULT_VERIFY_ATTEMPTS = 20;
+// npm registry CDN ingestion for multi-megabyte platform tarballs can lag publish
+// acknowledgement by ~6-10 minutes (observed on v0.3.3-rc.1), so allow 15 minutes.
+const DEFAULT_VERIFY_ATTEMPTS = 60;
 const DEFAULT_VERIFY_DELAY_MS = 15_000;
 const DEFAULT_PROBE_TIMEOUT_MS = 30_000;
 

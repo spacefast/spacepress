@@ -48,7 +48,7 @@ test("activation registers the post types, field groups and options page, and cr
   assert.deepEqual(scf.pages, [["spacepress-global-settings", "sp_global_settings", "spacepress-blog"]]);
 
   const tables = sql("SELECT TABLE_NAME AS t, ENGINE AS e FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME LIKE 'wp\\_sp%' AND TABLE_NAME NOT LIKE 'wp\\_sp\\_identity\\_%'");
-  const sharedTables = ["wp_sp__files", "wp_sp__jobs", "wp_sp__migrations", "wp_sp__receipts", "wp_sp__revisions", "wp_sp_comments", "wp_sp_field_teams", "wp_sp_fuse_log", "wp_sp_guestbook", "wp_sp_hook_notes", "wp_sp_job_notes", "wp_sp_phrases", "wp_sp_reviews", "wp_sp_signups", "wp_sp_tour_log"];
+  const sharedTables = ["wp_sp__file_state", "wp_sp__files", "wp_sp__jobs", "wp_sp__migrations", "wp_sp__receipts", "wp_sp__revisions", "wp_sp_comments", "wp_sp_field_teams", "wp_sp_fuse_log", "wp_sp_guestbook", "wp_sp_hook_notes", "wp_sp_job_notes", "wp_sp_phrases", "wp_sp_reviews", "wp_sp_signups", "wp_sp_tour_log"];
   assert.deepEqual(tables.filter((r) => sharedTables.includes(r.t)).map((r) => r.t).sort(), sharedTables);
   assert.deepEqual([...new Set(tables.map((r) => r.e))], ["InnoDB"]);
   assert.ok(initialMigration, "the app ships a timestamped init migration");

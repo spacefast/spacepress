@@ -72,6 +72,18 @@ fn build(work: &Path, source: &str, seeded: bool) -> (PathBuf, Option<PathBuf>) 
         );
         // The guide's pages import the text of www/examples/ from a generated module, and the docs
         // route the Markdown of each doc from another (sp/data/doc-sources.ts), both written by the build.
+        // The AI-assets script reads the release version through scripts/release/version.mjs, which
+        // checks Cargo.toml against the two npm packages: the copy keeps them where it looks.
+        copy(&root().join("scripts/release"), &work.join("scripts/release"));
+        std::fs::copy(root().join("Cargo.toml"), work.join("Cargo.toml")).unwrap();
+        for package in ["packages/cli", "packages/create-spacepress"] {
+            std::fs::create_dir_all(work.join(package)).unwrap();
+            std::fs::copy(
+                root().join(package).join("package.json"),
+                work.join(package).join("package.json"),
+            )
+            .unwrap();
+        }
         run(Command::new("node").arg(project.join("scripts/sources.mjs")));
         run(Command::new("node")
             .args(["--input-type=module", "-e"])

@@ -1256,7 +1256,7 @@ impl Analysis {
         }
         if self.has_dep_effects() {
             out.push_str(
-                "const __spEffects = new WeakMap();\nconst __spDepBegin = (key, deps) => {\n  const el = getElement().ref;\n  if (!el) return null;\n  let map = __spEffects.get(el);\n  if (!map) { map = new Map(); __spEffects.set(el, map); }\n  const prev = map.get(key);\n  if (prev && prev.deps.length === deps.length && deps.every((v, i) => Object.is(v, prev.deps[i]))) return null;\n  if (typeof prev?.cleanup === \"function\") { const fn = prev.cleanup; prev.cleanup = undefined; fn(); }\n  const entry = { deps, cleanup: undefined };\n  map.set(key, entry);\n  return entry;\n};\nconst __spDepEffect = (key, deps, run) => {\n  const entry = __spDepBegin(key, deps);\n  if (!entry) return;\n  entry.cleanup = run();\n};\n",
+                "const __spEffects = new WeakMap();\nconst __spDepBegin = (key, deps) => {\n  const el = getElement().ref ?? getContext();\n  if (!el) return null;\n  let map = __spEffects.get(el);\n  if (!map) { map = new Map(); __spEffects.set(el, map); }\n  const prev = map.get(key);\n  if (prev && prev.deps.length === deps.length && deps.every((v, i) => Object.is(v, prev.deps[i]))) return null;\n  if (typeof prev?.cleanup === \"function\") { const fn = prev.cleanup; prev.cleanup = undefined; fn(); }\n  const entry = { deps, cleanup: undefined };\n  map.set(key, entry);\n  return entry;\n};\nconst __spDepEffect = (key, deps, run) => {\n  const entry = __spDepBegin(key, deps);\n  if (!entry) return;\n  entry.cleanup = run();\n};\n",
             );
         }
         if uses_client {
@@ -1296,7 +1296,7 @@ impl Analysis {
         }
         if self.has_dep_effects() {
             out.push_str(
-                "    __spCleanup() {\n      const el = getElement().ref;\n      if (!el) return;\n      return () => {\n        const map = __spEffects.get(el);\n        if (!map) return;\n        for (const entry of map.values()) {\n          if (typeof entry.cleanup === \"function\") entry.cleanup();\n        }\n        __spEffects.delete(el);\n      };\n    },\n",
+                "    __spCleanup() {\n      const el = getElement().ref ?? getContext();\n      if (!el) return;\n      return () => {\n        const map = __spEffects.get(el);\n        if (!map) return;\n        for (const entry of map.values()) {\n          if (typeof entry.cleanup === \"function\") entry.cleanup();\n        }\n        __spEffects.delete(el);\n      };\n    },\n",
             );
         }
         // Each `useLive` field subscribes when its element hydrates, to the read whose answer the

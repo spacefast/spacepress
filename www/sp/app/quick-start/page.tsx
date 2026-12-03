@@ -1,3 +1,4 @@
+import { CopyButton } from "../../components/CopyButton";
 import { scaffoldCommand } from "../../data/scaffold";
 import { Link } from "spacepress/app";
 import { Cmd, Code, Sandbox } from "../../components/Code";
@@ -125,9 +126,7 @@ export default function QuickStartPage() {
             </p>
             <div className="sp-cmd">
               <code style={{ whiteSpace: "normal", lineHeight: 1.5 }}>{AGENT_PROMPT}</code>
-              <button type="button" className="sp-copy-inline" data-copy={AGENT_PROMPT}>
-                Copy prompt
-              </button>
+              <CopyButton text={AGENT_PROMPT} label="Copy prompt" />
             </div>
             <p style={{ color: "var(--ink-muted)", fontSize: "14px", marginTop: "18px" }}>
               Or run the scaffolder directly in your terminal:

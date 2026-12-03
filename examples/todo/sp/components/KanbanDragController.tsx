@@ -1,103 +1,98 @@
 "use client";
 
-import { sharedState, useEvent, useMutation } from "spacepress/react";
+import { sharedState, useMutation } from "spacepress/react";
 import { api } from "../_generated/api";
+import type { ReactNode } from "spacepress/app";
 
-export const dragState = sharedState({ taskId: 0 });
+type DragTarget =
+  | { kind: "card"; taskId: number; enabled: boolean }
+  | { kind: "column"; key: string; groupBy: string; bucketId: number | null; priority: string | null; complete: boolean };
 
-export function KanbanDragController({ groupBy }: { groupBy: string }) {
+export const dragState = sharedState({ taskId: 0, column: "", moving: false });
+
+// All targets use the same island store, so the active card and column share drag state.
+export function KanbanDragTarget({ target, className, children }: {
+  target: DragTarget;
+  className: string;
+  children: ReactNode;
+}) {
   const move = useMutation(api.moveTaskColumn);
+  const problem = move.error?.message;
+  const card = target.kind === "card";
+  const dragging = target.kind === "card" && dragState.taskId === target.taskId;
+  const active = target.kind === "column" && dragState.column === target.key;
 
-  useEvent(
-    "dragstart",
-    (event) => {
-      const target = event.target as HTMLElement | null;
-      const card = target ? target.closest<HTMLElement>("[data-kanban-task-id]") : null;
-      if (!card) return;
-      const rawId = card.getAttribute("data-kanban-task-id") ?? "";
-      const parsed = Number.parseInt(rawId, 10);
-      if (!Number.isInteger(parsed) || parsed <= 0) return;
-      dragState.taskId = parsed;
-      card.setAttribute("data-dragging", "true");
-      const dt = (event as DragEvent).dataTransfer;
-      if (dt) {
-        dt.effectAllowed = "move";
-        dt.setData("text/plain", String(parsed));
-      }
-    },
-    "document",
-  );
-
-  useEvent(
-    "dragend",
-    () => {
-      dragState.taskId = 0;
-      document.querySelectorAll("[data-dragging='true']").forEach((el) => {
-        el.removeAttribute("data-dragging");
-      });
-      document.querySelectorAll("[data-drop-active='true']").forEach((el) => {
-        el.removeAttribute("data-drop-active");
-      });
-    },
-    "document",
-  );
-
-  useEvent(
-    "dragover",
-    (event) => {
-      const target = event.target as HTMLElement | null;
-      const col = target ? target.closest<HTMLElement>("[data-kanban-col]") : null;
-      if (!col) return;
+  const start = (event: DragEvent) => {
+    if (target.kind !== "card") return;
+    if (!target.enabled || dragState.moving || !event.dataTransfer) {
       event.preventDefault();
-      document.querySelectorAll("[data-drop-active='true']").forEach((el) => {
-        if (el !== col) el.removeAttribute("data-drop-active");
+      return;
+    }
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("text/plain", String(target.taskId));
+    dragState.taskId = target.taskId;
+  };
+  const end = () => {
+    if (target.kind !== "card") return;
+    dragState.taskId = 0;
+    dragState.column = "";
+  };
+  const over = (event: DragEvent) => {
+    if (target.kind !== "column" || dragState.taskId === 0 || dragState.moving) return;
+    event.preventDefault();
+    dragState.column = target.key;
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+  };
+  const leave = (event: DragEvent) => {
+    if (target.kind !== "column" || dragState.column !== target.key) return;
+    if (event.currentTarget instanceof HTMLElement && event.relatedTarget instanceof Node &&
+      event.currentTarget.contains(event.relatedTarget)) return;
+    dragState.column = "";
+  };
+  const drop = async (event: DragEvent) => {
+    const id = dragState.taskId;
+    if (target.kind !== "column" || id === 0 || dragState.moving) return;
+    event.preventDefault();
+    dragState.taskId = 0;
+    dragState.column = "";
+    if (event.dataTransfer?.getData("text/plain") !== String(id)) return;
+
+    dragState.moving = true;
+    try {
+      await move.mutate({
+        id,
+        groupBy: target.groupBy,
+        targetBucketId: target.bucketId,
+        targetPriority: target.priority,
+        complete: target.complete,
       });
-      col.setAttribute("data-drop-active", "true");
-    },
-    "document",
-  );
-
-  useEvent(
-    "drop",
-    async (event) => {
-      const target = event.target as HTMLElement | null;
-      const col = target ? target.closest<HTMLElement>("[data-kanban-col]") : null;
-      if (!col) return;
-      event.preventDefault();
-      col.removeAttribute("data-drop-active");
-
-      const localTaskId = dragState.taskId;
-      dragState.taskId = 0;
-      if (!Number.isInteger(localTaskId) || localTaskId <= 0) return;
-
-      const dt = (event as DragEvent).dataTransfer;
-      const transferText = dt ? dt.getData("text/plain").trim() : "";
-      if (transferText !== "" && transferText !== String(localTaskId)) return;
-      const taskId = localTaskId;
-
-      const bucketAttr = col.getAttribute("data-kanban-bucket-id") ?? "";
-      const priorityAttr = col.getAttribute("data-kanban-priority") ?? "";
-      const completeAttr = col.getAttribute("data-kanban-complete") === "true";
-
-      try {
-        await move.mutate({
-          id: taskId,
-          groupBy,
-          targetBucketId: bucketAttr === "" ? null : Number.parseInt(bucketAttr, 10),
-          targetPriority: priorityAttr === "" ? null : priorityAttr,
-          complete: completeAttr,
-        });
-        window.location.reload();
-      } catch {
-        // Error state is kept on `move.error`.
-      }
-    },
-    "document",
-  );
+    } catch {
+      // The mutation error is rendered in the destination column.
+    } finally {
+      dragState.moving = false;
+    }
+  };
 
   return (
-    <span className="kanban-status" role="status" aria-live="polite" hidden={!move.pending}>
-      Moving card…
-    </span>
+    <div
+      className={className}
+      role={card ? "article" : undefined}
+      draggable={target.kind === "card" && target.enabled ? "true" : undefined}
+      data-task-row={card ? "true" : undefined}
+      data-kanban-task-id={target.kind === "card" ? String(target.taskId) : undefined}
+      data-kanban-col={target.kind === "column" ? target.key : undefined}
+      data-dragging={dragging ? "true" : undefined}
+      data-drop-active={active ? "true" : undefined}
+      onDragStart={start}
+      onDragEnd={end}
+      onDragOver={over}
+      onDragLeave={leave}
+      onDrop={drop}
+    >
+      {/* The fragment keeps the server-rendered card and form markup out of text bindings. */}
+      <>{children}</>
+      {move.pending && <span className="kanban-status" role="status">Moving card…</span>}
+      {problem && <p className="form-banner form-banner--error" role="alert">{problem}</p>}
+    </div>
   );
 }

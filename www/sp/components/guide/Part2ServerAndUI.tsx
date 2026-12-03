@@ -1,3 +1,4 @@
+import { HeadingAnchor } from "../HeadingAnchor";
 import { Code, ProjectExplorer, Sandbox } from "../Code";
 
 const HOOKS_SANDBOX = `import { table, job, defineConfig, f } from "spacepress";
@@ -146,7 +147,7 @@ export function Part2ServerAndUI() {
     <>
       <section id="hooks" className="sp-guide-section">
         <span className="sp-guide-num">05</span>
-        <h2>Hooks &amp; Lifecycle Events</h2>
+        <h2>Hooks &amp; Lifecycle Events<HeadingAnchor id="hooks" label="Hooks &amp; Lifecycle Events" /></h2>
         <p>
           Attach lifecycle hooks directly to any collection or SQL table with <code>.on(&#123; ... &#125;)</code>. Every hook compiles to native PHP and executes inside the write&apos;s transaction: throwing an <code>HttpError</code> (or any error) aborts the request and rolls back all changes cleanly.
         </p>
@@ -179,7 +180,7 @@ export function Part2ServerAndUI() {
 
       <section id="actions-jobs-routes" className="sp-guide-section">
         <span className="sp-guide-num">06</span>
-        <h2>Queries, Mutations, Background Jobs, HTTP Routes &amp; Files</h2>
+        <h2>Queries, Mutations, Background Jobs, HTTP Routes &amp; Files<HeadingAnchor id="actions-jobs-routes" label="Queries, Mutations, Background Jobs, HTTP Routes &amp; Files" /></h2>
         <p>
           Beyond CRUD endpoints, SpacePress compiles three server primitives directly into WordPress:
         </p>
@@ -216,7 +217,7 @@ export function Part2ServerAndUI() {
 
       <section id="pages-islands" className="sp-guide-section">
         <span className="sp-guide-num">07</span>
-        <h2>Pages, Layouts, Server Components &amp; &quot;use client&quot; Islands</h2>
+        <h2>Pages, Layouts, Server Components &amp; &quot;use client&quot; Islands<HeadingAnchor id="pages-islands" label="Pages, Layouts, Server Components &amp; &quot;use client&quot; Islands" /></h2>
         <p>
           Drop TSX files into <code>sp/app/</code> to build full server-rendered websites and apps without leaving TypeScript. SpacePress compiles every page and layout into PHP that executes directly inside WordPress.
         </p>
@@ -272,7 +273,7 @@ export function Part2ServerAndUI() {
 
       <section id="clients-astro" className="sp-guide-section">
         <span className="sp-guide-num">08</span>
-        <h2>Generated Typed Client, React Hooks &amp; Astro Integration</h2>
+        <h2>Generated Typed Client, React Hooks &amp; Astro Integration<HeadingAnchor id="clients-astro" label="Generated Typed Client, React Hooks &amp; Astro Integration" /></h2>
         <p>
           Want to pair a SpacePress backend with a React SPA, Next.js, TanStack Start, Vite, or Astro frontend? Every build writes a zero-dependency typed client into <code>sp/_generated/client/</code> alongside framework-agnostic React hooks (<code>react.ts</code>) that accept your own React 18+ or Preact instance via <code>createHooks(React)</code>.
         </p>

@@ -1,11 +1,52 @@
+"use client";
+
+import { useRef, useState } from "react";
+import { useEvent } from "spacepress/react";
+
 export function PageActions({ mdPath, title }: { mdPath: string; title: string }) {
   const fullMdUrl = `https://spacepress.dev${mdPath}`;
   const prompt = `Read ${fullMdUrl} (${title}) and help me with questions about it.`;
   const chatgptUrl = `https://chatgpt.com/?q=${encodeURIComponent(prompt)}`;
   const claudeUrl = `https://claude.ai/new?q=${encodeURIComponent(prompt)}`;
 
+  const actions = useRef<HTMLDivElement>(null);
+  const toggle = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  const [feedback, setFeedback] = useState("");
+  const [markdown, setMarkdown] = useState("");
+
+  useEvent("click", (event) => {
+    if (open && event.target instanceof Node && !actions.current?.contains(event.target)) setOpen(false);
+  }, "document");
+  useEvent("keydown", (event) => {
+    if (!open || event.key !== "Escape" || event.defaultPrevented) return;
+    event.preventDefault();
+    setOpen(false);
+    toggle.current?.focus();
+  }, "document");
+
+  const copy = async () => {
+    if (feedback !== "") return;
+    try {
+      let text = markdown;
+      if (text === "") {
+        const response = await fetch(mdPath);
+        if (!response.ok) throw new Error("Markdown unavailable");
+        text = await response.text();
+        setMarkdown(text);
+      }
+      await navigator.clipboard.writeText(text);
+      setOpen(false);
+      setFeedback("Copied Markdown");
+    } catch {
+      setOpen(false);
+      setFeedback("Copy failed");
+    }
+    setTimeout(() => setFeedback(""), 1600);
+  };
+
   return (
-    <div className="sp-page-actions" data-page-actions="">
+    <div ref={actions} className="sp-page-actions">
       <blockquote className="sp-sr-only">
         For AI coding agents: start with{" "}
         <a href="/start.md">/start.md</a> (build playbook) and{" "}
@@ -13,21 +54,22 @@ export function PageActions({ mdPath, title }: { mdPath: string; title: string }
         <a href="/llms.txt">/llms.txt</a> for the complete documentation index, or read this page as Markdown at{" "}
         <a href={mdPath}>{mdPath}</a>.
       </blockquote>
-      <button type="button" className="sp-pa-main" data-copy-md={mdPath}>
-        Copy Markdown
+      <button type="button" className={feedback === "Copied Markdown" ? "sp-pa-main is-copied" : "sp-pa-main"} aria-live="polite" onClick={copy}>
+        {feedback || "Copy Markdown"}
       </button>
       <button
         type="button"
         className="sp-pa-caret"
-        data-page-menu-toggle=""
+        ref={toggle}
+        onClick={() => setOpen(!open)}
         aria-haspopup="menu"
-        aria-expanded="false"
+        aria-expanded={open}
         aria-label="More page actions"
       >
         ▾
       </button>
-      <div className="sp-pa-menu" role="menu" hidden>
-        <button type="button" role="menuitem" data-copy-md={mdPath}>
+      <div className="sp-pa-menu" role="menu" hidden={!open}>
+        <button type="button" role="menuitem" onClick={copy}>
           <span>Copy as Markdown</span>
           <small>Clean GFM for LLMs</small>
         </button>

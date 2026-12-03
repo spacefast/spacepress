@@ -1,3 +1,4 @@
+import { HeadingAnchor } from "../HeadingAnchor";
 import { Code, ProjectExplorer, Sandbox, Tree } from "../Code";
 
 const PROJECT_TREE = `my-app/
@@ -113,7 +114,7 @@ export function Part1Foundation() {
     <>
       <section id="mental-model" className="sp-guide-section">
         <span className="sp-guide-num">01</span>
-        <h2>Project Layout &amp; Mental Model</h2>
+        <h2>Project Layout &amp; Mental Model<HeadingAnchor id="mental-model" label="Project Layout &amp; Mental Model" /></h2>
         <p>
           A SpacePress application is a regular TypeScript repository whose single source of truth is <code>spacepress.config.ts</code> and the modules under <code>sp/</code>. Instead of running a separate Node.js backend beside WordPress, SpacePress compiles your TypeScript directly into native PHP, SQL migrations, TypeScript types, OpenAPI 3.1, and standard WordPress plugins.
         </p>
@@ -127,7 +128,7 @@ export function Part1Foundation() {
 
       <section id="compiler" className="sp-guide-section">
         <span className="sp-guide-num">02</span>
-        <h2>How the Rust &amp; OXC Compiler Works</h2>
+        <h2>How the Rust &amp; OXC Compiler Works<HeadingAnchor id="compiler" label="How the Rust &amp; OXC Compiler Works" /></h2>
         <p>
           SpacePress parses your TypeScript and TSX files with <strong>OXC</strong> in Rust. There is no Node.js runtime, V8 isolate, or JavaScript execution layer in production — every server artifact runs as plain, idiomatic PHP inside WordPress. During compilation, the OXC AST pass also runs non-fatal lint checks including <code>capital_P_dangit</code> (flagging a lowercase &ldquo;p&rdquo; in WordPress or SpacePress copy, auto-fixable via <code>spacepress check --fix</code> or in the live sandboxes below).
         </p>
@@ -189,7 +190,7 @@ export function Part1Foundation() {
 
       <section id="data-modeling" className="sp-guide-section">
         <span className="sp-guide-num">03</span>
-        <h2>Data Modeling: Collections, Tables, Globals &amp; WordPress Kinds</h2>
+        <h2>Data Modeling: Collections, Tables, Globals &amp; WordPress Kinds<HeadingAnchor id="data-modeling" label="Data Modeling: Collections, Tables, Globals &amp; WordPress Kinds" /></h2>
         <p>
           SpacePress gives you six storage primitives — each chosen for a distinct job, all unified under one query and access API:
         </p>
@@ -302,7 +303,7 @@ export function Part1Foundation() {
 
       <section id="queries-access" className="sp-guide-section">
         <span className="sp-guide-num">04</span>
-        <h2>Queries, Mutations, Validation &amp; Declarative Access Rules</h2>
+        <h2>Queries, Mutations, Validation &amp; Declarative Access Rules<HeadingAnchor id="queries-access" label="Queries, Mutations, Validation &amp; Declarative Access Rules" /></h2>
         <p>
           Pages and server handlers receive <code>db</code> in their context. Calls such as <code>db.posts.paginate()</code> enforce the visitor&apos;s access rules, draft visibility, and field permissions. Use <code>db.system</code> for trusted work. Queries and pages have read-only database access, and jobs run as the system.
         </p>

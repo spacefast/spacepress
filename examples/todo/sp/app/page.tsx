@@ -3,7 +3,7 @@ import type { PageProps } from "./$types";
 import { get_current_user_id, get_post, get_userdata, home_url, is_user_logged_in, wp_login_url } from "spacepress/server/wp";
 import { Comments, Link, Live, useFormState } from "spacepress/app";
 import { ChecklistEditor } from "../components/ChecklistEditor";
-import { KanbanDragController } from "../components/KanbanDragController";
+import { KanbanDragTarget } from "../components/KanbanDragController";
 import { LiveWorkspacePulse } from "../components/LiveWorkspacePulse";
 import { ParaBucketPicker } from "../components/ParaBucketPicker";
 import { TaskCheckButton } from "../components/TaskCheckButton";
@@ -582,7 +582,6 @@ export default async function TodoWorkspacePage({
               >
                 {showDoneColumn ? "✓ Done column" : "+ Done column"}
               </Link>
-              {signedIn && <KanbanDragController groupBy={boardGroup} />}
             </div>
           )}
 
@@ -746,158 +745,162 @@ export default async function TodoWorkspacePage({
                 const colPriority = boardGroup === "priority" && col.priority ? col.priority : "none";
 
                 return (
-                  <section
-                    key={col.key}
-                    className="kanban-col"
-                    data-kanban-col="true"
-                    data-kanban-bucket-id={col.bucketId !== null ? String(col.bucketId) : ""}
-                    data-kanban-priority={col.priority ?? ""}
-                    data-kanban-complete={col.isCompleted ? "true" : "false"}
-                  >
-                    <header className="kanban-col__head">
-                      <span className="kanban-col__title">
-                        <span
-                          className="todo-nav__dot"
-                          style={{ backgroundColor: col.color }}
-                          aria-hidden="true"
-                        />
-                        <span>{col.label}</span>
-                      </span>
-                      <span className="kanban-col__count">{col.tasks.length}</span>
-                    </header>
-
-                    <div className="kanban-col__cards">
-                      {col.tasks.length === 0 ? (
-                        <p className="kanban-col__empty">Drop a card here</p>
-                      ) : (
-                        col.tasks.map((task) => {
-                          const isDone = task.completedAt !== null;
-                          const tags = taskParaBuckets(task, allBuckets);
-                          const progress = checklistProgress(task.checklist);
-                          const assignee = resolveUserLabel(task.assigneeId);
-                          const comments = commentCountFor(task.id);
-                          const scheduleLabel = formatScheduleLabel(task.scheduledAt, todayYmd);
-                          const overdue = !isDone && isScheduleOverdue(task.scheduledAt, todayYmd);
-                          const blocker = task.blockedBy
-                            ? openTasks.find((candidate) => candidate.id === task.blockedBy) ?? null
-                            : null;
-                          const inspectQuery = buildQuery({ ...baseState, task: task.id });
-                          const isSelected = selectedTask !== null && selectedTask.id === task.id;
-
-                          return (
-                            <article
-                              key={task.id}
-                              draggable={signedIn ? "true" : undefined}
-                              data-task-row="true"
-                              data-kanban-task-id={String(task.id)}
-                              className={
-                                isSelected
-                                  ? isDone
-                                    ? "kanban-card kanban-card--selected kanban-card--done"
-                                    : "kanban-card kanban-card--selected"
-                                  : isDone
-                                    ? "kanban-card kanban-card--done"
-                                    : "kanban-card"
-                              }
-                            >
-                              <div className="kanban-card__top">
-                                {signedIn ? (
-                                  <TaskCheckButton
-                                    taskId={task.id}
-                                    completed={isDone}
-                                    label={isDone ? `Reopen ${task.title}` : `Complete ${task.title}`}
-                                  />
-                                ) : (
-                                  <span
-                                    className={isDone ? "todo-check todo-check--done todo-check--readonly" : "todo-check todo-check--readonly"}
-                                    aria-hidden="true"
-                                  >
-                                    {isDone ? <span className="todo-check__mark">✓</span> : null}
-                                  </span>
-                                )}
-                                <Link href={`/?${inspectQuery}`} className="kanban-card__title task-row__title">
-                                  {task.title}
-                                </Link>
-                              </div>
-
-                              {task.notes && <p className="kanban-card__notes">{task.notes}</p>}
-
-                              {progress.total > 0 && (
-                                <div className="checklist-meter" title={`${progress.done} of ${progress.total} subtasks done`}>
-                                  <span className="checklist-meter__label">
-                                    ☑ {progress.done}/{progress.total}
-                                  </span>
-                                  <span className="checklist-meter__track" aria-hidden="true">
-                                    <span
-                                      className="checklist-meter__fill"
-                                      style={{ width: `${Math.round((progress.done / progress.total) * 100)}%` }}
-                                    />
-                                  </span>
-                                </div>
-                              )}
-
-                              <div className="kanban-card__footer">
-                                <div className="task-row__meta">
-                                  {task.priority !== "none" && (
-                                    <span className={`chip chip--priority-${task.priority}`}>
-                                      {task.priority}
-                                    </span>
-                                  )}
-                                  {task.visibility === "team" && (
-                                    <span className="chip chip--team">◈ Team</span>
-                                  )}
-                                  {tags.map((bucket) => (
-                                    <span key={bucket.id} className="chip">
-                                      <span
-                                        className="chip__dot"
-                                        style={{ backgroundColor: bucket.color ?? "#64748b" }}
-                                        aria-hidden="true"
-                                      />
-                                      {bucket.name}
-                                    </span>
-                                  ))}
-                                  {scheduleLabel !== "" && (
-                                    <span className={overdue ? "chip chip--overdue" : "chip chip--schedule"}>
-                                      ◫ {scheduleLabel}
-                                    </span>
-                                  )}
-                                  {task.recurringDays > 0 && (
-                                    <span className="chip">↻ {task.recurringDays}d</span>
-                                  )}
-                                  {blocker && <span className="chip chip--blocked">⊘ Blocked</span>}
-                                  {comments > 0 && <span className="chip">💬 {comments}</span>}
-                                </div>
-                                {assignee && (
-                                  <span className="avatar-badge avatar-badge--xs" title={`Assigned to ${assignee.name}`}>
-                                    {assignee.initials}
-                                  </span>
-                                )}
-                              </div>
-                            </article>
-                          );
-                        })
-                      )}
-                    </div>
-
-                    {signedIn && !col.isCompleted && (
-                      <details className="kanban-col__add">
-                        <summary>+ Add card</summary>
-                        <form action={createTask} className="kanban-col__add-form">
-                          <input type="hidden" name="statusBucket" value={colStatusSlug} />
-                          <input type="hidden" name="priority" value={colPriority} />
-                          {colParaId !== "" && <input type="hidden" name="paraBucketId" value={colParaId} />}
-                          <input
-                            name="title"
-                            className="field-input"
-                            placeholder={`Add to ${col.label}…`}
-                            required
-                            maxLength={240}
+                  <div key={col.key} data-wp-key={`column:${col.key}`} className="kanban-keyed">
+                    <KanbanDragTarget
+                      className="kanban-col"
+                      target={{
+                        kind: "column",
+                        key: col.key,
+                        groupBy: boardGroup,
+                        bucketId: col.bucketId,
+                        priority: col.priority,
+                        complete: col.isCompleted,
+                      }}
+                    >
+                      <header className="kanban-col__head">
+                        <span className="kanban-col__title">
+                          <span
+                            className="todo-nav__dot"
+                            style={{ backgroundColor: col.color }}
+                            aria-hidden="true"
                           />
-                          <button className="btn btn--primary btn--xs">Add</button>
-                        </form>
-                      </details>
-                    )}
-                  </section>
+                          <span>{col.label}</span>
+                        </span>
+                        <span className="kanban-col__count">{col.tasks.length}</span>
+                      </header>
+
+                      <div className="kanban-col__cards">
+                        {col.tasks.length === 0 ? (
+                          <p className="kanban-col__empty">Drop a card here</p>
+                        ) : (
+                          col.tasks.map((task) => {
+                            const isDone = task.completedAt !== null;
+                            const tags = taskParaBuckets(task, allBuckets);
+                            const progress = checklistProgress(task.checklist);
+                            const assignee = resolveUserLabel(task.assigneeId);
+                            const comments = commentCountFor(task.id);
+                            const scheduleLabel = formatScheduleLabel(task.scheduledAt, todayYmd);
+                            const overdue = !isDone && isScheduleOverdue(task.scheduledAt, todayYmd);
+                            const blocker = task.blockedBy
+                              ? openTasks.find((candidate) => candidate.id === task.blockedBy) ?? null
+                              : null;
+                            const inspectQuery = buildQuery({ ...baseState, task: task.id });
+                            const isSelected = selectedTask !== null && selectedTask.id === task.id;
+
+                            return (
+                              <div key={task.id} data-wp-key={`card:${task.id}`} className="kanban-keyed">
+                                <KanbanDragTarget
+                                  target={{ kind: "card", taskId: task.id, enabled: signedIn }}
+                                  className={
+                                    isSelected
+                                      ? isDone
+                                        ? "kanban-card kanban-card--selected kanban-card--done"
+                                        : "kanban-card kanban-card--selected"
+                                      : isDone
+                                        ? "kanban-card kanban-card--done"
+                                        : "kanban-card"
+                                  }
+                                >
+                                  <div className="kanban-card__top">
+                                    {signedIn ? (
+                                      <TaskCheckButton
+                                        taskId={task.id}
+                                        completed={isDone}
+                                        label={isDone ? `Reopen ${task.title}` : `Complete ${task.title}`}
+                                      />
+                                    ) : (
+                                      <span
+                                        className={isDone ? "todo-check todo-check--done todo-check--readonly" : "todo-check todo-check--readonly"}
+                                        aria-hidden="true"
+                                      >
+                                        {isDone ? <span className="todo-check__mark">✓</span> : null}
+                                      </span>
+                                    )}
+                                    <Link href={`/?${inspectQuery}`} className="kanban-card__title task-row__title">
+                                      {task.title}
+                                    </Link>
+                                  </div>
+
+                                  {task.notes && <p className="kanban-card__notes">{task.notes}</p>}
+
+                                  {progress.total > 0 && (
+                                    <div className="checklist-meter" title={`${progress.done} of ${progress.total} subtasks done`}>
+                                      <span className="checklist-meter__label">
+                                        ☑ {progress.done}/{progress.total}
+                                      </span>
+                                      <span className="checklist-meter__track" aria-hidden="true">
+                                        <span
+                                          className="checklist-meter__fill"
+                                          style={{ width: `${Math.round((progress.done / progress.total) * 100)}%` }}
+                                        />
+                                      </span>
+                                    </div>
+                                  )}
+
+                                  <div className="kanban-card__footer">
+                                    <div className="task-row__meta">
+                                      {task.priority !== "none" && (
+                                        <span className={`chip chip--priority-${task.priority}`}>
+                                          {task.priority}
+                                        </span>
+                                      )}
+                                      {task.visibility === "team" && (
+                                        <span className="chip chip--team">◈ Team</span>
+                                      )}
+                                      {tags.map((bucket) => (
+                                        <span key={bucket.id} className="chip">
+                                          <span
+                                            className="chip__dot"
+                                            style={{ backgroundColor: bucket.color ?? "#64748b" }}
+                                            aria-hidden="true"
+                                          />
+                                          {bucket.name}
+                                        </span>
+                                      ))}
+                                      {scheduleLabel !== "" && (
+                                        <span className={overdue ? "chip chip--overdue" : "chip chip--schedule"}>
+                                          ◫ {scheduleLabel}
+                                        </span>
+                                      )}
+                                      {task.recurringDays > 0 && (
+                                        <span className="chip">↻ {task.recurringDays}d</span>
+                                      )}
+                                      {blocker && <span className="chip chip--blocked">⊘ Blocked</span>}
+                                      {comments > 0 && <span className="chip">💬 {comments}</span>}
+                                    </div>
+                                    {assignee && (
+                                      <span className="avatar-badge avatar-badge--xs" title={`Assigned to ${assignee.name}`}>
+                                        {assignee.initials}
+                                      </span>
+                                    )}
+                                  </div>
+                                </KanbanDragTarget>
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+
+                      {signedIn && !col.isCompleted && (
+                        <details className="kanban-col__add">
+                          <summary>+ Add card</summary>
+                          <form action={createTask} className="kanban-col__add-form">
+                            <input type="hidden" name="statusBucket" value={colStatusSlug} />
+                            <input type="hidden" name="priority" value={colPriority} />
+                            {colParaId !== "" && <input type="hidden" name="paraBucketId" value={colParaId} />}
+                            <input
+                              name="title"
+                              className="field-input"
+                              placeholder={`Add to ${col.label}…`}
+                              required
+                              maxLength={240}
+                            />
+                            <button className="btn btn--primary btn--xs">Add</button>
+                          </form>
+                        </details>
+                      )}
+                    </KanbanDragTarget>
+                  </div>
                 );
               })}
             </div>

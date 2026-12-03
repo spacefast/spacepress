@@ -1,18 +1,26 @@
+import { CopyButton } from "./CopyButton";
 import { sources } from "../data/sources";
 
 export function Code({ code, file, lang, note }: { code: string; file?: string; lang?: string; note?: string }) {
   return (
-    <sp-code file={file} lang={lang} note={note}>
-      {code}
-    </sp-code>
+    <div className="sp-code-copy">
+      <sp-code file={file} lang={lang} note={note} data-sp-native-copy="">
+        {code}
+      </sp-code>
+      <CopyButton text={code.replace(/^\n+|\n+$/g, "")} label="Copy"
+        description={file ? `Copy ${file}` : "Copy code"} variant="code" />
+    </div>
   );
 }
 
 export function Cmd({ command }: { command: string }) {
   return (
-    <sp-code className="sp-cmd-code" lang="sh">
-      {command}
-    </sp-code>
+    <div className="sp-code-copy sp-command-copy">
+      <sp-code className="sp-cmd-code" lang="sh" data-sp-native-copy="">
+        {command}
+      </sp-code>
+      <CopyButton text={command} label="Copy" description="Copy command" variant="code" />
+    </div>
   );
 }
 

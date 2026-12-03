@@ -1,3 +1,6 @@
+import { GitHubLink } from "../components/GitHubLink";
+import { SiteSearch } from "../components/SiteSearch";
+import { MobileNav } from "../components/MobileNav";
 import { Link, type LayoutProps } from "spacepress/app";
 import "./site.css";
 
@@ -34,54 +37,27 @@ export default function RootLayout({ children }: LayoutProps) {
           </nav>
 
           <div className="sp-nav-actions">
-            <button
-              type="button"
-              className="sp-search-trigger"
-              data-search-open=""
-              aria-label="Search documentation"
-            >
-              <span>Search</span>
-              <kbd>⌘K</kbd>
-            </button>
-            <a
-              className="sp-btn sp-btn-ghost sp-btn-sm sp-hide-sm sp-gh-btn"
-              href="https://github.com/spacefast/spacepress"
-              target="_blank"
-              rel="noopener noreferrer"
-              data-gh-stars="spacefast/spacepress"
-            >
-              <span>GitHub</span>
-              <span className="sp-gh-stars" hidden />
-              <span aria-hidden="true">↗</span>
-            </a>
+            <SiteSearch />
+            <GitHubLink />
             <Link href="/quick-start" className="sp-btn sp-btn-primary sp-btn-sm sp-hide-sm">
               Quick Start
             </Link>
-            <button
-              type="button"
-              className="sp-nav-toggle"
-              data-nav-toggle=""
-              aria-expanded="false"
-              aria-label="Toggle navigation"
-            >
-              Menu
-            </button>
+            <MobileNav>
+              <Link href="/quick-start">Quick Start</Link>
+              <Link href="/handbook">Handbook</Link>
+              <Link href="/examples">Examples</Link>
+              <Link href="/docs">Reference</Link>
+              <Link href="/blog">Blog</Link>
+              <Link href="/changelog">Changelog</Link>
+              <Link href="/play">Playground</Link>
+              <a href="https://github.com/spacefast/spacepress/discussions" target="_blank" rel="noopener noreferrer">
+                Discussions ↗
+              </a>
+              <a href="https://github.com/spacefast/spacepress" target="_blank" rel="noopener noreferrer">
+                GitHub ↗
+              </a>
+            </MobileNav>
           </div>
-        </div>
-        <div className="sp-mobile-drawer" data-nav-drawer="">
-          <Link href="/quick-start">Quick Start</Link>
-          <Link href="/handbook">Handbook</Link>
-          <Link href="/examples">Examples</Link>
-          <Link href="/docs">Reference</Link>
-          <Link href="/blog">Blog</Link>
-          <Link href="/changelog">Changelog</Link>
-          <Link href="/play">Playground</Link>
-          <a href="https://github.com/spacefast/spacepress/discussions" target="_blank" rel="noopener noreferrer">
-            Discussions ↗
-          </a>
-          <a href="https://github.com/spacefast/spacepress" target="_blank" rel="noopener noreferrer">
-            GitHub ↗
-          </a>
         </div>
       </header>
 

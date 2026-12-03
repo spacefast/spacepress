@@ -277,8 +277,11 @@ code, pre { font-family: var(--font-mono); }
   gap: 4px;
 }
 
+.sp-mobile-nav { display: none; }
+
 .sp-nav-toggle {
-  display: none;
+  display: inline-flex;
+  align-items: center;
   height: 38px;
   background: var(--fill);
   border: 0;
@@ -315,7 +318,7 @@ code, pre { font-family: var(--font-mono); }
 
 @media (max-width: 960px) {
   .sp-nav, .sp-nav-actions .sp-hide-sm { display: none; }
-  .sp-nav-toggle { display: inline-flex; align-items: center; }
+  .sp-mobile-nav { display: block; }
 }
 
 /* Buttons: pills, one filled accent, the rest translucent */
@@ -1152,6 +1155,10 @@ sp-code, sp-diff, sp-tree {
   background: var(--surface-code);
   margin: 20px 0;
 }
+.sp-code-copy { position: relative; margin: 20px 0; }
+.sp-code-copy > sp-code { margin: 0; }
+.sp-command-copy .sp-copy-btn { top: 50%; transform: translateY(-50%); }
+
 sp-tree.sp-drawn {
   box-sizing: content-box;
   padding: 8px 6px;
@@ -1201,7 +1208,6 @@ sp-tree:not(.sp-drawn) {
 .sp-copy-btn:hover { color: var(--ink); background: #2e2e2e; }
 .sp-copy-btn.is-copied { color: var(--accent); }
 .sp-cmd-code { padding-right: 68px; }
-.sp-cmd-code .sp-copy-btn { top: 50%; transform: translateY(-50%); }
 
 .sp-note {
   font-family: var(--font-sans);
@@ -2083,27 +2089,25 @@ a.sp-deploy-card:hover .sp-wpcloud-logo {
   .sp-search-trigger kbd { display: none; }
 }
 
-.sp-search-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 300;
-  background: rgba(0, 0, 0, 0.72);
-  backdrop-filter: blur(6px);
-  display: flex;
-  align-items: flex-start;
-  justify-content: center;
-  padding: min(12vh, 96px) 16px 24px;
-}
-.sp-search-backdrop[hidden] { display: none; }
 .sp-search-modal {
-  width: 100%;
-  max-width: 620px;
+  position: fixed;
+  inset: min(12vh, 96px) 0 auto;
+  width: min(620px, calc(100% - 32px));
+  max-height: calc(100dvh - min(12vh, 96px) - 24px);
+  margin: 0 auto;
+  padding: 0;
+  color: var(--ink);
   background: var(--bg-subtle);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-lg);
   overflow: hidden;
   box-shadow: 0 24px 64px rgba(0, 0, 0, 0.7);
 }
+.sp-search-modal::backdrop {
+  background: rgba(0, 0, 0, 0.72);
+  backdrop-filter: blur(6px);
+}
+html:has(.sp-search-modal[open]) { overflow: hidden; }
 .sp-search-input-row {
   display: flex;
   align-items: center;
@@ -2152,7 +2156,7 @@ a.sp-deploy-card:hover .sp-wpcloud-logo {
   text-decoration: none;
   color: var(--ink);
 }
-.sp-search-results li.is-active a,
+.sp-search-results li a:focus-visible,
 .sp-search-results li a:hover {
   background: var(--fill);
   text-decoration: none;

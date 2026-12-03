@@ -993,9 +993,25 @@ impl<'p> Evaluator<'p> {
         }
         hoist(&module.body, &scope);
         hoist_vars(&module.body, &scope);
+        // Imports bind before the body runs, as in ES modules. Every failing statement is
+        // reported; the body then doesn't run, so unbound names add no errors of their own.
+        let mut import_err = None;
+        for stmt in &module.body {
+            if let Stmt::Import { source, specs, .. } = stmt
+                && let Err(ctl) = self.bind_imports(id, source, specs, &scope)
+            {
+                // Earlier errors are recorded first, so they keep source order.
+                if let Some(Ctl::Err(d)) = import_err.replace(ctl) {
+                    self.diagnostics.push(d.phase(crate::diag::Code::Evaluation));
+                }
+            }
+        }
+        if let Some(ctl) = import_err {
+            return Err(ctl);
+        }
         for stmt in &module.body {
             match stmt {
-                Stmt::Import { source, specs, .. } => self.bind_imports(id, source, specs, &scope)?,
+                Stmt::Import { .. } => {}
                 Stmt::Exported(inner) => {
                     self.exec(inner, &scope)?;
                     let mut names = Vec::new();
@@ -1391,7 +1407,7 @@ impl<'p> Evaluator<'p> {
     }
 
     fn bind_imports(&mut self, id: usize, source: &str, specs: &[ImportSpec], scope: &Rc<Scope>) -> R<()> {
-        let mut first_err: Option<Ctl> = None;
+        let mut last_err: Option<Ctl> = None;
         for spec in specs {
             if spec.type_only {
                 continue;
@@ -1423,9 +1439,8 @@ impl<'p> Evaluator<'p> {
             let value = match value {
                 Ok(v) => v,
                 Err(ctl) => {
-                    if first_err.is_none() {
-                        first_err = Some(ctl);
-                    } else if let Ctl::Err(d) = ctl {
+                    // Earlier errors are recorded first, so they keep source order.
+                    if let Some(Ctl::Err(d)) = last_err.replace(ctl) {
                         self.diagnostics.push(d.phase(crate::diag::Code::Evaluation));
                     }
                     continue;
@@ -1447,7 +1462,7 @@ impl<'p> Evaluator<'p> {
                 },
             );
         }
-        if let Some(ctl) = first_err {
+        if let Some(ctl) = last_err {
             return Err(ctl);
         }
         Ok(())
@@ -2811,6 +2826,11 @@ impl<'p> Evaluator<'p> {
             if surface == "column"
                 && let Some((message, fix)) = removed_modifier(prop)
             {
+                // Calling `.notNull()` records its diagnostic and returns the column, so the chain
+                // and the rest of the config are still checked (`call_method`).
+                if prop == "notNull" {
+                    return Ok(Value::Bound(Rc::new(v.clone()), Rc::from(prop)));
+                }
                 return err_help(span, message, fix);
             }
             if crate::builtins::contract(surface, prop).is_none() {

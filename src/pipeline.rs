@@ -204,25 +204,12 @@ pub fn build(
             }
         }
     }
-    let blocks = match components(program, &mut ev, &mut ext) {
-        Ok(blocks) => {
-            diagnostics.extend(
-                ev.take_diagnostics()
-                    .into_iter()
-                    .map(|d| d.phase(diag::Code::Evaluation)),
-            );
-            blocks
-        }
-        Err(d) => {
-            diagnostics.extend(
-                ev.take_diagnostics()
-                    .into_iter()
-                    .map(|d| d.phase(diag::Code::Evaluation)),
-            );
-            diagnostics.push(d.phase(diag::Code::Schema));
-            Vec::new()
-        }
-    };
+    let blocks = components(program, &mut ev, &mut ext, &mut diagnostics);
+    diagnostics.extend(
+        ev.take_diagnostics()
+            .into_iter()
+            .map(|d| d.phase(diag::Code::Evaluation)),
+    );
     // Content renders block components on any page, so every route links their stylesheets.
     let block_modules: Vec<usize> = program
         .components
@@ -261,6 +248,20 @@ pub fn build(
     crate::types::JSON_TYPES.with(|types| types.borrow_mut().clear());
     compile::apply_inputs(&mut ext.schema, inputs);
     diagnostics.extend(input_errors);
+    // A typed input that couldn't be read has its error; checking its handler against an empty
+    // input would only add a false one.
+    let schema = &ext.schema;
+    ext.roots.retain(|root| match &root.slot {
+        Slot::ActionHandler { action } => {
+            let a = &schema.actions[action];
+            !a.typed_input || a.input_ty.is_some()
+        }
+        Slot::JobHandler { job } => {
+            let j = &schema.jobs[job];
+            !j.typed_input || j.input_ty.is_some()
+        }
+        _ => true,
+    });
     if let Err(d) = extract::screens(&config, &mut ev, config_span, &mut ext) {
         diagnostics.push(d.phase(diag::Code::Schema));
     }
@@ -691,19 +692,36 @@ pub fn build(
 ///
 /// A file may also say which of its components content can use as blocks:
 /// `export const blocks = ["Callout"]` (`crate::content_blocks`).
+/// Registers component and email template roots and returns the content blocks. A file that
+/// fails is reported in `diagnostics` and skipped; the other files' roots are still registered.
 fn components(
     program: &loader::Program,
     ev: &mut eval::Evaluator,
     ext: &mut extract::Extracted,
-) -> Result<Vec<(String, Span)>, Diag> {
+    diagnostics: &mut Vec<Diag>,
+) -> Vec<(String, Span)> {
     use crate::value::Value;
+    let run = |ev: &mut eval::Evaluator, module: usize, diagnostics: &mut Vec<Diag>| match ev.run_module(module) {
+        Ok(exports) => Some(exports),
+        Err(d) => {
+            diagnostics.extend(
+                ev.take_diagnostics()
+                    .into_iter()
+                    .map(|d| d.phase(diag::Code::Evaluation)),
+            );
+            diagnostics.push(d.phase(diag::Code::Evaluation));
+            None
+        }
+    };
     let mut blocks = Vec::new();
     // `"use client"` components compile first: a server component that renders one, in a file
     // that sorts before it, then calls its compiled body instead of compiling it as a plain helper.
     let mut client_roots = Vec::new();
     let mut server_roots = Vec::new();
     for (path, module) in &program.components {
-        let exports = ev.run_module(*module)?;
+        let Some(exports) = run(ev, *module, diagnostics) else {
+            continue;
+        };
         let span = Span {
             file: program.modules[*module].file,
             start: 0,
@@ -722,19 +740,26 @@ fn components(
                     .ok(),
                 _ => None,
             };
-            let Some(names) = names else {
-                return Err(Diag::new(span, "`blocks` is a list of this file's component names")
-                    .help("write `export const blocks = [\"Callout\"]`"));
-            };
-            for name in names {
+            if names.is_none() {
+                diagnostics.push(
+                    Diag::new(span, "`blocks` is a list of this file's component names")
+                        .help("write `export const blocks = [\"Callout\"]`")
+                        .phase(diag::Code::Schema),
+                );
+            }
+            for name in names.into_iter().flatten() {
                 if !matches!(exports.get(&name), Some(Value::Closure(_)))
                     || !name.starts_with(|c: char| c.is_ascii_uppercase())
                 {
-                    return Err(Diag::new(
-                        span,
-                        format!("`blocks` names `{name}`, which {path} doesn't export as a component"),
-                    )
-                    .help("list components this file exports, by their capitalized name"));
+                    diagnostics.push(
+                        Diag::new(
+                            span,
+                            format!("`blocks` names `{name}`, which {path} doesn't export as a component"),
+                        )
+                        .help("list components this file exports, by their capitalized name")
+                        .phase(diag::Code::Schema),
+                    );
+                    continue;
                 }
                 blocks.push((format!("{path}#{name}"), span));
             }
@@ -776,7 +801,9 @@ fn components(
             && !listed.contains(&m.id)
             && crate::plugins::package_root(program, &m.path).is_some_and(|root| Some(&root) != app.as_ref())
     }) {
-        let exports = ev.run_module(module.id)?;
+        let Some(exports) = run(ev, module.id, diagnostics) else {
+            continue;
+        };
         // Named by package, not by where it's installed: a hoisted package sits outside the project.
         let path = crate::plugins::package_path(program, &module.path).unwrap_or_else(|| {
             module
@@ -814,21 +841,31 @@ fn components(
     // Templates compile before the handlers that render them, so `mail.render()` finds their props.
     let mut email_roots = Vec::new();
     for (path, module) in &program.emails {
-        let exports = ev.run_module(*module)?;
+        let Some(exports) = run(ev, *module, diagnostics) else {
+            continue;
+        };
         let span = Span {
             file: program.modules[*module].file,
             start: 0,
             end: 0,
         };
         let Some(Value::Closure(closure)) = exports.get("default") else {
-            return Err(Diag::new(span, format!("{path} needs a default component"))
-                .help("write `export default function Welcome(props: WelcomeProps) { ... }`"));
+            diagnostics.push(
+                Diag::new(span, format!("{path} needs a default component"))
+                    .help("write `export default function Welcome(props: WelcomeProps) { ... }`")
+                    .phase(diag::Code::Schema),
+            );
+            continue;
         };
         if closure.func.is_async || closure.func.params.len() > 1 {
-            return Err(Diag::new(
-                span,
-                "an email template is a synchronous server component with one props object",
-            ));
+            diagnostics.push(
+                Diag::new(
+                    span,
+                    "an email template is a synchronous server component with one props object",
+                )
+                .phase(diag::Code::Schema),
+            );
+            continue;
         }
         let stem = path.trim_end_matches(".tsx");
         email_roots.push(extract::Root {
@@ -841,7 +878,7 @@ fn components(
     ext.roots.splice(0..0, email_roots);
     ext.roots.extend(client_roots);
     ext.roots.extend(server_roots);
-    Ok(blocks)
+    blocks
 }
 
 /// The committed plugin grant, read like the other compiler inputs; absent until the first build.

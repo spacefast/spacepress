@@ -537,6 +537,8 @@ pub struct Compiler<'a, 'p> {
     pub component_props: HashMap<String, Ty>,
     /// Each compiled `emails/` template's function, by its closure, for `mail.render()`.
     email_templates: HashMap<usize, String>,
+    /// `emails/` templates whose own compile failed, by closure: `mail.render()` of one adds no error.
+    failed_email_templates: HashSet<usize>,
     /// Set for the one callback `once()` runs in place, which may be async (lane D).
     async_callback: bool,
     /// The `this` type for the next object-literal method compiled (the literal's own type).
@@ -717,6 +719,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             action_results: HashMap::new(),
             component_props: HashMap::new(),
             email_templates: HashMap::new(),
+            failed_email_templates: HashSet::new(),
             plugin: None,
             current: String::new(),
             uses: Vec::new(),
@@ -1194,6 +1197,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 Ok(compiled) => out.push(compiled),
                 Err(d) => {
                     self.client = None;
+                    if let Slot::Email { .. } = &root.slot {
+                        self.failed_email_templates.insert(closure_key(&root.closure));
+                    }
                     errors.push(d.phase(crate::diag::Code::Compile));
                 }
             }
@@ -1731,7 +1737,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     if matches!(slot, Some(Slot::ActionHandler { .. } | Slot::JobHandler { .. }))
                         && i == usize::from(receives_this(&f))
                     {
-                        check_handler_ctx_parameter(&g, &expected, p.span)?;
+                        check_handler_ctx_parameter(&g, &expected, &d, p.span)?;
                     } else {
                         check_parameter_argument(&g, &expected, p.span)?;
                     }
@@ -5940,6 +5946,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         // These records are read after compilation. Stage additions without copying the call graphs.
         let calls = std::mem::take(&mut self.calls);
         let ability_calls = std::mem::take(&mut self.ability_calls);
+        let writes = std::mem::take(&mut self.writes);
         let personal = std::mem::take(&mut self.personal);
         let route_effects = std::mem::take(&mut self.route_effects);
         let built = build(self);
@@ -5949,6 +5956,13 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 for (caller, targets) in added {
                     graph.entry(caller).or_default().extend(targets);
                 }
+            }
+        }
+        // A discarded helper's name can be reused, so its writes mustn't outlive it.
+        let added = std::mem::replace(&mut self.writes, writes);
+        if built.is_ok() {
+            for (function, records) in added {
+                self.writes.entry(function).or_default().extend(records);
             }
         }
         let added = std::mem::replace(&mut self.route_effects, route_effects);
@@ -8209,8 +8223,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
             (children, None) => {
                 // The fields of `<form action={name}>` are the ones its children name.
                 let outer = form_action.as_ref().map(|action| {
+                    let act = &self.schema.actions[action];
                     // Each input field, and whether it holds a list (several values of one name).
-                    let fields = self.schema.actions[action]
+                    let fields = act
                         .input
                         .values()
                         .map(|c| {
@@ -8219,7 +8234,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
                             (c.name.clone(), list)
                         })
                         .collect();
-                    self.form_scope.replace((action.clone(), fields))
+                    // A typed input that couldn't be read has its own error: its fields are unknown.
+                    let known = !act.typed_input || act.input_ty.is_some();
+                    std::mem::replace(&mut self.form_scope, known.then(|| (action.clone(), fields)))
                 });
                 let children = self.jsx_children(children);
                 if let Some(outer) = outer {
@@ -10010,6 +10027,17 @@ impl<'a, 'p> Compiler<'a, 'p> {
             },
             _ => None,
         };
+        let rendered = types::obj_pub(&[("html", Ty::Str), ("text", Ty::Str)]);
+        // The template's own error already fails the build; blaming this call would hide it.
+        if closure
+            .as_ref()
+            .is_some_and(|c| self.failed_email_templates.contains(&closure_key(c)))
+        {
+            let e = self.arg(args, 1, span, "props")?;
+            let props = self.expr(e)?;
+            self.finish_value(props, e.span)?;
+            return Ok(Out::atom("null", rendered));
+        }
         let Some((function, Some(Ty::Fn(params, _)))) = closure
             .map(|c| {
                 let key = closure_key(&c);
@@ -10051,7 +10079,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 php_str(&format!("\\SpacePressApp\\{function}")),
                 props.php
             ),
-            types::obj_pub(&[("html", Ty::Str), ("text", Ty::Str)]),
+            rendered,
         ))
     }
 
@@ -13969,7 +13997,7 @@ fn removed_db_api(prop: &str, span: Span) -> Option<Diag> {
     let (replacement, help) = match prop {
         "query" => (
             "use `db.<kind>.list(...)` or `db.<kind>.get(...)` instead",
-            "replace `db.query.<kind>.findMany(...)` / `.findFirst(...)` with `await db.<kind>.list(...)` or `await db.<kind>.get(...)`",
+            "replace `db.query.<kind>.findMany({ where, orderBy })` with `await db.<kind>.list({ where, orderBy })`, and `.findFirst({ where, orderBy })` with `(await db.<kind>.list({ where, orderBy, limit: 1 }))[0]`; `await db.<kind>.get(id)` or `.get({ slug })` looks a row up by id or a unique field",
         ),
         "globals" => (
             "use `db.<global>.get()` or `db.<global>.update(patch)` instead",
@@ -13998,19 +14026,21 @@ fn removed_db_api(prop: &str, span: Span) -> Option<Diag> {
     )
 }
 
-fn check_handler_ctx_parameter(given: &Ty, declared: &Ty, span: Span) -> Result<()> {
+/// `expected` is what the parameter accepts (with `undefined` when it is optional); `annotated` is
+/// its written type, whose shape tells a mistyped `ctx` from a 0.3 input parameter.
+fn check_handler_ctx_parameter(given: &Ty, expected: &Ty, annotated: &Ty, span: Span) -> Result<()> {
     let widened = widen_fresh_literals(given);
-    if assignable(&widened, declared) {
+    if assignable(&widened, expected) {
         return Ok(());
     }
     let declared_is_ctx_subset = matches!(
-        (declared, &widened),
+        (annotated, &widened),
         (Ty::Obj(d), Ty::Obj(g)) if !d.is_empty() && d.keys().all(|k| g.contains_key(k))
     );
     if declared_is_ctx_subset {
-        return check_parameter_argument(given, declared, span);
+        return check_parameter_argument(given, expected, span);
     }
-    let shape = declared.describe();
+    let shape = annotated.describe();
     err_help(
         span,
         format!(

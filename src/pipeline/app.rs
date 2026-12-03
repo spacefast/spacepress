@@ -1224,7 +1224,9 @@ pub fn register(
         }
         files.insert(path.clone(), file);
     }
-    if let Err(d) = bind_canonical_routes(program, &files, ext) {
+    let canonical = bind_canonical_routes(program, &files, ext);
+    let canonical_bound = canonical.is_ok();
+    if let Err(d) = canonical {
         diagnostics.push(d.phase(crate::diag::Code::Schema));
     }
     let kinds: Vec<(String, String)> = ext
@@ -1236,7 +1238,8 @@ pub fn register(
     // A page's stylesheets: what its layouts (root first) and the page itself import, then the
     // block components content may render on it.
     let module_of = |file: &str| program.app_files.iter().find(|(p, _)| p == file).map(|(_, m)| *m);
-    if let Err(d) = prebuilt(program, &files, &kinds, ext.schema.output) {
+    // Which pages list their URLs depends on every kind's `url`: unchecked when binding failed.
+    if canonical_bound && let Err(d) = prebuilt(program, &files, &kinds, ext.schema.output) {
         diagnostics.push(d.phase(crate::diag::Code::Schema));
     }
     let output = ext.schema.output;

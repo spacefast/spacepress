@@ -54,7 +54,6 @@ impl Compiler<'_, '_> {
                     .help("drop the parameter, or make every field optional with a default: `async (ctx, { days = 7 }: { days?: number }) => ...`")
                     .phase(crate::diag::Code::Compile),
                 );
-                continue;
             }
             out.push((root.slot.clone(), input, ty));
         }
@@ -64,8 +63,7 @@ impl Compiler<'_, '_> {
     /// The input fields of one handler, and the type its second parameter (after `ctx`) has inside the handler.
     fn inferred_input(&mut self, f: &Func, what: &str) -> Result<(IndexMap<String, Column>, Ty)> {
         // Param 0 is `ctx` (after hidden `this` if present); param 1 is the typed input.
-        let first_idx = usize::from(receives_this(f));
-        let Some(p) = f.params.get(first_idx + 1) else {
+        let Some(p) = f.params.get(usize::from(receives_this(f)) + 1) else {
             return Ok((IndexMap::new(), Ty::Obj(IndexMap::new())));
         };
         let help = "type the second parameter after `ctx`: `async (ctx, { id, limit = 10 }: { id: number; limit?: number }) => ...`";
@@ -78,11 +76,8 @@ impl Compiler<'_, '_> {
         }
         // Installed package TypeScript is type-erased; its declared parameter type still names the input.
         let Some(ann) = p.ann.as_ref().or(p.declared.as_ref()) else {
-            let first_has_ann = f
-                .params
-                .get(first_idx)
-                .is_some_and(|first| first.ann.is_some() || first.declared.is_some());
-            if first_has_ann {
+            // `async (input: { ... }, ctx) => ...`: the 0.3 order, with `ctx` second.
+            if matches!(&p.pat, Pat::Id(name, _) if name == "ctx") {
                 return err_help(
                     p.span,
                     "SpacePress 1.0 handlers take `(ctx, input)`: move `ctx` to the first parameter and the typed input/form fields to the second parameter",

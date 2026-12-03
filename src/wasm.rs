@@ -793,7 +793,9 @@ export default async function Home() {
             let db_msg = diags[2]["message"].as_str().unwrap();
             assert!(db_msg.contains("`db.query` was removed"), "{db_msg}");
             assert!(db_msg.contains("db.<kind>.list(...)"), "{db_msg}");
-            assert!(diags[2]["help"].as_str().unwrap().contains("db.<kind>.list(...)"));
+            let db_help = diags[2]["help"].as_str().unwrap();
+            assert!(db_help.contains("db.<kind>.list({ where, orderBy })"), "{db_help}");
+            assert!(db_help.contains("list({ where, orderBy, limit: 1 }))[0]"), "{db_help}");
         }
 
         let compiled: serde_json::Value = serde_json::from_str(&compile(
@@ -901,5 +903,190 @@ export const badGlobals = query({ access: "anyone" }, async () => {
         );
         assert!(diags[0]["message"].as_str().unwrap().contains("spacepress/server/db"));
         assert!(diags[1]["message"].as_str().unwrap().contains("spacepress/content"));
+    }
+
+    /// `sources` diagnostics as (file, line, message, help).
+    fn source_diagnostics(files: serde_json::Value) -> Vec<(String, u64, String, String)> {
+        let raw = operation(
+            "sources",
+            &serde_json::json!({ "project": "/one-pass", "files": files }).to_string(),
+        );
+        let response: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        response["check"]["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| {
+                (
+                    d["location"]["file"].as_str().unwrap_or_default().to_string(),
+                    d["location"]["line"].as_u64().unwrap_or_default(),
+                    d["message"].as_str().unwrap_or_default().to_string(),
+                    d["help"].as_str().unwrap_or_default().to_string(),
+                )
+            })
+            .collect()
+    }
+
+    const NOTES_CONFIG: &str = r#"import { collection, defineConfig, f } from "spacepress";
+export const notes = collection({ title: f.text() }, { title: "title", access: { read: "anyone", create: "editor", update: "editor", delete: "editor" } });
+export default defineConfig({ name: "one-pass" });
+"#;
+
+    fn messages(diags: &[(String, u64, String, String)]) -> Vec<&str> {
+        diags.iter().map(|(_, _, m, _)| m.as_str()).collect()
+    }
+
+    #[test]
+    fn a_discarded_helper_leaves_no_write_for_a_query_that_reuses_its_name() {
+        let diags = source_diagnostics(serde_json::json!({
+            "spacepress.config.ts": NOTES_CONFIG,
+            "sp/pure.ts": "export function inner() { return 1; }\n",
+            "sp/actions.ts": r#"import { mutation, query } from "spacepress";
+import { db } from "spacepress/server";
+import { inner as pure } from "./pure";
+async function inner() { await db.notes.create({ title: "x" }); return 1; }
+async function outer() { await inner(); return missingName; }
+export const save = mutation({ access: "anyone" }, async () => outer());
+export const read = query({ access: "anyone" }, async () => pure());
+"#,
+        }));
+        assert_eq!(messages(&diags), ["`missingName` isn't defined"], "{diags:#?}");
+    }
+
+    #[test]
+    fn rendering_a_template_that_failed_reports_only_the_template() {
+        let diags = source_diagnostics(serde_json::json!({
+            "spacepress.config.ts": NOTES_CONFIG,
+            "emails/welcome.tsx": "export default function Welcome({ name }: { name: string }) { return name; }\n",
+            "sp/actions.ts": r#"import { mutation } from "spacepress";
+import Welcome from "../emails/welcome";
+export const send = mutation({ access: "anyone" }, async ({ mail }) => mail.render(Welcome, { name: "a" }).html);
+"#,
+        }));
+        assert_eq!(messages(&diags), ["an email template must return JSX"], "{diags:#?}");
+        assert_eq!(diags[0].0, "emails/welcome.tsx");
+    }
+
+    #[test]
+    fn an_input_that_fails_to_infer_is_the_actions_only_diagnostic() {
+        let diags = source_diagnostics(serde_json::json!({
+            "spacepress.config.ts": NOTES_CONFIG,
+            "sp/actions.ts": r#"import { mutation } from "spacepress";
+export const save = mutation({ access: "anyone" }, async (ctx, { when }: { when: Date }) => 1);
+"#,
+            "sp/app/page.tsx": r#"import { save } from "../actions";
+export default function Home() { return <form action={save}><input name="when" /></form>; }
+"#,
+        }));
+        assert_eq!(
+            messages(&diags),
+            ["input field `when` is Date, which JSON can't carry"],
+            "{diags:#?}"
+        );
+    }
+
+    #[test]
+    fn handler_parameter_order_hints_only_name_a_reversed_signature() {
+        let diags = source_diagnostics(serde_json::json!({
+            "spacepress.config.ts": NOTES_CONFIG,
+            "sp/actions.ts": r#"import { mutation, query } from "spacepress";
+export const optionalCtx = query({ access: "anyone" }, async (ctx?: { db: number }) => 1);
+export const typedCtx = mutation({ access: "anyone" }, async (ctx: unknown, input) => 1);
+export const reversed = mutation({ access: "anyone" }, async ({ name }: { name: string }, ctx) => name);
+"#,
+        }));
+        let at = |line: u64| {
+            diags
+                .iter()
+                .find(|(_, l, _, _)| *l == line)
+                .map(|(_, _, m, _)| m.as_str())
+                .unwrap_or_else(|| panic!("no diagnostic on line {line}: {diags:#?}"))
+        };
+        // A `ctx` of the wrong shape, in the right position, is a type error.
+        assert!(
+            at(2).starts_with("this parameter is declared as { db: number } | undefined"),
+            "{diags:#?}"
+        );
+        // An annotated `ctx` with an untyped input needs only the input's type.
+        assert!(
+            at(3).starts_with("the input of a query or mutation is its parameter's type"),
+            "{diags:#?}"
+        );
+        // The 0.3 `(input, ctx)` order is named as such.
+        assert!(at(4).contains("move `ctx` to the first parameter"), "{diags:#?}");
+        assert_eq!(diags.len(), 3, "{diags:#?}");
+    }
+
+    #[test]
+    fn every_failing_import_statement_reports_in_source_order() {
+        let diags = source_diagnostics(serde_json::json!({
+            "spacepress.config.ts": NOTES_CONFIG,
+            "sp/a.ts": "import { first } from \"./b\";\nimport { second } from \"./b\";\nexport const x = first + second;\n",
+            "sp/b.ts": "export const y = 1;\n",
+        }));
+        assert_eq!(
+            messages(&diags),
+            [
+                "\"./b\" has no export named `first`",
+                "\"./b\" has no export named `second`"
+            ],
+            "{diags:#?}"
+        );
+    }
+
+    #[test]
+    fn a_not_null_column_is_reported_and_evaluation_continues() {
+        let diags = source_diagnostics(serde_json::json!({
+            "spacepress.config.ts": r#"import { collection, defineConfig, f } from "spacepress";
+export const notes = collection({ title: f.text().notNull().max(80), owner: f.text().references() });
+export default defineConfig({ name: "one-pass" });
+"#,
+        }));
+        let messages = messages(&diags);
+        assert_eq!(messages.len(), 2, "{diags:#?}");
+        assert!(messages[0].starts_with("`.notNull()` is gone"), "{diags:#?}");
+        assert!(messages[1].starts_with("`.references()` is gone"), "{diags:#?}");
+    }
+
+    #[test]
+    fn a_component_file_that_fails_registration_keeps_the_other_components() {
+        let diags = source_diagnostics(serde_json::json!({
+            "spacepress.config.ts": NOTES_CONFIG,
+            "sp/components/a.tsx": r#"import { db } from "spacepress/server";
+export async function A() { const rows = await db.query.notes.findMany({}); return <p>{rows.length}</p>; }
+"#,
+            "sp/components/z.tsx": "export const blocks = 42;\nexport function Z() { return <p>z</p>; }\n",
+        }));
+        let files: Vec<&str> = diags.iter().map(|(f, _, _, _)| f.as_str()).collect();
+        assert_eq!(files, ["sp/components/z.tsx", "sp/components/a.tsx"], "{diags:#?}");
+        assert!(diags[1].2.starts_with("`db.query` was removed"), "{diags:#?}");
+    }
+
+    #[test]
+    fn a_failed_canonical_binding_adds_no_prebuilt_error_to_valid_pages() {
+        let diags = source_diagnostics(serde_json::json!({
+            "spacepress.config.ts": r#"import { collection, defineConfig, f } from "spacepress";
+export const notes = collection({ title: f.text(), slug: f.slug({ source: "title" }) }, { title: "title", access: { read: "anyone", create: "editor", update: "editor", delete: "editor" } });
+export default defineConfig({ name: "one-pass", output: "static" });
+"#,
+            "sp/app/page.tsx": "export default function Home() { return <main>hi</main>; }\n",
+            "sp/app/notes/[slug]/page.tsx": r#"import { db } from "spacepress/server";
+import type { PageProps } from "spacepress/app";
+export const canonical = "notes";
+export default async function Note({ params }: PageProps<"notes/[slug]">) {
+  const item = await db.notes.get({ slug: params.slug });
+  return <article>{item?.title}</article>;
+}
+"#,
+            "sp/app/zz/[id]/page.tsx": r#"import type { PageProps } from "spacepress/app";
+export const canonical = "nope";
+export default function Z({ params }: PageProps<"zz/[id]">) { return <p>{params.id}</p>; }
+"#,
+        }));
+        assert_eq!(
+            messages(&diags),
+            ["`canonical = \"nope\"` names no collection, taxonomy, or built-in kind"],
+            "{diags:#?}"
+        );
     }
 }

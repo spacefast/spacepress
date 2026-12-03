@@ -751,7 +751,7 @@ impl Compiler<'_, '_> {
                         Ty::Promise(Box::new(Ty::Host(HostTy::Response))),
                     ));
                 }
-                let Ty::Obj(fields) = &init.ty else {
+                let (Ty::Obj(fields) | Ty::ObjLiteral(fields)) = &init.ty else {
                     return err_help(
                         init_expr.span,
                         format!("fetch() init must be an object, not {}", init.ty.describe()),
@@ -1014,7 +1014,7 @@ fn string_pairs(t: &Ty) -> bool {
 
 fn string_record(t: &Ty) -> bool {
     match t {
-        Ty::Obj(fields) => fields.values().all(|(t, optional)| !optional && text(t)),
+        Ty::Obj(fields) | Ty::ObjLiteral(fields) => fields.values().all(|(t, optional)| !optional && text(t)),
         Ty::Map(v) => text(v),
         _ => false,
     }

@@ -985,40 +985,313 @@ fn refuses_stylesheets_it_cannot_copy_with_a_fix() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A fresh clone of a project that builds its stylesheets with `@spacepress/frontend` has no
+/// A fresh clone of a project that builds its stylesheets with the frontend build has no
 /// `sp/_generated/frontend-styles.json` (it stays out of Git). `check` and `check --json` compile it
 /// without reading `@import "tailwindcss"` as a copied stylesheet; `build` needs the built file.
+/// `browser` in the config turns the build on with no package.json at all; a project from before
+/// the build shipped with the compiler names `@spacepress/frontend` in its package.json instead.
 #[test]
 fn checks_a_fresh_clone_before_its_first_frontend_build() {
-    let dir = std::env::temp_dir().join(format!("spacepress-app-fresh-styles-{}", std::process::id()));
+    for (variant, config, package) in [
+        (
+            "config",
+            "\"browser\": { main: \"browser/index.ts\", hero: \"browser/hero.tsx\" }",
+            None,
+        ),
+        (
+            "package",
+            "",
+            Some(r#"{"devDependencies":{"@spacepress/frontend":"0.1.0"}}"#),
+        ),
+    ] {
+        let dir = std::env::temp_dir().join(format!("spacepress-app-fresh-styles-{variant}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let config = format!(
+            "import {{ defineConfig }} from \"spacepress\";\nexport default defineConfig({{ name: \"fresh\", {config} }});\n"
+        );
+        let mut files = vec![
+            ("spacepress.config.ts", config.as_str()),
+            (
+                "sp/app/page.tsx",
+                "import \"./site.css\";\nexport default function P() { return <h1 className=\"text-4xl\">Hi</h1>; }\n",
+            ),
+            ("sp/app/site.css", "@import \"tailwindcss\" source(\"../\");\n"),
+        ];
+        if let Some(package) = package {
+            files.push(("package.json", package));
+        } else {
+            // The README's page: it loads entries through the generated metadata, which a fresh
+            // checkout doesn't have yet. `check` compiles it with each configured entry empty.
+            files.push((
+                "sp/app/hero/page.tsx",
+                "import { frontend } from \"../../_generated/frontend\";\nexport const metadata = { title: \"Hero\", ...frontend.hero, scripts: [...frontend.main.scripts, ...frontend.hero.scripts] };\nexport default function P() { return <div id=\"hero\" />; }\n",
+            ));
+        }
+        for (path, source) in files {
+            let path = dir.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, source).unwrap();
+        }
+        let check = first().arg("check").arg(&dir).output().unwrap();
+        assert!(
+            check.status.success(),
+            "{variant}: {}",
+            String::from_utf8_lossy(&check.stderr)
+        );
+        let json = first().arg("check").arg(&dir).arg("--json").output().unwrap();
+        assert!(
+            json.status.success(),
+            "{variant}: {}",
+            String::from_utf8_lossy(&json.stdout)
+        );
+        // No frontend build ran: `check` writes nothing.
+        assert!(!dir.join("sp/_generated/frontend-styles.json").exists());
+        assert!(!dir.join("sp/_generated/frontend.ts").exists());
+        assert!(!dir.join("public/spacepress-styles").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// `browser: true` with no package.json, no node_modules and no Tailwind install: `spacepress
+/// frontend` builds the page's Tailwind stylesheet with the build the compiler ships, and the
+/// page links the built file. The app lives in `cms/` (`"dir": "cms"`, a quoted key): every output
+/// goes under `cms/_generated/`, none under `sp/`. A project with nothing to build is told how to
+/// turn it on.
+#[test]
+fn builds_tailwind_with_the_bundled_frontend_and_no_install() {
+    let dir = std::env::temp_dir().join(format!("spacepress-app-bundled-frontend-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     for (path, source) in [
         (
             "spacepress.config.ts",
-            "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"fresh\" });\n",
+            "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"bundled\", \"dir\": \"cms\", browser: true });\n",
         ),
         (
-            "package.json",
-            r#"{"devDependencies":{"@spacepress/frontend":"0.1.0"}}"#,
+            "cms/app/page.tsx",
+            "import \"./site.css\";\nimport { frontend } from \"../_generated/frontend\";\nexport const metadata = frontend.main;\nexport default function P() { return <h1 className=\"text-[19px]\">Hi</h1>; }\n",
         ),
+        ("cms/app/site.css", "@import \"tailwindcss\" source(\"../\");\n"),
         (
-            "sp/app/page.tsx",
-            "import \"./site.css\";\nexport default function P() { return <h1 className=\"text-4xl\">Hi</h1>; }\n",
+            "browser/index.ts",
+            "document.documentElement.dataset.entry = \"ran\";\n",
         ),
-        ("sp/app/site.css", "@import \"tailwindcss\" source(\"../\");\n"),
     ] {
         let path = dir.join(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, source).unwrap();
     }
-    let check = first().arg("check").arg(&dir).output().unwrap();
-    assert!(check.status.success(), "{}", String::from_utf8_lossy(&check.stderr));
-    let json = first().arg("check").arg(&dir).arg("--json").output().unwrap();
-    assert!(json.status.success(), "{}", String::from_utf8_lossy(&json.stdout));
-    // No frontend build ran: `check` writes nothing.
-    assert!(!dir.join("sp/_generated/frontend-styles.json").exists());
-    assert!(!dir.join("public/spacepress-styles").exists());
+    let cache = root().join("target/sp-frontend");
+    let frontend = first()
+        .arg("frontend")
+        .arg(&dir)
+        .env("SP_FRONTEND_CACHE", &cache)
+        .output()
+        .unwrap();
+    assert!(
+        frontend.status.success(),
+        "{}",
+        String::from_utf8_lossy(&frontend.stderr)
+    );
+    assert!(!dir.join("node_modules").exists());
+    assert!(
+        !dir.join("sp").exists(),
+        "nothing is written for the default app directory"
+    );
+    let generated = std::fs::read_to_string(dir.join("cms/_generated/frontend.ts")).unwrap();
+    assert!(
+        generated.contains("/spacepress-assets/entrypoints/main-"),
+        "{generated}"
+    );
+    let styles: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("cms/_generated/frontend-styles.json")).unwrap())
+            .unwrap();
+    let css = styles["styles"]["cms/app/site.css"].as_str().unwrap();
+    let built = std::fs::read_to_string(dir.join("public").join(&css[1..])).unwrap();
+    assert!(built.contains("font-size:19px"), "{built}");
+    // `build` runs the same step first, then compiles the page against what it wrote.
+    let build = first()
+        .arg("build")
+        .arg(&dir)
+        .env("SP_FRONTEND_CACHE", &cache)
+        .output()
+        .unwrap();
+    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+    // The build reads `browser` before compiling, so it must be written out.
+    for (config, message) in [
+        (
+            "browser: \"yes\"",
+            "`browser` in defineConfig() must be `true`, `false`, or an object",
+        ),
+        ("browser: { Site: \"browser/site.tsx\" }", "browser entry `Site`"),
+        (
+            "browser: { site: \"../outside.tsx\" }",
+            "must be a lowercase name and a file inside the project",
+        ),
+        (
+            "browser: { site: \"\" }",
+            "must be a lowercase name and a file inside the project",
+        ),
+        (
+            "browser: { site: \"..\\\\outside.tsx\" }",
+            "must be a lowercase name and a file inside the project",
+        ),
+        (
+            "browser: { site: \"browser/a.tsx\", site: \"browser/b.tsx\" }",
+            "duplicate browser entry `site`",
+        ),
+    ] {
+        std::fs::write(
+            dir.join("spacepress.config.ts"),
+            format!("import {{ defineConfig }} from \"spacepress\";\nexport default defineConfig({{ name: \"bundled\", dir: \"cms\", {config} }});\n"),
+        )
+        .unwrap();
+        let refused = first().arg("check").arg(&dir).output().unwrap();
+        assert!(!refused.status.success(), "{config}");
+        assert!(
+            String::from_utf8_lossy(&refused.stderr).contains(message),
+            "{config}: {}",
+            String::from_utf8_lossy(&refused.stderr)
+        );
+    }
+    std::fs::write(
+        dir.join("spacepress.config.ts"),
+        "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"bundled\", dir: \"cms\" });\n",
+    )
+    .unwrap();
+    let off = first().arg("frontend").arg(&dir).output().unwrap();
+    assert_eq!(off.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&off.stderr).contains("Set `browser: true`"),
+        "{}",
+        String::from_utf8_lossy(&off.stderr)
+    );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The frontend build's cache runs as code on every build, so it is installed and accepted with
+/// care. One install, from inside an npm workspace whose `.npmrc` names an unreachable registry,
+/// with `npm_config_optional=false` and umask 002, into a relative cache path with a `#` in it:
+/// npm ignores the workspace and its settings and keeps the native optional packages, the build
+/// runs, and the entry is this user's alone. An entry someone else could write is refused, and
+/// so is a Node.js older than the package's `engines.node`, by name and version.
+#[cfg(unix)]
+#[test]
+fn the_frontend_build_cache_is_private_complete_and_checked() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    // An enclosing workspace with its own npm settings, as a monorepo checkout has.
+    let workspace = tmp.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::write(
+        workspace.join("package.json"),
+        // Its workspaces match the cache's entries, so npm would install there as one of them.
+        r#"{"name":"enclosing","private":true,"workspaces":["*", "cache#1/*", "cache#1/.*"]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        workspace.join(".npmrc"),
+        "registry=http://127.0.0.1:9/\nomit=optional\n",
+    )
+    .unwrap();
+    let project = workspace.join("app");
+    for (path, source) in [
+        (
+            "spacepress.config.ts",
+            "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"cached\", browser: true });\n",
+        ),
+        (
+            "sp/app/page.tsx",
+            "import \"./site.css\";\nexport default function P() { return <h1 className=\"text-[21px]\">Hi</h1>; }\n",
+        ),
+        ("sp/app/site.css", "@import \"tailwindcss\" source(\"../\");\n"),
+        ("browser/index.ts", "document.title = \"cached\";\n"),
+    ] {
+        let path = project.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, source).unwrap();
+    }
+    // Relative to the command's directory, and with a `#`, which a hand-built file URL drops.
+    let cache_name = "cache#1";
+    let cache = workspace.join(cache_name);
+    let run = |command: &mut Command| {
+        command
+            .arg("frontend")
+            .arg(&project)
+            .current_dir(&workspace)
+            .env("SP_FRONTEND_CACHE", cache_name)
+            .output()
+            .unwrap()
+    };
+    let out = run(Command::new("sh")
+        .arg("-c")
+        .arg("umask 002 && exec \"$0\" \"$@\"")
+        .arg(env!("CARGO_BIN_EXE_spacepress"))
+        .env("npm_config_optional", "false")
+        .env("npm_config_omit", "optional"));
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let css = std::fs::read_dir(project.join("public/spacepress-styles/assets"))
+        .unwrap()
+        .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+        .collect::<String>();
+    assert!(css.contains("font-size:21px"), "{css}");
+    let mode = |path: &Path| std::fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777;
+    let entry = std::fs::read_dir(&cache)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.is_dir())
+        .expect("a cache entry");
+    assert_eq!(mode(&cache), 0o700);
+    assert_eq!(mode(&entry), 0o700);
+    // Nothing in the entry is writable by anyone else, umask 002 notwithstanding.
+    let mut stack = vec![entry.clone()];
+    while let Some(path) = stack.pop() {
+        let meta = std::fs::symlink_metadata(&path).unwrap();
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        assert_eq!(mode(&path) & 0o022, 0, "{}", path.display());
+        if meta.is_dir() {
+            stack.extend(std::fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
+        }
+    }
+    // An entry another account could have written is refused, not run.
+    let index = entry.join("src/index.mjs");
+    std::fs::set_permissions(&index, std::fs::Permissions::from_mode(0o664)).unwrap();
+    let refused = run(&mut first());
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("is writable by other users"),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    std::fs::set_permissions(&index, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(run(&mut first()).status.success());
+    // A cache under a non-sticky world-writable ancestor is refused; setting sticky exempts it.
+    let orig_workspace_mode = std::fs::symlink_metadata(&workspace).unwrap().permissions().mode();
+    std::fs::set_permissions(&workspace, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let refused_parent = run(&mut first());
+    assert!(!refused_parent.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused_parent.stderr).contains("is writable by other users"),
+        "{}",
+        String::from_utf8_lossy(&refused_parent.stderr)
+    );
+    std::fs::set_permissions(&workspace, std::fs::Permissions::from_mode(0o1777)).unwrap();
+    assert!(run(&mut first()).status.success());
+    std::fs::set_permissions(&workspace, std::fs::Permissions::from_mode(orig_workspace_mode)).unwrap();
+    // A Node.js older than `engines.node` is named, before npm or Rolldown runs.
+    let bin = tmp.path().join("old-node");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("node"), "#!/bin/sh\necho 'v18.19.0 linux x64 glibc'\n").unwrap();
+    std::fs::set_permissions(bin.join("node"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let old = run(first().env("PATH", path));
+    assert!(!old.status.success());
+    let stderr = String::from_utf8_lossy(&old.stderr);
+    assert!(
+        stderr.contains("needs Node.js >=") && stderr.contains("v18.19.0"),
+        "{stderr}"
+    );
 }
 
 /// Shapes the router can't serve, and route files that would silently do nothing, are build
@@ -3680,6 +3953,106 @@ fn refuses_pagination_without_its_numbers() {
         "sp/app/page.tsx:3:",
     );
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A React island over a page PHP renders (G4 of the spacefast.com rebuild): `browser` in the
+/// config builds the entry with the Vite the compiler ships, with no `@spacepress/frontend` in the
+/// project, and bundles the project's own npm dependency (Motion). The page prints a pure view
+/// (`Counter.view.tsx`) in PHP; that markup is React's `renderToStaticMarkup` of the same view and
+/// props byte for byte; `hydrateRoot` adopts it with no recoverable error, keeps the server's
+/// nodes, and the island responds to a click.
+#[test]
+fn react_islands_hydrate_server_rendered_views() {
+    assert!(
+        root()
+            .join("tests/differential/client/node_modules/playwright-core")
+            .is_dir(),
+        "run: npm ci --prefix tests/differential/client && npx --prefix tests/differential/client playwright-core install chromium-headless-shell"
+    );
+    let project = fixture("react-islands", "hydrate");
+    // The project's own dependencies (React, Motion); the build tools come with the compiler.
+    let installed = Command::new(if cfg!(windows) { "npm.cmd" } else { "npm" })
+        .args(["ci", "--ignore-scripts", "--no-audit", "--no-fund"])
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    assert!(
+        installed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&installed.stderr)
+    );
+    assert!(!project.join("node_modules/@spacepress").exists());
+    // One toolchain install for every run on this checkout.
+    let cache = root().join("target/sp-frontend");
+    let out = first()
+        .arg("build")
+        .arg(&project)
+        .env("SP_FRONTEND_CACHE", &cache)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let mut server = Command::new("php")
+        .args(["-d", "memory_limit=512M"])
+        .arg(root().join("tests/php/serve_built.php"))
+        .arg(project.join("sp/dist/wp-content"))
+        .env("SP_WP_THEMES", "1")
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(server.stdout.take().unwrap()), &mut line).unwrap();
+    let url = serde_json::from_str::<serde_json::Value>(&line).unwrap_or_else(|_| panic!("serve: {line}"))["url"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let out = Command::new("node")
+        .arg(root().join("tests/differential/client/react-islands.mjs"))
+        .arg(&url)
+        .output()
+        .unwrap();
+    let _ = Command::new("kill").arg(server.id().to_string()).output();
+    let _ = server.wait();
+    let _ = std::fs::remove_dir_all(project);
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let seen: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        seen["server"], seen["oracle"],
+        "PHP and React render the view differently: {seen}"
+    );
+    assert!(
+        seen["server"]
+            .as_str()
+            .unwrap()
+            .starts_with(r#"<section class="counter" data-count="1""#),
+        "{seen}"
+    );
+    assert_eq!(seen["recoverable"], serde_json::json!([]), "{seen}");
+    assert_eq!(seen["console"], serde_json::json!([]), "{seen}");
+    assert_eq!(seen["kept"], true, "{seen}");
+    assert_eq!(
+        (&seen["before"], &seen["after"], &seen["added"]),
+        (
+            &serde_json::json!("1"),
+            &serde_json::json!("Visits: 2 clicks"),
+            &serde_json::json!("Added 1")
+        ),
+        "{seen}"
+    );
+    // The page loads only its own entry, from the app plugin.
+    let scripts = seen["scripts"].as_array().unwrap();
+    assert_eq!(scripts.len(), 1, "{seen}");
+    assert!(
+        scripts[0]
+            .as_str()
+            .unwrap()
+            .contains("/spacepress-assets/entrypoints/counter-"),
+        "{seen}"
+    );
 }
 
 /// The record's browser check: compiled client components on a real WordPress page, in Chromium

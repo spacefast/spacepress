@@ -579,28 +579,35 @@ final class Facade {
 				$viewer = CoreAccess::viewer() ?? throw new HttpError( 403, 'suspended', 'This account is suspended' );
 				$db     = $plugin->db();
 				$opts   = \SpacePress\App::listOptions( array_intersect_key( $query, array_flip( array( 'where', 'orderBy', 'with', 'search', 'locale', 'deleted' ) ) ) );
-				$total  = $db->count(
-					(string) $kind['name'],
-					$opts['where'] ?? null,
-					$viewer,
-					array_intersect_key(
-						$opts,
-						array(
-							'locale'  => true,
-							'search'  => true,
-							'deleted' => true,
+				$read   = static function () use ( $db, $kind, $opts, $viewer, $limit, $offset ): array {
+					$total = $db->count(
+						(string) $kind['name'],
+						$opts['where'] ?? null,
+						$viewer,
+						array_intersect_key(
+							$opts,
+							array(
+								'locale'  => true,
+								'search'  => true,
+								'deleted' => true,
+							)
 						)
-					)
-				);
-				$rows   = $db->findMany(
-					(string) $kind['name'],
-					array(
-						'limit'  => $limit,
-						'offset' => $offset,
-					) + $opts,
-					$viewer
-				);
-				$rows   = array_map( static fn ( array $r ) => self::rev( $kind, PostMeta::values( (string) $kind['name'], $r, array_map( 'strval', array_keys( $r ) ) ) ), $rows );
+					);
+					$rows  = $db->findMany(
+						(string) $kind['name'],
+						array(
+							'limit'  => $limit,
+							'offset' => $offset,
+						) + $opts,
+						$viewer
+					);
+					$rows  = array_map( static fn ( array $r ) => PostMeta::values( (string) $kind['name'], $r, array_map( 'strval', array_keys( $r ) ) ), $rows );
+					$rows  = Rev::attachAll( (string) $kind['name'], $rows );
+
+					return array( $total, $rows );
+				};
+
+				[$total, $rows] = Rev::enabled( $kind['spec'] ) ? $db->snapshot( $read ) : $read();
 
 				return self::json(
 					200,

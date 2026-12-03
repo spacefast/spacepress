@@ -62,6 +62,7 @@ test('runtimeArchive creates a deterministic, extractable GPL runtime archive ex
     'SpacePress/vendor',
     'SpacePress/vendor-prefixed/wp-php-toolkit/markdown/README.md',
     'admin/upstream-metadata',
+    'admin/upstream-inventory.json',
   ]) {
     await assert.rejects(access(join(extracted, forbidden)), { code: 'ENOENT' });
   }

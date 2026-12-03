@@ -41,6 +41,7 @@ export function shouldSkip(relPosix, name) {
     'node_modules',
     'apps',
     'upstream-metadata',
+    'upstream-inventory.json',
     'composer.json',
     'composer.lock',
     'vendor.sh',

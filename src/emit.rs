@@ -109,18 +109,23 @@ pub(crate) fn runtime_tree() -> std::io::Result<RuntimeTree> {
 /// Pack the browser entry modules with the same minifier used for app client modules.
 fn load_spacepress_runtime(root: &Path) -> std::io::Result<Vec<(String, Vec<u8>)>> {
     let files = runtime_assets::collect_tree_from(root, "SpacePress")?;
-    Ok(files
+    files
         .into_iter()
         .map(|(rel, bytes)| {
             let bytes = if rel.starts_with("SpacePress/Render/client/") && rel.ends_with(".js") {
-                let source = std::str::from_utf8(&bytes).expect("runtime browser module is UTF-8");
+                let source = std::str::from_utf8(&bytes).map_err(|err| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!("runtime browser module {rel} is not valid UTF-8: {err}"),
+                    )
+                })?;
                 crate::minify::module(source).into_bytes()
             } else {
                 bytes
             };
-            (rel, bytes)
+            Ok((rel, bytes))
         })
-        .collect())
+        .collect()
 }
 
 fn require_runtime_file(rel: &str) -> std::io::Result<Vec<u8>> {
@@ -378,6 +383,33 @@ mod tests {
         let err = super::build_runtime_tree(root).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
         assert!(err.to_string().contains("admin/"), "{err}");
+    }
+
+    #[test]
+    fn load_spacepress_runtime_minifies_valid_js_and_rejects_invalid_utf8() {
+        let work = tempfile::tempdir().unwrap();
+        let root = work.path();
+        let client_dir = root.join("SpacePress/Render/client");
+        std::fs::create_dir_all(&client_dir).unwrap();
+        std::fs::write(
+            client_dir.join("valid.js"),
+            "// comment\nexport function greet(name) {\n  return name;\n}\n",
+        )
+        .unwrap();
+
+        let files = super::load_spacepress_runtime(root).unwrap();
+        let (_, minified) = files
+            .iter()
+            .find(|(rel, _)| rel == "SpacePress/Render/client/valid.js")
+            .expect("valid browser module present");
+        let minified_str = std::str::from_utf8(minified).unwrap();
+        assert!(minified_str.contains("greet"), "{minified_str}");
+        assert!(!minified_str.contains("// comment"), "{minified_str}");
+
+        std::fs::write(client_dir.join("broken.js"), [0xff, 0xfe, 0xfd]).unwrap();
+        let err = super::load_spacepress_runtime(root).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains("SpacePress/Render/client/broken.js"), "{err}");
     }
 
     use super::write;

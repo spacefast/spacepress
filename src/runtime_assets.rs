@@ -145,7 +145,7 @@ impl ResolutionKey {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum CachedResolution {
     Local(PathBuf),
     #[cfg(feature = "cli")]
@@ -192,11 +192,15 @@ pub(crate) fn resolve_runtime_dir() -> io::Result<PathBuf> {
 }
 
 fn resolve_runtime_dir_for_key(key: ResolutionKey, pinned_sha256: Option<&str>) -> io::Result<PathBuf> {
-    if let Some(entry) = resolved_cache().lock().unwrap().get(&key).cloned() {
+    let cached = resolved_cache().lock().unwrap().get(&key).cloned();
+    if let Some(entry) = cached {
         if entry.is_still_valid() {
             return Ok(entry.path().to_path_buf());
         }
-        resolved_cache().lock().unwrap().remove(&key);
+        let mut cache = resolved_cache().lock().unwrap();
+        if cache.get(&key) == Some(&entry) {
+            cache.remove(&key);
+        }
     }
 
     if let Some(explicit) = key.runtime_dir.as_ref() {
@@ -325,6 +329,7 @@ pub(crate) fn should_skip(rel: &Path, name: &str) -> bool {
                 | "node_modules"
                 | "apps"
                 | "upstream-metadata"
+                | "upstream-inventory.json"
                 | "composer.json"
                 | "composer.lock"
                 | "vendor.sh"
@@ -366,7 +371,7 @@ fn walk_runtime(dir: &Path, root: &Path, out: &mut Vec<(String, Vec<u8>)>) -> io
 #[cfg(feature = "cli")]
 mod download {
     use super::{ResolutionKey, VERSION, archive_name, is_runtime_root, is_valid_sha256, validate_rel_path};
-    use flate2::read::GzDecoder;
+    use flate2::read::MultiGzDecoder;
     use sha2::{Digest, Sha256};
     use std::fs::{self, File, OpenOptions};
     use std::io::{self, Read, Write};
@@ -1118,7 +1123,7 @@ mod download {
     /// Allows only regular files and directories with validated relative paths; rejects symlinks,
     /// hardlinks, device nodes, path traversal, truncated streams, and oversized archives.
     pub(super) fn extract_tar_gz(reader: impl Read, dest: &Path) -> io::Result<()> {
-        let mut gz = GzDecoder::new(reader);
+        let mut gz = MultiGzDecoder::new(reader);
         let mut header = [0u8; 512];
         let mut total_bytes: u64 = 0;
         let mut consumed_bytes: u64 = 0;
@@ -1168,8 +1173,9 @@ mod download {
                         "corrupt tar end-of-archive marker: second block is not zero",
                     ));
                 }
-                // Drain remaining decompressed bytes under the budget so GzDecoder verifies the
-                // gzip CRC32/ISIZE trailer while permitting standard trailing tar zero padding.
+                // Drain remaining decompressed bytes under the budget so MultiGzDecoder verifies
+                // every gzip member's CRC32/ISIZE trailer and rejects malformed trailing bytes
+                // while permitting standard trailing tar zero padding.
                 let mut tail = [0u8; 4096];
                 loop {
                     let n = gz.read(&mut tail)?;
@@ -1465,6 +1471,45 @@ mod tests {
             Path::new("SpacePress/vendor-prefixed/pkg/CHANGELOG.md"),
             "CHANGELOG.md"
         ));
+        assert!(should_skip(
+            Path::new("admin/upstream-inventory.json"),
+            "upstream-inventory.json"
+        ));
+    }
+
+    #[test]
+    fn invalidated_cached_resolution_evicts_without_deadlock_and_recovers() {
+        let work = tempfile::tempdir().unwrap();
+        let root = work.path().join("runtime");
+        for marker in REQUIRED_RUNTIME_MARKERS {
+            let full = root.join(marker);
+            std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+            std::fs::write(&full, "<?php\n").unwrap();
+        }
+
+        let key = ResolutionKey {
+            runtime_dir: Some(root.as_os_str().to_os_string()),
+            release_base_url: None,
+            cache_dir: None,
+            xdg_cache_home: None,
+            local_app_data: None,
+            home: None,
+            sp_offline: None,
+            npm_offline: None,
+        };
+
+        assert_eq!(resolve_runtime_dir_for_key(key.clone(), None).unwrap(), root);
+
+        // Removing a required marker invalidates the cached entry; the next lookup must evict it
+        // without deadlocking on the resolver mutex and return NotFound.
+        let marker = root.join("identity/spacepress-identity.php");
+        std::fs::remove_file(&marker).unwrap();
+        let err = resolve_runtime_dir_for_key(key.clone(), None).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound, "{err}");
+
+        // Restoring the marker allows the subsequent lookup to succeed again.
+        std::fs::write(&marker, "<?php\n").unwrap();
+        assert_eq!(resolve_runtime_dir_for_key(key, None).unwrap(), root);
     }
 
     #[cfg(unix)]
@@ -1744,11 +1789,45 @@ mod tests {
             assert!(dest.path().join("SpacePress/bootstrap.php").is_file());
 
             // Corrupted gzip CRC32 trailer -> rejected.
-            let mut bad_crc = valid_gz;
+            let mut bad_crc = valid_gz.clone();
             let len = bad_crc.len();
             bad_crc[len - 5] ^= 0xff;
             let dest = tempfile::tempdir().unwrap();
             assert!(extract_tar_gz(bad_crc.as_slice(), dest.path()).is_err());
+
+            // Valid first gzip member followed by raw trailing garbage -> rejected.
+            let mut trailing_garbage = valid_gz.clone();
+            trailing_garbage.extend_from_slice(b"not-a-gzip-member");
+            let dest = tempfile::tempdir().unwrap();
+            assert!(extract_tar_gz(trailing_garbage.as_slice(), dest.path()).is_err());
+
+            // Valid first gzip member followed by truncated second gzip header -> rejected.
+            let mut truncated_second = valid_gz.clone();
+            truncated_second.extend_from_slice(&[0x1f, 0x8b, 0x08]);
+            let dest = tempfile::tempdir().unwrap();
+            assert!(extract_tar_gz(truncated_second.as_slice(), dest.path()).is_err());
+
+            // Valid first gzip member followed by a corrupted second gzip member -> rejected.
+            let mut bad_second_member = gzip_bytes(&[0u8; 512]);
+            let second_len = bad_second_member.len();
+            bad_second_member[second_len - 5] ^= 0xff;
+            let mut concatenated_bad = valid_gz.clone();
+            concatenated_bad.extend_from_slice(&bad_second_member);
+            let dest = tempfile::tempdir().unwrap();
+            assert!(extract_tar_gz(concatenated_bad.as_slice(), dest.path()).is_err());
+
+            // Valid first gzip member followed by a second gzip member with non-zero bytes -> rejected.
+            let mut concatenated_nonzero = valid_gz;
+            concatenated_nonzero.extend_from_slice(&gzip_bytes(b"extra-payload"));
+            let dest = tempfile::tempdir().unwrap();
+            assert!(extract_tar_gz(concatenated_nonzero.as_slice(), dest.path()).is_err());
+
+            // Valid multi-member gzip (file in member 1, tar end blocks + zero padding in member 2) -> accepted.
+            let mut multi_member = gzip_bytes(&single_file);
+            multi_member.extend_from_slice(&gzip_bytes(&vec![0u8; 1024 + 512]));
+            let dest = tempfile::tempdir().unwrap();
+            extract_tar_gz(multi_member.as_slice(), dest.path()).unwrap();
+            assert!(dest.path().join("SpacePress/bootstrap.php").is_file());
         }
 
         #[test]

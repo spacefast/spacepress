@@ -473,14 +473,13 @@ for ( $i = 0; $i <= $limit; $i++ ) {
 	$admitted += (int) \SpacePress\Render\Cache::record( "/empty/?q=$i", array(), array(), array( 'q' ) );
 }
 eq( 'even empty reads admit at most MAX_VARIANTS query URLs', $admitted, $limit );
-// The variants' named lock fails outright (here: its SQLite lock file can't be opened, as GET_LOCK
-// answering NULL would on MySQL): the page has rendered, so it is answered privately, not as a 500.
-$store     = \SpacePress\db()->store();
-$bucket    = crc32( '/locked/' ) % 16;
-$lock      = 'sp:page-variants:' . substr( hash( 'sha256', DB_NAME . ':' . $store->db->prefix() . ':' . $bucket ), 0, 40 );
-$lock_file = DB_PATH . '.' . substr( hash( 'sha256', $lock ), 0, 16 ) . '.lock';
-@unlink( $lock_file );
-mkdir( $lock_file ); // a directory where the lock file goes: fopen() fails
+// The variants' named lock fails outright (here: `sp__locks` is replaced by a table missing its
+// required columns, simulating a lock infrastructure error): the page has rendered, so it is
+// answered privately, not as a 500.
+$store      = \SpacePress\db()->store();
+$locksTable = $store->db->prefix() . 'sp__locks';
+$store->db->run( "DROP TABLE IF EXISTS `$locksTable`" );
+$store->db->run( "CREATE TABLE `$locksTable` (`broken` INT NOT NULL)" );
 set_error_handler( static fn (): bool => true );
 try {
 	$recorded = \SpacePress\Render\Cache::record(
@@ -498,7 +497,7 @@ try {
 	$recorded = get_class( $e ) . ': ' . $e->getMessage();
 } finally {
 	restore_error_handler();
-	rmdir( $lock_file );
+	$store->db->run( "DROP TABLE IF EXISTS `$locksTable`" );
 }
 eq( 'a failed variants lock records nothing and throws nothing', array( $recorded, $log( '/locked/?q=1' ) ), array( false, array() ) );
 finish( 'page_reads' );

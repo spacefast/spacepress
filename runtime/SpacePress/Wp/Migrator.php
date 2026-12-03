@@ -336,7 +336,11 @@ final class Migrator {
 					self::assertForwardOnly( $statement, (string) $id );
 					$this->execute( $statement );
 				} catch ( DbError $e ) {
-					throw new \RuntimeException( "Migration $id failed at statement " . ( $i + 1 ) . ': ' . $e->getMessage(), 0, $e );
+					if ( $this->statement_already_applied( $statement ) ) {
+						error_log( "[spacepress] Migration $id statement " . ( $i + 1 ) . ' already applied in database; recording ledger step.' );
+					} else {
+						throw new \RuntimeException( "Migration $id failed at statement " . ( $i + 1 ) . ': ' . $e->getMessage(), 0, $e );
+					}
 				}
 				$this->db->run( "INSERT INTO `$ledger` (`app`, `id`, `kind`, `applied_at`) VALUES (?, ?, 'schema', ?)", array( $app, $step, gmdate( 'Y-m-d\TH:i:s.000\Z' ) ) );
 			}
@@ -350,16 +354,41 @@ final class Migrator {
 	}
 
 	/**
-	 * Runs one migration statement. On the SQLite Database Integration driver, renames take another
-	 * route: it has no RENAME TABLE (the table is copied under its new name, rows and auto-increment
-	 * included, and the old one dropped, in one transaction), and its RENAME COLUMN loses the values
-	 * (it runs as CHANGE COLUMN with the definition the compiler recorded).
+	 * Strips MySQL 8 online DDL clauses (`ALGORITHM=...`, `LOCK=...`) for SQLite or for MySQL/MariaDB
+	 * fallback when an engine rejects an online algorithm hint (errno 1845/1846).
+	 */
+	public static function stripOnlineDdl( string $sql ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name style.
+		return (string) preg_replace(
+			'/,\s*(?:ALGORITHM\s*=\s*(?:INPLACE|INSTANT|COPY|DEFAULT)\s*(?:,\s*LOCK\s*=\s*(?:NONE|SHARED|EXCLUSIVE|DEFAULT))?|LOCK\s*=\s*(?:NONE|SHARED|EXCLUSIVE|DEFAULT)\s*(?:,\s*ALGORITHM\s*=\s*(?:INPLACE|INSTANT|COPY|DEFAULT))?)\s*(;?\s*)$/i',
+			'$1',
+			$sql
+		);
+	}
+
+	/**
+	 * Runs one migration statement. On the SQLite Database Integration driver, online DDL clauses are
+	 * stripped and renames take another route: it has no RENAME TABLE (the table is copied under its
+	 * new name, rows and auto-increment included, and the old one dropped, in one transaction), and its
+	 * RENAME COLUMN loses the values (it runs as CHANGE COLUMN with the definition the compiler recorded).
 	 */
 	private function execute( string $statement ): void {
 		$sql   = self::scope_foreign_keys( SchemaCheck::sql( $statement ), $this->db->prefix() );
 		$check = SchemaCheck::parse( $statement );
+		if ( $this->db->sqlite() ) {
+			$sql = self::stripOnlineDdl( $sql );
+		}
 		if ( ! $this->db->sqlite() || ( $check['check'] ?? null ) !== 'rename' ) {
-			$this->db->run( $sql );
+			try {
+				$this->db->run( $sql );
+			} catch ( DbError $e ) {
+				$stripped = self::stripOnlineDdl( $sql );
+				if ( ! $this->db->sqlite() && $stripped !== $sql && in_array( $e->getCode(), array( 1845, 1846 ), true ) ) {
+					$this->db->run( $stripped );
+
+					return;
+				}
+				throw $e;
+			}
 
 			return;
 		}
@@ -385,6 +414,165 @@ final class Migrator {
 			$dbh->query( 'ROLLBACK' );
 			throw new DbError( $e->getMessage() . " [$sql]", 0 );
 		}
+	}
+
+	/**
+	 * Crash-recovery verification: checks `information_schema` to prove whether a DDL statement's
+	 * exact effect is already present in the database (e.g., PHP died after MySQL DDL committed and
+	 * before `{prefix}sp__migrations` recorded `<id>:<n>`). Never assumes an incompatible object matches.
+	 */
+	private function statement_already_applied( string $statement ): bool {
+		$sql = trim( self::stripOnlineDdl( self::scope_foreign_keys( SchemaCheck::sql( $statement ), $this->db->prefix() ) ) );
+		$sql = rtrim( $sql, "; \t\n\r" );
+
+		// 1. CREATE TABLE [IF NOT EXISTS] `tbl` (...)
+		if ( preg_match( '/\ACREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?`((?:[^`]|``)+)`\s*\(([\s\S]+)\)/i', $sql, $m ) === 1 ) {
+			$table = str_replace( '``', '`', $m[1] );
+			if ( ! $this->table_exists( $table ) ) {
+				return false;
+			}
+			$existing_cols = array_flip( array_column( $this->table_columns( $table ), 'n' ) );
+			$expected_cols = self::parse_create_table_columns( $m[2] );
+			if ( array() === $expected_cols ) {
+				return false;
+			}
+			foreach ( $expected_cols as $col ) {
+				if ( ! isset( $existing_cols[ $col ] ) ) {
+					return false;
+				}
+			}
+
+			return true;
+		}
+
+		// 2. ALTER TABLE `tbl` ADD COLUMN `col` <type>...
+		if ( preg_match( '/\AALTER\s+TABLE\s+`((?:[^`]|``)+)`\s+ADD\s+COLUMN\s+`((?:[^`]|``)+)`\s+([A-Z]+)/i', $sql, $m ) === 1 ) {
+			$table = str_replace( '``', '`', $m[1] );
+			$col   = str_replace( '``', '`', $m[2] );
+			$want  = strtolower( $m[3] );
+			foreach ( $this->table_columns( $table ) as $row ) {
+				if ( (string) $row['n'] === $col ) {
+					return self::column_type_compatible( (string) $row['t'], $want );
+				}
+			}
+
+			return false;
+		}
+
+		// 3. ALTER TABLE `tbl` ADD [UNIQUE] (INDEX|KEY) `idx` (`c1`, `c2`)
+		if ( preg_match( '/\AALTER\s+TABLE\s+`((?:[^`]|``)+)`\s+ADD\s+(UNIQUE\s+)?(?:INDEX|KEY)\s+`((?:[^`]|``)+)`\s*\(([^)]+)\)/i', $sql, $m ) === 1 ) {
+			$table  = str_replace( '``', '`', $m[1] );
+			$unique = '' !== trim( $m[2] );
+			$idx    = str_replace( '``', '`', $m[3] );
+			preg_match_all( '/`((?:[^`]|``)+)`/', $m[4], $col_matches );
+			$want_cols = array_map( static fn ( string $c ): string => str_replace( '``', '`', $c ), $col_matches[1] );
+			$rows      = $this->db->run(
+				'SELECT NON_UNIQUE AS u, COLUMN_NAME AS c FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ? ORDER BY SEQ_IN_INDEX',
+				array( $table, $idx )
+			);
+			if ( array() === $rows || array_column( $rows, 'c' ) !== $want_cols ) {
+				return false;
+			}
+
+			return array_filter( $rows, static fn ( array $r ): bool => (int) $r['u'] !== (int) ! $unique ) === array();
+		}
+
+		// 4. ALTER TABLE `tbl` DROP INDEX `idx`
+		if ( preg_match( '/\AALTER\s+TABLE\s+`((?:[^`]|``)+)`\s+DROP\s+(?:INDEX|KEY)\s+`((?:[^`]|``)+)`\z/i', $sql, $m ) === 1 ) {
+			$table = str_replace( '``', '`', $m[1] );
+			$idx   = str_replace( '``', '`', $m[2] );
+			if ( ! $this->table_exists( $table ) ) {
+				return false;
+			}
+			$rows = $this->db->run(
+				'SELECT 1 AS ok FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ? LIMIT 1',
+				array( $table, $idx )
+			);
+
+			return array() === $rows;
+		}
+
+		// 5. ALTER TABLE `tbl` ADD CONSTRAINT `fk` FOREIGN KEY (`col`) REFERENCES `ref` (`rcol`)
+		if ( preg_match( '/\AALTER\s+TABLE\s+`((?:[^`]|``)+)`\s+ADD\s+CONSTRAINT\s+`((?:[^`]|``)+)`\s+FOREIGN\s+KEY\s*\(`((?:[^`]|``)+)`\)\s+REFERENCES\s+`((?:[^`]|``)+)`\s*\(`((?:[^`]|``)+)`\)/i', $sql, $m ) === 1 ) {
+			$table = str_replace( '``', '`', $m[1] );
+			$fk    = str_replace( '``', '`', $m[2] );
+			$col   = str_replace( '``', '`', $m[3] );
+			$ref   = str_replace( '``', '`', $m[4] );
+			$rcol  = str_replace( '``', '`', $m[5] );
+			$rows  = $this->db->run(
+				'SELECT COLUMN_NAME AS c, REFERENCED_TABLE_NAME AS t, REFERENCED_COLUMN_NAME AS r FROM information_schema.KEY_COLUMN_USAGE WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = ? AND CONSTRAINT_NAME = ?',
+				array( $table, $fk )
+			);
+
+			return count( $rows ) === 1 && $rows[0]['c'] === $col && $rows[0]['t'] === $ref && $rows[0]['r'] === $rcol;
+		}
+
+		// 6. ALTER TABLE `tbl` DROP FOREIGN KEY `fk`
+		if ( preg_match( '/\AALTER\s+TABLE\s+`((?:[^`]|``)+)`\s+DROP\s+FOREIGN\s+KEY\s+`((?:[^`]|``)+)`\z/i', $sql, $m ) === 1 ) {
+			$table = str_replace( '``', '`', $m[1] );
+			$fk    = str_replace( '``', '`', $m[2] );
+			if ( ! $this->table_exists( $table ) ) {
+				return false;
+			}
+			$rows = $this->db->run(
+				'SELECT 1 AS ok FROM information_schema.KEY_COLUMN_USAGE WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = ? AND CONSTRAINT_NAME = ? LIMIT 1',
+				array( $table, $fk )
+			);
+
+			return array() === $rows;
+		}
+
+		return false;
+	}
+
+	private function table_exists( string $table ): bool {
+		$rows = $this->db->run(
+			'SELECT 1 AS ok FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? LIMIT 1',
+			array( $table )
+		);
+
+		return array() !== $rows;
+	}
+
+	/** @return list<array{n: string, t: string}> */
+	private function table_columns( string $table ): array {
+		return $this->db->run(
+			'SELECT COLUMN_NAME AS n, DATA_TYPE AS t FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?',
+			array( $table )
+		);
+	}
+
+	/** Extracts column names declared in a CREATE TABLE (...) body, ignoring KEY/CONSTRAINT clauses. */
+	private static function parse_create_table_columns( string $body ): array {
+		$cols = array();
+		foreach ( explode( "\n", $body ) as $line ) {
+			$trimmed = trim( $line );
+			if ( '' === $trimmed || preg_match( '/\A(?:PRIMARY|UNIQUE|KEY|INDEX|CONSTRAINT|FULLTEXT|SPATIAL|CHECK)\b/i', $trimmed ) === 1 ) {
+				continue;
+			}
+			if ( preg_match( '/\A`((?:[^`]|``)+)`\s+[A-Z]/i', $trimmed, $m ) === 1 ) {
+				$cols[] = str_replace( '``', '`', $m[1] );
+			}
+		}
+
+		return $cols;
+	}
+
+	/** Compares an existing information_schema DATA_TYPE against an expected DDL column type family. */
+	private static function column_type_compatible( string $actual, string $want ): bool {
+		$actual = strtolower( $actual );
+		$want   = strtolower( $want );
+		if ( $actual === $want ) {
+			return true;
+		}
+		$family = static fn ( string $t ): string => match ( $t ) {
+			'bigint', 'int', 'integer', 'mediumint', 'smallint', 'tinyint' => 'int',
+			'double', 'float', 'real', 'decimal', 'numeric' => 'float',
+			'char', 'varchar', 'text', 'tinytext', 'mediumtext', 'longtext', 'json' => 'text',
+			default => $t,
+		};
+
+		return $family( $actual ) === $family( $want );
 	}
 
 	/**
@@ -533,10 +721,10 @@ final class Migrator {
 	}
 
 	/**
-	 * Runs $fn holding a MySQL named lock scoped to this site's database and table prefix, so every
-	 * writer (first request, activation, `wp spacepress migrate`) applies a given migration once. Waits up
-	 * to 30 seconds for another holder, then throws rather than letting the caller run on a schema
-	 * that is still changing.
+	 * Runs $fn holding an atomic DB lease row in `{prefix}sp__locks` scoped to this site's database
+	 * and table prefix, so every writer (first request, activation, `wp spacepress migrate`) applies
+	 * a given migration once across single-node and multi-node hosts. Waits up to 30 seconds for
+	 * another holder, then throws rather than letting the caller run on a schema that is still changing.
 	 */
 	public static function locked( Connection $db, string $name, callable $fn, int $seconds = 30 ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP parameter name.
 		return $db->locked( 'spacepress:' . substr( hash( 'sha256', DB_NAME . ':' . $db->prefix() . ':' . $name ), 0, 40 ), $seconds, $fn );

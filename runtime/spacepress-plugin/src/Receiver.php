@@ -369,13 +369,19 @@ final class Receiver {
 		);
 	}
 
+	/** Default number of recent builds retained by automatic garbage collection after activation. */
+	public const RETAIN_BUILDS = 3;
+
 	/**
-	 * One part of a tree's ZIP: `index` of `total`, and the whole ZIP's `sha256`. The last part joins
-	 * them, checks the checksum, and stores the tree if its contents are what the build names. Nothing
-	 * of it is public until the build is made live ({@see activate()}).
+	 * One part of a tree's ZIP: `index` of `total`, and the whole ZIP's `sha256`. Parts are staged in
+	 * `{prefix}sp__deploy_parts` rather than container-local temp files so multi-node PHP behind load
+	 * balancers (Pressable, Spacefast) never loses parts across containers. The last part streams them
+	 * back in order, checks the checksum, and publishes the tree if its contents match the build manifest.
+	 * Nothing of it is public until the build is made live ({@see activate()}).
 	 */
 	public static function part( \WP_REST_Request $request ): array {
-		$deployment = self::deployment( $request['id'] );
+		$id         = (string) $request['id'];
+		$deployment = self::deployment( $id );
 		$kind       = (string) $request['kind'];
 		$index      = (int) $request->get_param( 'index' );
 		$total      = (int) $request->get_param( 'total' );
@@ -390,40 +396,66 @@ final class Receiver {
 		if ( strlen( $body ) > self::PART_LIMIT ) {
 			throw new Refusal( 'sp_invalid', 'The part is larger than this site takes; send parts of the size it names.', 413 );
 		}
-		$root  = Site::store();
-		$parts = "$root/.tmp/deploy-{$request['id']}-$kind";
+		$root = Site::store();
 		Trees::prepare( $root );
-		// One part at a time: the parts already held are counted and this one is stored under a
-		// lock, so parts sent at once can't each pass a count the other changes. The lock is one
-		// file per store that is never removed: a lock file that comes and goes can be held by two
-		// requests at once, each on its own copy.
-		$lock = fopen( "$root/.uploads.lock", 'c' );
-		if ( false === $lock || ! flock( $lock, LOCK_EX ) ) {
-			throw new \RuntimeException( 'Cannot lock the uploaded tree' );
-		}
-		try {
-			return self::store( $root, $parts, $deployment, $kind, $index, $total, $sha, $body );
-		} finally {
-			flock( $lock, LOCK_UN );
-			fclose( $lock );
-		}
+
+		// Coordinate part staging for this deployment tree via an atomic DB lease row in sp__locks
+		// instead of container-local flock().
+		return Site::locked(
+			static fn (): array => self::store( $root, $id, $deployment, $kind, $index, $total, $sha, $body ),
+			"deploy_part:$id:$kind",
+			60,
+			300
+		);
 	}
 
-	/** Store one part, and with the last one join, check and publish the tree. Called under the tree's lock. */
-	private static function store( string $root, string $parts, array $deployment, string $kind, int $index, int $total, string $sha, string $body ): array {
-		wp_mkdir_p( $parts );
-		$held = 0;
-		foreach ( scandir( $parts ) ?: array() as $name ) { // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
-			if ( ctype_digit( $name ) && (int) $name !== $index ) {
-				$held += (int) filesize( "$parts/$name" );
-			}
-		}
-		if ( $held + strlen( $body ) > self::ZIP_LIMIT ) {
-			Trees::remove( $parts );
+	/** Ensure the shared DB staging table for multipart deployment uploads exists. */
+	private static function parts_table(): string {
+		global $wpdb;
+		$table = $wpdb->prefix . 'sp__deploy_parts';
+		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name is derived from $wpdb->prefix.
+		$wpdb->query( "CREATE TABLE IF NOT EXISTS `$table` (`deployment` CHAR(32) NOT NULL, `kind` VARCHAR(16) NOT NULL, `part_index` INT NOT NULL, `total` INT NOT NULL, `sha256` CHAR(64) NOT NULL, `bytes` BIGINT UNSIGNED NOT NULL, `body` LONGTEXT NOT NULL, `expires_at` BIGINT UNSIGNED NOT NULL, PRIMARY KEY (`deployment`, `kind`, `part_index`), KEY `expires_at` (`expires_at`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4" );
+
+		return $table;
+	}
+
+	/** Store one part in `{prefix}sp__deploy_parts`, and with the last one join, check and publish the tree. */
+	private static function store( string $root, string $id, array $deployment, string $kind, int $index, int $total, string $sha, string $body ): array {
+		global $wpdb;
+		$table = self::parts_table();
+		$now   = time();
+		// Prune expired staging chunks from abandoned uploads.
+		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name is derived from $wpdb->prefix.
+		$wpdb->query( $wpdb->prepare( "DELETE FROM `$table` WHERE `expires_at` <= %d", $now ) );
+		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name is derived from $wpdb->prefix.
+		$held = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COALESCE(SUM(`bytes`), 0) FROM `$table` WHERE `deployment` = %s AND `kind` = %s AND `part_index` <> %d", $id, $kind, $index ) );
+		$size = strlen( $body );
+		if ( $held + $size > self::ZIP_LIMIT ) {
+			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name is derived from $wpdb->prefix.
+			$wpdb->query( $wpdb->prepare( "DELETE FROM `$table` WHERE `deployment` = %s AND `kind` = %s", $id, $kind ) );
 			throw new Refusal( 'sp_invalid', "The $kind tree is larger than a deployment may be.", 413 );
 		}
-		if ( file_put_contents( "$parts/$index", $body ) === false ) {
-			throw new \RuntimeException( 'Cannot store the uploaded part' );
+		// Base64-encode binary ZIP chunks into LONGTEXT so neither MySQL utf8mb4 nor SQLite PDO corrupts binary bytes.
+		$encoded = base64_encode( $body );
+		$expires = $now + HOUR_IN_SECONDS;
+		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name is derived from $wpdb->prefix.
+		$wpdb->query( $wpdb->prepare( "DELETE FROM `$table` WHERE `deployment` = %s AND `kind` = %s AND `part_index` = %d", $id, $kind, $index ) );
+		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name is derived from $wpdb->prefix.
+		$inserted = $wpdb->query(
+			$wpdb->prepare(
+				"INSERT INTO `$table` (`deployment`, `kind`, `part_index`, `total`, `sha256`, `bytes`, `body`, `expires_at`) VALUES (%s, %s, %d, %d, %s, %d, %s, %d)",
+				$id,
+				$kind,
+				$index,
+				$total,
+				$sha,
+				$size,
+				$encoded,
+				$expires
+			)
+		);
+		if ( 1 !== $inserted ) {
+			throw new \RuntimeException( 'Cannot store the uploaded part in the database' );
 		}
 		if ( $index < $total - 1 ) {
 			return array(
@@ -435,22 +467,35 @@ final class Receiver {
 			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Hosts can enforce their own execution limit.
 			@set_time_limit( 300 );
 		}
-		$zip = "$parts/tree.zip";
+		$zip = Trees::staging( $root, "deploy-$id-$kind" ) . '.zip';
 		try {
-			$out    = fopen( $zip, 'wb' );
-			$joined = 0;
-			for ( $i = 0; $i < $total; $i++ ) {
-				$in = @fopen( "$parts/$i", 'rb' );
-				if ( false === $out || false === $in ) {
-					throw new Refusal( 'sp_invalid', "Part $i of the $kind tree is missing; send it again.", 409 );
-				}
-				$joined += (int) stream_copy_to_stream( $in, $out );
-				fclose( $in );
-				if ( $joined > self::ZIP_LIMIT ) {
-					throw new Refusal( 'sp_invalid', "The $kind tree is larger than a deployment may be.", 413 );
-				}
+			$out = fopen( $zip, 'wb' );
+			if ( false === $out ) {
+				throw new \RuntimeException( 'Cannot open temporary archive for assembly' );
 			}
-			fclose( $out );
+			$joined = 0;
+			try {
+				for ( $i = 0; $i < $total; $i++ ) {
+					// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name is derived from $wpdb->prefix.
+					$chunk_encoded = $wpdb->get_var( $wpdb->prepare( "SELECT `body` FROM `$table` WHERE `deployment` = %s AND `kind` = %s AND `part_index` = %d", $id, $kind, $i ) );
+					if ( ! is_string( $chunk_encoded ) ) {
+						throw new Refusal( 'sp_invalid', "Part $i of the $kind tree is missing; send it again.", 409 );
+					}
+					$chunk = base64_decode( $chunk_encoded, true );
+					if ( false === $chunk ) {
+						throw new Refusal( 'sp_invalid', "Part $i of the $kind tree is corrupted; send it again.", 409 );
+					}
+					$joined += strlen( $chunk );
+					if ( $joined > self::ZIP_LIMIT ) {
+						throw new Refusal( 'sp_invalid', "The $kind tree is larger than a deployment may be.", 413 );
+					}
+					if ( '' !== $chunk && fwrite( $out, $chunk ) !== strlen( $chunk ) ) {
+						throw new \RuntimeException( 'Cannot write assembled tree archive' );
+					}
+				}
+			} finally {
+				fclose( $out );
+			}
 			if ( ! hash_equals( $sha, (string) hash_file( 'sha256', $zip ) ) ) {
 				throw new Refusal( 'sp_invalid', "The $kind tree did not arrive whole; send it again.", 409 );
 			}
@@ -460,7 +505,9 @@ final class Receiver {
 				throw new Refusal( 'sp_invalid', $error->getMessage(), 422 );
 			}
 		} finally {
-			Trees::remove( $parts );
+			Trees::remove( $zip );
+			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name is derived from $wpdb->prefix.
+			$wpdb->query( $wpdb->prepare( "DELETE FROM `$table` WHERE `deployment` = %s AND `kind` = %s", $id, $kind ) );
 		}
 
 		return array(
@@ -491,11 +538,20 @@ final class Receiver {
 		);
 	}
 
-	/** Install the build (tables, migrations, pages, schedules, seed) and make it the live one. */
+	/**
+	 * Install the build (tables, migrations, pages, schedules, seed) and make it the live one.
+	 * Supports resumable staged phases via optional `phase` (`prepare`, `finalize`, or default `all`),
+	 * offloads heavy seeding to Action Scheduler when available, and runs Store::gc() retaining the
+	 * last 3 builds once the new build is live.
+	 */
 	public static function activate( \WP_REST_Request $request ): array {
 		$deployment = self::deployment( $request['id'] );
 		self::mounted( $request['id'], $deployment, 'activate' );
 		Site::checkCommerce( $deployment['manifest'] );
+		$phase = (string) ( $request->get_param( 'phase' ) ?? ( $request->get_json_params()['phase'] ?? 'all' ) );
+		if ( ! in_array( $phase, array( 'all', 'prepare', 'finalize' ), true ) ) {
+			throw new Refusal( 'sp_invalid', 'Activation phase must be one of: all, prepare, finalize.', 400 );
+		}
 		if ( function_exists( 'set_time_limit' ) ) {
 			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Hosts can enforce their own execution limit.
 			@set_time_limit( 300 );
@@ -512,9 +568,19 @@ final class Receiver {
 			// One deployment installs at a time. The baseline is read again inside the lock: two pushes
 			// compiled against the same build can't both install.
 			$receipt = Site::locked(
-				static function () use ( $root, $build, $deployment, $id ): array {
+				static function () use ( $root, $build, $deployment, $id, $phase ): array {
 					self::current( $deployment['manifest'] );
-					$receipt       = \SpacePress\Loader\Loader::initialize( $root, $build );
+					$init_method   = new \ReflectionMethod( \SpacePress\Loader\Loader::class, 'initialize' );
+					$init_options  = array(
+						'deferSeed' => true,
+						'phase'     => 'prepare' === $phase ? 'migrate' : 'all',
+					);
+					$receipt       = $init_method->getNumberOfParameters() >= 3
+						? \SpacePress\Loader\Loader::initialize( $root, $build, $init_options )
+						: \SpacePress\Loader\Loader::initialize( $root, $build );
+					if ( 'prepare' === $phase ) {
+						return $receipt;
+					}
 					$canSyncPublic = class_exists( \SpacePress\Wp\PublicFiles::class ) && \SpacePress\Wp\Runtime::plugin() !== null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 					if ( $canSyncPublic && ! method_exists( \SpacePress\Wp\PublicFiles::class, 'syncSymlinks' ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 						throw new \RuntimeException( 'Active runtime cannot synchronize public files during activation.' );
@@ -536,6 +602,24 @@ final class Receiver {
 			throw new Refusal( 'sp_not_installed', $error->getMessage(), 409, array( 'live' => Site::live() ) );
 		}
 
+		if ( 'prepare' === $phase ) {
+			return array(
+				'phase'      => 'prepare',
+				'build'      => $build,
+				'live'       => Site::live(),
+				'ready'      => Site::ready( $build ),
+				'migrations' => $receipt['migrations'] ?? array(),
+			);
+		}
+
+		// Collect old builds outside Site::locked() so Store::gc()'s own store lock never deadlocks
+		// and a GC failure never fails an already-live deployment.
+		try {
+			self::gc( self::RETAIN_BUILDS );
+		} catch ( \Throwable $gc_error ) {
+			error_log( '[spacepress] post-activation garbage collection failed: ' . $gc_error->getMessage() );
+		}
+
 		return array(
 			'live'       => $build,
 			'name'       => $deployment['manifest']['name'],
@@ -543,6 +627,63 @@ final class Receiver {
 			'seed'       => $receipt['seed'],
 			'home'       => untrailingslashit( home_url() ),
 		);
+	}
+
+	/**
+	 * Run Store::gc() retaining the last `$retain` valid builds (plus live, baseline, and active pending
+	 * builds), and prune unreferenced public asset trees on single-site installs.
+	 *
+	 * @return list<string> removed store and asset paths
+	 */
+	public static function gc( int $retain = self::RETAIN_BUILDS ): array {
+		$root = Site::root();
+		if ( null === $root ) {
+			return array();
+		}
+		$keep = Site::retainedBuilds( $retain );
+		if ( array() === $keep ) {
+			return array();
+		}
+		if ( ! class_exists( \SpacePress\Loader\Store::class, false ) ) {
+			$live     = Site::live();
+			$manifest = null === $live ? null : Site::manifest( $live );
+			$loader   = null === $manifest ? null : $root . '/runtime/' . $manifest['runtime'] . '/spacepress-loader.php';
+			if ( null === $loader || ! is_file( $loader ) ) {
+				return array();
+			}
+			require_once $loader;
+		}
+		$removed = \SpacePress\Loader\Store::gc( $root, $keep );
+		// On multisite, Site::assets() is shared across sites in the network; only prune on single-site.
+		if ( ! is_multisite() ) {
+			$kept_trees = array(
+				'runtime' => array(),
+				'app'     => array(),
+			);
+			foreach ( $keep as $build_id ) {
+				$manifest = Site::manifest( $build_id );
+				if ( null !== $manifest ) {
+					$kept_trees['runtime'][ $manifest['runtime'] ] = true;
+					$kept_trees['app'][ $manifest['app'] ]         = true;
+				}
+			}
+			$assets = Site::assets();
+			foreach ( array( 'runtime', 'app' ) as $kind ) {
+				$dir = "$assets/$kind";
+				if ( ! is_dir( $dir ) ) {
+					continue;
+				}
+				foreach ( @scandir( $dir ) ?: array() as $entry ) { // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
+					if ( Site::validId( $entry ) && ! isset( $kept_trees[ $kind ][ $entry ] ) ) {
+						$target = "$dir/$entry";
+						Trees::remove( $target );
+						$removed[] = $target;
+					}
+				}
+			}
+		}
+
+		return $removed;
 	}
 
 	/** Make an earlier build live again. It must have been initialized here; nothing is installed. */

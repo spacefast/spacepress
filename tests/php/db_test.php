@@ -6504,4 +6504,89 @@ CODE
 	eq( 'REST with loads the linked rows', array( $r['status'], array_column( $r['json']['data'][0]['labels'] ?? array(), 'name' ) ), array( 200, array( 'blue' ) ) );
 } )();
 
+// ================================================================ atomic sp__locks lease, crash-recovery migrations, online DDL & init opt-out
+
+( static function () use ( $wp ): void {
+	$conn       = $wp->connection();
+	$locksTable = $conn->prefix() . 'sp__locks';
+
+	// 1. Atomic DB lease row in sp__locks: row exists while held, released after, expired lease stolen cleanly.
+	$inside_rows = $conn->locked(
+		'phase5:lease',
+		1,
+		static function () use ( $conn, $locksTable ): array {
+			return $conn->run( "SELECT `name`, `owner`, `expires_at` FROM `$locksTable` WHERE `name` = ?", array( 'phase5:lease' ) );
+		}
+	);
+	eq( 'sp__locks holds an active lease row during locked()', count( $inside_rows ), 1 );
+	eq( 'sp__locks deletes the lease row upon release', count( $conn->run( "SELECT `name` FROM `$locksTable` WHERE `name` = ?", array( 'phase5:lease' ) ) ), 0 );
+
+	// Expired lease row is cleanly taken over without waiting.
+	$conn->run(
+		"INSERT INTO `$locksTable` (`name`, `owner`, `acquired_at`, `expires_at`) VALUES (?, ?, ?, ?)",
+		array( 'phase5:expired', str_repeat( 'f', 32 ), time() - 300, time() - 10 )
+	);
+	$taken = $conn->locked( 'phase5:expired', 0, static fn (): string => 'recovered' );
+	eq( 'an expired sp__locks lease is taken over immediately', $taken, 'recovered' );
+
+	// Non-expired lease held by another owner raises LockBusy when wait=0.
+	$conn->run(
+		"INSERT INTO `$locksTable` (`name`, `owner`, `acquired_at`, `expires_at`) VALUES (?, ?, ?, ?)",
+		array( 'phase5:busy', str_repeat( 'e', 32 ), time(), time() + 60 )
+	);
+	$busy_caught = false;
+	try {
+		$conn->locked( 'phase5:busy', 0, static fn (): string => 'should-not-run' );
+	} catch ( \SpacePress\Wp\LockBusy ) {
+		$busy_caught = true;
+	} finally {
+		$conn->run( "DELETE FROM `$locksTable` WHERE `name` = ?", array( 'phase5:busy' ) );
+	}
+	check( 'an active sp__locks lease held by another worker throws LockBusy', $busy_caught );
+
+	// 2. Online DDL stripping on SQLite + crash-recovery idempotent Migrator::migrate().
+	eq(
+		'Migrator::stripOnlineDdl strips ALGORITHM=INPLACE, LOCK=NONE cleanly',
+		\SpacePress\Wp\Migrator::stripOnlineDdl( 'ALTER TABLE `wp_sp_items` ADD COLUMN `x` VARCHAR(50), ALGORITHM=INPLACE, LOCK=NONE;' ),
+		'ALTER TABLE `wp_sp_items` ADD COLUMN `x` VARCHAR(50);'
+	);
+	$mig_dir  = sys_get_temp_dir() . '/spacepress-crash-mig-' . bin2hex( random_bytes( 4 ) );
+	$crash_id = '20261201000001_crash1_recover';
+	mkdir( "$mig_dir/$crash_id", 0755, true );
+	$tbl = $conn->prefix() . 'sp_crash_probe';
+	$sql = implode(
+		"\n--> statement-breakpoint\n",
+		array(
+			"CREATE TABLE `{prefix}sp_crash_probe` (\n\t`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,\n\t`name` VARCHAR(64) NOT NULL,\n\tPRIMARY KEY (`id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;",
+			'ALTER TABLE `{prefix}sp_crash_probe` ADD COLUMN `tag` VARCHAR(32), ALGORITHM=INPLACE, LOCK=NONE;',
+			'ALTER TABLE `{prefix}sp_crash_probe` ADD INDEX `tag_idx` (`tag`), ALGORITHM=INPLACE, LOCK=NONE;',
+			'ALTER TABLE `{prefix}sp_crash_probe` DROP INDEX `tag_idx`, ALGORITHM=INPLACE, LOCK=NONE;',
+		)
+	);
+	file_put_contents( "$mig_dir/$crash_id/migration.sql", $sql );
+	// Simulate crash: statements 1, 2, and 3 already committed in the DB, but sp__migrations has NO step rows!
+	$conn->run( "CREATE TABLE `$tbl` (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, `name` VARCHAR(64) NOT NULL, PRIMARY KEY (`id`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4" );
+	$conn->run( "ALTER TABLE `$tbl` ADD COLUMN `tag` VARCHAR(32)" );
+	$conn->run( "ALTER TABLE `$tbl` ADD INDEX `tag_idx` (`tag`)" );
+	$migrator = new \SpacePress\Wp\Migrator( $conn, $mig_dir, $wp->plugin()->schema );
+	$applied  = $migrator->migrate();
+	eq( 'crash-recovery migrate() inspects live schema, records committed steps, and finishes remaining statements', $applied, array( $crash_id ) );
+	$idx_left = $conn->run( 'SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ?', array( $tbl, 'tag_idx' ) );
+	eq( 'remaining statement 4 (DROP INDEX) executed after recovering steps 1-3', $idx_left, array() );
+	// Clean up probe table and ledger row.
+	$conn->run( "DROP TABLE IF EXISTS `$tbl`" );
+	$conn->run( 'DELETE FROM `' . $conn->prefix() . 'sp__migrations` WHERE `id` LIKE ?', array( $crash_id . '%' ) );
+	exec( 'rm -rf ' . escapeshellarg( $mig_dir ) );
+
+	// 3. Opting out of live-traffic init auto-migration via `sp_auto_migrate_on_init` filter.
+	eq( 'Runtime::autoMigrates() defaults to true', \SpacePress\Wp\Runtime::autoMigrates(), true );
+	$opt_out = static fn (): bool => false;
+	add_filter( 'sp_auto_migrate_on_init', $opt_out );
+	try {
+		eq( 'sp_auto_migrate_on_init filter disables live-traffic init auto-migration', \SpacePress\Wp\Runtime::autoMigrates(), false );
+	} finally {
+		remove_filter( 'sp_auto_migrate_on_init', $opt_out );
+	}
+} )();
+
 finish( 'db_test' );

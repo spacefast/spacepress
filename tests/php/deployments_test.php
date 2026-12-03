@@ -109,8 +109,9 @@ curl_setopt_array(
 $body = json_decode( (string) curl_exec( $curl ), true );
 eq( 'a password scoped under the earlier key cannot deploy on a settled site', array( curl_getinfo( $curl, CURLINFO_RESPONSE_CODE ), $body['code'] ?? null ), array( 403, 'sp_forbidden' ) );
 
-// An uploaded/previously-ready commerce build must not reach this unqualified host's installer
-// or become live through rollback. Use real build-store files and the public selection path.
+// Commerce builds are qualified on the receiver instead of unconditionally rejected:
+// refused when WooCommerce is missing/inactive or HPOS is enabled, and accepted once WooCommerce
+// meets the build floor with legacy order storage enabled.
 $root    = \SpacePressPlugin\Site::store();
 $app     = str_repeat( 'a', 64 );
 $runtime = str_repeat( 'b', 64 );
@@ -140,15 +141,31 @@ $refused = false;
 try {
 	\SpacePressPlugin\Site::checkCommerce( $manifest );
 } catch ( RuntimeException $e ) {
-	$refused = str_contains( $e->getMessage(), 'does not yet support commerce' ); }
-check( 'an uploaded commerce build is refused before initialization', $refused );
+	$refused = str_contains( $e->getMessage(), 'requires WooCommerce 11.3.0' );
+}
+check( 'a commerce build is refused when WooCommerce is not installed/active', $refused );
 $refused = false;
 try {
 	\SpacePressPlugin\Receiver::rollback( $build );
 } catch ( RuntimeException $e ) {
-	$refused = str_contains( $e->getMessage(), 'does not yet support commerce' ); }
-check( 'even an already-ready commerce rollback is refused', $refused );
+	$refused = str_contains( $e->getMessage(), 'requires WooCommerce 11.3.0' );
+}
+check( 'commerce rollback is refused while WooCommerce is missing', $refused );
 eq( 'a refused commerce rollback preserves the live build and history', array( \SpacePressPlugin\Site::live(), \SpacePressPlugin\Site::history() ), array( $live, $history ) );
+// With WooCommerce 11.3.0 active and HPOS enabled, checkCommerce refuses HPOS; with HPOS disabled, it accepts!
+define( 'WC_VERSION', '11.3.0' );
+update_option( 'woocommerce_custom_orders_table_enabled', 'yes', false );
+$hpos_refused = false;
+try {
+	\SpacePressPlugin\Site::checkCommerce( $manifest );
+} catch ( RuntimeException $e ) {
+	$hpos_refused = str_contains( $e->getMessage(), 'HPOS' );
+}
+check( 'commerce check refuses HPOS-enabled order storage', $hpos_refused );
+delete_option( 'woocommerce_custom_orders_table_enabled' );
+\SpacePressPlugin\Site::checkCommerce( $manifest );
+\SpacePressPlugin\Receiver::rollback( $build );
+eq( 'qualified WooCommerce builds are accepted for deployment and rollback', \SpacePressPlugin\Site::live(), $build );
 file_put_contents(
 	"$root/app/$app/manifest.json",
 	json_encode(
@@ -161,6 +178,180 @@ file_put_contents(
 \SpacePressPlugin\Site::checkCommerce( $manifest );
 \SpacePressPlugin\Receiver::rollback( $build );
 eq( 'ordinary ready builds can still be selected', \SpacePressPlugin\Site::live(), $build );
+
+// Multi-part DB-staged push uploads (no local flock/filesystem temp part dependency).
+$tree_tmp = sys_get_temp_dir() . '/spacepress-part-tree-' . bin2hex( random_bytes( 4 ) );
+wp_mkdir_p( "$tree_tmp/plugins/spacepress-app-example" );
+file_put_contents( "$tree_tmp/plugins/spacepress-app-example/hello.txt", str_repeat( "part-data\n", 200 ) );
+$tree_digest = \SpacePressPlugin\Trees::digest( $tree_tmp );
+$zip_path    = "$tree_tmp.zip";
+$zip         = new ZipArchive();
+$zip->open( $zip_path, ZipArchive::CREATE | ZipArchive::OVERWRITE );
+$zip->addFile( "$tree_tmp/plugins/spacepress-app-example/hello.txt", 'plugins/spacepress-app-example/hello.txt' );
+$zip->close();
+$zip_bytes = (string) file_get_contents( $zip_path );
+$zip_sha   = hash( 'sha256', $zip_bytes );
+$part_len  = max( 1, intdiv( strlen( $zip_bytes ), 3 ) );
+$chunks    = array(
+	substr( $zip_bytes, 0, $part_len ),
+	substr( $zip_bytes, $part_len, $part_len ),
+	substr( $zip_bytes, $part_len * 2 ),
+);
+$part_manifest = array(
+	'format'   => 'spacepress.build.v1',
+	'name'     => 'example',
+	'runtime'  => $runtime,
+	'app'      => $tree_digest,
+	'identity' => false,
+	'admin'    => false,
+);
+$part_bytes    = json_encode( $part_manifest );
+$part_build    = hash( 'sha256', $part_bytes );
+file_put_contents( "$root/build/$part_build.json", $part_bytes );
+$deploy_id = bin2hex( random_bytes( 16 ) );
+update_option(
+	\SpacePressPlugin\Site::PENDING,
+	array(
+		$deploy_id => array(
+			'build'   => $part_build,
+			'token'   => hash( 'sha256', bin2hex( random_bytes( 32 ) ) ),
+			'expires' => time() + 3600,
+			'user'    => $admin,
+		),
+	),
+	false
+);
+$send_part = static function ( int $index, int $total, string $body ) use ( $deploy_id, $zip_sha ): array {
+	$req = new WP_REST_Request( 'POST' );
+	$req->set_url_params(
+		array(
+			'id'   => $deploy_id,
+			'kind' => 'app',
+		)
+	);
+	$req->set_query_params(
+		array(
+			'index'  => $index,
+			'total'  => $total,
+			'sha256' => $zip_sha,
+		)
+	);
+	$req->set_body( $body );
+
+	return \SpacePressPlugin\Receiver::part( $req );
+};
+global $wpdb;
+$parts_table = $wpdb->prefix . 'sp__deploy_parts';
+eq( 'part 0 stages in DB and reports incomplete', $send_part( 0, 3, $chunks[0] ), array( 'received' => 0, 'complete' => false ) );
+eq( 'part 0 is stored in sp__deploy_parts (not local .tmp)', (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM `$parts_table` WHERE `deployment` = %s", $deploy_id ) ), 1 );
+eq( 'no local .tmp/deploy-* directory is created for DB-staged parts', is_dir( "$root/.tmp/deploy-$deploy_id-app" ), false );
+eq( 'part 1 stages in DB', $send_part( 1, 3, $chunks[1] ), array( 'received' => 1, 'complete' => false ) );
+eq( 'final part 2 assembles from DB, verifies digest, and publishes tree', $send_part( 2, 3, $chunks[2] ), array( 'received' => 2, 'complete' => true ) );
+check( 'published tree exists with expected content', file_get_contents( "$root/app/$tree_digest/plugins/spacepress-app-example/hello.txt" ) === str_repeat( "part-data\n", 200 ) );
+eq( 'sp__deploy_parts rows are cleaned after assembly', (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM `$parts_table` WHERE `deployment` = %s", $deploy_id ) ), 0 );
+// Missing part 0 on final chunk returns 409 and cleans staged rows.
+$missing_refusal = null;
+try {
+	$send_part( 1, 2, $chunks[1] );
+} catch ( \SpacePressPlugin\Refusal $refusal ) {
+	$missing_refusal = array( $refusal->status, str_contains( $refusal->getMessage(), 'Part 0' ) );
+}
+eq( 'missing earlier part returns 409', $missing_refusal, array( 409, true ) );
+\SpacePressPlugin\Trees::remove( $tree_tmp );
+@unlink( $zip_path );
+update_option( \SpacePressPlugin\Site::PENDING, array(), false );
+
+// Store::gc() retention: retains the last 3 builds (and prunes older build manifests, ready markers,
+// unreferenced runtime/app trees, and single-site public assets).
+$gc_root   = sys_get_temp_dir() . '/spacepress-gc-' . bin2hex( random_bytes( 4 ) );
+$gc_assets = sys_get_temp_dir() . '/spacepress-gc-assets-' . bin2hex( random_bytes( 4 ) );
+register_shutdown_function( static fn () => exec( 'rm -rf ' . escapeshellarg( $gc_root ) . ' ' . escapeshellarg( $gc_assets ) ) );
+require_once dirname( __DIR__, 2 ) . '/runtime/wp-plugin/spacepress-loader.php';
+\SpacePressPlugin\Trees::prepare( $gc_root );
+$gc_builds = array();
+for ( $i = 1; $i <= 5; $i++ ) {
+	$rt = hash( 'sha256', "rt-$i" );
+	$ap = hash( 'sha256', "ap-$i" );
+	wp_mkdir_p( "$gc_root/runtime/$rt" );
+	wp_mkdir_p( "$gc_root/app/$ap/plugins/spacepress-app-example" );
+	wp_mkdir_p( "$gc_assets/runtime/$rt" );
+	wp_mkdir_p( "$gc_assets/app/$ap" );
+	$m = json_encode(
+		array(
+			'format'   => 'spacepress.build.v1',
+			'name'     => 'example',
+			'runtime'  => $rt,
+			'app'      => $ap,
+			'identity' => false,
+			'admin'    => false,
+		)
+	);
+	$b = hash( 'sha256', $m );
+	file_put_contents( "$gc_root/build/$b.json", $m );
+	file_put_contents( "$gc_root/ready/$b.json", '{}' );
+	file_put_contents( "$gc_root/ready/$b.progress.json", '{}' );
+	$gc_builds[ $i ] = array( 'build' => $b, 'runtime' => $rt, 'app' => $ap );
+}
+$removed = \SpacePress\Loader\Store::gc(
+	$gc_root,
+	array( $gc_builds[5]['build'], $gc_builds[4]['build'], $gc_builds[3]['build'] )
+);
+check( 'Store::gc() removes the 2 oldest builds and their progress files', ! is_file( "$gc_root/build/{$gc_builds[1]['build']}.json" ) && ! is_file( "$gc_root/ready/{$gc_builds[1]['build']}.progress.json" ) && ! is_dir( "$gc_root/runtime/{$gc_builds[1]['runtime']}" ) && ! is_dir( "$gc_root/app/{$gc_builds[2]['app']}" ) );
+check( 'Store::gc() retains the 3 newest builds and their trees', is_file( "$gc_root/build/{$gc_builds[3]['build']}.json" ) && is_dir( "$gc_root/runtime/{$gc_builds[4]['runtime']}" ) && is_dir( "$gc_root/app/{$gc_builds[5]['app']}" ) );
+// Verify Site::retainedBuilds(3) + Receiver::gc(3) picks live + baseline + last 3 builds from history.
+$orig_history = get_option( \SpacePressPlugin\Site::HISTORY );
+$orig_live    = get_option( \SpacePressPlugin\Site::LIVE );
+$hist_builds  = array();
+for ( $i = 1; $i <= 5; $i++ ) {
+	$rt = hash( 'sha256', "site-rt-$i" );
+	$ap = hash( 'sha256', "site-ap-$i" );
+	wp_mkdir_p( "$root/runtime/$rt" );
+	wp_mkdir_p( "$root/app/$ap/plugins/spacepress-app-example" );
+	$m = json_encode(
+		array(
+			'format'   => 'spacepress.build.v1',
+			'name'     => 'example',
+			'runtime'  => $rt,
+			'app'      => $ap,
+			'identity' => false,
+			'admin'    => false,
+		)
+	);
+	$b = hash( 'sha256', $m );
+	file_put_contents( "$root/build/$b.json", $m );
+	file_put_contents( "$root/ready/$b.json", '{}' );
+	$hist_builds[ $i ] = array( 'build' => $b, 'runtime' => $rt, 'app' => $ap );
+}
+update_option(
+	\SpacePressPlugin\Site::HISTORY,
+	array_map(
+		static fn ( array $b ): array => array( 'build' => $b['build'], 'kind' => 'deploy' ),
+		array_values( $hist_builds )
+	),
+	false
+);
+update_option( \SpacePressPlugin\Site::LIVE, $hist_builds[5]['build'], true );
+eq(
+	'Site::retainedBuilds(3) retains the 3 most recent builds',
+	\SpacePressPlugin\Site::retainedBuilds( 3 ),
+	array( $hist_builds[5]['build'], $hist_builds[4]['build'], $hist_builds[3]['build'] )
+);
+\SpacePressPlugin\Receiver::gc( 3 );
+check(
+	'Receiver::gc(3) deletes builds older than the last 3 while keeping the last 3 intact',
+	! is_dir( "$root/runtime/{$hist_builds[1]['runtime']}" )
+	&& ! is_dir( "$root/app/{$hist_builds[2]['app']}" )
+	&& is_dir( "$root/runtime/{$hist_builds[3]['runtime']}" )
+	&& is_dir( "$root/app/{$hist_builds[5]['app']}" )
+);
+// Restore live/history for the remainder of the test file.
+file_put_contents( "$root/build/$build.json", $bytes );
+file_put_contents( "$root/ready/$build.json", '{}' );
+wp_mkdir_p( "$root/runtime/$runtime" );
+wp_mkdir_p( "$root/app/$app/plugins/spacepress-app-example" );
+file_put_contents( "$root/runtime/$runtime/spacepress-loader.php", '<?php' );
+update_option( \SpacePressPlugin\Site::HISTORY, $orig_history, false );
+update_option( \SpacePressPlugin\Site::LIVE, $orig_live, true );
 
 // The running app's name, checked against a pushed build's: a pre-release build named a renamed app
 // for the earlier brand, a current build names an app as it is, whatever its name.

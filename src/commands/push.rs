@@ -191,7 +191,7 @@ fn run(args: &[String]) -> Result<(), String> {
         .ok_or("the compiled app has no manifest")?;
     let mut pins = serde_json::Map::new();
     let mut missing = Vec::new();
-    for plugin in crate::platform::plugins(true) {
+    for plugin in crate::platform::app_plugins(true, true) {
         if hosted["requires"].get(&plugin.slug).is_none() {
             continue;
         }

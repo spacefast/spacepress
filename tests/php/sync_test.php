@@ -447,26 +447,22 @@ eq( 'site id is stable', req( 'GET', '/_schema' )[1]['site']['id'], $described['
 
 // ================================================================ push: create, unchanged, stale, normalized
 
-$nativeUid    = 'zr_bbbbbbbbbbbbbbbbbbbb';
+$nativeUid    = 'zr_cccccccccccccccccccc';
 $nativeRecord = array(
 	'uid'    => $nativeUid,
 	'fields' => array( 'title' => 'Native block' ),
-	'body'   => '<!-- wp:woocommerce/checkout /-->',
+	'body'   => "<!-- wp:woocommerce/checkout /-->\n",
 );
-isProblem(
-	'unrepresentable native blocks are refused before a sync insert',
-	req(
-		'POST',
-		'/sync/notes',
-		array(
-			'record' => $nativeRecord,
-			'expect' => 'absent',
-		)
-	),
-	422,
-	'not_representable'
+[$ns, $nativeRes] = req(
+	'POST',
+	'/sync/notes',
+	array(
+		'record' => $nativeRecord,
+		'expect' => 'absent',
+	)
 );
-eq( 'the refused native block was never stored', $db->findFirst( 'notes', array( 'where' => array( 'uid' => $nativeUid ) ) ), null );
+eq( 'unknown/native Gutenberg blocks sync losslessly without 422 refusal', array( $ns, $nativeRes['record']['body'] ?? null ), array( 201, "<!-- wp:woocommerce/checkout /-->\n" ) );
+$db->delete( 'notes', array( 'uid' => $nativeUid ) );
 
 $noteUid       = 'zr_aaaaaaaaaaaaaaaaaaaa';
 $record        = array(
@@ -1202,13 +1198,16 @@ eq(
 );
 eq( 'editor-saved blocks pull as Markdown', $convert( 'toMarkdown', file_get_contents( "$fixtures/editor.blocks" ) )[1]['text'], file_get_contents( "$fixtures/editor.md" ) );
 foreach ( array(
-	'table'   => 'core/table',
-	'aligned' => 'core/paragraph',
-	'widget'  => 'acme/widget',
-) as $name => $block ) {
-	$r = $convert( 'toMarkdown', file_get_contents( "$fixtures/$name.blocks" ) );
-	isProblem( "$name is not Markdown", $r, 422, 'not_representable' );
-	check( "$name refusal names $block", str_contains( $r[1]['detail'] ?? '', $block ), $r[1] );
+	'table'   => '<!-- wp:table -->',
+	'aligned' => '<!-- wp:paragraph {"align":"center"} -->',
+	'widget'  => '<!-- wp:acme/widget {"size":2} /-->',
+) as $name => $needle ) {
+	$orig = file_get_contents( "$fixtures/$name.blocks" );
+	$r    = $convert( 'toMarkdown', $orig );
+	eq( "$name converts losslessly to Markdown", $r[0], 200 );
+	check( "$name preserves $needle verbatim", str_contains( $r[1]['text'] ?? '', $needle ), $r[1] );
+	$back = $convert( 'toBlocks', (string) ( $r[1]['text'] ?? '' ) );
+	eq( "$name round-trips back to the same document key", \SpacePress\Sync\Markdown::key( (string) ( $back[1]['text'] ?? '' ) ), \SpacePress\Sync\Markdown::key( $orig ) );
 }
 eq( 'static blocks pull as HTML without delimiters', $convert( 'toHtml', file_get_contents( "$fixtures/static.blocks" ) )[1]['text'], file_get_contents( "$fixtures/static.html" ) );
 isProblem( 'dynamic blocks are not HTML', $convert( 'toHtml', file_get_contents( "$fixtures/dynamic.blocks" ) ), 422, 'not_representable' );
@@ -1218,8 +1217,8 @@ isProblem( 'dynamic blocks are not HTML', $convert( 'toHtml', file_get_contents(
 	array(
 		'records' => array(
 			array(
-				'direction' => 'toMarkdown',
-				'text'      => file_get_contents( "$fixtures/table.blocks" ),
+				'direction' => 'toHtml',
+				'text'      => file_get_contents( "$fixtures/dynamic.blocks" ),
 			),
 			array(
 				'direction' => 'toBlocks',
@@ -1651,7 +1650,7 @@ $ownDir     = $own->dir . '/sp/app/seed';
 $ownVersion = $own->dir . '/sp/app/seed-version.php';
 mkdir( $ownDir );
 $ownUid   = \SpacePress\Sync\Uid::mint();
-$writeOwn = static function ( string $body ) use ( $ownDir, $ownVersion, $ownUid ): array {
+$writeOwn = static function ( string $body, array $extra_fields = array() ) use ( $ownDir, $ownVersion, $ownUid ): array {
 	$php = '<?php $GLOBALS[\'spOwnSeedReads\'] = ( $GLOBALS[\'spOwnSeedReads\'] ?? 0 ) + 1; return ' . var_export(
 		array(
 			'collection' => 'notes',
@@ -1659,7 +1658,7 @@ $writeOwn = static function ( string $body ) use ( $ownDir, $ownVersion, $ownUid
 			'records'    => array(
 				array(
 					'uid'    => $ownUid,
-					'fields' => array( 'title' => 'Seeded from a file' ),
+					'fields' => array( 'title' => 'Seeded from a file' ) + $extra_fields,
 					'body'   => $body,
 					'path'   => 'content/notes/embed.md',
 				),
@@ -1676,12 +1675,12 @@ $writeOwn = static function ( string $body ) use ( $ownDir, $ownVersion, $ownUid
 
 	return $version;
 };
-$writeOwn( "Hello\n\n<iframe src=\"https://example.com\"></iframe>\n" );
+$writeOwn( "Hello\n", array( 'status' => 'not_a_real_status' ) );
 $seedLock = static fn ( callable $fn ) => \SpacePress\Wp\Migrator::locked( $own->connection(), 'seed', $fn );
 $first    = clone $own;
 $first->installSeed();
 $refusal = (string) $first->unavailable();
-check( 'a refused seed record names the file it came from', str_starts_with( $refusal, 'Seed refused: content/notes/embed.md: core/html can\'t be written as Markdown' ), $refusal );
+check( 'a refused seed record names the file it came from', str_starts_with( $refusal, 'Seed refused: content/notes/embed.md:' ), $refusal );
 eq( 'a refused seed leaves no receipt', get_option( 'sp_notes_seed' ), false );
 eq( 'a refused seed is kept with its message', get_option( 'sp_notes_seed_refused' )['problem'] ?? null, $refusal );
 // While this process holds the seed lock, a request that ran the seed again would wait for it.

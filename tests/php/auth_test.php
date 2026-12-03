@@ -599,5 +599,33 @@ eq( 'limiter: the next attempt starts a new window from one', array( $attempt( '
 \SpacePress\Identity\Security::$clock = null;
 $identityDb->run( "DELETE FROM {$identityDb->prefix}limits" );
 
+// ================================================================ batched member backfill
+
+( static function () use ( $wp ): void {
+	$plugin = $wp->plugin();
+	$created = array();
+	for ( $i = 1; $i <= 5; $i++ ) {
+		$uid = wp_create_user( "batch_member_$i", 'batch-password-123', "batch_member_$i@example.test" );
+		// Clear sp_plan so we can verify backfillMembersBatch() populates defaults in batches.
+		delete_user_meta( (int) $uid, 'sp_plan' );
+		$created[] = (int) $uid;
+	}
+	$min_id    = min( $created );
+	$first_run = $plugin->backfillMembersBatch( $min_id - 1, 'test-hash', 2 );
+	eq( 'backfillMembersBatch processes exactly one bounded batch of 2 users', $first_run, 2 );
+	eq( 'first 2 users received defaults while later users await the next batch', array( get_user_meta( $created[0], 'sp_plan', true ), get_user_meta( $created[1], 'sp_plan', true ), get_user_meta( $created[4], 'sp_plan', true ) ), array( 'free', 'free', '' ) );
+	$scheduled = function_exists( 'as_has_scheduled_action' )
+		&& as_has_scheduled_action( \SpacePress\Wp\Plugin::BACKFILL_HOOK, array( $created[1], 'test-hash', 2 ), 'spacepress-' . $plugin->schema->name() );
+	check( 'follow-up backfill batch is queued in Action Scheduler when more users remain', $scheduled );
+	// Drain remaining batches.
+	$second_run = $plugin->backfillMembersBatch( $created[1], 'test-hash', 2 );
+	$third_run  = $plugin->backfillMembersBatch( $created[3], 'test-hash', 2 );
+	eq( 'subsequent batches drain the remaining 3 users', array( $second_run, $third_run ), array( 2, 1 ) );
+	eq( 'all 5 users have their defaults populated after draining batches', array_map( static fn ( int $id ): mixed => get_user_meta( $id, 'sp_plan', true ), $created ), array_fill( 0, 5, 'free' ) );
+	foreach ( $created as $id ) {
+		wp_delete_user( $id );
+	}
+} )();
+
 require dirname( __DIR__ ) . '/identity/native-auth-storage.php';
 finish( 'auth_test' );

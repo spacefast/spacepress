@@ -39,11 +39,12 @@ final class Runtime {
 		register_activation_hook( $runtimeFile, array( self::class, 'activate' ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		PageCaches::register();
 		// As with app migrations: a runtime updated by copying files in sets up its tables on the
-		// first request of any kind, once, under a lock.
+		// first request of any kind, once, under a lock — unless the site opts out of live-traffic
+		// init auto-migrations (SP_DISABLE_AUTO_MIGRATE / `sp_auto_migrate_on_init` filter).
 		add_action(
 			'init',
 			static function (): void {
-				if ( ! self::installs() || get_option( 'sp_runtime_tables' ) === self::tablesVersion() || Platform::problems() !== array() || BrandUpgrade::pending() ) {
+				if ( ! self::installs() || ( ! self::autoMigrates() && ! ( defined( 'WP_CLI' ) && WP_CLI ) ) || get_option( 'sp_runtime_tables' ) === self::tablesVersion() || Platform::problems() !== array() || BrandUpgrade::pending() ) {
 					return;
 				}
 				global $wpdb;
@@ -139,6 +140,18 @@ final class Runtime {
 	 */
 	public static function installs(): bool {
 		return ! self::$managed && ! InstallMarker::current();
+	}
+
+	/**
+	 * Whether live-traffic `init` requests may run automatic migrations. Sites that execute
+	 * `wp spacepress migrate` explicitly during deployment can opt out by defining
+	 * `SP_DISABLE_AUTO_MIGRATE` (true), `SP_AUTO_MIGRATE` (false), or filtering `sp_auto_migrate_on_init`.
+	 */
+	public static function autoMigrates(): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name style.
+		$enabled = ! ( defined( 'SP_DISABLE_AUTO_MIGRATE' ) && SP_DISABLE_AUTO_MIGRATE )
+			&& ! ( defined( 'SP_AUTO_MIGRATE' ) && false === SP_AUTO_MIGRATE );
+
+		return (bool) apply_filters( 'sp_auto_migrate_on_init', $enabled );
 	}
 
 	/**

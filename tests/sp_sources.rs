@@ -175,7 +175,7 @@ fn a_new_filter_plans_an_inferred_index_and_stores_the_same() {
         .collect();
     assert_eq!(
         added,
-        ["ALTER TABLE `{prefix}sp_items` ADD INDEX `opened_queried` (`opened`);\n"]
+        ["ALTER TABLE `{prefix}sp_items` ADD INDEX `opened_queried` (`opened`), ALGORITHM=INPLACE, LOCK=NONE;\n"]
     );
     assert_eq!(
         json(&output.join("storage.json")),

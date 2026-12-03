@@ -419,46 +419,71 @@ final class Connection {
 		return (int) ( $this->run( 'SELECT ROW_COUNT() AS n' )[0]['n'] ?? 0 );
 	}
 
+	/** @var array<string, true> connections/prefixes where `{prefix}sp__locks` has already been ensured */
+	private array $locksReady = array(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name style.
+
 	/**
-	 * Hold a site-wide named lock while $fn runs: MySQL's `GET_LOCK`, or a lock file beside the SQLite
-	 * database (the translator answers `GET_LOCK` without locking anything). Waits up to $seconds.
-	 * Throws LockBusy only for contention; infrastructure failures remain RuntimeExceptions.
+	 * Hold a site-wide named lock while $fn runs using an atomic DB lease row in `{prefix}sp__locks`.
+	 * Works consistently across Pressable, Spacefast, Galera, proxied MySQL, and SQLite without
+	 * relying on session-scoped MySQL `GET_LOCK()` or container-local lock files.
+	 * Waits up to $seconds. Throws LockBusy only for contention; infrastructure failures remain RuntimeExceptions.
 	 */
-	public function locked( string $name, int $seconds, callable $fn ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP parameter name.
-		if ( ! $this->sqlite() ) {
-			$held = $this->run( 'SELECT GET_LOCK(?, ?) AS held', array( $name, $seconds ) )[0]['held'] ?? null;
-			if ( 0 === $held || '0' === $held ) {
-				throw new LockBusy( 'another request is still applying migrations; try again shortly' );
-			}
-			if ( 1 !== $held && '1' !== $held ) {
-				throw new \RuntimeException( "cannot acquire named lock $name" );
-			}
+	public function locked( string $name, int $seconds, callable $fn, int $leaseSeconds = 120 ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP parameter name.
+		$table = $this->prefix() . 'sp__locks';
+		$this->ensure_locks_table( $table );
+		$owner    = bin2hex( random_bytes( 16 ) );
+		$ttl      = max( $leaseSeconds, $seconds + 60, 120 ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		$deadline = microtime( true ) + max( 0, $seconds );
+		$acquired = false;
+		while ( true ) {
+			$now     = time();
+			$expires = $now + $ttl;
 			try {
-				return $fn();
-			} finally {
-				$this->run( 'SELECT RELEASE_LOCK(?) AS released', array( $name ) );
-			}
-		}
-		$file     = ( defined( 'DB_PATH' ) ? (string) DB_PATH : (string) ( DB_DIR . '/' . DB_FILE ) ) . '.' . substr( hash( 'sha256', $name ), 0, 16 ) . '.lock';
-		$handle   = fopen( $file, 'c' ) ?: throw new \RuntimeException( "cannot open lock file $file" ); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
-		$deadline = microtime( true ) + $seconds;
-		try {
-			while ( ! flock( $handle, LOCK_EX | LOCK_NB, $would_block ) ) {
-				if ( ! $would_block ) {
-					throw new \RuntimeException( "cannot acquire lock file $file" );
+				$this->run( "DELETE FROM `$table` WHERE `name` = ? AND `expires_at` <= ?", array( $name, $now ) );
+				$this->run(
+					"INSERT INTO `$table` (`name`, `owner`, `acquired_at`, `expires_at`) VALUES (?, ?, ?, ?)",
+					array( $name, $owner, $now, $expires )
+				);
+				$acquired = true;
+				break;
+			} catch ( DbError $e ) {
+				$message    = $e->getMessage();
+				$contention = 1062 === $e->getCode()
+					|| ( $this->sqlite() && ( str_contains( $message, 'database is locked' ) || str_contains( $message, 'database table is locked' ) ) );
+				if ( ! $contention ) {
+					throw new \RuntimeException( "cannot acquire lock $name: " . $message, 0, $e );
 				}
 				if ( microtime( true ) >= $deadline ) {
 					throw new LockBusy( 'another request is still applying migrations; try again shortly' );
 				}
 				usleep( 50_000 );
 			}
-			try {
-				return $fn();
-			} finally {
-				flock( $handle, LOCK_UN );
-			}
+		}
+		try {
+			return $fn();
 		} finally {
-			fclose( $handle );
+			if ( $acquired ) {
+				try {
+					$this->run( "DELETE FROM `$table` WHERE `name` = ? AND `owner` = ?", array( $name, $owner ) );
+				} catch ( \Throwable ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement.DetectedCatch -- A lost connection or dropped table lets the lease expire safely.
+				}
+			}
+		}
+	}
+
+	private function ensure_locks_table( string $table ): void {
+		$handle = $this->wpdb->dbh;
+		$key    = ( is_object( $handle ) ? spl_object_id( $handle ) : 0 ) . ':' . $table;
+		if ( isset( $this->locksReady[ $key ] ) || $this->inTransaction() ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
+			return;
+		}
+		try {
+			$this->run(
+				"CREATE TABLE IF NOT EXISTS `$table` (`name` VARCHAR(191) NOT NULL, `owner` CHAR(32) NOT NULL, `acquired_at` BIGINT UNSIGNED NOT NULL, `expires_at` BIGINT UNSIGNED NOT NULL, PRIMARY KEY (`name`), KEY `expires_at` (`expires_at`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
+			);
+			$this->locksReady[ $key ] = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
+		} catch ( DbError $e ) {
+			throw new \RuntimeException( "cannot prepare lock table $table: " . $e->getMessage(), 0, $e );
 		}
 	}
 

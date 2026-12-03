@@ -529,6 +529,19 @@ fn entry(item: &Value) -> Result<(String, Remote), String> {
     ))
 }
 
+/// Returns the local directories synced for this site (for `spacepress sync --watch`).
+pub fn watch_dirs(project: &Path, client: &Client, only: &Option<Vec<String>>) -> Result<Vec<PathBuf>, String> {
+    let schema = client.get("").map_err(|p| p.message())?;
+    let all = collections(&schema, project, only)?;
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for c in all {
+        if !dirs.contains(&c.dir) {
+            dirs.push(c.dir);
+        }
+    }
+    Ok(dirs)
+}
+
 pub fn run(project: &Path, client: &Client, options: &Options, report: &mut Report) -> Result<(), String> {
     let schema = client
         .get("")

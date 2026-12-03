@@ -102,7 +102,11 @@ if ( ! class_exists( Store::class, false ) ) {
 						$entries = @scandir( $root . '/' . $dir ) ?: array(); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
 						sort( $entries, SORT_STRING );
 						foreach ( $entries as $name ) {
-							$id = str_ends_with( $name, '.json' ) ? substr( $name, 0, -5 ) : $name;
+							if ( 'ready' === $dir && str_ends_with( $name, '.progress.json' ) ) {
+								$id = substr( $name, 0, -14 );
+							} else {
+								$id = str_ends_with( $name, '.json' ) ? substr( $name, 0, -5 ) : $name;
+							}
 							if ( self::validId( $id ) && ! isset( $names[ $id ] ) ) {
 								$doomed[] = $root . '/' . $dir . '/' . $name;
 							}
@@ -177,8 +181,12 @@ if ( ! class_exists( Store::class, false ) ) {
 		/** Plugins a sealed site never runs ({@see \SpacePress\Wp\Sealed::DENIED}, the compiler's `SEALED_DENIED`). */
 		public const SEALED_DENIED = array( 'vip-block-data-api', 'vip-decoupled-bundle' );
 
+		/** Action Scheduler hook for background seeding deferred from synchronous deploy activation. */
+		public const DEFERRED_SEED_HOOK = 'sp_deploy_seed';
+
 		private static ?array $loaded              = null;
 		private static ?\SpacePress\Schema $schema = null;
+		private static bool $seed_hook_registered  = false;
 
 		/**
 		 * Select and prepare one build before plugins_loaded; it mounts at plugins_loaded priority 1.
@@ -269,6 +277,10 @@ if ( ! class_exists( Store::class, false ) ) {
 			} else {
 				add_action( 'plugins_loaded', $mount, 1 );
 			}
+			if ( ! self::$seed_hook_registered ) {
+				self::$seed_hook_registered = true;
+				add_action( self::DEFERRED_SEED_HOOK, array( self::class, 'runDeferredSeed' ), 10, 3 );
+			}
 		}
 
 		/**
@@ -357,9 +369,18 @@ if ( ! class_exists( Store::class, false ) ) {
 		 * only), identity maintenance, the content seed, then the ready marker. Replaces activation hooks.
 		 * A build that is already ready returns its stored receipt and changes nothing.
 		 *
+		 * Progress is checkpointed after each phase in `ready/<build>.progress.json` so an interrupted
+		 * activation resumes cleanly without repeating finished phases.
+		 *
+		 * Options:
+		 * - `phase` (`'all'` default, `'migrate'`, `'seed'`): run all phases or stop after migrations.
+		 * - `deferSeed` (bool, default false): when Action Scheduler is initialized, queue heavy seeding
+		 *   into an async Action Scheduler job (`sp_deploy_seed`) instead of blocking the HTTP request.
+		 *
+		 * @param array{phase?: string, deferSeed?: bool} $options
 		 * @return array{migrations: list<string>, seed: ?array}
 		 */
-		public static function initialize( string $root, string $build ): array {
+		public static function initialize( string $root, string $build, array $options = array() ): array {
 			$root = rtrim( $root, '/' );
 			if ( null === self::$loaded || self::$loaded['root'] !== $root || self::$loaded['build'] !== $build ) {
 				throw new \LogicException( 'Load this SpacePress build before initializing it' );
@@ -367,7 +388,9 @@ if ( ! class_exists( Store::class, false ) ) {
 			if ( self::$loaded['inspect'] ) {
 				throw new \LogicException( 'A build mounted to inspect is not initialized: load it again without `inspect`' );
 			}
-			$receipt = Store::receipt( $root, $build );
+			$phase      = is_string( $options['phase'] ?? null ) ? $options['phase'] : 'all';
+			$defer_seed = ! empty( $options['deferSeed'] );
+			$receipt    = Store::receipt( $root, $build );
 			if ( null !== $receipt ) {
 				return array(
 					'migrations' => $receipt['migrations'] ?? array(),
@@ -377,40 +400,86 @@ if ( ! class_exists( Store::class, false ) ) {
 			if ( ! class_exists( \SpacePress\Wp\Runtime::class, false ) || ! \SpacePress\Wp\Runtime::managed() || \SpacePress\Wp\Runtime::plugin() === null ) {
 				throw new \RuntimeException( 'The SpacePress build did not mount; WordPress must reach plugins_loaded first' );
 			}
-			// Storage under the pre-release name moves before identity or the app read it.
-			\SpacePress\Wp\BrandUpgrade::ensure( \SpacePress\Wp\Runtime::plugin()->schema );
-			// Identity's tables first: the app's migration provisions its guest role and client in them.
-			if ( self::$loaded['identity'] ) {
-				\SpacePress\Identity\Plugin::install();
-			}
-			$migrations = \SpacePress\Wp\Runtime::initialize();
-			if ( self::$loaded['identity'] && ! wp_next_scheduled( 'sp_identity_maintenance' ) ) {
-				$scheduled = wp_schedule_event( time() + 60, 'hourly', 'sp_identity_maintenance', array(), true );
-				if ( true !== $scheduled ) {
-					throw new \RuntimeException( 'Cannot schedule SpacePress identity maintenance' );
+			$progress_rel  = 'ready/' . $build . '.progress.json';
+			$progress_path = $root . '/' . $progress_rel;
+			$progress      = array(
+				'brand'      => false,
+				'identity'   => false,
+				'runtime'    => false,
+				'migrations' => array(),
+			);
+			if ( is_file( $progress_path ) ) {
+				$decoded = json_decode( (string) @file_get_contents( $progress_path ), true );
+				if ( is_array( $decoded ) ) {
+					$progress = array_merge( $progress, $decoded );
 				}
 			}
+			if ( 'seed' !== $phase ) {
+				// Phase 1: storage under the pre-release name moves before identity or the app read it.
+				if ( empty( $progress['brand'] ) ) {
+					\SpacePress\Wp\BrandUpgrade::ensure( \SpacePress\Wp\Runtime::plugin()->schema );
+					$progress['brand'] = true;
+					Store::writeJson( $root, $progress_rel, $progress );
+				}
+				// Phase 2: identity's tables first; the app's migration provisions its guest role and client in them.
+				if ( empty( $progress['identity'] ) ) {
+					if ( self::$loaded['identity'] ) {
+						\SpacePress\Identity\Plugin::install();
+					}
+					$progress['identity'] = true;
+					Store::writeJson( $root, $progress_rel, $progress );
+				}
+				// Phase 3: system tables, migrations, runtime installation, and identity maintenance schedule.
+				if ( empty( $progress['runtime'] ) ) {
+					$migrations = \SpacePress\Wp\Runtime::initialize();
+					if ( self::$loaded['identity'] && ! wp_next_scheduled( 'sp_identity_maintenance' ) ) {
+						$scheduled = wp_schedule_event( time() + 60, 'hourly', 'sp_identity_maintenance', array(), true );
+						if ( true !== $scheduled ) {
+							throw new \RuntimeException( 'Cannot schedule SpacePress identity maintenance' );
+						}
+					}
+					$progress['runtime']    = true;
+					$progress['migrations'] = array_values( $migrations );
+					Store::writeJson( $root, $progress_rel, $progress );
+				}
+			}
+			$migrations = is_array( $progress['migrations'] ?? null ) ? array_values( $progress['migrations'] ) : array();
+			if ( 'migrate' === $phase ) {
+				return array(
+					'migrations' => $migrations,
+					'seed'       => null,
+				);
+			}
+			// Phase 4: content seed (either deferred to Action Scheduler for large HTTP deploys or inline).
 			$seed   = $root . '/app/' . self::$loaded['manifest']['app'] . '/seed';
 			$counts = null;
 			if ( is_dir( $seed ) ) {
-				$plugin = \SpacePress\Wp\Runtime::plugin();
-				$run    = new \ReflectionMethod( \SpacePress\Sync\Seed::class, 'run' );
-				if ( $run->getNumberOfParameters() < 5 ) {
-					$counts = \SpacePress\Wp\Migrator::locked(
-						$plugin->connection(),
-						'seed',
-						static function () use ( $plugin, $seed ): array {
-							// An older runtime writes records without updating receipts.
-							delete_option( 'sp_' . $plugin->schema->name() . '_seed_collections' );
-							return \SpacePress\Sync\Seed::run( $plugin, $seed );
+				$can_defer = $defer_seed
+					&& function_exists( 'as_enqueue_async_action' )
+					&& class_exists( \ActionScheduler::class )
+					&& \ActionScheduler::is_initialized();
+				if ( $can_defer ) {
+					$args = array( $root, $build, (string) self::$loaded['manifest']['runtime'] );
+					if ( ! function_exists( 'as_has_scheduled_action' ) || ! as_has_scheduled_action( self::DEFERRED_SEED_HOOK, $args, 'spacepress' ) ) {
+						$action_id = as_enqueue_async_action( self::DEFERRED_SEED_HOOK, $args, 'spacepress' );
+						if ( 0 === $action_id ) {
+							// Fall back to inline seeding if Action Scheduler refused to enqueue.
+							$counts = self::run_seed( $seed, (string) self::$loaded['manifest']['runtime'] );
+						} else {
+							$counts = array(
+								'deferred' => true,
+								'actionId' => $action_id,
+							);
 						}
-					);
+					} else {
+						$counts = array( 'deferred' => true );
+					}
 				} else {
-					$counts = \SpacePress\Sync\Seed::run( $plugin, $seed, false, null, true, self::$loaded['manifest']['runtime'] );
+					$counts = self::run_seed( $seed, (string) self::$loaded['manifest']['runtime'] );
 				}
 			}
 			$result = array(
-				'migrations' => array_values( $migrations ),
+				'migrations' => $migrations,
 				'seed'       => $counts,
 			);
 			Store::writeJson(
@@ -421,7 +490,51 @@ if ( ! class_exists( Store::class, false ) ) {
 					'initializedAt' => gmdate( 'c' ),
 				) + $result
 			);
+			@unlink( $progress_path );
 			return $result;
+		}
+
+		/** Execute the build's seed directory synchronously. */
+		private static function run_seed( string $seed, string $runtime ): array {
+			$plugin = \SpacePress\Wp\Runtime::plugin();
+			$run    = new \ReflectionMethod( \SpacePress\Sync\Seed::class, 'run' );
+			if ( $run->getNumberOfParameters() < 5 ) {
+				return \SpacePress\Wp\Migrator::locked(
+					$plugin->connection(),
+					'seed',
+					static function () use ( $plugin, $seed ): array {
+						// An older runtime writes records without updating receipts.
+						delete_option( 'sp_' . $plugin->schema->name() . '_seed_collections' );
+						return \SpacePress\Sync\Seed::run( $plugin, $seed );
+					}
+				);
+			}
+
+			return \SpacePress\Sync\Seed::run( $plugin, $seed, false, null, true, $runtime );
+		}
+
+		/** Action Scheduler callback (`sp_deploy_seed`): runs deferred content seeding in the background. */
+		public static function runDeferredSeed( string $root, string $build, string $runtime ): ?array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name style.
+			$root = rtrim( $root, '/' );
+			if ( null === self::$loaded || self::$loaded['root'] !== $root || self::$loaded['build'] !== $build ) {
+				return null;
+			}
+			if ( ! class_exists( \SpacePress\Wp\Runtime::class, false ) || \SpacePress\Wp\Runtime::plugin() === null ) {
+				return null;
+			}
+			$seed = $root . '/app/' . self::$loaded['manifest']['app'] . '/seed';
+			if ( ! is_dir( $seed ) ) {
+				return null;
+			}
+			$counts  = self::run_seed( $seed, $runtime );
+			$receipt = Store::receipt( $root, $build );
+			if ( is_array( $receipt ) ) {
+				$receipt['seed']     = $counts;
+				$receipt['seededAt'] = gmdate( 'c' );
+				Store::writeJson( $root, 'ready/' . $build . '.json', $receipt );
+			}
+
+			return $counts;
 		}
 
 		/**

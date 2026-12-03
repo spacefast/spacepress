@@ -2087,6 +2087,45 @@ function g(n: N): number { n.kind = "a"; switch (n.kind) { case "b": return n.v;
 export const q = query({}, async () => g({ kind: "b", v: 1 }));"#,
             "this returns string | number",
         ),
+        // A write below a narrowed member's field is checked against that member, and a helper
+        // typed with the wider field leaves the field's declared union.
+        (
+            r#"type N = { kind: "a"; payload: { v: string } } | { kind: "b"; payload: { v: number } };
+function g(n: N): string { if (n.kind !== "a") return ""; n.payload.v = 7; return n.payload.v; }
+export const q = query({}, async () => g({ kind: "a", payload: { v: "x" } }));"#,
+            "can't assign number to something of type string",
+        ),
+        (
+            r#"type N = { kind: "a"; payload: { v: string } } | { kind: "b"; payload: { v: number } };
+const set = (p: { payload: { v: string | number } }): void => { p.payload.v = 7; };
+function g(n: N): string { if (n.kind !== "a") return ""; set(n); return n.payload.v; }
+export const q = query({}, async () => g({ kind: "a", payload: { v: "x" } }));"#,
+            "this returns string | number",
+        ),
+        // A case reached by falling out of a body that writes the subject's fields keeps the
+        // declared type.
+        (
+            r#"type N = { kind: "a"; v: number } | { kind: "b"; v: number } | { kind: "c"; v: string };
+function g(n: N): number { switch (n.kind) { case "a": n.v = "changed"; case "b": return n.v; default: return 0; } }
+export const q = query({}, async () => g({ kind: "a", v: 1 }));"#,
+            "this returns number | string",
+        ),
+        // A JSON column typed by a projection of a recursive alias is checked through it.
+        (
+            r#"import { table, f } from "spacepress";
+class C { x: number = 1; m(): number { return this.x; } }
+type N = { item: C; children: N[] };
+export const trees = table({ tree: f.json<N["children"]>() });
+export const q = query({}, async () => 1);"#,
+            "JSON schemas cannot use class instance types",
+        ),
+        // String conversion joins array elements at every recursive level.
+        (
+            r#"type R = [R[], () => string];
+function s(r: R): string { return String(r[0]); }
+export const q = query({}, async () => s([[], () => "x"]));"#,
+            "function string coercion isn't supported",
+        ),
         // A callable `toJSON` behind a recursive alias is still a custom callback.
         (
             r#"type N = { toJSON: N } | (() => string);

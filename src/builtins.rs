@@ -506,15 +506,23 @@ pub fn contains_typed_date(ty: &crate::types::Ty) -> bool {
 
 pub fn check_string_coercion_type(ty: &crate::types::Ty, span: Span) -> Result<(), Diag> {
     use crate::types::Ty;
-    fn function(ty: &Ty) -> bool {
+    // Array elements join into the string, so a function anywhere in them is converted too,
+    // including below a recursive alias (`type R = [R[], () => string]`).
+    fn function(ty: &Ty, seen: &mut Vec<usize>) -> bool {
         match ty {
             Ty::Fn(..) => true,
-            Ty::Array(t) | Ty::NonEmptyArray(t) => function(t),
-            Ty::Tuple(items) | Ty::ArrayLiteral(items) | Ty::Union(items) => items.iter().any(function),
+            Ty::Rec(id) => {
+                !seen.contains(id) && {
+                    seen.push(*id);
+                    function(&ty.unfold(), seen)
+                }
+            }
+            Ty::Array(t) | Ty::NonEmptyArray(t) => function(t, seen),
+            Ty::Tuple(items) | Ty::ArrayLiteral(items) | Ty::Union(items) => items.iter().any(|t| function(t, seen)),
             _ => false,
         }
     }
-    if function(ty) {
+    if function(ty, &mut Vec::new()) {
         return Err(Diag::new(span, "function string coercion isn't supported")
             .help("pass an explicit string; function source text is not preserved"));
     }

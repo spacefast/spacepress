@@ -1164,14 +1164,24 @@ impl<'a, 'p> Compiler<'a, 'p> {
         let result = (|| {
             let authored = self.resolve_annotation_root(ann, *module)?;
             let ty = annotations::runtime_type(authored.clone());
-            if classes::wire_type(&ty) != ty {
+            // A projection of a recursive alias (`f.json<N["children"]>()`) reaches the alias's
+            // body only through references, so check every recursive body it reaches as well.
+            let reached = std::cell::RefCell::new(vec![ty.clone()]);
+            types::any_part(&ty, &|t| {
+                if let Ty::Rec(_) = t {
+                    reached.borrow_mut().push(t.unfold());
+                }
+                false
+            });
+            let reached = reached.into_inner();
+            if reached.iter().any(|ty| classes::wire_type(ty) != *ty) {
                 return err_help(
                     *span,
                     "JSON schemas cannot use class instance types",
                     "describe the stored own fields with an object type; JSON does not restore methods or instanceof identity",
                 );
             }
-            if !assignable(&types::json_wire_type(&ty), &ty) {
+            if !reached.iter().all(|ty| assignable(&types::json_wire_type(ty), ty)) {
                 return err_help(
                     *span,
                     "JSON schemas must accept their serialized values",
@@ -3022,6 +3032,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 let stable = subject
                     .as_ref()
                     .is_some_and(|(path, _, prop)| self.never_written(&format!("{path}.{prop}")));
+                // A body that falls into the next one may have written the subject's fields
+                // (`case "a": n.v = "x"; case "b": return n.v;`), so a case it reaches keeps the
+                // declared type unless nothing writes anywhere below the subject.
+                let untouched = subject.as_ref().is_some_and(|(path, _, _)| self.never_written(path));
+                let mut falls_in = false;
                 // The literals that can reach the next body, or None once anything else can.
                 let mut reaching: Option<Vec<String>> = Some(Vec::new());
                 for (test, body) in cases {
@@ -3039,7 +3054,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         _ => None,
                     };
                     let mut facts = Vec::new();
-                    if let (Some((path, ty, prop)), Some(lits), true) = (&subject, &reaching, stable) {
+                    if let (Some((path, ty, prop)), Some(lits), true) =
+                        (&subject, &reaching, stable && (untouched || !falls_in))
+                    {
                         let hits: Option<Vec<Ty>> = lits
                             .iter()
                             .map(|lit| discriminate(ty, prop, lit).map(|(hit, _)| hit))
@@ -3075,6 +3092,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     let fx = self.fx();
                     if !block_completions(body, &fx.diverging, &fx.exhaustive_switches).contains(&Completion::Normal) {
                         reaching = Some(Vec::new());
+                        falls_in = false;
+                    } else if !body.is_empty() {
+                        falls_in = true;
                     }
                 }
                 if switch_is_exhaustive(&d.ty, &case_types) {
@@ -9304,6 +9324,20 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 obj, prop, optional, ..
             } => {
                 let receiver = self.argument_constraint(obj)?;
+                // A receiver narrowed to some members of an object union (`n.kind === "a"`) holds
+                // one of those members, so its fields take only what those members allow, as in
+                // TypeScript. The effects pass restores fields below it against the same members.
+                let receiver = self
+                    .path_of(obj)
+                    .and_then(|path| self.narrowed_path(&path))
+                    .and_then(|narrowed| effects::narrowed_members(&narrowed.non_null(), &receiver.non_null()))
+                    .map_or(receiver.clone(), |members| {
+                        if receiver.is_nullable() {
+                            members.nullable()
+                        } else {
+                            members
+                        }
+                    });
                 let missing = *optional && receiver.is_nullable();
                 let shape = receiver.non_null();
                 shape.field(prop).map(|(ty, optional)| {

@@ -20,6 +20,7 @@ export function PageActions({ mdPath, title }: { mdPath: string; title: string }
   }, "document");
   useEvent("keydown", (event) => {
     if (!open || event.key !== "Escape" || event.defaultPrevented) return;
+    if (document.querySelector("dialog[open]")) return;
     event.preventDefault();
     setOpen(false);
     toggle.current?.focus();

@@ -11,6 +11,7 @@ export function MobileNav({ children }: { children: ReactNode }) {
 
   useEvent("keydown", (event) => {
     if (event.key !== "Escape" || !open || event.defaultPrevented) return;
+    if (document.querySelector("dialog[open]")) return;
     event.preventDefault();
     setOpen(false);
     button.current?.focus();

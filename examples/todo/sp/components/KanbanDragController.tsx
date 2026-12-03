@@ -66,6 +66,11 @@ export function KanbanDragTarget({ target, className, children }: {
         targetPriority: target.priority,
         complete: target.complete,
       });
+      const inspectedParam = new URLSearchParams(window.location.search).get("task");
+      const inspectedId = inspectedParam && /^\d+$/.test(inspectedParam) ? Number.parseInt(inspectedParam, 10) : 0;
+      if (inspectedId === id || (target.complete && inspectedId > 0)) {
+        window.location.reload();
+      }
     } catch {
       // The mutation error is rendered in the destination column.
     } finally {

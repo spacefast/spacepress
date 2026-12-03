@@ -10,10 +10,16 @@ export function HandbookContents({ sections }: { sections: Section[] }) {
 
   useMount(() => {
     if (!("IntersectionObserver" in window)) return;
+    const visible = new Set<HTMLElement>();
     const spy = new IntersectionObserver((entries) => {
-      const first = entries.filter((entry) => entry.isIntersecting)
-        .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top)[0];
-      if (first) setActive(first.target.id);
+      for (const entry of entries) {
+        if (!(entry.target instanceof HTMLElement)) continue;
+        if (entry.isIntersecting) visible.add(entry.target);
+        else visible.delete(entry.target);
+      }
+      const first = Array.from(visible)
+        .sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)[0];
+      if (first) setActive(first.id);
     }, { rootMargin: "-84px 0px -68% 0px" });
     for (const section of sections) {
       const heading = document.getElementById(section.id);

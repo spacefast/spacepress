@@ -27,9 +27,14 @@ const sandbox = "sp-sandbox[default-tab='migration.sql']";
 
 test("handbook shows its contents and highlights the inline examples", async (t) => {
   const page = await open(t, "/handbook/");
-  const chapters = await page.getByRole("complementary", { name: "Handbook contents" }).locator("a").evaluateAll((links) => links.map((link) => link.hash.slice(1)));
+  const toc = page.getByRole("complementary", { name: "Handbook contents" });
+  const chapters = await toc.locator("a").evaluateAll((links) => links.map((link) => link.hash.slice(1)));
   assert.ok(chapters.includes("data-modeling") && chapters.includes("deploy-cli"));
   for (const chapter of chapters) assert.equal(await page.locator(`[id="${chapter}"]`).count(), 1, chapter);
+  await page.locator("#compiler").scrollIntoViewIfNeeded();
+  await toc.locator('a[href="#compiler"][aria-current="location"]').waitFor();
+  await page.locator("#mental-model").scrollIntoViewIfNeeded();
+  await toc.locator('a[href="#mental-model"][aria-current="location"]').waitFor();
   await page.locator("sp-code.sp-drawn").first().waitFor();
   await page.locator(sandbox).scrollIntoViewIfNeeded();
   await page.locator(`${sandbox}[data-ready]`).waitFor();
@@ -67,8 +72,14 @@ test("site chrome responds through its interactive components", async (t) => {
   });
   const menu = page.getByRole("button", { name: "Toggle navigation" });
   const drawer = page.getByRole("navigation", { name: "Mobile navigation" });
+  const search = page.getByRole("dialog", { name: "Search SpacePress" });
   await menu.click();
   await drawer.waitFor();
+  await page.keyboard.press("Control+k");
+  await search.waitFor();
+  await page.keyboard.press("Escape");
+  await search.waitFor({ state: "hidden" });
+  assert.ok(await drawer.isVisible());
   await page.keyboard.press("Escape");
   await drawer.waitFor({ state: "hidden" });
   assert.equal(await menu.getAttribute("aria-expanded"), "false");
@@ -83,7 +94,6 @@ test("site chrome responds through its interactive components", async (t) => {
   assert.match(await page.evaluate(() => navigator.clipboard.readText()), /npm create spacepress/);
 
   await page.getByRole("button", { name: "Search documentation" }).click();
-  const search = page.getByRole("dialog", { name: "Search SpacePress" });
   await search.getByRole("searchbox").fill("Playground");
   const result = search.getByRole("link", { name: /Browser Playground/ }).first();
   await result.waitFor();
@@ -104,7 +114,14 @@ test("site chrome responds through its interactive components", async (t) => {
   assert.match(await page.evaluate(() => navigator.clipboard.readText()), /db\.posts\.paginate/);
 
   const actions = page.getByRole("button", { name: "More page actions" });
+  const actionsMenu = page.getByRole("menu");
   await actions.click();
+  await actionsMenu.waitFor();
+  await page.keyboard.press("Control+k");
+  await search.waitFor();
+  await page.keyboard.press("Escape");
+  await search.waitFor({ state: "hidden" });
+  assert.ok(await actionsMenu.isVisible());
   await page.getByRole("menuitem", { name: /Copy as Markdown/ }).click();
   await page.getByRole("button", { name: "Copied Markdown" }).waitFor();
   assert.match(await page.evaluate(() => navigator.clipboard.readText()), /SpacePress Handbook/);

@@ -17,9 +17,27 @@
 import type { Client, ClientCache, Query, SpacePressError } from "./index.ts";
 
 const QUERY_CACHE = Symbol.for("sp/queryCache");
+const QUERY_STATE = Symbol.for("sp/queryState");
+const CACHE_STATE = Symbol.for("sp/cacheState");
+
+type CachedSnapshot = { has: true; data: unknown } | { error: SpacePressError } | undefined;
 
 function queryCache(target: unknown): ClientCache | undefined {
   return target && typeof target === "object" ? (target as Record<symbol, ClientCache | undefined>)[QUERY_CACHE] : undefined;
+}
+
+function readCachedState(target: unknown, cache?: ClientCache): CachedSnapshot {
+  if (target && typeof target === "object") {
+    const fn = (target as Record<symbol, (() => CachedSnapshot) | undefined>)[QUERY_STATE];
+    if (typeof fn === "function") return fn();
+  }
+  if (cache) {
+    const fn = (cache as unknown as Record<symbol, ((t: unknown) => CachedSnapshot) | undefined>)[CACHE_STATE];
+    if (typeof fn === "function") return fn(target);
+    const cached = cache.get(target as Query<unknown>);
+    if (cached !== undefined) return { has: true, data: cached };
+  }
+  return undefined;
 }
 
 /** The parts of React the hooks use (React 18 and later, Preact through `preact/compat`). */
@@ -72,6 +90,11 @@ export interface OptimisticStore {
 
 export interface UseMutationOptions<A extends unknown[]> {
   /**
+   * Explicit client for untargeted cache operations (`store.updateKind`, `store.invalidate`) when
+   * `createHooks(React)` was not bound to a client.
+   */
+  client?: Pick<Client, "cache">;
+  /**
    * Runs synchronously before the write is sent: mutate cached queries through `store`
    * (`store.setQuery(...)`, `store.update(...)`, or `store(query, updater)`). Updates stay until
    * the server's next answer on success and automatically roll back on failure.
@@ -110,7 +133,6 @@ export function createHooks(React: ReactLike, client?: Pick<Client, "cache">): H
   // when it runs. Effects that copy them run before the browser paints; on a server, where layout
   // effects warn and never run, a plain effect stands in.
   const useLatestEffect = typeof document === "undefined" ? React.useEffect : React.useLayoutEffect;
-  let lastCache: ClientCache | undefined = client?.cache;
 
   function useQuery<T>(
     queryOrFn: Query<T> | ((args?: any) => Query<T>) | null | undefined | false,
@@ -134,12 +156,13 @@ export function createHooks(React: ReactLike, client?: Pick<Client, "cache">): H
     // the render that made it.
     const store = React.useMemo(() => {
       const cache = active !== null ? queryCache(active) ?? client?.cache : client?.cache;
-      if (cache) lastCache = cache;
-      const cached = seed === undefined && active !== null ? cache?.get<T>(active) : undefined;
+      const cached = seed === undefined && active !== null ? readCachedState(active, cache) : undefined;
       const initial: QueryState<T> = seed && active !== null
         ? { data: seed.data, error: undefined, loading: false }
-        : cached !== undefined && active !== null
-          ? { data: cached, error: undefined, loading: false }
+        : cached && active !== null
+          ? "error" in cached
+            ? { data: undefined, error: cached.error, loading: false }
+            : { data: cached.data as T, error: undefined, loading: false }
           : { data: undefined, error: undefined, loading: active !== null };
       // The snapshot useSyncExternalStore reads: a new object whenever an answer arrives.
       const held = { state: initial };
@@ -178,32 +201,31 @@ export function createHooks(React: ReactLike, client?: Pick<Client, "cache">): H
     });
     const mutate = React.useCallback(async (...args: A): Promise<R> => {
       const updates: { settle(): void; rollback(): void }[] = [];
-      let seenCache: ClientCache | undefined = client?.cache ?? lastCache;
-      const cacheFor = (q?: unknown): ClientCache | undefined => {
-        const c = (q ? queryCache(q) : undefined) ?? seenCache;
-        if (c) seenCache = lastCache = c;
+      const explicitCache = (): ClientCache | undefined => latest.current.options.client?.cache ?? client?.cache;
+      const requireClientCache = (op: string): ClientCache => {
+        const c = explicitCache();
+        if (!c) {
+          throw new TypeError(`store.${op}() requires a client: pass it to createHooks(React, client) or useMutation(run, { client })`);
+        }
         return c;
       };
       const apply = <T,>(query: Query<T>, update: (current: T) => T) => {
-        cacheFor(query);
         updates.push(query.optimistic(update));
       };
       const store = Object.assign(apply, {
         getQuery<T>(query: Query<T>): T | undefined {
-          return cacheFor(query)?.get<T>(query);
+          return (queryCache(query) ?? explicitCache())?.get<T>(query);
         },
         setQuery<T>(query: Query<T>, valueOrUpdater: T | ((current: T | undefined) => T)): void {
-          cacheFor(query);
           const fn = typeof valueOrUpdater === "function" ? (valueOrUpdater as (current: T) => T) : () => valueOrUpdater;
           updates.push(query.optimistic(fn));
         },
         update: apply,
         updateKind(kind: string, update: (current: unknown) => unknown): void {
-          const handle = cacheFor()?.updateKind(kind, (current) => update(current));
-          if (handle) updates.push(handle);
+          updates.push(requireClientCache("updateKind").updateKind(kind, (current) => update(current)));
         },
         invalidate(topics?: string | readonly string[]): void {
-          cacheFor()?.invalidate(topics);
+          requireClientCache("invalidate").invalidate(topics);
         },
       }) as OptimisticStore;
       setState((s) => ({ pending: s.pending + 1, error: undefined }));

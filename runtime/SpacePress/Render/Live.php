@@ -125,9 +125,10 @@ final class Live {
 	/**
 	 * On a page with a `<Live>` region: the browser module, which imports the app's typed client
 	 * (`@spacepress/client`) and patches only the targeted `[data-sp-live]` element in place when
-	 * an answer changes (no whole-document clone or router navigation). The client reads the REST
-	 * root and a signed-in visitor's nonce the page prints for it; a signed-out page carries none
-	 * and stays cacheable ({@see \SpacePress\Islands::clientData()}).
+	 * an answer changes, dynamically loading `@wordpress/interactivity-router` only when an update
+	 * inserts a new interactive island or changes an island's `data-wp-context`. The client reads
+	 * the REST root and a signed-in visitor's nonce the page prints for it; a signed-out page
+	 * carries none and stays cacheable ({@see \SpacePress\Islands::clientData()}).
 	 */
 	public static function enqueue(): void {
 		if ( array() === self::$rendered || ! function_exists( 'wp_register_script_module' ) || ! \SpacePress\Islands::registerClient() ) {
@@ -141,11 +142,18 @@ final class Live {
 					'id'     => \SpacePress\Islands::CLIENT,
 					'import' => 'static',
 				),
+				array(
+					'id'     => '@wordpress/interactivity-router',
+					'import' => 'dynamic',
+				),
 			),
 			\SpacePress\Islands::runtimeVersion()
 		);
 		wp_enqueue_script_module( 'spacepress-live-region' );
 		\SpacePress\Islands::useClient();
+		// Ensure the page's router region is present if a live update inserts or re-contextualizes
+		// an interactive island and needs `@wordpress/interactivity-router` to hydrate it.
+		Navigation::used();
 	}
 
 	/**

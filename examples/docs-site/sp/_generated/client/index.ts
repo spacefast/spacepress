@@ -556,14 +556,13 @@ function liveArgs(q: Json | undefined): Json {
   return args;
 }
 
-/** Deterministic JSON serialization so equivalent argument objects normalize to one cache key. */
-function stableStringify(value: unknown): string {
+/** Deterministic JSON serialization so equivalent argument objects normalize to one cache key while preserving `orderBy` sort precedence. */
+function stableStringify(value: unknown, preserveOrder = false, inWhere = false): string {
   if (value === null || typeof value !== "object") return JSON.stringify(value);
-  if (Array.isArray(value)) return `[${value.map((item) => (item === undefined ? "null" : stableStringify(item))).join(",")}]`;
-  const entries = Object.entries(value as Record<string, unknown>)
-    .filter(([, v]) => v !== undefined)
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableStringify(v)}`).join(",")}}`;
+  if (Array.isArray(value)) return `[${value.map((item) => (item === undefined ? "null" : stableStringify(item, preserveOrder, inWhere))).join(",")}]`;
+  const entries = Object.entries(value as Record<string, unknown>).filter(([, v]) => v !== undefined);
+  if (!preserveOrder) entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableStringify(v, preserveOrder || (!inWhere && k === "orderBy"), inWhere || k === "where")}`).join(",")}}`;
 }
 
 /** Parse a wire `X-SpacePress-Revisions` header (`buckets:4,tasks:15`) into a map. */
@@ -618,6 +617,10 @@ function invalidQuery(detail: string, pointer: string): SpacePressError {
 
 /** The app's API namespace under the REST root when `url` names none (a host may serve it elsewhere: `sp_api_namespace`). */
 const DEFAULT_API = "/spacepress/v1";
+/** Server cap on topics per `GET /_sync` or `GET /_events` request (`SyncTransport::MAX_TOPICS`). */
+const MAX_SYNC_TOPICS = 32;
+/** Server counter trust window (`Module::TRUST_SECONDS`, 300 s): force a full `/_live` read once elapsed. */
+const SYNC_TRUST_MS = 300_000;
 
 /**
  * `url` as the REST root and the app's API route below it (SpacePress's own routes: uploads, files,
@@ -1265,7 +1268,7 @@ export function createClient(options: ClientOptions = {}): Client {
         }
         const map = subscribedTopicsFn();
         const names = Object.keys(map).sort();
-        if (names.length === 0) {
+        if (names.length === 0 || names.length > MAX_SYNC_TOPICS) {
           source?.close();
           source = null;
           currentTopicNames = "";
@@ -1387,17 +1390,32 @@ export function createClient(options: ClientOptions = {}): Client {
   // fresh result. Without a live transport the requests repeat on an adaptive interval; with one, a
   // notice asks at once for the reads it names and the interval becomes the slow safety poll.
   interface Subscriber { onData: (data: unknown) => void; onError?: (error: SpacePressError) => void }
+  interface Overlay {
+    apply: (current: unknown) => unknown;
+    /** Last request number sent for this read before the write was known to be committed (`null`: unsettled, `0`: settled while unsubscribed). */
+    after: number | null;
+    /** Session id active when this optimistic update was created. */
+    sid: string;
+  }
   interface Subscription {
+    key: string;
     descriptor: ReadCall;
     deps: ReadonlySet<string>;
     token?: string;
     has: boolean;
+    /** Backend-confirmed (or seeded) data paired with `token`. Never overwritten by optimistic updates. */
     data: unknown;
     error?: SpacePressError;
     due: boolean;
+    /** True when the server returned `{ pending: true }` for this read: retry directly via `_live`, never `_sync`. */
+    pendingRetry: boolean;
+    /** Session id that owns this subscription's confirmed data and token. */
+    sid: string;
+    /** Topic revisions confirmed by the server when `data`/`token` were last settled via `_live`. */
+    revisions: Map<string, number>;
+    /** Epoch ms when this subscription last completed a full `/_live` evaluation. */
+    lastFullAt: number;
     subscribers: Set<Subscriber>;
-    /** Optimistic updates, oldest first. `after`: the last request for this read sent before the write was known to be committed (null: not settled). */
-    overlays: { apply: (current: unknown) => unknown; after: number | null }[];
     /** Requests that carried this read: the last one sent, and the last one answered. */
     sent: number;
     answered: number;
@@ -1405,14 +1423,18 @@ export function createClient(options: ClientOptions = {}): Client {
     sentAtWrite: number;
   }
   const subscriptions = new Map<string, Subscription>();
-  // Normalized per-page query cache: retains recent results across reactive argument transitions
-  // (bounded LRU) so returning to a previous filter/search hydrates synchronously with 0 ms flash.
+  // Pending optimistic overlays per normalized query key, stored separately from confirmed data so
+  // concurrent updates on inactive cache entries roll back independently and survive remounts.
+  const overlaysByKey = new Map<string, Overlay[]>();
+  // Normalized per-page query cache: retains recent backend-confirmed results across reactive
+  // argument transitions (bounded LRU) scoped to the session that produced them.
   const MAX_CACHE_ENTRIES = 200;
   interface CacheEntry {
     descriptor: ReadCall;
     deps: ReadonlySet<string>;
     data: unknown;
     token?: string;
+    sid: string;
   }
   const cacheEntries = new Map<string, CacheEntry>();
   const touchCache = (key: string, entry: CacheEntry) => {
@@ -1420,7 +1442,10 @@ export function createClient(options: ClientOptions = {}): Client {
     cacheEntries.set(key, entry);
     if (cacheEntries.size > MAX_CACHE_ENTRIES) {
       const oldest = cacheEntries.keys().next().value;
-      if (oldest !== undefined) cacheEntries.delete(oldest);
+      if (oldest !== undefined) {
+        cacheEntries.delete(oldest);
+        if (!subscriptions.has(oldest)) overlaysByKey.delete(oldest);
+      }
     }
   };
   // Known server monotonic topic revisions (`topic => revision`), populated from `_live`, `_sync`,
@@ -1476,12 +1501,37 @@ export function createClient(options: ClientOptions = {}): Client {
   let liveAt = 0;
   let asking = false;
   let askAgain = false;
+  let nonTimerKick = false;
   let kicked = false;
   // Requests are numbered as they are sent. An answer to a request for a read sent after a write
   // committed holds that write; each read keeps the numbers of its own requests.
   let sent = 0;
   let writes = 0;
   let stopNotices: (() => void) | null = null;
+  /** The visitor the held tokens and data are for: the stored session's id when they were last asked. */
+  let askedAs = currentSid();
+  /** A new visitor: invalidate cached entries, active snapshots, overlays, and topic revisions. */
+  const forget = () => {
+    askedAs = currentSid();
+    cacheEntries.clear();
+    overlaysByKey.clear();
+    topicRevisions.clear();
+    for (const s of subscriptions.values()) {
+      s.sid = askedAs;
+      s.due = true;
+      s.pendingRetry = false;
+      s.token = undefined; // a token is for the visitor it was issued to
+      s.has = false;
+      s.data = undefined;
+      s.error = undefined;
+      s.revisions.clear();
+      s.lastFullAt = 0;
+    }
+    gap = bounds().min;
+  };
+  const syncIdentity = () => {
+    if (currentSid() !== askedAs) forget();
+  };
   type Listens = { addEventListener?(type: string, fn: (event: unknown) => void): void; removeEventListener?(type: string, fn: (event: unknown) => void): void };
   const page = () => (globalThis as { document?: Listens & { visibilityState?: string; prerendering?: boolean } }).document;
   // A prerendered page is hidden until it is activated, whatever visibilityState says meanwhile.
@@ -1507,14 +1557,21 @@ export function createClient(options: ClientOptions = {}): Client {
   const fail = (s: Subscription, error: SpacePressError) => {
     for (const to of [...s.subscribers]) guarded(() => to.onError?.(error));
   };
-  const effectiveData = (s: Subscription): unknown =>
-    s.overlays.reduce((current, overlay) => overlay.apply(current), s.data);
+  const notFoundError = (kind?: string) =>
+    new SpacePressError({ type: "about:blank", title: "Not found", status: 404, code: "not_found", detail: `No ${kind} row` });
+  const effectiveData = (confirmed: unknown, key: string): unknown => {
+    const list = overlaysByKey.get(key);
+    if (!list || list.length === 0) return confirmed;
+    return list.reduce((current, overlay) => (overlay.sid === askedAs ? overlay.apply(current) : current), confirmed);
+  };
   const deliver = (s: Subscription, to: Subscriber) => {
+    syncIdentity();
+    if (s.sid !== askedAs) return;
     if (s.error) return guarded(() => to.onError?.(s.error!));
     if (!s.has) return;
     // A `get` of a row that is missing, or that this visitor may not read, is the API's 404.
-    if (s.descriptor.op === "get" && s.data === null) return guarded(() => to.onError?.(new SpacePressError({ type: "about:blank", title: "Not found", status: 404, code: "not_found", detail: `No ${s.descriptor.kind} row` })));
-    const data = effectiveData(s);
+    if (s.descriptor.op === "get" && s.data === null) return guarded(() => to.onError?.(notFoundError(s.descriptor.kind)));
+    const data = effectiveData(s.data, s.key);
     guarded(() => to.onData(data));
   };
   const emit = (s: Subscription) => {
@@ -1546,14 +1603,13 @@ export function createClient(options: ClientOptions = {}): Client {
       void ask(true);
     }, due - Date.now());
   };
-  /** Lightweight `GET /_sync?topics=...` check returning `304` when unchanged or changed topics. */
-  async function syncProbe(
+  /** Single `GET /_sync?topics=...` request for at most `MAX_SYNC_TOPICS` topics. */
+  async function syncProbeChunk(
+    names: string[],
     topicsMap: Record<string, number>,
     signal?: AbortSignal,
     retried = false,
   ): Promise<{ status: number; revisions: Record<string, number>; changed: string[]; poll?: { minMs?: unknown; maxMs?: unknown } }> {
-    const names = Object.keys(topicsMap).sort();
-    if (names.length === 0) return { status: 304, revisions: {}, changed: [] };
     const topicsParam = names.map((t) => `${t}:${topicsMap[t] ?? 0}`).join(",");
     const headers: Record<string, string> = { accept: "application/json" };
     const tokens = held();
@@ -1578,7 +1634,7 @@ export function createClient(options: ClientOptions = {}): Client {
     const renewed = sentPageNonce ? res.headers?.get("x-wp-nonce") : null;
     if (renewed) nonce = renewed;
     if (res.status === 304) {
-      const revs = parseRevisionsHeader(res.headers?.get("x-spacepress-revisions")) ?? topicsMap;
+      const revs = parseRevisionsHeader(res.headers?.get("x-spacepress-revisions")) ?? Object.fromEntries(names.map((t) => [t, topicsMap[t] ?? 0]));
       if (currentSid() === started) applyTopicRevisions(revs, false);
       return { status: 304, revisions: revs, changed: [] };
     }
@@ -1605,7 +1661,7 @@ export function createClient(options: ClientOptions = {}): Client {
       const fresh = await freshNonce();
       if (fresh !== null && currentSid() === started) {
         nonce = fresh;
-        return syncProbe(topicsMap, signal, true);
+        return syncProbeChunk(names, topicsMap, signal, true);
       }
     }
     if (!res.ok) {
@@ -1620,7 +1676,7 @@ export function createClient(options: ClientOptions = {}): Client {
         (await renew(tokens)) &&
         currentSid() === started
       ) {
-        return syncProbe(topicsMap, signal, true);
+        return syncProbeChunk(names, topicsMap, signal, true);
       }
       throw error;
     }
@@ -1631,25 +1687,58 @@ export function createClient(options: ClientOptions = {}): Client {
     if (currentSid() === started) applyTopicRevisions(revisions, false);
     return { status: res.status, revisions, changed, poll };
   }
+  /** Lightweight `GET /_sync?topics=...` check returning `304` when unchanged or changed topics, chunked within the 32-topic server limit. */
+  async function syncProbe(
+    topicsMap: Record<string, number>,
+    signal?: AbortSignal,
+  ): Promise<{ status: number; revisions: Record<string, number>; changed: string[]; poll?: { minMs?: unknown; maxMs?: unknown } }> {
+    const names = Object.keys(topicsMap).sort();
+    if (names.length === 0) return { status: 304, revisions: {}, changed: [] };
+    if (names.length <= MAX_SYNC_TOPICS) return syncProbeChunk(names, topicsMap, signal);
+    const revisions: Record<string, number> = {};
+    const changed = new Set<string>();
+    let poll: { minMs?: unknown; maxMs?: unknown } | undefined;
+    let status = 304;
+    for (let i = 0; i < names.length; i += MAX_SYNC_TOPICS) {
+      const part = await syncProbeChunk(names.slice(i, i + MAX_SYNC_TOPICS), topicsMap, signal);
+      if (part.status === 404 || part.status === 405) {
+        return { status: part.status, revisions: {}, changed: names };
+      }
+      Object.assign(revisions, part.revisions);
+      for (const topic of part.changed) changed.add(topic);
+      if (part.poll) poll = part.poll;
+      if (part.status !== 304) status = part.status;
+    }
+    return { status, revisions, changed: [...changed].sort(), ...(poll ? { poll } : {}) };
+  }
   /** One answer applied to its subscription; true when the result changed. */
-  const settle = (key: string, s: Subscription, result: unknown, request: number): boolean => {
+  const settle = (key: string, s: Subscription, result: unknown, request: number, batchRevisions?: Record<string, number>): boolean => {
     if (!isObject(result)) {
       fail(s, networkError("POST /_live: the answer has no result for this read"));
       return false;
     }
     if (result.pending === true) {
-      // The server ran out of time for this request; ask again at once. No data came, so an
-      // optimistic update stays: nothing yet holds its write.
+      // The server ran out of time for this request; ask again at once directly via `_live`.
+      // No data came, so an optimistic update stays and `revisions` is untouched.
+      s.pendingRetry = true;
       s.due = askAgain = true;
       return false;
     }
+    s.pendingRetry = false;
     // An answer with data (fresh, or "not modified" over what is held) holds every write committed
     // before its request was sent: updates settled before then are replaced by it.
-    const overlays = s.overlays.length;
-    s.overlays = s.overlays.filter((o) => o.after === null || request <= o.after);
-    const dropped = s.overlays.length !== overlays;
+    const existing = overlaysByKey.get(key);
+    const beforeOverlays = existing?.length ?? 0;
+    if (existing) {
+      const remaining = existing.filter((o) => o.sid === s.sid && (o.after === null || request <= o.after));
+      if (remaining.length === 0) overlaysByKey.delete(key);
+      else overlaysByKey.set(key, remaining);
+    }
+    const dropped = (overlaysByKey.get(key)?.length ?? 0) !== beforeOverlays;
     if (isObject(result.error)) {
       s.token = undefined;
+      s.revisions.clear();
+      s.lastFullAt = 0;
       const error = toError(new Response(null, { status: typeof result.error.status === "number" && result.error.status >= 400 ? result.error.status : 500 }), result.error);
       // A read that stays refused reports it once, not on every poll.
       const same = s.error !== undefined && s.error.status === error.status && s.error.code === error.code && s.error.detail === error.detail;
@@ -1663,7 +1752,18 @@ export function createClient(options: ClientOptions = {}): Client {
       s.has = true;
       s.data = result.data;
     }
-    if (s.has) touchCache(key, { descriptor: s.descriptor, deps: s.deps, data: s.data, token: s.token });
+    if (batchRevisions) {
+      for (const dep of s.deps) {
+        const rev = batchRevisions[dep];
+        if (typeof rev === "number" && Number.isInteger(rev) && rev >= 0) s.revisions.set(dep, rev);
+        else s.revisions.delete(dep);
+      }
+    } else {
+      s.revisions.clear();
+    }
+    const now = Date.now();
+    if (changed || s.lastFullAt === 0 || now - s.lastFullAt >= SYNC_TRUST_MS) s.lastFullAt = now;
+    if (s.has) touchCache(key, { descriptor: s.descriptor, deps: s.deps, data: s.data, token: s.token, sid: s.sid });
     const recovered = s.error !== undefined;
     s.error = undefined;
     if (changed || dropped || recovered) emit(s);
@@ -1672,67 +1772,106 @@ export function createClient(options: ClientOptions = {}): Client {
   async function ask(fromTimer = false): Promise<void> {
     if (asking) {
       askAgain = true;
+      if (!fromTimer) nonTimerKick = true;
       return;
     }
     asking = true;
+    let timerPass = fromTimer;
     try {
       do {
         askAgain = false;
+        if (nonTimerKick) {
+          timerPass = false;
+          nonTimerKick = false;
+        }
         // Another client on the same storage signed in or out: this one's reads are the old visitor's.
-        if (currentSid() !== askedAs) forget();
+        syncIdentity();
         let due = [...subscriptions.entries()].filter(([, s]) => s.due);
         if (due.length === 0) break;
         let changed = false;
         let failed = false;
 
-        // Pressable / stateless PHP default: on timer polls when every due subscription already has
-        // known server topic revisions, run a lightweight `GET /_sync?topics=...` probe first.
-        // A `304 Not Modified` skips `POST /_live` completely (<2 ms).
-        const canSync =
-          fromTimer &&
-          syncEnabled &&
-          syncSupported &&
-          due.every(([, s]) => s.has && s.deps.size > 0 && [...s.deps].every((d) => topicRevisions.has(d)));
-        if (canSync) {
-          const probeTopics: Record<string, number> = {};
-          for (const [, s] of due) {
-            s.due = false;
-            for (const dep of s.deps) probeTopics[dep] = topicRevisions.get(dep) ?? 0;
+        // Pressable / stateless PHP default: on timer polls, subscriptions whose cached rows match
+        // known server topic revisions (and are within the counter trust window and not pending a
+        // retry) run a lightweight `GET /_sync?topics=...` probe first. A `304 Not Modified` skips
+        // `POST /_live` completely (<2 ms).
+        if (timerPass && syncEnabled && syncSupported) {
+          const now = Date.now();
+          const probeDue: [string, Subscription][] = [];
+          const directDue: [string, Subscription][] = [];
+          for (const entry of due) {
+            const s = entry[1];
+            const eligible =
+              s.has &&
+              !s.pendingRetry &&
+              s.deps.size > 0 &&
+              s.lastFullAt > 0 &&
+              now - s.lastFullAt < SYNC_TRUST_MS &&
+              [...s.deps].every((d) => s.revisions.has(d) && topicRevisions.get(d) === s.revisions.get(d));
+            if (eligible) probeDue.push(entry);
+            else directDue.push(entry);
           }
-          const visitor = currentSid();
-          const controller = new AbortController();
-          const probeNum = ++sent;
-          inFlight.set(probeNum, { controller, keys: new Set(due.map(([k]) => k)) });
-          try {
-            const probe = await syncProbe(probeTopics, controller.signal);
-            if (currentSid() !== visitor) {
-              due = [];
-              askAgain = true;
-            } else {
-              const { minMs, maxMs } = probe.poll ?? {};
-              if (typeof minMs === "number" && typeof maxMs === "number" && minMs > 0 && maxMs >= minMs) serverWindow = { min: minMs, max: maxMs };
-              if (probe.status === 304) {
+          if (probeDue.length > 0) {
+            const probeTopics: Record<string, number> = {};
+            for (const [, s] of probeDue) {
+              s.due = false;
+              for (const dep of s.deps) probeTopics[dep] = s.revisions.get(dep)!;
+            }
+            const visitor = currentSid();
+            const controller = new AbortController();
+            const probeNum = ++sent;
+            inFlight.set(probeNum, { controller, keys: new Set(probeDue.map(([k]) => k)) });
+            try {
+              const probe = await syncProbe(probeTopics, controller.signal);
+              if (currentSid() !== visitor) {
                 due = [];
-              } else if (probe.status === 404 || probe.status === 405) {
-                syncSupported = false;
-              } else if (probe.status === 200) {
-                const bumpedSet = new Set(probe.changed);
-                due = due.filter(([, s]) => s.due || [...s.deps].some((d) => bumpedSet.has(d)));
+                askAgain = true;
+              } else {
+                const { minMs, maxMs } = probe.poll ?? {};
+                if (typeof minMs === "number" && typeof maxMs === "number" && minMs > 0 && maxMs >= minMs) serverWindow = { min: minMs, max: maxMs };
+                if (probe.status === 304) {
+                  // Accept 304 only for subscriptions that were not dirtied while the probe was out
+                  // and whose cached rows still match the probed revisions and latest topic revisions.
+                  const stale = probeDue.filter(
+                    ([key, s]) =>
+                      subscriptions.get(key) === s &&
+                      (s.due ||
+                        [...s.deps].some((d) => s.revisions.get(d) !== probeTopics[d] || topicRevisions.get(d) !== probeTopics[d])),
+                  );
+                  due = [...directDue, ...stale];
+                } else if (probe.status === 404 || probe.status === 405) {
+                  syncSupported = false;
+                  due = [...directDue, ...probeDue];
+                } else if (probe.status === 200) {
+                  const bumpedSet = new Set(probe.changed);
+                  const changedSubs = probeDue.filter(
+                    ([key, s]) =>
+                      subscriptions.get(key) === s &&
+                      (s.due ||
+                        [...s.deps].some(
+                          (d) => bumpedSet.has(d) || s.revisions.get(d) !== probeTopics[d] || topicRevisions.get(d) !== probeTopics[d],
+                        )),
+                  );
+                  due = [...directDue, ...changedSubs];
+                }
               }
+            } catch (e) {
+              if (controller.signal.aborted || currentSid() !== visitor) {
+                due = [];
+              } else if (e instanceof SpacePressError && (e.status === 401 || e.status === 403)) {
+                // Fall through to POST /_live so authorization refusals are isolated per subscription.
+                due = [...directDue, ...probeDue];
+              } else {
+                failed = true;
+                const error = e instanceof SpacePressError ? e : networkError(String(e));
+                for (const [key, s] of probeDue) if (subscriptions.get(key) === s) fail(s, error);
+                due = directDue;
+              }
+            } finally {
+              inFlight.delete(probeNum);
             }
-          } catch (e) {
-            if (controller.signal.aborted || currentSid() !== visitor) {
-              due = [];
-            } else if (e instanceof SpacePressError && (e.status === 401 || e.status === 403)) {
-              // Fall through to POST /_live so authorization refusals are isolated per subscription.
-            } else {
-              failed = true;
-              const error = e instanceof SpacePressError ? e : networkError(String(e));
-              for (const [key, s] of due) if (subscriptions.get(key) === s) fail(s, error);
-              due = [];
-            }
-          } finally {
-            inFlight.delete(probeNum);
+          } else {
+            due = directDue;
           }
         }
 
@@ -1752,14 +1891,15 @@ export function createClient(options: ClientOptions = {}): Client {
             });
             // Sent as a visitor who has since signed in or out: the new visitor's request is already due.
             if (currentSid() !== visitor) continue;
-            if (isObject(out.revisions)) applyTopicRevisions(out.revisions as Record<string, number>, false);
+            const batchRevisions = isObject(out.revisions) ? (out.revisions as Record<string, number>) : undefined;
+            if (batchRevisions) applyTopicRevisions(batchRevisions, false);
             const { minMs, maxMs } = out.poll ?? {};
             if (typeof minMs === "number" && typeof maxMs === "number" && minMs > 0 && maxMs >= minMs) serverWindow = { min: minMs, max: maxMs };
             // A subscription ended, or ended and started again, while the request was out has no use for its answer.
             batch.forEach(([key, s], j) => {
               if (subscriptions.get(key) !== s) return;
               s.answered = Math.max(s.answered, number);
-              changed = settle(key, s, out.results?.[j], number) || changed;
+              changed = settle(key, s, out.results?.[j], number, batchRevisions) || changed;
             });
           } catch (e) {
             if (controller.signal.aborted || currentSid() !== visitor) continue;
@@ -1773,6 +1913,8 @@ export function createClient(options: ClientOptions = {}): Client {
         // Back off while nothing changes, further while the server fails; start over after a change.
         const { min, max } = bounds();
         gap = failed ? Math.min(300_000, Math.max(gap, min) * 2) : changed ? min : Math.min(max, Math.max(gap, min) * 1.5);
+        // Any follow-up iteration (pending retry, write during probe, identity change) runs `_live` directly.
+        timerPass = false;
       } while (askAgain);
     } finally {
       asking = false;
@@ -1838,22 +1980,10 @@ export function createClient(options: ClientOptions = {}): Client {
       return result;
     });
   };
-  /** The visitor the held tokens and data are for: the stored session's id when they were last asked. */
-  let askedAs = currentSid();
-  /** A new visitor: every subscription is asked again, without the previous visitor's tokens. */
-  const forget = () => {
-    askedAs = currentSid();
-    cacheEntries.clear();
-    topicRevisions.clear();
-    for (const s of subscriptions.values()) {
-      s.due = true;
-      s.token = undefined; // a token is for the visitor it was issued to
-    }
-    gap = bounds().min;
-  };
   identityChanged = () => {
-    if (subscriptions.size === 0) return;
+    // Always invalidate prior-viewer cached entries, overlays, and snapshots even with zero active subscriptions.
     forget();
+    if (subscriptions.size === 0) return;
     // Re-evaluate SSE transport for the new identity (e.g. tear down anonymous SSE after Bearer sign-in).
     if (sseRestart !== null) {
       disconnect?.();
@@ -1875,24 +2005,30 @@ export function createClient(options: ClientOptions = {}): Client {
     if ((event as { persisted?: boolean } | null)?.persisted === true) shown();
   };
   function subscribe(key: string, descriptor: ReadCall, deps: readonly string[], to: Subscriber, seed?: { token: string; data: unknown }): () => void {
+    syncIdentity();
     let s = subscriptions.get(key);
     if (!s) {
-      const cached = seed === undefined ? cacheEntries.get(key) : undefined;
+      const entry = seed === undefined ? cacheEntries.get(key) : undefined;
+      const cached = entry && entry.sid === askedAs ? entry : undefined;
       const hasInitial = seed !== undefined || cached !== undefined;
       s = {
+        key,
         descriptor,
         deps: new Set(deps),
         has: hasInitial,
         data: seed !== undefined ? seed.data : cached?.data,
         token: seed !== undefined ? seed.token : cached?.token,
         due: true,
+        pendingRetry: false,
+        sid: askedAs,
+        revisions: new Map(),
+        lastFullAt: 0,
         subscribers: new Set(),
-        overlays: [],
         sent: 0,
         answered: 0,
         sentAtWrite: 0,
       };
-      if (seed !== undefined) touchCache(key, { descriptor, deps: s.deps, data: seed.data, token: seed.token });
+      if (seed !== undefined) touchCache(key, { descriptor, deps: s.deps, data: seed.data, token: seed.token, sid: askedAs });
       subscriptions.set(key, s);
       if (subscriptions.size === 1) {
         // Shown again: a tab made visible, a prerendered page activated (speculation rules), or a page
@@ -1931,6 +2067,7 @@ export function createClient(options: ClientOptions = {}): Client {
       subscription.subscribers.delete(to);
       if (subscription.subscribers.size > 0 || subscriptions.get(key) !== subscription) return;
       subscriptions.delete(key);
+      if (!cacheEntries.has(key)) overlaysByKey.delete(key);
       abortUnsubscribed(key);
       if (subscriptions.size > 0) {
         sseRestart?.();
@@ -1946,39 +2083,50 @@ export function createClient(options: ClientOptions = {}): Client {
     };
   }
   function optimistic(key: string, update: (current: unknown) => unknown): { settle(): void; rollback(): void } {
+    syncIdentity();
     const s = subscriptions.get(key);
-    const cached = !s ? cacheEntries.get(key) : undefined;
-    const prevCached = cached ? cached.data : undefined;
-    const overlay = { apply: update, after: null as number | null };
+    const cached = cacheEntries.get(key);
+    const activeSid = askedAs;
+    if (!(s && s.sid === activeSid) && !(cached && cached.sid === activeSid)) {
+      return { settle() {}, rollback() {} };
+    }
+    const overlay: Overlay = { apply: update, after: null, sid: activeSid };
     const since = writes;
     let dropped = false;
-    // Kept even before the first answer: it applies to that answer when it arrives.
-    if (s) {
-      s.overlays.push(overlay);
-      emit(s);
-    } else if (cached) {
-      cached.data = update(cached.data);
-    }
+    // Stored in `overlaysByKey` separately from confirmed `data`/`token`, so concurrent updates
+    // roll back independently and survive unmount/remount transitions.
+    const list = overlaysByKey.get(key);
+    if (list) list.push(overlay);
+    else overlaysByKey.set(key, [overlay]);
+    if (s && s.sid === activeSid) emit(s);
     const drop = () => {
       if (dropped) return;
       dropped = true;
-      if (s) {
-        if (!s.overlays.includes(overlay)) return;
-        s.overlays = s.overlays.filter((o) => o !== overlay);
-        if (subscriptions.get(key) === s) emit(s);
-      } else if (cached && cacheEntries.get(key) === cached) {
-        cached.data = prevCached;
-      }
+      const cur = overlaysByKey.get(key);
+      if (!cur || !cur.includes(overlay)) return;
+      const next = cur.filter((o) => o !== overlay);
+      if (next.length === 0) overlaysByKey.delete(key);
+      else overlaysByKey.set(key, next);
+      const liveSub = subscriptions.get(key);
+      if (liveSub && liveSub.sid === activeSid && currentSid() === activeSid) emit(liveSub);
     };
     return {
       settle() {
-        if (!s || !s.overlays.includes(overlay)) return;
+        const cur = overlaysByKey.get(key);
+        if (!cur || !cur.includes(overlay)) return;
+        const liveSub = subscriptions.get(key);
+        if (!liveSub || liveSub.sid !== activeSid) {
+          // Inactive cache entry: keep the settled overlay until the next `/_live` read replaces it
+          // with server-confirmed data.
+          overlay.after = 0;
+          return;
+        }
         // Kept until an answer that holds the write arrives: one to a request sent after the write
         // returned (a write through this client), or else to one sent from now on.
-        overlay.after = writes > since ? s.sentAtWrite : s.sent;
-        if (s.answered > overlay.after) return drop(); // that answer is already shown
-        if (s.sent > overlay.after || subscriptions.get(key) !== s) return; // it is on its way
-        s.due = true;
+        overlay.after = writes > since ? liveSub.sentAtWrite : liveSub.sent;
+        if (liveSub.answered > overlay.after) return drop(); // that answer is already shown
+        if (liveSub.sent > overlay.after) return; // it is on its way
+        liveSub.due = true;
         kick();
       },
       rollback: drop,
@@ -1995,13 +2143,31 @@ export function createClient(options: ClientOptions = {}): Client {
     }
     return null;
   };
-  const cache: ClientCache = {
+  /** Read a query's current session-scoped cached state, preserving 404 for cached `get` misses. */
+  const readCachedState = (key: string, descriptor?: ReadCall): { has: true; data: unknown } | { error: SpacePressError } | undefined => {
+    syncIdentity();
+    const s = subscriptions.get(key);
+    if (s && s.sid === askedAs) {
+      if (s.error) return { error: s.error };
+      if (!s.has) return undefined;
+      const desc = descriptor ?? s.descriptor;
+      if (desc.op === "get" && s.data === null) return { error: notFoundError(desc.kind) };
+      return { has: true, data: effectiveData(s.data, key) };
+    }
+    const entry = cacheEntries.get(key);
+    if (entry && entry.sid === askedAs) {
+      const desc = descriptor ?? entry.descriptor;
+      if (desc.op === "get" && entry.data === null) return { error: notFoundError(desc.kind) };
+      return { has: true, data: effectiveData(entry.data, key) };
+    }
+    return undefined;
+  };
+  const cache: ClientCache & { [CACHE_STATE]: (target: CacheTarget) => { has: true; data: unknown } | { error: SpacePressError } | undefined } = {
     get<T = unknown>(target: CacheTarget<T>): T | undefined {
       const key = resolveCacheKey(target);
       if (key === null) return undefined;
-      const s = subscriptions.get(key);
-      if (s && s.has) return effectiveData(s) as T;
-      return cacheEntries.get(key)?.data as T | undefined;
+      const state = readCachedState(key);
+      return state && "has" in state ? (state.data as T) : undefined;
     },
     set<T = unknown>(target: CacheTarget<T>, valueOrUpdater: T | ((current: T | undefined) => T)): { settle(): void; rollback(): void } {
       const key = resolveCacheKey(target);
@@ -2017,10 +2183,18 @@ export function createClient(options: ClientOptions = {}): Client {
       return optimistic(key, update as (current: unknown) => unknown);
     },
     updateKind(kind: string, update: (current: unknown, descriptor: { kind?: string; op: string; id?: string | number; args?: Record<string, unknown> }) => unknown) {
+      syncIdentity();
       const handles: { settle(): void; rollback(): void }[] = [];
+      const seen = new Set<string>();
       for (const [key, s] of subscriptions.entries()) {
-        if (s.descriptor.kind === kind || s.deps.has(kind)) {
+        if (s.sid === askedAs && (s.descriptor.kind === kind || s.deps.has(kind))) {
+          seen.add(key);
           handles.push(optimistic(key, (current) => update(current, s.descriptor)));
+        }
+      }
+      for (const [key, entry] of cacheEntries.entries()) {
+        if (!seen.has(key) && entry.sid === askedAs && (entry.descriptor.kind === kind || entry.deps.has(kind))) {
+          handles.push(optimistic(key, (current) => update(current, entry.descriptor)));
         }
       }
       return {
@@ -2042,12 +2216,15 @@ export function createClient(options: ClientOptions = {}): Client {
       if (subscriptions.size > 0 && !hidden()) kick();
     },
     revisions() {
+      syncIdentity();
       return Object.fromEntries(topicRevisions.entries());
     },
     applyRevisions(revs: Record<string, number>) {
+      syncIdentity();
       return applyTopicRevisions(revs, true);
     },
     async sync(topics?: Record<string, number>) {
+      syncIdentity();
       const target = topics ?? subscribedTopics();
       const out = await syncProbe(target);
       if (out.status === 200 && out.changed.length > 0 && subscriptions.size > 0) {
@@ -2056,6 +2233,10 @@ export function createClient(options: ClientOptions = {}): Client {
         if (!hidden()) kick();
       }
       return { status: out.status, revisions: out.revisions, changed: out.changed };
+    },
+    [CACHE_STATE](target: CacheTarget) {
+      const key = resolveCacheKey(target);
+      return key === null ? undefined : readCachedState(key);
     },
   };
   /** One answer to one read through `/_live`, for reads with no route of their own. */
@@ -2076,7 +2257,11 @@ export function createClient(options: ClientOptions = {}): Client {
     // Nothing is sent until the read is awaited or subscribed to.
     let started: Promise<T> | undefined;
     const promise = () => (started ??= run());
-    const read: Omit<Query<T>, typeof Symbol.toStringTag> & { [Symbol.toStringTag]: string; [QUERY_CACHE]: ClientCache } = {
+    const read: Omit<Query<T>, typeof Symbol.toStringTag> & {
+      [Symbol.toStringTag]: string;
+      [QUERY_CACHE]: ClientCache;
+      [QUERY_STATE]: () => { has: true; data: unknown } | { error: SpacePressError } | undefined;
+    } = {
       key,
       then: (onFulfilled, onRejected) => promise().then(onFulfilled, onRejected),
       catch: (onRejected) => promise().catch(onRejected),
@@ -2088,6 +2273,7 @@ export function createClient(options: ClientOptions = {}): Client {
       },
       optimistic: (update) => optimistic(key, update as (current: unknown) => unknown),
       [QUERY_CACHE]: cache,
+      [QUERY_STATE]: () => readCachedState(key, descriptor),
     };
     return read as Query<T>;
   }
@@ -2252,6 +2438,8 @@ type Hub = { subscribe(collections: readonly string[] | null, onChange: (notice:
 const hubs = new WeakMap<object, Hub>();
 const pageReads = new WeakMap<object, (url: string, region: string, deps: readonly string[]) => Query<{ html: string; kinds: string[] }>>();
 const QUERY_CACHE = Symbol.for("sp/queryCache");
+const QUERY_STATE = Symbol.for("sp/queryState");
+const CACHE_STATE = Symbol.for("sp/cacheState");
 
 /**
  * @internal SpacePress's own `<Live>` regions only; not part of the client's API. One region of one of

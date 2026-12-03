@@ -8,6 +8,27 @@
 // provides real React implementations backed by `spacepress/client` (`@spacepress/client`).
 
 let boundClient = null;
+const QUERY_STATE = Symbol.for("sp/queryState");
+const CACHE_STATE = Symbol.for("sp/cacheState");
+
+function readCachedState(target, client) {
+  if (!target || typeof target !== "object") return undefined;
+  if (typeof target[QUERY_STATE] === "function") return target[QUERY_STATE]();
+  const cache = client?.cache;
+  if (cache && typeof cache[CACHE_STATE] === "function") return cache[CACHE_STATE](target);
+  const cached = cache?.get?.(target);
+  if (cached === undefined) return undefined;
+  if (cached === null && target.__sp === "query" && target.op === "get") {
+    return {
+      error: {
+        status: 404,
+        code: "not_found",
+        message: `No ${target.kind ?? ""} row`,
+      },
+    };
+  }
+  return { has: true, data: cached };
+}
 
 /**
  * Configure the client instance used by `useLive`, `useMutation`, and `uploadFile` when running in
@@ -128,11 +149,13 @@ export function createHooks(React) {
     const key = active?.key ?? null;
     const seed = options.seed;
     const store = React.useMemo(() => {
-      const cached = seed === undefined && active !== null ? boundClient?.cache?.get?.(active) : undefined;
+      const cached = seed === undefined && active !== null ? readCachedState(active, boundClient) : undefined;
       const initial = seed && active !== null
         ? { data: seed.data, error: undefined, loading: false }
-        : cached !== undefined && active !== null
-          ? { data: cached, error: undefined, loading: false }
+        : cached && active !== null
+          ? "error" in cached
+            ? { data: undefined, error: cached.error, loading: false }
+            : { data: cached.data, error: undefined, loading: false }
           : { data: undefined, error: undefined, loading: active !== null };
       const held = { state: initial };
       return {
@@ -244,9 +267,12 @@ export function useQuery(queryOrFn, argsOrOptions, maybeOptions) {
   if (!resolved) {
     return { data: undefined, error: undefined, loading: false };
   }
-  const cached = boundClient?.cache?.get?.(resolved);
-  if (cached !== undefined) {
-    return { data: cached, error: undefined, loading: false };
+  const cached = readCachedState(resolved, boundClient);
+  if (cached) {
+    if ("error" in cached) {
+      return { data: undefined, error: cached.error, loading: false };
+    }
+    return { data: cached.data, error: undefined, loading: false };
   }
   return { data: undefined, error: undefined, loading: true };
 }

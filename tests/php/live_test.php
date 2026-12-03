@@ -1117,12 +1117,9 @@ check( '_sync advertises X-SpacePress-Revisions header', isset( $hdr[ \SpacePres
 eq( '_sync returns 304 Not Modified when unchanged', array( $st304, $body304 ), array( 304, null ) );
 eq( '_sync 304 keeps Cache-Control private', $hdr304['Cache-Control'], 'private, no-store' );
 
-// Object cache holds the warmed counter and bumps monotonically on committed mutation (not rollback).
-$cached_before = wp_cache_get(
-	\SpacePress\Live\Versions::cache_key( 'todos', \SpacePress\Live\Versions::ALL ),
-	\SpacePress\Live\Versions::CACHE_GROUP
-);
-eq( 'object cache holds warmed todos revision', (int) $cached_before, $todos_rev );
+// Object cache holds the warmed counter and invalidates monotonically on committed mutation (not rollback).
+$cached_before = \SpacePress\Live\Versions::cached_version( 'todos', \SpacePress\Live\Versions::ALL );
+eq( 'object cache holds warmed todos revision', $cached_before, $todos_rev );
 
 try {
 	$db->transaction(
@@ -1268,5 +1265,27 @@ check( '_events emits retry and invalidate SSE frame when topic bumped', str_con
 );
 eq( '_events emits ready SSE frame when topic is current', array( $sse_ready_status, str_contains( $sse_ready_body, "event: ready\n" ) ), array( 200, true ) );
 remove_filter( 'sp_sse_enabled', '__return_true' );
+
+// Pre-read batch revisions: pending results do not advertise their topic revision.
+$pending_eval = Live::evaluate( $db, $as( null ), array( $q, $q ), 0 );
+eq( 'budget 0 marks second query pending', array( isset( $pending_eval[0]['changed'] ), $pending_eval[1]['pending'] ?? false ), array( true, true ) );
+
+// Cache stays pinned to the exact committed DB revision (never double-incremented if warmed).
+$db_ver_before = \SpacePress\Live\Versions::read( $db->store()->db, array( array( 'todos', \SpacePress\Live\Versions::ALL ) ) )[0];
+\SpacePress\Live\Versions::reset_request_bumps();
+$db->insert( 'todos', array( 'title' => 'exact-db-version' ) );
+$db_ver_after   = \SpacePress\Live\Versions::read( $db->store()->db, array( array( 'todos', \SpacePress\Live\Versions::ALL ) ) )[0];
+$fast_ver_after = \SpacePress\Live\Versions::read_fast( $db->store()->db, array( array( 'todos', \SpacePress\Live\Versions::ALL ) ) )[0];
+eq( 'read_fast matches exact committed DB version', array( $db_ver_after, $fast_ver_after ), array( $db_ver_before + 1, $db_ver_before + 1 ) );
+eq( 'cached_version matches exact committed DB version after warm', \SpacePress\Live\Versions::cached_version( 'todos', \SpacePress\Live\Versions::ALL ), $db_ver_after );
+
+// RuntimeSchema reserves `cache` so a collection cannot shadow client.cache.
+$cache_refused = false;
+try {
+	\SpacePress\RuntimeSchema\Kinds::collection( 'cache', array( 'fields' => array( 'title' => array( 'type' => 'text', 'notNull' => true ) ) ) );
+} catch ( \SpacePress\RuntimeSchema\Refused ) {
+	$cache_refused = true;
+}
+check( 'RuntimeSchema::Kinds refuses reserved collection name cache', $cache_refused );
 
 finish( 'live' );

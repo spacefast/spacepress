@@ -22,6 +22,7 @@ const client = (globalThis[PAGE_CLIENT] ??= createClient((() => {
 
 const html = new Map(); // region id -> last normalized HTML applied to the region
 const islandSnapshots = new WeakMap(); // live interactive island root -> initial server-rendered data-wp-context
+let islandEpoch = 0;
 
 // Shared with client/router.js's form submit (the same object, whichever module runs first).
 const forms = (globalThis[Symbol.for("sp/forms")] ??= {
@@ -35,13 +36,59 @@ const forms = (globalThis[Symbol.for("sp/forms")] ??= {
   navigations: 0,
 });
 
-function snapshotIslands(root) {
+function snapshotIslands(root, overwrite = false) {
   if (!root || typeof root.querySelectorAll !== "function") return;
   for (const el of root.querySelectorAll("[data-wp-interactive]")) {
-    if (!islandSnapshots.has(el)) {
+    if (overwrite || !islandSnapshots.has(el)) {
       islandSnapshots.set(el, el.getAttribute("data-wp-context"));
     }
   }
+}
+
+function baseWpKey(el) {
+  const raw = el.getAttribute("data-wp-key");
+  if (!raw) return null;
+  const cleaned = raw.replace(/(?:^|::)sp-live-\d+$/, "");
+  return cleaned || null;
+}
+
+function islandIdentityKey(el, contextValue) {
+  if (el.id) return `id:${el.id}`;
+  const wpKey = baseWpKey(el);
+  if (wpKey) return `wp:${wpKey}`;
+  const ns = el.getAttribute("data-wp-interactive") ?? "";
+  return `island:${el.tagName}:${ns}:${contextValue ?? ""}`;
+}
+
+/**
+ * Inspect whether applying `incomingRoot` into `target` inserts a brand-new `[data-wp-interactive]`
+ * island root or changes `data-wp-context` (or namespace) on an existing hydrated island root.
+ * When false, targeted in-place DOM morphing handles the update with zero router overhead.
+ */
+export function needsIslandHydration(target, incomingRoot) {
+  if (!target || !incomingRoot || typeof incomingRoot.querySelectorAll !== "function") return false;
+  const incomingIslands = [...incomingRoot.querySelectorAll("[data-wp-interactive]")];
+  if (incomingIslands.length === 0) return false;
+  snapshotIslands(target);
+  const existing = new Map();
+  for (const el of target.querySelectorAll("[data-wp-interactive]")) {
+    const ctx = islandSnapshots.has(el) ? islandSnapshots.get(el) : el.getAttribute("data-wp-context");
+    const key = islandIdentityKey(el, ctx);
+    const list = existing.get(key);
+    const info = { ns: el.getAttribute("data-wp-interactive"), ctx, tagName: el.tagName };
+    if (list) list.push(info);
+    else existing.set(key, [info]);
+  }
+  for (const el of incomingIslands) {
+    const nextCtx = el.getAttribute("data-wp-context");
+    const nextNs = el.getAttribute("data-wp-interactive");
+    const key = islandIdentityKey(el, nextCtx);
+    const queue = existing.get(key);
+    const match = queue && queue.length > 0 ? queue.shift() : null;
+    if (!match) return true;
+    if (match.tagName !== el.tagName || match.ns !== nextNs || match.ctx !== nextCtx) return true;
+  }
+  return false;
 }
 
 function nodeKey(node) {
@@ -49,7 +96,7 @@ function nodeKey(node) {
   if (node.id) return `id:${node.id}`;
   const liveId = node.getAttribute("data-sp-live");
   if (liveId) return `live:${liveId}`;
-  const wpKey = node.getAttribute("data-wp-key");
+  const wpKey = baseWpKey(node);
   if (wpKey) return `wp:${wpKey}`;
   const interactive = node.getAttribute("data-wp-interactive");
   if (interactive) {
@@ -214,8 +261,105 @@ export function patchRegion(target, regionHtml) {
   snapshotIslands(target);
   const template = document.createElement("template");
   template.innerHTML = regionHtml;
+  const needsHydration = needsIslandHydration(target, template.content);
   morphChildren(target, template.content);
   snapshotIslands(target);
+  return { needsHydration };
+}
+
+/**
+ * Re-hydrate a `<Live>` update via `@wordpress/interactivity-router` when the update inserts a new
+ * `[data-wp-interactive]` island root or changes `data-wp-context` on an existing island root.
+ * Only top-level `[data-wp-router-region]` elements and `<head>` styles/data are serialized — never
+ * cloning the whole document. Context-changed islands receive a fresh `data-wp-key`
+ * so Preact unmounts the stale instance and hydrates a fresh one with the new server context.
+ */
+async function hydrateViaRouter(id, liveTarget, regionHtml) {
+  const hostRegion = liveTarget.closest("[data-wp-router-region]");
+  if (!hostRegion) return false;
+  let router;
+  try {
+    router = await import("@wordpress/interactivity-router");
+  } catch {
+    return false;
+  }
+  if (!router?.actions?.navigate) return false;
+
+  // Map existing hydrated island roots in the live target so context-changed islands get remounted.
+  snapshotIslands(liveTarget);
+  const existingIslands = new Map();
+  for (const el of liveTarget.querySelectorAll("[data-wp-interactive]")) {
+    const ctx = islandSnapshots.has(el) ? islandSnapshots.get(el) : el.getAttribute("data-wp-context");
+    const key = islandIdentityKey(el, ctx);
+    const list = existingIslands.get(key);
+    const info = { ns: el.getAttribute("data-wp-interactive"), ctx, tagName: el.tagName };
+    if (list) list.push(info);
+    else existingIslands.set(key, [info]);
+  }
+
+  // Serialize only the `<head>` metadata the router inspects (title, stylesheets, interactivity data, router scripts).
+  const headParts = [];
+  for (const el of document.head?.querySelectorAll(
+    'title, style, link[rel="stylesheet"], script[id="wp-script-module-data-@wordpress/interactivity"], script[type="module"][src][data-wp-router-options]',
+  ) ?? []) {
+    headParts.push(el.outerHTML);
+  }
+
+  // Clone only top-level `[data-wp-router-region]` containers so sibling regions stay intact.
+  const topRegions = [...document.querySelectorAll("[data-wp-router-region]")].filter(
+    (r) => !r.parentElement?.closest("[data-wp-router-region]"),
+  );
+  const bodyParts = [];
+  for (const region of topRegions) {
+    const copy = region.cloneNode(true);
+    if (region === hostRegion) {
+      const targetCopy = copy.querySelector(`[data-sp-live="${CSS.escape(id)}"]`);
+      if (!targetCopy) return false;
+      // Preserve live form values outside the updated `<Live>` region.
+      const nowFields = [...region.querySelectorAll("input, textarea, option")];
+      [...copy.querySelectorAll("input, textarea, option")].forEach((fieldCopy, i) => {
+        const el = nowFields[i];
+        if (!el || el.tagName !== fieldCopy.tagName || targetCopy.contains(fieldCopy) || liveTarget.contains(el)) return;
+        if (el.tagName === "OPTION") fieldCopy.toggleAttribute("selected", el.selected);
+        else if (el.tagName === "TEXTAREA") fieldCopy.textContent = el.value;
+        else if (el.type === "checkbox" || el.type === "radio") fieldCopy.toggleAttribute("checked", el.checked);
+        else if (el.type !== "file" && el.type !== "password") fieldCopy.setAttribute("value", el.value);
+      });
+      targetCopy.innerHTML = regionHtml;
+      // Stamp a fresh `data-wp-key` on any inserted or context-changed island so Preact mounts a
+      // fresh hydrated instance with the new server context rather than keeping stale client state.
+      for (const el of targetCopy.querySelectorAll("[data-wp-interactive]")) {
+        const nextCtx = el.getAttribute("data-wp-context");
+        const nextNs = el.getAttribute("data-wp-interactive");
+        const key = islandIdentityKey(el, nextCtx);
+        const queue = existingIslands.get(key);
+        const match = queue && queue.length > 0 ? queue.shift() : null;
+        if (!match || match.ns !== nextNs || match.ctx !== nextCtx || match.tagName !== el.tagName) {
+          const prevWpKey = baseWpKey(el);
+          el.setAttribute("data-wp-key", `${prevWpKey ? `${prevWpKey}::` : ""}sp-live-${++islandEpoch}`);
+        }
+      }
+      for (const el of copy.querySelectorAll("[data-sp-pending]")) {
+        el.removeAttribute("data-sp-pending");
+        if (el.tagName === "FORM") el.removeAttribute("aria-busy");
+        else el.removeAttribute("disabled");
+      }
+      copy.querySelectorAll("[data-sp-form-error]").forEach((box) => box.remove());
+    }
+    bodyParts.push(copy.outerHTML);
+  }
+
+  const docHtml = `<!DOCTYPE html><html><head>${headParts.join("")}</head><body>${bodyParts.join("")}</body></html>`;
+  await router.actions.navigate(window.location.href, {
+    html: docHtml,
+    force: true,
+    replace: true,
+    loadingAnimation: false,
+    screenReaderAnnouncement: false,
+  });
+  const refreshed = document.querySelector(`[data-sp-live="${CSS.escape(id)}"]`);
+  if (refreshed) snapshotIslands(refreshed, true);
+  return true;
 }
 
 async function apply(id, region, again) {
@@ -244,6 +388,12 @@ async function apply(id, region, again) {
   forms.living = true;
   const run = (async () => {
     try {
+      const template = document.createElement("template");
+      template.innerHTML = region;
+      if (needsIslandHydration(target, template.content)) {
+        const hydrated = await hydrateViaRouter(id, target, region);
+        if (hydrated) return;
+      }
       patchRegion(target, region);
     } finally {
       forms.living = false;

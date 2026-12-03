@@ -225,7 +225,7 @@ const REGISTRIES: &[&str] = &[
 ];
 /// Collection names that would shadow a built-in route (§4.8).
 const RESERVED_COLLECTIONS: &[&str] = &[
-    "media", "files", "globals", "actions", "me", "_schema", "auth", "services", "search",
+    "media", "files", "globals", "actions", "me", "_schema", "auth", "services", "search", "cache",
 ];
 /// WordPress limits post types to 20 characters; SpacePress prefixes `sp_`.
 const MAX_POST_TYPE_TABLE: usize = 20 - "sp_".len();

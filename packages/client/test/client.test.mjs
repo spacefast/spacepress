@@ -391,13 +391,14 @@ test('progressive _sync 304 fast path and _events SSE invalidation with fallback
   stopSse();
 });
 
-test('targeted <Live> browser module does not clone documentElement or navigate the whole page', () => {
+test('targeted <Live> browser module morphs in place and delegates to router only for island hydration/context changes', () => {
   const path = fileURLToPath(new URL('../../../runtime/SpacePress/Render/client/live-region.js', import.meta.url));
   const src = readFileSync(path, 'utf8');
-  assert.equal(src.includes('cloneNode(true)'), false, 'live-region.js must not call document.documentElement.cloneNode(true)');
-  assert.equal(src.includes('actions.navigate'), false, 'live-region.js must not call full-document actions.navigate()');
+  assert.equal(src.includes('documentElement.cloneNode'), false, 'live-region.js must not call document.documentElement.cloneNode(true)');
   assert.equal(src.includes('createElement("div")'), false, 'live-region.js should parse fragment HTML inertly via <template>');
   assert.match(src, /export function patchRegion\(/, 'live-region.js should export targeted patchRegion');
+  assert.match(src, /export function needsIslandHydration\(/, 'live-region.js should export needsIslandHydration');
+  assert.match(src, /if \(needsIslandHydration\(target, template\.content\)\)/, 'router hydration must be gated on inserted or context-changed islands');
 });
 
 test('SSE skips EventSource when Authorization header is set, passes _wpnonce for cookie auth, and avoids reconnect churn on same topics', async () => {
@@ -516,4 +517,365 @@ test('_sync 403 falls through to /_live to isolate unauthorized topics without f
   assert.equal(publicErrors.length, 0, 'public query must not fail when another topic causes _sync 403');
   assert.ok(publicData.length >= 1, 'public query keeps receiving data');
   assert.ok(secretErrors.some((e) => e.status === 403), 'unauthorized query still receives its own 403');
+});
+
+test('CWE-525 / CWE-200: sign-out clears inactive cache entries and invalidates active snapshots/overlays', async () => {
+  let rows = [{ id: 1, title: 'Private row' }];
+  const fetchMock = async (url) => {
+    const u = String(url);
+    if (u.includes('/_live')) {
+      return new Response(
+        JSON.stringify({ data: { results: [{ changed: true, token: 'tok-priv', data: rows }], revisions: { posts: 1 } } }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+
+  // 1. Unsubscribed private query is cleared on sign-out even with zero active subscriptions.
+  const client = createClient(SCHEMA, {
+    url: 'https://demo.test',
+    fetch: fetchMock,
+    realtime: { transport: false, pollMs: false },
+  });
+  const q = client.posts.list({ limit: 5 });
+  const stop = q.subscribe(() => {});
+  await new Promise((r) => setTimeout(r, 15));
+  assert.deepEqual(client.cache.get(q), [{ id: 1, title: 'Private row' }]);
+  stop(); // zero active subscriptions now
+  assert.deepEqual(client.cache.get(q), [{ id: 1, title: 'Private row' }]);
+  await client.auth.signOut();
+  assert.equal(client.cache.get(q), undefined, 'inactive cache must be cleared on sign-out');
+  assert.deepEqual(client.cache.revisions(), {}, 'topic revisions must be cleared on sign-out');
+
+  // 2. Active subscription snapshot and overlays are cleared synchronously on sign-out before next _live returns.
+  let holdLive;
+  const heldClient = createClient(SCHEMA, {
+    url: 'https://demo.test',
+    fetch: async (url) => {
+      if (String(url).includes('/_live') && holdLive) {
+        await holdLive;
+      }
+      return fetchMock(url);
+    },
+    realtime: { transport: false, pollMs: false },
+  });
+  const q2 = heldClient.posts.list({ limit: 3 });
+  const stop2 = q2.subscribe(() => {});
+  await new Promise((r) => setTimeout(r, 15));
+  q2.optimistic((cur) => [...cur, { id: 99, title: 'Optimistic private' }]);
+  assert.equal(heldClient.cache.get(q2).length, 2);
+
+  let release;
+  holdLive = new Promise((r) => {
+    release = r;
+  });
+  await heldClient.auth.signOut();
+  assert.equal(heldClient.cache.get(q2), undefined, 'active subscription data and overlays must not leak after sign-out');
+  const lateSubscriberData = [];
+  const stopLate = q2.subscribe((d) => lateSubscriberData.push(d));
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(lateSubscriberData.length, 0, 'new subscriber must not receive prior viewer data before new session loads');
+  rows = [{ id: 2, title: 'Public row' }];
+  release();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.deepEqual(lateSubscriberData, [[{ id: 2, title: 'Public row' }]]);
+  stopLate();
+  stop2();
+});
+
+test('optimistic updates on inactive cache entries keep confirmed data separate, roll back independently, and survive remount', async () => {
+  let serverCount = 0;
+  let returnUnchanged = false;
+  const fetchMock = async (url, init = {}) => {
+    const u = String(url);
+    if (u.includes('/_live')) {
+      const body = JSON.parse(init.body);
+      const token = body.queries[0].token;
+      if (returnUnchanged && token === 'tok-0') {
+        return new Response(
+          JSON.stringify({ data: { results: [{ changed: false, token: 'tok-0' }], revisions: { posts: 1 } } }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({ data: { results: [{ changed: true, token: `tok-${serverCount}`, data: serverCount }], revisions: { posts: 1 } } }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    return new Response('{}', { status: 404 });
+  };
+
+  const client = createClient(SCHEMA, {
+    url: 'https://demo.test',
+    fetch: fetchMock,
+    realtime: { transport: false, pollMs: false },
+  });
+  const countQ = client.posts.count();
+  const stop0 = countQ.subscribe(() => {});
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(client.cache.get(countQ), 0);
+  stop0(); // now inactive in cacheEntries with confirmed=0, token='tok-0'
+
+  // Concurrent updates A (+1) and B (+10) on inactive entry:
+  const hA = countQ.optimistic((n) => n + 1);
+  const hB = countQ.optimistic((n) => n + 10);
+  assert.equal(client.cache.get(countQ), 11);
+
+  // Rolling back A leaves B intact (10), then rolling back B restores confirmed 0.
+  hA.rollback();
+  assert.equal(client.cache.get(countQ), 10);
+  hB.rollback();
+  assert.equal(client.cache.get(countQ), 0);
+
+  // B succeeds while A fails: B's update stays visible (10), confirmed stays 0 until next _live.
+  const hA2 = countQ.optimistic((n) => n + 1);
+  const hB2 = countQ.optimistic((n) => n + 10);
+  hB2.settle();
+  hA2.rollback();
+  assert.equal(client.cache.get(countQ), 10);
+
+  // Remount during an unsettled optimistic update; rollback removes it from mounted view even if /_live says unchanged for tok-0.
+  const hC = countQ.optimistic((n) => n + 100);
+  returnUnchanged = true;
+  const frames = [];
+  const stop1 = countQ.subscribe((v) => frames.push(v));
+  await new Promise((r) => setTimeout(r, 15));
+  // Settled hB2 was replaced by server's tok-0 (confirmed 0), unsettled hC (+100) stays overlaid -> 100.
+  assert.equal(frames.at(-1), 100);
+  hC.rollback();
+  assert.equal(frames.at(-1), 0, 'rolling back hC restores confirmed 0 on mounted view');
+  assert.equal(client.cache.get(countQ), 0);
+  stop1();
+});
+
+test('timer _sync probe chunks above 32 topics, retries pending _live directly, guards 304 after mid-probe write, and respects trust window', async () => {
+  const manyCollections = {};
+  for (let i = 1; i <= 35; i++) {
+    manyCollections[`c${i}`] = { path: `c${i}`, ability: `c${i}` };
+  }
+  const bigSchema = { ...SCHEMA, collections: manyCollections };
+  const syncChunks = [];
+  let rev = 1;
+  const fetchMock = async (url, init = {}) => {
+    const u = String(url);
+    if (u.includes('/_sync')) {
+      const topics = new URL(u).searchParams.get('topics').split(',');
+      syncChunks.push(topics.length);
+      if (topics.length > 32) {
+        return new Response(JSON.stringify({ code: 'invalid_input', message: 'At most 32 topics' }), { status: 422 });
+      }
+      return new Response(null, { status: 304 });
+    }
+    if (u.includes('/_live')) {
+      const body = JSON.parse(init.body);
+      const revisions = {};
+      const results = body.queries.map((q) => {
+        revisions[q.kind] = rev;
+        return { changed: true, token: `t-${q.kind}-${rev}`, data: [{ kind: q.kind, rev }] };
+      });
+      return new Response(JSON.stringify({ data: { results, revisions } }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return new Response('{}', { status: 404 });
+  };
+
+  // 1. 35 topics chunk cleanly into <=32 topics per _sync request without errors.
+  const bigClient = createClient(bigSchema, {
+    url: 'https://demo.test',
+    fetch: fetchMock,
+    realtime: { transport: false, pollMs: 30, sync: true },
+  });
+  const errors = [];
+  const stops = [];
+  for (let i = 1; i <= 35; i++) {
+    stops.push(bigClient[`c${i}`].list().subscribe(() => {}, (e) => errors.push(e)));
+  }
+  await new Promise((r) => setTimeout(r, 90));
+  for (const s of stops) s();
+  assert.equal(errors.length, 0, 'chunked _sync probe must not fail with 422');
+  assert.ok(syncChunks.length >= 2, 'should have issued chunked _sync requests');
+  assert.ok(syncChunks.every((len) => len <= 32), `every _sync chunk must be <= 32 topics, got ${syncChunks}`);
+
+  // 2. Pending _live result retries directly via _live even when topicRevisions is already current.
+  let liveCount = 0;
+  let syncCount = 0;
+  let returnPendingOnce = false;
+  const pendingClient = createClient(SCHEMA, {
+    url: 'https://demo.test',
+    fetch: async (url) => {
+      const u = String(url);
+      if (u.includes('/_sync')) {
+        syncCount++;
+        if (syncCount === 1) {
+          return new Response(JSON.stringify({ data: { revisions: { posts: 8 }, changed: ['posts'] } }), { status: 200, headers: { 'content-type': 'application/json' } });
+        }
+        return new Response(null, { status: 304, headers: { 'x-spacepress-revisions': 'posts:8' } });
+      }
+      if (u.includes('/_live')) {
+        liveCount++;
+        if (returnPendingOnce) {
+          returnPendingOnce = false;
+          return new Response(JSON.stringify({ data: { results: [{ pending: true }], revisions: { posts: 8 } } }), { status: 200, headers: { 'content-type': 'application/json' } });
+        }
+        return new Response(
+          JSON.stringify({ data: { results: [{ changed: true, token: `tok-${liveCount}`, data: [{ id: liveCount }] }], revisions: { posts: liveCount === 1 ? 7 : 8 } } }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    },
+    realtime: { transport: false, pollMs: 30, sync: true },
+  });
+  const pendingFrames = [];
+  const stopPending = pendingClient.posts.list().subscribe((d) => pendingFrames.push(d));
+  await new Promise((r) => setTimeout(r, 15));
+  returnPendingOnce = true;
+  await new Promise((r) => setTimeout(r, 70));
+  stopPending();
+  assert.ok(liveCount >= 3, `pending _live result must retry directly via _live (liveCount=${liveCount})`);
+  assert.deepEqual(pendingFrames.at(-1), [{ id: 3 }]);
+
+  // 3. Write landing during an in-flight timer _sync probe forces a _live refresh rather than accepting 304 for stale rows.
+  let raceSyncCalls = 0;
+  let raceLiveCalls = 0;
+  let serverVersion = 5;
+  let releaseFirstProbe;
+  const raceClient = createClient(SCHEMA, {
+    url: 'https://demo.test',
+    fetch: async (url) => {
+      const u = String(url);
+      if (u.includes('/_sync')) {
+        raceSyncCalls++;
+        if (raceSyncCalls === 1) {
+          await new Promise((r) => {
+            releaseFirstProbe = r;
+          });
+          return new Response(null, { status: 304, headers: { 'x-spacepress-revisions': 'posts:5' } });
+        }
+        return new Response(null, { status: 304, headers: { 'x-spacepress-revisions': `posts:${serverVersion}` } });
+      }
+      if (u.includes('/abilities/demo/posts-create/run')) {
+        serverVersion = 6;
+        return new Response(JSON.stringify({ id: 6 }), {
+          status: 200,
+          headers: { 'content-type': 'application/json', 'x-spacepress-revisions': 'posts:6' },
+        });
+      }
+      if (u.includes('/_live')) {
+        raceLiveCalls++;
+        return new Response(
+          JSON.stringify({
+            data: { results: [{ changed: true, token: `t-${serverVersion}`, data: [{ id: serverVersion }] }], revisions: { posts: serverVersion } },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    },
+    realtime: { transport: false, pollMs: 25, sync: true },
+  });
+  const raceFrames = [];
+  const stopRace = raceClient.posts.list().subscribe((d) => raceFrames.push(d));
+  for (let i = 0; i < 40 && !releaseFirstProbe; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.ok(releaseFirstProbe, 'timer probe should be in flight');
+  await raceClient.posts.create({ title: 'mid-probe' });
+  releaseFirstProbe();
+  await new Promise((r) => setTimeout(r, 40));
+  stopRace();
+  assert.deepEqual(raceFrames.at(-1), [{ id: 6 }], 'must refresh rev-6 rows via _live instead of accepting stale 304');
+  assert.ok(raceLiveCalls >= 2);
+
+  // 4. After counter trust window (300s), timer bypasses _sync and performs a full _live read.
+  const realNow = Date.now;
+  let fakeNow = realNow();
+  Date.now = () => fakeNow;
+  let trustLiveCalls = 0;
+  let trustSyncCalls = 0;
+  try {
+    const trustClient = createClient(SCHEMA, {
+      url: 'https://demo.test',
+      fetch: async (url) => {
+        const u = String(url);
+        if (u.includes('/_sync')) {
+          trustSyncCalls++;
+          return new Response(null, { status: 304, headers: { 'x-spacepress-revisions': 'posts:1' } });
+        }
+        if (u.includes('/_live')) {
+          trustLiveCalls++;
+          return new Response(
+            JSON.stringify({ data: { results: [{ changed: true, token: `tw-${trustLiveCalls}`, data: [{ id: trustLiveCalls }] }], revisions: { posts: 1 } } }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        return new Response('{}', { status: 404 });
+      },
+      realtime: { transport: false, pollMs: 25, sync: true },
+    });
+    const stopTrust = trustClient.posts.list().subscribe(() => {});
+    await new Promise((r) => setTimeout(r, 45));
+    assert.equal(trustLiveCalls, 1);
+    assert.ok(trustSyncCalls >= 1, 'should use _sync 304 within trust window');
+    fakeNow += 301_000;
+    await new Promise((r) => setTimeout(r, 45));
+    stopTrust();
+    assert.ok(trustLiveCalls >= 2, 'must bypass _sync and run full _live read once TRUST_SECONDS elapses');
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test('query keys preserve orderBy sort precedence while canonicalizing unordered where filters', () => {
+  const client = createClient(SCHEMA, {
+    url: 'https://demo.test',
+    fetch: async () => new Response('{}', { status: 200 }),
+    realtime: { transport: false, pollMs: false },
+  });
+  const a = client.posts.list({ orderBy: { priority: 'desc', title: 'asc' }, where: { status: 'published', author: 1 } });
+  const b = client.posts.list({ orderBy: { title: 'asc', priority: 'desc' }, where: { author: 1, status: 'published' } });
+  const c = client.posts.list({ orderBy: { priority: 'desc', title: 'asc' }, where: { author: 1, status: 'published' } });
+  assert.notEqual(a.key, b.key, 'different orderBy key order must produce distinct query keys');
+  assert.equal(a.key, c.key, 'same orderBy with reordered where keys must produce the same query key');
+
+  const nestedA = client.posts.list({ with: { comments: { orderBy: { createdAt: 'desc', id: 'asc' } } } });
+  const nestedB = client.posts.list({ with: { comments: { orderBy: { id: 'asc', createdAt: 'desc' } } } });
+  assert.notEqual(nestedA.key, nestedB.key, 'nested relation orderBy key order must stay distinct');
+});
+
+test('cached get(id) miss stays in 404 not-found state while count 0 and empty list stay successful', async () => {
+  const client = createClient(SCHEMA, {
+    url: 'https://demo.test',
+    fetch: async (url, init = {}) => {
+      const body = JSON.parse(init.body);
+      const results = body.queries.map((q) => {
+        if (q.op === 'get') return { changed: true, token: 't-miss', data: null };
+        if (q.op === 'count') return { changed: true, token: 't-zero', data: 0 };
+        return { changed: true, token: 't-empty', data: [] };
+      });
+      return new Response(JSON.stringify({ data: { results, revisions: { posts: 1 } } }), { status: 200, headers: { 'content-type': 'application/json' } });
+    },
+    realtime: { transport: false, pollMs: false },
+  });
+  setClient(client);
+  const missErrors = [];
+  const stopGet = client.posts.get(999).subscribe(() => {}, (e) => missErrors.push(e));
+  const stopCount = client.posts.count().subscribe(() => {});
+  const stopList = client.posts.list().subscribe(() => {});
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(missErrors.length, 1);
+  assert.equal(missErrors[0].status, 404);
+  stopGet();
+  stopCount();
+  stopList();
+
+  // Standalone useQuery and cache.get must keep missing get(999) in not-found state, not { data: null }.
+  assert.equal(client.cache.get(client.posts.get(999)), undefined);
+  const missState = useQuery({ __sp: 'query', kind: 'posts', op: 'get', id: 999, args: {} });
+  assert.equal(missState.data, undefined);
+  assert.equal(missState.loading, false);
+  assert.equal(missState.error?.status, 404);
+
+  // Valid falsy/empty results (0, []) stay successful.
+  assert.deepEqual(useQuery({ __sp: 'query', kind: 'posts', op: 'count', args: {} }), { data: 0, error: undefined, loading: false });
+  assert.deepEqual(useQuery({ __sp: 'query', kind: 'posts', op: 'list', args: {} }), { data: [], error: undefined, loading: false });
+  setClient(null);
 });

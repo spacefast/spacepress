@@ -105,14 +105,12 @@ final class Module {
 		if ( count( $queries ) > self::MAX_QUERIES ) {
 			throw HttpError::invalidInput( 'At most ' . self::MAX_QUERIES . ' queries per request', '/queries' );
 		}
-		$viewer  = CoreAccess::viewer() ?? throw new HttpError( 403, 'suspended', 'This account is suspended' );
-		$db      = $plugin->app()->db;
-		$results = self::evaluate( $db, $viewer, $queries );
-		$poll    = array_map( 'intval', array_intersect_key( (array) apply_filters( 'sp_live_poll', self::POLL ), self::POLL ) + self::POLL );
-
-		// Collect safe viewer-authorized topic revisions for the queried kinds/regions so clients can
-		// switch to lightweight `GET /_sync?topics=...` 304 checks on subsequent ticks.
-		$topic_revisions = self::revisions_for_batch( $db, $viewer, $queries, $results );
+		$viewer          = CoreAccess::viewer() ?? throw new HttpError( 403, 'suspended', 'This account is suspended' );
+		$db              = $plugin->app()->db;
+		$evaluated       = self::evaluate_with_revisions( $db, $viewer, $queries );
+		$results         = $evaluated['results'];
+		$topic_revisions = $evaluated['revisions'];
+		$poll            = array_map( 'intval', array_intersect_key( (array) apply_filters( 'sp_live_poll', self::POLL ), self::POLL ) + self::POLL );
 
 		// Results are spliced in as the JSON their hash was taken of.
 		$parts = array_map(
@@ -229,14 +227,26 @@ final class Module {
 	 * @return list<array<string, mixed>>
 	 */
 	public static function evaluate( Db $db, Viewer $viewer, array $queries, int $budgetMs = self::BUDGET_MS ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		return self::evaluate_with_revisions( $db, $viewer, $queries, $budgetMs )['results']; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+	}
+
+	/**
+	 * Evaluate a batch and also return the pre-read viewer-authorized topic revisions that cover
+	 * the completed results (never a post-read snapshot, and never topics of unfinished results).
+	 *
+	 * @param list<mixed> $queries
+	 * @return array{results: list<array<string, mixed>>, revisions: array<string, int>}
+	 */
+	private static function evaluate_with_revisions( Db $db, Viewer $viewer, array $queries, int $budget_ms = self::BUDGET_MS ): array {
 		return $db->current(
-			static function () use ( $db, $viewer, $queries, $budgetMs ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			static function () use ( $db, $viewer, $queries, $budget_ms ): array {
 				$store = $db->store();
 				if ( ! $store instanceof CompositeStore ) {
 					throw new \LogicException( 'Reactive queries need the WordPress store' );
 				}
-				$plans = array();
-				$pairs = array();
+				$collections = $db->schema()->collections();
+				$plans       = array();
+				$pairs       = array();
 				foreach ( $queries as $i => $query ) {
 					try {
 						$plan = self::plan( $db, $viewer, $query, "/queries/$i" );
@@ -266,13 +276,29 @@ final class Module {
 						$plans[ $i ] = array( 'pending' => true );
 					}
 				}
-				// Every counter this request may look at, in one read, before any query runs: a write
-				// that commits meanwhile leaves the token behind, never ahead.
-				$versions = array_combine( array_keys( $pairs ), Versions::read_fast( $store->db, array_values( $pairs ) ) );
-				$now      = intdiv( Js::now(), 1000 );
-				$spent    = 0.0;
-				$ran      = 0;
-				$results  = array();
+				// Every counter this request may look at, read directly from the authoritative DB table
+				// in one shot before any query runs: a write that commits meanwhile leaves the token and
+				// advertised batch revisions behind, never ahead.
+				$versions        = array_combine( array_keys( $pairs ), Versions::read( $store->db, array_values( $pairs ) ) );
+				$now             = intdiv( Js::now(), 1000 );
+				$spent           = 0.0;
+				$ran             = 0;
+				$results         = array();
+				$batch_revisions = array();
+				$pending_topics  = array();
+				$record_counters = static function ( ?array $counters ) use ( &$batch_revisions, $collections ): void {
+					if ( null === $counters ) {
+						return;
+					}
+					foreach ( $counters as [$col, $_scope, $ver] ) {
+						$spec = $collections[ $col ] ?? null;
+						if ( null === $spec || ( ! ( $spec['api']['list'] ?? false ) && ! ( $spec['api']['get'] ?? false ) ) ) {
+							continue;
+						}
+						$topic                     = (string) ( $spec['key'] ?? $col );
+						$batch_revisions[ $topic ] = (int) $ver;
+					}
+				};
 				foreach ( $plans as $plan ) {
 					if ( isset( $plan['error'] ) ) {
 						$results[] = array( 'error' => $plan['error'] );
@@ -292,6 +318,7 @@ final class Module {
 					$held = $plan['held'];
 					if ( null !== $held && null !== $counters && ( $held['c'] ?? null ) === $counters
 					&& is_int( $held['t'] ?? null ) && $held['t'] <= $now && $now - $held['t'] < self::TRUST_SECONDS ) {
+						$record_counters( $counters );
 						$results[] = array(
 							'changed' => false,
 							'token'   => Token::seal( $held ),
@@ -299,7 +326,16 @@ final class Module {
 						continue;
 					}
 					// The first read always runs, so every request makes progress.
-					if ( $ran > 0 && $spent >= $budgetMs ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+					if ( $ran > 0 && $spent >= $budget_ms ) {
+						if ( is_string( $plan['kind'] ?? null ) && '' !== $plan['kind'] ) {
+							$pending_topics[ $plan['kind'] ] = true;
+						}
+						if ( null !== $plan['scopes'] ) {
+							foreach ( array_keys( $plan['scopes'] ) as $col ) {
+								$topic                    = (string) ( $collections[ $col ]['key'] ?? $col );
+								$pending_topics[ $topic ] = true;
+							}
+						}
 						$results[] = array( 'pending' => true );
 						continue;
 					}
@@ -337,6 +373,7 @@ final class Module {
 							'kinds' => self::keys( $db, array_keys( $data['reads'] ), $data['notices'] ?? array() ),
 						);
 					}
+					$record_counters( $counters );
 					$json      = Js::jsonStringify( $data ) ?? 'null';
 					$hash      = self::answer_hash( $json, 'page' === $plan['op'] );
 					$token     = Token::seal(
@@ -359,8 +396,15 @@ final class Module {
 						'json'    => $json,
 					);
 				}
+				foreach ( array_keys( $pending_topics ) as $topic ) {
+					unset( $batch_revisions[ $topic ] );
+				}
+				ksort( $batch_revisions, SORT_STRING );
 
-				return $results;
+				return array(
+					'results'   => $results,
+					'revisions' => $batch_revisions,
+				);
 			}
 		);
 	}
@@ -650,76 +694,6 @@ final class Module {
 	/** The counter scope (`all`, `published`, or `null`) that may answer `$viewer` for `$collection`. */
 	public static function scope_for_viewer( Db $db, Viewer $viewer, string $collection ): ?string {
 		return self::scope( $db, $viewer, $collection );
-	}
-
-	/**
-	 * Safe viewer-authorized topic revisions for the queries answered by one `/_live` batch.
-	 *
-	 * @param list<mixed>               $queries
-	 * @param list<array<string,mixed>> $results
-	 * @return array<string, int>
-	 */
-	private static function revisions_for_batch( Db $db, Viewer $viewer, array $queries, array $results ): array {
-		$topics = array();
-		foreach ( $queries as $i => $query ) {
-			$result = $results[ $i ] ?? array();
-			if ( isset( $result['error'] ) ) {
-				continue;
-			}
-			$q = Seam::container( $query );
-			if ( ! is_array( $q ) ) {
-				continue;
-			}
-			if ( is_string( $q['kind'] ?? null ) && '' !== $q['kind'] ) {
-				$topics[ $q['kind'] ] = true;
-			} elseif ( ( $q['op'] ?? null ) === 'page' ) {
-				$kinds = is_array( $result['data']['kinds'] ?? null ) ? $result['data']['kinds'] : array();
-				foreach ( $kinds as $k ) {
-					if ( is_string( $k ) && '' !== $k ) {
-						$topics[ $k ] = true;
-					}
-				}
-			}
-		}
-		if ( array() === $topics ) {
-			return array();
-		}
-		$store = $db->store();
-		if ( ! $store instanceof CompositeStore ) {
-			return array();
-		}
-		$pairs = array();
-		$keys  = array();
-		foreach ( array_keys( $topics ) as $topic ) {
-			$collection = self::collection( $db, $topic );
-			if ( null === $collection ) {
-				continue;
-			}
-			$spec = $db->schema()->collection( $collection );
-			if ( ! ( $spec['api']['list'] ?? false ) && ! ( $spec['api']['get'] ?? false ) ) {
-				continue;
-			}
-			try {
-				$scope = self::scope( $db, $viewer, $collection );
-			} catch ( HttpError | \SpacePress\JsError | \LogicException ) {
-				continue;
-			}
-			if ( null !== $scope ) {
-				$pairs[] = array( $collection, $scope );
-				$keys[]  = $topic;
-			}
-		}
-		if ( array() === $pairs ) {
-			return array();
-		}
-		$values = Versions::read_fast( $store->db, $pairs );
-		$out    = array();
-		foreach ( $keys as $idx => $topic ) {
-			$out[ $topic ] = $values[ $idx ] ?? 0;
-		}
-		ksort( $out, SORT_STRING );
-
-		return $out;
 	}
 
 	/** The collection of a client schema key (`client.<key>`), or null. */

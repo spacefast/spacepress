@@ -34,6 +34,7 @@ final class Versions {
 	public const ALL         = 'all';
 	public const PUBLISHED   = 'published';
 	public const CACHE_GROUP = 'sp_live_revisions';
+	public const CACHE_TTL   = 3600;
 
 	/** @var array<string, bool> collection => whether its `published` counter moves too */
 	private static array $pending = array();
@@ -104,7 +105,7 @@ final class Versions {
 					$committed = self::flush( $connection );
 				}
 			);
-			self::bump_cache( $connection, $committed );
+			self::publish_committed( $committed );
 
 			return;
 		}
@@ -122,86 +123,88 @@ final class Versions {
 			}
 		);
 		$connection->afterCommit(
-			static function () use ( $connection, &$committed ): void {
+			static function () use ( &$committed ): void {
 				if ( array() !== $committed ) {
-					self::bump_cache( $connection, $committed );
+					self::publish_committed( $committed );
 				}
 			}
 		);
 	}
 
 	/**
-	 * The committing transaction's last statements.
+	 * The committing transaction's last statements: bump each touched counter and read back its
+	 * exact committed version while still holding the row lock.
 	 *
-	 * @return list<array{string, string}> committed [kind, scope] pairs
+	 * @return list<array{string, string, int}> committed [kind, scope, version] tuples
 	 */
 	private static function flush( Connection $connection ): array {
 		$pending       = self::$pending;
 		self::$pending = array();
 		self::$armed   = false;
 		ksort( $pending, SORT_STRING );
-		$table     = self::table( $connection );
-		$committed = array();
+		$table = self::table( $connection );
+		$pairs = array();
 		foreach ( $pending as $kind => $published ) {
 			foreach ( $published ? array( self::ALL, self::PUBLISHED ) : array( self::ALL ) as $scope ) {
 				$connection->run( "INSERT INTO $table (`kind`, `scope`, `version`) VALUES (?, ?, 1) ON DUPLICATE KEY UPDATE `version` = `version` + 1", array( (string) $kind, $scope ) );
-				$committed[] = array( (string) $kind, $scope );
+				$pairs[] = array( (string) $kind, $scope );
 			}
+		}
+		$versions  = self::read( $connection, $pairs );
+		$committed = array();
+		foreach ( $pairs as $i => [$kind, $scope] ) {
+			$committed[] = array( $kind, $scope, $versions[ $i ] ?? 1 );
 		}
 
 		return $committed;
 	}
 
 	/**
-	 * Bump object-cache revisions after a transaction commits (using `wp_cache_incr` with DB
-	 * synchronization on cold cache), and record the committed revisions for response piggybacking.
+	 * Record committed DB revisions for response piggybacking and invalidate cached revision
+	 * entries by atomically advancing each counter's cache generation. Failures in the cache layer
+	 * are logged and never alter the outcome of an already-committed write.
 	 *
-	 * @param list<array{string, string}> $pairs [kind, scope]
+	 * @param list<array{string, string, int}> $committed [kind, scope, version]
 	 */
-	private static function bump_cache( Connection $connection, array $pairs ): void {
-		if ( array() === $pairs ) {
+	private static function publish_committed( array $committed ): void {
+		if ( array() === $committed ) {
 			return;
 		}
-		$has_cache = function_exists( 'wp_cache_incr' ) && function_exists( 'wp_cache_set' );
-		$cold      = array();
-		$bumped    = array();
-		foreach ( $pairs as $i => [$kind, $scope] ) {
-			$cache_key = self::cache_key( $kind, $scope );
-			$next      = $has_cache ? wp_cache_incr( $cache_key, 1, self::CACHE_GROUP ) : false;
-			if ( is_int( $next ) && $next > 0 ) {
-				$bumped[ $i ] = $next;
-			} else {
-				$cold[ $i ] = array( $kind, $scope );
-			}
+		foreach ( $committed as [$kind, $scope, $version] ) {
+			$key                         = "$kind\0$scope";
+			self::$request_bumps[ $key ] = max( (int) ( self::$request_bumps[ $key ] ?? 0 ), $version );
 		}
-		if ( array() !== $cold ) {
-			$from_db = self::read( $connection, array_values( $cold ) );
-			$idx     = 0;
-			foreach ( $cold as $i => [$kind, $scope] ) {
-				$version      = $from_db[ $idx++ ] ?? 1;
-				$bumped[ $i ] = $version;
-				if ( $has_cache ) {
-					$cache_key = self::cache_key( $kind, $scope );
-					$added     = function_exists( 'wp_cache_add' ) && wp_cache_add( $cache_key, $version, self::CACHE_GROUP );
+		if ( ! function_exists( 'wp_cache_incr' ) ) {
+			return;
+		}
+		try {
+			foreach ( $committed as [$kind, $scope, $version] ) {
+				$gen_key = self::gen_key( $kind, $scope );
+				$next    = wp_cache_incr( $gen_key, 1, self::CACHE_GROUP );
+				if ( ! is_int( $next ) || $next <= 0 ) {
+					$seed  = random_int( 1, 1_000_000_000 );
+					$added = function_exists( 'wp_cache_add' ) && wp_cache_add( $gen_key, $seed, self::CACHE_GROUP );
 					if ( ! $added ) {
-						$found    = false;
-						$existing = function_exists( 'wp_cache_get' ) ? wp_cache_get( $cache_key, self::CACHE_GROUP, true, $found ) : false;
-						if ( ! $found || ! is_numeric( $existing ) || $version > (int) $existing ) {
-							wp_cache_set( $cache_key, $version, self::CACHE_GROUP );
+						$bumped = wp_cache_incr( $gen_key, 1, self::CACHE_GROUP );
+						if ( ( ! is_int( $bumped ) || $bumped <= 0 ) && function_exists( 'wp_cache_delete' ) ) {
+							wp_cache_delete( $gen_key, self::CACHE_GROUP );
 						}
 					}
 				}
 			}
-		}
-		foreach ( $pairs as $i => [$kind, $scope] ) {
-			$key                         = "$kind\0$scope";
-			self::$request_bumps[ $key ] = max( (int) ( self::$request_bumps[ $key ] ?? 0 ), (int) ( $bumped[ $i ] ?? 1 ) );
+		} catch ( \Throwable $e ) {
+			error_log( '[spacepress] live revision cache publication failed: ' . $e->getMessage() );
 		}
 	}
 
 	/**
-	 * Read topic revisions fast from the WordPress object cache (`wp_cache_get`), falling back to
-	 * the `sp__versions` database table on misses and warming the cache.
+	 * Read topic revisions fast from the WordPress object cache, falling back to the
+	 * `sp__versions` database table on misses and warming an immutable generation-keyed entry via
+	 * `wp_cache_add`.
+	 *
+	 * Because commits advance the generation key atomically with `wp_cache_incr` and readers only
+	 * write immutable `rev:<kind>:<scope>:<gen>` entries with `wp_cache_add`, concurrent cold
+	 * fills can never lower a shared revision or diverge from the committed database counter.
 	 *
 	 * When `$bypass_local_cache` is true on hosts without a persistent external object cache, reads
 	 * go straight to the DB so long-lived streams (SSE) observe writes from other PHP workers. On
@@ -216,20 +219,36 @@ final class Versions {
 			return array();
 		}
 		$ext_cache = function_exists( 'wp_using_ext_object_cache' ) && wp_using_ext_object_cache();
-		$use_cache = function_exists( 'wp_cache_get' ) && ( $ext_cache || ! $bypass_local_cache );
+		$use_cache = function_exists( 'wp_cache_get' ) && function_exists( 'wp_cache_add' ) && ( $ext_cache || ! $bypass_local_cache );
 		if ( ! $use_cache ) {
 			return self::read( $connection, $pairs );
 		}
 		$out     = array();
 		$missing = array();
+		$gens    = array();
 		foreach ( $pairs as $i => [$kind, $scope] ) {
-			$found = false;
-			$val   = wp_cache_get( self::cache_key( $kind, $scope ), self::CACHE_GROUP, $bypass_local_cache, $found );
-			if ( $found && is_numeric( $val ) ) {
-				$out[ $i ] = (int) $val;
-			} else {
-				$missing[ $i ] = array( $kind, $scope );
+			$gen_key = self::gen_key( $kind, $scope );
+			$g_found = false;
+			$gen     = wp_cache_get( $gen_key, self::CACHE_GROUP, $bypass_local_cache, $g_found );
+			if ( ! $g_found || ! is_numeric( $gen ) || (int) $gen <= 0 ) {
+				$seed = random_int( 1, 1_000_000_000 );
+				if ( wp_cache_add( $gen_key, $seed, self::CACHE_GROUP ) ) {
+					$gen = $seed;
+				} else {
+					$gen = wp_cache_get( $gen_key, self::CACHE_GROUP, true, $g_found );
+				}
 			}
+			$gen_int = is_numeric( $gen ) && (int) $gen > 0 ? (int) $gen : 0;
+			if ( $gen_int > 0 ) {
+				$v_found = false;
+				$val     = wp_cache_get( self::cache_key( $kind, $scope, $gen_int ), self::CACHE_GROUP, $bypass_local_cache, $v_found );
+				if ( $v_found && is_numeric( $val ) ) {
+					$out[ $i ] = (int) $val;
+					continue;
+				}
+				$gens[ $i ] = $gen_int;
+			}
+			$missing[ $i ] = array( $kind, $scope );
 		}
 		if ( array() !== $missing ) {
 			$from_db = self::read( $connection, array_values( $missing ) );
@@ -237,16 +256,33 @@ final class Versions {
 			foreach ( $missing as $i => [$kind, $scope] ) {
 				$version   = $from_db[ $idx++ ] ?? 0;
 				$out[ $i ] = $version;
-				if ( function_exists( 'wp_cache_add' ) ) {
-					wp_cache_add( self::cache_key( $kind, $scope ), $version, self::CACHE_GROUP );
-				} elseif ( function_exists( 'wp_cache_set' ) ) {
-					wp_cache_set( self::cache_key( $kind, $scope ), $version, self::CACHE_GROUP );
+				if ( isset( $gens[ $i ] ) ) {
+					wp_cache_add( self::cache_key( $kind, $scope, $gens[ $i ] ), $version, self::CACHE_GROUP, self::CACHE_TTL );
 				}
 			}
 		}
 		ksort( $out );
 
 		return array_values( $out );
+	}
+
+	/**
+	 * Read the currently cached revision for `($kind, $scope)` without hitting the database, or
+	 * `null` on a cache miss.
+	 */
+	public static function cached_version( string $kind, string $scope, bool $force = false ): ?int {
+		if ( ! function_exists( 'wp_cache_get' ) ) {
+			return null;
+		}
+		$g_found = false;
+		$gen     = wp_cache_get( self::gen_key( $kind, $scope ), self::CACHE_GROUP, $force, $g_found );
+		if ( ! $g_found || ! is_numeric( $gen ) || (int) $gen <= 0 ) {
+			return null;
+		}
+		$v_found = false;
+		$val     = wp_cache_get( self::cache_key( $kind, $scope, (int) $gen ), self::CACHE_GROUP, $force, $v_found );
+
+		return $v_found && is_numeric( $val ) ? (int) $val : null;
 	}
 
 	/**
@@ -274,9 +310,14 @@ final class Versions {
 		self::$request_bumps = array();
 	}
 
-	/** Object-cache key for one `(kind, scope)` monotonic revision counter. */
-	public static function cache_key( string $kind, string $scope ): string {
-		return 'rev:' . $kind . ':' . $scope;
+	/** Object-cache generation key for one `(kind, scope)` invalidation epoch. */
+	public static function gen_key( string $kind, string $scope ): string {
+		return 'gen:' . $kind . ':' . $scope;
+	}
+
+	/** Object-cache key for one `(kind, scope)` cached revision value. */
+	public static function cache_key( string $kind, string $scope, ?int $gen = null ): string {
+		return null === $gen ? 'rev:' . $kind . ':' . $scope : 'rev:' . $kind . ':' . $scope . ':' . $gen;
 	}
 
 	/**

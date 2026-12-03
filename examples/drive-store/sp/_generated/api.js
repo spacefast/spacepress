@@ -4,6 +4,9 @@
 function liveQuery(kind, op, args, id) {
   return id === undefined ? { __sp: "query", kind, op, args: args ?? {} } : { __sp: "query", kind, op, id, args: args ?? {} };
 }
+function liveQueryFn(kind, op, fn) {
+  return Object.freeze(Object.assign(fn, { __sp: "queryFn", kind, op }));
+}
 function actionRef(name, kind, ability) {
   return Object.freeze({ __sp: "action", name, kind, ability });
 }
@@ -14,24 +17,29 @@ function queryRef(name, ability) {
 
 export const api = Object.freeze({
   stockMovements: Object.freeze({
-    list: (query) => liveQuery("stockMovements", "list", query),
-    get: (id, query) => liveQuery("stockMovements", "get", query, id),
+    list: liveQueryFn("stockMovements", "list", (query) => liveQuery("stockMovements", "list", query)),
+    get: liveQueryFn("stockMovements", "get", (id, query) => liveQuery("stockMovements", "get", query, id)),
+    count: liveQueryFn("stockMovements", "count", (query) => liveQuery("stockMovements", "count", query)),
   }),
   drives: Object.freeze({
-    list: (query) => liveQuery("drives", "list", query),
-    get: (id, query) => liveQuery("drives", "get", query, id),
+    list: liveQueryFn("drives", "list", (query) => liveQuery("drives", "list", query)),
+    get: liveQueryFn("drives", "get", (id, query) => liveQuery("drives", "get", query, id)),
+    count: liveQueryFn("drives", "count", (query) => liveQuery("drives", "count", query)),
   }),
   categories: Object.freeze({
-    list: (query) => liveQuery("categories", "list", query),
-    get: (id, query) => liveQuery("categories", "get", query, id),
+    list: liveQueryFn("categories", "list", (query) => liveQuery("categories", "list", query)),
+    get: liveQueryFn("categories", "get", (id, query) => liveQuery("categories", "get", query, id)),
+    count: liveQueryFn("categories", "count", (query) => liveQuery("categories", "count", query)),
   }),
   tags: Object.freeze({
-    list: (query) => liveQuery("tags", "list", query),
-    get: (id, query) => liveQuery("tags", "get", query, id),
+    list: liveQueryFn("tags", "list", (query) => liveQuery("tags", "list", query)),
+    get: liveQueryFn("tags", "get", (id, query) => liveQuery("tags", "get", query, id)),
+    count: liveQueryFn("tags", "count", (query) => liveQuery("tags", "count", query)),
   }),
   orders: Object.freeze({
-    list: (query) => liveQuery("orders", "list", query),
-    get: (id, query) => liveQuery("orders", "get", query, id),
+    list: liveQueryFn("orders", "list", (query) => liveQuery("orders", "list", query)),
+    get: liveQueryFn("orders", "get", (id, query) => liveQuery("orders", "get", query, id)),
+    count: liveQueryFn("orders", "count", (query) => liveQuery("orders", "count", query)),
   }),
   restock: actionRef("restock", "mutation", "drive-store/restock"),
   markShipped: actionRef("markShipped", "mutation", "drive-store/mark-shipped"),

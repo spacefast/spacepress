@@ -94,6 +94,10 @@ fn build_files(
         files.push((at("wpml-config.xml"), wpml.into_bytes()));
     }
     files.push((at("sp/app/functions.php"), built.functions_php.as_bytes().to_vec()));
+    files.push((
+        at("sp/app/functions.map.php"),
+        built.functions_map_php.as_bytes().to_vec(),
+    ));
     // Public file manifest: always written (even `{}`) so removing the last `public/` file
     // overwrites any stale manifest on disk and triggers root-symlink cleanup.
     files.push((

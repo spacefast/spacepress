@@ -51,10 +51,9 @@ test("the built artifact ships spacepress-admin and the harness activated it aft
 });
 
 test("/wp-admin/new/ asks anonymous visitors to sign in and serves the committed build to users", async () => {
-  // WP-CLI activated the plugin; the first web request writes the rule into .htaccess.
+  // Normal web requests must never mutate .htaccess or flush rewrite rules.
   assert.equal((await fetch(`${site}/`)).status, 200);
-  assert.equal(wp("option", "get", "sp_admin_rewrite"), JSON.parse(readFileSync(`${content}spacepress-manifest.json`, "utf8")).spacepress);
-  assert.match(wp("eval", "echo file_get_contents(ABSPATH . '.htaccess');"), /^RewriteRule \^wp-admin\/new\(\/\.\*\)\?\$ \/?wp-admin\/admin\.php\?page=spacepress-admin \[L\]$/m);
+  assert.doesNotMatch(wp("eval", "echo file_get_contents(ABSPATH . '.htaccess');"), /wp-admin\/new/);
   const anon = await fetch(`${site}/wp-admin/new/`, { redirect: "manual" });
   assert.equal(anon.status, 302);
   assert.ok(anon.headers.get("location")!.startsWith(`${site}/wp-login.php?`), anon.headers.get("location")!);
@@ -66,7 +65,7 @@ test("/wp-admin/new/ asks anonymous visitors to sign in and serves the committed
   for (const role of ["editor", "subscriber"] as const) {
     const cookie = await loginCookie(site, role, `${site}/wp-admin/new/`);
     for (const url of [`${site}/wp-admin/new/`, `${site}/wp-admin/new/collections/posts`, `${site}/wp-admin/admin.php?page=spacepress-admin&p=%2Fcollections%2Fposts`]) {
-      const page = await fetch(url, { headers: { cookie }, redirect: "manual" });
+      const page = await fetch(url, { headers: { cookie } });
       assert.equal(page.status, 200, `${role} is served ${url}`);
       assert.match(page.headers.get('cache-control') ?? '', /no-cache|no-store/);
       const html = await page.text();
@@ -114,29 +113,22 @@ test("signing in lands on SpacePress Admin unless the visitor asked for another 
   }
 });
 
-test("on a server that ignores .htaccess, /wp-admin/new/ redirects to the query form and keeps the query", async () => {
-  // Take the rule out of .htaccess as such a server would leave it; WordPress then serves the path.
-  const saved = wp("eval", "echo base64_encode(file_get_contents(ABSPATH . '.htaccess'));");
-  wp("eval", "file_put_contents(ABSPATH . '.htaccess', preg_replace('/^RewriteRule \\^wp-admin\\/new.*$\\n?/m', '', file_get_contents(ABSPATH . '.htaccess')));");
-  try {
-    assert.doesNotMatch(wp("eval", "echo file_get_contents(ABSPATH . '.htaccess');"), /wp-admin\/new/);
-    const response = await fetch(`${site}/wp-admin/new/collections/posts?search=Draft&page=2`, { redirect: "manual" });
-    assert.equal(response.status, 302);
-    const to = new URL(response.headers.get("location")!);
-    assert.equal(to.pathname, new URL(`${site}/wp-admin/admin.php`).pathname);
-    // The route's query rides inside `p` (the router parses `p` as a path with its query): beside
-    // it, the route's `page` would replace wp-admin's `page=spacepress-admin`.
-    assert.deepEqual([to.searchParams.getAll("page"), to.searchParams.get("p")], [["spacepress-admin"], "/collections/posts?search=Draft&page=2"]);
-    const cookie = await loginCookie(site, "editor", `${site}/wp-admin/`);
-    const served = await fetch(to, { headers: { cookie }, redirect: "manual" });
-    assert.equal(served.status, 200, "the query form is SpacePress Admin's page");
-    assert.ok((await served.text()).includes('id="spacepress-admin-app"'));
-  } finally {
-    wp("eval", `file_put_contents(ABSPATH . '.htaccess', base64_decode('${saved}'));`);
-  }
+test("/wp-admin/new/ redirects signed-in users to the query form and preserves route queries without .htaccess", async () => {
+  assert.doesNotMatch(wp("eval", "echo file_get_contents(ABSPATH . '.htaccess');"), /wp-admin\/new/);
+  const cookie = await loginCookie(site, "editor", `${site}/wp-admin/`);
+  const response = await fetch(`${site}/wp-admin/new/collections/posts?search=Draft&page=2`, { headers: { cookie }, redirect: "manual" });
+  assert.equal(response.status, 302);
+  const to = new URL(response.headers.get("location")!);
+  assert.equal(to.pathname, new URL(`${site}/wp-admin/admin.php`).pathname);
+  // The route's query rides inside `p` (the router parses `p` as a path with its query): beside
+  // it, the route's `page` would replace wp-admin's `page=spacepress-admin`.
+  assert.deepEqual([to.searchParams.getAll("page"), to.searchParams.get("p")], [["spacepress-admin"], "/collections/posts?search=Draft&page=2"]);
+  const served = await fetch(to, { headers: { cookie }, redirect: "manual" });
+  assert.equal(served.status, 200, "the query form is SpacePress Admin's page");
+  assert.ok((await served.text()).includes('id="spacepress-admin-app"'));
 });
 
-test("activating SpacePress Admin from the Plugins screen writes the rule without QSA", async () => {
+test("activating SpacePress Admin from the Plugins screen registers WordPress rewrite rules without mutating .htaccess", async () => {
   // A web request, like the Plugins screen: plugins_loaded has run, so only the activation hook runs.
   wp("plugin", "deactivate", "spacepress-admin");
   try {
@@ -147,9 +139,10 @@ test("activating SpacePress Admin from the Plugins screen writes the rule withou
     const response = await fetch(new URL(activate[1].replaceAll("&amp;", "&"), `${site}/wp-admin/`), { headers: { cookie }, redirect: "manual" });
     assert.equal(response.status, 302);
     assert.equal(wp("plugin", "get", "spacepress-admin", "--field=status"), "active");
-    assert.match(wp("eval", "echo file_get_contents(ABSPATH . '.htaccess');"), /^RewriteRule \^wp-admin\/new\(\/\.\*\)\?\$ \/?wp-admin\/admin\.php\?page=spacepress-admin \[L\]$/m);
+    assert.equal(wp("option", "get", "sp_admin_rewrite"), JSON.parse(readFileSync(`${content}spacepress-manifest.json`, "utf8")).spacepress);
+    assert.doesNotMatch(wp("eval", "echo file_get_contents(ABSPATH . '.htaccess');"), /wp-admin\/new/);
     // A paginated deep link keeps SpacePress Admin's page argument out of its own `page`.
-    const deep = await fetch(`${site}/wp-admin/new/collections/posts?page=2`, { headers: { cookie: await loginCookie(site, "editor", `${site}/wp-admin/new/`) }, redirect: "manual" });
+    const deep = await fetch(`${site}/wp-admin/new/collections/posts?page=2`, { headers: { cookie: await loginCookie(site, "editor", `${site}/wp-admin/new/`) } });
     assert.equal(deep.status, 200);
     assert.ok((await deep.text()).includes('id="spacepress-admin-app"'));
   } finally {

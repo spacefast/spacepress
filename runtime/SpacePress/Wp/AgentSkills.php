@@ -60,10 +60,10 @@ final class AgentSkills {
 	 * @return array{0: int, 1: array<string, string>, 2: string}
 	 */
 	public static function answer( string $kind, string $rest ): array {
-		$skills = self::skills( $kind );
 		if ( 'index.json' === $rest ) {
 			$entries = array();
-			foreach ( $skills as $slug => $skill ) {
+			foreach ( self::skills( $kind ) as $skill ) {
+				$slug      = $skill['name'];
 				$entries[] = array(
 					'name'        => $slug,
 					'type'        => null === $skill['zip'] ? 'skill-md' : 'archive',
@@ -82,76 +82,94 @@ final class AgentSkills {
 
 			return array( 200, array( 'Content-Type' => 'application/json; charset=UTF-8' ) + self::headers(), $body . "\n" );
 		}
-		if ( preg_match( '#^([a-z0-9]+(?:-[a-z0-9]+)*)(?:/SKILL\.md|\.zip)$#D', $rest, $m ) === 1 && isset( $skills[ $m[1] ] ) ) {
-			$skill = $skills[ $m[1] ];
-			if ( str_ends_with( $rest, '.md' ) ) {
-				return array( 200, array( 'Content-Type' => MarkdownTwins::CONTENT_TYPE ) + self::headers(), $skill['md'] );
-			}
-			if ( null !== $skill['zip'] ) {
-				return array(
-					200,
-					array(
-						'Content-Type'        => 'application/zip',
-						'Content-Disposition' => 'attachment; filename="' . $m[1] . '.zip"',
-					) + self::headers(),
-					$skill['zip'],
-				);
+		if ( preg_match( '#^([a-z0-9]+(?:-[a-z0-9]+)*)(?:/SKILL\.md|\.zip)$#D', $rest, $m ) === 1 && strlen( $m[1] ) <= 64 ) {
+			$archive = str_ends_with( $rest, '.zip' );
+			foreach ( self::skills( $kind, $m[1], $archive ) as $skill ) {
+				if ( ! $archive ) {
+					return array( 200, array( 'Content-Type' => MarkdownTwins::CONTENT_TYPE ) + self::headers(), $skill['md'] );
+				}
+				if ( null !== $skill['zip'] ) {
+					return array(
+						200,
+						array(
+							'Content-Type'        => 'application/zip',
+							'Content-Disposition' => 'attachment; filename="' . $m[1] . '.zip"',
+						) + self::headers(),
+						$skill['zip'],
+					);
+				}
 			}
 		}
 
 		return array( 404, array( 'Content-Type' => 'text/plain; charset=UTF-8' ) + self::headers(), "Not found\n" );
 	}
 
-	/**
-	 * The kind's published items a signed-out visitor may read, by slug: each one's SKILL.md and,
-	 * with companion files, its zip.
-	 *
-	 * @return array<string, array{description: string, md: string, zip: ?string}>
-	 */
-	public static function skills( string $kind ): array {
+	/** Render the requested resource, or yield one index entry's bytes at a time. */
+	private static function skills( string $kind, ?string $requested = null, bool $archive = true ): \Generator {
 		$spec  = db()->schema()->collection( $kind );
 		$slug  = (string) ( $spec['slug'] ?? 'slug' );
-		$files = ( $spec['columns']['files']['type'] ?? null ) === 'json' ? 'files' : null;
-		$rows  = db()->findMany(
-			$kind,
-			array(
-				'where'   => array( 'status' => 'published' ),
-				'orderBy' => array( $slug => 'asc' ),
-				'limit'   => self::LIMIT,
-			),
-			new Viewer( null )
-		);
-		$out   = array();
-		foreach ( $rows as $row ) {
-			$name = (string) ( $row[ $slug ] ?? '' );
-			$post = get_post( (int) $row[ $spec['primaryKey'] ] );
-			// Agent Skills names: 1-64 lowercase letters, digits and single hyphens.
-			if ( strlen( $name ) > 64 || preg_match( '/^[a-z0-9]+(?:-[a-z0-9]+)*$/D', $name ) !== 1 || isset( $out[ $name ] ) ) {
-				continue;
-			}
-			// Read through the kind's own rule as a signed-out visitor (the findMany above), published,
-			// with no password and no unpublished ancestor.
-			if ( ! $post instanceof \WP_Post || 'publish' !== $post->post_status || '' !== $post->post_password || ! KindUrls::published( $post ) ) {
-				continue;
-			}
-			$description  = self::description( $spec, $row, $post );
-			$md           = self::skill_md( $name, $description, $post );
-			$companions   = null === $files ? array() : self::companions( $row[ $files ] ?? null );
-			$out[ $name ] = array(
-				'description' => $description,
-				'md'          => $md,
-				'zip'         => array() === $companions ? null : self::zip( $name, $md, $companions ),
-			);
+		$where = array( 'status' => 'published' );
+		if ( null !== $requested ) {
+			$where[ $slug ] = $requested;
 		}
-
-		return $out;
+		$columns = ! $archive && isset( $spec['columns']['files'] ) ? array( 'files' => false ) : null;
+		$seen    = array();
+		$viewer  = new Viewer( null );
+		// Rows may themselves contain megabytes of companion data. Read the index in bounded batches.
+		for ( $offset = 0; $offset < self::LIMIT; $offset += 10 ) {
+			$rows = db()->findMany(
+				$kind,
+				array(
+					'where'   => $where,
+					'columns' => $columns,
+					'orderBy' => array(
+						$slug               => 'asc',
+						$spec['primaryKey'] => 'asc',
+					),
+					'limit'   => 10,
+					'offset'  => $offset,
+				),
+				$viewer
+			);
+			foreach ( $rows as $row ) {
+				$name = (string) ( $row[ $slug ] ?? '' );
+				if ( ( null !== $requested && $name !== $requested ) || strlen( $name ) > 64 || preg_match( '/^[a-z0-9]+(?:-[a-z0-9]+)*$/D', $name ) !== 1 || isset( $seen[ $name ] ) ) {
+					continue;
+				}
+				// MarkdownTwins renders the native post body. Only render it if the signed-out row includes that field.
+				if ( isset( $spec['content'] ) && ! array_key_exists( $spec['content'], $row ) ) {
+					continue;
+				}
+				$post = get_post( (int) $row[ $spec['primaryKey'] ] );
+				if ( ! $post instanceof \WP_Post || 'publish' !== $post->post_status || '' !== $post->post_password || ! KindUrls::published( $post ) ) {
+					continue;
+				}
+				$seen[ $name ] = true;
+				$description   = self::description( $spec, $row, $post );
+				$md            = self::skill_md( $name, $description, $post );
+				$companions    = $archive && ( $spec['columns']['files']['type'] ?? null ) === 'json' ? self::companions( $row['files'] ?? null ) : array();
+				yield array(
+					'name'        => $name,
+					'description' => $description,
+					'md'          => $md,
+					'zip'         => array() === $companions ? null : self::zip( $name, $md, $companions ),
+				);
+				if ( null !== $requested ) {
+					return;
+				}
+			}
+			if ( count( $rows ) < 10 ) {
+				return;
+			}
+		}
 	}
 
 	/** A `description` field, else the excerpt, else the title: one plain line of at most 1024 characters. */
 	private static function description( array $spec, array $row, \WP_Post $post ): string {
-		$given = ( $spec['columns']['description']['type'] ?? null ) === 'text' ? (string) ( $row['description'] ?? '' ) : '';
-		$text  = '' !== trim( $given ) ? $given : ( '' !== trim( $post->post_excerpt ) ? $post->post_excerpt : $post->post_title );
-		$text  = trim( (string) preg_replace( '/\s+/u', ' ', html_entity_decode( wp_strip_all_tags( $text ), ENT_QUOTES | ENT_HTML5, 'UTF-8' ) ) );
+		$given   = ( $spec['columns']['description']['type'] ?? null ) === 'text' ? (string) ( $row['description'] ?? '' ) : '';
+		$excerpt = isset( $spec['excerpt'] ) ? (string) ( $row[ $spec['excerpt'] ] ?? '' ) : $post->post_excerpt;
+		$text    = '' !== trim( $given ) ? $given : ( '' !== trim( $excerpt ) ? $excerpt : $post->post_title );
+		$text    = trim( (string) preg_replace( '/\s+/u', ' ', html_entity_decode( wp_strip_all_tags( $text ), ENT_QUOTES | ENT_HTML5, 'UTF-8' ) ) );
 
 		return mb_substr( '' === $text ? $post->post_name : $text, 0, 1024 );
 	}

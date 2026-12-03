@@ -111,6 +111,43 @@ function execute(file, args, { capture = false, log = false, timeout = 180000, e
   });
 }
 
+// Studio prints telemetry to stdout in automated runs. Its JSON formatter writes one
+// top-level object or array, compact or pretty-printed, starting at the left margin.
+export function studioJson(stdout) {
+  const lines = stdout.trim().split(/\r?\n/);
+  for (const [start, line] of lines.entries()) {
+    if (!/^[{\[]/.test(line)) continue;
+    const close = line[0] === '{' ? '}' : ']';
+    if (line.trimEnd().endsWith(close)) {
+      try { return JSON.parse(line); } catch { continue; }
+    }
+    if (line.trimEnd().length !== 1) continue;
+    const end = lines.findIndex((value, i) => i > start && value.trimEnd() === close);
+    if (end !== -1) return JSON.parse(lines.slice(start, end + 1).join('\n'));
+  }
+  throw new SyntaxError('Studio did not return a JSON object or array.');
+}
+
+// WP-CLI --porcelain prints WordPress's generated 24-character application password.
+export function studioPassword(stdout) {
+  const values = stdout.trim().split(/\r?\n/).filter((line) => /^(?:[a-zA-Z0-9]{24}|[a-zA-Z0-9]{4}(?: [a-zA-Z0-9]{4}){5})$/.test(line));
+  if (values.length !== 1) throw new Error('WP-CLI did not return one application password.');
+  return values[0];
+}
+
+export async function setupSite(run, spec, options) {
+  const dir = await mkdtemp(join(spec.site, '.spacepress-setup-'));
+  try {
+    const script = join(dir, 'setup.php');
+    const config = join(dir, 'setup.json');
+    await cp(join(here, 'setup.php'), script);
+    await atomicJson(config, spec);
+    await run(['wp', 'eval-file', script, config, '--use-include'], options);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
 function studioEnvironment(env = process.env) {
   // Studio binds localhost using normal DNS lookup, while Node's connections can ignore ::1
   // on a host with only IPv6 loopback. Prefer IPv4 for Studio and its workers.
@@ -292,7 +329,6 @@ export async function publishPlugins(content, managed, changed = () => true) {
     site: managed.owner.site,
     wordpress: WORDPRESS_VERSION, sqlite: '3.1.2', localized: manifest.locales !== null,
   };
-  await atomicJson(join(managed.state, 'setup.json'), spec);
   if (managed.owner.app !== manifest.app) {
     managed.owner.app = manifest.app;
     await atomicJson(managed.marker, managed.owner);
@@ -730,9 +766,7 @@ async function exportSite(content, seed) {
     const activate = [...manifest.dependencies.map((d) => d.slug), 'spacepress-runtime'];
     for (const slug of ['spacepress-identity', `spacepress-app-${manifest.app}`]) if (plugins.includes(slug)) activate.push(slug);
     for (const slug of activate) await run(['wp', 'plugin', 'activate', slug], { capture: true });
-    const spec = join(work, 'setup.json');
-    await atomicJson(spec, { site, wordpress: WORDPRESS_VERSION, sqlite: '3.1.2', localized: manifest.locales !== null });
-    await run(['wp', 'eval-file', join(here, 'setup.php'), spec, '--use-include'], { capture: true });
+    await setupSite(run, { site, wordpress: WORDPRESS_VERSION, sqlite: '3.1.2', localized: manifest.locales !== null }, { capture: true });
     // WordPress's sample post, page and comment are not the project's content: gone before SpacePress
     // stores anything of its own.
     await run(['wp', 'post', 'delete', '1', '2', '3', '--force'], { capture: true }).catch(() => {});
@@ -742,8 +776,8 @@ async function exportSite(content, seed) {
       await cp(seed, records, { recursive: true });
       await run(['wp', 'spacepress', 'seed', `--records=${records}`], { capture: true });
     }
-    const password = (await run(['wp', 'user', 'application-password', 'create', 'admin', 'spacepress export', '--porcelain'], { capture: true })).trim();
-    const status = JSON.parse(await run(['status', '--format', 'json'], { capture: true }));
+    const password = studioPassword(await run(['wp', 'user', 'application-password', 'create', 'admin', 'spacepress export', '--porcelain'], { capture: true }));
+    const status = studioJson(await run(['status', '--format', 'json'], { capture: true }));
     process.stdout.write(JSON.stringify({ url: status.siteUrl.replace(/\/$/, ''), credential: `admin:${password}` }) + '\n');
     printed = true;
     await released;
@@ -788,11 +822,15 @@ async function main() {
   const binary = () => studio ??= studioBinary();
   const runStudio = async (args, options) => executeStudio(await binary(), managed.owner.site, args, { env: studioEnv, ...options });
   const runRegistered = async (args) => {
-    try { await runStudio(args, { log: true }); return true; }
+    try {
+      if (args[0] === 'status') console.log(JSON.stringify(studioJson(await runStudio(args, { capture: true }))));
+      else await runStudio(args, { log: true });
+      return true;
+    }
     catch (error) {
       // The ownership receipt can outlive a site removed through Studio. Its JSON list
       // distinguishes this from other command failures regardless of Studio's locale.
-      const sites = await runStudio(['list', '--format', 'json'], { capture: true }).then(JSON.parse).catch(() => null);
+      const sites = await runStudio(['list', '--format', 'json'], { capture: true }).then(studioJson).catch(() => null);
       if (!Array.isArray(sites) || sites.some((site) => typeof site?.path !== 'string')) throw error;
       const comparablePath = async (path) => {
         const absolute = await realpath(path).catch(() => resolve(path));
@@ -946,7 +984,7 @@ async function main() {
     // The plugin set: activation, and the development identity app (SpacePress Identity may be new).
     const plugins = !previous || retired.length > 0 || Object.keys(prints).some((slug) => !(slug in previous.prints));
     if (plugins) {
-      const active = JSON.parse(await runStudio(['wp', 'plugin', 'list', '--status=active', '--format=json'], { capture: true })).map((plugin) => plugin.name);
+      const active = studioJson(await runStudio(['wp', 'plugin', 'list', '--status=active', '--format=json'], { capture: true })).map((plugin) => plugin.name);
       // Each activation gets a fresh WordPress bootstrap, including plugins_loaded dependencies.
       for (const slug of activate) {
         if (!active.includes(slug)) await runStudio(['wp', 'plugin', 'activate', slug]);
@@ -954,7 +992,7 @@ async function main() {
     }
     // The platform check: at startup, and when what it checks (a localized app) changed.
     if (!previous || JSON.stringify(spec) !== previous.spec) {
-      await runStudio(['wp', 'eval-file', join(here, 'setup.php'), join(managed.state, 'setup.json'), '--use-include']);
+      await setupSite(runStudio, spec);
     }
     // Storage: at startup, when the migration history changed, and when the compiled schema did
     // (the command also records the schema the storage matches). Page and function edits change neither.
@@ -1008,7 +1046,7 @@ async function main() {
       await runStudio(['start', '--skip-browser', '--skip-log-details']);
     }
     siteStarted = true;
-    const status = JSON.parse(await runStudio(['status', '--format', 'json'], { capture: true }));
+    const status = studioJson(await runStudio(['status', '--format', 'json'], { capture: true }));
     // Where Studio listens, and where the site is opened: the same unless --url or --host says otherwise.
     const local = status.siteUrl.replace(/\/$/, '');
     const port = Number(new URL(local).port) || 80;

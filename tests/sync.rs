@@ -3760,6 +3760,232 @@ fn root_files_and_skill_folders_sync_both_ways_and_publish_public_skills() {
 }
 
 #[test]
+fn placed_seeds_validate_fields_identity_and_ownership() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path();
+    let config = project.join("spacepress.config.ts");
+    let seeded = KNOWLEDGE.replace("agentSkills: skills", "seed: true, agentSkills: skills");
+    std::fs::write(&config, &seeded).unwrap();
+    std::fs::write(project.join("AGENTS.md"), "A body-only table record.\n").unwrap();
+    let entries = ["skills/index/SKILL.md", "skills/other/SKILL.md"].map(|p| project.join(p));
+    for path in &entries {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "---\ntitle: A skill\n---\nBody\n").unwrap();
+    }
+    let check = || first().arg("check").arg(project).output().unwrap();
+    let result = check();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    let refused = |expected: &[&str]| {
+        let out = check();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "expected {expected:?}");
+        for text in expected {
+            assert!(err.contains(text), "{err}");
+        }
+    };
+    std::fs::write(&entries[0], "Body without a title\n").unwrap();
+    refused(&["skills/index/SKILL.md", "title is required"]);
+    for path in &entries {
+        std::fs::write(path, "---\nuid: zr_00000000000000000001\ntitle: Skill\n---\n").unwrap();
+    }
+    refused(&["have the same uid", "skills/index/SKILL.md", "skills/other/SKILL.md"]);
+    std::fs::write(&config, seeded.replace("DESIGN.md", "skills/index/SKILL.md")).unwrap();
+    refused(&["two collections sync into the same directory"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn placed_sync_entries_must_be_regular_project_files() {
+    let (project, site) = setup_config(KNOWLEDGE, &[]);
+    let sample = project.join("sample.txt");
+    std::fs::write(&sample, "---\ntitle: Sample\n---\nFixture\n").unwrap();
+    std::fs::create_dir_all(project.join("skills/sample")).unwrap();
+    for rel in ["AGENTS.md", "skills/sample/SKILL.md"] {
+        std::os::unix::fs::symlink(&sample, project.join(rel)).unwrap();
+    }
+    let result = sync(&project, &site, &[]);
+    let message = String::from_utf8_lossy(&result.stdout);
+    assert!(!result.status.success(), "{message}");
+    for rel in ["AGENTS.md", "skills/sample/SKILL.md"] {
+        assert!(message.contains(rel) && message.contains("symbolic link"), "{message}");
+    }
+    assert!(site.rows("skills").is_empty() && site.rows("agents").is_empty());
+    let _ = std::fs::remove_dir_all(project);
+}
+
+#[test]
+fn one_named_file_cannot_represent_two_records() {
+    let (project, site) = setup_config(KNOWLEDGE, &[]);
+    for body in ["One", "Two"] {
+        let (status, response) = site.call(
+            "POST",
+            "/agents",
+            Some(serde_json::json!({"body":format!("<!-- wp:paragraph --><p>{body}</p><!-- /wp:paragraph -->")})),
+        );
+        assert_eq!(status, 201, "{response}");
+    }
+    let out = sync(&project, &site, &[]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        !out.status.success() && stdout.contains("AGENTS.md: single-file kind agents has more than one record"),
+        "{stdout}"
+    );
+    assert!(!project.join("AGENTS.md").exists());
+    let _ = std::fs::remove_dir_all(project);
+}
+
+#[test]
+fn a_bundle_pull_checks_the_entry_and_finishes_an_interrupted_deletion() {
+    let (project, site) = setup_config(KNOWLEDGE, &[]);
+    let file = serde_json::json!({"sha256": sha256_hex(b"sample"), "size":6, "text":"sample"});
+    let (status, response) = site.call(
+        "POST",
+        "/skills",
+        Some(serde_json::json!({
+            "title":"Index", "slug":"index", "files":{"SKILL.md":file}
+        })),
+    );
+    assert_eq!(status, 201, "{response}");
+    let path = format!("/skills/{}", response["data"]["id"]);
+    let folder = project.join("skills/index");
+    let out = sync(&project, &site, &[]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        !out.status.success() && stdout.contains("a companion cannot occupy the bundle entry"),
+        "{stdout}"
+    );
+    assert!(!folder.exists());
+    let (status, response) = site.call(
+        "PATCH",
+        &path,
+        Some(serde_json::json!({"files":{"a.txt":file,"b.txt":file}})),
+    );
+    assert_eq!(status, 200, "{response}");
+    let out = sync(&project, &site, &[]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+    assert!(folder.join("SKILL.md").is_file());
+    assert_eq!(read(&folder, "a.txt"), "sample");
+    assert_eq!(data(&sync(&project, &site, &[]))["applied"], 0);
+    let (status, response) = site.call("DELETE", &path, None);
+    assert!((200..300).contains(&status), "{response}");
+    // Resume after the entry has been removed. Someone has since edited one companion.
+    std::fs::remove_file(folder.join("SKILL.md")).unwrap();
+    std::fs::write(folder.join("b.txt"), "edited").unwrap();
+    let out = sync(&project, &site, &[]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+    assert!(!folder.join("a.txt").exists());
+    assert_eq!(read(&folder, "b.txt"), "edited");
+    let _ = std::fs::remove_dir_all(project);
+}
+
+#[test]
+fn public_skill_requests_render_only_the_requested_visible_content() {
+    let (project, site) = setup_config(KNOWLEDGE, &[]);
+    for (title, slug) in [("Numeric", "123"), ("Another", "another")] {
+        let (status, response) = site.call(
+            "POST",
+            "/skills",
+            Some(serde_json::json!({"title":title,"slug":slug,"body":"Sample"})),
+        );
+        assert_eq!(status, 201, "{response}");
+    }
+    std::fs::write(
+        site.dir.join("content/mu-plugins/record-renders.php"),
+        r#"<?php
+add_filter('the_content', static function ($html) {
+    file_put_contents(WP_CONTENT_DIR . '/rendered-skills', get_post()->post_name . "\n", FILE_APPEND);
+    return $html;
+});"#,
+    )
+    .unwrap();
+    let rendered = site.dir.join("content/rendered-skills");
+    assert_eq!(public_get(site.port, "/.well-known/skills/missing/SKILL.md").0, 404);
+    assert!(!rendered.exists());
+    assert_eq!(public_get(site.port, "/.well-known/skills/123/SKILL.md").0, 200);
+    assert_eq!(std::fs::read_to_string(rendered).unwrap(), "123\n");
+    let (status, _, bytes) = public_get(site.port, "/.well-known/skills/index.json");
+    assert_eq!(status, 200);
+    let index: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(index["skills"][0]["name"], "123");
+    let _ = std::fs::remove_dir_all(project);
+}
+
+#[test]
+fn skills_with_an_unreadable_body_are_absent_from_public_resources() {
+    let config = KNOWLEDGE.replace(
+        "body: f.richText().optional()",
+        r#"body: f.richText().access({read:"admin"}).optional()"#,
+    );
+    let (project, site) = setup_config(&config, &[]);
+    let (status, response) = http_call(
+        site.port,
+        &site.admin,
+        "POST",
+        "/skills",
+        Some(serde_json::json!({
+            "title":"Sample", "body":"Private draft", "files":{"a.txt":{"text":"a","size":1,"sha256":sha256_hex(b"a")}}
+        })),
+    );
+    assert_eq!(status, 201, "{response}");
+    let (status, _, bytes) = public_get(site.port, "/.well-known/skills/index.json");
+    assert_eq!(status, 200);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["skills"],
+        serde_json::json!([])
+    );
+    for path in ["sample/SKILL.md", "sample.zip"] {
+        assert_eq!(public_get(site.port, &format!("/.well-known/skills/{path}")).0, 404);
+    }
+    let _ = std::fs::remove_dir_all(project);
+}
+
+#[test]
+fn discovery_uses_the_anonymous_projection_of_a_native_excerpt() {
+    let (project, site) = setup_config(
+        r#"import { defineConfig, extend } from "spacepress";
+export const posts = extend("posts", { access: { read: "anyone" } });
+export default defineConfig({ agentSkills: posts });"#,
+        &[],
+    );
+    let (status, response) = site.call(
+        "POST",
+        "/posts",
+        Some(serde_json::json!({
+            "title":"Sample skill", "status":"published", "excerpt":"Members only summary"
+        })),
+    );
+    assert_eq!(status, 201, "{response}");
+    let description = || {
+        let (status, _, bytes) = public_get(site.port, "/.well-known/skills/index.json");
+        assert_eq!(status, 200);
+        let index: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        index["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["name"] == "sample-skill")
+            .unwrap()["description"]
+            .clone()
+    };
+    assert_eq!(description(), "Members only summary");
+    std::fs::write(
+        site.dir.join("content/mu-plugins/hide-excerpt.php"),
+        r#"<?php
+add_action('init', static function () {
+    \SpacePress\Extensions::onRead(static function ($rows, $kind, $viewer) {
+        if ($kind === 'posts' && $viewer && $viewer->user === null) {
+            foreach ($rows as &$row) unset($row['excerpt']);
+        }
+        return $rows;
+    });
+});"#,
+    )
+    .unwrap();
+    assert_eq!(description(), "Sample skill");
+    let _ = std::fs::remove_dir_all(project);
+}
+
+#[test]
 fn a_markdown_export_lists_only_public_pages_with_digests() {
     let (project, site) = setup_config(KNOWLEDGE, &[]);
     let (s, body) = site.call(

@@ -133,6 +133,26 @@ fn bytes_digest(bytes: &[u8]) -> String {
     crate::hex(Sha256::digest(bytes))
 }
 
+/// Existing components below the project must be real paths, including a dangling final link.
+fn check_sync_path(project: &Path, path: &Path) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+    let mut at = project.to_path_buf();
+    for component in path.strip_prefix(project).map_err(Error::other)?.components() {
+        match component {
+            std::path::Component::Normal(name) => at.push(name),
+            std::path::Component::CurDir => continue,
+            _ => return Err(Error::other("sync paths must stay inside the project")),
+        }
+        match std::fs::symlink_metadata(&at) {
+            Ok(meta) if meta.is_symlink() => return Err(Error::other(format!("{} is a symbolic link", at.display()))),
+            Ok(_) => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
 /// The file still holds what this run read (or, with None, there is still no file).
 fn unchanged(path: &Path, read: Option<&str>) -> bool {
     match (std::fs::read(path), read) {
@@ -442,7 +462,7 @@ fn read_single(c: &Collection, name: &str, report: &mut Report) -> (IndexMap<Str
     let mut out = IndexMap::new();
     let path = c.dir.join(name);
     let rel = report.rel(&path);
-    let raw = match std::fs::read(&path) {
+    let raw = match check_sync_path(report.project(), &path).and_then(|()| std::fs::read(&path)) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (out, true),
         Err(e) => {
@@ -521,7 +541,7 @@ fn companions(dir: &Path, entry: &str) -> Result<Vec<(String, PathBuf)>, String>
 fn read_bundles(c: &Collection, entry: &str, report: &mut Report) -> (IndexMap<String, File>, bool) {
     let mut out = IndexMap::new();
     let mut clean = true;
-    let folders = match std::fs::read_dir(&c.dir) {
+    let folders = match check_sync_path(report.project(), &c.dir).and_then(|()| std::fs::read_dir(&c.dir)) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (out, true),
         Err(e) => {
@@ -549,7 +569,7 @@ fn read_bundles(c: &Collection, entry: &str, report: &mut Report) -> (IndexMap<S
         }
         let path = dir.join(entry);
         let rel = report.rel(&path);
-        let raw = match std::fs::read(&path) {
+        let raw = match check_sync_path(report.project(), &path).and_then(|()| std::fs::read(&path)) {
             Ok(b) => b,
             // A folder without the entry file holds no record.
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
@@ -559,10 +579,7 @@ fn read_bundles(c: &Collection, entry: &str, report: &mut Report) -> (IndexMap<S
                 continue;
             }
         };
-        if tree_place(&format!("{slug}.md"), "md")
-            .map(|(s, _)| s != slug)
-            .unwrap_or(true)
-        {
+        if !layout::valid_slug(&slug) {
             report.fail(format!(
                 "{}: `{slug}` isn't a slug: name folders with lowercase letters, digits and single hyphens",
                 report.rel(&dir)
@@ -667,7 +684,7 @@ fn file_name(c: &Collection, record: &Value, current: Option<&Path>) -> String {
                 .slug
                 .as_ref()
                 .and_then(|s| record["fields"][s].as_str())
-                .filter(|s| tree_place(&format!("{s}.md"), "md").is_ok_and(|(p, _)| p == *s))
+                .filter(|s| layout::valid_slug(s))
                 .unwrap_or(record["uid"].as_str().unwrap_or("record"));
             return format!("{slug}/{entry}");
         }
@@ -915,6 +932,21 @@ fn collection(
 ) -> Result<(), String> {
     let (files, clean) = read_files(c, report, options.check || options.adopt);
     let mut remote = pull(client, c).map_err(|p| report.problem(&c.name, &p))?;
+    if let Shape::File(name) = &c.shape {
+        let live = remote
+            .iter()
+            .filter(|(_, r)| matches!(r, Remote::Live(_)))
+            .map(|(uid, _)| uid);
+        let local = files.keys().filter(|uid| !remote.contains_key(*uid));
+        if live.chain(local).nth(1).is_some() {
+            report.fail(format!(
+                "{}: single-file kind {} has more than one record",
+                report.rel(&c.dir.join(name)),
+                c.name
+            ));
+            return Ok(());
+        }
+    }
     let base_entries = bases.collection(site, &c.name);
     // A folder tree: the site's records place each other's files. A file's own place counts for a
     // record only the files hold, and for one the file changed since the last sync: that change is
@@ -1149,6 +1181,12 @@ fn perform(
             }
         }
         Action::Forget => {
+            if let (Shape::Bundle(entry), Some(base)) = (&c.shape, base)
+                && let Err(e) = finish_bundle_deletion(c, entry, &base.record, options.check, report)
+            {
+                report.fail(e);
+                return Ok(());
+            }
             if !options.check {
                 bases.remove(site, name, uid);
             }
@@ -1444,6 +1482,12 @@ fn write_record(c: &Collection, current: Option<&File>, record: &Value, report: 
     let empty = Map::new();
     let uid = record["uid"].as_str().unwrap_or_default();
     let target = c.dir.join(file_name(c, record, current.map(|f| f.path.as_path())));
+    if matches!(c.shape, Shape::File(_) | Shape::Bundle(_))
+        && let Err(e) = check_sync_path(report.project(), &target)
+    {
+        report.fail(format!("{}: {e}", report.rel(&target)));
+        return false;
+    }
     // Someone may have edited or removed the file since it was read: never write over that. The edit
     // stays, the base doesn't move, and the next run plans it.
     let changed = match current {
@@ -1521,6 +1565,18 @@ fn write_bundle(c: &Collection, current: Option<&File>, target: &Path, record: &
     // A companion file that appeared since the folder was read is someone's edit: never write over it.
     for (rel, _) in &files {
         let path = folder.join(rel);
+        let first = rel.split('/').next().unwrap_or_default();
+        if first
+            .trim_end_matches(['.', ' '])
+            .eq_ignore_ascii_case(target.file_name().unwrap_or_default().to_string_lossy().as_ref())
+        {
+            report.fail(format!("{rel}: a companion cannot occupy the bundle entry"));
+            return false;
+        }
+        if let Err(e) = check_sync_path(report.project(), &path) {
+            report.fail(format!("{}: {e}", report.rel(&path)));
+            return false;
+        }
         if !moved && !read.iter().any(|(p, _)| *p == path) && !unchanged(&path, None) {
             report.fail(format!(
                 "{}: changed while spacepress sync ran; left as it is, run spacepress sync again",
@@ -1574,6 +1630,40 @@ fn write_bundle(c: &Collection, current: Option<&File>, target: &Path, record: &
         remove_empty_parents(path, &c.dir);
     }
     true
+}
+
+/// The entry can already be gone after an interrupted deletion. Remove only companions still
+/// matching the agreed record, and never touch a folder that now belongs to another entry.
+fn finish_bundle_deletion(
+    c: &Collection,
+    entry: &str,
+    record: &Value,
+    check: bool,
+    report: &mut Report,
+) -> Result<(), String> {
+    let path = c.dir.join(file_name(c, record, None));
+    check_sync_path(report.project(), &path).map_err(|e| e.to_string())?;
+    let folder = path.parent().expect("a bundle entry has a folder");
+    if path.try_exists().map_err(|e| e.to_string())? || !folder.try_exists().map_err(|e| e.to_string())? {
+        return Ok(());
+    }
+    let manifest = &record["fields"][layout::BUNDLE_FILES];
+    for (rel, file) in companions(folder, entry)? {
+        let Some(digest) = manifest[&rel]["sha256"].as_str() else {
+            continue;
+        };
+        if !unchanged(&file, Some(digest)) {
+            continue;
+        }
+        if check {
+            report.pending(format!("{}: remove remaining bundle companion", report.rel(&file)));
+        } else {
+            std::fs::remove_file(&file).map_err(|e| format!("{}: {e}", report.rel(&file)))?;
+            report.written(&file);
+            remove_empty_parents(&file, &c.dir);
+        }
+    }
+    Ok(())
 }
 
 /// Remove the folders a removed file leaves empty, up to (never including) the kind's folder.

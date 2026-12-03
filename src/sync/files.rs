@@ -99,6 +99,9 @@ pub fn hidden(rel: &str) -> bool {
 /// (`0`) can't be told from one.
 pub fn companion_refused(rel: &str) -> Option<String> {
     let name = rel.rsplit('/').next().unwrap_or(rel);
+    if rel.contains(['\\', ':', '\0']) || rel.starts_with('/') || rel.split('/').any(|p| p == "..") {
+        return Some(format!("{rel}: a companion path stays inside its folder"));
+    }
     if hidden(rel) {
         return Some(format!("{rel}: hidden files stay out of a bundle"));
     }
@@ -165,9 +168,6 @@ pub fn unpack(manifest: &Value) -> Result<Vec<(String, Vec<u8>)>, String> {
     };
     let mut out = Vec::new();
     for (rel, entry) in map {
-        if rel.starts_with('/') || rel.contains('\\') || rel.split('/').any(|p| p == "..") {
-            return Err(format!("{rel}: a companion path stays inside its folder"));
-        }
         if let Some(why) = companion_refused(rel) {
             return Err(why);
         }
@@ -186,6 +186,16 @@ pub fn unpack(manifest: &Value) -> Result<Vec<(String, Vec<u8>)>, String> {
         out.push((rel.clone(), bytes));
     }
     Ok(out)
+}
+
+pub fn valid_slug(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 200
+        && !s.starts_with('-')
+        && !s.ends_with('-')
+        && !s.contains("--")
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 /// Where a file of a folder-tree sync (`content/docs/**/*.md`) sits in its kind's tree, from its
@@ -214,17 +224,8 @@ pub fn tree_place(rel: &str, format: &str) -> Result<(String, Option<String>), S
         let above = (!folders.is_empty()).then(|| format!("{}/index.{format}", folders.join("/")));
         return Ok((String::new(), above));
     }
-    let valid = |s: &str| {
-        !s.is_empty()
-            && s.len() <= 200
-            && !s.starts_with('-')
-            && !s.ends_with('-')
-            && !s.contains("--")
-            && s.bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-    };
     for name in folders.iter().chain(std::iter::once(&slug)) {
-        if !valid(name) {
+        if !valid_slug(name) {
             return Err(format!(
                 "`{name}` isn't a slug: name files and folders with lowercase letters, digits and single hyphens"
             ));
@@ -274,9 +275,16 @@ mod bundle_tests {
         let mut tampered = manifest.clone();
         tampered["scripts/run.sh"]["text"] = "rm -rf /\n".into();
         assert!(unpack(&tampered).unwrap_err().contains("don't match"));
-        let mut escaping = Map::new();
-        escaping.insert("../outside".into(), manifest["scripts/run.sh"].clone());
-        assert!(unpack(&Value::Object(escaping)).is_err());
+        for path in [
+            "../outside",
+            "C:/file.txt",
+            "C:file.txt",
+            "/file.txt",
+            r"\\server\share",
+        ] {
+            let entry = serde_json::json!({path: manifest["scripts/run.sh"]});
+            assert!(unpack(&entry).is_err(), "{path}");
+        }
         assert!(super::manifest(&[("big".into(), vec![0; BUNDLE_FILE_MAX + 1])]).is_err());
     }
 

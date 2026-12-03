@@ -4642,7 +4642,7 @@ fn system_column(name: &str, ty: ColType) -> Column {
 
 fn phase2_collections(ev: &Evaluator<'_>, out: &mut Extracted) -> Result<()> {
     let mut auth_owner = None;
-    let mut dirs: Vec<(std::path::PathBuf, Option<String>)> = Vec::new();
+    let mut dirs: Vec<(std::path::PathBuf, crate::sync::files::Shape)> = Vec::new();
     for b in &out.collections {
         let c = out.schema.collections.get_mut(b.table()).unwrap();
         for name in ["locale", "translations", "translationOf", "translationGroup"] {
@@ -4691,14 +4691,20 @@ fn phase2_collections(ev: &Evaluator<'_>, out: &mut Extracted) -> Result<()> {
             }
             // Root files (`AGENTS.md`, `DESIGN.md`) may share a folder with each other, never with a
             // kind that reads every file of that format there.
-            let file = sync["file"].as_str().map(String::from);
-            if dirs.iter().any(|(d, f): &(std::path::PathBuf, Option<String>)| {
-                *d == resolved && (f.is_none() || file.is_none() || *f == file)
+            use crate::sync::files::Shape;
+            let shape = crate::sync::files::shape(sync);
+            if dirs.iter().any(|(dir, other)| {
+                if dir == &resolved {
+                    return !matches!((other, &shape), (Shape::File(a), Shape::File(b)) if a != b);
+                }
+                // A bundle owns its entry and the companions below each record folder.
+                (matches!(other, Shape::Bundle(_)) && resolved.starts_with(dir))
+                    || (matches!(shape, Shape::Bundle(_)) && dir.starts_with(&resolved))
             }) {
                 return Err(Diag::new(b.span, "two collections sync into the same directory")
-                    .help("use one directory per collection"));
+                    .help("choose sync paths that do not overlap"));
             }
-            dirs.push((resolved, file));
+            dirs.push((resolved, shape));
             if sync.get("bundle").is_some() {
                 if c.slug.is_none() {
                     return Err(Diag::new(b.span, "a folder-per-record sync needs a slug field")

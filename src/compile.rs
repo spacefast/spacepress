@@ -6084,7 +6084,6 @@ impl<'a, 'p> Compiler<'a, 'p> {
         body = arguments + &self.javascript_prologue(f, 2)? + &body + &self.generator_prologue(f, 2);
         match &f.body {
             FnBody::Expr(e) => {
-                body.push_str(&self.source_marker(e.span, 2));
                 let v = self.expr(e)?;
                 let v = self.finish_value(v, e.span)?;
                 self.note_return(&v.ty, e.span)?;
@@ -6302,7 +6301,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         };
         // Single-expression arrows become PHP arrow functions (auto-capture by value).
         let php = match (&f.body, caps.iter().any(|(_, m)| *m)) {
-            (FnBody::Expr(_), false) => {
+            (FnBody::Expr(e), false) => {
                 let ret_line = body
                     .trim()
                     .trim_start_matches("return ")
@@ -6311,8 +6310,13 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 if body.trim().lines().count() == 1 {
                     format!("fn({params_php}) => {ret_line}")
                 } else {
-                    format!("function ({params_php}){use_clause} {{\n{body}{}}}", pad(1))
+                    let marker = self.source_marker(e.span, 2);
+                    format!("function ({params_php}){use_clause} {{\n{marker}{body}{}}}", pad(1))
                 }
+            }
+            (FnBody::Expr(e), true) => {
+                let marker = self.source_marker(e.span, 2);
+                format!("function ({params_php}){use_clause} {{\n{marker}{body}{}}}", pad(1))
             }
             _ => format!("function ({params_php}){use_clause} {{\n{body}{}}}", pad(1)),
         };

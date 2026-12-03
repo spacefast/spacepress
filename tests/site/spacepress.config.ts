@@ -112,6 +112,7 @@ export const announcements = table({
 // Readers who sign in: WordPress users through the spacepress-identity screens.
 export const members = extend("users", {
   fields: {
+    name: f.text().max(80),
     plan: f.select(["free", "supporter"]).default("free"),
   },
   access: { read: (ctx) => ctx.user?.role === "admin" ? true : ctx.user ? { id: ctx.user.id } : false, update: "self", create: "admin", delete: "admin" },

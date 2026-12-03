@@ -1190,17 +1190,20 @@ export interface AnnouncementFilter {
 export type AnnouncementOrder = Partial<Record<"id" | "postId" | "recipients" | "attempt" | "author" | "createdAt" | "updatedAt" | "deletedAt" | "deletedBy", "asc" | "desc">> | string;
 export interface Member {
 	id: Id<"members">;
+	name: string;
 	plan: "free" | "supporter";
 	email: string;
 	role: "guest" | "subscriber" | "author" | "editor" | "admin";
 }
 export interface MemberInsert {
+	name: string;
 	plan?: "free" | "supporter";
 	email: string;
 	role?: "guest" | "subscriber" | "author" | "editor" | "admin";
 	password?: string;
 }
 export interface MemberPatch {
+	name?: string;
 	plan?: "free" | "supporter";
 	email?: string;
 	role?: "guest" | "subscriber" | "author" | "editor" | "admin";
@@ -1217,6 +1220,22 @@ export interface MemberFilter {
 		lte?: number;
 		in?: number[];
 		notIn?: number[];
+		isNull?: true;
+		isNotNull?: true;
+	};
+	name?: string | null | {
+		eq?: string | null;
+		ne?: string | null;
+		gt?: string;
+		gte?: string;
+		lt?: string;
+		lte?: string;
+		in?: string[];
+		notIn?: string[];
+		like?: string;
+		ilike?: string;
+		notLike?: string;
+		notIlike?: string;
 		isNull?: true;
 		isNotNull?: true;
 	};
@@ -1272,7 +1291,7 @@ export interface MemberFilter {
 	OR?: MemberFilter[];
 	NOT?: MemberFilter;
 }
-export type MemberOrder = Partial<Record<"id" | "plan" | "email" | "role", "asc" | "desc">> | string;
+export type MemberOrder = Partial<Record<"id" | "name" | "plan" | "email" | "role", "asc" | "desc">> | string;
 export interface Settings {
 	siteTitle: string;
 	tagline: string | null;

@@ -3937,12 +3937,18 @@
           {
             "name": "orderBy",
             "in": "query",
-            "description": "Fields to sort by, comma-separated; `-` before a field sorts it descending (`-createdAt,title`). Fields: `id`, `plan`, `email`, `role`.",
+            "description": "Fields to sort by, comma-separated; `-` before a field sorts it descending (`-createdAt,title`). Fields: `id`, `name`, `plan`, `email`, `role`.",
             "schema": { "type": "string" }
           },
           { "$ref": "#/components/parameters/limit" },
           { "$ref": "#/components/parameters/offset" },
-          { "$ref": "#/components/parameters/cursor" }
+          { "$ref": "#/components/parameters/cursor" },
+          {
+            "name": "search",
+            "in": "query",
+            "description": "Words to find, each at the start of a word, in the title, the content and every text field the caller may read. Only rows the caller may read are found, in the list's own order.",
+            "schema": { "type": "string", "maxLength": 200 }
+          }
         ],
         "responses": {
           "200": {
@@ -4169,12 +4175,18 @@
           {
             "name": "orderBy",
             "in": "query",
-            "description": "Fields to sort by, comma-separated; `-` before a field sorts it descending (`-createdAt,title`). Fields: `id`, `plan`, `email`, `role`.",
+            "description": "Fields to sort by, comma-separated; `-` before a field sorts it descending (`-createdAt,title`). Fields: `id`, `name`, `plan`, `email`, `role`.",
             "schema": { "type": "string" }
           },
           { "$ref": "#/components/parameters/limit" },
           { "$ref": "#/components/parameters/offset" },
-          { "$ref": "#/components/parameters/cursor" }
+          { "$ref": "#/components/parameters/cursor" },
+          {
+            "name": "search",
+            "in": "query",
+            "description": "Words to find, each at the start of a word, in the title, the content and every text field the caller may read. Only rows the caller may read are found, in the list's own order.",
+            "schema": { "type": "string", "maxLength": 200 }
+          }
         ],
         "responses": {
           "200": {
@@ -6299,7 +6311,7 @@
           {
             "name": "kinds",
             "in": "query",
-            "description": "Only these kinds, comma-separated: `authors`, `posts`, `comments`.",
+            "description": "Only these kinds, comma-separated: `authors`, `posts`, `comments`, `members`.",
             "schema": { "type": "string" }
           },
           {
@@ -6326,14 +6338,15 @@
                           "items": {
                             "type": "object",
                             "properties": {
-                              "kind": { "type": "string", "enum": ["authors", "posts", "comments"] },
+                              "kind": { "type": "string", "enum": ["authors", "posts", "comments", "members"] },
                               "rows": {
                                 "type": "array",
                                 "items": {
                                   "anyOf": [
                                     { "$ref": "#/components/schemas/Author" },
                                     { "$ref": "#/components/schemas/Post" },
-                                    { "$ref": "#/components/schemas/Comment" }
+                                    { "$ref": "#/components/schemas/Comment" },
+                                    { "$ref": "#/components/schemas/Member" }
                                   ]
                                 }
                               }
@@ -7280,6 +7293,7 @@
         "type": "object",
         "properties": {
           "id": { "type": "integer" },
+          "name": { "type": "string", "maxLength": 80 },
           "plan": { "type": "string", "enum": ["free", "supporter"] },
           "email": { "type": "string", "maxLength": 191 },
           "role": {
@@ -7292,16 +7306,18 @@
       "MemberInsert": {
         "type": "object",
         "properties": {
+          "name": { "type": "string", "maxLength": 80 },
           "plan": { "type": "string", "enum": ["free", "supporter"] },
           "email": { "type": "string", "maxLength": 191 },
           "role": { "type": "string", "enum": ["guest", "subscriber", "author", "editor", "admin"] },
           "password": { "type": "string" }
         },
-        "required": ["email"]
+        "required": ["name", "email"]
       },
       "MemberPatch": {
         "type": "object",
         "properties": {
+          "name": { "type": "string", "maxLength": 80 },
           "plan": { "type": "string", "enum": ["free", "supporter"] },
           "email": { "type": "string", "maxLength": 191 },
           "role": { "type": "string", "enum": ["guest", "subscriber", "author", "editor", "admin"] },
@@ -7312,6 +7328,7 @@
         "type": "object",
         "properties": {
           "id": { "$ref": "#/components/schemas/IntegerFilter" },
+          "name": { "$ref": "#/components/schemas/StringFilter" },
           "plan": { "$ref": "#/components/schemas/StringFilter" },
           "email": { "$ref": "#/components/schemas/StringFilter" },
           "role": { "$ref": "#/components/schemas/StringFilter" },
@@ -7447,10 +7464,10 @@
         "type": "object",
         "properties": {
           "id": { "type": "integer" },
+          "name": { "type": "string" },
           "plan": { "type": "string", "enum": ["free", "supporter"] },
           "email": { "type": "string", "maxLength": 191 },
-          "role": { "type": "string", "enum": ["guest", "subscriber", "author", "editor", "admin"] },
-          "name": { "type": "string" }
+          "role": { "type": "string", "enum": ["guest", "subscriber", "author", "editor", "admin"] }
         },
         "required": ["id", "name", "role"]
       }

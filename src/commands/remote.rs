@@ -203,9 +203,37 @@ fn wp_rest_url(rest: &str, path: &str) -> String {
     format!("{rest}{path}")
 }
 
+/// Only send reusable application-password credentials over HTTPS or to loopback addresses
+/// (matching WordPress core's own local-development exception).
+fn require_https_or_loopback(url_str: &str) -> Result<(), String> {
+    let url = url::Url::parse(url_str).map_err(|e| format!("invalid stored REST URL: {e}"))?;
+    match url.scheme() {
+        "https" => Ok(()),
+        "http" => {
+            let is_loopback = match url.host() {
+                Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+                Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+                Some(url::Host::Domain(host)) => {
+                    host.eq_ignore_ascii_case("localhost") || host.to_ascii_lowercase().ends_with(".localhost")
+                }
+                None => false,
+            };
+            if is_loopback {
+                Ok(())
+            } else {
+                Err("refusing to send the application password over unencrypted HTTP".into())
+            }
+        }
+        other => Err(format!("refusing to send the application password over {other}://")),
+    }
+}
+
 /// Attempt to revoke the stored WordPress Application Password on the remote site via core's
 /// `/wp/v2/users/me/application-passwords/introspect` + `DELETE /wp/v2/users/me/application-passwords/<uuid>`.
 pub(crate) fn revoke_app_password(site: &str, stored: &StoredSite) -> RevokeStatus {
+    if let Err(reason) = require_https_or_loopback(&stored.rest) {
+        return RevokeStatus::Failed(reason);
+    }
     let agent = agent(15);
     let auth = Credential::AppPassword(format!("{}:{}", stored.user, stored.password)).header();
     let introspect_url = wp_rest_url(&stored.rest, "/wp/v2/users/me/application-passwords/introspect");
@@ -219,10 +247,10 @@ pub(crate) fn revoke_app_password(site: &str, stored: &StoredSite) -> RevokeStat
         Err(e) => return RevokeStatus::Failed(format!("{site} can't be reached: {e}")),
     };
     let status = introspect.status().as_u16();
-    if status == 401 || status == 403 {
+    let body = introspect.body_mut().read_to_string().unwrap_or_default();
+    if status == 401 {
         return RevokeStatus::AlreadyInvalid;
     }
-    let body = introspect.body_mut().read_to_string().unwrap_or_default();
     if !(200..300).contains(&status) {
         return RevokeStatus::Failed(format!("introspect answered {status}"));
     }
@@ -246,10 +274,20 @@ pub(crate) fn revoke_app_password(site: &str, stored: &StoredSite) -> RevokeStat
         Err(e) => return RevokeStatus::Failed(format!("{site} can't be reached: {e}")),
     };
     let delete_status = deleted.status().as_u16();
-    let _ = deleted.body_mut().read_to_string();
+    let delete_body = deleted.body_mut().read_to_string().unwrap_or_default();
     match delete_status {
         200..=299 => RevokeStatus::Revoked,
-        401 | 403 | 404 => RevokeStatus::AlreadyInvalid,
+        401 => RevokeStatus::AlreadyInvalid,
+        404 => {
+            let code = serde_json::from_str::<Value>(&delete_body)
+                .ok()
+                .and_then(|v| v["code"].as_str().map(str::to_owned));
+            if code.as_deref() == Some("rest_no_route") {
+                RevokeStatus::Failed("delete endpoint not found (404 rest_no_route)".into())
+            } else {
+                RevokeStatus::AlreadyInvalid
+            }
+        }
         _ => RevokeStatus::Failed(format!("delete answered {delete_status}")),
     }
 }
@@ -630,7 +668,11 @@ mod tests {
         use std::io::{BufRead as _, BufReader, Write as _};
         use std::net::TcpListener;
 
-        for (status_line, expected_invalid) in [("401 Unauthorized", true), ("500 Internal Server Error", false)] {
+        for (status_line, expected_invalid) in [
+            ("401 Unauthorized", true),
+            ("403 Forbidden", false),
+            ("500 Internal Server Error", false),
+        ] {
             let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
             let addr = listener.local_addr().unwrap();
             let status_owned = status_line.to_string();
@@ -666,5 +708,63 @@ mod tests {
                 assert!(matches!(result, RevokeStatus::Failed(_)), "{result:?}");
             }
         }
+    }
+
+    #[test]
+    fn revoke_app_password_refuses_non_loopback_http_and_reports_403_delete_as_failed() {
+        use std::io::{BufRead as _, BufReader, Write as _};
+        use std::net::TcpListener;
+
+        // Non-loopback HTTP destination is rejected BEFORE making any network call.
+        let unencrypted = StoredSite {
+            rest: "http://example.invalid/wp-json".into(),
+            user: "admin".into(),
+            password: "app-password".into(),
+        };
+        let refused = revoke_app_password("http://example.invalid", &unencrypted);
+        assert!(
+            matches!(&refused, RevokeStatus::Failed(msg) if msg.contains("unencrypted HTTP")),
+            "{refused:?}"
+        );
+
+        // Introspect succeeds (200) but DELETE returns 403 Forbidden -> must report Failed, not AlreadyInvalid.
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            for i in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" || line.is_empty() {
+                        break;
+                    }
+                }
+                let (status, body) = if i == 0 {
+                    ("200 OK", r#"{"uuid":"123e4567-e89b-12d3-a456-426614174000"}"#)
+                } else {
+                    ("403 Forbidden", r#"{"code":"rest_cannot_delete_application_password"}"#)
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        let site = format!("http://{addr}");
+        let stored = StoredSite {
+            rest: format!("{site}/wp-json"),
+            user: "admin".into(),
+            password: "app-password".into(),
+        };
+        let result = revoke_app_password(&site, &stored);
+        handle.join().unwrap();
+        assert!(
+            matches!(&result, RevokeStatus::Failed(msg) if msg.contains("403")),
+            "{result:?}"
+        );
     }
 }

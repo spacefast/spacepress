@@ -124,6 +124,10 @@ try {
 	$proxies = '10.0.0.0/8';
 	check( '198.51.100.44' === Security::clientIp(), 'returns rightmost untrusted hop behind SP_TRUSTED_PROXIES' );
 
+	unset( $_SERVER['HTTP_X_FORWARDED_FOR'] );
+	$_SERVER['HTTP_CF_CONNECTING_IP'] = '198.51.100.77';
+	check( '10.2.3.4' === Security::clientIp(), 'ignores unconfigured CF-Connecting-IP behind SP_TRUSTED_PROXIES' );
+
 	Plugin::$db->run( 'DELETE FROM ' . Plugin::$db->prefix . 'limits' );
 	$allowed = 0;
 	for ( $i = 0; $i < 8; $i++ ) {
@@ -132,6 +136,22 @@ try {
 		}
 	}
 	check( 4 === $allowed, 'atomic reserve() enforces strict max=4' );
+
+	// Window-bound release does not decrement a newer window.
+	$clock          = 20000;
+	Security::$clock = static function () use ( &$clock ): int {
+		return $clock;
+	};
+	try {
+		$slotA = Plugin::$security->reserve( "rollover-$tag", 5, 300 );
+		$clock = 20400;
+		$slotB = Plugin::$security->reserve( "rollover-$tag", 5, 300 );
+		Plugin::$security->release( "rollover-$tag", $slotA['created'], $slotA['prev_expires_at'], $slotA['expires_at'] );
+		$row = Plugin::$db->row( 'SELECT hits, expires_at FROM ' . Plugin::$db->prefix . 'limits WHERE id=%s', Security::hash( "rollover-$tag" ) );
+		check( 1 === (int) $row['hits'] && $slotB['expires_at'] === (int) $row['expires_at'], 'stale release does not decrement new window' );
+	} finally {
+		Security::$clock = null;
+	}
 	Plugin::$db->run( 'DELETE FROM ' . Plugin::$db->prefix . 'limits' );
 } finally {
 	remove_filter( 'sp_identity_trusted_proxies', $proxyFilter );

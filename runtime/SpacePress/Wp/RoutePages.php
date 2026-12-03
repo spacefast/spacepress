@@ -295,7 +295,7 @@ final class RoutePages {
 		// A route that is gone: its Page goes to the trash, never deleted.
 		foreach ( $mapped as $id => $post ) {
 			if ( ! isset( $this->routes[ $id ] ) && get_post( $post ) instanceof \WP_Post && get_post_status( $post ) !== 'trash' ) {
-				wp_trash_post( $post );
+				EditorSave::asSystem( static fn () => wp_trash_post( $post ) );
 			}
 		}
 		update_option(

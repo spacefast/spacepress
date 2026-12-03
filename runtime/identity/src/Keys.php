@@ -27,29 +27,31 @@ final class Keys {
 				500,
 			);
 		}
-		$details = openssl_pkey_get_details( $resource );
-		$keys    = get_option( self::OPTION, array() );
-		foreach ( $keys as &$key ) {
-			if ( ! isset( $key['retire_at'] ) ) {
-				$key['retire_at'] = time() + 600;
-			}
-		}
-		unset( $key );
-		$keys = array_filter(
-			$keys,
-			fn( $k ) => ( $k['retire_at'] ?? PHP_INT_MAX ) > time(),
+		$details   = openssl_pkey_get_details( $resource );
+		$new_entry = array(
+			'kid'     => bin2hex( random_bytes( 12 ) ),
+			'private' => Security::seal( $private ),
+			'public'  => $details['key'],
+			'n'       => JWT::urlsafeB64Encode( $details['rsa']['n'] ),
+			'e'       => JWT::urlsafeB64Encode( $details['rsa']['e'] ),
 		);
-		array_unshift(
-			$keys,
-			array(
-				'kid'     => bin2hex( random_bytes( 12 ) ),
-				'private' => Security::seal( $private ),
-				'public'  => $details['key'],
-				'n'       => JWT::urlsafeB64Encode( $details['rsa']['n'] ),
-				'e'       => JWT::urlsafeB64Encode( $details['rsa']['e'] ),
-			)
+		self::mutate(
+			static function ( array $keys ) use ( $new_entry ): array {
+				foreach ( $keys as &$key ) {
+					if ( is_array( $key ) && ! isset( $key['retire_at'] ) ) {
+						$key['retire_at'] = time() + 600;
+					}
+				}
+				unset( $key );
+				$keys = array_filter(
+					$keys,
+					static fn( mixed $k ): bool => is_array( $k ) && ( $k['retire_at'] ?? PHP_INT_MAX ) > time(),
+				);
+				array_unshift( $keys, $new_entry );
+				return array( array_values( $keys ), null, true );
+			},
+			create: true,
 		);
-		update_option( self::OPTION, array_values( $keys ), false );
 	}
 
 	public static function current(): array {
@@ -67,7 +69,11 @@ final class Keys {
 		$reseal  = false;
 		$private = Security::open( $key['private'], $reseal );
 		if ( $reseal ) {
-			self::reseal( (string) $key['kid'], $private );
+			try {
+				self::reseal( (string) $key['kid'], $private );
+			} catch ( Failure ) {
+				// Best-effort lazy re-seal: the private key is already decrypted for this signature.
+			}
 		}
 		return JWT::encode(
 			$claims,
@@ -79,61 +85,135 @@ final class Keys {
 
 	/**
 	 * Re-seal any stored signing keys still wrapped with a legacy salt or retired master key under
-	 * the current active master key. Returns the number of keys re-sealed.
+	 * the current active master key. Returns the number of keys re-sealed, or throws {@see Failure}
+	 * if persistence fails so callers never confuse a write failure with zero keys needing reseal.
 	 */
 	public static function resealAll(): int { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP naming conventions.
-		$keys    = get_option( self::OPTION, array() );
-		$changed = 0;
-		if ( ! is_array( $keys ) || array() === $keys ) {
-			return 0;
-		}
-		foreach ( $keys as &$entry ) {
-			if ( ! is_array( $entry ) || ! is_string( $entry['private'] ?? null ) ) {
-				continue;
-			}
-			$needs = false;
-			$plain = Security::open( $entry['private'], $needs );
-			if ( $needs ) {
-				$entry['private'] = Security::seal( $plain );
-				++$changed;
-			}
-		}
-		unset( $entry );
-		if ( $changed > 0 ) {
-			update_option( self::OPTION, array_values( $keys ), false );
-		}
-		return $changed;
-	}
-
-	private static function reseal( string $kid, string $private_key ): void {
-		$keys = get_option( self::OPTION, array() );
-		if ( ! is_array( $keys ) || array() === $keys ) {
-			return;
-		}
-		$changed = false;
-		foreach ( $keys as &$entry ) {
-			if ( ! is_array( $entry ) || ! is_string( $entry['private'] ?? null ) ) {
-				continue;
-			}
-			if ( ( $entry['kid'] ?? null ) === $kid ) {
-				$entry['private'] = Security::seal( $private_key );
-				$changed          = true;
-			} else {
-				try {
+		return (int) self::mutate(
+			static function ( array $keys ): array {
+				if ( array() === $keys ) {
+					return array( $keys, 0, false );
+				}
+				$changed = 0;
+				foreach ( $keys as &$entry ) {
+					if ( ! is_array( $entry ) || ! is_string( $entry['private'] ?? null ) ) {
+						continue;
+					}
 					$needs = false;
 					$plain = Security::open( $entry['private'], $needs );
 					if ( $needs ) {
 						$entry['private'] = Security::seal( $plain );
-						$changed          = true;
+						++$changed;
 					}
-				} catch ( Failure ) {
-					// Keep other entries untouched if they can't be opened.
+				}
+				unset( $entry );
+				return array( array_values( $keys ), $changed, $changed > 0 );
+			},
+			create: false,
+		);
+	}
+
+	private static function reseal( string $kid, string $private_key ): void {
+		self::mutate(
+			static function ( array $keys ) use ( $kid, $private_key ): array {
+				if ( array() === $keys ) {
+					return array( $keys, null, false );
+				}
+				$changed = false;
+				foreach ( $keys as &$entry ) {
+					if ( ! is_array( $entry ) || ! is_string( $entry['private'] ?? null ) ) {
+						continue;
+					}
+					if ( ( $entry['kid'] ?? null ) === $kid ) {
+						// Re-check under the lock so a concurrent reseal isn't overwritten redundantly.
+						$still_needs = false;
+						try {
+							Security::open( $entry['private'], $still_needs );
+						} catch ( Failure ) {
+							$still_needs = true;
+						}
+						if ( $still_needs ) {
+							$entry['private'] = Security::seal( $private_key );
+							$changed          = true;
+						}
+					} else {
+						try {
+							$needs = false;
+							$plain = Security::open( $entry['private'], $needs );
+							if ( $needs ) {
+								$entry['private'] = Security::seal( $plain );
+								$changed          = true;
+							}
+						} catch ( Failure ) {
+							// Keep other entries untouched if they can't be opened.
+						}
+					}
+				}
+				unset( $entry );
+				return array( array_values( $keys ), null, $changed );
+			},
+			create: false,
+		);
+	}
+
+	/**
+	 * Atomically read, transform, and persist the signing-key option under a row lock so concurrent
+	 * rotations and reseals never overwrite each other's writes.
+	 *
+	 * @param callable(array): array{0: array, 1: mixed, 2: bool} $fn
+	 */
+	private static function mutate( callable $fn, bool $create ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve naming style.
+		$apply = static function ( array $keys ) use ( $fn ): mixed {
+			[$next, $result, $dirty] = $fn( $keys );
+			if ( $dirty ) {
+				wp_cache_delete( self::OPTION, 'options' );
+				wp_cache_delete( 'notoptions', 'options' );
+				if ( ! update_option( self::OPTION, array_values( $next ), false ) ) {
+					throw new Failure(
+						'key_persistence_failed',
+						'Signing keys could not be saved.',
+						500,
+					);
 				}
 			}
+			return $result;
+		};
+		if ( ! isset( Plugin::$db ) ) {
+			$existing = get_option( self::OPTION, array() );
+			return $apply( is_array( $existing ) ? $existing : array() );
 		}
-		unset( $entry );
-		if ( $changed ) {
-			update_option( self::OPTION, array_values( $keys ), false );
+		try {
+			return Plugin::$db->transaction(
+				static function () use ( $apply, $create ): mixed {
+					$wpdb = Plugin::$db->wp;
+					$row  = Plugin::$db->row(
+						"SELECT option_value FROM {$wpdb->options} WHERE option_name=%s FOR UPDATE",
+						self::OPTION,
+					);
+					if ( null === $row ) {
+						if ( ! $create ) {
+							return $apply( array() );
+						}
+						$autoload = function_exists( 'wp_determine_option_autoload_value' ) ? 'off' : 'no';
+						Plugin::$db->run(
+							"INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, %s)",
+							self::OPTION,
+							maybe_serialize( array() ),
+							$autoload,
+						);
+						$row = Plugin::$db->row(
+							"SELECT option_value FROM {$wpdb->options} WHERE option_name=%s FOR UPDATE",
+							self::OPTION,
+						);
+					}
+					$keys = null !== $row ? maybe_unserialize( $row['option_value'] ) : array();
+					return $apply( is_array( $keys ) ? $keys : array() );
+				}
+			);
+		} catch ( \Throwable $e ) {
+			wp_cache_delete( self::OPTION, 'options' );
+			wp_cache_delete( 'notoptions', 'options' );
+			throw $e;
 		}
 	}
 

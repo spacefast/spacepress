@@ -90,7 +90,7 @@ final class Bearer {
 
 	private static function header(): ?string {
 		$header = $_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '';
-		if ( ! is_string( $header ) || ! preg_match( '/^Bearer\s+([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\s*$/D', $header, $m ) ) {
+		if ( ! is_string( $header ) || ! preg_match( '/^Bearer\s+([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\s*$/iD', $header, $m ) ) {
 			return null;
 		}
 		return $m[1];

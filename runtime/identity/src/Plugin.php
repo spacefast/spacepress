@@ -197,8 +197,8 @@ final class Plugin {
 					foreach ( $buckets( $login ) as $bucket ) {
 						$slot = self::$security->reserve( $bucket );
 						if ( ! $slot['allowed'] ) {
-							foreach ( $reserved as [$b, $created, $prev] ) {
-								self::$security->release( $b, $created, $prev );
+							foreach ( $reserved as [$b, $created, $prev, $expires] ) {
+								self::$security->release( $b, $created, $prev, $expires );
 							}
 							$attempt = array(
 								'reserved' => array(),
@@ -207,12 +207,12 @@ final class Plugin {
 							);
 							return $user;
 						}
-						$reserved[] = array( $bucket, $slot['created'], $slot['prev_expires_at'] );
+						$reserved[] = array( $bucket, $slot['created'], $slot['prev_expires_at'], $slot['expires_at'] );
 					}
 				} catch ( Failure $e ) {
-					foreach ( $reserved as [$b, $created, $prev] ) {
+					foreach ( $reserved as [$b, $created, $prev, $expires] ) {
 						try {
-							self::$security->release( $b, $created, $prev );
+							self::$security->release( $b, $created, $prev, $expires );
 						} catch ( Failure ) {
 							// Best-effort release if storage failed mid-reservation.
 						}
@@ -254,9 +254,9 @@ final class Plugin {
 				$release = $user instanceof \WP_User
 					|| ( $user instanceof \WP_Error && array_intersect( $user->get_error_codes(), $ownCodes ) !== array() ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve naming style.
 				if ( $release && array() !== $attempt['reserved'] ) {
-					foreach ( $attempt['reserved'] as [$bucket, $created, $prev] ) {
+					foreach ( $attempt['reserved'] as [$bucket, $created, $prev, $expires] ) {
 						try {
-							self::$security->release( $bucket, $created, $prev );
+							self::$security->release( $bucket, $created, $prev, $expires );
 						} catch ( Failure ) {
 							// Storage unavailable on release; slot will expire with the window.
 						}

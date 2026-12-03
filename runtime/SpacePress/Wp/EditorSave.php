@@ -33,8 +33,10 @@ use SpacePress\Viewer;
  */
 final class EditorSave {
 
-	/** @var list<array{owner: string, collection: string, postId: ?int, before: ?array, covers: list<string>, declared: ?array, supplied: list<string>, checked: bool, claimed: bool, nested: bool, transactional: bool, prepared?: bool}> */
+	/** @var list<array{owner: string, collection: string, postId: ?int, before: ?array, covers: list<string>, declared: ?array, supplied: list<string>, checked: bool, claimed: bool, nested: bool, transactional: bool, prepared?: bool, failed?: \Throwable}> */
 	private static array $stack = array();
+	/** @var array<int, \Throwable> outer post IDs already rolled back due to a refused nested save */
+	private static array $aborted = array();
 	/** Explicit internal SpacePress system writes that bypass EditorSave validation. */
 	private static int $system = 0;
 
@@ -140,7 +142,11 @@ final class EditorSave {
 
 				return $result;
 			} catch ( Refused $e ) {
+				self::abort_nested( $e->error );
 				throw $e->error;
+			} catch ( \Throwable $e ) {
+				self::abort_nested( $e );
+				throw $e;
 			} finally {
 				while ( count( self::$stack ) > $depth ) {
 					array_pop( self::$stack );
@@ -152,6 +158,10 @@ final class EditorSave {
 			$result = $save();
 			if ( ! is_wp_error( $result ) && ! ( self::top()['checked'] ?? true ) ) {
 				self::authorize();
+			}
+			$nested_failure = self::$stack[0]['failed'] ?? null;
+			if ( null !== $nested_failure ) {
+				throw $nested_failure;
 			}
 		} catch ( Refused $e ) {
 			self::rollback();
@@ -198,9 +208,10 @@ final class EditorSave {
 			$col = (string) $col;
 			$def = $spec['columns'][ $col ];
 			// WordPress leaves post_name empty on drafts and post_content/post_title empty when omitted
-			// on direct wp_insert_post calls: skip validating empty core columns that weren't supplied
-			// unless the column is required (notNull).
-			if ( '' === $value && ! in_array( $col, $supplied, true ) ) {
+			// on direct wp_insert_post calls: skip validating empty core columns on creates that weren't
+			// supplied unless the column is required (notNull). Direct updates that explicitly clear a
+			// column still run Schema::checkRules().
+			if ( null === $before && '' === $value && ! in_array( $col, $supplied, true ) ) {
 				if ( $col === ( $spec['slug'] ?? null ) || ! ( $def['notNull'] ?? false ) ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
 					continue;
 				}
@@ -236,7 +247,10 @@ final class EditorSave {
 			|| ( $collection = CoreAccess::collection( (string) ( $data['post_type'] ?? '' ) ) ) === null ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
 			return $data;
 		}
-		$id  = $update && is_array( $postarr ) ? (int) ( $postarr['ID'] ?? 0 ) : 0;
+		$id = $update && is_array( $postarr ) ? (int) ( $postarr['ID'] ?? 0 ) : 0;
+		if ( $id > 0 ) {
+			unset( self::$aborted[ $id ] );
+		}
 		$top = self::top();
 		// A REST or restore scope claims its own wp_insert_post / wp_update_post once; any other save
 		// inside it (another plugin's save_post hook, a SpacePress hook, or a write inside Db::transaction)
@@ -257,6 +271,9 @@ final class EditorSave {
 		} else {
 			self::open( 'core', $collection, $id > 0 ? $id : null, $before, $declared, $supplied );
 		}
+		if ( $id > 0 ) {
+			$plugin->connection()->touchPost( $id );
+		}
 		if ( $id > 0 && get_post_status( $id ) === 'trash' ) {
 			self::$stack[ count( self::$stack ) - 1 ]['checked'] = true; // untrash: delete_post on the trashed post decided it
 		}
@@ -264,17 +281,34 @@ final class EditorSave {
 		return $data;
 	}
 
-	/** wp_insert_post: an insert learns its post id here. */
+	/** clean_post_cache / wp_insert_post: an insert learns its post id here. */
 	public static function inserted( mixed $postId ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$top = self::top();
-		if ( null === $top || null !== $top['postId'] || self::busy() || self::isSystem()
+		if ( null === $top || ! $top['claimed'] || null !== $top['postId'] || self::busy() || self::isSystem()
 			|| CoreAccess::collection( (string) get_post_type( (int) $postId ) ) !== $top['collection'] ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			return;
 		}
 		self::$stack[ count( self::$stack ) - 1 ]['postId'] = (int) $postId; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		Plugin::instance()?->connection()->touchPost( (int) $postId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 	}
 
 	public static function check( mixed $post ): void {
+		$id = $post instanceof \WP_Post ? $post->ID : (int) $post;
+		if ( isset( self::$aborted[ $id ] ) ) {
+			$error = self::$aborted[ $id ];
+			unset( self::$aborted[ $id ] );
+			$problem = \SpacePress\App::problem( $error );
+			wp_die(
+				esc_html( $problem['detail'] ),
+				'',
+				array(
+					'response'  => $problem['status'],
+					'code'      => $problem['code'],
+					'back_link' => true,
+				)
+			);
+			throw $error;
+		}
 		$top = self::top();
 		if ( null !== $top && 'restore' !== $top['owner'] && ! $top['checked'] && self::owns( $post ) ) {
 			self::authorize_or_die();
@@ -380,6 +414,7 @@ final class EditorSave {
 	 * caught it, or the request died. SpacePress's after hooks may not have run, so it rolls back.
 	 */
 	public static function shutdown(): void {
+		self::$aborted = array();
 		if ( array() !== self::$stack ) {
 			self::rollback();
 		}
@@ -393,8 +428,8 @@ final class EditorSave {
 	public static function fail( \Throwable $e ): never {
 		$top = self::top();
 		if ( null === $top || 'rest' === $top['owner'] || $top['nested'] ) {
-			if ( null !== $top && $top['nested'] && 'rest' !== $top['owner'] ) {
-				array_pop( self::$stack );
+			if ( null !== $top && $top['nested'] ) {
+				self::abort_nested( $e );
 			}
 			throw $e;
 		}
@@ -427,7 +462,7 @@ final class EditorSave {
 				throw $e;
 			}
 			if ( null !== $top && $top['nested'] ) {
-				array_pop( self::$stack );
+				self::abort_nested( $e->error );
 				throw $e->error;
 			}
 			self::rollback();
@@ -440,6 +475,40 @@ final class EditorSave {
 					'back_link' => true,
 				)
 			);
+		}
+	}
+
+	/**
+	 * Ensure a refused nested save can never be committed by its enclosing transaction, even if a
+	 * hook catches and swallows the thrown exception.
+	 *
+	 * - When EditorSave owns the outermost non-REST transaction (`core`/`restore`/`delete`), WordPress
+	 *   has no outer catch block around the save, so we roll back the entire transaction immediately.
+	 * - When an outer REST save or external `Db::transaction()` owns the transaction, we mark the
+	 *   connection rollback-only (and record the failure on the root REST scope) so the outer owner
+	 *   cannot commit the refused inner write.
+	 */
+	private static function abort_nested( \Throwable $error ): void {
+		$top    = self::top();
+		$plugin = Plugin::instance();
+		if ( null !== $top && null !== $top['postId'] ) {
+			$plugin?->connection()->touchPost( $top['postId'] );
+		}
+		$root = self::$stack[0] ?? null;
+		if ( null !== $root && $root['transactional'] && 'rest' !== $root['owner'] ) {
+			if ( null !== $root['postId'] ) {
+				self::$aborted[ $root['postId'] ] = $error;
+			}
+			self::rollback();
+
+			return;
+		}
+		$plugin?->connection()->markRollbackOnly();
+		if ( null !== $root && 'rest' === $root['owner'] && ! isset( self::$stack[0]['failed'] ) ) {
+			self::$stack[0]['failed'] = $error;
+		}
+		if ( null !== $top && $top['nested'] && 'rest' !== $top['owner'] ) {
+			array_pop( self::$stack );
 		}
 	}
 

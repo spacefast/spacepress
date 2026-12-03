@@ -140,7 +140,10 @@ final class WpUserStore implements Store {
 		};
 	}
 
-	public const ROLE_META = 'sp_role';
+	public const ROLE_META           = 'sp_role';
+	public const ROLE_VERSION_OPTION = 'sp_role_mapping_version';
+	/** Bumped whenever WpAuth::map() changes so runtime-only upgrades recompute stored `sp_role` once. */
+	public const ROLE_VERSION = 2;
 
 	/**
 	 * The ladder role every member row, filter and access rule reads: kept in `sp_role` usermeta
@@ -152,6 +155,33 @@ final class WpUserStore implements Store {
 		if ( $user instanceof \WP_User ) {
 			update_user_meta( $userId, self::ROLE_META, WpAuth::map( $user )['role'] ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		}
+	}
+
+	/** Whether every user's stored `sp_role` reflects the current `WpAuth::map()` version. */
+	public static function rolesCurrent( bool $fresh = false ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		if ( $fresh ) {
+			wp_cache_delete( self::ROLE_VERSION_OPTION, 'options' );
+		}
+
+		return (int) get_option( self::ROLE_VERSION_OPTION, 0 ) >= self::ROLE_VERSION;
+	}
+
+	/** Record that stored `sp_role` values match the current `WpAuth::map()` version. */
+	public static function markRolesCurrent(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		update_option( self::ROLE_VERSION_OPTION, self::ROLE_VERSION, true );
+	}
+
+	/** Recompute stored `sp_role` for all existing users and record the current mapping version. */
+	public static function syncAllRoles(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		foreach ( get_users(
+			array(
+				'fields' => 'ID',
+				'number' => -1,
+			)
+		) as $id ) {
+			self::syncRole( (int) $id );
+		}
+		self::markRolesCurrent();
 	}
 
 	/** Keep `sp_role` current: role changes, capability edits, new users; backfill on activation. */

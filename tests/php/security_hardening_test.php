@@ -44,12 +44,14 @@ $schema['collections']['authorDocs'] = array(
 	'primaryKey' => 'id',
 	'title'      => 'title',
 	'content'    => 'body',
+	'excerpt'    => 'summary',
 	'slug'       => 'slug',
 	'columns'    => array(
 		'id'       => array( 'type' => 'integer', 'autoIncrement' => true, 'notNull' => true ),
 		'title'    => array( 'type' => 'text', 'notNull' => true, 'rules' => array( 'max' => 40 ) ),
 		'slug'     => array( 'type' => 'slug', 'unique' => true ),
-		'body'     => array( 'type' => 'richText', 'access' => array( 'read' => array( 'role' => 'editor' ) ) ),
+		'body'     => array( 'type' => 'richText', 'rules' => array( 'min' => 5 ), 'access' => array( 'read' => array( 'role' => 'editor' ) ) ),
+		'summary'  => array( 'type' => 'text' ),
 		'secret'   => array( 'type' => 'text', 'access' => array( 'read' => array( 'role' => 'admin' ) ) ),
 		'score'    => array( 'type' => 'integer', 'rules' => array( 'min' => 0, 'max' => 100 ) ),
 		'contact'  => array( 'type' => 'email' ),
@@ -155,13 +157,47 @@ eq( 'contributor is refused on author-only read (403)', $st, 403 );
 [$st] = $wp->call( 'POST', '/authorDocs', array( 'title' => 'Author doc' ), 'alice' );
 eq( 'real author succeeds on author-only create (201)', $st, 201 );
 
-// ---------------------------------------------------------------- 1b. xmlrpc_prepare_post & xmlrpc_prepare_user stripping
+// Runtime-only upgrade backfills stale sp_role values for existing Contributors without a schema change.
+update_user_meta( $contribId, WpUserStore::ROLE_META, 'author' );
+delete_option( WpUserStore::ROLE_VERSION_OPTION );
+\SpacePress\Wp\InstallMarker::forget();
+\SpacePress\Wp\Plugin::instance()->maybeMigrate();
+eq( 'runtime-only upgrade recomputes stale contributor sp_role to subscriber', get_user_meta( $contribId, WpUserStore::ROLE_META, true ), 'subscriber' );
+eq( 'runtime-only upgrade records current role mapping version', (int) get_option( WpUserStore::ROLE_VERSION_OPTION, 0 ), WpUserStore::ROLE_VERSION );
+
+// ---------------------------------------------------------------- 1b. XML-RPC method filtering, search restriction, revisions & stripping
+$filteredMethods = apply_filters(
+	'xmlrpc_methods',
+	array(
+		'wp.getPost'               => 'this:wp_getPost',
+		'wp.getPosts'              => 'this:wp_getPosts',
+		'wp.getRevisions'          => 'this:wp_getRevisions',
+		'wp.getUser'               => 'this:wp_getUser',
+		'metaWeblog.getPost'       => 'this:mw_getPost',
+		'metaWeblog.getRecentPosts' => 'this:mw_getRecentPosts',
+		'blogger.getPost'          => 'this:blogger_getPost',
+		'wp.getPage'               => 'this:wp_getPage',
+		'wp.getAuthors'            => 'this:wp_getAuthors',
+	)
+);
+check(
+	'xmlrpc_methods strips unfiltered legacy read methods while keeping wp.* methods',
+	isset( $filteredMethods['wp.getPost'], $filteredMethods['wp.getPosts'], $filteredMethods['wp.getRevisions'], $filteredMethods['wp.getUser'] )
+	&& ! array_key_exists( 'metaWeblog.getPost', $filteredMethods )
+	&& ! array_key_exists( 'metaWeblog.getRecentPosts', $filteredMethods )
+	&& ! array_key_exists( 'blogger.getPost', $filteredMethods )
+	&& ! array_key_exists( 'wp.getPage', $filteredMethods )
+	&& ! array_key_exists( 'wp.getAuthors', $filteredMethods ),
+	array_keys( $filteredMethods )
+);
+
 $authorRow = $db->insert( 'authors', array( 'name' => 'Ada', 'email' => 'ada@example.test' ), true )[0];
 $docRow    = $db->insert(
 	'authorDocs',
 	array(
 		'title'    => 'Classified Brief',
-		'body'     => 'Editors-only body',
+		'body'     => 'Editors-only body with needle-xyz',
+		'summary'  => 'Visible summary text',
 		'secret'   => 'Admins-only secret',
 		'score'    => 50,
 		'authorId' => (int) $authorRow['id'],
@@ -174,7 +210,7 @@ $prepared  = array(
 	'post_id'       => (string) $docId,
 	'post_title'    => $rawPost['post_title'],
 	'post_content'  => $rawPost['post_content'],
-	'post_excerpt'  => 'Derived excerpt',
+	'post_excerpt'  => 'Visible summary text',
 	'post_name'     => $rawPost['post_name'],
 	'link'          => 'https://example.test/doc',
 	'custom_fields' => array(
@@ -183,17 +219,30 @@ $prepared  = array(
 	),
 );
 
-// Author cannot read body (editor-only) or secret (admin-only), so XML-RPC strips both + excerpt + sp_secret custom field.
+// Author cannot read body (editor-only) or secret (admin-only), so XML-RPC strips both + sp_secret custom field.
 wp_set_current_user( $authorId );
 $forAuthor = apply_filters( 'xmlrpc_prepare_post', $prepared, $rawPost, array( 'post', 'custom_fields' ) );
-check( 'xmlrpc_prepare_post strips editor-only post_content for author', ! array_key_exists( 'post_content', $forAuthor ) && ! array_key_exists( 'post_excerpt', $forAuthor ), $forAuthor );
+check( 'xmlrpc_prepare_post strips editor-only post_content for author', ! array_key_exists( 'post_content', $forAuthor ), $forAuthor );
+eq( 'xmlrpc_prepare_post keeps readable summary excerpt for author', $forAuthor['post_excerpt'] ?? null, 'Visible summary text' );
 eq( 'xmlrpc_prepare_post strips admin-only custom field for author while keeping readable meta', array_column( $forAuthor['custom_fields'], 'key' ), array( 'sp_score' ) );
 eq( 'xmlrpc_prepare_post keeps readable title for author', $forAuthor['post_title'], 'Classified Brief' );
 
-// Editor sees body, still loses admin-only sp_secret.
+// Revisions passed to xmlrpc_prepare_post (post_type = revision) resolve parent collection and strip hidden fields.
+$revisionPost = array(
+	'ID'           => 999991,
+	'post_type'    => 'revision',
+	'post_parent'  => $docId,
+	'post_title'   => 'Old Brief',
+	'post_content' => 'Old editors-only body',
+);
+$revForAuthor = apply_filters( 'xmlrpc_prepare_post', $prepared, $revisionPost, array( 'post', 'custom_fields' ) );
+check( 'xmlrpc_prepare_post strips editor-only post_content on revision for author', ! array_key_exists( 'post_content', $revForAuthor ), $revForAuthor );
+eq( 'xmlrpc_prepare_post strips admin-only custom field on revision for author', array_column( $revForAuthor['custom_fields'], 'key' ), array( 'sp_score' ) );
+
+// Editor sees body and still loses admin-only sp_secret.
 wp_set_current_user( $editorId );
 $forEditor = apply_filters( 'xmlrpc_prepare_post', $prepared, $rawPost, array( 'post', 'custom_fields' ) );
-eq( 'xmlrpc_prepare_post keeps editor-readable post_content for editor', $forEditor['post_content'], 'Editors-only body' );
+eq( 'xmlrpc_prepare_post keeps editor-readable post_content for editor', $forEditor['post_content'], 'Editors-only body with needle-xyz' );
 eq( 'xmlrpc_prepare_post strips admin-only sp_secret for editor', array_column( $forEditor['custom_fields'], 'key' ), array( 'sp_score' ) );
 
 // Admin sees both.
@@ -204,7 +253,17 @@ eq( 'xmlrpc_prepare_post keeps all readable fields for admin', array_column( $fo
 // Subscriber cannot read the post at all: xmlrpc_prepare_post strips all content/meta fields.
 wp_set_current_user( $subId );
 $forSub = apply_filters( 'xmlrpc_prepare_post', $prepared, $rawPost, array( 'post', 'custom_fields' ) );
-check( 'xmlrpc_prepare_post strips content, title and custom_fields for unauthorized viewer', ! isset( $forSub['post_title'], $forSub['post_content'], $forSub['custom_fields'] ), $forSub );
+check(
+	'xmlrpc_prepare_post strips content, title and custom_fields for unauthorized viewer',
+	! array_key_exists( 'post_title', $forSub ) && ! array_key_exists( 'post_content', $forSub ) && ! array_key_exists( 'custom_fields', $forSub ),
+	$forSub
+);
+$revForSub = apply_filters( 'xmlrpc_prepare_post', $prepared, $revisionPost, array( 'post', 'custom_fields' ) );
+check(
+	'xmlrpc_prepare_post strips content, title and custom_fields on revision for unauthorized viewer',
+	! array_key_exists( 'post_title', $revForSub ) && ! array_key_exists( 'post_content', $revForSub ) && ! array_key_exists( 'custom_fields', $revForSub ),
+	$revForSub
+);
 
 // xmlrpc_prepare_user: editor cannot read admin-only email, admin can, anonymous cannot read member at all.
 $targetUser   = get_userdata( $authorId );
@@ -230,10 +289,12 @@ eq( 'xmlrpc_prepare_user strips all fields except user_id for anonymous viewer',
 // ---------------------------------------------------------------- 3. Bearer::resolve() cookie-fallback leak
 $savedAuth = $_SERVER['HTTP_AUTHORIZATION'] ?? null;
 try {
-	// Invalid Bearer alongside a WordPress login cookie ($adminId) MUST return 0, not $adminId.
+	// Invalid Bearer (including case-insensitive scheme) alongside a WordPress login cookie ($adminId) MUST return 0.
 	$_SERVER['HTTP_AUTHORIZATION'] = 'Bearer invalid.jwt.token';
 	eq( 'Bearer::resolve() returns 0 (anonymous) on invalid Bearer even when cookie resolved admin', Bearer::resolve( $adminId ), 0 );
 	eq( 'Bearer::failure() records invalid_token', Bearer::failure(), 'invalid_token' );
+	$_SERVER['HTTP_AUTHORIZATION'] = 'bearer invalid.jwt.token';
+	eq( 'Bearer::resolve() returns 0 on lowercase bearer scheme with cookie user', Bearer::resolve( $adminId ), 0 );
 
 	// Expired / revoked / suspended Bearer alongside cookie user MUST also return 0.
 	$expiredJwt = Keys::sign(
@@ -397,6 +458,25 @@ $expectDie(
 );
 eq( 'rolled back invalid update leaves original title intact', get_post( $validCliId )->post_title, 'Valid Cron Doc' );
 
+// Direct wp_update_post explicitly clearing an optional core column (`post_content`) with min rule is refused (not skipped).
+wp_update_post(
+	array(
+		'ID'           => $validCliId,
+		'post_content' => 'Long enough body text',
+	)
+);
+$expectDie(
+	'EditorSave refuses direct wp_update_post clearing optional core column that violates min rule',
+	static fn () => wp_update_post(
+		array(
+			'ID'           => $validCliId,
+			'post_content' => '',
+		)
+	),
+	422
+);
+eq( 'rolled back empty-content clear leaves original content intact', get_post( $validCliId )->post_content, 'Long enough body text' );
+
 // Explicit internal SpacePress system write bypasses EditorSave validation.
 $sysId = EditorSave::asSystem(
 	static fn () => wp_insert_post(
@@ -441,13 +521,14 @@ $expectDie(
 	422
 );
 remove_action( 'save_post', $nestedInvalidHook, 10 );
-// Ensure any open transaction rolled back cleanly (neither outer nor inner committed).
+// Verify rollback happened IMMEDIATELY on refusal, BEFORE calling EditorSave::shutdown().
+eq( 'connection is no longer in a transaction immediately after nested validation refusal', \SpacePress\Wp\Plugin::instance()->connection()->inTransaction(), false );
+eq( 'outer post rolled back immediately when nested save_post failed validation', count( $db->findMany( 'authorDocs', array() ) ), $docsBefore );
+eq( 'inner post rolled back immediately when nested save_post failed validation', count( $db->findMany( 'adminAudit', array() ) ), $auditBefore );
 EditorSave::shutdown();
-eq( 'outer post rolled back when nested save_post failed validation', count( $db->findMany( 'authorDocs', array() ) ), $docsBefore );
-eq( 'inner post rolled back when nested save_post failed validation', count( $db->findMany( 'adminAudit', array() ) ), $auditBefore );
 
 // Nested unauthorized save inside save_post hook: author saves authorDocs (allowed), hook attempts
-// to insert into admin-only adminAudit (FORBIDDEN) -> MUST be refused and roll back both!
+// to insert into admin-only adminAudit (FORBIDDEN) -> MUST be refused and roll back both immediately!
 wp_set_current_user( $authorId );
 $nestedUnauthHook = static function ( int $postId, \WP_Post $post ) use ( &$nestedUnauthHook ): void {
 	if ( 'sp_author_docs' !== $post->post_type ) {
@@ -475,9 +556,74 @@ $expectDie(
 	403
 );
 remove_action( 'save_post', $nestedUnauthHook, 10 );
-EditorSave::shutdown();
-eq( 'outer post rolled back when nested save_post failed authorization', count( $db->findMany( 'authorDocs', array() ) ), $docsBefore );
+eq( 'connection is no longer in a transaction immediately after nested auth refusal', \SpacePress\Wp\Plugin::instance()->connection()->inTransaction(), false );
+eq( 'outer post rolled back immediately when nested save_post failed authorization', count( $db->findMany( 'authorDocs', array() ) ), $docsBefore );
 eq( 'inner admin-only post not created by author via nested save_post', count( $db->findMany( 'adminAudit', array() ) ), $auditBefore );
+EditorSave::shutdown();
+
+// Even if the enclosing save_post hook catches and swallows the nested refusal exception, the outer
+// save MUST NOT commit the refused inner row (or the outer row).
+wp_set_current_user( $adminId );
+$swallowedError  = null;
+$swallowingHook  = static function ( int $postId, \WP_Post $post ) use ( &$swallowingHook, &$swallowedError ): void {
+	if ( 'sp_author_docs' !== $post->post_type ) {
+		return;
+	}
+	remove_action( 'save_post', $swallowingHook, 10 );
+	try {
+		wp_insert_post(
+			array(
+				'post_type'   => 'sp_admin_audit',
+				'post_status' => 'publish',
+				'post_title'  => str_repeat( 'Y', 35 ),
+			)
+		);
+	} catch ( \Throwable $e ) {
+		$swallowedError = $e;
+	}
+};
+add_action( 'save_post', $swallowingHook, 10, 2 );
+$expectDie(
+	'outer save refuses cleanly when enclosing save_post hook swallowed nested refusal',
+	static fn () => wp_insert_post(
+		array(
+			'post_type'   => 'sp_author_docs',
+			'post_status' => 'publish',
+			'post_title'  => 'Outer Swallowed',
+		)
+	),
+	422
+);
+remove_action( 'save_post', $swallowingHook, 10 );
+check( 'enclosing hook caught nested refusal exception', $swallowedError instanceof \SpacePress\HttpError && 422 === $swallowedError->status );
+eq( 'connection is not in a transaction after swallowed nested refusal', \SpacePress\Wp\Plugin::instance()->connection()->inTransaction(), false );
+eq( 'outer save did not persist after swallowed nested refusal', count( $db->findMany( 'authorDocs', array() ) ), $docsBefore );
+eq( 'refused inner row did not persist even when enclosing hook caught exception', count( $db->findMany( 'adminAudit', array() ) ), $auditBefore );
+
+// Inside an external Db::transaction(), swallowing a refused nested wp_insert_post marks the
+// transaction rollback-only so commit() refuses and rolls back everything.
+$txFailed = false;
+try {
+	$db->transaction(
+		static function (): void {
+			try {
+				wp_insert_post(
+					array(
+						'post_type'   => 'sp_admin_audit',
+						'post_status' => 'publish',
+						'post_title'  => str_repeat( 'Q', 35 ),
+					)
+				);
+			} catch ( \Throwable ) {
+				// Swallow inner failure inside outer transaction.
+			}
+		}
+	);
+} catch ( \RuntimeException $e ) {
+	$txFailed = str_contains( $e->getMessage(), 'Cannot commit' );
+}
+check( 'Db::transaction() refuses to commit after swallowed nested EditorSave refusal', $txFailed );
+eq( 'refused nested write inside Db::transaction() did not persist', count( $db->findMany( 'adminAudit', array() ) ), $auditBefore );
 
 // Valid nested save inside save_post hook as admin succeeds and commits BOTH posts!
 wp_set_current_user( $adminId );
@@ -560,6 +706,22 @@ $masterKeyValue = 'k2:new-rotated-master-key';
 $jwt5           = Keys::sign( array( 'iss' => OAuth::issuer(), 'sub' => '5', 'exp' => time() + 300 ) );
 check( 'k2-sealed key works after k1 is removed from the ring', is_array( Keys::verify( $jwt5 ) ) );
 
+// Step F: resealAll() throws Failure if update_option() fails to persist, never misreporting success or 0.
+$masterKeyValue = 'k3:third-master-key,k2:new-rotated-master-key';
+$blockUpdate    = static fn ( mixed $value, mixed $old ): mixed => $old;
+add_filter( 'pre_update_option_sp_identity_signing_keys', $blockUpdate, PHP_INT_MAX, 2 );
+$resealFailed = false;
+try {
+	Keys::resealAll();
+} catch ( \SpacePress\Identity\Failure $e ) {
+	$resealFailed = 'key_persistence_failed' === $e->kind;
+} finally {
+	remove_filter( 'pre_update_option_sp_identity_signing_keys', $blockUpdate, PHP_INT_MAX );
+}
+check( 'Keys::resealAll() throws Failure when persistence fails', $resealFailed );
+eq( 'Keys::resealAll() succeeds and returns resealed count once persistence works', Keys::resealAll(), 1 );
+eq( 'Keys::resealAll() returns 0 when all keys are already sealed under active key', Keys::resealAll(), 0 );
+
 remove_filter( 'sp_identity_master_key', $masterKeyFilter );
 
 // ---------------------------------------------------------------- 5b. Proxy-aware client IP (SP_TRUSTED_PROXIES) & atomic login rate limiting
@@ -574,7 +736,12 @@ $trustedProxiesValue = '';
 $trustedProxiesFilter = static function () use ( &$trustedProxiesValue ): string {
 	return $trustedProxiesValue;
 };
+$trustedHeaderValue  = '';
+$trustedHeaderFilter = static function () use ( &$trustedHeaderValue ): string {
+	return $trustedHeaderValue;
+};
 add_filter( 'sp_identity_trusted_proxies', $trustedProxiesFilter );
+add_filter( 'sp_identity_trusted_proxy_header', $trustedHeaderFilter );
 
 try {
 	// Without SP_TRUSTED_PROXIES, spoofed headers are completely ignored.
@@ -593,16 +760,28 @@ try {
 	$_SERVER['HTTP_X_FORWARDED_FOR'] = '1.2.3.4, 198.51.100.77, 10.9.8.7';
 	eq( 'clientIp() returns rightmost untrusted IP from X-Forwarded-For behind trusted CIDR', Security::clientIp(), '198.51.100.77' );
 
-	// Trusted IPv6 proxy CIDR falls back to CF-Connecting-IP when XFF is absent.
+	// Malformed hop in X-Forwarded-For stops right-to-left walk and falls back to REMOTE_ADDR (never skips into spoofed left hops).
+	$_SERVER['HTTP_X_FORWARDED_FOR'] = '198.51.100.55, not-an-ip, 10.9.8.7';
+	eq( 'clientIp() stops at malformed X-Forwarded-For hop and falls back to REMOTE_ADDR', Security::clientIp(), '10.1.2.3' );
+
+	// Without SP_TRUSTED_PROXY_HEADER, non-authoritative headers (CF-Connecting-IP, True-Client-IP, X-Real-IP) are NEVER trusted even if XFF is absent.
 	unset( $_SERVER['HTTP_X_FORWARDED_FOR'] );
 	$_SERVER['REMOTE_ADDR']           = '2001:db8:abcd::1';
 	$_SERVER['HTTP_CF_CONNECTING_IP'] = '198.51.100.88';
-	eq( 'clientIp() uses CF-Connecting-IP behind trusted IPv6 CIDR', Security::clientIp(), '198.51.100.88' );
+	$_SERVER['HTTP_TRUE_CLIENT_IP']   = '198.51.100.99';
+	$_SERVER['HTTP_X_REAL_IP']        = '198.51.100.66';
+	eq( 'clientIp() ignores CF-Connecting-IP/True-Client-IP/X-Real-IP unless explicitly configured', Security::clientIp(), '2001:db8:abcd::1' );
 
-	// Falls back to True-Client-IP / X-Real-IP when CF-Connecting-IP is absent.
+	// Explicit SP_TRUSTED_PROXY_HEADER=CF-Connecting-IP trusts ONLY CF-Connecting-IP behind trusted IPv6 CIDR.
+	$trustedHeaderValue = 'CF-Connecting-IP';
+	eq( 'clientIp() uses CF-Connecting-IP when explicitly configured as trusted proxy header', Security::clientIp(), '198.51.100.88' );
 	unset( $_SERVER['HTTP_CF_CONNECTING_IP'] );
-	$_SERVER['HTTP_TRUE_CLIENT_IP'] = '198.51.100.99';
-	eq( 'clientIp() uses True-Client-IP behind trusted proxy', Security::clientIp(), '198.51.100.99' );
+	eq( 'clientIp() does not fall back to True-Client-IP when configured for CF-Connecting-IP', Security::clientIp(), '2001:db8:abcd::1' );
+
+	// Explicit SP_TRUSTED_PROXY_HEADER=True-Client-IP uses True-Client-IP only.
+	$trustedHeaderValue = 'True-Client-IP';
+	eq( 'clientIp() uses True-Client-IP when explicitly configured as trusted proxy header', Security::clientIp(), '198.51.100.99' );
+	$trustedHeaderValue = '';
 
 	// Atomic login rate limiting respects proxy-aware IP isolation and releases on success.
 	$idb = IdentityPlugin::$db;
@@ -653,8 +832,31 @@ try {
 	}
 	eq( 'Security::reserve() allows exactly max attempts', $allowedCount, 3 );
 	eq( 'Security::reserve() clamps stored hits at max', (int) $idb->row( "SELECT hits FROM {$idb->prefix}limits WHERE id=%s", Security::hash( 'atomic-bucket' ) )['hits'], 3 );
+
+	// Window-bound release: releasing a reservation from an expired window MUST NOT erase a failure in a newer window.
+	$idb->run( "DELETE FROM {$idb->prefix}limits" );
+	$clock          = 10000;
+	Security::$clock = static function () use ( &$clock ): int {
+		return $clock;
+	};
+	try {
+		$slotA = IdentityPlugin::$security->reserve( 'window-rollover-bucket', 10, 300 );
+		check( 'window A reservation succeeds', true === $slotA['allowed'] && 10300 === $slotA['expires_at'] );
+		// Advance clock past window A; request B reserves in window B and records a failure.
+		$clock = 10400;
+		$slotB = IdentityPlugin::$security->reserve( 'window-rollover-bucket', 10, 300 );
+		check( 'window B reservation starts new window', true === $slotB['allowed'] && 10700 === $slotB['expires_at'] );
+		// Request A finishes late and releases its window A reservation.
+		IdentityPlugin::$security->release( 'window-rollover-bucket', $slotA['created'], $slotA['prev_expires_at'], $slotA['expires_at'] );
+		$afterLateRelease = $idb->row( "SELECT hits, expires_at FROM {$idb->prefix}limits WHERE id=%s", Security::hash( 'window-rollover-bucket' ) );
+		eq( 'late release from window A does not decrement window B hits', (int) $afterLateRelease['hits'], 1 );
+		eq( 'late release from window A preserves window B expires_at', (int) $afterLateRelease['expires_at'], 10700 );
+	} finally {
+		Security::$clock = null;
+	}
 } finally {
 	remove_filter( 'sp_identity_trusted_proxies', $trustedProxiesFilter );
+	remove_filter( 'sp_identity_trusted_proxy_header', $trustedHeaderFilter );
 	foreach ( $savedServer as $k => $v ) {
 		if ( null === $v ) {
 			unset( $_SERVER[ $k ] );
@@ -663,5 +865,34 @@ try {
 		}
 	}
 }
+
+// ---------------------------------------------------------------- 6. XML-RPC search restriction (defined last so XMLRPC_REQUEST doesn't alter wp_die_handler above)
+if ( ! defined( 'XMLRPC_REQUEST' ) ) {
+	define( 'XMLRPC_REQUEST', true );
+}
+wp_set_current_user( $authorId );
+$authorHiddenSearch = wp_get_recent_posts(
+	array(
+		'post_type' => 'sp_author_docs',
+		's'         => 'needle-xyz',
+	)
+);
+eq( 'XML-RPC wp.getPosts search does not match hidden post_content for author', count( $authorHiddenSearch ), 0 );
+$authorTitleSearch = wp_get_recent_posts(
+	array(
+		'post_type' => 'sp_author_docs',
+		's'         => 'Classified',
+	)
+);
+eq( 'XML-RPC wp.getPosts search still matches readable post_title for author', count( $authorTitleSearch ), 1 );
+
+wp_set_current_user( $editorId );
+$editorBodySearch = wp_get_recent_posts(
+	array(
+		'post_type' => 'sp_author_docs',
+		's'         => 'needle-xyz',
+	)
+);
+eq( 'XML-RPC wp.getPosts search matches editor-readable post_content for editor', count( $editorBodySearch ), 1 );
 
 finish( 'security_hardening_test' );

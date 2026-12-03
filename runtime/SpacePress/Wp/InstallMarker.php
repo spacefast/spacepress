@@ -36,6 +36,7 @@ final class InstallMarker {
 		'sp_polylang_languages',
 		'sp_schema_apply_granted',
 		'sp_upload_namespace',
+		WpUserStore::ROLE_VERSION_OPTION,
 		'active_plugins',
 		'active_sitewide_plugins',
 		// A store's order storage (Commerce\Module::checkOrderStorage).
@@ -175,6 +176,10 @@ final class InstallMarker {
 			} catch ( \RuntimeException ) {
 				return false;
 			}
+		}
+
+		if ( ( $plugin->schema->auth()['collection'] ?? null ) !== null && ! WpUserStore::rolesCurrent( true ) ) {
+			return false;
 		}
 
 		return KindUrls::recorded() && ContentPages::plan() === array() && RoutePages::plan() === array()

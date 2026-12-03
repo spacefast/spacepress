@@ -68,7 +68,7 @@ final class Security {
 			foreach ( $order as $kid => $key ) {
 				$plain = sodium_crypto_secretbox_open( $cipher, $nonce, $key );
 				if ( false !== $plain ) {
-					$needsReseal = (string) $kid !== $activeKid; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve readable variable name.
+					$needsReseal = (string) $kid !== $activeKid || $parts[1] !== $activeKid; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve readable variable name.
 					return $plain;
 				}
 			}
@@ -172,8 +172,11 @@ final class Security {
 
 	/**
 	 * Client IP for rate limiting: uses `REMOTE_ADDR` directly unless it matches `SP_TRUSTED_PROXIES`,
-	 * in which case forwarded edge headers (`X-Forwarded-For` right-to-left skipping trusted hops,
-	 * then `CF-Connecting-IP`, `True-Client-IP`, `X-Real-IP`) are consulted.
+	 * in which case ONLY the single authoritative proxy header configured via
+	 * `SP_TRUSTED_PROXY_HEADER` (default `X-Forwarded-For`, walked right-to-left skipping trusted
+	 * hops) is consulted. Non-authoritative headers (`CF-Connecting-IP`, `True-Client-IP`, `X-Real-IP`)
+	 * are never accepted unless explicitly selected as `SP_TRUSTED_PROXY_HEADER`, preventing header
+	 * confusion spoofing behind proxies that pass unrelated headers through unchanged.
 	 */
 	public static function clientIp(): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP naming conventions.
 		$remote = trim( (string) ( $_SERVER['REMOTE_ADDR'] ?? '' ) );
@@ -184,22 +187,49 @@ final class Security {
 		if ( array() === $proxies || ! self::ip_in_list( $remote, $proxies ) ) {
 			return $remote;
 		}
-		$xff = $_SERVER['HTTP_X_FORWARDED_FOR'] ?? '';
-		if ( is_string( $xff ) && '' !== trim( $xff ) ) {
-			$hops = array_reverse( array_map( 'trim', explode( ',', $xff ) ) );
-			foreach ( $hops as $hop ) {
-				if ( '' !== $hop && filter_var( $hop, FILTER_VALIDATE_IP ) !== false && ! self::ip_in_list( $hop, $proxies ) ) {
-					return $hop;
+		$header = self::trusted_proxy_header();
+		if ( 'HTTP_X_FORWARDED_FOR' === $header ) {
+			$xff = $_SERVER['HTTP_X_FORWARDED_FOR'] ?? '';
+			if ( is_string( $xff ) && '' !== trim( $xff ) ) {
+				$hops = array_reverse( array_map( 'trim', explode( ',', $xff ) ) );
+				foreach ( $hops as $hop ) {
+					$bin = '' !== $hop ? @inet_pton( $hop ) : false; // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- inet_pton warns on malformed IPs.
+					if ( false === $bin ) {
+						// Stop at malformed entries instead of walking left into untrusted client input.
+						break;
+					}
+					$canonical = inet_ntop( $bin );
+					if ( false !== $canonical && ! self::ip_in_list( $canonical, $proxies ) ) {
+						return $canonical;
+					}
 				}
 			}
+			return $remote;
 		}
-		foreach ( array( 'HTTP_CF_CONNECTING_IP', 'HTTP_TRUE_CLIENT_IP', 'HTTP_X_REAL_IP' ) as $header ) {
-			$candidate = trim( (string) ( $_SERVER[ $header ] ?? '' ) );
-			if ( '' !== $candidate && filter_var( $candidate, FILTER_VALIDATE_IP ) !== false && ! self::ip_in_list( $candidate, $proxies ) ) {
-				return $candidate;
+		$candidate = trim( (string) ( $_SERVER[ $header ] ?? '' ) );
+		$bin       = '' !== $candidate ? @inet_pton( $candidate ) : false; // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- inet_pton warns on malformed IPs.
+		if ( false !== $bin ) {
+			$canonical = inet_ntop( $bin );
+			if ( false !== $canonical && ! self::ip_in_list( $canonical, $proxies ) ) {
+				return $canonical;
 			}
 		}
 		return $remote;
+	}
+
+	private static function trusted_proxy_header(): string {
+		$raw = self::env( 'SP_TRUSTED_PROXY_HEADER' );
+		if ( function_exists( 'apply_filters' ) ) {
+			$raw = apply_filters( 'sp_identity_trusted_proxy_header', $raw );
+		}
+		$normalized = is_string( $raw ) ? strtoupper( str_replace( '-', '_', trim( $raw ) ) ) : '';
+		if ( '' !== $normalized && ! str_starts_with( $normalized, 'HTTP_' ) ) {
+			$normalized = 'HTTP_' . $normalized;
+		}
+		return match ( $normalized ) {
+			'HTTP_CF_CONNECTING_IP', 'HTTP_TRUE_CLIENT_IP', 'HTTP_X_REAL_IP', 'HTTP_X_FORWARDED_FOR' => $normalized,
+			default => 'HTTP_X_FORWARDED_FOR',
+		};
 	}
 
 	/** @return list<string> */
@@ -366,9 +396,10 @@ final class Security {
 	/**
 	 * Atomically reserve one attempt slot in a bucket up to $max for $window seconds.
 	 * Prevents concurrent login bursts from racing past $max before password verification finishes.
-	 * Callers that only want failed attempts counted call {@see release()} on success.
+	 * Callers that only want failed attempts counted call {@see release()} on success, passing the
+	 * returned `expires_at` window identifier so a late release cannot decrement a newer window.
 	 *
-	 * @return array{allowed: bool, created: bool, prev_expires_at: ?int}
+	 * @return array{allowed: bool, created: bool, prev_expires_at: ?int, expires_at: ?int}
 	 */
 	public function reserve( string $bucket, int $max = 10, int $window = 300 ): array {
 		$id  = self::hash( $bucket );
@@ -382,15 +413,17 @@ final class Security {
 				if ( null !== $row ) {
 					$expires = (int) $row['expires_at'];
 					if ( $expires < $now ) {
+						$new_expires = $now + $window;
 						$this->db->run(
 							"UPDATE {$this->db->prefix}limits SET hits=1, expires_at=%d WHERE id=%s",
-							$now + $window,
+							$new_expires,
 							$id,
 						);
 						return array(
 							'allowed'         => true,
 							'created'         => false,
 							'prev_expires_at' => $expires,
+							'expires_at'      => $new_expires,
 						);
 					}
 					if ( (int) $row['hits'] >= $max ) {
@@ -398,6 +431,7 @@ final class Security {
 							'allowed'         => false,
 							'created'         => false,
 							'prev_expires_at' => null,
+							'expires_at'      => null,
 						);
 					}
 					$this->db->run(
@@ -408,6 +442,7 @@ final class Security {
 						'allowed'         => true,
 						'created'         => false,
 						'prev_expires_at' => null,
+						'expires_at'      => $expires,
 					);
 				}
 				// Row did not exist: upsert handles a concurrent first inserter atomically.
@@ -420,7 +455,7 @@ final class Security {
 					$now + $window,
 				);
 				$after = $this->db->row(
-					"SELECT hits FROM {$this->db->prefix}limits WHERE id=%s",
+					"SELECT hits, expires_at FROM {$this->db->prefix}limits WHERE id=%s",
 					$id,
 				);
 				$hits  = (int) ( $after['hits'] ?? 1 );
@@ -435,29 +470,37 @@ final class Security {
 						'allowed'         => false,
 						'created'         => false,
 						'prev_expires_at' => null,
+						'expires_at'      => null,
 					);
 				}
 				return array(
 					'allowed'         => true,
 					'created'         => 1 === $hits,
 					'prev_expires_at' => null,
+					'expires_at'      => (int) ( $after['expires_at'] ?? ( $now + $window ) ),
 				);
 			}
 		);
 	}
 	/**
 	 * Release a previously reserved slot (e.g. when authentication succeeded or failed for a
-	 * non-password reason). Restores the row state cleanly so successful sign-ins leave no noise.
+	 * non-password reason). Restores the row state cleanly only if the row still belongs to the
+	 * same active window (`$expires_at`), so a late release never erases failures in a newer window.
 	 */
-	public function release( string $bucket, bool $created = false, ?int $prev_expires_at = null ): void {
-		$id = self::hash( $bucket );
+	public function release( string $bucket, bool $created = false, ?int $prev_expires_at = null, ?int $expires_at = null ): void {
+		$id  = self::hash( $bucket );
+		$now = self::now();
 		$this->db->transaction(
-			function () use ( $id, $created, $prev_expires_at ): void {
+			function () use ( $id, $created, $prev_expires_at, $expires_at, $now ): void {
 				$row = $this->db->row(
-					"SELECT hits FROM {$this->db->prefix}limits WHERE id=%s FOR UPDATE",
+					"SELECT hits, expires_at FROM {$this->db->prefix}limits WHERE id=%s FOR UPDATE",
 					$id,
 				);
 				if ( null === $row ) {
+					return;
+				}
+				$row_expires = (int) $row['expires_at'];
+				if ( ( null !== $expires_at && $row_expires !== $expires_at ) || $row_expires < $now ) {
 					return;
 				}
 				$next = max( 0, (int) $row['hits'] - 1 );

@@ -1,3 +1,5 @@
+import { CopyButton } from "../components/CopyButton";
+import { InstallTabs } from "../components/InstallTabs";
 import { scaffoldCommand } from "../data/scaffold";
 import { Link } from "spacepress/app";
 import { Sandbox, Tree } from "../components/Code";
@@ -224,38 +226,18 @@ export default function HomePage() {
                 Try in Browser
               </Link>
             </div>
-            <div className="sp-install-box" data-tab-group="">
-              <div className="sp-install-tabs" role="tablist" aria-label="Start method">
-                <button type="button" role="tab" className="sp-install-tab is-active" data-tab-btn="agent" aria-selected="true">
-                  Agent prompt
-                </button>
-                <button type="button" role="tab" className="sp-install-tab" data-tab-btn="cli" aria-selected="false">
-                  CLI
-                </button>
-              </div>
-              <div className="sp-cli-pill" data-tab-panel="agent">
-                <span className="sp-agent-preview">
-                  <code>Read https://spacepress.dev/start.md and https://spacepress.dev/rules.md, then build a SpacePress app…</code>
-                </span>
-                <button type="button" className="sp-copy-inline" data-copy={AGENT_PROMPT}>
-                  Copy prompt
-                </button>
-              </div>
-              <div className="sp-cli-pill" data-tab-panel="cli" hidden>
-                <span>
-                  <span className="sp-prompt">$ </span>
-                  <code>{scaffoldCommand}</code>
-                </span>
-                <button type="button" className="sp-copy-inline" data-copy={scaffoldCommand}>
-                  Copy
-                </button>
-              </div>
-              <p className="sp-install-note">
-                Paste into Claude Code, Cursor, or Codex — reads <a href="/start.md" className="sp-inline-link">/start.md</a> &amp;{" "}
-                <a href="/rules.md" className="sp-inline-link">/rules.md</a> and configures{" "}
-                <Link href="/docs/operations/mcp-and-agents" className="sp-inline-link">MCP, 10 skills &amp; AGENTS.md</Link>.
-              </p>
-            </div>
+            <InstallTabs
+              command={scaffoldCommand}
+              agentCopy={<CopyButton text={AGENT_PROMPT} label="Copy prompt" />}
+              cliCopy={<CopyButton text={scaffoldCommand} label="Copy" />}
+              note={
+                <p className="sp-install-note">
+                  Paste into Claude Code, Cursor, or Codex — reads <a href="/start.md" className="sp-inline-link">/start.md</a> &amp;{" "}
+                  <a href="/rules.md" className="sp-inline-link">/rules.md</a> and configures{" "}
+                  <Link href="/docs/operations/mcp-and-agents" className="sp-inline-link">MCP, 10 skills &amp; AGENTS.md</Link>.
+                </p>
+              }
+            />
           </div>
 
           <Sandbox

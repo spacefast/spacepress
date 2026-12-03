@@ -87,7 +87,7 @@ foreach ( array( '1.0', '0.3' ) as $compat_series ) {
 	eq( "compatible runtime series $compat_series loads", Schema::load( $tmp )->runtime(), $compat_series );
 }
 unlink( $tmp );
-eq( 'v5 reader reports its contract', array( $schema->version(), $schema->runtime() ), array( 5, '0.3' ) );
+eq( 'v5 reader reports its contract', array( $schema->version(), $schema->runtime() ), array( 5, '1.0' ) );
 
 $phase2_raw = json_decode( file_get_contents( __DIR__ . '/../fixtures/phase2.schema.json' ), true, 512, JSON_THROW_ON_ERROR );
 $phase2     = new Schema( $phase2_raw );

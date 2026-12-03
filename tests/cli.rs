@@ -3072,8 +3072,12 @@ fn every_skill_has_the_agent_skills_layout_and_names_only_commands_and_pages_tha
             "{name}"
         );
         assert!(value("compatibility").len() <= 500, "{name}");
-        // The compatibility line names the versions this compiler targets.
-        let series = env!("CARGO_PKG_VERSION").rsplit_once('.').unwrap().0;
+        // The compatibility line names the series (major.minor) this compiler targets, prereleases
+        // included: 0.3.3-rc.1 is SpacePress 0.3.
+        let series = {
+            let mut parts = env!("CARGO_PKG_VERSION").split('.');
+            format!("{}.{}", parts.next().unwrap(), parts.next().unwrap())
+        };
         assert!(
             value("compatibility").contains(&format!("SpacePress {series} ")),
             "{name}: {}",

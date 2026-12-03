@@ -1452,10 +1452,22 @@ fn table_code(t: &Table) -> String {
         .as_deref()
         .map(|p| format!("existingTable: {}, ", q(p)))
         .unwrap_or_default();
-    // 0.8 deleted rows outright: no Trash, so a delete is the physical delete it was.
-    out.push_str(&format!("}}, {{ {existing}softDelete: false, api: {{ list:false, get:false, create:false, update:false, delete:false }}, agents:false }});\n"));
+    // 0.8 deleted rows outright and kept no history: no Trash and no revisions, so a delete leaves
+    // nothing of the row behind, as it did.
+    out.push_str(&format!("}}, {{ {existing}softDelete: false, revisions: false, api: {{ list:false, get:false, create:false, update:false, delete:false }}, agents:false }});\n"));
     // The table has no soft-delete fields (`softDelete: false`), which the editor types still list.
-    out.push_str(&format!("type __z08_{n}_Row = Omit<InferSelectModel<typeof __z08_{n}>, \"deletedAt\" | \"deletedBy\">;\nfunction __z08_{n}_row(row: __z08_{n}_Row) {{ return {{ id: String(row.id), createdAt: row.createdAt, updatedAt: row.updatedAt,"));
+    // A 0.8 field may itself be named `deletedAt` or `deletedBy`; that one stays.
+    let reserved: Vec<String> = ["deletedAt", "deletedBy"]
+        .into_iter()
+        .filter(|name| !t.fields.iter().any(|f| f.name == *name))
+        .map(|name| format!("\"{name}\""))
+        .collect();
+    let row = if reserved.is_empty() {
+        format!("InferSelectModel<typeof __z08_{n}>")
+    } else {
+        format!("Omit<InferSelectModel<typeof __z08_{n}>, {}>", reserved.join(" | "))
+    };
+    out.push_str(&format!("type __z08_{n}_Row = {row};\nfunction __z08_{n}_row(row: __z08_{n}_Row) {{ return {{ id: String(row.id), createdAt: row.createdAt, updatedAt: row.updatedAt,"));
     for f in &t.fields {
         out.push_str(&format!(
             "{}: row.{}{},",

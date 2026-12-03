@@ -238,14 +238,15 @@ fn fresh_tables_for_a_new_space() {
             r#"$r = fn ($n, $in) => $wp->call("POST", "/actions/$n", (object) $in, "admin")[1];
                $added = $r("add", ["input" => ["title" => "  Hello  "]]);
                $count = $r("count", []);
-               // A 0.8 delete removed the row outright: true, then false, no row left and no Trash
-               // or purge revision behind it.
+               // A 0.8 delete removed the row outright: true, then false, no row left and no Trash,
+               // purge or earlier revision behind it. A field named `deletedBy` is the app's own.
                global $wpdb;
                $gone = $r("add", ["input" => ["title" => "Gone"]])["id"];
+               $archived = $r("archive", ["id" => $gone, "by" => "ops"]);
                $removed = [$r("remove", ["id" => $gone]), $r("remove", ["id" => $gone])];
                $rows = (int) $wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM {$wpdb->prefix}sp_tasks WHERE id = %d", $gone));
                $revisions = $wpdb->get_col($wpdb->prepare("SELECT op FROM {$wpdb->prefix}sp__revisions WHERE collection = 'tasks' AND pk = %s ORDER BY id", (string) $gone));
-               echo json_encode(["added" => [$added["title"], $added["done"], $added["score"], $added["category"]], "count" => $count, "removed" => $removed, "rows" => $rows, "revisions" => $revisions]), "\n";"#,
+               echo json_encode(["added" => [$added["title"], $added["done"], $added["score"], $added["category"]], "count" => $count, "archived" => $archived, "removed" => $removed, "rows" => $rows, "revisions" => $revisions]), "\n";"#,
         )
         .arg("null")
         .output()
@@ -255,7 +256,7 @@ fn fresh_tables_for_a_new_space() {
         .unwrap_or_else(|_| panic!("{stdout}{}", String::from_utf8_lossy(&run.stderr)));
     assert_eq!(
         got,
-        serde_json::json!({ "added": ["Hello", false, 2, "inbox"], "count": 1, "removed": [true, false], "rows": 0, "revisions": ["create"] })
+        serde_json::json!({ "added": ["Hello", false, 2, "inbox"], "count": 1, "archived": "ops", "removed": [true, false], "rows": 0, "revisions": [] })
     );
     // A Space binding still adopts, and the two modes exclude each other.
     let (ok, adopted) = migrate(

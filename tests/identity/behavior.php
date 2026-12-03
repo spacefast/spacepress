@@ -2,7 +2,7 @@
 // Accounts, emails, providers, sessions, challenges and the issuer's code + refresh grants.
 declare(strict_types=1);
 require __DIR__ . '/bootstrap.php';
-use Zero\Identity\{Plugin, Security, OAuth, Keys};
+use Zero\Identity\{Plugin, Schema, Security, OAuth, Keys};
 
 $db = Plugin::$db;
 $accounts = Plugin::$accounts;
@@ -134,4 +134,47 @@ $adoptedEmail = 'adopted_' . $tag . '@example.test';
 $adopted = wp_insert_user(['user_login' => 'adopted_' . $tag, 'user_pass' => Security::token(), 'user_email' => $adoptedEmail, 'role' => 'author']);
 $accounts->ensure($adopted);
 check($accounts->owner($adoptedEmail) === $adopted && $accounts->emailLogin($adoptedEmail) === $adopted, 'taking over a WordPress user carries its address over');
+// A carry-over that fails takes the new account down with it, so the next takeover retries it.
+$retriedEmail = 'retried_' . $tag . '@example.test';
+$retried = wp_insert_user(['user_login' => 'retried_' . $tag, 'user_pass' => Security::token(), 'user_email' => $retriedEmail, 'role' => 'author']);
+$interrupt = static function (int $user) use ($retried): void {
+    if ($user === $retried) {
+        throw new RuntimeException('interrupted carry-over');
+    }
+};
+add_action('zero_identity_touched_user', $interrupt);
+try {
+    $accounts->ensure($retried);
+    check(false, 'the interrupted carry-over fails');
+} catch (RuntimeException $e) {
+    check($e->getMessage() === 'interrupted carry-over', 'the interrupted carry-over fails');
+} finally {
+    remove_action('zero_identity_touched_user', $interrupt);
+}
+$accounts->ensure($retried);
+check($accounts->owner($retriedEmail) === $retried && $accounts->emailLogin($retriedEmail) === $retried, 'the next takeover carries the address over after all');
+// Accounts identity took over before only proven addresses named them have no emails rows. The v4
+// migration carries their address over once, unless another user holds it too.
+$earlyEmail = 'early_' . $tag . '@example.test';
+$early = wp_insert_user(['user_login' => 'early_' . $tag, 'user_pass' => Security::token(), 'user_email' => $earlyEmail, 'role' => 'author']);
+$sharedEmail = 'shared_' . $tag . '@example.test';
+$sharing = wp_insert_user(['user_login' => 'sharing_' . $tag, 'user_pass' => Security::token(), 'user_email' => 'sharing_' . $tag . '@example.test', 'role' => 'author']);
+$sharer = wp_insert_user(['user_login' => 'sharer_' . $tag, 'user_pass' => Security::token(), 'user_email' => 'sharer_' . $tag . '@example.test', 'role' => 'author']);
+foreach ([$early, $sharing, $sharer] as $user) {
+    $db->insert('accounts', ['wp_user_id' => $user, 'created_at' => time()]);
+}
+$wpdb->update($wpdb->users, ['user_email' => $sharedEmail], ['ID' => $sharing]);
+$wpdb->update($wpdb->users, ['user_email' => $sharedEmail], ['ID' => $sharer]);
+clean_user_cache($sharing);
+clean_user_cache($sharer);
+update_option('zero_identity_schema_version', '3', false);
+Schema::migrate($db);
+check($accounts->owner($earlyEmail) === $early && $accounts->emailLogin($earlyEmail) === $early, 'the v4 migration keeps an early account signing in by its address');
+check($accounts->owner($sharedEmail) === 0, 'an address two users hold stays unverified');
+// Proving that address makes a new account; the early accounts without a proven address keep
+// their copy instead of losing their only address.
+$prover = $accounts->emailLogin($sharedEmail);
+clean_user_cache($sharing);
+clean_user_cache($sharer);
+check(!in_array($prover, [$sharing, $sharer], true) && get_userdata($sharing)->user_email === $sharedEmail && get_userdata($sharer)->user_email === $sharedEmail, 'proving an address never blanks the user_email of an account without a proven address');
 echo "All behavior checks passed.\n";

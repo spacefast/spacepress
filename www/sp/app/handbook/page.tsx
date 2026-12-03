@@ -1,3 +1,4 @@
+import { HandbookContents } from "../../components/HandbookContents";
 import { Link } from "spacepress/app";
 import { PageActions } from "../../components/PageActions";
 import { Part1Foundation } from "../../components/guide/Part1Foundation";
@@ -48,19 +49,7 @@ export default function HandbookPage() {
 
       <div className="sp-container">
         <div className="sp-guide-layout">
-          <aside className="sp-toc" data-toc="" aria-label="Handbook contents">
-            <p className="sp-toc-title">In this handbook</p>
-            <ol>
-              {SECTIONS.map((s) => (
-                <li key={s.id}>
-                  <a href={`#${s.id}`}>
-                    <span style={{ fontFamily: "var(--font-mono)", fontSize: "12px", opacity: 0.7 }}>{s.num}</span>
-                    <span>{s.title}</span>
-                  </a>
-                </li>
-              ))}
-            </ol>
-          </aside>
+          <HandbookContents sections={SECTIONS} />
 
           <article className="sp-guide-article">
             <Part1Foundation />

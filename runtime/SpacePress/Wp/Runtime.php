@@ -39,11 +39,16 @@ final class Runtime {
 		register_activation_hook( $runtimeFile, array( self::class, 'activate' ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		PageCaches::register();
 		// As with app migrations: a runtime updated by copying files in sets up its tables on the
-		// first request of any kind, once, under a lock.
+		// first request of any kind, once, under a lock — unless the site opts out of live-traffic
+		// init auto-migrations (SP_DISABLE_AUTO_MIGRATE / `sp_auto_migrate_on_init` filter).
 		add_action(
 			'init',
 			static function (): void {
 				if ( ! self::installs() || get_option( 'sp_runtime_tables' ) === self::tablesVersion() || Platform::problems() !== array() || BrandUpgrade::pending() ) {
+					return;
+				}
+				if ( ! self::autoMigrates() && ! ( defined( 'WP_CLI' ) && WP_CLI ) ) {
+					self::$unavailable = 'Pending SpacePress system table migrations require explicit execution (wp spacepress migrate).';
 					return;
 				}
 				global $wpdb;
@@ -139,6 +144,18 @@ final class Runtime {
 	 */
 	public static function installs(): bool {
 		return ! self::$managed && ! InstallMarker::current();
+	}
+
+	/**
+	 * Whether live-traffic `init` requests may run automatic migrations. Sites that execute
+	 * `wp spacepress migrate` explicitly during deployment can opt out by defining
+	 * `SP_DISABLE_AUTO_MIGRATE` (true), `SP_AUTO_MIGRATE` (false), or filtering `sp_auto_migrate_on_init`.
+	 */
+	public static function autoMigrates(): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name style.
+		$enabled = ! ( defined( 'SP_DISABLE_AUTO_MIGRATE' ) && SP_DISABLE_AUTO_MIGRATE )
+			&& ! ( defined( 'SP_AUTO_MIGRATE' ) && false === SP_AUTO_MIGRATE );
+
+		return (bool) apply_filters( 'sp_auto_migrate_on_init', $enabled );
 	}
 
 	/**
@@ -366,6 +383,7 @@ final class Runtime {
 		// Features finish their own install here (private files write their deny rules and probe).
 		do_action( 'sp_runtime_tables_installed' );
 		update_option( 'sp_runtime_tables', self::tablesVersion(), false );
+		self::$unavailable = null;
 		InstallMarker::forget();
 	}
 
@@ -428,7 +446,15 @@ final class Runtime {
 	}
 
 	public static function unavailable(): ?string {
-		return self::$unavailable;
+		if ( null !== self::$unavailable ) {
+			return self::$unavailable;
+		}
+		if ( ! self::$managed && ! ( defined( 'WP_CLI' ) && WP_CLI ) && ! self::autoMigrates()
+			&& get_option( 'sp_runtime_tables' ) !== self::tablesVersion() && ! BrandUpgrade::pending() ) {
+			return 'Pending SpacePress system table migrations require explicit execution (wp spacepress migrate).';
+		}
+
+		return null;
 	}
 
 	public static function plugin(): ?Plugin {

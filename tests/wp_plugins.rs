@@ -568,7 +568,11 @@ fn the_admin_plugin_ships_by_default_and_admin_false_removes_it() {
     assert!(!admin.join("apps").exists(), "the JS workspace never ships");
     assert!(
         !admin.join("upstream-metadata").exists(),
-        "the retained upstream inputs stay in the repository"
+        "no upstream metadata snapshots ship"
+    );
+    assert!(
+        !admin.join("upstream-inventory.json").exists(),
+        "repository provenance metadata stays out of the plugin"
     );
     let archive = std::fs::File::open(p.out.join("plugins/spacepress-admin.zip")).unwrap();
     let mut archive = zip::ZipArchive::new(archive).unwrap();

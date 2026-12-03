@@ -203,7 +203,7 @@ try {
 		eq( "anonymous permission check $i", \SpacePress\Wp\CoreAccess::covers( 'posts', 'read', $id, $anonymous ), $id === $pub['id'] );
 	}
 	eq( 'list after both items has every readable ID', \SpacePress\Wp\CoreAccess::keys( 'posts', 'read', $anonymous ), array( $pub['id'] ) );
-	eq( 'permission queries are one exact ID then one complete set', $keyQueries, array( true, false ) );
+	eq( 'permission checks stay exact-ID per distinct row and only explicit keys() reads the full set', $keyQueries, array( true, true, false ) );
 	eq( 'detail and list execute the original filter without invoking the callback again', $GLOBALS['test_post_rule_calls'], 1 );
 	\SpacePress\Wp\CoreAccess::flush();
 	eq( 'a fresh outright refusal retains the guest denial', \SpacePress\Wp\CoreAccess::readDenial( 'posts', $anonymous )?->get_error_data()['status'] ?? null, 401 );
@@ -217,12 +217,12 @@ try {
 		array( \SpacePress\Wp\CoreAccess::readDenial( 'posts', $anonymous ), \SpacePress\Wp\CoreAccess::keys( 'posts', 'read', $anonymous ) ),
 		array( null, array() )
 	);
-	eq( 'only the explicit empty list executes SQL', $keyQueries, array( true, false, false ) );
+	eq( 'only the explicit empty list executes SQL', $keyQueries, array( true, true, false, false ) );
 	unset( $GLOBALS['test_post_rule'] );
 	\SpacePress\Wp\CoreAccess::flush();
 	eq( 'public item after invalidation', \SpacePress\Wp\CoreAccess::covers( 'posts', 'read', $pub['id'], $anonymous ), true );
 	eq( 'a list immediately after a single item is complete', \SpacePress\Wp\CoreAccess::keys( 'posts', 'read', $anonymous ), array( $pub['id'] ) );
-	eq( 'an explicit list promotes the partial key set', $keyQueries, array( true, false, false, true, false ) );
+	eq( 'an explicit list executes the full key set after an exact-ID check', $keyQueries, array( true, true, false, false, true, false ) );
 } finally {
 	\SpacePress\Wp\Connection::$observer = null;
 }

@@ -34,21 +34,7 @@ export async function archive({ binary, target, output, revision, workingTree = 
     await copyFile(binary, join(stage, 'spacepress'));
     await cp(new URL('types/spacepress/', root), join(stage, 'types'), { recursive: true });
     await mkdir(join(stage, 'licenses'));
-    for (const name of ['LICENSE', 'LICENSING.md', 'licenses/GPL-2.0-or-later.txt', 'Cargo.lock']) await copyFile(new URL(name, root), join(stage, name));
-    async function notices(directory, prefix = '') {
-      for (const entry of await readdir(directory, { withFileTypes: true })) {
-        if (['node_modules', '.git', 'vendor', 'apps'].includes(entry.name)) continue;
-        const source = join(directory, entry.name);
-        const relative = join(prefix, entry.name);
-        if (entry.isDirectory()) await notices(source, relative);
-        else if (/^(?:LICEN[CS]E|COPYING|THIRD-PARTY-LICENSES)(?:[.-].*)?$/i.test(entry.name)) {
-          const destination = join(stage, 'licenses', 'runtime', relative);
-          await mkdir(dirname(destination), { recursive: true });
-          await copyFile(source, destination);
-        }
-      }
-    }
-    await notices(fileURLToPath(new URL('runtime/', root)));
+    for (const name of ['LICENSE', 'LICENSING.md', 'Cargo.lock']) await copyFile(new URL(name, root), join(stage, name));
     // Cargo.lock owns versions/checksums; retain upstream license text as well as expressions.
     const metadata = JSON.parse((await exec('cargo', ['metadata', '--locked', '--format-version', '1', '--filter-platform', target], {
       cwd: fileURLToPath(root), maxBuffer: 16 * 1024 * 1024,
@@ -126,7 +112,7 @@ export async function archive({ binary, target, output, revision, workingTree = 
     await writeFile(join(stage, 'licenses/DEPENDENCIES.json'), JSON.stringify(dependencies.sort((a, b) => `${a.name}@${a.version}`.localeCompare(`${b.name}@${b.version}`)), null, 2) + '\n');
     await writeFile(join(stage, 'SOURCE.json'), JSON.stringify({
       version, target, revision, sourceKind: workingTree ? 'local-working-tree-test' : 'git-commit', source: `https://github.com/spacefast/spacepress/tree/${revision}`,
-      signed: false, licenses: 'LICENSE is MIT, licenses/GPL-2.0-or-later.txt is the GPL, and LICENSING.md maps every component to one of them; runtime notices retain their original paths under licenses/runtime/. Rust notices and metadata are under licenses/rust/ and licenses/DEPENDENCIES.json; exact versions and registry checksums are recorded in Cargo.lock.',
+      signed: false, licenses: `LICENSE is MIT and LICENSING.md maps every component to its license. The compiled spacepress CLI binary is MIT and embeds no GPL PHP runtime files (those are distributed separately in spacepress-runtime-v${version}.tar.gz under GPL-2.0-or-later). Rust notices and metadata are under licenses/rust/ and licenses/DEPENDENCIES.json; exact versions and registry checksums are recorded in Cargo.lock.`,
     }, null, 2) + '\n');
     // GNU tar treats a drive letter in the archive argument as a remote host.
     await exec('tar', ['-czf', name, '-C', stage, 'spacepress', 'LICENSE', 'LICENSING.md', 'Cargo.lock', 'SOURCE.json', 'licenses', 'types'], { cwd: output });

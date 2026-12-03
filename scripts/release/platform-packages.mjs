@@ -22,7 +22,7 @@ export function manifest(target, version) {
   return {
     name, version,
     description: `The SpacePress compiler for ${target}. The spacepress package installs it; depend on spacepress instead.`,
-    license: 'MIT AND GPL-2.0-or-later',
+    license: 'MIT',
     homepage: 'https://github.com/spacefast/spacepress/tree/main/packages/cli#readme',
     repository: { type: 'git', url: 'https://github.com/spacefast/spacepress.git', directory: 'packages/cli' },
     os: [os], cpu: [cpu], ...(libc ? { libc: [libc] } : {}),

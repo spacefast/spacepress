@@ -1,4 +1,5 @@
 import { createRequire } from "node:module";
+import path from "node:path";
 
 import { nearest, type Diagnostic } from "../diagnostics.ts";
 import { exclusive } from "./exclusive.ts";
@@ -13,8 +14,8 @@ import type { BlockAttributes, BlockNode, ContentNode, SourceLocation } from "..
  * hand would be a transcription of every core block's save function, wrong the
  * day core changes one. So this runs core's own code: `@wordpress/block-library`
  * registered under happy-dom, then `createBlock()` and `serialize()` from
- * `@wordpress/blocks`, all from the prebundled copy pinned to the versions
- * WordPress 7.1 ships (`scripts/bundle-wp.mjs`).
+ * `@wordpress/blocks`, resolved lazily from the installed `@wordpress/*` peer
+ * dependencies at runtime.
  *
  * Before any of that, every attribute is checked against the registered type.
  * `createBlock` drops an attribute the block does not register, and
@@ -169,10 +170,32 @@ async function installDom<T>(use: () => Promise<T>): Promise<T> {
   }
 }
 
+function resolveWordPressModule<T>(specifier: string): T {
+  const loaders = [require, createRequire(path.join(process.cwd(), "package.json"))];
+  let lastError: unknown;
+  for (const load of loaders) {
+    try {
+      return load(specifier) as T;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === "MODULE_NOT_FOUND") {
+        lastError = error;
+        continue;
+      }
+      throw error;
+    }
+  }
+  const detail = lastError instanceof Error ? ` (${lastError.message})` : "";
+  throw new Error(
+    `@spacepress/blocks requires peer dependencies @wordpress/blocks, @wordpress/block-library, and @wordpress/element to serialize blocks (could not resolve ${specifier})${detail}. Install them with: npm install @wordpress/blocks @wordpress/block-library @wordpress/element`,
+  );
+}
+
 async function loadBundle(): Promise<WpBundle> {
-  const bundle = require("../../vendor/wp.cjs") as WpBundle;
-  bundle.registerCoreBlocks();
-  return bundle;
+  const blocks = resolveWordPressModule<BlockApi>("@wordpress/blocks");
+  const { registerCoreBlocks } = resolveWordPressModule<{ registerCoreBlocks(): void }>("@wordpress/block-library");
+  const element = resolveWordPressModule<WpBundle["element"]>("@wordpress/element");
+  registerCoreBlocks();
+  return { blocks, registerCoreBlocks, element };
 }
 
 /**

@@ -57,4 +57,4 @@ Run `npx spacepress --help` or `npx spacepress help <command>` for complete opti
 ## Documentation & License
 
 - Documentation: [spacepress.dev/docs](https://spacepress.dev/docs) · [Interactive Guide](https://spacepress.dev/guide)
-- License: MIT (the `@spacepress/cli-<platform>` compiler packages also embed the GPL-2.0-or-later WordPress PHP runtime plugins; see [`LICENSING.md`](../../LICENSING.md)).
+- License: MIT (both `spacepress` and `@spacepress/cli-<platform>` are pure MIT; the GPL-2.0-or-later WordPress PHP runtime plugins are downloaded separately on demand into `~/.cache/sp/runtime/`. See [`LICENSING.md`](../../LICENSING.md)).

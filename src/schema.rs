@@ -751,6 +751,9 @@ pub struct Schema {
     pub meta: Option<crate::meta::Resolved>,
     /// `defineConfig({ permalinks })`: optional explicit permalink map for headless sites (`frontend: "https://..."`).
     pub permalinks: IndexMap<String, String>,
+    /// `defineConfig({ license })`: optional SPDX identifier or license string declared on the
+    /// generated `spacepress-app-<name>` plugin (`None` omits any forced license header or LICENSE file).
+    pub license: Option<String>,
 }
 
 /// Configuration for a CLI-only opt-in migration provider declared by a plugin package.
@@ -826,6 +829,7 @@ impl Default for Schema {
             style: None,
             meta: None,
             permalinks: IndexMap::new(),
+            license: None,
         }
     }
 }

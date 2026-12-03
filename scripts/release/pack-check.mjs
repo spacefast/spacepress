@@ -34,12 +34,12 @@ export const PACKAGES = {
     required: ['package.json', 'README.md', 'LICENSE', 'src/index.js', 'src/index.d.ts', 'src/emdash/integration.js'],
   },
   '@spacepress/blocks': {
-    directory: 'packages/blocks', license: 'MIT AND GPL-2.0-or-later',
-    required: ['package.json', 'README.md', 'LICENSE', 'LICENSE-GPL', 'CHANGELOG.md', 'bin/spacepress-blocks.mjs', 'dist/index.js', 'dist/index.d.ts', 'vendor/wp.cjs', 'vendor/NOTICE.md', 'vendor/wp.cjs.LEGAL.txt', 'vendor/licenses/@wordpress/blocks/'],
+    directory: 'packages/blocks', license: 'MIT',
+    required: ['package.json', 'README.md', 'LICENSE', 'CHANGELOG.md', 'bin/spacepress-blocks.mjs', 'dist/index.js', 'dist/index.d.ts'],
   },
   // Packed by platform-packages.mjs from the release archives, so they exist only as tarballs.
   ...Object.fromEntries(Object.values(platformPackages).map(({ name }) => [name, {
-    directory: 'packages/cli', license: 'MIT AND GPL-2.0-or-later', platform: true,
+    directory: 'packages/cli', license: 'MIT', platform: true,
     required: ['package.json', 'README.md', 'LICENSE', 'LICENSING.md', 'SOURCE.json', 'spacepress', 'licenses/'],
   }])),
 };
@@ -53,6 +53,8 @@ const FORBIDDEN = [
   [/\.(pem|key|p12|pfx|sqlite|sqlite3|db|sql|log|tgz)$/, 'a key, database, log or tarball'],
   [/(^|\/)(id_rsa|id_ed25519|credentials|secrets?)(\.|$)/i, 'a credential file'],
   [/(^|\/)wp-entry\.mjs$/, 'a build-only bundle entry'],
+  [/(^|\/)vendor\/wp\.cjs(\.LEGAL\.txt)?$/, 'a vendored GPL WordPress bundle'],
+  [/(^|\/)LICENSE-GPL$/, 'a GPL license file inside an MIT npm package'],
   [/^scripts\//, 'a build script'],
   [/\.(rs|php)$/, 'compiler or runtime source'],
 ];

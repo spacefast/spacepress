@@ -8,7 +8,7 @@ on:
       - 'packages/**/package.json'
       - 'packages/cli/**'
       - 'packages/create-spacepress/**'
-      - 'packages/blocks/scripts/**'
+      - 'packages/blocks/**'
       - 'LICENSE'
       - 'LICENSING.md'
       - 'licenses/**'
@@ -25,7 +25,35 @@ permissions:
   contents: read
 
 jobs:
+  runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      sha256: ${{ steps.pack.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .node-version
+      - name: Verify release versions
+        env:
+          REQUESTED_VERSION: ${{ inputs.version || (startsWith(github.ref, 'refs/tags/') && github.ref_name) || '' }}
+        run: node scripts/release/version.mjs "$REQUESTED_VERSION"
+      - name: Package GPL-2.0-or-later PHP runtime archive
+        id: pack
+        run: |
+          receipt=$(node scripts/release/runtime-archive.mjs release "$GITHUB_SHA")
+          echo "$receipt"
+          sha256=$(node -e 'console.log(JSON.parse(process.argv[1]).sha256)' "$receipt")
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: runtime-archive
+          path: release/spacepress-runtime-v*
+          if-no-files-found: error
+
   binary:
+    needs: [runtime]
     strategy:
       fail-fast: false
       matrix:
@@ -56,6 +84,7 @@ jobs:
         env:
           CC_aarch64_unknown_linux_musl: musl-gcc
           CC_x86_64_unknown_linux_musl: musl-gcc
+          SP_RUNTIME_SHA256: ${{ needs.runtime.outputs.sha256 }}
         run: cargo build --release --locked --target "${{ matrix.target }}"
       - name: Package executable and original license notices
         shell: bash
@@ -101,7 +130,7 @@ jobs:
         env:
           REQUESTED_VERSION: ${{ inputs.version || (startsWith(github.ref, 'refs/tags/') && github.ref_name) || '' }}
         run: node scripts/release/version.mjs "$REQUESTED_VERSION"
-      - run: node --test packages/cli/test/*.test.mjs packages/create-spacepress/test/*.test.mjs scripts/release/archive.test.mjs scripts/release/pack-check.test.mjs scripts/release/source-zip.test.mjs
+      - run: node --test packages/cli/test/*.test.mjs packages/create-spacepress/test/*.test.mjs scripts/release/archive.test.mjs scripts/release/runtime-archive.test.mjs scripts/release/pack-check.test.mjs scripts/release/source-zip.test.mjs
       - name: Install adapter build dependencies
         run: |
           npm ci --prefix packages/astro --ignore-scripts --no-audit --no-fund
@@ -120,7 +149,7 @@ jobs:
           if-no-files-found: error
 
   install:
-    needs: [binary, npm]
+    needs: [runtime, binary, npm]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -132,12 +161,17 @@ jobs:
         with:
           name: unsigned-x86_64-unknown-linux-musl
           path: release
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: runtime-archive
+          path: release
       - name: Prove packed install and native WordPress starter
         run: |
           version=$(node scripts/release/version.mjs)
           mkdir compiler
           tar -xzf "release/spacepress-v${version}-x86_64-unknown-linux-musl.tar.gz" -C compiler spacepress
           SP_SETUP_BINARY="$PWD/compiler/spacepress" \
+            SP_SETUP_RUNTIME_ARCHIVE="$PWD/release/spacepress-runtime-v${version}.tar.gz" \
             SP_SETUP_EVIDENCE="/tmp/spacepress-framework-setup-ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
             node scripts/release/acceptance.mjs
       - name: Retain setup evidence
@@ -155,7 +189,7 @@ jobs:
   assemble:
     permissions:
       contents: write
-    needs: [binary, wasm, npm, install]
+    needs: [runtime, binary, wasm, npm, install]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -168,6 +202,10 @@ jobs:
           path: release
           merge-multiple: true
           pattern: unsigned-*
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: runtime-archive
+          path: release
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: npm-tarballs
@@ -201,4 +239,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes "Unsigned compiler assets. See compiler-assets.json for source and checksums."
-          gh release upload "$GITHUB_REF_NAME" release/spacepress-v*.tar.gz release/spacepress-v*.tar.gz.sha256 release/spacepress.wasm release/spacepress-source.zip release/compiler-assets.json release/spacepress-source.tar.gz release/*.tgz
+          gh release upload "$GITHUB_REF_NAME" release/spacepress-v*.tar.gz release/spacepress-v*.tar.gz.sha256 release/spacepress-runtime-v*.tar.gz release/spacepress-runtime-v*.tar.gz.sha256 release/spacepress.wasm release/spacepress-source.zip release/compiler-assets.json release/spacepress-source.tar.gz release/*.tgz

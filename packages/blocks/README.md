@@ -11,7 +11,7 @@ Components, imports, loops, and conditionals execute once at build time and seri
 ## Installation
 
 ```bash
-npm install @spacepress/blocks
+npm install @spacepress/blocks @wordpress/blocks @wordpress/block-library @wordpress/element
 ```
 
 Configure TSX to use `@spacepress/blocks` in `tsconfig.json`:
@@ -54,4 +54,4 @@ export default function HeroSection() {
 
 ## Licensing
 
-`MIT AND GPL-2.0-or-later`. The package's own TypeScript/JS code (`bin/`, `dist/`) is MIT. The bundled WordPress block packages (`vendor/wp.cjs`) are distributed under GPL-2.0-or-later with upstream notices in `vendor/NOTICE.md`.
+`MIT`. `@spacepress/blocks` ships no bundled WordPress code; it resolves `@wordpress/blocks`, `@wordpress/block-library`, and `@wordpress/element` (GPL-2.0-or-later) from your installed peer dependencies at runtime.

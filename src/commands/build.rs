@@ -57,7 +57,7 @@ fn build_program(
             previous.frozen = frozen;
             Ok(previous)
         },
-        runtime_file,
+        crate::client::embedded_file,
     )?;
     built.lint_warnings.retain(|w| !generated.contains(&w.path));
     Ok(built)
@@ -357,16 +357,19 @@ pub(super) fn emit_wp_content(project: &Path, root: &Path, built: &Built) -> std
     prepared.install_into(&stage.join("plugins"))?;
     let commerce_bootstrap = stage.join("mu-plugins/spacepress-commerce.php");
     if built.schema.store.is_some() {
-        write(
-            &commerce_bootstrap,
-            runtime_file("wp-plugin/spacepress-commerce.php").expect("embedded commerce bootstrap"),
-        )?;
+        let commerce = runtime_file("wp-plugin/spacepress-commerce.php")?.ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "missing runtime asset: wp-plugin/spacepress-commerce.php",
+            )
+        })?;
+        write(&commerce_bootstrap, commerce)?;
     } else if commerce_bootstrap.is_file() {
         std::fs::remove_file(commerce_bootstrap)?;
     }
     let plugins = stage.join("plugins");
     let generated = crate::app_plugin::sp_plugins(&built.schema);
-    let revision = crate::store::runtime_revision();
+    let revision = crate::store::try_runtime_revision()?;
     let previous_revision = std::fs::read(stage.join("spacepress-manifest.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
@@ -523,8 +526,9 @@ fn runtime_plugin_intact(directory: &Path, slug: &str) -> std::io::Result<bool> 
         return Ok(false);
     }
     let prefix = format!("{slug}/");
-    let mut expected: Vec<(String, u64)> = runtime_tree()
-        .into_iter()
+    let tree = runtime_tree()?;
+    let mut expected: Vec<(String, u64)> = tree
+        .iter()
         .filter_map(|(rel, bytes)| {
             rel.strip_prefix(&prefix)
                 .map(|rest| (rest.to_string(), bytes.len() as u64))

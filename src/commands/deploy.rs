@@ -20,24 +20,21 @@ pub(crate) fn write_metadata(stage: &std::path::Path, built: &crate::pipeline::B
 pub(crate) fn adapter(args: &[String]) -> ExitCode {
     let result = (|| -> std::io::Result<ExitCode> {
         let directory = tempfile::tempdir()?;
-        for (name, bytes) in [
-            ("entry.php", include_bytes!("../../scripts/deploy/local.php").as_slice()),
-            (
-                "Json.php",
-                include_bytes!("../../runtime/SpacePress/Json.php").as_slice(),
-            ),
-            ("Env.php", include_bytes!("../../runtime/SpacePress/Env.php").as_slice()),
-            (
-                "Artifact.php",
-                include_bytes!("../../runtime/SpacePress/Deployment/Artifact.php").as_slice(),
-            ),
-            (
-                "Local.php",
-                include_bytes!("../../runtime/SpacePress/Deployment/Local.php").as_slice(),
-            ),
+        {
+            let mut entry = std::fs::File::create(directory.path().join("entry.php"))?;
+            entry.write_all(include_bytes!("../../scripts/deploy/local.php"))?;
+        }
+        for (name, rel) in [
+            ("Json.php", "SpacePress/Json.php"),
+            ("Env.php", "SpacePress/Env.php"),
+            ("Artifact.php", "SpacePress/Deployment/Artifact.php"),
+            ("Local.php", "SpacePress/Deployment/Local.php"),
         ] {
+            let bytes = crate::emit::runtime_file(rel)?.ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::NotFound, format!("missing runtime asset: {rel}"))
+            })?;
             let mut file = std::fs::File::create(directory.path().join(name))?;
-            file.write_all(bytes)?;
+            file.write_all(&bytes)?;
         }
         let status = Command::new(std::env::var_os("SP_DEPLOY_PHP").unwrap_or_else(|| "php".into()))
             .arg(directory.path().join("entry.php"))

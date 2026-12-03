@@ -1532,6 +1532,13 @@ export interface ConfigInput<TLocales extends LocalesConfig = LocalesConfig> {
   /** Project name: plugin slug (`spacepress-<name>`), wp-admin menu, client docs. Default: the project directory name. */
   name?: string;
   /**
+   * Optional SPDX identifier or license string for the generated `spacepress-app-<name>` plugin
+   * (for example `"MIT"`, `"Proprietary"`, or `"GPL-2.0-or-later"`). When omitted, SpacePress does
+   * not stamp a forced `License: GPL-2.0-or-later` header or `LICENSE` file over your compiled app
+   * files (`sp/app/schema.php`, `sp/app/functions.php`, migrations, public assets).
+   */
+  license?: string;
+  /**
    * Directory for SpacePress app sources, routes, hooks, `_generated/`, and `dist/`, relative to
    * `spacepress.config.ts`. Default `"sp"`. Customize this when coexisting with another app in the
    * same repository.

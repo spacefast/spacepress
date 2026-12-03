@@ -2108,6 +2108,7 @@ name = "spacepress"
 version = "0.3.2"
 dependencies = [
  "boon",
+ "flate2",
  "font-test-data",
  "html5gum",
  "image",

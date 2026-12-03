@@ -158,6 +158,7 @@ const CONFIG_KEYS: &[&str] = &[
     "meta",
     "style",
     "permalinks",
+    "license",
 ];
 /// `extend("posts" | "pages", options)`: what may change about WordPress's own posts and pages.
 const POST_OPTIONS: &[&str] = &[
@@ -344,6 +345,32 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
                 ),
             )
             .help("it becomes the WordPress plugin slug `spacepress-<name>`"));
+        }
+    };
+    out.schema.license = match cfg_map.get("license") {
+        None | Some(Value::Undef) => None,
+        Some(Value::Str(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) || trimmed.contains("*/") {
+                return Err(Diag::new(
+                    span_of(ev, config, "license", config_span),
+                    "`license` must be a non-empty single-line string without control characters or `*/`",
+                )
+                .help(
+                    "for example `license: \"MIT\"`, `license: \"Proprietary\"`, or `license: \"GPL-2.0-or-later\"`",
+                ));
+            }
+            Some(trimmed.to_string())
+        }
+        Some(other) => {
+            return Err(Diag::new(
+                span_of(ev, config, "license", config_span),
+                format!(
+                    "`license` must be a string (such as \"MIT\" or \"Proprietary\"), not {}",
+                    other.describe()
+                ),
+            )
+            .help("leave `license` unset to keep your compiled app files free of a forced plugin license header"));
         }
     };
     if let Some(dir_val) = cfg_map.get("dir")

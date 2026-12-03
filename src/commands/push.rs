@@ -61,7 +61,7 @@ fn run(args: &[String]) -> Result<(), String> {
     let mut info = api.get("/site", &[]).map_err(|e| e.to_string())?;
     // The site's plugin is kept the one this command carries: a live app turns off plugin uploads in
     // wp-admin, so this is how it is updated. A newer plugin is left alone.
-    let ours = super::plugin::hash();
+    let ours = super::plugin::hash().map_err(|e| e.to_string())?;
     if info["pluginHash"].as_str() != Some(ours.as_str()) {
         let theirs = info["plugin"].as_str().unwrap_or("0");
         if !crate::wp_plugins::version::at_least(env!("CARGO_PKG_VERSION"), theirs) {

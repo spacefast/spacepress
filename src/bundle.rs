@@ -1109,7 +1109,7 @@ pub(crate) fn compile_tree(
         Path::new(&name),
         &program,
         || pipeline::Previous::from_entries(prev_entries),
-        crate::emit::runtime_file,
+        crate::client::embedded_file,
     )?;
     if built.plugins.as_ref().is_some_and(|p| !p.plugins.is_empty()) {
         return Err(failure("hosted apps cannot install WordPress plugins"));

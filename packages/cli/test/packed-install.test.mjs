@@ -30,7 +30,7 @@ async function release(directory) {
     await chmod(join(stage, 'spacepress'), 0o755);
     for (const file of ['LICENSE', 'LICENSING.md', 'SOURCE.json', 'Cargo.lock']) await writeFile(join(stage, file), file.endsWith('.json') ? '{}\n' : 'fixture\n');
     await mkdir(join(stage, 'licenses'));
-    await writeFile(join(stage, 'licenses/GPL-2.0-or-later.txt'), 'fixture\n');
+    await writeFile(join(stage, 'licenses/DEPENDENCIES.json'), '[]\n');
     const name = assetName({ target });
     await exec('tar', ['-czf', join(directory, name), '-C', stage, 'spacepress', 'LICENSE', 'LICENSING.md', 'SOURCE.json', 'Cargo.lock', 'licenses']);
     await rm(stage, { recursive: true, force: true });

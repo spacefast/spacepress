@@ -978,13 +978,27 @@ pub(crate) fn registry_value(c: &Column) -> String {
     value_ts_with(c, false, &crate::types::json_authored_ty)
 }
 
-/// The runtime half of the typed client, compiled in, so the browser compiler (which carries no
-/// embedded runtime) writes the same `client.js` as `spacepress build`.
+/// The runtime half of the typed client (pure MIT under `runtime/client/`), compiled in so the
+/// browser compiler and offline CLI checks write the exact same client without needing the PHP runtime.
 const CLIENT_RUNTIME: &str = include_str!("../runtime/client/index.ts");
+const CLIENT_REACT: &[u8] = include_bytes!("../runtime/client/react.ts");
+const CLIENT_README: &[u8] = include_bytes!("../runtime/client/README.md");
+const CLIENT_LICENSE: &[u8] = include_bytes!("../runtime/client/LICENSE");
 const COMMERCE_RUNTIME: &str = include_str!("../runtime/client/commerce.ts");
 const CART_STORE_RUNTIME: &str = include_str!("../runtime/client/cart-store.ts");
 const CART_REACT_RUNTIME: &str = include_str!("../runtime/client/cart-react.ts");
 const COMMERCE_NOTICE: &str = "\nPortions are adapted from Spacefast's Woo Store SDK (@woo/storefront-core),\nhttps://github.com/spacefast/woo-store-sdk, under the MIT License above.\n";
+
+/// Looks up one of the MIT-licensed `runtime/client/` files copied into `sp/_generated/client/`.
+pub fn embedded_file(rel: &str) -> Option<&'static [u8]> {
+    match rel {
+        "client/index.ts" => Some(CLIENT_RUNTIME.as_bytes()),
+        "client/react.ts" => Some(CLIENT_REACT),
+        "client/README.md" => Some(CLIENT_README),
+        "client/LICENSE" => Some(CLIENT_LICENSE),
+        _ => None,
+    }
+}
 
 /// The canonical client as one TypeScript module: the app's types and schema, then the runtime
 /// half without its imports (`runtime/client/index.ts`).

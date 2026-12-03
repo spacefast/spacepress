@@ -28,18 +28,68 @@ final class Accounts
                 404,
             );
         }
-        $created = $this->db->run(
-            "INSERT IGNORE INTO {$this->db->prefix}accounts (wp_user_id,created_at) VALUES (%d,%d)",
-            $uid,
-            time(),
-        );
-        // From here on only verified addresses name this account, so the address WordPress gave
-        // the user before identity took it over carries over, unless someone else holds it.
-        $address = strtolower(trim((string) get_userdata($uid)->user_email));
-        if ($created === 1 && $address !== "" && self::valid($address) && !$this->owner($address)
-            && array_diff($this->unmanaged($address), [$uid]) === []) {
-            $this->db->transaction(fn () => $this->claim($uid, $address, "wordpress"));
+        if ($this->db->row("SELECT wp_user_id FROM {$this->db->prefix}accounts WHERE wp_user_id=%d", $uid)) {
+            return;
         }
+        // The account and its carried-over address commit together: a failed carry-over leaves no
+        // account behind, so the next call takes the user over again and retries it.
+        $this->db->transaction(function () use ($uid) {
+            $created = $this->db->run(
+                "INSERT IGNORE INTO {$this->db->prefix}accounts (wp_user_id,created_at) VALUES (%d,%d)",
+                $uid,
+                time(),
+            );
+            if ($created === 1) {
+                $this->carryOver($uid);
+            }
+        });
+    }
+    /**
+     * From here on only verified addresses name this account, so the address WordPress gave the
+     * user before identity took it over carries over, unless someone else holds it.
+     */
+    private function carryOver(int $uid): void
+    {
+        $address = strtolower(trim((string) get_userdata($uid)->user_email));
+        if ($address !== "" && self::valid($address) && !$this->owner($address)
+            && array_diff($this->unmanaged($address), [$uid]) === []) {
+            $this->claim($uid, $address, "wordpress");
+        }
+    }
+    /**
+     * Accounts identity took over before only verified addresses named them have no emails rows:
+     * their address lived in `user_email`. Each keeps it as a verified address once, when it is
+     * valid and no other user, managed or not, holds it. Runs under the schema lock.
+     */
+    public function backfill(): void
+    {
+        $rows = $this->db->rows(
+            "SELECT a.wp_user_id FROM {$this->db->prefix}accounts a WHERE NOT EXISTS (SELECT 1 FROM {$this->db->prefix}emails e WHERE e.wp_user_id=a.wp_user_id)",
+        );
+        foreach ($rows as $row) {
+            $uid = (int) $row["wp_user_id"];
+            $user = get_userdata($uid);
+            $address = $user ? strtolower(trim((string) $user->user_email)) : "";
+            if ($address === "" || !self::valid($address) || $this->owner($address) || $this->holders($address) !== [$uid]) {
+                continue;
+            }
+            try {
+                $this->db->transaction(fn () => $this->claim($uid, $address, "wordpress"));
+            } catch (Failure) {
+                // A suspended account keeps its address unverified; the rest of the backfill goes on.
+            }
+        }
+    }
+    /** @return list<int> Every WordPress user with this `user_email`, managed or not. */
+    private function holders(string $email): array
+    {
+        return array_map(
+            "intval",
+            array_column(
+                $this->db->rows("SELECT ID FROM {$this->db->wp->users} WHERE LOWER(TRIM(user_email))=%s", $email),
+                "ID",
+            ),
+        );
     }
     private static function valid(string $email): bool
     {
@@ -144,16 +194,17 @@ final class Accounts
             );
         }
         // Another account that only claims this address in `user_email` loses it to the proof: it
-        // goes back to that account's own primary address.
+        // goes back to that account's own primary address. An account without one keeps its copy,
+        // which names nobody, rather than losing its only address.
         $stale = $this->db->rows(
-            "SELECT u.ID, e.normalized FROM {$this->db->wp->users} u JOIN {$this->db->prefix}accounts a ON a.wp_user_id=u.ID LEFT JOIN {$this->db->prefix}emails e ON e.id=a.primary_email_id WHERE LOWER(TRIM(u.user_email))=%s AND u.ID<>%d",
+            "SELECT u.ID, e.normalized FROM {$this->db->wp->users} u JOIN {$this->db->prefix}accounts a ON a.wp_user_id=u.ID JOIN {$this->db->prefix}emails e ON e.id=a.primary_email_id WHERE LOWER(TRIM(u.user_email))=%s AND u.ID<>%d",
             $email,
             $uid,
         );
         foreach ($stale as $user) {
             $this->db->run(
                 "UPDATE {$this->db->wp->users} SET user_email=%s WHERE ID=%d",
-                (string) ($user["normalized"] ?? ""),
+                (string) $user["normalized"],
                 (int) $user["ID"],
             );
             $this->db->touch((int) $user["ID"]);

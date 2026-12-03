@@ -6,7 +6,7 @@ namespace Zero\Identity;
 
 final class Schema
 {
-    public const VERSION = 4;
+    public const VERSION = 5;
     public static function migrate(DB $db): void
     {
         $database = $db->row("SELECT DATABASE() AS name");
@@ -63,11 +63,18 @@ final class Schema
             "deliveries" =>
                 "id bigint unsigned NOT NULL AUTO_INCREMENT, event_id bigint unsigned NOT NULL, endpoint_id varchar(64) NOT NULL, attempts int NOT NULL DEFAULT 0, next_at bigint NOT NULL, delivered_at bigint NULL, last_status int NOT NULL DEFAULT 0, PRIMARY KEY  (id), UNIQUE KEY delivery (event_id,endpoint_id)",
         ];
+        $recorded = (int) ($db->row(
+            "SELECT option_value FROM {$db->wp->options} WHERE option_name='zero_identity_schema_version'",
+        )["option_value"] ?? 0);
         foreach ($tables as $name => $columns) {
             $columns = str_replace(", ", ",\n ", $columns);
             dbDelta(
                 "CREATE TABLE {$db->prefix}{$name} (\n $columns\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;",
             );
+        }
+        if ($recorded < 5) {
+            // v5: only verified addresses name an account, so accounts from before keep theirs.
+            (new Accounts($db, new Security($db)))->backfill();
         }
         $db->run(
             "INSERT INTO {$db->wp->options} (option_name,option_value,autoload) VALUES (%s,%s,%s) ON DUPLICATE KEY UPDATE option_value=VALUES(option_value)",

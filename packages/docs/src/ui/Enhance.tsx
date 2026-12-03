@@ -1,6 +1,6 @@
 "use client";
 
-import { useEvent, useMount } from "spacepress/react";
+import { useMount } from "spacepress/react";
 
 export function DocsEnhancements({
   copyCode = true,
@@ -185,21 +185,5 @@ export function DocsEnhancements({
       scrollSpy?.disconnect();
     };
   });
-  useEvent(
-    "click",
-    (event) => {
-      if (!(event.target instanceof Element) || !event.target.closest("[data-sd-theme-toggle]")) return;
-      const root = document.documentElement;
-      const dark = root.getAttribute("data-theme") === "dark" || (root.getAttribute("data-theme") === null && window.matchMedia("(prefers-color-scheme: dark)").matches);
-      const next = dark ? "light" : "dark";
-      root.setAttribute("data-theme", next);
-      try {
-        localStorage.setItem("sd-theme", next);
-      } catch {
-        // Storage can be blocked; the choice then lasts for this page.
-      }
-    },
-    "document",
-  );
   return <span className="sd-enhance" hidden />;
 }

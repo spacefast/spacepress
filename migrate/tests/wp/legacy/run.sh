@@ -22,14 +22,14 @@ trap 'rm -rf "$app"' EXIT
 # project titles unique (something the original app didn't enforce), so the suite proves the
 # migration honours the new app's rules.
 sed -i 's/"create":false,"update":false,"delete":false/"create":"editor","update":"editor","delete":"editor"/g' "$app/spacepress.config.ts"
-sed -i 's/  "title": text().max(120.0),/  "title": text().max(120.0).unique(),/' "$app/spacepress.config.ts"
+sed -i 's/  "title": f.text().max(120.0),/  "title": f.text().max(120.0).unique(),/' "$app/spacepress.config.ts"
 # A column the original app never had, with a default the migration fills (a timezone-bearing
 # timestamp, normalized to UTC), and project covers restricted to images.
-sed -i 's|  "kickoff": timestamp().optional(),|&\n  "reviewedAt": timestamp().default("2026-03-01T12:00:00+02:00").optional(),|' "$app/spacepress.config.ts"
-sed -i 's|  "cover": media().optional(),|  "cover": media({ accept: "image" }).optional(),|' "$app/spacepress.config.ts"
+sed -i 's|  "kickoff": f.timestamp().optional(),|&\n  "reviewedAt": f.timestamp().default("2026-03-01T12:00:00+02:00").optional(),|' "$app/spacepress.config.ts"
+sed -i 's|  "cover": f.media().optional(),|  "cover": f.media({ accept: "image" }).optional(),|' "$app/spacepress.config.ts"
 # A compiled validator on a migrated field that reads the rest of the row: published task notes
 # must not shout (drafts may).
-sed -i 's|  "notes": text({ multiline: true }).optional(),|  "notes": text({ multiline: true }).optional().validate((value, ctx) => value === null \|\| ctx.data.status !== "published" \|\| value !== value.toUpperCase() \|\| "Don'"'"'t shout"),|' "$app/spacepress.config.ts"
+sed -i 's|  "notes": f.text({ multiline: true }).optional(),|  "notes": f.text({ multiline: true }).optional().validate((value, ctx) => value === null \|\| ctx.data.status !== "published" \|\| value !== value.toUpperCase() \|\| "Don'"'"'t shout"),|' "$app/spacepress.config.ts"
 "$first" build "$app" --quiet >/dev/null
 mkdir -p "$wp/.wp-content-legacy"
 rsync -a --delete "$app/sp/dist/wp-content/" "$wp/.wp-content-legacy/"

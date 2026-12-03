@@ -173,9 +173,9 @@ impl Field {
     }
     fn builder(&self) -> String {
         let mut s = match self.kind.as_str() {
-            "boolean" => "__z08Boolean()",
-            "number" => "__z08Number()",
-            _ => "__z08Text()",
+            "boolean" => "__z08F.boolean()",
+            "number" => "__z08F.number()",
+            _ => "__z08F.text()",
         }
         .to_string();
         if self.kind == "userId" {
@@ -318,11 +318,11 @@ fn physical(space: &str, name: &str) -> String {
 /// subject (`usr_<64 hex>` for Space Users) copied by
 /// `spacepress-migrate --from zero wordpress spacefast`. Users created after the migration answer
 /// `wp:<id>`, which no 0.8 subject can equal.
-const IDENTITY: &str = r#"const __z08Members = __z08Users({email: __z08Email().unique().max(191), name: __z08Text(), spacefastSubject: __z08Text().max(191).optional().access({ read: false, create: false, update: false })});
+const IDENTITY: &str = r#"const __z08Members = __z08Extend("users", { fields: { name: __z08F.text(), spacefastSubject: __z08F.text().max(191).optional().access({ read: false, create: false, update: false }) } });
 type __z08User = { id: number; name: string; role: "guest" | "subscriber" | "author" | "editor" | "admin" };
 async function __z08Subject(user: __z08User | null): Promise<string | null> {
   if (user === null) return null;
-  const member = await __z08Db.query.members.findFirst({ where: { id: user.id }, columns: { spacefastSubject: true } });
+  const member = await __z08Db.system.members.get(user.id);
   const stored = member?.spacefastSubject;
   return stored != null && stored !== "" ? stored : "wp:" + String(user.id);
 }
@@ -1112,16 +1112,16 @@ pub(super) fn app(
     if handlers
         .iter()
         .chain(endpoints.iter())
-        .any(|h| h.contains("__z08Mail.send("))
+        .any(|h| h.contains("__z08ctx.mail.send("))
     {
         entries.push(entry(
             "",
             "review",
-            "ctx.email.send becomes mail.send from \"spacepress/server\": the message is queued in the handler's transaction and handed to the site's transport after commit. It resolves true once queued, where 0.8 resolved on transport acceptance; check the job queue for refusals. On Spacefast, from must stay on the Space's sending domain",
+            "ctx.email.send becomes ctx.mail.send: the message is queued in the handler's transaction and handed to the site's transport after commit. It resolves true once queued, where 0.8 resolved on transport acceptance; check the job queue for refusals. On Spacefast, from must stay on the Space's sending domain",
         ));
     }
     let mut config = String::from(
-        "import { query as __z08Query, mutation as __z08Mutation, boolean as __z08Boolean, defineConfig as __z08Config, json as __z08Json, number as __z08Number, table as __z08Table, text as __z08Text, email as __z08Email, userProjection as __z08Users, collection as __z08Collection, richText as __z08RichText, type InferSelectModel } from \"spacepress\";\nimport { db as __z08Db, HttpError as __z08HttpError, mail as __z08Mail, type HookCtx as __z08HookCtx, type RouteRequest as __z08RouteRequest } from \"spacepress/server\";\n",
+        "import { query as __z08Query, mutation as __z08Mutation, f as __z08F, defineConfig as __z08Config, table as __z08Table, extend as __z08Extend, collection as __z08Collection, type InferSelectModel } from \"spacepress\";\nimport { db as __z08Db, HttpError as __z08HttpError, type HookCtx as __z08HookCtx, type QueryCtx as __z08QueryCtx, type RouteRequest as __z08RouteRequest } from \"spacepress/server\";\ntype __z08ReadCtx = __z08QueryCtx | __z08HookCtx;\n",
     );
     if uses_crypto {
         config.push_str(CRYPTO_PRELUDE);
@@ -1433,7 +1433,7 @@ fn type_aliases(source: &str) -> String {
 fn table_code(t: &Table) -> String {
     let n = &t.name;
     let mut out = format!(
-        "const __z08_{n} = __z08Table({{\ncreatedAt: __z08Text().$default(() => new Date().toISOString()),\nupdatedAt: __z08Text().$default(() => new Date().toISOString()).$onUpdate(() => new Date().toISOString()),\n"
+        "const __z08_{n} = __z08Table({{\ncreatedAt: __z08F.text().default(() => new Date().toISOString()),\nupdatedAt: __z08F.text().default(() => new Date().toISOString()).onUpdate(() => new Date().toISOString()),\n"
     );
     for f in &t.fields {
         out.push_str(&format!("{}: {},\n", q(&f.name), f.builder()));
@@ -1503,8 +1503,8 @@ fn table_code(t: &Table) -> String {
         }
         out.push_str(&format!("set.{} = {fallback};\n}}\n", f.name));
     }
-    out.push_str(&format!("const current = await __z08Db.query.{n}.findFirst({{ where: {{ id: __z08Key(id) }} }});\nif (current == null) return null;\nconst rows = await __z08Db.update(__z08_{n}).set(set).where({{ id: __z08Key(id) }}).returning();\nconst row = rows[0]; return row == null ? null : __z08_{n}_row(row);\n}}\n"));
-    out.push_str(&format!("async function __z08_{n}_get(id: string) {{ const row = await __z08Db.query.{n}.findFirst({{ where: {{ id: __z08Key(id) }} }}); return row == null ? null : __z08_{n}_row(row); }}\n"));
+    out.push_str(&format!("const current = await __z08Db.system.{n}.get(__z08Key(id));\nif (current == null) return null;\nreturn __z08_{n}_row(await __z08Db.system.{n}.update(__z08Key(id), set));\n}}\n"));
+    out.push_str(&format!("async function __z08_{n}_get(id: string) {{ const row = await __z08Db.system.{n}.get(__z08Key(id)); return row == null ? null : __z08_{n}_row(row); }}\nasync function __z08_{n}_delete(id: string) {{ const key = __z08Key(id); if ((await __z08Db.system.{n}.get(key)) == null) return false; await __z08Db.system.{n}.purge(key); return true; }}\n"));
     let insert = t
         .fields
         .iter()
@@ -1520,7 +1520,7 @@ fn table_code(t: &Table) -> String {
         .collect::<Vec<_>>()
         .join("; ");
     out.push_str(&format!(
-        "async function __z08_{n}_insert(input: {{ {insert} }}) {{ const allowed: string[] = [{known}]; for (const key of Object.keys(input)) {{ if (!allowed.includes(key)) throw new Error(\"Unknown table field.\"); }} const timestamp = new Date().toISOString(); const rows = await __z08Db.insert(__z08_{n}).values({{ createdAt: timestamp, updatedAt: timestamp,"
+        "async function __z08_{n}_insert(input: {{ {insert} }}) {{ const allowed: string[] = [{known}]; for (const key of Object.keys(input)) {{ if (!allowed.includes(key)) throw new Error(\"Unknown table field.\"); }} const timestamp = new Date().toISOString(); const row = await __z08Db.system.{n}.create({{ createdAt: timestamp, updatedAt: timestamp,"
     ));
     for f in &t.fields {
         let value = if let Some(d) = &f.default {
@@ -1536,7 +1536,7 @@ fn table_code(t: &Table) -> String {
         };
         out.push_str(&format!("{}: {value},", q(&f.name)));
     }
-    out.push_str(&format!("}}).returning(); const row = rows[0]; if (row == null) throw new Error(\"Insert returned no row.\"); return __z08_{n}_row(row); }}\n"));
+    out.push_str(&format!("}}); return __z08_{n}_row(row); }}\n"));
     out
 }
 
@@ -1877,7 +1877,7 @@ fn handler(
     // A 0.8 query reads; mutations and actions may write. The input is the handler's parameter type.
     let builder = if writes || sends { "__z08Mutation" } else { "__z08Query" };
     let code = format!(
-        "{builder}({{ access: \"anyone\", agents: false, rateLimit: false }}, async (__z08input: {{ {} }}, __z08ctx) => {{\n{gate}{subject}{bindings}{body}\n}})",
+        "{builder}({{ access: \"anyone\", agents: false, rateLimit: false }}, async (__z08ctx, __z08input: {{ {} }}) => {{\n{gate}{subject}{bindings}{body}\n}})",
         input.join("; ")
     );
     Ok((code, r.helpers, r.calls))
@@ -1917,8 +1917,11 @@ fn ctx_helper(
                     "unsupported context service, alias or dynamic use: a rest or defaulted context parameter needs a manual port",
                 ));
             }
-            // The parameter, with its 0.8 type annotation, becomes the typed v2 context.
-            edits.push((param.span, "__z08ctx: __z08HookCtx".to_string()));
+            // The parameter, with its 0.8 type annotation, becomes the typed v2 context. Queries
+            // and mutations both pass theirs: a helper that sends mail takes the writing context
+            // (only writing callers reach it), any other the part every context has.
+            let ty = if sends { "__z08HookCtx" } else { "__z08ReadCtx" };
+            edits.push((param.span, format!("__z08ctx: {ty}")));
             ctx.as_str()
         }
     };
@@ -2176,7 +2179,7 @@ fn route_files(served: &[(String, String, String)]) -> BTreeMap<PathBuf, String>
             let up = "../".repeat(segments.len() + 1);
             let functions: BTreeSet<&str> = methods.iter().map(|(_, f)| *f).collect();
             let mut text = format!(
-                "// The 0.8 endpoints at {path}, served from the converted server module.\nimport {{ {} }} from \"{up}server/index\";\n\nexport const guard = \"anyone\";\n",
+                "// The 0.8 endpoints at {path}, served from the converted server module.\nimport {{ {} }} from \"{up}server/index\";\n\nexport const access = \"anyone\";\n",
                 functions.into_iter().collect::<Vec<_>>().join(", ")
             );
             for (method, function) in methods {
@@ -2596,7 +2599,7 @@ impl Rewrite<'_> {
             };
             let message = self.render(message)?;
             // 0.8 resolved to true on transport acceptance; v2 resolves once the message is queued.
-            let send = format!("(await __z08Mail.send({message}), true)");
+            let send = format!("(await __z08ctx.mail.send({message}), true)");
             // A returned promise was awaited by the 0.8 runtime; one left floating raced the response.
             if !awaited {
                 self.check_promise_return(e.span, &at)?;
@@ -3174,8 +3177,8 @@ impl Rewrite<'_> {
     after = true;
   }}
   const rows = after
-    ? await __z08Db.query.{name}.findMany({{ {}orderBy: {{ {order} }}, limit: size + 1 }})
-    : await __z08Db.query.{name}.findMany({{ {}orderBy: {{ {order} }}, limit: size + 1 }});
+    ? await __z08Db.system.{name}.list({{ {}orderBy: {{ {order} }}, limit: size + 1 }})
+    : await __z08Db.system.{name}.list({{ {}orderBy: {{ {order} }}, limit: size + 1 }});
   const items = rows.slice(0, size);
   const last = items[items.length - 1];
   const isDone = rows.length <= size;
@@ -3453,10 +3456,9 @@ impl Rewrite<'_> {
                     self.render(a[1])?
                 )
             }
-            "delete" if a.len() == 1 && chain.len() == 1 => format!(
-                "(await __z08Db.delete(__z08_{name}).where({{id: __z08Key({})}}).returning()).length > 0",
-                self.render(a[0])?
-            ),
+            "delete" if a.len() == 1 && chain.len() == 1 => {
+                format!("(await __z08_{name}_delete({}))", self.render(a[0])?)
+            }
             "withIndex" if (a.len() == 1 || a.len() == 2) && chain.len() >= 2 => {
                 let index = string(a[0], &at)?;
                 let columns = if index == "by_creation" {
@@ -3609,19 +3611,10 @@ impl Rewrite<'_> {
                     "take" => format!("limit: Math.max(0, Math.min(1000, {})),", limit.expect("take limit")),
                     _ => String::new(),
                 };
-                let projection = if terminal == "count" {
-                    "columns: { id: true },"
-                } else {
-                    ""
-                };
-                let read = format!(
-                    "await __z08Db.query.{name}.findMany({{ {filter} orderBy: {{ {order} }}, {limit} {projection} }})"
-                );
+                let read = format!("await __z08Db.system.{name}.list({{ {filter} orderBy: {{ {order} }}, {limit} }})");
                 match terminal {
-                    "count" => format!("({read}).length"),
-                    "first" => format!(
-                        "__z08_{name}_nullable(await __z08Db.query.{name}.findFirst({{ {filter} orderBy: {{ {order} }} }}))"
-                    ),
+                    "count" => format!("(await __z08Db.system.{name}.count({{ {filter} }}))"),
+                    "first" => format!("__z08_{name}_nullable(({read})[0])"),
                     _ => format!("({read}).map(__z08_{name}_row)"),
                 }
             }

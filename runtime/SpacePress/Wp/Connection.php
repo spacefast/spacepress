@@ -39,7 +39,9 @@ final class Connection {
 	 * START TRANSACTION goes out before the first statement that is not a plain SELECT, wherever it
 	 * comes from. A request that only reads then sends neither it nor COMMIT.
 	 */
-	private bool $deferred                 = false;
+	private bool $deferred = false;
+	/** Set while {@see onTransactionHandle()} runs: reads go to the transaction's own handle. */
+	private bool $pinnedRead               = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 	private ?\Closure $pendingStorageCheck = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 	private ?\Closure $watch               = null;
 	private bool $rollbackOnly             = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
@@ -255,7 +257,10 @@ final class Connection {
 			? 'UPDATE `' . str_replace( '`', '``', $table_hint ) . '` SET 1 = 1 /* sp:write */'
 			: $sql;
 		if ( $this->depth > 0 && ! $this->deferred && $this->handle instanceof \mysqli ) {
-			if ( $this->is_hyperdb() ) {
+			if ( $this->pinnedRead && self::plain_read( $sql ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+				// Only plain reads: a write or locking read keeps the dataset check below.
+				$mysqli = $this->handle;
+			} elseif ( $this->is_hyperdb() ) {
 				$writer = $this->resolve_mysqli( $hint_sql, true );
 				if ( $writer !== $this->handle ) {
 					if ( ! self::plain_read( $sql ) ) {
@@ -874,6 +879,8 @@ final class Connection {
 					$this->deferred = true;
 					$this->handle   = null;
 					$this->txHint   = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+					// The next write starts a new server transaction: it is checked again.
+					$this->pendingStorageCheck = $this->sqlite() ? null : $this->checkWriteStorage; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 				} catch ( \Throwable ) {
 					$this->mark_tx_aborted();
 				}
@@ -917,20 +924,14 @@ final class Connection {
 		if ( self::plain_read( $sql ) ) {
 			return;
 		}
-		if ( null !== $this->pendingStorageCheck ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-			$check                     = $this->pendingStorageCheck; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-			$this->pendingStorageCheck = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-			try {
-				$check();
-			} catch ( \Throwable $e ) {
-				$this->pendingStorageCheck = $check; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-				throw $e;
-			}
-		}
+		// The server transaction starts first, so the storage check runs on the handle (on HyperDB,
+		// the writer of the statement's dataset) that the transaction and its writes use.
 		if ( $this->deferred ) {
 			$this->start( $sql );
+			$this->check_storage();
 			return;
 		}
+		$this->check_storage();
 		if ( $from_wpdb && $this->depth > 0 && $this->is_hyperdb() ) {
 			$this->assert_transaction_handle();
 			$target = $this->resolve_mysqli( $sql, true );
@@ -938,6 +939,37 @@ final class Connection {
 				throw new DbError( 'cross-dataset write cannot run inside an active transaction on another HyperDB handle', 0 );
 			}
 			$this->wpdb->dbh = $this->handle;
+		}
+	}
+
+	/**
+	 * Run plain reads on the handle the open transaction writes with, not where HyperDB would route
+	 * them: a statement with no dataset table (`information_schema`) would otherwise go to the global
+	 * replica, and answer for a server the transaction doesn't write to. Outside a transaction, or
+	 * on stock wpdb, $fn runs as it would anyway.
+	 */
+	public function onTransactionHandle( callable $fn ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP method name. Preserve the existing PHP parameter name.
+		$previous         = $this->pinnedRead; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		$this->pinnedRead = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		try {
+			return $fn();
+		} finally {
+			$this->pinnedRead = $previous; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		}
+	}
+
+	/** The app's storage check, once per server transaction: armed when one starts, cleared once it passes. */
+	private function check_storage(): void {
+		if ( null === $this->pendingStorageCheck ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			return;
+		}
+		$check                     = $this->pendingStorageCheck; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		$this->pendingStorageCheck = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		try {
+			$check();
+		} catch ( \Throwable $e ) {
+			$this->pendingStorageCheck = $check; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			throw $e;
 		}
 	}
 

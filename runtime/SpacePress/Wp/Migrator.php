@@ -705,11 +705,14 @@ final class Migrator {
 			}
 		}
 		$placeholders = implode( ', ', array_fill( 0, count( $names ), '?' ) );
-		$rows         = $this->db->run(
-			'SELECT TABLE_NAME AS t, ENGINE AS e, TABLE_COLLATION AS c FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND (TABLE_NAME IN (' . $placeholders . ') OR TABLE_NAME LIKE ?)',
-			array( ...$names, $wpdb->esc_like( $this->db->prefix() . 'sp_' ) . '%' ),
+		// On the server the open transaction writes to (HyperDB routes `information_schema` reads elsewhere).
+		$rows = $this->db->onTransactionHandle(
+			fn (): array => $this->db->run(
+				'SELECT TABLE_NAME AS t, ENGINE AS e, TABLE_COLLATION AS c FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND (TABLE_NAME IN (' . $placeholders . ') OR TABLE_NAME LIKE ?)',
+				array( ...$names, $wpdb->esc_like( $this->db->prefix() . 'sp_' ) . '%' ),
+			)
 		);
-		$bad          = array();
+		$bad  = array();
 		foreach ( $rows as $r ) {
 			if ( strcasecmp( (string) $r['e'], 'InnoDB' ) !== 0 || ! str_starts_with( strtolower( (string) $r['c'] ), 'utf8mb4_' ) ) {
 				$bad[] = (string) $r['t'];

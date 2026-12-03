@@ -1051,6 +1051,7 @@ mod tests {
             let program = crate::loader::load_from(fs, &project.join("spacepress.config.ts"))
                 .map_err(|diagnostics| diagnostics.into_iter().next().expect("a diagnostic"))?;
             pipeline::build(project, &program, || Ok(Previous::none()), |_| None)
+                .map_err(|diagnostics| diagnostics.into_iter().next().expect("a diagnostic"))
         })
     }
 
@@ -1309,7 +1310,9 @@ mod tests {
                 &project.join("spacepress.config.ts"),
             )
             .map_err(|d| d.into_iter().next().expect("a diagnostic"))?;
-            pipeline::build(&project, &program, || Ok(Previous::none()), |_| None).map(|built| built.schema)
+            pipeline::build(&project, &program, || Ok(Previous::none()), |_| None)
+                .map(|built| built.schema)
+                .map_err(|d| d.into_iter().next().expect("a diagnostic"))
         })
         .unwrap_or_else(|d| panic!("{}", d.message));
         assert_eq!(schema.runtime_schema, None);
@@ -1408,7 +1411,9 @@ mod tests {
                 &project.join("spacepress.config.ts"),
             )
             .map_err(|d| d.into_iter().next().expect("a diagnostic"))?;
-            pipeline::build(&project, &program, || Ok(Previous::none()), |_| None).map(|built| built.schema)
+            pipeline::build(&project, &program, || Ok(Previous::none()), |_| None)
+                .map(|built| built.schema)
+                .map_err(|d| d.into_iter().next().expect("a diagnostic"))
         })
         .expect_err("a field named like a relation");
         assert_eq!(code(&refused), "F3001", "{}", refused.message);

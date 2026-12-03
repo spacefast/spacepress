@@ -128,6 +128,28 @@ struct File {
     companions: Vec<(PathBuf, String)>,
 }
 
+impl File {
+    fn unchanged(&self) -> bool {
+        unchanged(&self.path, Some(&self.bytes)) && self.companions.iter().all(|(p, d)| unchanged(p, Some(d)))
+    }
+
+    fn remove(&self, dir: &Path, report: &mut Report) -> Result<(), String> {
+        let files = std::iter::once((&self.path, &self.bytes)).chain(self.companions.iter().map(|(p, d)| (p, d)));
+        for (path, digest) in files {
+            if !unchanged(path, Some(digest)) {
+                return Err(format!(
+                    "{} changed before it could be removed; run spacepress sync again",
+                    report.rel(path)
+                ));
+            }
+            std::fs::remove_file(path).map_err(|e| format!("{}: {e}", report.rel(path)))?;
+            report.written(path);
+            remove_empty_parents(path, dir);
+        }
+        Ok(())
+    }
+}
+
 fn bytes_digest(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     crate::hex(Sha256::digest(bytes))
@@ -1317,22 +1339,14 @@ fn perform(
             }
             let f = file.expect("a file to delete");
             let path = &f.path;
-            if !unchanged(path, Some(&f.bytes)) || f.companions.iter().any(|(p, d)| !unchanged(p, Some(d))) {
+            if !f.unchanged() {
                 report.fail(format!(
                     "{}: changed while spacepress sync ran; left as it is, run spacepress sync again",
                     report.rel(path)
                 ));
                 return Ok(());
             }
-            let removed = std::iter::once(path)
-                .chain(f.companions.iter().map(|(p, _)| p))
-                .try_for_each(|p| {
-                    std::fs::remove_file(p).map_err(|e| format!("{}: {e}", report.rel(p)))?;
-                    report.written(p);
-                    remove_empty_parents(p, &c.dir);
-                    Ok::<(), String>(())
-                });
-            match removed {
+            match f.remove(&c.dir, report) {
                 Ok(()) => {
                     bases.remove(site, name, uid);
                     report.applied();
@@ -1491,7 +1505,7 @@ fn write_record(c: &Collection, current: Option<&File>, record: &Value, report: 
     // Someone may have edited or removed the file since it was read: never write over that. The edit
     // stays, the base doesn't move, and the next run plans it.
     let changed = match current {
-        Some(f) => !unchanged(&f.path, Some(&f.bytes)) || f.companions.iter().any(|(p, d)| !unchanged(p, Some(d))),
+        Some(f) => !f.unchanged(),
         None => !unchanged(&target, None),
     };
     if changed {
@@ -1652,7 +1666,8 @@ fn finish_bundle_deletion(
         let Some(digest) = manifest[&rel]["sha256"].as_str() else {
             continue;
         };
-        if !unchanged(&file, Some(digest)) {
+        let bytes = std::fs::read(&file).map_err(|e| format!("{}: {e}", report.rel(&file)))?;
+        if bytes_digest(&bytes) != digest {
             continue;
         }
         if check {
@@ -1725,7 +1740,7 @@ pub fn resolve(project: &Path, client: &Client, uid: &str, report: &mut Report) 
         // Keeping the deleted side: the draft below its header is exactly `(deleted)`. Both sides go.
         if resolved.trim() == "(deleted)" {
             if let Some(f) = in_files
-                && !unchanged(&f.path, Some(&f.bytes))
+                && !f.unchanged()
             {
                 return Err(format!(
                     "{} changed while resolve ran; nothing was deleted",
@@ -1740,22 +1755,32 @@ pub fn resolve(project: &Path, client: &Client, uid: &str, report: &mut Report) 
                     )
                     .map_err(|p| report.problem("site", &p))?;
             }
-            // The record is in the site's trash: its base goes whatever happens to the file, so a file
-            // that survives reads as new next run and is pushed back rather than deleted.
-            bases.remove(&site, &c.name, uid);
+            // Keep an edit made during the trash request: with no base it will be pushed next time.
+            let edited = in_files.is_some_and(|f| !f.unchanged());
+            // If companion removal stops halfway, the next sync needs their agreed digests.
+            let bundle = in_files.filter(|f| !edited && !f.companions.is_empty());
+            if let Some(f) = bundle {
+                bases.set(&site, &c.name, uid, &f.item.digest, &f.item.record);
+            } else {
+                bases.remove(&site, &c.name, uid);
+            }
             if bases.save()? {
                 report.written(bases.path());
             }
             if let Some(f) = in_files {
-                // Edited while the trash request ran: keep that edit, and the draft with it.
-                if !unchanged(&f.path, Some(&f.bytes)) {
+                if edited {
                     return Err(format!(
                         "{} changed while resolve ran; the record was trashed but your newer file is kept (the next spacepress sync pushes it back)",
                         report.rel(&f.path)
                     ));
                 }
-                std::fs::remove_file(&f.path).map_err(|e| format!("{}: {e}", report.rel(&f.path)))?;
-                report.written(&f.path);
+                f.remove(&c.dir, report)?;
+            }
+            if bundle.is_some() {
+                bases.remove(&site, &c.name, uid);
+                if bases.save()? {
+                    report.written(bases.path());
+                }
             }
             report.applied();
             if !unchanged(&path, Some(&draft)) {

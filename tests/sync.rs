@@ -3756,6 +3756,24 @@ fn root_files_and_skill_folders_sync_both_ways_and_publish_public_skills() {
     assert!(
         !String::from_utf8_lossy(&public_get(site.port, "/.well-known/agent-skills/index.json").2).contains("Agents")
     );
+    let uid = skills[0]["uid"].as_str().unwrap();
+    let draft = project.join(format!(".sp/conflicts/{uid}.md"));
+    let header: String = std::fs::read_to_string(&draft)
+        .unwrap()
+        .lines()
+        .take_while(|line| line.starts_with('#'))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    std::fs::write(&draft, format!("{header}(deleted)\n")).unwrap();
+    let resolved = sync(&project, &site, &["resolve", uid]);
+    assert!(
+        resolved.status.success(),
+        "{}",
+        String::from_utf8_lossy(&resolved.stdout)
+    );
+    assert!(!project.join("skills/deploy-app/SKILL.md").exists());
+    assert!(!project.join("skills/deploy-app/README.md").exists());
+    assert!(project.join("skills/deploy-app/.env").is_file());
     let _ = std::fs::remove_dir_all(&project);
 }
 

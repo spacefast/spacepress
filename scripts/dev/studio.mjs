@@ -729,7 +729,9 @@ async function exportSite(content, seed) {
     for (const slug of plugins) await cp(join(content, 'plugins', slug), join(site, 'wp-content/plugins', slug), { recursive: true, dereference: true });
     const activate = [...manifest.dependencies.map((d) => d.slug), 'spacepress-runtime'];
     for (const slug of ['spacepress-identity', `spacepress-app-${manifest.app}`]) if (plugins.includes(slug)) activate.push(slug);
-    for (const slug of activate) await run(['wp', 'plugin', 'activate', slug], { capture: true });
+    // In the CLI context: WP-CLI 3 runs `plugin` commands in the admin context, where an activation
+    // redirect can end the process early. Studio's bundled WP-CLI (2.12) accepts the flag too.
+    for (const slug of activate) await run(['wp', 'plugin', 'activate', slug, '--context=cli'], { capture: true });
     const spec = join(work, 'setup.json');
     await atomicJson(spec, { site, wordpress: WORDPRESS_VERSION, sqlite: '3.1.2', localized: manifest.locales !== null });
     await run(['wp', 'eval-file', join(here, 'setup.php'), spec, '--use-include'], { capture: true });
@@ -943,8 +945,12 @@ async function main() {
       const active = JSON.parse(await runStudio(['wp', 'plugin', 'list', '--status=active', '--format=json'], { capture: true })).map((plugin) => plugin.name);
       // Each activation gets a fresh WordPress bootstrap, including plugins_loaded dependencies.
       for (const slug of activate) {
-        if (!active.includes(slug)) await runStudio(['wp', 'plugin', 'activate', slug]);
+        if (!active.includes(slug)) await runStudio(['wp', 'plugin', 'activate', slug, '--context=cli']);
       }
+      // An activation that exits early can still report success: check the set.
+      const now = JSON.parse(await runStudio(['wp', 'plugin', 'list', '--status=active', '--format=json', '--context=cli'], { capture: true })).map((plugin) => plugin.name);
+      const inactive = activate.filter((slug) => !now.includes(slug));
+      if (inactive.length > 0) throw new Error(`These plugins did not activate: ${inactive.join(', ')}`);
     }
     // The platform check: at startup, and when what it checks (a localized app) changed.
     if (!previous || JSON.stringify(spec) !== previous.spec) {

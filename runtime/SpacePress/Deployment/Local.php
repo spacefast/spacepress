@@ -304,6 +304,11 @@ final class Local {
 			foreach ( $order as $slug ) {
 				self::native( $root, $owner, array( 'plugin', 'activate', $slug, '--context=cli' ) );
 			}
+			// A redirect or an early exit inside activation can still report success: check each one.
+			$active = json_decode( (string) file_get_contents( self::native( $root, $owner, array( 'plugin', 'list', '--status=active', '--field=name', '--format=json', '--context=cli' ) ) ), true );
+			foreach ( $order as $slug ) {
+				Files::require( is_array( $active ) && in_array( $slug, $active, true ), 'plugin_inactive', "Plugin $slug did not activate." );
+			}
 			Files::writeJson( $root . '/artifact.json', $artifact );
 		}
 		$owner['phase'] = 'ready';

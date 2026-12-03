@@ -37,7 +37,10 @@ wp core install --url="$IDENTITY_URL" --title="Identity Test" --admin_user=ident
   --admin_password=disposable-admin-test --admin_email=admin@example.test --skip-email >/dev/null
 wp rewrite structure '/%postname%/' >/dev/null
 echo "WordPress $(wp core version)"
-wp plugin activate spacepress-identity
+# In the CLI context: WP-CLI 3 runs `plugin` commands in the admin context by default, where an
+# activation redirect can end the process before the plugin is active.
+wp plugin activate spacepress-identity --context=cli
+wp plugin is-active spacepress-identity --context=cli || { echo "spacepress-identity did not activate" >&2; exit 1; }
 
 suites=(migrations behavior security-capabilities admin-applications native-password login-throttle credential-race email-race mfa-entrypoints webhooks provider-callback guests upgrade-race password-race mfa-race org-race passkeys shared-transaction)
 for suite in "${suites[@]}"; do
@@ -49,5 +52,6 @@ wp spacepress identity app add --name='Identity flow' --redirect="http://127.0.0
 IDENTITY_MAIL="http://127.0.0.1:$IDENTITY_MAIL_PORT" node --test "$here/flow.test.ts"
 # Reactivation keeps data and reruns the idempotent migration.
 wp plugin deactivate spacepress-identity >/dev/null
-wp plugin activate spacepress-identity >/dev/null
+wp plugin activate spacepress-identity --context=cli >/dev/null
+wp plugin is-active spacepress-identity --context=cli || { echo "spacepress-identity did not reactivate" >&2; exit 1; }
 compose exec -T wordpress php /opt/identity-tests/migrations.php

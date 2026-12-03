@@ -776,14 +776,17 @@ test('timer _sync probe chunks above 32 topics, retries pending _live directly, 
   });
   const raceFrames = [];
   const stopRace = raceClient.posts.list().subscribe((d) => raceFrames.push(d));
-  for (let i = 0; i < 40 && !releaseFirstProbe; i++) await new Promise((r) => setTimeout(r, 10));
-  assert.ok(releaseFirstProbe, 'timer probe should be in flight');
-  await raceClient.posts.create({ title: 'mid-probe' });
-  releaseFirstProbe();
-  await new Promise((r) => setTimeout(r, 40));
-  stopRace();
-  assert.deepEqual(raceFrames.at(-1), [{ id: 6 }], 'must refresh rev-6 rows via _live instead of accepting stale 304');
-  assert.ok(raceLiveCalls >= 2);
+  try {
+    for (let i = 0; i < 40 && !releaseFirstProbe; i++) await new Promise((r) => setTimeout(r, 10));
+    assert.ok(releaseFirstProbe, 'timer probe should be in flight');
+    await raceClient.posts.create({ title: 'mid-probe' });
+    releaseFirstProbe();
+    await new Promise((r) => setTimeout(r, 40));
+    assert.deepEqual(raceFrames.at(-1), [{ id: 6 }], 'must refresh rev-6 rows via _live instead of accepting stale 304');
+    assert.ok(raceLiveCalls >= 2);
+  } finally {
+    stopRace();
+  }
 
   // 4. After counter trust window (300s), timer bypasses _sync and performs a full _live read.
   const realNow = Date.now;
@@ -791,6 +794,7 @@ test('timer _sync probe chunks above 32 topics, retries pending _live directly, 
   Date.now = () => fakeNow;
   let trustLiveCalls = 0;
   let trustSyncCalls = 0;
+  let stopTrust = () => {};
   try {
     const trustClient = createClient(SCHEMA, {
       url: 'https://demo.test',
@@ -811,15 +815,15 @@ test('timer _sync probe chunks above 32 topics, retries pending _live directly, 
       },
       realtime: { transport: false, pollMs: 25, sync: true },
     });
-    const stopTrust = trustClient.posts.list().subscribe(() => {});
+    stopTrust = trustClient.posts.list().subscribe(() => {});
     await new Promise((r) => setTimeout(r, 45));
     assert.equal(trustLiveCalls, 1);
     assert.ok(trustSyncCalls >= 1, 'should use _sync 304 within trust window');
     fakeNow += 301_000;
     await new Promise((r) => setTimeout(r, 45));
-    stopTrust();
     assert.ok(trustLiveCalls >= 2, 'must bypass _sync and run full _live read once TRUST_SECONDS elapses');
   } finally {
+    stopTrust();
     Date.now = realNow;
   }
 });
@@ -974,5 +978,278 @@ test('definitive 401/403/404 read refusals evict cached entries while transient 
     }
 
     assert.deepEqual(client.cache.get(query), [{ id: 2, title: 'cached' }], `cache must survive ${mode} failure`);
+  }
+});
+
+test('batch /_live HTTP 401/403 evicts cached entries while batch 500 preserves them', async () => {
+  for (const status of [401, 403]) {
+    let phase = 'ok';
+    let releaseRemount;
+    const client = createClient(SCHEMA, {
+      url: 'https://demo.test',
+      fetch: async () => {
+        if (phase === 'ok') {
+          return new Response(
+            JSON.stringify({ data: { results: [{ changed: true, token: 't1', data: [{ id: 7, title: 'private' }] }], revisions: { posts: 1 } } }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        if (phase === 'refuse') {
+          return new Response(
+            JSON.stringify({ code: status === 401 ? 'unauthenticated' : 'suspended', detail: 'Account suspended', status }),
+            { status, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        await new Promise((r) => { releaseRemount = r; });
+        return new Response(
+          JSON.stringify({ code: 'suspended', detail: 'Account suspended', status }),
+          { status, headers: { 'content-type': 'application/json' } },
+        );
+      },
+      realtime: { transport: false, pollMs: 15, sync: false },
+    });
+
+    const query = client.posts.list();
+    const errors = [];
+    const stop = query.subscribe(() => {}, (err) => errors.push(err));
+    try {
+      await new Promise((r) => setTimeout(r, 25));
+      assert.deepEqual(client.cache.get(query), [{ id: 7, title: 'private' }]);
+
+      phase = 'refuse';
+      await new Promise((r) => setTimeout(r, 40));
+      assert.ok(errors.some((e) => e.status === status), `expected batch status ${status}`);
+      assert.equal(client.cache.get(query), undefined, `mounted cache.get() must be evicted on batch ${status}`);
+    } finally {
+      stop();
+    }
+
+    assert.equal(client.cache.get(query), undefined, `unmounted cache.get() must stay evicted on batch ${status}`);
+
+    phase = 'remount';
+    const remountRows = [];
+    const stopRemount = query.subscribe((rows) => remountRows.push(rows), () => {});
+    try {
+      await new Promise((r) => setTimeout(r, 15));
+      assert.deepEqual(remountRows, [], `remount after batch ${status} must not emit stale rows`);
+    } finally {
+      stopRemount();
+      releaseRemount?.();
+    }
+  }
+
+  let phase = 'ok';
+  const client500 = createClient(SCHEMA, {
+    url: 'https://demo.test',
+    fetch: async () => {
+      if (phase === 'ok') {
+        return new Response(
+          JSON.stringify({ data: { results: [{ changed: true, token: 't1', data: [{ id: 8, title: 'keep' }] }], revisions: { posts: 1 } } }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ code: 'internal_error', detail: 'Server busy', status: 500 }), {
+        status: 500,
+        headers: { 'content-type': 'application/json' },
+      });
+    },
+    realtime: { transport: false, pollMs: 15, sync: false },
+  });
+  const q500 = client500.posts.list();
+  const errs500 = [];
+  const stop500 = q500.subscribe(() => {}, (err) => errs500.push(err));
+  try {
+    await new Promise((r) => setTimeout(r, 25));
+    phase = 'fail';
+    await new Promise((r) => setTimeout(r, 40));
+    assert.ok(errs500.some((e) => e.status === 500));
+  } finally {
+    stop500();
+  }
+  assert.deepEqual(client500.cache.get(q500), [{ id: 8, title: 'keep' }], 'batch 500 must preserve cached snapshot');
+});
+
+test('pending /_live result does not advance write confirmation before retry completes', async () => {
+  let liveCall = 0;
+  let releaseRetry;
+  const client = createClient(SCHEMA, {
+    url: 'https://demo.test',
+    fetch: async (url) => {
+      const u = String(url);
+      if (u.includes('/abilities/demo/posts-create/run')) {
+        return new Response(JSON.stringify({ id: 2, title: 'saved' }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      liveCall++;
+      if (liveCall === 1) {
+        return new Response(
+          JSON.stringify({ data: { results: [{ changed: true, token: 't1', data: [{ id: 1, title: 'one' }] }], revisions: { posts: 1 } } }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (liveCall === 2) {
+        return new Response(JSON.stringify({ data: { results: [{ pending: true }] } }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      await new Promise((r) => { releaseRetry = r; });
+      return new Response(
+        JSON.stringify({ data: { results: [{ changed: true, token: 't2', data: [{ id: 1, title: 'one' }, { id: 2, title: 'saved' }] }], revisions: { posts: 2 } } }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    },
+    realtime: { transport: false, pollMs: false },
+  });
+
+  const frames = [];
+  const q = client.posts.list();
+  const stop = q.subscribe((rows) => frames.push(rows));
+  try {
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(frames.at(-1), [{ id: 1, title: 'one' }]);
+
+    const opt = q.optimistic((rows) => [...rows, { id: -1, title: 'saving' }]);
+    assert.deepEqual(frames.at(-1), [{ id: 1, title: 'one' }, { id: -1, title: 'saving' }]);
+
+    await client.posts.create({ title: 'saved' });
+    // Let liveCall #2 return { pending: true } and start liveCall #3 (held open) BEFORE settle().
+    for (let i = 0; i < 40 && !releaseRetry; i++) await new Promise((r) => setTimeout(r, 5));
+    assert.ok(releaseRetry, 'retry request should be in flight after pending answer');
+
+    opt.settle();
+    assert.deepEqual(
+      frames.at(-1),
+      [{ id: 1, title: 'one' }, { id: -1, title: 'saving' }],
+      'settling after { pending: true } must keep optimistic overlay until retry confirms',
+    );
+
+    releaseRetry();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(frames.at(-1), [{ id: 1, title: 'one' }, { id: 2, title: 'saved' }]);
+  } finally {
+    releaseRetry?.();
+    stop();
+  }
+});
+
+test('SSE eligibility is re-evaluated after sign-out from a held Bearer session', async () => {
+  const opened = [];
+  class MockEventSource {
+    constructor(url) {
+      this.url = url;
+      this.closed = false;
+      this.readyState = 1;
+      this.listeners = new Map();
+      opened.push(this);
+    }
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push(fn);
+    }
+    emit(type, ev = {}) {
+      for (const fn of this.listeners.get(type) ?? []) fn(ev);
+    }
+    close() {
+      this.closed = true;
+      this.readyState = 2;
+    }
+  }
+
+  let liveCalls = 0;
+  let guestCalls = 0;
+  const client = createClient(SCHEMA, {
+    url: 'https://demo.test',
+    auth: { issuer: 'https://auth.demo.test' },
+    fetch: async (url) => {
+      const u = String(url);
+      if (u.includes('/auth/guest')) {
+        guestCalls++;
+        return new Response(
+          JSON.stringify({ data: { accessToken: `tok-${guestCalls}`, refreshToken: `ref-${guestCalls}`, expiresIn: 3600, user: { id: guestCalls } } }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (u.includes('auth.demo.test') || u.includes('/revoke') || u.includes('/auth/sign-out')) {
+        return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      liveCalls++;
+      return new Response(
+        JSON.stringify({ data: { results: [{ changed: true, token: `t-${liveCalls}`, data: [{ id: liveCalls }] }], revisions: { posts: liveCalls } } }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    },
+    realtime: { sse: true, pollMs: false, EventSource: MockEventSource },
+  });
+
+  // Start with a held Bearer session before subscribing.
+  await client.auth.guest();
+  const stop = client.posts.list().subscribe(() => {});
+  try {
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(opened.length, 0, 'Bearer-authenticated session must not open SSE');
+
+    await client.auth.signOut();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(opened.length, 1, 'signing out with active subscriptions must open SSE');
+    assert.equal(opened[0].closed, false);
+
+    // Remote SSE invalidation triggers a live refresh even with pollMs: false.
+    const beforeInvalidate = liveCalls;
+    opened[0].emit('invalidate', { data: JSON.stringify({ revisions: { posts: 99 }, changed: ['posts'] }) });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.ok(liveCalls > beforeInvalidate, 'SSE opened after sign-out must deliver remote invalidations');
+
+    // Signing back in with a Bearer session tears down SSE again.
+    await client.auth.guest();
+    assert.equal(opened[0].closed, true, 'signing back in with Bearer token must close SSE');
+  } finally {
+    stop();
+  }
+});
+
+test('cache.updateKind rolls back earlier updates in reverse order if a later updater throws', async () => {
+  const client = createClient(SCHEMA, {
+    url: 'https://demo.test',
+    fetch: async (url, init = {}) => {
+      const body = JSON.parse(init.body);
+      const results = body.queries.map((q) =>
+        q.op === 'count'
+          ? { changed: true, token: 'tc', data: 1 }
+          : { changed: true, token: 'tl', data: [{ id: 1, title: 'original' }] },
+      );
+      return new Response(JSON.stringify({ data: { results, revisions: { posts: 1 } } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    },
+    realtime: { transport: false, pollMs: false },
+  });
+
+  const listFrames = [];
+  const countFrames = [];
+  const listQ = client.posts.list();
+  const countQ = client.posts.count();
+  const stopList = listQ.subscribe((rows) => listFrames.push(rows));
+  const stopCount = countQ.subscribe((n) => countFrames.push(n));
+  try {
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(listFrames.at(-1), [{ id: 1, title: 'original' }]);
+    assert.equal(countFrames.at(-1), 1);
+
+    assert.throws(
+      () =>
+        client.cache.updateKind('posts', (current, desc) => {
+          if (desc.op === 'list') return [...current, { id: 2, title: 'optimistic' }];
+          throw new Error('count updater failed');
+        }),
+      /count updater failed/,
+    );
+
+    assert.deepEqual(listFrames.at(-1), [{ id: 1, title: 'original' }], 'list must roll back to confirmed rows');
+    assert.deepEqual(client.cache.get(listQ), [{ id: 1, title: 'original' }], 'list cache must reflect confirmed rows');
+    assert.equal(client.cache.get(countQ), 1, 'count cache must not retain poisoned throwing overlay');
+  } finally {
+    stopList();
+    stopCount();
   }
 });

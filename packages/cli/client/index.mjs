@@ -961,8 +961,22 @@ export function createClient(SCHEMA, options = {}) {
         }
         gap = bounds().min;
     };
+    const syncTransport = ()=>{
+        if (subscriptions.size === 0) return;
+        if (sseRestart !== null || disconnect === null && sseWanted()) {
+            disconnect?.();
+            disconnect = null;
+            connect();
+            if (disconnect === null && listeners.size > 0) registry().waiters.add(connect);
+            syncPolling();
+            reschedule(true);
+        }
+    };
     const syncIdentity = ()=>{
-        if (currentSid() !== askedAs) forget();
+        if (currentSid() !== askedAs) {
+            forget();
+            syncTransport();
+        }
     };
     const page = ()=>globalThis.document;
     const hidden = ()=>page()?.visibilityState === "hidden" || page()?.prerendering === true;
@@ -1169,14 +1183,6 @@ export function createClient(SCHEMA, options = {}) {
             return false;
         }
         s.pendingRetry = false;
-        const existing = overlaysByKey.get(key);
-        const beforeOverlays = existing?.length ?? 0;
-        if (existing) {
-            const remaining = existing.filter((o)=>o.sid === s.sid && (o.after === null || request <= o.after));
-            if (remaining.length === 0) overlaysByKey.delete(key);
-            else overlaysByKey.set(key, remaining);
-        }
-        const dropped = (overlaysByKey.get(key)?.length ?? 0) !== beforeOverlays;
         if (isObject(result.error)) {
             s.token = undefined;
             s.revisions.clear();
@@ -1187,9 +1193,18 @@ export function createClient(SCHEMA, options = {}) {
             if (error.status === 401 || error.status === 403 || error.status === 404) cacheEntries.delete(s.key);
             const same = s.error !== undefined && s.error.status === error.status && s.error.code === error.code && s.error.detail === error.detail;
             s.error = error;
-            if (!same || dropped) emit(s);
+            if (!same) emit(s);
             return false;
         }
+        s.answered = Math.max(s.answered, request);
+        const existing = overlaysByKey.get(key);
+        const beforeOverlays = existing?.length ?? 0;
+        if (existing) {
+            const remaining = existing.filter((o)=>o.sid === s.sid && (o.after === null || request <= o.after));
+            if (remaining.length === 0) overlaysByKey.delete(key);
+            else overlaysByKey.set(key, remaining);
+        }
+        const dropped = (overlaysByKey.get(key)?.length ?? 0) !== beforeOverlays;
         if (typeof result.token === "string") s.token = result.token;
         const changed = result.changed === true;
         if (changed) {
@@ -1355,14 +1370,26 @@ export function createClient(SCHEMA, options = {}) {
                         };
                         batch.forEach(([key, s], j)=>{
                             if (subscriptions.get(key) !== s) return;
-                            s.answered = Math.max(s.answered, number);
                             changed = settle(key, s, out.results?.[j], number, batchRevisions) || changed;
                         });
                     } catch (e) {
                         if (controller.signal.aborted || currentSid() !== visitor) continue;
                         failed = true;
                         const error = e instanceof SpacePressError ? e : networkError(String(e));
-                        for (const [key, s] of batch)if (subscriptions.get(key) === s) fail(s, error);
+                        const refused = error.status === 401 || error.status === 403;
+                        for (const [key, s] of batch){
+                            if (refused) cacheEntries.delete(key);
+                            if (subscriptions.get(key) !== s) continue;
+                            if (refused) {
+                                s.token = undefined;
+                                s.revisions.clear();
+                                s.lastFullAt = 0;
+                                s.has = false;
+                                s.data = undefined;
+                                s.error = error;
+                            }
+                            fail(s, error);
+                        }
                     } finally{
                         inFlight.delete(number);
                     }
@@ -1436,13 +1463,7 @@ export function createClient(SCHEMA, options = {}) {
     identityChanged = ()=>{
         forget();
         if (subscriptions.size === 0) return;
-        if (sseRestart !== null) {
-            disconnect?.();
-            disconnect = null;
-            connect();
-            syncPolling();
-            reschedule(true);
-        }
+        syncTransport();
         if (!hidden()) kick();
     };
     const shown = ()=>{
@@ -1554,7 +1575,6 @@ export function createClient(SCHEMA, options = {}) {
         else overlaysByKey.set(key, [
             overlay
         ]);
-        if (s && s.sid === activeSid) emit(s);
         const drop = ()=>{
             if (dropped) return;
             dropped = true;
@@ -1566,6 +1586,14 @@ export function createClient(SCHEMA, options = {}) {
             const liveSub = subscriptions.get(key);
             if (liveSub && liveSub.sid === activeSid && currentSid() === activeSid) emit(liveSub);
         };
+        if (s && s.sid === activeSid) {
+            try {
+                emit(s);
+            } catch (e) {
+                drop();
+                throw e;
+            }
+        }
         return {
             settle () {
                 const cur = overlaysByKey.get(key);
@@ -1657,16 +1685,21 @@ export function createClient(SCHEMA, options = {}) {
             syncIdentity();
             const handles = [];
             const seen = new Set();
-            for (const [key, s] of subscriptions.entries()){
-                if (s.sid === askedAs && (s.descriptor.kind === kind || s.deps.has(kind))) {
-                    seen.add(key);
-                    handles.push(optimistic(key, (current)=>update(current, s.descriptor)));
+            try {
+                for (const [key, s] of subscriptions.entries()){
+                    if (s.sid === askedAs && (s.descriptor.kind === kind || s.deps.has(kind))) {
+                        seen.add(key);
+                        handles.push(optimistic(key, (current)=>update(current, s.descriptor)));
+                    }
                 }
-            }
-            for (const [key, entry] of cacheEntries.entries()){
-                if (!seen.has(key) && entry.sid === askedAs && (entry.descriptor.kind === kind || entry.deps.has(kind))) {
-                    handles.push(optimistic(key, (current)=>update(current, entry.descriptor)));
+                for (const [key, entry] of cacheEntries.entries()){
+                    if (!seen.has(key) && entry.sid === askedAs && (entry.descriptor.kind === kind || entry.deps.has(kind))) {
+                        handles.push(optimistic(key, (current)=>update(current, entry.descriptor)));
+                    }
                 }
+            } catch (e) {
+                for(let i = handles.length - 1; i >= 0; i--)handles[i].rollback();
+                throw e;
             }
             return {
                 settle () {

@@ -169,7 +169,7 @@ export interface CollectionClient<
 > {
   list(query?: { where?: TFilter; orderBy?: TOrder; limit?: number; offset?: number; search?: string; with?: TWith; deleted?: "exclude" | "include" | "only"; status?: string; locale?: string }): Query<TRow[]>;
   get(id: number | string, options?: { with?: TWith; deleted?: "exclude" | "include" | "only"; locale?: string }): Query<TRow>;
-  count(query?: { where?: TFilter; search?: string; deleted?: "exclude" | "include" | "only"; status?: string; locale?: string }): Query<number>;
+  count(query?: { where?: TFilter; search?: string; status?: string; locale?: string }): Query<number>;
   create(data: TInsert): Promise<TRow>;
   update(id: number | string, patch: TPatch, conditions?: { ifMatch?: string; ifUnmodifiedSince?: string }): Promise<TRow>;
   delete(id: number | string, conditions?: { ifMatch?: string; ifUnmodifiedSince?: string }): Promise<{ deleted: true; id: number | string }>;

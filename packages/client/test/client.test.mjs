@@ -879,3 +879,100 @@ test('cached get(id) miss stays in 404 not-found state while count 0 and empty l
   assert.deepEqual(useQuery({ __sp: 'query', kind: 'posts', op: 'list', args: {} }), { data: [], error: undefined, loading: false });
   setClient(null);
 });
+
+test('definitive 401/403/404 read refusals evict cached entries while transient network or 500 failures preserve them', async () => {
+  for (const status of [401, 403, 404]) {
+    let phase = 'ok';
+    let releaseRemount;
+    const client = createClient(SCHEMA, {
+      url: 'https://demo.test',
+      fetch: async () => {
+        if (phase === 'ok') {
+          return new Response(
+            JSON.stringify({ data: { results: [{ changed: true, token: 't1', data: [{ id: 1, title: 'secret' }] }], revisions: { posts: 1 } } }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        if (phase === 'refuse') {
+          return new Response(
+            JSON.stringify({ data: { results: [{ error: { status, code: 'forbidden', detail: 'Access denied' } }] } }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        await new Promise((r) => { releaseRemount = r; });
+        return new Response(
+          JSON.stringify({ data: { results: [{ error: { status, code: 'forbidden', detail: 'Access denied' } }] } }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      },
+      realtime: { transport: false, pollMs: 15, sync: false },
+    });
+
+    const query = client.posts.list();
+    const received = [];
+    const errors = [];
+    const stop = query.subscribe((rows) => received.push(rows), (err) => errors.push(err));
+    try {
+      await new Promise((r) => setTimeout(r, 25));
+      assert.deepEqual(received.at(-1), [{ id: 1, title: 'secret' }]);
+      assert.deepEqual(client.cache.get(query), [{ id: 1, title: 'secret' }]);
+
+      phase = 'refuse';
+      await new Promise((r) => setTimeout(r, 40));
+      assert.ok(errors.some((e) => e.status === status), `expected status ${status} refusal, got ${JSON.stringify(errors)}`);
+    } finally {
+      stop();
+    }
+
+    assert.equal(client.cache.get(query), undefined, `cache.get() must be evicted after ${status}`);
+
+    phase = 'remount';
+    const remountRows = [];
+    const stopRemount = query.subscribe((rows) => remountRows.push(rows), () => {});
+    try {
+      await new Promise((r) => setTimeout(r, 15));
+      assert.deepEqual(remountRows, [], `remount after ${status} must not emit stale cached rows`);
+    } finally {
+      stopRemount();
+      releaseRemount?.();
+    }
+  }
+
+  // Transient network failure and 500 server error must preserve cached rows.
+  for (const mode of ['network', '500']) {
+    let phase = 'ok';
+    const client = createClient(SCHEMA, {
+      url: 'https://demo.test',
+      fetch: async () => {
+        if (phase === 'ok') {
+          return new Response(
+            JSON.stringify({ data: { results: [{ changed: true, token: 't1', data: [{ id: 2, title: 'cached' }] }], revisions: { posts: 1 } } }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        if (mode === 'network') throw new TypeError('offline');
+        return new Response(
+          JSON.stringify({ data: { results: [{ error: { status: 500, code: 'internal_error', detail: 'Temporary error' } }] } }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      },
+      realtime: { transport: false, pollMs: 15, sync: false },
+    });
+
+    const query = client.posts.list();
+    const errors = [];
+    const stop = query.subscribe(() => {}, (err) => errors.push(err));
+    try {
+      await new Promise((r) => setTimeout(r, 25));
+      assert.deepEqual(client.cache.get(query), [{ id: 2, title: 'cached' }]);
+
+      phase = 'fail';
+      await new Promise((r) => setTimeout(r, 40));
+      assert.ok(errors.length >= 1, `expected error for ${mode}`);
+    } finally {
+      stop();
+    }
+
+    assert.deepEqual(client.cache.get(query), [{ id: 2, title: 'cached' }], `cache must survive ${mode} failure`);
+  }
+});

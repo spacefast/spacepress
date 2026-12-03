@@ -1740,6 +1740,7 @@ export function createClient(options: ClientOptions = {}): Client {
       s.revisions.clear();
       s.lastFullAt = 0;
       const error = toError(new Response(null, { status: typeof result.error.status === "number" && result.error.status >= 400 ? result.error.status : 500 }), result.error);
+      if (error.status === 401 || error.status === 403 || error.status === 404) cacheEntries.delete(s.key);
       // A read that stays refused reports it once, not on every poll.
       const same = s.error !== undefined && s.error.status === error.status && s.error.code === error.code && s.error.detail === error.detail;
       s.error = error;

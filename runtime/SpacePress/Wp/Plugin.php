@@ -45,7 +45,6 @@ final class Plugin {
 	/** A standalone deploy can replace schema.php mid-request. A managed build's files are immutable. */
 	private ?string $loadedHash             = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 	private ?string $loadedSchemaHash       = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
-	private ?string $verifiedStorageVersion = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 
 	public function __construct( public readonly string $dir, string $mainFile, public readonly Schema $schema ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		if ( ! Runtime::managed() ) {
@@ -695,10 +694,9 @@ final class Plugin {
 		NativePosts::rememberPostTypes( $this->schema, $schemaHash ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		update_option( $this->schema_option(), $schemaHash, false ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$this->loadedSchemaHash       = $schemaHash; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP property name. Preserve the existing PHP variable name.
-		$this->verifiedStorageVersion = $this->storage_check_version(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-		// A cross-request record of a passing check let writes reach a table converted outside
-		// SpacePress; it is no longer kept, and a site that has one drops it here.
-		delete_option( $this->storage_ok_option() );
+		// A record of a passing storage check let writes reach a table converted to MyISAM outside
+		// SpacePress; none is kept any more, and a site that has one drops it here.
+		delete_option( 'sp_' . $this->schema->name() . '_storage_ok' );
 
 		return $applied;
 	}
@@ -743,38 +741,17 @@ final class Plugin {
 	}
 
 	/**
-	 * Verify InnoDB + utf8mb4 storage before the first write of each request: once per PHP process
-	 * and schema version, never remembered across requests, so a table converted to MyISAM outside
-	 * SpacePress (a host's DDL, a restore) is refused on the next request that writes, as
-	 * docs/operations/deploy-self-hosted.md promises. Nested and later transactions of the same
-	 * request reuse the answer, so a request queries `information_schema.TABLES` at most once.
+	 * Verify InnoDB + utf8mb4 storage. The connection calls this before the first write or locking
+	 * read of each outer app transaction (nested savepoints share it), so a table converted to MyISAM
+	 * outside SpacePress is refused at the next transaction that writes, whatever ran before in the
+	 * same request, job batch or CLI run, as docs/operations/deploy-self-hosted.md promises.
 	 */
 	public function requireWritableStorage(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		$version = $this->storage_check_version();
-		if ( $this->verifiedStorageVersion === $version ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase, WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing PHP property name. Preserve the existing comparison order.
-			return;
-		}
 		$bad = $this->storageProblems();
 		if ( array() !== $bad ) {
 			error_log( '[spacepress] SpacePress requires InnoDB and utf8mb4: ' . implode( ', ', $bad ) );
 			throw new \SpacePress\HttpError( 503, 'unavailable', self::UNAVAILABLE );
 		}
-		$this->verifiedStorageVersion = $version; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-	}
-
-	/** Forget this process's storage verification: the next write checks again, as a new request does. */
-	public function forgetStorageCheckCache(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		$this->verifiedStorageVersion = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-	}
-
-	private function storage_ok_option(): string {
-		return 'sp_' . $this->schema->name() . '_storage_ok';
-	}
-
-	private function storage_check_version(): string {
-		$loaded = $this->loadedSchemaHash ??= $this->schemaHash(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-
-		return $loaded . ':' . $this->connection()->prefix() . ':' . (string) get_option( $this->schema_option(), '' );
 	}
 
 	/**

@@ -357,7 +357,7 @@ check(
 	)
 );
 
-// ================================================================ 3. Plugin::requireWritableStorage(): once per request, never across requests
+// ================================================================ 3. The storage check: once per outer transaction, nothing remembered
 
 $info_schema_queries  = 0;
 Connection::$observer = static function ( string $sql ) use ( &$info_schema_queries ): void {
@@ -365,33 +365,30 @@ Connection::$observer = static function ( string $sql ) use ( &$info_schema_quer
 		++$info_schema_queries;
 	}
 };
+$probe = $plugin->connection()->prefix() . 'sp_storage_check_probe';
+$plugin->connection()->run( "CREATE TABLE IF NOT EXISTS `$probe` (value INT NOT NULL)" );
+// What an older release left: a recorded pass in the option and the object cache.
+update_option( 'sp_' . $plugin->schema->name() . '_storage_ok', 'anything', false );
+wp_cache_set( 'sp_' . $plugin->schema->name() . '_storage_ok', 'anything', 'spacepress', HOUR_IN_SECONDS );
 try {
-	$plugin->forgetStorageCheckCache();
-	$plugin->requireWritableStorage();
-	$plugin->requireWritableStorage();
-	$plugin->requireWritableStorage();
-	eq( 'requireWritableStorage() queries information_schema.TABLES once across one request', $info_schema_queries, 1 );
-
-	// A new request (a new process: only the in-process property starts empty, the object cache and
-	// options stay warm) checks again, so a table converted outside SpacePress is seen at once.
-	$ref_verified = new \ReflectionProperty( Plugin::class, 'verifiedStorageVersion' );
-	$ref_verified->setValue( $plugin, null );
-	$plugin->requireWritableStorage();
-	eq( 'requireWritableStorage() checks again on the next request, whatever caches are warm', $info_schema_queries, 2 );
-
-	// Changing the schema version within a request checks again too.
-	$schema_opt   = 'sp_' . $plugin->schema->name() . '_schema';
-	$orig_version = get_option( $schema_opt, '' );
-	update_option( $schema_opt, $orig_version . '-v2' );
-	try {
-		$plugin->requireWritableStorage();
-		eq( 'requireWritableStorage() re-checks when schema version changes', $info_schema_queries, 3 );
-	} finally {
-		update_option( $schema_opt, $orig_version );
-		$plugin->forgetStorageCheckCache();
-	}
+	$write = static fn () => $plugin->connection()->run( "INSERT INTO `$probe` VALUES (1)" );
+	$plugin->connection()->transaction(
+		static function () use ( $plugin, $write ): void {
+			$write();
+			$write();
+			$plugin->connection()->transaction( $write );
+		}
+	);
+	$mysql = ! $plugin->connection()->sqlite();
+	eq( 'one outer transaction checks storage once, savepoints included (MySQL only)', $info_schema_queries, $mysql ? 1 : 0 );
+	$plugin->connection()->transaction( $write );
+	eq( 'the next transaction checks again, whatever a past release recorded', $info_schema_queries, $mysql ? 2 : 0 );
+	$plugin->connection()->transaction( static fn () => $plugin->connection()->run( "SELECT value FROM `$probe`" ) );
+	eq( 'a transaction that only reads never checks', $info_schema_queries, $mysql ? 2 : 0 );
 } finally {
 	Connection::$observer = null;
+	$plugin->connection()->run( "DROP TABLE IF EXISTS `$probe`" );
+	delete_option( 'sp_' . $plugin->schema->name() . '_storage_ok' );
 }
 
 // ================================================================ 4. Bounded wp-postpass_* password hashing in WpPostStore

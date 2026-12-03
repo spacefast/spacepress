@@ -12,10 +12,12 @@ namespace SpacePress\Wp;
  * `<id>:<n>` and skipped on the retry; the file's own id is recorded (and the progress rows removed)
  * once every statement has run. A file that failed half way therefore resumes where it stopped.
  *
- * A statement can commit without its marker (the process died between the two). The retry then
- * fails on it ("already exists") and keeps failing, by design: nothing guesses that the existing
- * object is the right one. The operator checks it and records the step with
- * `wp spacepress migrate --mark-applied <id>:<n>` (see `markApplied`); the next request resumes after it.
+ * A statement can commit without its marker (the process died between the two). On retry, the
+ * migrator inspects `information_schema` and records the step automatically only when the existing
+ * object matches the statement's exact definition; any incompatible or unverifiable object keeps
+ * failing until the operator checks it and records the step with
+ * `wp spacepress migrate --mark-applied <id>:<n>` (see `markApplied`), after which the next request
+ * resumes.
  *
  * After migrating, every SpacePress table plus wp_posts/wp_postmeta must be InnoDB: SpacePress's request
  * transactions depend on it (§3.3), so every migration path refuses otherwise.

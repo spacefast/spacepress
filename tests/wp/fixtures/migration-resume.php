@@ -31,8 +31,9 @@ $attempt  = static function ( callable $fn ): string {
 };
 $out      = array();
 try {
-	// The lost attempt: statement 1's table exists, no marker says so.
-	$db->run( 'CREATE TABLE wp_resume_a (`id` BIGINT NOT NULL, PRIMARY KEY (`id`)) ENGINE=InnoDB' );
+	// The conflicting pre-existing table: `id` is INT instead of statement 1's BIGINT, so crash recovery
+	// refuses to guess it matches and requires the operator to mark statement 1 explicitly.
+	$db->run( 'CREATE TABLE wp_resume_a (`id` INT NOT NULL, PRIMARY KEY (`id`)) ENGINE=InnoDB' );
 	$out['retry']         = str_contains( $attempt( fn () => $migrator->migrate() ), 'failed at statement 1' ) ? 'still failing' : 'resumed on its own';
 	$out['markWrongStep'] = str_contains( $attempt( fn () => $migrator->markApplied( "$id:2" ) ), "next pending statement of $id is 1 of 2" ) ? 'refused' : 'accepted';
 	$out['markOtherFile'] = str_contains( $attempt( fn () => $migrator->markApplied( '20990101000000_probe1_missing:1' ) ), 'not a pending migration' ) ? 'refused' : 'accepted';

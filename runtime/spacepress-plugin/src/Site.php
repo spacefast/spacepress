@@ -290,7 +290,7 @@ final class Site {
 	 *
 	 * @return list<string>
 	 */
-	public static function retainedBuilds( int $retain = 3 ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+	public static function retainedBuilds( int $retain = 5 ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$root = self::root();
 		if ( null === $root ) {
 			return array();
@@ -411,9 +411,10 @@ final class Site {
 		while ( true ) {
 			$got_mysql = false;
 			if ( $try_mysql ) {
+				$wait     = max( 0, (int) ceil( $deadline - microtime( true ) ) );
 				$prev_sup = $wpdb->suppress_errors( true );
 				try {
-					$got = $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 0)', $lock_key ) );
+					$got = $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, %d)', $lock_key, $wait ) );
 					$err = (string) $wpdb->last_error;
 				} finally {
 					$wpdb->suppress_errors( $prev_sup );
@@ -421,7 +422,7 @@ final class Site {
 				if ( '' !== $err || null === $got ) {
 					$try_mysql = false;
 				} elseif ( 1 !== (int) $got ) {
-					if ( microtime( true ) >= $deadline ) {
+					if ( 0 === $wait || microtime( true ) >= $deadline ) {
 						throw new \RuntimeException( 'Another SpacePress deployment operation is currently in progress; try again shortly.' );
 					}
 					usleep( 50_000 );

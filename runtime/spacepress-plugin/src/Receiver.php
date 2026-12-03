@@ -387,7 +387,7 @@ final class Receiver {
 	}
 
 	/** Default number of recent builds retained by automatic garbage collection after activation. */
-	public const RETAIN_BUILDS = 3;
+	public const RETAIN_BUILDS = 5;
 
 	/**
 	 * One part of a tree's ZIP: `index` of `total`, and the whole ZIP's `sha256`. Parts are staged in
@@ -598,7 +598,7 @@ final class Receiver {
 	 * Install the build (tables, migrations, pages, schedules, seed) and make it the live one.
 	 * Supports resumable staged phases via optional `phase` (`prepare`, `finalize`, or default `all`),
 	 * offloads heavy seeding to Action Scheduler when available, and runs Store::gc() retaining the
-	 * last 3 builds once the new build is live.
+	 * last 5 builds once the new build is live.
 	 */
 	public static function activate( \WP_REST_Request $request ): array {
 		$deployment = self::deployment( $request['id'] );

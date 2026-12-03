@@ -679,12 +679,13 @@ final class Connection {
 			$got_mysql = false;
 			if ( $try_mysql ) {
 				try {
-					$rows = $this->run( 'SELECT GET_LOCK(?, 0) AS got', array( $name ) );
+					$wait = max( 0, (int) ceil( $deadline - microtime( true ) ) );
+					$rows = $this->run( 'SELECT GET_LOCK(?, ?) AS got', array( $name, $wait ) );
 					$got  = $rows[0]['got'] ?? null;
 					if ( null === $got ) {
 						$try_mysql = false;
 					} elseif ( 1 !== (int) $got ) {
-						if ( microtime( true ) >= $deadline ) {
+						if ( 0 === $wait || microtime( true ) >= $deadline ) {
 							throw new LockBusy( 'another request is still applying migrations; try again shortly' );
 						}
 						usleep( 50_000 );

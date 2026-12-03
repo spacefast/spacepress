@@ -292,11 +292,24 @@ for ( $i = 1; $i <= 5; $i++ ) {
 	file_put_contents( "$gc_root/ready/$b.progress.json", '{}' );
 	$gc_builds[ $i ] = array( 'build' => $b, 'runtime' => $rt, 'app' => $ap );
 }
+$legacy_manifest = json_encode(
+	array(
+		'format'   => \SpacePressPlugin\Legacy::BUILD_FORMAT,
+		'name'     => 'example',
+		'runtime'  => hash( 'sha256', 'legacy-rt' ),
+		'app'      => hash( 'sha256', 'legacy-ap' ),
+		'identity' => false,
+		'admin'    => false,
+	)
+);
+$legacy_build    = hash( 'sha256', $legacy_manifest );
+file_put_contents( "$gc_root/build/$legacy_build.json", $legacy_manifest );
 $removed = \SpacePress\Loader\Store::gc(
 	$gc_root,
 	array( $gc_builds[5]['build'], $gc_builds[4]['build'], $gc_builds[3]['build'] )
 );
 check( 'Store::gc() removes the 2 oldest builds and their progress files', ! is_file( "$gc_root/build/{$gc_builds[1]['build']}.json" ) && ! is_file( "$gc_root/ready/{$gc_builds[1]['build']}.progress.json" ) && ! is_dir( "$gc_root/runtime/{$gc_builds[1]['runtime']}" ) && ! is_dir( "$gc_root/app/{$gc_builds[2]['app']}" ) );
+check( 'Store::gc() keeps pre-release build manifests as read-only records', is_file( "$gc_root/build/$legacy_build.json" ) );
 check( 'Store::gc() retains the 3 newest builds and their trees', is_file( "$gc_root/build/{$gc_builds[3]['build']}.json" ) && is_dir( "$gc_root/runtime/{$gc_builds[4]['runtime']}" ) && is_dir( "$gc_root/app/{$gc_builds[5]['app']}" ) );
 // Verify Site::retainedBuilds(3) + Receiver::gc(3) picks live + baseline + last 3 builds from history.
 $orig_history = get_option( \SpacePressPlugin\Site::HISTORY );

@@ -106,6 +106,9 @@ if ( ! class_exists( Store::class, false ) ) {
 							$id = str_ends_with( $name, '.json' ) ? substr( $name, 0, -5 ) : $name;
 						}
 						if ( self::validId( $id ) && ! isset( $names[ $id ] ) ) {
+							if ( 'build' === $dir && str_ends_with( $name, '.json' ) && self::is_legacy_manifest( $root . '/build/' . $name, $id ) ) {
+								continue;
+							}
 							$doomed[] = $root . '/' . $dir . '/' . $name;
 						}
 					}
@@ -145,6 +148,17 @@ if ( ! class_exists( Store::class, false ) ) {
 				flock( $handle, LOCK_UN );
 				fclose( $handle );
 			}
+		}
+
+		/** Pre-release build manifests (`typedpress.build.v1`) stay in `build/` as read-only history records. */
+		private static function is_legacy_manifest( string $path, string $id ): bool {
+			$bytes = @file_get_contents( $path );
+			if ( ! is_string( $bytes ) || ! hash_equals( $id, hash( 'sha256', $bytes ) ) ) {
+				return false;
+			}
+			$decoded = json_decode( $bytes, true, 16 );
+
+			return is_array( $decoded ) && ( $decoded['format'] ?? null ) === 'typedpress.build.v1';
 		}
 
 		private static function directories( string $root ): void {

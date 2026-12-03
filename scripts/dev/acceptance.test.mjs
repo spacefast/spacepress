@@ -19,11 +19,11 @@ const exec = promisify(execFile);
 const first = resolve(process.env.SP_BIN ?? 'target/debug/spacepress');
 const command = async (args, env = process.env) => (await exec(first, args, { env, timeout: 600000, maxBuffer: 4 * 1024 * 1024 })).stdout.trim();
 const config = (version, extra = '', admin = true) => `
-import { defineConfig, table, collection, job, mutation, f } from 'spacepress';
+import { defineConfig, table, collection, f, job, mutation } from 'spacepress';
 export const items = table({ name: f.text(), processed: f.boolean().default(false), ${extra} })
-  .on({ afterCreate: async ({ row }) => { await stamp.enqueue({ itemId: row.id }); } });
+  .on({ async afterCreate({ row }) { await stamp.enqueue({ itemId: row.id }); } });
 export const stories = collection({ title: f.text().max(160), body: f.richText().optional(), details: f.json().optional() }, { title: 'title', content: 'body', access: { read: 'anyone', create: 'editor', update: 'editor', delete: 'editor' } });
-export const stamp = job({}, async ({ db }, { itemId }: { itemId: number }) => {
+export const stamp = job(async ({ db }, { itemId }: { itemId: number }) => {
   await db.items.update(itemId, { processed: true });
 });
 export const version = mutation({}, () => { return '${version}'; });
@@ -89,7 +89,7 @@ test('Docker-free dev supports editing, jobs, identity, uploads, rebuild recover
   t.after(async () => {
     await browser?.close();
     const failures = [];
-    const studio = async (...args) => (await exec('npx', ['--yes', '--package', 'wp-studio@2.2.0', '--', 'studio', ...args], { timeout: 60000, maxBuffer: 4 * 1024 * 1024 })).stdout;
+    const studio = async (...args) => (await exec('npx', ['--yes', '--package', 'wp-studio@2.5.0', '--', 'studio', ...args], { timeout: 60000, maxBuffer: 4 * 1024 * 1024 })).stdout;
     const sites = async () => JSON.parse(await studio('list', '--format=json'));
     try { await command(['dev', 'stop', project], env); }
     catch (error) { failures.push(error); }

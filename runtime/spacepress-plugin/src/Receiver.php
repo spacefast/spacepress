@@ -24,6 +24,8 @@ final class Receiver {
 	private const PART_LIMIT = 16 * 1048576;
 	/** A tree's ZIP, all parts together. SpacePress's own runtime tree is about 60 MB unpacked. */
 	private const ZIP_LIMIT = 256 * 1048576;
+	/** Seconds to wait for the site-wide `deploy` lock when publishing an assembled tree archive. */
+	private static int $publish_lock_wait = 30;
 
 	public static function routes(): void {
 		$read  = static fn (): bool|\WP_Error => self::authorized( false );
@@ -40,6 +42,8 @@ final class Receiver {
 							return rest_ensure_response( $handler( $request ) );
 						} catch ( Refusal $refusal ) {
 							return new \WP_Error( $refusal->problem, $refusal->getMessage(), array( 'status' => $refusal->status ) + $refusal->detail );
+						} catch ( LockBusy $busy ) {
+							return new \WP_Error( 'sp_busy', $busy->getMessage(), array( 'status' => 503 ) );
 						} catch ( \Throwable $error ) {
 							return new \WP_Error( 'sp_failed', $error->getMessage(), array( 'status' => 500 ) );
 						}
@@ -410,7 +414,11 @@ final class Receiver {
 		if ( '' === $body ) {
 			throw new Refusal( 'sp_invalid', 'The part arrived empty; it may be larger than this server accepts (post_max_size).', 413 );
 		}
-		if ( strlen( $body ) > min( self::PART_LIMIT, self::maxPacketPartBytes() ) ) {
+		$max_part = min( self::PART_LIMIT, self::maxPacketPartBytes() );
+		if ( $max_part <= 0 ) {
+			throw new Refusal( 'sp_db_config', 'MySQL max_allowed_packet is too small to stage deployment uploads; increase max_allowed_packet on the database server.', 500 );
+		}
+		if ( strlen( $body ) > $max_part ) {
 			throw new Refusal( 'sp_invalid', 'The part is larger than this site takes; send parts of the size it names.', 413 );
 		}
 		$root = Site::store();
@@ -450,11 +458,11 @@ final class Receiver {
 		}
 		$headroom = min( 65536, max( 4096, intdiv( $packet, 8 ) ) );
 		if ( $packet <= $headroom ) {
-			return 16384;
+			return 0;
 		}
 
-		// Base64 expands raw bytes by 4/3; keep encoded payload + SQL statement strictly below $packet.
-		return max( 16384, min( self::PART_LIMIT, intdiv( ( $packet - $headroom ) * 3, 4 ) ) );
+		// Base64 expands raw bytes by 4/3; round down to a complete 3-byte group so encoded payload + SQL overhead fit within $packet.
+		return min( self::PART_LIMIT, intdiv( $packet - $headroom, 4 ) * 3 );
 	}
 
 	/** Ensure the shared DB staging table for multipart deployment uploads exists. */
@@ -519,7 +527,8 @@ final class Receiver {
 			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Hosts can enforce their own execution limit.
 			@set_time_limit( 300 );
 		}
-		$zip = rtrim( sys_get_temp_dir(), '/\\' ) . '/sp-deploy-' . $id . '-' . $kind . '-' . bin2hex( random_bytes( 8 ) ) . '.zip';
+		$cleanup_parts = true;
+		$zip           = rtrim( sys_get_temp_dir(), '/\\' ) . '/sp-deploy-' . $id . '-' . $kind . '-' . bin2hex( random_bytes( 8 ) ) . '.zip';
 		try {
 			$out = fopen( $zip, 'wb' );
 			if ( false === $out ) {
@@ -551,19 +560,33 @@ final class Receiver {
 			if ( ! hash_equals( $sha, (string) hash_file( 'sha256', $zip ) ) ) {
 				throw new Refusal( 'sp_invalid', "The $kind tree did not arrive whole; send it again.", 409 );
 			}
+			// Archive checksum is verified: keep staged parts on transient lock contention so a retry
+			// of the final part can succeed without re-uploading earlier parts; clean up after publication
+			// or a confirmed invalid archive.
+			$cleanup_parts = false;
 			try {
 				Site::locked(
-					static function () use ( $root, $kind, $deployment, $zip ): void {
-						Trees::publish( $root, $kind, $deployment['manifest'][ $kind ], $zip );
-					}
+					static function () use ( $root, $kind, $deployment, $zip, &$cleanup_parts ): void {
+						try {
+							Trees::publish( $root, $kind, $deployment['manifest'][ $kind ], $zip );
+							$cleanup_parts = true;
+						} catch ( \RuntimeException $error ) {
+							$cleanup_parts = true;
+							throw new Refusal( 'sp_invalid', $error->getMessage(), 422 );
+						}
+					},
+					'deploy',
+					self::$publish_lock_wait
 				);
-			} catch ( \RuntimeException $error ) {
-				throw new Refusal( 'sp_invalid', $error->getMessage(), 422 );
+			} catch ( LockBusy $busy ) {
+				throw new Refusal( 'sp_busy', $busy->getMessage(), 503 );
 			}
 		} finally {
 			Trees::remove( $zip );
-			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name is derived from $wpdb->prefix.
-			$wpdb->query( $wpdb->prepare( "DELETE FROM `$table` WHERE `deployment` = %s AND `kind` = %s", $id, $kind ) );
+			if ( $cleanup_parts ) {
+				// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name is derived from $wpdb->prefix.
+				$wpdb->query( $wpdb->prepare( "DELETE FROM `$table` WHERE `deployment` = %s AND `kind` = %s", $id, $kind ) );
+			}
 		}
 
 		return array(

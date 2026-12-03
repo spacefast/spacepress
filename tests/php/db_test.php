@@ -6611,6 +6611,62 @@ CODE
 		}
 	);
 
+	// Review regression: expired lease alone never authorizes a checkpoint; renewal after expiry requires
+	// the exact same MySQL writer session to still hold the named lock and own the lease row.
+	$plain_read = new ReflectionMethod( \SpacePress\Wp\Connection::class, 'plain_read' );
+	check(
+		'Connection::plain_read() routes IS_USED_LOCK and CONNECTION_ID to the primary writer handle',
+		! $plain_read->invoke( null, 'SELECT (IS_USED_LOCK(?) = CONNECTION_ID()) AS held, CONNECTION_ID() AS cid' )
+		&& ! $plain_read->invoke( null, 'SELECT CONNECTION_ID()' )
+	);
+	if ( $conn->sqlite() ) {
+		$expired_no_mysql_caught = false;
+		try {
+			$conn->locked(
+				'phase5:expired_no_mysql',
+				0,
+				static function () use ( $conn, $locksTable ): void {
+					$conn->run( "UPDATE `$locksTable` SET `expires_at` = ? WHERE `name` = ?", array( time() - 5, 'phase5:expired_no_mysql' ) );
+					$conn->assertLeases( true );
+				}
+			);
+		} catch ( \SpacePress\Wp\LockBusy ) {
+			$expired_no_mysql_caught = true;
+		} finally {
+			$conn->run( "DELETE FROM `$locksTable` WHERE `name` = ?", array( 'phase5:expired_no_mysql' ) );
+		}
+		check( 'expired lease without MySQL named lock still throws LockBusy', $expired_no_mysql_caught );
+	} else {
+		// On MySQL, an expired lease row still owned by the same writer session holding GET_LOCK renews cleanly.
+		$conn->locked(
+			'phase5:expired_mysql_owned',
+			0,
+			static function () use ( $conn, $locksTable ): void {
+				$conn->run( "UPDATE `$locksTable` SET `expires_at` = ? WHERE `name` = ?", array( time() - 5, 'phase5:expired_mysql_owned' ) );
+				$conn->assertLeases( true );
+				$renewed_exp = (int) ( $conn->run( "SELECT `expires_at` FROM `$locksTable` WHERE `name` = ?", array( 'phase5:expired_mysql_owned' ) )[0]['expires_at'] ?? 0 );
+				check( 'MySQL named-lock holder renews expired lease row it still owns', $renewed_exp > time() );
+			}
+		);
+		// If another worker replaced the lease row owner, even holding GET_LOCK cannot renew.
+		$stolen_mysql_caught = false;
+		try {
+			$conn->locked(
+				'phase5:expired_mysql_stolen',
+				0,
+				static function () use ( $conn, $locksTable ): void {
+					$conn->run( "UPDATE `$locksTable` SET `owner` = ?, `expires_at` = ? WHERE `name` = ?", array( str_repeat( 'e', 32 ), time() - 5, 'phase5:expired_mysql_stolen' ) );
+					$conn->assertLeases( true );
+				}
+			);
+		} catch ( \SpacePress\Wp\LockBusy ) {
+			$stolen_mysql_caught = true;
+		} finally {
+			$conn->run( "DELETE FROM `$locksTable` WHERE `name` = ?", array( 'phase5:expired_mysql_stolen' ) );
+		}
+		check( 'MySQL named-lock holder still rejects expired lease when row owner changed', $stolen_mysql_caught );
+	}
+
 	// Review regression: network locks (`spacepress-network:...`) use `$wpdb->base_prefix` even when site prefix differs.
 	$wpdb_ref       = $conn->wpdb();
 	$orig_prefix    = $wpdb_ref->prefix;
@@ -6757,6 +6813,70 @@ CODE
 	$parse_coll = new ReflectionMethod( \SpacePress\Wp\Migrator::class, 'parse_table_collation' );
 	eq( 'parse_table_collation extracts explicit COLLATE from CREATE TABLE options', $parse_coll->invoke( null, 'ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin' ), 'utf8mb4_bin' );
 	eq( 'parse_table_collation returns null when no explicit COLLATE is declared', $parse_coll->invoke( null, 'ENGINE=InnoDB DEFAULT CHARSET=utf8mb4' ), null );
+
+	// Review regressions: inherited collation on added char columns, undeclared ON UPDATE CURRENT_TIMESTAMP, and FULLTEXT index method.
+	$want_tag = $parse_col->invoke( null, 'VARCHAR(64)' );
+	check(
+		'added character column without COLLATE must match table default collation',
+		! $match_col->invoke( null, array( 't' => 'varchar', 'ct' => 'varchar(64)', 'nul' => 'YES', 'def' => null, 'ex' => '', 'col' => 'utf8mb4_bin' ), $want_tag, false, 'utf8mb4_0900_ai_ci' )
+		&& $match_col->invoke( null, array( 't' => 'varchar', 'ct' => 'varchar(64)', 'nul' => 'YES', 'def' => null, 'ex' => '', 'col' => 'utf8mb4_0900_ai_ci' ), $want_tag, false, 'utf8mb4_0900_ai_ci' )
+	);
+	$want_tag_bin = $parse_col->invoke( null, 'VARCHAR(64) COLLATE utf8mb4_bin' );
+	check(
+		'explicit COLLATE on character column overrides inherited table default collation',
+		$match_col->invoke( null, array( 't' => 'varchar', 'ct' => 'varchar(64)', 'nul' => 'YES', 'def' => null, 'ex' => '', 'col' => 'utf8mb4_bin' ), $want_tag_bin, false, 'utf8mb4_0900_ai_ci' )
+		&& ! $match_col->invoke( null, array( 't' => 'varchar', 'ct' => 'varchar(64)', 'nul' => 'YES', 'def' => null, 'ex' => '', 'col' => 'utf8mb4_0900_ai_ci' ), $want_tag_bin, false, 'utf8mb4_0900_ai_ci' )
+	);
+	check(
+		'non-character column ignores table default collation during recovery',
+		$match_col->invoke( null, array( 't' => 'bigint', 'ct' => 'bigint', 'nul' => 'YES', 'def' => null, 'ex' => '', 'col' => null ), $want_total, false, 'utf8mb4_0900_ai_ci' )
+	);
+	$want_dt = $parse_col->invoke( null, "DATETIME NOT NULL DEFAULT '2000-01-01 00:00:00'" );
+	check(
+		'column recovery rejects undeclared ON UPDATE CURRENT_TIMESTAMP while accepting matching constant default',
+		! $match_col->invoke( null, array( 't' => 'datetime', 'ct' => 'datetime', 'nul' => 'NO', 'def' => '2000-01-01 00:00:00', 'ex' => 'on update CURRENT_TIMESTAMP' ), $want_dt, false )
+		&& ! $match_col->invoke( null, array( 't' => 'datetime', 'ct' => 'datetime', 'nul' => 'NO', 'def' => '2000-01-01 00:00:00', 'ex' => 'DEFAULT_GENERATED on update CURRENT_TIMESTAMP' ), $want_dt, false )
+		&& ! $match_col->invoke( null, array( 't' => 'datetime', 'ct' => 'datetime', 'nul' => 'NO', 'def' => "'2000-01-01 00:00:00'", 'ex' => 'on update current_timestamp()' ), $want_dt, true )
+		&& $match_col->invoke( null, array( 't' => 'datetime', 'ct' => 'datetime', 'nul' => 'NO', 'def' => '2000-01-01 00:00:00', 'ex' => '' ), $want_dt, false )
+	);
+	// End-to-end recovery check: FULLTEXT index must NOT satisfy regular ADD INDEX, and ON UPDATE timestamp column must NOT satisfy plain DATETIME column.
+	$bad_ft_dir = sys_get_temp_dir() . '/spacepress-crash-ft-' . bin2hex( random_bytes( 4 ) );
+	$bad_ft_tbl = $conn->prefix() . 'sp_crash_ft';
+	$bad_ft_id  = '20261201000005_badft_reject';
+	mkdir( "$bad_ft_dir/$bad_ft_id", 0755, true );
+	file_put_contents(
+		"$bad_ft_dir/$bad_ft_id/migration.sql",
+		"ALTER TABLE `{prefix}sp_crash_ft` ADD INDEX `tag_idx` (`tag`);\n"
+	);
+	$conn->run( "CREATE TABLE `$bad_ft_tbl` (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, `tag` VARCHAR(64) NULL, PRIMARY KEY (`id`), FULLTEXT KEY `tag_idx` (`tag`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4" );
+	$ft_rejected = false;
+	try {
+		( new \SpacePress\Wp\Migrator( $conn, $bad_ft_dir, $wp->plugin()->schema ) )->migrate();
+	} catch ( \RuntimeException ) {
+		$ft_rejected = true;
+	}
+	check( 'ADD INDEX recovery rejects an existing FULLTEXT index with the same name and column', $ft_rejected );
+	$conn->run( "DROP TABLE IF EXISTS `$bad_ft_tbl`" );
+	exec( 'rm -rf ' . escapeshellarg( $bad_ft_dir ) );
+
+	$bad_ts_dir = sys_get_temp_dir() . '/spacepress-crash-ts-' . bin2hex( random_bytes( 4 ) );
+	$bad_ts_tbl = $conn->prefix() . 'sp_crash_ts';
+	$bad_ts_id  = '20261201000006_badts_reject';
+	mkdir( "$bad_ts_dir/$bad_ts_id", 0755, true );
+	file_put_contents(
+		"$bad_ts_dir/$bad_ts_id/migration.sql",
+		"ALTER TABLE `{prefix}sp_crash_ts` ADD COLUMN `ts` DATETIME NOT NULL DEFAULT '2000-01-01 00:00:00';\n"
+	);
+	$conn->run( "CREATE TABLE `$bad_ts_tbl` (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, `ts` DATETIME NOT NULL DEFAULT '2000-01-01 00:00:00' ON UPDATE CURRENT_TIMESTAMP, PRIMARY KEY (`id`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4" );
+	$ts_rejected = false;
+	try {
+		( new \SpacePress\Wp\Migrator( $conn, $bad_ts_dir, $wp->plugin()->schema ) )->migrate();
+	} catch ( \RuntimeException ) {
+		$ts_rejected = true;
+	}
+	check( 'ADD COLUMN recovery rejects existing column with undeclared ON UPDATE CURRENT_TIMESTAMP', $ts_rejected );
+	$conn->run( "DROP TABLE IF EXISTS `$bad_ts_tbl`" );
+	exec( 'rm -rf ' . escapeshellarg( $bad_ts_dir ) );
 
 	// 3. Opting out of live-traffic init auto-migration via `sp_auto_migrate_on_init` filter.
 	eq( 'Runtime::autoMigrates() defaults to true', \SpacePress\Wp\Runtime::autoMigrates(), true );

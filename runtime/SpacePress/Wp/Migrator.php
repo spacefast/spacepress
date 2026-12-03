@@ -443,11 +443,13 @@ final class Migrator {
 			if ( null === $parsed || array() === $parsed['columns'] ) {
 				return false;
 			}
-			$want_collation = self::parse_table_collation( $options );
-			if ( null !== $want_collation && ! $this->table_collation_matches( $table, $want_collation ) ) {
+			$want_collation  = self::parse_table_collation( $options );
+			$table_collation = $this->table_collation( $table );
+			if ( null !== $want_collation && $table_collation !== $want_collation ) {
 				return false;
 			}
-			$existing_cols = array_column( $this->table_columns( $table ), null, 'n' );
+			$default_collation = $want_collation ?? $table_collation;
+			$existing_cols     = array_column( $this->table_columns( $table ), null, 'n' );
 			foreach ( $parsed['columns'] as $col_name => $col_def ) {
 				if ( ! isset( $existing_cols[ $col_name ] ) ) {
 					return false;
@@ -455,14 +457,8 @@ final class Migrator {
 				if ( in_array( $col_name, $parsed['primary'], true ) ) {
 					$col_def['nullable'] = false;
 				}
-				if ( ! self::column_matches( $existing_cols[ $col_name ], $col_def, $quoted_defaults ) ) {
+				if ( ! self::column_matches( $existing_cols[ $col_name ], $col_def, $quoted_defaults, $default_collation ) ) {
 					return false;
-				}
-				if ( null !== $want_collation ) {
-					$col_collation = $existing_cols[ $col_name ]['col'] ?? null;
-					if ( is_string( $col_collation ) && '' !== $col_collation && strtolower( $col_collation ) !== $want_collation ) {
-						return false;
-					}
 				}
 			}
 			if ( array() !== $parsed['primary'] && ! $this->index_matches( $table, 'PRIMARY', true, $parsed['primary'] ) ) {
@@ -491,9 +487,10 @@ final class Migrator {
 			if ( null === $want ) {
 				return false;
 			}
+			$table_collation = $this->table_collation( $table );
 			foreach ( $this->table_columns( $table ) as $row ) {
 				if ( (string) $row['n'] === $col ) {
-					return self::column_matches( $row, $want, $quoted_defaults );
+					return self::column_matches( $row, $want, $quoted_defaults, $table_collation );
 				}
 			}
 
@@ -570,13 +567,14 @@ final class Migrator {
 		return array() !== $rows;
 	}
 
-	private function table_collation_matches( string $table, string $want_collation ): bool {
-		$rows = $this->db->run(
+	private function table_collation( string $table ): ?string {
+		$rows      = $this->db->run(
 			'SELECT TABLE_COLLATION AS c FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? LIMIT 1',
 			array( $table )
 		);
+		$collation = strtolower( trim( (string) ( $rows[0]['c'] ?? '' ) ) );
 
-		return array() !== $rows && strtolower( (string) ( $rows[0]['c'] ?? '' ) ) === $want_collation;
+		return '' !== $collation ? $collation : null;
 	}
 
 	/**
@@ -653,22 +651,24 @@ final class Migrator {
 	}
 
 	/** @param list<string> $want_cols */
-	private function index_matches( string $table, string $idx, bool $unique, array $want_cols ): bool {
+	private function index_matches( string $table, string $idx, bool $unique, array $want_cols, string $want_type = 'BTREE' ): bool {
 		$server_info = (string) $this->db->wpdb()->db_server_info();
 		$is_mariadb  = stripos( $server_info, 'mariadb' ) !== false;
 		$check_vis   = ! $this->db->sqlite() && ! $is_mariadb && version_compare( (string) $this->db->wpdb()->db_version(), '8.0', '>=' );
 		$select      = $check_vis
-			? 'SELECT NON_UNIQUE AS u, COLUMN_NAME AS c, SUB_PART AS p, IS_VISIBLE AS vis FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ? ORDER BY SEQ_IN_INDEX'
-			: 'SELECT NON_UNIQUE AS u, COLUMN_NAME AS c, SUB_PART AS p FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ? ORDER BY SEQ_IN_INDEX';
+			? 'SELECT NON_UNIQUE AS u, COLUMN_NAME AS c, SUB_PART AS p, INDEX_TYPE AS it, IS_VISIBLE AS vis FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ? ORDER BY SEQ_IN_INDEX'
+			: 'SELECT NON_UNIQUE AS u, COLUMN_NAME AS c, SUB_PART AS p, INDEX_TYPE AS it FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ? ORDER BY SEQ_IN_INDEX';
 		$rows        = $this->db->run( $select, array( $table, $idx ) );
 		if ( array() === $rows || array_column( $rows, 'c' ) !== $want_cols ) {
 			return false;
 		}
+		$expected_type = strtoupper( $want_type );
 
 		return array() === array_filter(
 			$rows,
 			static fn ( array $r ): bool => ( (int) ! $unique !== (int) $r['u'] )
 				|| null !== $r['p']
+				|| strtoupper( (string) ( $r['it'] ?? '' ) ) !== $expected_type
 				|| ( $check_vis && 'YES' !== strtoupper( (string) ( $r['vis'] ?? 'YES' ) ) )
 		);
 	}
@@ -871,7 +871,7 @@ final class Migrator {
 	 * Parses a DDL column definition (`VARCHAR(64) NOT NULL DEFAULT ''`, `BIGINT UNSIGNED NOT NULL AUTO_INCREMENT`, etc.).
 	 * Returns null on unrecognized clauses so recovery stays conservative.
 	 *
-	 * @return ?array{type: string, params: ?string, unsigned: bool, nullable: bool, autoIncrement: bool, defaultKind: string, defaultValue: ?string}
+	 * @return ?array{type: string, params: ?string, unsigned: bool, nullable: bool, autoIncrement: bool, onUpdate: bool, collation: ?string, defaultKind: string, defaultValue: ?string}
 	 */
 	private static function parse_column_def( string $def ): ?array {
 		$def = trim( $def );
@@ -892,6 +892,8 @@ final class Migrator {
 
 		$nullable       = true;
 		$auto_increment = false;
+		$on_update      = false;
+		$collation      = null;
 		$default_kind   = 'none';
 		$default_value  = null;
 
@@ -909,6 +911,11 @@ final class Migrator {
 			if ( preg_match( '/\AAUTO_INCREMENT(?=\s|\z)/i', $rest, $tok ) === 1 ) {
 				$auto_increment = true;
 				$rest           = ltrim( substr( $rest, strlen( $tok[0] ) ) );
+				continue;
+			}
+			if ( preg_match( '/\ACOLLATE\s+`?([A-Za-z0-9_]+)`?(?=\s|\z)/i', $rest, $tok ) === 1 ) {
+				$collation = strtolower( $tok[1] );
+				$rest      = ltrim( substr( $rest, strlen( $tok[0] ) ) );
 				continue;
 			}
 			if ( preg_match( '/\ADEFAULT\s+/i', $rest, $tok ) === 1 ) {
@@ -955,6 +962,8 @@ final class Migrator {
 			'unsigned'      => $unsigned,
 			'nullable'      => $nullable,
 			'autoIncrement' => $auto_increment,
+			'onUpdate'      => $on_update,
+			'collation'     => $collation,
 			'defaultKind'   => $default_kind,
 			'defaultValue'  => $default_value,
 		);
@@ -993,9 +1002,9 @@ final class Migrator {
 	/**
 	 * Compares a live `information_schema.COLUMNS` row against a parsed DDL column definition:
 	 * exact type, length/precision, signedness, nullability, AUTO_INCREMENT, writability (non-generated),
-	 * and DEFAULT must all match.
+	 * automatic ON UPDATE behavior, collation (explicit or inherited table default), and DEFAULT must all match.
 	 */
-	private static function column_matches( array $actual, array $want, bool $quoted_defaults = false ): bool {
+	private static function column_matches( array $actual, array $want, bool $quoted_defaults = false, ?string $default_collation = null ): bool {
 		$actual_type = strtolower( (string) ( $actual['t'] ?? '' ) );
 		$actual_ct   = strtolower( (string) ( $actual['ct'] ?? '' ) );
 		if ( $actual_type !== $want['type'] ) {
@@ -1018,6 +1027,17 @@ final class Migrator {
 			return false;
 		}
 
+		$char_types = array( 'char', 'varchar', 'tinytext', 'text', 'mediumtext', 'longtext', 'enum', 'set' );
+		if ( in_array( $want['type'], $char_types, true ) ) {
+			$expected_collation = $want['collation'] ?? $default_collation;
+			if ( null !== $expected_collation ) {
+				$actual_collation = isset( $actual['col'] ) && is_string( $actual['col'] ) ? strtolower( trim( $actual['col'] ) ) : '';
+				if ( '' === $actual_collation || strtolower( $expected_collation ) !== $actual_collation ) {
+					return false;
+				}
+			}
+		}
+
 		$actual_nullable = 'YES' === strtoupper( (string) ( $actual['nul'] ?? '' ) );
 		if ( $actual_nullable !== $want['nullable'] ) {
 			return false;
@@ -1025,6 +1045,12 @@ final class Migrator {
 		$actual_extra = strtolower( (string) ( $actual['ex'] ?? '' ) );
 		// Reject generated columns (STORED / VIRTUAL / PERSISTENT GENERATED) while allowing MySQL 8 DEFAULT_GENERATED.
 		if ( preg_match( '/\b(?:stored|virtual|persistent)\s+generated\b/', $actual_extra ) === 1 ) {
+			return false;
+		}
+		// Reject undeclared automatic timestamp updates (e.g., ON UPDATE CURRENT_TIMESTAMP).
+		$actual_on_update = preg_match( '/\bon\s+update\b/', $actual_extra ) === 1;
+		$want_on_update   = (bool) ( $want['onUpdate'] ?? false );
+		if ( $actual_on_update !== $want_on_update ) {
 			return false;
 		}
 		$actual_auto = str_contains( $actual_extra, 'auto_increment' );

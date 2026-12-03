@@ -423,7 +423,7 @@ final class Site {
 					$try_mysql = false;
 				} elseif ( 1 !== (int) $got ) {
 					if ( 0 === $wait || microtime( true ) >= $deadline ) {
-						throw new \RuntimeException( 'Another SpacePress deployment operation is currently in progress; try again shortly.' );
+						throw new LockBusy( 'Another SpacePress deployment operation is currently in progress; try again shortly.' );
 					}
 					usleep( 50_000 );
 					continue;
@@ -471,7 +471,7 @@ final class Site {
 				throw new \RuntimeException( 'Cannot acquire SpacePress deployment lock: ' . ( '' !== $err ? $err : 'database error' ) );
 			}
 			if ( microtime( true ) >= $deadline ) {
-				throw new \RuntimeException( 'Another SpacePress deployment operation is currently in progress; try again shortly.' );
+				throw new LockBusy( 'Another SpacePress deployment operation is currently in progress; try again shortly.' );
 			}
 			usleep( 50_000 );
 		}
@@ -802,4 +802,9 @@ final class Site {
 	public static function passwords(): bool {
 		return function_exists( 'wp_is_application_passwords_available' ) && wp_is_application_passwords_available();
 	}
+}
+
+/** Raised by {@see Site::locked()} when another worker holds the requested deployment lock past the wait budget. */
+// phpcs:ignore Generic.Files.OneObjectStructurePerFile.MultipleFound -- Keep the existing autoload and declaration layout.
+final class LockBusy extends \RuntimeException {
 }

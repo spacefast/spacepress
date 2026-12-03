@@ -249,6 +249,60 @@ eq( 'part 1 stages in DB', $send_part( 1, 3, $chunks[1] ), array( 'received' => 
 eq( 'final part 2 assembles from DB, verifies digest, and publishes tree', $send_part( 2, 3, $chunks[2] ), array( 'received' => 2, 'complete' => true ) );
 check( 'published tree exists with expected content', file_get_contents( "$root/app/$tree_digest/plugins/spacepress-app-example/hello.txt" ) === str_repeat( "part-data\n", 200 ) );
 eq( 'sp__deploy_parts rows are cleaned after assembly', (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM `$parts_table` WHERE `deployment` = %s", $deploy_id ) ), 0 );
+// Lock contention on `deploy` during final-part publication returns retryable 503 and preserves staged parts.
+\SpacePressPlugin\Trees::remove( "$root/app/$tree_digest" );
+eq( 'part 0 re-stages for lock-contention test', $send_part( 0, 3, $chunks[0] ), array( 'received' => 0, 'complete' => false ) );
+eq( 'part 1 re-stages for lock-contention test', $send_part( 1, 3, $chunks[1] ), array( 'received' => 1, 'complete' => false ) );
+$locks_table   = $wpdb->prefix . 'sp__locks';
+$deploy_key    = 'spacepress:site:' . substr( hash( 'sha256', DB_NAME . ':' . $wpdb->prefix . ':deploy' ), 0, 40 );
+$wait_prop     = new ReflectionProperty( \SpacePressPlugin\Receiver::class, 'publish_lock_wait' );
+$orig_wait     = $wait_prop->getValue();
+$wait_prop->setValue( null, 0 );
+$busy_refusal  = null;
+$wpdb->query( $wpdb->prepare( "INSERT INTO `$locks_table` (`name`, `owner`, `acquired_at`, `expires_at`) VALUES (%s, %s, %d, %d)", $deploy_key, str_repeat( 'f', 32 ), time(), time() + 120 ) );
+try {
+	$send_part( 2, 3, $chunks[2] );
+} catch ( \SpacePressPlugin\Refusal $refusal ) {
+	$busy_refusal = array( $refusal->status, $refusal->problem );
+} finally {
+	$wpdb->query( $wpdb->prepare( "DELETE FROM `$locks_table` WHERE `name` = %s", $deploy_key ) );
+	$wait_prop->setValue( null, $orig_wait );
+}
+eq( 'deploy lock contention returns retryable 503 sp_busy instead of 422', $busy_refusal, array( 503, 'sp_busy' ) );
+eq( 'deploy lock contention preserves all staged parts for retry', (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM `$parts_table` WHERE `deployment` = %s", $deploy_id ) ), 3 );
+eq( 'retrying only the final part after lock clears publishes the tree', $send_part( 2, 3, $chunks[2] ), array( 'received' => 2, 'complete' => true ) );
+eq( 'staged parts are cleaned after successful retry publication', (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM `$parts_table` WHERE `deployment` = %s", $deploy_id ) ), 0 );
+// Confirmed invalid archive (not a ZIP) returns 422 and cleans up staged parts.
+\SpacePressPlugin\Trees::remove( "$root/app/$tree_digest" );
+$bad_archive = 'not-a-valid-zip-archive-payload';
+$bad_sha     = hash( 'sha256', $bad_archive );
+$bad_req     = new WP_REST_Request( 'POST' );
+$bad_req->set_url_params(
+	array(
+		'id'   => $deploy_id,
+		'kind' => 'app',
+	)
+);
+$bad_req->set_query_params(
+	array(
+		'index'  => 0,
+		'total'  => 1,
+		'sha256' => $bad_sha,
+	)
+);
+$bad_req->set_body( $bad_archive );
+$invalid_refusal = null;
+try {
+	\SpacePressPlugin\Receiver::part( $bad_req );
+} catch ( \SpacePressPlugin\Refusal $refusal ) {
+	$invalid_refusal = array( $refusal->status, $refusal->problem );
+}
+eq( 'confirmed invalid archive returns 422 sp_invalid', $invalid_refusal, array( 422, 'sp_invalid' ) );
+eq( 'confirmed invalid archive cleans up staged parts', (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM `$parts_table` WHERE `deployment` = %s", $deploy_id ) ), 0 );
+// Restore published tree for consistency.
+$send_part( 0, 3, $chunks[0] );
+$send_part( 1, 3, $chunks[1] );
+$send_part( 2, 3, $chunks[2] );
 // Missing part 0 on final chunk returns 409 and cleans staged rows.
 $missing_refusal = null;
 try {
@@ -490,8 +544,15 @@ eq( 'fenced Site::makeLive() leaves HISTORY, LIVE, and PREPARED unchanged', arra
 delete_option( \SpacePressPlugin\Site::PREPARED );
 
 // Review regression: upload part size budget stays strictly within MySQL max_allowed_packet after base64 expansion.
-$budget_1m = \SpacePressPlugin\Receiver::maxPacketPartBytes( 1048576 );
-check( 'maxPacketPartBytes(1 MiB) fits base64 + SQL overhead below 1 MiB', $budget_1m > 0 && ( (int) ceil( $budget_1m / 3 ) * 4 + 4096 ) < 1048576 );
+$budget_1m  = \SpacePressPlugin\Receiver::maxPacketPartBytes( 1048576 );
+$budget_64k = \SpacePressPlugin\Receiver::maxPacketPartBytes( 65536 );
+$budget_16k = \SpacePressPlugin\Receiver::maxPacketPartBytes( 16384 );
+$budget_4k  = \SpacePressPlugin\Receiver::maxPacketPartBytes( 4096 );
+check( 'maxPacketPartBytes(1 MiB) fits base64 + SQL overhead below 1 MiB', $budget_1m > 0 && 0 === $budget_1m % 3 && ( (int) ceil( $budget_1m / 3 ) * 4 + 4096 ) < 1048576 );
+eq( 'maxPacketPartBytes(64 KiB) returns 43008 bytes (multiple of 3)', $budget_64k, 43008 );
+eq( 'maxPacketPartBytes(16 KiB) does not round up to 16 KiB and fits base64 + headroom', $budget_16k, 9216 );
+check( 'maxPacketPartBytes(16 KiB) base64 output plus 4 KiB headroom fits within 16 KiB', ( intdiv( $budget_16k, 3 ) * 4 + 4096 ) <= 16384 );
+eq( 'maxPacketPartBytes(4 KiB) returns 0 when no usable size fits', $budget_4k, 0 );
 
 // Review regression: Loader stores pending deferred seeds per (root, build) without overwriting earlier builds.
 $queue_method = new ReflectionMethod( \SpacePress\Loader\Loader::class, 'queue_deferred_seed' );

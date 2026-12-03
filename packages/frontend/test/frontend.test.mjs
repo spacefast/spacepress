@@ -139,6 +139,28 @@ test('preserves authored metadata before producing browser files', async (t) => 
   assert.equal(await readFile(metadata, 'utf8'), 'export const frontend = {};');
 });
 
+test('CLI and API infer configured app directory when dir is omitted, and honor explicit overrides', async (t) => {
+  const root = await fixture(t);
+  await rm(path.join(root, 'sp'), { recursive: true, force: true });
+  await writeFile(path.join(root, 'browser/index.ts'), 'document.title = "cms";');
+  await writeFile(
+    path.join(root, 'spacepress.config.ts'),
+    '// dir: "commented"\nimport { defineConfig } from "spacepress";\nexport default defineConfig({ name: "cms", "dir": "cms" });\n',
+  );
+  const command = fileURLToPath(new URL('../bin/spacepress-frontend.mjs', import.meta.url));
+  execFileSync(process.execPath, [command, root]);
+  assert.match(await readFile(path.join(root, 'cms/_generated/frontend.ts'), 'utf8'), /\/spacepress-assets\/entrypoints\/main-/);
+  await assert.rejects(readFile(path.join(root, 'sp/_generated/frontend.ts')), { code: 'ENOENT' });
+
+  // Explicit dir override takes precedence over spacepress.config.ts.
+  await buildFrontend({ root, dir: 'custom/sp' });
+  assert.match(await readFile(path.join(root, 'custom/sp/_generated/frontend.ts'), 'utf8'), /\/spacepress-assets\/entrypoints\/main-/);
+
+  // Invalid dir (explicit or from config) is rejected.
+  await assert.rejects(buildFrontend({ root, dir: '' }), /Invalid app directory/);
+  await assert.rejects(buildFrontend({ root, dir: '../outside' }), /Invalid app directory/);
+});
+
 test('serves frontend assets only on the route that uses them', { skip: !process.env.SP_BIN }, async (t) => {
   const root = await fixture(t);
   const file = (name, content) => writeFile(path.join(root, name), content);

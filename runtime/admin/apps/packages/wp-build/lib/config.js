@@ -26,8 +26,9 @@ async function exists( pathToCheck ) {
 
 // Packages that should be bundled instead of externalized
 const bundledPackages = [
-	// SpacePress: not a WordPress 7.1 script handle (core has no `wp-views`), so it ships in the bundle.
+	// SpacePress: not WordPress 7.1 classic script handles (core has no `wp-views` or `wp-kebab-case`), so they ship in the bundle.
 	'@wordpress/views',
+	'@wordpress/kebab-case',
 	'@wordpress/icons',
 	'@wordpress/fields',
 	'@wordpress/interface',

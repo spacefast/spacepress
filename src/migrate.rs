@@ -78,14 +78,6 @@ fn is_shadow(def: &Json) -> bool {
     def["shadow"].is_object()
 }
 
-fn online_suffix(t: &str, tables: &Map) -> &'static str {
-    if tables.get(t).is_some_and(is_shadow) {
-        ", ALGORITHM=INPLACE, LOCK=NONE"
-    } else {
-        ""
-    }
-}
-
 fn table(t: &str, tables: &Map) -> String {
     if let Some(name) = tables.get(t).and_then(|d| d["existingTable"].as_str()) {
         return q(name);
@@ -395,7 +387,7 @@ fn indexable(c: &Json) -> bool {
 /// Keyed by `post_id BIGINT UNSIGNED NOT NULL PRIMARY KEY` plus `_live TINYINT(1) DEFAULT 1`
 /// (NULL for trashed/auto-draft/inherit posts so SQL `UNIQUE` indexes scope to live rows).
 /// All declared custom meta columns are nullable so partial postmeta writes and forward-only
-/// online additions (`ALGORITHM=INPLACE, LOCK=NONE`) always succeed cleanly.
+/// online additions (`ALGORITHM=INSTANT`) always succeed cleanly.
 fn shadow_snapshot(c: &Collection, schema: &Schema, queried: &std::collections::BTreeSet<(String, String)>) -> Json {
     let mut cols = serde_json::Map::new();
     cols.insert(
@@ -894,26 +886,72 @@ fn indexes(t: &str, def: &Json) -> Vec<(String, bool, Vec<String>)> {
     out
 }
 
+const ONLINE_DDL: &str = ", ALGORITHM=INPLACE, LOCK=NONE";
+
+fn sql_type_token(c: &Json) -> String {
+    let rendered = column_sql("c", c);
+    let rest = rendered.strip_prefix("`c` ").unwrap_or(&rendered);
+    for marker in [" NOT NULL", " DEFAULT "] {
+        if let Some((ty, _)) = rest.split_once(marker) {
+            return ty.to_string();
+        }
+    }
+    rest.to_string()
+}
+
+/// True when MySQL 8 InnoDB supports `ALTER TABLE ... MODIFY COLUMN ..., ALGORITHM=INPLACE, LOCK=NONE`
+/// without requiring strict SQL mode or table copy (e.g., relaxing NOT NULL on retirement, changing a
+/// literal default, or widening VARCHAR without crossing the 255-byte length-prefix boundary, which is
+/// 63 characters in `utf8mb4`).
+fn can_modify_column_inplace(prev: &Json, next: &Json) -> bool {
+    if prev["primaryKey"] == true
+        || next["primaryKey"] == true
+        || prev["autoIncrement"] == true
+        || next["autoIncrement"] == true
+    {
+        return false;
+    }
+    if column_sql("c", prev).contains(" DEFAULT (") || column_sql("c", next).contains(" DEFAULT (") {
+        return false;
+    }
+    // Tightening NULL -> NOT NULL with ALGORITHM=INPLACE fails when WordPress strips STRICT_TRANS_TABLES.
+    if prev["notNull"] != true && next["notNull"] == true {
+        return false;
+    }
+    let pt = sql_type_token(prev);
+    let nt = sql_type_token(next);
+    if pt == nt {
+        return true;
+    }
+    if let (Some(a), Some(b)) = (
+        pt.strip_prefix("VARCHAR(")
+            .and_then(|s| s.strip_suffix(')'))
+            .and_then(|s| s.parse::<u32>().ok()),
+        nt.strip_prefix("VARCHAR(")
+            .and_then(|s| s.strip_suffix(')'))
+            .and_then(|s| s.parse::<u32>().ok()),
+    ) {
+        // In utf8mb4 (4 bytes/char), 0..=63 chars use a 1-byte length prefix (<= 255 bytes)
+        // and >= 64 chars use a 2-byte length prefix (>= 256 bytes). Crossing 63 -> 64 requires COPY.
+        return a <= b && ((a <= 63 && b <= 63) || a >= 64);
+    }
+    false
+}
+
 fn create_index(t: &str, (name, unique, cols): &(String, bool, Vec<String>), tables: &Map) -> String {
     let cols: Vec<String> = cols.iter().map(|c| q(c)).collect();
     format!(
-        "ALTER TABLE {} ADD {}{} {} ({}){};",
+        "ALTER TABLE {} ADD {}{} {} ({}){ONLINE_DDL};",
         table(t, tables),
         if *unique { "UNIQUE " } else { "" },
         if *unique { "KEY" } else { "INDEX" },
         q(name),
         cols.join(", "),
-        online_suffix(t, tables),
     )
 }
 
 fn drop_index(t: &str, name: &str, tables: &Map) -> String {
-    format!(
-        "ALTER TABLE {} DROP INDEX {}{};",
-        table(t, tables),
-        q(name),
-        online_suffix(t, tables),
-    )
+    format!("ALTER TABLE {} DROP INDEX {}{ONLINE_DDL};", table(t, tables), q(name))
 }
 
 fn create_table(t: &str, def: &Json, tables: &Map) -> String {
@@ -1545,7 +1583,7 @@ pub fn plan_forward_only(
             if before.is_some() && before != after {
                 let name = fk_name(t, k);
                 ops.push(json!({ "op": "dropForeignKey", "table": t, "column": k, "name": name }));
-                statements.push(format!("ALTER TABLE {tbl_sql} DROP FOREIGN KEY `{name}`;"));
+                statements.push(format!("ALTER TABLE {tbl_sql} DROP FOREIGN KEY `{name}`{ONLINE_DDL};"));
             }
         }
 
@@ -1599,7 +1637,12 @@ pub fn plan_forward_only(
                             ));
                         }
                         if column_sql(k, old_col) != sql {
-                            statements.push(format!("ALTER TABLE {tbl_sql} MODIFY COLUMN {sql};"));
+                            let suffix = if can_modify_column_inplace(old_col, c) {
+                                ONLINE_DDL
+                            } else {
+                                ""
+                            };
+                            statements.push(format!("ALTER TABLE {tbl_sql} MODIFY COLUMN {sql}{suffix};"));
                         }
                         ops.push(json!({ "op": "unretireColumn", "table": t, "column": k, "to": c }));
                         continue;
@@ -1617,10 +1660,9 @@ pub fn plan_forward_only(
                         .code(Code::Schema));
                     }
                     ops.push(json!({ "op": "addColumn", "table": t, "column": k, "def": c }));
-                    statements.push(format!(
-                        "ALTER TABLE {tbl_sql} ADD COLUMN {sql}{};",
-                        online_suffix(t, &next_t)
-                    ));
+                    // Leave ADD COLUMN unsuffixed so MySQL 8.0.12+ uses ALGORITHM=INSTANT (metadata-only)
+                    // instead of forcing a full-table INPLACE rebuild.
+                    statements.push(format!("ALTER TABLE {tbl_sql} ADD COLUMN {sql};"));
                 }
                 Some(prev_col) => {
                     let psql = column_sql(k, prev_col);
@@ -1655,7 +1697,12 @@ pub fn plan_forward_only(
                                 q(k)
                             ));
                         }
-                        statements.push(format!("ALTER TABLE {tbl_sql} MODIFY COLUMN {sql};"));
+                        let suffix = if can_modify_column_inplace(prev_col, c) {
+                            ONLINE_DDL
+                        } else {
+                            ""
+                        };
+                        statements.push(format!("ALTER TABLE {tbl_sql} MODIFY COLUMN {sql}{suffix};"));
                         ops.push(json!({ "op": "modifyColumn", "table": t, "column": k, "from": prev_col, "to": c }));
                     } else if prev_col != c {
                         // Non-DDL column metadata changed (e.g., unique/references/enum): sync in ops.json.
@@ -1675,7 +1722,12 @@ pub fn plan_forward_only(
                     relaxed["notNull"] = json!(false);
                     relaxed["unique"] = json!(false);
                     let relaxed_sql = column_sql(k, &relaxed);
-                    statements.push(format!("ALTER TABLE {tbl_sql} MODIFY COLUMN {relaxed_sql};"));
+                    let suffix = if can_modify_column_inplace(prev_col, &relaxed) {
+                        ONLINE_DDL
+                    } else {
+                        ""
+                    };
+                    statements.push(format!("ALTER TABLE {tbl_sql} MODIFY COLUMN {relaxed_sql}{suffix};"));
                 }
                 ops.push(json!({ "op": "retireColumn", "table": t, "column": k }));
                 warnings.push(format!(
@@ -1971,7 +2023,7 @@ mod tests {
         // Rebuild with no changes produces nothing.
         assert!(apply_step(&mut history, &v1).unwrap().is_none());
 
-        // Adding a nullable column succeeds.
+        // Adding a nullable column succeeds and stays unsuffixed so MySQL 8 can use ALGORITHM=INSTANT.
         let mut v2 = v1.clone();
         v2["tables"]["items"]["columns"]["note"] = col("text");
         let (m2, _) = apply_step(&mut history, &v2).unwrap().unwrap();
@@ -2446,7 +2498,8 @@ mod tests {
         // Unchanged rebuild is a no-op.
         assert!(apply_step(&mut history, &v1).unwrap().is_none());
 
-        // Adding a required field + unique index emits MySQL 8 online DDL (`ALGORITHM=INPLACE, LOCK=NONE`).
+        // Adding a required field stays unsuffixed (ALGORITHM=INSTANT on MySQL 8), while unique
+        // index creation emits online DDL (`ALGORITHM=INPLACE, LOCK=NONE`).
         let mut code = Column::new("code", ColType::Text);
         code.not_null = true;
         code.unique = true;
@@ -2459,15 +2512,15 @@ mod tests {
         let v2 = snapshot_with(&schema, &queried);
         let (m2, _) = apply_step(&mut history, &v2).unwrap().unwrap();
         assert!(
-            m2.sql.contains(
-                "ALTER TABLE `{prefix}sp__meta_articles` ADD COLUMN `code` VARCHAR(191), ALGORITHM=INPLACE, LOCK=NONE;"
-            ),
+            m2.sql
+                .contains("ALTER TABLE `{prefix}sp__meta_articles` ADD COLUMN `code` VARCHAR(191);"),
             "{}",
             m2.sql
         );
         assert!(
-            m2.sql
-                .contains("ALTER TABLE `{prefix}sp__meta_articles` ADD UNIQUE KEY `code_unique` (`code`, `_live`), ALGORITHM=INPLACE, LOCK=NONE;"),
+            m2.sql.contains(
+                "ALTER TABLE `{prefix}sp__meta_articles` ADD UNIQUE KEY `code_unique` (`code`, `_live`), ALGORITHM=INPLACE, LOCK=NONE;"
+            ),
             "{}",
             m2.sql
         );
@@ -2477,8 +2530,9 @@ mod tests {
         let v3 = snapshot_with(&schema, &queried);
         let (m3, _) = apply_step(&mut history, &v3).unwrap().unwrap();
         assert!(
-            m3.sql
-                .contains("ALTER TABLE `{prefix}sp__meta_articles` DROP INDEX `idx_rating_featured`, ALGORITHM=INPLACE, LOCK=NONE;"),
+            m3.sql.contains(
+                "ALTER TABLE `{prefix}sp__meta_articles` DROP INDEX `idx_rating_featured`, ALGORITHM=INPLACE, LOCK=NONE;"
+            ),
             "{}",
             m3.sql
         );
@@ -2604,5 +2658,79 @@ mod tests {
         assert_eq!(derive_slug(&ops, false), "add_entries_state");
         // Shadow-only migrations still derive a slug from the shadow ops.
         assert_eq!(derive_slug(&ops[1..], false), "create_sp_meta_tasks");
+    }
+
+    #[test]
+    fn emits_online_ddl_only_where_mysql_8_supports_inplace() {
+        let mut history = Vec::new();
+        let mut v1 = snap(json!({
+            "items": {
+                "editor": false,
+                "drafts": false,
+                "columns": {
+                    "id": id(),
+                    "slug": { "type": "text", "notNull": true, "primaryKey": false, "autoIncrement": false, "unique": false, "max": 64, "default": null, "references": null },
+                    "legacy": { "type": "text", "notNull": true, "primaryKey": false, "autoIncrement": false, "unique": false, "max": 100, "default": null, "references": null }
+                },
+                "indexes": [{ "columns": ["slug"], "unique": false }]
+            }
+        }));
+        apply_step(&mut history, &v1).unwrap().unwrap();
+
+        // 1. Add column stays unsuffixed (preserving MySQL 8 ALGORITHM=INSTANT); widen VARCHAR(64) -> VARCHAR(128)
+        //    (both >= 256 bytes in utf8mb4), retire column (relax NOT NULL), drop index, add index all emit online DDL.
+        let mut v2 = v1.clone();
+        v2["tables"]["items"]["columns"]["tag"] = json!({ "type": "text", "notNull": false, "primaryKey": false, "autoIncrement": false, "unique": false, "max": 50, "default": null, "references": null });
+        v2["tables"]["items"]["columns"]["slug"]["max"] = json!(128);
+        v2["tables"]["items"]["columns"]
+            .as_object_mut()
+            .unwrap()
+            .shift_remove("legacy");
+        v2["tables"]["items"]["indexes"] = json!([{ "columns": ["tag"], "unique": false }]);
+        let (m2, _) = apply_step(&mut history, &v2).unwrap().unwrap();
+        assert!(
+            m2.sql.contains("DROP INDEX `idx_slug`, ALGORITHM=INPLACE, LOCK=NONE;"),
+            "{}",
+            m2.sql
+        );
+        assert!(m2.sql.contains("ADD COLUMN `tag` VARCHAR(50);"), "{}", m2.sql);
+        assert!(
+            m2.sql
+                .contains("MODIFY COLUMN `slug` VARCHAR(128) NOT NULL, ALGORITHM=INPLACE, LOCK=NONE;"),
+            "{}",
+            m2.sql
+        );
+        assert!(
+            m2.sql
+                .contains("MODIFY COLUMN `legacy` VARCHAR(100), ALGORITHM=INPLACE, LOCK=NONE;"),
+            "{}",
+            m2.sql
+        );
+        assert!(
+            m2.sql
+                .contains("ADD INDEX `idx_tag` (`tag`), ALGORITHM=INPLACE, LOCK=NONE;"),
+            "{}",
+            m2.sql
+        );
+
+        // 2. Crossing the utf8mb4 255-byte VARCHAR boundary (50 -> 100), type change VARCHAR -> LONGTEXT,
+        //    and tightening NULL -> NOT NULL must NOT emit ALGORITHM=INPLACE.
+        v1 = v2.clone();
+        v1["tables"]["items"]["columns"]["slug"]["max"] = json!(null);
+        v1["tables"]["items"]["columns"]["tag"]["max"] = json!(100);
+        let (m3, _) = apply_step(&mut history, &v1).unwrap().unwrap();
+        assert!(m3.sql.contains("MODIFY COLUMN `slug` LONGTEXT NOT NULL;"), "{}", m3.sql);
+        assert!(m3.sql.contains("MODIFY COLUMN `tag` VARCHAR(100);"), "{}", m3.sql);
+
+        let mut v4 = v1.clone();
+        v4["tables"]["items"]["columns"]["tag"]["notNull"] = json!(true);
+        v4["tables"]["items"]["columns"]["tag"]["default"] = json!("general");
+        let (m4, _) = apply_step(&mut history, &v4).unwrap().unwrap();
+        assert!(
+            m4.sql
+                .contains("MODIFY COLUMN `tag` VARCHAR(100) DEFAULT 'general' NOT NULL;"),
+            "{}",
+            m4.sql
+        );
     }
 }

@@ -36,7 +36,8 @@ fn table(t: &str, tables: &Map) -> String {
 
 /// A MySQL string literal, always on one line: `Wp\Migrator` splits a migration file on lines
 /// holding only `--> statement-breakpoint`, so a line break inside a value could otherwise start
-/// a statement of its own.
+/// a statement of its own. Backslash escapes assume `NO_BACKSLASH_ESCAPES` is off, which
+/// `Wp\Migrator` ensures for the session that runs the file.
 fn string(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('\'');

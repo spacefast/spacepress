@@ -76,6 +76,36 @@ final class Migrator
     /** @return list<string> ids applied by this call */
     public function migrate(): array
     {
+        return $this->withBackslashEscapes(fn (): array => $this->applyPending());
+    }
+
+    /**
+     * The compiler writes string literals with backslash escapes (`\\`, `\n`, `\r`), which mean what it
+     * wrote only while `NO_BACKSLASH_ESCAPES` is off. The connection is WordPress's own, so a host's
+     * sql_mode reaches it: lift that one mode for the migration and give the session its own mode back.
+     * The SQLite driver refuses the mode, so there this is a read.
+     *
+     * @param callable(): list<string> $run
+     * @return list<string>
+     */
+    private function withBackslashEscapes(callable $run): array
+    {
+        $mode = (string) ($this->db->run('SELECT @@SESSION.sql_mode AS m')[0]['m'] ?? '');
+        $modes = explode(',', $mode);
+        if (!in_array('NO_BACKSLASH_ESCAPES', $modes, true)) {
+            return $run();
+        }
+        $this->db->run('SET SESSION sql_mode = ?', [implode(',', array_diff($modes, ['NO_BACKSLASH_ESCAPES']))]);
+        try {
+            return $run();
+        } finally {
+            $this->db->run('SET SESSION sql_mode = ?', [$mode]);
+        }
+    }
+
+    /** @return list<string> */
+    private function applyPending(): array
+    {
         $this->requireCompatibleTables();
         $app = $this->schema->name();
         $files = glob($this->dir . '/*.sql') ?: [];

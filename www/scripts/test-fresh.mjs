@@ -5,6 +5,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { studioPassword } from "../../scripts/dev/studio.mjs";
 
 const site = fileURLToPath(new URL("../", import.meta.url));
 const repo = resolve(site, "..");
@@ -47,8 +48,7 @@ try {
   assert.equal(state.state, "running");
   assert.equal(state.error, null);
 
-  const password = run(binary, ["wp", "user", "application-password", "create", "admin", "www-ci", "--porcelain"], { capture: true }).split("\n").at(-1);
-  assert.ok(password, "WP-CLI returned no application password");
+  const password = studioPassword(run(binary, ["wp", "user", "application-password", "create", "admin", "www-ci", "--porcelain"], { capture: true }));
   const env = { ...process.env, SITE_URL: base, SP_TOKEN: "", SP_APP_PASSWORD: `admin:${password}` };
   run(binary, ["sync", "--site", base, "--no-commit"], { env });
   run(process.execPath, ["scripts/seed.mjs"], { env });
@@ -58,7 +58,7 @@ try {
 } finally {
   if (existsSync(join(studioSite, "wp-config.php"))) {
     run(binary, ["dev", "stop"], { timeout: 120_000 });
-    run("npx", ["--yes", "--package", "wp-studio@2.2.0", "--", "studio", "delete", "--path", studioSite, "--no-files"], { timeout: 120_000 });
+    run("npx", ["--yes", "--package", "wp-studio@2.5.0", "--", "studio", "delete", "--path", studioSite, "--no-files"], { timeout: 120_000 });
   }
   rmSync(work, { recursive: true, force: true });
 }

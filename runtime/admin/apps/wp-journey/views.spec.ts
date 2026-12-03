@@ -1,7 +1,7 @@
 import { test, expect, type Page, type Browser } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { submitSignIn } from './sign-in';
+import { adminAt, submitSignIn } from './sign-in';
 
 const harness = JSON.parse(readFileSync(process.env.SP_WP_HARNESS ??
 	fileURLToPath(new URL('../../../../tests/wp/.harness.json', import.meta.url)), 'utf8'));
@@ -11,7 +11,7 @@ const headers = { Authorization: `Basic ${Buffer.from(`admin:${harness.users.adm
 async function signIn(page: Page, role: 'admin' | 'editor' = 'admin') {
 	await page.goto(`${site}/wp-login.php`);
 	await submitSignIn(page, role, `spacepress-test-${role}`);
-	await expect(page).toHaveURL(`${site}/wp-admin/new/`);
+	await expect(page).toHaveURL(adminAt(site, `/`));
 }
 
 async function hideColumn(page: Page, label: string) {

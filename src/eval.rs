@@ -26,6 +26,17 @@ pub enum Ctl {
     Short,
 }
 
+impl Ctl {
+    /// The same control result again, for a later import of a module that ended with it.
+    fn replay(&self) -> Ctl {
+        match self {
+            Ctl::Err(d) => Ctl::Err(d.clone()),
+            Ctl::Throw(v, span) => Ctl::Throw(v.clone(), *span),
+            Ctl::Short => Ctl::Short,
+        }
+    }
+}
+
 impl From<Diag> for Ctl {
     fn from(d: Diag) -> Self {
         Ctl::Err(d)
@@ -654,6 +665,8 @@ pub struct Evaluator<'p> {
     exports: Vec<IndexMap<String, Value>>,
     namespaces: Vec<Option<Value>>,
     evaluating: Vec<bool>,
+    /// How a module's evaluation failed, by id: importing it again ends the same way, not as a cycle.
+    failed_modules: Vec<Option<Ctl>>,
     steps: u64,
     depth: usize,
     /// Span of each property in an object literal: (allocation, key).
@@ -681,6 +694,9 @@ pub struct Evaluator<'p> {
     /// Every kind, global, bucket, action and job value built so far, in call order. Registration
     /// refuses one built in app source that no export names (ruling 37).
     pub built: Vec<Value>,
+    /// Recoverable diagnostics collected while evaluating (e.g. removed 0.3 exports that still map
+    /// cleanly to a 1.0 builtin, so downstream files and handlers are checked in the same pass).
+    pub diagnostics: Vec<Diag>,
 }
 
 pub fn ptr_of(v: &Value) -> Option<usize> {
@@ -704,6 +720,7 @@ impl<'p> Evaluator<'p> {
             exports: vec![IndexMap::new(); n],
             namespaces: vec![None; n],
             evaluating: vec![false; n],
+            failed_modules: (0..n).map(|_| None).collect(),
             steps: 0,
             depth: 0,
             key_spans: HashMap::new(),
@@ -715,7 +732,12 @@ impl<'p> Evaluator<'p> {
             method_homes: HashMap::new(),
             method_home_fields: HashMap::new(),
             built: Vec::new(),
+            diagnostics: Vec::new(),
         }
+    }
+
+    pub fn take_diagnostics(&mut self) -> Vec<Diag> {
+        std::mem::take(&mut self.diagnostics)
     }
 
     /// Evaluates the entry module and returns its default export.
@@ -919,6 +941,22 @@ impl<'p> Evaluator<'p> {
     }
 
     fn eval_module(&mut self, id: usize) -> R<()> {
+        if let Some(ctl) = &self.failed_modules[id] {
+            return Err(ctl.replay());
+        }
+        let fresh = self.module_scopes[id].is_none();
+        match self.eval_module_once(id) {
+            // Any failure, a catchable throw included, ends this evaluation: it is no longer in progress.
+            Err(ctl) if fresh => {
+                self.evaluating[id] = false;
+                self.failed_modules[id] = Some(ctl.replay());
+                Err(ctl)
+            }
+            result => result,
+        }
+    }
+
+    fn eval_module_once(&mut self, id: usize) -> R<()> {
         if self.module_scopes[id].is_some() {
             if self.evaluating[id] {
                 let path = self.program.modules[id].path.display().to_string();
@@ -985,9 +1023,23 @@ impl<'p> Evaluator<'p> {
         }
         hoist(&module.body, &scope);
         hoist_vars(&module.body, &scope);
+        // Imports bind before the body runs, as in ES modules. Every failing statement is
+        // reported; the body then doesn't run, so unbound names add no errors of their own.
+        let mut import_failed = false;
+        for stmt in &module.body {
+            if let Stmt::Import { source, specs, .. } = stmt {
+                self.bind_imports(id, source, specs, &scope, &mut import_failed)?;
+            }
+        }
+        if import_failed {
+            // Each failure is recorded as it happens, in source order. The last diagnostic goes
+            // back as the module's error, which callers report after the recorded ones.
+            let last = self.diagnostics.pop().expect("a failed import records its error");
+            return Err(Ctl::Err(last));
+        }
         for stmt in &module.body {
             match stmt {
-                Stmt::Import { source, specs, .. } => self.bind_imports(id, source, specs, &scope)?,
+                Stmt::Import { .. } => {}
                 Stmt::Exported(inner) => {
                     self.exec(inner, &scope)?;
                     let mut names = Vec::new();
@@ -1239,7 +1291,7 @@ impl<'p> Evaluator<'p> {
 
     fn import_value(&mut self, from: usize, source: &str, name: &str, span: Span) -> R<Value> {
         if source == SP_MODULE {
-            return sp_export(name, span);
+            return self.sp_export(name, span);
         }
         if source == SERVER_MODULE {
             return server_export(name, span);
@@ -1353,7 +1405,7 @@ impl<'p> Evaluator<'p> {
         if source == SP_MODULE {
             let mut map = IndexMap::new();
             for n in SP_EXPORTS {
-                map.insert(n.to_string(), sp_export(n, span)?);
+                map.insert(n.to_string(), self.sp_export(n, span)?);
             }
             return Ok(Value::object(map));
         }
@@ -1382,7 +1434,16 @@ impl<'p> Evaluator<'p> {
         Ok(namespace)
     }
 
-    fn bind_imports(&mut self, id: usize, source: &str, specs: &[ImportSpec], scope: &Rc<Scope>) -> R<()> {
+    /// Binds one import statement's names. Each name that fails is recorded at once, with the
+    /// diagnostics resolving a name records, and sets `failed`; the others still bind.
+    fn bind_imports(
+        &mut self,
+        id: usize,
+        source: &str,
+        specs: &[ImportSpec],
+        scope: &Rc<Scope>,
+        failed: &mut bool,
+    ) -> R<()> {
         for spec in specs {
             if spec.type_only {
                 continue;
@@ -1396,19 +1457,29 @@ impl<'p> Evaluator<'p> {
                 continue;
             }
             let value = match &spec.imported {
-                ImportName::Named(n) => self.import_value(id, source, n, spec.span)?,
-                ImportName::Default if let Some(module) = crate::builtins::module(source) => node_default(module),
+                ImportName::Named(n) => self.import_value(id, source, n, spec.span),
+                ImportName::Default if let Some(module) = crate::builtins::module(source) => Ok(node_default(module)),
                 ImportName::Default => {
                     if crate::loader::builtin_module(source) {
-                        return err_help(
+                        err_help(
                             spec.span,
                             format!("\"{source}\" has no default export"),
                             format!("import names: `import {{ ... }} from \"{source}\"`"),
-                        );
+                        )
+                    } else {
+                        self.import_value(id, source, "default", spec.span)
                     }
-                    self.import_value(id, source, "default", spec.span)?
                 }
-                ImportName::Namespace => self.import_namespace(id, source, spec.span)?,
+                ImportName::Namespace => self.import_namespace(id, source, spec.span),
+            };
+            let value = match value {
+                Ok(v) => v,
+                Err(Ctl::Err(d)) => {
+                    self.diagnostics.push(d.phase(crate::diag::Code::Evaluation));
+                    *failed = true;
+                    continue;
+                }
+                Err(ctl) => return Err(ctl),
             };
             let ann = match &spec.imported {
                 ImportName::Named(n) => self.import_ann(id, source, n),
@@ -2787,6 +2858,11 @@ impl<'p> Evaluator<'p> {
             if surface == "column"
                 && let Some((message, fix)) = removed_modifier(prop)
             {
+                // Calling `.notNull()` records its diagnostic and returns the column, so the chain
+                // and the rest of the config are still checked (`call_method`).
+                if prop == "notNull" {
+                    return Ok(Value::Bound(Rc::new(v.clone()), Rc::from(prop)));
+                }
                 return err_help(span, message, fix);
             }
             if crate::builtins::contract(surface, prop).is_none() {
@@ -4678,6 +4754,13 @@ impl<'p> Evaluator<'p> {
                 };
                 self.object_prototype_method(method, &this, &rest, span)
             }
+            Value::Column(c) if m == "notNull" => {
+                if let Some((message, fix)) = removed_modifier(m) {
+                    self.diagnostics
+                        .push(Diag::new(span, message).help(fix).phase(crate::diag::Code::Evaluation));
+                }
+                Ok(Value::Column(c.clone()))
+            }
             Value::Column(c) => column_method(c, m, &args, span),
             Value::Builtin(Builtin::WpServer) => self.wp_hook(m, args, span),
             // `.on({ beforeCreate, ... })` (spec §2.8, ruling 18): handlers in call order; returns the kind.
@@ -5158,118 +5241,137 @@ fn from_json(value: &serde_json::Value) -> Value {
     }
 }
 
-fn sp_export(name: &str, span: Span) -> R<Value> {
-    Ok(Value::Builtin(match name {
-        "collection" => Builtin::Collection(StorageKind::Collection),
-        "table" => Builtin::Collection(StorageKind::Table),
-        "taxonomy" => Builtin::Collection(StorageKind::Taxonomy),
-        "extend" => Builtin::Extend,
-        "f" => Builtin::FieldNamespace,
-        "files" => Builtin::Files,
-        "job" => Builtin::Job,
-        "cron" => Builtin::Cron,
-        "query" => Builtin::Query,
-        "mutation" => Builtin::Mutation,
-        "env" => Builtin::Env,
-        "global" => Builtin::DefineGlobal,
-        "defineConfig" => Builtin::DefineConfig,
-        "definePlugin" => Builtin::DefinePlugin,
-        "defineRelations" => Builtin::DefineRelations,
-        "id" => Builtin::Id,
-        "real" => Builtin::Field("real"),
-        "userProjection" => {
-            return err_help(
-                span,
-                "`userProjection()` is now `extend(\"users\", ...)`",
-                "write `export const users = extend(\"users\", { fields: { ... }, access: { ... } })`",
-            );
-        }
-        "wp" => {
-            return err_help(
-                span,
-                "`wp` moved out of \"spacepress\": use `extend(\"posts\", ...)` for built-in posts, or import `wp` from \"spacepress/server/wp\" for WordPress hooks",
-                "write `import { extend } from \"spacepress\"` and `export const posts = extend(\"posts\", { ... })`",
-            );
-        }
-        n if FIELD_EXPORTS.contains(&n) => {
-            return err_help(
-                span,
-                format!("`{name}()` moved onto the `f` field namespace"),
-                format!("import `{{ f }}` from \"spacepress\" and write `f.{name}(...)`"),
-            );
-        }
-        n if COMMERCE_EXPORTS.contains(&n) => {
-            return err_help(
-                span,
-                format!("`{name}` moved to \"spacepress/commerce\""),
-                format!("import it from \"spacepress/commerce\": `import {{ {name} }} from \"spacepress/commerce\"`"),
-            );
-        }
-        n if ADMIN_EXPORTS.contains(&n) => {
-            return err_help(
-                span,
-                format!("`{name}` moved to \"spacepress/admin\""),
-                format!("import it from \"spacepress/admin\": `import {{ {name} }} from \"spacepress/admin\"`"),
-            );
-        }
-        "jobs" => {
-            return err_help(
-                span,
-                "`jobs` is gone: a job is queued through its own export",
-                "import the job and call `notifyLowStock.enqueue({ itemId }, { delay: 60, key: \"low-1\" })`",
-            );
-        }
-        "db" | "HttpError" | "bytes" | "parseCsv" | "parseMinorUnits" | "formatMinorUnits" => {
-            return err_help(
-                span,
-                format!("`{name}` moved to \"spacepress/server\""),
-                format!("import it from the server runtime module: `import {{ {name} }} from \"spacepress/server\"`"),
-            );
-        }
-        "once" | "mail" | "connectors" => {
-            return err_help(
-                span,
-                format!("`{name}` is now passed on `ctx` instead of imported"),
-                format!("destructure it from the handler's first parameter: `async ({{ db, {name} }}, input) => ...`"),
-            );
-        }
-        "action" => {
-            return err_help(
-                span,
-                "`action()` is gone: a server function is `query()` when it only reads and `mutation()` when it writes",
-                "write `export const like = mutation({ access: \"subscriber\" }, async ({ db }, { id }: { id: number }) => { ... })`",
-            );
-        }
-        n if SP_TYPES.contains(&n) => return Ok(Value::Undef),
-        "route" => {
-            return err_help(
-                span,
-                "\"spacepress\" has no export named `route`",
-                "an HTTP route is a file: sp/app/<path>/route.ts exporting `access` (or `signature`) and GET, POST, … handlers",
-            );
-        }
-        "fetch" | "crypto" => {
-            return err_help(
-                span,
-                format!("\"spacepress\" has no export named `{name}`"),
-                format!(
-                    "`{name}` is the standard global: remove it from this import{}",
-                    if name == "crypto" {
-                        ", or import { createHash, createHmac, randomBytes } from \"node:crypto\""
-                    } else {
-                        ""
-                    }
-                ),
-            );
-        }
-        _ => {
-            let mut d = Diag::new(span, format!("\"spacepress\" has no export named `{name}`"));
-            if let Some(s) = suggest(name, SP_EXPORTS.iter().copied()) {
-                d = d.help(format!("did you mean `{s}`?"));
+impl Evaluator<'_> {
+    fn sp_export(&mut self, name: &str, span: Span) -> R<Value> {
+        Ok(Value::Builtin(match name {
+            "collection" => Builtin::Collection(StorageKind::Collection),
+            "table" => Builtin::Collection(StorageKind::Table),
+            "taxonomy" => Builtin::Collection(StorageKind::Taxonomy),
+            "extend" => Builtin::Extend,
+            "f" => Builtin::FieldNamespace,
+            "files" => Builtin::Files,
+            "job" => Builtin::Job,
+            "cron" => Builtin::Cron,
+            "query" => Builtin::Query,
+            "mutation" => Builtin::Mutation,
+            "env" => Builtin::Env,
+            "global" => Builtin::DefineGlobal,
+            "defineConfig" => Builtin::DefineConfig,
+            "definePlugin" => Builtin::DefinePlugin,
+            "defineRelations" => Builtin::DefineRelations,
+            "id" => Builtin::Id,
+            "real" => Builtin::Field("real"),
+            "userProjection" => {
+                return err_help(
+                    span,
+                    "`userProjection()` is now `extend(\"users\", ...)`",
+                    "write `export const users = extend(\"users\", { fields: { ... }, access: { ... } })`",
+                );
             }
-            return Err(Ctl::Err(d));
-        }
-    }))
+            "wp" => {
+                return err_help(
+                    span,
+                    "`wp` moved out of \"spacepress\": use `extend(\"posts\", ...)` for built-in posts, or import `wp` from \"spacepress/server/wp\" for WordPress hooks",
+                    "write `import { extend } from \"spacepress\"` and `export const posts = extend(\"posts\", { ... })`",
+                );
+            }
+            n if FIELD_EXPORTS.contains(&n) => {
+                self.diagnostics.push(
+                    Diag::new(
+                        span,
+                        format!("`{name}()` moved onto the `f` field namespace: use `f.{name}(...)`"),
+                    )
+                    .code(crate::diag::Code::Evaluation)
+                    .help(format!(
+                        "import `{{ f }}` from \"spacepress\" and write `f.{name}(...)`"
+                    )),
+                );
+                return field_export(name, span);
+            }
+            n if COMMERCE_EXPORTS.contains(&n) => {
+                self.diagnostics.push(
+                    Diag::new(span, format!("`{name}` moved to \"spacepress/commerce\""))
+                        .code(crate::diag::Code::Evaluation)
+                        .help(format!(
+                            "import it from \"spacepress/commerce\": `import {{ {name} }} from \"spacepress/commerce\"`"
+                        )),
+                );
+                return commerce_export(name, span);
+            }
+            n if ADMIN_EXPORTS.contains(&n) => {
+                self.diagnostics.push(
+                    Diag::new(span, format!("`{name}` moved to \"spacepress/admin\""))
+                        .code(crate::diag::Code::Evaluation)
+                        .help(format!(
+                            "import it from \"spacepress/admin\": `import {{ {name} }} from \"spacepress/admin\"`"
+                        )),
+                );
+                return admin_export(name, span);
+            }
+            "jobs" => {
+                return err_help(
+                    span,
+                    "`jobs` is gone: a job is queued through its own export",
+                    "import the job and call `notifyLowStock.enqueue({ itemId }, { delay: 60, key: \"low-1\" })`",
+                );
+            }
+            "db" | "HttpError" | "bytes" | "parseCsv" | "parseMinorUnits" | "formatMinorUnits" => {
+                self.diagnostics.push(
+                    Diag::new(span, format!("`{name}` moved to \"spacepress/server\""))
+                        .code(crate::diag::Code::Evaluation)
+                        .help(format!(
+                            "import it from the server runtime module: `import {{ {name} }} from \"spacepress/server\"`"
+                        )),
+                );
+                return server_export(name, span);
+            }
+            "once" | "mail" | "connectors" => {
+                return err_help(
+                    span,
+                    format!("`{name}` is now passed on `ctx` instead of imported"),
+                    format!(
+                        "destructure it from the handler's first parameter: `async ({{ db, {name} }}, input) => ...`"
+                    ),
+                );
+            }
+            "action" => {
+                return err_help(
+                    span,
+                    "`action()` is gone: a server function is `query()` when it only reads and `mutation()` when it writes",
+                    "write `export const like = mutation({ access: \"subscriber\" }, async ({ db }, { id }: { id: number }) => { ... })`",
+                );
+            }
+            n if SP_TYPES.contains(&n) => return Ok(Value::Undef),
+            "route" => {
+                return err_help(
+                    span,
+                    "\"spacepress\" has no export named `route`",
+                    "an HTTP route is a file: sp/app/<path>/route.ts exporting `access` (or `signature`) and GET, POST, … handlers",
+                );
+            }
+            "fetch" | "crypto" => {
+                return err_help(
+                    span,
+                    format!("\"spacepress\" has no export named `{name}`"),
+                    format!(
+                        "`{name}` is the standard global: remove it from this import{}",
+                        if name == "crypto" {
+                            ", or import { createHash, createHmac, randomBytes } from \"node:crypto\""
+                        } else {
+                            ""
+                        }
+                    ),
+                );
+            }
+            _ => {
+                let mut d = Diag::new(span, format!("\"spacepress\" has no export named `{name}`"));
+                if let Some(s) = suggest(name, SP_EXPORTS.iter().copied()) {
+                    d = d.help(format!("did you mean `{s}`?"));
+                }
+                return Err(Ctl::Err(d));
+            }
+        }))
+    }
 }
 
 fn server_export(name: &str, span: Span) -> R<Value> {

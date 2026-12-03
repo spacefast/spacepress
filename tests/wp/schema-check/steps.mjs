@@ -1,17 +1,17 @@
 // Each step is built into the same project so the compiler sees the earlier migrations.
-const tasks = (title = 'title: text()') =>
-  `export const tasks = table({ ${title}, note: text().optional() }, { existingTable: "wp_external_tasks" });`;
-const likes = (fields = "") => `export const likes = table({ post: integer()${fields} });`;
-const tags = 'export const tags = table({ name: text().optional() });';
+const tasks = (title = 'title: f.text()') =>
+  `export const tasks = table({ ${title}, note: f.text().optional() }, { existingTable: "wp_external_tasks" });`;
+const likes = (fields = "") => `export const likes = table({ post: f.integer()${fields} });`;
+const tags = 'export const tags = table({ name: f.text().optional() });';
 const notes = (fields = {}, name = "notes", options = "") => {
   const columns = {
-    body: "text().max(100).optional()",
-    state: 'text().default("open")',
-    category: 'text().default("general")',
-    flag: "text().optional()",
-    count: "text().optional()",
-    ratio: "text().optional()",
-    total: "integer().optional()",
+    body: "f.text().max(100).optional()",
+    state: 'f.text().default("open")',
+    category: 'f.text().default("general")',
+    flag: "f.text().optional()",
+    count: "f.text().optional()",
+    ratio: "f.text().optional()",
+    total: "f.integer().optional()",
     ...fields,
   };
   const declarations = Object.entries(columns)
@@ -20,33 +20,33 @@ const notes = (fields = {}, name = "notes", options = "") => {
   return `export const ${name} = table({ ${declarations.join(", ")} }${options});`;
 };
 
-const app = (...parts) => `import { boolean, defineConfig, integer, number, ref, table, text } from "spacepress";
+const app = (...parts) => `import { defineConfig, table, f } from "spacepress";
 ${parts.join("\n")}
 export default defineConfig({ name: "schema-check" });
 `;
 
-const additiveLikes = likes(", emoji: text().optional()");
+const additiveLikes = likes(", emoji: f.text().optional()");
 const aliasedNotes = (retire = false) => notes({
   body: null,
-  category: retire ? null : 'text().default("general")',
-  text: 'text().max(100).column("body").alias("body").optional()',
+  category: retire ? null : 'f.text().default("general")',
+  text: 'f.text().max(100).column("body").alias("body").optional()',
 }, "memos", ', { storageName: "notes" }');
 
 const steps = {
-  initial: app(tasks(), likes(), notes({ body: "text().max(16).optional()", state: "text().optional()", category: null })),
+  initial: app(tasks(), likes(), notes({ body: "f.text().max(16).optional()", state: "f.text().optional()", category: null })),
   additive: app(tasks(), additiveLikes, notes(), tags),
-  renamed: app(tasks('name: text().column("title").alias("title")'), additiveLikes, aliasedNotes(), tags),
+  renamed: app(tasks('name: f.text().column("title").alias("title")'), additiveLikes, aliasedNotes(), tags),
   retired: app(aliasedNotes(true), tags),
 
-  required: app(tasks(), additiveLikes, notes({ reviewer: "text()" }), tags),
-  tighten: app(tasks(), additiveLikes, notes({ body: "text().max(100)" }), tags),
-  narrow: app(tasks(), additiveLikes, notes({ body: "text().max(5).optional()" }), tags),
-  toBoolean: app(tasks(), additiveLikes, notes({ flag: "boolean().optional()" }), tags),
-  toInteger: app(tasks(), additiveLikes, notes({ count: "integer().optional()" }), tags),
-  toReal: app(tasks(), additiveLikes, notes({ ratio: "number().optional()" }), tags),
-  integerToReal: app(tasks(), additiveLikes, notes({ total: "number().optional()" }), tags),
-  toRef: app(tasks(), additiveLikes, notes({ count: "ref(likes).optional()" }), tags),
-  renameColumn: app(tasks(), additiveLikes, notes({ body: 'text().max(100).was("oldBody").optional()' }), tags),
+  required: app(tasks(), additiveLikes, notes({ reviewer: "f.text()" }), tags),
+  tighten: app(tasks(), additiveLikes, notes({ body: "f.text().max(100)" }), tags),
+  narrow: app(tasks(), additiveLikes, notes({ body: "f.text().max(5).optional()" }), tags),
+  toBoolean: app(tasks(), additiveLikes, notes({ flag: "f.boolean().optional()" }), tags),
+  toInteger: app(tasks(), additiveLikes, notes({ count: "f.integer().optional()" }), tags),
+  toReal: app(tasks(), additiveLikes, notes({ ratio: "f.number().optional()" }), tags),
+  integerToReal: app(tasks(), additiveLikes, notes({ total: "f.number().optional()" }), tags),
+  toRef: app(tasks(), additiveLikes, notes({ count: "f.ref(likes).optional()" }), tags),
+  renameColumn: app(tasks(), additiveLikes, notes({ body: 'f.text().max(100).was("oldBody").optional()' }), tags),
   renameTable: app(tasks(), additiveLikes, notes({}, "memos", ', { was: "notes" }'), tags),
 };
 

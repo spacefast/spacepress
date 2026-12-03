@@ -8,25 +8,26 @@ use std::process::ExitCode;
 
 /// Compiles the project and writes nothing: the schema, for a command that only needs to know it.
 pub(super) fn compile(project: &Path) -> Result<crate::schema::Schema, Diag> {
-    build(project, false).map(|built| built.schema)
+    build(project, false).map(|built| built.schema).map_err(first)
 }
 
 /// Runs the whole pipeline in memory.
-pub(super) fn build(project: &Path, frozen: bool) -> Result<Built, Diag> {
+pub(super) fn build(project: &Path, frozen: bool) -> Result<Built, Vec<Diag>> {
     build_with(project, frozen, false)
 }
 
 /// [`build`] for a command that writes the site (`build`, `export`): every stylesheet
 /// `@spacepress/frontend` builds must be in `public/`. `check`, `init` and `add` compile without
 /// them, so a fresh clone checks before its first frontend build.
-pub(super) fn build_site(project: &Path, frozen: bool) -> Result<Built, Diag> {
+pub(super) fn build_site(project: &Path, frozen: bool) -> Result<Built, Vec<Diag>> {
     build_with(project, frozen, true)
 }
 
-fn build_with(project: &Path, frozen: bool, site: bool) -> Result<Built, Diag> {
-    let (program, generated) = load(project).map_err(first)?;
+fn build_with(project: &Path, frozen: bool, site: bool) -> Result<Built, Vec<Diag>> {
+    let (program, generated) = load(project)?;
     if site {
-        crate::assets::require_frontend_styles(&program, |file| project.join("public").join(file).is_file())?;
+        crate::assets::require_frontend_styles(&program, |file| project.join("public").join(file).is_file())
+            .map_err(|d| vec![d])?;
     }
     build_program(project, &program, &generated, frozen)
 }
@@ -48,7 +49,7 @@ fn build_program(
     program: &loader::Program,
     generated: &std::collections::BTreeSet<PathBuf>,
     frozen: bool,
-) -> Result<Built, Diag> {
+) -> Result<Built, Vec<Diag>> {
     let mut built = pipeline::build(
         project,
         program,
@@ -186,7 +187,8 @@ fn write_new(path: &Path, content: impl AsRef<[u8]>) -> std::io::Result<()> {
 /// changes the runtime schema lock, so the types and the typed client follow the lock. The error
 /// is the rendered diagnostic.
 pub(super) fn refresh(project: &Path) -> Result<(), String> {
-    let built = build(project, false).map_err(|d| diag::render(&d, project))?;
+    let built =
+        build(project, false).map_err(|ds| ds.iter().map(|d| diag::render(d, project)).collect::<Vec<_>>().join(""))?;
     emit_project(project, &built).map_err(|e| e.to_string())
 }
 
@@ -617,8 +619,7 @@ pub(crate) fn check(project: &Path, frozen: bool) -> (serde_json::Value, Option<
     let built = match load(project) {
         Err(diagnostics) => Err(diagnostics),
         Ok((program, generated)) => build_program(project, &program, &generated, frozen)
-            .and_then(|built| check_seed(project, &built).map(|()| built))
-            .map_err(|d| vec![d]),
+            .and_then(|built| check_seed(project, &built).map(|()| built).map_err(|d| vec![d])),
     };
     let mut envelope = diag::envelope(built.as_ref().err().map_or(&[], Vec::as_slice), project);
     if let Ok(built) = &built {
@@ -713,17 +714,21 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
         None
     };
     let compile = if args.command == "build" { build_site } else { build };
-    let mut built = match compile(&project, frozen).and_then(|built| check_seed(&project, &built).map(|()| built)) {
+    let mut built = match compile(&project, frozen)
+        .and_then(|built| check_seed(&project, &built).map(|()| built).map_err(|d| vec![d]))
+    {
         Ok(b) => b,
-        Err(d) => {
-            report(std::slice::from_ref(&d));
+        Err(diagnostics) => {
+            report(&diagnostics);
             // `build` names the code in the heading; `check` keeps the plain `error:` others match on.
             let render = if args.command == "build" {
                 diag::render_with_code
             } else {
                 diag::render
             };
-            eprint!("{}", render(&d, &project));
+            for d in &diagnostics {
+                eprint!("{}", render(d, &project));
+            }
             return ExitCode::from(1);
         }
     };
@@ -736,12 +741,15 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
                     if files == 1 { "" } else { "s" }
                 );
                 built = match diag::isolated(|| {
-                    build(&project, frozen).and_then(|built| check_seed(&project, &built).map(|()| built))
+                    build(&project, frozen)
+                        .and_then(|built| check_seed(&project, &built).map(|()| built).map_err(|d| vec![d]))
                 }) {
                     Ok(b) => b,
-                    Err(d) => {
-                        report(std::slice::from_ref(&d));
-                        eprint!("{}", diag::render(&d, &project));
+                    Err(diagnostics) => {
+                        report(&diagnostics);
+                        for d in &diagnostics {
+                            eprint!("{}", diag::render(d, &project));
+                        }
                         return ExitCode::from(1);
                     }
                 };

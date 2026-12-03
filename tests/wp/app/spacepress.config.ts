@@ -2,8 +2,7 @@
 // sp/blog/ with the WP suites' extra post hooks from tests/wp/blog-test-hooks.ts), the lane
 // modules in sp/lanes/, and what this file exports. Every kind, global, action and job registers
 // by its export name; a name taken twice fails the build.
-import { boolean, collection, date, defineConfig, email, integer, json, select, text, timestamp, table, number, ref, mutation } from "spacepress";
-import { db } from "spacepress/server";
+import { collection, defineConfig, table, mutation, f } from "spacepress";
 import { posts } from "./sp/blog/spacepress.config.ts";
 // One module per phase-2 lane, so lanes add test kinds without editing this file.
 import * as fields from "./sp/lanes/fields.ts";
@@ -22,22 +21,22 @@ const lanes = [fields, sync, jobs, auth, abilities, media, locales, rest, runtim
 
 // A `table()` with a real SQL UNIQUE index (the blog has none).
 export const signups = table({
-  email: email().unique().max(191),
-  postId: ref(() => posts).optional(),
-  teamId: ref(() => fields.fieldTeams).optional(),
+  email: f.email().unique().max(191),
+  postId: f.ref(() => posts).optional(),
+  teamId: f.ref(() => fields.fieldTeams).optional(),
 }, { access: { create: "anyone", read: "editor" } });
 
 // A post-backed collection with one column of every scalar meta kind, for the postmeta filter suite.
 export const events = collection({
-  title: text(),
-  seats: integer().optional(),
-  price: number().optional(),
-  open: boolean().default(false),
-  day: date().optional(),
-  startsAt: timestamp().default("2030-01-01").optional(), // a bare-date default: editor saves store it as full ISO
-  kinds: select(["talk", "workshop", "social"]).many().default([]),
-  postId: ref(() => posts).optional(),
-  extra: json().optional(), // a json() meta column: `{}` must stay an object through postmeta
+  title: f.text(),
+  seats: f.integer().optional(),
+  price: f.number().optional(),
+  open: f.boolean().default(false),
+  day: f.date().optional(),
+  startsAt: f.timestamp().default("2030-01-01").optional(), // a bare-date default: editor saves store it as full ISO
+  kinds: f.select(["talk", "workshop", "social"]).many().default([]),
+  postId: f.ref(() => posts).optional(),
+  extra: f.json().optional(), // a f.json() meta column: `{}` must stay an object through postmeta
 }, {
   access: {
     read: "anyone",
@@ -51,9 +50,9 @@ export const events = collection({
 const laneConfig = merge("config option", lanes.map((l) => l.config));
 
 // Trusted db.globals from compiled code, against the WP options-backed global store.
-export const bumpPostsPerPage = mutation({}, async () => {
-  const before = await db.globals.settings.get();
-  const after = await db.globals.settings.update({ postsPerPage: before.postsPerPage + 1 });
+export const bumpPostsPerPage = mutation({}, async ({ db }) => {
+  const before = await db.system.settings.get();
+  const after = await db.system.settings.update({ postsPerPage: before.postsPerPage + 1 });
   return [before.postsPerPage, after.postsPerPage];
 });
 
@@ -61,4 +60,6 @@ export default defineConfig({
   ...laneConfig,
   uploads,
   name: "blog",
+  // The lanes' public item URLs: staged bulletins and the hierarchical oracle topics.
+  permalinks: { bulletins: "/bulletins/:slug", oracleTopics: "/oracle-topics/:path" },
 });

@@ -89,12 +89,14 @@ pub(crate) fn runtime_dir_files(prefix: &str) -> std::io::Result<Vec<(String, Ve
         .collect())
 }
 
+type RuntimeTree = Arc<Vec<(String, Vec<u8>)>>;
+
 /// The schema-independent plugins: `spacepress-runtime`, `spacepress-identity` and `spacepress-admin`, as
 /// (path below the plugins directory, bytes). Identical for every app built by this compiler, so a
 /// build store writes the tree once per revision.
-pub(crate) fn runtime_tree() -> std::io::Result<Arc<Vec<(String, Vec<u8>)>>> {
+pub(crate) fn runtime_tree() -> std::io::Result<RuntimeTree> {
     let root = runtime_assets::resolve_runtime_dir()?;
-    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Arc<Vec<(String, Vec<u8>)>>>>> = OnceLock::new();
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, RuntimeTree>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Some(existing) = cache.lock().unwrap().get(&root).cloned() {
         return Ok(existing);

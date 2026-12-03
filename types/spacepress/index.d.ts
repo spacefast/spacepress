@@ -1558,9 +1558,9 @@ export interface ConfigInput<TLocales extends LocalesConfig = LocalesConfig> {
    */
   publicAuthors?: boolean;
   /**
-   * XML-RPC (`xmlrpc.php`, its RSD link and the pingback endpoint) as WordPress ships it. Default `true`.
-   * `false` turns it off: every call answers 403 and nothing advertises it, except Jetpack's own
-   * `jetpack.*` methods while its connection is loaded.
+   * XML-RPC (`xmlrpc.php`, its RSD link and the pingback endpoint). Default `false`: every call
+   * answers 403 and nothing advertises it, except Jetpack's own `jetpack.*` methods while its
+   * connection is loaded. `true` enables XML-RPC while still stripping hidden SpacePress fields.
    */
   xmlrpc?: boolean;
   /**

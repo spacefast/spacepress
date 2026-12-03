@@ -373,7 +373,7 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
         false,
         span_of(ev, config, "publicAuthors", config_span),
     )?;
-    out.schema.xmlrpc = bool_option(&cfg_map, "xmlrpc", true, span_of(ev, config, "xmlrpc", config_span))?;
+    out.schema.xmlrpc = bool_option(&cfg_map, "xmlrpc", false, span_of(ev, config, "xmlrpc", config_span))?;
     out.schema.pings = bool_option(&cfg_map, "pings", true, span_of(ev, config, "pings", config_span))?;
     out.schema.retention = extract_retention(
         cfg_map.get("retention"),

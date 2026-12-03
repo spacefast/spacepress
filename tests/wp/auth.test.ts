@@ -246,11 +246,11 @@ test("a member row is a WordPress user: wp_users, usermeta in SCF's forms, WordP
   // Uniqueness compares the stored (SCF) form: a date is kept as Ymd.
   const sameDay = JSON.parse(wpTry("spacepress", "update", "members", JSON.stringify({ id: dupe.id }), JSON.stringify({ joined: "2026-01-02" })));
   assert.deepEqual([sameDay.error.status, sameDay.error.pointer], [409, "/joined"]);
-  // A member's role is the one SpacePress authenticates them with: a contributor is an author.
+  // A member's role is the one SpacePress authenticates them with: a contributor (edit_posts without publish_posts) stays below author.
   wp("user", "set-role", String(dupe.id), "contributor");
   const asContributor = await call("GET", "/me", { token: (await signIn(dupe.email, dupe.password)).json.access_token });
-  assert.equal(asContributor.json.data.role, "author", "the WordPress contributor is SpacePress's author, as user and member");
-  const byRole = JSON.parse(wp("spacepress", "find", "members", JSON.stringify({ where: { id: dupe.id, role: "author" } })));
+  assert.equal(asContributor.json.data.role, "subscriber", "a WordPress contributor without publish_posts maps below author (subscriber)");
+  const byRole = JSON.parse(wp("spacepress", "find", "members", JSON.stringify({ where: { id: dupe.id, role: "subscriber" } })));
   assert.deepEqual(byRole.data.map((r: any) => r.id), [dupe.id], "filters on role decide it as authentication does");
   // Capabilities granted or denied to the user directly count the same way.
   wp("user", "set-role", String(dupe.id), "subscriber");
@@ -262,9 +262,9 @@ test("a member row is a WordPress user: wp_users, usermeta in SCF's forms, WordP
   wp("eval", `$u = new WP_User(${dupe.id}); $u->add_cap('edit_others_posts', false);`);
   const denied = JSON.parse(wp("spacepress", "find", "members", JSON.stringify({ where: { id: dupe.id, role: "author" } })));
   assert.deepEqual(denied.data.map((r: any) => r.role), ["author"], "an editor denied edit_others_posts is an author, in filters too");
-  wp("eval", `$u = new WP_User(${dupe.id}); $u->remove_cap('edit_others_posts'); $u->set_role('contributor'); $u->add_cap('edit_posts', false);`);
-  const contributorDenied = JSON.parse(wp("spacepress", "find", "members", JSON.stringify({ where: { id: dupe.id, role: "subscriber" } })));
-  assert.deepEqual(contributorDenied.data.map((r: any) => r.role), ["subscriber"], "a contributor denied edit_posts holds no author capability: a subscriber");
+  wp("eval", `$u = new WP_User(${dupe.id}); $u->remove_cap('edit_others_posts'); $u->set_role('author'); $u->add_cap('publish_posts', false);`);
+  const authorDenied = JSON.parse(wp("spacepress", "find", "members", JSON.stringify({ where: { id: dupe.id, role: "subscriber" } })));
+  assert.deepEqual(authorDenied.data.map((r: any) => r.role), ["subscriber"], "an author denied publish_posts holds no author capability: a subscriber");
   const authRole = wp("eval", `echo \\SpacePress\\Wp\\WpAuth::map(new WP_User(${dupe.id}))['role'];`);
   assert.equal(authRole, "subscriber", "the same answer authentication gives");
   // Several roles, one granting and a later one denying manage_options: rows follow WordPress's merge.
@@ -277,12 +277,12 @@ test("a member row is a WordPress user: wp_users, usermeta in SCF's forms, WordP
   // Capability changes that don't go through a role assignment still move the stored role.
   wp("eval", `$u = new WP_User(${dupe.id}); $u->set_role('administrator'); $u->remove_all_caps();`);
   assert.equal(JSON.parse(wp("spacepress", "find", "members", JSON.stringify({ where: { id: dupe.id } }))).data[0].role, "subscriber", "remove_all_caps");
-  wp("user", "set-role", String(dupe.id), "contributor");
-  wp("cap", "remove", "contributor", "edit_posts");
+  wp("user", "set-role", String(dupe.id), "author");
+  wp("cap", "remove", "author", "publish_posts");
   try {
     assert.equal(JSON.parse(wp("spacepress", "find", "members", JSON.stringify({ where: { id: dupe.id, role: "subscriber" } }))).data.length, 1, "a role definition edit");
   } finally {
-    wp("cap", "add", "contributor", "edit_posts");
+    wp("cap", "add", "author", "publish_posts");
   }
   assert.equal(JSON.parse(wp("spacepress", "find", "members", JSON.stringify({ where: { id: dupe.id } }))).data[0].role, "author", "and back");
   wp("user", "set-role", String(dupe.id), "subscriber");

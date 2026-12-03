@@ -40,7 +40,8 @@ final class Bearer {
 					? Plugin::$accounts->status( (int) $claims['sub'] )
 					: 'none';
 				self::$failure = in_array( $status, array( 'suspended', 'deletion_requested', 'deleted' ), true ) ? 'suspended' : 'invalid_token';
-				return $userId; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+				// Never fall back to a WordPress login cookie when an explicit Bearer failed.
+				return 0;
 			}
 			self::$failure = null;
 			self::$token   = $token;

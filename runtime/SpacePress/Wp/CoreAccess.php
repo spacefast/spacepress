@@ -54,6 +54,9 @@ final class CoreAccess {
 		// Last: SCF adds its field links on the same filters at 10, registered later in the request.
 		add_filter( 'rest_prepare_revision', array( self::class, 'prepareChild' ), PHP_INT_MAX, 3 );
 		add_filter( 'rest_prepare_autosave', array( self::class, 'prepareChild' ), PHP_INT_MAX, 3 );
+		// Even when a site explicitly enables XML-RPC (`xmlrpc: true`), strip hidden SpacePress fields.
+		add_filter( 'xmlrpc_prepare_post', array( self::class, 'xmlrpcPost' ), PHP_INT_MAX, 3 );
+		add_filter( 'xmlrpc_prepare_user', array( self::class, 'xmlrpcUser' ), PHP_INT_MAX, 3 );
 		add_action( 'pre_get_posts', array( self::class, 'adminList' ) );
 		add_filter( 'acf/prepare_field', array( self::class, 'formField' ), 20 );
 		// SpacePress's columns are written through SpacePress, SCF or core REST's `acf`, never wp-admin's generic
@@ -494,6 +497,133 @@ final class CoreAccess {
 		}
 
 		return self::strip( $response, $collection, $snapshot, self::viewer() );
+	}
+
+	/**
+	 * xmlrpc_prepare_post: strip fields the viewer cannot read when a site explicitly enables XML-RPC.
+	 */
+	public static function xmlrpcPost( mixed $prepared, mixed $post, mixed $fields ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		if ( ! is_array( $prepared ) || ! is_array( $post ) ) {
+			return $prepared;
+		}
+		$collection = self::collection( (string) ( $post['post_type'] ?? '' ) );
+		if ( null === $collection ) {
+			return $prepared;
+		}
+		$post_id = (int) ( $post['ID'] ?? 0 );
+		$viewer  = self::viewer();
+		if ( null === $viewer || ( $post_id > 0 && ! self::covers( $collection, 'read', $post_id, $viewer ) ) ) {
+			self::unset( $prepared, array( 'post_title', 'post_content', 'post_excerpt', 'post_name', 'link', 'guid', 'post_password', 'terms', 'custom_fields', 'post_thumbnail', 'enclosure' ) );
+
+			return $prepared;
+		}
+		$spec              = self::schema()->collection( $collection );
+		$stored            = $post_id > 0 ? Plugin::instance()?->db()->editorRow( $collection, $post_id ) : null;
+		$visible           = null === $stored ? null : self::visible_fields( $stored, $collection, $viewer );
+		$hidden_taxonomies = array();
+		$hidden_meta       = array();
+		foreach ( $spec['columns'] as $col => $def ) {
+			$col = (string) $col;
+			if ( $col === $spec['primaryKey'] || ( $def['system'] ?? false ) || $col === ( $spec['title'] ?? null ) ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
+				continue;
+			}
+			$hidden = null === $visible
+				? FieldAccess::mayHide( $def, $viewer )
+				: array_key_exists( $col, $stored ) && ( ! array_key_exists( $col, $visible ) || $visible[ $col ] !== $stored[ $col ] );
+			if ( ! $hidden ) {
+				continue;
+			}
+			if ( PostMeta::terms( $def ) ) {
+				$tax = (string) ( self::schema()->collection( $def['references']['collection'] )['wp']['taxonomy'] ?? '' );
+				if ( '' !== $tax ) {
+					$hidden_taxonomies[ $tax ] = true;
+				}
+			}
+			match ( $col ) {
+				$spec['content'] ?? null => self::unset( $prepared, ( $spec['excerpt'] ?? null ) === null ? array( 'post_content', 'post_excerpt' ) : array( 'post_content' ) ),
+				$spec['excerpt'] ?? null => self::unset( $prepared, array( 'post_excerpt' ) ),
+				$spec['slug'] ?? null => self::unset( $prepared, array( 'post_name', 'link', 'guid' ) ),
+				default => $hidden_meta[] = strtolower( remove_accents( $spec['wp']['metaPrefix'] . $col ) ),
+			};
+		}
+		if ( array() !== $hidden_taxonomies && is_array( $prepared['terms'] ?? null ) ) {
+			$prepared['terms'] = array_values(
+				array_filter(
+					$prepared['terms'],
+					static fn ( mixed $term ): bool => ! is_array( $term ) || ! isset( $hidden_taxonomies[ (string) ( $term['taxonomy'] ?? '' ) ] )
+				)
+			);
+		}
+		if ( is_array( $prepared['custom_fields'] ?? null ) ) {
+			$hide_coedit = ! Coediting::readable( $collection, $post_id );
+			$coedit_key  = strtolower( remove_accents( Coediting::DOCUMENT ) );
+			if ( $hide_coedit || array() !== $hidden_meta ) {
+				$prepared['custom_fields'] = array_values(
+					array_filter(
+						$prepared['custom_fields'],
+						static function ( mixed $entry ) use ( $hidden_meta, $hide_coedit, $coedit_key ): bool {
+							if ( ! is_array( $entry ) || ! is_string( $entry['key'] ?? null ) ) {
+								return true;
+							}
+							$key = strtolower( remove_accents( $entry['key'] ) );
+							if ( $hide_coedit && $key === $coedit_key ) {
+								return false;
+							}
+							foreach ( $hidden_meta as $prefix ) {
+								if ( $key === $prefix || $key === '_' . $prefix || str_starts_with( $key, $prefix . '_' ) || str_starts_with( $key, '_' . $prefix . '_' ) ) {
+									return false;
+								}
+							}
+
+							return true;
+						}
+					)
+				);
+			}
+		}
+
+		return $prepared;
+	}
+
+	/**
+	 * xmlrpc_prepare_user: strip fields the viewer cannot read from XML-RPC user responses.
+	 */
+	public static function xmlrpcUser( mixed $prepared, mixed $user, mixed $fields ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		if ( ! is_array( $prepared ) || ! $user instanceof \WP_User ) {
+			return $prepared;
+		}
+		$viewer = self::viewer();
+		if ( null === $viewer ) {
+			return array_intersect_key( $prepared, array( 'user_id' => true ) );
+		}
+		$collection = self::schema()->auth()['collection'] ?? null;
+		if ( ! is_string( $collection ) ) {
+			return $prepared;
+		}
+		$row = null;
+		try {
+			$row = Plugin::instance()?->db()->findFirst( $collection, array( 'where' => array( 'id' => (int) $user->ID ) ), $viewer );
+		} catch ( HttpError ) {
+			$row = null;
+		}
+		if ( null === $row ) {
+			return array_intersect_key( $prepared, array( 'user_id' => true ) );
+		}
+		$spec = self::schema()->collection( $collection );
+		foreach ( $spec['columns'] as $col => $def ) {
+			$col = (string) $col;
+			if ( $col === $spec['primaryKey'] || ( $def['system'] ?? false ) || array_key_exists( $col, $row ) ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
+				continue;
+			}
+			match ( $col ) {
+				'email' => self::unset( $prepared, array( 'email' ) ),
+				'name' => self::unset( $prepared, array( 'display_name', 'first_name', 'last_name', 'nickname' ) ),
+				'role' => self::unset( $prepared, array( 'roles' ) ),
+				default => self::unset( $prepared, array( $col, WpUserStore::META . $col ) ),
+			};
+		}
+
+		return $prepared;
 	}
 
 	/**

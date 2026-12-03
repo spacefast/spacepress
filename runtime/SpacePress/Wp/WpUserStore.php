@@ -211,9 +211,9 @@ final class WpUserStore implements Store {
 		return self::ROLES[ $role ] ?? 'subscriber';
 	}
 
-	/** The SpacePress role a WordPress role maps to (contributor is author), or null for any other role. */
+	/** The SpacePress role a WordPress role maps to, or null for any other role (including contributor). */
 	public static function firstRole( string $wpRole ): ?string { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		return 'contributor' === $wpRole ? 'author' : ( array_search( $wpRole, self::ROLES, true ) ?: null ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase, Universal.Operators.DisallowShortTernary.Found -- Preserve the existing PHP variable name. Keep the existing falsey fallback.
+		return array_search( $wpRole, self::ROLES, true ) ?: null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase, Universal.Operators.DisallowShortTernary.Found -- Preserve the existing PHP variable name. Keep the existing falsey fallback.
 	}
 
 	/** A member's login, as core's `username` asks (SpacePress generates one otherwise). Validated as core does. */

@@ -270,19 +270,21 @@ final class RoutePages {
 				'comment_status' => 'closed',
 				'ping_status'    => 'closed',
 			);
-			$result = $post instanceof \WP_Post
-				? wp_update_post( wp_slash( array( 'ID' => $post->ID ) + $fields ), true )
-				: wp_insert_post(
-					wp_slash(
-						$fields + array(
-							'meta_input' => array(
-								self::META  => $id,
-								self::OWNER => '1',
-							),
-						)
-					),
-					true
-				);
+			$result = EditorSave::asSystem(
+				static fn () => $post instanceof \WP_Post
+					? wp_update_post( wp_slash( array( 'ID' => $post->ID ) + $fields ), true )
+					: wp_insert_post(
+						wp_slash(
+							$fields + array(
+								'meta_input' => array(
+									self::META  => $id,
+									self::OWNER => '1',
+								),
+							)
+						),
+						true
+					)
+			);
 			if ( $result instanceof \WP_Error ) {
 				throw new \RuntimeException( "cannot store the Page for {$route['pattern']}: " . $result->get_error_message() );
 			}

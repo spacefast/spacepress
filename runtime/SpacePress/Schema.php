@@ -230,9 +230,9 @@ final class Schema {
 		return ( $this->raw['publicAuthors'] ?? false ) === true;
 	}
 
-	/** `xmlrpc`: XML-RPC as WordPress ships it, unless the config turns it off (spec §6). */
+	/** `xmlrpc`: XML-RPC is turned off by default, unless the config explicitly enables it (spec §6). */
 	public function xmlrpc(): bool {
-		return ( $this->raw['xmlrpc'] ?? true ) !== false;
+		return ( $this->raw['xmlrpc'] ?? false ) === true;
 	}
 
 	/** `pings`: pingbacks and trackbacks as WordPress ships them, unless the config turns them off (spec §6). */

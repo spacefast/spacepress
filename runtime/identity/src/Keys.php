@@ -61,15 +61,80 @@ final class Keys {
 		return $keys[0];
 	}
 
-	/** Sign claims with the current key; the header carries its kid. */
+	/** Sign claims with the current key; the header carries its kid. Lazily re-seals legacy/rotated keys. */
 	public static function sign( array $claims ): string {
-		$key = self::current();
+		$key     = self::current();
+		$reseal  = false;
+		$private = Security::open( $key['private'], $reseal );
+		if ( $reseal ) {
+			self::reseal( (string) $key['kid'], $private );
+		}
 		return JWT::encode(
 			$claims,
-			Security::open( $key['private'] ),
+			$private,
 			'RS256',
 			$key['kid'],
 		);
+	}
+
+	/**
+	 * Re-seal any stored signing keys still wrapped with a legacy salt or retired master key under
+	 * the current active master key. Returns the number of keys re-sealed.
+	 */
+	public static function resealAll(): int { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP naming conventions.
+		$keys    = get_option( self::OPTION, array() );
+		$changed = 0;
+		if ( ! is_array( $keys ) || array() === $keys ) {
+			return 0;
+		}
+		foreach ( $keys as &$entry ) {
+			if ( ! is_array( $entry ) || ! is_string( $entry['private'] ?? null ) ) {
+				continue;
+			}
+			$needs = false;
+			$plain = Security::open( $entry['private'], $needs );
+			if ( $needs ) {
+				$entry['private'] = Security::seal( $plain );
+				++$changed;
+			}
+		}
+		unset( $entry );
+		if ( $changed > 0 ) {
+			update_option( self::OPTION, array_values( $keys ), false );
+		}
+		return $changed;
+	}
+
+	private static function reseal( string $kid, string $private ): void {
+		$keys = get_option( self::OPTION, array() );
+		if ( ! is_array( $keys ) || array() === $keys ) {
+			return;
+		}
+		$changed = false;
+		foreach ( $keys as &$entry ) {
+			if ( ! is_array( $entry ) || ! is_string( $entry['private'] ?? null ) ) {
+				continue;
+			}
+			if ( ( $entry['kid'] ?? null ) === $kid ) {
+				$entry['private'] = Security::seal( $private );
+				$changed          = true;
+			} else {
+				try {
+					$needs = false;
+					$plain = Security::open( $entry['private'], $needs );
+					if ( $needs ) {
+						$entry['private'] = Security::seal( $plain );
+						$changed          = true;
+					}
+				} catch ( Failure ) {
+					// Keep other entries untouched if they can't be opened.
+				}
+			}
+		}
+		unset( $entry );
+		if ( $changed ) {
+			update_option( self::OPTION, array_values( $keys ), false );
+		}
 	}
 
 	/**

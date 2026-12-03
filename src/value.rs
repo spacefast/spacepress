@@ -355,6 +355,8 @@ pub enum Builtin {
     Client(&'static str),
     // "spacepress/content": `nav`, `pager`, `headings` for a hierarchical kind's pages.
     Content(&'static str),
+    // "spacepress/ui" / "@spacepress/ui": dual-target interactive UI primitives.
+    Ui(&'static str),
 }
 
 #[derive(Debug, Clone)]

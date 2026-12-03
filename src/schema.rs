@@ -695,8 +695,10 @@ pub struct Schema {
     pub wp_hooks: Vec<WpHook>,
     /// Server components (`sp/components/<file>.tsx#<export>`) → their compiled PHP function.
     pub components: IndexMap<String, String>,
-    /// `"use client"` components (generator B): namespace → its store module.
+    /// `"use client"` / `"use interactive"` components (generator B): namespace → its store module.
     pub islands: IndexMap<String, Island>,
+    /// Tier 3 `"use client"` React 19 islands bundled via `@spacepress/frontend`: namespace → manifest.
+    pub react_islands: IndexMap<String, ReactIsland>,
     /// Components content may use as blocks (`export const blocks` in a component file).
     pub blocks: Vec<crate::content_blocks::Block>,
     /// Imported stylesheets and static assets (`crate::assets`), by output file name below
@@ -802,6 +804,7 @@ impl Default for Schema {
             components: IndexMap::new(),
             app: None,
             islands: IndexMap::new(),
+            react_islands: IndexMap::new(),
             blocks: Vec::new(),
             assets: IndexMap::new(),
             assets_meta: IndexMap::new(),
@@ -1349,4 +1352,35 @@ pub struct Island {
     pub assets: std::collections::BTreeMap<String, IslandAsset>,
     /// The store keeps `useLive` reads current: the page also loads `@spacepress/live`.
     pub live: bool,
+}
+
+/// A `<link>` entry emitted for a bundled Tier 3 React 19 island (`stylesheet` or `modulepreload`).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ReactIslandLink {
+    pub rel: String,
+    pub href: String,
+}
+
+/// A bundled Tier 3 `"use client"` React 19 island (built through `@spacepress/frontend`).
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReactIsland {
+    /// Hashed ES module launcher URLs under `/spacepress-islands/...` for frontend hydration.
+    #[serde(default)]
+    pub scripts: Vec<String>,
+    /// Stylesheet and modulepreload `<link>` entries for frontend hydration.
+    #[serde(default)]
+    pub links: Vec<ReactIslandLink>,
+    /// Hashed ES module launcher URLs for Gutenberg block editor (`edit()` + `save()`).
+    #[serde(default)]
+    pub block_scripts: Vec<String>,
+    /// Stylesheet and modulepreload `<link>` entries for Gutenberg block editor.
+    #[serde(default)]
+    pub block_links: Vec<ReactIslandLink>,
+    /// Build-time `renderToString` SSR HTML keyed by canonical props digest (`16 hex`).
+    #[serde(default)]
+    pub ssr: std::collections::BTreeMap<String, String>,
+    /// Optional loading policy (`"eager"`, `"visible"`, `"idle"`, or `"media:<query>"`).
+    #[serde(default)]
+    pub loading: Option<String>,
 }

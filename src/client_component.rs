@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::rc::Rc;
 
-/// Standard React hooks supported in `"use client"` components (imported from `"react"`).
+/// Standard React hooks supported in Interactivity API `"use client"` components (imported from `"react"`).
 pub const REACT_HOOKS: &[&str] = &["useState", "useEffect", "useRef"];
 
 /// SpacePress-specific client hooks (imported from `"spacepress/react"` or `"@spacepress/client/react"`).
@@ -33,10 +33,10 @@ pub const CLIENT_HOOKS: &[&str] = &[
     "uploadFile",
 ];
 
-/// All hooks supported by the Interactivity API client component compiler.
-pub const HOOKS: &[&str] = &[
-    "useState",
-    "useEffect",
+/// Honest signal hooks for `"use interactive"` components (imported from `"spacepress/interactive"`).
+pub const INTERACTIVE_HOOKS: &[&str] = &[
+    "useSignal",
+    "useWatch",
     "useMount",
     "useEvent",
     "useRef",
@@ -45,6 +45,31 @@ pub const HOOKS: &[&str] = &[
     "useMutation",
     "uploadFile",
 ];
+
+/// All hooks supported by the Interactivity API client component compiler.
+pub const HOOKS: &[&str] = &[
+    "useState",
+    "useSignal",
+    "useEffect",
+    "useWatch",
+    "useMount",
+    "useEvent",
+    "useRef",
+    "sharedState",
+    "useLive",
+    "useMutation",
+    "uploadFile",
+];
+
+/// A reactive watch callback (`useWatch(fn)` or `useEffect(fn, deps)`).
+#[derive(Debug)]
+pub struct WatchEffect {
+    pub name: String,
+    pub func: Rc<Func>,
+    /// `None` for `useWatch(fn)` or `useEffect(fn)` (auto-tracking reactive watch).
+    /// `Some(exprs)` for `useEffect(fn, [dep1, ...])` (shallow `Object.is` dependency tracking).
+    pub deps: Option<Vec<Expr>>,
+}
 
 /// What a reference in a client component's markup or code reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,8 +118,8 @@ pub struct Analysis {
     pub actions: Vec<(String, Rc<Func>)>,
     /// Inline handlers in JSX get a generated name: span → name.
     pub inline: BTreeMap<(u32, u32), String>,
-    /// `useEffect(fn, deps)` (watch) and `useMount(fn)` (init) callbacks.
-    pub watch: Vec<(String, Rc<Func>)>,
+    /// `useEffect(fn, deps)` / `useWatch(fn)` (watch) and `useMount(fn)` / `useEffect(fn, [])` (init) callbacks.
+    pub watch: Vec<WatchEffect>,
     pub init: Vec<(String, Rc<Func>)>,
     /// `useEvent("resize", fn)` / `useEvent("keydown", fn, "document")`: (target, event, callback name).
     pub events: Vec<(String, String, String)>,
@@ -194,6 +219,12 @@ pub fn imports(module: &Module, program: &crate::loader::Program) -> ClientImpor
                 if source == crate::loader::REACT_MODULE {
                     if let ImportName::Named(n) = &spec.imported
                         && let Some(h) = REACT_HOOKS.iter().find(|h| **h == n.as_str())
+                    {
+                        hooks.insert(spec.local.clone(), *h);
+                    }
+                } else if crate::loader::is_interactive_module(source) {
+                    if let ImportName::Named(n) = &spec.imported
+                        && let Some(h) = INTERACTIVE_HOOKS.iter().find(|h| **h == n.as_str())
                     {
                         hooks.insert(spec.local.clone(), *h);
                     }
@@ -417,12 +448,12 @@ pub fn analyse(
                     && let Some(h) = hook(callee, &hooks)
                 {
                     match h {
-                        "useState" => {
+                        "useState" | "useSignal" => {
                             let Pat::Arr { elems, rest: None, .. } = pat else {
                                 return Err(refuse(
                                     *span,
-                                    "`useState` returns a pair",
-                                    "write `const [count, setCount] = useState(0)`",
+                                    format!("`{h}` returns a pair"),
+                                    format!("write `const [count, setCount] = {h}(0)`"),
                                 ));
                             };
                             let name = match elems.first() {
@@ -430,8 +461,8 @@ pub fn analyse(
                                 _ => {
                                     return Err(refuse(
                                         *span,
-                                        "`useState` needs a value name",
-                                        "write `const [count, setCount] = useState(0)`",
+                                        format!("`{h}` needs a value name"),
+                                        format!("write `const [count, setCount] = {h}(0)`"),
                                     ));
                                 }
                             };
@@ -442,7 +473,7 @@ pub fn analyse(
                                     return Err(refuse(
                                         *span,
                                         "the setter is a plain name",
-                                        "write `const [count, setCount] = useState(0)`",
+                                        format!("write `const [count, setCount] = {h}(0)`"),
                                     ));
                                 }
                             };
@@ -455,7 +486,7 @@ pub fn analyse(
                                 _ => {
                                     return Err(refuse(
                                         init.span,
-                                        "`useState` takes one initial value",
+                                        format!("`{h}` takes one initial value"),
                                         "pass the value, not a function",
                                     ));
                                 }
@@ -463,7 +494,7 @@ pub fn analyse(
                             if matches!(initial.kind, ExprKind::Func(_)) {
                                 return Err(refuse(
                                     initial.span,
-                                    "lazy `useState(() => …)` isn't supported",
+                                    format!("lazy `{h}(() => …)` isn't supported"),
                                     "pass the initial value itself",
                                 ));
                             }
@@ -781,6 +812,21 @@ pub fn analyse(
                     }
                 };
                 match hook(callee, &hooks) {
+                    Some("useWatch") => {
+                        if args.len() != 1 {
+                            return Err(refuse(
+                                e.span,
+                                "`useWatch` takes one callback function",
+                                "write `useWatch(() => { … })` — it tracks every signal it reads automatically",
+                            ));
+                        }
+                        n += 1;
+                        a.watch.push(WatchEffect {
+                            name: format!("watch{n}"),
+                            func: callback(0)?,
+                            deps: None,
+                        });
+                    }
                     Some("useEffect") => {
                         if args.len() > 2 {
                             return Err(refuse(
@@ -790,7 +836,51 @@ pub fn analyse(
                             ));
                         }
                         n += 1;
-                        a.watch.push((format!("effect{n}"), callback(0)?));
+                        let func = callback(0)?;
+                        match args.get(1) {
+                            None => {
+                                a.watch.push(WatchEffect {
+                                    name: format!("effect{n}"),
+                                    func,
+                                    deps: None,
+                                });
+                            }
+                            Some(ArrEl::Item(Expr {
+                                kind: ExprKind::Array(elems),
+                                ..
+                            })) => {
+                                if elems.is_empty() {
+                                    // `useEffect(fn, [])` runs once on mount with cleanup on unmount.
+                                    a.init.push((format!("effect{n}"), func));
+                                } else {
+                                    let mut deps = Vec::with_capacity(elems.len());
+                                    for el in elems {
+                                        match el {
+                                            ArrEl::Item(expr) => deps.push(expr.clone()),
+                                            ArrEl::Spread(expr) => {
+                                                return Err(refuse(
+                                                    expr.span,
+                                                    "`useEffect` dependency list can't use spread syntax",
+                                                    "list each dependency explicitly: `useEffect(() => { … }, [a, b])`",
+                                                ));
+                                            }
+                                        }
+                                    }
+                                    a.watch.push(WatchEffect {
+                                        name: format!("effect{n}"),
+                                        func,
+                                        deps: Some(deps),
+                                    });
+                                }
+                            }
+                            Some(ArrEl::Item(other)) | Some(ArrEl::Spread(other)) => {
+                                return Err(refuse(
+                                    other.span,
+                                    "`useEffect` dependencies must be an array literal",
+                                    "write `useEffect(() => { … }, [count])` or `useWatch(() => { … })`",
+                                ));
+                            }
+                        }
                     }
                     Some("useMount") => {
                         n += 1;
@@ -1084,6 +1174,11 @@ impl Analysis {
         self.loading.is_some()
     }
 
+    /// Whether any `useEffect(fn, [deps...])` uses shallow dependency equality tracking.
+    pub fn has_dep_effects(&self) -> bool {
+        self.watch.iter().any(|w| w.deps.is_some())
+    }
+
     fn state_source(&self) -> Result<String> {
         let mut out = String::from("{\n");
         for (name, init) in &self.shared {
@@ -1103,7 +1198,11 @@ impl Analysis {
         let Some(policy) = &self.loading else { return Ok(None) };
         let policy = serde_json::to_string(policy).expect("loading policy");
         let names = |items: &[(String, Rc<Func>)]| items.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
+        let watch_names: Vec<String> = self.watch.iter().map(|w| w.name.clone()).collect();
         let mut mounts = names(&self.init);
+        if self.has_dep_effects() {
+            mounts.push("__spCleanup".to_string());
+        }
         mounts.extend(self.live.iter().map(|(field, ..)| format!("live_{field}")));
         Ok(Some(format!(
             "import {{ store, getContext, getConfig, withScope }} from '@wordpress/interactivity';\nimport {{ deferredIsland }} from '@spacepress/defer';\nconst ns = {};\nconst {{ state }} = store(ns, {{ state: {} }});\ndeferredIsland(ns, {policy}, () => import({}), {}, {}, {});\n",
@@ -1111,15 +1210,14 @@ impl Analysis {
             self.state_source()?,
             js_str(implementation),
             serde_json::to_string(&names(&self.actions)).unwrap(),
-            serde_json::to_string(&names(&self.watch)).unwrap(),
+            serde_json::to_string(&watch_names).unwrap(),
             serde_json::to_string(&mounts).unwrap(),
         )))
     }
 
     /// The store module (plain JavaScript).
     pub fn store(&self) -> Result<String> {
-        let mut out =
-            String::from("// Generated by `spacepress build` from a \"use client\" component. Do not edit.\n");
+        let mut out = String::from("// Generated by `spacepress build` from an interactive component. Do not edit.\n");
         out.push_str(
             "import { store, getContext, getElement, getConfig, withScope, withSyncEvent } from \"@wordpress/interactivity\";\n\n",
         );
@@ -1138,6 +1236,11 @@ impl Analysis {
             // this component, so its nearest interactive root is the component's; an element of a
             // nested client component (its own root) is never this component's ref.
             out.push_str("const attached = (name) => {\n  const root = getElement().ref?.closest(\"[data-wp-interactive]\");\n  if (!root) return null;\n  const selector = `[data-sp-ref=\"${name}\"]`;\n  if (root.matches(selector)) return root;\n  for (const element of root.querySelectorAll(selector)) {\n    if (element.closest(\"[data-wp-interactive]\") === root) return element;\n  }\n  return null;\n};\n");
+        }
+        if self.has_dep_effects() {
+            out.push_str(
+                "const __spEffects = new WeakMap();\nconst __spDepEffect = (key, deps, run) => {\n  const el = getElement().ref;\n  if (!el) return;\n  let map = __spEffects.get(el);\n  if (!map) { map = new Map(); __spEffects.set(el, map); }\n  const prev = map.get(key);\n  if (prev && prev.deps.length === deps.length && deps.every((v, i) => Object.is(v, prev.deps[i]))) return;\n  if (typeof prev?.cleanup === \"function\") prev.cleanup();\n  const cleanup = run();\n  map.set(key, { deps, cleanup });\n};\n",
+            );
         }
         if uses_client {
             out.push_str("let client;\n");
@@ -1165,8 +1268,19 @@ impl Analysis {
             out.push_str(&self.function(name, f, "    ")?);
         }
         out.push_str("  },\n  callbacks: {\n");
-        for (name, f) in self.watch.iter().chain(&self.init) {
+        for effect in &self.watch {
+            match &effect.deps {
+                None => out.push_str(&self.function(&effect.name, &effect.func, "    ")?),
+                Some(deps) => out.push_str(&self.dep_effect_function(&effect.name, &effect.func, deps, "    ")?),
+            }
+        }
+        for (name, f) in &self.init {
             out.push_str(&self.function(name, f, "    ")?);
+        }
+        if self.has_dep_effects() {
+            out.push_str(
+                "    __spCleanup() {\n      const el = getElement().ref;\n      if (!el) return;\n      return () => {\n        const map = __spEffects.get(el);\n        if (!map) return;\n        for (const entry of map.values()) {\n          if (typeof entry.cleanup === \"function\") entry.cleanup();\n        }\n        __spEffects.delete(el);\n      };\n    },\n",
+            );
         }
         // Each `useLive` field subscribes when its element hydrates, to the read whose answer the
         // server put in context (its descriptor and token beside it), and stops when it goes.
@@ -1179,6 +1293,33 @@ impl Analysis {
         }
         out.push_str("  },\n});\n");
         Ok(out)
+    }
+
+    /// A dependency-tracked `useEffect(fn, [dep1, ...])` callback: reads all dependencies synchronously
+    /// inside `data-wp-watch` so Preact Signals subscribes to them, then runs the effect only when
+    /// `Object.is` detects a change in any dependency.
+    fn dep_effect_function(&self, name: &str, f: &Func, deps: &[Expr], pad: &str) -> Result<String> {
+        let mut scope = Scope::default();
+        let params = self.params(f, &mut scope)?.join(", ");
+        scope.awaits = if f.is_async { Awaits::Await } else { Awaits::Refuse };
+        let inner = format!("{pad}  ");
+        let body_indent = format!("{inner}  ");
+        let dep_list = deps
+            .iter()
+            .map(|d| self.js(d, &Scope::default()))
+            .collect::<Result<Vec<_>>>()?
+            .join(", ");
+        let body = match &f.body {
+            FnBody::Expr(e) => format!("{body_indent}return {};\n", self.js(e, &scope)?),
+            FnBody::Block(stmts) => self.stmts(stmts, &mut scope, &body_indent)?,
+        };
+        let source = format!("{dep_list}\n{params}\n{body}");
+        let prologue = prologue(&source, &inner);
+        let async_kw = if f.is_async { "async " } else { "" };
+        Ok(format!(
+            "{pad}{name}() {{\n{prologue}{inner}const __spNext = [{dep_list}];\n{inner}__spDepEffect({}, __spNext, {async_kw}({params}) => {{\n{body}{inner}}});\n{pad}}},\n",
+            js_str(name),
+        ))
     }
 
     /// One action or callback: an async handler is a generator (each `await` a `yield`), and a

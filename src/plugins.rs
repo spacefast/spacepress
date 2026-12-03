@@ -264,7 +264,7 @@ pub fn isolate(program: &Program, plugins: &mut [Plugin]) -> Result<()> {
         // resolves outside the project.
         plugins[i].islands = files
             .iter()
-            .filter(|(_, m)| program.modules[*m].use_client)
+            .filter(|(_, m)| program.modules[*m].is_browser_component())
             .map(|(name, m)| {
                 let module = &program.modules[*m];
                 let span = Span {

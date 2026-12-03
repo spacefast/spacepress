@@ -2511,9 +2511,9 @@ fn refuses_client_code_outside_the_subset() {
         &dir,
         &[(
             "sp/components/A.tsx",
-            &component("import dayjs from \"dayjs\";\nexport function A() { return <b/>; }"),
+            "\"use interactive\";\nimport { useSignal } from \"spacepress/interactive\";\nimport dayjs from \"dayjs\";\nexport function A() { const [n] = useSignal(0); return <b>{n}</b>; }\n",
         )],
-        "a \"use client\" component can't import \"dayjs\"",
+        "a \"use interactive\" component can't import \"dayjs\"",
         "sp/components/A.tsx:3:",
     );
     rejects(

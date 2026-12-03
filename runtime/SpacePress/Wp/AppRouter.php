@@ -1716,6 +1716,7 @@ final class AppRouter {
 		Navigation::enqueue( plugins_url( 'sp/Render/client/router.js', Runtime::file() ) );
 		\SpacePress\Islands::registerClient();
 		\SpacePress\Islands::enqueue();
+		\SpacePress\Render\Ui::enqueue();
 		$this->scripts( $head );
 		if ( ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) === 'HEAD' ) {
 			exit;

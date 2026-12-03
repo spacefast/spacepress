@@ -1,13 +1,16 @@
+import { existsSync } from 'node:fs';
 import { link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { createServer as createHttpServer } from 'node:http';
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import tailwind from '@tailwindcss/vite';
 import { build, createFilter, createServer, normalizePath, transformWithOxc } from 'vite';
 
 const assetDirectory = 'spacepress-assets';
 const styleDirectory = 'spacepress-styles';
+const islandDirectory = 'spacepress-islands';
 const marker = '.spacepress-frontend';
 // What buildFrontend was last asked to build here: `spacepress build`, `push` and `dev` read it.
 const record = '.sp/frontend-dev.json';
@@ -19,6 +22,7 @@ const entryName = /^[a-z][a-z0-9_-]*$/;
 const resourceQuery = /[?&](?:raw|url|worker|sharedworker|inline|no-inline)(?:=|&|$)/;
 const patterns = (root, globs = []) => globs.map((glob) => normalizePath(path.resolve(root, glob)));
 const ownRequire = createRequire(import.meta.url);
+const ownDir = path.dirname(fileURLToPath(import.meta.url));
 // `@import "tailwindcss"` reads the project's own Tailwind when it installs one, and otherwise the
 // version this package pins: the compiler ships this package, so a project needs no Tailwind
 // install to use it. Everything else a browser entry imports comes from the project.
@@ -30,8 +34,47 @@ function tailwindFallback(root) {
     return [{ find: /^tailwindcss(?=\/|$)/, replacement: path.dirname(ownRequire.resolve('tailwindcss/package.json')) }];
   }
 }
+// `spacepress/ui` and `@spacepress/ui` resolve to the project's installed `@spacepress/ui` when
+// present, and otherwise to the React adapter embedded alongside this package.
+function uiFallback(root) {
+  try {
+    const resolved = createRequire(path.join(root, 'package.json')).resolve('@spacepress/ui');
+    return [{ find: /^(?:@spacepress|spacepress)\/ui(?:\/react)?$/, replacement: resolved }];
+  } catch {
+    const embedded = path.resolve(ownDir, '../ui/index.mjs');
+    const workspace = path.resolve(ownDir, '../../ui/src/index.mjs');
+    const fallback = existsSync(embedded) ? embedded : existsSync(workspace) ? workspace : null;
+    return fallback ? [{ find: /^(?:@spacepress|spacepress)\/ui(?:\/react)?$/, replacement: fallback }] : [];
+  }
+}
+// When an embedded adapter outside the project root (such as `ui/index.mjs` in the toolchain cache)
+// imports `react` or `react-dom`, resolve them from the project's own node_modules so there is
+// never a missing-peer error or a second React copy.
+function projectReactAliases(root) {
+  const aliases = [];
+  let req;
+  try {
+    req = createRequire(path.join(root, 'package.json'));
+  } catch {
+    return aliases;
+  }
+  for (const pkg of ['react', 'react-dom']) {
+    try {
+      const dir = path.dirname(req.resolve(`${pkg}/package.json`));
+      aliases.push({ find: new RegExp(`^${pkg}(?=/|$)`), replacement: dir });
+    } catch {
+      // Project doesn't install this package.
+    }
+  }
+  return aliases;
+}
 const frontendResolve = (root) => ({
-  alias: [{ find: /^@\//, replacement: `${path.join(root, 'src')}/` }, ...tailwindFallback(root)],
+  alias: [
+    { find: /^@\//, replacement: `${path.join(root, 'src')}/` },
+    ...tailwindFallback(root),
+    ...uiFallback(root),
+    ...projectReactAliases(root),
+  ],
   dedupe: ['react', 'react-dom', 'preact', 'solid-js', 'vue'],
 });
 
@@ -125,10 +168,10 @@ async function unlock(file) {
   if (await holderOf(file) === process.pid) await rm(file, { force: true });
 }
 
-async function entryMetadata(manifest, name, source, output) {
+async function entryMetadata(manifest, name, source, output, directory = assetDirectory) {
   const entry = manifest[source];
   if (!entry?.isEntry) throw new Error(`Vite did not emit the "${name}" entry (${source}).`);
-  const url = (file) => `/${assetDirectory}/${file}`;
+  const url = (file) => `/${directory}/${file}`;
   const visited = new Set();
   const styles = new Set();
   function visit(chunk) {
@@ -393,6 +436,384 @@ export async function buildStyles({ root, styles, dir }) {
     inputs: styles.map((file, index) => [`style-${index}`, file]),
     directory: styleDirectory,
   });
+}
+
+function reactIslandHydratorSource(island, importSpecifier) {
+  const importLine = island.isDefault
+    ? `import Component from ${JSON.stringify(importSpecifier)};`
+    : `import { ${island.exportName} as Component } from ${JSON.stringify(importSpecifier)};`;
+  return `import { createElement } from "react";
+import { createRoot, hydrateRoot } from "react-dom/client";
+${importLine}
+
+const NAMESPACE = ${JSON.stringify(island.namespace)};
+const DEFAULT_LOADING = ${JSON.stringify(island.loading ?? 'eager')};
+
+function ServerSlot({ html }) {
+  return createElement("sp-slot", {
+    style: { display: "contents" },
+    dangerouslySetInnerHTML: { __html: html },
+    suppressHydrationWarning: true,
+  });
+}
+
+function mountNode(el) {
+  if (!el || el.dataset.spHydrated === "1") return;
+  el.dataset.spHydrated = "1";
+  const props = el.dataset.spProps ? JSON.parse(el.dataset.spProps) : {};
+  if (el.dataset.spHasChildren === "1") {
+    const slot = el.querySelector("sp-slot");
+    const html = slot ? slot.innerHTML : "";
+    props.children = createElement(ServerSlot, { html });
+  }
+  const tree = createElement(Component, props);
+  if (el.dataset.spSsr === "1") {
+    hydrateRoot(el, tree);
+  } else {
+    createRoot(el).render(tree);
+  }
+}
+
+function scheduleNode(el) {
+  if (!el || el.dataset.spScheduled === "1") return;
+  el.dataset.spScheduled = "1";
+  const policy = el.dataset.spLoading || DEFAULT_LOADING || "eager";
+  if (policy === "visible" && typeof IntersectionObserver !== "undefined") {
+    const io = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) {
+        io.disconnect();
+        mountNode(el);
+      }
+    });
+    io.observe(el);
+  } else if (policy === "idle") {
+    if (typeof requestIdleCallback === "function") {
+      requestIdleCallback(() => mountNode(el));
+    } else {
+      setTimeout(() => mountNode(el), 1);
+    }
+  } else if (policy.startsWith("media:") && typeof window !== "undefined" && typeof window.matchMedia === "function") {
+    const mql = window.matchMedia(policy.slice("media:".length));
+    if (mql.matches) {
+      mountNode(el);
+    } else {
+      const onChange = (event) => {
+        if (event.matches) {
+          mql.removeEventListener("change", onChange);
+          mountNode(el);
+        }
+      };
+      mql.addEventListener("change", onChange);
+    }
+  } else {
+    mountNode(el);
+  }
+}
+
+function hydrateAll() {
+  if (typeof document === "undefined") return;
+  for (const el of document.querySelectorAll('[data-sp-react-island]')) {
+    if (el.dataset.spReactIsland === NAMESPACE) scheduleNode(el);
+  }
+}
+
+if (typeof document !== "undefined") {
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", hydrateAll, { once: true });
+  } else {
+    hydrateAll();
+  }
+  document.addEventListener("sp:navigated", hydrateAll);
+}
+`;
+}
+
+function reactBlockEditorSource(island, importSpecifier) {
+  const importLine = island.isDefault
+    ? `import Component from ${JSON.stringify(importSpecifier)};`
+    : `import { ${island.exportName} as Component } from ${JSON.stringify(importSpecifier)};`;
+  return `import { createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { renderToString } from "react-dom/server";
+${importLine}
+
+const BLOCK_NAME = ${JSON.stringify(island.blockName)};
+
+function withSlot(props, hasChildren) {
+  if (!hasChildren) return props || {};
+  return {
+    ...(props || {}),
+    children: createElement("sp-slot", {
+      style: { display: "contents" },
+      "data-sp-children": "",
+    }),
+  };
+}
+
+const registry = (window.spReactBlocks = window.spReactBlocks || {});
+registry[BLOCK_NAME] = {
+  mount(container, props, hasChildren) {
+    const root = createRoot(container);
+    root.render(createElement(Component, withSlot(props, hasChildren)));
+    return {
+      update(nextProps) {
+        root.render(createElement(Component, withSlot(nextProps, hasChildren)));
+      },
+      unmount() {
+        root.unmount();
+      },
+    };
+  },
+  renderHtml(props, hasChildren) {
+    return renderToString(createElement(Component, withSlot(props, hasChildren)));
+  },
+};
+if (typeof window !== "undefined") {
+  window.dispatchEvent(new CustomEvent("sp:react-block-ready", { detail: { name: BLOCK_NAME } }));
+}
+`;
+}
+
+async function renderStaticSsr(root, islands) {
+  const withSsr = islands.filter((island) => Array.isArray(island.ssrCases) && island.ssrCases.length > 0);
+  if (!withSsr.length) return new Map();
+  const ssrByNamespace = new Map();
+  let projectRequire;
+  try {
+    projectRequire = createRequire(path.join(root, 'package.json'));
+  } catch {
+    return ssrByNamespace;
+  }
+  let React;
+  let ReactDOMServer;
+  try {
+    React = projectRequire('react');
+    ReactDOMServer = projectRequire('react-dom/server');
+  } catch {
+    return ssrByNamespace;
+  }
+  if (typeof React?.createElement !== 'function' || typeof ReactDOMServer?.renderToString !== 'function') {
+    return ssrByNamespace;
+  }
+  const server = await createServer({
+    root,
+    configFile: false,
+    logLevel: 'silent',
+    publicDir: false,
+    appType: 'custom',
+    oxc: { jsx: { runtime: 'automatic' } },
+    resolve: {
+      alias: [{ find: /^@\//, replacement: `${path.join(root, 'src')}/` }, ...tailwindFallback(root), ...uiFallback(root)],
+      dedupe: ['react', 'react-dom', 'preact', 'solid-js', 'vue'],
+    },
+    ssr: {
+      external: ['react', 'react-dom'],
+    },
+    plugins: [
+      tailwind(),
+      {
+        name: 'spacepress:ssr-external-react',
+        enforce: 'pre',
+        resolveId(id) {
+          if (/^react(?:-dom)?(?:\/|$)/.test(id)) {
+            try {
+              return { id: pathToFileURL(projectRequire.resolve(id)).href, external: true };
+            } catch {
+              return null;
+            }
+          }
+          return null;
+        },
+      },
+    ],
+    server: { middlewareMode: true, hmr: false, watch: null },
+  });
+  try {
+    for (const island of withSsr) {
+      const rendered = {};
+      try {
+        const mod = await server.ssrLoadModule(path.resolve(root, island.source));
+        const Component = island.isDefault ? mod.default : mod[island.exportName];
+        if (typeof Component !== 'function') continue;
+        for (const entry of island.ssrCases) {
+          try {
+            const props = entry.hasChildren
+              ? {
+                  ...(entry.props ?? {}),
+                  children: React.createElement('sp-slot', {
+                    style: { display: 'contents' },
+                    'data-sp-slot': '',
+                  }),
+                }
+              : (entry.props ?? {});
+            rendered[entry.key] = ReactDOMServer.renderToString(React.createElement(Component, props));
+          } catch {
+            // Component accessed browser-only globals during render; fall back to createRoot cleanly.
+          }
+        }
+      } catch {
+        // Module isn't SSR-safe in Node; fall back to client mount cleanly.
+      }
+      if (Object.keys(rendered).length > 0) {
+        ssrByNamespace.set(island.namespace, rendered);
+      }
+    }
+  } finally {
+    await server.close();
+  }
+  return ssrByNamespace;
+}
+
+/**
+ * @internal Bundles discovered Tier 3 `"use client"` React 19 islands into `public/spacepress-islands/`,
+ * optionally runs build-time `renderToString` SSR for static-prop call sites, and writes
+ * `<dir>/_generated/react-islands.json`.
+ */
+export async function buildReactIslands({ root = process.cwd(), dir, islands = [], logLevel = 'warn' } = {}) {
+  root = await realpath(root);
+  const appDir = resolveAppDir(dir);
+  const publicDir = path.join(root, 'public');
+  const spacepress = path.join(root, appDir);
+  const generated = path.join(spacepress, '_generated');
+  await mkdir(publicDir, { recursive: true });
+  await mkdir(spacepress, { recursive: true });
+  await ensureDirectory(generated);
+
+  const held = path.join(generated, `.${islandDirectory}-lock`);
+  await lock(held);
+  try {
+    const destination = path.join(publicDir, islandDirectory);
+    const metadataName = 'react-islands.json';
+    const metadataFile = path.join(generated, metadataName);
+    const header = '{"generatedBy":"spacepress-frontend","islands":';
+    const previous = await statIfPresent(destination);
+    if (previous && (!previous.isDirectory() || !(await statIfPresent(path.join(destination, marker)))?.isFile())) {
+      throw new Error(`public/${islandDirectory} is reserved for generated React island files. Move the existing path first.`);
+    }
+    const previousMetadata = await statIfPresent(metadataFile);
+    if (previousMetadata) {
+      const metadata = previousMetadata.isFile() ? await readFile(metadataFile, 'utf8') : '';
+      if (!metadata.startsWith(header)) {
+        throw new Error(`${appDir}/_generated/${metadataName} is reserved for generated metadata. Move the existing file first.`);
+      }
+    }
+
+    const prefix = `.${islandDirectory}-build-`;
+    for (const name of await readdir(generated)) {
+      const leftover = path.join(generated, name);
+      if (name.startsWith(prefix) && !(await statIfPresent(path.join(leftover, 'previous')))) {
+        await rm(leftover, { recursive: true, force: true });
+      }
+    }
+    const staging = await mkdtemp(path.join(generated, prefix));
+    const entryDir = path.join(staging, 'entries');
+    const output = path.join(staging, 'assets');
+    const backup = path.join(staging, 'previous');
+    let preserveBackup = false;
+    try {
+      await mkdir(entryDir, { recursive: true });
+      const inputs = [];
+      const islandEntries = new Map();
+      for (const island of islands) {
+        const targetAbs = path.resolve(root, island.source);
+        const relImport = normalizePath(path.relative(entryDir, targetAbs));
+        const specifier = relImport.startsWith('.') ? relImport : `./${relImport}`;
+        const clientFile = path.join(entryDir, `${island.id}.mjs`);
+        await writeFile(clientFile, reactIslandHydratorSource(island, specifier));
+        const clientRel = normalizePath(path.relative(root, clientFile));
+        inputs.push([island.id, clientRel]);
+        const recordEntry = { clientName: island.id, clientRel, blockName: null, blockRel: null };
+        if (island.isBlock && island.blockName) {
+          const blockId = `block-${island.id}`;
+          const blockFile = path.join(entryDir, `${blockId}.mjs`);
+          await writeFile(blockFile, reactBlockEditorSource(island, specifier));
+          const blockRel = normalizePath(path.relative(root, blockFile));
+          inputs.push([blockId, blockRel]);
+          recordEntry.blockName = blockId;
+          recordEntry.blockRel = blockRel;
+        }
+        islandEntries.set(island.namespace, recordEntry);
+      }
+
+      const result = {};
+      if (inputs.length) {
+        await build({
+          root,
+          configFile: false,
+          logLevel,
+          base: './',
+          publicDir: false,
+          envPrefix: 'PUBLIC_',
+          plugins: [tailwind()],
+          oxc: { jsx: { runtime: 'automatic' } },
+          resolve: frontendResolve(root),
+          build: {
+            outDir: output,
+            manifest: true,
+            reportCompressedSize: false,
+            rolldownOptions: { input: Object.fromEntries(inputs.map(([name, file]) => [name, path.resolve(root, file)])) },
+          },
+        });
+        const manifestFile = path.join(output, '.vite', 'manifest.json');
+        const manifest = JSON.parse(await readFile(manifestFile, 'utf8'));
+        await mkdir(path.join(output, 'entrypoints'));
+        const ssrByNamespace = await renderStaticSsr(root, islands);
+        for (const island of islands) {
+          const info = islandEntries.get(island.namespace);
+          const clientMeta = await entryMetadata(manifest, info.clientName, info.clientRel, output, islandDirectory);
+          const entry = {
+            scripts: clientMeta.scripts,
+            links: clientMeta.links,
+          };
+          if (info.blockName && info.blockRel) {
+            const blockMeta = await entryMetadata(manifest, info.blockName, info.blockRel, output, islandDirectory);
+            entry.blockScripts = blockMeta.scripts;
+            entry.blockLinks = blockMeta.links;
+          }
+          const ssr = ssrByNamespace.get(island.namespace);
+          if (ssr && Object.keys(ssr).length > 0) {
+            entry.ssr = ssr;
+          }
+          if (island.loading) {
+            entry.loading = island.loading;
+          }
+          result[island.namespace] = entry;
+        }
+        await rm(path.dirname(manifestFile), { recursive: true });
+      } else {
+        await mkdir(output);
+      }
+      await writeFile(path.join(output, marker), '');
+      const metadata = path.join(staging, metadataName);
+      await writeFile(metadata, `${header}${JSON.stringify(result)}}\n`);
+
+      if (previous) await rename(destination, backup);
+      try {
+        await rename(output, destination);
+        try {
+          await rename(metadata, metadataFile);
+        } catch (error) {
+          await rename(destination, output);
+          throw error;
+        }
+      } catch (error) {
+        if (previous) {
+          try {
+            await rename(backup, destination);
+          } catch (restoreError) {
+            preserveBackup = true;
+            throw new AggregateError([error, restoreError], `The previous React islands build is at ${backup}.`);
+          }
+        }
+        throw error;
+      }
+      return result;
+    } finally {
+      if (!preserveBackup) await rm(staging, { recursive: true, force: true });
+    }
+  } finally {
+    await unlock(held);
+  }
 }
 
 async function publishFrontend({ root, appDir = 'sp', inputs, directory, frameworks, logLevel = 'warn', plugins = [] }) {

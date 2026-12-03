@@ -42,6 +42,16 @@
       "import": "../../packages/client/src/react.mjs",
       "default": "../../packages/client/src/react.mjs"
     },
+    "./interactive": {
+      "types": "./interactive.d.ts",
+      "browser": "./stubs/interactive.mjs",
+      "default": "./stubs/interactive.mjs"
+    },
+    "./ui": {
+      "types": "./ui.d.ts",
+      "import": "../../packages/ui/src/index.mjs",
+      "default": "../../packages/ui/src/index.mjs"
+    },
     "./danger": {
       "types": "./danger.d.ts"
     },

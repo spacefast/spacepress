@@ -1273,8 +1273,24 @@ impl<'p> Evaluator<'p> {
                 )),
             };
         }
+        if self.program.modules[from].react_island {
+            // Tier 3 React islands only run their stub metadata exports at build time;
+            // browser imports are bundled directly by Vite/Rolldown.
+            if let Some(&target) = self.program.resolved.get(&(from, source.to_string()))
+                && let Some(v) = self.exports[target].get(name)
+            {
+                return Ok(v.clone());
+            }
+            return Ok(Value::Undef);
+        }
         if source == crate::loader::REACT_MODULE && self.program.modules[from].use_client {
             return react_client_export(name, span);
+        }
+        if crate::loader::is_interactive_module(source) {
+            return interactive_export(name, span);
+        }
+        if crate::loader::is_ui_module(source) {
+            return ui_export(source, name, span);
         }
         if crate::loader::is_client_react_module(source) {
             return client_react_export(source, name, span);
@@ -3757,6 +3773,11 @@ impl<'p> Evaluator<'p> {
                 format!("`{name}` from \"spacepress/app\" can't run while the config is built"),
                 "call it in a page, layout or component under app/ or components/",
             ),
+            Builtin::Ui(name) => err_help(
+                span,
+                format!("`{name}` from \"spacepress/ui\" can't run while the config is built"),
+                format!("render `<{name} ... />` inside a page, layout or component"),
+            ),
         }
     }
 
@@ -5168,6 +5189,60 @@ const CLIENT_REACT_TYPES: &[&str] = &[
     "ReactLike",
     "Apply",
 ];
+
+fn interactive_export(name: &str, span: Span) -> R<Value> {
+    if let Some(h) = crate::client_component::INTERACTIVE_HOOKS.iter().find(|h| **h == name) {
+        return Ok(Value::Builtin(Builtin::Client(h)));
+    }
+    if CLIENT_REACT_TYPES.contains(&name) || matches!(name, "SignalSetter" | "WatchCleanup" | "RefObject") {
+        return Ok(Value::Undef);
+    }
+    if name == "useState" {
+        return err_help(
+            span,
+            "`useState` is called `useSignal` in \"spacepress/interactive\"",
+            "write `import { useSignal } from \"spacepress/interactive\"`",
+        );
+    }
+    if name == "useEffect" {
+        return err_help(
+            span,
+            "`useEffect` is called `useWatch` (auto-tracking) or `useMount` (once on mount) in \"spacepress/interactive\"",
+            "write `import { useWatch, useMount } from \"spacepress/interactive\"`",
+        );
+    }
+    let mut d = Diag::new(span, format!("\"spacepress/interactive\" has no export named `{name}`"));
+    if let Some(s) = suggest(name, crate::client_component::INTERACTIVE_HOOKS.iter().copied()) {
+        d = d.help(format!("did you mean `{s}`?"));
+    }
+    Err(Ctl::Err(d))
+}
+
+pub(crate) const UI_COMPONENTS: &[&str] = &["Tabs", "Disclosure", "Modal", "CopyButton", "ThemeToggle"];
+const UI_TYPES: &[&str] = &[
+    "TabsProps",
+    "TabItem",
+    "DisclosureProps",
+    "ModalProps",
+    "CopyButtonProps",
+    "ThemeToggleProps",
+];
+
+fn ui_export(source: &str, name: &str, span: Span) -> R<Value> {
+    if let Some(c) = UI_COMPONENTS.iter().find(|c| **c == name) {
+        return Ok(Value::Builtin(Builtin::Ui(c)));
+    }
+    if UI_TYPES.contains(&name) {
+        return Ok(Value::Undef);
+    }
+    let mut d = Diag::new(span, format!("\"{source}\" has no export named `{name}`"));
+    if let Some(s) = suggest(name, UI_COMPONENTS.iter().copied()) {
+        d = d.help(format!("did you mean `{s}`?"));
+    } else {
+        d = d.help("available UI primitives: Tabs, Disclosure, Modal, CopyButton, ThemeToggle");
+    }
+    Err(Ctl::Err(d))
+}
 
 fn client_react_export(source: &str, name: &str, span: Span) -> R<Value> {
     if let Some(h) = crate::client_component::CLIENT_HOOKS.iter().find(|h| **h == name) {

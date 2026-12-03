@@ -1,0 +1,30 @@
+{
+  "name": "@spacepress/ui",
+  "version": "0.1.0",
+  "description": "Dual-target interactive UI primitives for SpacePress: zero-React Interactivity API in Server TSX, React 19 adapter in islands and Gutenberg.",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "default": "./src/index.mjs"
+    },
+    "./react": {
+      "types": "./src/index.d.ts",
+      "default": "./src/react.mjs"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src",
+    "README.md"
+  ],
+  "peerDependencies": {
+    "react": ">=18"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    }
+  }
+}

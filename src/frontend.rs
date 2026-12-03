@@ -11,7 +11,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// `packages/frontend` as the binary carries it: the files an install of the package has.
+/// `packages/frontend` as the binary carries it: the files an install of the package has,
+/// plus the React adapter for `@spacepress/ui` (`ui/index.mjs`) so islands can import
+/// `spacepress/ui` or `@spacepress/ui` without a separate install.
 const PACKAGE: &[(&str, &str)] = &[
     ("package.json", include_str!("../packages/frontend/package.json")),
     (
@@ -20,6 +22,7 @@ const PACKAGE: &[(&str, &str)] = &[
     ),
     ("src/index.mjs", include_str!("../packages/frontend/src/index.mjs")),
     ("src/index.d.ts", include_str!("../packages/frontend/src/index.d.ts")),
+    ("ui/index.mjs", include_str!("../packages/ui/src/index.mjs")),
     (
         "bin/spacepress-frontend.mjs",
         include_str!("../packages/frontend/bin/spacepress-frontend.mjs"),
@@ -348,7 +351,11 @@ pub(crate) fn prepare_styles(project: &Path) -> Result<Option<File>> {
     }
     let disk = crate::loader::Disk;
     let root = crate::project_root::ProjectRoot::new(&disk, project).map_err(|e| error(e.to_string()))?;
-    if !crate::loader::frontend_enabled(&root.scoped(&disk), project)? {
+    let enabled = crate::loader::frontend_enabled(&root.scoped(&disk), project)?;
+    let react_islands = crate::loader::react_island_inputs(project)?;
+    let layout = crate::layout::Layout::from_project(project)?;
+    let stale_islands = project.join(layout.react_islands()).is_file();
+    if !enabled && react_islands.is_empty() && !stale_islands {
         return Ok(None);
     }
     let guard = (|| -> std::io::Result<File> {
@@ -364,9 +371,14 @@ pub(crate) fn prepare_styles(project: &Path) -> Result<Option<File>> {
         Ok(lock)
     })()
     .map_err(|e| error(format!("can't lock frontend assets for this build: {e}")))?;
+    if !react_islands.is_empty() || stale_islands {
+        build_react_islands(project, layout.root(), &react_islands)?;
+    }
+    if !enabled {
+        return Ok(Some(guard));
+    }
     // The app directory as the compiler resolved and checked it: every build below writes its
     // metadata under `<dir>/_generated/`.
-    let layout = crate::layout::Layout::from_project(project)?;
     let browser = crate::layout::Browser::from_fs(&root.scoped(&disk), &project.join(crate::layout::CONFIG))?;
     match &browser {
         crate::layout::Browser::Entries(entries) if std::env::var_os(DEV_SERVES_ENTRIES).is_none() => {
@@ -416,6 +428,46 @@ await buildStyles({ root: process.cwd(), styles: payload.styles, dir: payload.di
 /// `spacepress dev` sets this for the builds it runs: it serves the browser entries' sources through
 /// Vite, so rebuilding their bundle on every save would be wasted work.
 pub(crate) const DEV_SERVES_ENTRIES: &str = "SP_DEV_SERVES_FRONTEND";
+
+/// Bundles discovered Tier 3 `"use client"` React 19 islands into `public/spacepress-islands/`
+/// (plus optional build-time `renderToString` SSR and Gutenberg editor bundles) and writes
+/// `<dir>/_generated/react-islands.json`.
+fn build_react_islands(project: &Path, dir: &str, islands: &[crate::loader::ReactIslandInput]) -> Result<()> {
+    let input = serde_json::to_vec(&serde_json::json!({
+        "dir": dir,
+        "islands": islands,
+        "module": module_url()?,
+    }))
+    .expect("react island inputs are JSON");
+    let mut child = Command::new("node")
+        .current_dir(project)
+        .args([
+            "--input-type=module",
+            "--eval",
+            r#"
+import { readFileSync } from 'node:fs';
+const payload = JSON.parse(readFileSync(0, 'utf8'));
+const { buildReactIslands } = await import(payload.module);
+await buildReactIslands({ root: process.cwd(), dir: payload.dir, islands: payload.islands, logLevel: 'warn' });
+"#,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(std::io::stderr())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .map_err(|e| error(format!("can't start the React islands build with Node.js: {e}")))?;
+    let write = child.stdin.take().expect("stdin is piped").write_all(&input);
+    let status = child
+        .wait()
+        .map_err(|e| error(format!("can't wait for the React islands build: {e}")))?;
+    if !status.success() {
+        return Err(error(format!("React islands build failed ({status})")).help(
+            "Install the project's React and UI dependencies (`react`, `react-dom`, and any npm packages your \"use client\" islands import), then run the command again.",
+        ));
+    }
+    write.map_err(|e| error(format!("can't send React island inputs to the frontend build: {e}")))?;
+    Ok(())
+}
 
 /// `defineConfig({ browser })`'s entries, built into `public/spacepress-assets/` with their
 /// metadata in `<dir>/_generated/frontend.ts`, before anything reads them.

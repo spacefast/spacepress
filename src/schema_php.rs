@@ -607,6 +607,50 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
             );
         }
     }
+    if !schema.react_islands.is_empty() {
+        out.push_str("    ],\n    'reactIslands' => [\n");
+        for (namespace, island) in &schema.react_islands {
+            let fmt_links = |links: &[crate::schema::ReactIslandLink]| -> String {
+                links
+                    .iter()
+                    .map(|l| format!("['rel' => {}, 'href' => {}]", php_str(&l.rel), php_str(&l.href)))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let scripts = island.scripts.iter().map(|s| php_str(s)).collect::<Vec<_>>().join(", ");
+            let links = fmt_links(&island.links);
+            let mut extra = String::new();
+            if !island.block_scripts.is_empty() {
+                let bs = island
+                    .block_scripts
+                    .iter()
+                    .map(|s| php_str(s))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                extra.push_str(&format!(", 'blockScripts' => [{bs}]"));
+            }
+            if !island.block_links.is_empty() {
+                extra.push_str(&format!(", 'blockLinks' => [{}]", fmt_links(&island.block_links)));
+            }
+            if !island.ssr.is_empty() {
+                let ssr_entries = island
+                    .ssr
+                    .iter()
+                    .map(|(k, html)| format!("{} => {}", php_str(k), php_str(html)))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                extra.push_str(&format!(", 'ssr' => [{ssr_entries}]"));
+            }
+            if let Some(loading) = &island.loading {
+                extra.push_str(&format!(", 'loading' => {}", php_str(loading)));
+            }
+            let _ = writeln!(
+                out,
+                "        {} => ['scripts' => [{scripts}], 'links' => [{links}]{extra}],",
+                php_str(namespace),
+            );
+        }
+    }
     if !schema.assets_meta.is_empty() {
         out.push_str("    ],\n    'assetsMeta' => [\n");
         for (file, meta) in &schema.assets_meta {

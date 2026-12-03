@@ -39,10 +39,15 @@ pub const STYLES_MODULE: &str = "spacepress/styles";
 pub const WORDPRESS_MODULE: &str = "spacepress/server/wp";
 /// Standard package.json subpath import for `<dir>/_generated/api`.
 pub const GENERATED_API_ALIAS: &str = "#sp/api";
-/// Standard React hooks in `"use client"` components (`useState`, `useEffect`, `useRef`).
+/// Standard React hooks in `"use client"` components (`useState`, `useEffect`, `useRef`, plus full React 19 in islands).
 pub const REACT_MODULE: &str = "react";
 /// SpacePress client React hooks (`useLive`, `useMutation`, `useMount`, `useEvent`, `sharedState`, `uploadFile`).
 pub const SP_REACT_MODULE: &str = "spacepress/react";
+/// SpacePress explicit Interactivity API signal hooks (`useSignal`, `useWatch`, `useMount`, `useEvent`, `sharedState`, ...).
+pub const SP_INTERACTIVE_MODULE: &str = "spacepress/interactive";
+/// SpacePress dual-target UI primitives (`Tabs`, `Disclosure`, `Modal`, `CopyButton`, `ThemeToggle`).
+pub const SP_UI_MODULE: &str = "spacepress/ui";
+pub const PKG_UI_MODULE: &str = "@spacepress/ui";
 /// SpacePress typed client SDK (`bind`, `createClient`, `SpacePressError`, ...).
 pub const SP_CLIENT_MODULE: &str = "spacepress/client";
 /// Standalone browser client package aliases (`@spacepress/client` and `@spacepress/client/react`).
@@ -54,7 +59,7 @@ pub fn is_server_module(spec: &str) -> bool {
     spec == SERVER_MODULE || spec.starts_with("spacepress/server/")
 }
 
-/// Whether `spec` is compiled server-only in SpacePress (refused inside `"use client"` components).
+/// Whether `spec` is compiled server-only in SpacePress (refused inside `"use client"` / `"use interactive"` components).
 pub fn is_server_only_module(spec: &str) -> bool {
     is_server_module(spec) || spec == APP_MODULE
 }
@@ -64,14 +69,24 @@ pub fn is_client_react_module(spec: &str) -> bool {
     spec == SP_REACT_MODULE || spec == CLIENT_REACT_MODULE
 }
 
+/// Whether `spec` is SpacePress's explicit Interactivity API hooks module (`spacepress/interactive`).
+pub fn is_interactive_module(spec: &str) -> bool {
+    spec == SP_INTERACTIVE_MODULE
+}
+
+/// Whether `spec` is SpacePress's dual-target UI primitives module (`spacepress/ui` or `@spacepress/ui`).
+pub fn is_ui_module(spec: &str) -> bool {
+    spec == SP_UI_MODULE || spec == PKG_UI_MODULE
+}
+
 /// Whether `spec` is SpacePress's client SDK module (`spacepress/client` or `@spacepress/client`).
 pub fn is_client_sdk_module(spec: &str) -> bool {
     spec == SP_CLIENT_MODULE || spec == CLIENT_SDK_MODULE
 }
 
-/// Whether `spec` is a browser/client module recognized in `"use client"` components.
+/// Whether `spec` is a browser/client module recognized in `"use client"` / `"use interactive"` components.
 pub fn client_builtin_module(spec: &str) -> bool {
-    spec == REACT_MODULE || is_client_react_module(spec) || is_client_sdk_module(spec)
+    spec == REACT_MODULE || is_interactive_module(spec) || is_client_react_module(spec) || is_client_sdk_module(spec)
 }
 
 /// Whether an import `spec` from `from_file` targets `#sp/api` or `<dir>/_generated/api`
@@ -141,6 +156,7 @@ pub fn builtin_module(spec: &str) -> bool {
         || spec == ADMIN_MODULE
         || spec == DANGER_MODULE
         || spec == STYLES_MODULE
+        || is_ui_module(spec)
         || crate::builtins::module(spec).is_some()
 }
 
@@ -416,6 +432,8 @@ pub struct Program {
     /// module id: the evaluator binds their import to a URL or a class map (`crate::assets`).
     pub assets: HashMap<usize, crate::assets::Asset>,
     frontend_styles: HashMap<String, String>,
+    /// Bundled Tier 3 React 19 island manifest read from `<dir>/_generated/react-islands.json`.
+    pub react_islands_manifest: HashMap<String, crate::schema::ReactIsland>,
     /// `@spacepress/frontend` builds the authored plain stylesheets (Tailwind's `@import
     /// "tailwindcss"`), so the compiler never reads them as CSS it copies.
     frontend: bool,
@@ -486,6 +504,505 @@ struct StylesManifest {
     styles: HashMap<String, String>,
 }
 
+#[derive(serde::Deserialize)]
+struct ReactIslandsManifest {
+    islands: HashMap<String, crate::schema::ReactIsland>,
+}
+
+/// Deterministic canonical digest for a React island's build-time `renderToString` SSR cache key.
+/// Matches `\SpacePress\Islands::reactSsrKey($props, $hasChildren)` in PHP byte for byte.
+pub fn react_ssr_key(props: &serde_json::Value, has_children: bool) -> String {
+    use sha2::{Digest, Sha256};
+    fn canonical(v: &serde_json::Value) -> serde_json::Value {
+        match v {
+            serde_json::Value::Object(map) => {
+                let mut sorted: std::collections::BTreeMap<String, serde_json::Value> =
+                    std::collections::BTreeMap::new();
+                for (k, val) in map {
+                    sorted.insert(k.clone(), canonical(val));
+                }
+                let mut out = serde_json::Map::new();
+                for (k, val) in sorted {
+                    out.insert(k, val);
+                }
+                serde_json::Value::Object(out)
+            }
+            serde_json::Value::Array(arr) => serde_json::Value::Array(arr.iter().map(canonical).collect()),
+            other => other.clone(),
+        }
+    }
+    let json = serde_json::to_string(&canonical(props)).unwrap_or_else(|_| "{}".to_string());
+    let prefix = if has_children { "1:" } else { "0:" };
+    let mut hasher = Sha256::new();
+    hasher.update(prefix.as_bytes());
+    hasher.update(json.as_bytes());
+    let digest = hasher.finalize();
+    crate::hex(&digest[..8])
+}
+
+/// A static-prop invocation of a Tier 3 React island eligible for build-time `renderToString` SSR.
+#[cfg(feature = "cli")]
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReactIslandSsrCase {
+    pub key: String,
+    pub props: serde_json::Map<String, serde_json::Value>,
+    pub has_children: bool,
+}
+
+/// One discovered Tier 3 `"use client"` React 19 island component to bundle via `@spacepress/frontend`.
+#[cfg(feature = "cli")]
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReactIslandInput {
+    pub id: String,
+    pub namespace: String,
+    pub source: String,
+    pub export_name: String,
+    pub is_default: bool,
+    pub loading: Option<String>,
+    pub is_block: bool,
+    pub block_name: Option<String>,
+    pub ssr_cases: Vec<ReactIslandSsrCase>,
+}
+
+#[cfg(feature = "cli")]
+fn eval_static_json_expr(expr: &Expr) -> Option<serde_json::Value> {
+    match &expr.kind {
+        ExprKind::Str(s) => Some(serde_json::Value::String(s.clone())),
+        ExprKind::Num(n) => serde_json::Number::from_f64(*n).map(serde_json::Value::Number),
+        ExprKind::Bool(b) => Some(serde_json::Value::Bool(*b)),
+        ExprKind::Null => Some(serde_json::Value::Null),
+        ExprKind::Unary(crate::ir::UnOp::Neg, inner) => {
+            if let ExprKind::Num(n) = &inner.kind {
+                serde_json::Number::from_f64(-n).map(serde_json::Value::Number)
+            } else {
+                None
+            }
+        }
+        ExprKind::Array(elems) => {
+            let mut out = Vec::with_capacity(elems.len());
+            for el in elems {
+                match el {
+                    ArrEl::Item(x) => out.push(eval_static_json_expr(x)?),
+                    ArrEl::Spread(_) => return None,
+                }
+            }
+            Some(serde_json::Value::Array(out))
+        }
+        ExprKind::Object(props) => {
+            let mut map = serde_json::Map::new();
+            for p in props {
+                match p {
+                    Prop::KV(PropKey::Static(k), v) => {
+                        map.insert(k.clone(), eval_static_json_expr(v)?);
+                    }
+                    _ => return None,
+                }
+            }
+            Some(serde_json::Value::Object(map))
+        }
+        ExprKind::As(inner, _) | ExprKind::NonNull(inner) => eval_static_json_expr(inner),
+        _ => None,
+    }
+}
+
+#[cfg(feature = "cli")]
+fn collect_static_island_calls(
+    program: &Program,
+    targets: &HashMap<(usize, String), String>,
+    out: &mut HashMap<String, Vec<ReactIslandSsrCase>>,
+) {
+    fn visit_expr(
+        expr: &Expr,
+        local_to_ns: &HashMap<String, String>,
+        out: &mut HashMap<String, Vec<ReactIslandSsrCase>>,
+    ) {
+        match &expr.kind {
+            ExprKind::Jsx(j) => {
+                if let crate::ir::JsxKind::Component(call) = &j.kind
+                    && let ExprKind::Call { callee, args, .. } = &call.kind
+                    && let ExprKind::Ident(local) = &callee.kind
+                    && let Some(ns) = local_to_ns.get(local)
+                    && let [ArrEl::Item(props_expr)] = args.as_slice()
+                    && let ExprKind::Object(fields) = &props_expr.kind
+                {
+                    let mut map = serde_json::Map::new();
+                    let mut has_children = false;
+                    let mut all_static = true;
+                    for p in fields {
+                        match p {
+                            Prop::KV(PropKey::Static(k), v) if k == "children" => {
+                                has_children = true;
+                                visit_expr(v, local_to_ns, out);
+                            }
+                            Prop::KV(PropKey::Static(k), v) if k == "key" => {}
+                            Prop::KV(PropKey::Static(k), v) => {
+                                if let Some(val) = eval_static_json_expr(v) {
+                                    map.insert(k.clone(), val);
+                                } else {
+                                    all_static = false;
+                                }
+                            }
+                            _ => all_static = false,
+                        }
+                    }
+                    if all_static {
+                        let key = react_ssr_key(&serde_json::Value::Object(map.clone()), has_children);
+                        let list = out.entry(ns.clone()).or_default();
+                        if !list.iter().any(|c| c.key == key) {
+                            list.push(ReactIslandSsrCase {
+                                key,
+                                props: map,
+                                has_children,
+                            });
+                        }
+                    }
+                }
+                for child in j.exprs() {
+                    visit_expr(child, local_to_ns, out);
+                }
+            }
+            ExprKind::Call { callee, args, .. } | ExprKind::New { callee, args, .. } => {
+                visit_expr(callee, local_to_ns, out);
+                for a in args {
+                    match a {
+                        ArrEl::Item(x) | ArrEl::Spread(x) => visit_expr(x, local_to_ns, out),
+                    }
+                }
+            }
+            ExprKind::Member { obj, .. }
+            | ExprKind::Unary(_, obj)
+            | ExprKind::Await(obj)
+            | ExprKind::Chain(obj)
+            | ExprKind::As(obj, _)
+            | ExprKind::NonNull(obj) => visit_expr(obj, local_to_ns, out),
+            ExprKind::Index { obj, index, .. } | ExprKind::Binary(_, obj, index) | ExprKind::Logical(_, obj, index) => {
+                visit_expr(obj, local_to_ns, out);
+                visit_expr(index, local_to_ns, out);
+            }
+            ExprKind::Cond(a, b, c) => {
+                visit_expr(a, local_to_ns, out);
+                visit_expr(b, local_to_ns, out);
+                visit_expr(c, local_to_ns, out);
+            }
+            ExprKind::Array(els) => {
+                for el in els {
+                    match el {
+                        ArrEl::Item(x) | ArrEl::Spread(x) => visit_expr(x, local_to_ns, out),
+                    }
+                }
+            }
+            ExprKind::Object(props) => {
+                for p in props {
+                    match p {
+                        Prop::KV(PropKey::Static(_), v) | Prop::Spread(v) => visit_expr(v, local_to_ns, out),
+                        Prop::KV(PropKey::Computed(k), v) => {
+                            visit_expr(k, local_to_ns, out);
+                            visit_expr(v, local_to_ns, out);
+                        }
+                        Prop::NullPrototype => {}
+                    }
+                }
+            }
+            ExprKind::Template(_, exprs) | ExprKind::Sequence(exprs) => {
+                for x in exprs {
+                    visit_expr(x, local_to_ns, out);
+                }
+            }
+            ExprKind::Func(f) => visit_body(&f.body, local_to_ns, out),
+            _ => {}
+        }
+    }
+
+    fn visit_body(
+        body: &FnBody,
+        local_to_ns: &HashMap<String, String>,
+        out: &mut HashMap<String, Vec<ReactIslandSsrCase>>,
+    ) {
+        match body {
+            FnBody::Expr(e) => visit_expr(e, local_to_ns, out),
+            FnBody::Block(stmts) => visit_stmts(stmts, local_to_ns, out),
+        }
+    }
+
+    fn visit_stmts(
+        stmts: &[Stmt],
+        local_to_ns: &HashMap<String, String>,
+        out: &mut HashMap<String, Vec<ReactIslandSsrCase>>,
+    ) {
+        for s in stmts {
+            match s {
+                Stmt::Exported(inner) => visit_stmts(std::slice::from_ref(inner), local_to_ns, out),
+                Stmt::ExportDefault(e) | Stmt::Expr(e) | Stmt::Throw(e) => visit_expr(e, local_to_ns, out),
+                Stmt::Return(Some(e), _) => visit_expr(e, local_to_ns, out),
+                Stmt::Decl { init: Some(e), .. } => visit_expr(e, local_to_ns, out),
+                Stmt::Func(f) => visit_body(&f.body, local_to_ns, out),
+                Stmt::If(c, t, e) => {
+                    visit_expr(c, local_to_ns, out);
+                    visit_stmts(t, local_to_ns, out);
+                    if let Some(e) = e {
+                        visit_stmts(e, local_to_ns, out);
+                    }
+                }
+                Stmt::Block(b) => visit_stmts(b, local_to_ns, out),
+                Stmt::While(c, b) | Stmt::DoWhile(b, c) => {
+                    visit_expr(c, local_to_ns, out);
+                    visit_stmts(b, local_to_ns, out);
+                }
+                Stmt::For { body, .. } | Stmt::ForOf { body, .. } | Stmt::ForIn { body, .. } => {
+                    visit_stmts(body, local_to_ns, out);
+                }
+                Stmt::Try {
+                    block,
+                    handler,
+                    finalizer,
+                    ..
+                } => {
+                    visit_stmts(block, local_to_ns, out);
+                    if let Some(h) = handler {
+                        visit_stmts(h, local_to_ns, out);
+                    }
+                    if let Some(f) = finalizer {
+                        visit_stmts(f, local_to_ns, out);
+                    }
+                }
+                Stmt::Switch { cases, .. } => {
+                    for (_, b) in cases {
+                        visit_stmts(b, local_to_ns, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    for module in &program.modules {
+        if module.react_island || !module.jsx {
+            continue;
+        }
+        let mut local_to_ns = HashMap::new();
+        for stmt in &module.body {
+            if let Stmt::Import {
+                source,
+                specs,
+                type_only: false,
+                ..
+            } = stmt
+                && let Some(&target_id) = program.resolved.get(&(module.id, source.clone()))
+            {
+                for spec in specs {
+                    if spec.type_only {
+                        continue;
+                    }
+                    let export_key = match &spec.imported {
+                        crate::ir::ImportName::Named(n) => n.clone(),
+                        crate::ir::ImportName::Default => "default".to_string(),
+                        crate::ir::ImportName::Namespace => continue,
+                    };
+                    if let Some(ns) = targets.get(&(target_id, export_key)) {
+                        local_to_ns.insert(spec.local.clone(), ns.clone());
+                    }
+                }
+            }
+        }
+        if !local_to_ns.is_empty() {
+            visit_stmts(&module.body, &local_to_ns, out);
+        }
+    }
+}
+
+/// Discovers all Tier 3 `"use client"` React 19 islands in `project` for `@spacepress/frontend`
+/// bundling and optional build-time `renderToString` SSR.
+#[cfg(feature = "cli")]
+pub fn react_island_inputs(project: &Path) -> Result<Vec<ReactIslandInput>> {
+    let entry = project.join(crate::layout::CONFIG);
+    if !entry.is_file() {
+        return Ok(Vec::new());
+    }
+    let program = load_with_styles(Rc::new(Disk), &entry, true)
+        .map_err(|diagnostics| diagnostics.into_iter().next().expect("failed load has diagnostics"))?;
+    let has_react_islands = program.modules.iter().any(|m| m.react_island);
+    if !has_react_islands {
+        return Ok(Vec::new());
+    }
+    // Determine app name from spacepress.config.ts `defineConfig({ name })`.
+    let app_name = extract_app_name(&program);
+    let mut inputs = Vec::new();
+    let mut targets: HashMap<(usize, String), String> = HashMap::new();
+    let mut seen_ids = std::collections::HashSet::new();
+
+    for module in &program.modules {
+        if !module.react_island {
+            continue;
+        }
+        let Ok(rel) = module.path.strip_prefix(&program.root) else {
+            continue;
+        };
+        let source = rel.to_string_lossy().replace('\\', "/");
+        let mut block_names: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut loading: Option<String> = None;
+        let mut ssr_enabled = true;
+
+        for stmt in &module.body {
+            let Stmt::Exported(inner) = stmt else { continue };
+            let Stmt::Decl {
+                pat: Pat::Id(name, _),
+                init: Some(init),
+                ..
+            } = inner.as_ref()
+            else {
+                continue;
+            };
+            match name.as_str() {
+                "blocks" => {
+                    if let ExprKind::Array(elems) = &init.kind {
+                        for el in elems {
+                            if let ArrEl::Item(Expr {
+                                kind: ExprKind::Str(s), ..
+                            }) = el
+                            {
+                                block_names.insert(s.clone());
+                            }
+                        }
+                    }
+                }
+                "islandLoading" => match &init.kind {
+                    ExprKind::Str(s) if matches!(s.as_str(), "eager" | "visible" | "idle") => {
+                        loading = Some(s.clone());
+                    }
+                    ExprKind::Object(props) => {
+                        if let [
+                            Prop::KV(
+                                PropKey::Static(k),
+                                Expr {
+                                    kind: ExprKind::Str(q), ..
+                                },
+                            ),
+                        ] = props.as_slice()
+                            && k == "media"
+                        {
+                            loading = Some(format!("media:{q}"));
+                        }
+                    }
+                    _ => {}
+                },
+                "islandSsr" => {
+                    if let ExprKind::Bool(b) = &init.kind {
+                        ssr_enabled = *b;
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let mut exports: Vec<(String, String, bool)> = Vec::new();
+        for stmt in &module.body {
+            match stmt {
+                Stmt::Exported(inner) => {
+                    if let Stmt::Func(f) = inner.as_ref()
+                        && let Some(name) = &f.name
+                        && name.starts_with(|c: char| c.is_ascii_uppercase())
+                    {
+                        exports.push((name.clone(), name.clone(), false));
+                    }
+                }
+                Stmt::ExportDefault(Expr {
+                    kind: ExprKind::Func(f),
+                    ..
+                }) => {
+                    let display = f.name.clone().unwrap_or_else(|| "Component".to_string());
+                    exports.push(("default".to_string(), display, true));
+                }
+                _ => {}
+            }
+        }
+
+        for (export_key, display_name, is_default) in exports {
+            let namespace = format!("{app_name}/{display_name}");
+            let base_slug = crate::extract::slugify_name(&display_name);
+            let mut id = format!("island-{base_slug}");
+            let mut suffix = 2;
+            while !seen_ids.insert(id.clone()) {
+                id = format!("island-{base_slug}-{suffix}");
+                suffix += 1;
+            }
+            let is_block = block_names.contains(&display_name);
+            let block_name = is_block.then(|| format!("{app_name}/{}", crate::content_blocks::kebab(&display_name)));
+            if ssr_enabled {
+                targets.insert((module.id, export_key.clone()), namespace.clone());
+            }
+            inputs.push(ReactIslandInput {
+                id,
+                namespace,
+                source: source.clone(),
+                export_name: export_key,
+                is_default,
+                loading: loading.clone(),
+                is_block,
+                block_name,
+                ssr_cases: Vec::new(),
+            });
+        }
+    }
+
+    let mut static_calls: HashMap<String, Vec<ReactIslandSsrCase>> = HashMap::new();
+    collect_static_island_calls(&program, &targets, &mut static_calls);
+    for input in &mut inputs {
+        if let Some(cases) = static_calls.remove(&input.namespace) {
+            input.ssr_cases = cases;
+        }
+    }
+
+    Ok(inputs)
+}
+
+#[cfg(feature = "cli")]
+fn extract_app_name(program: &Program) -> String {
+    let entry = &program.modules[program.entry];
+    fn find_name(expr: &Expr) -> Option<String> {
+        match &expr.kind {
+            ExprKind::Call { args, .. } => args.first().and_then(|a| match a {
+                ArrEl::Item(e) => find_name(e),
+                _ => None,
+            }),
+            ExprKind::Object(props) => props.iter().find_map(|p| match p {
+                Prop::KV(
+                    PropKey::Static(k),
+                    Expr {
+                        kind: ExprKind::Str(s), ..
+                    },
+                ) if k == "name" => Some(s.clone()),
+                _ => None,
+            }),
+            ExprKind::As(inner, _) | ExprKind::NonNull(inner) => find_name(inner),
+            _ => None,
+        }
+    }
+    for stmt in &entry.body {
+        if let Stmt::ExportDefault(expr) = stmt {
+            if let Some(name) = find_name(expr) {
+                return name;
+            }
+            if let ExprKind::Ident(id) = &expr.kind {
+                for s in &entry.body {
+                    if let Stmt::Decl {
+                        pat: Pat::Id(n, _),
+                        init: Some(init),
+                        ..
+                    } = s
+                        && n == id
+                        && let Some(name) = find_name(init)
+                    {
+                        return name;
+                    }
+                }
+            }
+        }
+    }
+    "app".to_string()
+}
+
 /// `<dir>/_generated/frontend.ts` before the frontend build first writes it (a fresh checkout, which
 /// keeps it out of Git): each entry `browser` names, with no scripts or links yet. Pages that load an
 /// entry (`export const metadata = frontend.site`) compile for `check`; a build writes the real file
@@ -553,11 +1070,28 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, discover_styles: bool) -> std:
     } else {
         HashMap::new()
     };
+    let react_islands_rel = layout.react_islands();
+    let react_islands_manifest_path = root.join(&react_islands_rel);
+    let react_islands_manifest = if !discover_styles && fs.is_file(&react_islands_manifest_path) {
+        scoped
+            .read_to_string(&react_islands_manifest_path)
+            .and_then(|text| {
+                serde_json::from_str::<ReactIslandsManifest>(&text)
+                    .map(|manifest| manifest.islands)
+                    .map_err(std::io::Error::other)
+            })
+            .map_err(|error| {
+                vec![Diag::new(Span::NONE, format!("can't read {react_islands_rel}: {error}")).code(diag::Code::Import)]
+            })?
+    } else {
+        HashMap::new()
+    };
     let mut program = Program {
         project: project.clone(),
         root,
         layout,
         frontend_styles,
+        react_islands_manifest,
         frontend,
         discover_styles,
         modules: Vec::new(),
@@ -789,7 +1323,7 @@ fn jsx_reachability(program: &Program) -> Vec<Diag> {
         );
     }
     for module in &program.modules {
-        if !module.use_client {
+        if !module.is_browser_component() {
             continue;
         }
         let at = Span {
@@ -798,8 +1332,13 @@ fn jsx_reachability(program: &Program) -> Vec<Diag> {
             end: 0,
         };
         if module.path.extension().is_none_or(|e| e != "tsx") {
+            let directive = if module.use_interactive {
+                "\"use interactive\""
+            } else {
+                "\"use client\""
+            };
             out.push(
-                Diag::new(at, "a \"use client\" file is a .tsx component")
+                Diag::new(at, format!("a {directive} file is a .tsx component"))
                     .help("rename it to .tsx under sp/components/, or remove the directive")
                     .code(diag::Code::Import),
             );
@@ -979,9 +1518,11 @@ fn load_module(
         mut commonjs,
         type_names,
         use_client,
-    } = parse(fs, &source, path, &program.root, file, id, diagnostics)?;
+        use_interactive,
+        react_island,
+    } = parse(fs, &source, path, &program.root, &program.layout, file, id, diagnostics)?;
     if email_module(&program.root, path) {
-        if use_client {
+        if use_client || use_interactive {
             return Err(Diag::new(
                 Span { file, start: 0, end: 0 },
                 "email templates run on the server",
@@ -1002,10 +1543,10 @@ fn load_module(
     }
     normalize_spacefast_modules(&mut body, commonjs.as_mut());
     let is_email = email_module(&program.root, path);
-    let mut imports: Vec<(String, Span)> = body.iter().filter_map(import_source).collect();
+    let mut imports: Vec<(String, Span, bool)> = body.iter().filter_map(import_source_with_kind).collect();
     let first_require = imports.len();
     let commonjs = commonjs.map(|CommonJs { names, requires }| {
-        imports.extend(requires);
+        imports.extend(requires.into_iter().map(|(s, sp)| (s, sp, false)));
         names
     });
     program.modules.push(Rc::new(Module {
@@ -1018,10 +1559,14 @@ fn load_module(
         type_names,
         jsx: path.extension().is_some_and(|e| e == "tsx"),
         use_client,
+        use_interactive,
+        react_island,
     }));
-    let is_client = program.modules[id].use_client;
+    let is_browser = program.modules[id].is_browser_component();
+    let is_interactive = program.modules[id].use_interactive;
+    let is_react_island = program.modules[id].react_island;
     let in_node_modules = path.components().any(|c| c.as_os_str() == "node_modules");
-    for (index, (spec, span)) in imports.into_iter().enumerate() {
+    for (index, (spec, span, type_only)) in imports.into_iter().enumerate() {
         if is_email {
             if spec == "react-email" {
                 continue;
@@ -1039,14 +1584,19 @@ fn load_module(
             diagnostics.push(Diag::new(span, msg).help(help).code(diag::Code::Import));
             continue;
         }
-        // Client boundary: "use client" components run in the browser and may never import
-        // server-only modules (`spacepress/server` or `spacepress/server/*`).
-        if is_client {
-            if is_server_only_module(&spec) {
+        // Client boundary: "use client" and "use interactive" components run in the browser and
+        // may never import server-only modules (`spacepress/server` or `spacepress/server/*`).
+        if is_browser {
+            let directive = if is_interactive {
+                "\"use interactive\""
+            } else {
+                "\"use client\""
+            };
+            if !type_only && is_server_only_module(&spec) {
                 diagnostics.push(
                     Diag::new(
                         span,
-                        format!("a \"use client\" component can't import \"{spec}\": server APIs run only on the server"),
+                        format!("a {directive} component can't import \"{spec}\": server APIs run only on the server"),
                     )
                     .help(
                         "move server work into a query() or mutation() action and call it via _generated/api (or spacepress/client / @spacepress/client)",
@@ -1055,16 +1605,36 @@ fn load_module(
                 );
                 continue;
             }
-            if spec == SP_MODULE || spec == COMMERCE_MODULE || spec == ADMIN_MODULE || spec == DANGER_MODULE {
+            if !type_only
+                && (spec == SP_MODULE || spec == COMMERCE_MODULE || spec == ADMIN_MODULE || spec == DANGER_MODULE)
+            {
                 diagnostics.push(
                     Diag::new(
                         span,
-                        format!("a \"use client\" component can't import runtime values from \"{spec}\""),
+                        format!("a {directive} component can't import runtime values from \"{spec}\""),
                     )
                     .help("use `import type { ... } from \"spacepress\"` for shared types, or move server code into a query() or mutation()")
                     .code(diag::Code::Import),
                 );
                 continue;
+            }
+            if is_interactive && !type_only && spec == REACT_MODULE {
+                diagnostics.push(
+                    Diag::new(
+                        span,
+                        "a \"use interactive\" component can't import \"react\": it compiles directly to the WordPress Interactivity API with zero React",
+                    )
+                    .help("import signal hooks (`useSignal`, `useWatch`, `useMount`, `useEvent`, `sharedState`) from \"spacepress/interactive\", or switch the directive to \"use client\" to bundle a React 19 island")
+                    .code(diag::Code::Import),
+                );
+                continue;
+            }
+            if is_react_island {
+                // Tier 3 React islands are bundled directly by Vite/Rolldown; only resolve
+                // relative `import type` declarations so prop types stay statically checked.
+                if !type_only {
+                    continue;
+                }
             }
             if client_builtin_module(&spec) {
                 continue;
@@ -1074,15 +1644,25 @@ fn load_module(
             }
             if !spec.starts_with('.') {
                 diagnostics.push(
-                    Diag::new(span, format!("a \"use client\" component can't import \"{spec}\""))
-                        .help(
-                            "\"use client\" components compile to the WordPress Interactivity API: import React hooks from \"react\", SpacePress hooks from \"spacepress/react\", generated `api` from \"#sp/api\", and relative modules",
-                        )
+                    Diag::new(span, format!("a {directive} component can't import \"{spec}\""))
+                        .help(if is_interactive {
+                            "\"use interactive\" components compile to zero-React WordPress Interactivity API modules: import hooks from \"spacepress/interactive\", generated `api` from \"#sp/api\", and relative modules — or switch to \"use client\" to bundle npm packages as a React 19 island"
+                        } else {
+                            "\"use client\" components without npm packages compile to the WordPress Interactivity API: import React hooks from \"react\", SpacePress hooks from \"spacepress/react\", generated `api` from \"#sp/api\", and relative modules"
+                        })
                         .code(diag::Code::Import),
                 );
                 continue;
             }
         } else {
+            if is_interactive_module(&spec) {
+                diagnostics.push(
+                    Diag::new(span, format!("\"{spec}\" runs in the browser, not on the server"))
+                        .help("add \"use interactive\" at the top of this component")
+                        .code(diag::Code::Import),
+                );
+                continue;
+            }
             if is_client_react_module(&spec) || is_client_sdk_module(&spec) {
                 diagnostics.push(
                     Diag::new(span, format!("\"{spec}\" runs in the browser, not on the server"))
@@ -1268,6 +1848,8 @@ fn load_query_asset(
                     type_names: Default::default(),
                     jsx: false,
                     use_client: false,
+                    use_interactive: false,
+                    react_island: false,
                 }));
                 program.assets.insert(id, asset);
                 return Ok(id);
@@ -1316,6 +1898,8 @@ fn load_query_asset(
         type_names: Default::default(),
         jsx: false,
         use_client: false,
+        use_interactive: false,
+        react_island: false,
     }));
     program.assets.insert(id, asset);
     Ok(id)
@@ -1416,6 +2000,8 @@ fn load_asset(
         type_names: Default::default(),
         jsx: false,
         use_client: false,
+        use_interactive: false,
+        react_island: false,
     }));
     program.assets.insert(id, asset);
     Ok(id)
@@ -1584,6 +2170,8 @@ fn bundle_css(
                 type_names: Default::default(),
                 jsx: false,
                 use_client: false,
+                use_interactive: false,
+                react_island: false,
             }));
             program.assets.insert(child_id, child);
             let mut rule = format!("@import \"./{child_file}\"");
@@ -1823,7 +2411,7 @@ fn normalize_spacefast_modules(body: &mut [Stmt], commonjs: Option<&mut CommonJs
         *spec = canonical.to_owned();
     }
 }
-fn import_source(s: &Stmt) -> Option<(String, Span)> {
+fn import_source_with_kind(s: &Stmt) -> Option<(String, Span, bool)> {
     match s {
         Stmt::Import {
             source,
@@ -1833,29 +2421,139 @@ fn import_source(s: &Stmt) -> Option<(String, Span)> {
         } => {
             // Type-only imports are erased; they never load code. Generated `./$types` files may
             // not exist yet on a fresh clone before `spacepress build`, so skip resolving them.
-            if *type_only || (!specs.is_empty() && specs.iter().all(|s| s.type_only)) {
+            let is_type_only = *type_only || (!specs.is_empty() && specs.iter().all(|s| s.type_only));
+            if is_type_only {
                 if source.starts_with('.') && !is_route_types_import(source) {
-                    Some((source.clone(), *span))
+                    Some((source.clone(), *span, true))
                 } else {
                     None
                 }
             } else {
-                Some((source.clone(), *span))
+                Some((source.clone(), *span, false))
             }
         }
         Stmt::ExportNames {
             from: Some(from), span, ..
         }
-        | Stmt::ExportAll { from, span, .. } => Some((from.clone(), *span)),
+        | Stmt::ExportAll { from, span, .. } => Some((from.clone(), *span, false)),
         _ => None,
     }
 }
 
+/// Detects whether a `"use client"` module requires the Tier 3 bundled React 19 island runtime
+/// rather than the zero-React WordPress Interactivity API compiler (Generator B).
+fn is_react_island_program(
+    program: &oxc_ast::ast::Program<'_>,
+    path: &Path,
+    root: &Path,
+    layout: &crate::layout::Layout,
+) -> bool {
+    use oxc_ast::ast::{
+        BindingPattern, Declaration, ExportDefaultDeclarationKind, Expression, ImportDeclarationSpecifier,
+        ImportOrExportKind, ModuleExportName, Statement,
+    };
+
+    for stmt in &program.body {
+        match stmt {
+            Statement::ImportDeclaration(imp) => {
+                if imp.import_kind == ImportOrExportKind::Type {
+                    continue;
+                }
+                let Some(spec) = imp.source.value.as_str() else {
+                    continue;
+                };
+                if is_server_only_module(spec)
+                    || matches!(
+                        spec,
+                        SP_MODULE | COMMERCE_MODULE | ADMIN_MODULE | DANGER_MODULE | STYLES_MODULE
+                    )
+                    || legacy_specifier_diag(spec).is_some()
+                {
+                    continue;
+                }
+                if spec == REACT_MODULE {
+                    let Some(specs) = &imp.specifiers else { continue };
+                    for s in specs {
+                        match s {
+                            ImportDeclarationSpecifier::ImportSpecifier(named) => {
+                                if named.import_kind == ImportOrExportKind::Type {
+                                    continue;
+                                }
+                                let imported = match &named.imported {
+                                    ModuleExportName::IdentifierName(id) => id.name.as_str(),
+                                    ModuleExportName::IdentifierReference(id) => id.name.as_str(),
+                                    ModuleExportName::StringLiteral(l) => l.value.as_str().unwrap_or(""),
+                                };
+                                if !crate::client_component::REACT_HOOKS.contains(&imported) {
+                                    return true;
+                                }
+                            }
+                            ImportDeclarationSpecifier::ImportDefaultSpecifier(_)
+                            | ImportDeclarationSpecifier::ImportNamespaceSpecifier(_) => {
+                                return true;
+                            }
+                        }
+                    }
+                    continue;
+                }
+                if spec == "react-dom" || spec.starts_with("react-dom/") || is_ui_module(spec) {
+                    return true;
+                }
+                if client_builtin_module(spec) || is_generated_api_import(root, layout, path, spec) {
+                    continue;
+                }
+                if !spec.starts_with('.') {
+                    // Third-party npm package import (Radix, shadcn, Motion, TanStack, Lucide, etc.)
+                    // unless every named specifier is explicitly `type`.
+                    let all_type = imp.specifiers.as_ref().is_some_and(|specs| {
+                        !specs.is_empty()
+                            && specs.iter().all(|s| {
+                                matches!(
+                                    s,
+                                    ImportDeclarationSpecifier::ImportSpecifier(named)
+                                        if named.import_kind == ImportOrExportKind::Type
+                                )
+                            })
+                    });
+                    if !all_type {
+                        return true;
+                    }
+                }
+            }
+            Statement::ClassDeclaration(_) => return true,
+            Statement::ExportDefaultDeclaration(e)
+                if matches!(e.declaration, ExportDefaultDeclarationKind::ClassDeclaration(_)) =>
+            {
+                return true;
+            }
+            Statement::ExportDeclaration(e) => match &e.declaration {
+                Declaration::ClassDeclaration(_) => return true,
+                Declaration::VariableDeclaration(v) => {
+                    for d in &v.declarations {
+                        if let BindingPattern::BindingIdentifier(id) = &d.id
+                            && id.name == "islandRuntime"
+                            && let Some(Expression::StringLiteral(lit)) = &d.init
+                            && lit.value.as_str() == Some("react")
+                        {
+                            return true;
+                        }
+                    }
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    false
+}
+
+#[allow(clippy::too_many_arguments)]
 fn parse(
     fs: &dyn Fs,
     source: &str,
     path: &Path,
     root: &Path,
+    layout: &crate::layout::Layout,
     file: u32,
     module: usize,
     diagnostics: &mut Vec<Diag>,
@@ -1869,16 +2567,33 @@ fn parse(
         })
         .parse();
     // The directive prologue, as the parser read it: comments and other directives
-    // (`"use strict"`) may come before `"use client"`.
+    // (`"use strict"`) may come before `"use client"` or `"use interactive"`.
     let use_client = ret
         .program
         .directives
         .iter()
         .any(|d| d.directive.as_str() == "use client");
+    let use_interactive = ret
+        .program
+        .directives
+        .iter()
+        .any(|d| d.directive.as_str() == "use interactive");
+    if use_client && use_interactive {
+        diagnostics.push(
+            Diag::new(
+                Span { file, start: 0, end: 0 },
+                "a component uses either \"use interactive\" or \"use client\", not both",
+            )
+            .help(
+                "use \"use interactive\" for zero-React Interactivity API widgets, or \"use client\" for React islands",
+            )
+            .code(diag::Code::Import),
+        );
+    }
     if source_type.is_jsx()
         && !jsx_admitted(
             path.strip_prefix(root).unwrap_or(path),
-            use_client,
+            use_client || use_interactive,
             installed_source(root, path),
         )
     {
@@ -1886,7 +2601,7 @@ fn parse(
             Span { file, start: 0, end: 0 },
             "JSX files can't be part of a SpacePress config",
         )
-        .help("JSX compiles in components (`sp/components/`), pages, and files that start with \"use client\""));
+        .help("JSX compiles in components (`sp/components/`), pages, and files that start with \"use client\" or \"use interactive\""));
     }
     let mut syntax_failed = false;
     for err in ret.diagnostics.errors() {
@@ -1905,6 +2620,7 @@ fn parse(
     if syntax_failed {
         return Ok(Parsed::default());
     }
+    let react_island = use_client && !use_interactive && is_react_island_program(&ret.program, path, root, layout);
     let lowerer = Lowerer {
         file,
         module,
@@ -1916,14 +2632,22 @@ fn parse(
         before_super: std::cell::Cell::new(false),
         // Only a source the module-syntax scan sees as a script can be CommonJS; the CommonJS
         // check after lowering decides, and an ESM module never reaches the evaluator binding.
-        commonjs_this: commonjs_candidate(fs, path, ret.module_record.has_module_syntax)?,
+        commonjs_this: if react_island {
+            false
+        } else {
+            commonjs_candidate(fs, path, ret.module_record.has_module_syntax)?
+        },
         super_call: std::cell::Cell::new(false),
         erase_types: source_type.is_typescript() && crate::ir::dynamic_source(path),
         erased_types: Default::default(),
     };
-    let (body, errors) = lowerer.program_diagnostics(&ret.program);
+    let (body, errors) = if react_island {
+        lowerer.react_island_diagnostics(&ret.program)
+    } else {
+        lowerer.program_diagnostics(&ret.program)
+    };
     let mut commonjs = None;
-    if errors.is_empty() {
+    if errors.is_empty() && !react_island {
         commonjs = commonjs_module(fs, path, &body)?;
     }
     diagnostics.extend(errors);
@@ -1932,6 +2656,8 @@ fn parse(
         commonjs,
         type_names: lowerer.erased_types.into_inner(),
         use_client,
+        use_interactive,
+        react_island,
     })
 }
 
@@ -1976,6 +2702,10 @@ struct Parsed {
     type_names: std::collections::HashSet<String>,
     /// The directive prologue holds `"use client"`.
     use_client: bool,
+    /// The directive prologue holds `"use interactive"`.
+    use_interactive: bool,
+    /// Routed to the Tier 3 bundled React 19 island runtime.
+    react_island: bool,
 }
 
 /// What the loader learned about a CommonJS source.

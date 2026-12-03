@@ -237,6 +237,10 @@ impl Layout {
         self.rel("_generated/frontend-styles.json")
     }
 
+    pub fn react_islands(&self) -> String {
+        self.rel("_generated/react-islands.json")
+    }
+
     pub fn theme_file(&self) -> String {
         self.rel("theme.json")
     }

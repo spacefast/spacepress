@@ -34,6 +34,15 @@
       "spacepress/danger": [
         "../danger.d.ts"
       ],
+      "spacepress/interactive": [
+        "../interactive.d.ts"
+      ],
+      "spacepress/ui": [
+        "../ui.d.ts"
+      ],
+      "@spacepress/ui": [
+        "../../../packages/ui/src/index.d.ts"
+      ],
       "spacepress/jsx-runtime": [
         "../jsx-runtime.d.ts"
       ],

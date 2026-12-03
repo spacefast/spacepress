@@ -19,6 +19,7 @@ mod inputs;
 pub use inputs::apply_inputs;
 mod javascript;
 mod projection;
+mod ui;
 
 use crate::builtins::ERROR_CONSTRUCTORS;
 use crate::diag::{Diag, Result, Span, suggest};
@@ -525,8 +526,10 @@ pub struct Compiler<'a, 'p> {
     /// Inside `<form action={name}>`: the action's name and its input fields, which the form's
     /// named fields are checked against and get their state from (`Forms::control`).
     form_scope: Option<(String, Vec<(String, bool)>)>,
-    /// Compiled `"use client"` components: namespace → (analysis, server actions).
+    /// Compiled `"use client"` / `"use interactive"` components (generator B): namespace → analysis.
     pub islands: Vec<crate::client_component::Analysis>,
+    /// Compiled Tier 3 React 19 `"use client"` islands: (component key, namespace, optional loading policy).
+    pub react_islands: Vec<(String, String, Option<String>)>,
     fx: Option<FnCtx>,
     /// Inferred result type of each action handler (for the typed client).
     pub action_results: HashMap<String, Ty>,
@@ -732,6 +735,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             client: None,
             form_scope: None,
             islands: Vec::new(),
+            react_islands: Vec::new(),
         }
     }
 
@@ -1173,10 +1177,97 @@ impl<'a, 'p> Compiler<'a, 'p> {
             self.plugin = root.plugin.map(|i| (i, self.plugin_names[i].clone()));
             let params = self.root_params(&root.slot);
             let name = self.unique_name(&root.name);
-            // A `"use client"` component: analyse it for generator B before its server body compiles.
+            // Tier 3 `"use client"` React 19 island: emit a PHP wrapper calling `\SpacePress\Islands::react(...)`
+            // and keep its statically checked TypeScript props signature for call sites and Gutenberg blocks.
+            if let Slot::Component { name: component } = &root.slot
+                && self.ev_program().modules[root.closure.func.module].react_island
+            {
+                let module = &self.ev_program().modules[root.closure.func.module];
+                let export = component.rsplit('#').next().unwrap_or_default();
+                let export = if export == "default" {
+                    root.closure.func.name.clone().unwrap_or_else(|| "Component".into())
+                } else {
+                    export.to_string()
+                };
+                let namespace = format!("{}/{export}", self.schema.name);
+                if self.islands.iter().any(|a| a.namespace == namespace)
+                    || self.react_islands.iter().any(|(_, ns, _)| *ns == namespace)
+                {
+                    return err_help(
+                        root.closure.func.span,
+                        format!("two client components are named `{export}`"),
+                        "give each client component its own name; the name is its island namespace",
+                    );
+                }
+                let mut loading: Option<String> = None;
+                for stmt in &module.body {
+                    if let Stmt::Exported(inner) = stmt
+                        && let Stmt::Decl {
+                            pat: Pat::Id(var_name, _),
+                            init: Some(init),
+                            ..
+                        } = inner.as_ref()
+                        && var_name == "islandLoading"
+                    {
+                        match &init.kind {
+                            ExprKind::Str(s) if matches!(s.as_str(), "eager" | "visible" | "idle") => {
+                                loading = Some(s.clone());
+                            }
+                            ExprKind::Object(props) => {
+                                if let [
+                                    Prop::KV(
+                                        PropKey::Static(k),
+                                        Expr {
+                                            kind: ExprKind::Str(q), ..
+                                        },
+                                    ),
+                                ] = props.as_slice()
+                                    && k == "media"
+                                    && !q.trim().is_empty()
+                                {
+                                    loading = Some(format!("media:{q}"));
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                let key = closure_key(&root.closure);
+                let f = &root.closure.func;
+                let props_ty = match f.params.first().and_then(|p| p.ann.as_ref()) {
+                    Some(ann) => self.resolve_runtime_ann(ann, f.module)?,
+                    None => Ty::Obj(IndexMap::new()),
+                };
+                let callable_params = if f.params.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![props_ty.clone()]
+                };
+                self.helper_types
+                    .insert(key, Ty::Fn(callable_params, Box::new(Ty::Html)));
+                self.component_props.insert(component.clone(), props_ty);
+                let loading_php = match &loading {
+                    Some(l) => php_str(l),
+                    None => "null".to_string(),
+                };
+                let _ = writeln!(
+                    self.output,
+                    "/**\n * Render the Tier 3 React 19 island `{namespace}`.\n *\n * @param mixed $props Island props object.\n * @return \\SpacePress\\Html\n */\nfunction {name}(mixed $props = null): \\SpacePress\\Html {{\n    return \\SpacePress\\Islands::react({}, $props, {loading_php});\n}}\n",
+                    php_str(&namespace),
+                );
+                for mode in [DbMode::Full, DbMode::ReadOnly, DbMode::None] {
+                    self.helpers
+                        .entry((self.owner(), key, mode))
+                        .or_insert_with(|| name.clone());
+                }
+                self.react_islands.push((component.clone(), namespace, loading));
+                out.push((root.slot.clone(), name));
+                continue;
+            }
+            // A `"use client"` / `"use interactive"` component (Generator B): analyse before its server body compiles.
             self.client = None;
             if let Slot::Component { name: component } = &root.slot
-                && self.ev_program().modules[root.closure.func.module].use_client
+                && self.ev_program().modules[root.closure.func.module].is_interactivity_client()
             {
                 let module = &self.ev_program().modules[root.closure.func.module];
                 let export = component.rsplit('#').next().unwrap_or_default();
@@ -7674,6 +7765,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 };
                 if let Some(name) = self.app_builtin(callee)? {
                     return self.app_component(name, props_expr, span);
+                }
+                if let Some(name) = self.ui_builtin(callee)? {
+                    return self.ui_component(name, props_expr, span);
                 }
                 let f = self.expr(callee)?;
                 let f = self.finish_value(f, callee.span)?;

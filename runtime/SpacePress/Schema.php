@@ -275,6 +275,16 @@ final class Schema {
 	}
 
 	/**
+	 * Bundled Tier 3 React 19 `"use client"` islands: namespace => scripts, links,
+	 * optional Gutenberg editor bundle, and optional build-time SSR HTML map.
+	 *
+	 * @return array<string, array{scripts: list<string>, links: list<array{rel: string, href: string}>, blockScripts?: list<string>, blockLinks?: list<array{rel: string, href: string}>, ssr?: array<string, string>, loading?: string}>
+	 */
+	public function reactIslands(): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches schema camelCase getter convention.
+		return $this->raw['reactIslands'] ?? array();
+	}
+
+	/**
 	 * Intrinsic dimensions and format for imported image assets, by filename under `sp/app/assets/`.
 	 *
 	 * @return array<string, array{width: int, height: int, format: string, variants?: array<int, string>}>

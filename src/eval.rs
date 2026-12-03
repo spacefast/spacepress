@@ -2079,9 +2079,7 @@ impl<'p> Evaluator<'p> {
                     {
                         Value::Bool(*g == "Error" || &*error.name == *g)
                     }
-                    (_, Value::Builtin(Builtin::Global(g)))
-                        if crate::builtins::ERROR_CONSTRUCTORS.contains(g) =>
-                    {
+                    (_, Value::Builtin(Builtin::Global(g))) if crate::builtins::ERROR_CONSTRUCTORS.contains(g) => {
                         Value::Bool(false)
                     }
                     _ => return err(e.span, "instanceof is only available inside compiled callbacks"),
@@ -4150,8 +4148,8 @@ impl<'p> Evaluator<'p> {
             ("Math", "clz32") => Value::Num(crate::num::clz32(num(0))),
             (
                 "Math",
-                "log" | "exp" | "log2" | "log10" | "log1p" | "expm1" | "sin" | "cos" | "tan" | "asin" | "acos"
-                | "atan" | "sinh" | "cosh" | "tanh" | "asinh" | "acosh" | "atanh" | "cbrt",
+                "log" | "exp" | "log2" | "log10" | "log1p" | "expm1" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan"
+                | "sinh" | "cosh" | "tanh" | "asinh" | "acosh" | "atanh" | "cbrt",
             ) => Value::Num(crate::num::transcendental(m, num(0)).unwrap_or(f64::NAN)),
             ("Math", "random") => {
                 return err(
@@ -5757,7 +5755,10 @@ fn bigint_from_value(value: &Value, span: Span) -> R<Value> {
             None => Err(Ctl::Throw(
                 Value::Error(Rc::new(crate::value::ErrorVal::new(
                     "RangeError",
-                    &format!("The number {} cannot be converted to a BigInt because it is not an integer", js_number_to_string(*n)),
+                    &format!(
+                        "The number {} cannot be converted to a BigInt because it is not an integer",
+                        js_number_to_string(*n)
+                    ),
                     true,
                 ))),
                 span,
@@ -5807,9 +5808,12 @@ fn json_stringify_value(
     span: Span,
 ) -> R<Option<String>> {
     match value {
-        Value::Undef | Value::Closure(_) | Value::Builtin(_) | Value::Bound(..) | Value::Symbol(_) | Value::Class(_) => {
-            Ok(None)
-        }
+        Value::Undef
+        | Value::Closure(_)
+        | Value::Builtin(_)
+        | Value::Bound(..)
+        | Value::Symbol(_)
+        | Value::Class(_) => Ok(None),
         Value::BigInt(_) => Err(Ctl::Throw(
             Value::Error(Rc::new(crate::value::ErrorVal::new(
                 "TypeError",
@@ -5852,7 +5856,10 @@ fn json_stringify_value(
             if gap.is_empty() {
                 Ok(Some(format!("[{}]", parts.join(","))))
             } else {
-                Ok(Some(format!("[\n{inner}{}\n{indent}]", parts.join(&format!(",\n{inner}")))))
+                Ok(Some(format!(
+                    "[\n{inner}{}\n{indent}]",
+                    parts.join(&format!(",\n{inner}"))
+                )))
             }
         }
         Value::Object(o) | Value::Arguments(o) => {
@@ -7128,7 +7135,11 @@ fn binary(op: BinOp, a: &Value, b: &Value, span: Span) -> R<Value> {
                 Some((q, _)) => q,
                 None => {
                     return Err(Ctl::Throw(
-                        Value::Error(Rc::new(crate::value::ErrorVal::new("RangeError", "Division by zero", true))),
+                        Value::Error(Rc::new(crate::value::ErrorVal::new(
+                            "RangeError",
+                            "Division by zero",
+                            true,
+                        ))),
                         span,
                     ));
                 }
@@ -7137,7 +7148,11 @@ fn binary(op: BinOp, a: &Value, b: &Value, span: Span) -> R<Value> {
                 Some((_, r)) => r,
                 None => {
                     return Err(Ctl::Throw(
-                        Value::Error(Rc::new(crate::value::ErrorVal::new("RangeError", "Division by zero", true))),
+                        Value::Error(Rc::new(crate::value::ErrorVal::new(
+                            "RangeError",
+                            "Division by zero",
+                            true,
+                        ))),
                         span,
                     ));
                 }
@@ -7146,7 +7161,11 @@ fn binary(op: BinOp, a: &Value, b: &Value, span: Span) -> R<Value> {
                 Some(p) => p,
                 None => {
                     return Err(Ctl::Throw(
-                        Value::Error(Rc::new(crate::value::ErrorVal::new("RangeError", "Exponent must be positive", true))),
+                        Value::Error(Rc::new(crate::value::ErrorVal::new(
+                            "RangeError",
+                            "Exponent must be positive",
+                            true,
+                        ))),
                         span,
                     ));
                 }
@@ -7158,7 +7177,11 @@ fn binary(op: BinOp, a: &Value, b: &Value, span: Span) -> R<Value> {
                 Some(v) => v,
                 None => {
                     return Err(Ctl::Throw(
-                        Value::Error(Rc::new(crate::value::ErrorVal::new("RangeError", "BigInt shift out of range", true))),
+                        Value::Error(Rc::new(crate::value::ErrorVal::new(
+                            "RangeError",
+                            "BigInt shift out of range",
+                            true,
+                        ))),
                         span,
                     ));
                 }
@@ -7167,7 +7190,11 @@ fn binary(op: BinOp, a: &Value, b: &Value, span: Span) -> R<Value> {
                 Some(v) => v,
                 None => {
                     return Err(Ctl::Throw(
-                        Value::Error(Rc::new(crate::value::ErrorVal::new("RangeError", "BigInt shift out of range", true))),
+                        Value::Error(Rc::new(crate::value::ErrorVal::new(
+                            "RangeError",
+                            "BigInt shift out of range",
+                            true,
+                        ))),
                         span,
                     ));
                 }
@@ -7213,7 +7240,17 @@ fn binary(op: BinOp, a: &Value, b: &Value, span: Span) -> R<Value> {
                 Value::Num(to_number(&a) + to_number(&b))
             }
         }
-        BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem | BinOp::Exp | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr | BinOp::UShr => {
+        BinOp::Sub
+        | BinOp::Mul
+        | BinOp::Div
+        | BinOp::Rem
+        | BinOp::Exp
+        | BinOp::BitAnd
+        | BinOp::BitOr
+        | BinOp::BitXor
+        | BinOp::Shl
+        | BinOp::Shr
+        | BinOp::UShr => {
             let (pa, pb) = (prim(a)?, prim(b)?);
             if let (Value::BigInt(x), Value::BigInt(y)) = (&pa, &pb) {
                 return bigint_op(op, x, y);
@@ -7274,8 +7311,12 @@ fn binary(op: BinOp, a: &Value, b: &Value, span: Span) -> R<Value> {
                 }
                 (Value::BigInt(x), Value::Str(s)) => crate::num::JsBigInt::parse_str(s).map(|y| x.as_ref().cmp(&y)),
                 (Value::Str(s), Value::BigInt(y)) => crate::num::JsBigInt::parse_str(s).map(|x| x.cmp(y.as_ref())),
-                (Value::BigInt(x), Value::Bool(y)) => Some(x.as_ref().cmp(&crate::num::JsBigInt::from_i128(i128::from(*y)))),
-                (Value::Bool(x), Value::BigInt(y)) => Some(crate::num::JsBigInt::from_i128(i128::from(*x)).cmp(y.as_ref())),
+                (Value::BigInt(x), Value::Bool(y)) => {
+                    Some(x.as_ref().cmp(&crate::num::JsBigInt::from_i128(i128::from(*y))))
+                }
+                (Value::Bool(x), Value::BigInt(y)) => {
+                    Some(crate::num::JsBigInt::from_i128(i128::from(*x)).cmp(y.as_ref()))
+                }
                 _ => to_number(&a).partial_cmp(&to_number(&b)),
             };
             Value::Bool(ord.is_some_and(|o| match op {
@@ -7473,7 +7514,15 @@ export default [values.map(truth), applyEach(Boolean, values), values.filter(glo
         let result = super::Evaluator::new(&program).run().unwrap();
         assert_eq!(
             super::to_json(&result).unwrap(),
-            serde_json::json!(["SyntaxError", "x", "SyntaxError: x", "SyntaxError: x", true, true, false])
+            serde_json::json!([
+                "SyntaxError",
+                "x",
+                "SyntaxError: x",
+                "SyntaxError: x",
+                true,
+                true,
+                false
+            ])
         );
     }
 

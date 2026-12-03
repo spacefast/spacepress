@@ -3508,9 +3508,13 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     && let Ty::Union(items) = &original
                 {
                     let declares = |item: &Ty| match item {
-                        Ty::Obj(fields) | Ty::ObjLiteral(fields) => fields.get(key.as_str()).map(|(_, optional)| !optional),
+                        Ty::Obj(fields) | Ty::ObjLiteral(fields) => {
+                            fields.get(key.as_str()).map(|(_, optional)| !optional)
+                        }
                         Ty::Instance(_, fields) => match &**fields {
-                            Ty::Obj(fields) | Ty::ObjLiteral(fields) => fields.get(key.as_str()).map(|(_, optional)| !optional),
+                            Ty::Obj(fields) | Ty::ObjLiteral(fields) => {
+                                fields.get(key.as_str()).map(|(_, optional)| !optional)
+                            }
                             _ => None,
                         },
                         _ => None,
@@ -6603,7 +6607,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     let read = self.tmp_var();
                     let access = if *ty == Ty::Dynamic {
                         format!("\\SpacePress\\Js::dynamicGet({object}, {key_php})")
-                    } else if ty.non_null().all(|t| matches!(t, Ty::Obj(_) | Ty::ObjLiteral(_) | Ty::Map(_))) {
+                    } else if ty
+                        .non_null()
+                        .all(|t| matches!(t, Ty::Obj(_) | Ty::ObjLiteral(_) | Ty::Map(_)))
+                    {
                         stable_object_field(&object, &key_php)
                     } else {
                         format!("\\SpacePress\\Js::dataGet({object}, {key_php})")
@@ -7136,7 +7143,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
             if members.iter().any(closed_without) {
                 return Err(self.no_field(&receiver_ty, &prop, span));
             }
-        } else if matches!(receiver_ty.non_null(), Ty::Obj(_) | Ty::ObjLiteral(_) | Ty::Instance(..)) {
+        } else if matches!(
+            receiver_ty.non_null(),
+            Ty::Obj(_) | Ty::ObjLiteral(_) | Ty::Instance(..)
+        ) {
             return err_help(
                 span,
                 "`delete` with a computed key needs an open map type",
@@ -7511,11 +7521,20 @@ impl<'a, 'p> Compiler<'a, 'p> {
             }
             (Ty::Intl(crate::types::IntlKind::DateTimeFormat), "format") => {
                 let php = guarded(self, &|x| format!("({x})->get_property('format')"));
-                Out::atom(php, suffix_null(Ty::Fn(vec![Ty::union([Ty::Date, Ty::Num, Ty::Undefined])], Box::new(Ty::Str))))
+                Out::atom(
+                    php,
+                    suffix_null(Ty::Fn(
+                        vec![Ty::union([Ty::Date, Ty::Num, Ty::Undefined])],
+                        Box::new(Ty::Str),
+                    )),
+                )
             }
             (Ty::Intl(crate::types::IntlKind::NumberFormat), "format") => {
                 let php = guarded(self, &|x| format!("({x})->get_property('format')"));
-                Out::atom(php, suffix_null(Ty::Fn(vec![Ty::union([Ty::Num, Ty::BigInt])], Box::new(Ty::Str))))
+                Out::atom(
+                    php,
+                    suffix_null(Ty::Fn(vec![Ty::union([Ty::Num, Ty::BigInt])], Box::new(Ty::Str))),
+                )
             }
             (Ty::Intl(crate::types::IntlKind::Collator), "compare") => {
                 let php = guarded(self, &|x| format!("({x})->get_property('compare')"));
@@ -8594,7 +8613,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 Ty::Intl(kind)
             };
             return Ok(Out::atom(
-                format!("\\SpacePress\\JsIntl::construct({}, {locales}, {options})", php_str(prop)),
+                format!(
+                    "\\SpacePress\\JsIntl::construct({}, {locales}, {options})",
+                    php_str(prop)
+                ),
                 ty,
             ));
         }
@@ -11059,7 +11081,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     .map(|a| a.php.as_str())
                     .unwrap_or("\\SpacePress\\JsUndefined::Value");
                 Out::atom(
-                    format!("\\SpacePress\\JsIntl::construct({}, {locales}, {options})", php_str(kind_name)),
+                    format!(
+                        "\\SpacePress\\JsIntl::construct({}, {locales}, {options})",
+                        php_str(kind_name)
+                    ),
                     Ty::Intl(kind),
                 )
             }
@@ -11173,7 +11198,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
 
     fn obj_arg(&self, a: Option<&Out>, span: Span) -> Result<String> {
         match a {
-            Some(v) if v.ty.all(|t| matches!(t, Ty::Obj(_) | Ty::ObjLiteral(_) | Ty::Map(_) | Ty::Instance(..))) && !v.ty.is_nullable() => {
+            Some(v)
+                if v.ty
+                    .all(|t| matches!(t, Ty::Obj(_) | Ty::ObjLiteral(_) | Ty::Map(_) | Ty::Instance(..)))
+                    && !v.ty.is_nullable() =>
+            {
                 Ok(v.php.clone())
             }
             Some(v) => err(span, format!("this needs an object, not {}", v.ty.describe())),
@@ -11227,7 +11256,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
             Ty::Mail => return self.mail_call(m, args, span),
             Ty::Connectors => return self.connectors_call(m, args, span),
             Ty::FileBucket(bucket) => return self.file_bucket_call(&bucket, m, args, span, m_span),
-            Ty::Obj(_) | Ty::ObjLiteral(_) if m == "once" && recv.ty.field("once").is_some_and(|(t, _)| t == Ty::Once) => {
+            Ty::Obj(_) | Ty::ObjLiteral(_)
+                if m == "once" && recv.ty.field("once").is_some_and(|(t, _)| t == Ty::Once) =>
+            {
                 return self.once_call(args, span);
             }
             _ => {}
@@ -11400,7 +11431,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
         let php_args = argv.iter().map(|a| a.php.clone()).collect::<Vec<_>>().join(", ");
         let target = recv.wrapped();
         match m {
-            "toISOString" => Ok(Out::atom(format!("\\SpacePress\\Js::iso(({target})->milliseconds)"), Ty::Str)),
+            "toISOString" => Ok(Out::atom(
+                format!("\\SpacePress\\Js::iso(({target})->milliseconds)"),
+                Ty::Str,
+            )),
             "toJSON" => Ok(Out::atom(
                 format!("\\SpacePress\\Js::dateJSON(({target})->milliseconds)"),
                 Ty::Str.nullable(),
@@ -11422,11 +11456,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
             }
             "getFullYear" | "getYear" | "getMonth" | "getDate" | "getDay" | "getHours" | "getMinutes"
             | "getSeconds" | "getMilliseconds" | "getTimezoneOffset" | "getUTCFullYear" | "getUTCMonth"
-            | "getUTCDate" | "getUTCDay" | "getUTCHours" | "getUTCMinutes" | "getUTCSeconds"
-            | "getUTCMilliseconds" => Ok(Out::atom(format!("{target}->{m}()"), Ty::Num)),
+            | "getUTCDate" | "getUTCDay" | "getUTCHours" | "getUTCMinutes" | "getUTCSeconds" | "getUTCMilliseconds" => {
+                Ok(Out::atom(format!("{target}->{m}()"), Ty::Num))
+            }
             "setTime" | "setYear" | "setMilliseconds" | "setSeconds" | "setMinutes" | "setHours" | "setDate"
-            | "setMonth" | "setFullYear" | "setUTCMilliseconds" | "setUTCSeconds" | "setUTCMinutes"
-            | "setUTCHours" | "setUTCDate" | "setUTCMonth" | "setUTCFullYear" => {
+            | "setMonth" | "setFullYear" | "setUTCMilliseconds" | "setUTCSeconds" | "setUTCMinutes" | "setUTCHours"
+            | "setUTCDate" | "setUTCMonth" | "setUTCFullYear" => {
                 for (i, a) in argv.iter().enumerate() {
                     if !a.ty.is_num() && a.ty != Ty::Dynamic && a.ty != Ty::Unknown {
                         return err(
@@ -11478,7 +11513,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     .first()
                     .map(|a| a.php.as_str())
                     .unwrap_or("\\SpacePress\\JsUndefined::Value");
-                Ok(Out::atom(format!("{target}->formatToParts({v})"), Ty::Array(Box::new(part_ty))))
+                Ok(Out::atom(
+                    format!("{target}->formatToParts({v})"),
+                    Ty::Array(Box::new(part_ty)),
+                ))
             }
             (IntlKind::NumberFormat, "format") => {
                 let v = argv

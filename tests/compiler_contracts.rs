@@ -2879,9 +2879,7 @@ fn unsupported_builtin_overloads_are_located_in_both_phases() {
             }
             // These contracts have different evaluator and emitter support.
             if handler
-                && (expression.contains("[a[b]]")
-                    || expression.contains("[^]]")
-                    || expression.contains("[a-z--x]"))
+                && (expression.contains("[a[b]]") || expression.contains("[^]]") || expression.contains("[a-z--x]"))
             {
                 continue;
             }
@@ -6263,16 +6261,15 @@ export default defineConfig({ name: "phase1b" });
 
     let result = php(
         r#"date_default_timezone_set('UTC');require $argv[1];$schema=require $argv[2].'/schema.php';require $argv[2].'/functions.php';$fn='\SpacePressApp\\'.$schema['actions']['probe']['handler'];echo \SpacePress\Js::jsonStringify($fn());"#,
-        &[
-            &content.join("plugins/spacepress-runtime/sp/bootstrap.php"),
-            &app,
-        ],
+        &[&content.join("plugins/spacepress-runtime/sp/bootstrap.php"), &app],
     );
 
     assert_eq!(result["regex"], json!([true, true, true, true, true, true, true]));
     assert_eq!(
         result["math"],
-        json!([true, true, true, true, true, true, true, true, true, true, true, true, true, true, true])
+        json!([
+            true, true, true, true, true, true, true, true, true, true, true, true, true, true, true
+        ])
     );
     assert_eq!(
         result["date"],
@@ -6300,7 +6297,14 @@ export default defineConfig({ name: "phase1b" });
     );
     assert_eq!(
         result["buildTime"],
-        json!(["café", 3, true, ["TypeError", "build-time-check", true, true], "9007199254741093", "1"])
+        json!([
+            "café",
+            3,
+            true,
+            ["TypeError", "build-time-check", true, true],
+            "9007199254741093",
+            "1"
+        ])
     );
     assert_eq!(result["width"], json!([42, 42, 7, 42]));
 
@@ -6320,7 +6324,10 @@ export default defineConfig({ name: "phase1b" });
     );
 
     let custom_stack = result["customStack"].as_str().unwrap();
-    assert!(custom_stack.starts_with("AppError: kaboom\n"), "custom stack: {custom_stack}");
+    assert!(
+        custom_stack.starts_with("AppError: kaboom\n"),
+        "custom stack: {custom_stack}"
+    );
     assert!(
         custom_stack.contains("sp/lib/helper.ts:16"),
         "expected helper.ts:16 frame in custom stack, got:\n{custom_stack}"
@@ -6344,5 +6351,9 @@ export default defineConfig({ name: "freshcheck" });
     )
     .unwrap();
     let (out, report) = checked(fresh_tmp.path());
-    assert_eq!(out.status.code(), Some(1), "fresh object literal excess prop should be rejected: {report}");
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "fresh object literal excess prop should be rejected: {report}"
+    );
 }

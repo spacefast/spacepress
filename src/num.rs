@@ -245,11 +245,7 @@ pub fn transcendental(method: &str, x: f64) -> Option<f64> {
 }
 
 pub fn atan2(y: f64, x: f64) -> f64 {
-    if y.is_nan() || x.is_nan() {
-        f64::NAN
-    } else {
-        y.atan2(x)
-    }
+    if y.is_nan() || x.is_nan() { f64::NAN } else { y.atan2(x) }
 }
 
 pub fn hypot(values: &[f64]) -> f64 {
@@ -443,7 +439,10 @@ pub struct JsBigInt {
 
 impl JsBigInt {
     pub fn zero() -> Self {
-        Self { neg: false, limbs: Vec::new() }
+        Self {
+            neg: false,
+            limbs: Vec::new(),
+        }
     }
 
     pub fn from_i128(v: i128) -> Self {
@@ -571,7 +570,10 @@ impl JsBigInt {
         if self.is_zero() {
             return "0".into();
         }
-        let mut cur = Self { neg: false, limbs: self.limbs.clone() };
+        let mut cur = Self {
+            neg: false,
+            limbs: self.limbs.clone(),
+        };
         let mut digits = Vec::new();
         while !cur.is_zero() {
             let (q, r) = cur.div_rem_small(radix);
@@ -610,7 +612,10 @@ impl JsBigInt {
         if self.is_zero() {
             Self::zero()
         } else {
-            Self { neg: !self.neg, limbs: self.limbs.clone() }
+            Self {
+                neg: !self.neg,
+                limbs: self.limbs.clone(),
+            }
         }
     }
 
@@ -663,19 +668,28 @@ impl JsBigInt {
 
     pub fn add(&self, other: &Self) -> Self {
         if self.neg == other.neg {
-            let mut out = Self { neg: self.neg, limbs: Self::add_mag(&self.limbs, &other.limbs) };
+            let mut out = Self {
+                neg: self.neg,
+                limbs: Self::add_mag(&self.limbs, &other.limbs),
+            };
             out.normalize();
             out
         } else {
             match Self::cmp_mag(&self.limbs, &other.limbs) {
                 std::cmp::Ordering::Equal => Self::zero(),
                 std::cmp::Ordering::Greater => {
-                    let mut out = Self { neg: self.neg, limbs: Self::sub_mag(&self.limbs, &other.limbs) };
+                    let mut out = Self {
+                        neg: self.neg,
+                        limbs: Self::sub_mag(&self.limbs, &other.limbs),
+                    };
                     out.normalize();
                     out
                 }
                 std::cmp::Ordering::Less => {
-                    let mut out = Self { neg: other.neg, limbs: Self::sub_mag(&other.limbs, &self.limbs) };
+                    let mut out = Self {
+                        neg: other.neg,
+                        limbs: Self::sub_mag(&other.limbs, &self.limbs),
+                    };
                     out.normalize();
                     out
                 }
@@ -701,7 +715,10 @@ impl JsBigInt {
             }
             out[i + other.limbs.len()] = carry as u32;
         }
-        let mut res = Self { neg: self.neg != other.neg, limbs: out };
+        let mut res = Self {
+            neg: self.neg != other.neg,
+            limbs: out,
+        };
         res.normalize();
         res
     }
@@ -732,7 +749,10 @@ impl JsBigInt {
         if carry > 0 {
             out[word_shift + self.limbs.len()] = carry;
         }
-        let mut res = Self { neg: self.neg, limbs: out };
+        let mut res = Self {
+            neg: self.neg,
+            limbs: out,
+        };
         res.normalize();
         res
     }
@@ -745,16 +765,19 @@ impl JsBigInt {
         let bit_shift = bits % 32;
         let len = self.limbs.len() - word_shift;
         let mut out = vec![0u32; len];
-        for i in 0..len {
+        for (i, slot) in out.iter_mut().enumerate() {
             let lo = self.limbs[i + word_shift];
             let hi = if bit_shift == 0 {
                 0
             } else {
                 *self.limbs.get(i + word_shift + 1).unwrap_or(&0) << (32 - bit_shift)
             };
-            out[i] = (lo >> bit_shift) | hi;
+            *slot = (lo >> bit_shift) | hi;
         }
-        let mut res = Self { neg: self.neg, limbs: out };
+        let mut res = Self {
+            neg: self.neg,
+            limbs: out,
+        };
         res.normalize();
         res
     }
@@ -772,7 +795,10 @@ impl JsBigInt {
         let n_bits = Self::bit_len_mag(&self.limbs);
         let mut q = Self::zero();
         let mut r = Self::zero();
-        let d_abs = Self { neg: false, limbs: other.limbs.clone() };
+        let d_abs = Self {
+            neg: false,
+            limbs: other.limbs.clone(),
+        };
         for bit in (0..n_bits).rev() {
             r = r.shl_usize(1);
             if (self.limbs[bit / 32] >> (bit % 32)) & 1 != 0 {
@@ -847,7 +873,10 @@ impl JsBigInt {
 
     fn from_twos_complement(mut words: Vec<u32>, neg: bool) -> Self {
         if !neg {
-            let mut out = Self { neg: false, limbs: words };
+            let mut out = Self {
+                neg: false,
+                limbs: words,
+            };
             out.normalize();
             return out;
         }
@@ -857,7 +886,10 @@ impl JsBigInt {
             *w = (sum & 0xFFFF_FFFF) as u32;
             carry = sum >> 32;
         }
-        let mut out = Self { neg: true, limbs: words };
+        let mut out = Self {
+            neg: true,
+            limbs: words,
+        };
         out.normalize();
         out
     }

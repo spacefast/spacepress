@@ -50,4 +50,13 @@ global $wp_rewrite;
 eq( 'admin rewrite rule uses standard index.php routing', $wp_rewrite->extra_rules_top[ SP_ADMIN_REWRITE_REGEX ] ?? null, 'index.php?sp_admin_route=$matches[1]' );
 eq( 'admin rewrite rule adds no non_wp_rules .htaccess entry', isset( $wp_rewrite->non_wp_rules[ SP_ADMIN_REWRITE_REGEX ] ), false );
 eq( 'sp_admin_route query var is registered', in_array( 'sp_admin_route', apply_filters( 'query_vars', array() ), true ), true );
+
+// Deactivating SpacePress Admin removes its rewrite rule from the database without touching .htaccess.
+sp_admin_activate();
+$rules_after_activate = get_option( 'rewrite_rules' );
+eq( 'activation stores admin rewrite rule', $rules_after_activate[ SP_ADMIN_REWRITE_REGEX ] ?? null, 'index.php?sp_admin_route=$matches[1]' );
+sp_admin_deactivate();
+$rules_after_deactivate = get_option( 'rewrite_rules' );
+eq( 'deactivation removes admin rewrite rule from rewrite_rules', isset( $rules_after_deactivate[ SP_ADMIN_REWRITE_REGEX ] ), false );
+eq( 'deactivation clears sp_admin_rewrite option', get_option( SP_ADMIN_REWRITE_OPTION ), false );
 finish( 'admin_boot' );

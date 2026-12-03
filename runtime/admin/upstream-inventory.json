@@ -4,7 +4,7 @@
   "maintainedBy": "SpacePress (in-tree under runtime/admin/)",
   "historicalOrigin": "Adapted from Automattic CIAB Admin / next-admin (GPL-2.0-or-later); maintained directly in this repository.",
   "wordpressPackages": {
-    "release": "Gutenberg 24.4 (2026-08-26 stable npm publish)",
+    "release": "Gutenberg v23.9.0 (2026-08-26 stable npm publish)",
     "allowPrereleaseCanaries": false,
     "keyPins": {
       "@wordpress/admin-ui": "2.9.0",
@@ -22,7 +22,7 @@
       "@wordpress/ui": "0.21.0"
     }
   },
-  "workspaceSha256": "e68d1ae3b744e2285166cd651558f39d7c60426e500421b91f7a6b3b76332951",
+  "workspaceSha256": "d748bbfc17e2ecd73c7b23a20d5f0b1029e73d65f7341efe778fda0e037a72fb",
   "lockfileSha256": "e98b8571187462f73bd984f16eef04eceecdc41b1ce25f4c713202c60be5270f",
   "privateApiBoundary": {
     "adr": "docs/decisions/2026-12-03-admin-upstream-decoupling.md",

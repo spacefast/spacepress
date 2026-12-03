@@ -104,9 +104,14 @@ function sp_admin_activate() {
 }
 
 /**
- * Remove the recorded rewrite state and soft-flush WordPress rewrite rules on deactivation.
+ * Remove the rewrite rule and recorded rewrite state and soft-flush WordPress rewrite rules on deactivation.
  */
 function sp_admin_deactivate() {
+	global $wp_rewrite;
+	remove_action( 'init', 'sp_admin_add_rewrite_rule' );
+	if ( $wp_rewrite instanceof WP_Rewrite ) {
+		unset( $wp_rewrite->extra_rules_top[ SP_ADMIN_REWRITE_REGEX ] );
+	}
 	delete_option( SP_ADMIN_REWRITE_OPTION );
 	flush_rewrite_rules( false );
 }

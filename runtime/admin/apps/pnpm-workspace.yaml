@@ -1,5 +1,5 @@
 # The SpacePress Admin workspace. Every @wordpress/* package is pinned to the
-# published stable Gutenberg 24.4 (2026-08-26) npm release (no pre-release `-next` canaries);
+# published stable Gutenberg v23.9.0 (2026-08-26) npm release (no prerelease pins);
 # workspace manifests reference `catalog:`. See docs/decisions/2026-12-03-admin-upstream-decoupling.md.
 
 packages:

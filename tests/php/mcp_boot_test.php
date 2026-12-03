@@ -114,6 +114,26 @@ preg_match( '/^Mcp-Session-Id:\s*(\S+)/mi', $init_headers, $session_match );
 $session = $session_match[1] ?? '';
 check( 'initialize returns an MCP session header', '' !== $session );
 
+// server/discover (2026-07-28) must not hydrate queued tools.
+[$status, $built] = get(
+	"$url/wp-json/mcp/spacepress-blog",
+	array( $basic, 'Content-Type: application/json', 'Accept: application/json, text/event-stream', 'MCP-Protocol-Version: 2026-07-28', 'Mcp-Method: server/discover' ),
+	json_encode(
+		array(
+			'jsonrpc' => '2.0',
+			'id'      => 10,
+			'method'  => 'server/discover',
+			'params'  => array(
+				'_meta' => array(
+					'io.modelcontextprotocol/protocolVersion'    => '2026-07-28',
+					'io.modelcontextprotocol/clientCapabilities' => new stdClass(),
+				),
+			),
+		)
+	)
+);
+eq( 'server/discover succeeds without hydrating app tools', array( $status, $built['app tools'] ?? null ), array( 200, 0 ) );
+
 // A direct tools/call hydrates only the single requested tool.
 [$status, $built, , $call_body] = get(
 	"$url/wp-json/mcp/spacepress-blog",

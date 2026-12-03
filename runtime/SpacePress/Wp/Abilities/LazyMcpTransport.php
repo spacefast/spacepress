@@ -44,7 +44,7 @@ final class LazyMcpTransport extends HttpTransport {
 		if ( self::isMcpCliCommand() ) {
 			return false;
 		}
-		if ( method_exists( McpServer::class, 'register_tools' ) ) {
+		if ( self::hasPublicRegisterTools( McpServer::class ) ) {
 			return true;
 		}
 
@@ -115,35 +115,27 @@ final class LazyMcpTransport extends HttpTransport {
 			return;
 		}
 
-		// A JSON-RPC batch (list of requests) or a request without a string method hydrates all tools.
-		$method = is_string( $decoded['method'] ?? null ) ? $decoded['method'] : null;
-		if ( null === $method ) {
-			self::hydrate( $server );
+		// Hydrate only tool methods: `tools/list` hydrates all queued tools and `tools/call`
+		// hydrates selectively. All other methods (`initialize`, `ping`, `server/discover`,
+		// notifications, resources, prompts, unknown/malformed) pass through unhydrated.
+		$messages = array_is_list( $decoded ) ? $decoded : array( $decoded );
+		foreach ( $messages as $message ) {
+			if ( ! is_array( $message ) ) {
+				continue;
+			}
+			$method = is_string( $message['method'] ?? null ) ? $message['method'] : null;
+			if ( 'tools/list' === $method ) {
+				self::hydrate( $server );
 
-			return;
+				return;
+			}
+			if ( 'tools/call' === $method ) {
+				$called = is_array( $message['params'] ?? null ) && is_string( $message['params']['name'] ?? null )
+					? $message['params']['name']
+					: null;
+				self::hydrate( $server, $called );
+			}
 		}
-
-		// Handshake, health checks, notifications, resources, and prompts need no tool projections.
-		if (
-			'initialize' === $method
-			|| 'ping' === $method
-			|| str_starts_with( $method, 'notifications/' )
-			|| str_starts_with( $method, 'resources/' )
-			|| str_starts_with( $method, 'prompts/' )
-		) {
-			return;
-		}
-
-		if ( 'tools/call' === $method ) {
-			$called = is_array( $decoded['params'] ?? null ) && is_string( $decoded['params']['name'] ?? null )
-				? $decoded['params']['name']
-				: null;
-			self::hydrate( $server, $called );
-
-			return;
-		}
-
-		self::hydrate( $server );
 	}
 
 	/**
@@ -186,7 +178,7 @@ final class LazyMcpTransport extends HttpTransport {
 			unset( self::$pending[ $server_id ] );
 		}
 
-		if ( method_exists( $server, 'register_tools' ) ) {
+		if ( self::hasPublicRegisterTools( $server ) ) {
 			$server->register_tools( $to_register );
 
 			return;
@@ -198,8 +190,24 @@ final class LazyMcpTransport extends HttpTransport {
 		}
 
 		$registry = $property->getValue( $server );
-		if ( is_object( $registry ) && method_exists( $registry, 'register_tools' ) ) {
+		if ( is_object( $registry ) && self::hasPublicRegisterTools( $registry ) ) {
 			$registry->register_tools( $to_register );
+		}
+	}
+
+	/**
+	 * Whether a class or object exposes a public `register_tools()` method.
+	 *
+	 * @param object|string $target Class name or object instance.
+	 */
+	private static function hasPublicRegisterTools( object|string $target ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches SpacePress PHP runtime camelCase convention.
+		if ( ! method_exists( $target, 'register_tools' ) ) {
+			return false;
+		}
+		try {
+			return ( new \ReflectionMethod( $target, 'register_tools' ) )->isPublic();
+		} catch ( \ReflectionException ) {
+			return false;
 		}
 	}
 
@@ -235,7 +243,7 @@ final class LazyMcpTransport extends HttpTransport {
 			$type     = $property->getType();
 			if ( $type instanceof \ReflectionNamedType && ! $type->isBuiltin() ) {
 				$registry_class = $type->getName();
-				if ( ! class_exists( $registry_class ) || ! method_exists( $registry_class, 'register_tools' ) ) {
+				if ( ! class_exists( $registry_class ) || ! self::hasPublicRegisterTools( $registry_class ) ) {
 					return null;
 				}
 			}

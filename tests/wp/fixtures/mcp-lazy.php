@@ -48,6 +48,31 @@ $check( $server->count_tools() === 0, 'initialize does not eagerly project tools
 $session = $init->get_headers()['Mcp-Session-Id'] ?? null;
 $check( is_string( $session ) && '' !== $session, 'initialize issues a session' );
 
+// server/discover (2026-07-28) must not hydrate queued tools.
+$discover_req = new WP_REST_Request( 'POST', '/mcp/spacepress-blog' );
+$discover_req->set_header( 'Content-Type', 'application/json' );
+$discover_req->set_header( 'Accept', 'application/json, text/event-stream' );
+$discover_req->set_header( 'MCP-Protocol-Version', '2026-07-28' );
+$discover_req->set_header( 'Mcp-Method', 'server/discover' );
+$discover_req->set_body(
+	json_encode(
+		array(
+			'jsonrpc' => '2.0',
+			'id'      => 10,
+			'method'  => 'server/discover',
+			'params'  => array(
+				'_meta' => array(
+					'io.modelcontextprotocol/protocolVersion'    => '2026-07-28',
+					'io.modelcontextprotocol/clientCapabilities' => new stdClass(),
+				),
+			),
+		)
+	)
+);
+$discover = rest_do_request( $discover_req );
+$check( $discover->get_status() === 200, 'server/discover succeeds' );
+$check( $server->count_tools() === 0, 'server/discover does not eagerly project tools' );
+
 // A direct tools/call hydrates only the requested tool, leaving all other app tools unprojected.
 $call = $mcp(
 	array(

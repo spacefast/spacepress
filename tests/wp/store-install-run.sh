@@ -104,7 +104,7 @@ initialized=$(site)
 # Initialize ran from WP-CLI and no web request has reached the build yet: the first request to
 # SpacePress Admin's mount and to a kind URL already answer through WordPress rewrite rules without
 # mutating .htaccess.
-wp option get rewrite_rules --format=json | grep -q "wp-admin/new" || fail "initialize stored SpacePress Admin's rewrite rule"
+wp option get rewrite_rules --format=json | python3 -c 'import json,sys; rules=json.load(sys.stdin); assert isinstance(rules, dict) and rules.get("^wp-admin/new(?:/(.*))?$") == "index.php?sp_admin_route=$matches[1]", list(rules.items())[:10] if isinstance(rules, dict) else rules' || fail "initialize stored SpacePress Admin's rewrite rule"
 "$here/harness.sh" compose exec -T wordpress sh -c '! grep -q "wp-admin/new" /var/www/html/.htaccess' || fail "initialize did not mutate .htaccess for SpacePress Admin"
 note=$(wp --exec="define('SP_TEST_BUILD', '$build');" spacepress insert notes '{"title":"Hello"}')
 id=$(python3 -c 'import json,sys; d=json.load(sys.stdin)["data"]; print((d[0] if isinstance(d,list) else d)["id"])' <<< "$note")

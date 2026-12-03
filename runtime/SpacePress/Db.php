@@ -2594,11 +2594,12 @@ final class Db {
 	 * leaves part of the row at a later state. The answer is masked like every read.
 	 */
 	public function restoreRevision( string $collection, int|string $pk, int $revisionId, ?Viewer $viewer = null, bool $byVersion = false ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
-		return $this->current(
+		return $this->transaction(
 			function () use ( $collection, $pk, $revisionId, $viewer, $byVersion ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				$spec = $this->schema->collection( $collection );
 				$this->require_revisable( $collection, $pk, $viewer );
 				$row     = $this->revisionRow( $collection, $pk, $revisionId, $byVersion ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+				Media\Files::restore_references( $spec['columns'], $row, $viewer );
 				$opts    = array( 'where' => array( $spec['primaryKey'] => $pk ) );
 				$current = $this->select_decoded( $collection, $opts, '', null )[0] ?? throw HttpError::notFound( "No $collection row $pk" );
 				$patch   = $hidden = array(); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.

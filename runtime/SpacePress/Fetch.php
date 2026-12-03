@@ -598,7 +598,7 @@ final class Fetch {
 			$signal->addEventListener( 'abort', $listener );
 		}
 
-		self::$multi                     ??= curl_multi_init();
+		self::$multi                    ??= curl_multi_init();
 		self::$transfers[ $transfer->id ] = $transfer;
 		curl_multi_add_handle( self::$multi, $curl );
 

@@ -202,10 +202,16 @@ seen=$(contract)
 [[ $(json sp_runtime_loaded <<< "$seen") == true ]] || fail "sp_runtime_loaded fired: $seen"
 [[ $(json sp_realtime_changes <<< "$seen") == '["notes"]' ]] || fail "sp_realtime_changes carried the write: $seen"
 [[ $(json 'SpacePress\Realtime\Publisher' <<< "$seen") == 1 ]] || fail "the host's Publisher got the notice: $seen"
-tick=$(host "$first" "WP_CLI::runcommand('spacepress jobs tick --limit=10');")
-[[ $(json data.processed <<< "$tick") -ge 1 && $(json data.failures <<< "$tick") == 0 && $(json data.remaining <<< "$tick") == false ]] || fail "a tick runs the queued job: $tick"
+# Other jobs may be queued ahead of this one (a fresh site's own work), so bounded ticks run
+# until the queue is empty: every tick fails nothing, and the job's mail is sent by the end.
+for (( ticks = 1; ; ticks++ )); do
+  tick=$(host "$first" "WP_CLI::runcommand('spacepress jobs tick --limit=10');")
+  [[ $(json data.failures <<< "$tick") == 0 ]] || fail "a tick fails nothing: $tick"
+  [[ $(json data.remaining <<< "$tick") == true ]] || break
+  (( ticks < 20 )) || fail "20 ticks leave jobs queued: $tick"
+done
 [[ $(json sp_mail_transport <<< "$(contract)") == 'Added Contract' ]] || fail "the job's mail went through sp_mail_transport: $(contract)"
-ok "the runtime calls the host's hooks, its Publisher, and one jobs tick runs the queue"
+ok "the runtime calls the host's hooks, its Publisher, and jobs ticks run the queue"
 
 # Keep the app and seed fixed while mounting two additional runtime fixtures.
 read -r changed_runtime legacy_runtime < <(python3 - "$store" "$first" <<'PY'

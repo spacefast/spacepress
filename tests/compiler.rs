@@ -685,7 +685,7 @@ fn rejects_jsx_outside_the_subset_with_a_location_and_fix() {
     // The fix a `<script>` gets is the one that loads a script, not the one for a title.
     rejects(
         "reject-jsx-script-case",
-        "load a script module with `scripts` in `export const metadata`",
+        "load a script with `scripts` in `export const metadata`",
         "sp/components/Search.tsx:2:15",
     );
     rejects(
@@ -4132,24 +4132,23 @@ export default defineConfig({ name: "kindurls", publicAuthors: true });
 "#,
     );
     assert_eq!(built["publicAuthors"], true);
-    // `xmlrpc` and `pings` are WordPress's own unless the config turns them off (spec.md §6): schema.php
-    // carries them only as `false`.
+    // `xmlrpc` is off by default (schema.php carries it only as `true`); `pings` is WordPress's own
+    // unless the config turns it off (schema.php carries it only as `false`).
     assert!(built.get("xmlrpc").is_none() && built.get("pings").is_none(), "{built}");
     let built = schema(
         r#"import { defineConfig } from "spacepress";
 export default defineConfig({ name: "kindurls", xmlrpc: true, pings: true });
 "#,
     );
-    assert!(built.get("xmlrpc").is_none() && built.get("pings").is_none(), "{built}");
+    assert_eq!(built["xmlrpc"], true);
+    assert!(built.get("pings").is_none(), "{built}");
     let built = schema(
         r#"import { defineConfig } from "spacepress";
 export default defineConfig({ name: "kindurls", xmlrpc: false, pings: false });
 "#,
     );
-    assert_eq!(
-        (&built["xmlrpc"], &built["pings"]),
-        (&serde_json::json!(false), &serde_json::json!(false))
-    );
+    assert!(built.get("xmlrpc").is_none(), "{built}");
+    assert_eq!(built["pings"], false);
     let refused = tmp.path().join("app-public-authors");
     std::fs::create_dir_all(&refused).unwrap();
     std::fs::write(

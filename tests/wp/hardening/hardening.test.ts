@@ -127,11 +127,11 @@ test("pings: pingbacks and trackbacks are closed, and none go out", () => {
   assert.deepEqual(evalJson(`echo wp_json_encode([pings_open(${id}), get_option('default_ping_status'), get_option('default_pingback_flag'), get_default_comment_status('post', 'pingback'), has_action('do_pings', 'do_all_pings')]);`), [false, "closed", "0", "closed", false]);
 });
 
-/** This app's schema.php without `xmlrpc: false` and `pings: false`, as a config that leaves them out builds it; restored after. */
+/** This app's schema.php with `xmlrpc: true` and `pings` omitted (default true); restored after. */
 async function withWordPressDefaults(run: () => Promise<void>) {
   const schema = wp("eval", "echo SpacePress\\Wp\\Runtime::plugin()->dir . '/sp/app/schema.php';");
   const original = wp("eval", `echo base64_encode(file_get_contents('${schema}'));`);
-  wp("eval", `$s = file_get_contents('${schema}'); $d = str_replace(["    'xmlrpc' => false,\\n", "    'pings' => false,\\n"], '', $s); if (substr_count($s, '=> false,') - substr_count($d, '=> false,') !== 2) { exit(1); } file_put_contents('${schema}', $d);`);
+  wp("eval", `$s = file_get_contents('${schema}'); $d = str_replace("    'pings' => false,\\n", "    'xmlrpc' => true,\\n", $s); if ($s === $d) { exit(1); } file_put_contents('${schema}', $d);`);
   try {
     await run();
   } finally {
@@ -139,7 +139,7 @@ async function withWordPressDefaults(run: () => Promise<void>) {
   }
 }
 
-test("xmlrpc and pings left out of the config: WordPress's own, the site's Discussion settings included", async () => {
+test("xmlrpc explicitly enabled and pings left out of the config: WordPress's own, the site's Discussion settings included", async () => {
   await withWordPressDefaults(async () => {
     const listing = (await (await fetch(`${site}/wp-json/spacepress/v1`, { headers: auth("admin") })).json()).data.runtime.wp.hardening;
     assert.deepEqual(listing, ["emoji", "adminBar", "fileEditors", "pluginAndThemeInstalls", "autoUpdates", "customizer", "comments", "authors", "schemaLock", "loginErrors", "permalinks", "timezone", "blockTheme"]);

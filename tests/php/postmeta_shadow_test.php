@@ -24,6 +24,7 @@ use SpacePress\Viewer;
 use SpacePress\Wp\CompositeStore;
 use SpacePress\Wp\DbError;
 use SpacePress\Wp\DestructiveMigrations;
+use SpacePress\Wp\EditorSave;
 use SpacePress\Wp\Migrator;
 use SpacePress\Wp\Plugin;
 use SpacePress\Wp\PostMetaShadow;
@@ -1160,7 +1161,158 @@ $rt_schema = new \SpacePress\Schema(
 eq( 'collection without metaTable returns null from meta_table()', $rt_schema->meta_table( 'notes' ), null );
 eq( 'collection without metaTable returns empty shadow_columns()', \SpacePress\Schema::shadow_columns( $rt_schema->collection( 'notes' ) ), array() );
 
-// 6j. DestructiveMigrations::dropTable() protects active shadow tables and allows retired shadow tables.
+// 6j. EditorSave + PostMetaShadow rollback-only interaction (nested save_post, REST swallowed conflict, restore conflict).
+$wp->actAs( 'editor' );
+$die_catcher = static function ( callable $fn ): ?array {
+	$caught  = null;
+	$handler = static function () use ( &$caught ) {
+		return static function ( mixed $message, mixed $title = '', mixed $args = array() ) use ( &$caught ): never {
+			$caught = array(
+				'message' => (string) $message,
+				'status'  => is_array( $args ) ? (int) ( $args['response'] ?? 500 ) : 500,
+				'code'    => is_array( $args ) ? (string) ( $args['code'] ?? '' ) : '',
+			);
+			throw new \RuntimeException( 'wp_die_intercepted' );
+		};
+	};
+	add_filter( 'wp_die_handler', $handler, PHP_INT_MAX );
+	try {
+		$fn();
+	} catch ( \RuntimeException $e ) {
+		if ( 'wp_die_intercepted' !== $e->getMessage() ) {
+			throw $e;
+		}
+	} finally {
+		remove_filter( 'wp_die_handler', $handler, PHP_INT_MAX );
+	}
+
+	return $caught;
+};
+
+// 6j-1. Swallowed shadow UNIQUE violation in a nested save_post marks outer transaction rollback-only and rolls back both saves.
+$wide_count_before   = count( $db->findMany( 'wide_items', array(), $editor ) );
+$shadow_count_before = (int) $conn->run( 'SELECT COUNT(*) AS n FROM `' . $wpdb->prefix . 'sp__meta_wide_items`' )[0]['n'];
+$nested_swallowed    = null;
+$nested_dup_hook     = static function ( int $post_id, \WP_Post $post ) use ( &$nested_dup_hook, &$nested_swallowed ): void {
+	if ( 'sp_wide_items' !== $post->post_type || 'Outer Nested Shadow Rollback' !== $post->post_title ) {
+		return;
+	}
+	remove_action( 'save_post', $nested_dup_hook, 10 );
+	try {
+		wp_insert_post(
+			array(
+				'post_type'   => 'sp_wide_items',
+				'post_title'  => 'Inner Shadow Duplicate',
+				'post_status' => 'publish',
+				'meta_input'  => array(
+					'sp_sku' => 'SKU-OVERLAP-1',
+				),
+			),
+			true
+		);
+	} catch ( \Throwable $e ) {
+		$nested_swallowed = $e;
+	}
+};
+add_action( 'save_post', $nested_dup_hook, 10, 2 );
+$nested_die = $die_catcher(
+	static function (): void {
+		wp_insert_post(
+			array(
+				'post_type'   => 'sp_wide_items',
+				'post_title'  => 'Outer Nested Shadow Rollback',
+				'post_status' => 'publish',
+				'meta_input'  => array(
+					'sp_sku' => 'SKU-OUTER-ROLLBACK',
+				),
+			),
+			true
+		);
+	}
+);
+remove_action( 'save_post', $nested_dup_hook, 10 );
+check(
+	'nested save_post shadow UNIQUE failure was caught by enclosing hook',
+	$nested_swallowed instanceof \SpacePress\HttpError && 409 === $nested_swallowed->status && 'unique_violation' === $nested_swallowed->errorCode
+);
+eq( 'outer wp_insert_post refuses with 409 after swallowed nested shadow UNIQUE conflict', $nested_die['status'] ?? null, 409 );
+eq( 'connection closed cleanly after nested shadow rollback', $conn->inTransaction(), false );
+eq( 'EditorSave::is_open() is false after nested shadow rollback', EditorSave::is_open(), false );
+eq( 'neither outer nor inner post persisted after nested shadow rollback', count( $db->findMany( 'wide_items', array(), $editor ) ), $wide_count_before );
+eq(
+	'shadow table row count unchanged after nested shadow rollback',
+	(int) $conn->run( 'SELECT COUNT(*) AS n FROM `' . $wpdb->prefix . 'sp__meta_wide_items`' )[0]['n'],
+	$shadow_count_before
+);
+
+// 6j-2. Swallowed shadow UNIQUE violation inside outer EditorSave::rest() still marks rollback-only and returns 409.
+$rest_swallowed = null;
+$rest_dup_hook  = static function ( int $post_id, \WP_Post $post ) use ( &$rest_dup_hook, &$rest_swallowed ): void {
+	if ( 'sp_wide_items' !== $post->post_type || 'REST Swallowed Shadow Conflict' !== $post->post_title ) {
+		return;
+	}
+	remove_action( 'wp_after_insert_post', $rest_dup_hook, 6 );
+	try {
+		update_post_meta( $post_id, 'sp_sku', 'SKU-OVERLAP-1' );
+	} catch ( \Throwable $e ) {
+		$rest_swallowed = $e;
+	}
+};
+add_action( 'wp_after_insert_post', $rest_dup_hook, 6, 2 );
+$rest_swallow_req = new \WP_REST_Request( 'POST', '/wp/v2/sp_wide_items' );
+$rest_swallow_req->set_header( 'Content-Type', 'application/json' );
+$rest_swallow_req->set_body(
+	wp_json_encode(
+		array(
+			'title'  => 'REST Swallowed Shadow Conflict',
+			'status' => 'publish',
+			'meta'   => array( 'sku' => 'SKU-REST-SWALLOW' ),
+		)
+	)
+);
+$rest_swallow_res = rest_do_request( $rest_swallow_req );
+remove_action( 'wp_after_insert_post', $rest_dup_hook, 6 );
+check(
+	'REST hook caught shadow UNIQUE violation',
+	$rest_swallowed instanceof \SpacePress\HttpError && 409 === $rest_swallowed->status && 'unique_violation' === $rest_swallowed->errorCode
+);
+eq( 'EditorSave::rest() refuses with 409 even when hook swallowed shadow UNIQUE violation', $rest_swallow_res->get_status(), 409 );
+eq( 'connection closed cleanly after REST shadow rollback', $conn->inTransaction(), false );
+eq( 'EditorSave::is_open() is false after REST shadow rollback', EditorSave::is_open(), false );
+eq(
+	'REST post did not persist in shadow table after swallowed shadow UNIQUE violation',
+	$conn->run( 'SELECT 1 FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `sku` = ?', array( 'SKU-REST-SWALLOW' ) ),
+	array()
+);
+
+// 6j-3. EditorSave::endRestore() syncs shadow table and rolls back on shadow UNIQUE violation.
+$restore_rev_id = wp_insert_post(
+	array(
+		'post_type'   => 'revision',
+		'post_parent' => $direct_id,
+		'post_status' => 'inherit',
+		'post_title'  => 'Direct Meta Rollback Rev',
+		'post_name'   => $direct_id . '-revision-v1',
+	),
+	true
+);
+check( 'created synthetic revision for endRestore shadow conflict test', is_int( $restore_rev_id ) && $restore_rev_id > 0 );
+EditorSave::beginRestore( 'restore-post_' . $restore_rev_id, true );
+eq( 'EditorSave::is_open() is true while restore scope is active', EditorSave::is_open(), true );
+// Simulate revision meta copy writing a conflicting SKU into wp_postmeta while busy (as revision restore does).
+$conn->core( static fn () => update_post_meta( $direct_id, 'sp_sku', 'SKU-OVERLAP-1' ) );
+$restore_die = $die_catcher( static fn () => EditorSave::endRestore( $direct_id ) );
+eq( 'EditorSave::endRestore() refuses with 409 on shadow UNIQUE conflict', $restore_die['status'] ?? null, 409 );
+eq( 'connection closed cleanly after failed restore rollback', $conn->inTransaction(), false );
+eq( 'EditorSave::is_open() is false after failed restore rollback', EditorSave::is_open(), false );
+eq( 'failed restore rolled back wp_postmeta to original SKU', get_post_meta( $direct_id, 'sp_sku', true ), 'SKU-DIRECT-ORIG' );
+eq(
+	'failed restore left shadow table with original SKU',
+	$conn->run( 'SELECT `sku` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?', array( $direct_id ) )[0]['sku'],
+	'SKU-DIRECT-ORIG'
+);
+
+// 6k. DestructiveMigrations::dropTable() protects active shadow tables and allows retired shadow tables.
 $danger_dir = $wp->dir . '/danger-shadow-migrations';
 mkdir( $danger_dir . '/20261203031000_aaaaaa_create_shadow', 0777, true );
 mkdir( $danger_dir . '/20261203032000_bbbbbb_retire_shadow', 0777, true );

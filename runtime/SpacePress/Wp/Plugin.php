@@ -348,7 +348,10 @@ final class Plugin {
 	private function register_editor_save(): void {
 		add_filter( 'pre_wp_unique_post_slug', array( EditorSave::class, 'uniqueSlug' ), PHP_INT_MAX, 5 );
 		add_filter( 'wp_insert_post_data', array( EditorSave::class, 'begin' ), PHP_INT_MAX, 4 );
-		add_action( 'wp_insert_post', array( EditorSave::class, 'inserted' ), 0, 1 );
+		// Learn the newly inserted post ID on transition_post_status (before status/save hooks can run
+		// nested writes) without reacting to unrelated clean_post_cache() events from metadata hooks.
+		add_action( 'transition_post_status', array( EditorSave::class, 'transitioned' ), PHP_INT_MIN, 3 );
+		add_action( 'wp_insert_post', array( EditorSave::class, 'inserted' ), PHP_INT_MIN, 3 );
 		// After fillEditorDefaults (8) and core's revision (9), before SpacePress's after hooks (20).
 		add_action( 'wp_after_insert_post', array( EditorSave::class, 'check' ), 9, 1 );
 		add_action( 'wp_after_insert_post', array( EditorSave::class, 'end' ), PHP_INT_MAX, 1 );
@@ -547,39 +550,58 @@ final class Plugin {
 			)
 		) as $id ) {
 			WpUserStore::fillDefaults( $this->schema, (int) $id );
-			WpUserStore::syncRole( (int) $id );
+			if ( ! WpUserStore::syncRole( (int) $id ) ) {
+				throw new \RuntimeException( 'Failed to synchronize sp_role for user #' . (int) $id );
+			}
 		}
+		WpUserStore::markRolesCurrent();
+	}
+
+	/** One-time `sp_role` recomputation on runtime-only upgrades when `WpAuth::map()` changed. */
+	private function maybe_sync_roles(): void {
+		if ( null !== $this->unavailable || ( $this->schema->auth()['collection'] ?? null ) === null || WpUserStore::rolesCurrent() ) {
+			return;
+		}
+		$this->unavailable = Migrator::upgrade(
+			$this->connection(),
+			WpUserStore::ROLE_VERSION_OPTION,
+			static fn (): bool => WpUserStore::rolesCurrent( true ),
+			static fn () => WpUserStore::syncAllRoles(),
+		);
 	}
 
 	public function maybeMigrate(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		if ( ! Runtime::installs() || $this->current() ) {
+		if ( ! Runtime::installs() ) {
 			return;
 		}
-		// A schema refusal holds until someone confirms or changes something: this build, or the
-		// ledger (`wp spacepress migrate` records progress there). Requests meanwhile skip the lock and the
-		// row counts and report it, rather than recounting large tables on every page load.
-		$refused = get_option( $this->refusal_option() );
-		if ( is_array( $refused ) && ( $refused['state'] ?? null ) === $this->refusal_state() ) {
-			$this->unavailable = (string) $refused['problem'];
-			$this->notice( $this->unavailable );
+		if ( ! $this->current() ) {
+			// A schema refusal holds until someone confirms or changes something: this build, or the
+			// ledger (`wp spacepress migrate` records progress there). Requests meanwhile skip the lock and the
+			// row counts and report it, rather than recounting large tables on every page load.
+			$refused = get_option( $this->refusal_option() );
+			if ( is_array( $refused ) && ( $refused['state'] ?? null ) === $this->refusal_state() ) {
+				$this->unavailable = (string) $refused['problem'];
+				$this->notice( $this->unavailable );
 
-			return;
-		}
-		// Concurrent first requests queue on one lock; whoever gets it after the holder sees the
-		// new hash. A failure or timeout leaves the hash stale, so the next request retries.
-		$this->unavailable = Migrator::upgrade(
-			$this->connection(),
-			$this->schema_option(),
-			fn () => $this->current( true ),
-			function (): void {
-				try {
-					$this->migrate_now();
-				} catch ( SchemaRefused $refused ) {
-					// upgrade() reports it (log and notice) from the message remember() builds.
-					throw new \RuntimeException( $this->remember( $refused ), 0, $refused );
-				}
+				return;
 			}
-		);
+			// Concurrent first requests queue on one lock; whoever gets it after the holder sees the
+			// new hash. A failure or timeout leaves the hash stale, so the next request retries.
+			$this->unavailable = Migrator::upgrade(
+				$this->connection(),
+				$this->schema_option(),
+				fn () => $this->current( true ),
+				function (): void {
+					try {
+						$this->migrate_now();
+					} catch ( SchemaRefused $refused ) {
+						// upgrade() reports it (log and notice) from the message remember() builds.
+						throw new \RuntimeException( $this->remember( $refused ), 0, $refused );
+					}
+				}
+			);
+		}
+		$this->maybe_sync_roles();
 	}
 
 	public function installSeed(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
@@ -1278,10 +1300,10 @@ final class Plugin {
 				$viewer = get_current_user_id() === 0 ? null : ( CoreAccess::viewer() ?? throw new HttpError( 403, 'suspended', 'This account is suspended' ) );
 				$this->db()->requireUniqueVisibility( $collection, $values, $viewer );
 				$this->db()->validateWriteReferences( $collection, $values, $viewer );
-			} catch ( HttpError $e ) {
+				$store->update( $collection, $postId, $values ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			} catch ( HttpError | DbError $e ) {
 				EditorSave::fail( $e );
 			}
-			$store->update( $collection, $postId, $values ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		}
 	}
 

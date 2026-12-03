@@ -514,8 +514,50 @@ pub struct JsonType {
 }
 
 thread_local! {
-    /// The bodies of recursive type aliases by `Ty::Rec` id, with their names, reset for each compilation.
+    /// The bodies of recursive type aliases by `Ty::Rec` id, with their names: one build's, from
+    /// its compile through its generated client ([`RecScope`]).
     pub static REC_TYPES: std::cell::RefCell<Vec<(String, Ty)>> = Default::default();
+}
+
+/// One build's recursive alias table: starts empty, and on drop gives back the table of the build
+/// it interrupted (a build run inside another's callback), so neither sees the other's ids.
+pub struct RecScope(Vec<(String, Ty)>);
+
+impl RecScope {
+    pub fn enter() -> Self {
+        RecScope(REC_TYPES.with(|t| std::mem::take(&mut *t.borrow_mut())))
+    }
+}
+
+impl Drop for RecScope {
+    fn drop(&mut self) {
+        let outer = std::mem::take(&mut self.0);
+        REC_TYPES.with(|t| *t.borrow_mut() = outer);
+    }
+}
+
+/// Whether any part of `t` satisfies `pred`, looking through recursive alias references (each
+/// alias's body is visited once): a check over everything a value of the type can hold.
+pub fn any_part(t: &Ty, pred: &dyn Fn(&Ty) -> bool) -> bool {
+    fn go(t: &Ty, pred: &dyn Fn(&Ty) -> bool, seen: &mut Vec<usize>) -> bool {
+        if pred(t) {
+            return true;
+        }
+        match t {
+            Ty::Rec(id) => {
+                if seen.contains(id) {
+                    return false;
+                }
+                seen.push(*id);
+                go(&t.unfold(), pred, seen)
+            }
+            Ty::Obj(fields) => fields.values().any(|(t, _)| go(t, pred, seen)),
+            Ty::Array(t) | Ty::NonEmptyArray(t) | Ty::Map(t) | Ty::Instance(_, t) => go(t, pred, seen),
+            Ty::Tuple(items) | Ty::ArrayLiteral(items) | Ty::Union(items) => items.iter().any(|t| go(t, pred, seen)),
+            _ => false,
+        }
+    }
+    go(t, pred, &mut Vec::new())
 }
 
 impl Ty {
@@ -1072,6 +1114,8 @@ fn wire_omits(t: &Ty) -> bool {
     match t {
         Ty::Undefined | Ty::Void | Ty::Fn(..) | Ty::Unknown | Ty::Dynamic => true,
         Ty::Union(items) => items.iter().any(wire_omits),
+        // A recursive alias whose members include `undefined` (`type N = undefined | { child: N }`).
+        Ty::Rec(_) => wire_omits(&t.unfold()),
         _ => false,
     }
 }

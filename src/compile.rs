@@ -685,7 +685,6 @@ impl<'a, 'p> Compiler<'a, 'p> {
         for m in &program.modules {
             collect_aliases(&m.body, m.id, &mut type_aliases, &mut duplicate_type_aliases);
         }
-        types::REC_TYPES.with(|t| t.borrow_mut().clear());
         Compiler {
             classes: HashMap::new(),
             class_ids: HashMap::new(),
@@ -2954,8 +2953,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 let tmp = self.tmp_var();
                 let _ = writeln!(out, "{p}{tmp} = {};", d.php);
                 let _ = writeln!(out, "{p}switch (true) {{");
-                // `switch (node.type)` over an object union: each case body sees the members whose
-                // `type` can be one of the literals that reach it, fall-through cases included.
+                // `switch (node.type)` over an object union: a case body sees the members whose
+                // `type` can be one of the literals that reach it. A body reached from `default`,
+                // from a case whose test isn't a string literal, or after the subject may have
+                // changed (a write in an earlier body or test) keeps the declared type.
                 let subject = match &disc.kind {
                     ExprKind::Member {
                         obj,
@@ -2965,36 +2966,32 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     } => self.path_ty(obj).map(|(path, ty)| (path, ty, prop.clone())),
                     _ => None,
                 };
-                let mut reaching: Vec<String> = Vec::new();
+                let stable = subject.as_ref().is_some_and(|(path, _, _)| self.never_written(path));
+                // The literals that can reach the next body, or None once anything else can.
+                let mut reaching: Option<Vec<String>> = Some(Vec::new());
                 for (test, body) in cases {
-                    match test {
-                        Some(Expr {
-                            kind: ExprKind::Str(lit),
-                            ..
-                        }) => reaching.push(lit.clone()),
-                        _ => reaching.clear(),
-                    }
-                    let mut facts = Vec::new();
-                    if let Some((path, ty, prop)) = &subject
-                        && test.is_some()
-                        && !reaching.is_empty()
-                    {
-                        let mut hits = Vec::new();
-                        for lit in &reaching {
-                            match discriminate(ty, prop, lit) {
-                                Some((hit, _)) => hits.push(hit),
-                                None => {
-                                    hits.clear();
-                                    break;
-                                }
-                            }
+                    reaching = match (reaching, test) {
+                        (
+                            Some(mut lits),
+                            Some(Expr {
+                                kind: ExprKind::Str(lit),
+                                ..
+                            }),
+                        ) => {
+                            lits.push(lit.clone());
+                            Some(lits)
                         }
-                        if !hits.is_empty() {
+                        _ => None,
+                    };
+                    let mut facts = Vec::new();
+                    if let (Some((path, ty, prop)), Some(lits), true) = (&subject, &reaching, stable) {
+                        let hits: Option<Vec<Ty>> = lits
+                            .iter()
+                            .map(|lit| discriminate(ty, prop, lit).map(|(hit, _)| hit))
+                            .collect();
+                        if let Some(hits) = hits {
                             facts.push(Refinement::branches(path.clone(), Ty::union(hits), ty.clone(), false));
                         }
-                    }
-                    if ends_with_exit(body) {
-                        reaching.clear();
                     }
                     match test {
                         Some(t) => {
@@ -3019,6 +3016,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     self.fx().conditional_depth -= 1;
                     self.fx().jumps.pop();
                     out.push_str(&inner?);
+                    // A body that can't complete normally doesn't fall into the next one.
+                    let fx = self.fx();
+                    if !block_completions(body, &fx.diverging, &fx.exhaustive_switches).contains(&Completion::Normal) {
+                        reaching = Some(Vec::new());
+                    }
                 }
                 if switch_is_exhaustive(&d.ty, &case_types) {
                     self.fx().exhaustive_switches.insert(*span);
@@ -3797,6 +3799,23 @@ impl<'a, 'p> Compiler<'a, 'p> {
         let t = self.expr(e).ok().map(|o| o.ty);
         self.fx().tmp = saved_tmp;
         Some((path, t?))
+    }
+
+    /// Whether nothing anywhere can write the value at `path` (a local, or a member path below
+    /// one): the binding is never reassigned and no write reaches it or below it, through any
+    /// alias or helper.
+    fn never_written(&self, path: &str) -> bool {
+        let mut parts = path.split('.');
+        let Some(local) = self.scope_local(parts.next().expect("path")) else {
+            return false;
+        };
+        let view: Vec<_> = parts.map(|part| effects::Step::Field(part.to_string())).collect();
+        !self.effects.binding_reassigned(local.binding)
+            && self
+                .effects
+                .writes_below(local.binding)
+                .iter()
+                .all(|written| !effects::overlaps(written, &view))
     }
 
     fn scope_local(&self, name: &str) -> Option<&Local> {
@@ -14083,7 +14102,8 @@ fn followed_by(mut first: HashSet<Completion>, second: HashSet<Completion>) -> H
 /// aside) is a union of objects where at least one member's `prop` is a literal: a plain
 /// `string` field says nothing about which member a value is.
 fn discriminate(t: &Ty, prop: &str, lit: &str) -> Option<(Ty, Ty)> {
-    let Ty::Union(items) = t else { return None };
+    let t = t.unfold();
+    let Ty::Union(items) = &t else { return None };
     let objects: Vec<&Ty> = items
         .iter()
         .filter(|i| !matches!(i, Ty::Null | Ty::Undefined))
@@ -14091,7 +14111,13 @@ fn discriminate(t: &Ty, prop: &str, lit: &str) -> Option<(Ty, Ty)> {
     if objects.len() < 2 || !objects.iter().all(|i| matches!(i, Ty::Obj(_))) {
         return None;
     }
-    let field = |i: &Ty| i.field(prop).filter(|(_, optional)| !optional).map(|(ty, _)| ty);
+    // A recursive alias in the field is read as its members, so `kind: Tag` with `Tag = "a" | ...`
+    // can be "a".
+    let field = |i: &Ty| {
+        i.field(prop)
+            .filter(|(_, optional)| !optional)
+            .map(|(ty, _)| ty.unfold())
+    };
     if !objects
         .iter()
         .any(|i| field(i).is_some_and(|f| f.str_literal().is_some()))
@@ -14102,7 +14128,7 @@ fn discriminate(t: &Ty, prop: &str, lit: &str) -> Option<(Ty, Ty)> {
     for item in objects {
         match field(item) {
             Some(f) => {
-                if f.can_be_str_literal(lit) {
+                if f == Ty::Dynamic || f.can_be_str_literal(lit) {
                     hit.push(item.clone());
                 }
                 if f.without_str(lit) != Ty::Never {

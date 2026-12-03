@@ -508,14 +508,7 @@ pub fn check_date_literal(args: &[crate::ir::ArrEl], span: Span) -> Result<(), D
 }
 
 pub fn contains_typed_date(ty: &crate::types::Ty) -> bool {
-    use crate::types::Ty;
-    match ty {
-        Ty::Date => true,
-        Ty::Obj(fields) => fields.values().any(|(ty, _)| contains_typed_date(ty)),
-        Ty::Array(t) | Ty::NonEmptyArray(t) | Ty::Map(t) | Ty::Instance(_, t) => contains_typed_date(t),
-        Ty::Tuple(items) | Ty::ArrayLiteral(items) | Ty::Union(items) => items.iter().any(contains_typed_date),
-        _ => false,
-    }
+    crate::types::any_part(ty, &|t| *t == crate::types::Ty::Date)
 }
 
 pub fn check_string_coercion_type(ty: &crate::types::Ty, span: Span) -> Result<(), Diag> {
@@ -540,26 +533,15 @@ pub fn check_string_coercion_type(ty: &crate::types::Ty, span: Span) -> Result<(
 }
 
 pub fn check_json_serialization_type(ty: &crate::types::Ty, span: Span) -> Result<(), Diag> {
-    use crate::types::Ty;
-    fn custom(ty: &Ty) -> bool {
-        match ty {
-            Ty::Obj(fields) => fields.iter().any(|(key, (ty, _))| {
-                key == "toJSON" && !ty.all(|t| !matches!(t, Ty::Fn(..) | Ty::Unknown | Ty::Dynamic)) || custom(ty)
-            }),
-            Ty::Array(t) | Ty::NonEmptyArray(t) | Ty::Map(t) | Ty::Instance(_, t) => custom(t),
-            Ty::Tuple(items) | Ty::ArrayLiteral(items) | Ty::Union(items) => items.iter().any(custom),
-            _ => false,
-        }
-    }
-    fn html(ty: &Ty) -> bool {
-        match ty {
-            Ty::Html => true,
-            Ty::Obj(fields) => fields.values().any(|(ty, _)| html(ty)),
-            Ty::Array(t) | Ty::NonEmptyArray(t) | Ty::Map(t) | Ty::Instance(_, t) => html(t),
-            Ty::Tuple(items) | Ty::ArrayLiteral(items) | Ty::Union(items) => items.iter().any(html),
-            _ => false,
-        }
-    }
+    use crate::types::{Ty, any_part};
+    let custom = |ty: &Ty| {
+        any_part(ty, &|t| {
+            matches!(t, Ty::Obj(fields) if fields.iter().any(|(key, (ty, _))| {
+                key == "toJSON" && !ty.all(|t| !matches!(t, Ty::Fn(..) | Ty::Unknown | Ty::Dynamic))
+            }))
+        })
+    };
+    let html = |ty: &Ty| any_part(ty, &|t| *t == Ty::Html);
     if html(ty) {
         return Err(Diag::new(span, "rendered JSX can't be serialized as JSON")
             .help("JSX renders only inside components; return the data, and render it in a component"));

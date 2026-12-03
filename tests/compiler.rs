@@ -1899,6 +1899,51 @@ export const page = query({}, async () => ({ markdown: doc.map(render).join("\n\
     assert!(types.contains("children: Inline_"), "{types}");
     assert!(!types.contains("unknown[]"), "{types}");
 
+    // A braced case body that returns doesn't fall into the next case.
+    let (out, _) = check(
+        r#"type N = { kind: "a"; v: string } | { kind: "b"; v: number };
+function f(n: N): number { switch (n.kind) { case "a": { return 1; } case "b": return n.v; } }
+export const q = query({}, async () => f({ kind: "b", v: 1 }));"#,
+    );
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
+    // The generated types for recursive values the wire carries: an `undefined` member makes the
+    // property optional (JSON omits it), a recursive map is an index signature (`Record<string, N>`
+    // would be a circular alias), and a JSON field's recursive type is declared in db.d.ts too.
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        tmp.path().join("spacepress.config.ts"),
+        r#"import { defineConfig, query, table, f } from "spacepress";
+type U = undefined | { child: U };
+type M = { [key: string]: M | string };
+type T = { child: T[] };
+export const trees = table({ root: f.json<T>() });
+export const u = query({}, async (): Promise<U> => ({ child: undefined }));
+export const m = query({}, async (): Promise<M> => ({ a: { b: "c" } }));
+export default defineConfig({ name: "wire" });
+"#,
+    )
+    .unwrap();
+    let out = first().arg("build").arg(tmp.path()).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let types = std::fs::read_to_string(tmp.path().join("sp/_generated/client/types.ts")).unwrap();
+    let db = std::fs::read_to_string(tmp.path().join("sp/_generated/db.d.ts")).unwrap();
+    assert!(types.contains("export type UOutput = null | { child?: U_"), "{types}");
+    assert!(types.contains("export type MOutput = { [key: string]: M_"), "{types}");
+    assert!(db.contains("export type T_"), "{db}");
+    // TypeScript itself accepts both files.
+    std::fs::write(
+        tmp.path().join("tsconfig.check.json"),
+        r#"{"compilerOptions":{"strict":true,"noEmit":true,"types":[],"lib":["es2022"],"module":"esnext","moduleResolution":"bundler","target":"es2022","paths":{"spacepress":["../types/spacepress/index.d.ts"]}},"files":["sp/_generated/client/types.ts"]}"#,
+    )
+    .unwrap();
+    let tsc = Command::new("tsc")
+        .arg("-p")
+        .arg(tmp.path().join("tsconfig.check.json"))
+        .output()
+        .unwrap();
+    assert!(tsc.status.success(), "{}", String::from_utf8_lossy(&tsc.stdout));
+
     for (source, message) in [
         // The narrowed member has no such field.
         (
@@ -1906,6 +1951,48 @@ export const page = query({}, async () => ({ markdown: doc.map(render).join("\n\
 const f = (n: N): number => (n.type === "a" ? n.count : 0);
 export const q = query({}, async () => f({ type: "b", count: 1 }));"#,
             "has no field `count`",
+        ),
+        // A case reached from `default`, or from a case whose test isn't a literal, sees every member.
+        (
+            r#"type N = { kind: "a"; v: string } | { kind: "b"; v: number };
+function f(n: N): number { switch (n.kind) { default: case "b": return n.v; } }
+export const q = query({}, async () => f({ kind: "a", v: "x" }));"#,
+            "this returns string | number",
+        ),
+        (
+            r#"type N = { kind: "a"; v: string } | { kind: "b"; v: number };
+function f(n: N, tag: string): number { switch (n.kind) { case tag: case "b": return n.v; default: return 1; } }
+export const q = query({}, async () => f({ kind: "a", v: "x" }, "a"));"#,
+            "this returns string | number",
+        ),
+        // A case body or test that replaces the subject undoes the narrowing.
+        (
+            r#"type N = { kind: "a"; v: string } | { kind: "b"; v: number } | { kind: "c"; v: number };
+function f(n: N): number { switch (n.kind) { case "b": n = { kind: "a", v: "x" }; case "c": return n.v; default: return 1; } }
+export const q = query({}, async () => f({ kind: "b", v: 7 }));"#,
+            "this returns string | number",
+        ),
+        (
+            r#"type N = { kind: "a"; v: string } | { kind: "b"; v: number };
+function f(n: N): number { switch (n.kind) { case (n = { kind: "a", v: "x" }).kind: return 0; case "b": return n.v; default: return 1; } }
+export const q = query({}, async () => f({ kind: "b", v: 7 }));"#,
+            "this returns string | number",
+        ),
+        // A discriminant typed by a recursive alias can match through it.
+        (
+            r#"type Tag = "a" | { item: Obj };
+type Obj = { kind: "a"; v: string } | { kind: Tag; v: number };
+function read(o: Obj): string { return o.kind === "a" ? o.v : ""; }
+export const q = query({}, async () => read({ kind: "a", v: 3 }));"#,
+            "but the function is declared to return string",
+        ),
+        // Serialization checks see every level of a recursive result.
+        (
+            r#"class C { value: number = 1; toJSON(): string { return "text"; } }
+type N = { item: C; kids: N[] };
+function kids(n: N) { return n.kids; }
+export const q = query({}, async () => kids({ item: new C(), kids: [] }));"#,
+            "actions can't return class instances with a toJSON method",
         ),
         // Each `case` sees only the members whose literal reaches it.
         (
@@ -1937,6 +2024,54 @@ export const q = query({}, async () => { const r: R<number> | null = null; retur
         assert!(!out.status.success(), "{source}");
         assert!(stderr.contains(message), "{source}\nexpected {message:?} in:\n{stderr}");
     }
+}
+
+/// A build run inside another build's `previous` callback has its own recursive alias table: the
+/// outer build's generated client still names its own types.
+#[test]
+fn a_nested_build_keeps_its_own_recursive_types() {
+    let write = |name: &str, alias: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("spacepress.config.ts"),
+            format!("import {{ defineConfig, query }} from \"spacepress\";\n{alias}\nexport const q = query({{}}, async (): Promise<N> => null);\nexport default defineConfig({{ name: \"{name}\" }});\n"),
+        )
+        .unwrap();
+        dir
+    };
+    let outer = write("outer", "type N = null | { outer: N };");
+    let inner = write("inner", "type N = null | { inner: N };");
+    let build = |dir: &Path, nested: Option<&Path>| {
+        let program = spacepress::loader::load(&dir.join("spacepress.config.ts")).unwrap();
+        let built = spacepress::pipeline::build(
+            dir,
+            &program,
+            || {
+                if let Some(other) = nested {
+                    let program = spacepress::loader::load(&other.join("spacepress.config.ts")).unwrap();
+                    spacepress::pipeline::build(
+                        other,
+                        &program,
+                        || Ok(spacepress::pipeline::Previous::none()),
+                        |_| None,
+                    )
+                    .unwrap();
+                }
+                Ok(spacepress::pipeline::Previous::none())
+            },
+            |_| None,
+        )
+        .unwrap();
+        let (_, types) = built.client_files.iter().find(|(k, _)| k == "types.ts").unwrap();
+        String::from_utf8(types.clone()).unwrap()
+    };
+    let types = build(outer.path(), Some(inner.path()));
+    assert!(types.contains("export type N_0 = null | { outer: N_0 };"), "{types}");
+    assert!(!types.contains("inner"), "{types}");
+    // Built again in the same thread, a project's ids start over: its output doesn't depend on
+    // what the process built before.
+    assert_eq!(build(outer.path(), None), types);
+    assert!(build(inner.path(), None).contains("export type N_0 = null | { inner: N_0 };"));
 }
 
 /// String literal equality (`x === "a"`) and same-path disjunctions (`x === "a" || x === "b"`)

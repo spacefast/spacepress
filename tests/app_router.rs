@@ -5162,20 +5162,19 @@ fn docs_tree_renders_a_fetched_document() {
             assert!(request["peak"].as_u64().unwrap() < 96 * 1024 * 1024, "{request}");
         }
     }
-    // The page and its metadata each fetched the tree; the gzip pages went over the wire compressed.
+    // The page and its metadata each fetched the tree, and the gzip pages went over the wire
+    // compressed: the over-limit gzip body was small, so the decoded size is what was refused.
     let origin = seen["origin"].as_array().unwrap();
-    assert_eq!(
-        origin.iter().filter(|r| r["path"] == "GET /pages/big HTTP").count(),
-        2,
-        "{origin:?}"
-    );
-    assert!(
+    let sent = |path: &str| -> Vec<serde_json::Value> {
         origin
             .iter()
-            .filter(|r| r["path"] == "GET /pages/big-gz HTTP")
-            .all(|r| r["sent"] == sizes["big"]["gzip"]),
-        "{origin:?}"
-    );
+            .filter(|r| r["path"] == format!("GET /pages/{path} HTTP"))
+            .map(|r| r["sent"].clone())
+            .collect()
+    };
+    assert_eq!(sent("big").len(), 2, "{origin:?}");
+    assert_eq!(sent("big-gz"), vec![sizes["big"]["gzip"].clone(); 2], "{origin:?}");
+    assert_eq!(sent("over-gz"), vec![sizes["over"]["gzip"].clone()], "{origin:?}");
 }
 
 /// A hierarchical kind at the site root (`url: "/:path"`), rendered by `sp/app/[...path]` beside the

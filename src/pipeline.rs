@@ -132,6 +132,7 @@ pub fn build(
     previous: impl FnOnce() -> Result<Previous, Diag>,
     runtime: impl Fn(&str) -> Option<&'static [u8]>,
 ) -> Result<Built, Diag> {
+    let _recursive_types = crate::types::RecScope::enter();
     // A checkout from before `sp/_generated/` would have its locks ignored (and replaced) and an old
     // client loaded as app code.
     let root = program.modules[program.entry]

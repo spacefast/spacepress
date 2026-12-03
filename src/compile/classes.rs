@@ -1185,20 +1185,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
 impl Compiler<'_, '_> {
     /// Generated clients describe instances by their own fields; toJSON or getters would change that shape.
     pub(super) fn check_class_wire_type(&self, ty: &Ty, span: Span) -> Result<()> {
-        fn custom(classes: &HashMap<usize, CompiledClass>, ty: &Ty) -> bool {
-            match ty {
-                Ty::Instance(identity, fields) => {
-                    classes[&identity.id].methods.contains_key(&(false, "toJSON".into())) || custom(classes, fields)
-                }
-                Ty::Obj(fields) => fields.values().any(|(t, _)| custom(classes, t)),
-                Ty::Array(t) | Ty::NonEmptyArray(t) | Ty::Map(t) => custom(classes, t),
-                Ty::Tuple(items) | Ty::ArrayLiteral(items) | Ty::Union(items) => {
-                    items.iter().any(|t| custom(classes, t))
-                }
-                _ => false,
-            }
-        }
-        if custom(&self.classes, ty) {
+        let custom = types::any_part(
+            ty,
+            &|t| matches!(t, Ty::Instance(identity, _) if self.classes[&identity.id].methods.contains_key(&(false, "toJSON".into()))),
+        );
+        if custom {
             return err_help(
                 span,
                 "actions can't return class instances with a toJSON method; their JSON differs from their fields",

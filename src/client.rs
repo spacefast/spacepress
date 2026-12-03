@@ -417,6 +417,11 @@ fn ty_ts(t: &Ty, rows: &[(String, Ty)]) -> String {
                 .collect::<Vec<_>>()
                 .join("; ")
         ),
+        // A recursive value takes an index signature: `type N = Record<string, N>` is a circular
+        // alias in TypeScript.
+        Ty::Map(v) if crate::types::any_part(v, &|t| matches!(t, Ty::Rec(_))) => {
+            format!("{{ [key: string]: {} }}", ty_ts(v, rows))
+        }
         Ty::Map(v) => format!("Record<string, {}>", ty_ts(v, rows)),
         Ty::Union(ts) => ts.iter().map(|t| ty_ts(t, rows)).collect::<Vec<_>>().join(" | "),
         Ty::Rec(id) => rec_name(*id),
@@ -433,7 +438,7 @@ fn rec_name(id: usize) -> String {
 }
 
 /// `export type Inline_0 = ...;` for every recursive alias `s` names, and those their bodies name.
-fn rec_types(s: &str, rows: &[(String, Ty)]) -> String {
+pub(crate) fn rec_types(s: &str, rows: &[(String, Ty)]) -> String {
     let count = crate::types::REC_TYPES.with(|t| t.borrow().len());
     let mut wanted: Vec<usize> = (0..count).filter(|id| s.contains(&rec_name(*id))).collect();
     let mut out = String::new();

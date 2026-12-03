@@ -52,6 +52,11 @@ thread_local! {
 
 /// An indexed read can select a named object property as well as an array
 /// element. Keep the remainder so container operations preserve nested values.
+/// Whether a write at `written` can change the value read at `view` (one is a prefix of the other).
+pub fn overlaps(written: &[Step], view: &[Step]) -> bool {
+    projected_suffix(written, view).is_some() || projected_suffix(view, written).is_some()
+}
+
 fn projected_suffix<'a>(path: &'a [Step], prefix: &[Step]) -> Option<&'a [Step]> {
     #[cfg(debug_assertions)]
     PROJECTIONS.with(|count| count.set(count.get() + 1));

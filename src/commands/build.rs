@@ -612,8 +612,9 @@ fn remove_empty_dirs(dir: &Path) -> std::io::Result<bool> {
 }
 
 /// What `spacepress check --json` answers: the `spacepress-diagnostics` envelope, and the build when it has
-/// no diagnostics. Compiles in memory and writes nothing.
-pub(crate) fn check(project: &Path, frozen: bool) -> (serde_json::Value, Option<Built>) {
+/// no diagnostics. Compiles in memory and writes nothing. With `types`, a project that compiles is also
+/// type-checked: its type errors are `typeDiagnostics` and make `ok` false.
+pub(crate) fn check(project: &Path, frozen: bool, types: bool) -> (serde_json::Value, Option<Built>) {
     let built = match load(project) {
         Err(diagnostics) => Err(diagnostics),
         Ok((program, generated)) => build_program(project, &program, &generated, frozen)
@@ -630,6 +631,15 @@ pub(crate) fn check(project: &Path, frozen: bool) -> (serde_json::Value, Option<
         && built.plugin_report.as_array().is_some_and(|p| !p.is_empty())
     {
         envelope["plugins"] = built.plugin_report.clone();
+    }
+    if types && let Ok(built) = &built {
+        let types = crate::typecheck::check(project, built);
+        if !types.diagnostics.is_empty() {
+            envelope["typeDiagnostics"] = serde_json::to_value(&types.diagnostics).expect("type diagnostics serialize");
+        }
+        if types.errors > 0 {
+            envelope["ok"] = false.into();
+        }
     }
     if let Ok(built) = &built
         && !built.lint_warnings.is_empty()
@@ -679,9 +689,9 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
     }
     let frozen = frozen(args.frozen);
     if args.command == "check" && args.json {
-        let (envelope, built) = check(&project, frozen);
+        let (envelope, built) = check(&project, frozen, true);
         println!("{envelope}");
-        return if built.is_some() {
+        return if built.is_some() && envelope["ok"] == true {
             ExitCode::SUCCESS
         } else {
             ExitCode::from(1)
@@ -777,8 +787,8 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
             }
         }
         let types = crate::typecheck::check(&project, &built);
-        for line in &types.lines {
-            eprintln!("{line}");
+        for d in &types.diagnostics {
+            eprintln!("{d}");
         }
         if types.errors > 0 {
             eprintln!(

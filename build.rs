@@ -107,12 +107,22 @@ fn embed_docs(manifest: &Path, out_dir: &Path) {
 /// checker (`spacepress check`, src/typecheck.rs) serves them from memory.
 fn embed_editor_types(manifest: &Path, out_dir: &Path) {
     let mut src = String::from("const EDITOR_TYPES: &[(&str, &str)] = &[\n");
-    for (source, target) in [("types/spacepress", "spacepress"), ("packages/client/src", "client")] {
+    // The Node declarations type the host globals and `node:` modules handlers use (docs/reference/
+    // language-support.md, "Host globals"); `@types/node` reaches `undici-types` as a package.
+    for (source, target, recurse) in [
+        ("types/spacepress", "types/spacepress", false),
+        ("packages/client/src", "types/client", false),
+        ("types/node", "node_modules/@types/node", true),
+        ("types/undici-types", "node_modules/undici-types", true),
+    ] {
         let dir = manifest.join(source);
         println!("cargo:rerun-if-changed={}", dir.display());
         let mut files = Vec::new();
-        docs(&dir, &dir, false, &["ts"], &mut files);
-        for name in files.iter().filter(|name| name.ends_with(".d.ts")) {
+        docs(&dir, &dir, recurse, &["ts", "json"], &mut files);
+        for name in files
+            .iter()
+            .filter(|name| name.ends_with(".d.ts") || (recurse && name.as_str() == "package.json"))
+        {
             let path = dir.join(name);
             let _ = writeln!(src, "    ({:?}, include_str!({:?})),", format!("{target}/{name}"), path);
         }

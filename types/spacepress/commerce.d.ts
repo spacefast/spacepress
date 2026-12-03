@@ -37,7 +37,7 @@ export interface CommerceOptions {
 }
 
 type ProductFieldKind = "text" | "integer" | "number" | "boolean" | "date" | "email" | "url";
-type ProductFields = Record<string, ColumnBuilder<ProductFieldKind, any, false, false, false, false>>;
+type ProductFields = Record<string, ColumnBuilder<ProductFieldKind, any, false, false, false>>;
 
 type WithId<T> = T & { id: ColumnBuilder<"id", number, true, true, false, true> };
 

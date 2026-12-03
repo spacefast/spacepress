@@ -1,12 +1,12 @@
 //! `spacepress check`'s type check: tsrs (a Rust port of TypeScript 7) over the project, with no
 //! tsconfig.json on disk. The compiler supplies everything a tsconfig would:
 //!
-//! - the compiler options ([`config`]), the same JSON `spacepress init` writes to `.sp/tsconfig.json`
-//!   for editors, parsed here from memory;
+//! - the compiler options ([`config`]), parsed from memory as if they were `.sp/tsconfig.json`;
 //! - the root files ([`root_files`]): the config, `*.client.ts`, `emails/` and the app directory,
 //!   without `_generated/client` (reached through imports) or `dist`;
-//! - the public declarations (`types/spacepress`, `packages/client/src`), embedded in the binary and
-//!   served at `.sp/types/` by a file system overlay, and the generated declarations
+//! - the public declarations (`types/spacepress`, `packages/client/src`) and the Node declarations
+//!   (`types/node`, `types/undici-types`), embedded in the binary and served at
+//!   `.sp/types/` and `.sp/node_modules/` by a file system overlay, and the generated declarations
 //!   (`<dir>/_generated/`) from the build that just ran, so a stale or missing `_generated/` on disk
 //!   does not change the result.
 //!
@@ -18,9 +18,10 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use serde_json::json;
-use tsrs_compiler::diagnosticwriter::{FormattingOptions, write_format_diagnostic};
+use tsrs_compiler::diagnosticwriter::{diagnostic_file, diagnostic_loc, write_flattened_diagnostic_message};
 use tsrs_core::P;
-use tsrs_core::tspath::{self, ComparePathsOptions};
+use tsrs_core::tspath;
+use tsrs_scanner::get_ecma_line_and_utf16_character_of_position;
 use tsrs_tsoptions::ParseConfigHost;
 use tsrs_vfs::{Entries, FS, FileInfo, FileMode};
 
@@ -28,11 +29,35 @@ use crate::pipeline::Built;
 
 include!(concat!(env!("OUT_DIR"), "/editor_types.rs"));
 
-/// The located diagnostics, one `file(line,col): error TSxxxx: message` line each (paths relative to
-/// the project), and how many are errors.
+/// The checker's diagnostics, sorted, and how many are errors.
 pub struct Report {
-    pub lines: Vec<String>,
+    pub diagnostics: Vec<TypeDiagnostic>,
     pub errors: usize,
+}
+
+/// One diagnostic: where (a path relative to the project, one-based line and UTF-16 column), its
+/// `TSxxxx` code, `error` or `warning`, and the message with its elaboration lines.
+#[derive(serde::Serialize)]
+pub struct TypeDiagnostic {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub column: Option<usize>,
+    pub code: String,
+    pub severity: &'static str,
+    pub message: String,
+}
+
+impl std::fmt::Display for TypeDiagnostic {
+    /// `file(line,col): error TSxxxx: message`, as `tsc` prints it.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let (Some(file), Some(line), Some(column)) = (&self.file, self.line, self.column) {
+            write!(f, "{file}({line},{column}): ")?;
+        }
+        write!(f, "{} {}: {}", self.severity, self.code, self.message)
+    }
 }
 
 /// Type-checks `project` as `built` compiled it.
@@ -51,10 +76,12 @@ pub fn check(project: &Path, built: &Built) -> Report {
         .expect("the type checker panicked")
 }
 
-/// The compiler options, relative to `.sp/` (where `spacepress init` writes them for editors):
-/// strict ES2022 modules, bundler resolution, SpacePress JSX, the public modules mapped to the
-/// declarations under `.sp/types/`, and `./$types` beside each route through `rootDirs`.
-pub fn config(dir: &str, files: &[String]) -> serde_json::Value {
+/// The compiler options, with paths relative to `.sp/`:
+/// strict ES2022 modules, bundler resolution, Node's host globals and `node:` modules, SpacePress JSX,
+/// the public modules (and `react-email`
+/// for `emails/`) mapped to the declarations under `.sp/types/`, local JavaScript modules resolved
+/// but not checked, and `./$types` beside each route through `rootDirs`.
+fn config(dir: &str, files: &[String]) -> serde_json::Value {
     let mut paths = serde_json::Map::new();
     for brand in ["spacepress", "spacefast"] {
         for (subpath, target) in [
@@ -68,6 +95,7 @@ pub fn config(dir: &str, files: &[String]) -> serde_json::Value {
         }
     }
     paths.insert("react".into(), json!(["./types/spacepress/react-shim.d.ts"]));
+    paths.insert("react-email".into(), json!(["./types/spacepress/react-email.d.ts"]));
     for prefix in ["#sp", "#spacefast"] {
         paths.insert(
             format!("{prefix}/api"),
@@ -81,7 +109,7 @@ pub fn config(dir: &str, files: &[String]) -> serde_json::Value {
     json!({
         "compilerOptions": {
             "target": "ES2022", "module": "ESNext", "moduleResolution": "bundler",
-            "strict": true, "noEmit": true, "allowImportingTsExtensions": true, "types": [],
+            "strict": true, "noEmit": true, "allowJs": true, "allowImportingTsExtensions": true, "types": ["node"],
             "jsx": "react-jsx", "jsxImportSource": "spacepress",
             "rootDirs": ["..", format!("../{dir}/_generated/types")], "paths": paths
         },
@@ -177,24 +205,44 @@ fn run(project: String, overlay: Overlay, config: &serde_json::Value) -> Report 
         &mut |ctx, file| program.get_semantic_diagnostics(ctx, file),
     ));
     let diagnostics = tsrs_compiler::sort_and_deduplicate_diagnostics(&errors);
-    let options = FormattingOptions {
-        compare_paths_options: ComparePathsOptions {
-            use_case_sensitive_file_names: fs.use_case_sensitive_file_names(),
-            current_directory: project,
-        },
-        new_line: "\n".into(),
-    };
+    let case_sensitive = fs.use_case_sensitive_file_names();
     let mut report = Report {
-        lines: Vec::new(),
+        diagnostics: Vec::new(),
         errors: 0,
     };
     for d in diagnostics {
-        let mut out = Vec::new();
-        write_format_diagnostic(&mut out, d, &options);
-        report.lines.push(String::from_utf8_lossy(&out).trim_end().to_string());
-        if d.category().name() == "error" {
+        let (mut file, mut line, mut column) = (None, None, None);
+        if let Some(source) = diagnostic_file(d) {
+            let (l, c) = get_ecma_line_and_utf16_character_of_position(
+                &source,
+                diagnostic_loc(d)
+                    .pos()
+                    .expect_source("located diagnostics have source positions"),
+            );
+            let name = source.file_name();
+            file = Some(
+                tspath::relative_path_from_path(&project, name, case_sensitive).unwrap_or_else(|| name.to_string()),
+            );
+            (line, column) = (Some(l + 1), Some(c as usize + 1));
+        }
+        let mut message = Vec::new();
+        write_flattened_diagnostic_message(&mut message, d, "\n");
+        let severity = if d.category().name() == "error" {
+            "error"
+        } else {
+            "warning"
+        };
+        if severity == "error" {
             report.errors += 1;
         }
+        report.diagnostics.push(TypeDiagnostic {
+            file,
+            line,
+            column,
+            code: format!("{}{}", if d.source().is_empty() { "TS" } else { d.source() }, d.code()),
+            severity,
+            message: String::from_utf8_lossy(&message).trim_end().to_string(),
+        });
     }
     report
 }
@@ -214,8 +262,8 @@ impl ParseConfigHost for Host {
     }
 }
 
-/// The OS file system with files laid over it from memory: the embedded declarations at
-/// `<project>/.sp/types/` and the build's generated declarations under `<dir>/_generated/`. An
+/// The OS file system with files laid over it from memory: the embedded declarations under
+/// `<project>/.sp/` and the build's generated declarations under `<dir>/_generated/`. An
 /// overlaid file wins over one on disk at the same path. Writes are refused: the check emits nothing.
 struct Overlay {
     os: &'static dyn FS,
@@ -228,7 +276,7 @@ impl Overlay {
     fn new(project: &str, built: &Built) -> Self {
         let mut files = BTreeMap::new();
         for (name, text) in EDITOR_TYPES {
-            files.insert(format!("{project}/.sp/types/{name}"), (*text).to_string());
+            files.insert(format!("{project}/.sp/{name}"), (*text).to_string());
         }
         let layout = &built.layout;
         let mut generated = vec![

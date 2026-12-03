@@ -38,6 +38,10 @@ editor can still be refused. The diagnostic says what was refused and usually ho
    - `location`: `file`, `line` and `column` (both one-based), relative to the project.
    - `groups` collects the same message at several locations: fix every site of a group the same way.
 
+   Once the project compiles, `spacepress check` also type-checks it, with no `tsconfig.json`
+   needed. Those errors are in `typeDiagnostics`: `file`, `line`, `column`, a TypeScript `code`
+   (`TS2322`, …), `severity` and `message`. Any type error makes `ok` false.
+
 3. Open the file at the location and fix the cause, not the symptom:
    - A refused construct (`F1002`, or a more specific code): rewrite it in the supported subset. Look
      the code or the construct up with `docs_search`, or read [Tested Compiler Compatibility](https://spacepress.dev/md/docs/reference/language-support.md).
@@ -49,7 +53,7 @@ editor can still be refused. The diagnostic says what was refused and usually ho
 
 4. Check again. Lowering reports every independent failure at once, but evaluation, schema
    extraction and type checking stop at their first error, so a fix can reveal the next diagnostic.
-   Repeat until `ok` is `true`.
+   Repeat until `ok` is `true` and `typeDiagnostics` is absent.
 
 ## Verification
 

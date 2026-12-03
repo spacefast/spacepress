@@ -1353,11 +1353,11 @@ Evidence: `tests/app_router.rs` (`forms_work_without_javascript`)
 
 ## jsx-use-client-npm
 
-Status: **refused**. Diagnostic: `F1003`.
+Status: **supported**.
 
-Client components run in the browser without a bundler: import "react", "spacepress/react", "#sp/api" (or "../_generated/api"), and relative modules only.
+"use client" components that import third-party npm packages (such as Radix, shadcn, Motion, TanStack or dayjs), full React 19 hooks or `react-dom`, `spacepress/ui`, or class components compile as Tier 3 React 19 islands bundled by `@spacepress/frontend` (Rolldown) with statically checked JSON-serializable props; server-only imports (`spacepress/server/*`) remain refused. Use "use interactive" to require zero-React WordPress Interactivity API compilation (which refuses `react` and third-party npm imports).
 
-Evidence: `tests/fixtures/reject-client-npm`
+Evidence: `tests/three_tier_frontend.rs` (`tier3_react_island_routes_hooks_npm_children_slots_and_gutenberg_blocks`)
 
 ## jsx-use-client-root
 

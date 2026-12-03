@@ -33,8 +33,20 @@ export const metadata = {
   title: { default: "Field Notes", template: "%s · Field Notes" },
   description: "Notes.",
   canonical: "/",
-  openGraph: { type: "website", image: "/og.png" },
-  twitter: { card: "summary_large_image" },
+  viewport: "width=device-width, initial-scale=1, viewport-fit=cover",
+  themeColor: "#030303",
+  robots: { index: true, follow: true, maxImagePreview: "large" },
+  openGraph: {
+    type: "website",
+    siteName: "Field Notes",
+    locale: "en_US",
+    image: "/og.png",
+    imageWidth: 1200,
+    imageHeight: 630,
+    imageAlt: "A notebook",
+    imageType: "image/png",
+  },
+  twitter: { card: "summary_large_image", site: "@fieldnotes", imageAlt: "A notebook" },
   links: [
     { rel: "alternate", href: "/es/", hreflang: "es-ES" },
     { rel: "preload", href: "/fonts/brand.woff2", as: "font", type: "font/woff2", crossorigin: "" },
@@ -49,6 +61,17 @@ export const metadata = {
 };
 ```
 
+- `viewport` replaces the default `width=device-width, initial-scale=1`, and
+  `themeColor` prints `<meta name="theme-color">`.
+- `robots` sets the robots meta tag: `index` and `follow` (false adds
+  `noindex`/`nofollow`, true writes `index`/`follow` out) and
+  `maxImagePreview` (`"none"`, `"standard"` or `"large"`, WordPress's default
+  on a public site).
+- `openGraph` takes `title`, `description`, `type`, `siteName`, `locale`,
+  `image` with `imageWidth`, `imageHeight`, `imageAlt` and `imageType`, and
+  `video` with `videoType`, `videoWidth` and `videoHeight`. `twitter` takes
+  `card`, `site`, `title`, `description`, `image` and `imageAlt`. An image's
+  details print only with the image.
 - `links` take `rel` and `href`, and optionally `type`, `hreflang`, `title`,
   `sizes`, `as` and `crossorigin` (`""` prints a bare `crossorigin`).
 - `jsonLd` is one JSON-LD document or a list of them. Each prints in its own
@@ -60,10 +83,16 @@ export const metadata = {
   runs at the top of `<head>`, before any stylesheet, so a theme or signed-in
   hint is in place before the page paints. `{ src }` loads a script there the
   same way; add `strategy: "defer"` or `"async"` to load it without blocking.
-  Classic scripts run when the document loads. `<Link>` navigation within one
-  template swaps only the page and keeps the document, so it doesn't run a
-  classic script that only the next page names: put behaviour a page needs
-  after such a navigation in a script module or a `"use client"` component.
+
+`<Link>` navigation within one template swaps only the page and keeps the
+document, head included: the new page's title changes, and its other head tags
+(links, JSON-LD, meta tags) stay as the first page printed them until a full
+load. Crawlers load each page fully, so they always read its own head. A script
+module the next page names loads on that navigation, once per document, as a
+`"use client"` component's code does. A classic script doesn't: it runs when a
+document loads. Put behaviour a page needs after a navigation in a script
+module or a `"use client"` component, and keep classic scripts for what must
+happen before the first paint.
 
 All of them print through WordPress's script and head APIs, so plugins that
 add nonces or manage scripts see them.

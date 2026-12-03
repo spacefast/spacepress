@@ -96,6 +96,8 @@ final class AppRouter {
 	private array $templates = array();
 	/** The wp_head callback that prints the head's description, canonical and social tags in a block template. */
 	private ?\Closure $headTags = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
+	/** The wp_head callback that prints a block template's viewport meta tag ({@see viewport()}). */
+	private ?\Closure $viewportTag = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Matches the headTags property.
 	/** The wp_head callback that prints `metadata.scripts`' blocking classic scripts, when there are any. */
 	private ?\Closure $headScripts = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Matches the headTags property.
 	/** @var list<string> the stylesheets of the route being rendered, linked by document() */
@@ -1417,12 +1419,54 @@ final class AppRouter {
 			}
 			$meta['jsonLd'] = array_map( static fn ( JsObject $document ): string => (string) Js::jsonStringify( $document ), $list );
 		}
+		foreach ( array( 'openGraph', 'twitter', 'robots' ) as $group ) {
+			if ( is_array( $meta[ $group ] ?? null ) ) {
+				$meta[ $group ] = array_filter( $meta[ $group ], static fn ( mixed $field ): bool => JsUndefined::Value !== $field );
+			}
+		}
+		$problem = self::metadata_problem( $meta );
+		if ( null !== $problem ) {
+			throw new \SpacePress\JsError( $problem, 'TypeError' );
+		}
 		foreach ( is_array( $meta['scripts'] ?? null ) ? $meta['scripts'] : array() as $entry ) {
 			if ( is_array( $entry ) && null === self::classic_entry( $entry ) ) {
 				throw new \SpacePress\JsError( '`metadata.scripts` must be a list of script module URLs, or classic scripts: { inline } (no `</script` or `<!--` in it) or { src, strategy?: "blocking" | "defer" | "async" }', 'TypeError' );
 			}
 		}
 		return $meta;
+	}
+
+	/**
+	 * What a computed `metadata` has that a literal one couldn't, as the compiler words it for a
+	 * literal: the head fields' types. Null when they all hold.
+	 *
+	 * @param array<string, mixed> $meta
+	 */
+	private static function metadata_problem( array $meta ): ?string {
+		$strings = static fn ( mixed $group, array $keys, array $numbers = array() ): bool => is_array( $group ) && array() === array_filter(
+			$group,
+			static fn ( mixed $value, mixed $key ): bool => ! ( ( in_array( $key, $keys, true ) && is_string( $value ) )
+				|| ( in_array( $key, $numbers, true ) && is_int( $value ) && $value > 0 ) ),
+			ARRAY_FILTER_USE_BOTH
+		);
+		$checks  = array(
+			'viewport'   => static fn ( mixed $v ): bool => is_string( $v ),
+			'themeColor' => static fn ( mixed $v ): bool => is_string( $v ),
+			'openGraph'  => static fn ( mixed $v ): bool => $strings( $v, array( 'title', 'description', 'image', 'type', 'siteName', 'locale', 'imageAlt', 'imageType', 'video', 'videoType' ), array( 'imageWidth', 'imageHeight', 'videoWidth', 'videoHeight' ) ),
+			'twitter'    => static fn ( mixed $v ): bool => $strings( $v, array( 'card', 'site', 'title', 'description', 'image', 'imageAlt' ) ),
+			'robots'     => static fn ( mixed $v ): bool => is_array( $v ) && array() === array_filter(
+				$v,
+				static fn ( mixed $value, mixed $key ): bool => ! ( ( in_array( $key, array( 'index', 'follow' ), true ) && is_bool( $value ) )
+					|| ( 'maxImagePreview' === $key && in_array( $value, array( 'none', 'standard', 'large' ), true ) ) ),
+				ARRAY_FILTER_USE_BOTH
+			),
+		);
+		foreach ( $checks as $field => $ok ) {
+			if ( array_key_exists( $field, $meta ) && null !== $meta[ $field ] && ! $ok( $meta[ $field ] ) ) {
+				return "`metadata.$field` has a value a literal `metadata` would refuse to build";
+			}
+		}
+		return null;
 	}
 
 	/** Plain JSON data, as the compiler accepts for a literal `jsonLd`: no functions, dates or cycles. */
@@ -1550,9 +1594,9 @@ final class AppRouter {
 					}
 					continue;
 				}
-				if ( ( 'openGraph' === $key || 'twitter' === $key ) && is_array( $value ) ) {
+				if ( ( 'openGraph' === $key || 'twitter' === $key || 'robots' === $key ) && is_array( $value ) ) {
 					// A page sets only what it changes: its image, say, under the layout's type.
-					$out[ $key ] = array_filter( $value, static fn ( $v ) => null !== $v ) + ( $out[ $key ] ?? array() );
+					$out[ $key ] = array_filter( $value, static fn ( $v ) => null !== $v && JsUndefined::Value !== $v ) + ( $out[ $key ] ?? array() );
 					continue;
 				}
 				if ( null !== $value ) {
@@ -1610,9 +1654,11 @@ final class AppRouter {
 	 * @return array<string, mixed>
 	 */
 	private static function resolve_metadata_assets( array $meta ): array {
-		if ( is_array( $meta['openGraph'] ?? null ) && is_array( $meta['openGraph']['image'] ?? null )
-			&& is_string( $meta['openGraph']['image']['$spAsset'] ?? null ) ) {
-			$meta['openGraph']['image'] = \SpacePress\Assets::url( $meta['openGraph']['image']['$spAsset'] );
+		foreach ( array( array( 'openGraph', 'image' ), array( 'openGraph', 'video' ), array( 'twitter', 'image' ) ) as [$group, $field] ) {
+			if ( is_array( $meta[ $group ] ?? null ) && is_array( $meta[ $group ][ $field ] ?? null )
+				&& is_string( $meta[ $group ][ $field ]['$spAsset'] ?? null ) ) {
+				$meta[ $group ][ $field ] = \SpacePress\Assets::url( $meta[ $group ][ $field ]['$spAsset'] );
+			}
 		}
 		if ( is_array( $meta['links'] ?? null ) ) {
 			foreach ( $meta['links'] as $i => $link ) {
@@ -1772,6 +1818,12 @@ final class AppRouter {
 		return ( self::$instance?->canonical( $path ) ?? $path ) . substr( $url, strlen( $path ) );
 	}
 
+	/** `<meta name="viewport">`: the metadata's own, else the responsive default. */
+	private static function viewport( array $head ): void {
+		$viewport = is_string( $head['viewport'] ?? null ) && '' !== $head['viewport'] ? $head['viewport'] : 'width=device-width, initial-scale=1';
+		echo '<meta name="viewport" content="' . esc_attr( $viewport ) . "\">\n";
+	}
+
 	/**
 	 * The head's Open Graph and Twitter card tags and its extra `<link>`s, from `metadata.openGraph`,
 	 * `metadata.twitter` and `metadata.links`. Open Graph's title and description default to the
@@ -1782,25 +1834,54 @@ final class AppRouter {
 	public static function social( array $head ): string {
 		$out   = '';
 		$graph = is_array( $head['openGraph'] ?? null ) ? $head['openGraph'] : null;
+		$meta  = static function ( string $attribute, string $name, mixed $content, bool $url = false ) use ( &$out ): void {
+			if ( is_int( $content ) ) {
+				$content = (string) $content;
+			}
+			if ( is_string( $content ) && '' !== $content ) {
+				$out .= '<meta ' . $attribute . '="' . $name . '" content="' . ( $url ? esc_url( $content ) : esc_attr( $content ) ) . "\">\n";
+			}
+		};
+		$asset = static fn ( mixed $url ): ?string => is_string( $url ) && '' !== $url ? self::public_asset_url( $url ) : null;
 		if ( null !== $graph ) {
-			$tags = array(
-				'og:title'       => $graph['title'] ?? $head['title'] ?? null,
-				'og:description' => $graph['description'] ?? $head['description'] ?? null,
-				'og:type'        => $graph['type'] ?? 'website',
-				'og:url'         => is_string( $head['canonical'] ?? null ) && '' !== $head['canonical'] ? self::absolute( self::href( $head['canonical'] ) ) : null,
-				'og:image'       => is_string( $graph['image'] ?? null ) && '' !== $graph['image'] ? self::public_asset_url( $graph['image'] ) : null,
-			);
-			foreach ( $tags as $property => $content ) {
-				if ( is_string( $content ) && '' !== $content ) {
-					$url  = 'og:url' === $property || 'og:image' === $property;
-					$out .= '<meta property="' . $property . '" content="' . ( $url ? esc_url( $content ) : esc_attr( $content ) ) . "\">\n";
+			$meta( 'property', 'og:type', $graph['type'] ?? 'website' );
+			$meta( 'property', 'og:site_name', $graph['siteName'] ?? null );
+			$meta( 'property', 'og:locale', $graph['locale'] ?? null );
+			$meta( 'property', 'og:title', $graph['title'] ?? $head['title'] ?? null );
+			$meta( 'property', 'og:description', $graph['description'] ?? $head['description'] ?? null );
+			$meta( 'property', 'og:url', is_string( $head['canonical'] ?? null ) && '' !== $head['canonical'] ? self::absolute( self::href( $head['canonical'] ) ) : null, true );
+			$image = $asset( $graph['image'] ?? null );
+			if ( null !== $image ) {
+				$meta( 'property', 'og:image', $image, true );
+				$meta( 'property', 'og:image:width', $graph['imageWidth'] ?? null );
+				$meta( 'property', 'og:image:height', $graph['imageHeight'] ?? null );
+				$meta( 'property', 'og:image:alt', $graph['imageAlt'] ?? null );
+				$meta( 'property', 'og:image:type', $graph['imageType'] ?? null );
+			}
+			$video = $asset( $graph['video'] ?? null );
+			if ( null !== $video ) {
+				$meta( 'property', 'og:video', $video, true );
+				if ( str_starts_with( $video, 'https://' ) ) {
+					$meta( 'property', 'og:video:secure_url', $video, true );
 				}
+				$meta( 'property', 'og:video:type', $graph['videoType'] ?? null );
+				$meta( 'property', 'og:video:width', $graph['videoWidth'] ?? null );
+				$meta( 'property', 'og:video:height', $graph['videoHeight'] ?? null );
 			}
 		}
-		$card = is_array( $head['twitter'] ?? null ) ? ( $head['twitter']['card'] ?? null ) : null;
-		if ( is_string( $card ) && '' !== $card ) {
-			$out .= '<meta name="twitter:card" content="' . esc_attr( $card ) . "\">\n";
+		$twitter = is_array( $head['twitter'] ?? null ) ? $head['twitter'] : null;
+		if ( null !== $twitter ) {
+			$meta( 'name', 'twitter:card', $twitter['card'] ?? null );
+			$meta( 'name', 'twitter:site', $twitter['site'] ?? null );
+			$meta( 'name', 'twitter:title', $twitter['title'] ?? null );
+			$meta( 'name', 'twitter:description', $twitter['description'] ?? null );
+			$image = $asset( $twitter['image'] ?? null );
+			$meta( 'name', 'twitter:image', $image, true );
+			if ( null !== $image ) {
+				$meta( 'name', 'twitter:image:alt', $twitter['imageAlt'] ?? null );
+			}
 		}
+		$meta( 'name', 'theme-color', $head['themeColor'] ?? null );
 		foreach ( is_array( $head['links'] ?? null ) ? $head['links'] : array() as $link ) {
 			if ( ! is_array( $link ) || ! is_string( $link['rel'] ?? null ) || ! is_string( $link['href'] ?? null ) || '' === $link['rel'] || '' === $link['href'] ) {
 				continue;
@@ -1869,7 +1950,8 @@ final class AppRouter {
 		if ( ! ( $head['coreTitle'] ?? false ) ) {
 			add_filter( 'pre_get_document_title', static fn (): string => esc_html( (string) $head['title'] ), PHP_INT_MAX );
 		}
-		add_action( 'wp_head', '_block_template_viewport_meta_tag', 0 );
+		$this->viewportTag = static fn () => self::viewport( $head ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Matches the headTags property.
+		add_action( 'wp_head', $this->viewportTag, 0 ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Matches the headTags property.
 		add_action( 'wp_head', '_block_template_render_title_tag', 1 );
 		add_action(
 			'wp_head',
@@ -1941,11 +2023,22 @@ final class AppRouter {
 			add_filter(
 				'wp_robots',
 				static function ( array $r ) use ( $robots, $status ): array {
-					if ( 200 !== $status || ( $robots['index'] ?? true ) === false ) {
+					$noindex = 200 !== $status || ( $robots['index'] ?? true ) === false || ! empty( $r['noindex'] );
+					if ( $noindex ) {
 						$r['noindex'] = true;
+						unset( $r['index'], $r['max-image-preview'] );
+					} elseif ( ( $robots['index'] ?? null ) === true ) {
+						$r = array( 'index' => true ) + $r;
 					}
 					if ( ( $robots['follow'] ?? true ) === false ) {
 						$r['nofollow'] = true;
+						unset( $r['follow'] );
+					} elseif ( ( $robots['follow'] ?? null ) === true && empty( $r['nofollow'] ) ) {
+						$r = array_slice( $r, 0, (int) isset( $r['index'] ), true ) + array( 'follow' => true ) + $r;
+					}
+					// `maxImagePreview` replaces WordPress's own (large on a public site); never on a noindex page.
+					if ( ! $noindex && is_string( $robots['maxImagePreview'] ?? null ) ) {
+						$r['max-image-preview'] = $robots['maxImagePreview'];
 					}
 					return $r;
 				}
@@ -2038,12 +2131,14 @@ final class AppRouter {
 	private function plain( array $head, string $body, int $status ): never {
 		// A block template that couldn't place the page may have hooked its title and head tags.
 		remove_action( 'wp_head', '_block_template_render_title_tag', 1 );
-		remove_action( 'wp_head', '_block_template_viewport_meta_tag', 0 );
+		if ( null !== $this->viewportTag ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Matches the headTags property.
+			remove_action( 'wp_head', $this->viewportTag, 0 ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Matches the headTags property.
+		}
 		if ( null !== $this->headTags ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			remove_action( 'wp_head', $this->headTags, 2 ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		}
 		echo "<!DOCTYPE html>\n<html " . get_language_attributes() . ">\n<head>\n<meta charset=\"" . esc_attr( (string) get_option( 'blog_charset' ) ) . "\">\n";
-		echo "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n";
+		self::viewport( $head );
 		echo '<title>' . esc_html( (string) $head['title'] ) . "</title>\n";
 		// The enqueue phase wp_head would run first (priority 1), run now and once: what plugins set
 		// up there (a CSP nonce for inline scripts, say) applies to the tags printed before wp_head.

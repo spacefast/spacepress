@@ -237,24 +237,10 @@ fn app_router_serves_pages_on_wordpress() {
     );
     assert_eq!(page("note").1, "Note hello · Field Notes");
     assert_eq!(seen["note canonical"], true);
-    // Open Graph and the Twitter card from the layout, the page's image over them; the
-    // layout's link and the page's (`metadata.links`).
+    // The layout's link and the page's (`metadata.links`): the page repeats the layout's link with
+    // its keys in another order, and it is in the head once.
     let social = &seen["note social"];
     let base = seen["base"].as_str().unwrap_or_default();
-    assert_eq!(
-        social["meta"],
-        serde_json::json!([
-            ["og:title", "Note hello · Field Notes"],
-            ["og:description", "Notes."],
-            ["og:type", "article"],
-            // The page's `canonical: "/notes/hello"`, at the page's one address.
-            ["og:url", format!("{base}/notes/hello/")],
-            ["og:image", format!("{base}/og/hello.png")],
-            ["twitter:card", "summary_large_image"]
-        ]),
-        "{social}"
-    );
-    // The page repeats the layout's link with its keys in another order: it is in the head once.
     assert_eq!(
         social["links"],
         serde_json::json!([
@@ -263,54 +249,120 @@ fn app_router_serves_pages_on_wordpress() {
         ]),
         "{social}"
     );
-    // `metadata.scripts`: script modules, a path made absolute.
+    // `metadata.scripts`: script modules, a path made absolute, each loading on client navigation too.
     assert_eq!(
         social["scripts"],
-        serde_json::json!([format!("{base}/note.js"), "https://cdn.example/a.js"]),
+        serde_json::json!([[format!("{base}/note.js"), true], ["https://cdn.example/a.js", true]]),
         "{social}"
     );
-    let head = &seen["note head"];
-    // `links` carry `hreflang`, `as`, `crossorigin` (bare: anonymous), `sizes` and `title`.
-    for link in [
-        serde_json::json!({ "rel": "alternate", "href": format!("{base}/es/"), "hreflang": "es-ES" }),
-        serde_json::json!({ "rel": "preload", "href": format!("{base}/fonts/brand.woff2"), "type": "font/woff2", "as": "font", "crossorigin": "" }),
-        serde_json::json!({ "rel": "icon", "href": format!("{base}/favicon.png"), "type": "image/png", "sizes": "32x32" }),
-        serde_json::json!({ "rel": "alternate", "href": format!("{base}/feed.xml"), "type": "application/rss+xml", "title": "Field Notes" }),
-    ] {
-        assert!(
-            head["links"].as_array().unwrap().contains(&link),
-            "{link} not in {head}"
-        );
-    }
-    // Classic scripts: the hint both files name runs once, inline, and the blocking script (its
-    // `strategy: undefined` the default) loads plainly (no defer, async or module), both before
-    // the layout's stylesheet link; the deferred one has `defer`.
     let hint = r#"document.documentElement.dataset.hint = localStorage.getItem("hint") || "none";"#;
-    assert_eq!(
-        head["scripts"],
-        serde_json::json!([
-            { "src": "", "inline": hint, "defer": false, "async": false, "beforeStyles": true },
-            { "src": "https://cdn.example/blocking.js", "inline": "", "defer": false, "async": false, "beforeStyles": true },
-            { "src": format!("{base}/consent.js"), "inline": "", "defer": true, "async": false, "beforeStyles": false },
-        ]),
-        "{head}"
-    );
-    // `jsonLd`: the layout's graph (which the page repeats with its keys in another order) once,
-    // and the page's article. A value that tries to close the script or open a comment stays a
-    // string inside the JSON.
-    let json_ld = head["jsonLd"].as_array().unwrap();
-    assert_eq!(
-        json_ld.iter().map(|d| d["value"].clone()).collect::<Vec<_>>(),
-        [
-            serde_json::json!({ "@context": "https://schema.org", "@graph": [{ "@type": "WebSite", "name": "Field Notes", "url": "/" }] }),
-            serde_json::json!({ "@context": "https://schema.org", "@type": "Article", "headline": "</script><!-- hello & more" }),
-        ],
-        "{head}"
-    );
-    for document in json_ld {
-        let raw = document["raw"].as_str().unwrap();
-        assert!(!raw.contains('<') && !raw.contains('>') && !raw.contains('&'), "{raw}");
+    // The block template's document and SpacePress's own (a page render a plugin dropped) print the
+    // same head.
+    for (key, template) in [("note head", "sp-blank"), ("note plain head", "document")] {
+        let head = &seen[key];
+        assert_eq!(head["template"], template, "{head}");
+        // The meta tags: the layout's viewport, robots, Open Graph and card; the page's image and
+        // video with the layout's image details; the page's computed card fields (its
+        // `site: undefined` keeps the layout's handle); the layout's theme color.
+        let mut meta: Vec<serde_json::Value> = head["meta"].as_array().unwrap().clone();
+        meta.sort_by_key(|m| m[0].as_str().unwrap().to_string());
+        let mut want = vec![
+            serde_json::json!(["viewport", "width=device-width, initial-scale=1, viewport-fit=cover"]),
+            serde_json::json!(["robots", "index, follow, max-image-preview:large"]),
+            serde_json::json!(["theme-color", "#030303"]),
+            serde_json::json!(["og:type", "article"]),
+            serde_json::json!(["og:site_name", "Field Notes"]),
+            serde_json::json!(["og:locale", "en_US"]),
+            serde_json::json!(["og:title", "Note hello · Field Notes"]),
+            serde_json::json!(["og:description", "Notes."]),
+            // The page's `canonical: "/notes/hello"`, at the page's one address.
+            serde_json::json!(["og:url", format!("{base}/notes/hello/")]),
+            serde_json::json!(["og:image", format!("{base}/og/hello.png")]),
+            serde_json::json!(["og:image:width", "1200"]),
+            serde_json::json!(["og:image:height", "630"]),
+            serde_json::json!(["og:image:alt", "A notebook"]),
+            serde_json::json!(["og:image:type", "image/png"]),
+            serde_json::json!(["og:video", "https://cdn.example/clip.mp4"]),
+            serde_json::json!(["og:video:secure_url", "https://cdn.example/clip.mp4"]),
+            serde_json::json!(["og:video:type", "video/mp4"]),
+            serde_json::json!(["og:video:width", "1280"]),
+            serde_json::json!(["og:video:height", "720"]),
+            serde_json::json!(["twitter:card", "summary_large_image"]),
+            serde_json::json!(["twitter:site", "@fieldnotes"]),
+            serde_json::json!(["twitter:title", "Note hello"]),
+            serde_json::json!(["twitter:description", "A note."]),
+            serde_json::json!(["twitter:image", format!("{base}/og/hello.png")]),
+            serde_json::json!(["twitter:image:alt", "The note"]),
+        ];
+        want.sort_by_key(|m| m[0].as_str().unwrap().to_string());
+        assert_eq!(meta, want, "{key}: {head}");
+        // `links` carry `hreflang`, `as`, `crossorigin` (bare: anonymous), `sizes` and `title`.
+        for link in [
+            serde_json::json!({ "rel": "alternate", "href": format!("{base}/es/"), "hreflang": "es-ES" }),
+            serde_json::json!({ "rel": "preload", "href": format!("{base}/fonts/brand.woff2"), "type": "font/woff2", "as": "font", "crossorigin": "" }),
+            serde_json::json!({ "rel": "icon", "href": format!("{base}/favicon.png"), "type": "image/png", "sizes": "32x32" }),
+            serde_json::json!({ "rel": "alternate", "href": format!("{base}/feed.xml"), "type": "application/rss+xml", "title": "Field Notes" }),
+        ] {
+            assert!(
+                head["links"].as_array().unwrap().contains(&link),
+                "{key}: {link} not in {head}"
+            );
+        }
+        // Classic scripts, each with the nonce a CSP plugin set up in `wp_enqueue_scripts`: the hint
+        // both files name runs once, inline; `/first.js`, blocking in the layout and deferred in the
+        // page, is one blocking tag; the blocking script (its `strategy: undefined` the default)
+        // loads plainly (no defer, async or module). All three come before the layout's stylesheet
+        // link; the deferred one has `defer`.
+        assert_eq!(
+            head["scripts"],
+            serde_json::json!([
+                { "src": "", "inline": hint, "defer": false, "async": false, "nonce": "fixture-nonce", "beforeStyles": true },
+                { "src": format!("{base}/first.js"), "inline": "", "defer": false, "async": false, "nonce": "fixture-nonce", "beforeStyles": true },
+                { "src": "https://cdn.example/blocking.js", "inline": "", "defer": false, "async": false, "nonce": "fixture-nonce", "beforeStyles": true },
+                { "src": format!("{base}/consent.js"), "inline": "", "defer": true, "async": false, "nonce": "fixture-nonce", "beforeStyles": false },
+            ]),
+            "{key}: {head}"
+        );
+        // A plugin printing on `wp_print_scripts` prints once, however many blocking scripts there are.
+        assert_eq!(head["printHooks"], 1, "{key}: {head}");
+        // `jsonLd`: the layout's graph (which the page repeats with its keys in another order) once,
+        // and the page's article, each with the nonce. A value that tries to close the script or
+        // open a comment stays a string inside the JSON.
+        let json_ld = head["jsonLd"].as_array().unwrap();
+        assert_eq!(
+            json_ld
+                .iter()
+                .map(|d| (d["value"].clone(), d["nonce"].clone()))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    serde_json::json!({ "@context": "https://schema.org", "@graph": [{ "@type": "WebSite", "name": "Field Notes", "url": "/" }] }),
+                    serde_json::json!("fixture-nonce")
+                ),
+                (
+                    serde_json::json!({ "@context": "https://schema.org", "@type": "Article", "headline": "</script><!-- hello & more" }),
+                    serde_json::json!("fixture-nonce")
+                ),
+            ],
+            "{key}: {head}"
+        );
+        for document in json_ld {
+            let raw = document["raw"].as_str().unwrap();
+            assert!(!raw.contains('<') && !raw.contains('>') && !raw.contains('&'), "{raw}");
+        }
     }
+    // A computed `metadata` a literal would refuse to build fails the page; nothing of it prints.
+    // A layout's undefined fields are absent: the root layout's scripts still load below it.
+    assert_eq!(
+        seen["computed head"],
+        serde_json::json!({
+            "ok": [200, false],
+            "comment": [500, false], "close": [500, false], "both": [500, false],
+            "deferInline": [500, false], "badSrc": [500, false], "badStrategy": [500, false],
+            "jsonFn": [500, false], "jsonNested": [500, false], "robots": [500, false], "graph": [500, false],
+            "inherited": true
+        })
+    );
     assert!(
         page("note as editor")
             .2
@@ -1345,6 +1397,14 @@ fn refuses_route_shapes_and_exports_with_a_fix() {
             "`metadata.jsonLd` must be a JSON-LD object",
         ),
         (
+            "(() => { const a: Record<string, unknown> = { name: \"x\" }; a.self = a; return { jsonLd: a }; })()",
+            "`metadata.jsonLd` must be a JSON-LD object",
+        ),
+        (
+            "{ jsonLd: { n: Infinity } }",
+            "`metadata.jsonLd` must be a JSON-LD object",
+        ),
+        (
             "{ scripts: [{ inline: \"a()\", src: \"/a.js\" }] }",
             "`metadata.scripts` must be a list of",
         ),
@@ -1370,10 +1430,23 @@ fn refuses_route_shapes_and_exports_with_a_fix() {
         ),
         (
             "{ openGraph: { image: 1 } }",
-            "`metadata.openGraph` must be { title?, description?, image?, type? }",
+            "`metadata.openGraph` must be { title?, description?",
         ),
-        ("{ openGraph: { locale: \"en\" } }", "`metadata.openGraph` must be"),
-        ("{ twitter: {} }", "`metadata.twitter` must be { card: string }"),
+        ("{ openGraph: { imageWidth: 12.5 } }", "`metadata.openGraph` must be"),
+        (
+            "{ openGraph: { imageWidth: \"1200\" } }",
+            "`metadata.openGraph` must be",
+        ),
+        ("{ openGraph: { determiner: \"the\" } }", "`metadata.openGraph` must be"),
+        ("{ twitter: { card: 1 } }", "`metadata.twitter` must be { card?, site?"),
+        ("{ twitter: { creator: \"@a\" } }", "`metadata.twitter` must be"),
+        (
+            "{ robots: { maxImagePreview: \"huge\" } }",
+            "`metadata.robots` must be { index?: boolean",
+        ),
+        ("{ robots: { noarchive: true } }", "`metadata.robots` must be"),
+        ("{ viewport: 1 }", "`metadata.viewport` must be a string"),
+        ("{ themeColor: [\"#000\"] }", "`metadata.themeColor` must be a string"),
         (
             "{ scripts: [\"//evil.example/a.js\"] }",
             "`metadata.scripts` must be a list of script module URLs",

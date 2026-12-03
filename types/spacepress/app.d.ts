@@ -74,11 +74,39 @@ export interface Metadata {
   description?: string;
   /** An absolute URL or a path on this site. */
   canonical?: string;
-  robots?: { index?: boolean; follow?: boolean };
-  /** Open Graph tags. `title` and `description` default to the page's; `image` may be a path on this site. */
-  openGraph?: { title?: string; description?: string; image?: string; type?: string };
-  /** `<meta name="twitter:card">`: `"summary"` or `"summary_large_image"`. */
-  twitter?: { card: string };
+  /**
+   * The robots meta tag. `index`/`follow` false add `noindex`/`nofollow`, true writes `index`/`follow`
+   * out; `maxImagePreview` sets `max-image-preview` (WordPress's default on a public site is `large`).
+   */
+  robots?: { index?: boolean; follow?: boolean; maxImagePreview?: "none" | "standard" | "large" };
+  /**
+   * Open Graph tags. `title` and `description` default to the page's; `image` and `video` may be a
+   * path on this site or an imported asset. The image's and video's details print only with them.
+   */
+  openGraph?: {
+    title?: string;
+    description?: string;
+    type?: string;
+    siteName?: string;
+    /** `og:locale`, such as `"en_US"`. */
+    locale?: string;
+    image?: string;
+    imageWidth?: number;
+    imageHeight?: number;
+    imageAlt?: string;
+    /** `og:image:type`, such as `"image/png"`. */
+    imageType?: string;
+    video?: string;
+    videoType?: string;
+    videoWidth?: number;
+    videoHeight?: number;
+  };
+  /** Twitter card tags: `card` is `"summary"` or `"summary_large_image"`, `site` the site's handle. */
+  twitter?: { card?: string; site?: string; title?: string; description?: string; image?: string; imageAlt?: string };
+  /** `<meta name="viewport">`, in place of `width=device-width, initial-scale=1` (`viewport-fit=cover`, say). */
+  viewport?: string;
+  /** `<meta name="theme-color">`: the browser's own chrome color. */
+  themeColor?: string;
   /**
    * More `<link>`s for the head (`rel="alternate"` with `hreflang`, `rel="preload"` with `as` and
    * `crossorigin`, icons with `sizes`, …). Each layout's and the page's all appear, each once.
@@ -94,9 +122,8 @@ export interface Metadata {
    * site (a file in `public/`), an https:// URL or an imported `.js?url` asset. An object is a
    * classic script: `{ inline }` runs in `<head>` before the page paints (a theme or signed-in
    * hint), and `{ src, strategy }` loads one, blocking in `<head>` by default, or `"defer"`/`"async"`.
-   * A classic script runs when the document loads: `<Link>` navigation within one template keeps
-   * the document, so it doesn't run a classic script that only the next page names. Put
-   * behaviour a page needs after such a navigation in a script module or a client component.
+   * `<Link>` navigation within one template keeps the document: a module the next page names
+   * loads then, once per document; a classic script runs only when a document loads.
    */
   scripts?: (string | MetadataScript)[];
 }

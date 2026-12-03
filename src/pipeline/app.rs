@@ -1371,9 +1371,26 @@ fn prebuilt(
 /// `openGraph: { title, description, image, type }` and `twitter: { card }` strings; `links`, a
 /// list of `{ rel, href, type?, hreflang?, title?, sizes?, as?, crossorigin? }` for the head;
 /// `jsonLd`, JSON-LD documents; and `scripts`, script modules or classic scripts the page loads.
-const HELP: &str = "metadata takes title, description, canonical, robots: { index, follow }, openGraph, twitter: { card }, links, jsonLd and scripts";
-const OPEN_GRAPH: &[&str] = &["title", "description", "image", "type"];
-const OPEN_GRAPH_SHAPE: &str = "{ title?, description?, image?, type? }, each a string";
+const HELP: &str = "metadata takes title, description, canonical, robots: { index, follow, maxImagePreview }, openGraph, twitter, viewport, themeColor, links, jsonLd and scripts";
+const OPEN_GRAPH: &[&str] = &[
+    "title",
+    "description",
+    "image",
+    "type",
+    "siteName",
+    "locale",
+    "imageAlt",
+    "imageType",
+    "video",
+    "videoType",
+];
+/// Open Graph's pixel sizes: whole numbers.
+const OPEN_GRAPH_NUMBERS: &[&str] = &["imageWidth", "imageHeight", "videoWidth", "videoHeight"];
+const OPEN_GRAPH_SHAPE: &str = "{ title?, description?, image?, type?, siteName?, locale?, imageAlt?, imageType?, video?, videoType? } (strings) and { imageWidth?, imageHeight?, videoWidth?, videoHeight? } (whole numbers)";
+const TWITTER: &[&str] = &["card", "site", "title", "description", "image", "imageAlt"];
+const TWITTER_SHAPE: &str = "{ card?, site?, title?, description?, image?, imageAlt? }, each a string";
+const ROBOTS_SHAPE: &str =
+    "{ index?: boolean, follow?: boolean, maxImagePreview?: \"none\" | \"standard\" | \"large\" }";
 const LINK_KEYS: &[&str] = &["rel", "href", "type", "hreflang", "title", "sizes", "as", "crossorigin"];
 const LINK_SHAPE: &str =
     "a list of { rel: string, href: string, type?, hreflang?, title?, sizes?, as?, crossorigin? }, each a string";
@@ -1469,6 +1486,15 @@ fn metadata_literal(v: &Value, span: Span) -> Result<serde_json::Value, Diag> {
                     Value::Str(s) if keys.contains(&ok.as_str()) => {
                         out.insert(ok.clone(), serde_json::Value::String(s.to_string()));
                     }
+                    Value::Num(n)
+                        if OPEN_GRAPH_NUMBERS.contains(&ok.as_str())
+                            && keys == OPEN_GRAPH
+                            && n.fract() == 0.0
+                            && *n > 0.0
+                            && crate::num::is_safe_int(*n) =>
+                    {
+                        out.insert(ok.clone(), serde_json::Value::from(*n as i64));
+                    }
                     Value::Asset(file) if asset_keys.contains(&ok.as_str()) => {
                         out.insert(ok.clone(), asset_ref(file));
                     }
@@ -1482,7 +1508,9 @@ fn metadata_literal(v: &Value, span: Span) -> Result<serde_json::Value, Diag> {
         };
         let value = match (k.as_str(), v) {
             (_, Value::Undef) => continue,
-            ("title" | "description" | "canonical", Value::Str(s)) => serde_json::Value::String(s.to_string()),
+            ("title" | "description" | "canonical" | "viewport" | "themeColor", Value::Str(s)) => {
+                serde_json::Value::String(s.to_string())
+            }
             ("title", Value::Object(t)) => {
                 let t = t.borrow();
                 let get = |n: &str| match t.get(n) {
@@ -1500,16 +1528,20 @@ fn metadata_literal(v: &Value, span: Span) -> Result<serde_json::Value, Diag> {
                 let mut robots = serde_json::Map::new();
                 for (rk, rv) in r.borrow().iter() {
                     match (rk.as_str(), rv) {
+                        (_, Value::Undef) => {}
                         ("index" | "follow", Value::Bool(b)) => {
                             robots.insert(rk.clone(), serde_json::Value::Bool(*b));
                         }
-                        _ => return Err(bad("{ index?: boolean, follow?: boolean }")),
+                        ("maxImagePreview", Value::Str(p)) if matches!(&**p, "none" | "standard" | "large") => {
+                            robots.insert(rk.clone(), serde_json::Value::String(p.to_string()));
+                        }
+                        _ => return Err(bad(ROBOTS_SHAPE)),
                     }
                 }
                 serde_json::Value::Object(robots)
             }
-            ("openGraph", Value::Object(g)) => strings(g, OPEN_GRAPH, &[], &["image"], OPEN_GRAPH_SHAPE)?,
-            ("twitter", Value::Object(t)) => strings(t, &["card"], &["card"], &[], "{ card: string }")?,
+            ("openGraph", Value::Object(g)) => strings(g, OPEN_GRAPH, &[], &["image", "video"], OPEN_GRAPH_SHAPE)?,
+            ("twitter", Value::Object(t)) => strings(t, TWITTER, &[], &["image"], TWITTER_SHAPE)?,
             ("links", Value::Array(items)) => serde_json::Value::Array(
                 items
                     .borrow()
@@ -1549,10 +1581,10 @@ fn metadata_literal(v: &Value, span: Span) -> Result<serde_json::Value, Diag> {
             ("jsonLd", _) => return Err(bad(JSON_LD_SHAPE)),
             ("scripts", _) => return Err(bad(SCRIPTS_SHAPE)),
             ("openGraph", _) => return Err(bad(OPEN_GRAPH_SHAPE)),
-            ("twitter", _) => return Err(bad("{ card: string }")),
+            ("twitter", _) => return Err(bad(TWITTER_SHAPE)),
             ("links", _) => return Err(bad(LINK_SHAPE)),
-            ("title" | "description" | "canonical", _) => return Err(bad("a string")),
-            ("robots", _) => return Err(bad("{ index?: boolean, follow?: boolean }")),
+            ("title" | "description" | "canonical" | "viewport" | "themeColor", _) => return Err(bad("a string")),
+            ("robots", _) => return Err(bad(ROBOTS_SHAPE)),
             _ => {
                 return Err(Diag::new(span, format!("`metadata` has no field `{k}`")).help(HELP));
             }

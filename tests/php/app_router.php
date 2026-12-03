@@ -20,7 +20,21 @@ $site = wpSite(
 			'reader' => 'subscriber',
 			'chief'  => 'editor',
 		),
-		'muPlugins' => array( 'secret' => "<?php define('APPROUTER_HOOK_SECRET', 'hook-secret');" ),
+		'muPlugins' => array(
+			'secret'    => "<?php define('APPROUTER_HOOK_SECRET', 'hook-secret');",
+			// A CSP plugin that sets up its nonce while scripts are enqueued, and one that prints on
+			// the `wp_print_scripts` action (it must run once a page, not once a script).
+			'head-hook' => <<<'PHP'
+<?php
+add_action( 'wp_enqueue_scripts', static function (): void {
+	add_filter( 'wp_inline_script_attributes', static fn ( array $attributes ): array => array( 'nonce' => 'fixture-nonce' ) + $attributes );
+	add_filter( 'wp_script_attributes', static fn ( array $attributes ): array => array( 'nonce' => 'fixture-nonce' ) + $attributes );
+} );
+add_action( 'wp_print_scripts', static function (): void { echo '<meta name="print-scripts-hook">'; } );
+// A page render a plugin drops: SpacePress's own document then prints the page (`?plain`).
+add_filter( 'render_block_sp/page', static fn ( string $html ): string => isset( $_GET['plain'] ) ? '' : $html );
+PHP
+		),
 	)
 );
 wp_set_current_user( 1 );
@@ -245,6 +259,65 @@ foreach ( array(
 $access['checkout without nonce'] = fetch( "$url/checkout/", 'POST', array( $cookie( 'admin' ) ), '' )['status'];
 $access['private twin']           = fetch( "$url/office.md", headers: array( $cookie( 'admin' ) ) )['status'];
 
+// The head as a browser parses it: every link's attributes, the meta tags, the scripts in document
+// order before the first stylesheet (with their nonces), each JSON-LD document's parsed value, and
+// how often a `wp_print_scripts` hook printed.
+$head_of = static function ( string $body ): array {
+	$doc = new DOMDocument();
+	$doc->loadHTML( $body, LIBXML_NOERROR | LIBXML_NOWARNING );
+	$links   = array();
+	$meta    = array();
+	$scripts = array();
+	$json_ld = array();
+	$styled  = false;
+	foreach ( $doc->getElementsByTagName( 'head' )->item( 0 )->childNodes as $node ) {
+		if ( ! $node instanceof DOMElement ) {
+			continue;
+		}
+		if ( 'link' === $node->tagName && $node->getAttribute( 'rel' ) === 'stylesheet' ) {
+			$styled = true;
+		}
+		if ( 'link' === $node->tagName && in_array( $node->getAttribute( 'rel' ), array( 'alternate', 'preload', 'icon' ), true ) ) {
+			$attributes = array();
+			foreach ( $node->attributes as $attribute ) {
+				$attributes[ $attribute->name ] = $attribute->value;
+			}
+			$links[] = $attributes;
+		}
+		if ( 'meta' === $node->tagName ) {
+			$name = $node->getAttribute( 'property' ) ?: $node->getAttribute( 'name' ); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- One of the two names the tag.
+			if ( in_array( $name, array( 'viewport', 'theme-color', 'robots' ), true ) || preg_match( '/^(og|twitter):/', $name ) ) {
+				$meta[] = array( $name, $node->getAttribute( 'content' ) );
+			}
+		}
+		if ( 'script' === $node->tagName && $node->getAttribute( 'type' ) === 'application/ld+json' ) {
+			$json_ld[] = array(
+				'raw'   => $node->textContent,
+				'value' => json_decode( $node->textContent, true ),
+				'nonce' => $node->getAttribute( 'nonce' ),
+			);
+		} elseif ( 'script' === $node->tagName && $node->getAttribute( 'type' ) !== 'module' && $node->getAttribute( 'type' ) !== 'importmap' ) {
+			$scripts[] = array(
+				'src'          => $node->getAttribute( 'src' ),
+				'inline'       => trim( $node->textContent ),
+				'defer'        => $node->hasAttribute( 'defer' ),
+				'async'        => $node->hasAttribute( 'async' ),
+				'nonce'        => $node->getAttribute( 'nonce' ),
+				'beforeStyles' => ! $styled,
+			);
+		}
+	}
+	$keep = static fn ( array $s ): bool => str_contains( $s['src'] . $s['inline'], 'hint' ) || str_contains( $s['src'], 'consent' ) || str_contains( $s['src'], 'blocking' ) || str_contains( $s['src'], 'first.js' );
+	return array(
+		'template'     => $doc->getElementsByTagName( 'body' )->item( 0 )?->getAttribute( 'data-sp-template' ),
+		'links'        => $links,
+		'meta'         => $meta,
+		'scripts'      => array_values( array_filter( $scripts, $keep ) ),
+		'jsonLd'       => $json_ld,
+		'printHooks'   => substr_count( $body, '<meta name="print-scripts-hook">' ),
+	);
+};
+
 $home = fetch( "$url/" );
 $out  = array(
 	'base'                => $url,
@@ -259,54 +332,37 @@ $out  = array(
 	'note social'         => ( static function ( string $body ): array {
 		preg_match_all( '#<meta (?:property|name)="((?:og|twitter):[a-z]+)" content="([^"]*)">#', $body, $meta, PREG_SET_ORDER );
 		preg_match_all( '#<link rel="(describedby|alternate)" href="([^"]*)" type="([^"]*)">#', $body, $links, PREG_SET_ORDER );
-		preg_match_all( '#<script id="spacepress-app-script-[0-9a-f]+-js-module" src="([^"]*)" type="module">#', $body, $scripts );
+		$doc = new DOMDocument();
+		$doc->loadHTML( $body, LIBXML_NOERROR | LIBXML_NOWARNING );
+		$modules = array();
+		foreach ( ( new DOMXPath( $doc ) )->query( '//script[starts-with(@id, "spacepress-app-script-")][@type="module"]' ) as $script ) {
+			// The router loads a module on client navigation only when core marks it so.
+			$options   = json_decode( $script->getAttribute( 'data-wp-router-options' ), true );
+			$modules[] = array( $script->getAttribute( 'src' ), ( $options['loadOnClientNavigation'] ?? false ) === true );
+		}
 		return array(
 			'meta'    => array_map( static fn ( $m ) => array( $m[1], html_entity_decode( $m[2], ENT_QUOTES ) ), $meta ),
 			'links'   => array_map( static fn ( $m ) => array_slice( $m, 1 ), $links ),
-			'scripts' => $scripts[1],
+			'scripts' => $modules,
 		);
 	} )( fetch( "$url/notes/hello/" )['body'] ),
-	// The head as a browser parses it: every link's attributes, the scripts in document order before
-	// the first stylesheet, and each JSON-LD document's parsed value.
-	'note head'           => ( static function ( string $body ): array {
-		$doc = new DOMDocument();
-		$doc->loadHTML( $body, LIBXML_NOERROR | LIBXML_NOWARNING );
-		$links   = array();
-		$scripts = array();
-		$json_ld = array();
-		$styled  = false;
-		foreach ( $doc->getElementsByTagName( 'head' )->item( 0 )->childNodes as $node ) {
-			if ( ! $node instanceof DOMElement ) {
-				continue;
-			}
-			if ( 'link' === $node->tagName && $node->getAttribute( 'rel' ) === 'stylesheet' ) {
-				$styled = true;
-			}
-			if ( 'link' === $node->tagName && in_array( $node->getAttribute( 'rel' ), array( 'alternate', 'preload', 'icon' ), true ) ) {
-				$attributes = array();
-				foreach ( $node->attributes as $attribute ) {
-					$attributes[ $attribute->name ] = $attribute->value;
-				}
-				$links[] = $attributes;
-			}
-			if ( 'script' === $node->tagName && $node->getAttribute( 'type' ) === 'application/ld+json' ) {
-				$json_ld[] = array( 'raw' => $node->textContent, 'value' => json_decode( $node->textContent, true ) );
-			} elseif ( 'script' === $node->tagName && $node->getAttribute( 'type' ) !== 'module' && $node->getAttribute( 'type' ) !== 'importmap' ) {
-				$scripts[] = array(
-					'src'          => $node->getAttribute( 'src' ),
-					'inline'       => trim( $node->textContent ),
-					'defer'        => $node->hasAttribute( 'defer' ),
-					'async'        => $node->hasAttribute( 'async' ),
-					'beforeStyles' => ! $styled,
-				);
-			}
+	'note head'           => $head_of( fetch( "$url/notes/hello/" )['body'] ),
+	// The same page in SpacePress's own document, which prints its early tags itself.
+	'note plain head'     => $head_of( fetch( "$url/notes/hello/?plain=1" )['body'] ),
+	// Computed metadata a literal would refuse: the page fails (500) and prints none of it.
+	'computed head'       => ( static function () use ( $url ): array {
+		$out = array();
+		foreach ( array( 'ok', 'comment', 'close', 'both', 'deferInline', 'badSrc', 'badStrategy', 'jsonFn', 'jsonNested', 'robots', 'graph' ) as $case ) {
+			$response     = fetch( "$url/head/$case/" );
+			$out[ $case ] = array(
+				$response['status'],
+				str_contains( $response['body'], 'void "<!--"' ) || str_contains( $response['body'], "void '</SCRIPT>'" ) || str_contains( $response['body'], 'javascript:alert' ),
+			);
 		}
-		return array(
-			'links'   => $links,
-			'scripts' => array_values( array_filter( $scripts, static fn ( $s ) => str_contains( $s['src'] . $s['inline'], 'hint' ) || str_contains( $s['src'], 'consent' ) || str_contains( $s['src'], 'blocking' ) ) ),
-			'jsonLd'  => $json_ld,
-		);
-	} )( fetch( "$url/notes/hello/" )['body'] ),
+		// The section's layout returned undefined scripts: the root layout's still load.
+		$out['inherited'] = str_contains( fetch( "$url/head/ok/" )['body'], 'dataset.hint' );
+		return $out;
+	} )(),
 	'note as editor'      => page( fetch( "$url/notes/hello/", headers: array( $cookie( 'chief' ) ) ) ),
 	'draft'               => page( fetch( "$url/notes/draft/" ) ),
 	'missing'             => page( fetch( "$url/notes/nope/" ) ),

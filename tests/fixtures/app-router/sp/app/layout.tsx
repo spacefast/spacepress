@@ -7,8 +7,11 @@ export const template = "blank";
 export const metadata = {
   title: { default: "Field Notes", template: "%s · Field Notes" },
   description: "Notes.",
-  openGraph: { type: "article" },
-  twitter: { card: "summary_large_image" },
+  openGraph: { type: "article", siteName: "Field Notes", locale: "en_US", imageWidth: 1200, imageHeight: 630, imageAlt: "A notebook", imageType: "image/png" },
+  twitter: { card: "summary_large_image", site: "@fieldnotes" },
+  viewport: "width=device-width, initial-scale=1, viewport-fit=cover",
+  themeColor: "#030303",
+  robots: { index: true, follow: true, maxImagePreview: "large" },
   links: [
     { rel: "describedby", href: "/llms.txt", type: "text/plain" },
     { rel: "alternate", href: "/es/", hreflang: "es-ES" },
@@ -24,6 +27,8 @@ export const metadata = {
   scripts: [
     { inline: 'document.documentElement.dataset.hint = localStorage.getItem("hint") || "none";' },
     { src: "/consent.js", strategy: "defer" },
+    // Blocking here; the note page names it again deferred, and blocking (the stricter) wins.
+    { src: "/first.js" },
   ],
 };
 

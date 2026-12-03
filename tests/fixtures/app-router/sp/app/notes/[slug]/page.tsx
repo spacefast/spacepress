@@ -4,7 +4,9 @@ import { notFound, type PageProps, type RouteRequest } from "spacepress/app";
 export const metadata = ({ params }: PageProps<"notes/[slug]">) => ({
   title: `Note ${params.slug}`,
   canonical: `/notes/${params.slug}`,
-  openGraph: { image: `/og/${params.slug}.png` },
+  openGraph: { image: `/og/${params.slug}.png`, video: "https://cdn.example/clip.mp4", videoType: "video/mp4", videoWidth: 1280, videoHeight: 720 },
+  // Computed: the layout's card stays, the page adds the rest; an undefined field changes nothing.
+  twitter: { title: `Note ${params.slug}`, description: "A note.", image: `/og/${params.slug}.png`, imageAlt: "The note", site: undefined },
   // The layout's link again, its keys in another order: the head still has it once.
   links: [
     { rel: "alternate", href: `/notes/${params.slug}.md`, type: "text/markdown" },
@@ -17,6 +19,8 @@ export const metadata = ({ params }: PageProps<"notes/[slug]">) => ({
     { inline: 'document.documentElement.dataset.hint = localStorage.getItem("hint") || "none";' },
     // `strategy: undefined` is the default, as in a literal.
     { src: "https://cdn.example/blocking.js", strategy: undefined },
+    // The layout's blocking script named again, deferred: one tag, still blocking.
+    { src: "/first.js", strategy: "defer" },
   ],
   jsonLd: [
     // The layout's graph with its keys in another order: it prints once.

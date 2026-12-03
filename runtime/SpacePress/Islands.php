@@ -313,6 +313,7 @@ final class Islands {
 		$data    += array(
 			'root' => $relative,
 			'api'  => '/' . Wp\Facade::apiNamespace(),
+			'sse'  => Wp\SyncTransport::sse_enabled(),
 		);
 		if ( is_user_logged_in() ) {
 			$data['nonce'] = wp_create_nonce( 'wp_rest' );
@@ -390,14 +391,14 @@ final class Islands {
 	 * unless something changed since the render. `{ data, error, loading }` with the read beside it
 	 * (`$live`), as context the store reads.
 	 */
-	public static function live( string $kind, mixed $args, bool $enabled ): JsObject {
-		$wire       = Seam::toWire( $args );
-		$descriptor = array(
-			'kind' => $kind,
-			'op'   => 'list',
-			'args' => is_array( $wire ) ? $wire : (array) $wire,
-		);
-		if ( ! $enabled ) {
+	public static function live( string $kind, mixed $args, bool $enabled, string $op = 'list', mixed $id = null ): JsObject {
+		$skipped = ! $enabled
+			|| 'skip' === $args
+			|| false === $args
+			|| null === $args
+			|| $args instanceof JsUndefined
+			|| ( 'get' === $op && ( null === $id || false === $id || 'skip' === $id || $id instanceof JsUndefined ) );
+		if ( $skipped ) {
 			return new JsObject(
 				array(
 					'data'    => JsUndefined::Value,
@@ -406,6 +407,15 @@ final class Islands {
 					'$live'   => null,
 				)
 			);
+		}
+		$wire       = Seam::toWire( $args );
+		$descriptor = array(
+			'kind' => $kind,
+			'op'   => $op,
+			'args' => is_array( $wire ) ? $wire : (array) $wire,
+		);
+		if ( is_int( $id ) || is_string( $id ) ) {
+			$descriptor['id'] = $id;
 		}
 		$plugin = Wp\Runtime::plugin();
 		$viewer = Wp\CoreAccess::viewer();
@@ -417,15 +427,18 @@ final class Islands {
 				),
 			)
 			: Live\Module::evaluate( $plugin->app()->db, $viewer, array( $descriptor ) )[0];
-		// The browser asks for the same read through the typed client (`first.<kind>.list(query)`),
+		// The browser asks for the same read through the typed client (`first.<kind>.<op>(query)`),
 		// which builds the same descriptor from the same query, so the token answers it.
-		$live = new JsObject(
-			array(
-				'kind'  => $kind,
-				'query' => $args,
-				'token' => $result['token'] ?? null,
-			)
+		$live_meta = array(
+			'kind'  => $kind,
+			'op'    => $op,
+			'query' => $args,
+			'token' => $result['token'] ?? null,
 		);
+		if ( null !== $id ) {
+			$live_meta['id'] = $id;
+		}
+		$live = new JsObject( $live_meta );
 		if ( isset( $result['error'] ) ) {
 			return new JsObject(
 				array(

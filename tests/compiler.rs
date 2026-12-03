@@ -5845,9 +5845,23 @@ fn the_openapi_document_describes_what_the_api_answers() {
         { "kind": "members", "op": "list" },
     ] });
     let first = check("POST", "/_live", None, &[], &json(queries.clone()), 200);
+    assert!(
+        first["data"]["revisions"]["notes"].as_u64().is_some(),
+        "expected revisions.notes in POST /_live response: {first}"
+    );
     let results = first["data"]["results"].as_array().unwrap();
     assert!(results.iter().all(|r| r["changed"] == true), "{first}");
     assert_eq!(results[4]["data"], json!([]), "a visitor reads no member");
+    // A batch with no viewer-authorized shared counter omits `revisions`, which the schema also allows.
+    let no_revs = check(
+        "POST",
+        "/_live",
+        None,
+        &[],
+        &json(json!({ "queries": [{ "kind": "members", "op": "list" }] })),
+        200,
+    );
+    assert!(no_revs["data"].get("revisions").is_none(), "{no_revs}");
     let mut again = queries.clone();
     for (query, result) in again["queries"].as_array_mut().unwrap().iter_mut().zip(results) {
         if let Some(token) = result.get("token") {

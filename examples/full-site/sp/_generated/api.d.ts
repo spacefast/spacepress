@@ -5,7 +5,7 @@ import type { Actions, Collections, Globals, Locale, Status } from "./client/typ
 export interface LiveQueryRef<T = unknown> {
   readonly __sp: "query";
   readonly kind: string;
-  readonly op: "list" | "get";
+  readonly op: "list" | "get" | "count";
   readonly id?: string | number;
   readonly args: Record<string, unknown>;
   readonly __type?: T;
@@ -48,8 +48,16 @@ export type LiveListQuery<C extends { row: unknown; filter: unknown; order: unkn
   orderBy?: C["order"];
   limit?: number;
   offset?: number;
+  search?: string;
   with?: C["with"];
   columns?: Partial<Record<keyof C["row"], boolean>>;
+  status?: Status | "any";
+  locale?: Locale;
+};
+
+export type LiveCountQuery<C extends { filter: unknown }> = {
+  where?: C["filter"];
+  search?: string;
   status?: Status | "any";
   locale?: Locale;
 };
@@ -63,10 +71,12 @@ export declare const api: {
   readonly notes: {
     readonly list: (query?: LiveListQuery<Collections["notes"]>) => LiveQueryRef<Collections["notes"]["row"][]>;
     readonly get: (id: number | string, query?: LiveGetQuery<Collections["notes"]>) => LiveQueryRef<Collections["notes"]["row"]>;
+    readonly count: (query?: LiveCountQuery<Collections["notes"]>) => LiveQueryRef<number>;
   };
   readonly cheers: {
     readonly list: (query?: LiveListQuery<Collections["cheers"]>) => LiveQueryRef<Collections["cheers"]["row"][]>;
     readonly get: (id: number | string, query?: LiveGetQuery<Collections["cheers"]>) => LiveQueryRef<Collections["cheers"]["row"]>;
+    readonly count: (query?: LiveCountQuery<Collections["cheers"]>) => LiveQueryRef<number>;
   };
   readonly cheer: ActionRef<Actions["cheer"]["input"], Actions["cheer"]["output"], "mutation">;
 };

@@ -5,7 +5,7 @@ import type { Actions, Collections, Globals, Locale, Status } from "./client/typ
 export interface LiveQueryRef<T = unknown> {
   readonly __sp: "query";
   readonly kind: string;
-  readonly op: "list" | "get";
+  readonly op: "list" | "get" | "count";
   readonly id?: string | number;
   readonly args: Record<string, unknown>;
   readonly __type?: T;
@@ -48,8 +48,16 @@ export type LiveListQuery<C extends { row: unknown; filter: unknown; order: unkn
   orderBy?: C["order"];
   limit?: number;
   offset?: number;
+  search?: string;
   with?: C["with"];
   columns?: Partial<Record<keyof C["row"], boolean>>;
+  status?: Status | "any";
+  locale?: Locale;
+};
+
+export type LiveCountQuery<C extends { filter: unknown }> = {
+  where?: C["filter"];
+  search?: string;
   status?: Status | "any";
   locale?: Locale;
 };
@@ -63,10 +71,12 @@ export declare const api: {
   readonly tasks: {
     readonly list: (query?: LiveListQuery<Collections["tasks"]>) => LiveQueryRef<Collections["tasks"]["row"][]>;
     readonly get: (id: number | string, query?: LiveGetQuery<Collections["tasks"]>) => LiveQueryRef<Collections["tasks"]["row"]>;
+    readonly count: (query?: LiveCountQuery<Collections["tasks"]>) => LiveQueryRef<number>;
   };
   readonly buckets: {
     readonly list: (query?: LiveListQuery<Collections["buckets"]>) => LiveQueryRef<Collections["buckets"]["row"][]>;
     readonly get: (id: number | string, query?: LiveGetQuery<Collections["buckets"]>) => LiveQueryRef<Collections["buckets"]["row"]>;
+    readonly count: (query?: LiveCountQuery<Collections["buckets"]>) => LiveQueryRef<number>;
   };
   readonly createTask: ActionRef<Actions["createTask"]["input"], Actions["createTask"]["output"], "mutation">;
   readonly toggleTask: ActionRef<Actions["toggleTask"]["input"], Actions["toggleTask"]["output"], "mutation">;

@@ -21,6 +21,8 @@ and so on.
 Turn it on in `spacepress.config.ts`:
 
 ```ts
+import { defineConfig } from "spacepress";
+
 export default defineConfig({ name: "site", browser: true });
 ```
 
@@ -108,6 +110,8 @@ browser entry imports the same file and hydrates that markup with React.
 
 ```ts
 // spacepress.config.ts
+import { defineConfig } from "spacepress";
+
 export default defineConfig({ name: "site", browser: { counter: "browser/counter.tsx" } });
 ```
 
@@ -168,6 +172,8 @@ markup against React and the hydration in Chromium.
 Name each entry in `browser` when different pages need different bundles.
 
 ```ts
+import { defineConfig } from "spacepress";
+
 export default defineConfig({
   name: "site",
   browser: { site: "browser/site.css", search: "browser/search.tsx" },

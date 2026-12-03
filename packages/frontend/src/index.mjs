@@ -195,13 +195,26 @@ async function frameworkPlugins(root, frameworks) {
   return plugins;
 }
 
-// The app directory (`defineConfig({ dir })`). The compiler resolves and checks it, then passes it
-// to every build it runs; a caller of this package's own API passes `dir` the same way.
-function resolveAppDir(dir = 'sp') {
-  if (typeof dir !== 'string' || !dir || path.isAbsolute(dir) || dir.split(/[\\/]/).some((part) => !part || part === '.' || part === '..')) {
-    throw new Error(`Invalid app directory "${dir}": a relative path inside the project, such as "sp".`);
+// The app directory (`defineConfig({ dir })`). The compiler resolves and passes `dir` on every
+// build it runs; standalone CLI and package API callers that omit `dir` infer it from
+// spacepress.config.ts and fall back to "sp".
+async function resolveAppDir(root, dir) {
+  let candidate = dir;
+  if (candidate === undefined && root) {
+    try {
+      const src = await readFile(path.join(root, 'spacepress.config.ts'), 'utf8');
+      const stripped = src.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, '');
+      const match = stripped.match(/(?:^|[{,\s])(?:["']dir["']|dir)\s*:\s*(['"`])([^'"`]+)\1/);
+      if (match?.[2]) candidate = match[2];
+    } catch {
+      // No config file; fall back to default "sp".
+    }
   }
-  return dir;
+  const value = candidate === undefined ? 'sp' : candidate;
+  if (typeof value !== 'string' || !value || path.isAbsolute(value) || value.split(/[\\/]/).some((part) => !part || part === '.' || part === '..')) {
+    throw new Error(`Invalid app directory "${value}": a relative path inside the project, such as "sp".`);
+  }
+  return value;
 }
 
 export async function buildFrontend({
@@ -212,7 +225,7 @@ export async function buildFrontend({
   logLevel = 'info',
 } = {}) {
   root = await realpath(root);
-  const appDir = resolveAppDir(dir);
+  const appDir = await resolveAppDir(root, dir);
   const requested = Object.entries(entries);
   if (!requested.length) throw new Error('Declare at least one frontend entry.');
   const inputs = await Promise.all(requested.map(async ([name, file]) => {
@@ -268,7 +281,7 @@ export async function rebuildFrontend({ root = process.cwd(), dir } = {}) {
  * leave WordPress running. `entries` maps an entry's name to its source file.
  */
 export async function serveFrontend({ root, dir, host, port = 0, site, reach, entries, frameworks = {} }) {
-  const appDir = resolveAppDir(dir);
+  const appDir = await resolveAppDir(root, dir);
   const { default: react } = await import('@vitejs/plugin-react');
   const modules = new Map(Object.entries(entries).map(([name, entry]) => [`/@spacepress/${name}.js`, entry]));
   const token = randomUUID();
@@ -386,7 +399,7 @@ for (const link of document.querySelectorAll('link[rel="stylesheet"], link[rel="
 /** @internal Called by the native compiler while it holds the project build lock. */
 export async function buildStyles({ root, styles, dir }) {
   const realRoot = await realpath(root);
-  const appDir = resolveAppDir(dir);
+  const appDir = await resolveAppDir(realRoot, dir);
   return publishFrontend({
     root: realRoot,
     appDir,

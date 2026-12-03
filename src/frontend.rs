@@ -67,19 +67,33 @@ fn check_node() -> Result<String> {
 }
 
 /// `vX.Y.Z` against the `>=A.B.C` range `packages/frontend` declares.
+///
+/// Prereleases (`-rc.1`, `-nightly...`) never satisfy a stable `>=A.B.C` range in `node-semver`
+/// (and `22.23.4-rc.1 < 22.23.4`). Build metadata (`+build.1`) is ignored per SemVer.
 fn node_satisfies(version: &str, wanted: &str) -> bool {
     let parse = |text: &str| -> Option<(u64, u64, u64)> {
-        let mut parts = text.trim().trim_start_matches(['v', '>', '=', ' ']).split('.');
-        Some((
-            parts.next()?.parse().ok()?,
-            parts.next().unwrap_or("0").parse().ok()?,
-            parts.next().unwrap_or("0").split(['-', '+']).next()?.parse().ok()?,
-        ))
+        let text = text.trim();
+        let (core, build) = match text.split_once('+') {
+            Some((core, build)) if !build.is_empty() => (core, Some(build)),
+            Some(_) => return None,
+            None => (text, None),
+        };
+        let _ = build;
+        if core.contains('-') {
+            return None;
+        }
+        let mut parts = core.split('.');
+        let major = parts.next()?.parse().ok()?;
+        let minor = parts.next()?.parse().ok()?;
+        let patch = parts.next()?.parse().ok()?;
+        if parts.next().is_some() {
+            return None;
+        }
+        Some((major, minor, patch))
     };
-    match (
-        parse(version),
-        wanted.trim().starts_with(">=").then(|| parse(wanted)).flatten(),
-    ) {
+    let have = version.trim().strip_prefix('v').unwrap_or(version.trim());
+    let need = wanted.trim().strip_prefix(">=").map(str::trim);
+    match (parse(have), need.and_then(parse)) {
         (Some(have), Some(need)) => have >= need,
         _ => false,
     }
@@ -92,8 +106,16 @@ fn cache_root() -> Result<PathBuf> {
         None => std::env::var_os("XDG_CACHE_HOME")
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
-            .or_else(|| std::env::var_os("LOCALAPPDATA").map(PathBuf::from))
-            .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".cache")))
+            .or_else(|| {
+                std::env::var_os("LOCALAPPDATA")
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from)
+            })
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .filter(|s| !s.is_empty())
+                    .map(|p| PathBuf::from(p).join(".cache"))
+            })
             .ok_or_else(|| error("set XDG_CACHE_HOME to a writable cache directory for the frontend build".into()))?
             .join("sp/frontend"),
     };
@@ -130,6 +152,168 @@ fn owner_only(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// This process's user and primary group: the owner of a file it creates.
+#[cfg(unix)]
+fn current_user() -> std::result::Result<(u32, u32), String> {
+    use std::os::unix::fs::MetadataExt;
+    tempfile::tempfile()
+        .and_then(|f| f.metadata())
+        .map(|m| (m.uid(), m.gid()))
+        .map_err(|e| format!("can't tell which user this is: {e}"))
+}
+
+/// Whether `gid` is a local User Private Group whose sole member is `uid` (standard on Linux
+/// with umask 002, where user directories are created `0775 user:user`). Fails closed when local
+/// account files don't prove it (shared groups like `staff`/`users`, LDAP, OpenDirectory).
+#[cfg(unix)]
+fn is_private_group(uid: u32, gid: u32) -> bool {
+    let Ok(passwd) = std::fs::read_to_string("/etc/passwd") else {
+        return false;
+    };
+    let Ok(group) = std::fs::read_to_string("/etc/group") else {
+        return false;
+    };
+    is_private_group_in(&passwd, &group, uid, gid)
+}
+
+#[cfg(unix)]
+fn is_private_group_in(passwd: &str, group: &str, uid: u32, gid: u32) -> bool {
+    let mut user_name: Option<&str> = None;
+    for line in passwd.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut fields = line.split(':');
+        let (Some(name), Some(_), Some(u), Some(g)) = (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        let (Ok(entry_uid), Ok(entry_gid)) = (u.parse::<u32>(), g.parse::<u32>()) else {
+            continue;
+        };
+        if entry_uid == uid {
+            if entry_gid != gid {
+                return false;
+            }
+            user_name = Some(name);
+        } else if entry_gid == gid {
+            return false;
+        }
+    }
+    let Some(user_name) = user_name else {
+        return false;
+    };
+    let mut found_group = false;
+    for line in group.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut fields = line.split(':');
+        let (Some(_), Some(_), Some(g), Some(members)) = (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        if g.parse::<u32>().ok() != Some(gid) {
+            continue;
+        }
+        found_group = true;
+        if members
+            .split(',')
+            .map(str::trim)
+            .any(|m| !m.is_empty() && m != user_name)
+        {
+            return false;
+        }
+    }
+    found_group
+}
+
+/// Checks one ancestor directory of the cache root: another account that can write a non-sticky
+/// directory above the cache can rename the cache directory and substitute its own tree before
+/// Node imports `src/index.mjs`. Sticky directories owned by root or this user (e.g. `/tmp`) are
+/// exempt because other accounts cannot rename this user's entries there.
+#[cfg(unix)]
+fn trusted_ancestor_dir(
+    path: &Path,
+    meta: &std::fs::Metadata,
+    uid: u32,
+    gid: u32,
+    private_group: bool,
+) -> std::result::Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let owner = meta.uid();
+    if owner != uid && owner != 0 {
+        return Err(format!("{} belongs to another user", path.display()));
+    }
+    let mode = meta.mode();
+    if mode & 0o1000 != 0 {
+        return Ok(());
+    }
+    if mode & 0o002 != 0 {
+        return Err(format!("{} is writable by other users", path.display()));
+    }
+    if mode & 0o020 != 0 && (owner != uid || meta.gid() != gid || !private_group) {
+        return Err(format!("{} is writable by other users", path.display()));
+    }
+    Ok(())
+}
+
+/// Verifies every ancestor directory of `cache` up to the filesystem root (both lexical and
+/// canonical paths, so symlinks such as macOS `/var -> private/var` or a link into an untrusted
+/// parent are checked too). When `allow_missing` is true, nonexistent intermediate directories
+/// that `private_dir` is about to create are skipped.
+fn trusted_ancestors(cache: &Path, allow_missing: bool) -> std::result::Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let (uid, gid) = current_user()?;
+        let private_group = is_private_group(uid, gid);
+        let mut closest_existing: Option<&Path> = None;
+        for ancestor in cache.ancestors().skip(1) {
+            if ancestor.as_os_str().is_empty() {
+                continue;
+            }
+            let meta = match std::fs::symlink_metadata(ancestor) {
+                Ok(meta) => meta,
+                Err(e) if allow_missing && e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(format!("{}: {e}", ancestor.display())),
+            };
+            if closest_existing.is_none() {
+                closest_existing = Some(ancestor);
+            }
+            if meta.file_type().is_symlink() {
+                let owner = meta.uid();
+                if owner != uid && owner != 0 {
+                    return Err(format!("{} belongs to another user", ancestor.display()));
+                }
+                continue;
+            }
+            if !meta.is_dir() {
+                return Err(format!("{} is not a directory", ancestor.display()));
+            }
+            trusted_ancestor_dir(ancestor, &meta, uid, gid, private_group)?;
+        }
+        if let Some(existing) = closest_existing {
+            let canonical = std::fs::canonicalize(existing).map_err(|e| format!("{}: {e}", existing.display()))?;
+            for ancestor in canonical.ancestors() {
+                if ancestor.as_os_str().is_empty() {
+                    continue;
+                }
+                let meta = std::fs::symlink_metadata(ancestor).map_err(|e| format!("{}: {e}", ancestor.display()))?;
+                if !meta.is_dir() {
+                    return Err(format!("{} is not a directory", ancestor.display()));
+                }
+                trusted_ancestor_dir(ancestor, &meta, uid, gid, private_group)?;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (cache, allow_missing);
+    Ok(())
+}
+
 /// What runs as code from the cache must be this user's and writable by nobody else: another
 /// account that could write there could put code in every later build. Checked on the cache, the
 /// entry, and the files that load first.
@@ -138,11 +322,7 @@ fn trusted(path: &Path) -> std::result::Result<(), String> {
     {
         use std::os::unix::fs::MetadataExt;
         let meta = std::fs::symlink_metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        // This process's user: the owner of a file it creates.
-        let uid = tempfile::tempfile()
-            .and_then(|f| f.metadata())
-            .map(|m| m.uid())
-            .map_err(|e| format!("can't tell which user this is: {e}"))?;
+        let (uid, _) = current_user()?;
         if meta.file_type().is_symlink() {
             return Err(format!("{} is a symbolic link", path.display()));
         }
@@ -187,6 +367,7 @@ pub(crate) fn toolchain() -> Result<PathBuf> {
         ))
     };
     let accept = || -> Result<PathBuf> {
+        trusted_ancestors(&cache, false).map_err(refuse)?;
         for path in [
             cache.as_path(),
             dir.as_path(),
@@ -201,7 +382,9 @@ pub(crate) fn toolchain() -> Result<PathBuf> {
     if ready.is_file() {
         return accept();
     }
+    trusted_ancestors(&cache, true).map_err(refuse)?;
     private_dir(&cache).map_err(|e| error(format!("can't create {}: {e}", cache.display())))?;
+    trusted_ancestors(&cache, false).map_err(refuse)?;
     trusted(&cache).map_err(refuse)?;
     // One install at a time per cache; a second process waits for it, then finds it done.
     let mut options = OpenOptions::new();
@@ -523,17 +706,22 @@ pub(crate) fn cli(args: &[String]) -> std::process::ExitCode {
 mod tests {
     use super::*;
 
-    /// The engines check compares numbers, not strings: 22.9 is older than 22.23.4.
+    /// The engines check compares numbers, not strings: 22.9 is older than 22.23.4. Prereleases
+    /// are rejected against a stable range; build metadata is accepted.
     #[test]
     fn node_versions_compare_against_the_package_range() {
         for (version, ok) in [
             ("v22.23.4", true),
+            ("v22.23.4+build.1", true),
             ("v22.23.5", true),
             ("v24.1.0", true),
+            ("v22.23.4-rc.1", false),
+            ("v26.0.0-nightly2026", false),
             ("v22.23.1", false),
             ("v22.9.0", false),
             ("v18.19.0", false),
-            ("v26.0.0-nightly2026", true),
+            ("v22.23.4+", false),
+            ("v22.23.4.1", false),
             ("garbage", false),
         ] {
             assert_eq!(node_satisfies(version, ">=22.23.4"), ok, "{version}");
@@ -542,6 +730,56 @@ mod tests {
             !node_satisfies("v22.23.4", "^22"),
             "an unsupported range shape is refused"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_group_detection_allows_upg_and_rejects_shared_groups() {
+        let upg_passwd = "alice:x:1001:1001::/home/alice:/bin/sh\nbob:x:1002:1002::/home/bob:/bin/sh\n";
+        let upg_group = "alice:x:1001:\nbob:x:1002:\n";
+        assert!(is_private_group_in(upg_passwd, upg_group, 1001, 1001));
+
+        let shared_member_group = "alice:x:1001:bob\n";
+        assert!(!is_private_group_in(upg_passwd, shared_member_group, 1001, 1001));
+
+        let shared_primary_passwd = "alice:x:1001:100::/home/alice:/bin/sh\nbob:x:1002:100::/home/bob:/bin/sh\n";
+        let shared_primary_group = "users:x:100:\n";
+        assert!(!is_private_group_in(
+            shared_primary_passwd,
+            shared_primary_group,
+            1001,
+            100
+        ));
+
+        // Missing entries (e.g. non-local directory service) fail closed.
+        assert!(!is_private_group_in("", upg_group, 1001, 1001));
+        assert!(!is_private_group_in(upg_passwd, "", 1001, 1001));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cache_ancestors_reject_world_writable_dirs_unless_sticky() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let parent = tmp.path().join("shared");
+        let cache = parent.join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let err = trusted_ancestors(&cache, false).unwrap_err();
+        assert!(err.contains("is writable by other users"), "{err}");
+
+        // A symlink ancestor whose canonical target lives under a world-writable dir is also refused.
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink(&parent, &link).unwrap();
+        let err = trusted_ancestors(&link.join("cache"), false).unwrap_err();
+        assert!(err.contains("is writable by other users"), "{err}");
+
+        // Setting the sticky bit exempts the ancestor directory.
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o1777)).unwrap();
+        trusted_ancestors(&cache, false).unwrap();
+        trusted_ancestors(&link.join("cache"), false).unwrap();
     }
 
     /// A cache path with `#`, `?` or spaces, relative or absolute, is a file URL Node imports.

@@ -377,17 +377,27 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
             command.env("SP_DEV_PARENT", std::process::id().to_string());
             // Vite serves the browser entries from the build the compiler ships (scripts/dev/frontend.mjs).
             let disk = crate::loader::Disk;
-            let enabled = crate::project_root::ProjectRoot::new(&disk, &project)
+            let (enabled, serve_entries) = crate::project_root::ProjectRoot::new(&disk, &project)
                 .ok()
-                .and_then(|root| crate::loader::frontend_enabled(&root.scoped(&disk), &project).ok())
-                .unwrap_or(false);
+                .map(|root| {
+                    let scoped = root.scoped(&disk);
+                    let browser = crate::layout::Browser::from_fs(&scoped, &project.join(crate::layout::CONFIG))
+                        .ok()
+                        .unwrap_or_default();
+                    let enabled = browser.on() || crate::loader::frontend_enabled(&scoped, &project).unwrap_or(false);
+                    let serve_entries = browser.on() || project.join(".sp/frontend-dev.json").is_file();
+                    (enabled, serve_entries)
+                })
+                .unwrap_or((false, false));
             let layout = crate::layout::Layout::from_project(&project).unwrap_or_default();
             if enabled {
-                let module = crate::frontend::module_url().map_err(|d| d.message.clone())?;
                 command
-                    .env("SP_FRONTEND_MODULE", module)
                     .env("SP_FRONTEND_DIR", layout.root())
                     .env("SP_DEV_FRONTEND", "1");
+                if !args.no_watch && serve_entries {
+                    let module = crate::frontend::module_url().map_err(|d| d.message.clone())?;
+                    command.env("SP_FRONTEND_MODULE", module);
+                }
             }
             command
                 .arg(std::env::current_exe().map_err(|e| e.to_string())?)

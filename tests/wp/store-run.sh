@@ -207,7 +207,13 @@ seen=$(contract)
 for (( ticks = 1; ; ticks++ )); do
   tick=$(host "$first" "WP_CLI::runcommand('spacepress jobs tick --limit=10');")
   [[ $(json data.failures <<< "$tick") == 0 ]] || fail "a tick fails nothing: $tick"
-  [[ $(json data.remaining <<< "$tick") == true ]] || break
+  # `remaining` must be a JSON boolean: false finishes, true runs another tick, anything else fails.
+  remaining=$(python3 -c 'import json,sys; v=json.load(sys.stdin)["data"].get("remaining"); print({True:"true",False:"false"}.get(v,"other") if isinstance(v,bool) else "other")' <<< "$tick")
+  case $remaining in
+    false) break ;;
+    true) ;;
+    *) fail "a tick reports whether jobs remain, as a boolean: $tick" ;;
+  esac
   (( ticks < 20 )) || fail "20 ticks leave jobs queued: $tick"
 done
 [[ $(json sp_mail_transport <<< "$(contract)") == 'Added Contract' ]] || fail "the job's mail went through sp_mail_transport: $(contract)"

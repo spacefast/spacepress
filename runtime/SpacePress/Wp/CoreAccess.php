@@ -570,7 +570,7 @@ final class CoreAccess {
 								return false;
 							}
 							foreach ( $hidden_meta as $prefix ) {
-								if ( $key === $prefix || $key === '_' . $prefix || str_starts_with( $key, $prefix . '_' ) || str_starts_with( $key, '_' . $prefix . '_' ) ) {
+								if ( $key === $prefix || '_' . $prefix === $key || str_starts_with( $key, $prefix . '_' ) || str_starts_with( $key, '_' . $prefix . '_' ) ) {
 									return false;
 								}
 							}

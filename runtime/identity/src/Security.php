@@ -218,9 +218,9 @@ final class Security {
 		return array_values( array_filter( array_map( static fn ( mixed $v ): string => is_string( $v ) ? trim( $v ) : '', $parts ), static fn ( string $s ): bool => '' !== $s ) );
 	}
 
-	/** @param list<string> $list */
-	private static function ip_in_list( string $ip, array $list ): bool {
-		foreach ( $list as $entry ) {
+	/** @param list<string> $entries */
+	private static function ip_in_list( string $ip, array $entries ): bool {
+		foreach ( $entries as $entry ) {
 			if ( self::ip_matches( $ip, $entry ) ) {
 				return true;
 			}

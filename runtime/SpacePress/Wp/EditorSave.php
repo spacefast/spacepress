@@ -461,7 +461,8 @@ final class EditorSave {
 			return;
 		}
 		self::$stack[ count( self::$stack ) - 1 ]['checked'] = true;
-		$plugin                                              = Plugin::instance();
+
+		$plugin = Plugin::instance();
 		if ( null === $top['postId'] || null === $plugin || self::isSystem() ) {
 			return;
 		}
@@ -470,8 +471,8 @@ final class EditorSave {
 		if ( null === $after ) {
 			return; // not a row (an auto-draft, the trash): its capability decided
 		}
-		$signedIn = get_current_user_id() !== 0; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		$viewer   = $signedIn // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		$signedIn  = get_current_user_id() !== 0; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		$viewer    = $signedIn // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			? ( CoreAccess::viewer() ?? throw new Refused( new HttpError( 403, 'suspended', 'This account is suspended' ) ) )
 			: null;
 		$spec      = $plugin->schema->collection( $collection );

@@ -105,7 +105,7 @@ final class Keys {
 		return $changed;
 	}
 
-	private static function reseal( string $kid, string $private ): void {
+	private static function reseal( string $kid, string $private_key ): void {
 		$keys = get_option( self::OPTION, array() );
 		if ( ! is_array( $keys ) || array() === $keys ) {
 			return;
@@ -116,7 +116,7 @@ final class Keys {
 				continue;
 			}
 			if ( ( $entry['kid'] ?? null ) === $kid ) {
-				$entry['private'] = Security::seal( $private );
+				$entry['private'] = Security::seal( $private_key );
 				$changed          = true;
 			} else {
 				try {

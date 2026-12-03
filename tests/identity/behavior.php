@@ -206,4 +206,14 @@ $recorded = $db->row("SELECT option_value FROM {$wpdb->options} WHERE option_nam
 check(($recorded['option_value'] ?? '') === '3' && $accounts->owner($failedEmail) === 0, 'a migration interrupted by a storage failure is not recorded');
 Schema::migrate($db);
 check($accounts->owner($failedEmail) === $failed && $accounts->emailLogin($failedEmail) === $failed, 'the next migration backfills the account after all');
+// A pending migration runs on the next request, where zero-identity loads as an ordinary active
+// plugin before WordPress's pluggable functions. The backfill must not need them.
+$bootEmail = 'boot_' . $tag . '@example.test';
+$boot = wp_insert_user(['user_login' => 'boot_' . $tag, 'user_pass' => Security::token(), 'user_email' => $bootEmail, 'role' => 'author']);
+$db->insert('accounts', ['wp_user_id' => $boot, 'created_at' => time()]);
+update_option('zero_identity_schema_version', '3', false);
+[$out, $err, $code] = finish_worker(worker('boot-worker.php', []));
+$recorded = $db->row("SELECT option_value FROM {$wpdb->options} WHERE option_name='zero_identity_schema_version'");
+check($code === 0 && $out === 'BOOTED' && $err === '', 'a request with a pending v4 migration boots (' . trim($out . ' ' . $err) . ')');
+check(($recorded['option_value'] ?? '') === '4' && $accounts->owner($bootEmail) === $boot, 'the request records v4 and backfills the account');
 echo "All behavior checks passed.\n";

@@ -11,6 +11,7 @@ $db = new DB($connection);
 $tables = [];
 try {
     $connection->query("CREATE TABLE {$connection->options} LIKE {$GLOBALS['wpdb']->options}");
+    $connection->query("CREATE TABLE {$connection->users} LIKE {$GLOBALS['wpdb']->users}");
     $database = $db->row('SELECT DATABASE() AS name');
     $lock = hash('sha256', ($database['name'] ?? '') . ':' . $db->prefix);
     $db->row('SELECT GET_LOCK(%s, 10) AS acquired', $lock);
@@ -67,4 +68,5 @@ try {
         $connection->query("DROP TABLE `$table`");
     }
     $connection->query("DROP TABLE IF EXISTS `{$connection->options}`");
+    $connection->query("DROP TABLE IF EXISTS `{$connection->users}`");
 }

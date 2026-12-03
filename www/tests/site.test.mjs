@@ -27,9 +27,14 @@ const sandbox = "sp-sandbox[default-tab='migration.sql']";
 
 test("handbook shows its contents and highlights the inline examples", async (t) => {
   const page = await open(t, "/handbook/");
-  const chapters = await page.getByRole("complementary", { name: "Handbook contents" }).locator("a").evaluateAll((links) => links.map((link) => link.hash.slice(1)));
+  const toc = page.getByRole("complementary", { name: "Handbook contents" });
+  const chapters = await toc.locator("a").evaluateAll((links) => links.map((link) => link.hash.slice(1)));
   assert.ok(chapters.includes("data-modeling") && chapters.includes("deploy-cli"));
   for (const chapter of chapters) assert.equal(await page.locator(`[id="${chapter}"]`).count(), 1, chapter);
+  await page.locator("#compiler").scrollIntoViewIfNeeded();
+  await toc.locator('a[href="#compiler"][aria-current="location"]').waitFor();
+  await page.locator("#mental-model").scrollIntoViewIfNeeded();
+  await toc.locator('a[href="#mental-model"][aria-current="location"]').waitFor();
   await page.locator("sp-code.sp-drawn").first().waitFor();
   await page.locator(sandbox).scrollIntoViewIfNeeded();
   await page.locator(`${sandbox}[data-ready]`).waitFor();
@@ -58,6 +63,68 @@ test("home and synced reference fit a narrow viewport", async (t) => {
       assert.ok(await themeToggle.evaluate((toggle) => toggle.getBoundingClientRect().right <= innerWidth));
     }
   }
+});
+
+test("site chrome responds through its interactive components", async (t) => {
+  const page = await open(t, "/", {
+    viewport: { width: 390, height: 800 },
+    permissions: ["clipboard-read", "clipboard-write"],
+  });
+  const menu = page.getByRole("button", { name: "Toggle navigation" });
+  const drawer = page.getByRole("navigation", { name: "Mobile navigation" });
+  const search = page.getByRole("dialog", { name: "Search SpacePress" });
+  await menu.click();
+  await drawer.waitFor();
+  await page.keyboard.press("Control+k");
+  await search.waitFor();
+  await page.keyboard.press("Escape");
+  await search.waitFor({ state: "hidden" });
+  assert.ok(await drawer.isVisible());
+  await page.keyboard.press("Escape");
+  await drawer.waitFor({ state: "hidden" });
+  assert.equal(await menu.getAttribute("aria-expanded"), "false");
+
+  const cli = page.getByRole("tab", { name: "CLI", exact: true });
+  await page.getByRole("tab", { name: "Agent prompt" }).focus();
+  await page.keyboard.press("ArrowRight");
+  await page.getByRole("tabpanel", { name: "CLI" }).waitFor();
+  assert.equal(await cli.getAttribute("aria-selected"), "true");
+  await page.getByRole("tabpanel", { name: "CLI" }).getByRole("button", { name: "Copy", exact: true }).click();
+  await page.getByRole("button", { name: "Copied", exact: true }).waitFor();
+  assert.match(await page.evaluate(() => navigator.clipboard.readText()), /npm create spacepress/);
+
+  await page.getByRole("button", { name: "Search documentation" }).click();
+  await search.getByRole("searchbox").fill("Playground");
+  const result = search.getByRole("link", { name: /Browser Playground/ }).first();
+  await result.waitFor();
+  await page.keyboard.press("ArrowDown");
+  assert.equal(await page.evaluate(() => document.activeElement?.tagName), "A");
+  await page.keyboard.press("Escape");
+  await search.waitFor({ state: "hidden" });
+
+  const timeOrigin = await page.evaluate(() => performance.timeOrigin);
+  await menu.click();
+  await drawer.getByRole("link", { name: "Handbook" }).click();
+  await page.waitForURL("**/handbook/");
+  await drawer.waitFor({ state: "hidden" });
+  assert.equal(await page.evaluate(() => performance.timeOrigin), timeOrigin);
+  const snippet = page.locator(".sp-code-copy").first();
+  await snippet.getByRole("button", { name: /^Copy/ }).click();
+  await snippet.getByRole("button", { name: "Copied" }).waitFor();
+  assert.match(await page.evaluate(() => navigator.clipboard.readText()), /db\.posts\.paginate/);
+
+  const actions = page.getByRole("button", { name: "More page actions" });
+  const actionsMenu = page.getByRole("menu");
+  await actions.click();
+  await actionsMenu.waitFor();
+  await page.keyboard.press("Control+k");
+  await search.waitFor();
+  await page.keyboard.press("Escape");
+  await search.waitFor({ state: "hidden" });
+  assert.ok(await actionsMenu.isVisible());
+  await page.getByRole("menuitem", { name: /Copy as Markdown/ }).click();
+  await page.getByRole("button", { name: "Copied Markdown" }).waitFor();
+  assert.match(await page.evaluate(() => navigator.clipboard.readText()), /SpacePress Handbook/);
 });
 
 test("reference navigation opens synced Markdown and its code examples", async (t) => {

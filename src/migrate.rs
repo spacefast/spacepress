@@ -270,7 +270,14 @@ pub fn next_id(existing_ids: &[String], ops: &[Json], slug: &str) -> String {
     format!("{ts}_{h}_{slug}")
 }
 
+/// True when a planned migration op targets an internal `sp__meta_<kind>` postmeta shadow table.
+fn is_shadow_op(op: &Json) -> bool {
+    op["table"].as_str().is_some_and(|t| t.starts_with("sp__meta_")) || op["def"]["shadow"].is_object()
+}
+
 /// Derives a concise, human-readable slug from the planned ops.
+/// Internal `sp__meta_*` shadow table ops are ignored when user-visible schema ops exist so adding
+/// a post-backed kind alongside a table change keeps the user-visible migration name.
 fn derive_slug(ops: &[Json], first: bool) -> String {
     if first {
         return "init".to_string();
@@ -279,8 +286,10 @@ fn derive_slug(ops: &[Json], first: bool) -> String {
         .iter()
         .filter(|op| op["op"].as_str() != Some("updateTableMeta"))
         .collect();
-    if significant.len() == 1 {
-        let op = significant[0];
+    let user_ops: Vec<&Json> = significant.iter().copied().filter(|op| !is_shadow_op(op)).collect();
+    let chosen = if user_ops.is_empty() { &significant } else { &user_ops };
+    if chosen.len() == 1 {
+        let op = chosen[0];
         let tbl = op["table"].as_str().unwrap_or("");
         let col = op["column"].as_str().unwrap_or("");
         return match op["op"].as_str().unwrap_or("") {
@@ -295,12 +304,12 @@ fn derive_slug(ops: &[Json], first: bool) -> String {
             _ => "update".to_string(),
         };
     }
-    if !significant.is_empty()
-        && significant
+    if !chosen.is_empty()
+        && chosen
             .iter()
             .all(|op| matches!(op["op"].as_str(), Some("addIndex" | "dropIndex")))
-        && let Some(tbl) = significant[0]["table"].as_str()
-        && significant.iter().all(|op| op["table"].as_str() == Some(tbl))
+        && let Some(tbl) = chosen[0]["table"].as_str()
+        && chosen.iter().all(|op| op["table"].as_str() == Some(tbl))
     {
         return sanitize_slug(&format!("index_{tbl}"));
     }
@@ -2575,5 +2584,25 @@ mod tests {
         let php = crate::schema_php::render(&schema);
         assert!(php.contains("'metaColumns' => ['sku']"), "{php}");
         assert!(!php.contains("sp__meta_notes"), "{php}");
+    }
+
+    #[test]
+    fn derive_slug_ignores_shadow_table_ops_when_user_table_ops_exist() {
+        let ops = vec![
+            json!({
+                "op": "addColumn",
+                "table": "entries",
+                "column": "state",
+                "def": col("text"),
+            }),
+            json!({
+                "op": "createTable",
+                "table": "sp__meta_tasks",
+                "def": { "shadow": { "collection": "tasks" }, "columns": {} },
+            }),
+        ];
+        assert_eq!(derive_slug(&ops, false), "add_entries_state");
+        // Shadow-only migrations still derive a slug from the shadow ops.
+        assert_eq!(derive_slug(&ops[1..], false), "create_sp_meta_tasks");
     }
 }

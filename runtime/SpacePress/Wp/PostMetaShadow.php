@@ -71,8 +71,10 @@ final class PostMetaShadow {
 	}
 
 	/**
-	 * True when `{prefix}sp__meta_<kind>` exists AND has completed backfill for the collection's
-	 * current declared shadow columns. Reads only switch to the single shadow join when ready.
+	 * True when `{prefix}sp__meta_<kind>` has completed backfill for the collection's current
+	 * declared shadow columns. Reads switch to the single shadow join without running a per-request
+	 * `information_schema.TABLES` probe because `after_migrate()` and `run_batch()` verify physical
+	 * table existence on primary before recording `'ready'` with this signature.
 	 */
 	public function is_ready( string $collection ): bool {
 		if ( null === $this->table( $collection ) ) {
@@ -80,13 +82,15 @@ final class PostMetaShadow {
 		}
 		$state = $this->state();
 		$entry = $state[ $collection ] ?? null;
-		if ( ! is_array( $entry )
-			|| 'ready' !== ( $entry['status'] ?? null )
-			|| ( $entry['signature'] ?? null ) !== $this->signature( $collection ) ) {
-			return false;
-		}
 
-		return $this->has_table( $collection );
+		return is_array( $entry )
+			&& 'ready' === ( $entry['status'] ?? null )
+			&& ( $entry['signature'] ?? null ) === $this->signature( $collection );
+	}
+
+	/** True when the shadow table is already marked ready or physically exists (e.g. while pending backfill). */
+	private function table_available( string $collection ): bool {
+		return $this->is_ready( $collection ) || $this->has_table( $collection );
 	}
 
 	/** Deterministic fingerprint of `$collection`'s compiled shadow columns. */
@@ -143,9 +147,7 @@ final class PostMetaShadow {
 			'date' => is_string( $raw ) && preg_match( '/^(\d{4})(\d{2})(\d{2})$/D', $raw, $m ) === 1
 				? "{$m[1]}-{$m[2]}-{$m[3]}"
 				: ( is_string( $raw ) ? $raw : null ),
-			'timestamp' => is_string( $raw ) && preg_match( '/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/D', $raw ) === 1
-				? str_replace( ' ', 'T', $raw ) . '.000Z'
-				: ( is_string( $raw ) ? $raw : null ),
+			'timestamp' => self::normalize_timestamp( $raw ),
 			'select', 'mediaList' => WpPostStore::serializedToJson( $raw, 'mediaList' === $type ),
 			'json' => is_string( $raw ) ? $raw : Js::jsonStringify( $raw ),
 			default => is_scalar( $raw ) ? (string) $raw : null,
@@ -154,8 +156,9 @@ final class PostMetaShadow {
 
 	/**
 	 * Normalize a SpacePress storage value for `{prefix}sp__meta_<kind>`.
-	 * Matches `meta_to_shadow_value()` and `WpPostStore`'s `NULLIF(meta_value, '')` contract so
-	 * write-through inserts/updates and postmeta backfills store identical representations for `''`.
+	 * Matches `meta_to_shadow_value()`, `Scf::toScf()`, and `WpPostStore`'s `NULLIF(meta_value, '')`
+	 * contract so write-through inserts/updates and postmeta backfills store identical representations
+	 * (including whole UTC seconds `.000Z` for post-backed `timestamp` fields).
 	 */
 	public static function storage_to_shadow_value( array $def, mixed $stored ): int|float|string|null {
 		if ( null === $stored ) {
@@ -174,12 +177,127 @@ final class PostMetaShadow {
 			'integer', 'media', 'file' => is_numeric( $stored ) ? (int) $stored : null,
 			'real' => is_numeric( $stored ) ? (float) $stored : null,
 			'boolean' => (int) ( (bool) $stored ),
+			'timestamp' => self::normalize_timestamp( $stored ),
 			'select', 'mediaList' => is_string( $stored )
 				? WpPostStore::serializedToJson( $stored, 'mediaList' === $type )
 				: Js::jsonStringify( $stored ),
-			'json', 'group', 'repeater', 'blocks' => is_string( $stored ) ? $stored : Js::jsonStringify( $stored ),
+			'json' => is_string( $stored ) ? $stored : Js::jsonStringify( $stored ),
+			'group', 'repeater', 'blocks' => self::normalize_structured_storage( $def, $stored ),
 			default => (string) $stored,
 		};
+	}
+
+	/**
+	 * Normalize a post-backed timestamp to whole UTC seconds (`YYYY-MM-DDTHH:MM:SS.000Z`), matching
+	 * SCF's `Y-m-d H:i:s` postmeta precision so write-through and backfill agree byte-for-byte.
+	 */
+	private static function normalize_timestamp( mixed $value ): ?string {
+		if ( ! is_string( $value ) || '' === $value ) {
+			return null;
+		}
+		if ( preg_match( '/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})/', $value, $m ) === 1 ) {
+			return "{$m[1]}T{$m[2]}.000Z";
+		}
+
+		return $value;
+	}
+
+	/** Normalize structured (`group`/`repeater`/`blocks`) storage JSON, truncating nested timestamps to whole UTC seconds. */
+	private static function normalize_structured_storage( array $def, mixed $stored ): string {
+		$json = is_string( $stored ) ? $stored : Js::jsonStringify( $stored );
+		if ( ! self::has_nested_timestamp( $def ) ) {
+			return $json;
+		}
+		$decoded = json_decode( $json, false );
+		if ( null === $decoded && 'null' !== trim( $json ) ) {
+			return $json;
+		}
+
+		return Js::jsonStringify( self::normalize_structured_value( $def, $decoded ) );
+	}
+
+	private static function has_nested_timestamp( array $def ): bool {
+		$type = (string) ( $def['type'] ?? '' );
+		if ( 'timestamp' === $type ) {
+			return true;
+		}
+		if ( in_array( $type, array( 'group', 'repeater' ), true ) ) {
+			foreach ( $def['fields'] ?? array() as $sub_def ) {
+				if ( is_array( $sub_def ) && self::has_nested_timestamp( $sub_def ) ) {
+					return true;
+				}
+			}
+
+			return false;
+		}
+		if ( 'blocks' === $type ) {
+			foreach ( $def['layouts'] ?? array() as $layout_fields ) {
+				if ( ! is_array( $layout_fields ) ) {
+					continue;
+				}
+				foreach ( $layout_fields as $sub_def ) {
+					if ( is_array( $sub_def ) && self::has_nested_timestamp( $sub_def ) ) {
+						return true;
+					}
+				}
+			}
+		}
+
+		return false;
+	}
+
+	private static function normalize_structured_value( array $def, mixed $val ): mixed {
+		if ( null === $val ) {
+			return null;
+		}
+		$type = (string) ( $def['type'] ?? '' );
+		if ( 'timestamp' === $type ) {
+			return self::normalize_timestamp( $val );
+		}
+		if ( 'group' === $type && $val instanceof \stdClass ) {
+			foreach ( $def['fields'] ?? array() as $sub => $sub_def ) {
+				if ( is_array( $sub_def ) && property_exists( $val, (string) $sub ) ) {
+					$val->$sub = self::normalize_structured_value( $sub_def, $val->$sub );
+				}
+			}
+
+			return $val;
+		}
+		if ( 'repeater' === $type && is_array( $val ) ) {
+			$fields = is_array( $def['fields'] ?? null ) ? $def['fields'] : array();
+			foreach ( $val as $i => $item ) {
+				if ( ! $item instanceof \stdClass ) {
+					continue;
+				}
+				foreach ( $fields as $sub => $sub_def ) {
+					if ( is_array( $sub_def ) && property_exists( $item, (string) $sub ) ) {
+						$item->$sub = self::normalize_structured_value( $sub_def, $item->$sub );
+					}
+				}
+				$val[ $i ] = $item;
+			}
+
+			return $val;
+		}
+		if ( 'blocks' === $type && is_array( $val ) ) {
+			$layouts = is_array( $def['layouts'] ?? null ) ? $def['layouts'] : array();
+			foreach ( $val as $i => $item ) {
+				if ( ! $item instanceof \stdClass || ! isset( $item->layout ) || ! is_string( $item->layout ) ) {
+					continue;
+				}
+				$layout_fields = is_array( $layouts[ $item->layout ] ?? null ) ? $layouts[ $item->layout ] : array();
+				foreach ( $layout_fields as $sub => $sub_def ) {
+					if ( is_array( $sub_def ) && property_exists( $item, (string) $sub ) ) {
+						$item->$sub = self::normalize_structured_value( $sub_def, $item->$sub );
+					}
+				}
+				$val[ $i ] = $item;
+			}
+
+			return $val;
+		}
+
+		return $val;
 	}
 
 	/** Read one declared shadow column's canonical storage value for `$post_id` from `wp_postmeta` / SCF. */
@@ -225,7 +343,7 @@ final class PostMetaShadow {
 	 */
 	public function insert_row( string $collection, int $post_id, array $values, string $post_status = 'publish' ): void {
 		$table = $this->table( $collection );
-		if ( null === $table || ! $this->has_table( $collection ) ) {
+		if ( null === $table || ! $this->table_available( $collection ) ) {
 			return;
 		}
 		$spec   = $this->schema->collection( $collection );
@@ -255,7 +373,7 @@ final class PostMetaShadow {
 	 */
 	public function upsert_columns( string $collection, int $post_id, array $values, ?string $post_status = null ): void {
 		$table = $this->table( $collection );
-		if ( null === $table || ! $this->has_table( $collection ) ) {
+		if ( null === $table || ! $this->table_available( $collection ) ) {
 			return;
 		}
 		$spec   = $this->schema->collection( $collection );
@@ -298,7 +416,7 @@ final class PostMetaShadow {
 	/** Fully synchronize one post's row from `wp_posts` + `wp_postmeta` into `{prefix}sp__meta_<kind>`. */
 	public function sync_post( string $collection, int $post_id, ?bool $live_override = null ): void {
 		$table = $this->table( $collection );
-		if ( null === $table || ! $this->has_table( $collection ) ) {
+		if ( null === $table || ! $this->table_available( $collection ) ) {
 			return;
 		}
 		$status = get_post_status( $post_id );
@@ -335,7 +453,7 @@ final class PostMetaShadow {
 
 	/** True when `$meta_key` belongs to a declared shadow column of `$collection` and its shadow table exists. */
 	public function owns_meta_key( string $collection, string $meta_key ): bool {
-		if ( ! $this->has_table( $collection ) ) {
+		if ( ! $this->table_available( $collection ) ) {
 			return false;
 		}
 
@@ -359,7 +477,7 @@ final class PostMetaShadow {
 	 * if `$meta_key` belongs to a declared shadow column of `$collection`.
 	 */
 	public function sync_meta_key( string $collection, int $post_id, string $meta_key ): void {
-		if ( ! $this->has_table( $collection ) ) {
+		if ( ! $this->table_available( $collection ) ) {
 			return;
 		}
 		$spec    = $this->schema->collection( $collection );
@@ -472,7 +590,7 @@ final class PostMetaShadow {
 	/** Toggle `_live` on `{prefix}sp__meta_<kind>` (trash sets NULL; restore sets 1 and enforces SQL UNIQUE). */
 	public function set_live( string $collection, int $post_id, bool $live ): void {
 		$table = $this->table( $collection );
-		if ( null === $table || ! $this->has_table( $collection ) ) {
+		if ( null === $table || ! $this->table_available( $collection ) ) {
 			return;
 		}
 		try {
@@ -490,7 +608,7 @@ final class PostMetaShadow {
 	/** Delete the shadow row for `$post_id` (called on permanent post delete). */
 	public function delete_row( string $collection, int $post_id ): void {
 		$table = $this->table( $collection );
-		if ( null === $table || ! $this->has_table( $collection ) ) {
+		if ( null === $table || ! $this->table_available( $collection ) ) {
 			return;
 		}
 		$quoted = self::quote( $table );
@@ -1027,6 +1145,7 @@ final class PostMetaShadow {
 		}
 		if ( $fresh && function_exists( 'wp_cache_delete' ) ) {
 			wp_cache_delete( $opt, 'options' );
+			wp_cache_delete( 'alloptions', 'options' );
 		}
 		$raw                       = get_option( $opt, array() );
 		self::$state_cache[ $key ] = is_array( $raw ) ? $raw : array();
@@ -1040,7 +1159,7 @@ final class PostMetaShadow {
 		$key                  = $this->db->prefix() . ':' . $opt;
 		$state                = $this->state( true );
 		$state[ $collection ] = $entry;
-		update_option( $opt, $state, false );
+		update_option( $opt, $state, true );
 		self::$state_cache[ $key ] = $state;
 	}
 

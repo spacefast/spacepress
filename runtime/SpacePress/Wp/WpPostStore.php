@@ -1405,17 +1405,22 @@ final class WpPostStore implements Store {
 	 */
 	public function stagedLock( int $pk ): ?int {
 		$read = function ( string $lock ) use ( $pk ): array {
-			$posts    = $this->db->wpdb()->posts;
-			$postmeta = $this->db->wpdb()->postmeta;
-			$item     = $this->db->run( "SELECT * FROM `$posts` WHERE ID = ?$lock", array( $pk ) );
-			// The item's SpacePress fields live in its meta: a write of only those leaves the post row as it was.
-			$prefix   = $this->db->wpdb()->esc_like( $this->schema->collection( (string) CoreAccess::collection( (string) get_post_type( $pk ) ) )['wp']['metaPrefix'] ?? 'sp_' );
-			$itemMeta = $this->db->run( // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			$posts      = $this->db->wpdb()->posts;
+			$postmeta   = $this->db->wpdb()->postmeta;
+			$item       = $this->db->run( "SELECT * FROM `$posts` WHERE ID = ?$lock", array( $pk ) );
+			$collection = CoreAccess::collection( (string) get_post_type( $pk ) );
+			// The item's SpacePress fields live in its meta (and shadow index table when ready): a write of only those leaves the post row as it was.
+			$prefix       = $this->db->wpdb()->esc_like( null !== $collection ? ( $this->schema->collection( $collection )['wp']['metaPrefix'] ?? 'sp_' ) : 'sp_' );
+			$itemMeta     = $this->db->run( // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				"SELECT meta_id, meta_key, meta_value FROM `$postmeta` WHERE post_id = ? AND (meta_key LIKE ? OR meta_key LIKE ?) ORDER BY meta_id$lock",
 				array( $pk, $prefix . '%', '\\_' . $prefix . '%' ),
 			);
-			$staged   = $this->db->run( "SELECT * FROM `$posts` WHERE post_parent = ? AND post_type = 'revision' AND post_name = ? ORDER BY ID$lock", array( $pk, self::stagedName( $pk ) ) );
-			$meta     = array_map(
+			$shadow_table = null !== $collection && $this->shadow->is_ready( $collection ) ? $this->shadow->table( $collection ) : null;
+			$shadow_row   = null !== $shadow_table
+				? $this->db->run( "SELECT * FROM `$shadow_table` WHERE post_id = ?$lock", array( $pk ) )
+				: array();
+			$staged       = $this->db->run( "SELECT * FROM `$posts` WHERE post_parent = ? AND post_type = 'revision' AND post_name = ? ORDER BY ID$lock", array( $pk, self::stagedName( $pk ) ) );
+			$meta         = array_map(
 				fn ( array $row ): array => $this->db->run(
 					"SELECT meta_id, meta_key, meta_value FROM `$postmeta` WHERE post_id = ? ORDER BY meta_id$lock",
 					array( (int) $row['ID'] ),
@@ -1423,14 +1428,14 @@ final class WpPostStore implements Store {
 				$staged
 			);
 
-			return array( $item, $itemMeta, $staged, $meta ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			return array( $item, $itemMeta, $shadow_row, $staged, $meta ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		};
 		$seen = $read( '' );
 		$now  = $read( ' FOR UPDATE' );
 		if ( Js::jsonStringify( $seen ) !== Js::jsonStringify( $now ) ) {
 			throw new HttpError( 409, 'conflict', 'This item changed while the request ran; read it again and retry' );
 		}
-		$last = end( $now[2] );
+		$last = end( $now[3] );
 
 		return false === $last ? null : (int) $last['ID'];
 	}

@@ -8,6 +8,7 @@ use SpacePress\HttpError;
 use SpacePress\Js;
 use SpacePress\Schema;
 use SpacePress\Wp\Connection;
+use SpacePress\Wp\PostMetaShadow;
 use SpacePress\Wp\Scf;
 
 /**
@@ -35,7 +36,10 @@ final class Migrate {
 	/** Original Zero stamped each Space's posts and collection terms with this meta. */
 	private const SPACE_META = '_spacefast_space_id';
 
+	private readonly PostMetaShadow $shadow;
+
 	public function __construct( private readonly Connection $db, private readonly Schema $schema ) {
+		$this->shadow = new PostMetaShadow( $this->db, $this->schema );
 	}
 
 	/**
@@ -71,6 +75,7 @@ final class Migrate {
 				$values                   = $this->values( $map, $id, $post, $this->legacyMeta( $id ), "/records/$id" );
 				$plan[ $resource ][ $id ] = array(
 					'title'     => (string) $post['post_title'],
+					'status'    => (string) $post['post_status'],
 					'values'    => $values,
 					'revisions' => array(),
 				);
@@ -102,11 +107,13 @@ final class Migrate {
 			);
 		}
 		if ( null !== $native ) {
-			[$spec, $ids] = $native;
+			[$spec, $ids, $statuses] = $native;
 			foreach ( $ids as $id ) {
 				if ( ! $dryRun ) {
 					$this->db->run( "UPDATE `{$this->db->wpdb()->posts}` SET post_type = ? WHERE ID = ?", array( $spec['wp']['postType'], $id ) );
 					$this->db->touchPost( $id );
+					$this->shadow->delete_row( 'posts', $id );
+					$this->shadow->insert_row( 'posts', $id, array(), $statuses[ $id ] ?? 'publish' );
 				}
 			}
 			$report['collections']['posts'] = array(
@@ -158,7 +165,12 @@ final class Migrate {
 				);
 			}
 		}
-		return array( $spec, array_map( 'intval', array_column( $posts, 'ID' ) ) );
+		$statuses = array();
+		foreach ( $posts as $post ) {
+			$statuses[ (int) $post['ID'] ] = (string) $post['post_status'];
+		}
+
+		return array( $spec, array_map( 'intval', array_column( $posts, 'ID' ) ), $statuses );
 	}
 
 	/**
@@ -568,6 +580,8 @@ final class Migrate {
 		$w    = $this->db->wpdb();
 		$this->db->run( "UPDATE `{$w->posts}` SET post_type = ? WHERE ID = ?", array( $spec['wp']['postType'], $id ) );
 		$this->replaceMeta( $spec, $map, $id, $record['values'] );
+		$this->shadow->delete_row( $map['collection'], $id );
+		$this->shadow->insert_row( $map['collection'], $id, $record['values'], (string) ( $record['status'] ?? 'publish' ) );
 		foreach ( $record['revisions'] as $rid => $values ) {
 			$this->replaceMeta( $spec, $map, $rid, $values );
 		}

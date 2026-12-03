@@ -1431,4 +1431,58 @@ eq(
 	array()
 );
 
+// =========================================================================
+// 11. Whole-second UTC timestamp normalization & zero-SQL hot readiness check
+// =========================================================================
+
+eq(
+	'storage_to_shadow_value truncates post-backed timestamps to whole UTC seconds',
+	PostMetaShadow::storage_to_shadow_value( array( 'type' => 'timestamp' ), '2026-01-01T08:00:00.789Z' ),
+	'2026-01-01T08:00:00.000Z'
+);
+eq(
+	'meta_to_shadow_value and storage_to_shadow_value agree on timestamps',
+	PostMetaShadow::meta_to_shadow_value( array( 'type' => 'timestamp' ), '2026-01-01 08:00:00' ),
+	PostMetaShadow::storage_to_shadow_value( array( 'type' => 'timestamp' ), '2026-01-01T08:00:00.412Z' )
+);
+eq(
+	'storage_to_shadow_value truncates nested timestamps inside group JSON while keeping empty objects',
+	PostMetaShadow::storage_to_shadow_value(
+		array(
+			'type'   => 'group',
+			'fields' => array(
+				'at'   => array( 'type' => 'timestamp' ),
+				'meta' => array( 'type' => 'json' ),
+			),
+		),
+		'{"at":"2026-01-01T08:00:00.999Z","meta":{}}'
+	),
+	'{"at":"2026-01-01T08:00:00.000Z","meta":{}}'
+);
+
+// After after_migrate(), the shadow state option is autoloaded and is_ready() executes zero SQL queries.
+PostMetaShadow::forget_cache();
+$shadow->after_migrate();
+$autoload_row = $conn->run(
+	"SELECT autoload FROM `{$wpdb->options}` WHERE option_name = ?",
+	array( 'sp_shadowapp_meta_shadow' )
+);
+check(
+	'shadow readiness option is autoloaded',
+	in_array( (string) ( $autoload_row[0]['autoload'] ?? '' ), array( 'on', 'yes', 'auto', 'auto-on' ), true ),
+	var_export( $autoload_row, true )
+);
+PostMetaShadow::forget_cache();
+$ready_queries                   = array();
+$prev_observer                   = \SpacePress\Wp\Connection::$observer;
+\SpacePress\Wp\Connection::$observer = static function ( string $sql ) use ( &$ready_queries ): void {
+	$ready_queries[] = $sql;
+};
+try {
+	eq( 'is_ready() returns true after cache reset', $shadow->is_ready( 'wide_items' ), true );
+} finally {
+	\SpacePress\Wp\Connection::$observer = $prev_observer;
+}
+eq( 'is_ready() runs zero Connection SQL queries (no information_schema probe)', $ready_queries, array() );
+
 finish( 'postmeta_shadow_test' );

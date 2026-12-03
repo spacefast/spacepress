@@ -73,10 +73,23 @@ final class Accounts
             if ($address === "" || !self::valid($address) || $this->owner($address) || $this->holders($address) !== [$uid]) {
                 continue;
             }
+            // Status doesn't matter here: a suspended account keeps its address for when it's restored.
+            // Only an address someone proved meanwhile is skipped; any other failure fails the
+            // migration, so it isn't recorded and runs again.
             try {
-                $this->db->transaction(fn () => $this->claim($uid, $address, "wordpress"));
-            } catch (Failure) {
-                // A suspended account keeps its address unverified; the rest of the backfill goes on.
+                $this->db->transaction(function () use ($uid, $address) {
+                    $account = $this->db->row(
+                        "SELECT * FROM {$this->db->prefix}accounts WHERE wp_user_id=%d FOR UPDATE",
+                        $uid,
+                    );
+                    if ($account) {
+                        $this->claimLocked($account, $address, "wordpress");
+                    }
+                });
+            } catch (Failure $e) {
+                if (!in_array($e->kind, ["email_in_use", "link_required"], true)) {
+                    throw $e;
+                }
             }
         }
     }
@@ -170,8 +183,13 @@ final class Accounts
     }
     public function claim(int $uid, string $email, string $method): int
     {
+        return $this->claimLocked($this->db->lock($uid), $email, $method);
+    }
+    /** @param array $account The account's row, locked by the caller. */
+    private function claimLocked(array $account, string $email, string $method): int
+    {
         $email = self::email($email);
-        $account = $this->db->lock($uid);
+        $uid = (int) $account["wp_user_id"];
         $existing = $this->db->row(
             "SELECT * FROM {$this->db->prefix}emails WHERE normalized=%s",
             $email,

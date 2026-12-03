@@ -177,4 +177,33 @@ $prover = $accounts->emailLogin($sharedEmail);
 clean_user_cache($sharing);
 clean_user_cache($sharer);
 check(!in_array($prover, [$sharing, $sharer], true) && get_userdata($sharing)->user_email === $sharedEmail && get_userdata($sharer)->user_email === $sharedEmail, 'proving an address never blanks the user_email of an account without a proven address');
+// A suspended early account keeps its address too, and signs in by it once it's restored.
+$suspendedEmail = 'suspended_' . $tag . '@example.test';
+$suspended = wp_insert_user(['user_login' => 'suspended_' . $tag, 'user_pass' => Security::token(), 'user_email' => $suspendedEmail, 'role' => 'author']);
+$db->insert('accounts', ['wp_user_id' => $suspended, 'status' => 'suspended', 'created_at' => time()]);
+update_option('zero_identity_schema_version', '3', false);
+Schema::migrate($db);
+rejects(fn () => $accounts->emailLogin($suspendedEmail), 'account_unavailable');
+$accounts->suspend($suspended, false);
+check($accounts->emailLogin($suspendedEmail) === $suspended, 'a suspended early account signs in by its address once restored');
+// A storage failure fails the migration instead of skipping the account, so the next run retries.
+$failedEmail = 'failed_' . $tag . '@example.test';
+$failed = wp_insert_user(['user_login' => 'failed_' . $tag, 'user_pass' => Security::token(), 'user_email' => $failedEmail, 'role' => 'author']);
+$db->insert('accounts', ['wp_user_id' => $failed, 'created_at' => time()]);
+update_option('zero_identity_schema_version', '3', false);
+$unavailable = static function (int $user) use ($failed): void {
+    if ($user === $failed) {
+        throw new Zero\Identity\Failure('storage_unavailable', 'Identity storage is unavailable.', 503);
+    }
+};
+add_action('zero_identity_touched_user', $unavailable);
+try {
+    rejects(fn () => Schema::migrate($db), 'storage_unavailable');
+} finally {
+    remove_action('zero_identity_touched_user', $unavailable);
+}
+$recorded = $db->row("SELECT option_value FROM {$wpdb->options} WHERE option_name='zero_identity_schema_version'");
+check(($recorded['option_value'] ?? '') === '3' && $accounts->owner($failedEmail) === 0, 'a migration interrupted by a storage failure is not recorded');
+Schema::migrate($db);
+check($accounts->owner($failedEmail) === $failed && $accounts->emailLogin($failedEmail) === $failed, 'the next migration backfills the account after all');
 echo "All behavior checks passed.\n";

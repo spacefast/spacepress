@@ -178,7 +178,7 @@ final class Api
             $code = (string) random_int(100000, 999999);
             // The code is bound to this browser, as the second factor is: a guesser must also hold
             // the cookie the request that mailed it received. A browser keeps its binding, so its
-            // newer code voids its earlier one while another browser's request leaves it alone.
+            // newer code, once mailed, voids its earlier one; another browser's leaves it alone.
             $binding = (string) ($_COOKIE[Sessions::cookieName("zi_signin")] ?? "");
             if (!preg_match('/^[A-Za-z0-9_-]{43}$/', $binding)) {
                 $binding = Security::token();
@@ -193,6 +193,7 @@ final class Api
                 "sign-in:" . $email,
             );
             $this->security->mail($email, $code, "sign in", 0);
+            $this->security->supersede($id);
             setcookie(Sessions::cookieName("zi_signin"), $binding, [
                 "expires" => time() + 300,
                 "path" => "/",
@@ -377,6 +378,7 @@ final class Api
                 "confirm your identity",
                 $uid,
             );
+            $this->security->supersede($id);
             return ["challenge_id" => $id];
         }
         if ($op === "reverify/verify" && $method === "POST") {

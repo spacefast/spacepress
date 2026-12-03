@@ -1,5 +1,5 @@
 <?php
-// Schema v3 on a fresh prefix: a concurrent migrator waits for the schema lock, the 16 tables are
+// Schema v4 on a fresh prefix: a concurrent migrator waits for the schema lock, the 16 tables are
 // InnoDB, a rerun is a no-op that keeps data, and the live-session lookup honours expiry/suspension.
 declare(strict_types=1);
 require __DIR__ . '/bootstrap.php';
@@ -51,7 +51,9 @@ try {
     echo "PASS every identity table is InnoDB\n";
     $columns = array_column($connection->get_results("SHOW COLUMNS FROM {$db->prefix}tokens", ARRAY_A), 'Type', 'Field');
     check(($columns['kind'] ?? null) === "enum('access','refresh')" && isset($columns['family'], $columns['replaced_by'], $columns['used_at']), 'v3 tokens carry kind, family, replaced_by and used_at');
-    check($connection->get_var("SELECT option_value FROM {$connection->options} WHERE option_name='zero_identity_schema_version'") === '3', 'schema version 3 recorded on the migrated prefix');
+    check($connection->get_var("SELECT option_value FROM {$connection->options} WHERE option_name='zero_identity_schema_version'") === '4', 'schema version 4 recorded on the migrated prefix');
+    $holder = $connection->get_results("SHOW INDEX FROM {$db->prefix}challenges WHERE Key_name='holder'", ARRAY_A);
+    check(array_column($holder, 'Column_name', 'Seq_in_index') === [1 => 'session_id', 2 => 'purpose'], "v4 challenges index a browser's or session's codes, so replacing them reads only those");
     check(($sessions->find($token)['id'] ?? null) === $session['id'], 'a rerun keeps existing sessions live');
     $db->run("UPDATE {$db->prefix}sessions SET expires_at=%d WHERE id=%s", time(), $session['id']);
     check($sessions->find($token) === null, 'session lookup honours expiry');

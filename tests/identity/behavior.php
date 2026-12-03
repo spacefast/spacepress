@@ -41,7 +41,13 @@ rejects(fn () => $security->consume($c, 'test', '123456'), 'invalid_challenge', 
 // Emailed codes name a failure budget: a newer code voids the earlier one, and wrong codes count across
 // challenges until even the right code is refused (the step-up reverify route uses this budget).
 $bound = bin2hex(random_bytes(16));
-$code = fn (string $secret) => $security->challenge('reverify', $uid, $bound, [], $secret, 300, 'reverify:' . $uid);
+// Each code is issued, then (once delivered) supersedes the session's earlier ones.
+$issue = function (int $account, string $session, string $secret) use ($security): string {
+    $id = $security->challenge('reverify', $account, $session, [], $secret, 300, 'reverify:' . $account);
+    $security->supersede($id);
+    return $id;
+};
+$code = fn (string $secret) => $issue($uid, $bound, $secret);
 $older = $code('111111');
 $newer = $code('222222');
 rejects(fn () => $security->consume($older, 'reverify', '111111', $bound), 'invalid_challenge', 'a newer code voids the earlier one');
@@ -57,7 +63,7 @@ rejects(fn () => $security->consume($last, 'reverify', '444444', $bound), 'rate_
 check($security->consume($security->challenge('reverify', $other, $bound, [], '555555', 300, 'reverify:' . $other), 'reverify', '555555', $bound) !== [], "another account's budget is untouched");
 // Another session's newer code leaves this one's alone: the budget, not voiding, bounds guessing.
 $mine = $code('666666');
-$security->challenge('reverify', $uid, bin2hex(random_bytes(16)), [], '777777', 300, 'reverify:' . $uid);
+$issue($uid, bin2hex(random_bytes(16)), '777777');
 rejects(fn () => $security->consume($mine, 'reverify', '666666', $bound), 'rate_limited', "another session's code leaves this one live, and still locked");
 // The budget lapses only a full window after its last wrong code (here, that window has passed).
 $db->run("UPDATE {$db->prefix}limits SET expires_at=%d WHERE id=%s", time(), Security::hash('code-failures:reverify:' . $uid));

@@ -103,7 +103,7 @@ final class Security
     /**
      * A code a person reads from an email can be guessed. Code challenges name a budget: every
      * wrong code counts against it across challenges, and once it is spent no code for that
-     * budget is accepted until a full window passes without a wrong one. Issuing a new code voids
+     * budget is accepted until a full window passes without a wrong one. Delivering a new code voids
      * the earlier ones the same browser or session holds for that budget, never another's.
      */
     public const CODE_FAILURES = 10;
@@ -136,12 +136,6 @@ final class Security
     ): string {
         if ($budget !== null) {
             $payload["budget"] = $budget;
-            $this->db->run(
-                "UPDATE {$this->db->prefix}challenges SET expires_at=0 WHERE purpose=%s AND session_id=%s AND payload=%s AND consumed_at IS NULL",
-                $purpose,
-                $session,
-                wp_json_encode($payload),
-            );
         }
         $id = bin2hex(random_bytes(16));
         $this->db->insert("challenges", [
@@ -154,6 +148,40 @@ final class Security
             "expires_at" => time() + $ttl,
         ]);
         return $id;
+    }
+    /**
+     * Voids the earlier live codes the new code's browser or session holds for its budget. Call it
+     * once the new code is delivered: until then the earlier codes stay usable. Of codes issued at
+     * once, the first superseded wins: the browser's codes are locked in index order, and a code
+     * already voided by another voids nothing.
+     */
+    public function supersede(string $id): void
+    {
+        $this->db->transaction(function () use ($id): void {
+            $code = $this->db->row(
+                "SELECT purpose, session_id FROM {$this->db->prefix}challenges WHERE id=%s",
+                $id,
+            );
+            if (!$code) {
+                return;
+            }
+            $held = $this->db->rows(
+                "SELECT id, payload, expires_at, consumed_at FROM {$this->db->prefix}challenges WHERE session_id=%s AND purpose=%s FOR UPDATE",
+                $code["session_id"],
+                $code["purpose"],
+            );
+            $own = array_values(array_filter($held, static fn ($row) => $row["id"] === $id))[0] ?? null;
+            if (!$own || $own["consumed_at"] !== null || (int) $own["expires_at"] <= time()) {
+                return;
+            }
+            $this->db->run(
+                "UPDATE {$this->db->prefix}challenges SET expires_at=0 WHERE session_id=%s AND purpose=%s AND payload=%s AND consumed_at IS NULL AND id<>%s",
+                $code["session_id"],
+                $code["purpose"],
+                $own["payload"],
+                $id,
+            );
+        });
     }
     public function consume(
         string $id,

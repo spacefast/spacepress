@@ -6,7 +6,7 @@ namespace Zero\Identity;
 
 final class Schema
 {
-    public const VERSION = 3;
+    public const VERSION = 4;
     public static function migrate(DB $db): void
     {
         $database = $db->row("SELECT DATABASE() AS name");
@@ -39,7 +39,7 @@ final class Schema
             "sessions" =>
                 "id char(32) NOT NULL, wp_user_id bigint unsigned NOT NULL, secret_hash char(64) NOT NULL, csrf char(64) NOT NULL, created_at bigint NOT NULL, expires_at bigint NOT NULL, verified_at bigint NOT NULL, revoked_at bigint NULL, label varchar(200) NOT NULL, PRIMARY KEY  (id), UNIQUE KEY secret_hash (secret_hash), KEY account (wp_user_id)",
             "challenges" =>
-                'id char(32) NOT NULL, purpose varchar(32) NOT NULL, wp_user_id bigint unsigned NOT NULL DEFAULT 0, session_id char(32) NOT NULL DEFAULT \'\', secret_hash char(64) NOT NULL, payload longtext NOT NULL, attempts int NOT NULL DEFAULT 0, expires_at bigint NOT NULL, consumed_at bigint NULL, PRIMARY KEY  (id), KEY expiry (expires_at)',
+                'id char(32) NOT NULL, purpose varchar(32) NOT NULL, wp_user_id bigint unsigned NOT NULL DEFAULT 0, session_id char(32) NOT NULL DEFAULT \'\', secret_hash char(64) NOT NULL, payload longtext NOT NULL, attempts int NOT NULL DEFAULT 0, expires_at bigint NOT NULL, consumed_at bigint NULL, PRIMARY KEY  (id), KEY expiry (expires_at), KEY holder (session_id,purpose)',
             "applications" =>
                 "id varchar(64) NOT NULL, name varchar(120) NOT NULL, redirects text NOT NULL, origins text NOT NULL, enabled tinyint NOT NULL DEFAULT 1, PRIMARY KEY  (id)",
             "codes" =>

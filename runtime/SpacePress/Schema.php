@@ -336,6 +336,73 @@ final class Schema {
 	}
 
 	/**
+	 * The 1:1 shadow index table name (without `$wpdb->prefix`) for a post-backed collection's
+	 * declared custom meta columns (`sp__meta_<kind>`), or null when the collection has none.
+	 * Requires an explicit compiled `metaTable` and at least one eligible shadow column so
+	 * collections without compiled shadow columns (including runtime-added collections and
+	 * collections whose compiled fields were all removed) never write to a stale or missing table.
+	 */
+	public function meta_table( string $collection ): ?string {
+		$spec = $this->collection( $collection );
+		if ( ! isset( $spec['metaTable'] ) || ! is_string( $spec['metaTable'] ) || '' === $spec['metaTable'] ) {
+			return null;
+		}
+		if ( ! ( $spec['editor'] ?? false ) || ( $spec['wp'] ?? null ) === null || isset( $spec['commerce'] ) || ( $spec['taxonomy'] ?? false ) ) {
+			return null;
+		}
+
+		return self::shadow_columns( $spec ) !== array() ? $spec['metaTable'] : null;
+	}
+
+	/**
+	 * Declared custom meta columns of a post-backed collection indexed in `{prefix}sp__meta_<kind>`,
+	 * keyed by logical column name. Excludes core `wp_posts` columns, system/derived columns,
+	 * `refList` join-table columns, internal shadow columns (`post_id`, `_live`), and runtime-added
+	 * columns outside `metaColumns`.
+	 *
+	 * @return array<string, array>
+	 */
+	public static function shadow_columns( array $spec ): array {
+		if ( ! isset( $spec['metaTable'] ) || ! is_string( $spec['metaTable'] ) || '' === $spec['metaTable'] ) {
+			return array();
+		}
+		if ( ! ( $spec['editor'] ?? false ) || ( $spec['wp'] ?? null ) === null || isset( $spec['commerce'] ) || ( $spec['taxonomy'] ?? false ) ) {
+			return array();
+		}
+		$core     = array_flip(
+			array_filter(
+				array(
+					$spec['primaryKey'] ?? 'id',
+					$spec['title'] ?? null,
+					$spec['content'] ?? null,
+					$spec['slug'] ?? null,
+					$spec['excerpt'] ?? null,
+				)
+			)
+		);
+		$compiled = isset( $spec['metaColumns'] ) && is_array( $spec['metaColumns'] )
+			? array_flip( array_map( 'strval', $spec['metaColumns'] ) )
+			: null;
+		$out      = array();
+		foreach ( $spec['columns'] ?? array() as $col => $def ) {
+			$col  = (string) $col;
+			$phys = is_string( $def['column'] ?? null ) && '' !== $def['column'] ? $def['column'] : $col;
+			if ( isset( $core[ $col ] ) || ( $def['system'] ?? false ) || ( $def['derived'] ?? false ) || ( $def['type'] ?? null ) === 'refList' ) {
+				continue;
+			}
+			if ( strcasecmp( $phys, 'post_id' ) === 0 || strcasecmp( $phys, '_live' ) === 0 ) {
+				continue;
+			}
+			if ( null !== $compiled && ! isset( $compiled[ $col ] ) ) {
+				continue;
+			}
+			$out[ $col ] = $def;
+		}
+
+		return $out;
+	}
+
+	/**
 	 * How comments behave on a collection (spec §2.3): `guests` (bool), `moderation` ("none",
 	 * "first-time" or "all"), `threaded` (reply depth, 1 is flat), `closeAfterDays` (int, or null for
 	 * never, counted from the item's publish date) and `types` (comment types allowed besides normal

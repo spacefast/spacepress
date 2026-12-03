@@ -75,6 +75,8 @@ return [
             ],
             'api' => ['list' => true, 'get' => true, 'create' => true, 'update' => true, 'delete' => true],
             'wp' => ['postType' => 'sp_articles', 'groupKey' => 'group_sp_articles', 'metaPrefix' => 'sp_', 'fieldKeyPrefix' => 'field_sp_articles_'],
+            'metaTable' => 'sp__meta_articles',
+            'metaColumns' => ['body', 'rating', 'seo', 'links', 'page'],
             'table' => null,
         ],
         'votes' => [

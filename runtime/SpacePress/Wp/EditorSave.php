@@ -459,10 +459,23 @@ final class EditorSave {
 		}
 	}
 
+	/** True while an editor save transaction is currently open. */
+	public static function is_open(): bool {
+		return array() !== self::$stack;
+	}
+
 	public static function endRestore( mixed $postId ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
 		$top = self::top();
 		if ( null !== $top && 'restore' === $top['owner'] && $top['postId'] === (int) $postId ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			self::die_if_failed( $top );
+			$plugin = Plugin::instance();
+			if ( null !== $plugin ) {
+				try {
+					$plugin->post_meta_shadow()->sync_post( $top['collection'], (int) $postId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+				} catch ( HttpError | DbError $e ) {
+					self::fail( $e );
+				}
+			}
 			self::authorize_or_die();
 			self::commit();
 		}
@@ -487,8 +500,15 @@ final class EditorSave {
 	public static function fail( \Throwable $e ): never {
 		$top = self::top();
 		if ( null === $top || 'rest' === $top['owner'] || $top['nested'] ) {
-			if ( null !== $top && $top['nested'] ) {
-				self::abort_nested( $e );
+			if ( null !== $top ) {
+				if ( $top['nested'] ) {
+					self::abort_nested( $e );
+				} else {
+					Plugin::instance()?->connection()->markRollbackOnly();
+					if ( isset( self::$stack[0] ) && ! isset( self::$stack[0]['failed'] ) ) {
+						self::$stack[0]['failed'] = $e;
+					}
+				}
 			}
 			throw $e;
 		}

@@ -1,3 +1,12 @@
+CREATE TABLE `{prefix}sp__meta_notes` (
+	`post_id` BIGINT UNSIGNED NOT NULL,
+	`_live` TINYINT(1) DEFAULT 1,
+	`dek` LONGTEXT,
+	`deskNotes` LONGTEXT,
+	`updatedAt` CHAR(24),
+	PRIMARY KEY (`post_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+--> statement-breakpoint
 CREATE TABLE `{prefix}sp_cheers` (
 	`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
 	`noteId` BIGINT UNSIGNED NOT NULL,
@@ -14,7 +23,7 @@ CREATE TABLE `{prefix}sp_cheers` (
 	KEY `deletedAt_idx` (`deletedAt`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 --> statement-breakpoint
-CREATE TABLE `{prefix}sp__revisions` (
+CREATE TABLE IF NOT EXISTS `{prefix}sp__revisions` (
 	`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
 	`collection` VARCHAR(64) NOT NULL,
 	`pk` VARCHAR(191) NOT NULL,

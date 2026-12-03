@@ -166,6 +166,7 @@ test("a write based on a group another connection changed first is refused, not 
         $db->transaction(function () use ($db, $other, $write) {
           $db->findMany('tours', ['where' => ['id' => ['in' => [${en.id}, ${fr.id}]]], 'locale' => '*']);
           $other->query("UPDATE wp_postmeta SET meta_value = meta_value + 1 WHERE post_id IN (${en.id}, ${fr.id}) AND meta_key = 'sp_price'");
+          $other->query("UPDATE wp_sp__meta_tours SET price = price + 1 WHERE post_id IN (${en.id}, ${fr.id})");
           $write();
         });
         return 'committed';

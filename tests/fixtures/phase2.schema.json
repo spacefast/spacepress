@@ -183,12 +183,12 @@
             "secret": {
                 "env": "OTHER_SECRET"
             },
-            "bearerToken": {
-                "env": "RECEIVER_TOKEN"
-            },
             "events": [
                 "members.created"
-            ]
+            ],
+            "bearerToken": {
+                "env": "RECEIVER_TOKEN"
+            }
         }
     ],
     "collections": {
@@ -355,6 +355,11 @@
                 "metaPrefix": "sp_",
                 "fieldKeyPrefix": "field_sp_authors_"
             },
+            "metaTable": "sp__meta_authors",
+            "metaColumns": [
+                "email",
+                "avatar"
+            ],
             "table": null
         },
         "posts": {
@@ -632,6 +637,16 @@
                 "metaPrefix": "sp_",
                 "fieldKeyPrefix": "field_sp_posts_"
             },
+            "metaTable": "sp__meta_posts",
+            "metaColumns": [
+                "authorId",
+                "deck",
+                "seo",
+                "items",
+                "sections",
+                "tags",
+                "meta"
+            ],
             "table": null
         },
         "audit": {
@@ -767,6 +782,9 @@
                     "autoIncrement": true,
                     "notNull": true
                 },
+                "name": {
+                    "type": "text"
+                },
                 "email": {
                     "type": "email",
                     "notNull": true,
@@ -774,9 +792,6 @@
                     "rules": {
                         "max": 191
                     }
-                },
-                "name": {
-                    "type": "text"
                 },
                 "role": {
                     "type": "text",

@@ -229,6 +229,8 @@ pub struct Column {
     pub shape: Option<Json>,
     /// A nullable input field that must still be sent (`name: string | null`, not `name?:`).
     pub required: bool,
+    /// Added via `runtimeSchema` lock (lives in postmeta without DDL migrations).
+    pub runtime_added: bool,
 }
 
 impl Column {
@@ -269,6 +271,7 @@ impl Column {
             inferred: None,
             shape: None,
             required: false,
+            runtime_added: false,
         }
     }
 
@@ -527,6 +530,8 @@ pub struct Collection {
     pub indexes: Vec<(Vec<String>, bool)>,
     /// Optional admin presentation metadata (`ui: { icon, singularLabel, description, group, defaultColumns, hidden }`).
     pub ui: Option<Json>,
+    /// Added via `runtimeSchema` lock (no SQL shadow table migration).
+    pub runtime_added: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -553,6 +558,27 @@ impl Collection {
             || self.content.as_deref() == Some(col)
             || self.slug.as_deref() == Some(col)
             || self.excerpt.as_deref() == Some(col)
+    }
+
+    /// Custom meta columns of a post-backed `collection()` indexed in `{prefix}sp__meta_<kind>`.
+    /// Excludes columns whose physical SQL name collides case-insensitively with internal shadow
+    /// columns (`post_id`, `_live`) so the 1:1 primary key and `_live` flag are never replaced.
+    pub fn shadow_meta_columns(&self) -> Vec<&Column> {
+        if !self.editor || self.runtime_added || self.taxonomy.is_some() || self.commerce.is_some() || self.auth {
+            return Vec::new();
+        }
+        self.columns
+            .values()
+            .filter(|col| {
+                let phys = col.physical_name();
+                !col.derived
+                    && !col.runtime_added
+                    && !self.is_core_column(&col.name)
+                    && col.ty != ColType::RefList
+                    && !phys.eq_ignore_ascii_case("post_id")
+                    && !phys.eq_ignore_ascii_case("_live")
+            })
+            .collect()
     }
 
     /// The WordPress post type an editor kind's items are: `post`/`page` for `extend("posts"|"pages")`, else `sp_<name>`.
@@ -935,6 +961,7 @@ impl Schema {
                     commerce: None,
                     indexes: Vec::new(),
                     ui: None,
+                    runtime_added: false,
                 },
             );
             return true;
@@ -1090,6 +1117,7 @@ impl Schema {
                 commerce: None,
                 indexes: Vec::new(),
                 ui: None,
+                runtime_added: false,
             },
         );
         true

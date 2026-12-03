@@ -6,6 +6,7 @@ namespace SpacePress\Wp\Legacy;
 use SpacePress\HttpError;
 use SpacePress\Schema;
 use SpacePress\Wp\Connection;
+use SpacePress\Wp\PostMetaShadow;
 
 /** Cross-prefix copies under the host's publication fence; source rows are never changed. */
 final class Spacefast {
@@ -228,23 +229,30 @@ final class Spacefast {
 				}
 			}
 		}
-		$specs = array();
+		$specs       = array();
+		$collections = array();
 		foreach ( $this->schema->collections() as $storage => $spec ) {
-			$specs[ $spec['key'] ?? $storage ] = $spec; }
+			$key                 = $spec['key'] ?? $storage;
+			$specs[ $key ]       = $spec;
+			$collections[ $key ] = (string) $storage;
+		}
+		$shadow_entries = array();
 		foreach ( $posts as &$post ) {
 			if ( 'attachment' === $post['post_type'] ) {
 				continue; }
 			if ( ! in_array( $post['post_type'], array( 'post', 'revision' ), true ) ) {
 				throw Model::refuse( '/records/' . $post['ID'], 'only posts, revisions and attachments can be copied; port pages separately' );
 			}
-			$original = 'revision' === $post['post_type'] ? $post['post_parent'] : $post['ID'];
-			$resource = $resources[ $original ] ?? 'posts';
-			$spec     = $specs[ $resource ] ?? null;
+			$is_live_post = 'post' === $post['post_type'];
+			$original     = 'revision' === $post['post_type'] ? $post['post_parent'] : $post['ID'];
+			$resource     = $resources[ $original ] ?? 'posts';
+			$spec         = $specs[ $resource ] ?? null;
 			if ( ! isset( $spec['wp']['postType'] ) ) {
 				throw Model::refuse( '/records/' . $post['ID'], "post collection $resource has no candidate mapping" ); }
-			if ( 'post' === $post['post_type'] ) {
+			if ( $is_live_post ) {
 				$post['post_type'] = $spec['wp']['postType']; }
-			$values = array( 'id' => (int) $post['ID'] );
+			$values      = array( 'id' => (int) $post['ID'] );
+			$stored_meta = array();
 			foreach ( array(
 				'title'   => 'post_title',
 				'content' => 'post_content',
@@ -278,13 +286,15 @@ final class Spacefast {
 				}
 				if ( in_array( $def['type'] ?? '', array( 'integer', 'real' ), true ) && is_numeric( $value ) ) {
 					$value = 'integer' === $def['type'] ? (int) $value : (float) $value; }
-				$value             = Schema::normalize( $def, $value, $column, '/records/' . $post['ID'] . '/' . $column );
-				$values[ $column ] = $value;
+				$value                  = Schema::normalize( $def, $value, $column, '/records/' . $post['ID'] . '/' . $column );
+				$values[ $column ]      = $value;
 				if ( null !== $value && isset( $def['references'] ) && ! in_array( (string) $value, array_map( 'strval', $ids ), true ) ) {
 					throw Model::refuse( '/records/' . $post['ID'] . '/' . $column, 'reference leaves the migrated Space' );
 				}
-				$field['meta_key']   = 'sp_' . $column;
-				$field['meta_value'] = Schema::store( $def, $value );
+				$stored                 = Schema::store( $def, $value );
+				$field['meta_key']      = 'sp_' . $column;
+				$field['meta_value']    = $stored;
+				$stored_meta[ $column ] = $stored;
 			}
 			unset( $field );
 			$data = $values + array_fill_keys( array_keys( $spec['columns'] ), null );
@@ -301,6 +311,9 @@ final class Spacefast {
 					$spec['columns']
 				);
 			}
+			if ( $is_live_post && isset( $collections[ $resource ] ) ) {
+				$shadow_entries[] = array( $collections[ $resource ], (int) $post['ID'], $stored_meta, (string) $post['post_status'] );
+			}
 		}
 		unset( $post );
 		$count = 0;
@@ -314,6 +327,13 @@ final class Spacefast {
 		) as $table => $rows ) {
 			foreach ( $rows as $row ) {
 				$count += $this->insert( $target . $table, $row ); }
+		}
+		if ( array() !== $shadow_entries ) {
+			$shadow = new PostMetaShadow( $this->db, $this->schema );
+			foreach ( $shadow_entries as [$collection, $post_id, $stored_meta, $post_status] ) {
+				$shadow->delete_row( $collection, $post_id );
+				$shadow->insert_row( $collection, $post_id, $stored_meta, $post_status );
+			}
 		}
 		return $count;
 	}

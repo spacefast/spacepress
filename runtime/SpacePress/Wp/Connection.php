@@ -39,9 +39,9 @@ final class Connection {
 	 * START TRANSACTION goes out before the first statement that is not a plain SELECT, wherever it
 	 * comes from. A request that only reads then sends neither it nor COMMIT.
 	 */
-	private bool $deferred                 = false;
+	private bool $deferred = false;
 	/** Set while {@see onTransactionHandle()} runs: reads go to the transaction's own handle. */
-	private bool $pinnedRead = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
+	private bool $pinnedRead               = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 	private ?\Closure $pendingStorageCheck = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 	private ?\Closure $watch               = null;
 	private bool $rollbackOnly             = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.

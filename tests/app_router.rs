@@ -1127,6 +1127,18 @@ fn builds_tailwind_with_the_bundled_frontend_and_no_install() {
             "browser: { site: \"../outside.tsx\" }",
             "must be a lowercase name and a file inside the project",
         ),
+        (
+            "browser: { site: \"\" }",
+            "must be a lowercase name and a file inside the project",
+        ),
+        (
+            "browser: { site: \"..\\\\outside.tsx\" }",
+            "must be a lowercase name and a file inside the project",
+        ),
+        (
+            "browser: { site: \"browser/a.tsx\", site: \"browser/b.tsx\" }",
+            "duplicate browser entry `site`",
+        ),
     ] {
         std::fs::write(
             dir.join("spacepress.config.ts"),
@@ -1254,6 +1266,19 @@ fn the_frontend_build_cache_is_private_complete_and_checked() {
     );
     std::fs::set_permissions(&index, std::fs::Permissions::from_mode(0o644)).unwrap();
     assert!(run(&mut first()).status.success());
+    // A cache under a non-sticky world-writable ancestor is refused; setting sticky exempts it.
+    let orig_workspace_mode = std::fs::symlink_metadata(&workspace).unwrap().permissions().mode();
+    std::fs::set_permissions(&workspace, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let refused_parent = run(&mut first());
+    assert!(!refused_parent.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused_parent.stderr).contains("is writable by other users"),
+        "{}",
+        String::from_utf8_lossy(&refused_parent.stderr)
+    );
+    std::fs::set_permissions(&workspace, std::fs::Permissions::from_mode(0o1777)).unwrap();
+    assert!(run(&mut first()).status.success());
+    std::fs::set_permissions(&workspace, std::fs::Permissions::from_mode(orig_workspace_mode)).unwrap();
     // A Node.js older than `engines.node` is named, before npm or Rolldown runs.
     let bin = tmp.path().join("old-node");
     std::fs::create_dir_all(&bin).unwrap();

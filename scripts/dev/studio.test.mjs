@@ -366,8 +366,34 @@ test('watch inputs include imported TypeScript, public files and Markdown pages 
   await writeFile(join(project, 'README.md'), 'notes');
   await writeFile(join(project, 'sp/app/about/notes.md'), 'notes');
   assert.equal(await sourceDigest(project), styles);
-  // With the frontend build on (the compiler sets SP_DEV_FRONTEND for `spacepress dev`), what
-  // Tailwind scans is a build input too, and the watcher rebuilds on it.
+  // Adding `@spacepress/frontend` to package.json while watching turns on Tailwind-scanned inputs
+  // without restarting dev (even when SP_DEV_FRONTEND was unset at startup).
+  await writeFile(join(project, 'package.json'), '{"devDependencies":{"@spacepress/frontend":"0.1.0"}}');
+  const legacyFrontend = await sourceDigest(project);
+  await waitForDigest(legacyFrontend);
+  await writeFile(join(project, 'sp/app/about/notes.md'), '<aside class="text-sm">Notes</aside>');
+  const legacyTailwind = await sourceDigest(project);
+  assert.notEqual(legacyTailwind, legacyFrontend);
+  await waitForDigest(legacyTailwind);
+  // Removing the dependency turns it back off, and adding `browser` in spacepress.config.ts turns
+  // it on again (including a quoted key).
+  await writeFile(join(project, 'package.json'), '{}');
+  const manifestOff = await sourceDigest(project);
+  await waitForDigest(manifestOff);
+  await writeFile(join(project, 'sp/app/about/notes.md'), '<aside class="text-base">Notes</aside>');
+  assert.equal(await sourceDigest(project), manifestOff);
+  await writeFile(join(project, 'spacepress.config.ts'), 'export default defineConfig({ name: "site", "browser": true });\n');
+  const configFrontend = await sourceDigest(project);
+  await waitForDigest(configFrontend);
+  await writeFile(join(project, 'sp/app/about/notes.md'), '<aside class="text-md">Notes</aside>');
+  const configTailwind = await sourceDigest(project);
+  assert.notEqual(configTailwind, configFrontend);
+  await waitForDigest(configTailwind);
+  await writeFile(join(project, 'spacepress.config.ts'), 'export default defineConfig({ name: "site" });\n');
+  const configOff = await sourceDigest(project);
+  await waitForDigest(configOff);
+  // With SP_DEV_FRONTEND set (the compiler's startup signal for `spacepress dev`), what
+  // Tailwind scans is a build input too, and explicit boolean overrides take precedence.
   process.env.SP_DEV_FRONTEND = '1';
   t.after(() => { delete process.env.SP_DEV_FRONTEND; });
   const frontend = await sourceDigest(project);
@@ -375,9 +401,6 @@ test('watch inputs include imported TypeScript, public files and Markdown pages 
   const tailwind = await sourceDigest(project);
   assert.notEqual(tailwind, frontend);
   await waitForDigest(tailwind);
-  // The compiler says whether the frontend build is on (SP_DEV_FRONTEND, from the parsed
-  // config's `browser` or an older package.json); the digest follows what it says.
-  await writeFile(join(project, 'package.json'), '{}');
   await writeFile(join(project, 'sp/app/about/notes.md'), '<aside class="text-xl">Notes</aside>');
   const off = await sourceDigest(project, false);
   await writeFile(join(project, 'sp/app/about/notes.md'), '<aside class="text-2xl">Notes</aside>');

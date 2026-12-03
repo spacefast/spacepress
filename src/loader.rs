@@ -3390,12 +3390,29 @@ fn resolve_source(fs: &dyn Fs, base: &Path, spec: &str, span: Span) -> Result<Pa
         }
         return fs.canonicalize(base).map_err(|e| Diag::new(span, e.to_string()));
     }
-    let stripped = base.with_extension("");
     // `./util.js` conventionally names `./util.ts` in TypeScript ESM.
     let mut candidates = Vec::new();
     if matches!(base.extension().and_then(|e| e.to_str()), Some("js" | "mjs")) {
-        candidates.push(stripped.with_extension("ts"));
-        candidates.push(stripped.with_extension("mts"));
+        candidates.push(base.with_extension("ts"));
+        candidates.push(base.with_extension("mts"));
+    }
+    // `./Button.js` (or a name with no extension) is `Button.ts`, `Button.tsx`, ...: the last
+    // extension is replaced, as before. A dotted name whose last part is no script extension
+    // (`./Counter.view`) is also tried with one added, as TypeScript and bundlers resolve it:
+    // `Counter.view.tsx`, never `Counter.tsx` unless that is all there is.
+    let appended = |extension: &str| {
+        let mut path = base.as_os_str().to_owned();
+        path.push(".");
+        path.push(extension);
+        PathBuf::from(path)
+    };
+    let dotted = base
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| !matches!(e, "ts" | "tsx" | "mts" | "mjs" | "js" | "jsx" | "cjs"));
+    candidates.push(base.to_path_buf());
+    if dotted {
+        candidates.extend(["ts", "tsx", "mts", "mjs", "js", "cjs"].map(appended));
     }
     // `./Button.js` (or a name with no extension) is `Button.ts`, `Button.tsx`, ...: the last
     // extension is replaced, as before. A dotted name whose last part is no script extension
@@ -3647,6 +3664,7 @@ mod tests {
             ("/p/sp/components/Button.tsx", ""),
             ("/p/sp/components/Card.view.ts", ""),
             ("/p/sp/components/Counter.view.tsx", ""),
+            ("/p/sp/components/Counter.ts", ""),
             ("/p/sp/components/Counter.tsx", ""),
             ("/p/sp/lib/util.ts", ""),
             ("/p/sp/lib/data.mts", ""),

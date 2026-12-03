@@ -272,6 +272,8 @@ Vite instead. The compiler ships that build, so the project installs only the li
 
 ```ts
 // spacepress.config.ts
+import { defineConfig } from "spacepress";
+
 export default defineConfig({ name: "site", browser: { counter: "browser/counter.tsx" } });
 ```
 

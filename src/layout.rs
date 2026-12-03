@@ -321,7 +321,12 @@ impl Browser {
     pub fn from_config_source(path: &Path, source: &str) -> Result<Self> {
         let allocator = Allocator::default();
         let source_type = SourceType::from_path(path).unwrap_or_else(|_| SourceType::ts());
-        let parsed = Parser::new(&allocator, source, source_type).parse();
+        let parsed = Parser::new(&allocator, source, source_type)
+            .with_options(ParseOptions {
+                parse_regular_expression: true,
+                ..ParseOptions::default()
+            })
+            .parse();
         if !parsed.diagnostics.is_empty() {
             return Ok(Self::Off);
         }
@@ -381,12 +386,25 @@ impl Browser {
                                 .chars()
                                 .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
                         let file = file.value.as_str().unwrap_or("").to_string();
-                        if !valid || file.starts_with('/') || file.split('/').any(|part| part == "..") {
+                        let bad_file = file.is_empty()
+                            || file.starts_with('/')
+                            || file.starts_with('\\')
+                            || file.as_bytes().get(1) == Some(&b':')
+                            || file.split(['/', '\\']).any(|part| part == "..");
+                        if !valid || bad_file {
                             return Err(Diag::new(
                                 span_of(entry.span()),
                                 format!("browser entry `{name}`: \"{file}\" must be a lowercase name and a file inside the project"),
                             )
                             .help("e.g. `browser: { site: \"browser/site.tsx\" }`")
+                            .code(Code::Schema));
+                        }
+                        if out.iter().any(|(existing, _)| existing == &name) {
+                            return Err(Diag::new(
+                                span_of(entry.span()),
+                                format!("duplicate browser entry `{name}` in defineConfig()"),
+                            )
+                            .help("give each browser entry a unique name")
                             .code(Code::Schema));
                         }
                         out.push((name, file));

@@ -1,3 +1,4 @@
+import { HeadingAnchor } from "../HeadingAnchor";
 import { Cmd, Code, Sandbox } from "../Code";
 
 const WOO_GUIDE_SANDBOX = `import { defineConfig } from "spacepress";
@@ -151,7 +152,7 @@ export function Part3Ecosystem() {
     <>
       <section id="woocommerce" className="sp-guide-section">
         <span className="sp-guide-num">09</span>
-        <h2>WooCommerce Native Storefront</h2>
+        <h2>WooCommerce Native Storefront<HeadingAnchor id="woocommerce" label="WooCommerce Native Storefront" /></h2>
         <p>
           SpacePress treats WooCommerce as a first-class typed runtime rather than an afterthought. Declare <code>store()</code>, <code>product()</code>, <code>productCategory()</code>, <code>productTag()</code>, and <code>order()</code> in TypeScript — or scaffold a complete storefront into any project with <code>spacepress add shop</code>.
         </p>
@@ -179,7 +180,7 @@ export function Part3Ecosystem() {
 
       <section id="react-email" className="sp-guide-section">
         <span className="sp-guide-num">10</span>
-        <h2>React Email Templates &amp; Transactional Mail</h2>
+        <h2>React Email Templates &amp; Transactional Mail<HeadingAnchor id="react-email" label="React Email Templates &amp; Transactional Mail" /></h2>
         <p>
           Author transactional emails as React components under <code>emails/*.tsx</code> using <code>react-email</code>. Inside hooks, mutations, routes, or background jobs, render them to both HTML and plain text with <code>mail.render(Template, props)</code> and queue delivery with <code>mail.send()</code>.
         </p>
@@ -191,7 +192,7 @@ export function Part3Ecosystem() {
 
       <section id="admin-plugins" className="sp-guide-section">
         <span className="sp-guide-num">11</span>
-        <h2>WordPress Admin, Gutenberg, Custom Screens &amp; Plugins</h2>
+        <h2>WordPress Admin, Gutenberg, Custom Screens &amp; Plugins<HeadingAnchor id="admin-plugins" label="WordPress Admin, Gutenberg, Custom Screens &amp; Plugins" /></h2>
         <p>
           Every SpacePress build ships <strong>SpacePress Admin</strong> (<code>spacepress-admin</code>) at <code>/wp-admin/new/</code> alongside classic <code>wp-admin</code> (opt out with <code>admin: false</code>). Collections automatically get Gutenberg editing, drafts, revisions, and <strong>staged versions</strong> (save a parallel staged edit, compare, promote, or discard via CLI or Admin).
         </p>
@@ -226,7 +227,7 @@ export function Part3Ecosystem() {
 
       <section id="markdown-sync" className="sp-guide-section">
         <span className="sp-guide-num">12</span>
-        <h2>Two-Way Markdown &amp; Git Sync</h2>
+        <h2>Two-Way Markdown &amp; Git Sync<HeadingAnchor id="markdown-sync" label="Two-Way Markdown &amp; Git Sync" /></h2>
         <p>
           Add <code>sync: &quot;content/docs/**/*.md&quot;</code> (hierarchical folder tree) or <code>sync: &quot;content/posts/*.md&quot;</code> (flat folder) to any collection or taxonomy. SpacePress assigns each record a permanent <code>uid</code> and keeps your repository and WordPress database synchronized in both directions.
         </p>
@@ -241,7 +242,7 @@ export function Part3Ecosystem() {
 
       <section id="mcp-agents" className="sp-guide-section">
         <span className="sp-guide-num">13</span>
-        <h2>MCP, WordPress Abilities &amp; AI Agents</h2>
+        <h2>MCP, WordPress Abilities &amp; AI Agents<HeadingAnchor id="mcp-agents" label="MCP, WordPress Abilities &amp; AI Agents" /></h2>
         <p>
           SpacePress is built from day one for coding agents and runtime AI workflows:
         </p>
@@ -261,7 +262,7 @@ export function Part3Ecosystem() {
 
       <section id="deploy-cli" className="sp-guide-section">
         <span className="sp-guide-num">14</span>
-        <h2>Hosting, Deployment, Packaging &amp; CLI Reference</h2>
+        <h2>Hosting, Deployment, Packaging &amp; CLI Reference<HeadingAnchor id="deploy-cli" label="Hosting, Deployment, Packaging &amp; CLI Reference" /></h2>
         <p>
           Because SpacePress compiles down to standard PHP and WordPress plugins, you can deploy anywhere WordPress runs — <strong>Spacefast</strong>, <strong>Pressable</strong>, <strong>WordPress.com</strong>, <strong>self-hosted WordPress</strong> (VPS/Docker/LAMP), or static CDN hosting (with <code>output: &quot;static&quot;</code>).
         </p>

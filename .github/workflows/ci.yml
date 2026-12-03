@@ -424,7 +424,7 @@ jobs:
       - run: node --test runtime/client/*.test.ts
       - run: node --test tests/showcase/build-app.test.mjs tests/showcase/rebuild-service.test.mjs
       - run: node --test scripts/dev/studio.test.mjs
-      - run: node --test packages/cli/test/*.test.mjs packages/create-spacepress/test/*.test.mjs scripts/release/archive.test.mjs
+      - run: node --test packages/cli/test/*.test.mjs packages/create-spacepress/test/*.test.mjs scripts/release/archive.test.mjs scripts/release/publish-npm.test.mjs
 
   wp:
     if: github.event_name != 'pull_request'

@@ -1895,8 +1895,8 @@ export const page = query({}, async () => ({ markdown: doc.map(render).join("\n\
     let (out, types) = check(tree);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     // The generated client names the recursive types instead of erasing the edges to `unknown`.
-    assert!(types.contains("export type Block_"), "{types}");
-    assert!(types.contains("children: Inline_"), "{types}");
+    assert!(types.contains("export type Block$"), "{types}");
+    assert!(types.contains("children: Inline$"), "{types}");
     assert!(!types.contains("unknown[]"), "{types}");
 
     // A narrowed member keeps its own field types after a call that may write below it: the
@@ -1927,6 +1927,14 @@ export const q = query({}, async () => all([{ type: "q", children: [{ type: "h",
     );
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 
+    // A write elsewhere in the object leaves a switch over its discriminant narrowing.
+    let (out, _) = check(
+        r#"type N = { kind: "a"; v: string; visits: number } | { kind: "b"; v: number; visits: number };
+function g(n: N): number { n.visits = 0; switch (n.kind) { case "b": return n.v; default: return 0; } }
+export const q = query({}, async () => g({ kind: "b", v: 1, visits: 2 }));"#,
+    );
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
     // A braced case body that returns doesn't fall into the next case.
     let (out, _) = check(
         r#"type N = { kind: "a"; v: string } | { kind: "b"; v: number };
@@ -1936,16 +1944,20 @@ export const q = query({}, async () => f({ kind: "b", v: 1 }));"#,
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 
     // The generated types for recursive values the wire carries: an `undefined` member makes the
-    // property optional (JSON omits it), a recursive map is an index signature (`Record<string, N>`
-    // would be a circular alias), and a JSON field's recursive type is declared in db.d.ts too.
+    // property optional (JSON omits it) and never null, a recursive map is an index signature
+    // (`Record<string, N>` would be a circular alias), and a JSON field's recursive type is declared
+    // in db.d.ts too, a global's as well as a kind's (declared after both). A global's interface
+    // takes its own name (`t_0` is `T_0`), so the alias it names can't be declared under it too.
     let tmp = tempfile::tempdir().unwrap();
     std::fs::write(
         tmp.path().join("spacepress.config.ts"),
-        r#"import { defineConfig, query, table, f } from "spacepress";
+        r#"import { defineConfig, query, table, global, f } from "spacepress";
 type U = undefined | { child: U };
 type M = { [key: string]: M | string };
 type T = { child: T[] };
+type G = { kids: G[] };
 export const trees = table({ root: f.json<T>() });
+export const t_0 = global({ root: f.json<T>().optional(), other: f.json<G>().optional() });
 export const u = query({}, async (): Promise<U> => ({ child: undefined }));
 export const m = query({}, async (): Promise<M> => ({ a: { b: "c" } }));
 export default defineConfig({ name: "wire" });
@@ -1956,13 +1968,33 @@ export default defineConfig({ name: "wire" });
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let types = std::fs::read_to_string(tmp.path().join("sp/_generated/client/types.ts")).unwrap();
     let db = std::fs::read_to_string(tmp.path().join("sp/_generated/db.d.ts")).unwrap();
-    assert!(types.contains("export type UOutput = null | { child?: U_"), "{types}");
-    assert!(types.contains("export type MOutput = { [key: string]: M_"), "{types}");
-    assert!(db.contains("export type T_"), "{db}");
-    // TypeScript itself accepts both files.
+    assert!(types.contains("export type UOutput = null | { child?: U$"), "{types}");
+    assert!(types.contains("export type MOutput = { [key: string]: M$"), "{types}");
+    assert!(types.contains("export interface T_0 "), "{types}");
+    assert!(db.contains("export type T$"), "{db}");
+    assert!(db.contains("export type G$"), "{db}");
+    // TypeScript itself accepts both files, and an omitted `child` isn't a null one.
+    std::fs::write(
+        tmp.path().join("check.ts"),
+        r#"import type { UOutput } from "./sp/_generated/client/types";
+// @ts-expect-error JSON omits an undefined child; it is never null
+export const nulled: UOutput = { child: null };
+export const nested: UOutput = { child: { child: {} } };
+"#,
+    )
+    .unwrap();
+    let spacepress = root().join("types/spacepress");
     std::fs::write(
         tmp.path().join("tsconfig.check.json"),
-        r#"{"compilerOptions":{"strict":true,"noEmit":true,"types":[],"lib":["es2022"],"module":"esnext","moduleResolution":"bundler","target":"es2022","paths":{"spacepress":["../types/spacepress/index.d.ts"]}},"files":["sp/_generated/client/types.ts"]}"#,
+        serde_json::json!({
+            "compilerOptions": {
+                "strict": true, "noEmit": true, "types": [], "lib": ["es2022", "dom"], "module": "esnext",
+                "moduleResolution": "bundler", "target": "es2022",
+                "paths": { "spacepress": [spacepress.join("index.d.ts")], "spacepress/*": [spacepress.join("*")] },
+            },
+            "files": ["sp/_generated/client/types.ts", "sp/_generated/db.d.ts", "check.ts"],
+        })
+        .to_string(),
     )
     .unwrap();
     let tsc = Command::new("tsc")
@@ -2027,6 +2059,41 @@ function first(holder: { node: N }): string {
 export const q = query({}, async () => first({ node: { type: "h", children: ["a"] } }));"#,
             "isn't assignable to string[]",
         ),
+        // A write to a narrowed member's field itself can store what only another member allows,
+        // directly or through a helper typed with the wider field.
+        (
+            r#"type N = { kind: "a"; v: string } | { kind: "b"; v: number };
+function g(flag: boolean): string { const n: N = flag ? { kind: "a", v: "x" } : { kind: "b", v: 1 }; if (n.kind !== "a") return ""; n.v = 7; const s: string = n.v; return s; }
+export const q = query({}, async () => g(true));"#,
+            "string | number isn't assignable to string",
+        ),
+        (
+            r#"type N = { kind: "a"; v: string } | { kind: "b"; v: number };
+const set = (o: { v: string | number }): void => { o.v = 7; };
+function g(flag: boolean): string { const n: N = flag ? { kind: "a", v: "x" } : { kind: "b", v: 1 }; if (n.kind !== "a") return ""; set(n); const s: string = n.v; return s; }
+export const q = query({}, async () => g(true));"#,
+            "string | number isn't assignable to string",
+        ),
+        // A write to the discriminant, or one replacing the object, before the switch undoes it.
+        (
+            r#"type N = { kind: "a"; v: string } | { kind: "b"; v: number };
+function g(h: { n: N }): number { h.n = { kind: "a", v: "x" }; switch (h.n.kind) { case "b": return h.n.v; default: return 0; } }
+export const q = query({}, async () => g({ n: { kind: "b", v: 1 } }));"#,
+            "this returns string | number",
+        ),
+        (
+            r#"type N = { kind: "a"; v: string } | { kind: "b"; v: number };
+function g(n: N): number { n.kind = "a"; switch (n.kind) { case "b": return n.v; default: return 0; } }
+export const q = query({}, async () => g({ kind: "b", v: 1 }));"#,
+            "this returns string | number",
+        ),
+        // A callable `toJSON` behind a recursive alias is still a custom callback.
+        (
+            r#"type N = { toJSON: N } | (() => string);
+function mk(): N { return { toJSON: () => "x" }; }
+export const q = query({}, async () => JSON.stringify(mk()));"#,
+            "custom toJSON callbacks aren't supported",
+        ),
         // Serialization checks see every level of a recursive result.
         (
             r#"class C { value: number = 1; toJSON(): string { return "text"; } }
@@ -2067,15 +2134,16 @@ export const q = query({}, async () => { const r: R<number> | null = null; retur
     }
 }
 
-/// A build run inside another build's `previous` callback has its own recursive alias table: the
-/// outer build's generated client still names its own types.
+/// A build run inside another build's `previous` callback has its own type tables: the outer
+/// build's generated client still names its own recursive types, and its JSON columns keep the
+/// types it resolved before the inner build resolved its own.
 #[test]
 fn a_nested_build_keeps_its_own_recursive_types() {
     let write = |name: &str, alias: &str| {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("spacepress.config.ts"),
-            format!("import {{ defineConfig, query }} from \"spacepress\";\n{alias}\nexport const q = query({{}}, async (): Promise<N> => null);\nexport default defineConfig({{ name: \"{name}\" }});\n"),
+            format!("import {{ defineConfig, query, table, f }} from \"spacepress\";\n{alias}\nexport const trees = table({{ root: f.json<N>() }});\nexport const q = query({{}}, async (): Promise<N> => null);\nexport default defineConfig({{ name: \"{name}\" }});\n"),
         )
         .unwrap();
         dir
@@ -2104,15 +2172,21 @@ fn a_nested_build_keeps_its_own_recursive_types() {
         )
         .unwrap();
         let (_, types) = built.client_files.iter().find(|(k, _)| k == "types.ts").unwrap();
-        String::from_utf8(types.clone()).unwrap()
+        (String::from_utf8(types.clone()).unwrap(), built.gen_ts)
     };
-    let types = build(outer.path(), Some(inner.path()));
-    assert!(types.contains("export type N_0 = null | { outer: N_0 };"), "{types}");
+    let (types, db) = build(outer.path(), Some(inner.path()));
+    assert!(types.contains("export type N$0 = null | { outer: N$0 };"), "{types}");
     assert!(!types.contains("inner"), "{types}");
+    assert!(db.contains("ColumnBuilder<'json', null | { outer: N$0 }"), "{db}");
+    assert!(db.contains("export type N$0 = null | { outer: N$0 };"), "{db}");
     // Built again in the same thread, a project's ids start over: its output doesn't depend on
     // what the process built before.
-    assert_eq!(build(outer.path(), None), types);
-    assert!(build(inner.path(), None).contains("export type N_0 = null | { inner: N_0 };"));
+    assert_eq!(build(outer.path(), None), (types, db));
+    assert!(
+        build(inner.path(), None)
+            .0
+            .contains("export type N$0 = null | { inner: N$0 };")
+    );
 }
 
 /// String literal equality (`x === "a"`) and same-path disjunctions (`x === "a" || x === "b"`)

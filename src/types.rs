@@ -540,24 +540,30 @@ pub struct JsonType {
 
 thread_local! {
     /// The bodies of recursive type aliases by `Ty::Rec` id, with their names: one build's, from
-    /// its compile through its generated client ([`RecScope`]).
+    /// its compile through its generated client ([`BuildTypes`]).
     pub static REC_TYPES: std::cell::RefCell<Vec<(String, Ty)>> = Default::default();
 }
 
-/// One build's recursive alias table: starts empty, and on drop gives back the table of the build
-/// it interrupted (a build run inside another's callback), so neither sees the other's ids.
-pub struct RecScope(Vec<(String, Ty)>);
+/// One build's type tables, the recursive aliases and the resolved JSON column types: both start
+/// empty, and on drop give back the tables of the build they interrupted (a build run inside
+/// another's callback), so neither sees the other's ids or loses its own.
+pub struct BuildTypes(Vec<(String, Ty)>, std::collections::HashMap<usize, JsonType>);
 
-impl RecScope {
+impl BuildTypes {
     pub fn enter() -> Self {
-        RecScope(REC_TYPES.with(|t| std::mem::take(&mut *t.borrow_mut())))
+        BuildTypes(
+            REC_TYPES.with(|t| std::mem::take(&mut *t.borrow_mut())),
+            JSON_TYPES.with(|t| std::mem::take(&mut *t.borrow_mut())),
+        )
     }
 }
 
-impl Drop for RecScope {
+impl Drop for BuildTypes {
     fn drop(&mut self) {
         let outer = std::mem::take(&mut self.0);
         REC_TYPES.with(|t| *t.borrow_mut() = outer);
+        let outer = std::mem::take(&mut self.1);
+        JSON_TYPES.with(|t| *t.borrow_mut() = outer);
     }
 }
 
@@ -1149,8 +1155,28 @@ fn wire_present(t: &Ty) -> Ty {
     match t {
         Ty::Undefined | Ty::Void | Ty::Fn(..) => Ty::Never,
         Ty::Union(items) => Ty::union(items.iter().map(wire_present)),
+        // An alias with an `undefined` member names it too (as `null`, which an omitted property
+        // never is), so a present value is another alias: of its other members.
+        Ty::Rec(id) if wire_omits(t) => present_alias(*id, wire_present(&t.unfold())),
         _ => t.clone(),
     }
+}
+
+/// The recursive alias `name` of alias `id` with body `present`: one per build, so its own
+/// references to `id` (`{ child: U }`) stay references.
+fn present_alias(id: usize, present: Ty) -> Ty {
+    REC_TYPES.with(|t| {
+        let mut t = t.borrow_mut();
+        let name = t[id].0.clone();
+        let at = match t.iter().position(|(n, body)| *n == name && *body == present) {
+            Some(at) => at,
+            None => {
+                t.push((name, present));
+                t.len() - 1
+            }
+        };
+        Ty::Rec(at)
+    })
 }
 
 /// JSON nulls array slots and omits object properties without serializable values.

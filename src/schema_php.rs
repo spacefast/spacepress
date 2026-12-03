@@ -1034,8 +1034,6 @@ pub fn gen_ts(schema: &Schema) -> String {
         let _ = writeln!(out, "  }}, {}, {}, {}>;", c.auth, php_str(storage), c.hierarchical);
     }
     out.push_str("};\n");
-    // Recursive JSON field types the rows name (`root: f.json<Tree>()`).
-    out.push_str(&crate::client::rec_types(&out, &[]));
     // Globals register by export like kinds (docs/spec/spec.md §1.1), so they are typed the same
     // way: structurally, with no import of the sources that export them. A job is typed by its own
     // export (`notifyLowStock.enqueue(...)`).
@@ -1097,5 +1095,8 @@ pub fn gen_ts(schema: &Schema) -> String {
         out.push_str("; locales: GeneratedLocale");
     }
     out.push_str(" } }\n");
+    // Recursive JSON field types the kinds and globals name (`root: f.json<Tree>()`).
+    let recursive = crate::client::rec_types(&out, &[]);
+    out.push_str(&recursive);
     out
 }

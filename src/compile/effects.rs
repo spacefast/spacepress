@@ -475,17 +475,17 @@ fn descendant_constraint(ty: &Ty, constraint: &Ty) -> Ty {
 }
 
 /// The members of a declared object union that a narrowed object can still be after a write
-/// below it: those whose literal fields (`type: "heading"`) can hold the narrowed value's
-/// literals. A write at `path` that doesn't reach one of those literal fields leaves them, so
-/// restoring a field of a narrowed `heading` against the whole union would merge every
-/// member's field type into it. None when the write can replace a literal field or the object.
+/// strictly below one of its fields: those whose literal fields (`type: "heading"`) can hold the
+/// narrowed value's literals. Such a write leaves the field's own value in place, so restoring a
+/// field of a narrowed `heading` against the whole union would merge every member's field type
+/// into it. None for any other write: one that can replace a field itself (`n.v = 7`, or a
+/// helper typed with a wider field) can leave a value only another member's field allows.
 fn member_constraint(ty: &Ty, constraint: &Ty, path: &[Step]) -> Option<Ty> {
     let (Ty::Obj(fields) | Ty::ObjLiteral(fields)) = ty else {
         return None;
     };
-    let written = match path.first() {
-        Some(Step::Field(field) | Step::TypedDescendants(Some(field))) => field,
-        _ => return None,
+    let [Step::Field(written), _, ..] = path else {
+        return None;
     };
     if fields.get(written).is_some_and(|(t, _)| t.str_literal().is_some()) {
         return None;

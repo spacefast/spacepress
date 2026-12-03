@@ -429,25 +429,29 @@ fn ty_ts(t: &Ty, rows: &[(String, Ty)]) -> String {
     }
 }
 
-/// The generated name of recursive alias `id`: its own name, numbered so two apps' modules can't clash.
+/// The generated name of recursive alias `id`: its own name, numbered so two modules' aliases of
+/// one name can't clash. The `$` keeps it apart from every other generated name: kind, global and
+/// built-in names never contain one, action names end in `Input` or `Output`, and the digits after
+/// the last `$` are the id, so two aliases never share one either.
 fn rec_name(id: usize) -> String {
     let name = crate::types::REC_TYPES
         .with(|t| t.borrow().get(id).map(|(name, _)| name.clone()))
         .unwrap_or_default();
-    format!("{name}_{id}")
+    format!("{name}${id}")
 }
 
-/// `export type Inline_0 = ...;` for every recursive alias `s` names, and those their bodies name.
+/// `export type Inline$0 = ...;` for every recursive alias `s` names, and those their bodies name.
 pub(crate) fn rec_types(s: &str, rows: &[(String, Ty)]) -> String {
-    let count = crate::types::REC_TYPES.with(|t| t.borrow().len());
-    let mut wanted: Vec<usize> = (0..count).filter(|id| s.contains(&rec_name(*id))).collect();
+    let count = || crate::types::REC_TYPES.with(|t| t.borrow().len());
+    let mut wanted: Vec<usize> = (0..count()).filter(|id| s.contains(&rec_name(*id))).collect();
     let mut out = String::new();
     let mut i = 0;
     while i < wanted.len() {
         let body = crate::types::REC_TYPES.with(|t| t.borrow()[wanted[i]].1.clone());
+        // Typing the body can add aliases (a member's present values), so count after it.
         let ts = ty_ts(&crate::types::json_wire_type(&body), rows);
         let _ = writeln!(out, "export type {} = {ts};", rec_name(wanted[i]));
-        for id in 0..count {
+        for id in 0..count() {
             if !wanted.contains(&id) && ts.contains(&rec_name(id)) {
                 wanted.push(id);
             }

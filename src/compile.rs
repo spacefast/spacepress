@@ -3019,7 +3019,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     } => self.path_ty(obj).map(|(path, ty)| (path, ty, prop.clone())),
                     _ => None,
                 };
-                let stable = subject.as_ref().is_some_and(|(path, _, _)| self.never_written(path));
+                let stable = subject
+                    .as_ref()
+                    .is_some_and(|(path, _, prop)| self.never_written(&format!("{path}.{prop}")));
                 // The literals that can reach the next body, or None once anything else can.
                 let mut reaching: Option<Vec<String>> = Some(Vec::new());
                 for (test, body) in cases {

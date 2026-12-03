@@ -523,10 +523,23 @@ pub fn check_string_coercion_type(ty: &crate::types::Ty, span: Span) -> Result<(
 
 pub fn check_json_serialization_type(ty: &crate::types::Ty, span: Span) -> Result<(), Diag> {
     use crate::types::{Ty, any_part};
+    // Whether a value of `ty` can be callable, looking through recursive aliases at its top
+    // (`toJSON: N` where `type N = { toJSON: N } | (() => string)`).
+    fn callable(ty: &Ty, seen: &mut Vec<usize>) -> bool {
+        match ty {
+            Ty::Fn(..) | Ty::Unknown | Ty::Dynamic => true,
+            Ty::Union(items) => items.iter().any(|t| callable(t, seen)),
+            Ty::Rec(id) if !seen.contains(id) => {
+                seen.push(*id);
+                callable(&ty.unfold(), seen)
+            }
+            _ => false,
+        }
+    }
     let custom = |ty: &Ty| {
         any_part(ty, &|t| {
             matches!(t, Ty::Obj(fields) | Ty::ObjLiteral(fields) if fields.iter().any(|(key, (ty, _))| {
-                key == "toJSON" && !ty.all(|t| !matches!(t, Ty::Fn(..) | Ty::Unknown | Ty::Dynamic))
+                key == "toJSON" && callable(ty, &mut Vec::new())
             }))
         })
     };

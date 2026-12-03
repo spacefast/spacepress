@@ -49,7 +49,13 @@ final class Receipts {
 			self::key( $key, '' ),
 			(int) ( db()->actor()['id'] ?? 0 ),
 			self::$fingerprint ?: hash( 'sha256', '' ), // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
-			static fn (): array => array( 'data' => $fn() ),
+			static function () use ( $fn ): array {
+				$value = $fn();
+				if ( $value instanceof \SpacePress\JsPromise ) {
+					$value = \SpacePress\JsJobs::await( $value );
+				}
+				return array( 'data' => $value );
+			},
 			snapshot: static fn ( array $result ): array => Js::clone( $result )
 		);
 

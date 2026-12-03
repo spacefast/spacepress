@@ -15,6 +15,8 @@ final class JsJobs {
 	private static ?\SplQueue $queue = null;
 	/** Rejected promises without a handler, in rejection order (HostPromiseRejectionTracker). */
 	private static ?\SplObjectStorage $unhandled = null;
+	/** Source site of the most recent suspending `await` in this request, for deadlock diagnostics. */
+	private static string $last_site = '';
 
 	public static function enqueue( \Closure $job ): void {
 		( self::$queue ??= new \SplQueue() )->enqueue( $job );
@@ -66,10 +68,12 @@ final class JsJobs {
 	 */
 	public static function run( \Closure $root, array $args ): mixed {
 		if ( self::$depth > 0 ) {
-			return $root( ...$args );
+			$result = $root( ...$args );
+			return $result instanceof JsPromise ? self::await( $result ) : $result;
 		}
 		self::$queue     = new \SplQueue();
 		self::$unhandled = null;
+		self::$last_site = '';
 		++self::$depth;
 		try {
 			return self::finish( $root( ...$args ) );
@@ -77,6 +81,10 @@ final class JsJobs {
 			--self::$depth;
 			self::$queue     = null;
 			self::$unhandled = null;
+			self::$last_site = '';
+			if ( class_exists( Fetch::class, false ) ) {
+				Fetch::reset();
+			}
 		}
 	}
 
@@ -124,6 +132,9 @@ final class JsJobs {
 	 */
 	public static function await( mixed $value, string $site = '' ): mixed {
 		$promise = JsPromise::from( $value );
+		if ( '' !== $site ) {
+			self::$last_site = $site;
+		}
 		if ( \Fiber::getCurrent() !== null ) {
 			[$rejected, $result] = \Fiber::suspend( $promise );
 			if ( $rejected ) {
@@ -158,8 +169,18 @@ final class JsJobs {
 				( $queue->dequeue() )();
 				continue;
 			}
+			if ( self::run_due_timer() ) {
+				continue;
+			}
+			if ( self::has_pending_fetch() ) {
+				$timer_wait = self::next_timer_wait_ms();
+				$timeout    = null !== $timer_wait ? max( 0.001, min( $timer_wait / 1000.0, 0.05 ) ) : 0.05;
+				Fetch::step( $timeout );
+				continue;
+			}
 			if ( ! self::run_timer() ) {
-				throw new JsError( 'This promise can never settle: nothing left to run' . ( '' === $site ? '' : ' (awaited at ' . $site . ')' ), 'Error' );
+				$at = '' !== $site ? $site : self::$last_site;
+				throw new JsError( 'This promise can never settle: nothing left to run' . ( '' === $at ? '' : ' (awaited at ' . $at . ')' ), 'Error' );
 			}
 		}
 		if ( $promise->state === JsPromise::REJECTED ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
@@ -171,6 +192,18 @@ final class JsJobs {
 	/** One macrotask from the timer seam (agent 6's Timers), if it exists and has one due. */
 	private static function run_timer(): bool {
 		return class_exists( Timers::class ) && Timers::runNext();
+	}
+
+	private static function run_due_timer(): bool {
+		return class_exists( Timers::class, false ) && Timers::runDue();
+	}
+
+	private static function next_timer_wait_ms(): ?float {
+		return class_exists( Timers::class, false ) ? Timers::nextWaitMs() : null;
+	}
+
+	private static function has_pending_fetch(): bool {
+		return class_exists( Fetch::class, false ) && Fetch::hasPending();
 	}
 
 	/**

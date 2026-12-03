@@ -295,7 +295,9 @@ final class Html {
 
 	/** `<Component {...props} />`: the props are already evaluated; the component runs when placed. */
 	public static function component( \Closure $component, mixed $props ): self {
-		return new self( static fn (): string => self::child( $component( $props ) ) );
+		return new self(
+			static fn (): string => self::child( JsJobs::run( $component, array( $props ) ) )
+		);
 	}
 
 	/** `&`, `<`, `>`, `"` and `'`, spelled as react-dom/server spells them. */

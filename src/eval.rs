@@ -534,9 +534,9 @@ pub const BINARY_GLOBALS: &[&str] = &[
 ];
 
 /// The byte globals typed TypeScript may use, as checked JavaScript values (with the global
-/// `Buffer`, compile/host.rs). The other typed arrays, DataView, Blob and File stay in imported
+/// `Buffer`, compile/host.rs). The other typed arrays, DataView and File stay in imported
 /// JavaScript.
-pub const TYPED_BINARY_GLOBALS: &[&str] = &["ArrayBuffer", "Uint8Array", "TextEncoder", "TextDecoder"];
+pub const TYPED_BINARY_GLOBALS: &[&str] = &["ArrayBuffer", "Uint8Array", "TextEncoder", "TextDecoder", "Blob"];
 
 /// `globalThis` members that host-globals work owns. Detecting them stays refused
 /// until that work defines what SpacePress provides.

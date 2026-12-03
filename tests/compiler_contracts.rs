@@ -6165,3 +6165,217 @@ export const display = query({}, (_ctx, {n, scale, decimal, group}: {n: number; 
     );
     assert_eq!(actual, json!(expected));
 }
+
+#[test]
+fn authored_ts_promises_and_async_callbacks_match_js_semantics() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        tmp.path().join("spacepress.config.ts"),
+        r#"import { defineConfig, mutation } from "spacepress";
+
+async function double(n: number): Promise<number> {
+  const value = await Promise.resolve(n);
+  return value * 2;
+}
+
+export const combinators = mutation({}, async () => {
+  const [a, b] = await Promise.all([double(3), Promise.resolve("ok")]);
+  const mapped = await Promise.all([1, 2, 3].map(async (x) => (await double(x)) + 1));
+  const settled = await Promise.allSettled([
+    double(4),
+    Promise.reject(new Error("nope")),
+  ]);
+  let timerId: unknown;
+  const raced = await Promise.race([
+    new Promise<string>((resolve) => {
+      timerId = setTimeout(() => resolve("slow"), 25);
+    }),
+    Promise.resolve("fast"),
+  ]);
+  clearTimeout(timerId);
+  const anyVal = await Promise.any([
+    Promise.reject(new Error("e1")),
+    double(5),
+  ]);
+  const { promise, resolve } = Promise.withResolvers<string>();
+  resolve("resolved-via-deferred");
+  const deferred = await promise;
+  const chained = await Promise.resolve(10)
+    .then((n) => n + 5)
+    .then(async (n) => (await double(n)))
+    .finally(() => {});
+  const recovered = await Promise.reject(new Error("fail")).catch(() => "caught");
+  const isPromise = double(1) instanceof Promise;
+  await Promise.resolve();
+  return {
+    pair: [a, b],
+    mapped,
+    settled: settled.map((s) => (s.status === "fulfilled" ? s.value : "rejected")),
+    raced,
+    anyVal,
+    deferred,
+    chained,
+    recovered,
+    isPromise,
+  };
+});
+
+export default defineConfig({ name: "ts-promises" });
+"#,
+    )
+    .unwrap();
+
+    let content = build_wp(tmp.path());
+    let actual = php(
+        r#"
+        require $argv[1];
+        $schema = require $argv[2] . '/schema.php';
+        require $argv[2] . '/functions.php';
+        $fn = '\\SpacePressApp\\' . $schema['actions']['combinators']['handler'];
+        echo \SpacePress\Js::jsonStringify($fn(new \SpacePress\JsObject(), \SpacePress\Seam::ctx(['user' => null])));
+        "#,
+        &[
+            &content.join("plugins/spacepress-runtime/sp/bootstrap.php"),
+            &content.join("plugins/spacepress-app-ts-promises/sp/app"),
+        ],
+    );
+    assert_eq!(
+        actual,
+        json!({
+            "pair": [6, "ok"],
+            "mapped": [3, 5, 7],
+            "settled": [8, "rejected"],
+            "raced": "fast",
+            "anyVal": 10,
+            "deferred": "resolved-via-deferred",
+            "chained": 30,
+            "recovered": "caught",
+            "isPromise": true,
+        })
+    );
+}
+
+#[test]
+fn authored_ts_fetch_supports_abort_signal_streaming_bodies_and_try_catch() {
+    let dir = root().join("tests/differential");
+    let mut origin = Command::new("node")
+        .arg(dir.join("host-origin.mjs"))
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut port = String::new();
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(origin.stdout.take().unwrap()), &mut port).unwrap();
+    let port = port.trim().to_string();
+
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        tmp.path().join("spacepress.config.ts"),
+        r#"import { defineConfig, mutation } from "spacepress";
+
+export const probe = mutation({}, async () => {
+  const base = process.env.HOST_URL ?? "";
+
+  // 1. Concurrent Promise.all over fetch() in authored TS.
+  const [r1, r2] = await Promise.all([
+    fetch(base + "/json"),
+    fetch(base + "/text", { method: "POST", body: new Uint8Array([104, 105]) }),
+  ]);
+  const j1 = (await r1.json()) as { hello: string };
+  const t2 = await r2.text();
+
+  // 2. AbortSignal in fetch() caught as AbortError in try/catch.
+  let abortedName = "";
+  try {
+    await fetch(base + "/json", { signal: AbortSignal.abort() });
+  } catch (e) {
+    abortedName = (e as Error).name;
+  }
+
+  // 3. Bad URL fetch() caught as TypeError in try/catch.
+  let badUrlName = "";
+  try {
+    await fetch("http://insecure.example/");
+  } catch (e) {
+    badUrlName = (e as Error).name;
+  }
+
+  // 4. FormData and Blob bodies.
+  const form = new FormData();
+  form.append("k", "v");
+  form.append("f", new Blob(["abc"], { type: "text/plain" }), "a.txt");
+  const rForm = await fetch(base + "/text", { method: "POST", body: form });
+  const formBody = await rForm.text();
+
+  const rBlob = await fetch(base + "/text", { method: "POST", body: new Blob(["blob-data"], { type: "text/plain" }) });
+  const blobBody = await rBlob.text();
+
+  // 5. Streaming res.body via getReader().
+  const rStream = await fetch(base + "/json");
+  const reader = rStream.body!.getReader();
+  const decoder = new TextDecoder();
+  let streamed = "";
+  while (true) {
+    const step = await reader.read();
+    if (step.done) break;
+    streamed += decoder.decode(step.value) as string;
+  }
+
+  return {
+    hello: j1.hello,
+    uint8Text: t2,
+    abortedName,
+    badUrlName,
+    formHasField: formBody.includes("name=\"k\"") && formBody.includes("filename=\"a.txt\""),
+    blobBody,
+    streamed,
+    bodyUsed: rStream.bodyUsed,
+  };
+});
+
+export default defineConfig({ name: "ts-fetch-async" });
+"#,
+    )
+    .unwrap();
+
+    let content = build_wp(tmp.path());
+    let out = Command::new("php")
+        .args([
+            "-r",
+            r#"
+require $argv[1];
+require $argv[3];
+$schema = require $argv[2] . '/schema.php';
+require $argv[2] . '/functions.php';
+$fn = '\\SpacePressApp\\' . $schema['actions']['probe']['handler'];
+echo \SpacePress\Js::jsonStringify($fn(new \SpacePress\JsObject(), \SpacePress\Seam::ctx(['user' => null])));
+"#,
+        ])
+        .arg(content.join("plugins/spacepress-runtime/sp/bootstrap.php"))
+        .arg(content.join("plugins/spacepress-app-ts-fetch-async/sp/app"))
+        .arg(dir.join("host-wp-http.php"))
+        .env("HOST_URL", format!("https://origin.example:{port}"))
+        .output()
+        .unwrap();
+    let _ = origin.kill();
+    let _ = origin.wait();
+    assert!(
+        out.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let actual: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        actual,
+        json!({
+            "hello": "world",
+            "uint8Text": "POST hi",
+            "abortedName": "AbortError",
+            "badUrlName": "TypeError",
+            "formHasField": true,
+            "blobBody": "POST blob-data",
+            "streamed": "{\"hello\":\"world\"}",
+            "bodyUsed": true,
+        })
+    );
+}

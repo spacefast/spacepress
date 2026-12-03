@@ -6,7 +6,20 @@ require __DIR__ . '/../../runtime/SpacePress/bootstrap.php';
 require __DIR__ . '/harness.php';
 
 use SpacePress\Fetch;
-use SpacePress\HttpError;
+use SpacePress\FetchHeaders;
+use SpacePress\FetchResponse;
+use SpacePress\JsAbortController;
+use SpacePress\JsAbortSignal;
+use SpacePress\JsArray;
+use SpacePress\JsBlob;
+use SpacePress\JsError;
+use SpacePress\JsFormData;
+use SpacePress\JsJobs;
+use SpacePress\JsPromise;
+use SpacePress\JsText;
+use SpacePress\JsTypedArray;
+use SpacePress\JsUrlSearchParams;
+use SpacePress\Timers;
 
 // The address policy, without a network: every range fetch denies.
 $denied  = array(
@@ -56,8 +69,9 @@ $code            = static function ( string $url ): string {
 	try {
 		Fetch::target( $url );
 		return 'allowed';
-	} catch ( HttpError $e ) {
-		return $e->errorCode;
+	} catch ( JsError $e ) {
+		assert( 'TypeError' === $e->jsName, 'Fetch::target refusals must be TypeError' );
+		return $e->errorCode ?? $e->jsName;
 	}
 };
 Fetch::$resolver = static fn ( string $host ): array => match ( $host ) {
@@ -112,8 +126,9 @@ eq(
 			try {
 				Fetch::target( $url, array( 'public.example' ) );
 				return 'allowed';
-			} catch ( HttpError $e ) {
-				return $e->errorCode;
+			} catch ( JsError $e ) {
+				assert( 'TypeError' === $e->jsName );
+				return $e->errorCode ?? $e->jsName;
 			}
 		},
 		array( 'https://public.example/x', 'https://PUBLIC.example./y', 'https://other.example/', 'https://internal.example/' )
@@ -145,17 +160,23 @@ eq(
 Fetch::$resolver = null;
 
 $type = static function ( callable $f ): string {
-	try {
-		$f();
-		return 'ok';
-	} catch ( \SpacePress\JsError $e ) {
-		return $e->getMessage();
-	} catch ( HttpError $e ) {
-		return $e->errorCode;
-	}
+	return JsJobs::run(
+		static function () use ( $f ): string {
+			try {
+				$v = $f();
+				if ( $v instanceof JsPromise ) {
+					JsJobs::await( $v );
+				}
+				return 'ok';
+			} catch ( JsError $e ) {
+				return $e->errorCode ?? $e->getMessage();
+			}
+		},
+		array()
+	);
 };
 eq(
-	'request shape is checked before any network work',
+	'request shape is checked before any network work and rejects with TypeError',
 	array(
 		$type( fn () => Fetch::call( 42 ) ),
 		$type( fn () => Fetch::call( 'https://a.example/', array( 'method' => 'CONNECT' ) ) ),
@@ -184,11 +205,12 @@ eq(
 				'https://a.example/',
 				array(
 					'method' => 'POST',
-					'body'   => new \SpacePress\JsArray( array() ),
+					'body'   => new JsArray( array() ),
 				)
 			)
 		),
 		$type( fn () => Fetch::call( 'https://a.example/', array( 'signal' => true ) ) ),
+		$type( fn () => Fetch::call( 'https://a.example/', array( 'mode' => 'cors' ) ) ),
 		$type( fn () => Fetch::call( 'https://a.example/', array( 'method' => 1 ) ) ),
 	),
 	array(
@@ -198,16 +220,17 @@ eq(
 		'Headers: invalid header value',
 		'sp_fetch_payload_too_large',
 		"fetch() redirect must be 'follow', 'manual' or 'error'",
-		'fetch() body must be a string or URLSearchParams',
-		"fetch() init option signal isn't available in SpacePress code",
+		'fetch() body must be a string, URLSearchParams, FormData, Blob, ArrayBuffer, or TypedArray',
+		'fetch() signal must be an AbortSignal',
+		"fetch() init option mode isn't available in SpacePress code",
 		'fetch() method must be a string',
 	)
 );
 
 // Headers, URLSearchParams and Response, as the WHATWG classes behave (Node prints the same).
-$h = new \SpacePress\FetchHeaders( new \SpacePress\JsArray( array( new \SpacePress\JsArray( array( 'X-A', ' 1 ' ) ), new \SpacePress\JsArray( array( 'x-a', '2' ) ) ) ) );
-$p = \SpacePress\JsUrlSearchParams::construct( 'a=1&b=two+words&a=%C3%A9&c&%zz=%' );
-$r = new \SpacePress\FetchResponse( 200, 'OK', 'https://a.example/', false, \SpacePress\FetchHeaders::received( array( 'x' => 'y' ) ), '{"a":1}' );
+$h = new FetchHeaders( new JsArray( array( new JsArray( array( 'X-A', ' 1 ' ) ), new JsArray( array( 'x-a', '2' ) ) ) ) );
+$p = JsUrlSearchParams::construct( 'a=1&b=two+words&a=%C3%A9&c&%zz=%' );
+$r = new FetchResponse( 200, 'OK', 'https://a.example/', false, FetchHeaders::received( array( 'x' => 'y' ) ), '{"a":1}' );
 eq(
 	'Headers join repeated names; URLSearchParams parse and serialize like the URL Standard; a body reads once',
 	array(
@@ -217,7 +240,7 @@ eq(
 		$p->getAll( 'a' )->a,
 		$p->get( '%zz' ),
 		$r->ok,
-		$r->json()->p,
+		JsJobs::run( static fn () => JsJobs::await( $r->json() )->p, array() ),
 		$r->bodyUsed(),
 		$type( fn () => $r->text() ),
 		$type( fn () => $r->headers->set( 'x', 'z' ) ),
@@ -249,10 +272,7 @@ foreach ( array(
 	eq( "Location $location against $base", Fetch::resolveUrl( $base, $location ), $expected );
 }
 
-// The pin fails closed before anything is sent. A local listener stands in for the target, and the
-// successful handle names an unresolvable host: only the explicit pin can reach the listener. The
-// failed pin uses localhost, which would reach it unpinned, and must send nothing. The listener
-// doesn't complete TLS, so libcurl may clear PRIMARY_IP on failure; observe the pin options and socket.
+// The pin fails closed before anything is sent.
 $server = stream_socket_server( 'tcp://127.0.0.1:0', $errno, $errstr );
 $port   = (int) substr( strrchr( stream_socket_get_name( $server, false ), ':' ), 1 );
 stream_set_blocking( $server, false );
@@ -303,5 +323,435 @@ $failing         = static fn ( \CurlHandle $c, int $option, mixed $value ): bool
 [$pinned, $sent] = $attempt( $failing );
 eq( 'when the pin can\'t be set, the handle never reaches the target and sends no request', array( $pinned, $accepted(), $sent ), array( false, 0, 0 ) );
 fclose( $server );
+
+// ---------------------------------------------------------------------------
+// Live concurrent curl_multi + Fibers + AbortSignal + streaming + body tests
+// ---------------------------------------------------------------------------
+$server_script = <<<'PHP'
+<?php
+$server = stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
+if (!$server) { exit(1); }
+stream_set_blocking($server, false);
+$addr = stream_socket_get_name($server, false);
+$port = (int) substr(strrchr($addr, ':'), 1);
+fwrite(STDOUT, $port . "\n");
+fflush(STDOUT);
+
+$clients = [];
+while (true) {
+	$read = [$server];
+	foreach ($clients as $id => $c) {
+		if (!$c['headers_done'] || strlen($c['body']) < $c['content_length']) {
+			$read[] = $c['sock'];
+		}
+	}
+	$write = null;
+	$except = null;
+	@stream_select($read, $write, $except, 0, 10000);
+	$now = microtime(true);
+
+	if (in_array($server, $read, true)) {
+		while (($sock = @stream_socket_accept($server, 0)) !== false) {
+			stream_set_blocking($sock, false);
+			$clients[(int) $sock] = [
+				'sock' => $sock,
+				'buf' => '',
+				'headers_done' => false,
+				'method' => 'GET',
+				'path' => '/',
+				'headers' => [],
+				'content_length' => 0,
+				'body' => '',
+				'queue' => [],
+				'close_after' => false,
+			];
+		}
+	}
+
+	foreach ($clients as $id => &$c) {
+		if (in_array($c['sock'], $read, true)) {
+			$chunk = @fread($c['sock'], 65536);
+			if ($chunk === '' || $chunk === false) {
+				if (feof($c['sock'])) {
+					@fclose($c['sock']);
+					unset($clients[$id]);
+					continue;
+				}
+			} else {
+				if (!$c['headers_done']) {
+					$c['buf'] .= $chunk;
+					$pos = strpos($c['buf'], "\r\n\r\n");
+					if ($pos !== false) {
+						$head = substr($c['buf'], 0, $pos);
+						$c['body'] = substr($c['buf'], $pos + 4);
+						$lines = explode("\r\n", $head);
+						$parts = explode(' ', array_shift($lines), 3);
+						$c['method'] = $parts[0] ?? 'GET';
+						$c['path'] = $parts[1] ?? '/';
+						foreach ($lines as $line) {
+							if (str_contains($line, ':')) {
+								[$k, $v] = explode(':', $line, 2);
+								$c['headers'][strtolower(trim($k))] = trim($v);
+							}
+						}
+						$c['content_length'] = (int) ($c['headers']['content-length'] ?? 0);
+						$c['headers_done'] = true;
+					}
+				} else {
+					$c['body'] .= $chunk;
+				}
+			}
+			if ($c['headers_done'] && strlen($c['body']) >= $c['content_length'] && !$c['close_after']) {
+				$body = substr($c['body'], 0, $c['content_length']);
+				$parsed = parse_url($c['path']);
+				$route = $parsed['path'] ?? '/';
+				parse_str($parsed['query'] ?? '', $q);
+				$c['close_after'] = true;
+				if ($route === '/delay') {
+					$ms = max(0, (int) ($q['ms'] ?? 150));
+					$payload = json_encode(['tag' => $q['tag'] ?? '', 'ms' => $ms]);
+					$resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " . strlen($payload) . "\r\nConnection: close\r\n\r\n" . $payload;
+					$c['queue'][] = [$now + ($ms / 1000.0), $resp];
+				} elseif ($route === '/stream') {
+					$hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+					$chunk1 = "6\r\npart1:\r\n";
+					$chunk2 = "6\r\npart2:\r\n";
+					$chunk3 = "5\r\npart3\r\n0\r\n\r\n";
+					$c['queue'][] = [$now, $hdr . $chunk1];
+					$c['queue'][] = [$now + 0.03, $chunk2];
+					$c['queue'][] = [$now + 0.06, $chunk3];
+				} elseif ($route === '/echo') {
+					$payload = json_encode([
+						'method' => $c['method'],
+						'path' => $c['path'],
+						'contentType' => $c['headers']['content-type'] ?? null,
+						'body' => mb_check_encoding($body, 'UTF-8') ? $body : null,
+						'bodyBase64' => base64_encode($body),
+					]);
+					$resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " . strlen($payload) . "\r\nConnection: close\r\n\r\n" . $payload;
+					$c['queue'][] = [$now, $resp];
+				} elseif ($route === '/redirect') {
+					$to = $q['to'] ?? '/echo';
+					$resp = "HTTP/1.1 302 Found\r\nLocation: {$to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+					$c['queue'][] = [$now, $resp];
+				} elseif ($route === '/big') {
+					$big = str_repeat('A', 1048576 + 4096);
+					$resp = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: " . strlen($big) . "\r\nConnection: close\r\n\r\n" . $big;
+					$c['queue'][] = [$now, $resp];
+				} elseif ($route === '/slow') {
+					$resp = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nslow";
+					$c['queue'][] = [$now + 5.0, $resp];
+				} else {
+					$resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 7\r\nConnection: close\r\n\r\nmissing";
+					$c['queue'][] = [$now, $resp];
+				}
+			}
+		}
+
+		while (!empty($c['queue']) && $c['queue'][0][0] <= $now) {
+			$data = $c['queue'][0][1];
+			$written = @fwrite($c['sock'], $data);
+			if ($written === false) {
+				@fclose($c['sock']);
+				unset($clients[$id]);
+				continue 2;
+			}
+			if ($written < strlen($data)) {
+				$c['queue'][0][1] = substr($data, $written);
+				break;
+			}
+			array_shift($c['queue']);
+		}
+		if ($c['close_after'] && empty($c['queue'])) {
+			@fclose($c['sock']);
+			unset($clients[$id]);
+		}
+	}
+	unset($c);
+}
+PHP;
+
+$pipes = array();
+$proc  = proc_open(
+	array( PHP_BINARY, '-r', substr( $server_script, 6 ) ),
+	array(
+		0 => array( 'pipe', 'r' ),
+		1 => array( 'pipe', 'w' ),
+		2 => array( 'pipe', 'w' ),
+	),
+	$pipes
+);
+check( 'local async HTTP test server starts', is_resource( $proc ) );
+$test_port = (int) trim( (string) fgets( $pipes[1] ) );
+check( 'local async HTTP test server bound a port', $test_port > 0, $test_port );
+$test_origin = "https://async-origin.example:{$test_port}";
+
+function apply_filters( string $hook, mixed $value, mixed ...$args ): mixed {
+	return match ( true ) {
+		'sp_fetch_resolve' === $hook && 'async-origin.example' === $args[0] => array( '127.0.0.1' ),
+		'sp_fetch_allow_address' === $hook => $value || ( 'async-origin.example' === $args[1] && '127.0.0.1' === $args[0] ),
+		default => $value,
+	};
+}
+
+Fetch::$configure_curl = static function ( \CurlHandle $curl, string $url ): void {
+	$target = (string) preg_replace( '#\Ahttps://async-origin\.example:#', 'http://async-origin.example:', $url );
+	curl_setopt( $curl, CURLOPT_URL, $target );
+	curl_setopt( $curl, CURLOPT_PROTOCOLS, CURLPROTO_HTTP | CURLPROTO_HTTPS );
+};
+
+try {
+	// 1. Concurrent Promise.all([fetch(a), fetch(b), fetch(c)]) executes in parallel.
+	$started    = microtime( true );
+	$concurrent = JsJobs::run(
+		static fn () => JsJobs::async(
+			static function () use ( $test_origin ): array {
+				$responses = JsJobs::await(
+					JsPromise::staticCall(
+						'all',
+						array(
+							new JsArray(
+								array(
+									Fetch::call( $test_origin . '/delay?ms=160&tag=a' ),
+									Fetch::call( $test_origin . '/delay?ms=160&tag=b' ),
+									Fetch::call( $test_origin . '/delay?ms=160&tag=c' ),
+								)
+							),
+						)
+					)
+				);
+				$bodies    = JsJobs::await(
+					JsPromise::staticCall(
+						'all',
+						array(
+							new JsArray(
+								array_map(
+									static fn ( FetchResponse $res ): JsPromise => $res->json(),
+									$responses->a
+								)
+							),
+						)
+					)
+				);
+				return array_map( static fn ( $obj ) => $obj->p['tag'], $bodies->a );
+			}
+		),
+		array()
+	);
+	$elapsed_ms = ( microtime( true ) - $started ) * 1000.0;
+	eq( 'Promise.all([fetch(a), fetch(b), fetch(c)]) returns all 3 bodies in order', $concurrent, array( 'a', 'b', 'c' ) );
+	check(
+		'three 160ms fetches execute concurrently in one curl_multi loop (wall time < 380ms)',
+		$elapsed_ms < 380.0,
+		round( $elapsed_ms, 1 ) . 'ms'
+	);
+
+	// 2. try { await fetch(badUrl); } catch (e) catches TypeError for scheme/SSRF/DNS/redirect/size failures.
+	$caught_errors = JsJobs::run(
+		static fn () => JsJobs::async(
+			static function () use ( $test_origin ): array {
+				$cases = array(
+					'scheme'   => static fn () => Fetch::call( 'http://example.com/' ),
+					'ssrf'     => static fn () => Fetch::call( 'https://127.0.0.1/' ),
+					'dns'      => static fn () => Fetch::call( 'https://nonexistent.invalid/' ),
+					'redirect' => static fn () => Fetch::call( $test_origin . '/redirect?to=/echo', array( 'redirect' => 'error' ) ),
+					'big'      => static function () use ( $test_origin ) {
+						$res = JsJobs::await( Fetch::call( $test_origin . '/big' ) );
+						return $res->text();
+					},
+				);
+				$out   = array();
+				foreach ( $cases as $label => $fn ) {
+					try {
+						JsJobs::await( $fn() );
+						$out[ $label ] = 'ok';
+					} catch ( JsError $e ) {
+						$out[ $label ] = array( $e->jsName, $e->errorCode );
+					}
+				}
+				return $out;
+			}
+		),
+		array()
+	);
+	eq(
+		'fetch() policy, DNS, redirect, and size-limit failures throw catchable TypeError JsError',
+		$caught_errors,
+		array(
+			'scheme'   => array( 'TypeError', 'sp_fetch_scheme_denied' ),
+			'ssrf'     => array( 'TypeError', 'sp_fetch_address_denied' ),
+			'dns'      => array( 'TypeError', 'sp_fetch_upstream_unavailable' ),
+			'redirect' => array( 'TypeError', 'sp_fetch_redirect_denied' ),
+			'big'      => array( 'TypeError', 'sp_fetch_response_too_large' ),
+		)
+	);
+
+	// 3. AbortSignal: pre-aborted, in-flight AbortController.abort(), and AbortSignal.timeout().
+	$abort_started = microtime( true );
+	$abort_results = JsJobs::run(
+		static fn () => JsJobs::async(
+			static function () use ( $test_origin ): array {
+				$out = array();
+				// Pre-aborted signal.
+				try {
+					JsJobs::await( Fetch::call( $test_origin . '/echo', array( 'signal' => JsAbortSignal::aborted() ) ) );
+					$out['pre'] = 'ok';
+				} catch ( JsError $e ) {
+					$out['pre'] = $e->jsName;
+				}
+				// In-flight AbortController triggered via timer.
+				$controller = new JsAbortController();
+				Timers::set(
+					static function () use ( $controller ): void {
+						$controller->abort();
+					},
+					50,
+					array(),
+					'test',
+					true
+				);
+				try {
+					JsJobs::await( Fetch::call( $test_origin . '/slow', array( 'signal' => $controller->signal ) ) );
+					$out['controller'] = 'ok';
+				} catch ( JsError $e ) {
+					$out['controller'] = $e->jsName;
+				}
+				// In-flight AbortSignal.timeout().
+				try {
+					JsJobs::await( Fetch::call( $test_origin . '/slow', array( 'signal' => JsAbortSignal::timeout( 50 ) ) ) );
+					$out['timeout'] = 'ok';
+				} catch ( JsError $e ) {
+					$out['timeout'] = $e->jsName;
+				}
+				return $out;
+			}
+		),
+		array()
+	);
+	$abort_ms      = ( microtime( true ) - $abort_started ) * 1000.0;
+	eq(
+		'AbortSignal rejects pre-aborted, controller-aborted, and timeout-aborted fetches',
+		$abort_results,
+		array(
+			'pre'        => 'AbortError',
+			'controller' => 'AbortError',
+			'timeout'    => 'TimeoutError',
+		)
+	);
+	check(
+		'aborted /slow fetches return promptly without waiting for the 5s server delay',
+		$abort_ms < 1000.0,
+		round( $abort_ms, 1 ) . 'ms'
+	);
+
+	// 4. Streaming res.body (ReadableStream fed by CURLOPT_WRITEFUNCTION).
+	$stream_chunks = JsJobs::run(
+		static fn () => JsJobs::async(
+			static function () use ( $test_origin ): array {
+				$res    = JsJobs::await( Fetch::call( $test_origin . '/stream' ) );
+				$body   = $res->body();
+				$reader = $body->getReader();
+				$chunks = array();
+				while ( true ) {
+					$step = JsJobs::await( $reader->p['read']() );
+					if ( $step->p['done'] ) {
+						break;
+					}
+					$chunk = $step->p['value'];
+					assert( $chunk instanceof JsTypedArray );
+					$chunks[] = JsText::decode( $chunk->bytes() );
+				}
+				return array(
+					'chunks'   => $chunks,
+					'joined'   => implode( '', $chunks ),
+					'bodyUsed' => $res->bodyUsed(),
+				);
+			}
+		),
+		array()
+	);
+	eq( 'res.body streams the full body across multiple chunks', $stream_chunks['joined'], 'part1:part2:part3' );
+	check( 'res.body yields multiple streamed chunks progressively', count( $stream_chunks['chunks'] ) >= 2, $stream_chunks['chunks'] );
+	eq( 'res.bodyUsed is true after reading res.body', $stream_chunks['bodyUsed'], true );
+
+	// 5. FormData, Blob, and Uint8Array request bodies.
+	$body_results = JsJobs::run(
+		static fn () => JsJobs::async(
+			static function () use ( $test_origin ): array {
+				$form = new JsFormData();
+				$form->append( 'field', 'hello' );
+				$form->append( 'upload', new JsBlob( 'file-bytes', 'text/plain', null, 0, array( 10 ) ), 'note.txt' );
+				$r_form = JsJobs::await(
+					Fetch::call(
+						$test_origin . '/echo',
+						array(
+							'method' => 'POST',
+							'body'   => $form,
+						)
+					)
+				);
+				$j_form = JsJobs::await( $r_form->json() );
+
+				$blob   = new JsBlob( '{"k":"v"}', 'application/json', null, 0, array( 9 ) );
+				$r_blob = JsJobs::await(
+					Fetch::call(
+						$test_origin . '/echo',
+						array(
+							'method' => 'POST',
+							'body'   => $blob,
+						)
+					)
+				);
+				$j_blob = JsJobs::await( $r_blob->json() );
+
+				$bytes   = JsTypedArray::fromBytes( "\x00\x01\x02\xff" );
+				$r_bytes = JsJobs::await(
+					Fetch::call(
+						$test_origin . '/echo',
+						array(
+							'method' => 'POST',
+							'body'   => $bytes,
+						)
+					)
+				);
+				$j_bytes = JsJobs::await( $r_bytes->json() );
+
+				return array(
+					'formContentType' => str_starts_with( (string) $j_form->p['contentType'], 'multipart/form-data; boundary=' ),
+					'formHasField'    => str_contains( (string) $j_form->p['body'], "name=\"field\"\r\n\r\nhello\r\n" ),
+					'formHasFile'     => str_contains( (string) $j_form->p['body'], "name=\"upload\"; filename=\"note.txt\"\r\nContent-Type: text/plain\r\n\r\nfile-bytes\r\n" ),
+					'blobContentType' => $j_blob->p['contentType'],
+					'blobBody'        => $j_blob->p['body'],
+					'uint8Base64'     => $j_bytes->p['bodyBase64'],
+				);
+			}
+		),
+		array()
+	);
+	eq(
+		'FormData, Blob, and Uint8Array bodies are sent intact with proper Content-Type',
+		$body_results,
+		array(
+			'formContentType' => true,
+			'formHasField'    => true,
+			'formHasFile'     => true,
+			'blobContentType' => 'application/json',
+			'blobBody'        => '{"k":"v"}',
+			'uint8Base64'     => base64_encode( "\x00\x01\x02\xff" ),
+		)
+	);
+} finally {
+	Fetch::$configure_curl = null;
+	Fetch::reset();
+	foreach ( $pipes as $pipe ) {
+		if ( is_resource( $pipe ) ) {
+			fclose( $pipe );
+		}
+	}
+	if ( is_resource( $proc ) ) {
+		proc_terminate( $proc );
+		proc_close( $proc );
+	}
+}
 
 finish( 'fetch' );

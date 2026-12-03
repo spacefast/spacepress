@@ -550,6 +550,7 @@ final class App {
 	public static function problem( \Throwable $e ): array {
 		[$status, $code, $detail, $pointer] = match ( true ) {
 			$e instanceof HttpError => array( $e->status, $e->errorCode, $e->getMessage(), $e->pointer ), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			$e instanceof JsError && null !== $e->errorCode => array( $e->httpStatus ?? 502, $e->errorCode, $e->getMessage(), null ), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Match HttpError::$errorCode.
 			$e instanceof JsError => array( 422, 'rejected', $e->getMessage(), null ),
 			default => array( 500, 'internal', getenv( 'SP_DEBUG' ) === '1' ? $e->getMessage() : 'Internal server error', null ),
 		};

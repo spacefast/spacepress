@@ -111,6 +111,17 @@ export type DeletedMode = "exclude" | "include" | "only";
 
 export type Awaitable<T> = T | Promise<T>;
 
+declare global {
+  interface PromiseWithResolvers<T> {
+    promise: Promise<T>;
+    resolve: (value: T | PromiseLike<T>) => void;
+    reject: (reason?: any) => void;
+  }
+  interface PromiseConstructor {
+    withResolvers<T>(): PromiseWithResolvers<T>;
+  }
+}
+
 /** Phantom keys: carry type information without showing up in autocomplete. */
 declare const columnBrand: unique symbol;
 declare const collectionBrand: unique symbol;

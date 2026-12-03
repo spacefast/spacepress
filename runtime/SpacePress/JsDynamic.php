@@ -199,6 +199,31 @@ trait JsDynamic {
 			return $value->signal; }
 		if ( $value instanceof JsReadableStream || $value instanceof JsWritableStream || $value instanceof JsTransformStream ) {
 			return $value->get( $key ); }
+		if ( $value instanceof FetchResponse ) {
+			return match ( $key ) {
+				'status' => $value->status,
+				'statusText' => $value->statusText, // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve existing FetchResponse property name.
+				'ok' => $value->ok,
+				'url' => $value->url,
+				'redirected' => $value->redirected,
+				'headers' => $value->headers,
+				'body' => $value->body(),
+				'bodyUsed' => $value->bodyUsed(),
+				default => in_array( $key, array( 'text', 'json', 'arrayBuffer', 'bytes', 'blob' ), true )
+					? fn ( mixed ...$args ) => self::dynamicCallMethod( $value, $key, new JsArray( $args ) )
+					: JsUndefined::Value,
+			};
+		}
+		if ( $value instanceof FetchHeaders ) {
+			return in_array( $key, array( 'get', 'has', 'set', 'append', 'delete', 'forEach' ), true )
+				? fn ( mixed ...$args ) => self::dynamicCallMethod( $value, $key, new JsArray( $args ) )
+				: JsUndefined::Value;
+		}
+		if ( $value instanceof JsFormData ) {
+			return in_array( $key, array( 'append', 'set', 'delete', 'get', 'getAll', 'has', 'forEach', 'keys', 'values', 'entries' ), true )
+				? fn ( mixed ...$args ) => self::dynamicCallMethod( $value, $key, new JsArray( $args ) )
+				: JsUndefined::Value;
+		}
 		if ( $value instanceof JsNamespace && 'Math' === $value->name ) {
 			return match ( $key ) {
 				'PI' => M_PI, 'E' => M_E,
@@ -516,7 +541,7 @@ trait JsDynamic {
 		}
 		if ( $value instanceof JsConstructor || $value instanceof Node\Dispatch ) {
 			return new JsArray(); }
-		if ( $value instanceof RegExp || $value instanceof JsSet || $value instanceof JsMap || $value instanceof JsIterator || $value instanceof JsAbortSignal || $value instanceof JsAbortController || $value instanceof JsTimeout || $value instanceof JsUrl || $value instanceof JsUrlSearchParams || $value instanceof JsWeakMap || $value instanceof JsWeakSet || $value instanceof JsSymbol || $value instanceof JsDate || $value instanceof JsNamespace || $value instanceof JsError || is_scalar( $value ) || $value instanceof \Closure ) {
+		if ( $value instanceof RegExp || $value instanceof JsSet || $value instanceof JsMap || $value instanceof JsIterator || $value instanceof JsAbortSignal || $value instanceof JsAbortController || $value instanceof JsTimeout || $value instanceof JsUrl || $value instanceof JsUrlSearchParams || $value instanceof JsFormData || $value instanceof FetchResponse || $value instanceof FetchHeaders || $value instanceof JsWeakMap || $value instanceof JsWeakSet || $value instanceof JsSymbol || $value instanceof JsDate || $value instanceof JsNamespace || $value instanceof JsError || is_scalar( $value ) || $value instanceof \Closure ) {
 			return new JsArray(); }
 		throw new JsError( 'Unsupported object enumeration', 'TypeError' );
 	}
@@ -591,7 +616,7 @@ trait JsDynamic {
 			yield from $value->entriesIterator();
 		} elseif ( $value instanceof JsIterator ) {
 			yield from $value->rest();
-		} elseif ( $value instanceof JsUrlSearchParams ) {
+		} elseif ( $value instanceof JsUrlSearchParams || $value instanceof JsFormData ) {
 			yield from $value->entriesIterator();
 		} elseif ( $value instanceof JsTypedArray ) {
 			for ( $i = 0; $i < $value->length; $i++ ) {
@@ -621,6 +646,7 @@ trait JsDynamic {
 			$value instanceof JsAbortSignal => 'AbortSignal', $value instanceof JsAbortController => 'AbortController',
 			$value instanceof JsTimeout => 'Timeout',
 			$value instanceof JsUrl => 'URL', $value instanceof JsUrlSearchParams => 'URLSearchParams',
+			$value instanceof JsFormData => 'FormData', $value instanceof FetchResponse => 'Response', $value instanceof FetchHeaders => 'Headers',
 			$value instanceof JsWeakMap => 'WeakMap', $value instanceof JsWeakSet => 'WeakSet', $value instanceof JsSymbol => 'Symbol',
 			$value instanceof JsNamespace => $value->name,
 			$value instanceof Node\Module => 'Module',
@@ -781,6 +807,54 @@ trait JsDynamic {
 			return $receiver->call( $name, $a ); }
 		if ( $receiver instanceof JsReadableStream || $receiver instanceof JsWritableStream ) {
 			return $receiver->call( $name, $a ); }
+		if ( $receiver instanceof FetchResponse ) {
+			return match ( $name ) {
+				'text' => $receiver->text(),
+				'json' => $receiver->json(),
+				'arrayBuffer' => $receiver->arrayBuffer(),
+				'bytes' => $receiver->bytes(),
+				'blob' => $receiver->blob(),
+				default => throw new JsError( $name . ' is not a function', 'TypeError' ),
+			};
+		}
+		if ( $receiver instanceof FetchHeaders ) {
+			return match ( $name ) {
+				'get' => $receiver->get( $get( 0 ) ),
+				'has' => $receiver->has( $get( 0 ) ),
+				'set' => ( static function () use ( $receiver, $get ): JsUndefined {
+					$receiver->set( $get( 0 ), $get( 1 ) );
+					return JsUndefined::Value;
+				} )(),
+				'append' => ( static function () use ( $receiver, $get ): JsUndefined {
+					$receiver->append( $get( 0 ), $get( 1 ) );
+					return JsUndefined::Value;
+				} )(),
+				'delete' => ( static function () use ( $receiver, $get ): JsUndefined {
+					$receiver->delete( $get( 0 ) );
+					return JsUndefined::Value;
+				} )(),
+				'forEach' => ( static function () use ( $receiver, $get ): JsUndefined {
+					$receiver->forEach( self::callback( $get( 0 ) ) );
+					return JsUndefined::Value;
+				} )(),
+				default => throw new JsError( $name . ' is not a function', 'TypeError' ),
+			};
+		}
+		if ( $receiver instanceof JsFormData ) {
+			return match ( $name ) {
+				'append' => $receiver->append( $get( 0 ), $get( 1 ), $get( 2 ) ),
+				'set' => $receiver->set( $get( 0 ), $get( 1 ), $get( 2 ) ),
+				'delete' => $receiver->delete( $get( 0 ) ),
+				'get' => $receiver->get( $get( 0 ) ),
+				'getAll' => $receiver->getAll( $get( 0 ) ),
+				'has' => $receiver->has( $get( 0 ) ),
+				'forEach' => $get( 1 ) !== JsUndefined::Value ? throw new JsError( 'forEach thisArg is not supported', 'TypeError' ) : $receiver->forEach( self::callback( $get( 0 ) ) ),
+				'keys' => new JsIterator( $receiver->keysIterator(), 'FormData Iterator' ),
+				'values' => new JsIterator( $receiver->valuesIterator(), 'FormData Iterator' ),
+				'entries' => new JsIterator( $receiver->entriesIterator(), 'FormData Iterator' ),
+				default => throw new JsError( $name . ' is not a function', 'TypeError' ),
+			};
+		}
 		if ( $receiver instanceof JsGenerator || $receiver instanceof JsAsyncGenerator ) {
 			Builtins::check( 'generator', $name, count( $a ) );
 			return $receiver->call( $name, $a ); }
@@ -1414,6 +1488,10 @@ trait JsDynamic {
 			return JsUrl::construct( $a[0] ?? JsUndefined::Value, $a[1] ?? JsUndefined::Value ); }
 		if ( 'URLSearchParams' === $constructor ) {
 			return JsUrlSearchParams::construct( $a[0] ?? JsUndefined::Value ); }
+		if ( 'FormData' === $constructor ) {
+			return new JsFormData(); }
+		if ( 'Headers' === $constructor ) {
+			return new FetchHeaders( $a[0] ?? null ); }
 		// `Boolean` reached through a stored reference (`const o = { B: Boolean }; new o.B(x)`)
 		// escapes the build-time refusal. A wrapper object is truthy even around `false`, so a
 		// primitive here would diverge silently; throw the build-time message instead.

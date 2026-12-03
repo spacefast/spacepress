@@ -5,13 +5,15 @@ declare(strict_types=1);
 namespace SpacePress;
 
 /**
- * What `await fetch(...)` returns: the WHATWG Response fields a handler reads. The body was read
- * in full before the call returned; `text()` and `json()` may consume it once, as in fetch.
+ * What `await fetch(...)` returns: the WHATWG Response fields and streaming body (`ReadableStream`).
+ * `text()`, `json()`, `arrayBuffer()`, `bytes()` and `blob()` return promises that consume the body once.
  */
 final class FetchResponse implements \JsonSerializable, \Stringable {
 
 	public readonly bool $ok;
 	private bool $used = false;
+	private ?string $raw_body;
+	private ?JsReadableStream $stream;
 
 	public function __construct(
 		public readonly int $status,
@@ -19,26 +21,104 @@ final class FetchResponse implements \JsonSerializable, \Stringable {
 		public readonly string $url,
 		public readonly bool $redirected,
 		public readonly FetchHeaders $headers,
-		private readonly string $body,
+		string|JsReadableStream|null $body = null,
 	) {
-		$this->ok = $status >= 200 && $status <= 299;
+		$this->ok       = $status >= 200 && $status <= 299;
+		$this->raw_body = is_string( $body ) ? $body : null;
+		$this->stream   = $body instanceof JsReadableStream ? $body : null;
 	}
 
+	public function body(): ?JsReadableStream {
+		if ( null !== $this->stream ) {
+			return $this->stream;
+		}
+		if ( null === $this->raw_body ) {
+			return null;
+		}
+		$bytes        = $this->raw_body;
+		$sent         = false;
+		$this->stream = new JsReadableStream(
+			new JsObject(
+				array(
+					'pull' => static function ( mixed $controller ) use ( $bytes, &$sent ): JsUndefined {
+						if ( ! $sent ) {
+							$sent = true;
+							if ( '' !== $bytes ) {
+								Js::dynamicCallMethod( $controller, 'enqueue', new JsArray( array( JsTypedArray::fromBytes( $bytes ) ) ) );
+							}
+						}
+						Js::dynamicCallMethod( $controller, 'close', new JsArray() );
+						return JsUndefined::Value;
+					},
+				)
+			),
+			new JsObject( array( 'highWaterMark' => 0 ) )
+		);
+		return $this->stream;
+	}
+
+	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match WHATWG Response.bodyUsed.
 	public function bodyUsed(): bool {
-		return $this->used;
+		return $this->used || ( null !== $this->stream && ( $this->stream->locked() || $this->stream->disturbed ) );
 	}
 
-	public function text(): string {
-		if ( $this->used ) {
-			throw new JsError( 'Body is unusable: Body has already been read', 'TypeError' );
+	private function read_bytes(): JsPromise {
+		if ( $this->bodyUsed() ) {
+			return JsPromise::rejected( new JsError( 'Body is unusable: Body has already been read', 'TypeError' ) );
 		}
 		$this->used = true;
-
-		return $this->body;
+		if ( null === $this->stream ) {
+			return JsPromise::from( $this->raw_body ?? '' );
+		}
+		$stream = $this->stream;
+		return JsJobs::async(
+			static function () use ( $stream ): string {
+				$reader = $stream->getReader();
+				$out    = '';
+				try {
+					while ( true ) {
+						$result = JsJobs::await( Js::dynamicCallMethod( $reader, 'read', new JsArray() ) );
+						if ( Js::truthy( Js::dynamicGet( $result, 'done' ) ) ) {
+							break;
+						}
+						$chunk = Js::dynamicGet( $result, 'value' );
+						$out  .= match ( true ) {
+							is_string( $chunk ) => $chunk,
+							$chunk instanceof JsArrayBuffer => $chunk->bytes,
+							$chunk instanceof JsTypedArray, $chunk instanceof JsDataView => $chunk->bytes(),
+							default => Js::str( $chunk ),
+						};
+					}
+				} finally {
+					Js::dynamicCallMethod( $reader, 'releaseLock', new JsArray() );
+				}
+				return $out;
+			}
+		);
 	}
 
-	public function json(): mixed {
-		return Js::jsonParse( $this->text() );
+	public function text(): JsPromise {
+		return $this->read_bytes()->then( static fn ( string $bytes ): string => JsText::decode( $bytes ) );
+	}
+
+	public function json(): JsPromise {
+		return $this->text()->then( static fn ( string $text ): mixed => Js::jsonParse( $text ) );
+	}
+
+	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match WHATWG Response.arrayBuffer.
+	public function arrayBuffer(): JsPromise {
+		return $this->read_bytes()->then( static fn ( string $bytes ): JsArrayBuffer => new JsArrayBuffer( $bytes ) );
+	}
+
+	public function bytes(): JsPromise {
+		return $this->read_bytes()->then( static fn ( string $bytes ): JsTypedArray => JsTypedArray::fromBytes( $bytes ) );
+	}
+
+	public function blob(): JsPromise {
+		$type = strtolower( $this->headers->get( 'content-type' ) ?? '' );
+		return $this->read_bytes()->then(
+			static fn ( string $bytes ): JsBlob => new JsBlob( $bytes, $type, null, 0, '' === $bytes ? array() : array( strlen( $bytes ) ) )
+		);
 	}
 
 	public function jsonSerialize(): \stdClass {
@@ -81,10 +161,14 @@ final class FetchResponse implements \JsonSerializable, \Stringable {
 
 	/** Route transport representation. */
 	public function to_route_array(): array {
+		$body = null !== $this->raw_body && null === $this->stream
+			? $this->raw_body
+			: (string) JsJobs::await( $this->text() );
+
 		return array(
 			'status'  => $this->status,
 			'headers' => $this->headers->sorted(),
-			'body'    => $this->body,
+			'body'    => $body,
 		);
 	}
 }

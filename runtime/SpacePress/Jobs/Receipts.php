@@ -44,20 +44,56 @@ final class Receipts {
 		if ( ! is_string( $key ) ) {
 			throw new \SpacePress\JsError( 'once key must be a string', 'TypeError' );
 		}
-		$stored = self::remember(
-			$scope,
-			self::key( $key, '' ),
-			(int) ( db()->actor()['id'] ?? 0 ),
-			self::$fingerprint ?: hash( 'sha256', '' ), // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
-			static function () use ( $fn ): array {
+		$valid_key                 = self::key( $key, '' );
+		$user_id                   = (int) ( db()->actor()['id'] ?? 0 );
+		$hash                      = self::$fingerprint ?: hash( 'sha256', '' ); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
+		$where                     = 'WHERE "scope" = ? AND "key" = ? AND "userId" = ?';
+		[$scope_bytes, $key_bytes] = array( Storage::bytes( $scope ), Storage::bytes( $valid_key ) );
+		$pending                   = null;
+		$stored                    = db()->transaction(
+			static function () use ( $scope_bytes, $key_bytes, $user_id, $hash, $where, $fn, &$pending ): array {
+				$replayed = false;
+				$existing = self::claim( $scope_bytes, $key_bytes, $user_id, $hash, $where, $replayed );
+				if ( null !== $existing ) {
+					return $existing;
+				}
 				$value = $fn();
 				if ( $value instanceof \SpacePress\JsPromise ) {
-					$value = \SpacePress\JsJobs::await( $value );
+					$pending = $value;
+					return array();
 				}
-				return array( 'data' => $value );
-			},
-			snapshot: static fn ( array $result ): array => Js::clone( $result )
+				$result = array( 'data' => $value );
+				Storage::run( "UPDATE {receipts} SET \"state\" = 'done', \"result\" = ? $where", array( serialize( Js::clone( $result ) ), $scope_bytes, $key_bytes, $user_id ) );
+				return $result;
+			}
 		);
+
+		if ( null !== $pending ) {
+			return $pending->then(
+				static function ( mixed $resolved ) use ( $scope_bytes, $key_bytes, $user_id, $where ): mixed {
+					db()->transaction(
+						static function () use ( $resolved, $scope_bytes, $key_bytes, $user_id, $where ): void {
+							Storage::run(
+								"UPDATE {receipts} SET \"state\" = 'done', \"result\" = ? $where",
+								array( serialize( Js::clone( array( 'data' => $resolved ) ) ), $scope_bytes, $key_bytes, $user_id )
+							);
+						}
+					);
+					return $resolved;
+				},
+				static function ( mixed $reason ) use ( $scope_bytes, $key_bytes, $user_id, $where ): never {
+					db()->transaction(
+						static function () use ( $scope_bytes, $key_bytes, $user_id, $where ): void {
+							Storage::run(
+								"DELETE FROM {receipts} $where AND \"state\" = 'started'",
+								array( $scope_bytes, $key_bytes, $user_id )
+							);
+						}
+					);
+					throw Js::throwable( $reason );
+				}
+			);
+		}
 
 		return $stored['data'] ?? null;
 	}
@@ -104,45 +140,58 @@ final class Receipts {
 		return $key;
 	}
 
+	/**
+	 * Claim a receipt key in the current transaction, or return the stored result on replay.
+	 *
+	 * @return ?array stored result on replay, or null when freshly claimed
+	 */
+	private static function claim( mixed $scope_bytes, mixed $key_bytes, int $user_id, string $hash, string $where, bool &$replayed ): ?array {
+		// Claim first: the primary key decides a race (the loser waits, then is ignored), and no
+		// locking read ever runs on an absent key, so two first uses can't deadlock on gap locks.
+		Storage::run(
+			Storage::insertIgnore() . ' INTO {receipts} ("scope", "key", "userId", "inputHash", "state", "createdAt") VALUES (?, ?, ?, ?, \'started\', ?)',
+			array( $scope_bytes, $key_bytes, $user_id, $hash, Js::iso( Js::now() ) )
+		);
+		$existing = Storage::changes() === 1 ? null
+			: Storage::run( "SELECT \"inputHash\", \"state\", \"result\" FROM {receipts} $where" . Storage::forShare(), array( $scope_bytes, $key_bytes, $user_id ) )[0] ?? null;
+		if ( null === $existing ) {
+			return null;
+		}
+		if ( ! hash_equals( (string) $existing['inputHash'], $hash ) ) {
+			throw new HttpError( 409, 'idempotency_mismatch', 'This idempotency key was used with a different request' );
+		}
+		if ( 'done' !== $existing['state'] ) {
+			throw new HttpError( 409, 'outcome_unknown', 'A request with this idempotency key started but has no recorded outcome' );
+		}
+		$replayed = true;
+		$result   = unserialize(
+			(string) $existing['result'],
+			array(
+				'allowed_classes' => array(
+					\stdClass::class,
+					\SpacePress\RegExp::class,
+					\SpacePress\JsObject::class,
+					\SpacePress\JsArray::class,
+					\SpacePress\JsError::class,
+					\SpacePress\JsSet::class,
+					\SpacePress\JsMap::class,
+					\SpacePress\JsDate::class,
+				),
+			)
+		);
+
+		return is_array( $result ) ? $result : array();
+	}
+
 	/** @param callable(): array $run @return array the stored result */
 	private static function remember( string $scope, string $key, int $user_id, string $hash, callable $run, bool &$replayed = false, ?callable $snapshot = null ): array {
 		return db()->transaction(
 			static function () use ( $scope, $key, $user_id, $hash, $run, &$replayed, $snapshot ): array {
-				$where = 'WHERE "scope" = ? AND "key" = ? AND "userId" = ?';
-				// Claim first: the primary key decides a race (the loser waits, then is ignored), and no
-				// locking read ever runs on an absent key, so two first uses can't deadlock on gap locks.
+				$where                     = 'WHERE "scope" = ? AND "key" = ? AND "userId" = ?';
 				[$scope_bytes, $key_bytes] = array( Storage::bytes( $scope ), Storage::bytes( $key ) );
-				Storage::run(
-					Storage::insertIgnore() . ' INTO {receipts} ("scope", "key", "userId", "inputHash", "state", "createdAt") VALUES (?, ?, ?, ?, \'started\', ?)',
-					array( $scope_bytes, $key_bytes, $user_id, $hash, Js::iso( Js::now() ) )
-				);
-				$existing = Storage::changes() === 1 ? null
-				: Storage::run( "SELECT \"inputHash\", \"state\", \"result\" FROM {receipts} $where" . Storage::forShare(), array( $scope_bytes, $key_bytes, $user_id ) )[0] ?? null;
+				$existing                  = self::claim( $scope_bytes, $key_bytes, $user_id, $hash, $where, $replayed );
 				if ( null !== $existing ) {
-					if ( ! hash_equals( (string) $existing['inputHash'], $hash ) ) {
-						throw new HttpError( 409, 'idempotency_mismatch', 'This idempotency key was used with a different request' );
-					}
-					if ( 'done' !== $existing['state'] ) {
-						throw new HttpError( 409, 'outcome_unknown', 'A request with this idempotency key started but has no recorded outcome' );
-					}
-					$replayed = true;
-					$result   = unserialize(
-						(string) $existing['result'],
-						array(
-							'allowed_classes' => array(
-								\stdClass::class,
-								\SpacePress\RegExp::class,
-								\SpacePress\JsObject::class,
-								\SpacePress\JsArray::class,
-								\SpacePress\JsError::class,
-								\SpacePress\JsSet::class,
-								\SpacePress\JsMap::class,
-								\SpacePress\JsDate::class,
-							),
-						)
-					);
-
-					return is_array( $result ) ? $result : array();
+					return $existing;
 				}
 				$result = $run();
 				// serialize() keeps empty objects and lists apart, so a replay is byte-identical.

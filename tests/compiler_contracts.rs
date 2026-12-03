@@ -6206,6 +6206,19 @@ export const combinators = mutation({}, async () => {
     .finally(() => {});
   const recovered = await Promise.reject(new Error("fail")).catch(() => "caught");
   const isPromise = double(1) instanceof Promise;
+  let reassigned = Promise.resolve(1);
+  reassigned = Promise.resolve(2);
+  const reassignedVal = await reassigned;
+  const settledStrings = await Promise.allSettled([
+    Promise.resolve("hi"),
+    Promise.reject(new Error("no")),
+  ]);
+  const upperSettled: string[] = [];
+  for (const r of settledStrings) {
+    if (r.status === "fulfilled") {
+      upperSettled.push(r.value.toUpperCase());
+    }
+  }
   await Promise.resolve();
   return {
     pair: [a, b],
@@ -6217,6 +6230,8 @@ export const combinators = mutation({}, async () => {
     chained,
     recovered,
     isPromise,
+    reassignedVal,
+    upperSettled,
   };
 });
 
@@ -6251,8 +6266,40 @@ export default defineConfig({ name: "ts-promises" });
             "chained": 30,
             "recovered": "caught",
             "isPromise": true,
+            "reassignedVal": 2,
+            "upperSettled": ["HI"],
         })
     );
+
+    // Typed Promise calls reject unsupported spread arguments and structural thenables.
+    for (body, expected_msg) in [
+        (
+            "const empty: never[] = []; const d = Promise.withResolvers<number>(...empty); return d.promise;",
+            "spread arguments aren't supported",
+        ),
+        (
+            "const t = { then: (resolve: (n: number) => void) => { resolve(7); }, label: 'ok' }; const x = await Promise.resolve(t); return x.label.toUpperCase();",
+            "custom thenable objects aren't supported",
+        ),
+        ("Promise.resolve(1); return 0;", "this async call isn't awaited"),
+    ] {
+        let bad = tempfile::tempdir().unwrap();
+        std::fs::write(
+            bad.path().join("spacepress.config.ts"),
+            format!("import {{ defineConfig, mutation }} from 'spacepress';\nexport const probe = mutation({{}}, async () => {{ {body} }});\nexport default defineConfig({{ name: 'bad-promise' }});"),
+        )
+        .unwrap();
+        let (out, report) = checked(bad.path());
+        assert_eq!(out.status.code(), Some(1), "{body}: {report}");
+        assert!(
+            report["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| d["message"].as_str().unwrap_or("").contains(expected_msg)),
+            "expected '{expected_msg}' for `{body}`, got: {report}"
+        );
+    }
 }
 
 #[test]

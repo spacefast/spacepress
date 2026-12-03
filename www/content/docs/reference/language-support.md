@@ -939,15 +939,23 @@ Evidence: `tests/fixtures/reject-typed-event-emitter`
 
 Status: **supported**.
 
-fetch() accepts an AbortSignal (`new AbortController().signal`, `AbortSignal.abort()`, `AbortSignal.timeout(ms)`), removing the in-flight curl_multi handle and rejecting with AbortError/TimeoutError. credentials, mode, cache and the other browser options remain refused because they have no effect server-side.
+fetch() accepts an AbortSignal (`new AbortController().signal`, `AbortSignal.abort()`, `AbortSignal.timeout(ms)`), removing the in-flight curl_multi handle and rejecting with the signal's abort reason (`AbortError` by default, `TimeoutError` for `AbortSignal.timeout(ms)`, or any custom reason supplied to `AbortSignal.abort(reason)` / `controller.abort(reason)`). If the signal aborts after response headers arrive and `await fetch()` has already resolved, the body stream and subsequent body reads reject instead, so callers must handle errors from body reads too. credentials, mode, cache and the other browser options remain refused because they have no effect server-side.
 
 Evidence: `tests/compiler_contracts.rs` (`authored_ts_fetch_supports_abort_signal_streaming_bodies_and_try_catch`)
 
 ## fetch-binary-body
 
+Status: **supported**.
+
+fetch() request bodies support strings, URLSearchParams, FormData, Blob, ArrayBuffer, and Uint8Array (capped at 1 MiB in HTTP handlers, 16 MiB in jobs).
+
+Evidence: `tests/compiler_contracts.rs` (`authored_ts_fetch_supports_abort_signal_streaming_bodies_and_try_catch`)
+
+## fetch-object-body
+
 Status: **refused**. Diagnostic: `F4001`.
 
-Send a string (JSON.stringify(value) for JSON), URLSearchParams, FormData, Blob, ArrayBuffer, or Uint8Array. Plain objects cannot be passed directly as a fetch body.
+Plain objects cannot be passed directly as a fetch() body. Serialize them with JSON.stringify(value), or send URLSearchParams, FormData, Blob, ArrayBuffer, or Uint8Array.
 
 Evidence: `tests/fixtures/reject-fetch-body`
 

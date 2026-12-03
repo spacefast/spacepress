@@ -83,9 +83,16 @@ final class JsFormData implements \JsonSerializable, \Stringable {
 		return false;
 	}
 
+	/** @return \Generator<int, array{name: string, value: string|JsBlob}> */
+	private function pairs(): \Generator {
+		for ( $i = 0; $i < count( $this->entries ); $i++ ) {
+			yield $this->entries[ $i ];
+		}
+	}
+
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match WHATWG FormData.forEach.
 	public function forEach( \Closure $callback ): JsUndefined {
-		foreach ( $this->entries as $entry ) {
+		foreach ( $this->pairs() as $entry ) {
 			$callback( $entry['value'], $entry['name'], $this );
 		}
 		return JsUndefined::Value;
@@ -94,7 +101,7 @@ final class JsFormData implements \JsonSerializable, \Stringable {
 	/** @return \Generator<int, JsArray> */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match JsUrlSearchParams iterator naming.
 	public function entriesIterator(): \Generator {
-		foreach ( $this->entries as $entry ) {
+		foreach ( $this->pairs() as $entry ) {
 			yield new JsArray( array( $entry['name'], $entry['value'] ) );
 		}
 	}
@@ -102,7 +109,7 @@ final class JsFormData implements \JsonSerializable, \Stringable {
 	/** @return \Generator<int, string> */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match JsUrlSearchParams iterator naming.
 	public function keysIterator(): \Generator {
-		foreach ( $this->entries as $entry ) {
+		foreach ( $this->pairs() as $entry ) {
 			yield $entry['name'];
 		}
 	}
@@ -110,35 +117,49 @@ final class JsFormData implements \JsonSerializable, \Stringable {
 	/** @return \Generator<int, string|JsBlob> */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match JsUrlSearchParams iterator naming.
 	public function valuesIterator(): \Generator {
-		foreach ( $this->entries as $entry ) {
+		foreach ( $this->pairs() as $entry ) {
 			yield $entry['value'];
 		}
 	}
 
 	/**
-	 * Encode as RFC 7578 multipart/form-data.
+	 * Encode as RFC 7578 multipart/form-data, enforcing an optional maximum encoded byte limit
+	 * before copying each part's bytes into the output buffer.
 	 *
 	 * @return array{0: string, 1: string} [boundary, body]
 	 */
-	public function encode(): array {
-		$boundary = '----SpacePressFormBoundary' . bin2hex( random_bytes( 16 ) );
-		$out      = '';
+	public function encode( ?int $max_bytes = null ): array {
+		$boundary    = '----SpacePressFormBoundary' . bin2hex( random_bytes( 16 ) );
+		$closing     = "--{$boundary}--\r\n";
+		$closing_len = strlen( $closing );
+		if ( null !== $max_bytes && $closing_len > $max_bytes ) {
+			throw JsError::host( 502, 'sp_fetch_payload_too_large', 'The fetch request body is too large.', 'TypeError' );
+		}
+		$out    = '';
+		$length = 0;
 		foreach ( $this->entries as $entry ) {
 			$name = self::escape_param( $entry['name'] );
 			$val  = $entry['value'];
-			$out .= "--{$boundary}\r\n";
 			if ( $val instanceof JsBlob ) {
 				$filename = self::escape_param( $val->name ?? 'blob' );
 				$type     = '' !== $val->type ? $val->type : 'application/octet-stream';
-				$out     .= "Content-Disposition: form-data; name=\"{$name}\"; filename=\"{$filename}\"\r\n";
-				$out     .= "Content-Type: {$type}\r\n\r\n";
-				$out     .= $val->bytes . "\r\n";
+				$header   = "--{$boundary}\r\n"
+					. "Content-Disposition: form-data; name=\"{$name}\"; filename=\"{$filename}\"\r\n"
+					. "Content-Type: {$type}\r\n\r\n";
+				$payload  = $val->bytes;
 			} else {
-				$out .= "Content-Disposition: form-data; name=\"{$name}\"\r\n\r\n";
-				$out .= $val . "\r\n";
+				$header  = "--{$boundary}\r\n"
+					. "Content-Disposition: form-data; name=\"{$name}\"\r\n\r\n";
+				$payload = $val;
 			}
+			$part_len = strlen( $header ) + strlen( $payload ) + 2;
+			if ( null !== $max_bytes && $length + $part_len + $closing_len > $max_bytes ) {
+				throw JsError::host( 502, 'sp_fetch_payload_too_large', 'The fetch request body is too large.', 'TypeError' );
+			}
+			$out    .= $header . $payload . "\r\n";
+			$length += $part_len;
 		}
-		$out .= "--{$boundary}--\r\n";
+		$out .= $closing;
 		return array( $boundary, $out );
 	}
 

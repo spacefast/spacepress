@@ -116,17 +116,18 @@ final class Fetch {
 
 	/**
 	 * Advance active `curl_multi` transfers, blocking up to `$timeout_sec` in `curl_multi_select()`
-	 * when no immediate progress occurred.
+	 * when no immediate progress occurred. Returns the milliseconds spent waiting (0.0 when no
+	 * blocking wait occurred).
 	 */
-	public static function step( float $timeout_sec = 0.05 ): void {
+	public static function step( float $timeout_sec = 0.05 ): float {
 		if ( null === self::$multi || array() === self::$transfers ) {
-			return;
+			return 0.0;
 		}
 		$progressed = false;
 		self::check_deadlines( $progressed );
 		self::pump( $progressed );
-		if ( $progressed || array() === self::$transfers ) {
-			return;
+		if ( $progressed || array() === self::$transfers || $timeout_sec <= 0.0 ) {
+			return 0.0;
 		}
 		$now  = microtime( true );
 		$wait = $timeout_sec;
@@ -136,14 +137,18 @@ final class Fetch {
 				$wait = $remaining;
 			}
 		}
+		$waited_ms = 0.0;
 		if ( $wait > 0.0 ) {
-			$ready = curl_multi_select( self::$multi, $wait );
+			$before = microtime( true );
+			$ready  = curl_multi_select( self::$multi, $wait );
 			if ( -1 === $ready ) {
 				usleep( 1000 );
 			}
+			$waited_ms = max( 0.0, ( microtime( true ) - $before ) * 1000.0 );
 		}
 		self::check_deadlines( $progressed );
 		self::pump( $progressed );
+		return $waited_ms;
 	}
 
 	/** Clean up any remaining in-flight cURL handles at request end. */
@@ -200,8 +205,8 @@ final class Fetch {
 				throw new JsError( "fetch() redirect must be 'follow', 'manual' or 'error'", 'TypeError' );
 			}
 			$headers = self::request_headers( $init['headers'] ?? null );
-			$body    = self::extract_body( $init['body'] ?? null, $headers );
 			$max     = self::maxBody();
+			$body    = self::extract_body( $init['body'] ?? null, $headers, $max );
 			if ( null !== $body && strlen( $body ) > $max ) {
 				throw self::refuse( 'sp_fetch_payload_too_large', 'The fetch request body is too large.' );
 			}
@@ -262,7 +267,7 @@ final class Fetch {
 	 *
 	 * @param array<string, string> $headers
 	 */
-	private static function extract_body( mixed $body, array &$headers ): ?string {
+	private static function extract_body( mixed $body, array &$headers, int $max_bytes ): ?string {
 		if ( null === $body || JsUndefined::Value === $body ) {
 			return null;
 		}
@@ -275,7 +280,7 @@ final class Fetch {
 			return $body;
 		}
 		if ( $body instanceof JsFormData ) {
-			[$boundary, $encoded]      = $body->encode();
+			[$boundary, $encoded]      = $body->encode( $max_bytes );
 			$headers['content-type'] ??= 'multipart/form-data; boundary=' . $boundary;
 			return $encoded;
 		}
@@ -481,8 +486,12 @@ final class Fetch {
 			}
 		}
 
-		// Disable libcurl's automatic `Expect: 100-continue` delay on larger POST bodies.
+		// Disable libcurl's automatic `Expect: 100-continue` delay on larger POST bodies,
+		// and suppress its automatic `application/x-www-form-urlencoded` when Fetch has no media type.
 		$raw_headers = array( 'Expect:' );
+		if ( isset( $options[ CURLOPT_POSTFIELDS ] ) && ! isset( $headers['content-type'] ) ) {
+			$raw_headers[] = 'Content-Type:';
+		}
 		foreach ( $headers as $name => $value ) {
 			$raw_headers[] = "$name: $value";
 		}
@@ -598,9 +607,15 @@ final class Fetch {
 			$signal->addEventListener( 'abort', $listener );
 		}
 
-		self::$multi                    ??= curl_multi_init();
+		self::$multi ??= curl_multi_init();
+		if ( CURLM_OK !== curl_multi_add_handle( self::$multi, $curl ) ) {
+			self::detach_signal( $transfer );
+			$transfer->headers_promise->reject(
+				self::refuse( 'sp_fetch_upstream_unavailable', 'The fetch target could not be reached.' )
+			);
+			return $transfer->headers_promise;
+		}
 		self::$transfers[ $transfer->id ] = $transfer;
-		curl_multi_add_handle( self::$multi, $curl );
 
 		// Kick off non-blocking connect immediately so parallel fetches overlap on the wire.
 		$progressed = false;

@@ -170,12 +170,31 @@ final class JsJobs {
 				continue;
 			}
 			if ( self::run_due_timer() ) {
+				if ( self::has_pending_fetch() ) {
+					Fetch::step( 0.0 );
+				}
 				continue;
 			}
 			if ( self::has_pending_fetch() ) {
 				$timer_wait = self::next_timer_wait_ms();
-				$timeout    = null !== $timer_wait ? max( 0.001, min( $timer_wait / 1000.0, 0.05 ) ) : 0.05;
-				Fetch::step( $timeout );
+				if ( null !== $timer_wait ) {
+					$remaining_budget = Timers::remainingBudgetMs();
+					if ( $timer_wait > 0.0 && $remaining_budget <= 0.0 ) {
+						Fetch::step( 0.0 );
+						if ( $queue->isEmpty() && self::has_pending_fetch() ) {
+							Timers::chargeWait( $timer_wait );
+						}
+						continue;
+					}
+					$cap     = min( $timer_wait, $remaining_budget );
+					$timeout = max( 0.001, min( $cap / 1000.0, 0.05 ) );
+					$waited  = Fetch::step( $timeout );
+					if ( $waited > 0.0 ) {
+						Timers::chargeWait( $waited );
+					}
+				} else {
+					Fetch::step( 0.05 );
+				}
 				continue;
 			}
 			if ( ! self::run_timer() ) {

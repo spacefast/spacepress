@@ -72,6 +72,28 @@ final class Timers {
 		return max( 0.0, (float) ( $due - self::clock() ) );
 	}
 
+	/** Milliseconds remaining in this request's timer wait budget. */
+	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match existing Timers camelCase methods.
+	public static function remainingBudgetMs(): float {
+		return max( 0.0, (float) ( self::budget() - self::$waited ) );
+	}
+
+	/**
+	 * Charge elapsed wait time spent while at least one timer is pending (for example inside
+	 * `Fetch::step()`), enforcing the same request budget as `runNext()`.
+	 */
+	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match existing Timers camelCase methods.
+	public static function chargeWait( float $ms ): void {
+		if ( $ms <= 0.0 ) {
+			return;
+		}
+		$budget = self::budget();
+		if ( self::$waited + $ms > $budget ) {
+			throw new JsError( 'Timer wait of ' . round( $ms, 2 ) . 'ms exceeds the request budget of ' . $budget . 'ms', 'RangeError' );
+		}
+		self::$waited += $ms;
+	}
+
 	/** Runs the earliest timer if it is already due without sleeping, reporting whether one ran. */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match existing Timers camelCase methods.
 	public static function runDue(): bool {

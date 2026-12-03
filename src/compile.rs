@@ -2038,8 +2038,17 @@ impl<'a, 'p> Compiler<'a, 'p> {
     }
 
     fn note_return(&mut self, t: &Ty, span: Span) -> Result<()> {
+        let (is_async, module) = {
+            let fx = self.fx();
+            (fx.is_async, fx.module)
+        };
+        let t = if is_async && !self.javascript_module(module) {
+            self.unwrap_promise_checked(t, span)?
+        } else {
+            t.clone()
+        };
         let fx = self.fx();
-        if matches!(&fx.access, Some((_, op)) if op == "field") && !assignable(t, &Ty::Bool) {
+        if matches!(&fx.access, Some((_, op)) if op == "field") && !assignable(&t, &Ty::Bool) {
             return err_help(
                 span,
                 "field rules must return a boolean on every path",
@@ -2047,7 +2056,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             );
         }
         if let Some(r) = &fx.ret {
-            if !assignable(t, r) {
+            if !assignable(&t, r) {
                 let r = r.clone();
                 return err(
                     span,
@@ -2059,7 +2068,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 );
             }
         } else {
-            fx.returns.push(t.clone());
+            fx.returns.push(t);
         }
         Ok(())
     }
@@ -2466,11 +2475,15 @@ impl<'a, 'p> Compiler<'a, 'p> {
             Stmt::Func(_) => {} // hoisted in `stmts`
             Stmt::TypeAlias { .. } => {}
             Stmt::Expr(e) => {
+                let is_assign = matches!(&e.kind, ExprKind::Assign { .. });
                 let v = match &e.kind {
                     ExprKind::Assign { op, target, value } => self.assign(*op, target, value, e.span, true)?,
                     _ => self.expr(e)?,
                 };
-                if matches!(v.ty, Ty::Promise(_)) && !self.javascript_module(self.fx.as_ref().expect("fn").module) {
+                if !is_assign
+                    && matches!(v.ty, Ty::Promise(_))
+                    && !self.javascript_module(self.fx.as_ref().expect("fn").module)
+                {
                     return err_help(
                         e.span,
                         "this async call isn't awaited",
@@ -3579,6 +3592,90 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         (Ty::union(miss), Ty::union(hit))
                     };
                     out.push(Refinement::branches(n, yes, no, false));
+                    return;
+                }
+                // `r.status === "fulfilled"` narrows a discriminated object union on a string-literal field.
+                let disc_member = match (&l.kind, &r.kind) {
+                    (
+                        ExprKind::Member {
+                            obj,
+                            prop,
+                            optional: false,
+                            ..
+                        },
+                        ExprKind::Str(s),
+                    )
+                    | (
+                        ExprKind::Str(s),
+                        ExprKind::Member {
+                            obj,
+                            prop,
+                            optional: false,
+                            ..
+                        },
+                    ) => Some((obj, prop.as_str(), s.as_str())),
+                    _ => None,
+                };
+                if let Some((obj, prop, lit)) = disc_member
+                    && let Some((n, t)) = self.path_ty(obj)
+                    && let Ty::Union(items) = &t
+                    && items.iter().any(|item| {
+                        let fields = match item {
+                            Ty::Obj(f) => Some(f),
+                            Ty::Instance(_, inner) => match &**inner {
+                                Ty::Obj(f) => Some(f),
+                                _ => None,
+                            },
+                            _ => None,
+                        };
+                        fields.is_some_and(|f| {
+                            f.get(prop)
+                                .is_some_and(|(ft, opt)| !opt && matches!(ft, Ty::StrLit(_) | Ty::FreshStrLit(_)))
+                        })
+                    })
+                {
+                    let (mut hit, mut miss) = (Vec::new(), Vec::new());
+                    for item in items {
+                        let field = match item {
+                            Ty::Obj(f) => f.get(prop),
+                            Ty::Instance(_, inner) => match &**inner {
+                                Ty::Obj(f) => f.get(prop),
+                                _ => None,
+                            },
+                            Ty::Null | Ty::Undefined | Ty::Void => continue,
+                            _ => {
+                                hit.push(item.clone());
+                                miss.push(item.clone());
+                                continue;
+                            }
+                        };
+                        match field {
+                            Some((ft, false)) if matches!(ft, Ty::StrLit(_) | Ty::FreshStrLit(_)) => {
+                                if ft.can_be_str_literal(lit) {
+                                    hit.push(item.clone());
+                                } else {
+                                    miss.push(item.clone());
+                                }
+                            }
+                            Some((ft, false)) => {
+                                if ft.can_be_str_literal(lit) {
+                                    hit.push(item.clone());
+                                }
+                                if ft.without_str(lit) != Ty::Never {
+                                    miss.push(item.clone());
+                                }
+                            }
+                            Some((ft, true)) => {
+                                if ft.can_be_str_literal(lit) {
+                                    hit.push(item.clone());
+                                }
+                                miss.push(item.clone());
+                            }
+                            None => miss.push(item.clone()),
+                        }
+                    }
+                    let (yes, no) = (Ty::union(hit), Ty::union(miss));
+                    out.push(Refinement::branches(n, yes, no, (*op == BinOp::Ne) != negate));
                     return;
                 }
                 // `user === false` and `user !== false` split a union on its boolean literal, as
@@ -8432,8 +8529,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
             ));
         }
         let awaited_ty = match &v.ty {
-            Ty::Promise(_) => Some(unwrap_promise(&v.ty)),
-            Ty::Union(ts) if ts.iter().any(|t| matches!(t, Ty::Promise(_))) => Some(unwrap_promise(&v.ty)),
+            Ty::Promise(_) => Some(self.unwrap_promise_checked(&v.ty, x.span)?),
+            Ty::Union(ts) if ts.iter().any(|t| matches!(t, Ty::Promise(_))) => {
+                Some(self.unwrap_promise_checked(&v.ty, x.span)?)
+            }
             Ty::Dynamic => Some(Ty::Dynamic),
             Ty::Unknown => Some(Ty::Unknown),
             _ => None,
@@ -8531,9 +8630,15 @@ impl<'a, 'p> Compiler<'a, 'p> {
             && matches!(self.resolve(name, callee.span)?, Resolved::Global("Promise"))
             && !self.javascript_module(self.fx.as_ref().expect("fn").module)
         {
+            if let Some(ArrEl::Spread(x)) = args.iter().find(|a| matches!(a, ArrEl::Spread(_))) {
+                return err(x.span, "spread arguments aren't supported in this call");
+            }
             let module = self.fx().module;
             let resolved_ty = match type_args.first() {
-                Some(ann) => self.resolve_runtime_ann(ann, module)?,
+                Some(ann) => {
+                    let ty = self.resolve_runtime_ann(ann, module)?;
+                    self.unwrap_promise_checked(&ty, span)?
+                }
                 None => Ty::Unknown,
             };
             let resolve_arg = if matches!(resolved_ty, Ty::Void | Ty::Undefined | Ty::Unknown) {
@@ -10598,6 +10703,36 @@ impl<'a, 'p> Compiler<'a, 'p> {
         })
     }
 
+    fn unwrap_promise_checked(&self, ty: &Ty, span: Span) -> Result<Ty> {
+        match ty {
+            Ty::Promise(inner) => self.unwrap_promise_checked(inner, span),
+            Ty::Union(ts) => {
+                let mut out = Vec::with_capacity(ts.len());
+                for t in ts {
+                    out.push(self.unwrap_promise_checked(t, span)?);
+                }
+                Ok(Ty::union(out))
+            }
+            Ty::Obj(_) | Ty::Map(_) if may_be_thenable_obj(ty) => err_help(
+                span,
+                "custom thenable objects aren't supported in typed Promise operations",
+                "pass a real Promise or an async function",
+            ),
+            Ty::Instance(identity, fields)
+                if may_be_thenable_obj(fields)
+                    || self.class_has_then_member(identity.id)
+                    || identity.ancestors.iter().any(|&a| self.class_has_then_member(a)) =>
+            {
+                err_help(
+                    span,
+                    "custom thenable objects aren't supported in typed Promise operations",
+                    "pass a real Promise or an async function",
+                )
+            }
+            other => Ok(other.clone()),
+        }
+    }
+
     fn settled_promise(&mut self, php: String, inner: Ty) -> Out {
         self.mark_uses_jobs();
         Out::atom(
@@ -10616,6 +10751,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 Ty::Dynamic,
             ));
         }
+        if let Some(ArrEl::Spread(x)) = args.iter().find(|a| matches!(a, ArrEl::Spread(_))) {
+            return err(x.span, "spread arguments aren't supported in this call");
+        }
         match m {
             "resolve" => match args.first() {
                 None => Ok(Out::atom(
@@ -10626,9 +10764,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     let e = self.arg(args, 0, span, "a value")?;
                     let v = self.expr(e)?;
                     let v = self.finish_value(v, e.span)?;
+                    let inner = self.unwrap_promise_checked(&v.ty, e.span)?;
                     Ok(Out::atom(
                         format!("\\SpacePress\\JsPromise::staticCall('resolve', [{}])", v.php),
-                        Ty::Promise(Box::new(unwrap_promise(&v.ty))),
+                        Ty::Promise(Box::new(inner)),
                     ))
                 }
             },
@@ -10649,7 +10788,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
             },
             "withResolvers" => {
                 let resolved_ty = match type_args.first() {
-                    Some(ann) => self.resolve_runtime_ann(ann, module)?,
+                    Some(ann) => {
+                        let ty = self.resolve_runtime_ann(ann, module)?;
+                        self.unwrap_promise_checked(&ty, span)?
+                    }
                     None => Ty::Unknown,
                 };
                 let resolve_arg = if matches!(resolved_ty, Ty::Void | Ty::Undefined | Ty::Unknown) {
@@ -10685,11 +10827,17 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 let v = self.finish_value(v, e.span)?;
                 let inner = match &v.ty.non_null() {
                     Ty::Dynamic => Ty::Dynamic,
-                    Ty::Tuple(ts) | Ty::ArrayLiteral(ts) => match m {
-                        "all" => Ty::Tuple(ts.iter().map(unwrap_promise).collect()),
-                        "allSettled" => Ty::Tuple(ts.iter().map(|t| settled_result_ty(unwrap_promise(t))).collect()),
-                        _ => Ty::union(ts.iter().map(unwrap_promise)),
-                    },
+                    Ty::Tuple(ts) | Ty::ArrayLiteral(ts) => {
+                        let mut unwrapped = Vec::with_capacity(ts.len());
+                        for t in ts {
+                            unwrapped.push(self.unwrap_promise_checked(t, e.span)?);
+                        }
+                        match m {
+                            "all" => Ty::Tuple(unwrapped),
+                            "allSettled" => Ty::Tuple(unwrapped.into_iter().map(settled_result_ty).collect()),
+                            _ => Ty::union(unwrapped),
+                        }
+                    }
                     other => {
                         let Some(el) = self.iterable_element(other) else {
                             return err(
@@ -10697,10 +10845,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
                                 format!("Promise.{m}() needs an iterable, not {}", v.ty.describe()),
                             );
                         };
+                        let unwrapped = self.unwrap_promise_checked(&el, e.span)?;
                         match m {
-                            "all" => Ty::Array(Box::new(unwrap_promise(&el))),
-                            "allSettled" => Ty::Array(Box::new(settled_result_ty(unwrap_promise(&el)))),
-                            _ => unwrap_promise(&el),
+                            "all" => Ty::Array(Box::new(unwrapped)),
+                            "allSettled" => Ty::Array(Box::new(settled_result_ty(unwrapped))),
+                            _ => unwrapped,
                         }
                     }
                 };
@@ -10723,6 +10872,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
         m_span: Span,
     ) -> Result<Out> {
         self.mark_uses_jobs();
+        if let Some(ArrEl::Spread(x)) = args.iter().find(|a| matches!(a, ArrEl::Spread(_))) {
+            return err(x.span, "spread arguments aren't supported in this call");
+        }
         let r = recv.wrapped();
         let mut handler_arg = |index: usize, params: &[Ty]| -> Result<(String, Option<Ty>)> {
             let Some(_) = args.get(index) else {
@@ -10734,7 +10886,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             }
             let cb = self.callback(e, params)?;
             let ret = match &cb.ty {
-                Ty::Fn(_, ret) => unwrap_promise(ret),
+                Ty::Fn(_, ret) => self.unwrap_promise_checked(ret, e.span)?,
                 _ => Ty::Unknown,
             };
             Ok((cb.php, Some(ret)))
@@ -14336,12 +14488,27 @@ fn paren(s: &str) -> String {
     format!("({s})")
 }
 
-/// The runtime class behind a built-in global, for `value instanceof Global` in imported JavaScript.
-fn unwrap_promise(ty: &Ty) -> Ty {
+fn has_callable_fn(ty: &Ty) -> bool {
     match ty {
-        Ty::Promise(inner) => unwrap_promise(inner),
-        Ty::Union(ts) => Ty::union(ts.iter().map(unwrap_promise)),
-        other => other.clone(),
+        Ty::Fn(..) => true,
+        Ty::Union(ts) => ts.iter().any(has_callable_fn),
+        _ => false,
+    }
+}
+
+fn may_be_callable(ty: &Ty) -> bool {
+    match ty {
+        Ty::Fn(..) | Ty::Dynamic | Ty::Unknown => true,
+        Ty::Union(ts) => ts.iter().any(may_be_callable),
+        _ => false,
+    }
+}
+
+fn may_be_thenable_obj(ty: &Ty) -> bool {
+    match ty {
+        Ty::Obj(fields) => fields.get("then").is_some_and(|(then, _)| may_be_callable(then)),
+        Ty::Map(val) => has_callable_fn(val),
+        _ => false,
     }
 }
 

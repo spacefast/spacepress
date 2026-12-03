@@ -35,6 +35,21 @@ final class FetchResponse implements \JsonSerializable, \Stringable {
 		if ( null === $this->raw_body ) {
 			return null;
 		}
+		if ( $this->used ) {
+			$this->stream            = new JsReadableStream(
+				new JsObject(
+					array(
+						'start' => static function ( mixed $controller ): JsUndefined {
+							Js::dynamicCallMethod( $controller, 'close', new JsArray() );
+							return JsUndefined::Value;
+						},
+					)
+				),
+				new JsObject( array( 'highWaterMark' => 0 ) )
+			);
+			$this->stream->disturbed = true;
+			return $this->stream;
+		}
 		$bytes        = $this->raw_body;
 		$sent         = false;
 		$this->stream = new JsReadableStream(
@@ -59,16 +74,19 @@ final class FetchResponse implements \JsonSerializable, \Stringable {
 
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match WHATWG Response.bodyUsed.
 	public function bodyUsed(): bool {
-		return $this->used || ( null !== $this->stream && ( $this->stream->locked() || $this->stream->disturbed ) );
+		return $this->used || ( null !== $this->stream && $this->stream->disturbed );
 	}
 
 	private function read_bytes(): JsPromise {
-		if ( $this->bodyUsed() ) {
+		if ( null === $this->stream && null === $this->raw_body ) {
+			return JsPromise::from( '' );
+		}
+		if ( $this->bodyUsed() || ( null !== $this->stream && $this->stream->locked() ) ) {
 			return JsPromise::rejected( new JsError( 'Body is unusable: Body has already been read', 'TypeError' ) );
 		}
 		$this->used = true;
 		if ( null === $this->stream ) {
-			return JsPromise::from( $this->raw_body ?? '' );
+			return JsPromise::from( $this->raw_body );
 		}
 		$stream = $this->stream;
 		return JsJobs::async(
@@ -163,7 +181,7 @@ final class FetchResponse implements \JsonSerializable, \Stringable {
 	public function to_route_array(): array {
 		$body = null !== $this->raw_body && null === $this->stream
 			? $this->raw_body
-			: (string) JsJobs::await( $this->text() );
+			: (string) JsJobs::await( $this->read_bytes() );
 
 		return array(
 			'status'  => $this->status,

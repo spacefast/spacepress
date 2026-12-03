@@ -5,9 +5,13 @@ declare(strict_types=1);
 require __DIR__ . '/../../runtime/SpacePress/bootstrap.php';
 require __DIR__ . '/harness.php';
 
+use SpacePress\App;
+use SpacePress\Auth;
+use SpacePress\Dialect;
 use SpacePress\Fetch;
 use SpacePress\FetchHeaders;
 use SpacePress\FetchResponse;
+use SpacePress\Html;
 use SpacePress\JsAbortController;
 use SpacePress\JsAbortSignal;
 use SpacePress\JsArray;
@@ -15,11 +19,17 @@ use SpacePress\JsBlob;
 use SpacePress\JsError;
 use SpacePress\JsFormData;
 use SpacePress\JsJobs;
+use SpacePress\JsObject;
 use SpacePress\JsPromise;
 use SpacePress\JsText;
 use SpacePress\JsTypedArray;
 use SpacePress\JsUrlSearchParams;
+use SpacePress\Media;
+use SpacePress\Schema;
+use SpacePress\Source;
+use SpacePress\Store;
 use SpacePress\Timers;
+use SpacePress\Viewer;
 
 // The address policy, without a network: every range fetch denies.
 $denied  = array(
@@ -420,6 +430,15 @@ while (true) {
 					$c['queue'][] = [$now, $hdr . $chunk1];
 					$c['queue'][] = [$now + 0.03, $chunk2];
 					$c['queue'][] = [$now + 0.06, $chunk3];
+				} elseif ($route === '/binary-stream') {
+					$hdr = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+					$part1 = "\xEF\xBB\xBF\xFF\xFE";
+					$part2 = "\x00\x80\x81";
+					$c['queue'][] = [$now, $hdr . dechex(strlen($part1)) . "\r\n" . $part1 . "\r\n"];
+					$c['queue'][] = [$now + 0.04, dechex(strlen($part2)) . "\r\n" . $part2 . "\r\n0\r\n\r\n"];
+				} elseif ($route === '/no-content') {
+					$resp = "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n";
+					$c['queue'][] = [$now, $resp];
 				} elseif ($route === '/echo') {
 					$payload = json_encode([
 						'method' => $c['method'],
@@ -723,6 +742,7 @@ try {
 					'blobContentType' => $j_blob->p['contentType'],
 					'blobBody'        => $j_blob->p['body'],
 					'uint8Base64'     => $j_bytes->p['bodyBase64'],
+					'uint8CT'         => $j_bytes->p['contentType'],
 				);
 			}
 		),
@@ -738,8 +758,307 @@ try {
 			'blobContentType' => 'application/json',
 			'blobBody'        => '{"k":"v"}',
 			'uint8Base64'     => base64_encode( "\x00\x01\x02\xff" ),
+			'uint8CT'         => null,
 		)
 	);
+
+	// 6. FetchResponse body consumption state: no fresh stream after text(), locked != bodyUsed, null body reusable.
+	$response_state = JsJobs::run(
+		static fn () => JsJobs::async(
+			static function () use ( $test_origin ): array {
+				// String-backed response: reading text() prevents body() from exposing a fresh readable stream.
+				$r_str     = FetchResponse::from( 'hello' );
+				$first     = JsJobs::await( $r_str->text() );
+				$after_rd  = $r_str->body()->getReader();
+				$after_res = JsJobs::await( $after_rd->p['read']() );
+
+				// Locked but unread stream: bodyUsed is false, text() rejects while locked, succeeds after releaseLock().
+				$r_lock      = FetchResponse::from( 'locked-ok' );
+				$lock_rd     = $r_lock->body()->getReader();
+				$used_locked = $r_lock->bodyUsed();
+				$locked_err  = '';
+				try {
+					JsJobs::await( $r_lock->text() );
+				} catch ( JsError $e ) {
+					$locked_err = $e->jsName;
+				}
+				$lock_rd->p['releaseLock']();
+				$after_unlock = JsJobs::await( $r_lock->text() );
+
+				// Null body (204): reusable across text() calls; empty non-null string body: one-shot.
+				$r_204      = JsJobs::await( Fetch::call( $test_origin . '/no-content' ) );
+				$nc_1       = JsJobs::await( $r_204->text() );
+				$nc_used    = $r_204->bodyUsed();
+				$nc_2       = JsJobs::await( $r_204->text() );
+				$r_empty    = FetchResponse::from( '' );
+				$empty_1    = JsJobs::await( $r_empty->text() );
+				$empty_used = $r_empty->bodyUsed();
+				$empty_err  = '';
+				try {
+					JsJobs::await( $r_empty->text() );
+				} catch ( JsError $e ) {
+					$empty_err = $e->jsName;
+				}
+
+				return array(
+					'first'        => $first,
+					'afterDone'    => $after_res->p['done'],
+					'usedLocked'   => $used_locked,
+					'lockedErr'    => $locked_err,
+					'afterUnlock'  => $after_unlock,
+					'nc'           => array( $nc_1, $nc_used, $nc_2 ),
+					'emptyOneShot' => array( $empty_1, $empty_used, $empty_err ),
+				);
+			}
+		),
+		array()
+	);
+	eq(
+		'FetchResponse bodyUsed, stream sharing, lock handling, and null-body reuse match WHATWG Fetch',
+		$response_state,
+		array(
+			'first'        => 'hello',
+			'afterDone'    => true,
+			'usedLocked'   => false,
+			'lockedErr'    => 'TypeError',
+			'afterUnlock'  => 'locked-ok',
+			'nc'           => array( '', false, '' ),
+			'emptyOneShot' => array( '', true, 'TypeError' ),
+		)
+	);
+
+	// 7. JsFormData live iteration and streaming byte-limit enforcement during encode().
+	$live_form = new JsFormData();
+	$live_form->append( 'a', '1' );
+	$live_form->append( 'b', '2' );
+	$seen_foreach = array();
+	$live_form->forEach(
+		static function ( mixed $val, string $name, JsFormData $fd ) use ( &$seen_foreach ): void {
+			$seen_foreach[] = $name . '=' . $val;
+			if ( 'a' === $name ) {
+				$fd->delete( 'b' );
+				$fd->append( 'c', '3' );
+			}
+		}
+	);
+	$live_iter = new JsFormData();
+	$live_iter->append( 'a', '1' );
+	$live_iter->append( 'b', '2' );
+	$seen_keys = array();
+	foreach ( $live_iter->keysIterator() as $k ) {
+		$seen_keys[] = $k;
+		if ( 'a' === $k ) {
+			$live_iter->delete( 'b' );
+			$live_iter->append( 'c', '3' );
+		}
+	}
+	eq( 'JsFormData::forEach observes mutations to the live entry list', $seen_foreach, array( 'a=1', 'c=3' ) );
+	eq( 'JsFormData::keysIterator observes mutations to the live entry list', $seen_keys, array( 'a', 'c' ) );
+
+	$huge_blob = new JsBlob( str_repeat( 'X', 200000 ), 'application/octet-stream', 'big.bin', 0, array( 200000 ) );
+	$huge_form = new JsFormData();
+	for ( $i = 0; $i < 20; $i++ ) {
+		$huge_form->append( 'file', $huge_blob );
+	}
+	$huge_code = '';
+	try {
+		$huge_form->encode( Fetch::MAX_BODY );
+	} catch ( JsError $e ) {
+		$huge_code = (string) $e->errorCode;
+	}
+	eq( 'JsFormData::encode enforces upload byte limit before copying oversized parts', $huge_code, 'sp_fetch_payload_too_large' );
+
+	// 8. App::serveRoute keeps the fetch scheduler alive for streaming returns and preserves raw binary bytes + BOM.
+	$route_store = new class() implements Store {
+		public function transaction( callable $fn ): mixed {
+			return $fn();
+		}
+		public function afterCommit( callable $fn ): void {
+			$fn();
+		}
+		public function applySystemStatements( array $statements ): void {}
+		public function select( string $collection, array $q ): array {
+			return array();
+		}
+		public function insert( string $collection, array $values ): int|string {
+			return 0;
+		}
+		public function update( string $collection, int|string $pk, array $values ): void {}
+		public function delete( string $collection, int|string $pk ): void {}
+		public function dialect(): Dialect {
+			return Dialect::mysqlOnSqlite();
+		}
+		public function source( string $collection ): Source {
+			throw new \LogicException( 'unused' );
+		}
+		public function readGuards( string $collection, Viewer $viewer, bool $forSelect = false ): array {
+			return array();
+		}
+		public function showsUnique( string $collection, string $column, Viewer $viewer ): bool {
+			return false;
+		}
+		public function globalRead( string $name ): ?array {
+			return null;
+		}
+		public function globalWrite( string $name, array $values ): void {}
+		public function revisions( string $collection, int|string $pk ): array {
+			return array();
+		}
+		public function revisionWrite( string $collection, int|string $pk, array $encodedRow, ?int $userId, array $meta = array() ): void {}
+		public function revision( string $collection, int|string $pk, int $revisionId, bool $byVersion = false ): ?array {
+			return null;
+		}
+		public function promoteDue( string $collection, string $nowIso ): array {
+			return array();
+		}
+		public function mapError( \Throwable $e ): \Throwable {
+			return $e;
+		}
+	};
+	$route_auth  = new class() implements Auth {
+		public function resolve( array $headers ): ?array {
+			return null;
+		}
+		public function user( int $id ): ?array {
+			return null;
+		}
+	};
+	$route_media = new class() implements Media {
+		public function upload( string $tmpPath, string $filename, ?array $user, ?string $alt = null ): array {
+			return array();
+		}
+		public function get( int $id ): ?array {
+			return null;
+		}
+		public function getMany( array $ids ): array {
+			return array();
+		}
+		public function list( array $opts ): array {
+			return array();
+		}
+		public function delete( int $id ): void {}
+		public function update( int $id, array $patch ): ?array {
+			return null;
+		}
+	};
+	if ( ! function_exists( '\\SpacePressApp\\route__stream_binary_proxy' ) ) {
+		// phpcs:ignore Squiz.PHP.Eval.Discouraged -- Register a test route handler in the SpacePressApp namespace.
+		eval(
+			'namespace SpacePressApp; function route__stream_binary_proxy($req, $ctx) { return \\SpacePress\\JsJobs::run(static fn () => \\SpacePress\\JsJobs::async(static fn () => \\SpacePress\\JsJobs::await(\\SpacePress\\Fetch::call($req->p["headers"]->p["x-target"]))), array()); }'
+		);
+	}
+	$route_app                                = App::boot( sys_get_temp_dir(), new Schema( array() ), $route_store, $route_auth, $route_media );
+	[$proxy_status, $proxy_headers, $proxy_b] = $route_app->serveRoute(
+		array(
+			'name'   => 'stream_proxy',
+			'params' => array(),
+			'route'  => array(
+				'handler' => 'route__stream_binary_proxy',
+				'access'  => array( 'role' => 'anyone' ),
+			),
+		),
+		'GET',
+		'/proxy',
+		'',
+		'',
+		array( 'X-Target' => $test_origin . '/binary-stream' ),
+		null,
+		'https://site.example/proxy'
+	);
+	eq( 'App::serveRoute returns 200 for a route returning an in-flight streaming FetchResponse', $proxy_status, 200 );
+	eq( 'App::serveRoute preserves raw binary bytes and UTF-8 BOM without UTF-8 decoding', bin2hex( $proxy_b ), bin2hex( "\xEF\xBB\xBF\xFF\xFE\x00\x80\x81" ) );
+
+	// 9. Nested Html::component keeps the fetch scheduler alive until placed children finish reading streamed bodies.
+	$child_component  = static fn ( JsObject $props ): JsPromise => JsJobs::async(
+		static fn (): Html => Html::element( 'span', array(), JsJobs::await( $props->p['res']->text() ) )
+	);
+	$parent_component = static fn ( JsObject $props ): JsPromise => JsJobs::async(
+		static function () use ( $test_origin, $child_component ): Html {
+			$res = JsJobs::await( Fetch::call( $test_origin . '/stream' ) );
+			return Html::element( 'div', array(), Html::component( $child_component, new JsObject( array( 'res' => $res ) ) ) );
+		}
+	);
+	$rendered_nested  = Html::component( $parent_component, new JsObject() )->html();
+	eq( 'nested Html::component reads an in-flight streamed FetchResponse from its parent', $rendered_nested, '<div><span>part1:part2:part3</span></div>' );
+
+	// 10. Due timer chains do not starve pending fetches, and timer waits behind fetches respect SP_TIMER_BUDGET_MS.
+	$chain_result = JsJobs::run(
+		static fn () => JsJobs::async(
+			static function () use ( $test_origin ): array {
+				$done  = false;
+				$ticks = 0;
+				$step  = null;
+				$step  = static function () use ( &$done, &$ticks, &$step ): void {
+					++$ticks;
+					usleep( 2000 );
+					if ( ! $done && $ticks < 60 ) {
+						Timers::set( $step, 0, array(), 'chain', true );
+					}
+				};
+				Timers::set( $step, 0, array(), 'chain', true );
+				$res  = JsJobs::await( Fetch::call( $test_origin . '/delay?ms=30&tag=interleaved' ) );
+				$json = JsJobs::await( $res->json() );
+				$done = true;
+				return array(
+					'tag'   => $json->p['tag'],
+					'ticks' => $ticks,
+				);
+			}
+		),
+		array()
+	);
+	eq( 'pending fetch completes while due timer callbacks run', $chain_result['tag'], 'interleaved' );
+	check( 'fetch was serviced before the timer chain hit its 60-step cap', $chain_result['ticks'] < 60, $chain_result['ticks'] );
+
+	$prev_budget = getenv( 'SP_TIMER_BUDGET_MS' );
+	putenv( 'SP_TIMER_BUDGET_MS=5' );
+	try {
+		// Pending timer waiting behind a slow fetch enforces the timer budget.
+		$budget_error = '';
+		try {
+			Timers::run(
+				static fn () => JsJobs::run(
+					static fn () => JsJobs::async(
+						static function () use ( $test_origin ): void {
+							$fetch_p = Fetch::call( $test_origin . '/delay?ms=120&tag=slow' );
+							$timer_p = new JsPromise();
+							Timers::set(
+								static function () use ( $timer_p ): void {
+									$timer_p->resolve( 'late' );
+								},
+								30,
+								array(),
+								'budget-test',
+								true
+							);
+							JsJobs::await( $timer_p );
+							JsJobs::await( $fetch_p );
+						}
+					),
+					array()
+				)
+			);
+		} catch ( JsError $e ) {
+			$budget_error = $e->jsName;
+		}
+		eq( 'timer wait behind a pending fetch is refused when SP_TIMER_BUDGET_MS is exceeded', $budget_error, 'RangeError' );
+
+		// A fetch with NO pending timer is NOT charged against SP_TIMER_BUDGET_MS.
+		$fetch_only = Timers::run(
+			static fn () => JsJobs::run(
+				static fn () => JsJobs::async(
+					static function () use ( $test_origin ): string {
+						$res = JsJobs::await( Fetch::call( $test_origin . '/delay?ms=30&tag=notimer' ) );
+						return (string) JsJobs::await( $res->json() )->p['tag'];
+					}
+				),
+				array()
+			)
+		);
+		eq( 'fetch without pending timers does not charge SP_TIMER_BUDGET_MS', $fetch_only, 'notimer' );
+	} finally {
+		putenv( false === $prev_budget ? 'SP_TIMER_BUDGET_MS' : 'SP_TIMER_BUDGET_MS=' . $prev_budget );
+	}
 } finally {
 	Fetch::$configure_curl = null;
 	Fetch::reset();

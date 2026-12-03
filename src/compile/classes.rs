@@ -33,6 +33,14 @@ impl<'a, 'p> Compiler<'a, 'p> {
     pub(super) fn class_shape(&self, id: usize) -> Ty {
         self.classes[&id].statics.clone()
     }
+    pub(super) fn class_has_then_member(&self, id: usize) -> bool {
+        self.classes.get(&id).is_some_and(|c| {
+            c.methods.contains_key(&(false, "then".to_string()))
+                || c.accessors
+                    .get(&(false, "then".to_string()))
+                    .is_some_and(|a| a.getter && may_be_callable(&a.ty))
+        })
+    }
     pub(super) fn constructor_receiver_read(&self, ty: &Ty) -> Ty {
         let Some(fx) = &self.fx else { return ty.clone() };
         let Some(Value::Class(class)) = fx.env.lookup(":class").map(|b| b.value) else {

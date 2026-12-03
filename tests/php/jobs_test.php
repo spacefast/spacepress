@@ -849,6 +849,96 @@ ActionScheduler_QueueRunner::instance()->process_action(
 );
 eq( 'the job\'s own delivery, run early by hand, runs it', (int) $job( $backoffId )['attempts'], 2 );
 
+// ---- async Receipts::once() returns a pending Promise without suspending the caller, commits before fulfilling, and cleans up on rejection ----
+$async_once = \SpacePress\JsJobs::run(
+	static fn () => \SpacePress\JsJobs::async(
+		static function (): array {
+			$deferred = \SpacePress\JsPromise::staticCall( 'withResolvers', array() );
+			$runs     = 0;
+			$saved    = \SpacePress\Jobs\Receipts::once(
+				'fn',
+				'async-deferred-key',
+				static function () use ( $deferred, &$runs ) {
+					++$runs;
+					return $deferred->p['promise'];
+				}
+			);
+			$is_pending_before_resolve = $saved instanceof \SpacePress\JsPromise && \SpacePress\JsPromise::PENDING === $saved->state;
+			( $deferred->p['resolve'] )( 7 );
+			$committed_before_then = false;
+			$checked               = $saved->then(
+				static function ( mixed $v ) use ( &$committed_before_then, &$runs ): mixed {
+					$replayed              = \SpacePress\Jobs\Receipts::once(
+						'fn',
+						'async-deferred-key',
+						static function () use ( &$runs ): int {
+							++$runs;
+							return 999;
+						}
+					);
+					$committed_before_then = ( 7 === $replayed );
+					return $v;
+				}
+			);
+			$val                   = \SpacePress\JsJobs::await( $checked );
+
+			// A rejected async once() cleans up its 'started' row so a subsequent retry succeeds.
+			$fail_runs = 0;
+			$err_msg   = '';
+			try {
+				\SpacePress\JsJobs::await(
+					\SpacePress\Jobs\Receipts::once(
+						'fn',
+						'async-retry-key',
+						static function () use ( &$fail_runs ) {
+							++$fail_runs;
+							return \SpacePress\JsPromise::rejected( new \SpacePress\JsError( 'transient', 'Error' ) );
+						}
+					)
+				);
+			} catch ( \SpacePress\JsError $e ) {
+				$err_msg = $e->getMessage();
+			}
+			$retried = \SpacePress\JsJobs::await(
+				\SpacePress\JsPromise::from(
+					\SpacePress\Jobs\Receipts::once(
+						'fn',
+						'async-retry-key',
+						static function () use ( &$fail_runs ) {
+							++$fail_runs;
+							return \SpacePress\JsPromise::from( 'recovered' );
+						}
+					)
+				)
+			);
+
+			return array(
+				'pending'   => $is_pending_before_resolve,
+				'val'       => $val,
+				'committed' => $committed_before_then,
+				'runs'      => $runs,
+				'err'       => $err_msg,
+				'retried'   => $retried,
+				'failRuns'  => $fail_runs,
+			);
+		}
+	),
+	array()
+);
+eq(
+	'Receipts::once() returns a pending Promise without suspending, commits before fulfilling, and allows retry after rejection',
+	$async_once,
+	array(
+		'pending'   => true,
+		'val'       => 7,
+		'committed' => true,
+		'runs'      => 1,
+		'err'       => 'transient',
+		'retried'   => 'recovered',
+		'failRuns'  => 2,
+	)
+);
+
 // ---- the job and its Action Scheduler action commit or roll back together (shared with tests/wp/jobs.test.ts) ----
 foreach ( firstJobsTransactionCases( 'notify', array( 'postId' => $pid ) ) as [$label, $actual, $expected] ) {
 	eq( $label, $actual, $expected );

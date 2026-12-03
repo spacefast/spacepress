@@ -136,15 +136,27 @@ final class App {
 						$fn      = '\\SpacePressApp\\' . $route['handler'];
 						// `once()` in a handler is keyed to this exact request body, as in actions.
 						$visitor = ( $route['signature'] ?? null ) !== null ? null : $viewer;
-						$result  = Jobs\Receipts::withFingerprint(
+						return Jobs\Receipts::withFingerprint(
 							hash( 'sha256', $body ),
-							fn (): mixed => Seam::asVisitor( $visitor, fn (): mixed => Timers::run( fn (): mixed => $fn( $request, Seam::ctx( $this->db->hookCtx() ) ) ) )
+							fn (): array => Seam::asVisitor(
+								$visitor,
+								fn (): array => Timers::run(
+									fn (): array => JsJobs::run(
+										function () use ( $name, $fn, $request ): array {
+											$result = $fn( $request, Seam::ctx( $this->db->hookCtx() ) );
+											if ( $result instanceof JsPromise ) {
+												$result = JsJobs::await( $result );
+											}
+											return self::route_response( $name, $result );
+										},
+										array()
+									)
+								)
+							)
 						);
 					} finally {
 						$this->db->setActor( $previous );
 					}
-
-					return self::route_response( $name, $result );
 				}
 			);
 

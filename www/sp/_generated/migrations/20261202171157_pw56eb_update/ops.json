@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "id": "20261202171157_pw56eb_update",
+  "ops": [
+    {
+      "op": "updateTableMeta",
+      "table": "examples",
+      "meta": {
+        "addQueried": [
+          "name"
+        ]
+      }
+    }
+  ]
+}

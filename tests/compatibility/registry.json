@@ -1261,11 +1261,10 @@
     },
     {
       "id": "jsx-use-client-npm",
-      "status": "refused",
-      "code": "F1003",
-      "fixture": "tests/fixtures/reject-client-npm",
-      "message": "a \"use client\" component can't import \"dayjs\"",
-      "guidance": "Client components run in the browser without a bundler: import \"react\", \"spacepress/react\", \"#sp/api\" (or \"../_generated/api\"), and relative modules only."
+      "status": "supported",
+      "evidence": "tests/three_tier_frontend.rs",
+      "test": "tier3_react_island_routes_hooks_npm_children_slots_and_gutenberg_blocks",
+      "guidance": "\"use client\" components that import third-party npm packages (such as Radix, shadcn, Motion, TanStack or dayjs), full React 19 hooks or `react-dom`, `spacepress/ui`, or class components compile as Tier 3 React 19 islands bundled by `@spacepress/frontend` (Rolldown) with statically checked JSON-serializable props; server-only imports (`spacepress/server/*`) remain refused. Use \"use interactive\" to require zero-React WordPress Interactivity API compilation (which refuses `react` and third-party npm imports)."
     },
     {
       "id": "jsx-use-client-root",

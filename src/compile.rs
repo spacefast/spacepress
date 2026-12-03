@@ -1209,27 +1209,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         } = inner.as_ref()
                         && var_name == "islandLoading"
                     {
-                        match &init.kind {
-                            ExprKind::Str(s) if matches!(s.as_str(), "eager" | "visible" | "idle") => {
-                                loading = Some(s.clone());
-                            }
-                            ExprKind::Object(props) => {
-                                if let [
-                                    Prop::KV(
-                                        PropKey::Static(k),
-                                        Expr {
-                                            kind: ExprKind::Str(q), ..
-                                        },
-                                    ),
-                                ] = props.as_slice()
-                                    && k == "media"
-                                    && !q.trim().is_empty()
-                                {
-                                    loading = Some(format!("media:{q}"));
-                                }
-                            }
-                            _ => {}
-                        }
+                        loading = crate::client_component::parse_island_loading(init)?;
                     }
                 }
                 let key = closure_key(&root.closure);

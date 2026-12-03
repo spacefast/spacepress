@@ -552,28 +552,30 @@ ${importLine}
 
 const BLOCK_NAME = ${JSON.stringify(island.blockName)};
 
-function withSlot(props, hasChildren) {
+function withSlot(props, hasChildren, onSlot) {
   if (!hasChildren) return props || {};
   return {
     ...(props || {}),
     children: createElement("sp-slot", {
       style: { display: "contents" },
       "data-sp-children": "",
+      ref: onSlot || undefined,
     }),
   };
 }
 
 const registry = (window.spReactBlocks = window.spReactBlocks || {});
 registry[BLOCK_NAME] = {
-  mount(container, props, hasChildren) {
+  mount(container, props, hasChildren, onSlot) {
     const root = createRoot(container);
-    root.render(createElement(Component, withSlot(props, hasChildren)));
+    root.render(createElement(Component, withSlot(props, hasChildren, onSlot)));
     return {
       update(nextProps) {
-        root.render(createElement(Component, withSlot(nextProps, hasChildren)));
+        root.render(createElement(Component, withSlot(nextProps, hasChildren, onSlot)));
       },
       unmount() {
         root.unmount();
+        if (typeof onSlot === "function") onSlot(null);
       },
     };
   },

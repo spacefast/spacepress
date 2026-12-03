@@ -66,20 +66,23 @@ final class Islands {
 
 	/** Recursively normalizes associative arrays / JsObjects to key-sorted plain values for JSON hashing. */
 	private static function canonicalize_json( mixed $value ): mixed {
+		$is_object = false;
 		if ( $value instanceof JsObject ) {
-			$value = $value->p;
+			$value     = $value->p;
+			$is_object = true;
 		} elseif ( $value instanceof JsArray ) {
 			$value = $value->a;
 		} elseif ( $value instanceof \stdClass ) {
-			$value = (array) $value;
+			$value     = (array) $value;
+			$is_object = true;
 		}
 		if ( ! is_array( $value ) ) {
 			return $value;
 		}
 		if ( array() === $value ) {
-			return array();
+			return $is_object ? new \stdClass() : array();
 		}
-		if ( array_is_list( $value ) ) {
+		if ( ! $is_object && array_is_list( $value ) ) {
 			return array_map( array( self::class, 'canonicalize_json' ), $value );
 		}
 		ksort( $value );
@@ -91,7 +94,7 @@ final class Islands {
 			$out[ (string) $k ] = self::canonicalize_json( $v );
 		}
 
-		return $out;
+		return (object) $out;
 	}
 
 	/**
@@ -144,8 +147,8 @@ final class Islands {
 		}
 
 		if ( null !== $ssr_html ) {
-			$attrs['data-sp-ssr'] = '1';
-			$body                 = $ssr_html;
+			$body    = $ssr_html;
+			$use_ssr = true;
 			if ( $has_children ) {
 				$spliced = preg_replace(
 					'#<sp-slot\b[^>]*data-sp-slot[^>]*></sp-slot>#',
@@ -156,10 +159,18 @@ final class Islands {
 				);
 				if ( is_string( $spliced ) && $count > 0 ) {
 					$body = $spliced;
+				} else {
+					// SSR output omitted the children slot (e.g. closed modal/disclosure); fall back
+					// to the non-SSR slot wrapper so server-rendered children are never dropped.
+					$use_ssr = false;
 				}
 			}
 
-			return Html::element( 'div', $attrs, Html::raw( $body ) );
+			if ( $use_ssr ) {
+				$attrs['data-sp-ssr'] = '1';
+
+				return Html::element( 'div', $attrs, Html::raw( $body ) );
+			}
 		}
 
 		$inner = $has_children
@@ -538,6 +549,9 @@ final class Islands {
 					: $src;
 				wp_register_script_module( $handle, $url, array(), null );
 				wp_enqueue_script_module( $handle );
+				if ( function_exists( 'wp_interactivity' ) ) {
+					wp_interactivity()->add_client_navigation_support_to_script_module( $handle );
+				}
 			}
 			foreach ( is_array( $island['links'] ?? null ) ? $island['links'] : array() as $link ) {
 				if ( ! is_array( $link ) || ! is_string( $link['rel'] ?? null ) || ! is_string( $link['href'] ?? null ) ) {

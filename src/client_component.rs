@@ -183,6 +183,20 @@ impl IslandLoading {
             "export a literal \"visible\", \"idle\", \"eager\", or { media: \"(min-width: 60rem)\" }",
         ))
     }
+
+    fn as_loading_str(&self) -> String {
+        match self {
+            Self::Visible => "visible".to_string(),
+            Self::Idle => "idle".to_string(),
+            Self::Media(q) => format!("media:{q}"),
+        }
+    }
+}
+
+/// Parses and validates an `export const islandLoading = ...` initializer into the wire policy
+/// string (`"visible"`, `"idle"`, or `"media:<query>"`; `None` for `"eager"`).
+pub(crate) fn parse_island_loading(expr: &Expr) -> Result<Option<String>> {
+    Ok(IslandLoading::parse(expr)?.map(|policy| policy.as_loading_str()))
 }
 
 pub(crate) fn refuse(span: Span, message: impl Into<String>, help: impl Into<String>) -> Diag {
@@ -1239,7 +1253,7 @@ impl Analysis {
         }
         if self.has_dep_effects() {
             out.push_str(
-                "const __spEffects = new WeakMap();\nconst __spDepEffect = (key, deps, run) => {\n  const el = getElement().ref;\n  if (!el) return;\n  let map = __spEffects.get(el);\n  if (!map) { map = new Map(); __spEffects.set(el, map); }\n  const prev = map.get(key);\n  if (prev && prev.deps.length === deps.length && deps.every((v, i) => Object.is(v, prev.deps[i]))) return;\n  if (typeof prev?.cleanup === \"function\") prev.cleanup();\n  const cleanup = run();\n  map.set(key, { deps, cleanup });\n};\n",
+                "const __spEffects = new WeakMap();\nconst __spDepEffect = (key, deps, run) => {\n  const el = getElement().ref;\n  if (!el) return;\n  let map = __spEffects.get(el);\n  if (!map) { map = new Map(); __spEffects.set(el, map); }\n  const prev = map.get(key);\n  if (prev && prev.deps.length === deps.length && deps.every((v, i) => Object.is(v, prev.deps[i]))) return;\n  if (typeof prev?.cleanup === \"function\") { const fn = prev.cleanup; prev.cleanup = undefined; fn(); }\n  const cleanup = run();\n  map.set(key, { deps, cleanup });\n};\n",
             );
         }
         if uses_client {

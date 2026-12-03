@@ -192,6 +192,7 @@ export function Drawer({ title, start = 1, children }: { title: string; start?: 
   const blockBundle = await readFile(path.join(root, 'public', blockPreload.href), 'utf8');
   assert.match(blockBundle, /spReactBlocks/);
   assert.match(blockBundle, /demo\/drawer/);
+  assert.match(blockBundle, /data-sp-children/);
 
   // Verify build-time renderToString SSR HTML includes context/reducer output and <sp-slot> placeholder!
   assert.ok(entry.ssr, 'SSR map generated');
@@ -223,7 +224,7 @@ test('__spDepEffect shallow Object.is dependency tracking skips unchanged runs a
     if (!map) { map = new Map(); __spEffects.set(el, map); }
     const prev = map.get(key);
     if (prev && prev.deps.length === deps.length && deps.every((v, i) => Object.is(v, prev.deps[i]))) return;
-    if (typeof prev?.cleanup === 'function') prev.cleanup();
+    if (typeof prev?.cleanup === 'function') { const fn = prev.cleanup; prev.cleanup = undefined; fn(); }
     const cleanup = run();
     map.set(key, { deps, cleanup });
   };

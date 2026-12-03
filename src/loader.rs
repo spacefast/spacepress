@@ -567,15 +567,32 @@ pub struct ReactIslandInput {
 }
 
 #[cfg(feature = "cli")]
+fn json_number(n: f64) -> Option<serde_json::Value> {
+    if !n.is_finite() {
+        return None;
+    }
+    if n == 0.0 {
+        return Some(serde_json::Value::Number(serde_json::Number::from(0)));
+    }
+    if n.fract() == 0.0 {
+        let i = n as i64;
+        if (i as f64) == n {
+            return Some(serde_json::Value::Number(serde_json::Number::from(i)));
+        }
+    }
+    serde_json::Number::from_f64(n).map(serde_json::Value::Number)
+}
+
+#[cfg(feature = "cli")]
 fn eval_static_json_expr(expr: &Expr) -> Option<serde_json::Value> {
     match &expr.kind {
         ExprKind::Str(s) => Some(serde_json::Value::String(s.clone())),
-        ExprKind::Num(n) => serde_json::Number::from_f64(*n).map(serde_json::Value::Number),
+        ExprKind::Num(n) => json_number(*n),
         ExprKind::Bool(b) => Some(serde_json::Value::Bool(*b)),
         ExprKind::Null => Some(serde_json::Value::Null),
         ExprKind::Unary(crate::ir::UnOp::Neg, inner) => {
             if let ExprKind::Num(n) = &inner.kind {
-                serde_json::Number::from_f64(-n).map(serde_json::Value::Number)
+                json_number(-n)
             } else {
                 None
             }
@@ -856,7 +873,11 @@ pub fn react_island_inputs(project: &Path) -> Result<Vec<ReactIslandInput>> {
             };
             match name.as_str() {
                 "blocks" => {
-                    if let ExprKind::Array(elems) = &init.kind {
+                    let mut expr = init;
+                    while let ExprKind::As(inner, _) | ExprKind::NonNull(inner) = &expr.kind {
+                        expr = inner;
+                    }
+                    if let ExprKind::Array(elems) = &expr.kind {
                         for el in elems {
                             if let ArrEl::Item(Expr {
                                 kind: ExprKind::Str(s), ..
@@ -867,28 +888,15 @@ pub fn react_island_inputs(project: &Path) -> Result<Vec<ReactIslandInput>> {
                         }
                     }
                 }
-                "islandLoading" => match &init.kind {
-                    ExprKind::Str(s) if matches!(s.as_str(), "eager" | "visible" | "idle") => {
-                        loading = Some(s.clone());
-                    }
-                    ExprKind::Object(props) => {
-                        if let [
-                            Prop::KV(
-                                PropKey::Static(k),
-                                Expr {
-                                    kind: ExprKind::Str(q), ..
-                                },
-                            ),
-                        ] = props.as_slice()
-                            && k == "media"
-                        {
-                            loading = Some(format!("media:{q}"));
-                        }
-                    }
-                    _ => {}
-                },
+                "islandLoading" => {
+                    loading = crate::client_component::parse_island_loading(init)?;
+                }
                 "islandSsr" => {
-                    if let ExprKind::Bool(b) = &init.kind {
+                    let mut expr = init;
+                    while let ExprKind::As(inner, _) | ExprKind::NonNull(inner) = &expr.kind {
+                        expr = inner;
+                    }
+                    if let ExprKind::Bool(b) = &expr.kind {
                         ssr_enabled = *b;
                     }
                 }
@@ -2532,10 +2540,21 @@ fn is_react_island_program(
                     for d in &v.declarations {
                         if let BindingPattern::BindingIdentifier(id) = &d.id
                             && id.name == "islandRuntime"
-                            && let Some(Expression::StringLiteral(lit)) = &d.init
-                            && lit.value.as_str() == Some("react")
+                            && let Some(mut expr) = d.init.as_ref()
                         {
-                            return true;
+                            loop {
+                                expr = match expr {
+                                    Expression::ParenthesizedExpression(p) => &p.expression,
+                                    Expression::TSAsExpression(e) => &e.expression,
+                                    Expression::TSSatisfiesExpression(e) => &e.expression,
+                                    _ => break,
+                                };
+                            }
+                            if let Expression::StringLiteral(lit) = expr
+                                && lit.value.as_str() == Some("react")
+                            {
+                                return true;
+                            }
                         }
                     }
                 }
@@ -3395,24 +3414,6 @@ fn resolve_source(fs: &dyn Fs, base: &Path, spec: &str, span: Span) -> Result<Pa
     if matches!(base.extension().and_then(|e| e.to_str()), Some("js" | "mjs")) {
         candidates.push(base.with_extension("ts"));
         candidates.push(base.with_extension("mts"));
-    }
-    // `./Button.js` (or a name with no extension) is `Button.ts`, `Button.tsx`, ...: the last
-    // extension is replaced, as before. A dotted name whose last part is no script extension
-    // (`./Counter.view`) is also tried with one added, as TypeScript and bundlers resolve it:
-    // `Counter.view.tsx`, never `Counter.tsx` unless that is all there is.
-    let appended = |extension: &str| {
-        let mut path = base.as_os_str().to_owned();
-        path.push(".");
-        path.push(extension);
-        PathBuf::from(path)
-    };
-    let dotted = base
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| !matches!(e, "ts" | "tsx" | "mts" | "mjs" | "js" | "jsx" | "cjs"));
-    candidates.push(base.to_path_buf());
-    if dotted {
-        candidates.extend(["ts", "tsx", "mts", "mjs", "js", "cjs"].map(appended));
     }
     // `./Button.js` (or a name with no extension) is `Button.ts`, `Button.tsx`, ...: the last
     // extension is replaced, as before. A dotted name whose last part is no script extension

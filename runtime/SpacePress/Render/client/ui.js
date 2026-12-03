@@ -1,6 +1,6 @@
 // Zero-React `@wordpress/interactivity` store for `@spacepress/ui` / `spacepress/ui` Server TSX primitives:
 // Tabs, Disclosure, Modal, CopyButton, and ThemeToggle.
-import { store, getContext, getElement, withScope } from "@wordpress/interactivity";
+import { store, getContext, getElement, withSyncEvent } from "@wordpress/interactivity";
 
 const copyTimers = new WeakMap();
 
@@ -57,7 +57,7 @@ const { actions } = store("spacepress/ui", {
       const id = getElement().ref?.dataset.spTabId;
       if (id !== undefined) ctx.active = id;
     },
-    onTabKeyDown(event) {
+    onTabKeyDown: withSyncEvent((event) => {
       const current = getElement().ref;
       const list = current?.closest('[role="tablist"]');
       if (!list) return;
@@ -77,7 +77,7 @@ const { actions } = store("spacepress/ui", {
         getContext().active = id;
         target.focus();
       }
-    },
+    }),
     toggleDisclosure() {
       const ctx = getContext();
       ctx.open = !ctx.open;
@@ -103,13 +103,12 @@ const { actions } = store("spacepress/ui", {
         actions.closeModal();
       }
     },
-    async copy() {
+    *copy() {
       const ctx = getContext();
       const el = getElement().ref;
-      const scope = withScope;
       try {
         if (navigator.clipboard?.writeText) {
-          await navigator.clipboard.writeText(ctx.text);
+          yield navigator.clipboard.writeText(ctx.text);
         } else {
           const area = document.createElement("textarea");
           area.value = ctx.text;
@@ -124,12 +123,9 @@ const { actions } = store("spacepress/ui", {
         if (el) {
           const prev = copyTimers.get(el);
           if (prev) clearTimeout(prev);
-          const timer = setTimeout(
-            scope(() => {
-              getContext().copied = false;
-            }),
-            ctx.timeout || 2000,
-          );
+          const timer = setTimeout(() => {
+            ctx.copied = false;
+          }, ctx.timeout || 2000);
           copyTimers.set(el, timer);
         }
       } catch {

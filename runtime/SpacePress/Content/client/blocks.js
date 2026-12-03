@@ -338,23 +338,21 @@
 				if (!ready || !adapter || !node) {
 					return undefined;
 				}
-				const instance = adapter.mount(node, attributes, !!spec.children);
+				const onSlot = spec.children ? (el) => setSlot(el) : undefined;
+				const instance = adapter.mount(node, attributes, !!spec.children, onSlot);
 				mounted.current = instance;
-				if (spec.children) {
-					setSlot(node.querySelector('[data-sp-children]'));
-				}
 				return () => {
 					mounted.current = null;
 					instance.unmount();
+					if (spec.children) {
+						setSlot(null);
+					}
 				};
 			}, [ready]);
 
 			useLayoutEffect(() => {
 				if (mounted.current) {
 					mounted.current.update(attributes);
-					if (spec.children && container.current) {
-						setSlot(container.current.querySelector('[data-sp-children]'));
-					}
 				}
 			}, [JSON.stringify(attributes)]);
 

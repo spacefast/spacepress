@@ -534,3 +534,73 @@ fn react_ssr_key_is_canonical_regardless_of_key_order() {
     assert_ne!(loader::react_ssr_key(&a, false), loader::react_ssr_key(&a, true));
     assert_eq!(loader::react_ssr_key(&a, false).len(), 16);
 }
+
+#[test]
+fn static_integer_props_and_as_const_metadata_work_for_tier3_islands() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(
+        root,
+        "spacepress.config.ts",
+        "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"ssr-int\" });\n",
+    );
+    write(
+        root,
+        "sp/components/Counter.tsx",
+        r#""use client";
+import { useState } from "react";
+
+export const islandRuntime = "react" as const;
+export const islandLoading = "visible" as const;
+
+export function Counter({ start, offset, meta }: { start: number; offset: number; meta: Record<string, never> }) {
+  const [n, setN] = useState(start + offset);
+  void meta;
+  return <button type="button" onClick={() => setN(n + 1)}>{n}</button>;
+}
+"#,
+    );
+    write(
+        root,
+        "sp/app/page.tsx",
+        r#"import { Counter } from "../components/Counter";
+
+export default function Home() {
+  return <Counter start={3} offset={-5} meta={{}} />;
+}
+"#,
+    );
+
+    let discovered = loader::react_island_inputs(root).unwrap();
+    assert_eq!(discovered.len(), 1);
+    let info = &discovered[0];
+    assert_eq!(info.loading.as_deref(), Some("visible"));
+    assert_eq!(info.ssr_cases.len(), 1);
+    // Must hash canonical integer JSON `0:{"meta":{},"offset":-5,"start":3}` (never `3.0` / `-5.0`).
+    let expected = loader::react_ssr_key(&serde_json::json!({ "meta": {}, "offset": -5, "start": 3 }), false);
+    assert_eq!(info.ssr_cases[0].key, expected);
+    assert_eq!(serde_json::to_string(&info.ssr_cases[0].props["start"]).unwrap(), "3");
+    assert_eq!(serde_json::to_string(&info.ssr_cases[0].props["offset"]).unwrap(), "-5");
+
+    // Invalid `islandLoading` on a Tier 3 React island is rejected with the same diagnostic.
+    let bad = tempfile::tempdir().unwrap();
+    write(
+        bad.path(),
+        "spacepress.config.ts",
+        "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"bad-loading\" });\n",
+    );
+    write(
+        bad.path(),
+        "sp/components/BadIsland.tsx",
+        r#""use client";
+export const islandRuntime = "react";
+export const islandLoading = { media: "" };
+export function BadIsland() { return <div />; }
+"#,
+    );
+    let err = compile_err(bad.path());
+    assert!(
+        err.contains("invalid islandLoading policy"),
+        "expected invalid islandLoading diagnostic, got:\n{err}"
+    );
+}

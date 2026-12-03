@@ -193,6 +193,17 @@ export function CopyButton({ text, label = "Copy", copiedLabel = "Copied", timeo
     try {
       if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(text);
+      } else if (typeof document !== "undefined") {
+        const area = document.createElement("textarea");
+        area.value = text;
+        area.style.position = "fixed";
+        area.style.opacity = "0";
+        document.body.appendChild(area);
+        area.select();
+        document.execCommand("copy");
+        area.remove();
+      } else {
+        return;
       }
       setCopied(true);
       if (timerRef.current) clearTimeout(timerRef.current);

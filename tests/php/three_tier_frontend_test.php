@@ -128,6 +128,19 @@ check( 'reactSsrKey distinguishes hasChildren', $k1 !== $k3 );
 eq( 'reactSsrKey length is 16 hex chars', strlen( $k1 ), 16 );
 // Exact cross-language vector: sha256('0:{"a":{"b":"hi","d":true},"z":1}')[0..16]
 eq( 'reactSsrKey matches sha256 canonical vector', $k1, substr( hash( 'sha256', '0:{"a":{"b":"hi","d":true},"z":1}' ), 0, 16 ) );
+// Nested empty JsObject encodes as `{}` (not `[]`) and empty JsArray encodes as `[]`, matching Rust and JS.
+$k_nested = Islands::reactSsrKey(
+	new JsObject(
+		array(
+			'meta'   => new JsObject( array() ),
+			'tags'   => new JsArray( array() ),
+			'offset' => -5,
+			'start'  => 3,
+		)
+	),
+	false
+);
+eq( 'reactSsrKey distinguishes nested empty object and array', $k_nested, substr( hash( 'sha256', '0:{"meta":{},"offset":-5,"start":3,"tags":[]}' ), 0, 16 ) );
 
 // Without pre-rendered SSR HTML: emits RSC-style server-rendered children slot.
 $dynamic_html = Html::child(
@@ -165,6 +178,23 @@ $ssr_html     = Html::child(
 );
 check( 'SSR React island sets data-sp-ssr=1', str_contains( $ssr_html, 'data-sp-ssr="1"' ) );
 check( 'SSR React island splices children with $ safely', str_contains( $ssr_html, '<aside class="drawer"><h2>Nav</h2><sp-slot style="display:contents"><p>Live DB row $100</p></sp-slot></aside>' ) );
+
+// When SSR HTML omits `<sp-slot data-sp-slot>` (e.g. a closed modal/disclosure), fall back so children are never lost.
+$closed_ssr = Html::child(
+	Islands::react(
+		'demo/Modal',
+		new JsObject(
+			array(
+				'title'    => 'Closed',
+				'children' => Html::element( 'p', array(), 'Must survive' ),
+			)
+		),
+		null,
+		'<div class="modal"><button type="button">Open</button></div>'
+	)
+);
+check( 'SSR without slot placeholder omits data-sp-ssr', ! str_contains( $closed_ssr, 'data-sp-ssr=' ) );
+check( 'SSR without slot placeholder preserves server children', str_contains( $closed_ssr, '<sp-slot style="display:contents"><p>Must survive</p></sp-slot>' ) );
 
 // Gutenberg block render preserves Gutenberg save() SSR HTML directly with zero Node.
 Islands::reset();

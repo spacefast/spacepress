@@ -252,6 +252,11 @@ final class Plugin {
 		ContentPages::register( $this );
 		RoutePages::register( $this );
 		KindUrls::register( $this );
+		// Before the twins: `/.well-known/agent-skills/<slug>/SKILL.md` is a skill, never a twin path.
+		$skills = $this->schema->raw()['agentSkills'] ?? null;
+		if ( is_string( $skills ) && $this->schema->hasCollection( $skills ) ) {
+			AgentSkills::register( $skills );
+		}
 		MarkdownTwins::register( $this->mainFile ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		Sitemap::register( $this );
 		SearchHandler::register( $this );

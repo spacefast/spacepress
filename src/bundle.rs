@@ -250,8 +250,8 @@ pub fn capture(fs: Rc<dyn Fs>, project: &Path, packages: bool) -> Result<Capture
     for collection in built.schema.collections.values() {
         let Some(sync) = &collection.sync else { continue };
         for path in sync_files(&scoped, &project, sync)? {
-            let text = recording.read_to_string(&path).map_err(io)?;
-            sync_bytes += text.len();
+            let bytes = recording.read(&path).map_err(io)?;
+            sync_bytes += bytes.len();
             if sync_bytes > 8 * 1024 * 1024 {
                 return Err(failure("synced files exceed the 8 MiB source bundle limit")
                     .code(crate::diag::Code::SyncFilesTooLarge));
@@ -301,14 +301,47 @@ fn sync_files(fs: &dyn Fs, root: &Path, sync: &serde_json::Value) -> Result<Vec<
         return Ok(Vec::new());
     }
     let mut paths = Vec::new();
-    // `content/docs/**/*.md` walks the folders below too (`crate::sync::tree`), never a symlink.
-    let mut pending = vec![directory];
-    while let Some(dir) = pending.pop() {
-        for path in fs.read_dir(&dir).map_err(io)? {
-            if sync["nested"] == true && !fs.is_symlink(&path) && fs.is_dir(&path) {
-                pending.push(path);
-            } else if path.extension().and_then(|e| e.to_str()) == sync["format"].as_str() {
+    match crate::sync::files::shape(sync) {
+        // `AGENTS.md`: the one file, when it is there.
+        crate::sync::files::Shape::File(name) => {
+            let path = directory.join(name);
+            if fs.exists(&path) {
                 paths.push(path);
+            }
+        }
+        // `skills/*/SKILL.md`: every folder with the entry file, and every file in it but hidden ones.
+        crate::sync::files::Shape::Bundle(entry) => {
+            for folder in fs.read_dir(&directory).map_err(io)? {
+                if fs.is_symlink(&folder) || !fs.is_dir(&folder) || !fs.exists(&folder.join(&entry)) {
+                    continue;
+                }
+                let mut pending = vec![folder.clone()];
+                while let Some(dir) = pending.pop() {
+                    for path in fs.read_dir(&dir).map_err(io)? {
+                        let rel = relative(&folder, &path).map_err(io)?;
+                        if crate::sync::files::hidden(&rel) || fs.is_symlink(&path) {
+                            continue;
+                        }
+                        if fs.is_dir(&path) {
+                            pending.push(path);
+                        } else {
+                            paths.push(path);
+                        }
+                    }
+                }
+            }
+        }
+        // `content/docs/**/*.md` walks the folders below too (`crate::sync::tree`), never a symlink.
+        crate::sync::files::Shape::Flat | crate::sync::files::Shape::Tree => {
+            let mut pending = vec![directory];
+            while let Some(dir) = pending.pop() {
+                for path in fs.read_dir(&dir).map_err(io)? {
+                    if sync["nested"] == true && !fs.is_symlink(&path) && fs.is_dir(&path) {
+                        pending.push(path);
+                    } else if path.extension().and_then(|e| e.to_str()) == sync["format"].as_str() {
+                        paths.push(path);
+                    }
+                }
             }
         }
     }
@@ -848,6 +881,16 @@ pub(crate) fn seed_records(
         let mut uids: BTreeMap<String, String> = BTreeMap::new();
         let nested = sync["nested"] == true;
         let sync_dir = root.join(sync["dir"].as_str().unwrap_or("."));
+        if let shape @ (crate::sync::files::Shape::File(_) | crate::sync::files::Shape::Bundle(_)) =
+            crate::sync::files::shape(sync)
+        {
+            let records = placed_seed_records(&scoped, root, &sync_dir, name, collection, sync, &shape)?;
+            seeds.push((
+                name.clone(),
+                serde_json::json!({"collection":name,"format":sync["format"],"records":records}),
+            ));
+            continue;
+        }
         // A folder tree: (record index, the file holding its parent), resolved once every file is read.
         let mut parents: Vec<(usize, Option<String>)> = Vec::new();
         let mut by_path: BTreeMap<String, String> = BTreeMap::new();
@@ -1009,6 +1052,95 @@ pub(crate) fn seed_records(
         ));
     }
     Ok(seeds)
+}
+
+/// Seed records of a single-file (`AGENTS.md`) or folder-per-record (`skills/*/SKILL.md`) sync,
+/// each with the uid `spacepress sync` gives it: from its front matter, else from its place.
+#[cfg(feature = "host")]
+fn placed_seed_records(
+    fs: &dyn Fs,
+    root: &Path,
+    sync_dir: &Path,
+    name: &str,
+    collection: &crate::schema::Collection,
+    sync: &serde_json::Value,
+    shape: &crate::sync::files::Shape,
+) -> Result<Vec<serde_json::Value>, Diag> {
+    use crate::sync::files::{self as layout, Shape};
+    let mut grouped: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
+    for path in sync_files(fs, root, sync)? {
+        let key = match shape {
+            Shape::Bundle(_) => {
+                let below = relative(sync_dir, &path).map_err(io)?;
+                sync_dir.join(below.split('/').next().unwrap_or_default())
+            }
+            _ => path.clone(),
+        };
+        grouped.entry(key).or_default().push(path);
+    }
+    let slug_col = collection.slug.clone().unwrap_or_else(|| "slug".into());
+    let mut out = Vec::new();
+    for (key, paths) in grouped {
+        let (entry_path, slug) = match shape {
+            Shape::File(file) => (sync_dir.join(file), None),
+            Shape::Bundle(entry) => (
+                key.join(entry),
+                Some(key.file_name().unwrap_or_default().to_string_lossy().into_owned()),
+            ),
+            _ => unreachable!("only placed shapes"),
+        };
+        let shown = relative(root, &entry_path).map_err(io)?;
+        let text = fs.read_to_string(&entry_path).map_err(io)?;
+        let parsed = if sync["format"] == "json" {
+            layout::json_record(&text, collection.content.is_some())
+        } else {
+            layout::md_record_plain(&text)
+        };
+        let (mut fields, body) = parsed.map_err(|(line, message)| failure(format!("{shown}:{line}: {message}")))?;
+        let derived = match (&slug, shape) {
+            (Some(slug), _) => {
+                if layout::tree_place(&format!("{slug}.md"), "md")
+                    .map(|(s, _)| s != *slug)
+                    .unwrap_or(true)
+                {
+                    return Err(failure(format!(
+                        "{shown}: `{slug}` isn't a slug: name folders with lowercase letters, digits and single hyphens"
+                    )));
+                }
+                for key in [slug_col.as_str(), layout::BUNDLE_FILES] {
+                    if fields.contains_key(key) {
+                        return Err(failure(format!(
+                            "{shown}: `{key}` comes from the folder; remove it from the front matter"
+                        )));
+                    }
+                }
+                let mut companions = Vec::new();
+                for path in paths.iter().filter(|p| **p != entry_path) {
+                    companions.push((relative(&key, path).map_err(io)?, fs.read(path).map_err(io)?));
+                }
+                fields.insert(slug_col.clone(), serde_json::Value::String(slug.clone()));
+                fields.insert(
+                    layout::BUNDLE_FILES.into(),
+                    layout::manifest(&companions)
+                        .map_err(|why| failure(format!("{}/{why}", relative(root, &key).unwrap_or_default())))?,
+                );
+                crate::sync::uid::for_tree_file(name, slug)
+            }
+            (None, Shape::File(file)) => crate::sync::uid::for_file(name, file),
+            _ => unreachable!("only placed shapes"),
+        };
+        let uid = match fields.shift_remove("uid") {
+            None => derived,
+            Some(serde_json::Value::String(uid)) if crate::sync::uid::valid(&uid) => uid,
+            Some(_) => {
+                return Err(failure(format!(
+                    "{shown}: uid must be zr_ followed by 20 lowercase hex characters"
+                )));
+            }
+        };
+        out.push(serde_json::json!({"uid": uid, "fields": fields, "body": body, "path": shown}));
+    }
+    Ok(out)
 }
 
 /// `compile`, optionally without the schema-independent runtime plugins (a build store keeps

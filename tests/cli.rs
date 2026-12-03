@@ -1594,11 +1594,7 @@ fn mcp_commands_is_the_command_table_and_dev_status_reports_a_project_with_no_si
     )
     .unwrap();
     assert_eq!(mcp.ok("dev_status", serde_json::json!({}))["state"], "starting");
-    let sync = first()
-        .args(["sync", "--check"])
-        .arg(project.path())
-        .output()
-        .unwrap();
+    let sync = first().args(["sync", "--check"]).arg(project.path()).output().unwrap();
     assert!(
         text(&sync.stderr).contains("the dev site is still starting"),
         "{}",

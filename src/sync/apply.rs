@@ -4,7 +4,7 @@
 use crate::sync::base::Bases;
 use crate::sync::client::{Client, Problem};
 use crate::sync::conflict::{self, Side};
-use crate::sync::files::{json_record, md_record, tree_path, tree_place};
+use crate::sync::files::{self as layout, Shape, json_record, md_record, md_record_plain, tree_path, tree_place};
 use crate::sync::plan::{self, Action, Item, Remote};
 use crate::sync::uid::{for_file, valid as valid_uid};
 use crate::sync::{Deferred, Report, write_atomic, yaml_out};
@@ -38,6 +38,8 @@ struct Collection {
     /// `content/docs/**/*.md` on a hierarchical kind: a file's folders are its parent chain and its
     /// name its slug (`crate::sync::files::tree_place`), so neither is written in its front matter.
     nested: bool,
+    /// How the kind's files sit on disk: a flat folder, a folder tree, one file, or a folder per record.
+    shape: Shape,
     /// A folder tree's records as this run knows them, uid → (slug, parent uid): where each file
     /// belongs depends on its ancestors, so the tree is kept whole and updated as records land.
     tree: std::cell::RefCell<IndexMap<String, (String, Option<String>)>>,
@@ -94,6 +96,7 @@ fn collections(schema: &Value, project: &Path, only: &Option<Vec<String>>) -> Re
                 fields,
                 references,
                 nested: sync.get("nested").is_some_and(|n| n == true),
+                shape: layout::shape(&Value::Object(sync.clone())),
                 tree: Default::default(),
             },
         );
@@ -120,6 +123,9 @@ struct File {
     item: Item,
     /// sha256 of the bytes read: before replacing, moving or deleting the file, it must still hold them.
     bytes: String,
+    /// A folder-per-record bundle's other files as read (path, sha256): they too must be unchanged
+    /// before anything replaces, moves or deletes them.
+    companions: Vec<(PathBuf, String)>,
 }
 
 fn bytes_digest(bytes: &[u8]) -> String {
@@ -148,6 +154,11 @@ fn without_body(item: &Item) -> Item {
 
 /// Every record file of a collection by uid; files without a uid get one written in first.
 fn read_files(c: &Collection, report: &mut Report, check: bool) -> (IndexMap<String, File>, bool) {
+    match &c.shape {
+        Shape::File(name) => return read_single(c, name, report),
+        Shape::Bundle(entry) => return read_bundles(c, entry, report),
+        Shape::Flat | Shape::Tree => {}
+    }
     let mut out = IndexMap::new();
     let mut clean = true;
     let entries = match std::fs::read_dir(&c.dir) {
@@ -313,6 +324,7 @@ fn read_files(c: &Collection, report: &mut Report, check: bool) -> (IndexMap<Str
                 path,
                 item: Item::new(record),
                 bytes,
+                companions: Vec::new(),
             },
         );
     }
@@ -342,6 +354,16 @@ fn read_files(c: &Collection, report: &mut Report, check: bool) -> (IndexMap<Str
 /// The file for a record, its fields in the collection's order.
 fn render(c: &Collection, uid: &str, fields: &Map<String, Value>, body: Option<&str>) -> String {
     let mut ordered = Map::new();
+    let derived = derived_uid(c, fields);
+    // A bundle's folder name is its slug and its other files are its manifest: neither is repeated.
+    let fields = &{
+        let mut f = fields.clone();
+        if matches!(c.shape, Shape::Bundle(_)) {
+            f.shift_remove(c.slug.as_deref().unwrap_or("slug"));
+            f.shift_remove(layout::BUNDLE_FILES);
+        }
+        f
+    };
     // A folder-tree file's path says its slug and parent; its front matter doesn't repeat them.
     let fields = &{
         let mut f = fields.clone();
@@ -369,15 +391,287 @@ fn render(c: &Collection, uid: &str, fields: &Map<String, Value>, body: Option<&
             out.insert("body".into(), body.map_or(Value::Null, |b| Value::String(b.into())));
         }
         serde_json::to_string_pretty(&Value::Object(out)).expect("serializable") + "\n"
+    } else if let Some(derived) = derived {
+        layout::md_plain(uid, &derived, &ordered, body)
     } else {
         yaml_out::markdown(uid, &ordered, body)
     }
 }
 
+/// The uid a single file or a bundle folder stands for when its front matter names none.
+fn derived_uid(c: &Collection, fields: &Map<String, Value>) -> Option<String> {
+    match &c.shape {
+        Shape::File(name) => Some(for_file(&c.name, name)),
+        Shape::Bundle(_) => {
+            let slug = fields
+                .get(c.slug.as_deref().unwrap_or("slug"))
+                .and_then(Value::as_str)?;
+            Some(crate::sync::uid::for_tree_file(&c.name, slug))
+        }
+        Shape::Flat | Shape::Tree => None,
+    }
+}
+
+/// The record a single file or a bundle's entry file holds, its uid derived from its place when
+/// its front matter names none. Nothing is written: the file keeps the shape its author gave it.
+fn place_record(
+    c: &Collection,
+    path: &Path,
+    fields_in: Map<String, Value>,
+    body: Option<String>,
+    report: &mut Report,
+) -> Result<(String, Value), String> {
+    let rel = report.rel(path);
+    let mut front = fields_in;
+    let uid = match front.shift_remove("uid") {
+        Some(Value::String(u)) if valid_uid(&u) => Some(u),
+        None => None,
+        Some(_) => {
+            return Err(format!(
+                "{rel}: uid must be zr_ followed by 20 lowercase hex characters"
+            ));
+        }
+    };
+    let derived = derived_uid(c, &front).ok_or(format!("{rel}: no slug to name it by"))?;
+    let uid = uid.unwrap_or(derived);
+    Ok((uid.clone(), json!({"uid": uid, "fields": front, "body": body})))
+}
+
+/// `AGENTS.md`: the one record a single-file sync holds.
+fn read_single(c: &Collection, name: &str, report: &mut Report) -> (IndexMap<String, File>, bool) {
+    let mut out = IndexMap::new();
+    let path = c.dir.join(name);
+    let rel = report.rel(&path);
+    let raw = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (out, true),
+        Err(e) => {
+            report.fail(format!("{rel}: {e}"));
+            return (out, false);
+        }
+    };
+    let Ok(text) = String::from_utf8(raw.clone()) else {
+        report.fail(format!("{rel}: not UTF-8 text"));
+        return (out, false);
+    };
+    let parsed = if c.format == "json" {
+        json_record(&text, c.content)
+    } else {
+        md_record_plain(&text)
+    };
+    let (front, body) = match parsed {
+        Ok(p) => p,
+        Err((line, message)) => {
+            report.fail(format!("{rel}:{line}: {message}"));
+            return (out, false);
+        }
+    };
+    match place_record(c, &path, front, body, report) {
+        Ok((uid, record)) => {
+            out.insert(
+                uid,
+                File {
+                    path,
+                    item: Item::new(record),
+                    bytes: bytes_digest(&raw),
+                    companions: Vec::new(),
+                },
+            );
+            (out, true)
+        }
+        Err(message) => {
+            report.fail(message);
+            (out, false)
+        }
+    }
+}
+
+/// A bundle folder's other files below `dir`, by path relative to it: hidden files and symlinks
+/// are never read.
+fn companions(dir: &Path, entry: &str) -> Result<Vec<(String, PathBuf)>, String> {
+    let mut out = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(at) = pending.pop() {
+        let entries = std::fs::read_dir(&at).map_err(|e| format!("{}: {e}", at.display()))?;
+        for item in entries {
+            let item = item.map_err(|e| format!("{}: {e}", at.display()))?;
+            let path = item.path();
+            let rel = path
+                .strip_prefix(dir)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            let kind = item.file_type().map_err(|e| format!("{}: {e}", path.display()))?;
+            if layout::hidden(&rel) || kind.is_symlink() {
+                continue;
+            }
+            if kind.is_dir() {
+                pending.push(path);
+            } else if rel != entry {
+                out.push((rel, path));
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// `skills/*/SKILL.md`: each folder holding the entry file is one record, slugged by the folder,
+/// its other files carried in the record's `files` manifest.
+fn read_bundles(c: &Collection, entry: &str, report: &mut Report) -> (IndexMap<String, File>, bool) {
+    let mut out = IndexMap::new();
+    let mut clean = true;
+    let folders = match std::fs::read_dir(&c.dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (out, true),
+        Err(e) => {
+            report.fail(format!("{}: {e}", report.rel(&c.dir)));
+            return (out, false);
+        }
+    };
+    let slug_col = c.slug.clone().unwrap_or_else(|| "slug".into());
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for item in folders {
+        match item {
+            Ok(item) if item.file_type().is_ok_and(|t| t.is_dir()) => dirs.push(item.path()),
+            Ok(_) => {}
+            Err(e) => {
+                report.fail(format!("{}: {e}", report.rel(&c.dir)));
+                clean = false;
+            }
+        }
+    }
+    dirs.sort();
+    for dir in dirs {
+        let slug = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        if slug.starts_with('.') {
+            continue;
+        }
+        let path = dir.join(entry);
+        let rel = report.rel(&path);
+        let raw = match std::fs::read(&path) {
+            Ok(b) => b,
+            // A folder without the entry file holds no record.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                report.fail(format!("{rel}: {e}"));
+                clean = false;
+                continue;
+            }
+        };
+        if tree_place(&format!("{slug}.md"), "md")
+            .map(|(s, _)| s != slug)
+            .unwrap_or(true)
+        {
+            report.fail(format!(
+                "{}: `{slug}` isn't a slug: name folders with lowercase letters, digits and single hyphens",
+                report.rel(&dir)
+            ));
+            clean = false;
+            continue;
+        }
+        let Ok(text) = String::from_utf8(raw.clone()) else {
+            report.fail(format!("{rel}: not UTF-8 text"));
+            clean = false;
+            continue;
+        };
+        let (mut front, body) = match md_record_plain(&text) {
+            Ok(p) => p,
+            Err((line, message)) => {
+                report.fail(format!("{rel}:{line}: {message}"));
+                clean = false;
+                continue;
+            }
+        };
+        if let Some(key) = [slug_col.as_str(), layout::BUNDLE_FILES]
+            .into_iter()
+            .find(|k| front.contains_key(*k))
+        {
+            report.fail(format!(
+                "{rel}: `{key}` comes from the folder; remove it from the front matter"
+            ));
+            clean = false;
+            continue;
+        }
+        let mut read = Vec::new();
+        let mut entries = Vec::new();
+        let listed = match companions(&dir, entry) {
+            Ok(l) => l,
+            Err(e) => {
+                report.fail(e);
+                clean = false;
+                continue;
+            }
+        };
+        let mut unreadable = false;
+        for (rel_file, file) in listed {
+            match std::fs::read(&file) {
+                Ok(bytes) => {
+                    read.push((file, bytes_digest(&bytes)));
+                    entries.push((rel_file, bytes));
+                }
+                Err(e) => {
+                    report.fail(format!("{}: {e}", report.rel(&file)));
+                    unreadable = true;
+                }
+            }
+        }
+        if unreadable {
+            clean = false;
+            continue;
+        }
+        let manifest = match layout::manifest(&entries) {
+            Ok(m) => m,
+            Err(why) => {
+                report.fail(format!("{}/{why}", report.rel(&dir)));
+                clean = false;
+                continue;
+            }
+        };
+        front.insert(slug_col.clone(), Value::String(slug.clone()));
+        front.insert(layout::BUNDLE_FILES.into(), manifest);
+        match place_record(c, &path, front, body, report) {
+            Ok((uid, record)) => {
+                if let Some(other) = out.get(&uid) {
+                    let other: &File = other;
+                    report.fail(format!("{rel}: uid {uid} is also in {}", report.rel(&other.path)));
+                    clean = false;
+                    continue;
+                }
+                out.insert(
+                    uid,
+                    File {
+                        path,
+                        item: Item::new(record),
+                        bytes: bytes_digest(&raw),
+                        companions: read,
+                    },
+                );
+            }
+            Err(message) => {
+                report.fail(message);
+                clean = false;
+            }
+        }
+    }
+    (out, clean)
+}
+
 /// `<slug>.md` when the collection has a slug and the record a usable one, else `<uid>.md`.
 fn file_name(c: &Collection, record: &Value, current: Option<&Path>) -> String {
-    if c.nested {
-        return tree_file(c, record, current);
+    match &c.shape {
+        Shape::Tree => return tree_file(c, record, current),
+        Shape::File(name) => return name.clone(),
+        Shape::Bundle(entry) => {
+            let slug = c
+                .slug
+                .as_ref()
+                .and_then(|s| record["fields"][s].as_str())
+                .filter(|s| tree_place(&format!("{s}.md"), "md").is_ok_and(|(p, _)| p == *s))
+                .unwrap_or(record["uid"].as_str().unwrap_or("record"));
+            return format!("{slug}/{entry}");
+        }
+        Shape::Flat => {}
     }
     let slug = c.slug.as_ref().and_then(|s| record["fields"][s].as_str()).filter(|s| {
         !s.is_empty() && !s.starts_with('.') && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
@@ -709,6 +1003,7 @@ fn collection(
                     path: f.path.clone(),
                     item: without_body(&f.item),
                     bytes: f.bytes.clone(),
+                    companions: f.companions.clone(),
                 };
                 Some(&bodiless)
             }
@@ -984,20 +1279,27 @@ fn perform(
             }
             let f = file.expect("a file to delete");
             let path = &f.path;
-            if !unchanged(path, Some(&f.bytes)) {
+            if !unchanged(path, Some(&f.bytes)) || f.companions.iter().any(|(p, d)| !unchanged(p, Some(d))) {
                 report.fail(format!(
                     "{}: changed while spacepress sync ran; left as it is, run spacepress sync again",
                     report.rel(path)
                 ));
                 return Ok(());
             }
-            match std::fs::remove_file(path) {
+            let removed = std::iter::once(path)
+                .chain(f.companions.iter().map(|(p, _)| p))
+                .try_for_each(|p| {
+                    std::fs::remove_file(p).map_err(|e| format!("{}: {e}", report.rel(p)))?;
+                    report.written(p);
+                    remove_empty_parents(p, &c.dir);
+                    Ok::<(), String>(())
+                });
+            match removed {
                 Ok(()) => {
-                    report.written(path);
                     bases.remove(site, name, uid);
                     report.applied();
                 }
-                Err(e) => report.fail(format!("{}: {e}", report.rel(path))),
+                Err(e) => report.fail(e),
             }
         }
         Action::Conflict(pointers) => {
@@ -1058,6 +1360,14 @@ fn perform(
 /// `Err` when that can't be told (a directory or file that can't be read or parsed): never treat
 /// that as absence.
 fn reappeared(c: &Collection, uid: &str) -> Result<Option<PathBuf>, String> {
+    if matches!(c.shape, Shape::File(_) | Shape::Bundle(_)) {
+        let mut scratch = Report::new(&c.dir);
+        let (files, clean) = read_files(c, &mut scratch, true);
+        if !clean {
+            return Err(scratch.failures.join("; "));
+        }
+        return Ok(files.get(uid).map(|f| f.path.clone()));
+    }
     let mut pending = vec![c.dir.clone()];
     while let Some(dir) = pending.pop() {
         let entries = match std::fs::read_dir(&dir) {
@@ -1137,7 +1447,7 @@ fn write_record(c: &Collection, current: Option<&File>, record: &Value, report: 
     // Someone may have edited or removed the file since it was read: never write over that. The edit
     // stays, the base doesn't move, and the next run plans it.
     let changed = match current {
-        Some(f) => !unchanged(&f.path, Some(&f.bytes)),
+        Some(f) => !unchanged(&f.path, Some(&f.bytes)) || f.companions.iter().any(|(p, d)| !unchanged(p, Some(d))),
         None => !unchanged(&target, None),
     };
     if changed {
@@ -1147,6 +1457,9 @@ fn write_record(c: &Collection, current: Option<&File>, record: &Value, report: 
             report.rel(&shown)
         ));
         return false;
+    }
+    if let Shape::Bundle(_) = &c.shape {
+        return write_bundle(c, current, &target, record, report);
     }
     let current = current.map(|f| f.path.as_path());
     let text = render(
@@ -1183,14 +1496,105 @@ fn write_record(c: &Collection, current: Option<&File>, record: &Value, report: 
     true
 }
 
+/// A bundle folder: its entry file and every companion file the record lists; companion files the
+/// record no longer lists go, and a moved folder leaves nothing behind.
+fn write_bundle(c: &Collection, current: Option<&File>, target: &Path, record: &Value, report: &mut Report) -> bool {
+    let empty = Map::new();
+    let uid = record["uid"].as_str().unwrap_or_default();
+    let folder = target.parent().expect("a bundle entry sits in its folder");
+    let files = match layout::unpack(&record["fields"][layout::BUNDLE_FILES]) {
+        Ok(f) => f,
+        Err(why) => {
+            report.fail(format!("{}/{why}", report.rel(folder)));
+            return false;
+        }
+    };
+    let moved = current.is_some_and(|f| f.path.parent() != Some(folder));
+    if (current.is_none() || moved) && folder.exists() {
+        report.fail(format!(
+            "{}: already holds another record; rename one of them",
+            report.rel(folder)
+        ));
+        return false;
+    }
+    let read: Vec<&(PathBuf, String)> = current.map(|f| f.companions.iter().collect()).unwrap_or_default();
+    // A companion file that appeared since the folder was read is someone's edit: never write over it.
+    for (rel, _) in &files {
+        let path = folder.join(rel);
+        if !moved && !read.iter().any(|(p, _)| *p == path) && !unchanged(&path, None) {
+            report.fail(format!(
+                "{}: changed while spacepress sync ran; left as it is, run spacepress sync again",
+                report.rel(&path)
+            ));
+            return false;
+        }
+    }
+    let text = render(
+        c,
+        uid,
+        record["fields"].as_object().unwrap_or(&empty),
+        record["body"].as_str(),
+    );
+    if let Err(e) = write_atomic(target, text.as_bytes()) {
+        report.fail(format!("{}: {e}", report.rel(target)));
+        return false;
+    }
+    report.written(target);
+    for (rel, bytes) in &files {
+        let path = folder.join(rel);
+        if std::fs::read(&path).is_ok_and(|now| now == *bytes) {
+            continue;
+        }
+        if let Err(e) = write_atomic(&path, bytes) {
+            report.fail(format!("{}: {e}", report.rel(&path)));
+            return false;
+        }
+        report.written(&path);
+    }
+    // What was read but is no longer listed (or everything, when the folder moved) goes.
+    let keep: Vec<PathBuf> = if moved {
+        Vec::new()
+    } else {
+        files.iter().map(|(rel, _)| folder.join(rel)).collect()
+    };
+    let mut gone: Vec<PathBuf> = read
+        .iter()
+        .map(|(p, _)| p.clone())
+        .filter(|p| !keep.contains(p))
+        .collect();
+    if let Some(f) = current.filter(|_| moved) {
+        gone.push(f.path.clone());
+    }
+    for path in &gone {
+        if let Err(e) = std::fs::remove_file(path) {
+            report.fail(format!("{}: couldn't remove it: {e}", report.rel(path)));
+            return false;
+        }
+        report.written(path);
+        remove_empty_parents(path, &c.dir);
+    }
+    true
+}
+
+/// Remove the folders a removed file leaves empty, up to (never including) the kind's folder.
+fn remove_empty_parents(path: &Path, stop: &Path) {
+    let mut at = path.parent();
+    while let Some(dir) = at {
+        if dir == stop || !dir.starts_with(stop) || std::fs::remove_dir(dir).is_err() {
+            break;
+        }
+        at = dir.parent();
+    }
+}
+
 /// `spacepress sync resolve <uid>`: the edited conflict file becomes the record on both sides.
 pub fn resolve(project: &Path, client: &Client, uid: &str, report: &mut Report) -> Result<(), String> {
     let path = project.join(".sp/conflicts").join(format!("{uid}.md"));
     let raw = std::fs::read(&path).map_err(|e| format!("{}: {e}", report.rel(&path)))?;
     let draft = bytes_digest(&raw);
     let text = String::from_utf8(raw).map_err(|_| format!("{}: not UTF-8 text", report.rel(&path)))?;
-    let (files_digest, site_digest) =
-        conflict::digests(&text).ok_or("the conflict file's header is missing; run spacepress sync to put it back above your edit")?;
+    let (files_digest, site_digest) = conflict::digests(&text)
+        .ok_or("the conflict file's header is missing; run spacepress sync to put it back above your edit")?;
     let resolved = conflict::resolved(&text)?;
     let schema = client.get("").map_err(|p| report.problem("site", &p))?;
     let site = schema["site"]["id"]

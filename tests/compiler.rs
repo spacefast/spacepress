@@ -3444,6 +3444,15 @@ fn rejects_phase2_static_contracts() {
             "`.primaryKey()` is gone: every kind has an integer `id`",
         ),
         ("reject-sync-directory", "two collections sync into the same directory"),
+        (
+            "reject-sync-root-shared",
+            "two collections sync into the same directory",
+        ),
+        (
+            "reject-sync-bundle-files",
+            "keeps the folder's other files in a `files` field",
+        ),
+        ("reject-agent-skills-private", "agent skills are public"),
         ("reject-sync-outside", "sync directory must stay inside the project"),
         ("reject-sync-content", "Markdown sync needs a content designation"),
         ("reject-sync-uid", "uid: false cannot be combined with sync"),

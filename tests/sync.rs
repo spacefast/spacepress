@@ -637,7 +637,11 @@ export default defineConfig({});
     assert_eq!(s, 200, "{recipes}");
     assert_eq!(recipes["data"][0]["cuisine"][0]["uid"], "zr_000000000000000000a1");
     // A term made in WordPress comes down as a file, and a second run has nothing to do.
-    let (s, _) = site.call("POST", "/cuisine", Some(serde_json::json!({"name": "Thai", "slug": "thai"})));
+    let (s, _) = site.call(
+        "POST",
+        "/cuisine",
+        Some(serde_json::json!({"name": "Thai", "slug": "thai"})),
+    );
     assert_eq!(s, 201);
     assert_eq!(sync(&project, &site, &[]).status.code(), Some(0));
     let pulled = std::fs::read_dir(project.join("content/cuisines")).unwrap().count();
@@ -3573,4 +3577,217 @@ fn adopt_records_only_agreed_bases_so_a_first_edit_syncs_instead_of_conflicting(
     );
     assert!(site.rows("notes").iter().any(|r| r["title"] == "A edited"));
     let _ = std::fs::remove_dir_all(&project);
+}
+
+/// A plain GET of a public URL on the served site, as a signed-out visitor: (status, headers, body).
+fn public_get(port: u16, path: &str) -> (u16, String, Vec<u8>) {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    s.write_all(request.as_bytes()).unwrap();
+    let mut raw = Vec::new();
+    s.read_to_end(&mut raw).unwrap();
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let head = String::from_utf8_lossy(&raw[..split]).to_string();
+    let status = head[9..12].parse().unwrap();
+    (status, head, raw[split + 4..].to_vec())
+}
+
+const KNOWLEDGE: &str = r#"import { collection, defineConfig, f, table } from "spacepress";
+
+// One file each: a table, since a root file has no title or slug of its own.
+export const agents = table({ body: f.richText().optional() },
+  { content: "body", sync: "AGENTS.md", access: { read: "anyone" } });
+export const design = table({ body: f.richText().optional() },
+  { content: "body", sync: "DESIGN.md", access: { read: "anyone" } });
+export const skills = collection({
+  title: f.text(),
+  slug: f.slug({ source: "title" }),
+  description: f.text().optional(),
+  body: f.richText().optional(),
+  files: f.json<Record<string, { sha256: string; size: number; text?: string; base64?: string }>>().optional(),
+}, { title: "title", content: "body", sync: "skills/*/SKILL.md", access: { read: "anyone" } });
+export const notes = collection({ title: f.text(), slug: f.slug({ source: "title" }), body: f.richText().optional() },
+  { title: "title", content: "body", access: { read: "anyone" } });
+
+export default defineConfig({ agentSkills: skills });
+"#;
+
+#[test]
+fn root_files_and_skill_folders_sync_both_ways_and_publish_public_skills() {
+    let (project, site) = setup_config(KNOWLEDGE, &[]);
+    // A plain root file with no front matter, and a skill folder with a companion file.
+    std::fs::write(project.join("AGENTS.md"), "# Agents\n\nRun the tests.\n").unwrap();
+    std::fs::create_dir_all(project.join("skills/deploy-app/scripts")).unwrap();
+    std::fs::write(
+        project.join("skills/deploy-app/SKILL.md"),
+        "---\ntitle: Deploy app\ndescription: Ship the app safely.\n---\nRun `deploy.sh`.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("skills/deploy-app/scripts/deploy.sh"),
+        "#!/bin/sh\necho deploy\n",
+    )
+    .unwrap();
+    // Hidden files and key files never leave the machine.
+    std::fs::write(project.join("skills/deploy-app/.env"), "TOKEN=secret\n").unwrap();
+    let out = sync(&project, &site, &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stdout));
+    // Nothing was written into the files: their place names them.
+    assert_eq!(read(&project, "AGENTS.md"), "# Agents\n\nRun the tests.\n");
+    let skill_md = read(&project, "skills/deploy-app/SKILL.md");
+    assert!(
+        skill_md.starts_with("---\ntitle: Deploy app\ndescription: Ship the app safely.\n")
+            && !skill_md.contains("uid:"),
+        "{skill_md}"
+    );
+    let agents = site.rows("agents");
+    assert_eq!(agents.len(), 1);
+    assert!(
+        agents[0]["body"].as_str().unwrap().contains("Run the tests."),
+        "{agents:?}"
+    );
+    let skills = site.rows("skills");
+    assert_eq!(skills.len(), 1);
+    assert_eq!(skills[0]["slug"], "deploy-app");
+    let files = skills[0]["files"].as_object().unwrap();
+    assert_eq!(files.keys().collect::<Vec<_>>(), ["scripts/deploy.sh"]);
+    assert_eq!(files["scripts/deploy.sh"]["text"], "#!/bin/sh\necho deploy\n");
+    assert!(!skills[0]["files"].to_string().contains("secret"));
+    // A second run has nothing to do.
+    assert_eq!(data(&sync(&project, &site, &[]))["applied"], 0);
+
+    // Edits on the site come back into the same files: the body, and a companion file.
+    let id = skills[0]["id"].as_i64().unwrap();
+    let mut files = skills[0]["files"].clone();
+    let readme = "Read me.\n";
+    files["README.md"] =
+        serde_json::json!({"sha256": sha256_hex(readme.as_bytes()), "size": readme.len(), "text": readme});
+    let (s, body) = site.call(
+        "PATCH",
+        &format!("/skills/{id}"),
+        Some(serde_json::json!({"files": files})),
+    );
+    assert_eq!(s, 200, "{body}");
+    let agent_id = agents[0]["id"].as_i64().unwrap();
+    let (s, body) = site.call(
+        "PATCH",
+        &format!("/agents/{agent_id}"),
+        Some(serde_json::json!({"body": "<!-- wp:paragraph --><p>Run every test.</p><!-- /wp:paragraph -->"})),
+    );
+    assert_eq!(s, 200, "{body}");
+    let out = sync(&project, &site, &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stdout));
+    assert_eq!(read(&project, "AGENTS.md"), "Run every test.\n");
+    assert_eq!(read(&project, "skills/deploy-app/README.md"), readme);
+    assert_eq!(
+        read(&project, "skills/deploy-app/.env"),
+        "TOKEN=secret\n",
+        "a hidden file is left alone"
+    );
+
+    // A companion file deleted locally is removed from the record.
+    std::fs::remove_file(project.join("skills/deploy-app/scripts/deploy.sh")).unwrap();
+    let out = sync(&project, &site, &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stdout));
+    let skills = site.rows("skills");
+    let names: Vec<&String> = skills[0]["files"].as_object().unwrap().keys().collect();
+    assert_eq!(names, ["README.md"]);
+
+    // Both sides change the same skill body differently: a conflict, exit 5, nothing overwritten.
+    std::fs::write(
+        project.join("skills/deploy-app/SKILL.md"),
+        "---\ntitle: Deploy app\ndescription: Ship the app safely.\n---\nRun `deploy.sh` twice.\n",
+    )
+    .unwrap();
+    let (s, _) = site.call(
+        "PATCH",
+        &format!("/skills/{id}"),
+        Some(serde_json::json!({"body": "<!-- wp:paragraph --><p>Never deploy on Fridays.</p><!-- /wp:paragraph -->"})),
+    );
+    assert_eq!(s, 200);
+    let out = sync(&project, &site, &[]);
+    assert_eq!(out.status.code(), Some(5), "{}", String::from_utf8_lossy(&out.stdout));
+    assert!(read(&project, "skills/deploy-app/SKILL.md").contains("twice"));
+
+    // The public discovery index lists only the published skill, with digests of the exact bytes served.
+    let (s, body) = site.call(
+        "POST",
+        "/skills",
+        Some(serde_json::json!({"title": "Secret plan", "status": "draft", "body": "<!-- wp:paragraph --><p>Hidden.</p><!-- /wp:paragraph -->"})),
+    );
+    assert_eq!(s, 201, "{body}");
+    let (s, head, index) = public_get(site.port, "/.well-known/agent-skills/index.json");
+    assert_eq!(s, 200, "{head}");
+    assert!(
+        head.to_ascii_lowercase().contains("x-content-type-options: nosniff"),
+        "{head}"
+    );
+    let index: serde_json::Value = serde_json::from_slice(&index).unwrap();
+    assert_eq!(
+        index["$schema"],
+        "https://schemas.agentskills.io/discovery/0.2.0/schema.json"
+    );
+    let entries = index["skills"].as_array().unwrap();
+    assert_eq!(entries.len(), 1, "{index}");
+    assert_eq!(entries[0]["name"], "deploy-app");
+    assert_eq!(entries[0]["type"], "archive");
+    assert_eq!(entries[0]["description"], "Ship the app safely.");
+    let (s, _, zip) = public_get(
+        site.port,
+        &format!("/.well-known/agent-skills/{}", entries[0]["url"].as_str().unwrap()),
+    );
+    assert_eq!(s, 200);
+    assert_eq!(entries[0]["digest"], format!("sha256:{}", sha256_hex(&zip)));
+    assert!(zip.starts_with(b"PK"));
+    let (s, _, md) = public_get(site.port, "/.well-known/agent-skills/deploy-app/SKILL.md");
+    assert_eq!(s, 200);
+    let md = String::from_utf8(md).unwrap();
+    assert!(
+        md.starts_with("---\nname: deploy-app\ndescription: \"Ship the app safely.\"\n---\n"),
+        "{md}"
+    );
+    for hidden in [
+        "/.well-known/agent-skills/secret-plan/SKILL.md",
+        "/.well-known/skills/secret-plan/SKILL.md",
+    ] {
+        assert_eq!(public_get(site.port, hidden).0, 404, "{hidden}");
+    }
+    // Only the named kind is ever listed: AGENTS.md and a public note are not skills.
+    assert!(
+        !String::from_utf8_lossy(&public_get(site.port, "/.well-known/agent-skills/index.json").2).contains("Agents")
+    );
+    let _ = std::fs::remove_dir_all(&project);
+}
+
+#[test]
+fn a_markdown_export_lists_only_public_pages_with_digests() {
+    let (project, site) = setup_config(KNOWLEDGE, &[]);
+    let (s, body) = site.call(
+        "POST",
+        "/notes",
+        Some(serde_json::json!({"title": "Hello", "body": "<!-- wp:paragraph --><p>Hi there.</p><!-- /wp:paragraph -->"})),
+    );
+    assert_eq!(s, 201, "{body}");
+    let (s, body) = site.call(
+        "POST",
+        "/notes",
+        Some(serde_json::json!({"title": "Unfinished", "status": "draft", "body": "<!-- wp:paragraph --><p>Draft.</p><!-- /wp:paragraph -->"})),
+    );
+    assert_eq!(s, 201, "{body}");
+    let (s, head, raw) = public_get(site.port, "/markdown-export.json");
+    assert_eq!(s, 200, "{head}");
+    let export: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+    assert_eq!(export["version"], 1);
+    let text = export.to_string();
+    assert!(!text.contains("Unfinished") && !text.contains("Draft."), "{text}");
+    for page in export["pages"].as_array().unwrap() {
+        let markdown = page["markdown"].as_str().unwrap();
+        assert_eq!(page["sha256"], sha256_hex(markdown.as_bytes()));
+    }
+    let _ = std::fs::remove_dir_all(&project);
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }

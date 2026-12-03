@@ -25,6 +25,40 @@ export const docs = collection({
 
 On a `hierarchical` collection, a `**` pattern maps folders to parents and children; a folder's `index.md` is the folder's own page. Every synced record gets a `uid` in its front matter that never changes, so renames and slug changes stay linked.
 
+### One file, or one folder per record
+
+A pattern without a `*` names exactly one file. `AGENTS.md` and `DESIGN.md` stay plain Markdown: with no front matter, the whole file is the record's body, and sync writes it back the same way.
+
+```ts
+import { defineConfig, f, table } from "spacepress";
+
+export const agents = table({ body: f.richText().optional() }, { content: "body", sync: "AGENTS.md" });
+```
+
+`<dir>/*/<FILE>.md` makes each folder one record, named by its slug. The entry file holds the record, and every other file in the folder travels with it in a `files` field: each file's text (or base64 bytes), size and SHA-256. Hidden files such as `.env`, and key files such as `*.pem` or `id_rsa`, never leave the machine.
+
+```ts
+import { collection, f } from "spacepress";
+
+export const skills = collection({
+  title: f.text(),
+  slug: f.slug({ source: "title" }),
+  description: f.text().optional(),
+  body: f.richText().optional(),
+  files: f.json<Record<string, { sha256: string; size: number; text?: string; base64?: string }>>().optional(),
+}, { title: "title", content: "body", sync: "skills/*/SKILL.md" });
+```
+
+A companion file is at most 1 MiB, and a folder's companion files at most 2 MiB together. Both sides merge the same way as any record: a file changed on one side syncs, and a change on both sides is a conflict.
+
+### Public agent skills
+
+`defineConfig({ agentSkills: skills })` publishes that one kind at `/.well-known/agent-skills/index.json` ([Agent Skills discovery 0.2.0](https://github.com/cloudflare/agent-skills-discovery-rfc)). Each published item is listed with the SHA-256 of the bytes its URL serves: `/<slug>/SKILL.md`, or `/<slug>.zip` when it has companion files. The kind must be readable by anyone. Drafts, private items, password-protected items and every other kind stay out. `/.well-known/skills/` answers the same for older clients.
+
+### Markdown export
+
+`/markdown-export.json?after=<id>` lists every page that has a Markdown twin, 50 at a time and oldest first. Each entry has its URL, twin URL, title, last change, the twin's Markdown and that Markdown's SHA-256. `next` is the cursor for the following page, or `null` at the end. Indexers can build a complete copy before switching to it. The export shows only what a signed-out visitor can read.
+
 A synced kind can carry terms when the taxonomy syncs too. Each term is a file with its own `uid`, and the record lists the terms it has by those uids:
 
 ```ts

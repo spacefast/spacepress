@@ -283,7 +283,11 @@ pub(super) fn status_with(
     // A live session that did not write the state file is a start in progress: Studio may already
     // answer on the port while SpacePress is still being installed and configured.
     // (A watcher from before `session` was recorded names itself as `pid`.)
-    let ready = |pid: u64| state.as_ref().is_some_and(|s| s["session"].as_u64().or(s["pid"].as_u64()) == Some(pid));
+    let ready = |pid: u64| {
+        state
+            .as_ref()
+            .is_some_and(|s| s["session"].as_u64().or(s["pid"].as_u64()) == Some(pid))
+    };
     if let Some(starting) = session.filter(|pid| !ready(*pid)) {
         let url = state.as_ref().and_then(|s| s["url"].as_str());
         return Ok(json!({
@@ -370,9 +374,9 @@ pub(super) fn url(project: &Path) -> Result<String, String> {
     let status = status(&project)?;
     match status["url"].as_str() {
         Some(url) if status["state"] == "running" => Ok(url.to_string()),
-        _ if status["state"] == "starting" => {
-            Err("the dev site is still starting; wait for spacepress dev to print its address, then run this again".into())
-        }
+        _ if status["state"] == "starting" => Err(
+            "the dev site is still starting; wait for spacepress dev to print its address, then run this again".into(),
+        ),
         _ => Err("the dev site is not running; start it with spacepress dev, or pass --site <url>".into()),
     }
 }

@@ -158,6 +158,7 @@ const CONFIG_KEYS: &[&str] = &[
     "meta",
     "style",
     "permalinks",
+    "agentSkills",
 ];
 /// `extend("posts" | "pages", options)`: what may change about WordPress's own posts and pages.
 const POST_OPTIONS: &[&str] = &[
@@ -1124,6 +1125,9 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
     }
     if let Some(v) = cfg_map.get("use").filter(|v| !matches!(v, Value::Undef)) {
         uses(v, span_of(ev, config, "use", config_span), ev, &mut out)?;
+    }
+    if let Some(v) = cfg_map.get("agentSkills").filter(|v| !matches!(v, Value::Undef)) {
+        agent_skills(v, span_of(ev, config, "agentSkills", config_span), &mut out)?;
     }
     validate_phase2(&cfg_map, ev, config_span, &mut out)?;
     Ok(out)
@@ -4464,6 +4468,38 @@ fn phase2_config(cfg: &IndexMap<String, Value>, ev: &Evaluator<'_>, span: Span, 
 }
 
 pub(crate) fn sync_config(pattern: &str, span: Span) -> Result<Json> {
+    let inside = |dir: &str| {
+        !(dir.is_empty()
+            || dir.starts_with('/')
+            || dir.contains(['\\', ':', '*'])
+            || dir.split('/').any(|p| p == ".." || p.is_empty()))
+    };
+    let outside = || {
+        Diag::new(span, "sync directory must stay inside the project")
+            .help("use a project-relative directory without .. or wildcards")
+    };
+    let normalized = |dir: &str| {
+        let d = dir.split('/').filter(|p| *p != ".").collect::<Vec<_>>().join("/");
+        if d.is_empty() { ".".to_string() } else { d }
+    };
+    // `skills/*/SKILL.md`: one record per folder, named by the folder; the other files in the folder
+    // travel with it as its `files` manifest.
+    if let Some((dir, entry)) = pattern.split_once("/*/") {
+        if !inside(dir) || entry.contains(['/', '*', '\\']) || !entry.ends_with(".md") || entry.starts_with('.') {
+            return Err(Diag::new(span, "a bundle sync is <dir>/*/<FILE>.md")
+                .help("use skills/*/SKILL.md: each folder is one record, its other files travel with it"));
+        }
+        return Ok(serde_json::json!({"dir": normalized(dir), "format": "md", "bundle": entry}));
+    }
+    // `AGENTS.md`, `docs/DESIGN.md`: exactly one record, kept in that file.
+    if !pattern.contains('*') && (pattern.ends_with(".md") || pattern.ends_with(".json")) {
+        let (dir, file) = pattern.rsplit_once('/').unwrap_or((".", pattern));
+        if !inside(dir) || file.starts_with('.') || file.contains('\\') {
+            return Err(outside());
+        }
+        let format = if file.ends_with(".md") { "md" } else { "json" };
+        return Ok(serde_json::json!({"dir": normalized(dir), "format": format, "file": file}));
+    }
     // `content/docs/**/*.md`: every file in the folder and the folders below it; a hierarchical kind
     // takes each folder as the parent of the files in it.
     let (pattern, nested) = match pattern.rsplit_once("/**/") {
@@ -4476,19 +4512,13 @@ pub(crate) fn sync_config(pattern: &str, span: Span) -> Result<Json> {
     } else if let Some(d) = pattern.strip_suffix("/*.json") {
         (d, "json")
     } else {
-        return Err(Diag::new(span, "sync must end in /*.md or /*.json")
-            .help("use content/posts/*.md, or content/docs/**/*.md for a folder tree"));
+        return Err(Diag::new(span, "sync must end in /*.md or /*.json, name one file, or be <dir>/*/<FILE>.md")
+            .help("use content/posts/*.md, content/docs/**/*.md for a folder tree, AGENTS.md for one file, or skills/*/SKILL.md for folders"));
     };
-    if dir.is_empty()
-        || dir.starts_with('/')
-        || dir.contains(['\\', ':', '*'])
-        || dir.split('/').any(|p| p == ".." || p.is_empty())
-    {
-        return Err(Diag::new(span, "sync directory must stay inside the project")
-            .help("use a project-relative directory without .. or wildcards"));
+    if !inside(dir) {
+        return Err(outside());
     }
-    let normalized = dir.split('/').filter(|p| *p != ".").collect::<Vec<_>>().join("/");
-    let mut out = serde_json::json!({"dir": if normalized.is_empty() { "." } else { &normalized }, "format": format});
+    let mut out = serde_json::json!({"dir": normalized(dir), "format": format});
     if nested {
         out["nested"] = Json::Bool(true);
     }
@@ -4611,7 +4641,7 @@ fn system_column(name: &str, ty: ColType) -> Column {
 
 fn phase2_collections(ev: &Evaluator<'_>, out: &mut Extracted) -> Result<()> {
     let mut auth_owner = None;
-    let mut dirs = std::collections::HashSet::new();
+    let mut dirs: Vec<(std::path::PathBuf, Option<String>)> = Vec::new();
     for b in &out.collections {
         let c = out.schema.collections.get_mut(b.table()).unwrap();
         for name in ["locale", "translations", "translationOf", "translationGroup"] {
@@ -4658,9 +4688,25 @@ fn phase2_collections(ev: &Evaluator<'_>, out: &mut Extracted) -> Result<()> {
                     }
                 }
             }
-            if !dirs.insert(resolved) {
+            // Root files (`AGENTS.md`, `DESIGN.md`) may share a folder with each other, never with a
+            // kind that reads every file of that format there.
+            let file = sync["file"].as_str().map(String::from);
+            if dirs.iter().any(|(d, f): &(std::path::PathBuf, Option<String>)| {
+                *d == resolved && (f.is_none() || file.is_none() || *f == file)
+            }) {
                 return Err(Diag::new(b.span, "two collections sync into the same directory")
                     .help("use one directory per collection"));
+            }
+            dirs.push((resolved, file));
+            if sync.get("bundle").is_some() {
+                if c.slug.is_none() {
+                    return Err(Diag::new(b.span, "a folder-per-record sync needs a slug field")
+                        .help("add `slug: f.slug({ source: \"title\" })`: each folder's name is its record's slug"));
+                }
+                if !c.columns.get("files").is_some_and(|col| col.ty == ColType::Json) {
+                    return Err(Diag::new(b.span, "a folder-per-record sync keeps the folder's other files in a `files` field")
+                        .help("add `files: f.json<Record<string, { sha256: string; size: number; text?: string; base64?: string }>>().optional()`"));
+                }
             }
         }
         if c.auth {
@@ -5043,6 +5089,34 @@ fn typed_job(
 }
 
 use crate::wordpress::abilities::kebab;
+
+/// `agentSkills: skills`: the published items of one collection() kind with a slug, a title and
+/// Markdown content become the site's public agent skills. Nothing else is ever listed: a kind is
+/// named explicitly, and only items anyone may read and that are published appear.
+fn agent_skills(v: &Value, span: Span, out: &mut Extracted) -> Result<()> {
+    let help = "name one exported collection() kind: `agentSkills: skills`";
+    let Value::Collection(kind) = v else {
+        return Err(Diag::new(span, format!("agentSkills must be a collection, not {}", v.describe())).help(help));
+    };
+    if !out.collections.iter().any(|c| Rc::ptr_eq(c, kind)) || kind.kind != StorageKind::Collection {
+        return Err(Diag::new(span, "agentSkills names a kind that isn't an exported collection()").help(help));
+    }
+    let c = &out.schema.collections[kind.table()];
+    if c.slug.is_none() || c.title.is_none() || c.content.is_none() || !c.editor {
+        return Err(
+            Diag::new(span, "agent skills need a slug, a title and rich-text content")
+                .help("give the kind `slug: f.slug({ source: \"title\" })` and a `content: f.richText()` designation"),
+        );
+    }
+    if !matches!(c.access.get("read"), Some(Access::Role(r)) if r == "anyone") {
+        return Err(
+            Diag::new(span, "agent skills are public: the kind's read rule must be \"anyone\"")
+                .help("set `access: { read: \"anyone\" }`, or keep private skills out of agentSkills"),
+        );
+    }
+    out.schema.agent_skills = Some(kind.table().to_string());
+    Ok(())
+}
 
 fn validate_phase2(cfg: &IndexMap<String, Value>, ev: &Evaluator<'_>, span: Span, out: &mut Extracted) -> Result<()> {
     if let Some(v) = cfg.get("globals") {

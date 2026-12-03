@@ -466,6 +466,9 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
     if schema.public_authors {
         out.push_str("    'publicAuthors' => true,\n");
     }
+    if let Some(kind) = &schema.agent_skills {
+        let _ = writeln!(out, "    'agentSkills' => {},", php_str(kind));
+    }
     // `defineConfig({ meta })`: the site's public title, description and images (SpacePress\Wp\SiteMeta).
     if let Some(meta) = &schema.meta {
         let _ = writeln!(out, "    'meta' => {},", crate::compile::php_json(&meta.json()));

@@ -507,8 +507,8 @@ export interface CollectionOptions<T extends AnyCollection = AnyCollection> {
   /** Bind table() to an already existing SQL table, without adding any prefix.
    * The first migration checks its columns; it never creates or copies this table. */
   existingTable?: string;
-  /** Project-relative Markdown/JSON files; implies uid: true. A `**` folder before the file pattern (`content/docs/` then `**` then `/*.md`) reads a folder tree into a hierarchical collection. */
-  sync?: `${string}/*.md` | `${string}/*.json`;
+  /** Project-relative Markdown/JSON files; implies uid: true. A `**` folder before the file pattern (`content/docs/` then `**` then `/*.md`) reads a folder tree into a hierarchical collection. One named file (`AGENTS.md`) holds exactly one record. A folder pattern (`skills/` then `*` then `/SKILL.md`) makes each folder one record named by its slug, with the folder's other files in a `files` json field. */
+  sync?: `${string}/*.md` | `${string}/*.json` | `${string}.md` | `${string}.json` | `${string}/*/${string}.md`;
   /** Items nest like WordPress Pages: adds `parent` and `order`, and `:path` in `url` is the parent chain. collection() only. */
   hierarchical?: boolean;
   uid?: boolean;
@@ -1557,6 +1557,14 @@ export interface ConfigInput<TLocales extends LocalesConfig = LocalesConfig> {
    * the users kind's read rule lets anyone read users.
    */
   publicAuthors?: boolean;
+  /**
+   * List the published items of one collection at `/.well-known/agent-skills/index.json`
+   * (agentskills.io discovery 0.2.0), each item's Markdown at `/.well-known/agent-skills/<slug>/SKILL.md`
+   * and, with companion files, a zip of the folder. The kind needs a slug, a title, rich-text content
+   * and `access: { read: "anyone" }`. Nothing else is ever listed: drafts, private items and other
+   * kinds stay out.
+   */
+  agentSkills?: AnyCollection;
   /**
    * XML-RPC (`xmlrpc.php`, its RSD link and the pingback endpoint) as WordPress ships it. Default `true`.
    * `false` turns it off: every call answers 403 and nothing advertises it, except Jetpack's own

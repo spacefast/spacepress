@@ -211,6 +211,13 @@
                 "metaPrefix": "sp_",
                 "fieldKeyPrefix": "field_sp_authors_"
             },
+            "metaTable": "sp__meta_authors",
+            "metaColumns": [
+                "email",
+                "bio",
+                "avatar",
+                "userId"
+            ],
             "table": null
         },
         "posts": {
@@ -466,6 +473,18 @@
                 "metaPrefix": "sp_",
                 "fieldKeyPrefix": "field_sp_posts_"
             },
+            "metaTable": "sp__meta_posts",
+            "metaColumns": [
+                "excerpt",
+                "cover",
+                "tags",
+                "authorId",
+                "seo",
+                "gallery",
+                "sections",
+                "createdAt",
+                "updatedAt"
+            ],
             "table": null
         },
         "comments": {

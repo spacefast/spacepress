@@ -156,6 +156,8 @@ return [
             ],
             'api' => ['list' => true, 'get' => true, 'create' => true, 'update' => true, 'delete' => true],
             'wp' => ['postType' => 'sp_pages', 'groupKey' => 'group_sp_pages', 'metaPrefix' => 'sp_', 'fieldKeyPrefix' => 'field_sp_pages_'],
+            'metaTable' => 'sp__meta_pages',
+            'metaColumns' => ['secret'],
             'table' => null,
         ],
     ],

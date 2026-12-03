@@ -259,8 +259,14 @@ final class Sql {
 		if ( ! str_contains( $expr, '{j}' ) ) {
 			return str_replace( '{a}', $alias, $expr );
 		}
+		$prefix = $this->joinPrefixes[ $alias ] ?? ( $alias . '_m' ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		if ( '' !== $r->join_key ) {
+			$slot = 'k:' . $r->join_key;
+			$join = $this->used[ $alias ][ $slot ] ??= $prefix . '_' . $r->join_key;
+
+			return $this->sub( $expr, $alias, $join );
+		}
 		$this->positions[ $collection ] ??= array_flip( array_keys( $this->source( $collection )->columns ) );
-		$prefix                           = $this->joinPrefixes[ $alias ] ?? ( $alias . '_m' ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		$join                             = $this->used[ $alias ][ $col ] ??= $prefix . $this->positions[ $collection ][ $col ];
 		return $this->sub( $expr, $alias, $join );
 	}
@@ -273,9 +279,21 @@ final class Sql {
 		if ( array() === $this->used[ $alias ] ) {
 			return '';
 		}
-		$out = '';
+		$out     = '';
+		$emitted = array();
 		foreach ( $this->source( $collection )->columns as $name => $r ) {
-			if ( '' !== $r->join && isset( $this->used[ $alias ][ $name ] ) ) {
+			if ( '' === $r->join ) {
+				continue;
+			}
+			if ( '' !== $r->join_key ) {
+				$slot = 'k:' . $r->join_key;
+				if ( isset( $this->used[ $alias ][ $slot ] ) && ! isset( $emitted[ $slot ] ) ) {
+					$emitted[ $slot ] = true;
+					$out             .= ' ' . $this->sub( $r->join, $alias, $this->used[ $alias ][ $slot ] );
+				}
+				continue;
+			}
+			if ( isset( $this->used[ $alias ][ $name ] ) ) {
 				$out .= ' ' . $this->sub( $r->join, $alias, $this->used[ $alias ][ $name ] );
 			}
 		}

@@ -59,6 +59,8 @@ final class WpPostStore implements Store {
 	/** What follows the item's id in the name of its staged revision ({@see stagedName()}). */
 	public const STAGED_SUFFIX = '-autosave-staged-v1';
 
+	private readonly PostMetaShadow $shadow;
+
 	public function __construct(
 		private readonly Connection $db,
 		private readonly Schema $schema,
@@ -67,6 +69,11 @@ final class WpPostStore implements Store {
 		// Core moves the posts stamp before a transaction commits. Move it again on commit
 		// so a reader still seeing the old data cannot leave its hint under the current stamp.
 		$this->db->watchPostWrites();
+		$this->shadow = new PostMetaShadow( $this->db, $this->schema );
+	}
+
+	public function shadow(): PostMetaShadow {
+		return $this->shadow;
 	}
 
 	public function afterCommit( callable $fn ): void { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP parameter name.
@@ -88,8 +95,9 @@ final class WpPostStore implements Store {
 	// ================================================================ reads
 
 	public function source( string $collection ): Source {
-		$key    = $this->db->prefix() . ':' . $collection . ( $this->trashVisible ? ':trash' : '' ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-		$source = $this->sources[ $key ] ??= $this->build_source( $collection, $this->trashVisible ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		$use_shadow = $this->shadow->is_ready( $collection );
+		$key        = $this->db->prefix() . ':' . $collection . ( $this->trashVisible ? ':trash' : '' ) . ( $use_shadow ? ':shadow' : ':meta' ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		$source     = $this->sources[ $key ] ??= $this->build_source( $collection, $this->trashVisible, $use_shadow ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		if ( ! $this->trashVisible ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			return $source;
 		}
@@ -378,17 +386,33 @@ final class WpPostStore implements Store {
 		return $this->check_cookie_hex( strtoupper( bin2hex( $password ) ), $hash );
 	}
 
-	private function build_source( string $collection, bool $includeDeleted = false ): Source { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		$spec     = $this->schema->collection( $collection );
-		$postmeta = $this->db->wpdb()->postmeta;
-		$prefix   = $spec['wp']['metaPrefix'];
-		$m        = static fn ( string $col ) => "LEFT JOIN `$postmeta` {j} ON {j}.post_id = {a}.ID AND {j}.meta_key = '" . addslashes( $prefix . $col ) . "'";
-		$v        = "NULLIF({j}.meta_value, '')";
-		$refs     = array();
+	private function build_source( string $collection, bool $includeDeleted = false, bool $use_shadow = false ): Source { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		$spec         = $this->schema->collection( $collection );
+		$postmeta     = $this->db->wpdb()->postmeta;
+		$prefix       = $spec['wp']['metaPrefix'];
+		$m            = static fn ( string $col ) => "LEFT JOIN `$postmeta` {j} ON {j}.post_id = {a}.ID AND {j}.meta_key = '" . addslashes( $prefix . $col ) . "'";
+		$v            = "NULLIF({j}.meta_value, '')";
+		$shadow_table = $use_shadow ? $this->shadow->table( $collection ) : null;
+		$shadow_cols  = null !== $shadow_table ? Schema::shadow_columns( $spec ) : array();
+		$shadow_join  = null !== $shadow_table
+			? 'LEFT JOIN ' . $this->dialect->quote( $shadow_table ) . ' {j} ON {j}.post_id = {a}.ID'
+			: '';
+		$refs         = array();
 		foreach ( $spec['columns'] as $col => $def ) {
-			$col          = (string) $col;
-			$type         = $def['type'];
-			$system       = $def['system'] ?? false;
+			$col    = (string) $col;
+			$type   = $def['type'];
+			$system = $def['system'] ?? false;
+			if ( isset( $shadow_cols[ $col ] ) ) {
+				$physical     = PostMetaShadow::physical_column( $spec, $col );
+				$refs[ $col ] = new ColumnRef(
+					'{j}.' . $this->dialect->quote( $physical ),
+					$shadow_join,
+					'',
+					ColumnRef::kindFor( $type ),
+					'meta',
+				);
+				continue;
+			}
 			$refs[ $col ] = match ( true ) {
 				$system && in_array( $col, array( 'locale', 'translations' ), true ) => Polylang::ref( $col, $this->db->prefix(), $this->schema->locales()['all'] ?? array() ),
 				$col === $spec['primaryKey'] => new ColumnRef( '{a}.ID', '', '', 'scalar' ),
@@ -480,15 +504,20 @@ final class WpPostStore implements Store {
 	 * @param list<array<string, mixed>> $rows
 	 * @return list<array<string, mixed>>
 	 */
-	private function finish( string $collection, array $rows ): array {
+	private function finish( string $collection, array $rows, bool $from_shadow = true ): array {
 		if ( array() === $rows ) {
 			return array();
 		}
-		$spec  = $this->schema->collection( $collection );
-		$pk    = $spec['primaryKey'];
-		$lists = $nested = array(); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
+		$spec        = $this->schema->collection( $collection );
+		$pk          = $spec['primaryKey'];
+		$shadow_cols = $from_shadow && $this->shadow->is_ready( $collection ) ? Schema::shadow_columns( $spec ) : array();
+		$lists       = array();
+		$nested      = array();
 		foreach ( $spec['columns'] as $col => $def ) {
 			// A read that selected some columns (`columns`) finishes only those.
+			if ( isset( $shadow_cols[ (string) $col ] ) ) {
+				continue;
+			}
 			if ( $this->isMeta( $spec, (string) $col ) && array_key_exists( $col, $rows[0] ) ) {
 				if ( 'select' === $def['type'] || 'mediaList' === $def['type'] ) {
 					$lists[] = (string) $col;
@@ -597,22 +626,61 @@ final class WpPostStore implements Store {
 	 * @return list<array<string, mixed>>
 	 */
 	private function rows_where( string $collection, string $where, array $params ): array {
-		$src    = $this->source( $collection );
-		$select = $joins = array(); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
-		$i      = 0;
+		$is_revision = str_contains( $where, "'revision'" );
+		$src         = $is_revision ? $this->build_source( $collection, false, false ) : $this->source( $collection );
+		$spec        = $this->schema->collection( $collection );
+		$hydrate_all = $is_revision && count( Schema::shadow_columns( $spec ) ) > 40;
+		$select      = array();
+		$joins       = array();
+		$shared      = array();
+		$i           = 0;
 		foreach ( $src->columns as $name => $ref ) {
+			$name = (string) $name;
+			if ( $hydrate_all && $this->isMeta( $spec, $name ) ) {
+				$select[] = 'NULL AS ' . $this->dialect->quote( $name );
+				continue;
+			}
+			if ( '' !== $ref->join_key && str_contains( $ref->expr, '{j}' ) ) {
+				$alias    = $shared[ $ref->join_key ] ??= 'r_m_' . $ref->join_key;
+				$sub      = array(
+					'{a}' => 'r',
+					'{j}' => $alias,
+				);
+				$select[] = strtr( $ref->expr, $sub ) . ' AS ' . $this->dialect->quote( $name );
+				if ( '' !== $ref->join && ! isset( $joins[ 'k:' . $ref->join_key ] ) ) {
+					$joins[ 'k:' . $ref->join_key ] = strtr( $ref->join, $sub );
+				}
+				continue;
+			}
 			$sub      = array(
 				'{a}' => 'r',
 				'{j}' => 'r_m' . $i++,
 			);
-			$select[] = strtr( $ref->expr, $sub ) . ' AS ' . $this->dialect->quote( (string) $name );
+			$select[] = strtr( $ref->expr, $sub ) . ' AS ' . $this->dialect->quote( $name );
 			if ( str_contains( $ref->expr, '{j}' ) ) {
 				$joins[] = strtr( $ref->join, $sub );
 			}
 		}
-		$sql = 'SELECT ' . implode( ', ', $select ) . ' FROM ' . $src->table . ' r ' . implode( ' ', $joins ) . " WHERE $where ORDER BY r.ID DESC";
+		$sql  = 'SELECT ' . implode( ', ', $select ) . ' FROM ' . $src->table . ' r ' . implode( ' ', $joins ) . " WHERE $where ORDER BY r.ID DESC";
+		$rows = $this->db->run( $sql, $params );
+		if ( $hydrate_all && array() !== $rows ) {
+			$pk = $spec['primaryKey'];
+			update_meta_cache( 'post', array_column( $rows, $pk ) );
+			foreach ( $rows as &$row ) {
+				$rid = (int) $row[ $pk ];
+				foreach ( $spec['columns'] as $col => $def ) {
+					$col = (string) $col;
+					if ( $this->isMeta( $spec, $col ) ) {
+						$row[ $col ] = $this->shadow->read_column_from_meta( $spec, $rid, $col, $def );
+					}
+				}
+			}
+			unset( $row );
 
-		return $this->finish( $collection, $this->db->run( $sql, $params ) );
+			return $this->finish( $collection, $rows, true );
+		}
+
+		return $this->finish( $collection, $rows, ! $is_revision );
 	}
 
 	// ================================================================ writes
@@ -632,6 +700,7 @@ final class WpPostStore implements Store {
 		$id = (int) $id;
 		$this->db->touchPost( $id );
 		$this->write_meta( $spec, $id, $values );
+		$this->shadow->insert_row( $collection, $id, $values, (string) $post['post_status'] );
 		if ( isset( $values['locale'] ) && ( $spec['localized'] ?? false ) ) {
 			$group = json_decode( (string) ( $values['translations'] ?? '{}' ), true ) ?: array(); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
 			$this->db->core( fn () => Polylang::assign( $this->db, $id, (string) $values['locale'], $group ) );
@@ -665,11 +734,13 @@ final class WpPostStore implements Store {
 			}
 		}
 		$this->write_meta( $spec, $id, $values );
+		$this->shadow->upsert_columns( $collection, $id, $values, isset( $post['post_status'] ) ? (string) $post['post_status'] : null );
 		clean_post_cache( $id );
 	}
 
 	public function delete( string $collection, int|string $pk ): void {
 		$this->db->touchPost( (int) $pk );
+		$this->shadow->delete_row( $collection, (int) $pk );
 		$this->db->core( static fn () => wp_delete_post( (int) $pk, true ) );
 	}
 
@@ -718,6 +789,7 @@ final class WpPostStore implements Store {
 				}
 			}
 		);
+		$this->shadow->set_live( $collection, $id, false );
 		clean_post_cache( $id );
 	}
 
@@ -776,6 +848,7 @@ final class WpPostStore implements Store {
 				delete_post_meta( $id, self::DELETED_GROUP_META );
 			}
 		);
+		$this->shadow->set_live( $collection, $id, true );
 		clean_post_cache( $id );
 	}
 
@@ -931,17 +1004,24 @@ final class WpPostStore implements Store {
 	}
 
 	/**
-	 * unique() on a post-backed column (§3.5.1): no SQL UNIQUE exists on meta, so check inside the
-	 * request transaction, locking what matched, and raise the same unique_violation.
+	 * unique() on a post-backed column (§3.5.1): core wp_posts columns (slug, title), system `_sp_uid`,
+	 * and un-backfilled legacy meta columns check inside the request transaction. Declared custom meta
+	 * columns backed by an active `{prefix}sp__meta_<kind>` shadow table are enforced natively by the
+	 * SQL `UNIQUE` index on `{prefix}sp__meta_<kind>`, avoiding unindexed `wp_postmeta` `FOR UPDATE` scans.
 	 */
 	private function check_unique( string $collection, array $values, int $self ): void { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.selfFound -- Preserve the existing PHP parameter name.
-		$spec = $this->schema->collection( $collection );
-		$wpdb = $this->db->wpdb();
-		$live = "p.post_type = ? AND p.post_status NOT IN ('trash', 'auto-draft', 'inherit') AND p.ID <> ?";
+		$spec        = $this->schema->collection( $collection );
+		$wpdb        = $this->db->wpdb();
+		$live        = "p.post_type = ? AND p.post_status NOT IN ('trash', 'auto-draft', 'inherit') AND p.ID <> ?";
+		$shadow_cols = $this->shadow->is_ready( $collection ) ? Schema::shadow_columns( $spec ) : array();
 		foreach ( $values as $col => $v ) {
 			$col = (string) $col;
 			$def = $spec['columns'][ $col ] ?? array();
 			if ( null === $v || ! ( $def['unique'] ?? false ) || $col === $spec['primaryKey'] ) {
+				continue;
+			}
+			if ( isset( $shadow_cols[ $col ] ) ) {
+				// Enforced atomically by the real SQL UNIQUE index on `{prefix}sp__meta_<kind>`.
 				continue;
 			}
 			$hit = match ( true ) {
@@ -1324,6 +1404,22 @@ final class WpPostStore implements Store {
 	}
 
 	public function mapError( \Throwable $e ): \Throwable {
+		if ( $e instanceof DbError && 1062 === $e->getCode() ) {
+			$key = preg_match( "/for key '(?:[^'.]*\\.)?([^']+)'/", $e->getMessage(), $m ) === 1 ? $m[1] : null;
+			if ( null !== $key ) {
+				if ( str_ends_with( $key, '__live' ) ) {
+					$key = substr( $key, 0, -strlen( '__live' ) );
+				}
+				if ( preg_match( '/^(?:.*__)?([A-Za-z0-9_]+)_unique$/', $key, $km ) === 1 ) {
+					$key = $km[1];
+				} elseif ( 'PRIMARY' === $key || 'post_id' === $key ) {
+					$key = null;
+				}
+			}
+
+			return new HttpError( 409, 'unique_violation', 'A row with this ' . ( $key ?? 'value' ) . ' already exists', null === $key ? null : HttpError::seg( $key ) );
+		}
+
 		return $e;
 	}
 }

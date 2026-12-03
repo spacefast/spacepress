@@ -139,6 +139,9 @@ final class DestructiveMigrations implements MigrationProvider {
 								$physical_names[ $t ] = $op['physicalTable'];
 							} elseif ( is_string( $def['existingTable'] ?? null ) && '' !== $def['existingTable'] ) {
 								$physical_names[ $t ] = $def['existingTable'];
+							} elseif ( is_array( $def['shadow'] ?? null ) ) {
+								$kind                 = is_string( $def['shadow']['collection'] ?? null ) ? $def['shadow']['collection'] : $t;
+								$physical_names[ $t ] = '{prefix}sp__meta_' . $kind;
 							} elseif ( is_array( $def['join'] ?? null ) ) {
 								$physical_names[ $t ] = '{prefix}sp__join_' . $t;
 							} else {

@@ -59,7 +59,7 @@ CREATE TABLE `{prefix}sp_shopping_list` (
 	CONSTRAINT `sp_shopping_list_itemId_fk` FOREIGN KEY (`itemId`) REFERENCES `{prefix}sp_items` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 --> statement-breakpoint
-CREATE TABLE `{prefix}sp__revisions` (
+CREATE TABLE IF NOT EXISTS `{prefix}sp__revisions` (
 	`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
 	`collection` VARCHAR(64) NOT NULL,
 	`pk` VARCHAR(191) NOT NULL,

@@ -346,6 +346,9 @@ final class Migrator {
 		}
 
 		$this->require_compatible_tables();
+		if ( function_exists( 'get_option' ) ) {
+			( new PostMetaShadow( $this->db, $this->schema ) )->after_migrate();
+		}
 		return $applied;
 	}
 
@@ -358,8 +361,21 @@ final class Migrator {
 	private function execute( string $statement ): void {
 		$sql   = self::scope_foreign_keys( SchemaCheck::sql( $statement ), $this->db->prefix() );
 		$check = SchemaCheck::parse( $statement );
+		if ( $this->db->sqlite() ) {
+			$sql = self::strip_online_ddl_clause( $sql );
+		}
 		if ( ! $this->db->sqlite() || ( $check['check'] ?? null ) !== 'rename' ) {
-			$this->db->run( $sql );
+			try {
+				$this->db->run( $sql );
+			} catch ( DbError $e ) {
+				$stripped = self::strip_online_ddl_clause( $sql );
+				if ( $stripped !== $sql && in_array( $e->getCode(), array( 1845, 1846 ), true ) ) {
+					$this->db->run( $stripped );
+
+					return;
+				}
+				throw $e;
+			}
 
 			return;
 		}
@@ -385,6 +401,15 @@ final class Migrator {
 			$dbh->query( 'ROLLBACK' );
 			throw new DbError( $e->getMessage() . " [$sql]", 0 );
 		}
+	}
+
+	/** Strip MySQL 8 online DDL clauses (`ALGORITHM=..., LOCK=...`) when running on SQLite or unsupported ALTERs. */
+	private static function strip_online_ddl_clause( string $sql ): string {
+		return (string) preg_replace(
+			'/,\s*ALGORITHM\s*=\s*(?:INPLACE|INSTANT|COPY|DEFAULT)(?:\s*,\s*LOCK\s*=\s*(?:NONE|SHARED|EXCLUSIVE|DEFAULT))?(\s*;?\s*)$/i',
+			'$1',
+			$sql
+		);
 	}
 
 	/**

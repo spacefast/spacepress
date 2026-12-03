@@ -1,0 +1,889 @@
+<?php
+
+declare(strict_types=1);
+
+/*
+ * Phase 3B 1:1 postmeta shadow index tables (`{prefix}sp__meta_<kind>`):
+ * 1. Wide post-backed collection (66 typed custom fields) queries cleanly via a single
+ *    `LEFT JOIN {prefix}sp__meta_wide_items` (never hitting MySQL's 61-join ceiling),
+ *    eliminating `CAST(meta_value AS ...)` and leading-wildcard `LIKE '%s:...'` scans.
+ * 2. Duplicate `wp_postmeta` rows never multiply `findMany()` or `count()` results,
+ *    while `wp_postmeta` writes stay intact for WordPress/SCF/Gutenberg compatibility.
+ * 3. `.unique()` meta fields enforce uniqueness via the real SQL `UNIQUE` index on
+ *    `{prefix}sp__meta_<kind>` (zero `SELECT ... FROM wp_postmeta ... FOR UPDATE`),
+ *    with `_live` scoping across soft-delete/trash and restore.
+ * 4. Direct `wp_insert_post()`, `update_post_meta()`, `delete_post_meta()`, `wp_trash_post()`,
+ *    `wp_untrash_post()`, `wp_delete_post()`, and core REST `/wp/v2/` keep `{prefix}sp__meta_<kind>`
+ *    in sync.
+ * 5. Batched backfill + safe fallback when un-backfilled, WP-CLI `backfill-meta`, and
+ *    MySQL 8 `ALGORITHM=INPLACE, LOCK=NONE` DDL execution via `Migrator`.
+ */
+
+use SpacePress\Sql;
+use SpacePress\Viewer;
+use SpacePress\Wp\CompositeStore;
+use SpacePress\Wp\DbError;
+use SpacePress\Wp\Migrator;
+use SpacePress\Wp\Plugin;
+use SpacePress\Wp\PostMetaShadow;
+
+require __DIR__ . '/wp.php';
+require __DIR__ . '/harness.php';
+
+// Build a wide post-backed collection with 66 typed custom meta fields.
+$wide_columns = array(
+	'id'           => array(
+		'type'          => 'integer',
+		'primaryKey'    => true,
+		'autoIncrement' => true,
+		'notNull'       => true,
+	),
+	'title'        => array(
+		'type'    => 'text',
+		'notNull' => true,
+	),
+	'sku'          => array(
+		'type'   => 'text',
+		'unique' => true,
+		'rules'  => array( 'max' => 64 ),
+	),
+	'code'         => array(
+		'type'   => 'text',
+		'unique' => true,
+		'rules'  => array( 'max' => 64 ),
+	),
+	'tags'         => array(
+		'type'     => 'select',
+		'multiple' => true,
+		'enum'     => array( 'news', 'guide', 'featured' ),
+	),
+	'photos'       => array(
+		'type' => 'mediaList',
+	),
+	'extra'        => array(
+		'type' => 'json',
+	),
+	'seo'          => array(
+		'type'   => 'group',
+		'fields' => array(
+			'metaTitle' => array( 'type' => 'text' ),
+		),
+	),
+	'steps'        => array(
+		'type'   => 'repeater',
+		'fields' => array(
+			'label' => array( 'type' => 'text' ),
+		),
+	),
+	'status'       => array(
+		'type'    => 'text',
+		'notNull' => true,
+		'enum'    => array( 'draft', 'published', 'scheduled' ),
+		'default' => array( 'value' => 'published' ),
+		'system'  => true,
+	),
+	'publishedAt'  => array(
+		'type'   => 'timestamp',
+		'system' => true,
+	),
+	'author'       => array(
+		'type'     => 'integer',
+		'readOnly' => true,
+		'system'   => true,
+	),
+	'createdAt'    => array(
+		'type'     => 'timestamp',
+		'notNull'  => true,
+		'default'  => array( 'now' => true ),
+		'readOnly' => true,
+		'system'   => true,
+	),
+	'updatedAt'    => array(
+		'type'     => 'timestamp',
+		'notNull'  => true,
+		'default'  => array( 'now' => true ),
+		'onUpdate' => array( 'now' => true ),
+		'readOnly' => true,
+		'system'   => true,
+	),
+	'deletedAt'    => array(
+		'type'     => 'timestamp',
+		'readOnly' => true,
+		'system'   => true,
+	),
+	'deletedBy'    => array(
+		'type'     => 'integer',
+		'readOnly' => true,
+		'system'   => true,
+	),
+	'deletedGroup' => array(
+		'type'     => 'text',
+		'rules'    => array( 'max' => 36 ),
+		'hidden'   => true,
+		'readOnly' => true,
+		'system'   => true,
+	),
+);
+
+$wide_meta_cols = array( 'sku', 'code', 'tags', 'photos', 'extra', 'seo', 'steps' );
+$wide_ddl_cols  = array(
+	'`post_id` BIGINT UNSIGNED NOT NULL',
+	'`_live` TINYINT(1) DEFAULT 1',
+	'`sku` VARCHAR(64)',
+	'`code` VARCHAR(64)',
+	'`tags` LONGTEXT',
+	'`photos` LONGTEXT',
+	'`extra` LONGTEXT',
+	'`seo` LONGTEXT',
+	'`steps` LONGTEXT',
+);
+
+for ( $i = 1; $i <= 60; $i++ ) {
+	$name = sprintf( 'f%02d', $i );
+	$type = match ( $i % 6 ) {
+		0 => 'integer',
+		1 => 'real',
+		2 => 'boolean',
+		3 => 'date',
+		4 => 'timestamp',
+		default => 'text',
+	};
+	$col  = array( 'type' => $type );
+	if ( 'text' === $type ) {
+		$col['rules'] = array( 'max' => 64 );
+	}
+	$wide_columns[ $name ] = $col;
+	$wide_meta_cols[]      = $name;
+	$sql_type              = match ( $type ) {
+		'integer' => 'BIGINT',
+		'real' => 'DOUBLE',
+		'boolean' => 'TINYINT(1)',
+		'date' => 'CHAR(10)',
+		'timestamp' => 'CHAR(24)',
+		default => 'VARCHAR(64)',
+	};
+	$wide_ddl_cols[] = "`$name` $sql_type";
+}
+$wide_ddl_cols[] = 'PRIMARY KEY (`post_id`)';
+$wide_ddl_cols[] = 'UNIQUE KEY `sku_unique` (`sku`, `_live`)';
+$wide_ddl_cols[] = 'UNIQUE KEY `code_unique` (`code`, `_live`)';
+$wide_ddl_cols[] = 'KEY `idx_f06` (`f06`)';
+
+$legacy_columns = array(
+	'id'        => array(
+		'type'          => 'integer',
+		'primaryKey'    => true,
+		'autoIncrement' => true,
+		'notNull'       => true,
+	),
+	'title'     => array(
+		'type'    => 'text',
+		'notNull' => true,
+	),
+	'rank'      => array( 'type' => 'integer' ),
+	'badge'     => array(
+		'type'   => 'text',
+		'unique' => true,
+		'rules'  => array( 'max' => 64 ),
+	),
+	'status'    => array(
+		'type'    => 'text',
+		'notNull' => true,
+		'enum'    => array( 'draft', 'published', 'scheduled' ),
+		'default' => array( 'value' => 'published' ),
+		'system'  => true,
+	),
+	'createdAt' => array(
+		'type'     => 'timestamp',
+		'notNull'  => true,
+		'default'  => array( 'now' => true ),
+		'readOnly' => true,
+		'system'   => true,
+	),
+	'updatedAt' => array(
+		'type'     => 'timestamp',
+		'notNull'  => true,
+		'default'  => array( 'now' => true ),
+		'onUpdate' => array( 'now' => true ),
+		'readOnly' => true,
+		'system'   => true,
+	),
+);
+
+$schema = array(
+	'version'     => 5,
+	'runtime'     => '0.3',
+	'name'        => 'shadowapp',
+	'admin'       => true,
+	'reserved'    => array( 'wp-admin', 'wp-json', '__sp' ),
+	'site'        => array( 'uidPrefix' => 'zr_' ),
+	'locales'     => null,
+	'media'       => array( 'sizes' => array() ),
+	'auth'        => array(
+		'collection' => null,
+		'guests'     => true,
+		'accessTtl'  => 300,
+		'refreshTtl' => 2592000,
+	),
+	'files'       => array(),
+	'jobs'        => array(),
+	'webhooks'    => array(),
+	'globals'     => array(),
+	'actions'     => array(),
+	'collections' => array(
+		'wide_items'      => array(
+			'key'        => 'wide_items',
+			'label'      => 'Wide Items',
+			'editor'     => true,
+			'drafts'     => true,
+			'revisions'  => true,
+			'softDelete' => true,
+			'comments'   => false,
+			'uid'        => false,
+			'sync'       => null,
+			'auth'       => false,
+			'agents'     => true,
+			'localized'  => false,
+			'title'      => 'title',
+			'content'    => null,
+			'slug'       => null,
+			'primaryKey' => 'id',
+			'columns'    => $wide_columns,
+			'relations'  => array(),
+			'hooks'      => array(),
+			'beforeCreateFills' => array(),
+			'access'     => array(
+				'read'   => array( 'role' => 'anyone' ),
+				'create' => array( 'role' => 'editor' ),
+				'update' => array( 'role' => 'editor' ),
+				'delete' => array( 'role' => 'editor' ),
+			),
+			'api'        => array(
+				'list'   => true,
+				'get'    => true,
+				'create' => true,
+				'update' => true,
+				'delete' => true,
+			),
+			'wp'         => array(
+				'postType'       => 'sp_wide_items',
+				'groupKey'       => 'group_sp_wide_items',
+				'metaPrefix'     => 'sp_',
+				'fieldKeyPrefix' => 'field_sp_wide_items_',
+			),
+			'metaTable'   => 'sp__meta_wide_items',
+			'metaColumns' => $wide_meta_cols,
+			'table'       => null,
+		),
+		'legacy_articles' => array(
+			'key'        => 'legacy_articles',
+			'label'      => 'Legacy Articles',
+			'editor'     => true,
+			'drafts'     => true,
+			'revisions'  => false,
+			'softDelete' => false,
+			'comments'   => false,
+			'uid'        => false,
+			'sync'       => null,
+			'auth'       => false,
+			'agents'     => true,
+			'localized'  => false,
+			'title'      => 'title',
+			'content'    => null,
+			'slug'       => null,
+			'primaryKey' => 'id',
+			'columns'    => $legacy_columns,
+			'relations'  => array(),
+			'hooks'      => array(),
+			'beforeCreateFills' => array(),
+			'access'     => array(
+				'read'   => array( 'role' => 'anyone' ),
+				'create' => array( 'role' => 'editor' ),
+				'update' => array( 'role' => 'editor' ),
+				'delete' => array( 'role' => 'editor' ),
+			),
+			'api'        => array(
+				'list'   => true,
+				'get'    => true,
+				'create' => true,
+				'update' => true,
+				'delete' => true,
+			),
+			'wp'         => array(
+				'postType'       => 'sp_legacy_articles',
+				'groupKey'       => 'group_sp_legacy_articles',
+				'metaPrefix'     => 'sp_',
+				'fieldKeyPrefix' => 'field_sp_legacy_articles_',
+			),
+			'metaTable'   => 'sp__meta_legacy_articles',
+			'metaColumns' => array( 'rank', 'badge' ),
+			'table'       => null,
+		),
+	),
+);
+
+$migration = "CREATE TABLE `{prefix}sp__meta_wide_items` (\n\t"
+	. implode( ",\n\t", $wide_ddl_cols )
+	. "\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;\n"
+	. "--> statement-breakpoint\n"
+	. "CREATE TABLE `{prefix}sp__meta_legacy_articles` (\n"
+	. "\t`post_id` BIGINT UNSIGNED NOT NULL,\n"
+	. "\t`_live` TINYINT(1) DEFAULT 1,\n"
+	. "\t`rank` BIGINT,\n"
+	. "\t`badge` VARCHAR(64),\n"
+	. "\tPRIMARY KEY (`post_id`),\n"
+	. "\tUNIQUE KEY `badge_unique` (`badge`, `_live`),\n"
+	. "\tKEY `idx_rank` (`rank`)\n"
+	. ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;\n";
+
+$wp = wpSite(
+	'postmeta-shadow',
+	array(
+		'schema'    => $schema,
+		'migration' => $migration,
+	)
+);
+
+global $wpdb;
+$plugin = Plugin::instance();
+$conn   = $plugin->connection();
+$db     = $plugin->db();
+$store  = $db->store();
+assert( $store instanceof CompositeStore );
+$shadow = $plugin->post_meta_shadow();
+$editor = new Viewer( $wp->user( 'editor' ) );
+
+// ================================================================
+// 1. Wide collection (67 meta fields): single LEFT JOIN, no CAST/LIKE
+// ================================================================
+
+check( 'wide_items shadow table is ready after activation', $shadow->is_ready( 'wide_items' ) );
+check( 'legacy_articles shadow table is ready after activation', $shadow->is_ready( 'legacy_articles' ) );
+
+$att_1 = (int) wp_insert_attachment(
+	array(
+		'post_title'     => 'Photo 1',
+		'post_mime_type' => 'image/jpeg',
+		'post_status'    => 'inherit',
+	)
+);
+$att_2 = (int) wp_insert_attachment(
+	array(
+		'post_title'     => 'Photo 2',
+		'post_mime_type' => 'image/jpeg',
+		'post_status'    => 'inherit',
+	)
+);
+$att_3 = (int) wp_insert_attachment(
+	array(
+		'post_title'     => 'Photo 3',
+		'post_mime_type' => 'image/jpeg',
+		'post_status'    => 'inherit',
+	)
+);
+
+$row_a_input = array(
+	'title'  => 'Wide Alpha',
+	'sku'    => 'SKU-001',
+	'code'   => 'CODE-A',
+	'tags'   => array( 'news', 'featured' ),
+	'photos' => array( $att_1, $att_2 ),
+	'extra'  => array(
+		'k' => 'v',
+		'n' => 3,
+	),
+	'seo'    => array( 'metaTitle' => 'Alpha SEO' ),
+	'steps'  => array(
+		array( 'label' => 'Step 1' ),
+		array( 'label' => 'Step 2' ),
+	),
+);
+$row_b_input = array(
+	'title'  => 'Wide Beta',
+	'sku'    => 'SKU-002',
+	'code'   => 'CODE-B',
+	'tags'   => array( 'guide' ),
+	'photos' => array( $att_3 ),
+	'extra'  => array( 'k' => 'b' ),
+	'seo'    => array( 'metaTitle' => 'Beta SEO' ),
+	'steps'  => array(),
+);
+
+for ( $i = 1; $i <= 60; $i++ ) {
+	$name = sprintf( 'f%02d', $i );
+	switch ( $i % 6 ) {
+		case 0:
+			$row_a_input[ $name ] = $i * 10;
+			$row_b_input[ $name ] = $i * 2;
+			break;
+		case 1:
+			$row_a_input[ $name ] = $i + 0.5;
+			$row_b_input[ $name ] = $i + 0.25;
+			break;
+		case 2:
+			$row_a_input[ $name ] = true;
+			$row_b_input[ $name ] = false;
+			break;
+		case 3:
+			$row_a_input[ $name ] = '2026-06-15';
+			$row_b_input[ $name ] = '2026-01-10';
+			break;
+		case 4:
+			$row_a_input[ $name ] = '2026-06-15T12:30:00.000Z';
+			$row_b_input[ $name ] = '2026-01-10T08:00:00.000Z';
+			break;
+		default:
+			$row_a_input[ $name ] = "alpha-$i";
+			$row_b_input[ $name ] = "beta-$i";
+			break;
+	}
+}
+
+$id_a = $db->insert( 'wide_items', $row_a_input, true, $editor )[0]['id'];
+$id_b = $db->insert( 'wide_items', $row_b_input, true, $editor )[0]['id'];
+
+// Verify SQL compiled for all 67 custom meta fields has exactly ONE LEFT JOIN.
+$compiled = Sql::select(
+	$plugin->schema,
+	$store,
+	'wide_items',
+	array(
+		'where'   => array(
+			'f60'    => array( 'gte' => 500 ),
+			'f01'    => array( 'gt' => 1.4 ),
+			'f02'    => true,
+			'f03'    => '2026-06-15',
+			'tags'   => array( 'has' => 'featured' ),
+			'photos' => array( 'has' => $att_1 ),
+		),
+		'orderBy' => array( 'f60' => 'desc' ),
+	)
+);
+eq( '67 typed meta fields compile to exactly 1 LEFT JOIN', substr_count( $compiled['sql'], 'LEFT JOIN' ), 1 );
+check( 'query joins sp__meta_wide_items once', str_contains( $compiled['sql'], 'LEFT JOIN `' . $wpdb->prefix . 'sp__meta_wide_items` t0_m_meta ON t0_m_meta.post_id = t0.ID' ), $compiled['sql'] );
+check( 'query has zero wp_postmeta joins', ! str_contains( $compiled['sql'], $wpdb->postmeta ), $compiled['sql'] );
+check( 'query avoids CAST() wrappers', ! str_contains( $compiled['sql'], 'CAST(' ), $compiled['sql'] );
+check( 'query uses JSON_CONTAINS instead of LIKE for list has()', str_contains( $compiled['sql'], 'JSON_CONTAINS(' ) && ! str_contains( $compiled['sql'], 'LIKE ?' ), $compiled['sql'] );
+
+$found = $db->findMany(
+	'wide_items',
+	array(
+		'where'   => array(
+			'f60'    => array( 'gte' => 500 ),
+			'f01'    => array( 'gt' => 1.4 ),
+			'f02'    => true,
+			'f03'    => '2026-06-15',
+			'tags'   => array( 'has' => 'featured' ),
+			'photos' => array( 'has' => $att_1 ),
+		),
+		'orderBy' => array( 'f60' => 'desc' ),
+	),
+	$editor
+);
+eq( '67-field filtered query returns exact match', count( $found ), 1 );
+eq( 'wide row id matches', $found[0]['id'], $id_a );
+eq( 'wide row f60 (int) round-trips', $found[0]['f60'], 600 );
+eq( 'wide row f01 (real) round-trips', $found[0]['f01'], 1.5 );
+eq( 'wide row f02 (bool) round-trips', $found[0]['f02'], true );
+eq( 'wide row f03 (date) round-trips', $found[0]['f03'], '2026-06-15' );
+eq( 'wide row f04 (timestamp) round-trips', $found[0]['f04'], '2026-06-15T12:30:00.000Z' );
+eq( 'wide row f59 (text) round-trips', $found[0]['f59'], 'alpha-59' );
+eq( 'wide row tags (select) round-trips', $found[0]['tags'], array( 'news', 'featured' ) );
+eq( 'wide row photos (mediaList) round-trips', $found[0]['photos'], array( $att_1, $att_2 ) );
+eq( 'wide row seo (group) round-trips', $found[0]['seo'], array( 'metaTitle' => 'Alpha SEO' ) );
+eq( 'wide row steps (repeater) round-trips', $found[0]['steps'], array( array( 'label' => 'Step 1' ), array( 'label' => 'Step 2' ) ) );
+
+// Verify wp_postmeta writes remain intact for WordPress/SCF/Gutenberg compatibility.
+eq( 'wp_postmeta still holds sp_sku for WordPress/SCF compatibility', get_post_meta( $id_a, 'sp_sku', true ), 'SKU-001' );
+eq( 'wp_postmeta still holds sp_f60 for WordPress/SCF compatibility', (string) get_post_meta( $id_a, 'sp_f60', true ), '600' );
+
+// Verify core REST `/wp/v2/sp_wide_items` with SpacePress `where` & `orderBy` uses the single shadow join.
+$wp->actAs( 'editor' );
+$rest_req = new \WP_REST_Request( 'GET', '/wp/v2/sp_wide_items' );
+$rest_req->set_query_params(
+	array(
+		'where'   => wp_json_encode(
+			array(
+				'f60'  => array( 'gte' => 100 ),
+				'tags' => array( 'has' => 'featured' ),
+			)
+		),
+		'orderBy' => '-f60',
+	)
+);
+$rest_res    = rest_do_request( $rest_req );
+$rest_status = $rest_res->get_status();
+$rest_items  = $rest_res->get_data();
+eq( 'core REST GET /wp/v2/sp_wide_items succeeds', $rest_status, 200 );
+eq( 'core REST filtered list returns 1 matching post', count( $rest_items ), 1 );
+eq( 'core REST filtered list returned Alpha', (int) $rest_items[0]['id'], $id_a );
+
+// ================================================================
+// 2. Duplicate wp_postmeta rows never multiply findMany() or count()
+// ================================================================
+
+// Inject 3 extra duplicate rows per key directly into wp_postmeta (4×4×4 = 64x Cartesian hazard on raw postmeta).
+foreach ( array( 'sp_f06', 'sp_f12', 'sp_sku' ) as $dup_key ) {
+	for ( $d = 0; $d < 3; $d++ ) {
+		$wpdb->insert(
+			$wpdb->postmeta,
+			array(
+				'post_id'    => $id_a,
+				'meta_key'   => $dup_key,
+				'meta_value' => 'sp_sku' === $dup_key ? 'SKU-001' : '999',
+			)
+		);
+	}
+}
+$dup_count = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$wpdb->postmeta} WHERE post_id = %d AND meta_key = %s", $id_a, 'sp_sku' ) );
+check( 'wp_postmeta actually has 4 duplicate sp_sku rows', $dup_count >= 4, "got $dup_count" );
+
+$many_after_dups = $db->findMany(
+	'wide_items',
+	array(
+		'where' => array(
+			'sku' => 'SKU-001',
+			'f06' => 60,
+			'f12' => 120,
+		),
+	),
+	$editor
+);
+eq( 'duplicate wp_postmeta rows do NOT multiply findMany()', count( $many_after_dups ), 1 );
+eq( 'duplicate wp_postmeta rows do NOT multiply count()', $db->count( 'wide_items', array( 'sku' => 'SKU-001' ), $editor ), 1 );
+eq( 'total collection count() stays exact (2)', $db->count( 'wide_items', null, $editor ), 2 );
+
+// ================================================================
+// 3. `.unique()` meta fields enforced via SQL UNIQUE index (no wp_postmeta FOR UPDATE)
+// ================================================================
+
+// Spy on SQL queries during insert/update to verify zero `wp_postmeta ... FOR UPDATE` scans!
+$logged_queries = array();
+$query_spy      = static function ( string $sql ) use ( &$logged_queries ): string {
+	$logged_queries[] = $sql;
+	return $sql;
+};
+add_filter( 'query', $query_spy );
+try {
+	$id_c = $db->insert(
+		'wide_items',
+		array(
+			'title' => 'Unique Gamma',
+			'sku'   => 'SKU-003',
+			'code'  => 'CODE-C',
+		),
+		true,
+		$editor
+	)[0]['id'];
+	$db->update( 'wide_items', array( 'code' => 'CODE-C2' ), array( 'id' => $id_c ), false, $editor );
+} finally {
+	remove_filter( 'query', $query_spy );
+}
+
+$postmeta_for_update = array_values(
+	array_filter(
+		$logged_queries,
+		static fn ( string $sql ): bool => str_contains( $sql, $wpdb->postmeta ) && stripos( $sql, 'FOR UPDATE' ) !== false
+	)
+);
+eq( 'zero SELECT ... FROM wp_postmeta ... FOR UPDATE queries during insert/update', $postmeta_for_update, array() );
+
+// Duplicate insert hits real SQL UNIQUE KEY and rolls back wp_posts cleanly.
+$posts_before = (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->posts} WHERE post_type = 'sp_wide_items'" );
+problem(
+	'duplicate .unique() meta field raises 409 unique_violation on insert',
+	static fn () => $db->insert(
+		'wide_items',
+		array(
+			'title' => 'Dup SKU',
+			'sku'   => 'SKU-001',
+		),
+		true,
+		$editor
+	),
+	409,
+	'unique_violation',
+	'/sku'
+);
+$posts_after = (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->posts} WHERE post_type = 'sp_wide_items'" );
+eq( 'rolled-back duplicate insert leaves zero orphan wp_posts rows', $posts_after, $posts_before );
+
+// Duplicate update raises 409 unique_violation.
+problem(
+	'duplicate .unique() meta field raises 409 unique_violation on update',
+	static fn () => $db->update(
+		'wide_items',
+		array( 'sku' => 'SKU-001' ),
+		array( 'id' => $id_b ),
+		false,
+		$editor
+	),
+	409,
+	'unique_violation',
+	'/sku'
+);
+
+// Direct raw SQL INSERT into shadow table proves the real SQL UNIQUE constraint exists at the DB layer.
+$raw_dup_code = 0;
+try {
+	$conn->run(
+		'INSERT INTO `' . $wpdb->prefix . 'sp__meta_wide_items` (`post_id`, `_live`, `sku`) VALUES (?, 1, ?)',
+		array( 999999, 'SKU-001' )
+	);
+} catch ( DbError $e ) {
+	$raw_dup_code = $e->getCode();
+}
+eq( 'raw SQL duplicate on sp__meta_wide_items hits real UNIQUE constraint (1062)', $raw_dup_code, 1062 );
+
+// Soft-delete releases _live so another active post can take SKU-003; restoring while held fails with 409.
+$db->delete( 'wide_items', array( 'id' => $id_c ), false, $editor );
+$live_after_trash = $conn->run(
+	'SELECT `_live` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?',
+	array( $id_c )
+)[0]['_live'];
+eq( 'soft-delete sets _live = NULL in shadow table', $live_after_trash, null );
+
+$id_d = $db->insert(
+	'wide_items',
+	array(
+		'title' => 'Replacement Gamma',
+		'sku'   => 'SKU-003',
+	),
+	true,
+	$editor
+)[0]['id'];
+check( 'trashed post releases unique value for a new live post', $id_d > 0 );
+
+problem(
+	'restoring trashed post whose unique meta is held by a live post raises 409 unique_violation',
+	static fn () => $db->restore( 'wide_items', array( 'id' => $id_c ), false, $editor ),
+	409,
+	'unique_violation',
+	'/sku'
+);
+eq( 'failed restore leaves post trashed', get_post_status( $id_c ), 'trash' );
+
+$db->update( 'wide_items', array( 'sku' => 'SKU-004' ), array( 'id' => $id_d ), false, $editor );
+$db->restore( 'wide_items', array( 'id' => $id_c ), false, $editor );
+eq( 'restore succeeds once conflict is cleared and sets _live = 1', (int) $conn->run( 'SELECT `_live` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?', array( $id_c ) )[0]['_live'], 1 );
+
+// ================================================================
+// 4. Direct wp_insert_post() & update_post_meta() write-through sync
+// ================================================================
+
+$wp_post_id = wp_insert_post(
+	array(
+		'post_type'   => 'sp_wide_items',
+		'post_title'  => 'Direct WP Insert',
+		'post_status' => 'publish',
+		'meta_input'  => array(
+			'sp_sku' => 'SKU-WP-1',
+			'sp_f06' => 420,
+			'sp_f02' => '1',
+		),
+	),
+	true
+);
+check( 'wp_insert_post succeeded', is_int( $wp_post_id ) && $wp_post_id > 0 );
+
+$shadow_row = $conn->run(
+	'SELECT `post_id`, `_live`, `sku`, `f06`, `f02` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?',
+	array( $wp_post_id )
+);
+eq( 'wp_insert_post populated shadow table immediately', count( $shadow_row ), 1 );
+eq( 'wp_insert_post synced sku', $shadow_row[0]['sku'], 'SKU-WP-1' );
+eq( 'wp_insert_post synced f06', (int) $shadow_row[0]['f06'], 420 );
+eq( 'wp_insert_post synced f02', (int) $shadow_row[0]['f02'], 1 );
+eq( 'wp_insert_post synced _live = 1', (int) $shadow_row[0]['_live'], 1 );
+
+// Direct update_post_meta() updates shadow table immediately.
+update_post_meta( $wp_post_id, 'sp_f06', 777 );
+update_post_meta( $wp_post_id, 'sp_tags', array( 'guide', 'featured' ) );
+update_post_meta( $wp_post_id, 'sp_f03', '20261225' );
+$found_wp = $db->findFirst(
+	'wide_items',
+	array(
+		'where' => array(
+			'f06'  => 777,
+			'f03'  => '2026-12-25',
+			'tags' => array( 'has' => 'guide' ),
+		),
+	),
+	$editor
+);
+eq( 'direct update_post_meta is immediately queryable through shadow table', $found_wp['id'] ?? null, $wp_post_id );
+eq( 'direct update_post_meta normalized SCF date Ymd -> YYYY-MM-DD', $found_wp['f03'] ?? null, '2026-12-25' );
+eq( 'direct update_post_meta normalized list -> JSON array', $found_wp['tags'] ?? null, array( 'guide', 'featured' ) );
+
+// Direct delete_post_meta() nulls the shadow column.
+delete_post_meta( $wp_post_id, 'sp_f06' );
+eq(
+	'direct delete_post_meta sets shadow column to NULL',
+	$conn->run( 'SELECT `f06` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?', array( $wp_post_id ) )[0]['f06'],
+	null
+);
+
+// Direct wp_trash_post() / wp_untrash_post() toggle _live, and wp_delete_post() removes shadow row.
+wp_trash_post( $wp_post_id );
+eq(
+	'wp_trash_post sets _live = NULL in shadow table',
+	$conn->run( 'SELECT `_live` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?', array( $wp_post_id ) )[0]['_live'],
+	null
+);
+wp_untrash_post( $wp_post_id );
+eq(
+	'wp_untrash_post restores _live = 1 in shadow table',
+	(int) $conn->run( 'SELECT `_live` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?', array( $wp_post_id ) )[0]['_live'],
+	1
+);
+wp_delete_post( $wp_post_id, true );
+eq(
+	'wp_delete_post deletes shadow row via delete_post hook',
+	$conn->run( 'SELECT 1 FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?', array( $wp_post_id ) ),
+	array()
+);
+
+// Core REST POST /wp/v2/sp_wide_items (EditorSave::rest) syncs shadow table and rejects unique conflict.
+$wp->actAs( 'editor' );
+$create_req = new \WP_REST_Request( 'POST', '/wp/v2/sp_wide_items' );
+$create_req->set_header( 'Content-Type', 'application/json' );
+$create_req->set_body(
+	wp_json_encode(
+		array(
+			'title'  => 'REST Created',
+			'status' => 'publish',
+			'meta'   => array(
+				'sku' => 'SKU-REST-1',
+				'f06' => 910,
+			),
+		)
+	)
+);
+$create_res    = rest_do_request( $create_req );
+$create_status = $create_res->get_status();
+$created_rest  = $create_res->get_data();
+eq( 'core REST POST creates item', $create_status, 201 );
+$rest_id = (int) $created_rest['id'];
+eq(
+	'core REST POST synced shadow table',
+	$conn->run( 'SELECT `sku`, `f06` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?', array( $rest_id ) ),
+	array(
+		array(
+			'sku' => 'SKU-REST-1',
+			'f06' => 910,
+		),
+	)
+);
+$dup_req = new \WP_REST_Request( 'POST', '/wp/v2/sp_wide_items' );
+$dup_req->set_header( 'Content-Type', 'application/json' );
+$dup_req->set_body(
+	wp_json_encode(
+		array(
+			'title'  => 'REST Dup',
+			'status' => 'publish',
+			'meta'   => array( 'sku' => 'SKU-REST-1' ),
+		)
+	)
+);
+$dup_rest_status = rest_do_request( $dup_req )->get_status();
+eq( 'core REST POST with duplicate unique meta returns 409', $dup_rest_status, 409 );
+
+// ================================================================
+// 5. Batched backfill, un-backfilled fallback, WP-CLI, and online DDL
+// ================================================================
+
+// Simulate an existing site migrating from wp_postmeta: insert 5 legacy posts directly in wp_posts/wp_postmeta
+// with empty shadow table and cleared readiness state.
+$conn->run( 'DELETE FROM `' . $wpdb->prefix . 'sp__meta_legacy_articles`' );
+delete_option( 'sp_shadowapp_meta_shadow' );
+PostMetaShadow::forget_cache();
+
+$legacy_ids = array();
+$conn->core(
+	static function () use ( &$legacy_ids ): void {
+		for ( $n = 1; $n <= 5; $n++ ) {
+			$pid = wp_insert_post(
+				array(
+					'post_type'   => 'sp_legacy_articles',
+					'post_title'  => "Legacy $n",
+					'post_status' => 'publish',
+				)
+			);
+			update_post_meta( $pid, 'sp_rank', $n * 10 );
+			update_post_meta( $pid, 'sp_badge', "BADGE-$n" );
+			$legacy_ids[] = (int) $pid;
+		}
+	}
+);
+
+// Confirm after_migrate with small inline_limit defers to pending + schedules backfill (does not block).
+$after_res = $shadow->after_migrate( 2 );
+eq( 'large table (> inline_limit) defers backfill instead of blocking', $after_res['legacy_articles']['status'] ?? null, 'scheduled' );
+eq( 'un-backfilled collection reports is_ready() = false', $shadow->is_ready( 'legacy_articles' ), false );
+
+// While un-backfilled, reads cleanly fall back to wp_postmeta and return all 5 legacy posts!
+$fallback_sql = Sql::select( $plugin->schema, $store, 'legacy_articles', array( 'where' => array( 'rank' => array( 'gte' => 30 ) ) ) );
+check( 'un-backfilled collection falls back to wp_postmeta joins', str_contains( $fallback_sql['sql'], $wpdb->postmeta ), $fallback_sql['sql'] );
+$fallback_rows = $db->findMany(
+	'legacy_articles',
+	array(
+		'where'   => array( 'rank' => array( 'gte' => 30 ) ),
+		'orderBy' => array( 'rank' => 'asc' ),
+	),
+	$editor
+);
+eq( 'fallback reads return all 3 matching legacy posts before backfill', array_column( $fallback_rows, 'rank' ), array( 30, 40, 50 ) );
+
+// Run cursor batches (size 2 -> 3 batches for 5 posts).
+$b1 = $shadow->run_batch( 'legacy_articles', 0, 2, false );
+eq( 'batch 1 processes 2 posts and is not done', array( $b1['done'], $b1['processed'], $b1['status'] ), array( false, 2, 'pending' ) );
+eq( 'still not ready after partial batch 1', $shadow->is_ready( 'legacy_articles' ), false );
+
+$b2 = $shadow->run_batch( 'legacy_articles', $b1['lastId'], 2, false );
+eq( 'batch 2 processes 2 posts and is not done', array( $b2['done'], $b2['processed'], $b2['status'] ), array( false, 2, 'pending' ) );
+
+$b3 = $shadow->run_batch( 'legacy_articles', $b2['lastId'], 2, false );
+eq( 'batch 3 finishes last post and marks ready', array( $b3['done'], $b3['processed'], $b3['status'] ), array( true, 1, 'ready' ) );
+eq( 'collection is now ready after final batch', $shadow->is_ready( 'legacy_articles' ), true );
+
+// Reads now automatically switch to single LEFT JOIN sp__meta_legacy_articles!
+$ready_sql = Sql::select( $plugin->schema, $store, 'legacy_articles', array( 'where' => array( 'rank' => array( 'gte' => 30 ) ) ) );
+check( 'backfilled collection switches to single sp__meta_legacy_articles join', str_contains( $ready_sql['sql'], 'LEFT JOIN `' . $wpdb->prefix . 'sp__meta_legacy_articles` t0_m_meta' ), $ready_sql['sql'] );
+check( 'backfilled collection no longer joins wp_postmeta', ! str_contains( $ready_sql['sql'], $wpdb->postmeta ), $ready_sql['sql'] );
+$ready_rows = $db->findMany(
+	'legacy_articles',
+	array(
+		'where'   => array( 'rank' => array( 'gte' => 30 ) ),
+		'orderBy' => array( 'rank' => 'asc' ),
+	),
+	$editor
+);
+eq( 'backfilled shadow reads return exact same 3 posts', array_column( $ready_rows, 'badge' ), array( 'BADGE-3', 'BADGE-4', 'BADGE-5' ) );
+
+// Verify WP-CLI `backfill-meta` subcommand works cleanly.
+[$cli_code, $cli_json] = $wp->wpCli( array( 'backfill-meta', 'legacy_articles' ), array( 'batch-size' => '2' ) );
+eq( 'wp spacepress backfill-meta exits 0', $cli_code, 0 );
+eq( 'wp spacepress backfill-meta reports ready and synced 5', $cli_json['data']['legacy_articles'] ?? null, array( 'status' => 'ready', 'synced' => 5, 'conflicts' => array() ) );
+
+// Verify Migrator applies online DDL (`ALGORITHM=INPLACE, LOCK=NONE`) cleanly!
+$mig_dir = $wp->dir . '/online-ddl-test-migrations';
+mkdir( $mig_dir . '/20261203030000_aaaaaa_add_shadow_col', 0777, true );
+file_put_contents(
+	$mig_dir . '/20261203030000_aaaaaa_add_shadow_col/migration.sql',
+	"ALTER TABLE `{prefix}sp__meta_legacy_articles` ADD COLUMN `note` VARCHAR(120), ALGORITHM=INPLACE, LOCK=NONE;\n"
+	. "--> statement-breakpoint\n"
+	. "ALTER TABLE `{prefix}sp__meta_legacy_articles` ADD INDEX `note_queried` (`note`), ALGORITHM=INPLACE, LOCK=NONE;\n"
+);
+$migrator = new Migrator( $conn, $mig_dir, $plugin->schema );
+$applied  = $migrator->migrate();
+eq( 'Migrator applies ALGORITHM=INPLACE, LOCK=NONE shadow DDL cleanly', $applied, array( '20261203030000_aaaaaa_add_shadow_col' ) );
+$cols = array_column(
+	$conn->run(
+		'SELECT COLUMN_NAME AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?',
+		array( $wpdb->prefix . 'sp__meta_legacy_articles' )
+	),
+	'n'
+);
+check( 'online DDL added `note` column to sp__meta_legacy_articles', in_array( 'note', $cols, true ), implode( ', ', $cols ) );
+
+finish( 'postmeta_shadow_test' );

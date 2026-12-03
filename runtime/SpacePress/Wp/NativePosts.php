@@ -148,11 +148,13 @@ final class NativePosts {
 				return $ids;
 			}
 		);
+		$shadow     = $plugin->post_meta_shadow();
 		foreach ( $moved as $id ) {
 			clean_post_cache( $id );
 			foreach ( wp_get_post_revisions( $id, array( 'fields' => 'ids' ) ) as $revision ) {
 				clean_post_cache( (int) $revision );
 			}
+			$shadow->sync_post( $kind, $id );
 		}
 		$moved = count( $moved );
 		update_option( $done, (string) $moved, false );

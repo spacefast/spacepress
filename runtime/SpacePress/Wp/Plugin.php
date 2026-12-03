@@ -145,7 +145,7 @@ final class Plugin {
 			PHP_INT_MAX,
 			2
 		);
-		// Keep SpacePress soft-delete metadata in sync when a post is trashed or untrashed via wp-admin or core REST.
+		// Keep SpacePress soft-delete metadata and shadow index `_live` in sync when a post is trashed or untrashed via wp-admin or core REST.
 		add_action(
 			'trashed_post',
 			function ( int $postId ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -153,7 +153,13 @@ final class Plugin {
 					return;
 				}
 				$collection = $this->collection_of( $postId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-				if ( null === $collection || ! ( $this->schema->collection( $collection )['softDelete'] ?? false ) ) {
+				if ( null === $collection ) {
+					return;
+				}
+				if ( null === $this->unavailable() ) {
+					$this->post_meta_shadow()->set_live( $collection, $postId, false ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+				}
+				if ( ! ( $this->schema->collection( $collection )['softDelete'] ?? false ) ) {
 					return;
 				}
 				update_post_meta( $postId, WpPostStore::DELETED_AT_META, \SpacePress\Js::iso( \SpacePress\Js::now() ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -174,7 +180,20 @@ final class Plugin {
 					return;
 				}
 				$collection = $this->collection_of( $postId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-				if ( null === $collection || ! ( $this->schema->collection( $collection )['softDelete'] ?? false ) ) {
+				if ( null === $collection ) {
+					return;
+				}
+				if ( null === $this->unavailable() ) {
+					try {
+						$this->post_meta_shadow()->set_live( $collection, $postId, true ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+					} catch ( HttpError $e ) {
+						if ( EditorSave::is_open() ) {
+							EditorSave::fail( $e );
+						}
+						throw $e;
+					}
+				}
+				if ( ! ( $this->schema->collection( $collection )['softDelete'] ?? false ) ) {
 					return;
 				}
 				delete_post_meta( $postId, WpPostStore::DELETED_AT_META ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -277,10 +296,27 @@ final class Plugin {
 		}
 
 		// Editor saves (wp-admin, core /wp/v2/<type>): hooks run after the post and its fields are saved.
-		// Generated values are filled before core snapshots its revision (wp_after_insert_post, 9).
+		// Shadow index rows sync at priority 7 before defaults (8), authorization (9), and after hooks (20).
 		add_action( 'pre_post_update', array( $this, 'capturePrevious' ), 10, 1 );
+		add_action( 'wp_after_insert_post', array( $this, 'sync_shadow_post' ), 7, 4 );
 		add_action( 'wp_after_insert_post', array( $this, 'fillEditorDefaults' ), 8, 4 );
 		add_action( 'wp_after_insert_post', array( $this, 'afterEditorSave' ), 20, 4 );
+		// Direct postmeta & post deletion write-through for `{prefix}sp__meta_<kind>` shadow index tables.
+		add_action( 'added_post_meta', array( $this, 'sync_shadow_meta' ), 10, 4 );
+		add_action( 'updated_post_meta', array( $this, 'sync_shadow_meta' ), 10, 4 );
+		add_action( 'deleted_post_meta', array( $this, 'sync_shadow_meta' ), 10, 4 );
+		add_action( 'delete_post', array( $this, 'delete_shadow_post' ), 10, 1 );
+		// Action Scheduler / WP-Cron batched backfill for `{prefix}sp__meta_<kind>` shadow index tables.
+		add_action(
+			PostMetaShadow::BACKFILL_HOOK,
+			function ( string $collection, int $after_id = 0, int $batch_size = PostMetaShadow::DEFAULT_BATCH_SIZE ): void {
+				if ( null === $this->unavailable() ) {
+					$this->post_meta_shadow()->run_batch( $collection, $after_id, $batch_size );
+				}
+			},
+			10,
+			3
+		);
 		// §6.3: WP cron's scheduled publish is promotion, not an edit: no hooks, no generated values, no revision.
 		add_action( 'publish_future_post', array( $this, 'promoting' ), 9, 1 );
 		add_action( 'publish_future_post', array( $this, 'promoted' ), 11, 1 );
@@ -334,6 +370,18 @@ final class Plugin {
 		// (Runtime's `wp spacepress` dispatcher already refused everything but `migrate` while storage is behind.)
 		if ( ( $args[0] ?? '' ) === 'danger' ) {
 			[$code, $out] = DestructiveMigrations::wpCli( $this, array_slice( $args, 1 ), $assocArgs ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		} elseif ( ( $args[0] ?? '' ) === 'backfill-meta' ) {
+			try {
+				$target       = isset( $args[1] ) && ! str_starts_with( $args[1], '--' ) ? $args[1] : null;
+				$batch_size   = isset( $assocArgs['batch-size'] ) ? max( 1, (int) $assocArgs['batch-size'] ) : PostMetaShadow::DEFAULT_BATCH_SIZE; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+				$shadow       = $this->post_meta_shadow();
+				$result       = null !== $target
+					? array( $target => $shadow->backfill_all( $target, $batch_size ) )
+					: $shadow->backfill_all_collections( $batch_size );
+				[$code, $out] = array( 0, \SpacePress\Js::jsonStringify( array( 'data' => $result ) ) );
+			} catch ( \Throwable $e ) {
+				[$code, $out] = array( 1, \SpacePress\Js::jsonStringify( array( 'error' => \SpacePress\App::problem( $e ) ) ) );
+			}
 		} elseif ( ( $args[0] ?? '' ) === 'migrate' ) {
 			try {
 				// `--drop=likes=1204,likes.note=12`: WP-CLI keeps the last of repeated flags, so values are comma-separated.
@@ -1266,6 +1314,69 @@ final class Plugin {
 		}
 
 		return null;
+	}
+
+	/** 1:1 shadow index coordinator for post-backed collections. */
+	public function post_meta_shadow(): PostMetaShadow {
+		return new PostMetaShadow( $this->connection(), $this->schema );
+	}
+
+	/** Write-through sync for `added_post_meta`, `updated_post_meta`, and `deleted_post_meta`. */
+	public function sync_shadow_meta( mixed $meta_id, mixed $object_id, mixed $meta_key, mixed $meta_value = null ): void {
+		if ( $this->connection()->busy() || null !== $this->unavailable() || ! is_string( $meta_key ) ) {
+			return;
+		}
+		$post_id    = (int) $object_id;
+		$collection = $this->collection_of( $post_id );
+		if ( null === $collection ) {
+			return;
+		}
+		try {
+			$this->post_meta_shadow()->sync_meta_key( $collection, $post_id, $meta_key );
+		} catch ( HttpError $e ) {
+			if ( EditorSave::is_open() ) {
+				EditorSave::fail( $e );
+			}
+			throw $e;
+		}
+	}
+
+	/** Write-through sync on `wp_after_insert_post` (ensures shadow row + `_live` status match `wp_posts`). */
+	public function sync_shadow_post( int $post_id, \WP_Post $post, bool $update = false, ?\WP_Post $before = null ): void {
+		if ( $this->connection()->busy() || null !== $this->unavailable() ) {
+			return;
+		}
+		$collection = $this->collection_of( $post_id );
+		if ( null === $collection ) {
+			return;
+		}
+		if ( in_array( $post->post_status, array( 'auto-draft', 'inherit' ), true ) ) {
+			if ( null !== $before && ! in_array( $before->post_status, array( 'auto-draft', 'inherit' ), true ) ) {
+				$this->post_meta_shadow()->set_live( $collection, $post_id, false );
+			}
+
+			return;
+		}
+		try {
+			$this->post_meta_shadow()->sync_post( $collection, $post_id );
+		} catch ( HttpError $e ) {
+			if ( EditorSave::is_open() ) {
+				EditorSave::fail( $e );
+			}
+			throw $e;
+		}
+	}
+
+	/** Remove `{prefix}sp__meta_<kind>` row when a post is permanently deleted (`delete_post`). */
+	public function delete_shadow_post( int $post_id ): void {
+		if ( $this->connection()->busy() || null !== $this->unavailable() ) {
+			return;
+		}
+		$collection = $this->collection_of( $post_id );
+		if ( null === $collection ) {
+			return;
+		}
+		$this->post_meta_shadow()->delete_row( $collection, $post_id );
 	}
 
 	/** Db for code that runs outside a First request (WP-CLI helpers, tests). */

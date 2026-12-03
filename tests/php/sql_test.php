@@ -484,4 +484,116 @@ eq(
 	"t0.post_type = 'sp_docs' AND ({$lang('t0')} = ? OR ({$lang('t0')} = ? AND ({$group('t0')} IS NULL OR {$group('t0')} NOT IN (SELECT {$group('t1')} FROM `wp_posts` t1 WHERE t1.post_type = 'sp_docs' AND {$lang('t1')} = ? AND {$group('t1')} IS NOT NULL))))"
 );
 
+// ---- 1:1 shadow index table (`{prefix}sp__meta_<kind>`) with 65+ typed fields -> single LEFT JOIN ----
+$wide_cols = array(
+	'id'    => array(
+		'type'          => 'integer',
+		'primaryKey'    => true,
+		'autoIncrement' => true,
+		'notNull'       => true,
+	),
+	'title' => array(
+		'type'    => 'text',
+		'notNull' => true,
+	),
+	'tags'  => array(
+		'type'     => 'select',
+		'multiple' => true,
+		'enum'     => array( 'news', 'guide' ),
+	),
+	'photos' => array(
+		'type' => 'mediaList',
+	),
+);
+$wide_refs = array(
+	'id'    => new ColumnRef( '{a}.ID', '', '', 'scalar' ),
+	'title' => new ColumnRef( '{a}.post_title', '', '', 'scalar' ),
+);
+$shadow_join = 'LEFT JOIN `wp_sp__meta_wide_items` {j} ON {j}.post_id = {a}.ID';
+$wide_refs['tags']   = new ColumnRef( '{j}.`tags`', $shadow_join, '', 'serialized-list', 'meta' );
+$wide_refs['photos'] = new ColumnRef( '{j}.`photos`', $shadow_join, '', 'serialized-list', 'meta' );
+for ( $i = 1; $i <= 65; $i++ ) {
+	$name               = sprintf( 'f%02d', $i );
+	$type               = match ( $i % 5 ) {
+		0 => 'integer',
+		1 => 'real',
+		2 => 'boolean',
+		3 => 'date',
+		default => 'text',
+	};
+	$wide_cols[ $name ] = array( 'type' => $type );
+	$wide_refs[ $name ] = new ColumnRef( "{j}.`$name`", $shadow_join, '', ColumnRef::kindFor( $type ), 'meta' );
+}
+$wide_schema = new Schema(
+	array(
+		'version'     => 5,
+		'runtime'     => \SpacePress\Schema::SERIES,
+		'collections' => array(
+			'wide_items' => array(
+				'primaryKey' => 'id',
+				'editor'     => true,
+				'title'      => 'title',
+				'metaTable'  => 'sp__meta_wide_items',
+				'columns'    => $wide_cols,
+				'relations'  => array(),
+			),
+		),
+	)
+);
+$wide_store = new CompileOnlyStore(
+	$mysql,
+	array(
+		'wide_items' => new Source( '`wp_posts`', "{a}.post_type = 'sp_wide_items'", $wide_refs ),
+	)
+);
+$wq = Sql::select(
+	$wide_schema,
+	$wide_store,
+	'wide_items',
+	array(
+		'where'   => array(
+			'f05'    => array( 'gte' => 10 ),
+			'f65'    => array( 'lte' => 500 ),
+			'f61'    => array( 'gt' => 1.5 ),
+			'tags'   => array( 'has' => 'guide' ),
+			'photos' => array( 'has' => 42 ),
+		),
+		'orderBy' => array(
+			'f65' => 'desc',
+			'f03' => 'asc',
+		),
+	)
+);
+eq( 'shadow table: 67 meta columns compile to exactly 1 LEFT JOIN', substr_count( $wq['sql'], 'LEFT JOIN' ), 1 );
+check( 'shadow table: joins sp__meta_wide_items once with shared alias', str_contains( $wq['sql'], 'LEFT JOIN `wp_sp__meta_wide_items` t0_m_meta ON t0_m_meta.post_id = t0.ID' ), $wq['sql'] );
+check( 'shadow table: zero wp_postmeta joins', ! str_contains( $wq['sql'], 'wp_postmeta' ), $wq['sql'] );
+check( 'shadow table: zero CAST() wrappers on typed columns', ! str_contains( $wq['sql'], 'CAST(' ), $wq['sql'] );
+check( 'shadow table: zero leading-wildcard LIKE scans on lists', ! str_contains( $wq['sql'], 'LIKE ?' ), $wq['sql'] );
+check( 'shadow table: uses JSON_CONTAINS for list has()', str_contains( $wq['sql'], 'JSON_CONTAINS(t0_m_meta.`tags`, ?)' ) && str_contains( $wq['sql'], 'JSON_CONTAINS(t0_m_meta.`photos`, ?)' ), $wq['sql'] );
+$wq_core = Sql::select(
+	$wide_schema,
+	$wide_store,
+	'wide_items',
+	array(),
+	only: array(
+		'id'    => true,
+		'title' => true,
+	)
+);
+eq( 'shadow table: selecting only core wp_posts columns emits 0 joins', substr_count( $wq_core['sql'], 'LEFT JOIN' ), 0 );
+$wc = Sql::clauses(
+	$wide_schema,
+	$wide_store,
+	'wide_items',
+	'wp_posts',
+	array(
+		'where'   => array(
+			'f05' => array( 'gte' => 1 ),
+			'f65' => array( 'lte' => 9 ),
+		),
+		'orderBy' => array( 'f65' => 'asc' ),
+	)
+);
+eq( 'shadow table: Sql::clauses emits exactly 1 LEFT JOIN across multiple meta columns', substr_count( $wc['joins'], 'LEFT JOIN' ), 1 );
+
 finish( 'sql_test' );

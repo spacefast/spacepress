@@ -340,6 +340,11 @@ pub fn apply(lock: Option<&Lock>, ev: &mut Evaluator<'_>, ext: &mut Extracted) -
     if ext.schema.runtime_schema.is_none() {
         return Ok(());
     }
+    for (global, kind) in &lock.added {
+        if !global && let Some(collection) = ext.schema.collections.get_mut(kind) {
+            collection.runtime_added = true;
+        }
+    }
     for (global, kind) in &lock.kinds {
         let exists = match global {
             true => ext.schema.globals.contains_key(kind),
@@ -399,6 +404,8 @@ pub fn apply(lock: Option<&Lock>, ev: &mut Evaluator<'_>, ext: &mut Extracted) -
                     .insert(name.clone(), column);
             }
             None => {
+                let mut column = column;
+                column.runtime_added = true;
                 let collection = ext.schema.collections.get_mut(kind).expect("collection");
                 collection.columns.insert(name.clone(), column);
             }

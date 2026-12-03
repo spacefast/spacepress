@@ -306,8 +306,21 @@ final class EditorSave {
 		}
 	}
 
+	/** True while an editor save transaction is currently open. */
+	public static function is_open(): bool {
+		return null !== self::$open;
+	}
+
 	public static function endRestore( mixed $postId ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
 		if ( null !== self::$open && 'restore' === self::$open['owner'] && self::$open['postId'] === (int) $postId ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			$plugin = Plugin::instance();
+			if ( null !== $plugin ) {
+				try {
+					$plugin->post_meta_shadow()->sync_post( self::$open['collection'], (int) $postId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+				} catch ( HttpError $e ) {
+					self::fail( $e );
+				}
+			}
 			self::authorize_or_die();
 			self::commit();
 		}

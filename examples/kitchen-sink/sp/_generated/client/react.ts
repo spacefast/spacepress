@@ -14,7 +14,13 @@
 //
 // SpacePress's own pages (`sp/app/`) never run React; they keep data live with `<Live>` and `useLive`.
 
-import type { SpacePressError, Query } from "./index.ts";
+import type { Client, ClientCache, Query, SpacePressError } from "./index.ts";
+
+const QUERY_CACHE = Symbol.for("sp/queryCache");
+
+function queryCache(target: unknown): ClientCache | undefined {
+  return target && typeof target === "object" ? (target as Record<symbol, ClientCache | undefined>)[QUERY_CACHE] : undefined;
+}
 
 /** The parts of React the hooks use (React 18 and later, Preact through `preact/compat`). */
 export interface ReactLike {
@@ -98,12 +104,13 @@ export interface Hooks {
   useMutation<A extends unknown[], R>(run: (...args: A) => Promise<R>, options?: UseMutationOptions<A>): Mutation<A, R>;
 }
 
-export function createHooks(React: ReactLike): Hooks {
+export function createHooks(React: ReactLike, client?: Pick<Client, "cache">): Hooks {
   // No hook reads or writes a ref while rendering (the React Compiler's rule): the store is made
   // from the read of the render that starts it, and a mutation reads its latest callbacks only
   // when it runs. Effects that copy them run before the browser paints; on a server, where layout
   // effects warn and never run, a plain effect stands in.
   const useLatestEffect = typeof document === "undefined" ? React.useEffect : React.useLayoutEffect;
+  let lastCache: ClientCache | undefined = client?.cache;
 
   function useQuery<T>(
     queryOrFn: Query<T> | ((args?: any) => Query<T>) | null | undefined | false,
@@ -126,7 +133,14 @@ export function createHooks(React: ReactLike): Hooks {
     // same key are the same read, so the store starts one subscription per key, from the read of
     // the render that made it.
     const store = React.useMemo(() => {
-      const initial: QueryState<T> = seed && active !== null ? { data: seed.data, error: undefined, loading: false } : { data: undefined, error: undefined, loading: active !== null };
+      const cache = active !== null ? queryCache(active) ?? client?.cache : client?.cache;
+      if (cache) lastCache = cache;
+      const cached = seed === undefined && active !== null ? cache?.get<T>(active) : undefined;
+      const initial: QueryState<T> = seed && active !== null
+        ? { data: seed.data, error: undefined, loading: false }
+        : cached !== undefined && active !== null
+          ? { data: cached, error: undefined, loading: false }
+          : { data: undefined, error: undefined, loading: active !== null };
       // The snapshot useSyncExternalStore reads: a new object whenever an answer arrives.
       const held = { state: initial };
       return {
@@ -164,20 +178,33 @@ export function createHooks(React: ReactLike): Hooks {
     });
     const mutate = React.useCallback(async (...args: A): Promise<R> => {
       const updates: { settle(): void; rollback(): void }[] = [];
+      let seenCache: ClientCache | undefined = client?.cache ?? lastCache;
+      const cacheFor = (q?: unknown): ClientCache | undefined => {
+        const c = (q ? queryCache(q) : undefined) ?? seenCache;
+        if (c) seenCache = lastCache = c;
+        return c;
+      };
       const apply = <T,>(query: Query<T>, update: (current: T) => T) => {
+        cacheFor(query);
         updates.push(query.optimistic(update));
       };
       const store = Object.assign(apply, {
-        getQuery<T>(_query: Query<T>): T | undefined {
-          return undefined;
+        getQuery<T>(query: Query<T>): T | undefined {
+          return cacheFor(query)?.get<T>(query);
         },
         setQuery<T>(query: Query<T>, valueOrUpdater: T | ((current: T | undefined) => T)): void {
+          cacheFor(query);
           const fn = typeof valueOrUpdater === "function" ? (valueOrUpdater as (current: T) => T) : () => valueOrUpdater;
           updates.push(query.optimistic(fn));
         },
         update: apply,
-        updateKind(_kind: string, _update: (current: unknown) => unknown): void {},
-        invalidate(_topics?: string | readonly string[]): void {},
+        updateKind(kind: string, update: (current: unknown) => unknown): void {
+          const handle = cacheFor()?.updateKind(kind, (current) => update(current));
+          if (handle) updates.push(handle);
+        },
+        invalidate(topics?: string | readonly string[]): void {
+          cacheFor()?.invalidate(topics);
+        },
       }) as OptimisticStore;
       setState((s) => ({ pending: s.pending + 1, error: undefined }));
       try {

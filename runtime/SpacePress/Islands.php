@@ -224,17 +224,14 @@ final class Islands {
 	 * unless something changed since the render. `{ data, error, loading }` with the read beside it
 	 * (`$live`), as context the store reads.
 	 */
-	public static function live( string $kind, mixed $args, bool $enabled, string $op = 'list', int|string|null $id = null ): JsObject {
-		$wire       = Seam::toWire( $args );
-		$descriptor = array(
-			'kind' => $kind,
-			'op'   => $op,
-			'args' => is_array( $wire ) ? $wire : (array) $wire,
-		);
-		if ( null !== $id ) {
-			$descriptor['id'] = $id;
-		}
-		if ( ! $enabled ) {
+	public static function live( string $kind, mixed $args, bool $enabled, string $op = 'list', mixed $id = null ): JsObject {
+		$skipped = ! $enabled
+			|| 'skip' === $args
+			|| false === $args
+			|| null === $args
+			|| $args instanceof JsUndefined
+			|| ( 'get' === $op && ( null === $id || false === $id || 'skip' === $id || $id instanceof JsUndefined ) );
+		if ( $skipped ) {
 			return new JsObject(
 				array(
 					'data'    => JsUndefined::Value,
@@ -243,6 +240,15 @@ final class Islands {
 					'$live'   => null,
 				)
 			);
+		}
+		$wire       = Seam::toWire( $args );
+		$descriptor = array(
+			'kind' => $kind,
+			'op'   => $op,
+			'args' => is_array( $wire ) ? $wire : (array) $wire,
+		);
+		if ( is_int( $id ) || is_string( $id ) ) {
+			$descriptor['id'] = $id;
 		}
 		$plugin = Wp\Runtime::plugin();
 		$viewer = Wp\CoreAccess::viewer();

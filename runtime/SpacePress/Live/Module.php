@@ -695,6 +695,10 @@ final class Module {
 			if ( null === $collection ) {
 				continue;
 			}
+			$spec = $db->schema()->collection( $collection );
+			if ( ! ( $spec['api']['list'] ?? false ) && ! ( $spec['api']['get'] ?? false ) ) {
+				continue;
+			}
 			try {
 				$scope = self::scope( $db, $viewer, $collection );
 			} catch ( HttpError | \SpacePress\JsError | \LogicException ) {

@@ -31,6 +31,7 @@ function resolveQuery(ref, args) {
   }
   if (typeof ref === "function") {
     if (args === "skip" || args === false || args === null) return null;
+    if (ref.__sp === "queryFn" && ref.op === "get" && args === undefined) return null;
     return resolveQuery(ref(args));
   }
   if (ref.__sp === "query") {

@@ -52,29 +52,22 @@ function nodeKey(node) {
   const wpKey = node.getAttribute("data-wp-key");
   if (wpKey) return `wp:${wpKey}`;
   const interactive = node.getAttribute("data-wp-interactive");
-  if (interactive) return `island:${node.tagName}:${interactive}`;
+  if (interactive) {
+    const ctx = islandSnapshots.has(node) ? islandSnapshots.get(node) : node.getAttribute("data-wp-context");
+    return `island:${node.tagName}:${interactive}:${ctx ?? ""}`;
+  }
   return null;
 }
 
 function syncAttributes(current, incoming) {
   for (const attr of [...current.attributes]) {
     if (!incoming.hasAttribute(attr.name)) {
-      // Preserve runtime-only markers like `data-mark` or pending form indicators when absent on server.
+      // Preserve runtime-only markers like `data-sp-pending` when absent on server.
       if (attr.name === "data-sp-pending") continue;
       current.removeAttribute(attr.name);
     }
   }
   for (const attr of [...incoming.attributes]) {
-    // Keep user-edited input/textarea/option state intact when the server didn't specify a value.
-    if (
-      (current.tagName === "INPUT" || current.tagName === "TEXTAREA") &&
-      (attr.name === "value" || attr.name === "checked")
-    ) {
-      if (current.getAttribute(attr.name) !== attr.value) {
-        current.setAttribute(attr.name, attr.value);
-      }
-      continue;
-    }
     if (current.getAttribute(attr.name) !== attr.value) {
       current.setAttribute(attr.name, attr.value);
     }
@@ -91,9 +84,11 @@ function morphElement(current, incoming) {
     const initialContext = islandSnapshots.has(current)
       ? islandSnapshots.get(current)
       : current.getAttribute("data-wp-context");
-    if (initialContext === incoming.getAttribute("data-wp-context")) {
+    const nextContext = incoming.getAttribute("data-wp-context");
+    if (initialContext === nextContext) {
       return;
     }
+    islandSnapshots.set(current, nextContext);
   }
 
   // Preserve user-typed text in <textarea> when the server rendered identical default content.
@@ -133,41 +128,70 @@ function morphChildren(currentParent, incomingParent) {
   const keyedExisting = new Map();
   for (const child of [...currentParent.childNodes]) {
     const key = nodeKey(child);
-    if (key && !keyedExisting.has(key)) keyedExisting.set(key, child);
+    if (key) {
+      const list = keyedExisting.get(key);
+      if (list) list.push(child);
+      else keyedExisting.set(key, [child]);
+    }
+  }
+  const incomingKeyCounts = new Map();
+  for (const incoming of incomingNodes) {
+    const key = nodeKey(incoming);
+    if (key) incomingKeyCounts.set(key, (incomingKeyCounts.get(key) ?? 0) + 1);
   }
 
   let cursor = currentParent.firstChild;
   for (const incoming of incomingNodes) {
     const key = nodeKey(incoming);
-    let match = key ? keyedExisting.get(key) ?? null : null;
+    if (key) {
+      const remaining = (incomingKeyCounts.get(key) ?? 1) - 1;
+      if (remaining > 0) incomingKeyCounts.set(key, remaining);
+      else incomingKeyCounts.delete(key);
+    }
+    const queue = key ? keyedExisting.get(key) : null;
+    const match = queue && queue.length > 0 ? queue.shift() : null;
 
     if (match) {
-      keyedExisting.delete(key);
-      if (match !== cursor) {
-        currentParent.insertBefore(match, cursor);
+      if (match.tagName === incoming.tagName && match.namespaceURI === incoming.namespaceURI) {
+        if (match !== cursor) {
+          currentParent.insertBefore(match, cursor);
+        } else {
+          cursor = cursor.nextSibling;
+        }
+        morphElement(match, incoming);
       } else {
-        cursor = cursor.nextSibling;
+        if (match === cursor) cursor = cursor.nextSibling;
+        match.parentNode?.removeChild(match);
+        const inserted = document.importNode ? document.importNode(incoming, true) : incoming;
+        currentParent.insertBefore(inserted, cursor);
+        if (inserted.nodeType === 1) snapshotIslands(inserted);
       }
-      morphElement(match, incoming);
       continue;
     }
 
-    // Skip over any keyed existing node at the cursor that belongs later in the list.
-    while (cursor && nodeKey(cursor) && keyedExisting.has(nodeKey(cursor))) {
-      cursor = cursor.nextSibling;
-    }
-
-    if (cursor && cursor.nodeType === incoming.nodeType) {
-      if (cursor.nodeType === 3 || cursor.nodeType === 8) {
-        if (cursor.nodeValue !== incoming.nodeValue) cursor.nodeValue = incoming.nodeValue;
-        cursor = cursor.nextSibling;
-        continue;
-      }
-      if (cursor.nodeType === 1 && cursor.tagName === incoming.tagName && !nodeKey(cursor)) {
+    if (!key) {
+      // Remove any dead keyed node at the cursor so it neither blocks unkeyed reuse nor leaks.
+      while (cursor) {
+        const cursorKey = nodeKey(cursor);
+        if (!cursorKey || incomingKeyCounts.has(cursorKey)) break;
         const next = cursor.nextSibling;
-        morphElement(cursor, incoming);
+        currentParent.removeChild(cursor);
         cursor = next;
-        continue;
+      }
+
+      const cursorKey = cursor ? nodeKey(cursor) : null;
+      if (cursor && !cursorKey && cursor.nodeType === incoming.nodeType) {
+        if (cursor.nodeType === 3 || cursor.nodeType === 8) {
+          if (cursor.nodeValue !== incoming.nodeValue) cursor.nodeValue = incoming.nodeValue;
+          cursor = cursor.nextSibling;
+          continue;
+        }
+        if (cursor.nodeType === 1 && cursor.tagName === incoming.tagName && cursor.namespaceURI === incoming.namespaceURI) {
+          const next = cursor.nextSibling;
+          morphElement(cursor, incoming);
+          cursor = next;
+          continue;
+        }
       }
     }
 
@@ -251,8 +275,8 @@ function watch(element) {
         kinds = next;
         queueMicrotask(() => subscribe(kinds, undefined));
       }
-      // Compare normalized fragment HTML so only a real change patches the DOM.
-      const parsed = document.createElement("div");
+      // Compare normalized inert fragment HTML so only a real change patches the DOM.
+      const parsed = document.createElement("template");
       parsed.innerHTML = answer.html;
       if (parsed.innerHTML === html.get(id)) return;
       html.set(id, parsed.innerHTML);

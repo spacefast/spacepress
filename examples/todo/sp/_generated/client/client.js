@@ -375,7 +375,8 @@ export function createClient(options = {}) {
 	// `wordpress: true` asks for it explicitly.
 	const cookie = site !== null && (options.wordpress === true || options.fetch === undefined && options.headers === undefined && options.nonce === undefined && options.auth === undefined);
 	let nonce = options.nonce ?? (cookie ? site?.nonce : undefined);
-	const pageNonce = cookie && options.nonce === undefined;
+	const pageNonce = cookie && (options.nonce === undefined || options.wordpress === true && options.nonce === site?.nonce);
+	const hasAuthHeader = Object.keys(options.headers ?? {}).some((k) => k.toLowerCase() === "authorization");
 	// Session storage is keyed as before the client ran abilities: by `url`, else the default API URL.
 	const base = (options.url ?? "/wp-json/spacepress/v1").replace(/\/+$/, "");
 	const app = SCHEMA.app;
@@ -500,7 +501,10 @@ export function createClient(options = {}) {
 		if (renewed) nonce = renewed;
 		if (res.ok) {
 			const revs = parseRevisionsHeader(res.headers?.get("x-spacepress-revisions"));
-			if (revs) onResponseRevisions?.(path, revs);
+			if (revs) {
+				onResponseRevisions?.(path, revs, send.onRevisions === undefined);
+				send.onRevisions?.(revs);
+			}
 			return unwrapped(parsed, send, label);
 		}
 		const error = toError(res, parsed);
@@ -559,17 +563,19 @@ export function createClient(options = {}) {
 	* browser-side schema check refuses values the server accepts (a URL with `[]` or `|`), and its
 	* GET encoding drops `null`, `[]` and `{}`.
 	*/
-	async function ability(name, input, annotations = {}) {
+	async function ability(name, input, annotations = {}, onRevisions) {
 		const full = `${app}/${name}`;
 		const route = `/wp-abilities/v1/abilities/${full}/run`;
 		const method = annotations.readonly ? "GET" : annotations.destructive && annotations.idempotent ? "DELETE" : "POST";
 		if (method === "POST") return request("POST", route, {
 			json: { input },
-			raw: true
+			raw: true,
+			onRevisions
 		});
 		return request(method, route, {
 			query: inputQuery(input),
-			raw: true
+			raw: true,
+			onRevisions
 		});
 	}
 	// One refresh at a time across every client on the same storage: refresh tokens rotate, and
@@ -852,22 +858,37 @@ export function createClient(options = {}) {
 	let sseRestart = null;
 	let subscribedTopicsFn = () => ({});
 	let applyTopicRevisionsFn = () => [];
-	const sseWanted = () => !sseDisabled && rtOpts.transport === undefined && !registry().transport && typeof EventSourceCtor === "function" && (rtOpts.sse === true || rtOpts.sse !== false && site?.sse === true);
+	const sseWanted = () => !sseDisabled && !held() && !hasAuthHeader && rtOpts.transport === undefined && !registry().transport && typeof EventSourceCtor === "function" && (rtOpts.sse === true || rtOpts.sse !== false && site?.sse === true);
 	const createSseTransport = () => ({ connect(deliverNotice, setStatus) {
 		let source = null;
 		let closed = false;
-		let currentTopics = "";
+		let currentTopicNames = "";
 		const open = () => {
-			if (closed || sseDisabled || typeof EventSourceCtor !== "function") return;
+			if (closed || sseDisabled || typeof EventSourceCtor !== "function" || held() || hasAuthHeader) {
+				source?.close();
+				source = null;
+				currentTopicNames = "";
+				if (!closed) setStatus("down");
+				return;
+			}
 			const map = subscribedTopicsFn();
 			const names = Object.keys(map).sort();
-			if (names.length === 0) return;
-			const topicsParam = names.map((t) => `${t}:${map[t] ?? 0}`).join(",");
-			if (source && topicsParam === currentTopics) return;
+			if (names.length === 0) {
+				source?.close();
+				source = null;
+				currentTopicNames = "";
+				setStatus("down");
+				return;
+			}
+			const topicNamesKey = names.join(",");
+			if (source && topicNamesKey === currentTopicNames) return;
 			source?.close();
-			currentTopics = topicsParam;
-			const url = restUrl(root, `${API}/_events`, new URLSearchParams({ topics: topicsParam }).toString());
+			currentTopicNames = topicNamesKey;
+			const topicsParam = names.map((t) => `${t}:${map[t] ?? 0}`).join(",");
+			const params = new URLSearchParams({ topics: topicsParam });
 			const sendCreds = nonce !== undefined && (options.nonce !== undefined || !held());
+			if (sendCreds && nonce !== undefined) params.set("_wpnonce", nonce);
+			const url = restUrl(root, `${API}/_events`, params.toString());
 			source = new EventSourceCtor(url, sendCreds ? { withCredentials: true } : undefined);
 			source.addEventListener("open", () => {
 				if (closed) return;
@@ -983,7 +1004,6 @@ export function createClient(options = {}) {
 	const topicRevisions = new Map();
 	const syncEnabled = rtOpts.sync !== false;
 	let syncSupported = true;
-	let lastMutationBumps = null;
 	// Active in-flight batch requests so stale requests are cancelled via `AbortController` when all
 	// subscriptions in a batch unsubscribe or transition to new reactive arguments.
 	const inFlight = new Map();
@@ -1019,10 +1039,9 @@ export function createClient(options = {}) {
 		return bumped;
 	};
 	applyTopicRevisionsFn = applyTopicRevisions;
-	onResponseRevisions = (path, revs) => {
+	onResponseRevisions = (path, revs, invalidate) => {
 		const isRead = path === `${API}/_live` || path === `${API}/_sync`;
-		const bumped = applyTopicRevisions(revs, !isRead);
-		if (!isRead && bumped.length > 0) lastMutationBumps = bumped;
+		applyTopicRevisions(revs, !isRead && invalidate);
 	};
 	let serverWindow = {
 		min: 2e3,
@@ -1116,7 +1135,7 @@ export function createClient(options = {}) {
 		}, due - Date.now());
 	};
 	/** Lightweight `GET /_sync?topics=...` check returning `304` when unchanged or changed topics. */
-	async function syncProbe(topicsMap, signal) {
+	async function syncProbe(topicsMap, signal, retried = false) {
 		const names = Object.keys(topicsMap).sort();
 		if (names.length === 0) return {
 			status: 304,
@@ -1126,6 +1145,7 @@ export function createClient(options = {}) {
 		const topicsParam = names.map((t) => `${t}:${topicsMap[t] ?? 0}`).join(",");
 		const headers = { accept: "application/json" };
 		const tokens = held();
+		const started = currentSid();
 		if (tokens) headers.authorization = `Bearer ${tokens.accessToken}`;
 		const sendNonce = nonce !== undefined && (options.nonce !== undefined || !tokens);
 		if (sendNonce && nonce !== undefined) headers["x-wp-nonce"] = nonce;
@@ -1137,13 +1157,21 @@ export function createClient(options = {}) {
 		};
 		if (sendNonce) init.credentials = "same-origin";
 		else if (tokens) init.credentials = "omit";
+		const sentPageNonce = pageNonce && sendNonce && headers["x-wp-nonce"] === nonce;
 		const address = restUrl(root, `${API}/_sync`, new URLSearchParams({ topics: topicsParam }).toString());
-		const res = await doFetch(address, init);
-		const renewed = pageNonce && sendNonce ? res.headers?.get("x-wp-nonce") : null;
+		const label = `GET ${API}/_sync`;
+		let res;
+		try {
+			res = await doFetch(address, init);
+		} catch (e) {
+			if (signal?.aborted || e instanceof Error && e.name === "AbortError") throw e;
+			throw networkError(`${label}: ${e instanceof Error ? e.message : String(e)}`);
+		}
+		const renewed = sentPageNonce ? res.headers?.get("x-wp-nonce") : null;
 		if (renewed) nonce = renewed;
 		if (res.status === 304) {
 			const revs = parseRevisionsHeader(res.headers?.get("x-spacepress-revisions")) ?? topicsMap;
-			applyTopicRevisions(revs, false);
+			if (currentSid() === started) applyTopicRevisions(revs, false);
 			return {
 				status: 304,
 				revisions: revs,
@@ -1157,14 +1185,39 @@ export function createClient(options = {}) {
 				changed: names
 			};
 		}
-		const text = await res.text();
-		const parsed = text === "" ? undefined : JSON.parse(text);
-		if (!res.ok) throw toError(res, parsed);
+		let text;
+		try {
+			text = await res.text();
+		} catch (e) {
+			if (signal?.aborted || e instanceof Error && e.name === "AbortError") throw e;
+			throw networkError(`${label}: ${e instanceof Error ? e.message : String(e)}`);
+		}
+		let parsed;
+		try {
+			parsed = text === "" ? undefined : JSON.parse(text);
+		} catch {
+			throw networkError(`${label}: HTTP ${res.status} with a non-JSON body`);
+		}
+		const expired = res.status === 403 && (isObject(parsed) && parsed.code === "rest_cookie_invalid_nonce" || res.headers?.get("spacepress-reason") === "rest_cookie_invalid_nonce");
+		if (expired && sentPageNonce && !retried && currentSid() === started) {
+			const fresh = await freshNonce();
+			if (fresh !== null && currentSid() === started) {
+				nonce = fresh;
+				return syncProbe(topicsMap, signal, true);
+			}
+		}
+		if (!res.ok) {
+			const error = toError(res, parsed);
+			if (error.status === 401 && (error.code === "unauthenticated" || error.code === "invalid_token") && !retried && tokens && headers.authorization === `Bearer ${tokens.accessToken}` && currentSid() === started && await renew(tokens) && currentSid() === started) {
+				return syncProbe(topicsMap, signal, true);
+			}
+			throw error;
+		}
 		const data = isObject(parsed) && isObject(parsed.data) ? parsed.data : {};
 		const revisions = isObject(data.revisions) ? data.revisions : {};
 		const changed = Array.isArray(data.changed) ? data.changed.filter((c) => typeof c === "string") : names;
 		const poll = isObject(data.poll) ? data.poll : undefined;
-		applyTopicRevisions(revisions, false);
+		if (currentSid() === started) applyTopicRevisions(revisions, false);
 		return {
 			status: res.status,
 			revisions,
@@ -1237,8 +1290,10 @@ export function createClient(options = {}) {
 				if (canSync) {
 					const probeTopics = {};
 					for (const [, s] of due) {
+						s.due = false;
 						for (const dep of s.deps) probeTopics[dep] = topicRevisions.get(dep) ?? 0;
 					}
+					const visitor = currentSid();
 					const controller = new AbortController();
 					const probeNum = ++sent;
 					inFlight.set(probeNum, {
@@ -1247,30 +1302,31 @@ export function createClient(options = {}) {
 					});
 					try {
 						const probe = await syncProbe(probeTopics, controller.signal);
-						const { minMs, maxMs } = probe.poll ?? {};
-						if (typeof minMs === "number" && typeof maxMs === "number" && minMs > 0 && maxMs >= minMs) serverWindow = {
-							min: minMs,
-							max: maxMs
-						};
-						if (probe.status === 304) {
-							for (const [, s] of due) s.due = false;
+						if (currentSid() !== visitor) {
 							due = [];
-						} else if (probe.status === 404 || probe.status === 405) {
-							syncSupported = false;
-						} else if (probe.status === 200) {
-							const bumpedSet = new Set(probe.changed);
-							for (const [, s] of due) {
-								if (![...s.deps].some((d) => bumpedSet.has(d))) s.due = false;
+							askAgain = true;
+						} else {
+							const { minMs, maxMs } = probe.poll ?? {};
+							if (typeof minMs === "number" && typeof maxMs === "number" && minMs > 0 && maxMs >= minMs) serverWindow = {
+								min: minMs,
+								max: maxMs
+							};
+							if (probe.status === 304) {
+								due = [];
+							} else if (probe.status === 404 || probe.status === 405) {
+								syncSupported = false;
+							} else if (probe.status === 200) {
+								const bumpedSet = new Set(probe.changed);
+								due = due.filter(([, s]) => s.due || [...s.deps].some((d) => bumpedSet.has(d)));
 							}
-							due = due.filter(([, s]) => s.due);
 						}
 					} catch (e) {
-						if (!controller.signal.aborted) {
+						if (controller.signal.aborted || currentSid() !== visitor) {
+							due = [];
+						} else if (e instanceof SpacePressError && (e.status === 401 || e.status === 403)) {} else {
 							failed = true;
 							const error = e instanceof SpacePressError ? e : networkError(String(e));
 							for (const [key, s] of due) if (subscriptions.get(key) === s) fail(s, error);
-							due = [];
-						} else {
 							due = [];
 						}
 					} finally {
@@ -1367,17 +1423,21 @@ export function createClient(options = {}) {
 		});
 	};
 	/** A write through this client: the reads of that collection (or server-returned bumped topics) are asked for at once. */
-	const wrote = (written, collection) => {
-		lastMutationBumps = null;
-		return written.then((result) => {
+	const wrote = (run, collection) => {
+		let capturedRevs = null;
+		return run((revs) => {
+			capturedRevs = capturedRevs === null ? { ...revs } : {
+				...capturedRevs,
+				...revs
+			};
+		}).then((result) => {
 			writes++;
 			for (const s of subscriptions.values()) s.sentAtWrite = s.sent;
-			const bumped = lastMutationBumps;
-			lastMutationBumps = null;
 			if (subscriptions.size > 0) {
+				const bumped = capturedRevs ? Object.keys(capturedRevs) : null;
 				if (bumped !== null && bumped.length > 0) {
 					const set = new Set(bumped);
-					markDue((s) => [...s.deps].some((d) => set.has(d)) || collection !== undefined && s.deps.has(collection));
+					markDue((s) => [...s.deps].some((d) => set.has(d) || collection === undefined && !topicRevisions.has(d)) || collection !== undefined && s.deps.has(collection));
 				} else {
 					markDue((s) => collection === undefined || s.deps.has(collection));
 				}
@@ -1402,6 +1462,14 @@ export function createClient(options = {}) {
 	identityChanged = () => {
 		if (subscriptions.size === 0) return;
 		forget();
+		// Re-evaluate SSE transport for the new identity (e.g. tear down anonymous SSE after Bearer sign-in).
+		if (sseRestart !== null) {
+			disconnect?.();
+			disconnect = null;
+			connect();
+			syncPolling();
+			reschedule(true);
+		}
 		if (!hidden()) kick();
 	};
 	const shown = () => {
@@ -1499,6 +1567,7 @@ export function createClient(options = {}) {
 			after: null
 		};
 		const since = writes;
+		let dropped = false;
 		// Kept even before the first answer: it applies to that answer when it arrives.
 		if (s) {
 			s.overlays.push(overlay);
@@ -1507,11 +1576,13 @@ export function createClient(options = {}) {
 			cached.data = update(cached.data);
 		}
 		const drop = () => {
+			if (dropped) return;
+			dropped = true;
 			if (s) {
 				if (!s.overlays.includes(overlay)) return;
 				s.overlays = s.overlays.filter((o) => o !== overlay);
 				if (subscriptions.get(key) === s) emit(s);
-			} else if (cached) {
+			} else if (cached && cacheEntries.get(key) === cached) {
 				cached.data = prevCached;
 			}
 		};
@@ -1582,7 +1653,7 @@ export function createClient(options = {}) {
 					for (const h of handles) h.settle();
 				},
 				rollback() {
-					for (const h of handles) h.rollback();
+					for (let i = handles.length - 1; i >= 0; i--) handles[i].rollback();
 				}
 			};
 		},
@@ -1657,7 +1728,8 @@ export function createClient(options = {}) {
 					onError
 				}, seed);
 			},
-			optimistic: (update) => optimistic(key, update)
+			optimistic: (update) => optimistic(key, update),
+			[QUERY_CACHE]: cache
 		};
 		return read;
 	}
@@ -1779,14 +1851,20 @@ export function createClient(options = {}) {
 				};
 				return query(descriptor, dependencies(key, undefined, q?.where), () => once(descriptor));
 			},
-			create: (data) => wrote(kind === undefined ? request("POST", path, { json: data }) : ability(op("create"), isObject(data) ? data : {}), key),
-			update: (id, patch) => wrote(kind === undefined ? request("PATCH", one(id), { json: patch }) : ability(op("update"), patchInput(id, patch)), key),
-			delete: (id, options) => wrote(kind === undefined ? request("DELETE", one(id)) : ability(op("delete"), {
+			create: (data) => wrote((onRevisions) => kind === undefined ? request("POST", path, {
+				json: data,
+				onRevisions
+			}) : ability(op("create"), isObject(data) ? data : {}, {}, onRevisions), key),
+			update: (id, patch) => wrote((onRevisions) => kind === undefined ? request("PATCH", one(id), {
+				json: patch,
+				onRevisions
+			}) : ability(op("update"), patchInput(id, patch), {}, onRevisions), key),
+			delete: (id, options) => wrote((onRevisions) => kind === undefined ? request("DELETE", one(id), { onRevisions }) : ability(op("delete"), {
 				id,
 				...conditions(options)
-			}, destructive), key),
-			restore: (id) => wrote(request("POST", `${one(id)}/restore`), key),
-			purge: (id) => wrote(request("DELETE", `${one(id)}/purge`), key),
+			}, destructive, onRevisions), key),
+			restore: (id) => wrote((onRevisions) => request("POST", `${one(id)}/restore`, { onRevisions }), key),
+			purge: (id) => wrote((onRevisions) => request("DELETE", `${one(id)}/purge`, { onRevisions }), key),
 			// Revisions on the app API's routes, which page them, guard a restore against another editor's
 			// lock (`_rev`) and read each one as this viewer may.
 			revisions: {
@@ -1811,16 +1889,16 @@ export function createClient(options = {}) {
 					from: String(from),
 					to: String(to)
 				}) }),
-				restore: (id, rid) => wrote(request("POST", `${one(id)}/revisions/${seg(rid)}/restore`), key)
+				restore: (id, rid) => wrote((onRevisions) => request("POST", `${one(id)}/revisions/${seg(rid)}/restore`, { onRevisions }), key)
 			},
 			stage: (id, patch) => ability(op("stage"), patchInput(id, patch)),
 			staged: (id) => ability(op("staged-get"), { id }, readonly),
 			compare: (id) => ability(op("staged-compare"), { id }, readonly),
-			promote: (id, options) => wrote(ability(op("staged-promote"), {
+			promote: (id, options) => wrote((onRevisions) => ability(op("staged-promote"), {
 				id,
 				...options && "at" in options ? { at: options.at } : {},
 				...conditions(options)
-			}), key),
+			}, {}, onRevisions), key),
 			discard: (id, options) => ability(op("staged-discard"), {
 				id,
 				...conditions(options)
@@ -1857,7 +1935,7 @@ export function createClient(options = {}) {
 			// An action may write any kind: every subscribed read is asked for once it returns.
 			SCHEMA.actions.map((name) => {
 				const meta = SCHEMA.abilities.actions[name];
-				return [name, (input) => wrote(ability(meta.ability, isObject(input) ? input : {}, meta))];
+				return [name, (input) => wrote((onRevisions) => ability(meta.ability, isObject(input) ? input : {}, meta, onRevisions))];
 			})
 		),
 		globals: Object.fromEntries(SCHEMA.globals.map((name) => {
@@ -1890,6 +1968,7 @@ export function createClient(options = {}) {
 }
 const hubs = new WeakMap();
 const pageReads = new WeakMap();
+const QUERY_CACHE = Symbol.for("sp/queryCache");
 /**
 * @internal SpacePress's own `<Live>` regions only; not part of the client's API. One region of one of
 * this site's pages as a read: `{ html, kinds }`, kept current like any other subscription (the

@@ -206,13 +206,17 @@ final class SyncTransport {
 			if ( ! isset( $collections[ $collection ] ) ) {
 				continue;
 			}
+			$spec = $collections[ $collection ];
+			if ( ! ( $spec['api']['list'] ?? false ) && ! ( $spec['api']['get'] ?? false ) ) {
+				continue;
+			}
 			try {
 				$allowed_scope = LiveModule::scope_for_viewer( $db, $viewer, $collection );
 			} catch ( HttpError | \SpacePress\JsError | \LogicException ) {
 				continue;
 			}
 			if ( null !== $allowed_scope && $allowed_scope === $scope ) {
-				$key             = (string) ( $collections[ $collection ]['key'] ?? $collection );
+				$key             = (string) ( $spec['key'] ?? $collection );
 				$visible[ $key ] = $version;
 			}
 		}
@@ -264,6 +268,9 @@ final class SyncTransport {
 		} else {
 			$wanted = self::parse_topics( is_string( $query['topics'] ?? null ) ? $query['topics'] : '' );
 			if ( isset( $query['queries'] ) && is_string( $query['queries'] ) && '' !== trim( $query['queries'] ) ) {
+				if ( strlen( $query['queries'] ) > LiveModule::MAX_BODY ) {
+					throw new HttpError( 413, 'payload_too_large', 'A sync request is at most ' . LiveModule::MAX_BODY . ' bytes' );
+				}
 				try {
 					$decoded = Seam::container( Js::decodeJson( $query['queries'] ) );
 				} catch ( \JsonException $e ) {
@@ -291,7 +298,8 @@ final class SyncTransport {
 		sort( $changed );
 
 		$rev_header = self::format_revisions_header( $revisions );
-		$etag       = 'W/"sp-sync-' . substr( hash( 'sha256', $rev_header . '|' . implode( ',', $uncached ) ), 0, 16 ) . '"';
+		$viewer_tag = (string) ( $viewer->user['id'] ?? 0 ) . ':' . (string) ( $viewer->user['role'] ?? '' );
+		$etag       = 'W/"sp-sync-' . substr( hash( 'sha256', $viewer_tag . '|' . $rev_header . '|' . implode( ',', $uncached ) ), 0, 16 ) . '"';
 		$headers    = array(
 			'Cache-Control' => 'private, no-store',
 			'Vary'          => 'Origin, Cookie, Authorization',
@@ -395,7 +403,11 @@ final class SyncTransport {
 		if ( ( $query['once'] ?? null ) === '1' ) {
 			$max_seconds = 0;
 		}
-		$max_seconds = max( 0, min( self::MAX_SSE_SECONDS, $max_seconds ) );
+		$max_seconds  = max( 0, min( self::MAX_SSE_SECONDS, $max_seconds ) );
+		$php_max_exec = (int) ini_get( 'max_execution_time' );
+		if ( $php_max_exec > 5 ) {
+			$max_seconds = min( $max_seconds, $php_max_exec - 5 );
+		}
 
 		$interval_ms = self::DEFAULT_SSE_INTERVAL_MS;
 		if ( function_exists( 'apply_filters' ) ) {
@@ -445,7 +457,7 @@ final class SyncTransport {
 			}
 			self::flush_output();
 
-			if ( $max_seconds <= 0 ) {
+			if ( $max_seconds <= 0 || array() === $snapshot['revisions'] ) {
 				return;
 			}
 

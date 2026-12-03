@@ -181,12 +181,21 @@ final class Versions {
 				$version      = $from_db[ $idx++ ] ?? 1;
 				$bumped[ $i ] = $version;
 				if ( $has_cache ) {
-					wp_cache_set( self::cache_key( $kind, $scope ), $version, self::CACHE_GROUP );
+					$cache_key = self::cache_key( $kind, $scope );
+					$added     = function_exists( 'wp_cache_add' ) && wp_cache_add( $cache_key, $version, self::CACHE_GROUP );
+					if ( ! $added ) {
+						$found    = false;
+						$existing = function_exists( 'wp_cache_get' ) ? wp_cache_get( $cache_key, self::CACHE_GROUP, true, $found ) : false;
+						if ( ! $found || ! is_numeric( $existing ) || $version > (int) $existing ) {
+							wp_cache_set( $cache_key, $version, self::CACHE_GROUP );
+						}
+					}
 				}
 			}
 		}
 		foreach ( $pairs as $i => [$kind, $scope] ) {
-			self::$request_bumps[ "$kind\0$scope" ] = (int) ( $bumped[ $i ] ?? 1 );
+			$key                         = "$kind\0$scope";
+			self::$request_bumps[ $key ] = max( (int) ( self::$request_bumps[ $key ] ?? 0 ), (int) ( $bumped[ $i ] ?? 1 ) );
 		}
 	}
 
@@ -195,7 +204,9 @@ final class Versions {
 	 * the `sp__versions` database table on misses and warming the cache.
 	 *
 	 * When `$bypass_local_cache` is true on hosts without a persistent external object cache, reads
-	 * go straight to the DB so long-lived streams (SSE) observe writes from other PHP workers.
+	 * go straight to the DB so long-lived streams (SSE) observe writes from other PHP workers. On
+	 * hosts with an external object cache, `$force = true` bypasses the drop-in's per-request PHP
+	 * array cache so SSE reads fresh values from Redis/Memcached.
 	 *
 	 * @param list<array{string, string}> $pairs [kind, scope]
 	 * @return list<int>
@@ -213,7 +224,7 @@ final class Versions {
 		$missing = array();
 		foreach ( $pairs as $i => [$kind, $scope] ) {
 			$found = false;
-			$val   = wp_cache_get( self::cache_key( $kind, $scope ), self::CACHE_GROUP, false, $found );
+			$val   = wp_cache_get( self::cache_key( $kind, $scope ), self::CACHE_GROUP, $bypass_local_cache, $found );
 			if ( $found && is_numeric( $val ) ) {
 				$out[ $i ] = (int) $val;
 			} else {
@@ -226,7 +237,9 @@ final class Versions {
 			foreach ( $missing as $i => [$kind, $scope] ) {
 				$version   = $from_db[ $idx++ ] ?? 0;
 				$out[ $i ] = $version;
-				if ( function_exists( 'wp_cache_set' ) ) {
+				if ( function_exists( 'wp_cache_add' ) ) {
+					wp_cache_add( self::cache_key( $kind, $scope ), $version, self::CACHE_GROUP );
+				} elseif ( function_exists( 'wp_cache_set' ) ) {
 					wp_cache_set( self::cache_key( $kind, $scope ), $version, self::CACHE_GROUP );
 				}
 			}
@@ -243,6 +256,17 @@ final class Versions {
 	 */
 	public static function request_bumps(): array {
 		return self::$request_bumps;
+	}
+
+	/**
+	 * Merge previously captured per-request bumps back into the current ledger (for nested dispatches).
+	 *
+	 * @param array<string, int> $bumps
+	 */
+	public static function merge_request_bumps( array $bumps ): void {
+		foreach ( $bumps as $key => $version ) {
+			self::$request_bumps[ $key ] = max( (int) ( self::$request_bumps[ $key ] ?? 0 ), (int) $version );
+		}
 	}
 
 	/** Reset the per-request committed bump ledger (used between isolated requests and tests). */

@@ -1175,18 +1175,97 @@ eq( 'POST /_sync returns 200 with batched query results', array( $st_post_sync, 
 // Authorization enforcement on _sync.
 problem( '_sync refuses unknown topic with 404', static fn () => $sync_route( null, array( 'topics' => 'nonexistent:0' ) ), 404, 'not_found', '/topics' );
 problem( '_sync refuses empty topics with 422', static fn () => $sync_route( null, array( 'topics' => '' ) ), 422, 'invalid_input', '/topics' );
+problem(
+	'_sync refuses oversized GET queries payload with 413',
+	static fn () => $sync_route(
+		null,
+		array(
+			'topics'  => 'todos:0',
+			'queries' => '[' . str_repeat( ' ', Live::MAX_BODY ) . ']',
+		)
+	),
+	413,
+	'payload_too_large'
+);
 problem( '_sync refuses anonymous viewer on editor-only secrets with 401', static fn () => $sync_route( null, array( 'topics' => 'secrets:0' ) ), 401, 'unauthenticated' );
 problem( '_sync refuses subscriber on editor-only secrets with 403', static fn () => $sync_route( 'sub', array( 'topics' => 'secrets:0' ) ), 403, 'forbidden' );
 
+// X-SpacePress-Revisions never leaks private collection bumps to unauthorized viewers.
+\SpacePress\Live\Versions::reset_request_bumps();
+$db->insert( 'secrets', array( 'title' => 'top-secret' ) );
+$bumps_for = static function ( ?string $who ) use ( $wp, $db ): ?string {
+	$wp->actAs( $who );
+	try {
+		return \SpacePress\Wp\SyncTransport::viewer_bumps_header( $db, \SpacePress\Wp\CoreAccess::viewer() );
+	} finally {
+		$wp->actAs( null );
+	}
+};
+eq( 'viewer_bumps_header hides private secrets from anonymous viewer', $bumps_for( null ), null );
+eq( 'viewer_bumps_header hides private secrets from subscriber viewer', $bumps_for( 'sub' ), null );
+check( 'viewer_bumps_header exposes secrets to authorized editor', str_starts_with( (string) $bumps_for( 'ed' ), 'secrets:' ) );
+\SpacePress\Live\Versions::reset_request_bumps();
+
+// Islands::live skips dynamic "skip"/null/false query args and missing get ids without throwing.
+$skipped_list = \SpacePress\Islands::live( 'todos', 'skip', true, 'list' );
+eq( 'Islands::live skips "skip" args cleanly', array( $skipped_list->p['loading'], $skipped_list->p['$live'] ), array( false, null ) );
+$skipped_get = \SpacePress\Islands::live( 'todos', array(), true, 'get', null );
+eq( 'Islands::live skips null get id cleanly', array( $skipped_get->p['loading'], $skipped_get->p['$live'] ), array( false, null ) );
+
 // _events SSE transport: 501 when disabled, auth enforced before streaming, valid SSE frames when enabled.
-problem( '_events returns 501 sse_disabled when SP_SSE_ENABLED is off', static fn () => $events_route( null, array( 'topics' => 'todos:0', 'once' => '1' ) ), 501, 'sse_disabled' );
+problem(
+	'_events returns 501 sse_disabled when SP_SSE_ENABLED is off',
+	static fn () => $events_route(
+		null,
+		array(
+			'topics' => 'todos:0',
+			'once'   => '1',
+		)
+	),
+	501,
+	'sse_disabled'
+);
 add_filter( 'sp_sse_enabled', '__return_true' );
-problem( '_events enforces viewer auth before opening stream (401)', static fn () => $events_route( null, array( 'topics' => 'secrets:0', 'once' => '1' ) ), 401, 'unauthenticated' );
-problem( '_events enforces viewer auth before opening stream (403)', static fn () => $events_route( 'sub', array( 'topics' => 'secrets:0', 'once' => '1' ) ), 403, 'forbidden' );
-[$sse_status, $sse_headers, $sse_body] = $events_route( null, array( 'topics' => "todos:$todos_rev", 'once' => '1' ) );
+problem(
+	'_events enforces viewer auth before opening stream (401)',
+	static fn () => $events_route(
+		null,
+		array(
+			'topics' => 'secrets:0',
+			'once'   => '1',
+		)
+	),
+	401,
+	'unauthenticated'
+);
+problem(
+	'_events enforces viewer auth before opening stream (403)',
+	static fn () => $events_route(
+		'sub',
+		array(
+			'topics' => 'secrets:0',
+			'once'   => '1',
+		)
+	),
+	403,
+	'forbidden'
+);
+[$sse_status, $sse_headers, $sse_body] = $events_route(
+	null,
+	array(
+		'topics' => "todos:$todos_rev",
+		'once'   => '1',
+	)
+);
 eq( '_events returns 200 text/event-stream when enabled', array( $sse_status, $sse_headers['Content-Type'] ), array( 200, 'text/event-stream; charset=utf-8' ) );
 check( '_events emits retry and invalidate SSE frame when topic bumped', str_contains( $sse_body, "retry: 2000\n\n" ) && str_contains( $sse_body, "event: invalidate\n" ) && str_contains( $sse_body, '"changed":["todos"]' ), $sse_body );
-[$sse_ready_status, , $sse_ready_body] = $events_route( null, array( 'topics' => 'todos:' . ( $todos_rev + 1 ), 'once' => '1' ) );
+[$sse_ready_status, , $sse_ready_body] = $events_route(
+	null,
+	array(
+		'topics' => 'todos:' . ( $todos_rev + 1 ),
+		'once'   => '1',
+	)
+);
 eq( '_events emits ready SSE frame when topic is current', array( $sse_ready_status, str_contains( $sse_ready_body, "event: ready\n" ) ), array( 200, true ) );
 remove_filter( 'sp_sse_enabled', '__return_true' );
 

@@ -396,5 +396,124 @@ test('targeted <Live> browser module does not clone documentElement or navigate 
   const src = readFileSync(path, 'utf8');
   assert.equal(src.includes('cloneNode(true)'), false, 'live-region.js must not call document.documentElement.cloneNode(true)');
   assert.equal(src.includes('actions.navigate'), false, 'live-region.js must not call full-document actions.navigate()');
+  assert.equal(src.includes('createElement("div")'), false, 'live-region.js should parse fragment HTML inertly via <template>');
   assert.match(src, /export function patchRegion\(/, 'live-region.js should export targeted patchRegion');
+});
+
+test('SSE skips EventSource when Authorization header is set, passes _wpnonce for cookie auth, and avoids reconnect churn on same topics', async () => {
+  const opened = [];
+  class TrackingEventSource {
+    constructor(url, init) {
+      this.url = url;
+      this.init = init;
+      this.readyState = 1;
+      this.closed = false;
+      this.listeners = new Map();
+      opened.push(this);
+    }
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push(fn);
+    }
+    emit(type, ev = {}) {
+      for (const fn of this.listeners.get(type) ?? []) fn(ev);
+    }
+    close() {
+      this.closed = true;
+      this.readyState = 2;
+    }
+  }
+
+  let rev = 1;
+  const fetchMock = async () =>
+    new Response(
+      JSON.stringify({
+        data: { results: [{ changed: true, token: `t-${rev}`, data: [] }], revisions: { posts: rev } },
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+
+  // 1. Custom Authorization header must not open native EventSource (cannot attach Authorization header).
+  const authed = createClient(SCHEMA, {
+    url: 'https://demo.test',
+    headers: { Authorization: 'Basic dXNlcjpwYXNz' },
+    fetch: fetchMock,
+    realtime: { sse: true, pollMs: false, livePollMs: false, EventSource: TrackingEventSource },
+  });
+  const stopAuthed = authed.posts.list().subscribe(() => {});
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(opened.length, 0, 'EventSource must not open when Authorization header is present');
+  stopAuthed();
+
+  // 2. Cookie nonce passes _wpnonce and withCredentials, and adding a second query on the same topic does not churn SSE.
+  const cookieClient = createClient(SCHEMA, {
+    url: 'https://demo.test',
+    nonce: 'abc1234567',
+    fetch: fetchMock,
+    realtime: { sse: true, pollMs: false, livePollMs: false, EventSource: TrackingEventSource },
+  });
+  const stop1 = cookieClient.posts.list({ limit: 5 }).subscribe(() => {});
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(opened.length, 1);
+  assert.match(opened[0].url, /_wpnonce=abc1234567/);
+  assert.deepEqual(opened[0].init, { withCredentials: true });
+  opened[0].emit('invalidate', { lastEventId: 'posts:2', data: JSON.stringify({ revisions: { posts: 2 }, changed: ['posts'] }) });
+  const stop2 = cookieClient.posts.list({ limit: 10 }).subscribe(() => {});
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(opened.length, 1, 'subscribing another query on the same topic set must not close/reopen EventSource');
+  assert.equal(opened[0].closed, false);
+  stop1();
+  stop2();
+  assert.equal(opened[0].closed, true);
+});
+
+test('_sync 403 falls through to /_live to isolate unauthorized topics without failing public queries', async () => {
+  const multiSchema = {
+    ...SCHEMA,
+    collections: {
+      posts: { path: 'posts', ability: 'posts' },
+      secrets: { path: 'secrets', ability: 'secrets' },
+    },
+  };
+  let liveCalls = 0;
+  const fetchMock = async (url, init = {}) => {
+    const u = String(url);
+    if (u.includes('/_sync')) {
+      return new Response(
+        JSON.stringify({ type: 'about:blank', title: 'Forbidden', status: 403, code: 'forbidden', detail: 'Denied' }),
+        { status: 403, headers: { 'content-type': 'application/problem+json' } },
+      );
+    }
+    if (u.includes('/_live')) {
+      liveCalls++;
+      const body = JSON.parse(init.body);
+      const results = body.queries.map((q) =>
+        q.kind === 'secrets'
+          ? { error: { type: 'about:blank', title: 'Forbidden', status: 403, code: 'forbidden', detail: 'Denied' } }
+          : { changed: true, token: `p-${liveCalls}`, data: [{ id: liveCalls, title: 'Public' }] },
+      );
+      return new Response(
+        JSON.stringify({ data: { results, revisions: { posts: liveCalls, secrets: liveCalls } } }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    return new Response('{}', { status: 404 });
+  };
+
+  const client = createClient(multiSchema, {
+    url: 'https://demo.test',
+    fetch: fetchMock,
+    realtime: { transport: false, pollMs: 25, sync: true },
+  });
+  const publicErrors = [];
+  const publicData = [];
+  const secretErrors = [];
+  const stopPub = client.posts.list().subscribe((d) => publicData.push(d), (e) => publicErrors.push(e));
+  const stopSec = client.secrets.list().subscribe(() => {}, (e) => secretErrors.push(e));
+  await new Promise((r) => setTimeout(r, 80));
+  stopPub();
+  stopSec();
+  assert.equal(publicErrors.length, 0, 'public query must not fail when another topic causes _sync 403');
+  assert.ok(publicData.length >= 1, 'public query keeps receiving data');
+  assert.ok(secretErrors.some((e) => e.status === 403), 'unauthorized query still receives its own 403');
 });

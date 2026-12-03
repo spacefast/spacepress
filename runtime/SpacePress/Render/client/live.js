@@ -101,7 +101,13 @@ export function liveWatch(context, element, field, kind, op, args, enabled = tru
     lastKnownData.set(host, fieldState);
   }
 
-  if (!enabled || args === "skip" || args === false || args === null) {
+  if (
+    !enabled ||
+    args === "skip" ||
+    args === false ||
+    args === null ||
+    ((op ?? "list") === "get" && (id === undefined || id === null || id === false || id === "skip"))
+  ) {
     fieldState.delete(field);
     context[field] = { data: undefined, error: undefined, loading: false };
     return undefined;

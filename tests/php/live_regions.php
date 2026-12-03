@@ -290,7 +290,7 @@ file_put_contents( $schemaFile, file_get_contents( $schemaFile ) . "\n// another
 $out['new build'] = array( $shape( $rebuilt ), isset( $rebuilt['data'] ) );
 
 // Targeted `<Live>` fragment endpoint: `GET /wp-json/spacepress/v1/_live/region?url=/&region=notes`.
-$get_region = static function ( string $base, string $path, string $region, ?string $tok = null ): array {
+$get_region                = static function ( string $base, string $path, string $region, ?string $tok = null ): array {
 	$qs = http_build_query(
 		array(
 			'url'    => $path,

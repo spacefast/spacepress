@@ -562,8 +562,10 @@ pub(crate) fn cli(args: &[String]) -> ExitCode {
     // The section describes the compiled project, so a project that does not compile has none.
     let built = match build::build(&project, build::frozen(false)) {
         Ok(built) => built,
-        Err(diagnostic) => {
-            eprint!("{}", crate::diag::render(&diagnostic, &project));
+        Err(diagnostics) => {
+            for diagnostic in &diagnostics {
+                eprint!("{}", crate::diag::render(diagnostic, &project));
+            }
             eprintln!("spacepress init describes the compiled project; fix this, then run it again");
             return ExitCode::from(1);
         }

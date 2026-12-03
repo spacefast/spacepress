@@ -56,23 +56,66 @@ final class SpacePressQuery {
 	}
 
 	/**
+	 * The ids `where`/`orderBy`/`search` select, in order, through `Db::findMany()` (running `onRead`
+	 * callbacks), or null when the request has none of them and `$force` is false. Used when
+	 * `Extensions::constraintReadsSafe()` is false so custom read-extension row exclusions apply
+	 * before pagination and counting.
+	 *
+	 * @return ?list<int>
+	 */
+	public static function keys( string $collection, \WP_REST_Request $request, Viewer $viewer, bool $search = true, ?bool &$searched = null, bool $force = false, ?bool &$has_sp_params = null ): ?array {
+		$searched      = false;
+		$given         = self::given( $request, array( 'where', 'orderBy' ) );
+		$locale        = self::locale( $collection, $request );
+		$db            = Plugin::instance()?->db() ?? throw new \LogicException( 'No SpacePress app' );
+		$search_q      = $search ? self::search( $collection, $request ) : null;
+		$has_sp_params = array() !== $given || null !== $search_q || null !== $locale;
+		if ( ! $has_sp_params && ! $force ) {
+			return null;
+		}
+		$opts = App::listOptions( $given );
+		unset( $opts['limit'], $opts['offset'] );
+		if ( null !== $search_q ) {
+			$opts    += $search_q;
+			$searched = true;
+		}
+		$pk   = $db->schema()->collection( $collection )['primaryKey'];
+		$rows = $db->findMany( $collection, $opts + array( 'columns' => array( $pk => true ) ) + ( $locale ?? self::all_locales( $collection ) ), $viewer );
+
+		return array_map( static fn ( array $r ): int => (int) $r[ $pk ], $rows );
+	}
+
+	/**
 	 * Merge compiled SpacePress SQL clauses into a `WP_Query` `posts_clauses` array.
-	 * When `WP_Query` sets `GROUP BY` (e.g. a `tax_query`), joined ORDER BY expressions are wrapped
-	 * in `MIN(...)` so MySQL `ONLY_FULL_GROUP_BY` accepts the query cleanly.
+	 * Uses a multiplicity-safe `EXISTS` predicate when filtering requires meta joins, deduplicates
+	 * `wp_postmeta` sort joins to at most one row per post, and wraps joined `ORDER BY` expressions
+	 * in `MIN(...)` when `WP_Query` sets `GROUP BY` (e.g. a `tax_query`) for `ONLY_FULL_GROUP_BY`.
 	 *
 	 * @param array<string, string> $clauses
-	 * @param array{joins: string, where: string, orderBy: list<string>, params: list<int|float|string|null>, joinPrefix: string, ordered?: bool} $sp
+	 * @param array{joins: string, where: string, orderBy: list<string>, params: list<int|float|string|null>, joinPrefix: string, subAlias?: string, subJoins?: string, subWhere?: string, whereJoins?: string, orderJoins?: string, ordered?: bool} $sp
 	 * @return array<string, string>
 	 */
 	public static function applyPostClauses( array $clauses, array $sp, Connection $conn ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		if ( '' !== $sp['joins'] ) {
-			$clauses['join'] = ( (string) ( $clauses['join'] ?? '' ) ) . $sp['joins'];
-		}
+		$wpdb        = $conn->wpdb();
+		$where_joins = (string) ( $sp['whereJoins'] ?? $sp['joins'] ?? '' );
 		if ( '' !== $sp['where'] && '1 = 1' !== $sp['where'] ) {
-			$where            = $conn->inlineParams( $sp['where'], $sp['params'] );
-			$clauses['where'] = ( (string) ( $clauses['where'] ?? '' ) ) . ' AND (' . $where . ')';
+			if ( '' !== $where_joins && isset( $sp['subAlias'], $sp['subJoins'], $sp['subWhere'] ) ) {
+				$sub_where        = $conn->inlineParams( $sp['subWhere'], $sp['params'] );
+				$clauses['where'] = ( (string) ( $clauses['where'] ?? '' ) )
+					. " AND EXISTS (SELECT 1 FROM `{$wpdb->posts}` {$sp['subAlias']}{$sp['subJoins']} WHERE {$sp['subAlias']}.ID = {$wpdb->posts}.ID AND ({$sub_where}))";
+			} else {
+				if ( '' !== $where_joins ) {
+					$clauses['join'] = ( (string) ( $clauses['join'] ?? '' ) ) . $where_joins;
+				}
+				$where            = $conn->inlineParams( $sp['where'], $sp['params'] );
+				$clauses['where'] = ( (string) ( $clauses['where'] ?? '' ) ) . ' AND (' . $where . ')';
+			}
 		}
 		if ( ( $sp['ordered'] ?? false ) && array() !== $sp['orderBy'] ) {
+			$order_joins = self::single_row_meta_joins( (string) ( $sp['orderJoins'] ?? '' ), $wpdb->postmeta, 'meta_id', 'post_id' );
+			if ( '' !== $order_joins ) {
+				$clauses['join'] = ( (string) ( $clauses['join'] ?? '' ) ) . $order_joins;
+			}
 			$groupby = trim( (string) ( $clauses['groupby'] ?? '' ) );
 			$parts   = $sp['orderBy'];
 			if ( '' !== $groupby ) {
@@ -96,21 +139,36 @@ final class SpacePressQuery {
 
 	/**
 	 * Merge compiled SpacePress SQL clauses into a `WP_Term_Query` `terms_clauses` array.
+	 * Keeps one SQL result per term before counting and pagination by pushing joined filters into
+	 * `EXISTS` and deduplicating `wp_termmeta` sort joins to at most one row per term (skipped on
+	 * `COUNT(*)` queries).
 	 *
 	 * @param array<string, string> $clauses
-	 * @param array{joins: string, where: string, orderBy: list<string>, params: list<int|float|string|null>, joinPrefix: string, ordered?: bool} $sp
+	 * @param array{joins: string, where: string, orderBy: list<string>, params: list<int|float|string|null>, joinPrefix: string, subAlias?: string, subJoins?: string, subWhere?: string, whereJoins?: string, orderJoins?: string, ordered?: bool} $sp
 	 * @return array<string, string>
 	 */
 	public static function applyTermClauses( array $clauses, array $sp, Connection $conn ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		if ( '' !== $sp['joins'] ) {
-			$clauses['join'] = ( (string) ( $clauses['join'] ?? '' ) ) . $sp['joins'];
-		}
+		$wpdb        = $conn->wpdb();
+		$where_joins = (string) ( $sp['whereJoins'] ?? $sp['joins'] ?? '' );
 		if ( '' !== $sp['where'] && '1 = 1' !== $sp['where'] ) {
-			$where            = $conn->inlineParams( $sp['where'], $sp['params'] );
-			$clauses['where'] = ( (string) ( $clauses['where'] ?? '' ) ) . ' AND (' . $where . ')';
+			if ( '' !== $where_joins && isset( $sp['subAlias'], $sp['subJoins'], $sp['subWhere'] ) ) {
+				$sub_where        = $conn->inlineParams( $sp['subWhere'], $sp['params'] );
+				$clauses['where'] = ( (string) ( $clauses['where'] ?? '' ) )
+					. " AND EXISTS (SELECT 1 FROM `{$wpdb->term_taxonomy}` {$sp['subAlias']}{$sp['subJoins']} WHERE {$sp['subAlias']}.term_taxonomy_id = tt.term_taxonomy_id AND ({$sub_where}))";
+			} else {
+				if ( '' !== $where_joins ) {
+					$clauses['join'] = ( (string) ( $clauses['join'] ?? '' ) ) . $where_joins;
+				}
+				$where            = $conn->inlineParams( $sp['where'], $sp['params'] );
+				$clauses['where'] = ( (string) ( $clauses['where'] ?? '' ) ) . ' AND (' . $where . ')';
+			}
 		}
 		$fields = trim( (string) ( $clauses['fields'] ?? '' ) );
 		if ( ( $sp['ordered'] ?? false ) && array() !== $sp['orderBy'] && 'COUNT(*)' !== strtoupper( $fields ) ) {
+			$order_joins = self::single_row_meta_joins( (string) ( $sp['orderJoins'] ?? '' ), $wpdb->termmeta, 'meta_id', 'term_id' );
+			if ( '' !== $order_joins ) {
+				$clauses['join'] = ( (string) ( $clauses['join'] ?? '' ) ) . $order_joins;
+			}
 			$clauses['orderby'] = 'ORDER BY ' . implode( ', ', $sp['orderBy'] );
 			$clauses['order']   = '';
 		}
@@ -120,20 +178,50 @@ final class SpacePressQuery {
 
 	/**
 	 * Merge compiled SpacePress SQL clauses into a `WP_User_Query` via `pre_user_query`.
+	 * Keeps one SQL result per user by pushing joined filters into `EXISTS` and deduplicating
+	 * `wp_usermeta` sort joins to at most one row per user.
 	 *
-	 * @param array{joins: string, where: string, orderBy: list<string>, params: list<int|float|string|null>, joinPrefix: string, ordered?: bool} $sp
+	 * @param array{joins: string, where: string, orderBy: list<string>, params: list<int|float|string|null>, joinPrefix: string, subAlias?: string, subJoins?: string, subWhere?: string, whereJoins?: string, orderJoins?: string, ordered?: bool} $sp
 	 */
 	public static function applyUserQuery( \WP_User_Query $query, array $sp, Connection $conn ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		if ( '' !== $sp['joins'] ) {
-			$query->query_from .= $sp['joins'];
-		}
+		$wpdb        = $conn->wpdb();
+		$where_joins = (string) ( $sp['whereJoins'] ?? $sp['joins'] ?? '' );
 		if ( '' !== $sp['where'] && '1 = 1' !== $sp['where'] ) {
-			$where               = $conn->inlineParams( $sp['where'], $sp['params'] );
-			$query->query_where .= ' AND (' . $where . ')';
+			if ( '' !== $where_joins && isset( $sp['subAlias'], $sp['subJoins'], $sp['subWhere'] ) ) {
+				$sub_where           = $conn->inlineParams( $sp['subWhere'], $sp['params'] );
+				$query->query_where .= " AND EXISTS (SELECT 1 FROM `{$wpdb->users}` {$sp['subAlias']}{$sp['subJoins']} WHERE {$sp['subAlias']}.ID = {$wpdb->users}.ID AND ({$sub_where}))";
+			} else {
+				if ( '' !== $where_joins ) {
+					$query->query_from .= $where_joins;
+				}
+				$where               = $conn->inlineParams( $sp['where'], $sp['params'] );
+				$query->query_where .= ' AND (' . $where . ')';
+			}
 		}
 		if ( ( $sp['ordered'] ?? false ) && array() !== $sp['orderBy'] ) {
+			$order_joins = self::single_row_meta_joins( (string) ( $sp['orderJoins'] ?? '' ), $wpdb->usermeta, 'umeta_id', 'user_id' );
+			if ( '' !== $order_joins ) {
+				$query->query_from .= $order_joins;
+			}
 			$query->query_orderby = 'ORDER BY ' . implode( ', ', $sp['orderBy'] );
 		}
+	}
+
+	/**
+	 * Rewrite `LEFT JOIN <meta_table>` sort joins so each object joins at most one meta row
+	 * (its lowest primary-key meta row), preventing duplicate meta entries from multiplying rows.
+	 */
+	private static function single_row_meta_joins( string $joins, string $meta_table, string $pk_col, string $fk_col ): string {
+		if ( '' === $joins ) {
+			return '';
+		}
+		$quoted = preg_quote( $meta_table, '/' );
+
+		return (string) preg_replace_callback(
+			'/LEFT JOIN `' . $quoted . '` (\w+) ON \1\.' . $fk_col . ' = ([^\s]+) AND \1\.meta_key = (\'(?:[^\'\\\\]|\\\\.)*\')/',
+			static fn ( array $m ): string => "LEFT JOIN `{$meta_table}` {$m[1]} ON {$m[1]}.{$pk_col} = (SELECT MIN({$m[1]}_u.{$pk_col}) FROM `{$meta_table}` {$m[1]}_u WHERE {$m[1]}_u.{$fk_col} = {$m[2]} AND {$m[1]}_u.meta_key = {$m[3]})",
+			$joins
+		);
 	}
 
 	/**

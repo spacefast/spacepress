@@ -295,9 +295,13 @@ final class App {
 			self::allow( $method, array( 'GET', 'POST' ) );
 			if ( 'GET' === $method ) {
 				$this->gate( $spec, 'list' );
-				$rows = $this->db->findMany( $name, self::listOptions( $query ), $viewer );
+				$read = function () use ( $name, $query, $viewer ): array {
+					$rows = $this->db->findMany( $name, self::listOptions( $query ), $viewer );
 
-				return array( 200, Wp\Rev::attachAll( $name, $rows ) );
+					return array( 200, Wp\Rev::attachAll( $name, $rows ) );
+				};
+
+				return Wp\Rev::enabled( $spec ) ? $this->db->snapshot( $read ) : $read();
 			}
 			$this->gate( $spec, 'create' );
 			$data = self::object( self::parse_body( $body ) );
@@ -336,9 +340,13 @@ final class App {
 			);
 
 			if ( 'GET' === $method ) {
-				$row = $this->db->findFirst( $name, array( 'where' => $where ) + self::item_options( $query ), $viewer ) ?? throw $missing();
+				$read = function () use ( $name, $where, $query, $viewer, $missing ): array {
+					$row = $this->db->findFirst( $name, array( 'where' => $where ) + self::item_options( $query ), $viewer ) ?? throw $missing();
 
-				return array( 200, Wp\Rev::attach( $name, $row ) );
+					return array( 200, Wp\Rev::attach( $name, $row ) );
+				};
+
+				return Wp\Rev::enabled( $spec ) ? $this->db->snapshot( $read ) : $read();
 			}
 			if ( 'PATCH' === $method ) {
 				[$patch, $rev, $takeover] = Wp\Rev::split( self::object( self::parse_body( $body ) ) );

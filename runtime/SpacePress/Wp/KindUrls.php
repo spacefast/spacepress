@@ -414,16 +414,14 @@ final class KindUrls {
 				}
 				remove_filter( 'posts_clauses', $filter, 10 );
 				foreach ( $clauses as $type => $sp ) {
-					$where = $conn->inlineParams( $sp['where'], $sp['params'] );
-					if ( '' === $sp['joins'] ) {
+					if ( '' === ( $sp['whereJoins'] ?? $sp['joins'] ?? '' ) ) {
+						$where                = $conn->inlineParams( $sp['where'], $sp['params'] );
 						$wp_clauses['where'] .= $wpdb->prepare( " AND ({$wpdb->posts}.post_type <> %s", $type ) . ' OR (' . $where . '))';
 					} else {
 						// Scope joins inside an EXISTS subquery so multiple post types never share conflicting joins.
-						$alias                = 'sp_ta_' . substr( hash( 'sha256', (string) $type ), 0, 8 );
-						$sub_j                = str_replace( $wpdb->posts . '.', $alias . '.', $sp['joins'] );
-						$sub_w                = str_replace( $wpdb->posts . '.', $alias . '.', $where );
+						$sub_w                = $conn->inlineParams( $sp['subWhere'], $sp['params'] );
 						$wp_clauses['where'] .= $wpdb->prepare( " AND ({$wpdb->posts}.post_type <> %s", $type )
-							. " OR EXISTS (SELECT 1 FROM `{$wpdb->posts}` {$alias}{$sub_j} WHERE {$alias}.ID = {$wpdb->posts}.ID AND ({$sub_w})))";
+							. " OR EXISTS (SELECT 1 FROM `{$wpdb->posts}` {$sp['subAlias']}{$sp['subJoins']} WHERE {$sp['subAlias']}.ID = {$wpdb->posts}.ID AND ({$sub_w})))";
 					}
 				}
 

@@ -335,12 +335,21 @@ final class CoreAccess {
 
 			return isset( self::$members[ $key ][ $id ] );
 		}
+		if ( 'read' === $op && $id > 0 ) {
+			self::prime_password_cookie( $collection, $id );
+		}
 		$scope = self::scope( $collection, $op, $viewer );
 		if ( null === $scope || false === $scope ) {
 			return null === $scope;
 		}
+		try {
+			return self::$checked[ $key ][ $id ] = ( $scope['check'] )( $pk ); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Cache the per-ID check inline.
+		} catch ( HttpError ) {
+			self::$scope[ $key ] = false;
+			self::$keys[ $key ]  = false;
 
-		return self::$checked[ $key ][ $id ] = ( $scope['check'] )( $pk ); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Cache the per-ID check inline.
+			return false;
+		}
 	}
 
 	/** True when the viewer's $op rule covers every row without SQL filtering. */
@@ -354,8 +363,15 @@ final class CoreAccess {
 		if ( null === $scope || false === $scope ) {
 			return null === $scope;
 		}
+		try {
+			return ( $scope['hasAny'] )();
+		} catch ( HttpError ) {
+			$key                 = self::key( $collection, $op, $viewer );
+			self::$scope[ $key ] = false;
+			self::$keys[ $key ]  = false;
 
-		return ( $scope['hasAny'] )();
+			return false;
+		}
 	}
 
 	/**
@@ -370,8 +386,15 @@ final class CoreAccess {
 			return $scope;
 		}
 		$posts = Plugin::instance()?->connection()->wpdb()->posts ?? throw new \LogicException( 'No SpacePress app' );
+		try {
+			return ( $scope['clauses'] )( $posts, $includeBaseWhere ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		} catch ( HttpError ) {
+			$key                 = self::key( $collection, $op, $viewer );
+			self::$scope[ $key ] = false;
+			self::$keys[ $key ]  = false;
 
-		return ( $scope['clauses'] )( $posts, $includeBaseWhere ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			return false;
+		}
 	}
 
 	/**
@@ -385,8 +408,15 @@ final class CoreAccess {
 		if ( null === $scope || false === $scope ) {
 			return $scope;
 		}
+		try {
+			return ( $scope['clauses'] )( 'tt', $includeBaseWhere ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		} catch ( HttpError ) {
+			$key                 = self::key( $collection, $op, $viewer );
+			self::$scope[ $key ] = false;
+			self::$keys[ $key ]  = false;
 
-		return ( $scope['clauses'] )( 'tt', $includeBaseWhere ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			return false;
+		}
 	}
 
 	/**
@@ -421,8 +451,24 @@ final class CoreAccess {
 		if ( null === $scope || false === $scope ) {
 			return self::$keys[ $key ] = $scope; // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Cache the scope result inline.
 		}
+		try {
+			return self::$keys[ $key ] = ( $scope['all'] )(); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Cache the materialized keys inline.
+		} catch ( HttpError ) {
+			self::$scope[ $key ] = false;
 
-		return self::$keys[ $key ] = ( $scope['all'] )(); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Cache the materialized keys inline.
+			return self::$keys[ $key ] = false; // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Cache the denied state inline.
+		}
+	}
+
+	/** Check the target post's password cookie before a collection-wide scan can spend the hash budget. */
+	private static function prime_password_cookie( string $collection, ?int $post_id ): void {
+		if ( null === $post_id || $post_id <= 0 || ! WpPostStore::hasPostPassCookie() ) {
+			return;
+		}
+		$store = Plugin::instance()?->db()->store();
+		if ( $store instanceof CompositeStore && $store->isPostBacked( $collection ) ) {
+			$store->posts->primeCookieForPost( $collection, $post_id );
+		}
 	}
 
 	/** Evaluate and cache the access scope once per (collection, op, viewer) without executing row queries. */
@@ -470,10 +516,11 @@ final class CoreAccess {
 	// ================================================================ reads
 
 	/** The read rule's own refusal for this viewer (401/403), or null when it may allow rows. */
-	public static function readDenial( string $collection, ?Viewer $viewer ): ?\WP_Error { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+	public static function readDenial( string $collection, ?Viewer $viewer, ?int $post_id = null ): ?\WP_Error { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( null === $viewer ) {
 			return self::error( new HttpError( 403, 'suspended', 'This account is suspended' ) );
 		}
+		self::prime_password_cookie( $collection, $post_id );
 		if ( false === self::scope( $collection, 'read', $viewer, validate: true ) ) {
 			return self::error( Access::deny( $viewer->user, "read $collection" ) );
 		}

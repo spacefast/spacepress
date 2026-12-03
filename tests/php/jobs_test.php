@@ -275,6 +275,36 @@ eq(
 	array( 0, 0 )
 );
 
+// A commit callback that throws after a handler write committed must not re-run the job or duplicate its write.
+$handlerCommitJob = $db->transaction(
+	static fn () => Jobs::enqueue(
+		'notify',
+		array(
+			'postId' => $created['data']['id'],
+			'note'   => 'handler-callback',
+		)
+	)
+);
+$armedHandler = true;
+\SpacePress\Extensions::onWritten(
+	static function ( string $op, string $c, array $row ) use ( &$armedHandler, $handlerCommitJob ): void {
+		if ( $armedHandler && 'comments' === $c && 'job' === $row['name'] && str_starts_with( (string) ( $row['body'] ?? '' ), $handlerCommitJob['id'] . ':' ) ) {
+			$armedHandler = false;
+			\SpacePress\Extensions::afterCommit( static fn () => throw new \RuntimeException( 'handler write callback after commit' ) );
+		}
+	}
+);
+$handlerResult = Runner::run( $handlerCommitJob['id'] );
+eq(
+	'a handler-write commit-callback failure keeps the job done, its effect written once',
+	array(
+		$handlerResult['state'],
+		count( $db->findMany( 'comments', array( 'where' => array( 'body' => array( 'like' => $handlerCommitJob['id'] . '%' ) ) ) ) ),
+		$job( $handlerCommitJob['id'] )['state'],
+	),
+	array( 'done', 1, 'done' )
+);
+
 // A commit callback that throws after the completion transaction committed must not re-run the job.
 $committedJob = $db->transaction(
 	static fn () => Jobs::enqueue(

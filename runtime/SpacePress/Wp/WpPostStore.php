@@ -218,6 +218,18 @@ final class WpPostStore implements Store {
 			wp_cache_set( $key, $stamp, 'posts', 5 * MINUTE_IN_SECONDS );
 		}
 		_prime_post_caches( array_map( 'intval', array_column( $posts, 'ID' ) ), false, false );
+		if ( null !== $this->passwordPostId && array() !== $posts ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			// Prioritize the targeted item's password before unrelated posts can spend the hash budget.
+			foreach ( $posts as $idx => $candidate ) {
+				if ( (int) $candidate['ID'] === $this->passwordPostId ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+					if ( 0 !== $idx ) {
+						unset( $posts[ $idx ] );
+						array_unshift( $posts, $candidate );
+					}
+					break;
+				}
+			}
+		}
 		foreach ( $posts as $row ) {
 			$id   = (int) $row['ID'];
 			$post = get_post( $id );
@@ -291,12 +303,39 @@ final class WpPostStore implements Store {
 		return self::password_predicate( array_values( array_unique( $accepted ) ) );
 	}
 
+	/**
+	 * Verify a `wp-postpass_*` cookie against one known post ID first so an item route or single-post
+	 * capability check never exhausts the collection-wide hash budget on unrelated posts first.
+	 */
+	public function primeCookieForPost( string $collection, int $post_id ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		if ( $post_id <= 0 ) {
+			return;
+		}
+		$hash = self::postpass_cookie();
+		if ( null === $hash || isset( $this->cookieMatch[ $hash ] ) || count( $this->cookieChecked[ $hash ] ?? array() ) >= self::MAX_PASSWORD_HASH_CHECKS ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			return;
+		}
+		$spec = $this->schema->collection( $collection );
+		$rows = $this->db->run(
+			'SELECT HEX(post_password) AS password FROM `' . $this->db->wpdb()->posts . '` WHERE ID = ? AND post_type = ? AND HEX(post_password) NOT IN (?, ?) LIMIT 1',
+			array( $post_id, $spec['wp']['postType'], '', '30' ),
+		);
+		if ( isset( $rows[0]['password'] ) ) {
+			$this->check_cookie_hex( strtoupper( (string) $rows[0]['password'] ), $hash );
+		}
+	}
+
 	/** True when a structurally valid WordPress `wp-postpass_*` cookie is present on this request. */
 	public static function hasPostPassCookie(): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return null !== self::postpass_cookie();
 	}
 
-	/** Validate the WordPress `wp-postpass_*` cookie shape before touching the DB or phpass. */
+	/**
+	 * Validate the WordPress `wp-postpass_*` cookie shape and phpass cost before touching the DB or
+	 * phpass. WordPress's `PasswordHash(8, true)` emits cost digit `B` (2^13 iterations); allowing
+	 * `[5-9A-D]` (cost 7..15, at most 2^15 MD5 iterations) covers WordPress hashes while rejecting
+	 * crafted high-cost cookies such as `$P$S...` (2^30 iterations).
+	 */
 	private static function postpass_cookie(): ?string {
 		$cookie = $_COOKIE[ 'wp-postpass_' . COOKIEHASH ] ?? null;
 		if ( ! is_string( $cookie ) ) {
@@ -304,7 +343,7 @@ final class WpPostStore implements Store {
 		}
 		$hash = wp_unslash( $cookie );
 
-		return 34 === strlen( $hash ) && preg_match( '/^\$[PH]\$[0-9A-Za-z.\/]{31}$/', $hash ) === 1 ? $hash : null;
+		return 34 === strlen( $hash ) && preg_match( '/^\$[PH]\$[5-9A-D][0-9A-Za-z.\/]{30}$/', $hash ) === 1 ? $hash : null;
 	}
 
 	private function hasher(): \PasswordHash {

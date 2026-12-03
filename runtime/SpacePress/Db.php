@@ -172,6 +172,17 @@ final class Db {
 	}
 
 	/**
+	 * Run $fn inside one consistent database snapshot (START TRANSACTION ... COMMIT on InnoDB), even
+	 * when nested inside a deferred {@see reading()} scope, so multi-statement reads (e.g. row data
+	 * paired with `_rev` tokens) always observe the same commit.
+	 */
+	public function snapshot( callable $fn ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP parameter name.
+		$store = $this->store;
+
+		return $this->current( static fn () => $store instanceof Wp\CompositeStore ? $store->db->snapshot( $fn ) : $store->transaction( $fn ) );
+	}
+
+	/**
 	 * Lazy scheduled promotion (§6.3) for every drafts collection. No hooks, no revisions.
 	 *
 	 * @return array<string, list<int|string>> collection => promoted pks (only non-empty)

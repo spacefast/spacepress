@@ -53,6 +53,7 @@ export function includeSourcePath(name) {
       'packages/frontend/src/index.d.ts',
       'packages/frontend/bin/spacepress-frontend.mjs',
       'packages/frontend/LICENSE',
+      'packages/ui/src/index.mjs',
     ].includes(name) ||
     name.startsWith('crates/oxc-browserslist/') ||
     name === 'tests/fixtures/sync-file-uid.json' ||

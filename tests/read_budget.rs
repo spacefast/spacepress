@@ -70,6 +70,18 @@ fn build(work: &Path, source: &str, seeded: bool) -> (PathBuf, Option<PathBuf>) 
             &root().join("packages/docs"),
             &project.join("node_modules/@spacepress/docs"),
         );
+        // The AI assets name the release (scripts/release/version.mjs), which reads the version from
+        // the repository's manifests, one level above www/ as in the repository.
+        for file in [
+            "scripts/release/version.mjs",
+            "Cargo.toml",
+            "packages/cli/package.json",
+            "packages/create-spacepress/package.json",
+        ] {
+            let target = work.join(file);
+            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+            std::fs::copy(root().join(file), target).unwrap();
+        }
         // The guide's pages import the text of www/examples/ from a generated module, and the docs
         // route the Markdown of each doc from another (sp/data/doc-sources.ts), both written by the build.
         run(Command::new("node").arg(project.join("scripts/sources.mjs")));

@@ -11,7 +11,7 @@
 //!    the compile-time `SP_RUNTIME_SHA256` pin (or the release `.sha256` receipt for unpinned builds).
 
 use std::collections::HashMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -27,18 +27,51 @@ pub fn archive_name() -> String {
     format!("spacepress-runtime-v{VERSION}.tar.gz")
 }
 
-/// Validates that `rel` is a clean relative POSIX path with no traversal, drive prefix, or NUL bytes.
+/// Validates a single path component so it cannot contain separators, NUL bytes, traversal
+/// segments, or Windows drive/platform prefixes (e.g. `C:foo`) that `PathBuf::push` would
+/// reinterpret as a root or prefix escaping the destination directory.
+fn validate_normal_component(part: &OsStr, context: &Path) -> io::Result<()> {
+    let bytes = part.as_encoded_bytes();
+    if bytes.is_empty()
+        || bytes.contains(&b'\0')
+        || bytes.contains(&b'\\')
+        || bytes.contains(&b'/')
+        || bytes.contains(&b':')
+        || bytes == b"."
+        || bytes == b".."
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("unsafe runtime path component in {}", context.display()),
+        ));
+    }
+    let mut single = Path::new(part).components();
+    match (single.next(), single.next()) {
+        (Some(Component::Normal(p)), None) if p == part => Ok(()),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("unsafe runtime path component in {}", context.display()),
+        )),
+    }
+}
+
+/// Validates that `rel` is a clean relative POSIX path with no traversal, backslash separator,
+/// drive prefix (`:`), or NUL bytes.
 fn validate_rel_path(rel: &str) -> io::Result<&Path> {
-    if rel.is_empty() || rel.contains('\0') || rel.contains('\\') {
+    if rel.is_empty() || rel.contains('\0') || rel.contains('\\') || rel.contains(':') {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!("invalid runtime path: {rel:?}"),
         ));
     }
     let path = Path::new(rel);
+    let mut saw_component = false;
     for component in path.components() {
         match component {
-            Component::Normal(_) => {}
+            Component::Normal(part) => {
+                validate_normal_component(part, path)?;
+                saw_component = true;
+            }
             _ => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
@@ -46,6 +79,12 @@ fn validate_rel_path(rel: &str) -> io::Result<&Path> {
                 ));
             }
         }
+    }
+    if !saw_component {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("invalid runtime path: {rel:?}"),
+        ));
     }
     Ok(path)
 }
@@ -76,6 +115,7 @@ fn resolve_below_no_symlink(root: &Path, rel: &Path) -> io::Result<Option<(PathB
                 format!("unsafe runtime path: {}", rel.display()),
             ));
         };
+        validate_normal_component(part, rel)?;
         cur.push(part);
         match std::fs::symlink_metadata(&cur) {
             Ok(meta) => {
@@ -341,6 +381,33 @@ pub(crate) fn should_skip(rel: &Path, name: &str) -> bool {
                 || (name.to_ascii_lowercase().ends_with(".md") && !is_notice_file(name))))
 }
 
+fn format_clean_rel_path(rel: &Path) -> io::Result<String> {
+    let mut parts = Vec::new();
+    for comp in rel.components() {
+        let Component::Normal(part) = comp else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unsafe runtime path: {}", rel.display()),
+            ));
+        };
+        validate_normal_component(part, rel)?;
+        let s = part.to_str().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("non-UTF-8 runtime path: {}", rel.display()),
+            )
+        })?;
+        parts.push(s);
+    }
+    if parts.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("empty runtime path: {}", rel.display()),
+        ));
+    }
+    Ok(parts.join("/"))
+}
+
 fn walk_runtime(dir: &Path, root: &Path, out: &mut Vec<(String, Vec<u8>)>) -> io::Result<()> {
     let mut entries: Vec<_> = std::fs::read_dir(dir)?.collect::<io::Result<Vec<_>>>()?;
     entries.sort_by_key(|e| e.file_name());
@@ -359,10 +426,11 @@ fn walk_runtime(dir: &Path, root: &Path, out: &mut Vec<(String, Vec<u8>)>) -> io
                 format!("refusing symlink in runtime tree: {}", path.display()),
             ));
         }
+        validate_normal_component(&name, &path)?;
         if kind.is_dir() {
             walk_runtime(&path, root, out)?;
         } else if kind.is_file() {
-            out.push((rel.to_string_lossy().replace('\\', "/"), std::fs::read(&path)?));
+            out.push((format_clean_rel_path(rel)?, std::fs::read(&path)?));
         }
     }
     Ok(())
@@ -370,7 +438,10 @@ fn walk_runtime(dir: &Path, root: &Path, out: &mut Vec<(String, Vec<u8>)>) -> io
 
 #[cfg(feature = "cli")]
 mod download {
-    use super::{ResolutionKey, VERSION, archive_name, is_runtime_root, is_valid_sha256, validate_rel_path};
+    use super::{
+        ResolutionKey, VERSION, archive_name, is_runtime_root, is_valid_sha256, validate_normal_component,
+        validate_rel_path,
+    };
     use flate2::read::MultiGzDecoder;
     use sha2::{Digest, Sha256};
     use std::fs::{self, File, OpenOptions};
@@ -896,8 +967,8 @@ mod download {
         Ok(())
     }
 
-    fn ensure_private_dir_below(base: &Path, rel: &Path) -> io::Result<()> {
-        let mut cur = base.to_path_buf();
+    pub(super) fn ensure_private_dir_below(base: &Path, rel: &Path) -> io::Result<()> {
+        let mut parts = Vec::new();
         for comp in rel.components() {
             let std::path::Component::Normal(part) = comp else {
                 return Err(io::Error::new(
@@ -905,6 +976,11 @@ mod download {
                     format!("unsafe directory path: {}", rel.display()),
                 ));
             };
+            validate_normal_component(part, rel)?;
+            parts.push(part);
+        }
+        let mut cur = base.to_path_buf();
+        for part in parts {
             cur.push(part);
             match fs::symlink_metadata(&cur) {
                 Ok(meta) if meta.file_type().is_symlink() => {
@@ -1545,9 +1621,38 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn collect_tree_from_rejects_backslash_and_drive_prefix_filenames() {
+        for bad_name in ["a\\b.php", "a\\..\\..\\escape.php", "C:escape.php"] {
+            let work = tempfile::tempdir().unwrap();
+            let root = work.path().join("runtime");
+            std::fs::create_dir_all(root.join("SpacePress")).unwrap();
+            std::fs::write(root.join("SpacePress/bootstrap.php"), "<?php\n").unwrap();
+            std::fs::write(root.join("SpacePress").join(bad_name), "<?php\n").unwrap();
+
+            let err = collect_tree_from(&root, "SpacePress").unwrap_err();
+            assert_eq!(
+                err.kind(),
+                io::ErrorKind::InvalidInput,
+                "expected InvalidInput for {bad_name:?}, got {err}"
+            );
+        }
+
+        // Control: ordinary nested relative files are collected with `/` separators.
+        let work = tempfile::tempdir().unwrap();
+        let root = work.path().join("runtime");
+        std::fs::create_dir_all(root.join("SpacePress/sub")).unwrap();
+        std::fs::write(root.join("SpacePress/sub/ok.php"), "<?php\n").unwrap();
+        let files = collect_tree_from(&root, "SpacePress").unwrap();
+        assert_eq!(files, vec![("SpacePress/sub/ok.php".to_string(), b"<?php\n".to_vec())]);
+    }
+
     #[cfg(feature = "cli")]
     mod archive_tests {
-        use super::super::download::{ensure_private_cache_root, extract_tar_gz, fetch_and_install, parse_tar_size};
+        use super::super::download::{
+            ensure_private_cache_root, ensure_private_dir_below, extract_tar_gz, fetch_and_install, parse_tar_size,
+        };
         use super::super::{ResolutionKey, resolve_runtime_dir_for_key};
         use flate2::Compression;
         use flate2::write::GzEncoder;
@@ -1754,6 +1859,54 @@ mod tests {
             let symlink = make_tar_gz(&[("SpacePress/link.php", b'2', b"")]);
             let err = extract_tar_gz(symlink.as_slice(), dest.path()).unwrap_err();
             assert!(err.to_string().contains("unsupported tar entry"), "{err}");
+        }
+
+        #[test]
+        fn refuses_windows_drive_prefixes_and_backslashes_in_tar_gz() {
+            for bad in ["C:escape", "sub/C:escape", r"a\b"] {
+                let dest = tempfile::tempdir().unwrap();
+                let file_archive = make_tar_gz(&[(bad, b'0', b"<?php\n")]);
+                let err = extract_tar_gz(file_archive.as_slice(), dest.path()).unwrap_err();
+                assert_eq!(
+                    err.kind(),
+                    std::io::ErrorKind::InvalidInput,
+                    "regular file {bad:?} must fail with InvalidInput, got {err}"
+                );
+                assert!(
+                    std::fs::read_dir(dest.path()).unwrap().next().is_none(),
+                    "regular file {bad:?} must not create any staging entries"
+                );
+
+                let dir_entry = format!("{bad}/");
+                let dir_archive = make_tar_gz(&[(&dir_entry, b'5', b"")]);
+                let err = extract_tar_gz(dir_archive.as_slice(), dest.path()).unwrap_err();
+                assert_eq!(
+                    err.kind(),
+                    std::io::ErrorKind::InvalidInput,
+                    "directory {dir_entry:?} must fail with InvalidInput, got {err}"
+                );
+                assert!(
+                    std::fs::read_dir(dest.path()).unwrap().next().is_none(),
+                    "directory {dir_entry:?} must not create any staging entries"
+                );
+
+                let err = ensure_private_dir_below(dest.path(), std::path::Path::new(bad)).unwrap_err();
+                assert_eq!(
+                    err.kind(),
+                    std::io::ErrorKind::InvalidInput,
+                    "ensure_private_dir_below({bad:?}) must fail with InvalidInput, got {err}"
+                );
+                assert!(
+                    std::fs::read_dir(dest.path()).unwrap().next().is_none(),
+                    "ensure_private_dir_below({bad:?}) must not create parent directories before rejecting"
+                );
+            }
+
+            // Control: ordinary nested relative directory + file still extract cleanly.
+            let dest = tempfile::tempdir().unwrap();
+            let valid = make_tar_gz(&[("sub/nested/", b'5', b""), ("sub/nested/ok.php", b'0', b"<?php\n")]);
+            extract_tar_gz(valid.as_slice(), dest.path()).unwrap();
+            assert!(dest.path().join("sub/nested/ok.php").is_file());
         }
 
         #[test]

@@ -753,6 +753,9 @@ pub struct Schema {
     pub meta: Option<crate::meta::Resolved>,
     /// `defineConfig({ permalinks })`: optional explicit permalink map for headless sites (`frontend: "https://..."`).
     pub permalinks: IndexMap<String, String>,
+    /// `defineConfig({ license })`: optional SPDX identifier or license string declared on the
+    /// generated `spacepress-app-<name>` plugin (`None` omits any forced license header or LICENSE file).
+    pub license: Option<String>,
     /// `defineConfig({ agentSkills: skills })`: the one kind whose published items the site lists at
     /// `/.well-known/agent-skills/` (agentskills.io discovery). Its storage name; `None` lists nothing.
     pub agent_skills: Option<String>,
@@ -832,6 +835,7 @@ impl Default for Schema {
             style: None,
             meta: None,
             permalinks: IndexMap::new(),
+            license: None,
             agent_skills: None,
         }
     }

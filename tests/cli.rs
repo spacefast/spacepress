@@ -432,6 +432,128 @@ fn push_and_login_say_what_they_need_before_they_reach_a_site() {
 }
 
 #[test]
+fn logout_revokes_remote_application_password_before_forgetting_local_credential() {
+    use std::io::{BufRead as _, BufReader, Write as _};
+    use std::net::TcpListener;
+
+    let work = tempfile::tempdir().unwrap();
+    let config = work.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+
+    // 1. Successful remote introspect + DELETE revokes on the site and removes local sites.json entry.
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let site = format!("http://{addr}");
+    std::fs::write(
+        config.join("sites.json"),
+        serde_json::json!({
+            "sites": {
+                &site: {
+                    "rest": format!("{site}/wp-json"),
+                    "user": "alice",
+                    "password": "abcd efgh ijkl mnop"
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let handle = std::thread::spawn(move || {
+        let mut requests = Vec::new();
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut first = String::new();
+            reader.read_line(&mut first).unwrap();
+            let mut auth_header = String::new();
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line.to_ascii_lowercase().starts_with("authorization:") {
+                    auth_header = line.trim().to_string();
+                }
+                if line == "\r\n" || line.is_empty() {
+                    break;
+                }
+            }
+            let parts: Vec<&str> = first.split_whitespace().collect();
+            let (method, path) = (parts[0].to_string(), parts[1].to_string());
+            let body = if method == "GET" {
+                r#"{"uuid":"aaaa1111-2222-3333-4444-555566667777"}"#
+            } else {
+                r#"{"deleted":true}"#
+            };
+            requests.push((method, path, auth_header));
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+        requests
+    });
+    let out = first()
+        .args(["logout", &site])
+        .env("SP_CONFIG_DIR", &config)
+        .output()
+        .unwrap();
+    let requests = handle.join().unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stdout).contains("revoked the application password"),
+        "{}",
+        text(&out.stdout)
+    );
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].0, "GET");
+    assert_eq!(
+        requests[0].1,
+        "/wp-json/wp/v2/users/me/application-passwords/introspect"
+    );
+    assert!(requests[0].2.contains("Basic "), "{}", requests[0].2);
+    assert_eq!(requests[1].0, "DELETE");
+    assert_eq!(
+        requests[1].1,
+        "/wp-json/wp/v2/users/me/application-passwords/aaaa1111-2222-3333-4444-555566667777"
+    );
+    let remaining: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(config.join("sites.json")).unwrap()).unwrap();
+    assert!(remaining["sites"].as_object().unwrap().is_empty());
+
+    // 2. When the site cannot be reached, logout warns on stderr and still removes the local entry.
+    let dead_site = "http://127.0.0.1:1";
+    std::fs::write(
+        config.join("sites.json"),
+        serde_json::json!({
+            "sites": {
+                dead_site: {
+                    "rest": format!("{dead_site}/wp-json"),
+                    "user": "alice",
+                    "password": "abcd efgh ijkl mnop"
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let out = first()
+        .args(["logout", dead_site])
+        .env("SP_CONFIG_DIR", &config)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stderr).contains("warning: could not revoke the application password"),
+        "{}",
+        text(&out.stderr)
+    );
+    let remaining: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(config.join("sites.json")).unwrap()).unwrap();
+    assert!(remaining["sites"].as_object().unwrap().is_empty());
+}
+
+#[test]
 fn plugin_writes_the_archive_where_it_is_told() {
     let work = tempfile::tempdir().unwrap();
     let out = first().arg("plugin").current_dir(work.path()).output().unwrap();

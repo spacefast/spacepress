@@ -357,7 +357,7 @@ check(
 	)
 );
 
-// ================================================================ 3. Cached Plugin::requireWritableStorage() per schema hash/version
+// ================================================================ 3. Plugin::requireWritableStorage(): once per request, never across requests
 
 $info_schema_queries  = 0;
 Connection::$observer = static function ( string $sql ) use ( &$info_schema_queries ): void {
@@ -370,21 +370,22 @@ try {
 	$plugin->requireWritableStorage();
 	$plugin->requireWritableStorage();
 	$plugin->requireWritableStorage();
-	eq( 'requireWritableStorage() queries information_schema.TABLES once across repeated calls', $info_schema_queries, 1 );
+	eq( 'requireWritableStorage() queries information_schema.TABLES once across one request', $info_schema_queries, 1 );
 
-	// Simulate a new PHP request with warm object cache (reset only in-process property).
+	// A new request (a new process: only the in-process property starts empty, the object cache and
+	// options stay warm) checks again, so a table converted outside SpacePress is seen at once.
 	$ref_verified = new \ReflectionProperty( Plugin::class, 'verifiedStorageVersion' );
 	$ref_verified->setValue( $plugin, null );
 	$plugin->requireWritableStorage();
-	eq( 'requireWritableStorage() hits wp_cache on subsequent requests without querying information_schema', $info_schema_queries, 1 );
+	eq( 'requireWritableStorage() checks again on the next request, whatever caches are warm', $info_schema_queries, 2 );
 
-	// Changing schema hash/version invalidates the cache and triggers a fresh check.
+	// Changing the schema version within a request checks again too.
 	$schema_opt   = 'sp_' . $plugin->schema->name() . '_schema';
 	$orig_version = get_option( $schema_opt, '' );
 	update_option( $schema_opt, $orig_version . '-v2' );
 	try {
 		$plugin->requireWritableStorage();
-		eq( 'requireWritableStorage() re-checks when schema version changes', $info_schema_queries, 2 );
+		eq( 'requireWritableStorage() re-checks when schema version changes', $info_schema_queries, 3 );
 	} finally {
 		update_option( $schema_opt, $orig_version );
 		$plugin->forgetStorageCheckCache();

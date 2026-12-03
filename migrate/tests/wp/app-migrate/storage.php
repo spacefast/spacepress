@@ -29,9 +29,7 @@ $db->run( "CREATE TABLE `$table` (value INT NOT NULL) ENGINE=InnoDB DEFAULT CHAR
 try {
 	$condition( InstallMarker::current(), 'Expected an active install marker' );
 	$db->run( "INSERT INTO `$table` VALUES (0)" );
-	// A passing check is cached per schema version (#700), so writes don't query information_schema
-	// each time; a failing one never is. DDL made outside SpacePress is seen at the next revalidation,
-	// which this harness asks for explicitly before each engine change it makes.
+	// One check per request (this process stands in for one): nested and later writes reuse it.
 	$plugin->forgetStorageCheckCache();
 	$db->transaction(
 		static function () use ( $db, $write ): void {
@@ -41,6 +39,7 @@ try {
 	);
 	$condition( 1 === $checks && $read() === 2, 'Expected one check across nested writes' );
 	$db->run( "ALTER TABLE `$table` ENGINE=MyISAM" );
+	// The next request: a new process, so a new check.
 	$plugin->forgetStorageCheckCache();
 	$condition( $db->transaction( $read ) === 2 && $db->reading( $read ) === 2 && 1 === $checks, 'Reads queried the storage engine' );
 	$refuse = static function ( callable $write ) use ( $condition, $db, $read ): void {

@@ -40,9 +40,11 @@ export const defineConfig = (c) => c;
 const receipts = new Map();
 export const once = async (key, fn) => {
   if (receipts.has(key)) return structuredClone(receipts.get(key));
-  const result = (await fn()) ?? null;
-  receipts.set(key, structuredClone(result));
-  return result;
+  return transaction(async () => {
+    const result = (await fn()) ?? null;
+    receipts.set(key, structuredClone(result));
+    return result;
+  });
 };
 // A query or mutation keeps its handler; a job is queued through its own export.
 const fn = (options, handler) => Object.assign((input) => handler({ user: null, once }, input), { ...options, handler, $first: "action" });

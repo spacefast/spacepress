@@ -176,6 +176,10 @@ test('a preserved file symlink gives Studio the physical setup file', async (t) 
   await writeFile(join(studio, 'package.json'), JSON.stringify({ name: 'wp-studio', version: '2.2.0' }));
   await writeFile(join(studio, 'dist/cli/main.mjs'), `
     import { readFileSync } from 'node:fs';
+    // The manifest activates only the runtime; the check after activation reads the active set.
+    if (process.argv[2] === 'wp' && process.argv[3] === 'plugin' && process.argv[4] === 'list') {
+      console.log(JSON.stringify([{ name: 'spacepress-runtime' }])); process.exit(0);
+    }
     if (process.argv[2] === 'wp' && process.argv[3] === 'eval-file') {
       readFileSync(process.argv[4]);
       console.error('physical setup file read'); process.exit(7);

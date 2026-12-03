@@ -732,6 +732,10 @@ async function exportSite(content, seed) {
     // In the CLI context: WP-CLI 3 runs `plugin` commands in the admin context, where an activation
     // redirect can end the process early. Studio's bundled WP-CLI (2.12) accepts the flag too.
     for (const slug of activate) await run(['wp', 'plugin', 'activate', slug, '--context=cli'], { capture: true });
+    // An activation that exits early can still report success: check the set before setup.
+    const active = JSON.parse(await run(['wp', 'plugin', 'list', '--status=active', '--format=json', '--context=cli'], { capture: true })).map((plugin) => plugin.name);
+    const inactive = activate.filter((slug) => !active.includes(slug));
+    if (inactive.length > 0) throw new Error(`These plugins did not activate: ${inactive.join(', ')}`);
     const spec = join(work, 'setup.json');
     await atomicJson(spec, { site, wordpress: WORDPRESS_VERSION, sqlite: '3.1.2', localized: manifest.locales !== null });
     await run(['wp', 'eval-file', join(here, 'setup.php'), spec, '--use-include'], { capture: true });

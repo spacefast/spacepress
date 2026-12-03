@@ -65,26 +65,30 @@ final class Accounts
     public function backfill(): void
     {
         $rows = $this->db->rows(
-            "SELECT a.wp_user_id, u.user_email FROM {$this->db->prefix}accounts a JOIN {$this->db->wp->users} u ON u.ID=a.wp_user_id WHERE NOT EXISTS (SELECT 1 FROM {$this->db->prefix}emails e WHERE e.wp_user_id=a.wp_user_id)",
+            "SELECT a.wp_user_id FROM {$this->db->prefix}accounts a WHERE NOT EXISTS (SELECT 1 FROM {$this->db->prefix}emails e WHERE e.wp_user_id=a.wp_user_id)",
         );
         foreach ($rows as $row) {
             $uid = (int) $row["wp_user_id"];
-            $address = strtolower(trim((string) $row["user_email"]));
-            if ($address === "" || !self::valid($address) || $this->owner($address) || $this->holders($address) !== [$uid]) {
-                continue;
-            }
             // Status doesn't matter here: a suspended account keeps its address for when it's restored.
             // Only an address someone proved meanwhile is skipped; any other failure fails the
             // migration, so it isn't recorded and runs again.
             try {
-                $this->db->transaction(function () use ($uid, $address) {
+                $this->db->transaction(function () use ($uid) {
                     $account = $this->db->row(
                         "SELECT * FROM {$this->db->prefix}accounts WHERE wp_user_id=%d FOR UPDATE",
                         $uid,
                     );
-                    if ($account) {
-                        $this->claimLocked($account, $address, "wordpress");
+                    // Eligibility is decided under the account's lock: an address the account
+                    // verified since the scan above is its own, so nothing is carried over.
+                    $user = $account ? $this->db->row(
+                        "SELECT u.user_email FROM {$this->db->wp->users} u WHERE u.ID=%d AND NOT EXISTS (SELECT 1 FROM {$this->db->prefix}emails e WHERE e.wp_user_id=u.ID)",
+                        $uid,
+                    ) : null;
+                    $address = strtolower(trim((string) ($user["user_email"] ?? "")));
+                    if ($address === "" || !self::valid($address) || $this->owner($address) || $this->holders($address) !== [$uid]) {
+                        return;
                     }
+                    $this->claimLocked($account, $address, "wordpress");
                 });
             } catch (Failure $e) {
                 if (!in_array($e->kind, ["email_in_use", "link_required"], true)) {

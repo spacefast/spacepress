@@ -239,6 +239,13 @@ final class Plugin
                 return $response;
             }
             $id = strtolower($m[1]) === "me" ? get_current_user_id() : (int) $m[1];
+            // Core updates the user `$request['id']` names, and a body id outranks the route's (core
+            // has already sanitized it to an integer). The rules here judge the route's user, so a
+            // request naming another one is refused.
+            $target = $request->get_param("id");
+            if ($target !== null && (int) $target !== $id) {
+                return new \WP_Error("user_id_mismatch", "The user id in the body must match the one in the address.", ["status" => 400]);
+            }
             if ($id <= 0) {
                 return $response;
             }

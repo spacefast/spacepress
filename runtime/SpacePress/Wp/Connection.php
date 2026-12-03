@@ -851,6 +851,8 @@ final class Connection {
 					$this->deferred = true;
 					$this->handle   = null;
 					$this->txHint   = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+					// The next write starts a new server transaction: it is checked again.
+					$this->pendingStorageCheck = $this->sqlite() ? null : $this->checkWriteStorage; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 				} catch ( \Throwable ) {
 					$this->mark_tx_aborted();
 				}
@@ -894,20 +896,14 @@ final class Connection {
 		if ( self::plain_read( $sql ) ) {
 			return;
 		}
-		if ( null !== $this->pendingStorageCheck ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-			$check                     = $this->pendingStorageCheck; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-			$this->pendingStorageCheck = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-			try {
-				$check();
-			} catch ( \Throwable $e ) {
-				$this->pendingStorageCheck = $check; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-				throw $e;
-			}
-		}
+		// The server transaction starts first, so the storage check runs on the handle (on HyperDB,
+		// the writer of the statement's dataset) that the transaction and its writes use.
 		if ( $this->deferred ) {
 			$this->start( $sql );
+			$this->check_storage();
 			return;
 		}
+		$this->check_storage();
 		if ( $from_wpdb && $this->depth > 0 && $this->is_hyperdb() ) {
 			$this->assert_transaction_handle();
 			$target = $this->resolve_mysqli( $sql, true );
@@ -915,6 +911,21 @@ final class Connection {
 				throw new DbError( 'cross-dataset write cannot run inside an active transaction on another HyperDB handle', 0 );
 			}
 			$this->wpdb->dbh = $this->handle;
+		}
+	}
+
+	/** The app's storage check, once per server transaction: armed when one starts, cleared once it passes. */
+	private function check_storage(): void {
+		if ( null === $this->pendingStorageCheck ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			return;
+		}
+		$check                     = $this->pendingStorageCheck; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		$this->pendingStorageCheck = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		try {
+			$check();
+		} catch ( \Throwable $e ) {
+			$this->pendingStorageCheck = $check; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			throw $e;
 		}
 	}
 

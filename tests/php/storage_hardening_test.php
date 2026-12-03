@@ -572,6 +572,51 @@ eq(
 	)
 );
 
+// 5c2. The storage check runs on the handle the transaction writes with: in a deferred reading()
+// scope the server transaction starts on the primary first, then the check, then the write. A full
+// rollback of a nested deferred scope arms it again for the next server transaction.
+$checked_on = array();
+$check_conn = new Connection(
+	$hyper,
+	static function () use ( &$check_conn, &$checked_on, $hyper ): void {
+		$checked_on[] = $hyper->dbh === $hyper->primary ? 'primary' : 'replica';
+		$check_conn->run( 'SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() FOR UPDATE' );
+	}
+);
+$hyper->log->exchangeArray( array() );
+$check_conn->reading(
+	static function () use ( $check_conn ): void {
+		$check_conn->run( 'SELECT 3' );
+		try {
+			$check_conn->reading(
+				static function () use ( $check_conn ): void {
+					$check_conn->run( 'SELECT id FROM wp_posts WHERE ID = 1 FOR UPDATE' );
+					throw new \RuntimeException( 'nested failure' );
+				}
+			);
+		} catch ( \RuntimeException ) {
+			// caught: the outer scope carries on
+		}
+		$check_conn->run( 'UPDATE wp_posts SET post_title = ?', array( 'after' ) );
+	}
+);
+eq(
+	'HyperDB storage checks follow START TRANSACTION on the primary, and a rolled-back nested scope re-arms the check',
+	$hyper->log->getArrayCopy(),
+	array(
+		'replica:stmt:SELECT 3',
+		'primary:query:START TRANSACTION',
+		'primary:stmt:SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() FOR UPDATE',
+		'primary:stmt:SELECT id FROM wp_posts WHERE ID = 1 FOR UPDATE',
+		'primary:query:ROLLBACK',
+		'primary:query:START TRANSACTION',
+		'primary:stmt:SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() FOR UPDATE',
+		'primary:stmt:UPDATE wp_posts SET post_title = ?',
+		'primary:query:COMMIT',
+	)
+);
+eq( 'each storage check ran while the primary was the active handle', $checked_on, array( 'primary', 'primary' ) );
+
 // 5d. Primary handle replacement mid-transaction is STILL detected as 2006.
 $reconnect_code = null;
 try {

@@ -6513,4 +6513,386 @@ CODE
 	eq( 'REST with loads the linked rows', array( $r['status'], array_column( $r['json']['data'][0]['labels'] ?? array(), 'name' ) ), array( 200, array( 'blue' ) ) );
 } )();
 
+// ================================================================ atomic sp__locks lease, crash-recovery migrations, online DDL & init opt-out
+
+( static function () use ( $wp ): void {
+	$conn       = $wp->connection();
+	$locksTable = $conn->prefix() . 'sp__locks';
+
+	// 1. Atomic DB lease row in sp__locks: row exists while held, released after, expired lease stolen cleanly.
+	$inside_rows = $conn->locked(
+		'phase5:lease',
+		1,
+		static function () use ( $conn, $locksTable ): array {
+			return $conn->run( "SELECT `name`, `owner`, `expires_at` FROM `$locksTable` WHERE `name` = ?", array( 'phase5:lease' ) );
+		}
+	);
+	eq( 'sp__locks holds an active lease row during locked()', count( $inside_rows ), 1 );
+	eq( 'sp__locks deletes the lease row upon release', count( $conn->run( "SELECT `name` FROM `$locksTable` WHERE `name` = ?", array( 'phase5:lease' ) ) ), 0 );
+
+	// Expired lease row is cleanly taken over without waiting.
+	$conn->run(
+		"INSERT INTO `$locksTable` (`name`, `owner`, `acquired_at`, `expires_at`) VALUES (?, ?, ?, ?)",
+		array( 'phase5:expired', str_repeat( 'f', 32 ), time() - 300, time() - 10 )
+	);
+	$taken = $conn->locked( 'phase5:expired', 0, static fn (): string => 'recovered' );
+	eq( 'an expired sp__locks lease is taken over immediately', $taken, 'recovered' );
+
+	// Non-expired lease held by another owner raises LockBusy when wait=0.
+	$conn->run(
+		"INSERT INTO `$locksTable` (`name`, `owner`, `acquired_at`, `expires_at`) VALUES (?, ?, ?, ?)",
+		array( 'phase5:busy', str_repeat( 'e', 32 ), time(), time() + 60 )
+	);
+	$busy_caught = false;
+	try {
+		$conn->locked( 'phase5:busy', 0, static fn (): string => 'should-not-run' );
+	} catch ( \SpacePress\Wp\LockBusy ) {
+		$busy_caught = true;
+	} finally {
+		$conn->run( "DELETE FROM `$locksTable` WHERE `name` = ?", array( 'phase5:busy' ) );
+	}
+	check( 'an active sp__locks lease held by another worker throws LockBusy', $busy_caught );
+
+	// Lease fencing: if a held lease is expired/stolen externally, assertLeases() aborts with LockBusy.
+	$fenced_caught = false;
+	try {
+		$conn->locked(
+			'phase5:fenced',
+			0,
+			static function () use ( $conn, $locksTable ): void {
+				// Simulate expiry/takeover by another worker directly in sp__locks.
+				$conn->run( "UPDATE `$locksTable` SET `owner` = ?, `expires_at` = ? WHERE `name` = ?", array( str_repeat( 'd', 32 ), time() + 60, 'phase5:fenced' ) );
+				$conn->assertLeases( true );
+			}
+		);
+	} catch ( \SpacePress\Wp\LockBusy ) {
+		$fenced_caught = true;
+	} finally {
+		$conn->run( "DELETE FROM `$locksTable` WHERE `name` = ?", array( 'phase5:fenced' ) );
+	}
+	check( 'assertLeases() throws LockBusy when a lease was lost to another holder', $fenced_caught );
+
+	// Review regression: once a lease is lost, catching LockBusy inside the callback must still block subsequent SQL.
+	$replacement_owner = str_repeat( 'c', 32 );
+	$subsequent_blocked = false;
+	$conn->locked(
+		'phase5:lost_persist',
+		0,
+		static function () use ( $conn, $locksTable, $replacement_owner, &$subsequent_blocked ): void {
+			$conn->run( "UPDATE `$locksTable` SET `owner` = ?, `expires_at` = ? WHERE `name` = ?", array( $replacement_owner, time() + 120, 'phase5:lost_persist' ) );
+			try {
+				$conn->assertLeases( true );
+			} catch ( \SpacePress\Wp\LockBusy ) {
+				// Swallow the first LockBusy; any further SQL in this callback must still be rejected.
+				try {
+					$conn->run( 'SELECT 1' );
+				} catch ( \SpacePress\Wp\LockBusy ) {
+					$subsequent_blocked = true;
+				}
+			}
+		}
+	);
+	$remaining_owner = $conn->run( "SELECT `owner` FROM `$locksTable` WHERE `name` = ?", array( 'phase5:lost_persist' ) )[0]['owner'] ?? null;
+	$conn->run( "DELETE FROM `$locksTable` WHERE `name` = ?", array( 'phase5:lost_persist' ) );
+	check( 'a lost lease remains recorded and rejects subsequent SQL until callback exits', $subsequent_blocked );
+	eq( 'owner-qualified cleanup preserves the replacement lease row after loss', $remaining_owner, $replacement_owner );
+
+	// Review regression: repeated forced assertLeases(true) calls within the same second do not inflate expires_at.
+	$conn->locked(
+		'phase5:no_inflate',
+		0,
+		static function () use ( $conn, $locksTable ): void {
+			$before = (int) ( $conn->run( "SELECT `expires_at` FROM `$locksTable` WHERE `name` = ?", array( 'phase5:no_inflate' ) )[0]['expires_at'] ?? 0 );
+			for ( $i = 0; $i < 10; $i++ ) {
+				$conn->assertLeases( true );
+			}
+			$after = (int) ( $conn->run( "SELECT `expires_at` FROM `$locksTable` WHERE `name` = ?", array( 'phase5:no_inflate' ) )[0]['expires_at'] ?? 0 );
+			check( 'forced assertLeases(true) does not inflate lease expiry past now + ttl', $after <= $before + 2 );
+		}
+	);
+
+	// Review regression: expired lease alone never authorizes a checkpoint; renewal after expiry requires
+	// the exact same MySQL writer session to still hold the named lock and own the lease row.
+	$plain_read = new ReflectionMethod( \SpacePress\Wp\Connection::class, 'plain_read' );
+	check(
+		'Connection::plain_read() routes IS_USED_LOCK and CONNECTION_ID to the primary writer handle',
+		! $plain_read->invoke( null, 'SELECT (IS_USED_LOCK(?) = CONNECTION_ID()) AS held, CONNECTION_ID() AS cid' )
+		&& ! $plain_read->invoke( null, 'SELECT CONNECTION_ID()' )
+	);
+	if ( $conn->sqlite() ) {
+		$expired_no_mysql_caught = false;
+		try {
+			$conn->locked(
+				'phase5:expired_no_mysql',
+				0,
+				static function () use ( $conn, $locksTable ): void {
+					$conn->run( "UPDATE `$locksTable` SET `expires_at` = ? WHERE `name` = ?", array( time() - 5, 'phase5:expired_no_mysql' ) );
+					$conn->assertLeases( true );
+				}
+			);
+		} catch ( \SpacePress\Wp\LockBusy ) {
+			$expired_no_mysql_caught = true;
+		} finally {
+			$conn->run( "DELETE FROM `$locksTable` WHERE `name` = ?", array( 'phase5:expired_no_mysql' ) );
+		}
+		check( 'expired lease without MySQL named lock still throws LockBusy', $expired_no_mysql_caught );
+	} else {
+		// On MySQL, an expired lease row still owned by the same writer session holding GET_LOCK renews cleanly.
+		$conn->locked(
+			'phase5:expired_mysql_owned',
+			0,
+			static function () use ( $conn, $locksTable ): void {
+				$conn->run( "UPDATE `$locksTable` SET `expires_at` = ? WHERE `name` = ?", array( time() - 5, 'phase5:expired_mysql_owned' ) );
+				$conn->assertLeases( true );
+				$renewed_exp = (int) ( $conn->run( "SELECT `expires_at` FROM `$locksTable` WHERE `name` = ?", array( 'phase5:expired_mysql_owned' ) )[0]['expires_at'] ?? 0 );
+				check( 'MySQL named-lock holder renews expired lease row it still owns', $renewed_exp > time() );
+			}
+		);
+		// If another worker replaced the lease row owner, even holding GET_LOCK cannot renew.
+		$stolen_mysql_caught = false;
+		try {
+			$conn->locked(
+				'phase5:expired_mysql_stolen',
+				0,
+				static function () use ( $conn, $locksTable ): void {
+					$conn->run( "UPDATE `$locksTable` SET `owner` = ?, `expires_at` = ? WHERE `name` = ?", array( str_repeat( 'e', 32 ), time() - 5, 'phase5:expired_mysql_stolen' ) );
+					$conn->assertLeases( true );
+				}
+			);
+		} catch ( \SpacePress\Wp\LockBusy ) {
+			$stolen_mysql_caught = true;
+		} finally {
+			$conn->run( "DELETE FROM `$locksTable` WHERE `name` = ?", array( 'phase5:expired_mysql_stolen' ) );
+		}
+		check( 'MySQL named-lock holder still rejects expired lease when row owner changed', $stolen_mysql_caught );
+	}
+
+	// Review regression: network locks (`spacepress-network:...`) use `$wpdb->base_prefix` even when site prefix differs.
+	$wpdb_ref       = $conn->wpdb();
+	$orig_prefix    = $wpdb_ref->prefix;
+	$orig_base      = $wpdb_ref->base_prefix;
+	$wpdb_ref->base_prefix = $orig_prefix;
+	$wpdb_ref->prefix      = $orig_prefix . 'sub2_';
+	try {
+		$net_rows = $conn->locked(
+			'spacepress-network:test',
+			0,
+			static fn (): array => $conn->run( "SELECT `name` FROM `{$orig_prefix}sp__locks` WHERE `name` = ?", array( 'spacepress-network:test' ) )
+		);
+		eq( 'network lock stores its lease row in base_prefix sp__locks', count( $net_rows ), 1 );
+	} finally {
+		$wpdb_ref->prefix      = $orig_prefix;
+		$wpdb_ref->base_prefix = $orig_base;
+	}
+
+	// 2. Online DDL stripping on SQLite + crash-recovery idempotent Migrator::migrate().
+	eq(
+		'Migrator::stripOnlineDdl strips ALGORITHM=INPLACE, LOCK=NONE cleanly',
+		\SpacePress\Wp\Migrator::stripOnlineDdl( 'ALTER TABLE `wp_sp_items` ADD COLUMN `x` VARCHAR(50), ALGORITHM=INPLACE, LOCK=NONE;' ),
+		'ALTER TABLE `wp_sp_items` ADD COLUMN `x` VARCHAR(50);'
+	);
+	$mig_dir  = sys_get_temp_dir() . '/spacepress-crash-mig-' . bin2hex( random_bytes( 4 ) );
+	$crash_id = '20261201000001_crash1_recover';
+	mkdir( "$mig_dir/$crash_id", 0755, true );
+	$tbl = $conn->prefix() . 'sp_crash_probe';
+	$sql = implode(
+		"\n--> statement-breakpoint\n",
+		array(
+			"CREATE TABLE `{prefix}sp_crash_probe` (\n\t`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,\n\t`name` VARCHAR(64) NOT NULL,\n\tPRIMARY KEY (`id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;",
+			'ALTER TABLE `{prefix}sp_crash_probe` ADD COLUMN `tag` VARCHAR(32), ALGORITHM=INPLACE, LOCK=NONE;',
+			'ALTER TABLE `{prefix}sp_crash_probe` ADD INDEX `tag_idx` (`tag`), ALGORITHM=INPLACE, LOCK=NONE;',
+			'ALTER TABLE `{prefix}sp_crash_probe` DROP INDEX `tag_idx`, ALGORITHM=INPLACE, LOCK=NONE;',
+		)
+	);
+	file_put_contents( "$mig_dir/$crash_id/migration.sql", $sql );
+	// Simulate crash: statements 1, 2, and 3 already committed in the DB, but sp__migrations has NO step rows!
+	$conn->run( "CREATE TABLE `$tbl` (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, `name` VARCHAR(64) NOT NULL, PRIMARY KEY (`id`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4" );
+	$conn->run( "ALTER TABLE `$tbl` ADD COLUMN `tag` VARCHAR(32)" );
+	$conn->run( "ALTER TABLE `$tbl` ADD INDEX `tag_idx` (`tag`)" );
+	$migrator = new \SpacePress\Wp\Migrator( $conn, $mig_dir, $wp->plugin()->schema );
+	$applied  = $migrator->migrate();
+	eq( 'crash-recovery migrate() inspects live schema, records committed steps, and finishes remaining statements', $applied, array( $crash_id ) );
+	$idx_left = $conn->run( 'SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ?', array( $tbl, 'tag_idx' ) );
+	eq( 'remaining statement 4 (DROP INDEX) executed after recovering steps 1-3', $idx_left, array() );
+	// Clean up probe table and ledger row.
+	$conn->run( "DROP TABLE IF EXISTS `$tbl`" );
+	$conn->run( 'DELETE FROM `' . $conn->prefix() . 'sp__migrations` WHERE `id` LIKE ?', array( $crash_id . '%' ) );
+	exec( 'rm -rf ' . escapeshellarg( $mig_dir ) );
+
+	// 2b. Crash-recovery MUST refuse incompatible existing objects (missing PK, wrong column width/default, wrong FK rule).
+	$bad_mig_dir = sys_get_temp_dir() . '/spacepress-crash-reject-' . bin2hex( random_bytes( 4 ) );
+	$bad_tbl     = $conn->prefix() . 'sp_crash_bad';
+	$bad_parent  = $conn->prefix() . 'sp_crash_parent';
+	$bad_id_pk   = '20261201000002_badpk_reject';
+	mkdir( "$bad_mig_dir/$bad_id_pk", 0755, true );
+	file_put_contents(
+		"$bad_mig_dir/$bad_id_pk/migration.sql",
+		"CREATE TABLE `{prefix}sp_crash_bad` (\n\t`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,\n\t`name` VARCHAR(64) NOT NULL,\n\tPRIMARY KEY (`id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;\n"
+	);
+	// Table exists with the same column names, but lacks PRIMARY KEY and AUTO_INCREMENT.
+	$conn->run( "CREATE TABLE `$bad_tbl` (`id` BIGINT UNSIGNED NOT NULL, `name` VARCHAR(64) NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4" );
+	$pk_rejected = false;
+	try {
+		( new \SpacePress\Wp\Migrator( $conn, $bad_mig_dir, $wp->plugin()->schema ) )->migrate();
+	} catch ( \RuntimeException ) {
+		$pk_rejected = true;
+	}
+	check( 'CREATE TABLE recovery rejects an existing table missing PRIMARY KEY / AUTO_INCREMENT', $pk_rejected );
+	$conn->run( "DROP TABLE IF EXISTS `$bad_tbl`" );
+	exec( 'rm -rf ' . escapeshellarg( $bad_mig_dir ) );
+
+	// ADD COLUMN with mismatched width/nullability/default must be rejected.
+	$bad_col_dir = sys_get_temp_dir() . '/spacepress-crash-badcol-' . bin2hex( random_bytes( 4 ) );
+	$bad_col_id  = '20261201000003_badcol_reject';
+	mkdir( "$bad_col_dir/$bad_col_id", 0755, true );
+	file_put_contents(
+		"$bad_col_dir/$bad_col_id/migration.sql",
+		"ALTER TABLE `{prefix}sp_crash_bad` ADD COLUMN `tag` VARCHAR(64) DEFAULT '' NOT NULL;\n"
+	);
+	$conn->run( "CREATE TABLE `$bad_tbl` (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, `tag` VARCHAR(8) NULL, PRIMARY KEY (`id`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4" );
+	$col_rejected = false;
+	try {
+		( new \SpacePress\Wp\Migrator( $conn, $bad_col_dir, $wp->plugin()->schema ) )->migrate();
+	} catch ( \RuntimeException ) {
+		$col_rejected = true;
+	}
+	check( 'ADD COLUMN recovery rejects a column with different width/nullability/default', $col_rejected );
+	$conn->run( "DROP TABLE IF EXISTS `$bad_tbl`" );
+	exec( 'rm -rf ' . escapeshellarg( $bad_col_dir ) );
+
+	// ADD CONSTRAINT FOREIGN KEY with mismatched ON DELETE action must be rejected, while matching CASCADE recovers.
+	$bad_fk_dir = sys_get_temp_dir() . '/spacepress-crash-badfk-' . bin2hex( random_bytes( 4 ) );
+	$bad_fk_id  = '20261201000004_badfk_reject';
+	mkdir( "$bad_fk_dir/$bad_fk_id", 0755, true );
+	file_put_contents(
+		"$bad_fk_dir/$bad_fk_id/migration.sql",
+		"ALTER TABLE `{prefix}sp_crash_bad` ADD CONSTRAINT `sp_crash_parent_fk` FOREIGN KEY (`parent_id`) REFERENCES `{prefix}sp_crash_parent` (`id`) ON DELETE CASCADE;\n"
+	);
+	$conn->run( "CREATE TABLE `$bad_parent` (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, PRIMARY KEY (`id`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4" );
+	$conn->run( "CREATE TABLE `$bad_tbl` (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, `parent_id` BIGINT UNSIGNED NULL, PRIMARY KEY (`id`), CONSTRAINT `sp_crash_parent_fk` FOREIGN KEY (`parent_id`) REFERENCES `$bad_parent` (`id`) ON DELETE RESTRICT) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4" );
+	$fk_rejected = false;
+	try {
+		( new \SpacePress\Wp\Migrator( $conn, $bad_fk_dir, $wp->plugin()->schema ) )->migrate();
+	} catch ( \RuntimeException ) {
+		$fk_rejected = true;
+	}
+	check( 'ADD CONSTRAINT recovery rejects a foreign key with a different ON DELETE rule', $fk_rejected );
+	$conn->run( "DROP TABLE IF EXISTS `$bad_tbl`" );
+	$conn->run( "DROP TABLE IF EXISTS `$bad_parent`" );
+	exec( 'rm -rf ' . escapeshellarg( $bad_fk_dir ) );
+
+	// Review regressions: Migrator::column_matches() checks generated columns, MySQL literal apostrophes, and MariaDB implicit NULL.
+	$parse_col  = new ReflectionMethod( \SpacePress\Wp\Migrator::class, 'parse_column_def' );
+	$match_col  = new ReflectionMethod( \SpacePress\Wp\Migrator::class, 'column_matches' );
+	$want_total = $parse_col->invoke( null, 'BIGINT NULL' );
+	check(
+		'column recovery rejects STORED and VIRTUAL generated columns',
+		! $match_col->invoke( null, array( 't' => 'bigint', 'ct' => 'bigint', 'nul' => 'YES', 'def' => null, 'ex' => 'STORED GENERATED' ), $want_total, false )
+		&& ! $match_col->invoke( null, array( 't' => 'bigint', 'ct' => 'bigint', 'nul' => 'YES', 'def' => null, 'ex' => 'VIRTUAL GENERATED' ), $want_total, false )
+	);
+	$want_ready = $parse_col->invoke( null, "VARCHAR(32) NOT NULL DEFAULT 'ready'" );
+	check(
+		'MySQL literal default comparison preserves literal apostrophes instead of stripping quotes',
+		! $match_col->invoke( null, array( 't' => 'varchar', 'ct' => 'varchar(32)', 'nul' => 'NO', 'def' => "'ready'", 'ex' => '' ), $want_ready, false )
+		&& $match_col->invoke( null, array( 't' => 'varchar', 'ct' => 'varchar(32)', 'nul' => 'NO', 'def' => 'ready', 'ex' => '' ), $want_ready, false )
+	);
+	$want_opt = $parse_col->invoke( null, 'VARCHAR(32)' );
+	check(
+		'MariaDB optional column recovery accepts implicit unquoted NULL default and rejects quoted string NULL',
+		$match_col->invoke( null, array( 't' => 'varchar', 'ct' => 'varchar(32)', 'nul' => 'YES', 'def' => 'NULL', 'ex' => '' ), $want_opt, true )
+		&& ! $match_col->invoke( null, array( 't' => 'varchar', 'ct' => 'varchar(32)', 'nul' => 'YES', 'def' => "'NULL'", 'ex' => '' ), $want_opt, true )
+		&& ! $match_col->invoke( null, array( 't' => 'varchar', 'ct' => 'varchar(32)', 'nul' => 'YES', 'def' => 'NULL', 'ex' => '' ), $want_opt, false )
+	);
+	$want_quoted_ready = $parse_col->invoke( null, "VARCHAR(32) NOT NULL DEFAULT '''ready'''" );
+	check(
+		'MariaDB quoted default comparison distinguishes literal ready from quoted apostrophes',
+		$match_col->invoke( null, array( 't' => 'varchar', 'ct' => 'varchar(32)', 'nul' => 'NO', 'def' => "'ready'", 'ex' => '' ), $want_ready, true )
+		&& ! $match_col->invoke( null, array( 't' => 'varchar', 'ct' => 'varchar(32)', 'nul' => 'NO', 'def' => "'ready'", 'ex' => '' ), $want_quoted_ready, true )
+		&& $match_col->invoke( null, array( 't' => 'varchar', 'ct' => 'varchar(32)', 'nul' => 'NO', 'def' => "'''ready'''", 'ex' => '' ), $want_quoted_ready, true )
+	);
+	$parse_coll = new ReflectionMethod( \SpacePress\Wp\Migrator::class, 'parse_table_collation' );
+	eq( 'parse_table_collation extracts explicit COLLATE from CREATE TABLE options', $parse_coll->invoke( null, 'ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin' ), 'utf8mb4_bin' );
+	eq( 'parse_table_collation returns null when no explicit COLLATE is declared', $parse_coll->invoke( null, 'ENGINE=InnoDB DEFAULT CHARSET=utf8mb4' ), null );
+
+	// Review regressions: inherited collation on added char columns, undeclared ON UPDATE CURRENT_TIMESTAMP, and FULLTEXT index method.
+	$want_tag = $parse_col->invoke( null, 'VARCHAR(64)' );
+	check(
+		'added character column without COLLATE must match table default collation',
+		! $match_col->invoke( null, array( 't' => 'varchar', 'ct' => 'varchar(64)', 'nul' => 'YES', 'def' => null, 'ex' => '', 'col' => 'utf8mb4_bin' ), $want_tag, false, 'utf8mb4_0900_ai_ci' )
+		&& $match_col->invoke( null, array( 't' => 'varchar', 'ct' => 'varchar(64)', 'nul' => 'YES', 'def' => null, 'ex' => '', 'col' => 'utf8mb4_0900_ai_ci' ), $want_tag, false, 'utf8mb4_0900_ai_ci' )
+	);
+	$want_tag_bin = $parse_col->invoke( null, 'VARCHAR(64) COLLATE utf8mb4_bin' );
+	check(
+		'explicit COLLATE on character column overrides inherited table default collation',
+		$match_col->invoke( null, array( 't' => 'varchar', 'ct' => 'varchar(64)', 'nul' => 'YES', 'def' => null, 'ex' => '', 'col' => 'utf8mb4_bin' ), $want_tag_bin, false, 'utf8mb4_0900_ai_ci' )
+		&& ! $match_col->invoke( null, array( 't' => 'varchar', 'ct' => 'varchar(64)', 'nul' => 'YES', 'def' => null, 'ex' => '', 'col' => 'utf8mb4_0900_ai_ci' ), $want_tag_bin, false, 'utf8mb4_0900_ai_ci' )
+	);
+	check(
+		'non-character column ignores table default collation during recovery',
+		$match_col->invoke( null, array( 't' => 'bigint', 'ct' => 'bigint', 'nul' => 'YES', 'def' => null, 'ex' => '', 'col' => null ), $want_total, false, 'utf8mb4_0900_ai_ci' )
+	);
+	$want_dt = $parse_col->invoke( null, "DATETIME NOT NULL DEFAULT '2000-01-01 00:00:00'" );
+	check(
+		'column recovery rejects undeclared ON UPDATE CURRENT_TIMESTAMP while accepting matching constant default',
+		! $match_col->invoke( null, array( 't' => 'datetime', 'ct' => 'datetime', 'nul' => 'NO', 'def' => '2000-01-01 00:00:00', 'ex' => 'on update CURRENT_TIMESTAMP' ), $want_dt, false )
+		&& ! $match_col->invoke( null, array( 't' => 'datetime', 'ct' => 'datetime', 'nul' => 'NO', 'def' => '2000-01-01 00:00:00', 'ex' => 'DEFAULT_GENERATED on update CURRENT_TIMESTAMP' ), $want_dt, false )
+		&& ! $match_col->invoke( null, array( 't' => 'datetime', 'ct' => 'datetime', 'nul' => 'NO', 'def' => "'2000-01-01 00:00:00'", 'ex' => 'on update current_timestamp()' ), $want_dt, true )
+		&& $match_col->invoke( null, array( 't' => 'datetime', 'ct' => 'datetime', 'nul' => 'NO', 'def' => '2000-01-01 00:00:00', 'ex' => '' ), $want_dt, false )
+	);
+	// End-to-end recovery check: FULLTEXT index must NOT satisfy regular ADD INDEX, and ON UPDATE timestamp column must NOT satisfy plain DATETIME column.
+	$bad_ft_dir = sys_get_temp_dir() . '/spacepress-crash-ft-' . bin2hex( random_bytes( 4 ) );
+	$bad_ft_tbl = $conn->prefix() . 'sp_crash_ft';
+	$bad_ft_id  = '20261201000005_badft_reject';
+	mkdir( "$bad_ft_dir/$bad_ft_id", 0755, true );
+	file_put_contents(
+		"$bad_ft_dir/$bad_ft_id/migration.sql",
+		"ALTER TABLE `{prefix}sp_crash_ft` ADD INDEX `tag_idx` (`tag`);\n"
+	);
+	$conn->run( "CREATE TABLE `$bad_ft_tbl` (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, `tag` VARCHAR(64) NULL, PRIMARY KEY (`id`), FULLTEXT KEY `tag_idx` (`tag`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4" );
+	$ft_rejected = false;
+	try {
+		( new \SpacePress\Wp\Migrator( $conn, $bad_ft_dir, $wp->plugin()->schema ) )->migrate();
+	} catch ( \RuntimeException ) {
+		$ft_rejected = true;
+	}
+	check( 'ADD INDEX recovery rejects an existing FULLTEXT index with the same name and column', $ft_rejected );
+	$conn->run( "DROP TABLE IF EXISTS `$bad_ft_tbl`" );
+	exec( 'rm -rf ' . escapeshellarg( $bad_ft_dir ) );
+
+	$bad_ts_dir = sys_get_temp_dir() . '/spacepress-crash-ts-' . bin2hex( random_bytes( 4 ) );
+	$bad_ts_tbl = $conn->prefix() . 'sp_crash_ts';
+	$bad_ts_id  = '20261201000006_badts_reject';
+	mkdir( "$bad_ts_dir/$bad_ts_id", 0755, true );
+	file_put_contents(
+		"$bad_ts_dir/$bad_ts_id/migration.sql",
+		"ALTER TABLE `{prefix}sp_crash_ts` ADD COLUMN `ts` DATETIME NOT NULL DEFAULT '2000-01-01 00:00:00';\n"
+	);
+	$conn->run( "CREATE TABLE `$bad_ts_tbl` (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, `ts` DATETIME NOT NULL DEFAULT '2000-01-01 00:00:00' ON UPDATE CURRENT_TIMESTAMP, PRIMARY KEY (`id`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4" );
+	$ts_rejected = false;
+	try {
+		( new \SpacePress\Wp\Migrator( $conn, $bad_ts_dir, $wp->plugin()->schema ) )->migrate();
+	} catch ( \RuntimeException ) {
+		$ts_rejected = true;
+	}
+	check( 'ADD COLUMN recovery rejects existing column with undeclared ON UPDATE CURRENT_TIMESTAMP', $ts_rejected );
+	$conn->run( "DROP TABLE IF EXISTS `$bad_ts_tbl`" );
+	exec( 'rm -rf ' . escapeshellarg( $bad_ts_dir ) );
+
+	// 3. Opting out of live-traffic init auto-migration via `sp_auto_migrate_on_init` filter.
+	eq( 'Runtime::autoMigrates() defaults to true', \SpacePress\Wp\Runtime::autoMigrates(), true );
+	$opt_out         = static fn (): bool => false;
+	$orig_rt_tables  = get_option( 'sp_runtime_tables' );
+	add_filter( 'sp_auto_migrate_on_init', $opt_out );
+	try {
+		eq( 'sp_auto_migrate_on_init filter disables live-traffic init auto-migration', \SpacePress\Wp\Runtime::autoMigrates(), false );
+		update_option( 'sp_runtime_tables', 'stale-runtime-version', false );
+		check( 'Runtime::unavailable() refuses requests when auto-migration is off and system tables are stale', null !== \SpacePress\Wp\Runtime::unavailable() );
+		\SpacePress\Wp\Runtime::applySystemTables();
+		eq( 'Runtime::applySystemTables() clears the stale-system-tables refusal', \SpacePress\Wp\Runtime::unavailable(), null );
+	} finally {
+		remove_filter( 'sp_auto_migrate_on_init', $opt_out );
+		update_option( 'sp_runtime_tables', $orig_rt_tables, false );
+	}
+} )();
+
 finish( 'db_test' );

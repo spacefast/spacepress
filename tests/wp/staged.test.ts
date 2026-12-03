@@ -28,7 +28,7 @@ async function surfaces(as?: Role) {
   const item = (await http("GET", `${core}/sp_bulletins/${mine}`, opts)).json;
   return {
     api: (await http("GET", `${api}/bulletins/${mine}`, opts)).json,
-    list: (await http("GET", `${api}/bulletins?search=${run}`, opts)).json,
+    list: (await http("GET", `${api}/bulletins?search=${run}&orderBy=id`, opts)).json,
     // MySQL's FULLTEXT path: staged text must never be found.
     search: (await http("GET", `${api}/bulletins?search=stagedword${run}`, opts)).json,
     markdown: await text(`${api}/bulletins/${mine}?format=md`),

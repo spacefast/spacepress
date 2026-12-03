@@ -1,10 +1,10 @@
-import { boolean, defineConfig, integer, table, text, ref } from "spacepress";
+import { defineConfig, f, table } from "spacepress";
 
 export const contacts = table({
-  email: text().max(191).unique().optional(),
-  active: boolean().default(false).optional(),
-  parentId: ref(() => contacts).optional(),
+  email: f.text().max(191).unique().optional(),
+  active: f.boolean().default(false).optional(),
+  parentId: f.ref(() => contacts).optional(),
 }, { existingTable: "adopt_legacy_contacts" });
-export const bookmarks = table({ contactId: ref(contacts).optional() });
+export const bookmarks = table({ contactId: f.ref(contacts).optional() });
 
 export default defineConfig({ name: "adoption-indexes" });

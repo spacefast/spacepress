@@ -39,11 +39,15 @@ final class Connection {
 	 * START TRANSACTION goes out before the first statement that is not a plain SELECT, wherever it
 	 * comes from. A request that only reads then sends neither it nor COMMIT.
 	 */
-	private bool $deferred                 = false;
+	private bool $deferred = false;
+	/** Set while {@see onTransactionHandle()} runs: reads go to the transaction's own handle. */
+	private bool $pinnedRead               = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 	private ?\Closure $pendingStorageCheck = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 	private ?\Closure $watch               = null;
 	private bool $rollbackOnly             = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
-	private int $savepointSeq              = 0; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
+	/** True when the server-side transaction itself was lost or aborted (reconnect, failed savepoint recovery), so further SQL could autocommit. */
+	private bool $txAborted   = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
+	private int $savepointSeq = 0; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 	/** Dataset-aware write hint used to open the active HyperDB transaction handle. */
 	private ?string $txHint = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 	/** True while Connection itself is running transaction control SQL (START TRANSACTION / SAVEPOINT / COMMIT / ROLLBACK). */
@@ -184,11 +188,17 @@ final class Connection {
 		return $this->wpdb->dbh;
 	}
 
-	/** Reject application SQL once a transaction has been marked rollback-only (e.g. after deadlock / failed savepoint recovery). */
-	private function assert_not_rollback_only(): void {
-		if ( $this->rollbackOnly ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+	/** Reject application SQL once the server-side transaction is known dead/aborted (e.g. reconnect or failed savepoint recovery) so writes cannot autocommit. */
+	private function assert_tx_not_aborted(): void {
+		if ( $this->txAborted ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			throw new DbError( 'Cannot execute SQL: the transaction is marked rollback-only', 0 );
 		}
+	}
+
+	/** Mark the server-side transaction lost/aborted: blocks all subsequent SQL and any commit. */
+	private function mark_tx_aborted(): void {
+		$this->rollbackOnly = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		$this->txAborted    = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 	}
 
 	/** Verify the transaction's primary connection was not lost and replaced mid-transaction. */
@@ -196,7 +206,7 @@ final class Connection {
 		if ( $this->depth > 0 && ! $this->deferred && null !== $this->handle && $this->active_primary_handle() !== $this->handle ) {
 			// A reconnect (wpdb retries after a lost connection) ended this transaction on the server:
 			// what follows would commit on its own. Refuse it, and the commit.
-			$this->rollbackOnly = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			$this->mark_tx_aborted();
 			throw new DbError( 'the database connection was lost and replaced during the transaction', 2006 );
 		}
 	}
@@ -211,7 +221,7 @@ final class Connection {
 	 * @return list<array<string, mixed>>
 	 */
 	public function run( string $sql, array $params = array() ): array {
-		$this->assert_not_rollback_only();
+		$this->assert_tx_not_aborted();
 		$this->assert_transaction_handle();
 		$this->before_statement( $sql );
 		if ( null !== self::$observer ) {
@@ -224,7 +234,10 @@ final class Connection {
 		}
 		$values = array_map( static fn ( $v ) => $v instanceof Bytes ? $v->value : $v, $values );
 		if ( $this->depth > 0 && ! $this->deferred && $this->handle instanceof \mysqli ) {
-			if ( $this->is_hyperdb() ) {
+			if ( $this->pinnedRead && self::plain_read( $sql ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+				// Only plain reads: a write or locking read keeps the dataset check below.
+				$mysqli = $this->handle;
+			} elseif ( $this->is_hyperdb() ) {
 				$writer = $this->resolve_mysqli( $sql, true );
 				if ( $writer !== $this->handle ) {
 					if ( ! self::plain_read( $sql ) ) {
@@ -709,7 +722,7 @@ final class Connection {
 	 */
 	public function transaction( callable $fn ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP parameter name.
 		if ( $this->depth > 0 ) {
-			$this->assert_not_rollback_only();
+			$this->assert_tx_not_aborted();
 			if ( $this->deferred ) {
 				return $this->nested_deferred( $fn );
 			}
@@ -722,7 +735,7 @@ final class Connection {
 			} catch ( \Throwable $e ) {
 				array_pop( $this->frames );
 				--$this->depth;
-				$this->rollbackOnly = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+				$this->mark_tx_aborted();
 				throw $e;
 			}
 			try {
@@ -735,7 +748,7 @@ final class Connection {
 					$this->tx_query( 'ROLLBACK TO SAVEPOINT ' . $savepoint );
 					$this->tx_query( 'RELEASE SAVEPOINT ' . $savepoint );
 				} catch ( \Throwable ) {
-					$this->rollbackOnly = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+					$this->mark_tx_aborted();
 				}
 				$this->clean_caches( $frame );
 				foreach ( $frame['onRollback'] as $cb ) {
@@ -796,7 +809,7 @@ final class Connection {
 	 */
 	public function snapshot( callable $fn ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP parameter name.
 		if ( $this->depth > 0 ) {
-			$this->assert_not_rollback_only();
+			$this->assert_tx_not_aborted();
 			if ( $this->deferred ) {
 				$this->start();
 			}
@@ -843,8 +856,10 @@ final class Connection {
 					$this->deferred = true;
 					$this->handle   = null;
 					$this->txHint   = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+					// The next write starts a new server transaction: it is checked again.
+					$this->pendingStorageCheck = $this->sqlite() ? null : $this->checkWriteStorage; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 				} catch ( \Throwable ) {
-					$this->rollbackOnly = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+					$this->mark_tx_aborted();
 				}
 			}
 			$this->clean_caches( $frame );
@@ -877,29 +892,23 @@ final class Connection {
 		}
 	}
 
-	/** Guard rollback-only scopes, verify storage before first write, materialize deferred tx, and check HyperDB dataset routing. */
+	/** Guard aborted transactions, verify storage before first write, materialize deferred tx, and check HyperDB dataset routing. */
 	private function before_statement( string $sql, bool $from_wpdb = false ): void {
 		if ( $this->inTxControl ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			return;
 		}
-		$this->assert_not_rollback_only();
+		$this->assert_tx_not_aborted();
 		if ( self::plain_read( $sql ) ) {
 			return;
 		}
-		if ( null !== $this->pendingStorageCheck ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-			$check                     = $this->pendingStorageCheck; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-			$this->pendingStorageCheck = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-			try {
-				$check();
-			} catch ( \Throwable $e ) {
-				$this->pendingStorageCheck = $check; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-				throw $e;
-			}
-		}
+		// The server transaction starts first, so the storage check runs on the handle (on HyperDB,
+		// the writer of the statement's dataset) that the transaction and its writes use.
 		if ( $this->deferred ) {
 			$this->start( $sql );
+			$this->check_storage();
 			return;
 		}
+		$this->check_storage();
 		if ( $from_wpdb && $this->depth > 0 && $this->is_hyperdb() ) {
 			$this->assert_transaction_handle();
 			$target = $this->resolve_mysqli( $sql, true );
@@ -907,6 +916,37 @@ final class Connection {
 				throw new DbError( 'cross-dataset write cannot run inside an active transaction on another HyperDB handle', 0 );
 			}
 			$this->wpdb->dbh = $this->handle;
+		}
+	}
+
+	/**
+	 * Run plain reads on the handle the open transaction writes with, not where HyperDB would route
+	 * them: a statement with no dataset table (`information_schema`) would otherwise go to the global
+	 * replica, and answer for a server the transaction doesn't write to. Outside a transaction, or
+	 * on stock wpdb, $fn runs as it would anyway.
+	 */
+	public function onTransactionHandle( callable $fn ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP method name. Preserve the existing PHP parameter name.
+		$previous         = $this->pinnedRead; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		$this->pinnedRead = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		try {
+			return $fn();
+		} finally {
+			$this->pinnedRead = $previous; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		}
+	}
+
+	/** The app's storage check, once per server transaction: armed when one starts, cleared once it passes. */
+	private function check_storage(): void {
+		if ( null === $this->pendingStorageCheck ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			return;
+		}
+		$check                     = $this->pendingStorageCheck; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		$this->pendingStorageCheck = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		try {
+			$check();
+		} catch ( \Throwable $e ) {
+			$this->pendingStorageCheck = $check; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			throw $e;
 		}
 	}
 
@@ -1063,6 +1103,17 @@ final class Connection {
 
 	public function inTransaction(): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return $this->depth > 0;
+	}
+
+	/** Mark the active transaction rollback-only so an enclosing caller cannot commit after a nested refusal. */
+	public function markRollbackOnly(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		if ( $this->depth > 0 ) {
+			$this->rollbackOnly = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		}
+	}
+
+	public function isRollbackOnly(): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		return $this->depth > 0 && $this->rollbackOnly; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 	}
 
 	/**
@@ -1461,6 +1512,7 @@ final class Connection {
 
 	private function reset(): void {
 		$this->rollbackOnly = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		$this->txAborted    = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		$this->deferred     = false;
 		$this->handle       = null;
 		$this->txHint       = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.

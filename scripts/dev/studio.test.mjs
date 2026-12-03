@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mkdtemp, mkdir, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { delimiter, join, sep } from 'node:path';
 import { runInNewContext } from 'node:vm';
-import { ownedState, publishPlugins, pluginPrints, sourceDigest, watchSources, lock, siteAddress, listenAddress, addressPhp, withAddressLine, settingsOffset, forward, wordpressVersion, detachedReport, migrationHistory, DEV_PLUGIN } from './studio.mjs';
+import { setupSite, studioJson, studioPassword, ownedState, publishPlugins, pluginPrints, sourceDigest, watchSources, lock, siteAddress, listenAddress, addressPhp, withAddressLine, settingsOffset, forward, wordpressVersion, detachedReport, migrationHistory, DEV_PLUGIN } from './studio.mjs';
 import { liveUpdates } from './live.mjs';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { viteAddress, launcherMap, FRONTEND_PLUGIN } from './frontend.mjs';
@@ -12,6 +12,36 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { EventEmitter, once } from 'node:events';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
+
+test('Studio JSON survives telemetry around formatted and compact responses', () => {
+  const logs = "Would have bumped stat: studios=1\nWould have recorded Tracks event: studio_run {\n  mode: 'ci'\n}\n";
+  for (const payload of [[], { nested: [{ text: 'Would have bumped stat: }' }] }]) {
+    for (const indent of [0, 2]) {
+      assert.deepEqual(studioJson(logs + JSON.stringify(payload, null, indent) + '\n' + logs), payload);
+    }
+  }
+  const generated = '0123456789abcdefghijklmn';
+  assert.equal(studioPassword(logs + generated + '\n' + logs), generated);
+  assert.throws(() => studioPassword(logs), /one application password/);
+  assert.throws(() => studioJson(logs), SyntaxError);
+  assert.throws(() => studioJson(logs + '{\n  "bad":\n}'), SyntaxError);
+});
+
+test('both setup inputs are inside the site and are removed after WP-CLI exits', async (t) => {
+  const site = await mkdtemp(join(tmpdir(), 'sp-setup-'));
+  t.after(() => rm(site, { recursive: true, force: true }));
+  const spec = { site, localized: false };
+  let script;
+  await assert.rejects(setupSite(async ([, , php, config]) => {
+    script = php;
+    assert.equal(php.startsWith(site + sep), true);
+    assert.equal(config.startsWith(site + sep), true);
+    assert.deepEqual(JSON.parse(await readFile(config)), spec);
+    assert.equal(spawnSync('php', ['-l', php]).status, 0);
+    throw new Error('setup failed');
+  }, spec), /setup failed/);
+  await assert.rejects(readFile(script), { code: 'ENOENT' });
+});
 
 test('native WordPress creation selects the stable update offered from the floor, never a pre-release', async () => {
   const offered = async (offers) => ({ ok: true, json: async () => ({ offers }) });
@@ -58,9 +88,13 @@ test('lifecycle commands use the site list for missing registrations and leave W
   await Promise.all([mkdir(project), mkdir(bin), mkdir(studio, { recursive: true })]);
   const { marker, owner } = await ownedState(project, true);
   await writeFile(marker, JSON.stringify({ ...owner, created: true }));
-  await writeFile(join(studio, '../../package.json'), '{"name":"wp-studio","version":"2.2.0"}');
+  await writeFile(join(studio, '../../package.json'), '{"name":"wp-studio","version":"2.5.0"}');
   const updateBox = '\n╭───────────────────────────────────╮\n│ Run npm update -g wp-studio       │\n╰───────────────────────────────────╯\n';
   await writeFile(join(studio, 'main.mjs'), `
+    // Like Studio: --avoid-telemetry (last) skips the launch stats, which would print to stdout.
+    const quiet = process.argv.indexOf('--avoid-telemetry');
+    if (quiet === -1) { console.log('Would have bumped stat: lifecycle=1'); process.exit(9); }
+    process.argv.splice(quiet, 1);
     const mode = process.argv[2];
     if (mode !== 'list') process.stderr.write(${JSON.stringify(updateBox)});
     if (mode === 'list') {
@@ -126,7 +160,7 @@ test('a failed export startup reports the PHP download and exits with stdin stil
   const bin = join(root, 'bin');
   const studio = join(root, 'wp-studio');
   await mkdir(bin); await mkdir(join(studio, 'dist/cli'), { recursive: true });
-  await writeFile(join(studio, 'package.json'), JSON.stringify({ name: 'wp-studio', version: '2.2.0' }));
+  await writeFile(join(studio, 'package.json'), JSON.stringify({ name: 'wp-studio', version: '2.5.0' }));
   await writeFile(join(studio, 'dist/cli/main.mjs'), `
     import assert from 'node:assert/strict';
     import { getDefaultResultOrder } from 'node:dns';
@@ -173,9 +207,15 @@ test('a preserved file symlink gives Studio the physical setup file', async (t) 
   const studio = join(root, 'wp-studio');
   const content = join(root, 'content');
   await mkdir(bin); await mkdir(content); await mkdir(join(studio, 'dist/cli'), { recursive: true });
-  await writeFile(join(studio, 'package.json'), JSON.stringify({ name: 'wp-studio', version: '2.2.0' }));
+  await writeFile(join(studio, 'package.json'), JSON.stringify({ name: 'wp-studio', version: '2.5.0' }));
   await writeFile(join(studio, 'dist/cli/main.mjs'), `
-    import { readFileSync } from 'node:fs';
+    import { mkdirSync, readFileSync } from 'node:fs';
+    if (process.argv.includes('--avoid-telemetry')) process.argv.splice(process.argv.indexOf('--avoid-telemetry'), 1);
+    if (process.argv[2] === 'create') mkdirSync(process.argv.at(-1));
+    // The manifest activates only the runtime; the check after activation reads the active set.
+    if (process.argv[2] === 'wp' && process.argv[3] === 'plugin' && process.argv[4] === 'list') {
+      console.log(JSON.stringify([{ name: 'spacepress-runtime' }])); process.exit(0);
+    }
     if (process.argv[2] === 'wp' && process.argv[3] === 'eval-file') {
       readFileSync(process.argv[4]);
       console.error('physical setup file read'); process.exit(7);

@@ -132,9 +132,8 @@ pub(crate) fn config(input: Value, source: Source, report: &mut Vec<Entry>) -> R
         }
     }
     let mut names = HashSet::new();
-    let mut code = String::from(
-        "import { collection, table, defineConfig, ref, text, integer, number, boolean, timestamp, url, email, json, select, media, type AnyCollection } from \"spacepress\";\n\n",
-    );
+    let mut code =
+        String::from("import { collection, table, defineConfig, f, type AnyCollection } from \"spacepress\";\n\n");
     let mut content = Vec::new();
     let mut tables = Vec::new();
     // Reference targets may be declared after the field that names them.
@@ -330,7 +329,7 @@ fn collection(
         if names.contains("createdAt") || names.contains("updatedAt") {
             return Err(fail(at, "timestamp fields collide with Payload automatic timestamps"));
         }
-        fields.push_str("  createdAt: timestamp().defaultNow(),\n  updatedAt: timestamp().defaultNow().$onUpdate(() => new Date()),\n");
+        fields.push_str("  createdAt: f.timestamp().defaultNow(),\n  updatedAt: f.timestamp().defaultNow().onUpdate(() => new Date()),\n");
         report.push(entry(
             &pointer(at, "timestamps"),
             "mapped",
@@ -379,7 +378,7 @@ fn reference(
     ident(&column, at)?;
     // `ref()` defaults to restrict when required and set null when optional. A thunk, because the
     // target may be declared later or be this collection.
-    let mut builder = format!("ref((): AnyCollection => imported{target})");
+    let mut builder = format!("f.ref((): AnyCollection => imported{target})");
     if !required {
         builder.push_str(".optional()");
     }
@@ -465,28 +464,33 @@ fn field(
             allowed.extend(["maxLength", "multiline"]);
             let multi = boolean(o, "multiline", at)?.unwrap_or(false)
                 || (kind == "text" && matches!(source, Source::Sanity | Source::Emdash));
-            if multi { "text({ multiline: true })" } else { "text()" }.to_string()
+            if multi {
+                "f.text({ multiline: true })"
+            } else {
+                "f.text()"
+            }
+            .to_string()
         }
         "textarea" if matches!(source, Source::Payload) => {
             allowed.push("maxLength");
-            "text({ multiline: true })".into()
+            "f.text({ multiline: true })".into()
         }
         "number" | "integer" => {
             allowed.extend(["min", "max"]);
-            if kind == "integer" { "integer()" } else { "number()" }.into()
+            if kind == "integer" { "f.integer()" } else { "f.number()" }.into()
         }
-        "boolean" | "checkbox" => "boolean()".into(),
-        "datetime" | "date" => "timestamp()".into(),
-        "email" if matches!(source, Source::Payload) => format!("email().pattern({PAYLOAD_EMAIL})"),
-        "email" => "email()".into(),
-        "json" => "json()".into(),
+        "boolean" | "checkbox" => "f.boolean()".into(),
+        "datetime" | "date" => "f.timestamp()".into(),
+        "email" if matches!(source, Source::Payload) => format!("f.email().pattern({PAYLOAD_EMAIL})"),
+        "email" => "f.email()".into(),
+        "json" => "f.json()".into(),
         // Original Zero media fields hold attachment ids with no type restriction.
         "media" if matches!(source, Source::Zero) => {
             allowed.push("multiple");
             if boolean(o, "multiple", at)?.unwrap_or(false) {
-                "media().many()"
+                "f.media().many()"
             } else {
-                "media()"
+                "f.media()"
             }
             .into()
         }
@@ -720,7 +724,7 @@ fn select(values: &[Value], multiple: bool, at: &str) -> Result<String, Failure>
         return Err(fail(at, "select options cannot be empty"));
     }
     Ok(format!(
-        "select({}){}",
+        "f.select({}){}",
         serde_json::to_string(&out).expect("options JSON"),
         if multiple { ".many()" } else { "" }
     ))

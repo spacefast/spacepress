@@ -1832,7 +1832,7 @@ pub fn document(schema: &Schema) -> Value {
     if !schema.files.is_empty() {
         b.define("PrivateFile", json!({ "type": "object", "properties": {
             "id": { "type": "integer" }, "bucket": { "type": "string" }, "filename": { "type": "string" }, "mime": { "type": "string" },
-            "size": { "type": "integer" }, "ownerId": { "type": ["integer", "null"] }, "createdAt": { "type": "string", "format": "date-time" },
+            "size": { "type": "integer" }, "sha256": { "type": ["string", "null"] }, "ownerId": { "type": ["integer", "null"] }, "createdAt": { "type": "string", "format": "date-time" },
             "url": { "type": "string", "description": "A signed link to the file's bytes, valid for a short time." },
         }, "required": ["id", "bucket", "filename", "mime", "size", "ownerId", "createdAt", "url"] }));
     }
@@ -2015,7 +2015,7 @@ mod tests {
             || Ok(crate::pipeline::Previous::none()),
             |_| None,
         )
-        .unwrap_or_else(|d| panic!("{}", d.message))
+        .unwrap_or_else(|d| panic!("{d:?}"))
         .openapi
     }
 

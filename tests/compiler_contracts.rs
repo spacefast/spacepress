@@ -2835,13 +2835,6 @@ fn unsupported_builtin_overloads_are_located_in_both_phases() {
         "new Date(0).getTime(1)",
         "new Date(0).toISOString(1)",
         "new Date(0).toJSON(1)",
-        "Math.log(3)",
-        "Math.exp(1)",
-        "Math.pow(3, 35)",
-        "Math.pow(45.29, -1)",
-        "45.29 ** -1",
-        "10 ** -2",
-        "Math.pow(1.3, 0.3)",
         "'abc'.replace(/(?<=([ab]{1,2})([bc]{1,2}))$/, '[$1][$2]')",
         "'abc'.replace(/(?<!([ab]{1,2})([bc]{1,2}))$/, '[$1][$2]')",
         "'aba'.replace(/(a(b)?)+/, '[$2]')",
@@ -2861,9 +2854,6 @@ fn unsupported_builtin_overloads_are_located_in_both_phases() {
         "'x'.replace(/(?<g>a*)?/, 'X')",
         "'x'.replace(/[a-z--x]/g, '!')",
         "Object.hasOwn(() => 1, 'length')",
-        "JSON.stringify({x: undefined})",
-        "Error(undefined)",
-        "new Error('build-time')",
         "(1).toFixed(2, 3)",
         "new RegExp('a', '', 3)",
         "[2, 1].sort(...[(x: number, y: number) => y - x])",
@@ -2873,17 +2863,10 @@ fn unsupported_builtin_overloads_are_located_in_both_phases() {
         "'abc'.includes('a', 1)",
         "'abc'.startsWith('b', 1)",
         "'abc'.endsWith('b', 2)",
-        "'ä'.localeCompare('z')",
-        r"/\p{Script=Greek}/u.test('a')",
-        r"/\p{Lu}/iu.test('a')",
-        r"/[\p{Lu}]/iu.test('a')",
-        r"/\P{Ll}/iu.test('a')",
-        r"/[\P{Ll}]/iu.test('a')",
         "'a'.trim('x')",
         "(42).toString(16)",
         "[1].map(n => n, {})",
         "Array.from([1], n => n, {})",
-        "JSON.stringify({a: 1}, null, 2)",
         "parseFloat('1', 2)",
         "Math.abs(1, 2)",
         "parseInt('120101100002111211120012010111012200200201', 3)",
@@ -2896,12 +2879,7 @@ fn unsupported_builtin_overloads_are_located_in_both_phases() {
             }
             // These contracts have different evaluator and emitter support.
             if handler
-                && (expression.starts_with("JSON.stringify")
-                    && !expression.contains("toJSON")
-                    && !expression.contains("Date")
-                    || expression.starts_with("Error(")
-                    || expression.starts_with("new Error(")
-                    || expression.contains("[a[b]]")
+                && (expression.contains("[a[b]]")
                     || expression.contains("[^]]")
                     || expression.contains("[a-z--x]"))
             {
@@ -3218,18 +3196,18 @@ fn console_results_preserve_undefined_and_emit_the_log() {
 }
 
 #[test]
-fn dynamic_engine_dependent_math_fails_explicitly() {
+fn dynamic_engine_dependent_math_delegates_to_libm() {
     let tmp = tempfile::tempdir().unwrap();
-    std::fs::write(tmp.path().join("spacepress.config.ts"), "import {defineConfig, mutation} from 'spacepress'; const power=(base:number,exponent:number)=>Math.pow(base,exponent); const log=(value:number)=>Math.log(value); const exp=(value:number)=>Math.exp(value); const __probe = mutation({}, ()=>{const out:string[]=[];try{power(3,35);}catch{out.push('power');}try{power(45.29,-1);}catch{out.push('reciprocal');}try{log(3);}catch{out.push('log');}try{exp(1);}catch{out.push('exp');}return out;}); export { __probe as probe }; export default defineConfig({ name:'powerrefusal' });").unwrap();
+    std::fs::write(tmp.path().join("spacepress.config.ts"), "import {defineConfig, mutation} from 'spacepress'; const power=(base:number,exponent:number)=>Math.pow(base,exponent); const log=(value:number)=>Math.log(value); const exp=(value:number)=>Math.exp(value); const __probe = mutation({}, ()=>[Math.abs(power(3,35)-50031545098999707)<1000, Math.abs(power(45.29,-1)-1/45.29)<1e-12, Math.abs(log(3)-1.0986122886681098)<1e-12, Math.abs(exp(1)-2.718281828459045)<1e-12]); export { __probe as probe }; export default defineConfig({ name:'powerlibm' });").unwrap();
     let content = build_wp(tmp.path());
     let result = php(
         r#"require $argv[1];$schema=require $argv[2].'/schema.php';require $argv[2].'/functions.php';$fn='\SpacePressApp\\'.$schema['actions']['probe']['handler'];echo \SpacePress\Js::jsonStringify($fn());"#,
         &[
             &content.join("plugins/spacepress-runtime/sp/bootstrap.php"),
-            &content.join("plugins/spacepress-app-powerrefusal/sp/app"),
+            &content.join("plugins/spacepress-app-powerlibm/sp/app"),
         ],
     );
-    assert_eq!(result, json!(["power", "reciprocal", "log", "exp"]));
+    assert_eq!(result, json!([true, true, true, true]));
 }
 
 #[test]
@@ -3293,25 +3271,22 @@ fn action_results_refuse_implicit_typed_date_serialization() {
 }
 
 #[test]
-fn typed_date_coercion_requires_explicit_formatting() {
+fn typed_date_coercion_formats_through_date_to_string() {
     let tmp = tempfile::tempdir().unwrap();
-    for expression in [
-        "String(new Date(NaN))",
-        "`${new Date(0)}`",
-        "String([new Date(0)])",
-        "[new Date(0)].join()",
-        "new Date(0) + ''",
-        "''.concat(new Date(0))",
-    ] {
-        std::fs::write(tmp.path().join("spacepress.config.ts"), format!("import {{defineConfig, mutation}} from 'spacepress';\nconst __probe = mutation({{}}, ()=>({expression})); export {{ __probe as probe }}; export default defineConfig({{}});" )).unwrap();
-        let (out, report) = checked(tmp.path());
-        assert_eq!(out.status.code(), Some(1), "{report}");
-        assert_eq!(
-            report["diagnostics"][0]["message"],
-            "typed Date string coercion isn't supported"
-        );
-        assert_eq!(report["diagnostics"][0]["location"]["line"], 2);
-    }
+    std::fs::write(
+        tmp.path().join("spacepress.config.ts"),
+        "import {defineConfig, mutation} from 'spacepress';\nconst __probe = mutation({}, ()=>[String(new Date(NaN)), `${new Date(0)}`.includes('1970'), String([new Date(0)]).includes('1970'), [new Date(0)].join().includes('1970'), (new Date(0) + '').includes('1970'), ''.concat(new Date(0)).includes('1970')]); export { __probe as probe }; export default defineConfig({ name: 'datecoerce' });",
+    )
+    .unwrap();
+    let content = build_wp(tmp.path());
+    let result = php(
+        r#"date_default_timezone_set('UTC');require $argv[1];$schema=require $argv[2].'/schema.php';require $argv[2].'/functions.php';$fn='\SpacePressApp\\'.$schema['actions']['probe']['handler'];echo \SpacePress\Js::jsonStringify($fn());"#,
+        &[
+            &content.join("plugins/spacepress-runtime/sp/bootstrap.php"),
+            &content.join("plugins/spacepress-app-datecoerce/sp/app"),
+        ],
+    );
+    assert_eq!(result, json!(["Invalid Date", true, true, true, true, true]));
 }
 
 #[test]
@@ -3358,29 +3333,22 @@ fn function_string_conversion_is_refused_at_known_and_dynamic_boundaries() {
 }
 
 #[test]
-fn non_iso_date_literals_are_refused_at_the_call() {
-    for text in ["2020-1-1", "-000000-01-01"] {
-        for name in ["spacepress.config.ts", "sp/helper.js"] {
-            let tmp = tempfile::tempdir().unwrap();
-            if name == "sp/helper.js" {
-                write_app(
-                    tmp.path().join(name),
-                    format!("export const probe=()=>new Date({text:?}).getTime();"),
-                )
-                .unwrap();
-                std::fs::write(tmp.path().join("spacepress.config.ts"),"import {defineConfig, mutation} from 'spacepress';import {probe} from './sp/helper.js';const __probe = mutation({}, ()=>probe()); export { __probe as probe }; export default defineConfig({});").unwrap();
-            } else {
-                std::fs::write(tmp.path().join(name),format!("import {{defineConfig, mutation}} from 'spacepress';const __probe = mutation({{}}, ()=>new Date({text:?}).getTime()); export {{ __probe as probe }}; export default defineConfig({{}});")).unwrap();
-            }
-            let (out, report) = checked(tmp.path());
-            assert_eq!(out.status.code(), Some(1), "{report}");
-            assert_eq!(
-                report["diagnostics"][0]["message"],
-                "Date strings require the supported ISO format"
-            );
-            assert_eq!(report["diagnostics"][0]["location"]["file"], name);
-        }
-    }
+fn non_iso_date_literals_parse_or_return_invalid_date() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        tmp.path().join("spacepress.config.ts"),
+        "import {defineConfig, mutation} from 'spacepress';\nconst __probe = mutation({}, ()=>[Number.isFinite(new Date('2020-1-1').getTime()), isNaN(new Date('-000000-01-01').getTime()), new Date('Thu, 01 Jan 1970 00:00:00 GMT').getTime()]); export { __probe as probe }; export default defineConfig({ name: 'dateparse' });",
+    )
+    .unwrap();
+    let content = build_wp(tmp.path());
+    let result = php(
+        r#"date_default_timezone_set('UTC');require $argv[1];$schema=require $argv[2].'/schema.php';require $argv[2].'/functions.php';$fn='\SpacePressApp\\'.$schema['actions']['probe']['handler'];echo \SpacePress\Js::jsonStringify($fn());"#,
+        &[
+            &content.join("plugins/spacepress-runtime/sp/bootstrap.php"),
+            &content.join("plugins/spacepress-app-dateparse/sp/app"),
+        ],
+    );
+    assert_eq!(result, json!([true, true, 0]));
 }
 
 #[test]
@@ -3421,44 +3389,12 @@ fn undefined_cannot_be_narrowed_through_a_null_annotation_or_conditional_var() {
 fn engine_dependent_properties_and_unmodeled_flat_depths_are_located_refusals() {
     for (source, message) in [
         (
-            "return /\\p{Lu}/u.test('Ᲊ');",
-            "Unicode regex properties aren't supported",
-        ),
-        (
-            "return new RegExp('\\\\p{Lu}', 'u').test('ÀB');",
-            "Unicode regex properties aren't supported",
-        ),
-        (
-            "return RegExp('\\\\P{Ll}', 'u').test('A');",
-            "Unicode regex properties aren't supported",
-        ),
-        (
             r"return /[\w-a]/.test('-');",
             "character-class escapes adjacent to hyphens aren't supported",
         ),
         (
             r"return /[a-\d]/.test('`');",
             "character-class escapes adjacent to hyphens aren't supported",
-        ),
-        (
-            r"return /\u1c89/iu.test('ᲊ');",
-            "ignore-case regexes don't support encoded character escapes",
-        ),
-        (
-            "return /É/iu.test('é');",
-            "ignore-case regexes require ASCII source and input",
-        ),
-        (
-            "return new Date('2000-01-01 24:00:00.0001Z').getTime();",
-            "Date strings require the supported ISO format",
-        ),
-        (
-            "return new Date('2000-01-01T00:00:00+0100').getTime();",
-            "Date strings require the supported ISO format",
-        ),
-        (
-            "return new Date('2000T00:00:00Z').getTime();",
-            "Date strings require the supported ISO format",
         ),
         ("return [[1]].flat(2);", "typed flat() supports only depths 0 and 1"),
         (
@@ -4297,9 +4233,9 @@ fn wordpress_own_abilities_match_the_registered_ones() {
 /// it registered without code, so the build never calls a function PHP never got.
 #[test]
 fn a_refusal_inside_a_helper_or_class_is_reported_wherever_it_is_first_compiled() {
-    let first = "function first(xs: number[]): number { return xs[0]! + 'a'.localeCompare('b'); }";
-    let boxed = "class Box { constructor(public v: number) {} top(xs: number[]): number { return xs[0]! + 'a'.localeCompare('b') + this.v; } }";
-    let refused = "localeCompare() isn't supported";
+    let first = "function first(xs: number[]): number { return xs[0]! + Math.abs(1, 2); }";
+    let boxed = "class Box { constructor(public v: number) {} top(xs: number[]): number { return xs[0]! + Math.abs(1, 2) + this.v; } }";
+    let refused = "unsupported overload of `Math.abs`";
     for (declarations, handler, message) in [
         (
             first,
@@ -4334,7 +4270,7 @@ fn a_refusal_inside_a_helper_or_class_is_reported_wherever_it_is_first_compiled(
             refused,
         ),
         (
-            "function bad(): number { return 'a'.localeCompare('b'); } const ns = { n: 1, get(this: { n: number }): number { return this.n; }, bad };",
+            "function bad(): number { return Math.abs(1, 2); } const ns = { n: 1, get(this: { n: number }): number { return this.n; }, bad };",
             "() => { if (ns.get()) return 1; return 0; }",
             refused,
         ),
@@ -4346,7 +4282,7 @@ fn a_refusal_inside_a_helper_or_class_is_reported_wherever_it_is_first_compiled(
         // A module-level literal whose method reads `this` is built whole in PHP, so a member the
         // method never reads is still compiled, and its refusal is reported, not dropped.
         (
-            "class K { m(xs: number[]): number { return xs[0]! + 'a'.localeCompare('b'); } } const api = { K, n: 1, f() { return this.n; } };",
+            "class K { m(xs: number[]): number { return xs[0]! + Math.abs(1, 2); } } const api = { K, n: 1, f() { return this.n; } };",
             "() => [api.f(), new K().m([1, 3, 2])]",
             refused,
         ),
@@ -4356,12 +4292,12 @@ fn a_refusal_inside_a_helper_or_class_is_reported_wherever_it_is_first_compiled(
             "captured data contains a function, which can't be used in PHP",
         ),
         (
-            "class Box { constructor(public v: number) {} m(): number { return h().v; } ok(): boolean { return true; } top(xs: number[]): number { return xs[0]! + 'a'.localeCompare('b'); } } function h(): Box { return new Box(1); }",
+            "class Box { constructor(public v: number) {} m(): number { return h().v; } ok(): boolean { return true; } top(xs: number[]): number { return xs[0]! + Math.abs(1, 2); } } function h(): Box { return new Box(1); }",
             "() => { const u: unknown = JSON.parse(\"1\"); if (u instanceof Box && h().ok()) return 1; return 0; }",
             refused,
         ),
         (
-            "class Box { constructor(public v: number) {} m(): number { return new Tag().of(this); } ok(): boolean { return true; } top(xs: number[]): number { return xs[0]! + 'a'.localeCompare('b'); } } class Tag { of(b: Box): number { return b.v; } box(): Box | null { return null; } } function t(): Tag { return new Tag(); }",
+            "class Box { constructor(public v: number) {} m(): number { return new Tag().of(this); } ok(): boolean { return true; } top(xs: number[]): number { return xs[0]! + Math.abs(1, 2); } } class Tag { of(b: Box): number { return b.v; } box(): Box | null { return null; } } function t(): Tag { return new Tag(); }",
             "() => { const u: unknown = JSON.parse(\"1\"); if (u instanceof Box && t().box()!.ok()) return 1; return 0; }",
             refused,
         ),
@@ -6164,4 +6100,249 @@ export const display = query({}, (_ctx, {n, scale, decimal, group}: {n: number; 
         ],
     );
     assert_eq!(actual, json!(expected));
+}
+
+#[test]
+fn js_primitives_width_subtyping_and_sourcemaps_work() {
+    let tmp = tempfile::tempdir().unwrap();
+    // Helper module to verify multi-file PHP -> TS source-mapped stack traces.
+    write_app(
+        tmp.path().join("sp/lib/helper.ts"),
+        concat!(
+            "export class AppError extends Error {\n",
+            "  code: string;\n",
+            "  constructor(code: string, message: string) {\n",
+            "    super(message);\n",
+            "    this.name = 'AppError';\n",
+            "    this.code = code;\n",
+            "  }\n",
+            "}\n",
+            "\n",
+            "export function failPlain(msg: string): string {\n",
+            "  const err = new Error(msg);\n",
+            "  return err.stack;\n",
+            "}\n",
+            "\n",
+            "export function failCustom(msg: string): string {\n",
+            "  const err = new AppError('E_TEST', msg);\n",
+            "  return err.stack;\n",
+            "}\n",
+        ),
+    )
+    .unwrap();
+
+    std::fs::write(
+        tmp.path().join("spacepress.config.ts"),
+        r#"
+import { defineConfig, mutation } from "spacepress";
+import { failPlain, failCustom } from "./sp/lib/helper";
+
+// Build-time eval.rs pure builtins: JSON.parse, JSON.stringify, Error, BigInt.
+const PARSED = JSON.parse('{"label":"café","count":3}') as { label: string; count: number };
+const SERIALIZED = JSON.stringify({ a: 1, b: [true, null] }, null, 2);
+const BUILD_ERR = new TypeError("build-time-check");
+const BUILD_ERR_INFO = [BUILD_ERR.name, BUILD_ERR.message, BUILD_ERR instanceof Error, BUILD_ERR instanceof TypeError];
+const BIG_SUM = 9007199254740993n + BigInt("100");
+const BIG_MASKED = BigInt.asUintN(8, 257n);
+
+// Structural width subtyping: wider variables/returns satisfy narrower targets.
+type HasId = { id: number };
+type User = { id: number; name: string };
+function readId(item: HasId): number {
+  return item.id;
+}
+function makeUser(id: number, name: string): User {
+  return { id, name };
+}
+
+const __probe = mutation({}, () => {
+  // 1. Non-ASCII /i regexes and Unicode property escapes.
+  const regex = [
+    /café/i.test("CAFÉ"),
+    /É/iu.test("é"),
+    /\p{Lu}/u.test("Ω"),
+    /\p{Letter}+/u.test("Привет"),
+    /\p{Script=Greek}/u.test("λ"),
+    /\P{Nd}/u.test("a"),
+    /\p{Assigned}/u.test("€"),
+  ];
+
+  // 2. Math.* libm functions with ECMA-262 guards.
+  const math = [
+    Math.abs(Math.sin(Math.PI / 2) - 1) < 1e-12,
+    Math.abs(Math.cos(0) - 1) < 1e-12,
+    Math.abs(Math.tan(Math.PI / 4) - 1) < 1e-12,
+    Math.abs(Math.atan2(1, 1) - Math.PI / 4) < 1e-12,
+    Math.abs(Math.hypot(3, 4) - 5) < 1e-12,
+    Math.cbrt(1000) === 10,
+    Math.log2(8) === 3,
+    Math.log10(1000) === 3,
+    Math.abs(Math.log1p(0)) === 0,
+    Math.abs(Math.expm1(0)) === 0,
+    Math.imul(0xffffffff, 5) === -5,
+    Math.clz32(1) === 31,
+    Math.abs(Math.pow(2.5, 3.2) - (2.5 ** 3.2)) < 1e-12,
+    isNaN(Math.asin(2)),
+    isNaN(Math.log(-1)),
+  ];
+
+  // 3. Full Date API.
+  const d = new Date(Date.UTC(2024, 2, 15, 10, 30, 45, 123));
+  const local = new Date(2024, 0, 2, 3, 4, 5, 6);
+  d.setUTCFullYear(2025);
+  d.setUTCMonth(5);
+  d.setUTCDate(20);
+  const date = [
+    d.getUTCFullYear(),
+    d.getUTCMonth(),
+    d.getUTCDate(),
+    d.getUTCHours(),
+    d.getUTCMinutes(),
+    d.getUTCSeconds(),
+    d.getUTCMilliseconds(),
+    d.getUTCDay(),
+    d.toUTCString(),
+    Date.parse("2024-03-15T10:30:45.123Z") === Date.UTC(2024, 2, 15, 10, 30, 45, 123),
+    local.getFullYear(),
+    local.getMonth(),
+    local.getDate(),
+    typeof d.getTimezoneOffset(),
+    d.toDateString().includes("2025"),
+  ];
+
+  // 4. Intl.* API + toLocaleString + localeCompare.
+  const nf = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
+  const dtf = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", year: "numeric", month: "2-digit", day: "2-digit" });
+  const col = new Intl.Collator("en-US", { sensitivity: "base" });
+  const pr = new Intl.PluralRules("en-US");
+  const intl = [
+    nf.format(1234.5),
+    dtf.format(new Date(Date.UTC(2024, 2, 15))),
+    col.compare("a", "A"),
+    pr.select(1),
+    pr.select(2),
+    "a".localeCompare("b", "en-US") < 0,
+    (1234.5).toLocaleString("en-US"),
+  ];
+
+  // 5. Build-time eval values captured into runtime.
+  const buildTime = [
+    PARSED.label,
+    PARSED.count,
+    SERIALIZED.includes('\n  "a": 1'),
+    BUILD_ERR_INFO,
+    BIG_SUM.toString(),
+    BIG_MASKED.toString(),
+  ];
+
+  // 6. Structural width subtyping.
+  const u: User = makeUser(42, "Ada");
+  const narrowed: HasId = u;
+  const fromReturn: HasId = makeUser(7, "Grace");
+  const width = [readId(u), readId(narrowed), readId(fromReturn), readId({ ...u })];
+
+  // 7. PHP -> TS source-mapped stack traces.
+  const plainStack = failPlain("boom");
+  const customStack = failCustom("kaboom");
+
+  return { regex, math, date, intl, buildTime, width, plainStack, customStack };
+});
+
+export { __probe as probe };
+export default defineConfig({ name: "phase1b" });
+"#,
+    )
+    .unwrap();
+
+    let content = build_wp(tmp.path());
+    let app = content.join("plugins/spacepress-app-phase1b/sp/app");
+    assert!(
+        app.join("functions.map.php").is_file(),
+        "expected sp/app/functions.map.php to be emitted alongside functions.php"
+    );
+
+    let result = php(
+        r#"date_default_timezone_set('UTC');require $argv[1];$schema=require $argv[2].'/schema.php';require $argv[2].'/functions.php';$fn='\SpacePressApp\\'.$schema['actions']['probe']['handler'];echo \SpacePress\Js::jsonStringify($fn());"#,
+        &[
+            &content.join("plugins/spacepress-runtime/sp/bootstrap.php"),
+            &app,
+        ],
+    );
+
+    assert_eq!(result["regex"], json!([true, true, true, true, true, true, true]));
+    assert_eq!(
+        result["math"],
+        json!([true, true, true, true, true, true, true, true, true, true, true, true, true, true, true])
+    );
+    assert_eq!(
+        result["date"],
+        json!([
+            2025,
+            5,
+            20,
+            10,
+            30,
+            45,
+            123,
+            5,
+            "Fri, 20 Jun 2025 10:30:45 GMT",
+            true,
+            2024,
+            0,
+            2,
+            "number",
+            true
+        ])
+    );
+    assert_eq!(
+        result["intl"],
+        json!(["$1,234.50", "03/15/2024", 0, "one", "other", true, "1,234.5"])
+    );
+    assert_eq!(
+        result["buildTime"],
+        json!(["café", 3, true, ["TypeError", "build-time-check", true, true], "9007199254741093", "1"])
+    );
+    assert_eq!(result["width"], json!([42, 42, 7, 42]));
+
+    let plain_stack = result["plainStack"].as_str().unwrap();
+    assert!(plain_stack.starts_with("Error: boom\n"), "plain stack: {plain_stack}");
+    assert!(
+        plain_stack.contains("sp/lib/helper.ts:11"),
+        "expected helper.ts:11 frame in plain stack, got:\n{plain_stack}"
+    );
+    assert!(
+        plain_stack.contains("spacepress.config.ts:"),
+        "expected spacepress.config.ts frame in plain stack, got:\n{plain_stack}"
+    );
+    assert!(
+        !plain_stack.contains("functions.php"),
+        "compiled PHP path should not leak in stack:\n{plain_stack}"
+    );
+
+    let custom_stack = result["customStack"].as_str().unwrap();
+    assert!(custom_stack.starts_with("AppError: kaboom\n"), "custom stack: {custom_stack}");
+    assert!(
+        custom_stack.contains("sp/lib/helper.ts:16"),
+        "expected helper.ts:16 frame in custom stack, got:\n{custom_stack}"
+    );
+    assert!(
+        !custom_stack.contains("functions.php"),
+        "compiled PHP path should not leak in custom stack:\n{custom_stack}"
+    );
+
+    // Fresh object literals MUST still reject excess properties (matching tsc).
+    let fresh_tmp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        fresh_tmp.path().join("spacepress.config.ts"),
+        r#"
+import { defineConfig, mutation } from "spacepress";
+type HasId = { id: number };
+function readId(item: HasId): number { return item.id; }
+export const bad = mutation({}, () => readId({ id: 1, extra: "nope" }));
+export default defineConfig({ name: "freshcheck" });
+"#,
+    )
+    .unwrap();
+    let (out, report) = checked(fresh_tmp.path());
+    assert_eq!(out.status.code(), Some(1), "fresh object literal excess prop should be rejected: {report}");
 }

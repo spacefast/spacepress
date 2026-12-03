@@ -156,8 +156,8 @@ fn err_help<T>(span: Span, msg: impl Into<String>, help: impl Into<String>) -> R
     Err(Ctl::Err(Diag::new(span, msg).help(help)))
 }
 
-fn supported_power(a: f64, b: f64, span: Span) -> R<f64> {
-    crate::num::pow(a, b).ok_or_else(|| Ctl::Err(crate::builtins::power_diagnostic(span)))
+fn supported_power(a: f64, b: f64, _span: Span) -> R<f64> {
+    Ok(crate::num::pow(a, b).unwrap_or(f64::NAN))
 }
 
 fn require_callable(value: &Value, span: Span) -> R<()> {
@@ -170,6 +170,8 @@ fn require_callable(value: &Value, span: Span) -> R<()> {
             Value::Array(_) => accepted("array", name),
             Value::Str(_) => accepted("string", name),
             Value::Num(_) => accepted("number", name),
+            Value::BigInt(_) => accepted("bigint", name),
+            Value::Error(_) => &**name == "toString",
             _ => false,
         },
         _ => false,
@@ -442,6 +444,7 @@ const GLOBALS: &[&str] = &[
     "Map",
     "RegExp",
     "JSON",
+    "Intl",
     "String",
     "structuredClone",
     "Number",
@@ -619,7 +622,7 @@ pub(crate) const NAVIGATOR_USER_AGENT: &str = "SpacePress";
 /// `typeof` of a provided global, matching JavaScript.
 pub fn global_type_of(g: &str) -> &'static str {
     match g {
-        "Math" | "JSON" | "console" | "globalThis" | "navigator" | "process" => "object",
+        "Math" | "JSON" | "Intl" | "console" | "globalThis" | "navigator" | "process" => "object",
         "Infinity" | "NaN" => "number",
         // Node defines no FileReader; SpacePress keeps the name so a fallback branch can compile.
         "FileReader" => "undefined",
@@ -2067,15 +2070,28 @@ impl<'p> Evaluator<'p> {
                     prototype_symbols: Default::default(),
                 }))
             }
-            ExprKind::Instanceof(_, _) => return err(e.span, "instanceof is only available inside compiled callbacks"),
-            // Evaluator arrays carry no named properties, so the strings array's `raw` can't be
-            // modeled during configuration evaluation; handlers compile tagged templates.
-            ExprKind::BigInt(_) => {
-                return err_help(
-                    e.span,
-                    "BigInt is only available inside compiled callbacks",
-                    "compute it inside a handler, or use a number in configuration",
-                );
+            ExprKind::Instanceof(left, right) => {
+                let lhs = self.eval(left, scope)?;
+                let rhs = self.eval(right, scope)?;
+                match (&lhs, &rhs) {
+                    (Value::Error(error), Value::Builtin(Builtin::Global(g)))
+                        if crate::builtins::ERROR_CONSTRUCTORS.contains(g) =>
+                    {
+                        Value::Bool(*g == "Error" || &*error.name == *g)
+                    }
+                    (_, Value::Builtin(Builtin::Global(g)))
+                        if crate::builtins::ERROR_CONSTRUCTORS.contains(g) =>
+                    {
+                        Value::Bool(false)
+                    }
+                    _ => return err(e.span, "instanceof is only available inside compiled callbacks"),
+                }
+            }
+            ExprKind::BigInt(raw) => {
+                let Some(n) = crate::num::JsBigInt::parse_literal(raw) else {
+                    return err(e.span, format!("invalid BigInt literal `{raw}`"));
+                };
+                Value::BigInt(Rc::new(n))
             }
             ExprKind::TemplateStrings { .. } => {
                 return err_help(
@@ -2331,9 +2347,27 @@ impl<'p> Evaluator<'p> {
                 }
                 match op {
                     UnOp::Not => Value::Bool(!v.truthy()),
-                    UnOp::Neg => Value::Num(-to_number(&v)),
-                    UnOp::Plus => Value::Num(to_number(&v)),
-                    UnOp::BitNot => Value::Num(f64::from(!crate::num::to_int32(to_number(&v)))),
+                    UnOp::Neg => match &v {
+                        Value::BigInt(n) => Value::BigInt(Rc::new(n.neg())),
+                        _ => Value::Num(-to_number(&v)),
+                    },
+                    UnOp::Plus => match &v {
+                        Value::BigInt(_) => {
+                            return Err(Ctl::Throw(
+                                Value::Error(Rc::new(crate::value::ErrorVal::new(
+                                    "TypeError",
+                                    "Cannot convert a BigInt value to a number",
+                                    true,
+                                ))),
+                                e.span,
+                            ));
+                        }
+                        _ => Value::Num(to_number(&v)),
+                    },
+                    UnOp::BitNot => match &v {
+                        Value::BigInt(n) => Value::BigInt(Rc::new(n.bit_not())),
+                        _ => Value::Num(f64::from(!crate::num::to_int32(to_number(&v)))),
+                    },
                     UnOp::TypeOf => {
                         if let Value::Builtin(Builtin::Global(name @ ("require" | "crypto"))) = &v {
                             return err_help(
@@ -2510,6 +2544,9 @@ impl<'p> Evaluator<'p> {
                     .map_err(Ctl::Err)?;
                 }
                 match f {
+                    Value::Builtin(Builtin::Global(g)) if crate::builtins::ERROR_CONSTRUCTORS.contains(&g) => {
+                        return construct_error(g, &argv, e.span);
+                    }
                     Value::Builtin(Builtin::Global(g)) if BINARY_GLOBALS.contains(&g) => {
                         return native_value(g, None, argv, e.span);
                     }
@@ -2898,6 +2935,12 @@ impl<'p> Evaluator<'p> {
             Value::Builtin(Builtin::Global(g)) => match (*g, prop) {
                 ("Math", "PI") => Ok(Value::Num(std::f64::consts::PI)),
                 ("Math", "E") => Ok(Value::Num(std::f64::consts::E)),
+                ("Math", "LN2") => Ok(Value::Num(std::f64::consts::LN_2)),
+                ("Math", "LN10") => Ok(Value::Num(std::f64::consts::LN_10)),
+                ("Math", "LOG2E") => Ok(Value::Num(std::f64::consts::LOG2_E)),
+                ("Math", "LOG10E") => Ok(Value::Num(std::f64::consts::LOG10_E)),
+                ("Math", "SQRT1_2") => Ok(Value::Num(std::f64::consts::FRAC_1_SQRT_2)),
+                ("Math", "SQRT2") => Ok(Value::Num(std::f64::consts::SQRT_2)),
                 ("Number", "MAX_SAFE_INTEGER") => Ok(Value::Num(9_007_199_254_740_991.0)),
                 ("Number", "MIN_SAFE_INTEGER") => Ok(Value::Num(-9_007_199_254_740_991.0)),
                 ("Number", "EPSILON") => Ok(Value::Num(f64::EPSILON)),
@@ -2914,6 +2957,17 @@ impl<'p> Evaluator<'p> {
                     "use a property listed in the supported built-in contract",
                 ),
             },
+            Value::Error(error) => match prop {
+                "name" => Ok(Value::Str(error.name.clone())),
+                "message" => Ok(Value::Str(error.message.clone())),
+                "stack" => Ok(Value::str(&error.header())),
+                "cause" => Ok(Value::Undef),
+                "toString" => Ok(Value::Bound(Rc::new(v.clone()), Rc::from(prop))),
+                _ => Ok(Value::Undef),
+            },
+            Value::BigInt(_) if matches!(prop, "toString" | "valueOf") => {
+                Ok(Value::Bound(Rc::new(v.clone()), Rc::from(prop)))
+            }
             Value::Closure(c) => match c.props.borrow().get(prop).cloned() {
                 Some(Value::Accessor(accessor)) => self.call_getter(&accessor, v, span),
                 Some(value) => self.stored_property(value, span),
@@ -4070,18 +4124,114 @@ impl<'p> Evaluator<'p> {
         Ok(match (g, m) {
             ("Math", "max") => Value::Num(args.iter().map(to_number).fold(f64::NEG_INFINITY, crate::num::max)),
             ("Math", "min") => Value::Num(args.iter().map(to_number).fold(f64::INFINITY, crate::num::min)),
+            ("Math", "hypot") => {
+                let ns: Vec<f64> = args.iter().map(to_number).collect();
+                Value::Num(crate::num::hypot(&ns))
+            }
             ("Math", "floor") => Value::Num(num(0).floor()),
             ("Math", "ceil") => Value::Num(num(0).ceil()),
             ("Math", "round") => Value::Num(crate::num::round(num(0))),
             ("Math", "trunc") => Value::Num(num(0).trunc()),
             ("Math", "abs") => Value::Num(num(0).abs()),
             ("Math", "sqrt") => Value::Num(num(0).sqrt()),
+            ("Math", "sign") => {
+                let x = num(0);
+                Value::Num(if x.is_nan() || x == 0.0 {
+                    x
+                } else if x > 0.0 {
+                    1.0
+                } else {
+                    -1.0
+                })
+            }
             ("Math", "pow") => Value::Num(supported_power(num(0), num(1), span)?),
+            ("Math", "atan2") => Value::Num(crate::num::atan2(num(0), num(1))),
+            ("Math", "imul") => Value::Num(crate::num::imul(num(0), num(1))),
+            ("Math", "clz32") => Value::Num(crate::num::clz32(num(0))),
+            (
+                "Math",
+                "log" | "exp" | "log2" | "log10" | "log1p" | "expm1" | "sin" | "cos" | "tan" | "asin" | "acos"
+                | "atan" | "sinh" | "cosh" | "tanh" | "asinh" | "acosh" | "atanh" | "cbrt",
+            ) => Value::Num(crate::num::transcendental(m, num(0)).unwrap_or(f64::NAN)),
             ("Math", "random") => {
                 return err(
                     span,
                     "`Math.random()` isn't available while the config is evaluated (builds must be repeatable)",
                 );
+            }
+            ("BigInt", "asIntN" | "asUintN") => {
+                let bits_f = to_number(&arg(0));
+                if !bits_f.is_finite() || bits_f < 0.0 {
+                    return Err(Ctl::Throw(
+                        Value::Error(Rc::new(crate::value::ErrorVal::new(
+                            "RangeError",
+                            "Invalid bits argument for BigInt",
+                            true,
+                        ))),
+                        span,
+                    ));
+                }
+                let bits = bits_f.trunc() as usize;
+                let Value::BigInt(val) = arg(1) else {
+                    return Err(Ctl::Throw(
+                        Value::Error(Rc::new(crate::value::ErrorVal::new(
+                            "TypeError",
+                            "BigInt.asIntN/asUintN requires a BigInt value",
+                            true,
+                        ))),
+                        span,
+                    ));
+                };
+                let res = if m == "asIntN" {
+                    crate::num::JsBigInt::as_int_n(bits, &val)
+                } else {
+                    crate::num::JsBigInt::as_uint_n(bits, &val)
+                };
+                Value::BigInt(Rc::new(res))
+            }
+            ("JSON", "parse") => {
+                if !matches!(arg(1), Value::Undef | Value::Null) {
+                    return err(span, "JSON.parse revivers aren't supported");
+                }
+                let raw = arg(0);
+                require_static_coercion(&raw, span)?;
+                let Some(text) = raw.to_js_string() else {
+                    return err(span, format!("JSON.parse needs a string, not {}", raw.describe()));
+                };
+                match serde_json::from_str::<serde_json::Value>(&text) {
+                    Ok(parsed) => from_json(&parsed),
+                    Err(error) => {
+                        return Err(Ctl::Throw(
+                            Value::Error(Rc::new(crate::value::ErrorVal::new(
+                                "SyntaxError",
+                                &format!("Unexpected token in JSON: {error}"),
+                                true,
+                            ))),
+                            span,
+                        ));
+                    }
+                }
+            }
+            ("JSON", "stringify") => {
+                if !matches!(arg(1), Value::Undef | Value::Null) {
+                    return err(span, "JSON.stringify replacers aren't supported");
+                }
+                let gap = match arg(2) {
+                    Value::Num(n) => {
+                        let count = if n.is_finite() {
+                            (n.trunc() as i64).clamp(0, 10) as usize
+                        } else {
+                            0
+                        };
+                        " ".repeat(count)
+                    }
+                    Value::Str(s) => s.chars().take(10).collect(),
+                    _ => String::new(),
+                };
+                match json_stringify_value(&arg(0), &gap, "", &mut HashSet::new(), span)? {
+                    Some(s) => Value::str(&s),
+                    None => Value::Undef,
+                }
             }
             ("Object", "keys" | "values" | "entries") => {
                 let object = arg(0);
@@ -4537,6 +4687,34 @@ impl<'p> Evaluator<'p> {
                 Ok(recv.clone())
             }
             Value::Str(s) => string_method(s, m, &args, span),
+            Value::BigInt(n) => match m {
+                "valueOf" => Ok(Value::BigInt(n.clone())),
+                "toString" => {
+                    let radix = match args.first() {
+                        None | Some(Value::Undef) => 10,
+                        Some(v) => {
+                            let r = to_number(v);
+                            if !r.is_finite() || r.trunc() < 2.0 || r.trunc() > 36.0 {
+                                return Err(Ctl::Throw(
+                                    Value::Error(Rc::new(crate::value::ErrorVal::new(
+                                        "RangeError",
+                                        "toString() radix must be between 2 and 36",
+                                        true,
+                                    ))),
+                                    span,
+                                ));
+                            }
+                            r.trunc() as u32
+                        }
+                    };
+                    Ok(Value::str(&n.to_radix(radix)))
+                }
+                _ => err(span, format!("bigint has no method `{m}`")),
+            },
+            Value::Error(error) => match m {
+                "toString" => Ok(Value::str(&error.header())),
+                _ => err(span, format!("Error has no method `{m}`")),
+            },
             Value::Num(n) => {
                 crate::builtins::check("number", m, args.len(), crate::builtins::Phase::Evaluator, span)
                     .map_err(Ctl::Err)?;
@@ -5508,6 +5686,12 @@ fn call_global(g: &str, args: &[Value], span: Span) -> R<Value> {
             require_static_coercion(value, span)?;
         }
     }
+    if crate::builtins::ERROR_CONSTRUCTORS.contains(&g) {
+        return construct_error(g, args, span);
+    }
+    if g == "BigInt" {
+        return bigint_from_value(args.first().unwrap_or(&Value::Undef), span);
+    }
     let arg = |i: usize| args.get(i).cloned().unwrap_or(Value::Undef);
     Ok(match g {
         "String" if args.is_empty() => Value::str(""),
@@ -5540,6 +5724,188 @@ fn call_global(g: &str, args: &[Value], span: Span) -> R<Value> {
         "console" => return err(span, "`console` isn't available while the config is evaluated"),
         _ => return err(span, format!("`{g}` isn't available in SpacePress code")),
     })
+}
+
+fn construct_error(name: &str, args: &[Value], span: Span) -> R<Value> {
+    let message = args.first().unwrap_or(&Value::Undef);
+    let has_message = !matches!(message, Value::Undef);
+    let text = if has_message {
+        require_static_coercion(message, span)?;
+        message.to_js_string().unwrap_or_default()
+    } else {
+        String::new()
+    };
+    if let Some(Value::Object(opts)) = args.get(1)
+        && opts.borrow().contains_key("cause")
+    {
+        return err(span, "Error cause isn't supported");
+    }
+    Ok(Value::Error(Rc::new(crate::value::ErrorVal::new(
+        name,
+        &text,
+        has_message,
+    ))))
+}
+
+fn bigint_from_value(value: &Value, span: Span) -> R<Value> {
+    require_static_coercion(value, span)?;
+    match value {
+        Value::BigInt(n) => Ok(Value::BigInt(n.clone())),
+        Value::Bool(b) => Ok(Value::BigInt(Rc::new(crate::num::JsBigInt::from_i128(i128::from(*b))))),
+        Value::Num(n) => match crate::num::JsBigInt::from_f64(*n) {
+            Some(bi) => Ok(Value::BigInt(Rc::new(bi))),
+            None => Err(Ctl::Throw(
+                Value::Error(Rc::new(crate::value::ErrorVal::new(
+                    "RangeError",
+                    &format!("The number {} cannot be converted to a BigInt because it is not an integer", js_number_to_string(*n)),
+                    true,
+                ))),
+                span,
+            )),
+        },
+        Value::Str(s) => match crate::num::JsBigInt::parse_str(s) {
+            Some(bi) => Ok(Value::BigInt(Rc::new(bi))),
+            None => Err(Ctl::Throw(
+                Value::Error(Rc::new(crate::value::ErrorVal::new(
+                    "SyntaxError",
+                    &format!("Cannot convert {s} to a BigInt"),
+                    true,
+                ))),
+                span,
+            )),
+        },
+        Value::Array(_) | Value::Object(_) | Value::Arguments(_) => {
+            let s = value.to_js_string().unwrap_or_default();
+            match crate::num::JsBigInt::parse_str(&s) {
+                Some(bi) => Ok(Value::BigInt(Rc::new(bi))),
+                None => Err(Ctl::Throw(
+                    Value::Error(Rc::new(crate::value::ErrorVal::new(
+                        "SyntaxError",
+                        &format!("Cannot convert {s} to a BigInt"),
+                        true,
+                    ))),
+                    span,
+                )),
+            }
+        }
+        other => Err(Ctl::Throw(
+            Value::Error(Rc::new(crate::value::ErrorVal::new(
+                "TypeError",
+                &format!("Cannot convert {} to a BigInt", other.describe()),
+                true,
+            ))),
+            span,
+        )),
+    }
+}
+
+fn json_stringify_value(
+    value: &Value,
+    gap: &str,
+    indent: &str,
+    seen: &mut HashSet<usize>,
+    span: Span,
+) -> R<Option<String>> {
+    match value {
+        Value::Undef | Value::Closure(_) | Value::Builtin(_) | Value::Bound(..) | Value::Symbol(_) | Value::Class(_) => {
+            Ok(None)
+        }
+        Value::BigInt(_) => Err(Ctl::Throw(
+            Value::Error(Rc::new(crate::value::ErrorVal::new(
+                "TypeError",
+                "Do not know how to serialize a BigInt",
+                true,
+            ))),
+            span,
+        )),
+        Value::Null => Ok(Some("null".into())),
+        Value::Bool(b) => Ok(Some(if *b { "true" } else { "false" }.into())),
+        Value::Num(n) => Ok(Some(if n.is_finite() {
+            js_number_to_string(*n)
+        } else {
+            "null".into()
+        })),
+        Value::Str(s) => Ok(Some(serde_json::to_string(&**s).expect("JSON string"))),
+        Value::Regex(..) | Value::Error(_) => Ok(Some("{}".into())),
+        Value::Array(a) => {
+            let key = Rc::as_ptr(a) as usize;
+            if !seen.insert(key) {
+                return Err(Ctl::Throw(
+                    Value::Error(Rc::new(crate::value::ErrorVal::new(
+                        "TypeError",
+                        "Converting circular structure to JSON",
+                        true,
+                    ))),
+                    span,
+                ));
+            }
+            let inner = format!("{indent}{gap}");
+            let mut parts = Vec::new();
+            for item in a.borrow().iter() {
+                let encoded = json_stringify_value(item, gap, &inner, seen, span)?;
+                parts.push(encoded.unwrap_or_else(|| "null".into()));
+            }
+            seen.remove(&key);
+            if parts.is_empty() {
+                return Ok(Some("[]".into()));
+            }
+            if gap.is_empty() {
+                Ok(Some(format!("[{}]", parts.join(","))))
+            } else {
+                Ok(Some(format!("[\n{inner}{}\n{indent}]", parts.join(&format!(",\n{inner}")))))
+            }
+        }
+        Value::Object(o) | Value::Arguments(o) => {
+            if matches!(
+                o.borrow().get("toJSON"),
+                Some(Value::Closure(..) | Value::Builtin(..) | Value::Bound(..))
+            ) {
+                return err_help(
+                    span,
+                    "JSON.stringify() doesn't support custom toJSON() methods",
+                    "build the plain value before calling JSON.stringify()",
+                );
+            }
+            let key = Rc::as_ptr(o) as usize;
+            if !seen.insert(key) {
+                return Err(Ctl::Throw(
+                    Value::Error(Rc::new(crate::value::ErrorVal::new(
+                        "TypeError",
+                        "Converting circular structure to JSON",
+                        true,
+                    ))),
+                    span,
+                ));
+            }
+            let inner = format!("{indent}{gap}");
+            let mut parts = Vec::new();
+            let keys = o.enumerable_keys();
+            let map = o.borrow();
+            for k in keys {
+                if let Some(v) = map.get(&k)
+                    && let Some(encoded) = json_stringify_value(v, gap, &inner, seen, span)?
+                {
+                    let k_json = serde_json::to_string(&k).expect("JSON key");
+                    let sep = if gap.is_empty() { ":" } else { ": " };
+                    parts.push(format!("{k_json}{sep}{encoded}"));
+                }
+            }
+            drop(map);
+            seen.remove(&key);
+            if parts.is_empty() {
+                return Ok(Some("{}".into()));
+            }
+            if gap.is_empty() {
+                Ok(Some(format!("{{{}}}", parts.join(","))))
+            } else {
+                Ok(Some(format!(
+                    "{{\n{inner}{}\n{indent}}}",
+                    parts.join(&format!(",\n{inner}"))
+                )))
+            }
+        }
+        _ => Ok(Some("{}".into())),
+    }
 }
 
 /// A builder the authoring surface deleted: (message, fix).
@@ -6709,13 +7075,17 @@ fn loose_eq(a: &Value, b: &Value, span: Span) -> R<bool> {
     fn primitive(value: &Value) -> bool {
         matches!(
             value,
-            Value::Undef | Value::Null | Value::Bool(_) | Value::Num(_) | Value::Str(_)
+            Value::Undef | Value::Null | Value::Bool(_) | Value::Num(_) | Value::BigInt(_) | Value::Str(_)
         )
     }
 
     Ok(match (a, b) {
         (Value::Undef | Value::Null, Value::Undef | Value::Null) => true,
         (Value::Undef | Value::Null, _) | (_, Value::Undef | Value::Null) => false,
+        (Value::BigInt(left), Value::Num(right)) => crate::num::JsBigInt::from_f64(*right).is_some_and(|r| **left == r),
+        (Value::Num(left), Value::BigInt(right)) => crate::num::JsBigInt::from_f64(*left).is_some_and(|l| l == **right),
+        (Value::BigInt(left), Value::Str(s)) => crate::num::JsBigInt::parse_str(s).is_some_and(|r| **left == r),
+        (Value::Str(s), Value::BigInt(right)) => crate::num::JsBigInt::parse_str(s).is_some_and(|l| l == **right),
         (Value::Num(left), Value::Str(_)) => *left == to_number(b),
         (Value::Str(_), Value::Num(right)) => to_number(a) == *right,
         (Value::Bool(value), _) => loose_eq(&Value::Num(if *value { 1.0 } else { 0.0 }), b, span)?,
@@ -6740,12 +7110,91 @@ fn binary(op: BinOp, a: &Value, b: &Value, span: Span) -> R<Value> {
     }
     let prim = |v: &Value| -> R<Value> {
         match v {
-            Value::Array(_) | Value::Object(_) | Value::Arguments(_) | Value::Regex(..) => {
+            Value::Array(_) | Value::Object(_) | Value::Arguments(_) | Value::Regex(..) | Value::Error(_) => {
                 Ok(Value::str(&v.to_js_string().unwrap_or_default()))
             }
-            Value::Undef | Value::Null | Value::Bool(_) | Value::Num(_) | Value::Str(_) => Ok(v.clone()),
+            Value::Undef | Value::Null | Value::Bool(_) | Value::Num(_) | Value::BigInt(_) | Value::Str(_) => {
+                Ok(v.clone())
+            }
             other => err(span, format!("can't use {} in an expression", other.describe())),
         }
+    };
+    let bigint_op = |op: BinOp, x: &crate::num::JsBigInt, y: &crate::num::JsBigInt| -> R<Value> {
+        let out = match op {
+            BinOp::Add => x.add(y),
+            BinOp::Sub => x.sub(y),
+            BinOp::Mul => x.mul(y),
+            BinOp::Div => match x.div_rem(y) {
+                Some((q, _)) => q,
+                None => {
+                    return Err(Ctl::Throw(
+                        Value::Error(Rc::new(crate::value::ErrorVal::new("RangeError", "Division by zero", true))),
+                        span,
+                    ));
+                }
+            },
+            BinOp::Rem => match x.div_rem(y) {
+                Some((_, r)) => r,
+                None => {
+                    return Err(Ctl::Throw(
+                        Value::Error(Rc::new(crate::value::ErrorVal::new("RangeError", "Division by zero", true))),
+                        span,
+                    ));
+                }
+            },
+            BinOp::Exp => match x.pow(y) {
+                Some(p) => p,
+                None => {
+                    return Err(Ctl::Throw(
+                        Value::Error(Rc::new(crate::value::ErrorVal::new("RangeError", "Exponent must be positive", true))),
+                        span,
+                    ));
+                }
+            },
+            BinOp::BitAnd => x.bit_and(y),
+            BinOp::BitOr => x.bit_or(y),
+            BinOp::BitXor => x.bit_xor(y),
+            BinOp::Shl => match x.shl(y) {
+                Some(v) => v,
+                None => {
+                    return Err(Ctl::Throw(
+                        Value::Error(Rc::new(crate::value::ErrorVal::new("RangeError", "BigInt shift out of range", true))),
+                        span,
+                    ));
+                }
+            },
+            BinOp::Shr => match x.shr(y) {
+                Some(v) => v,
+                None => {
+                    return Err(Ctl::Throw(
+                        Value::Error(Rc::new(crate::value::ErrorVal::new("RangeError", "BigInt shift out of range", true))),
+                        span,
+                    ));
+                }
+            },
+            BinOp::UShr => {
+                return Err(Ctl::Throw(
+                    Value::Error(Rc::new(crate::value::ErrorVal::new(
+                        "TypeError",
+                        "BigInts have no unsigned right shift, use >> instead",
+                        true,
+                    ))),
+                    span,
+                ));
+            }
+            _ => unreachable!(),
+        };
+        Ok(Value::BigInt(Rc::new(out)))
+    };
+    let reject_mixed_bigint = || -> R<Value> {
+        Err(Ctl::Throw(
+            Value::Error(Rc::new(crate::value::ErrorVal::new(
+                "TypeError",
+                "Cannot mix BigInt and other types, use explicit conversions",
+                true,
+            ))),
+            span,
+        ))
     };
     Ok(match op {
         BinOp::Add => {
@@ -6756,27 +7205,77 @@ fn binary(op: BinOp, a: &Value, b: &Value, span: Span) -> R<Value> {
                     a.to_js_string().unwrap_or_default(),
                     b.to_js_string().unwrap_or_default()
                 ))
+            } else if let (Value::BigInt(x), Value::BigInt(y)) = (&a, &b) {
+                return bigint_op(op, x, y);
+            } else if matches!(a, Value::BigInt(_)) || matches!(b, Value::BigInt(_)) {
+                return reject_mixed_bigint();
             } else {
                 Value::Num(to_number(&a) + to_number(&b))
             }
         }
-        BinOp::Sub => Value::Num(to_number(a) - to_number(b)),
-        BinOp::Mul => Value::Num(to_number(a) * to_number(b)),
-        BinOp::Div => Value::Num(to_number(a) / to_number(b)),
-        BinOp::Rem => Value::Num(to_number(a) % to_number(b)),
-        BinOp::Exp => Value::Num(supported_power(to_number(a), to_number(b), span)?),
+        BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem | BinOp::Exp | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr | BinOp::UShr => {
+            let (pa, pb) = (prim(a)?, prim(b)?);
+            if let (Value::BigInt(x), Value::BigInt(y)) = (&pa, &pb) {
+                return bigint_op(op, x, y);
+            }
+            if matches!(pa, Value::BigInt(_)) || matches!(pb, Value::BigInt(_)) {
+                return reject_mixed_bigint();
+            }
+            let (na, nb) = (to_number(&pa), to_number(&pb));
+            match op {
+                BinOp::Sub => Value::Num(na - nb),
+                BinOp::Mul => Value::Num(na * nb),
+                BinOp::Div => Value::Num(na / nb),
+                BinOp::Rem => Value::Num(na % nb),
+                BinOp::Exp => Value::Num(supported_power(na, nb, span)?),
+                _ => Value::Num(crate::num::bitwise(op, na, nb)),
+            }
+        }
         BinOp::Eq => Value::Bool(a.strict_eq(b)),
         BinOp::Ne => Value::Bool(!a.strict_eq(b)),
         BinOp::LooseEq => Value::Bool(loose_eq(a, b, span)?),
         BinOp::LooseNe => Value::Bool(!loose_eq(a, b, span)?),
-        BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr | BinOp::UShr => {
-            let (a, b) = (to_number(&prim(a)?), to_number(&prim(b)?));
-            Value::Num(crate::num::bitwise(op, a, b))
-        }
         BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
             let (a, b) = (prim(a)?, prim(b)?);
             let ord = match (&a, &b) {
                 (Value::Str(x), Value::Str(y)) => Some(x.encode_utf16().cmp(y.encode_utf16())),
+                (Value::BigInt(x), Value::BigInt(y)) => Some(x.cmp(y)),
+                (Value::BigInt(x), Value::Num(y)) => {
+                    if y.is_nan() {
+                        None
+                    } else if *y == f64::INFINITY {
+                        Some(std::cmp::Ordering::Less)
+                    } else if *y == f64::NEG_INFINITY {
+                        Some(std::cmp::Ordering::Greater)
+                    } else {
+                        let floor = y.floor();
+                        let bi = crate::num::JsBigInt::from_f64(floor).expect("finite floor");
+                        match x.as_ref().cmp(&bi) {
+                            std::cmp::Ordering::Equal if y.fract() != 0.0 => Some(std::cmp::Ordering::Less),
+                            other => Some(other),
+                        }
+                    }
+                }
+                (Value::Num(x), Value::BigInt(y)) => {
+                    if x.is_nan() {
+                        None
+                    } else if *x == f64::INFINITY {
+                        Some(std::cmp::Ordering::Greater)
+                    } else if *x == f64::NEG_INFINITY {
+                        Some(std::cmp::Ordering::Less)
+                    } else {
+                        let floor = x.floor();
+                        let bi = crate::num::JsBigInt::from_f64(floor).expect("finite floor");
+                        match bi.cmp(y.as_ref()) {
+                            std::cmp::Ordering::Equal if x.fract() != 0.0 => Some(std::cmp::Ordering::Greater),
+                            other => Some(other),
+                        }
+                    }
+                }
+                (Value::BigInt(x), Value::Str(s)) => crate::num::JsBigInt::parse_str(s).map(|y| x.as_ref().cmp(&y)),
+                (Value::Str(s), Value::BigInt(y)) => crate::num::JsBigInt::parse_str(s).map(|x| x.cmp(y.as_ref())),
+                (Value::BigInt(x), Value::Bool(y)) => Some(x.as_ref().cmp(&crate::num::JsBigInt::from_i128(i128::from(*y)))),
+                (Value::Bool(x), Value::BigInt(y)) => Some(crate::num::JsBigInt::from_i128(i128::from(*x)).cmp(y.as_ref())),
                 _ => to_number(&a).partial_cmp(&to_number(&b)),
             };
             Value::Bool(ord.is_some_and(|o| match op {
@@ -6964,11 +7463,67 @@ export default [values.map(truth), applyEach(Boolean, values), values.filter(glo
                 "function"
             ])
         );
-        // The constructors themselves stay runtime-only, like Error.
-        std::fs::write(&entry, "export default new SyntaxError('x');").unwrap();
+        // Error constructors construct build-time Error values with name, message, stack, and instanceof.
+        std::fs::write(
+            &entry,
+            "const err = new SyntaxError('x');\nexport default [err.name, err.message, err.stack, String(err), err instanceof SyntaxError, err instanceof Error, err instanceof TypeError];",
+        )
+        .unwrap();
         let program = crate::loader::load(&entry).unwrap();
-        let error = super::Evaluator::new(&program).run().unwrap_err();
-        assert!(error.message.contains("constructor.SyntaxError"), "{error:?}");
+        let result = super::Evaluator::new(&program).run().unwrap();
+        assert_eq!(
+            super::to_json(&result).unwrap(),
+            serde_json::json!(["SyntaxError", "x", "SyntaxError: x", "SyntaxError: x", true, true, false])
+        );
+    }
+
+    #[test]
+    fn json_error_and_bigint_work_at_build_time() {
+        let tmp = tempfile::tempdir().unwrap();
+        let entry = tmp.path().join("spacepress.config.ts");
+        std::fs::write(
+            &entry,
+            r#"
+const parsed = JSON.parse('{"a": 1, "b": [true, null, "ok"]}');
+const text = JSON.stringify(parsed);
+const pretty = JSON.stringify({ x: 1 }, null, 2);
+let parseErr = "";
+try {
+    JSON.parse("{bad");
+} catch (e) {
+    parseErr = `${e.name}:${e instanceof SyntaxError}`;
+}
+const big = (1n << 64n) + BigInt("12345678901234567890");
+const masked = BigInt.asUintN(32, -1n);
+const signed = BigInt.asIntN(8, 255n);
+export default {
+    text,
+    pretty,
+    parseErr,
+    bigStr: big.toString(),
+    bigHex: (255n).toString(16),
+    masked: masked.toString(),
+    signed: signed.toString(),
+    cmp: [10n > 5, 10n == 10, 10n === 10, typeof big],
+};
+"#,
+        )
+        .unwrap();
+        let program = crate::loader::load(&entry).unwrap();
+        let result = super::Evaluator::new(&program).run().unwrap();
+        assert_eq!(
+            super::to_json(&result).unwrap(),
+            serde_json::json!({
+                "text": "{\"a\":1,\"b\":[true,null,\"ok\"]}",
+                "pretty": "{\n  \"x\": 1\n}",
+                "parseErr": "SyntaxError:true",
+                "bigStr": "30792422974944119506",
+                "bigHex": "ff",
+                "masked": "4294967295",
+                "signed": "-1",
+                "cmp": [true, true, false, "bigint"],
+            })
+        );
     }
 
     #[test]

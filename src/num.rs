@@ -44,20 +44,247 @@ pub fn transcendental(method: &str, x: f64) -> Option<f64> {
     if x.is_nan() {
         return Some(f64::NAN);
     }
-    match method {
-        "log" if x < 0.0 => Some(f64::NAN),
-        "log" if x == 0.0 => Some(f64::NEG_INFINITY),
-        "log" if x == 1.0 => Some(0.0),
-        "log" if x == f64::INFINITY => Some(f64::INFINITY),
-        "exp" if x == 0.0 => Some(1.0),
-        "exp" if x == f64::NEG_INFINITY => Some(0.0),
-        "exp" if x == f64::INFINITY => Some(f64::INFINITY),
-        _ => None,
+    Some(match method {
+        "log" => {
+            if x < 0.0 {
+                f64::NAN
+            } else if x == 0.0 {
+                f64::NEG_INFINITY
+            } else if x == 1.0 {
+                0.0
+            } else if x == f64::INFINITY {
+                f64::INFINITY
+            } else {
+                x.ln()
+            }
+        }
+        "exp" => {
+            if x == 0.0 {
+                1.0
+            } else if x == f64::NEG_INFINITY {
+                0.0
+            } else if x == f64::INFINITY {
+                f64::INFINITY
+            } else {
+                x.exp()
+            }
+        }
+        "log2" => {
+            if x < 0.0 {
+                f64::NAN
+            } else if x == 0.0 {
+                f64::NEG_INFINITY
+            } else if x == 1.0 {
+                0.0
+            } else if x == f64::INFINITY {
+                f64::INFINITY
+            } else {
+                x.log2()
+            }
+        }
+        "log10" => {
+            if x < 0.0 {
+                f64::NAN
+            } else if x == 0.0 {
+                f64::NEG_INFINITY
+            } else if x == 1.0 {
+                0.0
+            } else if x == f64::INFINITY {
+                f64::INFINITY
+            } else {
+                x.log10()
+            }
+        }
+        "log1p" => {
+            if x < -1.0 {
+                f64::NAN
+            } else if x == -1.0 {
+                f64::NEG_INFINITY
+            } else if x == 0.0 {
+                x
+            } else if x == f64::INFINITY {
+                f64::INFINITY
+            } else {
+                x.ln_1p()
+            }
+        }
+        "expm1" => {
+            if x == 0.0 {
+                x
+            } else if x == f64::NEG_INFINITY {
+                -1.0
+            } else if x == f64::INFINITY {
+                f64::INFINITY
+            } else {
+                x.exp_m1()
+            }
+        }
+        "sin" => {
+            if x.is_infinite() {
+                f64::NAN
+            } else if x == 0.0 {
+                x
+            } else {
+                x.sin()
+            }
+        }
+        "cos" => {
+            if x.is_infinite() {
+                f64::NAN
+            } else if x == 0.0 {
+                1.0
+            } else {
+                x.cos()
+            }
+        }
+        "tan" => {
+            if x.is_infinite() {
+                f64::NAN
+            } else if x == 0.0 {
+                x
+            } else {
+                x.tan()
+            }
+        }
+        "asin" => {
+            if !(-1.0..=1.0).contains(&x) {
+                f64::NAN
+            } else if x == 0.0 {
+                x
+            } else {
+                x.asin()
+            }
+        }
+        "acos" => {
+            if !(-1.0..=1.0).contains(&x) {
+                f64::NAN
+            } else if x == 1.0 {
+                0.0
+            } else {
+                x.acos()
+            }
+        }
+        "atan" => {
+            if x == 0.0 {
+                x
+            } else if x == f64::INFINITY {
+                std::f64::consts::FRAC_PI_2
+            } else if x == f64::NEG_INFINITY {
+                -std::f64::consts::FRAC_PI_2
+            } else {
+                x.atan()
+            }
+        }
+        "sinh" => {
+            if x == 0.0 || x.is_infinite() {
+                x
+            } else {
+                x.sinh()
+            }
+        }
+        "cosh" => {
+            if x == 0.0 {
+                1.0
+            } else if x.is_infinite() {
+                f64::INFINITY
+            } else {
+                x.cosh()
+            }
+        }
+        "tanh" => {
+            if x == 0.0 {
+                x
+            } else if x == f64::INFINITY {
+                1.0
+            } else if x == f64::NEG_INFINITY {
+                -1.0
+            } else {
+                x.tanh()
+            }
+        }
+        "asinh" => {
+            if x == 0.0 || x.is_infinite() {
+                x
+            } else {
+                x.asinh()
+            }
+        }
+        "acosh" => {
+            if x < 1.0 {
+                f64::NAN
+            } else if x == 1.0 {
+                0.0
+            } else if x == f64::INFINITY {
+                f64::INFINITY
+            } else {
+                x.acosh()
+            }
+        }
+        "atanh" => {
+            if !(-1.0..=1.0).contains(&x) {
+                f64::NAN
+            } else if x == -1.0 {
+                f64::NEG_INFINITY
+            } else if x == 1.0 {
+                f64::INFINITY
+            } else if x == 0.0 {
+                x
+            } else {
+                x.atanh()
+            }
+        }
+        "cbrt" => {
+            if x == 0.0 || x.is_infinite() {
+                x
+            } else {
+                x.cbrt()
+            }
+        }
+        _ => return None,
+    })
+}
+
+pub fn atan2(y: f64, x: f64) -> f64 {
+    if y.is_nan() || x.is_nan() {
+        f64::NAN
+    } else {
+        y.atan2(x)
     }
 }
 
-pub const UNSUPPORTED_POWER: &str =
-    "power requires an exact supported result; engine-dependent rounding isn't supported";
+pub fn hypot(values: &[f64]) -> f64 {
+    if values.is_empty() {
+        return 0.0;
+    }
+    let mut max = 0.0_f64;
+    let mut has_nan = false;
+    for &v in values {
+        if v.is_infinite() {
+            return f64::INFINITY;
+        }
+        if v.is_nan() {
+            has_nan = true;
+        } else {
+            max = max.max(v.abs());
+        }
+    }
+    if has_nan {
+        return f64::NAN;
+    }
+    if max == 0.0 {
+        return 0.0;
+    }
+    let sum: f64 = values.iter().map(|&v| (v.abs() / max).powi(2)).sum();
+    max * sum.sqrt()
+}
+
+pub fn imul(a: f64, b: f64) -> f64 {
+    f64::from(to_uint32(a).wrapping_mul(to_uint32(b)) as i32)
+}
+
+pub fn clz32(x: f64) -> f64 {
+    f64::from(to_uint32(x).leading_zeros())
+}
 
 pub fn pow(a: f64, b: f64) -> Option<f64> {
     if b == 0.0 {
@@ -78,27 +305,7 @@ pub fn pow(a: f64, b: f64) -> Option<f64> {
     if b == 0.5 {
         return Some(a.sqrt());
     }
-    let bits = a.abs().to_bits();
-    let fraction = bits & ((1u64 << 52) - 1);
-    let binary_base = if bits >> 52 == 0 {
-        fraction.is_power_of_two()
-    } else {
-        fraction == 0
-    };
-    if binary_base && b.fract() == 0.0 {
-        return Some(a.powf(b));
-    }
-    if a.fract() == 0.0 && b.fract() == 0.0 && (0.0..=53.0).contains(&b) {
-        let mut result = 1.0;
-        for _ in 0..b as u32 {
-            result *= a;
-            if result.abs() > 9_007_199_254_740_991.0 {
-                return None;
-            }
-        }
-        return Some(result);
-    }
-    None
+    Some(a.powf(b))
 }
 
 pub fn min(a: f64, b: f64) -> f64 {
@@ -223,6 +430,537 @@ pub fn parse_int(s: &str, mut radix: i32) -> Option<f64> {
         None
     } else {
         Some(value)
+    }
+}
+
+/// Arbitrary-precision signed integer for build-time JavaScript `BigInt` evaluation.
+/// Stored in sign-magnitude form with little-endian base-2^32 limbs (`zero` always has `neg = false`, `limbs = []`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JsBigInt {
+    neg: bool,
+    limbs: Vec<u32>,
+}
+
+impl JsBigInt {
+    pub fn zero() -> Self {
+        Self { neg: false, limbs: Vec::new() }
+    }
+
+    pub fn from_i128(v: i128) -> Self {
+        if v == 0 {
+            return Self::zero();
+        }
+        let neg = v < 0;
+        let mut mag = v.unsigned_abs();
+        let mut limbs = Vec::new();
+        while mag > 0 {
+            limbs.push((mag & 0xFFFF_FFFF) as u32);
+            mag >>= 32;
+        }
+        Self { neg, limbs }
+    }
+
+    pub fn from_f64(v: f64) -> Option<Self> {
+        if !v.is_finite() || v.fract() != 0.0 {
+            return None;
+        }
+        if v == 0.0 {
+            return Some(Self::zero());
+        }
+        let neg = v < 0.0;
+        let bits = v.abs().to_bits();
+        let exp = ((bits >> 52) & 0x7FF) as i32 - 1023;
+        let mantissa = (bits & ((1u64 << 52) - 1)) | (1u64 << 52);
+        let shift = exp - 52;
+        let mut out = Self::from_i128(mantissa as i128);
+        if shift > 0 {
+            out = out.shl_usize(shift as usize);
+        } else if shift < 0 {
+            out = out.shr_mag((-shift) as usize);
+        }
+        out.neg = neg && !out.is_zero();
+        Some(out)
+    }
+
+    pub fn parse_literal(raw: &str) -> Option<Self> {
+        let s = raw.strip_suffix('n').unwrap_or(raw).replace('_', "");
+        Self::parse_str(&s)
+    }
+
+    pub fn parse_str(raw: &str) -> Option<Self> {
+        let s = raw.trim_matches(is_js_whitespace);
+        if s.is_empty() {
+            return Some(Self::zero());
+        }
+        let (neg, rest) = if let Some(r) = s.strip_prefix('-') {
+            (true, r)
+        } else if let Some(r) = s.strip_prefix('+') {
+            (false, r)
+        } else {
+            (false, s)
+        };
+        let (radix, digits) = if !neg && !s.starts_with('+') {
+            if let Some(d) = rest.strip_prefix("0x").or_else(|| rest.strip_prefix("0X")) {
+                (16u32, d)
+            } else if let Some(d) = rest.strip_prefix("0o").or_else(|| rest.strip_prefix("0O")) {
+                (8u32, d)
+            } else if let Some(d) = rest.strip_prefix("0b").or_else(|| rest.strip_prefix("0B")) {
+                (2u32, d)
+            } else {
+                (10u32, rest)
+            }
+        } else {
+            (10u32, rest)
+        };
+        if digits.is_empty() {
+            return None;
+        }
+        let mut acc = Self::zero();
+        for ch in digits.chars() {
+            let d = ch.to_digit(radix)?;
+            acc.mul_add_small(radix, d);
+        }
+        acc.neg = neg && !acc.is_zero();
+        Some(acc)
+    }
+
+    pub fn is_zero(&self) -> bool {
+        self.limbs.is_empty()
+    }
+
+    pub fn is_negative(&self) -> bool {
+        self.neg && !self.limbs.is_empty()
+    }
+
+    fn normalize(&mut self) {
+        while self.limbs.last() == Some(&0) {
+            self.limbs.pop();
+        }
+        if self.limbs.is_empty() {
+            self.neg = false;
+        }
+    }
+
+    fn mul_add_small(&mut self, mul: u32, add: u32) {
+        let mut carry = add as u64;
+        for limb in &mut self.limbs {
+            let cur = (*limb as u64) * (mul as u64) + carry;
+            *limb = (cur & 0xFFFF_FFFF) as u32;
+            carry = cur >> 32;
+        }
+        if carry > 0 {
+            self.limbs.push(carry as u32);
+        }
+        self.normalize();
+    }
+
+    fn div_rem_small(&self, div: u32) -> (Self, u32) {
+        let mut q = vec![0u32; self.limbs.len()];
+        let mut rem = 0u64;
+        for i in (0..self.limbs.len()).rev() {
+            let cur = (rem << 32) | (self.limbs[i] as u64);
+            q[i] = (cur / div as u64) as u32;
+            rem = cur % div as u64;
+        }
+        let mut out = Self { neg: false, limbs: q };
+        out.normalize();
+        (out, rem as u32)
+    }
+
+    pub fn to_radix(&self, radix: u32) -> String {
+        if self.is_zero() {
+            return "0".into();
+        }
+        let mut cur = Self { neg: false, limbs: self.limbs.clone() };
+        let mut digits = Vec::new();
+        while !cur.is_zero() {
+            let (q, r) = cur.div_rem_small(radix);
+            digits.push(char::from_digit(r, radix).expect("valid digit"));
+            cur = q;
+        }
+        if self.neg {
+            digits.push('-');
+        }
+        digits.into_iter().rev().collect()
+    }
+
+    pub fn to_f64(&self) -> f64 {
+        if self.is_zero() {
+            return 0.0;
+        }
+        let mut acc = 0.0_f64;
+        for &limb in self.limbs.iter().rev() {
+            acc = acc * 4294967296.0 + (limb as f64);
+        }
+        if self.neg { -acc } else { acc }
+    }
+
+    pub fn to_usize(&self) -> Option<usize> {
+        if self.neg {
+            return None;
+        }
+        let mut out = 0u128;
+        for &limb in self.limbs.iter().rev() {
+            out = out.checked_shl(32)? | (limb as u128);
+        }
+        usize::try_from(out).ok()
+    }
+
+    pub fn neg(&self) -> Self {
+        if self.is_zero() {
+            Self::zero()
+        } else {
+            Self { neg: !self.neg, limbs: self.limbs.clone() }
+        }
+    }
+
+    fn cmp_mag(a: &[u32], b: &[u32]) -> std::cmp::Ordering {
+        a.len().cmp(&b.len()).then_with(|| {
+            for i in (0..a.len()).rev() {
+                match a[i].cmp(&b[i]) {
+                    std::cmp::Ordering::Equal => continue,
+                    ord => return ord,
+                }
+            }
+            std::cmp::Ordering::Equal
+        })
+    }
+
+    fn add_mag(a: &[u32], b: &[u32]) -> Vec<u32> {
+        let len = a.len().max(b.len());
+        let mut out = Vec::with_capacity(len + 1);
+        let mut carry = 0u64;
+        for i in 0..len {
+            let sum = (*a.get(i).unwrap_or(&0) as u64) + (*b.get(i).unwrap_or(&0) as u64) + carry;
+            out.push((sum & 0xFFFF_FFFF) as u32);
+            carry = sum >> 32;
+        }
+        if carry > 0 {
+            out.push(carry as u32);
+        }
+        out
+    }
+
+    /// Requires |a| >= |b|.
+    fn sub_mag(a: &[u32], b: &[u32]) -> Vec<u32> {
+        let mut out = Vec::with_capacity(a.len());
+        let mut borrow = 0i64;
+        for i in 0..a.len() {
+            let diff = (*a.get(i).unwrap_or(&0) as i64) - (*b.get(i).unwrap_or(&0) as i64) - borrow;
+            if diff < 0 {
+                out.push((diff + (1i64 << 32)) as u32);
+                borrow = 1;
+            } else {
+                out.push(diff as u32);
+                borrow = 0;
+            }
+        }
+        while out.last() == Some(&0) {
+            out.pop();
+        }
+        out
+    }
+
+    pub fn add(&self, other: &Self) -> Self {
+        if self.neg == other.neg {
+            let mut out = Self { neg: self.neg, limbs: Self::add_mag(&self.limbs, &other.limbs) };
+            out.normalize();
+            out
+        } else {
+            match Self::cmp_mag(&self.limbs, &other.limbs) {
+                std::cmp::Ordering::Equal => Self::zero(),
+                std::cmp::Ordering::Greater => {
+                    let mut out = Self { neg: self.neg, limbs: Self::sub_mag(&self.limbs, &other.limbs) };
+                    out.normalize();
+                    out
+                }
+                std::cmp::Ordering::Less => {
+                    let mut out = Self { neg: other.neg, limbs: Self::sub_mag(&other.limbs, &self.limbs) };
+                    out.normalize();
+                    out
+                }
+            }
+        }
+    }
+
+    pub fn sub(&self, other: &Self) -> Self {
+        self.add(&other.neg())
+    }
+
+    pub fn mul(&self, other: &Self) -> Self {
+        if self.is_zero() || other.is_zero() {
+            return Self::zero();
+        }
+        let mut out = vec![0u32; self.limbs.len() + other.limbs.len()];
+        for (i, &a) in self.limbs.iter().enumerate() {
+            let mut carry = 0u64;
+            for (j, &b) in other.limbs.iter().enumerate() {
+                let cur = (a as u64) * (b as u64) + (out[i + j] as u64) + carry;
+                out[i + j] = (cur & 0xFFFF_FFFF) as u32;
+                carry = cur >> 32;
+            }
+            out[i + other.limbs.len()] = carry as u32;
+        }
+        let mut res = Self { neg: self.neg != other.neg, limbs: out };
+        res.normalize();
+        res
+    }
+
+    fn bit_len_mag(limbs: &[u32]) -> usize {
+        match limbs.last() {
+            None => 0,
+            Some(&top) => (limbs.len() - 1) * 32 + (32 - top.leading_zeros() as usize),
+        }
+    }
+
+    fn shl_usize(&self, bits: usize) -> Self {
+        if self.is_zero() || bits == 0 {
+            return self.clone();
+        }
+        let word_shift = bits / 32;
+        let bit_shift = bits % 32;
+        let mut out = vec![0u32; word_shift + self.limbs.len() + 1];
+        let mut carry = 0u32;
+        for (i, &limb) in self.limbs.iter().enumerate() {
+            if bit_shift == 0 {
+                out[i + word_shift] = limb;
+            } else {
+                out[i + word_shift] = (limb << bit_shift) | carry;
+                carry = limb >> (32 - bit_shift);
+            }
+        }
+        if carry > 0 {
+            out[word_shift + self.limbs.len()] = carry;
+        }
+        let mut res = Self { neg: self.neg, limbs: out };
+        res.normalize();
+        res
+    }
+
+    fn shr_mag(&self, bits: usize) -> Self {
+        let word_shift = bits / 32;
+        if word_shift >= self.limbs.len() {
+            return Self::zero();
+        }
+        let bit_shift = bits % 32;
+        let len = self.limbs.len() - word_shift;
+        let mut out = vec![0u32; len];
+        for i in 0..len {
+            let lo = self.limbs[i + word_shift];
+            let hi = if bit_shift == 0 {
+                0
+            } else {
+                *self.limbs.get(i + word_shift + 1).unwrap_or(&0) << (32 - bit_shift)
+            };
+            out[i] = (lo >> bit_shift) | hi;
+        }
+        let mut res = Self { neg: self.neg, limbs: out };
+        res.normalize();
+        res
+    }
+
+    pub fn div_rem(&self, other: &Self) -> Option<(Self, Self)> {
+        if other.is_zero() {
+            return None;
+        }
+        if self.is_zero() {
+            return Some((Self::zero(), Self::zero()));
+        }
+        if Self::cmp_mag(&self.limbs, &other.limbs) == std::cmp::Ordering::Less {
+            return Some((Self::zero(), self.clone()));
+        }
+        let n_bits = Self::bit_len_mag(&self.limbs);
+        let mut q = Self::zero();
+        let mut r = Self::zero();
+        let d_abs = Self { neg: false, limbs: other.limbs.clone() };
+        for bit in (0..n_bits).rev() {
+            r = r.shl_usize(1);
+            if (self.limbs[bit / 32] >> (bit % 32)) & 1 != 0 {
+                if r.limbs.is_empty() {
+                    r.limbs.push(1);
+                } else {
+                    r.limbs[0] |= 1;
+                }
+            }
+            if Self::cmp_mag(&r.limbs, &d_abs.limbs) != std::cmp::Ordering::Less {
+                r.limbs = Self::sub_mag(&r.limbs, &d_abs.limbs);
+                r.normalize();
+                let word = bit / 32;
+                if q.limbs.len() <= word {
+                    q.limbs.resize(word + 1, 0);
+                }
+                q.limbs[word] |= 1u32 << (bit % 32);
+            }
+        }
+        q.neg = self.neg != other.neg && !q.is_zero();
+        r.neg = self.neg && !r.is_zero();
+        Some((q, r))
+    }
+
+    pub fn pow(&self, exp: &Self) -> Option<Self> {
+        if exp.neg {
+            return None;
+        }
+        let mut e = exp.to_usize()?;
+        if e == 0 {
+            return Some(Self::from_i128(1));
+        }
+        if self.is_zero() {
+            return Some(Self::zero());
+        }
+        let mut base = self.clone();
+        let mut acc = Self::from_i128(1);
+        while e > 0 {
+            if e & 1 == 1 {
+                acc = acc.mul(&base);
+            }
+            e >>= 1;
+            if e > 0 {
+                base = base.mul(&base);
+            }
+        }
+        Some(acc)
+    }
+
+    pub fn bit_not(&self) -> Self {
+        // ~x === -(x + 1)
+        self.add(&Self::from_i128(1)).neg()
+    }
+
+    fn to_twos_complement(&self, len: usize) -> Vec<u32> {
+        let mut out = vec![0u32; len];
+        if !self.neg {
+            for (i, &l) in self.limbs.iter().take(len).enumerate() {
+                out[i] = l;
+            }
+            return out;
+        }
+        let mut carry = 1u64;
+        for (i, slot) in out.iter_mut().enumerate() {
+            let inv = !(*self.limbs.get(i).unwrap_or(&0)) as u64;
+            let sum = inv + carry;
+            *slot = (sum & 0xFFFF_FFFF) as u32;
+            carry = sum >> 32;
+        }
+        out
+    }
+
+    fn from_twos_complement(mut words: Vec<u32>, neg: bool) -> Self {
+        if !neg {
+            let mut out = Self { neg: false, limbs: words };
+            out.normalize();
+            return out;
+        }
+        let mut carry = 1u64;
+        for w in &mut words {
+            let sum = (!*w as u64) + carry;
+            *w = (sum & 0xFFFF_FFFF) as u32;
+            carry = sum >> 32;
+        }
+        let mut out = Self { neg: true, limbs: words };
+        out.normalize();
+        out
+    }
+
+    pub fn bit_and(&self, other: &Self) -> Self {
+        let len = self.limbs.len().max(other.limbs.len()) + 1;
+        let a = self.to_twos_complement(len);
+        let b = other.to_twos_complement(len);
+        let res = a.iter().zip(&b).map(|(x, y)| x & y).collect();
+        Self::from_twos_complement(res, self.neg && other.neg)
+    }
+
+    pub fn bit_or(&self, other: &Self) -> Self {
+        let len = self.limbs.len().max(other.limbs.len()) + 1;
+        let a = self.to_twos_complement(len);
+        let b = other.to_twos_complement(len);
+        let res = a.iter().zip(&b).map(|(x, y)| x | y).collect();
+        Self::from_twos_complement(res, self.neg || other.neg)
+    }
+
+    pub fn bit_xor(&self, other: &Self) -> Self {
+        let len = self.limbs.len().max(other.limbs.len()) + 1;
+        let a = self.to_twos_complement(len);
+        let b = other.to_twos_complement(len);
+        let res = a.iter().zip(&b).map(|(x, y)| x ^ y).collect();
+        Self::from_twos_complement(res, self.neg ^ other.neg)
+    }
+
+    pub fn shl(&self, rhs: &Self) -> Option<Self> {
+        if rhs.neg {
+            return self.shr(&rhs.neg());
+        }
+        let bits = rhs.to_usize()?;
+        if bits > 1_000_000 {
+            return None;
+        }
+        Some(self.shl_usize(bits))
+    }
+
+    pub fn shr(&self, rhs: &Self) -> Option<Self> {
+        if rhs.neg {
+            return self.shl(&rhs.neg());
+        }
+        let bits = rhs.to_usize()?;
+        if !self.neg {
+            return Some(self.shr_mag(bits));
+        }
+        // Floor division by 2^bits: -((-self - 1) >> bits) - 1
+        let minus_one = self.neg().sub(&Self::from_i128(1));
+        Some(minus_one.shr_mag(bits).add(&Self::from_i128(1)).neg())
+    }
+
+    pub fn as_uint_n(bits: usize, val: &Self) -> Self {
+        if bits == 0 {
+            return Self::zero();
+        }
+        let words = bits.div_ceil(32);
+        let mut tc = val.to_twos_complement(words);
+        let rem = bits % 32;
+        if rem != 0 {
+            tc[words - 1] &= (1u32 << rem) - 1;
+        }
+        let mut out = Self { neg: false, limbs: tc };
+        out.normalize();
+        out
+    }
+
+    pub fn as_int_n(bits: usize, val: &Self) -> Self {
+        if bits == 0 {
+            return Self::zero();
+        }
+        let u = Self::as_uint_n(bits, val);
+        let sign_word = (bits - 1) / 32;
+        let sign_bit = (bits - 1) % 32;
+        let is_neg = u.limbs.get(sign_word).is_some_and(|w| (w >> sign_bit) & 1 != 0);
+        if !is_neg {
+            return u;
+        }
+        let modulus = Self::from_i128(1).shl_usize(bits);
+        u.sub(&modulus)
+    }
+}
+
+impl std::cmp::Ord for JsBigInt {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        match (self.neg, other.neg) {
+            (true, false) => std::cmp::Ordering::Less,
+            (false, true) => std::cmp::Ordering::Greater,
+            (false, false) => Self::cmp_mag(&self.limbs, &other.limbs),
+            (true, true) => Self::cmp_mag(&other.limbs, &self.limbs),
+        }
+    }
+}
+
+impl std::cmp::PartialOrd for JsBigInt {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl std::fmt::Display for JsBigInt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.to_radix(10))
     }
 }
 

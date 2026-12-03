@@ -118,7 +118,7 @@ impl Compiler<'_, '_> {
                 c.enum_values = string_literals(t);
                 c
             }
-            Ty::Date | Ty::BigInt | Ty::Fn(..) | Ty::MapOf(..) | Ty::SetOf(_) | Ty::Url | Ty::UrlParams => {
+            Ty::Date | Ty::Intl(_) | Ty::BigInt | Ty::Fn(..) | Ty::MapOf(..) | Ty::SetOf(_) | Ty::Url | Ty::UrlParams => {
                 return err_help(
                     span,
                     format!(

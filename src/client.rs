@@ -409,8 +409,8 @@ fn ty_ts(t: &Ty, rows: &[(String, Ty)]) -> String {
         Ty::Tuple(ts) | Ty::ArrayLiteral(ts) => {
             format!("[{}]", ts.iter().map(|t| ty_ts(t, rows)).collect::<Vec<_>>().join(", "))
         }
-        Ty::Obj(f) if f.is_empty() => "{}".into(),
-        Ty::Obj(f) => format!(
+        Ty::Obj(f) | Ty::ObjLiteral(f) if f.is_empty() => "{}".into(),
+        Ty::Obj(f) | Ty::ObjLiteral(f) => format!(
             "{{ {} }}",
             f.iter()
                 .map(|(k, (t, o))| format!("{}{}: {}", key(k), if *o { "?" } else { "" }, ty_ts(t, rows)))

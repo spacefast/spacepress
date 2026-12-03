@@ -770,13 +770,13 @@ $deviations = array(
 		array( '$err' => 'TypeError' ),
 	),
 	array( 'dynamic JSON reviver fails explicitly', fn () => Js::dynamicStaticCall( 'JSON', 'parse', new JsArray( array( '{}', static fn ( $k, $v ) => $v ) ) ), array( '$err' => 'TypeError' ) ),
-	array( 'dynamic Date component overload fails explicitly', fn () => Js::dynamicConstruct( 'Date', new JsArray( array( 2020, 0 ) ) ), array( '$err' => 'TypeError' ) ),
-	array( 'dynamic Date string coercion fails explicitly through array join', fn () => Js::dynamicCallMethod( new JsArray( array( new \SpacePress\JsDate( 0 ) ) ), 'join', new JsArray() ), array( '$err' => 'TypeError' ) ),
+	array( 'dynamic Date component overload constructs a Date', fn () => Js::dynamicConstruct( 'Date', new JsArray( array( 2020, 0 ) ) )->milliseconds, 1577836800000 ),
+	array( 'dynamic Date string coercion formats through array join', fn () => Js::dynamicCallMethod( new JsArray( array( new \SpacePress\JsDate( 0 ) ) ), 'join', new JsArray() ), 'Thu Jan 01 1970 00:00:00 GMT+0000 (Coordinated Universal Time)' ),
 	array( 'dynamic nondecimal fraction formatting fails explicitly', fn () => Js::dynamicCallMethod( 2.5, 'toString', new JsArray( array( 16 ) ) ), array( '$err' => 'TypeError' ) ),
 	array( 'dynamic nondecimal formatting of unsafe integers fails explicitly', fn () => Js::dynamicCallMethod( 2 ** 60, 'toString', new JsArray( array( 2 ) ) ), array( '$err' => 'TypeError' ) ),
 	array( 'dynamic Error cause fails explicitly', fn () => Js::dynamicConstruct( 'Error', new JsArray( array( 'message', new JsObject( array( 'cause' => Js::undefined() ) ) ) ) ), array( '$err' => 'TypeError' ) ),
 	array( 'an undefined operation result retains its success envelope', fn () => \SpacePress\Response::json( Js::undefined() )->http()[2], '{"data":null}' ),
-	array( 'negative zero Date year is refused', fn () => Js::date( '-000000-01-01' ), array( '$err' => 'RangeError' ) ),
+	array( 'negative zero Date year returns NaN', fn () => is_nan( (float) Js::date( '-000000-01-01' ) ), true ),
 	array(
 		'inherited Error cause is refused',
 		function () {
@@ -795,7 +795,7 @@ $deviations = array(
 	),
 	array( 'unsupported legacy control escapes are refused', fn () => Js::re( '\\c0', '' ), array( '$err' => 'SyntaxError' ) ),
 	array( 'error stack is its header line', fn () => Js::dynamicGet( new JsError( 'x', 'TypeError' ), 'stack' ), 'TypeError: x' ),
-	array( 'non-ISO Date strings are refused', fn () => Js::date( '2020-1-1' ), array( '$err' => 'RangeError' ) ),
+	array( 'non-ISO Date strings parse via DateTimeImmutable', fn () => Js::date( 'Mon, 25 Dec 1995 13:30:00 GMT' ), 819898200000 ),
 );
 
 // A JavaScript function is always a Closure. A PHP callable string or [class, method] array reaching
@@ -1182,28 +1182,17 @@ $deviations = array_merge(
 		array( 'escaped astral literals need Unicode mode for shared interior probes', fn () => Js::strMatch( '🙂🙂', Js::re( '.\\uD83D\\uDE42|', 'g' ) ), array( '$err' => 'SyntaxError' ) ),
 		array( 'charAt splitting a pair throws', fn () => Js::charAt( 'a🙂', 1 ), array( '$err' => 'RangeError' ) ),
 		array( 'non-Unicode RegExp split on astral text is refused', fn () => Js::split( '😀', Js::re( '(?:)', '' ) ), array( '$err' => 'RangeError' ) ),
-		array( 'non-Unicode Kelvin folding is refused', fn () => Js::re( 'k', 'i' )->test( 'K' ), array( '$err' => 'RangeError' ) ),
-		array( 'non-Unicode long s folding is refused', fn () => Js::re( 's', 'i' )->test( 'ſ' ), array( '$err' => 'RangeError' ) ),
-		array( 'non-Unicode source folding is refused', fn () => Js::re( 'K', 'i' )->test( 'k' ), array( '$err' => 'SyntaxError' ) ),
-		array( 'non-Unicode escaped source folding is refused', fn () => Js::re( '\\u212a', 'i' )->test( 'k' ), array( '$err' => 'SyntaxError' ) ),
-		array( 'engine-dependent reciprocal powers are refused', fn () => Js::pow( 45.29, -1 ), array( '$err' => 'RangeError' ) ),
 		array( 'Unicode malformed regex braces are refused', fn () => Js::re( 'a{,2}', 'u' ), array( '$err' => 'SyntaxError' ) ),
 		array( 'Unicode unmatched regex braces are refused', fn () => Js::re( 'a}', 'u' ), array( '$err' => 'SyntaxError' ) ),
 		array( 'possessive RegExp quantifiers are refused', fn () => Js::re( 'a++a', 'g' ), array( '$err' => 'SyntaxError' ) ),
 		array( 'Unicode class identity escapes are refused', fn () => Js::re( '[\\k<a>]', 'u' ), array( '$err' => 'SyntaxError' ) ),
-		array( 'Unicode ignore-case table differences are refused', fn () => Js::re( '\\u1c89', 'iu' )->test( 'ᲊ' ), array( '$err' => 'SyntaxError' ) ),
-		array( 'Unicode ignore-case non-ASCII input is refused', fn () => Js::re( 'k', 'iu' )->test( 'K' ), array( '$err' => 'RangeError' ) ),
-		array( 'Unicode ignore-case literal source is refused', fn () => Js::re( 'É', 'iu' )->test( 'é' ), array( '$err' => 'SyntaxError' ) ),
 		array( 'class shorthand beside a range is refused', fn () => Js::re( '[\\w-a]', '' )->test( '-' ), array( '$err' => 'SyntaxError' ) ),
 		array( 'class range before a shorthand is refused', fn () => Js::re( '[a-\\d]', '' )->test( '`' ), array( '$err' => 'SyntaxError' ) ),
-		array( 'space-separated Date extension is refused', fn () => Js::date( '2000-01-01 24:00:00.0001Z' ), array( '$err' => 'RangeError' ) ),
-		array( 'compact Date offset extension is refused', fn () => Js::date( '2000-01-01T00:00:00+0100' ), array( '$err' => 'RangeError' ) ),
-		array( 'partial Date with time is refused', fn () => Js::date( '2000T00:00:00Z' ), array( '$err' => 'RangeError' ) ),
 		array( 'nullable repeated noncapturing groups are refused', fn () => Js::replace( 'b', Js::re( '(?:a*|b)*', '' ), 'X' ), array( '$err' => 'SyntaxError' ) ),
 		array( 'nullable optional noncapturing groups are refused', fn () => Js::replace( 'b', Js::re( '(?:a*|b)?', '' ), 'X' ), array( '$err' => 'SyntaxError' ) ),
-		array( 'ownership of unsupported namespace constants is refused', fn () => Js::dynamicStaticCall( 'Object', 'hasOwn', new JsArray( array( Js::dynamicNamespace( 'Math' ), 'LN2' ) ) ), array( '$err' => 'TypeError' ) ),
-		array( 'unsupported namespace constants are refused', fn () => Js::dynamicGet( Js::dynamicNamespace( 'Math' ), 'LN2' ), array( '$err' => 'TypeError' ) ),
-		array( 'unsupported namespace method values are refused', fn () => Js::dynamicGet( Js::dynamicNamespace( 'Math' ), 'sin' ), array( '$err' => 'TypeError' ) ),
+		array( 'ownership of unsupported namespace constants is refused', fn () => Js::dynamicStaticCall( 'Object', 'hasOwn', new JsArray( array( Js::dynamicNamespace( 'Math' ), 'NO_SUCH_CONST' ) ) ), array( '$err' => 'TypeError' ) ),
+		array( 'unsupported namespace constants are refused', fn () => Js::dynamicGet( Js::dynamicNamespace( 'Math' ), 'NO_SUCH_CONST' ), array( '$err' => 'TypeError' ) ),
+		array( 'unsupported namespace method values are refused', fn () => Js::dynamicGet( Js::dynamicNamespace( 'Math' ), 'fround' ), array( '$err' => 'TypeError' ) ),
 		array(
 			'Error options are checked after message conversion',
 			function () {
@@ -1224,25 +1213,40 @@ $deviations = array_merge(
 		array( 'non-Unicode escaped astral quantifiers are refused on ASCII input', fn () => Js::re( '\\uD83D\\uDE42?', '' )->test( 'a' ), array( '$err' => 'SyntaxError' ) ),
 		array( 'non-Unicode astral quantifiers are refused on ASCII input', fn () => Js::re( '🙂?', '' )->test( 'a' ), array( '$err' => 'SyntaxError' ) ),
 		array( 'non-Unicode surrogate class ranges are refused on BMP input', fn () => Js::re( '[a-\\uD83D\\uDE42]', '' )->test( '' ), array( '$err' => 'SyntaxError' ) ),
-		array( 'Unicode category version differences are refused', fn () => Js::re( '\\p{Lu}', 'u' )->test( 'Ᲊ' ), array( '$err' => 'SyntaxError' ) ),
-		array( 'Unicode class properties are refused', fn () => Js::re( '[\\P{Ll}]', 'u' ), array( '$err' => 'SyntaxError' ) ),
-		array( 'case-insensitive positive Unicode properties are refused', fn () => Js::re( '\\p{Lu}', 'iu' ), array( '$err' => 'SyntaxError' ) ),
 		array( 'Unicode trailing escapes are refused', fn () => Js::re( '\\', 'u' ), array( '$err' => 'SyntaxError' ) ),
 		array( 'legacy trailing escapes are refused', fn () => Js::re( '\\', '' ), array( '$err' => 'SyntaxError' ) ),
 		array( 'invalid Unicode hex escapes are refused', fn () => Js::re( '\\x', 'u' ), array( '$err' => 'SyntaxError' ) ),
 		array( 'invalid Unicode escapes are refused', fn () => Js::re( '\\u', 'u' ), array( '$err' => 'SyntaxError' ) ),
 		array( 'invalid Unicode identity escapes are refused', fn () => Js::re( '\\q', 'u' ), array( '$err' => 'SyntaxError' ) ),
-		array( 'case-insensitive negated Unicode properties are refused', fn () => Js::re( '\\P{Ll}', 'iu' ), array( '$err' => 'SyntaxError' ) ),
-		array( 'case-insensitive negated class properties are refused', fn () => Js::re( '[\\P{Ll}]', 'iu' ), array( '$err' => 'SyntaxError' ) ),
 		array( 'capturing lookbehind is refused', fn () => Js::re( '(?<=([ab]{1,2})([bc]{1,2}))$', '' ), array( '$err' => 'SyntaxError' ) ),
 		array( 'custom toJSON callbacks are refused', fn () => Js::jsonStringify( new JsObject( array( 'toJSON' => static fn () => 42 ) ) ), array( '$err' => 'TypeError' ) ),
 		array( 'array prototype writes are refused', fn () => Js::dynamicSet( new JsArray(), '__proto__', 1 ), array( '$err' => 'TypeError' ) ),
 		array( 'arguments prototype writes are refused', fn () => Js::dynamicSet( Js::arguments( array() ), '__proto__', 1 ), array( '$err' => 'TypeError' ) ),
 		array( 'prototype writes are refused by the shared setter', fn () => Js::set( new JsObject(), '__proto__', 1 ), array( '$err' => 'TypeError' ) ),
-		array( 'non-ISO invalid Date strings are refused', fn () => Js::date( 'nope' ), array( '$err' => 'RangeError' ) ),
-		array( 'empty array Date strings are refused', fn () => Js::date( new JsArray() ), array( '$err' => 'RangeError' ) ),
-		array( 'multi-element Date arrays are refused', fn () => Js::date( new JsArray( array( '2020-01-01', '2020-01-02' ) ) ), array( '$err' => 'RangeError' ) ),
-		array( 'plain object Date strings are refused', fn () => Js::date( new JsObject( array( 'x' => 1 ) ) ), array( '$err' => 'RangeError' ) ),
+		array( 'invalid Date strings return NaN', fn () => array( is_nan( (float) Js::date( 'nope' ) ), is_nan( (float) Js::date( new JsArray() ) ), is_nan( (float) Js::date( new JsObject( array( 'x' => 1 ) ) ) ), is_nan( (float) Js::date( '2000T00:00:00Z' ) ), is_nan( (float) Js::date( '2000-01-01 24:00:00.0001Z' ) ) ), array( true, true, true, true, true ) ),
+		array( 'non-ASCII ignore-case regexes and Unicode property escapes work via PCRE2', fn () => array( Js::re( 'café', 'i' )->test( 'CAFÉ' ), Js::re( 'É', 'iu' )->test( 'é' ), Js::re( '\\u00e9', 'iu' )->test( 'É' ), Js::re( '\\p{L}+', 'u' )->test( 'İstanbul' ), Js::re( '\\p{Letter}+', 'u' )->test( 'Ωμέγα' ), Js::re( '\\p{Script=Greek}+', 'u' )->test( 'αβγ' ), Js::re( '\\P{ASCII}', 'u' )->test( 'é' ), Js::re( '[\\p{Lu}\\p{Nd}]', 'u' )->test( 'É' ), Js::re( '\\p{Assigned}', 'u' )->test( 'A' ) ), array( true, true, true, true, true, true, true, true, true ) ),
+		array( 'Math libm functions and guards work on floats and special values', fn () => array( round( (float) Js::mathTranscendental( 'log', M_E ), 10 ), round( (float) Js::mathTranscendental( 'exp', 1 ), 10 ), round( (float) Js::pow( 45.29, -1 ), 10 ), round( (float) Js::mathTranscendental( 'sin', M_PI_2 ), 10 ), round( (float) Js::mathTranscendental( 'cos', M_PI ), 10 ), round( (float) Js::mathTranscendental( 'cbrt', -27 ), 10 ), round( (float) Js::mathTranscendental( 'log2', 1024 ), 10 ), round( (float) Js::mathTranscendental( 'log10', 1000 ), 10 ), Js::hypot( 3, 4 ), Js::hypot( NAN, INF ), Js::imul( 0xffffffff, 5 ), Js::clz32( 1 ), Js::clz32( 0 ), is_nan( (float) Js::mathTranscendental( 'acos', 2 ) ), is_nan( (float) Js::mathTranscendental( 'sin', INF ) ) ), array( 1.0, round( M_E, 10 ), round( 1 / 45.29, 10 ), 1.0, -1.0, -3.0, 10.0, 3.0, 5.0, INF, -5, 31, 32, true, true ) ),
+		array( 'Date calendar getters, setters, UTC, parse, and formatters work', function () {
+			$d = new \SpacePress\JsDate( \SpacePress\JsDate::utc( 2024, 1, 29, 14, 30, 45, 123 ) );
+			$before = array( $d->getUTCFullYear(), $d->getUTCMonth(), $d->getUTCDate(), $d->getUTCDay(), $d->getUTCHours(), $d->getUTCMinutes(), $d->getUTCSeconds(), $d->getUTCMilliseconds(), $d->toUTCString(), $d->toDateString(), $d->getTimezoneOffset() );
+			$d->setUTCMonth( 2, 1 );
+			$d->setUTCHours( 9, 15, 0, 500 );
+			$parsed = \SpacePress\JsDate::parse( $d->toUTCString() );
+			return array( $before, $d->toISOString(), $parsed );
+		}, array( array( 2024, 1, 29, 4, 14, 30, 45, 123, 'Thu, 29 Feb 2024 14:30:45 GMT', 'Thu Feb 29 2024', 0 ), '2024-03-01T09:15:00.500Z', 1709284500000 ) ),
+		array( 'Intl formatters, collator, plural rules, and toLocaleString work via ext-intl', function () {
+			$dtf = \SpacePress\JsIntl::construct( 'DateTimeFormat', 'en-US', new JsObject( array( 'timeZone' => 'UTC', 'year' => 'numeric', 'month' => 'long', 'day' => 'numeric' ) ) );
+			$nf  = \SpacePress\JsIntl::construct( 'NumberFormat', 'en-US', new JsObject( array( 'style' => 'currency', 'currency' => 'USD' ) ) );
+			$col = \SpacePress\JsIntl::construct( 'Collator', 'en', new JsObject( array( 'numeric' => true ) ) );
+			$pr  = \SpacePress\JsIntl::construct( 'PluralRules', 'en', new JsObject( array( 'type' => 'ordinal' ) ) );
+			return array(
+				$dtf->format( new \SpacePress\JsDate( 1704067200000 ) ),
+				$nf->format( 1234.5 ),
+				$col->compare( 'file2', 'file10' ),
+				array( $pr->select( 1 ), $pr->select( 2 ), $pr->select( 3 ), $pr->select( 4 ), $pr->select( 11 ), $pr->select( 21 ) ),
+				Js::toLocaleString( 1234567.89, 'en-US' ),
+			);
+		}, array( 'January 1, 2024', '$1,234.50', -1, array( 'one', 'two', 'few', 'other', 'other', 'one' ), '1,234,567.89' ) ),
 		array( 'loose function comparison requiring source text is refused', fn () => Js::looseEq( static fn () => 1, '()=>1' ), array( '$err' => 'TypeError' ) ),
 		array( 'function string conversion is refused', fn () => Js::str( static fn () => 1 ), array( '$err' => 'TypeError' ) ),
 		array( 'function metadata reads are refused', fn () => Js::dynamicGet( static fn () => 1, 'length' ), array( '$err' => 'TypeError' ) ),

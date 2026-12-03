@@ -1257,6 +1257,111 @@ $deviations = array_merge(
 			);
 		}, array( 'January 1, 2024', true, '$1,234.50', '$1,235', 'en-US-u-nu-arab', array( array( 'type' => 'minusSign', 'value' => '-' ), array( 'type' => 'infinity', 'value' => "\u{221E}" ) ), -1, array( 'one', 'two', 'few', 'other', 'other', 'one' ), '1,234,567.89' ) ),
 		array( 'Intl supportedLocalesOf rejects null options with TypeError', fn () => \SpacePress\JsIntl::supported_locales_of( 'NumberFormat', 'en', null ), array( '$err' => 'TypeError' ) ),
+		array( 'Intl supportedLocalesOf filters unsupported tags, canonicalizes aliases, and rejects malformed tags', function () {
+			$filtered = \SpacePress\JsIntl::supported_locales_of( 'NumberFormat', new JsArray( array( 'zz-ZZ', 'fr' ) ), new JsObject( array( 'localeMatcher' => 'lookup' ) ) )->a;
+			$dedup    = \SpacePress\JsIntl::supported_locales_of( 'NumberFormat', new JsArray( array( 'iw-IL', 'he-IL' ) ) )->a;
+			$resolved = \SpacePress\JsIntl::construct( 'NumberFormat', new JsArray( array( 'zz-ZZ', 'fr' ) ), new JsObject( array( 'localeMatcher' => 'lookup' ) ) )->resolvedOptions()->p['locale'];
+			return array( $filtered, $dedup, $resolved );
+		}, array( array( 'fr' ), array( 'he-IL' ), 'fr' ) ),
+		array( 'Intl rejects duplicate region subtags in locale tags', fn () => \SpacePress\JsIntl::supported_locales_of( 'NumberFormat', 'en-US-GB' ), array( '$err' => 'RangeError' ) ),
+		array( 'Intl rejects incomplete Unicode extension subtags', fn () => \SpacePress\JsIntl::supported_locales_of( 'NumberFormat', 'en-u' ), array( '$err' => 'RangeError' ) ),
+		array( 'Intl DateTimeFormat.formatToParts, calendar, numberingSystem override, PluralRules digits, Collator search, unit/compact, NumberFormat.formatToParts, call_method null, and BigInt precision work', function () {
+			$dt       = new \SpacePress\JsDate( 1704067200000 );
+			$dtf      = \SpacePress\JsIntl::construct( 'DateTimeFormat', 'en-US', new JsObject( array( 'timeZone' => 'UTC', 'year' => 'numeric', 'month' => 'long', 'day' => 'numeric' ) ) );
+			$dt_parts = array_map( static fn ( $o ) => $o->p, $dtf->formatToParts( $dt )->a );
+			$dt_join  = implode( '', array_column( $dt_parts, 'value' ) );
+			$dtf_bud  = \SpacePress\JsIntl::construct( 'DateTimeFormat', 'en-US', new JsObject( array( 'calendar' => 'buddhist', 'year' => 'numeric', 'timeZone' => 'UTC' ) ) );
+			$nf_latn  = \SpacePress\JsIntl::construct( 'NumberFormat', 'ar-EG-u-nu-arab', new JsObject( array( 'numberingSystem' => 'latn' ) ) );
+			$dtf_latn = \SpacePress\JsIntl::construct( 'DateTimeFormat', 'ar-EG-u-nu-arab', new JsObject( array( 'numberingSystem' => 'latn', 'year' => 'numeric', 'timeZone' => 'UTC' ) ) );
+			$pr_def   = \SpacePress\JsIntl::construct( 'PluralRules', 'en', new JsObject( array() ) );
+			$pr_frac  = \SpacePress\JsIntl::construct( 'PluralRules', 'en', new JsObject( array( 'minimumFractionDigits' => 1 ) ) );
+			$nf_unit  = \SpacePress\JsIntl::construct( 'NumberFormat', 'en-US', new JsObject( array( 'style' => 'unit', 'unit' => 'meter', 'unitDisplay' => 'long' ) ) );
+			$nf_ja    = \SpacePress\JsIntl::construct( 'NumberFormat', 'ja-JP', new JsObject( array( 'notation' => 'compact' ) ) );
+			$nf_usd   = \SpacePress\JsIntl::construct( 'NumberFormat', 'en-US', new JsObject( array( 'style' => 'currency', 'currency' => 'USD' ) ) );
+			$usd_pts  = array_map( static fn ( $o ) => $o->p, $nf_usd->formatToParts( 12.5 )->a );
+			$nf_pct   = \SpacePress\JsIntl::construct( 'NumberFormat', 'en-US', new JsObject( array( 'style' => 'percent' ) ) );
+			$pct_pts  = array_map( static fn ( $o ) => $o->p, $nf_pct->formatToParts( 0.25 )->a );
+			$col_sort = \SpacePress\JsIntl::construct( 'Collator', 'de-DE', new JsObject( array( 'usage' => 'sort', 'sensitivity' => 'base' ) ) );
+			$col_srch = \SpacePress\JsIntl::construct( 'Collator', 'de-DE', new JsObject( array( 'usage' => 'search', 'sensitivity' => 'base' ) ) );
+			$nf_plain = \SpacePress\JsIntl::construct( 'NumberFormat', 'en-US', new JsObject( array() ) );
+			$b1       = \SpacePress\JsBigInt::literal( '9007199254740992' );
+			$b2       = \SpacePress\JsBigInt::literal( '9007199254740993' );
+			return array(
+				$dt_join === $dtf->format( $dt ),
+				$dt_parts[0],
+				$dt_parts[4],
+				str_contains( $dtf_bud->format( $dt ), '2567' ),
+				$nf_latn->format( 1234.5 ),
+				$dtf_latn->format( $dt ),
+				array( $pr_def->select( 1 ), $pr_frac->select( 1 ) ),
+				array( $nf_unit->format( 1 ), $nf_unit->format( 2 ) ),
+				$nf_ja->format( 10000 ),
+				$usd_pts,
+				$pct_pts,
+				array( $col_sort->compare( 'ae', 'ä' ) !== 0, $col_srch->compare( 'ae', 'ä' ) === 0 ),
+				$nf_plain->call_method( 'format', array( null ) ),
+				array( $nf_plain->format( $b1 ), $nf_plain->format( $b2 ), Js::toLocaleString( $b2, 'en-US' ) ),
+			);
+		}, array(
+			true,
+			array( 'type' => 'month', 'value' => 'January' ),
+			array( 'type' => 'year', 'value' => '2024' ),
+			true,
+			'1,234.5',
+			'2024',
+			array( 'one', 'other' ),
+			array( '1 meter', '2 meters' ),
+			'1万',
+			array(
+				array( 'type' => 'currency', 'value' => '$' ),
+				array( 'type' => 'integer', 'value' => '12' ),
+				array( 'type' => 'decimal', 'value' => '.' ),
+				array( 'type' => 'fraction', 'value' => '50' ),
+			),
+			array(
+				array( 'type' => 'integer', 'value' => '25' ),
+				array( 'type' => 'percentSign', 'value' => '%' ),
+			),
+			array( true, true ),
+			'0',
+			array( '9,007,199,254,740,992', '9,007,199,254,740,993', '9,007,199,254,740,993' ),
+		) ),
+		array( 'Unicode property escapes with the i flag are refused while u alone stays case-sensitive', function () {
+			$u_only = array( Js::re( '\\p{Lu}', 'u' )->test( 'a' ), Js::re( '\\p{Lu}', 'u' )->test( 'A' ) );
+			$iu_err = null;
+			try {
+				Js::re( '\\p{Lu}', 'iu' );
+			} catch ( JsError $e ) {
+				$iu_err = $e->jsName;
+			}
+			$neg_iu = null;
+			try {
+				Js::re( '\\P{Ll}', 'iu' );
+			} catch ( JsError $e ) {
+				$neg_iu = $e->jsName;
+			}
+			return array( $u_only, $iu_err, $neg_iu );
+		}, array( array( false, true ), 'RangeError', 'RangeError' ) ),
+		array( 'Unicode property escapes cannot be range endpoints while leading/trailing hyphens remain valid', function () {
+			$left_err = null;
+			try {
+				Js::re( '[\\p{L}-0]', 'u' );
+			} catch ( JsError $e ) {
+				$left_err = $e->jsName;
+			}
+			$right_err = null;
+			try {
+				Js::re( '[0-\\p{L}]', 'u' );
+			} catch ( JsError $e ) {
+				$right_err = $e->jsName;
+			}
+			return array(
+				$left_err,
+				$right_err,
+				Js::re( '[-\\p{L}]', 'u' )->test( '-' ),
+				Js::re( '[\\p{L}-]', 'u' )->test( '-' ),
+			);
+		}, array( 'SyntaxError', 'SyntaxError', true, true ) ),
 		array( 'loose function comparison requiring source text is refused', fn () => Js::looseEq( static fn () => 1, '()=>1' ), array( '$err' => 'TypeError' ) ),
 		array( 'function string conversion is refused', fn () => Js::str( static fn () => 1 ), array( '$err' => 'TypeError' ) ),
 		array( 'function metadata reads are refused', fn () => Js::dynamicGet( static fn () => 1, 'length' ), array( '$err' => 'TypeError' ) ),

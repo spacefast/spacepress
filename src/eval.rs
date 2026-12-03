@@ -214,40 +214,38 @@ fn native_value(constructor: &'static str, method: Option<Rc<str>>, args: Vec<Va
 
 /// Runtime tokens may be carried through config composition, but never consumed as build-time data.
 fn require_static_data(value: &Value, span: Span) -> R<()> {
-    fn visit(value: &Value, span: Span, seen: &mut HashSet<usize>) -> R<()> {
-        match value {
-            Value::Env(_) => err_help(
-                span,
-                "env() is only allowed in webhooks/signature",
-                "pass the token directly as a webhook URL/secret or signature secret; it cannot be evaluated at build time",
-            ),
-            Value::Array(a) if seen.insert(Rc::as_ptr(a) as usize) => {
-                for value in a.borrow().iter() {
-                    visit(value, span, seen)?;
-                }
-                Ok(())
+    let mut seen = HashSet::new();
+    let mut stack = vec![value.clone()];
+    while let Some(current) = stack.pop() {
+        match current {
+            Value::Env(_) => {
+                return err_help(
+                    span,
+                    "env() is only allowed in webhooks/signature",
+                    "pass the token directly as a webhook URL/secret or signature secret; it cannot be evaluated at build time",
+                );
             }
-            Value::Object(o) | Value::Arguments(o) if seen.insert(Rc::as_ptr(o) as usize) => {
-                for value in o.borrow().values() {
-                    visit(value, span, seen)?;
-                }
-                Ok(())
+            Value::Array(a) if seen.insert(Rc::as_ptr(&a) as usize) => {
+                stack.extend(a.borrow().iter().cloned());
             }
-            _ => Ok(()),
+            Value::Object(o) | Value::Arguments(o) if seen.insert(Rc::as_ptr(&o) as usize) => {
+                stack.extend(o.borrow().values().cloned());
+            }
+            _ => {}
         }
     }
-    visit(value, span, &mut HashSet::new())
+    Ok(())
 }
 
 /// Pure conversions do not execute user-defined ToPrimitive hooks.
 fn require_static_coercion(value: &Value, span: Span) -> R<()> {
     require_static_data(value, span)?;
-    fn visit(value: &Value, span: Span, seen: &mut HashSet<usize>) -> R<()> {
-        match value {
-            Value::Array(a) if seen.insert(Rc::as_ptr(a) as usize) => {
-                for value in a.borrow().iter() {
-                    visit(value, span, seen)?;
-                }
+    let mut seen = HashSet::new();
+    let mut stack = vec![value.clone()];
+    while let Some(current) = stack.pop() {
+        match current {
+            Value::Array(a) if seen.insert(Rc::as_ptr(&a) as usize) => {
+                stack.extend(a.borrow().iter().cloned());
             }
             Value::Object(o) if o.null_prototype() => {
                 return err_help(
@@ -274,9 +272,8 @@ fn require_static_coercion(value: &Value, span: Span) -> R<()> {
             }
             _ => {}
         }
-        Ok(())
     }
-    visit(value, span, &mut HashSet::new())
+    Ok(())
 }
 
 /// The fields every `extend("posts" | "pages")` kind has: the post row's own columns.
@@ -4162,7 +4159,8 @@ impl<'p> Evaluator<'p> {
                 let bits_f = if matches!(bits_arg, Value::Undef) {
                     0.0
                 } else {
-                    let n = to_number(&bits_arg);
+                    require_static_coercion(&bits_arg, span)?;
+                    let n = to_number_checked(&bits_arg, span)?;
                     if n.is_nan() || n == 0.0 { 0.0 } else { n.trunc() }
                 };
                 if !bits_f.is_finite() || bits_f < 0.0 || bits_f > 9_007_199_254_740_991.0 {
@@ -4244,9 +4242,11 @@ impl<'p> Evaluator<'p> {
                     Value::Str(s) => s.chars().take(10).collect(),
                     _ => String::new(),
                 };
-                match json_stringify_value(&arg(0), &gap, "", &mut HashSet::new(), span)? {
-                    Some(s) => Value::str(&s),
-                    None => Value::Undef,
+                let mut out = String::new();
+                if self.json_stringify_value(&arg(0), &gap, "", &mut HashSet::new(), &mut out, span)? {
+                    Value::str(&out)
+                } else {
+                    Value::Undef
                 }
             }
             ("Object", "keys" | "values" | "entries") => {
@@ -4709,7 +4709,8 @@ impl<'p> Evaluator<'p> {
                     let radix = match args.first() {
                         None | Some(Value::Undef) => 10,
                         Some(v) => {
-                            let r = to_number(v);
+                            require_static_coercion(v, span)?;
+                            let r = to_number_checked(v, span)?;
                             if !r.is_finite() || r.trunc() < 2.0 || r.trunc() > 36.0 {
                                 return Err(Ctl::Throw(
                                     Value::Error(Rc::new(crate::value::ErrorVal::new(
@@ -5750,7 +5751,17 @@ fn construct_error(name: &str, args: &[Value], span: Span) -> R<Value> {
     let has_message = !matches!(message, Value::Undef);
     let text = if has_message {
         require_static_coercion(message, span)?;
-        message.to_js_string().unwrap_or_default()
+        let Some(text) = message.to_js_string() else {
+            return Err(Ctl::Throw(
+                Value::Error(Rc::new(crate::value::ErrorVal::new(
+                    "TypeError",
+                    &format!("Cannot convert {} to a string", message.describe()),
+                    true,
+                ))),
+                span,
+            ));
+        };
+        text
     } else {
         String::new()
     };
@@ -5821,118 +5832,214 @@ fn bigint_from_value(value: &Value, span: Span) -> R<Value> {
     }
 }
 
-fn json_stringify_value(
-    value: &Value,
-    gap: &str,
-    indent: &str,
-    seen: &mut HashSet<usize>,
-    span: Span,
-) -> R<Option<String>> {
-    match value {
-        Value::Undef
-        | Value::Closure(_)
-        | Value::Builtin(_)
-        | Value::Bound(..)
-        | Value::Symbol(_)
-        | Value::Class(_) => Ok(None),
-        Value::BigInt(_) => Err(Ctl::Throw(
-            Value::Error(Rc::new(crate::value::ErrorVal::new(
-                "TypeError",
-                "Do not know how to serialize a BigInt",
-                true,
-            ))),
-            span,
-        )),
-        Value::Null => Ok(Some("null".into())),
-        Value::Bool(b) => Ok(Some(if *b { "true" } else { "false" }.into())),
-        Value::Num(n) => Ok(Some(if n.is_finite() {
-            js_number_to_string(*n)
-        } else {
-            "null".into()
-        })),
-        Value::Str(s) => Ok(Some(serde_json::to_string(&**s).expect("JSON string"))),
-        Value::Regex(..) | Value::Error(_) => Ok(Some("{}".into())),
-        Value::Array(a) => {
-            let key = Rc::as_ptr(a) as usize;
-            if !seen.insert(key) {
-                return Err(Ctl::Throw(
-                    Value::Error(Rc::new(crate::value::ErrorVal::new(
-                        "TypeError",
-                        "Converting circular structure to JSON",
-                        true,
-                    ))),
-                    span,
-                ));
+const MAX_JSON_BYTES: usize = 1_048_576;
+const MAX_JSON_DEPTH: usize = 128;
+
+fn push_json(out: &mut String, text: &str, span: Span) -> R<()> {
+    if out.len().saturating_add(text.len()) > MAX_JSON_BYTES {
+        return err(span, "JSON.stringify() output exceeded the build-time size limit");
+    }
+    out.push_str(text);
+    Ok(())
+}
+
+impl Evaluator<'_> {
+    fn json_stringify_value(
+        &mut self,
+        value: &Value,
+        gap: &str,
+        indent: &str,
+        seen: &mut HashSet<usize>,
+        out: &mut String,
+        span: Span,
+    ) -> R<bool> {
+        match value {
+            Value::Undef
+            | Value::Closure(_)
+            | Value::Builtin(_)
+            | Value::Bound(..)
+            | Value::Symbol(_)
+            | Value::Class(_) => Ok(false),
+            Value::BigInt(_) => Err(Ctl::Throw(
+                Value::Error(Rc::new(crate::value::ErrorVal::new(
+                    "TypeError",
+                    "Do not know how to serialize a BigInt",
+                    true,
+                ))),
+                span,
+            )),
+            Value::Null => {
+                push_json(out, "null", span)?;
+                Ok(true)
             }
-            let inner = format!("{indent}{gap}");
-            let mut parts = Vec::new();
-            for item in a.borrow().iter() {
-                let encoded = json_stringify_value(item, gap, &inner, seen, span)?;
-                parts.push(encoded.unwrap_or_else(|| "null".into()));
+            Value::Bool(b) => {
+                push_json(out, if *b { "true" } else { "false" }, span)?;
+                Ok(true)
             }
-            seen.remove(&key);
-            if parts.is_empty() {
-                return Ok(Some("[]".into()));
+            Value::Num(n) => {
+                let text = if n.is_finite() {
+                    js_number_to_string(*n)
+                } else {
+                    "null".into()
+                };
+                push_json(out, &text, span)?;
+                Ok(true)
             }
-            if gap.is_empty() {
-                Ok(Some(format!("[{}]", parts.join(","))))
-            } else {
-                Ok(Some(format!(
-                    "[\n{inner}{}\n{indent}]",
-                    parts.join(&format!(",\n{inner}"))
-                )))
+            Value::Str(s) => {
+                let encoded = serde_json::to_string(&**s).expect("JSON string");
+                push_json(out, &encoded, span)?;
+                Ok(true)
+            }
+            Value::Regex(..) | Value::Error(_) => {
+                push_json(out, "{}", span)?;
+                Ok(true)
+            }
+            Value::Array(a) => {
+                if seen.len() >= MAX_JSON_DEPTH {
+                    return err(span, "JSON.stringify() exceeded the maximum nesting depth");
+                }
+                let key = Rc::as_ptr(a) as usize;
+                if !seen.insert(key) {
+                    return Err(Ctl::Throw(
+                        Value::Error(Rc::new(crate::value::ErrorVal::new(
+                            "TypeError",
+                            "Converting circular structure to JSON",
+                            true,
+                        ))),
+                        span,
+                    ));
+                }
+                let result = self.json_stringify_array(a, gap, indent, seen, out, span);
+                seen.remove(&key);
+                result?;
+                Ok(true)
+            }
+            Value::Object(o) | Value::Arguments(o) => {
+                if seen.len() >= MAX_JSON_DEPTH {
+                    return err(span, "JSON.stringify() exceeded the maximum nesting depth");
+                }
+                let to_json = self.get_prop(value, "toJSON", span)?;
+                if matches!(to_json, Value::Closure(..) | Value::Builtin(..) | Value::Bound(..)) {
+                    return err_help(
+                        span,
+                        "JSON.stringify() doesn't support custom toJSON() methods",
+                        "build the plain value before calling JSON.stringify()",
+                    );
+                }
+                let key = Rc::as_ptr(o) as usize;
+                if !seen.insert(key) {
+                    return Err(Ctl::Throw(
+                        Value::Error(Rc::new(crate::value::ErrorVal::new(
+                            "TypeError",
+                            "Converting circular structure to JSON",
+                            true,
+                        ))),
+                        span,
+                    ));
+                }
+                let result = self.json_stringify_object(value, gap, indent, seen, out, span);
+                seen.remove(&key);
+                result?;
+                Ok(true)
+            }
+            _ => {
+                push_json(out, "{}", span)?;
+                Ok(true)
             }
         }
-        Value::Object(o) | Value::Arguments(o) => {
-            if matches!(
-                o.borrow().get("toJSON"),
-                Some(Value::Closure(..) | Value::Builtin(..) | Value::Bound(..))
-            ) {
-                return err_help(
-                    span,
-                    "JSON.stringify() doesn't support custom toJSON() methods",
-                    "build the plain value before calling JSON.stringify()",
-                );
-            }
-            let key = Rc::as_ptr(o) as usize;
-            if !seen.insert(key) {
-                return Err(Ctl::Throw(
-                    Value::Error(Rc::new(crate::value::ErrorVal::new(
-                        "TypeError",
-                        "Converting circular structure to JSON",
-                        true,
-                    ))),
-                    span,
-                ));
-            }
-            let inner = format!("{indent}{gap}");
-            let mut parts = Vec::new();
-            let keys = o.enumerable_keys();
-            let map = o.borrow();
-            for k in keys {
-                if let Some(v) = map.get(&k)
-                    && let Some(encoded) = json_stringify_value(v, gap, &inner, seen, span)?
-                {
-                    let k_json = serde_json::to_string(&k).expect("JSON key");
-                    let sep = if gap.is_empty() { ":" } else { ": " };
-                    parts.push(format!("{k_json}{sep}{encoded}"));
+    }
+
+    fn json_stringify_array(
+        &mut self,
+        a: &Arr,
+        gap: &str,
+        indent: &str,
+        seen: &mut HashSet<usize>,
+        out: &mut String,
+        span: Span,
+    ) -> R<()> {
+        let len = a.borrow().len();
+        if len == 0 {
+            return push_json(out, "[]", span);
+        }
+        let inner = format!("{indent}{gap}");
+        if gap.is_empty() {
+            push_json(out, "[", span)?;
+        } else {
+            push_json(out, "[\n", span)?;
+            push_json(out, &inner, span)?;
+        }
+        for i in 0..len {
+            if i > 0 {
+                if gap.is_empty() {
+                    push_json(out, ",", span)?;
+                } else {
+                    push_json(out, ",\n", span)?;
+                    push_json(out, &inner, span)?;
                 }
             }
-            drop(map);
-            seen.remove(&key);
-            if parts.is_empty() {
-                return Ok(Some("{}".into()));
-            }
-            if gap.is_empty() {
-                Ok(Some(format!("{{{}}}", parts.join(","))))
-            } else {
-                Ok(Some(format!(
-                    "{{\n{inner}{}\n{indent}}}",
-                    parts.join(&format!(",\n{inner}"))
-                )))
+            let item = a.borrow().get(i).cloned().unwrap_or(Value::Undef);
+            if !self.json_stringify_value(&item, gap, &inner, seen, out, span)? {
+                push_json(out, "null", span)?;
             }
         }
-        _ => Ok(Some("{}".into())),
+        if gap.is_empty() {
+            push_json(out, "]", span)
+        } else {
+            push_json(out, "\n", span)?;
+            push_json(out, indent, span)?;
+            push_json(out, "]", span)
+        }
+    }
+
+    fn json_stringify_object(
+        &mut self,
+        value: &Value,
+        gap: &str,
+        indent: &str,
+        seen: &mut HashSet<usize>,
+        out: &mut String,
+        span: Span,
+    ) -> R<()> {
+        let keys = enumerable_keys(value, span)?;
+        let inner = format!("{indent}{gap}");
+        let start = out.len();
+        let mut count = 0usize;
+        for k in keys {
+            let prop_val = self.get_prop(value, &k, span)?;
+            let entry_start = out.len();
+            if count == 0 {
+                if gap.is_empty() {
+                    push_json(out, "{", span)?;
+                } else {
+                    push_json(out, "{\n", span)?;
+                    push_json(out, &inner, span)?;
+                }
+            } else if gap.is_empty() {
+                push_json(out, ",", span)?;
+            } else {
+                push_json(out, ",\n", span)?;
+                push_json(out, &inner, span)?;
+            }
+            let k_json = serde_json::to_string(&k).expect("JSON key");
+            push_json(out, &k_json, span)?;
+            push_json(out, if gap.is_empty() { ":" } else { ": " }, span)?;
+            if self.json_stringify_value(&prop_val, gap, &inner, seen, out, span)? {
+                count += 1;
+            } else {
+                out.truncate(entry_start);
+            }
+        }
+        if count == 0 {
+            out.truncate(start);
+            push_json(out, "{}", span)
+        } else if gap.is_empty() {
+            push_json(out, "}", span)
+        } else {
+            push_json(out, "\n", span)?;
+            push_json(out, indent, span)?;
+            push_json(out, "}", span)
+        }
     }
 }
 
@@ -6373,6 +6480,41 @@ fn returns_new_date(f: &Func) -> bool {
     };
     matches!(&body.kind, ExprKind::New { callee, args, .. }
         if args.is_empty() && matches!(&callee.kind, ExprKind::Ident(n) if n == "Date"))
+}
+
+fn to_number_checked(v: &Value, span: Span) -> R<f64> {
+    match v {
+        Value::BigInt(_) => Err(Ctl::Throw(
+            Value::Error(Rc::new(crate::value::ErrorVal::new(
+                "TypeError",
+                "Cannot convert a BigInt value to a number",
+                true,
+            ))),
+            span,
+        )),
+        Value::Symbol(_) => Err(Ctl::Throw(
+            Value::Error(Rc::new(crate::value::ErrorVal::new(
+                "TypeError",
+                "Cannot convert a Symbol value to a number",
+                true,
+            ))),
+            span,
+        )),
+        Value::Array(_) => {
+            let Some(text) = v.to_js_string() else {
+                return Err(Ctl::Throw(
+                    Value::Error(Rc::new(crate::value::ErrorVal::new(
+                        "TypeError",
+                        "Cannot convert value to a number",
+                        true,
+                    ))),
+                    span,
+                ));
+            };
+            Ok(to_number(&Value::str(&text)))
+        }
+        _ => Ok(to_number(v)),
+    }
 }
 
 pub fn to_number(v: &Value) -> f64 {
@@ -7153,8 +7295,8 @@ fn binary(op: BinOp, a: &Value, b: &Value, span: Span) -> R<Value> {
             BinOp::Sub => x.sub(y),
             BinOp::Mul => x.mul(y),
             BinOp::Div => match x.div_rem(y) {
-                Some((q, _)) => q,
-                None => {
+                Ok((q, _)) => q,
+                Err(crate::num::BigIntDivError::DivisionByZero) => {
                     return Err(Ctl::Throw(
                         Value::Error(Rc::new(crate::value::ErrorVal::new(
                             "RangeError",
@@ -7164,10 +7306,13 @@ fn binary(op: BinOp, a: &Value, b: &Value, span: Span) -> R<Value> {
                         span,
                     ));
                 }
+                Err(crate::num::BigIntDivError::WorkLimitExceeded) => {
+                    return err(span, "BigInt division exceeded the build-time work limit");
+                }
             },
             BinOp::Rem => match x.div_rem(y) {
-                Some((_, r)) => r,
-                None => {
+                Ok((_, r)) => r,
+                Err(crate::num::BigIntDivError::DivisionByZero) => {
                     return Err(Ctl::Throw(
                         Value::Error(Rc::new(crate::value::ErrorVal::new(
                             "RangeError",
@@ -7176,6 +7321,9 @@ fn binary(op: BinOp, a: &Value, b: &Value, span: Span) -> R<Value> {
                         ))),
                         span,
                     ));
+                }
+                Err(crate::num::BigIntDivError::WorkLimitExceeded) => {
+                    return err(span, "BigInt remainder exceeded the build-time work limit");
                 }
             },
             BinOp::Exp => match x.pow(y) {
@@ -7621,6 +7769,122 @@ export default {
                 "cmp": [true, true, false, "bigint", true, true, true, true],
             })
         );
+    }
+
+    #[test]
+    fn json_bigint_and_error_edge_cases_match_spec_and_stay_bounded() {
+        let tmp = tempfile::tempdir().unwrap();
+        let entry = tmp.path().join("spacepress.config.ts");
+        std::fs::write(
+            &entry,
+            r#"
+let radixBigIntErr = "";
+try {
+    (255n).toString(16n as any);
+} catch (e: any) {
+    radixBigIntErr = e.name;
+}
+let radixSymErr = "";
+try {
+    (255n).toString(Symbol("r") as any);
+} catch (e: any) {
+    radixSymErr = e.name;
+}
+let symErrorMsg = "";
+try {
+    new Error(Symbol("x") as any);
+} catch (e: any) {
+    symErrorMsg = e.name;
+}
+const emptyErr = new Error();
+let hugePowErr = "";
+try {
+    void (2n ** ((1n << 128n) + 1n));
+} catch (e: any) {
+    hugePowErr = e.name;
+}
+function argJson(..._args: any[]) {
+    return JSON.stringify(arguments);
+}
+const getterObj = {};
+Object.defineProperty(getterObj, "x", { enumerable: true, get() { return 7; } });
+const alias = [1, 2];
+export default {
+    radixBigIntErr,
+    radixSymErr,
+    hexOk: (255n).toString(16),
+    symErrorMsg,
+    emptyErrMsg: emptyErr.message,
+    hugePowErr,
+    argJson: argJson(7),
+    plainLength: JSON.stringify({ length: 1, a: 2 }),
+    orderedKeys: JSON.stringify({ "2": "b", "1": "a", z: 0 }),
+    getterJson: JSON.stringify(getterObj),
+    aliasJson: JSON.stringify([alias, alias]),
+};
+"#,
+        )
+        .unwrap();
+        let program = crate::loader::load(&entry).unwrap();
+        let result = super::Evaluator::new(&program).run().unwrap();
+        assert_eq!(
+            super::to_json(&result).unwrap(),
+            serde_json::json!({
+                "radixBigIntErr": "TypeError",
+                "radixSymErr": "TypeError",
+                "hexOk": "ff",
+                "symErrorMsg": "TypeError",
+                "emptyErrMsg": "",
+                "hugePowErr": "RangeError",
+                "argJson": "{\"0\":7}",
+                "plainLength": "{\"length\":1,\"a\":2}",
+                "orderedKeys": "{\"1\":\"a\",\"2\":\"b\",\"z\":0}",
+                "getterJson": "{\"x\":7}",
+                "aliasJson": "[[1,2],[1,2]]",
+            })
+        );
+
+        // Deeply nested JSON input returns a build diagnostic without stack overflow.
+        std::fs::write(
+            &entry,
+            r#"
+let deep: any = 1;
+for (let i = 0; i < 600; i++) deep = [deep];
+export default JSON.stringify(deep);
+"#,
+        )
+        .unwrap();
+        let program = crate::loader::load(&entry).unwrap();
+        let err = super::Evaluator::new(&program).run().unwrap_err();
+        assert!(err.message.contains("nesting depth"), "got: {}", err.message);
+
+        // Exponential acyclic alias expansion returns a build diagnostic before OOM.
+        std::fs::write(
+            &entry,
+            r#"
+let v: any = [1];
+for (let i = 0; i < 30; i++) v = [v, v];
+export default JSON.stringify(v);
+"#,
+        )
+        .unwrap();
+        let program = crate::loader::load(&entry).unwrap();
+        let err = super::Evaluator::new(&program).run().unwrap_err();
+        assert!(err.message.contains("size limit"), "got: {}", err.message);
+
+        // Getter-backed toJSON is detected and refused.
+        std::fs::write(
+            &entry,
+            r#"
+const o = {};
+Object.defineProperty(o, "toJSON", { enumerable: true, get() { return () => 1; } });
+export default JSON.stringify(o);
+"#,
+        )
+        .unwrap();
+        let program = crate::loader::load(&entry).unwrap();
+        let err = super::Evaluator::new(&program).run().unwrap_err();
+        assert!(err.message.contains("toJSON"), "got: {}", err.message);
     }
 
     #[test]

@@ -431,6 +431,12 @@ pub fn parse_int(s: &str, mut radix: i32) -> Option<f64> {
 
 /// Arbitrary-precision signed integer for build-time JavaScript `BigInt` evaluation.
 /// Stored in sign-magnitude form with little-endian base-2^32 limbs (`zero` always has `neg = false`, `limbs = []`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BigIntDivError {
+    DivisionByZero,
+    WorkLimitExceeded,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JsBigInt {
     neg: bool,
@@ -598,12 +604,12 @@ impl JsBigInt {
     }
 
     pub fn to_usize(&self) -> Option<usize> {
-        if self.neg {
+        if self.neg || self.limbs.len() > 2 {
             return None;
         }
-        let mut out = 0u128;
+        let mut out = 0u64;
         for &limb in self.limbs.iter().rev() {
-            out = out.checked_shl(32)? | (limb as u128);
+            out = (out << 32) | (limb as u64);
         }
         usize::try_from(out).ok()
     }
@@ -782,45 +788,119 @@ impl JsBigInt {
         res
     }
 
-    pub fn div_rem(&self, other: &Self) -> Option<(Self, Self)> {
+    pub fn div_rem(&self, other: &Self) -> Result<(Self, Self), BigIntDivError> {
+        const MAX_DIV_LIMB_OPS: usize = 2_000_000;
         if other.is_zero() {
-            return None;
+            return Err(BigIntDivError::DivisionByZero);
         }
         if self.is_zero() {
-            return Some((Self::zero(), Self::zero()));
+            return Ok((Self::zero(), Self::zero()));
         }
         if Self::cmp_mag(&self.limbs, &other.limbs) == std::cmp::Ordering::Less {
-            return Some((Self::zero(), self.clone()));
+            return Ok((Self::zero(), self.clone()));
         }
-        let n_bits = Self::bit_len_mag(&self.limbs);
-        let mut q = Self::zero();
-        let mut r = Self::zero();
-        let d_abs = Self {
-            neg: false,
-            limbs: other.limbs.clone(),
+
+        let u = &self.limbs;
+        let v = &other.limbs;
+        let n = v.len();
+
+        let (q_limbs, r_limbs) = if n == 1 {
+            let d = v[0] as u64;
+            let mut q = vec![0u32; u.len()];
+            let mut rem = 0u64;
+            for i in (0..u.len()).rev() {
+                let cur = (rem << 32) | (u[i] as u64);
+                q[i] = (cur / d) as u32;
+                rem = cur % d;
+            }
+            let r = if rem == 0 { Vec::new() } else { vec![rem as u32] };
+            (q, r)
+        } else {
+            let m = u.len() - n;
+            if (m + 1).saturating_mul(n) > MAX_DIV_LIMB_OPS {
+                return Err(BigIntDivError::WorkLimitExceeded);
+            }
+            // Knuth Algorithm D (TAOCP Vol. 2, §4.3.1) in base 2^32.
+            const BASE: u128 = 1u128 << 32;
+            let s = v[n - 1].leading_zeros();
+            let mut vn = vec![0u32; n];
+            let mut un = vec![0u32; m + n + 1];
+            if s == 0 {
+                vn.copy_from_slice(v);
+                un[..m + n].copy_from_slice(u);
+            } else {
+                for i in (1..n).rev() {
+                    vn[i] = (v[i] << s) | (v[i - 1] >> (32 - s));
+                }
+                vn[0] = v[0] << s;
+                un[m + n] = u[m + n - 1] >> (32 - s);
+                for i in (1..m + n).rev() {
+                    un[i] = (u[i] << s) | (u[i - 1] >> (32 - s));
+                }
+                un[0] = u[0] << s;
+            }
+
+            let mut q = vec![0u32; m + 1];
+            let vn1 = vn[n - 1] as u128;
+            let vn2 = vn[n - 2] as u128;
+
+            for j in (0..=m).rev() {
+                let num = ((un[j + n] as u128) << 32) | (un[j + n - 1] as u128);
+                let mut qhat = num / vn1;
+                let mut rhat = num % vn1;
+                while qhat >= BASE || qhat * vn2 > (rhat << 32) + (un[j + n - 2] as u128) {
+                    qhat -= 1;
+                    rhat += vn1;
+                    if rhat >= BASE {
+                        break;
+                    }
+                }
+                let mut borrow: i128 = 0;
+                for i in 0..n {
+                    let p = qhat * (vn[i] as u128);
+                    let t = (un[j + i] as i128) - (p & 0xFFFF_FFFF) as i128 - borrow;
+                    un[j + i] = t as u32;
+                    borrow = (p >> 32) as i128 - (t >> 32);
+                }
+                let t = (un[j + n] as i128) - borrow;
+                un[j + n] = t as u32;
+
+                q[j] = qhat as u32;
+                if t < 0 {
+                    q[j] -= 1;
+                    let mut carry: u64 = 0;
+                    for i in 0..n {
+                        let sum = (un[j + i] as u64) + (vn[i] as u64) + carry;
+                        un[j + i] = sum as u32;
+                        carry = sum >> 32;
+                    }
+                    un[j + n] = un[j + n].wrapping_add(carry as u32);
+                }
+            }
+
+            let mut r = vec![0u32; n];
+            if s == 0 {
+                r.copy_from_slice(&un[..n]);
+            } else {
+                for i in 0..n - 1 {
+                    r[i] = (un[i] >> s) | (un[i + 1] << (32 - s));
+                }
+                r[n - 1] = un[n - 1] >> s;
+            }
+            (q, r)
         };
-        for bit in (0..n_bits).rev() {
-            r = r.shl_usize(1);
-            if (self.limbs[bit / 32] >> (bit % 32)) & 1 != 0 {
-                if r.limbs.is_empty() {
-                    r.limbs.push(1);
-                } else {
-                    r.limbs[0] |= 1;
-                }
-            }
-            if Self::cmp_mag(&r.limbs, &d_abs.limbs) != std::cmp::Ordering::Less {
-                r.limbs = Self::sub_mag(&r.limbs, &d_abs.limbs);
-                r.normalize();
-                let word = bit / 32;
-                if q.limbs.len() <= word {
-                    q.limbs.resize(word + 1, 0);
-                }
-                q.limbs[word] |= 1u32 << (bit % 32);
-            }
-        }
-        q.neg = self.neg != other.neg && !q.is_zero();
-        r.neg = self.neg && !r.is_zero();
-        Some((q, r))
+
+        let mut q = Self {
+            neg: self.neg != other.neg,
+            limbs: q_limbs,
+        };
+        q.normalize();
+        let mut r = Self {
+            neg: self.neg,
+            limbs: r_limbs,
+        };
+        r.normalize();
+        Ok((q, r))
     }
 
     pub fn pow(&self, exp: &Self) -> Option<Self> {
@@ -1037,5 +1117,56 @@ mod tests {
         for (x, want) in cases {
             assert_eq!(js_number_to_string(x), want, "{x:?}");
         }
+    }
+
+    #[test]
+    fn bigint_to_usize_rejects_overflowing_high_limbs() {
+        let huge = JsBigInt::from_i128(1)
+            .shl(&JsBigInt::from_i128(128))
+            .unwrap()
+            .add(&JsBigInt::from_i128(1));
+        assert_eq!(huge.to_usize(), None);
+        assert_eq!(JsBigInt::from_i128(2).pow(&huge), None);
+        assert_eq!(
+            JsBigInt::from_i128(2).pow(&JsBigInt::from_i128(10)),
+            Some(JsBigInt::from_i128(1024))
+        );
+    }
+
+    #[test]
+    fn bigint_div_rem_matches_truncation_and_bounds_excessive_work() {
+        // Multi-limb exact division and signed remainder truncation toward zero.
+        let a = JsBigInt::parse_str("1234567890123456789012345678901234567890").unwrap();
+        let b = JsBigInt::parse_str("98765432109876543210987654321").unwrap();
+        let (q, r) = a.div_rem(&b).unwrap();
+        assert_eq!(q.mul(&b).add(&r), a);
+        assert_eq!(q.to_string(), "12499999886");
+        assert_eq!(r.to_string(), "9259259400925925941327160484");
+
+        // Negative dividend/divisor sign rules.
+        let (qn, rn) = a.neg().div_rem(&b).unwrap();
+        assert_eq!(qn, q.neg());
+        assert_eq!(rn, r.neg());
+        let (qpn, rpn) = a.div_rem(&b.neg()).unwrap();
+        assert_eq!(qpn, q.neg());
+        assert_eq!(rpn, r);
+        let (qnn, rnn) = a.neg().div_rem(&b.neg()).unwrap();
+        assert_eq!(qnn, q);
+        assert_eq!(rnn, r.neg());
+
+        // Single-limb divisor fast path.
+        let (qs, rs) = a.div_rem(&JsBigInt::from_i128(97)).unwrap();
+        assert_eq!(qs.mul(&JsBigInt::from_i128(97)).add(&rs), a);
+
+        // Division by zero.
+        assert_eq!(a.div_rem(&JsBigInt::zero()), Err(BigIntDivError::DivisionByZero));
+
+        // Million-bit dividend / half-million-bit divisor hits the work limit instead of hanging.
+        let million = JsBigInt::from_i128(1).shl(&JsBigInt::from_i128(1_000_000)).unwrap();
+        let half_million = JsBigInt::from_i128(1)
+            .shl(&JsBigInt::from_i128(500_000))
+            .unwrap()
+            .add(&JsBigInt::from_i128(3));
+        assert_eq!(million.div_rem(&half_million), Err(BigIntDivError::WorkLimitExceeded));
     }
 }

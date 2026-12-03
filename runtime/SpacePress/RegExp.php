@@ -36,6 +36,7 @@ final class RegExp implements \Stringable {
 	private bool $dotAll; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 	private bool $multiline;
 	private bool $unicode;
+	private bool $ignore_case;
 	/** These atoms can consume a surrogate half or distinguish it from a UTF-8 stand-in. */
 	private bool $requiresUnicodeOnAstral = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 	private bool $requiresUnitMatching    = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
@@ -56,13 +57,14 @@ final class RegExp implements \Stringable {
 		$order = array_flip( array( 'd', 'g', 'i', 'm', 's', 'u', 'v', 'y' ) );
 		usort( $chars, static fn ( $a, $b ) => $order[ $a ] <=> $order[ $b ] );
 
-		$this->source    = self::escape_source( $source );
-		$this->flags     = implode( '', $chars );
-		$this->global    = in_array( 'g', $chars, true );
-		$this->sticky    = in_array( 'y', $chars, true );
-		$this->dotAll    = in_array( 's', $chars, true ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-		$this->multiline = in_array( 'm', $chars, true );
-		$this->unicode   = in_array( 'u', $chars, true );
+		$this->source      = self::escape_source( $source );
+		$this->flags       = implode( '', $chars );
+		$this->global      = in_array( 'g', $chars, true );
+		$this->sticky      = in_array( 'y', $chars, true );
+		$this->dotAll      = in_array( 's', $chars, true ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		$this->multiline   = in_array( 'm', $chars, true );
+		$this->unicode     = in_array( 'u', $chars, true );
+		$this->ignore_case = in_array( 'i', $chars, true );
 
 		if ( ! $this->unicode && preg_match( '/[\\x{10000}-\\x{10FFFF}]/u', $source ) === 1 ) {
 			throw new JsError( 'Astral regex literals require Unicode mode; add the u flag', 'SyntaxError' );
@@ -787,6 +789,10 @@ final class RegExp implements \Stringable {
 			throw new JsError( "Invalid Unicode property name '$spec'", 'SyntaxError' );
 		}
 
+		if ( $this->ignore_case ) {
+			throw new JsError( "Unicode property escape '\\{$kind}{{$spec}}' with the i flag is not supported by PCRE2", 'RangeError' );
+		}
+
 		return '\\' . $kind . '{' . $spec . '}';
 	}
 
@@ -836,19 +842,30 @@ final class RegExp implements \Stringable {
 		if ( $negated ) {
 			++$this->pos;
 		}
-		$body        = '';
-		$class_dash  = false;
-		$complements = array();
-		$len         = strlen( $this->src );
+		$body         = '';
+		$has_prev     = false;
+		$prev_is_set  = false;
+		$pending_dash = false;
+		$complements  = array();
+		$len          = strlen( $this->src );
 		while ( $this->pos < $len && ']' !== $this->src[ $this->pos ] ) {
 			$c = $this->src[ $this->pos++ ];
 			if ( '\\' === $c ) {
-				$set_escape = in_array( $this->src[ $this->pos ] ?? '', array( 'd', 'D', 'w', 'W', 's', 'S' ), true );
-				if ( $set_escape && ( $class_dash || ( $this->src[ $this->pos + 1 ] ?? '' ) === '-' ) ) {
+				$next   = $this->src[ $this->pos ] ?? '';
+				$is_set = in_array( $next, array( 'd', 'D', 'w', 'W', 's', 'S' ), true )
+					|| ( $this->unicode && ( 'p' === $next || 'P' === $next ) );
+				$frag   = $this->escape( true );
+				if ( $pending_dash && $is_set ) {
 					throw new JsError( 'Character-class escapes adjacent to hyphens are not supported; escape literal hyphens', 'SyntaxError' );
 				}
-				$class_dash = false;
-				$frag       = $this->escape( true );
+				if ( $pending_dash ) {
+					$pending_dash = false;
+					$has_prev     = false;
+					$prev_is_set  = false;
+				} else {
+					$has_prev    = true;
+					$prev_is_set = $is_set;
+				}
 				if ( str_starts_with( $frag, "\0" ) ) {
 					$complements[] = array(
 						'D' => '0-9',
@@ -858,12 +875,51 @@ final class RegExp implements \Stringable {
 					continue;
 				}
 				$body .= $frag;
+			} elseif ( '-' === $c ) {
+				$is_trailing = $this->pos >= $len || ']' === $this->src[ $this->pos ];
+				if ( ! $has_prev || $is_trailing || $pending_dash ) {
+					$body .= '\\-';
+					if ( $pending_dash ) {
+						$pending_dash = false;
+						$has_prev     = false;
+						$prev_is_set  = false;
+					} else {
+						$has_prev    = true;
+						$prev_is_set = false;
+					}
+				} else {
+					if ( $prev_is_set ) {
+						throw new JsError( 'Character-class escapes adjacent to hyphens are not supported; escape literal hyphens', 'SyntaxError' );
+					}
+					$pending_dash = true;
+					$body        .= '-';
+				}
 			} elseif ( '[' === $c || '/' === $c ) {
-				$class_dash = false;
-				$body      .= '\\' . $c;
+				if ( $pending_dash ) {
+					$pending_dash = false;
+					$has_prev     = false;
+					$prev_is_set  = false;
+				} else {
+					$has_prev    = true;
+					$prev_is_set = false;
+				}
+				$body .= '\\' . $c;
 			} else {
-				$class_dash = '-' === $c;
-				$body      .= $c;
+				if ( ord( $c ) >= 0x80 ) {
+					--$this->pos;
+					$char_len   = Js::charLenAt( $this->src, $this->pos );
+					$c          = substr( $this->src, $this->pos, $char_len );
+					$this->pos += $char_len;
+				}
+				if ( $pending_dash ) {
+					$pending_dash = false;
+					$has_prev     = false;
+					$prev_is_set  = false;
+				} else {
+					$has_prev    = true;
+					$prev_is_set = false;
+				}
+				$body .= $c;
 			}
 		}
 		if ( $this->pos >= $len ) {

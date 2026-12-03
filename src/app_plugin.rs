@@ -1,10 +1,16 @@
 //! The generated app plugin, `spacepress-app-<name>`: every file in it, as (path below the plugins
-//! directory, bytes). `spacepress build` writes these files (`emit::emit_generated`) and the browser
-//! compiler returns them (`wasm::compile`), so both make the same plugin.
+//! directory, bytes). `spacepress build` (`emit::app_files`) and the browser compiler
+//! (`wasm::compile`) both build the plugin through [`package`].
 //!
 //! User-authored compiled artifacts (`sp/app/schema.php`, `sp/app/functions.php`, migrations,
 //! client modules, assets) are never stamped with a forced GPL-2.0-or-later header or `LICENSE`
 //! file unless the user explicitly sets a GPL license via `defineConfig({ license })`.
+//!
+//! CLI vs. browser difference for explicit GPL-2.0 licenses: `emit::app_files` appends the full
+//! GPL-2.0 `LICENSE` text from the separately distributed runtime assets when `defineConfig({
+//! license })` selects a GPL-2.0 license, whereas `wasm::compile` returns [`package`] output
+//! without a `LICENSE` file because the browser build cannot read external runtime assets and the
+//! MIT compiler binary intentionally does not embed GNU GPL text.
 
 use crate::{pipeline::Built, platform, schema};
 
@@ -133,6 +139,10 @@ pub(crate) fn is_gpl2_license(license: &str) -> bool {
 /// Packages the app plugin's files and renders `schema.php`: writes `sp/app/public-files.json`
 /// (manifest of safe root-symlinkable `public/` files and their 12-hex content digests) and copies
 /// only safe `public/` files (never PHP or dotfiles outside `.well-known/`), plus `public/.htaccess`.
+///
+/// Note: for explicit GPL-2.0 `defineConfig({ license })` configs, CLI packaging (`emit::app_files`)
+/// additionally appends `spacepress-app-<name>/LICENSE` from external runtime assets; `wasm::compile`
+/// returns this output directly without embedding GPL text in the browser binary.
 pub(crate) fn package(
     built: &Built,
     migrations: impl IntoIterator<Item = (String, Vec<u8>)>,

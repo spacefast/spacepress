@@ -30,8 +30,10 @@ export function runtimeAssetName({ version }) {
   return `spacepress-runtime-v${version}.tar.gz`;
 }
 
+const NOTICE_FILE = /^(?:LICEN[CS]E|COPYING|NOTICE|COPYRIGHT|AUTHORS)(?:[.-].*)?$/i;
+
 /** Matches `src/runtime_assets.rs::should_skip` identically so archive & checkout produce the same tree. */
-function shouldSkip(relPosix, name) {
+export function shouldSkip(relPosix, name) {
   const vendor = relPosix.split('/').includes('vendor-prefixed');
   if (name.startsWith('.') && name !== '.manifest.json') return true;
   if ([
@@ -44,22 +46,25 @@ function shouldSkip(relPosix, name) {
     'vendor.sh',
     'vendor-metadata.php',
   ].includes(name)) return true;
-  if (vendor && (/^(?:tests|docs)$/i.test(name) || name.endsWith('.md'))) return true;
+  if (vendor && (/^(?:tests|docs)$/i.test(name) || (/\.md$/i.test(name) && !NOTICE_FILE.test(name)))) return true;
   return false;
 }
 
-async function collectFiles(dir, prefix, out) {
+export async function collectFiles(dir, prefix, out, tracked = null) {
   const entries = (await readdir(dir, { withFileTypes: true })).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   for (const entry of entries) {
     const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
     if (shouldSkip(rel, entry.name)) continue;
     const full = join(dir, entry.name);
     if (entry.isSymbolicLink()) {
+      if (tracked && !tracked.files.has(rel) && !tracked.dirs.has(rel)) continue;
       throw new Error(`Refusing symlink in runtime tree: ${rel}`);
     }
     if (entry.isDirectory()) {
-      await collectFiles(full, rel, out);
+      if (tracked && !tracked.dirs.has(rel)) continue;
+      await collectFiles(full, rel, out, tracked);
     } else if (entry.isFile()) {
+      if (tracked && !tracked.files.has(rel)) continue;
       out.push({ path: rel, data: await readFile(full) });
     }
   }
@@ -152,10 +157,31 @@ export async function runtimeArchive({ output, revision, workingTree = false }) 
   const reserve = await open(destination, 'wx');
   await reserve.close();
 
+  let tracked = null;
+  if (!workingTree) {
+    const { stdout } = await exec(
+      'git',
+      ['ls-files', '-z', '--', ...RUNTIME_DIRS.map((d) => `runtime/${d}`)],
+      { cwd: repoDir, maxBuffer: 64 * 1024 * 1024 },
+    );
+    const files = new Set();
+    const dirs = new Set();
+    for (const raw of stdout.split('\0')) {
+      if (!raw) continue;
+      const rel = raw.replace(/^runtime\//, '');
+      files.add(rel);
+      const parts = rel.split('/');
+      for (let i = 1; i < parts.length; i += 1) {
+        dirs.add(parts.slice(0, i).join('/'));
+      }
+    }
+    tracked = { files, dirs };
+  }
+
   try {
     const entries = [];
     for (const dir of RUNTIME_DIRS) {
-      await collectFiles(join(repoDir, 'runtime', dir), dir, entries);
+      await collectFiles(join(repoDir, 'runtime', dir), dir, entries, tracked);
     }
     for (const file of ['LICENSING.md', 'licenses/GPL-2.0-or-later.txt']) {
       entries.push({ path: file, data: await readFile(join(repoDir, file)) });

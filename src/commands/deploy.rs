@@ -42,12 +42,14 @@ pub(crate) fn adapter(args: &[String]) -> ExitCode {
             .status()?;
         Ok(ExitCode::from(status.code().unwrap_or(1).clamp(0, 255) as u8))
     })();
-    result.unwrap_or_else(|_| {
+    result.unwrap_or_else(|e| {
         println!(
             "{}",
             serde_json::json!({"error": {
                 "code": "deployment_adapter_unavailable",
-                "message": "Could not start the local adapter; verify PHP 8.2+, SQLite3, ZipArchive and a writable temporary directory."
+                "message": format!(
+                    "Could not start the local adapter ({e}); verify PHP 8.2+, SQLite3, ZipArchive, a writable temporary directory, and that the SpacePress PHP runtime is available."
+                )
             }})
         );
         ExitCode::from(1)

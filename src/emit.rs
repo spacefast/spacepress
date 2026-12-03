@@ -101,14 +101,14 @@ pub(crate) fn runtime_tree() -> std::io::Result<RuntimeTree> {
     if let Some(existing) = cache.lock().unwrap().get(&root).cloned() {
         return Ok(existing);
     }
-    let tree = Arc::new(build_runtime_tree()?);
+    let tree = Arc::new(build_runtime_tree(&root)?);
     cache.lock().unwrap().insert(root, Arc::clone(&tree));
     Ok(tree)
 }
 
 /// Pack the browser entry modules with the same minifier used for app client modules.
-fn load_spacepress_runtime() -> std::io::Result<Vec<(String, Vec<u8>)>> {
-    let files = runtime_assets::collect_tree("SpacePress")?;
+fn load_spacepress_runtime(root: &Path) -> std::io::Result<Vec<(String, Vec<u8>)>> {
+    let files = runtime_assets::collect_tree_from(root, "SpacePress")?;
     Ok(files
         .into_iter()
         .map(|(rel, bytes)| {
@@ -128,8 +128,19 @@ fn require_runtime_file(rel: &str) -> std::io::Result<Vec<u8>> {
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, format!("missing runtime asset: {rel}")))
 }
 
-fn build_runtime_tree() -> std::io::Result<Vec<(String, Vec<u8>)>> {
-    let runtime = load_spacepress_runtime()?;
+fn require_runtime_file_from(root: &Path, rel: &str) -> std::io::Result<Vec<u8>> {
+    runtime_assets::read_file_from(root, rel)?
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, format!("missing runtime asset: {rel}")))
+}
+
+fn build_runtime_tree(root: &Path) -> std::io::Result<Vec<(String, Vec<u8>)>> {
+    let runtime = load_spacepress_runtime(root)?;
+    if runtime.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "SpacePress runtime is missing the SpacePress/ tree",
+        ));
+    }
     let runtime_hash = {
         use sha2::Digest;
         let mut hash = sha2::Sha256::new();
@@ -155,8 +166,8 @@ fn build_runtime_tree() -> std::io::Result<Vec<(String, Vec<u8>)>> {
                 .join(", "),
         ),
     ];
-    let template = require_runtime_file("wp-plugin/spacepress-runtime.php")?;
-    let uninstall = require_runtime_file("wp-plugin/spacepress-runtime-uninstall.php")?;
+    let template = require_runtime_file_from(root, "wp-plugin/spacepress-runtime.php")?;
+    let uninstall = require_runtime_file_from(root, "wp-plugin/spacepress-runtime-uninstall.php")?;
     let mut files: Vec<(String, Vec<u8>)> = vec![
         (
             "spacepress-runtime/spacepress-runtime.php".into(),
@@ -171,23 +182,37 @@ fn build_runtime_tree() -> std::io::Result<Vec<(String, Vec<u8>)>> {
         // The build store's loader, which the host requires to mount one build.
         (
             "spacepress-loader.php".into(),
-            require_runtime_file("wp-plugin/spacepress-loader.php")?,
+            require_runtime_file_from(root, "wp-plugin/spacepress-loader.php")?,
         ),
         (
             "spacepress-commerce.php".into(),
-            require_runtime_file("wp-plugin/spacepress-commerce.php")?,
+            require_runtime_file_from(root, "wp-plugin/spacepress-commerce.php")?,
         ),
     ];
     files.extend(runtime.into_iter().map(|(rel, bytes)| {
         let rest = rel.strip_prefix("SpacePress/").expect("SpacePress runtime tree");
         (format!("spacepress-runtime/sp/{rest}"), bytes)
     }));
-    for (rel, bytes) in runtime_assets::collect_tree("identity")? {
+    let identity = runtime_assets::collect_tree_from(root, "identity")?;
+    if identity.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "SpacePress runtime is missing the identity/ tree",
+        ));
+    }
+    for (rel, bytes) in identity {
         if let Some(rest) = rel.strip_prefix("identity/") {
             files.push((format!("spacepress-identity/{rest}"), bytes));
         }
     }
-    for (rel, bytes) in runtime_assets::collect_tree("admin")? {
+    let admin = runtime_assets::collect_tree_from(root, "admin")?;
+    if admin.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "SpacePress runtime is missing the admin/ tree",
+        ));
+    }
+    for (rel, bytes) in admin {
         if let Some(rest) = rel.strip_prefix("admin/") {
             // The committed admin plugin (PHP, routes.js, notices, the built modules); its header
             // carries the same version placeholders as the generated plugins.
@@ -227,9 +252,21 @@ pub(crate) fn emit_generated(
 /// Writes the runtime plugins named in `slugs` (`spacepress-runtime`, `spacepress-identity`, `spacepress-admin`).
 pub(crate) fn emit_runtime(plugins: &Path, slugs: &[&str]) -> std::io::Result<()> {
     let tree = runtime_tree()?;
+    let mut written_slugs = std::collections::HashSet::new();
     for (rel, bytes) in tree.iter() {
-        if rel.split_once('/').is_some_and(|(slug, _)| slugs.contains(&slug)) {
+        if let Some((slug, _)) = rel.split_once('/')
+            && slugs.contains(&slug)
+        {
+            written_slugs.insert(slug);
             write(&plugins.join(rel), bytes)?;
+        }
+    }
+    for &slug in slugs {
+        if !written_slugs.contains(slug) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("SpacePress runtime is missing files for {slug}"),
+            ));
         }
     }
     Ok(())
@@ -305,7 +342,8 @@ pub(crate) fn public_files(project: &Path) -> std::io::Result<Files> {
 mod tests {
     #[test]
     fn bundled_rowbot_excludes_upstream_development_files() {
-        let runtime = super::load_spacepress_runtime().unwrap();
+        let root = crate::runtime_assets::resolve_runtime_dir().unwrap();
+        let runtime = super::load_spacepress_runtime(&root).unwrap();
         let files: Vec<_> = runtime
             .iter()
             .filter_map(|(path, _)| path.strip_prefix("SpacePress/vendor-prefixed/rowbot/"))
@@ -317,6 +355,29 @@ mod tests {
                 .all(|path| { !matches!(path.split('/').nth(1), Some("bin" | "tests" | ".github" | "PHPStan")) }),
             "{files:?}"
         );
+    }
+
+    #[test]
+    fn build_runtime_tree_rejects_missing_identity_or_admin_tree() {
+        let work = tempfile::tempdir().unwrap();
+        let root = work.path();
+        std::fs::create_dir_all(root.join("SpacePress")).unwrap();
+        std::fs::create_dir_all(root.join("wp-plugin")).unwrap();
+        std::fs::write(root.join("SpacePress/bootstrap.php"), "<?php\n").unwrap();
+        std::fs::write(root.join("wp-plugin/spacepress-runtime.php"), "<?php\n").unwrap();
+        std::fs::write(root.join("wp-plugin/spacepress-runtime-uninstall.php"), "<?php\n").unwrap();
+        std::fs::write(root.join("wp-plugin/spacepress-loader.php"), "<?php\n").unwrap();
+        std::fs::write(root.join("wp-plugin/spacepress-commerce.php"), "<?php\n").unwrap();
+
+        let err = super::build_runtime_tree(root).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+        assert!(err.to_string().contains("identity/"), "{err}");
+
+        std::fs::create_dir_all(root.join("identity")).unwrap();
+        std::fs::write(root.join("identity/spacepress-identity.php"), "<?php\n").unwrap();
+        let err = super::build_runtime_tree(root).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+        assert!(err.to_string().contains("admin/"), "{err}");
     }
 
     use super::write;

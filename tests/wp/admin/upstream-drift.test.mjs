@@ -1,21 +1,31 @@
-// Generated/source freshness guard. Behavior is covered by the real WordPress journeys.
+// Admin dependency provenance and design-token freshness guard.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readdir, readFile } from 'node:fs/promises';
+import { access, readdir, readFile } from 'node:fs/promises';
 
 const root = new URL('../../../runtime/admin/', import.meta.url);
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
-test('the upstream inventory accounts for every retained source and active adapter', async () => {
+test('admin provenance manifest tracks pinned stable @wordpress packages with no canary pins or dead snapshots', async () => {
   const inventory = JSON.parse(await readFile(new URL('upstream-inventory.json', root), 'utf8'));
-  const sources = inventory.files.map(file => file.source);
-  assert.equal(new Set(sources).size, sources.length, 'each upstream input has one owner');
-  assert.equal(sha256(inventory.files.map(file => `${file.sha256}  ${file.source}\n`).join('')), inventory.sourceDigest);
-  for (const file of inventory.files) {
-    assert.equal(sha256(await readFile(new URL(file.path, root))), file.adaptedSha256, `${file.path}: refresh the adapter inventory`);
-    assert.equal(sha256(await readFile(new URL(file.retainedSourcePath, root))), file.normalizedSha256, `${file.source}: retain the complete normalized upstream input`);
-  }
+  assert.equal(inventory.format, 2, 'provenance manifest uses format 2');
+  assert.equal('upstreamCommit' in inventory, false, 'no untracked upstreamCommit: null field');
+  assert.equal(inventory.wordpressPackages?.allowPrereleaseCanaries, false);
+
+  const workspace = await readFile(new URL('apps/pnpm-workspace.yaml', root), 'utf8');
+  const lockfile = await readFile(new URL('apps/pnpm-lock.yaml', root), 'utf8');
+  assert.equal(sha256(workspace), inventory.workspaceSha256, 'refresh workspaceSha256 in runtime/admin/upstream-inventory.json');
+  assert.equal(sha256(lockfile), inventory.lockfileSha256, 'refresh lockfileSha256 in runtime/admin/upstream-inventory.json');
+
+  assert.doesNotMatch(workspace, /@wordpress\/[^\n]*-next\./, 'pnpm-workspace.yaml must pin published stable @wordpress/* versions');
+  assert.doesNotMatch(lockfile, /@wordpress\/[^\n]*-next\./, 'pnpm-lock.yaml must resolve only published stable @wordpress/* versions');
+
+  await assert.rejects(
+    access(new URL('upstream-metadata/', root)),
+    { code: 'ENOENT' },
+    'dead runtime/admin/upstream-metadata/ snapshots must stay removed'
+  );
 });
 
 async function sources(dir, extensions) {

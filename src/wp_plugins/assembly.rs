@@ -39,10 +39,9 @@ pub struct StagedPlugin {
     plugin: Plugin,
 }
 
-/// Extracts `zip` into `directory`, applies the build patches, and returns the tree's digest.
-fn unpack(plugin: &Plugin, zip: &Path, sha256: &str, directory: &Path) -> Result<String> {
+/// Extracts `zip` into `directory` and returns the tree's digest.
+fn unpack(plugin: &Plugin, zip: &Path, directory: &Path) -> Result<String> {
     archive::extract(zip, directory, plugin)?;
-    super::patches::apply(plugin, sha256, directory)?;
     archive::tree_digest(directory)
 }
 
@@ -105,15 +104,13 @@ impl Prepared {
             }
             let pin = plugin.sha256.as_deref().or_else(|| locked.map(|p| p.sha256.as_str()));
             let (zip, sha256) = acquire(plugin, pin, cache, &resource_url(&plugin.resource()))?;
-            // The locked archive, unpatched: its tree is the locked tree, so extraction waits
-            // until `install_into` finds no output folder holding it.
+            // When the lock already names this archive, its tree is the locked tree, so extraction
+            // waits until `install_into` finds no output folder holding it.
             let (directory, tree_sha256) = match locked {
-                Some(locked) if locked.sha256 == sha256 && !super::patches::applies(plugin, &sha256) => {
-                    (None, locked.tree_sha256.clone())
-                }
+                Some(locked) if locked.sha256 == sha256 => (None, locked.tree_sha256.clone()),
                 _ => {
                     let directory = stage.path().join(&plugin.slug);
-                    let digest = unpack(plugin, &zip, &sha256, &directory)?;
+                    let digest = unpack(plugin, &zip, &directory)?;
                     (Some(directory), digest)
                 }
             };
@@ -205,8 +202,7 @@ impl Prepared {
                 Some(directory) => directory.clone(),
                 None => {
                     let directory = self._stage.path().join(&tree.dependency.slug);
-                    tree.dependency.tree_sha256 =
-                        unpack(&tree.plugin, &tree.archive, &tree.dependency.sha256, &directory)?;
+                    tree.dependency.tree_sha256 = unpack(&tree.plugin, &tree.archive, &directory)?;
                     tree.directory = Some(directory.clone());
                     directory
                 }

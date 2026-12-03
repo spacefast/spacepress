@@ -25,9 +25,9 @@ fn collect(dir: &Path, root: &Path, out: &mut Vec<String>) {
                 "vendor"
                     | "node_modules"
                     | "apps"
-                    // The admin's retained upstream inputs: provenance in the repository
-                    // (runtime/admin/NOTICE, upstream-inventory.json), never loaded by the plugin.
+                    // Repository-only admin provenance metadata, never shipped in the plugin.
                     | "upstream-metadata"
+                    | "upstream-inventory.json"
                     | "composer.json"
                     | "composer.lock"
                     | "vendor.sh"

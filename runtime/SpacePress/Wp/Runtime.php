@@ -201,14 +201,12 @@ final class Runtime {
 	}
 
 	/**
-	 * One rebuild of the stored rewrite rules, with every rule this build registers (kind URLs, SpacePress
-	 * Admin's): first the `rewrite_rules` option (and SpacePress's fingerprint of it), then, where WordPress
-	 * writes one, the server's `.htaccess`. Two steps because WP-CLI, where a host initializes, has no
-	 * Apache module to ask: WordPress there never writes `.htaccess`, so the file is written only when
-	 * the site's own web server is Apache with mod_rewrite (`$is_apache`, set from the server software).
-	 * A server that never reads the file sends `/wp-admin/new/` to index.php, where SpacePress Admin answers.
+	 * One rebuild of the stored WordPress rewrite rules (`rewrite_rules` option and SpacePress's
+	 * fingerprint), with every rule this build registers (kind URLs and SpacePress Admin's).
+	 * Never writes `.htaccess`: every server (nginx/Pressable/Spacefast and Apache) routes
+	 * `/wp-admin/new/` through WordPress's `index.php`.
 	 *
-	 * @return array{rules: bool, htaccess: ?bool} what was written; `htaccess` null when not attempted
+	 * @return array{rules: bool, htaccess: ?bool} what was written; `htaccess` is always null
 	 */
 	public static function installRewrites(): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( ! self::rewrites_behind() ) {
@@ -223,36 +221,14 @@ final class Runtime {
 		}
 		flush_rewrite_rules( false );
 		KindUrls::record();
-		$htaccess = null;
-		if ( function_exists( 'sp_admin_add_rewrite_rule' ) ) {
-			$htaccess = self::write_htaccess();
+		if ( function_exists( 'sp_admin_record_rewrite' ) ) {
 			sp_admin_record_rewrite();
 		}
 
 		return array(
 			'rules'    => true,
-			'htaccess' => $htaccess,
+			'htaccess' => null,
 		);
-	}
-
-	/**
-	 * `.htaccess` with the rules just stored, as WordPress writes it from a web request under Apache
-	 * with mod_rewrite. From WP-CLI, `got_mod_rewrite()` is false (no Apache module to ask), so it says
-	 * yes when the site's `.htaccess` already holds WordPress's own block: core put it there from a web
-	 * request under Apache. Anywhere else it writes nothing.
-	 */
-	private static function write_htaccess(): bool {
-		require_once ABSPATH . 'wp-admin/includes/file.php';
-		require_once ABSPATH . 'wp-admin/includes/misc.php';
-		$file   = get_home_path() . '.htaccess';
-		$apache = is_file( $file ) && str_contains( (string) @file_get_contents( $file ), '# BEGIN WordPress' );
-		$force  = static fn ( bool $got ): bool => $got || $apache;
-		add_filter( 'got_rewrite', $force );
-		try {
-			return save_mod_rewrite_rules() === true;
-		} finally {
-			remove_filter( 'got_rewrite', $force );
-		}
 	}
 
 	/**

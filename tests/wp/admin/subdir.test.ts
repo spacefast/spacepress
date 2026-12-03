@@ -24,7 +24,7 @@ test("the admin is installed below the site root and derives every URL from it",
   assert.equal(subdir, "/blog", "this lane runs WordPress at /blog");
   assert.equal(wp("plugin", "get", "spacepress-admin", "--field=status"), "active");
 
-  // WP-CLI activated the plugin; the first web request writes its rule into this install's .htaccess.
+  // `/wp-admin/new/*` routes through WordPress without mutating `.htaccess`.
   assert.equal((await fetch(`${site}/`)).status, 200);
   // A direct route under the mount is the plugin's, and anonymous visitors go to this site's login.
   const anon = await fetch(`${site}/wp-admin/new/media`, { redirect: "manual" });

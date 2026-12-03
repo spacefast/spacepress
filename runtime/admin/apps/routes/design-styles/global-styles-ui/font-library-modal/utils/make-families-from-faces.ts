@@ -1,8 +1,5 @@
-import { unlock } from '@spacepress-admin/admin-toolkit';
-import { privateApis as componentsPrivateApis } from '@wordpress/components';
+import { kebabCase } from '@wordpress/kebab-case';
 import type { FontFamily, FontFace } from '../types';
-
-const { kebabCase } = unlock( componentsPrivateApis );
 
 export default function makeFamiliesFromFaces(
 	fontFaces: FontFace[]

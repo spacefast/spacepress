@@ -28,7 +28,7 @@ final class PublicFiles {
 	public const SYMLINKS_OPTION = 'sp_public_symlinks';
 
 	/** `public/` directories holding generated frontend bundles (served from `wp-content/`, kept out of root symlinks). */
-	private const GENERATED_ASSET_DIRS = array( 'spacepress-assets/', 'spacepress-styles/', 'typedpress-styles/' );
+	private const GENERATED_ASSET_DIRS = array( 'spacepress-assets/', 'spacepress-styles/', 'spacepress-islands/', 'typedpress-styles/' );
 
 	/** By extension; anything else is `application/octet-stream`. */
 	private const TYPES = array(

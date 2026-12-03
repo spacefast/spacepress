@@ -11,7 +11,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// `packages/frontend` as the binary carries it: the files an install of the package has.
+/// `packages/frontend` as the binary carries it: the files an install of the package has,
+/// plus the React adapter for `@spacepress/ui` (`ui/index.mjs`) so islands can import
+/// `spacepress/ui` or `@spacepress/ui` without a separate install.
 const PACKAGE: &[(&str, &str)] = &[
     ("package.json", include_str!("../packages/frontend/package.json")),
     (
@@ -20,6 +22,7 @@ const PACKAGE: &[(&str, &str)] = &[
     ),
     ("src/index.mjs", include_str!("../packages/frontend/src/index.mjs")),
     ("src/index.d.ts", include_str!("../packages/frontend/src/index.d.ts")),
+    ("ui/index.mjs", include_str!("../packages/ui/src/index.mjs")),
     (
         "bin/spacepress-frontend.mjs",
         include_str!("../packages/frontend/bin/spacepress-frontend.mjs"),
@@ -525,13 +528,18 @@ pub(crate) fn module_url() -> Result<String> {
 
 /// Builds the project's frontend assets and answers the lock that keeps another build from
 /// rewriting them: keep it alive until the caller has read `public/`.
-pub(crate) fn prepare_styles(project: &Path) -> Result<Option<File>> {
+pub(crate) fn prepare_styles(project: &Path) -> std::result::Result<Option<File>, Vec<Diag>> {
+    let one = |d: Diag| vec![d];
     if !project.join(crate::layout::CONFIG).is_file() {
         return Ok(None);
     }
     let disk = crate::loader::Disk;
-    let root = crate::project_root::ProjectRoot::new(&disk, project).map_err(|e| error(e.to_string()))?;
-    if !crate::loader::frontend_enabled(&root.scoped(&disk), project)? {
+    let root = crate::project_root::ProjectRoot::new(&disk, project).map_err(|e| vec![error(e.to_string())])?;
+    let enabled = crate::loader::frontend_enabled(&root.scoped(&disk), project).map_err(one)?;
+    let react_islands = crate::loader::react_island_inputs(project)?;
+    let layout = crate::layout::Layout::from_project(project).map_err(one)?;
+    let stale_islands = project.join(layout.react_islands()).is_file();
+    if !enabled && react_islands.is_empty() && !stale_islands {
         return Ok(None);
     }
     let guard = (|| -> std::io::Result<File> {
@@ -546,17 +554,23 @@ pub(crate) fn prepare_styles(project: &Path) -> Result<Option<File>> {
         lock.try_lock().map_err(std::io::Error::other)?;
         Ok(lock)
     })()
-    .map_err(|e| error(format!("can't lock frontend assets for this build: {e}")))?;
+    .map_err(|e| vec![error(format!("can't lock frontend assets for this build: {e}"))])?;
+    if !react_islands.is_empty() || stale_islands {
+        build_react_islands(project, layout.root(), &react_islands).map_err(one)?;
+    }
+    if !enabled {
+        return Ok(Some(guard));
+    }
     // The app directory as the compiler resolved and checked it: every build below writes its
     // metadata under `<dir>/_generated/`.
-    let layout = crate::layout::Layout::from_project(project)?;
-    let browser = crate::layout::Browser::from_fs(&root.scoped(&disk), &project.join(crate::layout::CONFIG))?;
+    let browser =
+        crate::layout::Browser::from_fs(&root.scoped(&disk), &project.join(crate::layout::CONFIG)).map_err(one)?;
     match &browser {
         crate::layout::Browser::Entries(entries) if std::env::var_os(DEV_SERVES_ENTRIES).is_none() => {
-            build_entries(project, layout.root(), entries)?
+            build_entries(project, layout.root(), entries).map_err(one)?
         }
         crate::layout::Browser::Entries(_) => {}
-        crate::layout::Browser::Off => rebuild_entries(project, layout.root())?,
+        crate::layout::Browser::Off => rebuild_entries(project, layout.root()).map_err(one)?,
     }
     let styles = crate::loader::stylesheet_inputs(project)?;
     if styles.is_empty() && !project.join(layout.frontend_styles()).is_file() {
@@ -564,9 +578,10 @@ pub(crate) fn prepare_styles(project: &Path) -> Result<Option<File>> {
         return Ok(Some(guard));
     }
 
-    let input =
-        serde_json::to_vec(&serde_json::json!({ "styles": styles, "dir": layout.root(), "module": module_url()? }))
-            .expect("paths are strings");
+    let input = serde_json::to_vec(
+        &serde_json::json!({ "styles": styles, "dir": layout.root(), "module": module_url().map_err(one)? }),
+    )
+    .expect("paths are strings");
     let mut child = Command::new("node")
         .current_dir(project)
         .args([
@@ -583,22 +598,66 @@ await buildStyles({ root: process.cwd(), styles: payload.styles, dir: payload.di
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
         .spawn()
-        .map_err(|e| error(format!("can't start the frontend build with Node.js: {e}")))?;
+        .map_err(|e| vec![error(format!("can't start the frontend build with Node.js: {e}"))])?;
     let write = child.stdin.take().expect("stdin is piped").write_all(&input);
     let status = child
         .wait()
-        .map_err(|e| error(format!("can't wait for the frontend build: {e}")))?;
+        .map_err(|e| vec![error(format!("can't wait for the frontend build: {e}"))])?;
     if !status.success() {
-        return Err(error(format!("frontend build failed ({status})"))
-            .help("Install the project's own dependencies (what its stylesheets and browser code import), and check the output above."));
+        return Err(vec![error(format!("frontend build failed ({status})"))
+            .help("Install the project's own dependencies (what its stylesheets and browser code import), and check the output above.")]);
     }
-    write.map_err(|e| error(format!("can't send stylesheet imports to the frontend build: {e}")))?;
+    write.map_err(|e| {
+        vec![error(format!(
+            "can't send stylesheet imports to the frontend build: {e}"
+        ))]
+    })?;
     Ok(Some(guard))
 }
 
 /// `spacepress dev` sets this for the builds it runs: it serves the browser entries' sources through
 /// Vite, so rebuilding their bundle on every save would be wasted work.
 pub(crate) const DEV_SERVES_ENTRIES: &str = "SP_DEV_SERVES_FRONTEND";
+
+/// Bundles discovered Tier 3 `"use client"` React 19 islands into `public/spacepress-islands/`
+/// (plus optional build-time `renderToString` SSR and Gutenberg editor bundles) and writes
+/// `<dir>/_generated/react-islands.json`.
+fn build_react_islands(project: &Path, dir: &str, islands: &[crate::loader::ReactIslandInput]) -> Result<()> {
+    let input = serde_json::to_vec(&serde_json::json!({
+        "dir": dir,
+        "islands": islands,
+        "module": module_url()?,
+    }))
+    .expect("react island inputs are JSON");
+    let mut child = Command::new("node")
+        .current_dir(project)
+        .args([
+            "--input-type=module",
+            "--eval",
+            r#"
+import { readFileSync } from 'node:fs';
+const payload = JSON.parse(readFileSync(0, 'utf8'));
+const { buildReactIslands } = await import(payload.module);
+await buildReactIslands({ root: process.cwd(), dir: payload.dir, islands: payload.islands, logLevel: 'warn' });
+"#,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(std::io::stderr())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .map_err(|e| error(format!("can't start the React islands build with Node.js: {e}")))?;
+    let write = child.stdin.take().expect("stdin is piped").write_all(&input);
+    let status = child
+        .wait()
+        .map_err(|e| error(format!("can't wait for the React islands build: {e}")))?;
+    if !status.success() {
+        return Err(error(format!("React islands build failed ({status})")).help(
+            "Install the project's React and UI dependencies (`react`, `react-dom`, and any npm packages your \"use client\" islands import), then run the command again.",
+        ));
+    }
+    write.map_err(|e| error(format!("can't send React island inputs to the frontend build: {e}")))?;
+    Ok(())
+}
 
 /// `defineConfig({ browser })`'s entries, built into `public/spacepress-assets/` with their
 /// metadata in `<dir>/_generated/frontend.ts`, before anything reads them.
@@ -695,8 +754,10 @@ pub(crate) fn cli(args: &[String]) -> std::process::ExitCode {
             );
             std::process::ExitCode::FAILURE
         }
-        Err(d) => {
-            eprint!("{}", crate::diag::render(&d, &project));
+        Err(diagnostics) => {
+            for d in &diagnostics {
+                eprint!("{}", crate::diag::render(d, &project));
+            }
             std::process::ExitCode::FAILURE
         }
     }

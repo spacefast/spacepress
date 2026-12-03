@@ -405,7 +405,7 @@ fn capture_assets(fs: &dyn Fs, from: &Path, root: &Path, files: &mut Vec<String>
 #[cfg(feature = "host")]
 pub fn sources(project: &Path, destination: &Path) -> Result<Manifest, Diag> {
     #[cfg(feature = "cli")]
-    let _frontend = crate::frontend::prepare_styles(project)?;
+    let _frontend = crate::frontend::prepare_styles(project).map_err(|mut d| d.remove(0))?;
     write_sources(project, destination, true)
 }
 

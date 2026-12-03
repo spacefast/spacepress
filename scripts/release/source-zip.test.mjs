@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { assetName, releaseTargets } from '../../packages/cli/lib/release.mjs';
 import { writeCompilerAssets } from './compiler-assets.mjs';
+import { runtimeAssetName } from './runtime-archive.mjs';
 import { includeSourcePath, packageSourceZip, stripCargoWorkspace } from './source-zip.mjs';
 import { releaseVersion, root } from './version.mjs';
 
@@ -24,6 +25,7 @@ test('includeSourcePath keeps compiler/runtime inputs and drops site, docs, and 
     'scripts/dev/studio-download.mjs',
     'packages/frontend/src/index.mjs',
     'packages/frontend/package-lock.json',
+    'packages/ui/src/index.mjs',
     'crates/oxc-browserslist/Cargo.toml',
     'runtime/SpacePress/Wp/Plugin.php',
     'runtime/admin/.manifest.json',
@@ -181,6 +183,11 @@ test('compiler-assets.mjs requires spacepress-source.zip and records its checksu
       await writeFile(path.join(dir, name), bytes);
       await writeFile(path.join(dir, `${name}.sha256`), `${digest}  ${name}\n`);
     }
+    const runtimeName = runtimeAssetName({ version });
+    const runtimeBytes = Buffer.from('runtime-archive-bytes');
+    const runtimeDigest = createHash('sha256').update(runtimeBytes).digest('hex');
+    await writeFile(path.join(dir, runtimeName), runtimeBytes);
+    await writeFile(path.join(dir, `${runtimeName}.sha256`), `${runtimeDigest}  ${runtimeName}\n`);
 
     await assert.rejects(
       writeCompilerAssets(dir, revision, version),
@@ -195,6 +202,7 @@ test('compiler-assets.mjs requires spacepress-source.zip and records its checksu
     assert.equal(manifest.version, version);
     assert.equal(manifest.revision, revision);
     assert.equal(manifest.files['spacepress-source.zip'], zipHash);
+    assert.equal(manifest.files[runtimeName], runtimeDigest);
     assert.equal(
       manifest.files['spacepress.wasm'],
       createHash('sha256').update('wasm-bytes').digest('hex'),

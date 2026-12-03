@@ -271,6 +271,7 @@ pub fn build(
     let action_results;
     let component_props;
     let islands;
+    let react_islands;
     let wordpress_uses;
     let queried;
     let route_effects;
@@ -324,6 +325,7 @@ pub fn build(
         action_results = std::mem::take(&mut c.action_results);
         component_props = std::mem::take(&mut c.component_props);
         islands = std::mem::take(&mut c.islands);
+        react_islands = std::mem::take(&mut c.react_islands);
         wordpress_uses = std::mem::take(&mut c.wordpress_uses);
         queried = std::mem::take(&mut c.queried);
         for ((slot, name), root) in slots.iter().zip(&roots) {
@@ -525,6 +527,20 @@ pub fn build(
             },
         );
     }
+    // Tier 3 React 19 islands: merge compiled namespaces with the manifest built by `@spacepress/frontend`.
+    let mut react_island_by_component: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for (component, namespace, loading) in react_islands {
+        react_island_by_component.insert(component, namespace.clone());
+        let mut entry = program
+            .react_islands_manifest
+            .get(&namespace)
+            .cloned()
+            .unwrap_or_default();
+        if entry.loading.is_none() {
+            entry.loading = loading;
+        }
+        schema.react_islands.insert(namespace, entry);
+    }
     // Components content may use as blocks, with their props as the block's attributes.
     for (component, span) in blocks {
         let props = component_props
@@ -532,7 +548,10 @@ pub fn build(
             .cloned()
             .unwrap_or(crate::types::Ty::Obj(Default::default()));
         match crate::content_blocks::block(&schema.name, &component, &props, span) {
-            Ok(block) => schema.blocks.push(block),
+            Ok(mut block) => {
+                block.react_island = react_island_by_component.get(&component).cloned();
+                schema.blocks.push(block);
+            }
             Err(d) => diagnostics.push(d.phase(diag::Code::Compile)),
         }
     }
@@ -771,7 +790,7 @@ fn components(
                 continue;
             }
             let stem = path.trim_end_matches(".tsx");
-            let roots = if program.modules[*module].use_client {
+            let roots = if program.modules[*module].is_browser_component() {
                 &mut client_roots
             } else {
                 &mut server_roots
@@ -798,7 +817,7 @@ fn components(
     // Only installed packages: a `"use client"` route file in sp/app/ is a page, not an island.
     let app = crate::plugins::package_root(program, &program.modules[program.entry].path);
     for module in program.modules.iter().filter(|m| {
-        m.use_client
+        m.is_browser_component()
             && !listed.contains(&m.id)
             && crate::plugins::package_root(program, &m.path).is_some_and(|root| Some(&root) != app.as_ref())
     }) {

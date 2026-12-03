@@ -39,13 +39,13 @@ test('release archives reject uncommitted inputs and retain payloads in drive-st
 
   for (const directory of ['src', 'runtime', 'types/spacepress']) await mkdir(join(root, directory), { recursive: true });
   await mkdir(join(root, 'licenses'));
-  for (const name of ['LICENSE', 'LICENSING.md', 'licenses/GPL-2.0-or-later.txt']) await copyFile(new URL(`../../${name}`, import.meta.url), join(root, name));
+  for (const name of ['LICENSE', 'LICENSING.md']) await copyFile(new URL(`../../${name}`, import.meta.url), join(root, name));
   const version = JSON.parse(await readFile(join(root, 'packages/cli/package.json'), 'utf8')).version;
   await writeFile(join(root, 'Cargo.toml'), `[package]\nname = "archive-fixture"\nversion = "${version}"\nedition = "2021"\n`);
   await writeFile(join(root, 'src/lib.rs'), 'pub fn fixture() {}\n');
   await exec('cargo', ['generate-lockfile', '--offline'], { cwd: root });
   await writeFile(join(root, 'types/spacepress/index.d.ts'), 'export interface Fixture {}\n');
-  await writeFile(join(root, 'runtime/LICENSE'), 'Retained runtime notice\n');
+  await writeFile(join(root, 'runtime/LICENSE'), 'GPL runtime notice that must stay out of the MIT compiler archive\n');
   const binary = join(root, 'fixture-spacepress');
   await writeFile(binary, 'Compiler fixture bytes\n');
   await git(['add', '.']);
@@ -59,8 +59,9 @@ test('release archives reject uncommitted inputs and retain payloads in drive-st
   await exec('tar', ['-xzf', receipt.name, '-C', extracted], { cwd: directory });
   assert.equal(await readFile(join(extracted, 'spacepress'), 'utf8'), 'Compiler fixture bytes\n');
   assert.equal(await readFile(join(extracted, 'types/index.d.ts'), 'utf8'), 'export interface Fixture {}\n');
-  assert.equal(await readFile(join(extracted, 'licenses/runtime/LICENSE'), 'utf8'), 'Retained runtime notice\n');
-  for (const name of ['LICENSE', 'LICENSING.md', 'licenses/GPL-2.0-or-later.txt']) {
+  await assert.rejects(readFile(join(extracted, 'licenses/GPL-2.0-or-later.txt')), { code: 'ENOENT' });
+  await assert.rejects(readFile(join(extracted, 'licenses/runtime/LICENSE')), { code: 'ENOENT' });
+  for (const name of ['LICENSE', 'LICENSING.md']) {
     assert.equal(await readFile(join(extracted, name), 'utf8'), await readFile(new URL(`../../${name}`, import.meta.url), 'utf8'), name);
   }
   assert.deepEqual(JSON.parse(await readFile(join(extracted, 'licenses/DEPENDENCIES.json'), 'utf8')), []);

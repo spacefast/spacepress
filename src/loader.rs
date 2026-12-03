@@ -2633,22 +2633,31 @@ fn resolve_source(fs: &dyn Fs, base: &Path, spec: &str, span: Span) -> Result<Pa
         candidates.push(stripped.with_extension("ts"));
         candidates.push(stripped.with_extension("mts"));
     }
-    // An extension is added, as TypeScript and bundlers add it: `./Counter.view` is
-    // `Counter.view.tsx`, never `Counter.tsx`.
-    let with = |extension: &str| {
+    // `./Button.js` (or a name with no extension) is `Button.ts`, `Button.tsx`, ...: the last
+    // extension is replaced, as before. A dotted name whose last part is no script extension
+    // (`./Counter.view`) is also tried with one added, as TypeScript and bundlers resolve it:
+    // `Counter.view.tsx`, never `Counter.tsx` unless that is all there is.
+    let appended = |extension: &str| {
         let mut path = base.as_os_str().to_owned();
         path.push(".");
         path.push(extension);
         PathBuf::from(path)
     };
+    let dotted = base
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| !matches!(e, "ts" | "tsx" | "mts" | "mjs" | "js" | "jsx" | "cjs"));
+    candidates.push(base.to_path_buf());
+    if dotted {
+        candidates.extend(["ts", "tsx", "mts", "mjs", "js", "cjs"].map(appended));
+    }
     candidates.extend([
-        base.to_path_buf(),
-        with("ts"),
-        with("tsx"),
-        with("mts"),
-        with("mjs"),
-        with("js"),
-        with("cjs"),
+        base.with_extension("ts"),
+        base.with_extension("tsx"),
+        base.with_extension("mts"),
+        base.with_extension("mjs"),
+        base.with_extension("js"),
+        base.with_extension("cjs"),
         base.join("index.ts"),
         base.join("index.tsx"),
         base.join("index.mts"),
@@ -2862,6 +2871,44 @@ mod tests {
                 .map(|(path, source)| (PathBuf::from(path), source.to_string()))
                 .collect(),
         )
+    }
+
+    /// A specifier's last extension names the source TypeScript compiles (`./Button.js` is
+    /// `Button.tsx`, `./Button.view.js` is `Button.view.ts`), and a dotted name with no script
+    /// extension gets one added (`./Counter.view` is `Counter.view.tsx`).
+    #[test]
+    fn specifiers_resolve_by_replacing_or_adding_the_extension() {
+        let fs = memory(&[
+            ("/p/sp/app/page.tsx", ""),
+            ("/p/sp/components/Button.tsx", ""),
+            ("/p/sp/components/Card.view.ts", ""),
+            ("/p/sp/components/Counter.view.tsx", ""),
+            ("/p/sp/components/Counter.tsx", ""),
+            ("/p/sp/lib/util.ts", ""),
+            ("/p/sp/lib/data.mts", ""),
+            ("/p/sp/lib/plain.js", ""),
+        ]);
+        let from = Path::new("/p/sp/app/page.tsx");
+        let resolved = |spec: &str| {
+            resolve(&fs, from, spec, Span::NONE)
+                .map(|p| p.to_string_lossy().into_owned())
+                .map_err(|d| d.message)
+        };
+        for (spec, want) in [
+            ("../components/Button.js", "/p/sp/components/Button.tsx"),
+            ("../components/Button.jsx", "/p/sp/components/Button.tsx"),
+            ("../components/Button", "/p/sp/components/Button.tsx"),
+            ("../components/Card.view.js", "/p/sp/components/Card.view.ts"),
+            ("../components/Card.view", "/p/sp/components/Card.view.ts"),
+            ("../components/Counter.view", "/p/sp/components/Counter.view.tsx"),
+            ("../components/Counter.view.js", "/p/sp/components/Counter.view.tsx"),
+            ("../lib/util.js", "/p/sp/lib/util.ts"),
+            ("../lib/data.mjs", "/p/sp/lib/data.mts"),
+            ("../lib/plain.js", "/p/sp/lib/plain.js"),
+        ] {
+            assert_eq!(resolved(spec).as_deref(), Ok(want), "{spec}");
+        }
+        assert!(resolved("../components/Missing.view").is_err());
     }
 
     /// `app_files` loads every module under `sp/` but the reserved folders, declaration files and

@@ -148,6 +148,12 @@ export async function setupSite(run, spec, options) {
   }
 }
 
+// Studio counts each launch and, in an automated run (CI=…), prints "Would have bumped stat: …" to
+// stdout instead, which ends up in front of WP-CLI's own output. Its hidden --avoid-telemetry skips
+// the launch stats. It goes last: Studio's `wp` reads WP-CLI's arguments from argv[3] on and
+// removes the flag from them itself.
+const STUDIO_QUIET = ['--avoid-telemetry'];
+
 function studioEnvironment(env = process.env) {
   // Studio binds localhost using normal DNS lookup, while Node's connections can ignore ::1
   // on a host with only IPv6 loopback. Prefer IPv4 for Studio and its workers.
@@ -158,7 +164,7 @@ function executeStudio(studio, site, args, options) {
   const preload = ['create', 'start'].includes(args[0])
     ? ['--import', pathToFileURL(join(here, 'studio-download.mjs')).href]
     : [];
-  return execute(process.execPath, [...preload, studio, ...args, '--path', site], {
+  return execute(process.execPath, [...preload, studio, ...args, '--path', site, ...STUDIO_QUIET], {
     ...options, label: studio, env: studioEnvironment(options?.env),
     filterUpdate: ['create', 'start', 'stop', 'status'].includes(args[0]),
   });
@@ -749,7 +755,7 @@ async function exportSite(content, seed) {
   async function cleanup() {
     if (created) {
       await run(['stop'], { capture: true }).catch(() => {});
-      await execute(process.execPath, [studio, 'delete', site, '--no-files'], { capture: true, env: studioEnvironment() }).catch(() => {});
+      await execute(process.execPath, [studio, 'delete', site, '--no-files', ...STUDIO_QUIET], { capture: true, env: studioEnvironment() }).catch(() => {});
       created = false;
     }
     await rm(work, { recursive: true, force: true });
@@ -765,7 +771,13 @@ async function exportSite(content, seed) {
     for (const slug of plugins) await cp(join(content, 'plugins', slug), join(site, 'wp-content/plugins', slug), { recursive: true, dereference: true });
     const activate = [...manifest.dependencies.map((d) => d.slug), 'spacepress-runtime'];
     for (const slug of ['spacepress-identity', `spacepress-app-${manifest.app}`]) if (plugins.includes(slug)) activate.push(slug);
-    for (const slug of activate) await run(['wp', 'plugin', 'activate', slug], { capture: true });
+    // In the CLI context: WP-CLI 3 runs `plugin` commands in the admin context, where an activation
+    // redirect can end the process early. Studio's bundled WP-CLI (2.12) accepts the flag too.
+    for (const slug of activate) await run(['wp', 'plugin', 'activate', slug, '--context=cli'], { capture: true });
+    // An activation that exits early can still report success: check the set before setup.
+    const active = studioJson(await run(['wp', 'plugin', 'list', '--status=active', '--format=json', '--context=cli'], { capture: true })).map((plugin) => plugin.name);
+    const inactive = activate.filter((slug) => !active.includes(slug));
+    if (inactive.length > 0) throw new Error(`These plugins did not activate: ${inactive.join(', ')}`);
     await setupSite(run, { site, wordpress: WORDPRESS_VERSION, sqlite: '3.1.2', localized: manifest.locales !== null }, { capture: true });
     // WordPress's sample post, page and comment are not the project's content: gone before SpacePress
     // stores anything of its own.
@@ -843,7 +855,7 @@ async function main() {
   };
   if (mode === 'wp') {
     // `spacepress wp` and the site commands: WP-CLI's own stdio and exit status, untouched.
-    const child = spawn(process.execPath, [await binary(), 'wp', ...process.argv.slice(4), '--path', managed.owner.site], {
+    const child = spawn(process.execPath, [await binary(), 'wp', ...process.argv.slice(4), '--path', managed.owner.site, ...STUDIO_QUIET], {
       stdio: 'inherit', env: studioEnvironment(studioEnv),
     });
     const [code, signal] = await once(child, 'exit');
@@ -987,8 +999,12 @@ async function main() {
       const active = studioJson(await runStudio(['wp', 'plugin', 'list', '--status=active', '--format=json'], { capture: true })).map((plugin) => plugin.name);
       // Each activation gets a fresh WordPress bootstrap, including plugins_loaded dependencies.
       for (const slug of activate) {
-        if (!active.includes(slug)) await runStudio(['wp', 'plugin', 'activate', slug]);
+        if (!active.includes(slug)) await runStudio(['wp', 'plugin', 'activate', slug, '--context=cli']);
       }
+      // An activation that exits early can still report success: check the set.
+      const now = studioJson(await runStudio(['wp', 'plugin', 'list', '--status=active', '--format=json', '--context=cli'], { capture: true })).map((plugin) => plugin.name);
+      const inactive = activate.filter((slug) => !now.includes(slug));
+      if (inactive.length > 0) throw new Error(`These plugins did not activate: ${inactive.join(', ')}`);
     }
     // The platform check: at startup, and when what it checks (a localized app) changed.
     if (!previous || JSON.stringify(spec) !== previous.spec) {

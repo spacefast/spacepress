@@ -89,7 +89,7 @@ test('Docker-free dev supports editing, jobs, identity, uploads, rebuild recover
   t.after(async () => {
     await browser?.close();
     const failures = [];
-    const studio = async (...args) => (await exec('npx', ['--yes', '--package', 'wp-studio@2.5.0', '--', 'studio', ...args], { timeout: 60000, maxBuffer: 4 * 1024 * 1024 })).stdout;
+    const studio = async (...args) => (await exec('npx', ['--yes', '--package', 'wp-studio@2.5.0', '--', 'studio', ...args, '--avoid-telemetry'], { timeout: 60000, maxBuffer: 4 * 1024 * 1024 })).stdout;
     const sites = async () => JSON.parse(await studio('list', '--format=json'));
     try { await command(['dev', 'stop', project], env); }
     catch (error) { failures.push(error); }
@@ -118,12 +118,13 @@ test('Docker-free dev supports editing, jobs, identity, uploads, rebuild recover
   const originalTypes = await readFile(dbTypes, 'utf8');
   assert.match(originalTypes, /processed/);
   assert.doesNotMatch(await (await fetch(base)).text(), /spacepress-dev\/live-client/);
-  // The summary links SpacePress Admin where it is mounted. Studio's server reads no .htaccess, so the
-  // address answers with the form every server serves, wp-admin's own page for SpacePress Admin.
+  // The summary links SpacePress Admin where it is mounted. The address is served by WordPress itself
+  // (no .htaccess rule): a signed-out visitor is sent to sign in and comes back to it; signed in, it
+  // lands on wp-admin's own page for SpacePress Admin (tests/wp/admin.test.ts covers that redirect).
   assert.match(firstStart, new RegExp(`SpacePress Admin: ${base}/wp-admin/new/\n`));
   const adminLink = await fetch(`${base}/wp-admin/new/`, { redirect: 'manual' });
   assert.equal(adminLink.status, 302);
-  assert.equal(adminLink.headers.get('location'), `${base}/wp-admin/admin.php?page=spacepress-admin&p=%2F`);
+  assert.equal(adminLink.headers.get('location'), `${base}/wp-login.php?redirect_to=${encodeURIComponent(`${base}/wp-admin/new/`)}`);
   // A coding agent's view of the same site: its state and URL, a read, and (only when the server
   // was started with --allow-writes) a write and an action, all through the site commands.
   const [devStatus, refusedInsert] = await mcp([project], env, [

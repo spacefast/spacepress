@@ -43,9 +43,8 @@ final class Plugin {
 	private array $drops = array();
 
 	/** A standalone deploy can replace schema.php mid-request. A managed build's files are immutable. */
-	private ?string $loadedHash             = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
-	private ?string $loadedSchemaHash       = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
-	private ?string $verifiedStorageVersion = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
+	private ?string $loadedHash       = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
+	private ?string $loadedSchemaHash = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 
 	public function __construct( public readonly string $dir, string $mainFile, public readonly Schema $schema ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		if ( ! Runtime::managed() ) {
@@ -699,11 +698,10 @@ final class Plugin {
 		$schemaHash = $this->schemaHash(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		NativePosts::rememberPostTypes( $this->schema, $schemaHash ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		update_option( $this->schema_option(), $schemaHash, false ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		$this->loadedSchemaHash       = $schemaHash; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP property name. Preserve the existing PHP variable name.
-		$storage_version              = $this->storage_check_version();
-		$this->verifiedStorageVersion = $storage_version; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-		update_option( $this->storage_ok_option(), $storage_version, false );
-		wp_cache_set( $this->storage_ok_option(), $storage_version, 'spacepress', HOUR_IN_SECONDS );
+		$this->loadedSchemaHash = $schemaHash; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP property name. Preserve the existing PHP variable name.
+		// A record of a passing storage check let writes reach a table converted to MyISAM outside
+		// SpacePress; none is kept any more, and a site that has one drops it here.
+		delete_option( 'sp_' . $this->schema->name() . '_storage_ok' );
 
 		return $applied;
 	}
@@ -748,46 +746,17 @@ final class Plugin {
 	}
 
 	/**
-	 * Verify InnoDB + utf8mb4 storage compatibility, cached per schema hash/version so MySQL write
-	 * transactions do not query `information_schema.TABLES` on every write.
+	 * Verify InnoDB + utf8mb4 storage. The connection calls this before the first write or locking
+	 * read of each outer app transaction (nested savepoints share it), so a table converted to MyISAM
+	 * outside SpacePress is refused at the next transaction that writes, whatever ran before in the
+	 * same request, job batch or CLI run, as docs/operations/deploy-self-hosted.md promises.
 	 */
 	public function requireWritableStorage(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		$version = $this->storage_check_version();
-		if ( $this->verifiedStorageVersion === $version ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase, WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing PHP property name. Preserve the existing comparison order.
-			return;
-		}
-		$key = $this->storage_ok_option();
-		if ( wp_cache_get( $key, 'spacepress' ) === $version || get_option( $key ) === $version ) {
-			$this->verifiedStorageVersion = $version; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-			wp_cache_set( $key, $version, 'spacepress', HOUR_IN_SECONDS );
-
-			return;
-		}
 		$bad = $this->storageProblems();
 		if ( array() !== $bad ) {
 			error_log( '[spacepress] SpacePress requires InnoDB and utf8mb4: ' . implode( ', ', $bad ) );
 			throw new \SpacePress\HttpError( 503, 'unavailable', self::UNAVAILABLE );
 		}
-		$this->verifiedStorageVersion = $version; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-		wp_cache_set( $key, $version, 'spacepress', HOUR_IN_SECONDS );
-	}
-
-	/** Clear the cached storage-compatibility verification (for schema changes or tests). */
-	public function forgetStorageCheckCache(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		$this->verifiedStorageVersion = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-		$key                          = $this->storage_ok_option();
-		wp_cache_delete( $key, 'spacepress' );
-		delete_option( $key );
-	}
-
-	private function storage_ok_option(): string {
-		return 'sp_' . $this->schema->name() . '_storage_ok';
-	}
-
-	private function storage_check_version(): string {
-		$loaded = $this->loadedSchemaHash ??= $this->schemaHash(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-
-		return $loaded . ':' . $this->connection()->prefix() . ':' . (string) get_option( $this->schema_option(), '' );
 	}
 
 	/**

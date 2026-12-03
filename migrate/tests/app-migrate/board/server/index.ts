@@ -18,6 +18,8 @@ export default capsule({
       category: string().optional().default("inbox"),
       owner: userId(),
       parent: id("tasks").optional(),
+      // Names the 1.0 editor types reserve for soft deletes; a 0.8 table may use them.
+      deletedBy: string().optional(),
     }).index("by_owner", ["owner"]).index("by_done", ["done"]),
   },
   queries: {
@@ -46,6 +48,10 @@ export default capsule({
       return ctx.db.tasks.update(id, { done });
     }),
     remove: mutation(async (ctx, id: string) => ctx.db.tasks.delete(id)),
+    archive: mutation(async (ctx, id: string, by: string) => {
+      await ctx.db.tasks.update(id, { deletedBy: by });
+      return (await ctx.db.tasks.get(id))?.deletedBy ?? null;
+    }),
     rollback: mutation(async (ctx) => {
       await ctx.db.tasks.insert({ title: "must roll back", owner: "legacy-user" });
       throw new Error("rollback proof");

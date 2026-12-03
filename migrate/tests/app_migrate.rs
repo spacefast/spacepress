@@ -134,6 +134,19 @@ fn generates_compiled_app_and_adoption_snapshot_without_touching_source() {
     assert!(!out.exists());
     let (ok, written) = migrate(&fixture("board"), &out, &["--space", "spc_migrate_test"]);
     assert!(ok, "{written:#}");
+    // The report says how a table write differs from 0.8: the 404 when a row is removed between
+    // the existence check and the write.
+    let table_writes = written["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["pointer"] == "/schema" && e["outcome"] == "review")
+        .unwrap_or_else(|| panic!("{written:#}"));
+    let reason = table_writes["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("now fails the call with 404") && !reason.contains("revision"),
+        "{reason}"
+    );
     assert_eq!(written["status"], "written");
     assert_eq!(dry["adoption_sql"], written["adoption_sql"]);
     // Realtime maps: v2 announces every committed write, so the declaration and ctx.invalidate go.
@@ -224,7 +237,16 @@ fn fresh_tables_for_a_new_space() {
         .arg(
             r#"$r = fn ($n, $in) => $wp->call("POST", "/actions/$n", (object) $in, "admin")[1];
                $added = $r("add", ["input" => ["title" => "  Hello  "]]);
-               echo json_encode(["added" => [$added["title"], $added["done"], $added["score"], $added["category"]], "count" => $r("count", [])]), "\n";"#,
+               $count = $r("count", []);
+               // A 0.8 delete removed the row outright: true, then false, no row left and no Trash,
+               // purge or earlier revision behind it. A field named `deletedBy` is the app's own.
+               global $wpdb;
+               $gone = $r("add", ["input" => ["title" => "Gone"]])["id"];
+               $archived = $r("archive", ["id" => $gone, "by" => "ops"]);
+               $removed = [$r("remove", ["id" => $gone]), $r("remove", ["id" => $gone])];
+               $rows = (int) $wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM {$wpdb->prefix}sp_tasks WHERE id = %d", $gone));
+               $revisions = $wpdb->get_col($wpdb->prepare("SELECT op FROM {$wpdb->prefix}sp__revisions WHERE collection = 'tasks' AND pk = %s ORDER BY id", (string) $gone));
+               echo json_encode(["added" => [$added["title"], $added["done"], $added["score"], $added["category"]], "count" => $count, "archived" => $archived, "removed" => $removed, "rows" => $rows, "revisions" => $revisions]), "\n";"#,
         )
         .arg("null")
         .output()
@@ -234,7 +256,7 @@ fn fresh_tables_for_a_new_space() {
         .unwrap_or_else(|_| panic!("{stdout}{}", String::from_utf8_lossy(&run.stderr)));
     assert_eq!(
         got,
-        serde_json::json!({ "added": ["Hello", false, 2, "inbox"], "count": 1 })
+        serde_json::json!({ "added": ["Hello", false, 2, "inbox"], "count": 1, "archived": "ops", "removed": [true, false], "rows": 0, "revisions": [] })
     );
     // A Space binding still adopts, and the two modes exclude each other.
     let (ok, adopted) = migrate(
@@ -1945,7 +1967,7 @@ $out = [];
 foreach (json_decode(file_get_contents('php://stdin'), true) as [$name, $input, $env]) {
   \SpacePress\Env::isolate($env);
   $fn = '\\SpacePressApp\\' . $schema['actions'][$name]['handler'];
-  try { $out[] = ['data' => $fn(\SpacePress\Seam::toJs($input, ['type' => 'json']), \SpacePress\Seam::ctx(['user' => null]))]; }
+  try { $out[] = ['data' => $fn(\SpacePress\Seam::ctx(['user' => null]), \SpacePress\Seam::toJs($input, ['type' => 'json']))]; }
   catch (\SpacePress\HttpError $e) { $out[] = ['error' => $e->errorCode]; }
 }
 echo \SpacePress\Js::jsonStringify($out);
@@ -2135,7 +2157,7 @@ fn ctx_email_send_maps_to_mail_send_and_queries_still_refuse() {
             && e["reason"]
                 .as_str()
                 .unwrap()
-                .starts_with("ctx.email.send becomes mail.send")
+                .starts_with("ctx.email.send becomes ctx.mail.send")
     }));
     build(&out);
     let root = temp.path().join("query");
@@ -2163,6 +2185,33 @@ fn ctx_email_send_maps_to_mail_send_and_queries_still_refuse() {
     let (ok, report) = migrate(&root, &temp.path().join("nested-out"), &[]);
     assert!(ok, "{report:#}");
     build(&temp.path().join("nested-out"));
+    // A send in a helper the handler passes its context to carries the same warning: the helper's
+    // `true` now means queued, too.
+    let root = temp.path().join("helper");
+    std::fs::create_dir_all(root.join("server")).unwrap();
+    std::fs::write(root.join("sf.jsonc"), r#"{"runtime":{"kind":"zero"}}"#).unwrap();
+    std::fs::write(
+        root.join("server/index.ts"),
+        r#"import { capsule, mutation } from '@spacefast/zero/server';
+async function notify(ctx: any, to: string) { await ctx.email.send({ from: "a@example.test", to, subject: "s", text: "t" }); return true; }
+export default capsule({mutations:{m:mutation(async (ctx, to: string) => notify(ctx, to))}});"#,
+    )
+    .unwrap();
+    let (ok, report) = migrate(&root, &temp.path().join("helper-out"), &[]);
+    assert!(ok, "{report:#}");
+    assert!(
+        report["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["outcome"] == "review"
+                && e["reason"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("ctx.email.send becomes ctx.mail.send")),
+        "{report:#}"
+    );
+    build(&temp.path().join("helper-out"));
     // A send left floating inside a nested function is still refused.
     let root = temp.path().join("floating");
     project(

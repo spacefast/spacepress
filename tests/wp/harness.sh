@@ -39,7 +39,15 @@ compose() {
   [[ ${SP_WP_S3:-0} != 1 ]] || files+=(-f compose.s3.yml)
   docker compose -p "$SP_WP_PROJECT" "${files[@]}" "$@"
 }
-wp() { compose exec -T cli wp "$@"; }
+# WP-CLI 3 runs `wp plugin` and `wp theme` in WordPress's admin context by default. There Polylang's
+# activation wizard redirects and ends the process part way, so scripted plugin and theme commands
+# run in the CLI context, as every other command does.
+wp() {
+  case ${1:-} in
+    plugin|theme) compose exec -T cli wp --context=cli "$@" ;;
+    *) compose exec -T cli wp "$@" ;;
+  esac
+}
 sql() { compose exec -T db mariadb -uwordpress -pspacepress-test-db wordpress --batch -e "$1"; }
 
 # Provider provisioning is separate from installing/activating the WordPress artifact.
@@ -156,7 +164,11 @@ print('spacepress-app-'+manifest['app'])
 if 'spacepress-admin' in manifest['plugins']: print('spacepress-admin')
 ACTIVATE
   )
-  for slug in "${activation[@]}"; do wp plugin activate "$slug" >/dev/null; done
+  # Each activation is checked: a command that ends part way must not leave a half-set-up site.
+  for slug in "${activation[@]}"; do
+    wp plugin activate "$slug" >/dev/null
+    [[ $(wp plugin get "$slug" --field=status) == active ]] || { echo "$slug did not activate" >&2; exit 1; }
+  done
   # Test-only must-use plugins (outgoing mail kept on disk for sign-in codes).
   wp eval 'wp_mkdir_p(WPMU_PLUGIN_DIR); foreach (glob("/spacepress-mu-plugins/*.php") as $f) { copy($f, WPMU_PLUGIN_DIR . "/spacepress-harness-" . basename($f)); }' >/dev/null
 

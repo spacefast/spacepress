@@ -91,9 +91,12 @@ test('lifecycle commands use the site list for missing registrations and leave W
   await writeFile(join(studio, '../../package.json'), '{"name":"wp-studio","version":"2.5.0"}');
   const updateBox = '\n╭───────────────────────────────────╮\n│ Run npm update -g wp-studio       │\n╰───────────────────────────────────╯\n';
   await writeFile(join(studio, 'main.mjs'), `
+    // Like Studio: --avoid-telemetry (last) skips the launch stats, which would print to stdout.
+    const quiet = process.argv.indexOf('--avoid-telemetry');
+    if (quiet === -1) { console.log('Would have bumped stat: lifecycle=1'); process.exit(9); }
+    process.argv.splice(quiet, 1);
     const mode = process.argv[2];
     if (mode !== 'list') process.stderr.write(${JSON.stringify(updateBox)});
-    if (mode !== 'wp') console.log('Would have bumped stat: lifecycle=1');
     if (mode === 'list') {
       console.log(JSON.stringify(process.env.SP_TEST_REGISTERED ? [{ path: process.argv.at(-1) }] : []));
     } else if (mode === 'wp') {
@@ -207,7 +210,12 @@ test('a preserved file symlink gives Studio the physical setup file', async (t) 
   await writeFile(join(studio, 'package.json'), JSON.stringify({ name: 'wp-studio', version: '2.5.0' }));
   await writeFile(join(studio, 'dist/cli/main.mjs'), `
     import { mkdirSync, readFileSync } from 'node:fs';
+    if (process.argv.includes('--avoid-telemetry')) process.argv.splice(process.argv.indexOf('--avoid-telemetry'), 1);
     if (process.argv[2] === 'create') mkdirSync(process.argv.at(-1));
+    // The manifest activates only the runtime; the check after activation reads the active set.
+    if (process.argv[2] === 'wp' && process.argv[3] === 'plugin' && process.argv[4] === 'list') {
+      console.log(JSON.stringify([{ name: 'spacepress-runtime' }])); process.exit(0);
+    }
     if (process.argv[2] === 'wp' && process.argv[3] === 'eval-file') {
       readFileSync(process.argv[4]);
       console.error('physical setup file read'); process.exit(7);

@@ -1038,6 +1038,25 @@ export const onceRegex = mutation({}, async ({ once }) => {
 
 export const onceNull = mutation({}, async ({ once }) => [await once("lane-d-null", () => null), await once("lane-d-null", () => "second")]);
 
+// A once() that fails after its callback wrote (an inner receipt, a keyed job) leaves neither behind
+// for a caller that catches it: the inner once runs again, and the job key gets a new id.
+export const onceCaughtRollsBack = mutation({}, async ({ once }) => {
+  let inner = 0;
+  let firstId = "";
+  try {
+    await once("lane-d-caught", async () => {
+      await once("lane-d-caught-inner", () => { inner++; return inner; });
+      firstId = (await ping.enqueue({ note: "a" }, { key: "lane-d-caught" })).id;
+      return { f: refsRegistered };
+    });
+  } catch {
+    // the snapshot of a function-valued result fails
+  }
+  const again = await once("lane-d-caught-inner", () => { inner++; return inner; });
+  const secondId = (await ping.enqueue({ note: "b" }, { key: "lane-d-caught" })).id;
+  return [inner, again, firstId === secondId];
+});
+
 export const enqueueIds = mutation({}, async () => {
   const plain = await ping.enqueue({ note: "hi" });
   const keyed = await ping.enqueue({ note: "x" }, { key: "lane-d", delay: 5 });

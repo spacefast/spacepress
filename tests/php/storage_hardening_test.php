@@ -357,7 +357,7 @@ check(
 	)
 );
 
-// ================================================================ 3. Cached Plugin::requireWritableStorage() per schema hash/version
+// ================================================================ 3. The storage check: once per outer transaction, nothing remembered
 
 $info_schema_queries  = 0;
 Connection::$observer = static function ( string $sql ) use ( &$info_schema_queries ): void {
@@ -365,32 +365,30 @@ Connection::$observer = static function ( string $sql ) use ( &$info_schema_quer
 		++$info_schema_queries;
 	}
 };
+$probe = $plugin->connection()->prefix() . 'sp_storage_check_probe';
+$plugin->connection()->run( "CREATE TABLE IF NOT EXISTS `$probe` (value INT NOT NULL)" );
+// What an older release left: a recorded pass in the option and the object cache.
+update_option( 'sp_' . $plugin->schema->name() . '_storage_ok', 'anything', false );
+wp_cache_set( 'sp_' . $plugin->schema->name() . '_storage_ok', 'anything', 'spacepress', HOUR_IN_SECONDS );
 try {
-	$plugin->forgetStorageCheckCache();
-	$plugin->requireWritableStorage();
-	$plugin->requireWritableStorage();
-	$plugin->requireWritableStorage();
-	eq( 'requireWritableStorage() queries information_schema.TABLES once across repeated calls', $info_schema_queries, 1 );
-
-	// Simulate a new PHP request with warm object cache (reset only in-process property).
-	$ref_verified = new \ReflectionProperty( Plugin::class, 'verifiedStorageVersion' );
-	$ref_verified->setValue( $plugin, null );
-	$plugin->requireWritableStorage();
-	eq( 'requireWritableStorage() hits wp_cache on subsequent requests without querying information_schema', $info_schema_queries, 1 );
-
-	// Changing schema hash/version invalidates the cache and triggers a fresh check.
-	$schema_opt   = 'sp_' . $plugin->schema->name() . '_schema';
-	$orig_version = get_option( $schema_opt, '' );
-	update_option( $schema_opt, $orig_version . '-v2' );
-	try {
-		$plugin->requireWritableStorage();
-		eq( 'requireWritableStorage() re-checks when schema version changes', $info_schema_queries, 2 );
-	} finally {
-		update_option( $schema_opt, $orig_version );
-		$plugin->forgetStorageCheckCache();
-	}
+	$write = static fn () => $plugin->connection()->run( "INSERT INTO `$probe` VALUES (1)" );
+	$plugin->connection()->transaction(
+		static function () use ( $plugin, $write ): void {
+			$write();
+			$write();
+			$plugin->connection()->transaction( $write );
+		}
+	);
+	$mysql = ! $plugin->connection()->sqlite();
+	eq( 'one outer transaction checks storage once, savepoints included (MySQL only)', $info_schema_queries, $mysql ? 1 : 0 );
+	$plugin->connection()->transaction( $write );
+	eq( 'the next transaction checks again, whatever a past release recorded', $info_schema_queries, $mysql ? 2 : 0 );
+	$plugin->connection()->transaction( static fn () => $plugin->connection()->run( "SELECT value FROM `$probe`" ) );
+	eq( 'a transaction that only reads never checks', $info_schema_queries, $mysql ? 2 : 0 );
 } finally {
 	Connection::$observer = null;
+	$plugin->connection()->run( "DROP TABLE IF EXISTS `$probe`" );
+	delete_option( 'sp_' . $plugin->schema->name() . '_storage_ok' );
 }
 
 // ================================================================ 4. Bounded wp-postpass_* password hashing in WpPostStore
@@ -574,6 +572,52 @@ eq(
 	)
 );
 
+// 5c2. The storage check runs on the handle the transaction writes with: in a deferred reading()
+// scope the server transaction starts on the primary first, then the check, then the write. A full
+// rollback of a nested deferred scope arms it again for the next server transaction.
+$checked_on = array();
+$check_conn = new Connection(
+	$hyper,
+	static function () use ( &$check_conn, &$checked_on, $hyper, $plugin ): void {
+		$checked_on[] = $hyper->dbh === $hyper->primary ? 'primary' : 'replica';
+		( new \SpacePress\Wp\Migrator( $check_conn, sys_get_temp_dir(), $plugin->schema ) )->nonInnoDb();
+	}
+);
+$engine_query = static fn ( array $log ): array => array_map( static fn ( string $line ): string => str_contains( $line, 'information_schema.TABLES' ) ? explode( ':', $line, 2 )[0] . ':engine-check' : $line, $log );
+$hyper->log->exchangeArray( array() );
+$check_conn->reading(
+	static function () use ( $check_conn ): void {
+		$check_conn->run( 'SELECT 3' );
+		try {
+			$check_conn->reading(
+				static function () use ( $check_conn ): void {
+					$check_conn->run( 'SELECT id FROM wp_posts WHERE ID = 1 FOR UPDATE' );
+					throw new \RuntimeException( 'nested failure' );
+				}
+			);
+		} catch ( \RuntimeException ) {
+			// caught: the outer scope carries on
+		}
+		$check_conn->run( 'UPDATE wp_posts SET post_title = ?', array( 'after' ) );
+	}
+);
+eq(
+	'HyperDB storage checks follow START TRANSACTION on the primary, and a rolled-back nested scope re-arms the check',
+	$engine_query( $hyper->log->getArrayCopy() ),
+	array(
+		'replica:stmt:SELECT 3',
+		'primary:query:START TRANSACTION',
+		'primary:engine-check',
+		'primary:stmt:SELECT id FROM wp_posts WHERE ID = 1 FOR UPDATE',
+		'primary:query:ROLLBACK',
+		'primary:query:START TRANSACTION',
+		'primary:engine-check',
+		'primary:stmt:UPDATE wp_posts SET post_title = ?',
+		'primary:query:COMMIT',
+	)
+);
+eq( 'each storage check ran while the primary was the active handle', $checked_on, array( 'primary', 'primary' ) );
+
 // 5d. Primary handle replacement mid-transaction is STILL detected as 2006.
 $reconnect_code = null;
 try {
@@ -639,6 +683,47 @@ eq(
 		'site:query:COMMIT',
 	)
 );
+
+// The storage check reads information_schema, which names no dataset table: on the site writer that
+// started the transaction, not the replica HyperDB would route it to.
+$multi_hyper->log->exchangeArray( array() );
+$multi_check = new Connection(
+	$multi_hyper,
+	static function () use ( &$multi_check, $plugin ): void {
+		( new \SpacePress\Wp\Migrator( $multi_check, sys_get_temp_dir(), $plugin->schema ) )->nonInnoDb();
+	}
+);
+$multi_check->reading(
+	static function () use ( $multi_check ): void {
+		$multi_check->run( 'SELECT ID FROM wp_site_posts WHERE ID = 1 FOR UPDATE' );
+	}
+);
+eq(
+	'multi-dataset HyperDB runs the storage check on the site writer that holds the transaction',
+	$engine_query( $multi_hyper->log->getArrayCopy() ),
+	array(
+		'site:query:START TRANSACTION',
+		'site:engine-check',
+		'site:stmt:SELECT ID FROM wp_site_posts WHERE ID = 1 FOR UPDATE',
+		'site:query:COMMIT',
+	)
+);
+
+// A write or locking read inside onTransactionHandle() still gets the cross-dataset check.
+$multi_hyper->log->exchangeArray( array() );
+$pinned_err = null;
+try {
+	$multi_conn->transaction(
+		static function () use ( $multi_conn ): void {
+			$multi_conn->run( 'UPDATE wp_site_posts SET post_title = ?', array( 'site-ok' ) );
+			$multi_conn->onTransactionHandle( static fn () => $multi_conn->run( 'UPDATE wp_global_opts SET option_value = ?', array( 'bad' ) ) );
+		}
+	);
+} catch ( DbError $e ) {
+	$pinned_err = $e->getMessage();
+}
+check( 'onTransactionHandle() still refuses a cross-dataset write', is_string( $pinned_err ) && str_contains( $pinned_err, 'cross-dataset' ), $pinned_err );
+check( 'the refused pinned write never reached a writer', ! in_array( 'site:stmt:UPDATE wp_global_opts SET option_value = ?', $multi_hyper->log->getArrayCopy(), true ) && ! in_array( 'global:stmt:UPDATE wp_global_opts SET option_value = ?', $multi_hyper->log->getArrayCopy(), true ), $multi_hyper->log->getArrayCopy() );
 
 $multi_hyper->log->exchangeArray( array() );
 $cross_err = null;

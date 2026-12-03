@@ -5,7 +5,7 @@ import { Link } from "spacepress/app";
 export const metadata = { title: "Home" };
 
 export default async function Home() {
-  const posts = await db.query.blog.findMany({ columns: { title: true, slug: true }, orderBy: { pubDate: "desc" }, limit: 3 });
+  const posts = await db.blog.list({ orderBy: { pubDate: "desc" }, limit: 3 });
   return (
     <>
       <h1>Journal</h1>

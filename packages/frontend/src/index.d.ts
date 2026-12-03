@@ -1,6 +1,8 @@
 export interface FrontendOptions {
   /** The SpacePress project directory. Defaults to the current directory. */
   root?: string;
+  /** The app directory, `defineConfig({ dir })`, relative to root. Defaults to "sp". */
+  dir?: string;
   /** Public browser entries, relative to root. Defaults to { main: "browser/index.ts" }. */
   entries?: Record<string, string>;
   /** JSX uses React by default. Other JSX transforms are scoped to the supplied project-relative globs. */

@@ -143,7 +143,7 @@ final class UserMeta {
 		return $response;
 	}
 
-	/** @var array{\WP_REST_Request, array, bool}|null compiled SpacePress clauses for a users list: request, clauses, searched */
+	/** @var array{\WP_REST_Request, array, bool, bool}|null compiled SpacePress clauses (or key list when constraintReadsSafe() is false) for a users list */
 	private static ?array $selected = null;
 
 	/** `where`/`orderBy` on the users list: SpacePress pushes SQL clauses into WP_User_Query; core keeps its pagination. */
@@ -151,8 +151,8 @@ final class UserMeta {
 		if ( ! is_array( $args ) || null === self::$selected || self::$selected[0] !== $request ) {
 			return $args;
 		}
-		[, $clauses, $searched] = self::$selected;
-		self::$selected         = null;
+		[, $selection, $searched, $by_keys] = self::$selected;
+		self::$selected                     = null;
 		if ( $searched ) {
 			// SpacePress's search picked the users, as this viewer reads them; core's own search over
 			// login, email and name would match fields the viewer can't read.
@@ -162,6 +162,13 @@ final class UserMeta {
 		// `list_users`, which drops a member's own row. When the query runs under SpacePress's read rule
 		// (`self`, a filter), core's authors-only default is replaced by the rule's SQL clauses.
 		unset( $args['has_published_posts'] );
+		if ( $by_keys ) {
+			[$keys, $ordered] = $selection;
+			$include          = empty( $args['include'] ) ? $keys : array_values( array_intersect( $keys, array_map( 'intval', (array) $args['include'] ) ) );
+
+			return array( 'include' => array() === $include ? array( 0 ) : $include ) + ( $ordered ? array( 'orderby' => 'include' ) : array() ) + $args;
+		}
+		$clauses                 = $selection;
 		$token                   = SpacePressQuery::token();
 		$args['sp_clause_token'] = $token;
 		$conn                    = self::plugin()->connection();
@@ -171,14 +178,17 @@ final class UserMeta {
 			}
 			SpacePressQuery::applyUserQuery( $query, $clauses, $conn );
 		};
-		$cleanup                 = static function ( mixed $response ) use ( $apply, &$cleanup ): mixed {
+		$cleanup                 = static function ( mixed $response, mixed $server = null, mixed $req = null ) use ( $request, $apply, &$cleanup ): mixed {
+			if ( null !== $req && $req !== $request ) {
+				return $response;
+			}
 			remove_action( 'pre_user_query', $apply, PHP_INT_MAX );
 			remove_filter( 'rest_post_dispatch', $cleanup, PHP_INT_MAX );
 
 			return $response;
 		};
 		add_action( 'pre_user_query', $apply, PHP_INT_MAX );
-		add_filter( 'rest_post_dispatch', $cleanup, PHP_INT_MAX );
+		add_filter( 'rest_post_dispatch', $cleanup, PHP_INT_MAX, 3 );
 
 		return $args;
 	}
@@ -186,13 +196,24 @@ final class UserMeta {
 	/** A users list with `where`/`orderBy`/`search`: compile SpacePress SQL clauses before core's query. */
 	private static function select( \WP_REST_Request $request ): ?\WP_Error {
 		$collection = self::collection() ?? throw new \LogicException( 'No users kind' );
-		$conn       = self::plugin()->connection();
+		$viewer     = CoreAccess::viewer() ?? new Viewer( null );
+		if ( ! \SpacePress\Extensions::constraintReadsSafe() ) {
+			try {
+				$keys = SpacePressQuery::keys( $collection, $request, $viewer, searched: $searched, force: true, has_sp_params: $has_sp_params );
+			} catch ( HttpError $e ) {
+				return CoreAccess::error( $e );
+			}
+			self::$selected = null === $keys ? null : array( $request, array( $keys, $has_sp_params && null !== $request['orderBy'] ), $searched, true );
+
+			return null;
+		}
+		$conn = self::plugin()->connection();
 		try {
-			$clauses = SpacePressQuery::clauses( $collection, $request, CoreAccess::viewer() ?? new Viewer( null ), $conn->wpdb()->users, searched: $searched );
+			$clauses = SpacePressQuery::clauses( $collection, $request, $viewer, $conn->wpdb()->users, searched: $searched );
 		} catch ( HttpError $e ) {
 			return CoreAccess::error( $e );
 		}
-		self::$selected = null === $clauses ? null : array( $request, $clauses, $searched );
+		self::$selected = null === $clauses ? null : array( $request, $clauses, $searched, false );
 
 		return null;
 	}

@@ -79,14 +79,29 @@ final class Runner {
 					// Run both built-in and user-defined job handlers outside an open DB transaction:
 					// slow HTTP fetches (up to 60s) must never hold InnoDB row locks or leak external
 					// side effects across a rolled-back transaction. Each DB write / once() / enqueue
-					// inside the handler manages its own short transaction.
-					if ( ! is_string( $spec['handler'] ) ) {
-						( $spec['handler'] )( is_array( $input ) ? $input : array(), $ctx );
+					// inside the handler manages its own short transaction. Isolate post-commit callback
+					// failures from already-committed handler writes so a throwing afterCommit hook
+					// cannot trigger a retry that duplicates committed effects.
+					$run_handler = static function () use ( $spec, $input, $ctx ): void {
+						if ( ! is_string( $spec['handler'] ) ) {
+							( $spec['handler'] )( is_array( $input ) ? $input : array(), $ctx );
+						} else {
+							$fn       = '\\SpacePressApp\\' . $spec['handler'];
+							$js_input = \SpacePress\Seam::toJs( is_array( $input ) ? $input : array(), $spec['input'] ?? array() );
+							$js_ctx   = \SpacePress\Seam::ctx( $ctx );
+							\SpacePress\Fetch::inJob( static fn (): mixed => \SpacePress\Timers::run( static fn (): mixed => $fn( $js_ctx, $js_input ) ) );
+						}
+					};
+					$store       = $db->store();
+					if ( $store instanceof \SpacePress\Wp\CompositeStore ) {
+						$store->db->isolatingAfterCommit(
+							static function ( \Throwable $e ) use ( $id ): void {
+								error_log( '[spacepress] job ' . $id . ': a commit callback failed: ' . $e->getMessage() );
+							},
+							$run_handler
+						);
 					} else {
-						$fn       = '\\SpacePressApp\\' . $spec['handler'];
-						$js_input = \SpacePress\Seam::toJs( is_array( $input ) ? $input : array(), $spec['input'] ?? array() );
-						$js_ctx   = \SpacePress\Seam::ctx( $ctx );
-						\SpacePress\Fetch::inJob( static fn (): mixed => \SpacePress\Timers::run( static fn (): mixed => $fn( $js_ctx, $js_input ) ) );
+						$run_handler();
 					}
 
 					return $db->transaction(

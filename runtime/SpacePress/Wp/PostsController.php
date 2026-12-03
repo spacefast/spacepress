@@ -102,14 +102,17 @@ final class PostsController extends \WP_REST_Posts_Controller {
 
 	private function read_items( \WP_REST_Request $request ) {
 		$viewer = CoreAccess::viewer() ?? throw new \LogicException( 'checked' );
-		$conn   = Plugin::instance()?->connection() ?? throw new \LogicException( 'No SpacePress app' );
+		if ( ! \SpacePress\Extensions::constraintReadsSafe() ) {
+			return $this->read_items_filtered( $request, $viewer );
+		}
+		$conn = Plugin::instance()?->connection() ?? throw new \LogicException( 'No SpacePress app' );
 		try {
 			$sp_query = SpacePressQuery::clauses( $this->collection, $request, $viewer, $conn->wpdb()->posts, searched: $searched );
 		} catch ( \SpacePress\HttpError $e ) {
 			return CoreAccess::error( $e );
 		}
 		$access_clauses = null;
-		if ( null === $sp_query || ! \SpacePress\Extensions::constraintReadsSafe() ) {
+		if ( null === $sp_query ) {
 			$access_clauses = CoreAccess::postClauses( $this->collection, 'read', $viewer );
 			if ( false === $access_clauses ) {
 				return CoreAccess::error( \SpacePress\Access::deny( $viewer->user, "read {$this->collection}" ) );
@@ -124,7 +127,10 @@ final class PostsController extends \WP_REST_Posts_Controller {
 		$sent       = $request->get_query_params() + $request->get_body_params();
 		$statuses   = null !== $sp_query && ! isset( $sent['status'] ) ? array( 'post_status' => array( 'publish', 'future', 'draft', 'pending', 'private' ) ) : array();
 		$token      = SpacePressQuery::token();
-		$query_fn   = static function ( array $args ) use ( $statuses, $searched, $token ): array {
+		$query_fn   = static function ( array $args, mixed $req = null ) use ( $request, $statuses, $searched, $token ): array {
+			if ( $req !== $request ) {
+				return $args;
+			}
 			$args                    = $searched ? SpacePressQuery::coreArgs( $args ) : $args;
 			$args['sp_clause_token'] = $token;
 
@@ -151,7 +157,7 @@ final class PostsController extends \WP_REST_Posts_Controller {
 
 			return $posts;
 		};
-		add_filter( "rest_{$this->post_type}_query", $query_fn, PHP_INT_MAX );
+		add_filter( "rest_{$this->post_type}_query", $query_fn, PHP_INT_MAX, 2 );
 		add_filter( 'posts_clauses', $clauses_fn, PHP_INT_MAX, 2 );
 		add_filter( 'the_posts', $mark_fn, 5, 2 );
 		try {
@@ -163,13 +169,47 @@ final class PostsController extends \WP_REST_Posts_Controller {
 		}
 	}
 
+	/** Fallback when custom `onRead` extensions may exclude rows in PHP: evaluate membership before pagination/counting. */
+	private function read_items_filtered( \WP_REST_Request $request, \SpacePress\Viewer $viewer ) {
+		try {
+			$query = SpacePressQuery::keys( $this->collection, $request, $viewer, searched: $searched, force: true, has_sp_params: $has_sp_params );
+		} catch ( \SpacePress\HttpError $e ) {
+			return CoreAccess::error( $e );
+		}
+		$keys = CoreAccess::keys( $this->collection, 'read', $viewer );
+		if ( false === $keys ) {
+			return CoreAccess::error( \SpacePress\Access::deny( $viewer->user, "read {$this->collection}" ) );
+		}
+		$keys     = null === $keys ? null : array_map( 'intval', $keys );
+		$keys     = null === $keys ? $query : array_values( array_intersect( $query ?? array(), $keys ) );
+		$ordered  = $has_sp_params && null !== $request['orderBy'];
+		$sent     = $request->get_query_params() + $request->get_body_params();
+		$statuses = $has_sp_params && ! isset( $sent['status'] ) ? array( 'post_status' => array( 'publish', 'future', 'draft', 'pending', 'private' ) ) : array();
+		$limit    = static function ( array $args, mixed $req = null ) use ( $request, $keys, $ordered, $statuses, $searched ): array {
+			if ( $req !== $request ) {
+				return $args;
+			}
+			$in   = ! empty( $args['post__in'] ) ? array_values( array_intersect( $keys, array_map( 'intval', (array) $args['post__in'] ) ) ) : $keys;
+			$args = $searched ? SpacePressQuery::coreArgs( $args ) : $args;
+
+			return array( 'post__in' => array() === $in ? array( 0 ) : $in ) + ( $ordered ? array( 'orderby' => 'post__in' ) : array() ) + $statuses + $args;
+		};
+		add_filter( "rest_{$this->post_type}_query", $limit, PHP_INT_MAX, 2 );
+		try {
+			return SpacePressQuery::attach( $this->collection, $request, $viewer, parent::get_items( $request ) );
+		} finally {
+			remove_filter( "rest_{$this->post_type}_query", $limit, PHP_INT_MAX );
+		}
+	}
+
 	public function get_item_permissions_check( $request ) {
 		return $this->read_request( $request, fn () => $this->read_item_permissions( $request ) );
 	}
 
 	private function read_item_permissions( \WP_REST_Request $request ) {
-		$viewer = CoreAccess::viewer();
-		if ( ( $denied = CoreAccess::readDenial( $this->collection, $viewer ) ) !== null ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
+		$viewer  = CoreAccess::viewer();
+		$post_id = is_numeric( $request['id'] ) && (int) $request['id'] > 0 ? (int) $request['id'] : null;
+		if ( ( $denied = CoreAccess::readDenial( $this->collection, $viewer, $post_id ) ) !== null ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
 			return $denied;
 		}
 		$post = $this->get_post( $request['id'] );

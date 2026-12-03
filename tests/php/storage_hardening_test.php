@@ -32,9 +32,11 @@ require __DIR__ . '/harness.php';
 $schema     = require dirname( __DIR__ ) . '/fixtures/blog/schema.php';
 $tax_schema = require dirname( __DIR__ ) . '/fixtures/taxonomy/schema.php';
 
-// Add a taxonomy kind (tags) attached to posts for term + object_terms rollback tests.
-$tags             = $tax_schema['taxonomies']['tags'];
-$tags['wp']['on'] = array( 'posts' );
+// Add a taxonomy kind (tags) attached to posts for term + object_terms rollback and multiplicity-safe query tests.
+$tags                      = $tax_schema['taxonomies']['tags'];
+$tags['wp']['on']          = array( 'posts' );
+$tags['columns']['color']  = array( 'type' => 'text' );
+$tags['columns']['rank']   = array( 'type' => 'integer' );
 $schema['taxonomies']['tags'] = $tags;
 $schema['collections']['posts']['columns']['tags'] = array(
 	'type'       => 'refList',
@@ -43,6 +45,39 @@ $schema['collections']['posts']['columns']['tags'] = array(
 		'column'     => 'id',
 		'onDelete'   => 'none',
 		'join'       => 'term:tags',
+	),
+);
+
+// Add a collection whose update rule returns an invalid filter operator when enabled, to verify CoreAccess denial boundary.
+$schema['collections']['guarded'] = array(
+	'primaryKey' => 'id',
+	'editor'     => true,
+	'drafts'     => false,
+	'revisions'  => false,
+	'wp'         => array(
+		'postType'       => 'sp_guarded',
+		'groupKey'       => 'group_sp_guarded',
+		'metaPrefix'     => 'sp_',
+		'fieldKeyPrefix' => 'field_sp_guarded_',
+	),
+	'title'      => 'title',
+	'access'     => array(
+		'read'   => array( 'role' => 'anyone' ),
+		'create' => array( 'role' => 'editor' ),
+		'update' => array( 'fn' => 'access__bad_update_rule' ),
+		'delete' => array( 'role' => 'editor' ),
+	),
+	'columns'    => array(
+		'id'    => array(
+			'type'          => 'integer',
+			'primaryKey'    => true,
+			'autoIncrement' => true,
+			'notNull'       => true,
+		),
+		'title' => array(
+			'type'    => 'text',
+			'notNull' => true,
+		),
 	),
 );
 
@@ -93,6 +128,14 @@ $schema['jobs']['slowJob'] = array(
 );
 
 $functions = file_get_contents( dirname( __DIR__ ) . '/fixtures/blog/functions.php' ) . <<<'PHP'
+
+function access__bad_update_rule($ctx)
+{
+    if (! empty($GLOBALS['bad_update_rule_enabled'])) {
+        return ['title' => ['unsupportedOp' => 'x']];
+    }
+    return true;
+}
 
 function job__slow_job($ctx, \SpacePress\JsObject $input)
 {
@@ -369,13 +412,21 @@ for ( $i = 1; $i <= 22; $i++ ) {
 }
 $cookie_key = 'wp-postpass_' . COOKIEHASH;
 try {
-	// 4a. Malformed cookie performs zero phpass hash checks.
+	// 4a. Malformed and high-cost phpass cookies perform zero phpass hash checks (CWE-834 DoS protection).
 	$_COOKIE[ $cookie_key ]          = 'garbage-cookie-value';
 	WpPostStore::$passwordHashChecks = 0;
 	CoreAccess::flush();
 	$rows = $db->findMany( 'posts', array(), $anonymous );
 	eq( 'malformed wp-postpass cookie performs 0 password hash checks', WpPostStore::$passwordHashChecks, 0 );
 	eq( 'malformed cookie unlocks 0 password-protected posts', count( $rows ), 12 );
+
+	$_COOKIE[ $cookie_key ]          = '$P$S' . str_repeat( 'a', 30 ); // cost 30 => 2^30 MD5 iterations
+	WpPostStore::$passwordHashChecks = 0;
+	CoreAccess::flush();
+	eq( 'high-cost phpass cookie ($P$S...) is rejected before CheckPassword', WpPostStore::hasPostPassCookie(), false );
+	$rows = $db->findMany( 'posts', array(), $anonymous );
+	eq( 'high-cost phpass cookie performs 0 password hash checks', WpPostStore::$passwordHashChecks, 0 );
+	eq( 'high-cost phpass cookie unlocks 0 password-protected posts', count( $rows ), 12 );
 
 	// 4b. Valid-shape wrong cookie is bounded by MAX_PASSWORD_HASH_CHECKS (16), not all 22 distinct passwords.
 	$_COOKIE[ $cookie_key ]          = $hasher->HashPassword( 'definitely-wrong' );
@@ -392,7 +443,7 @@ try {
 	$db->findMany( 'posts', array(), $anonymous );
 	eq( 'repeat collection read in same request performs 0 additional password hash checks', WpPostStore::$passwordHashChecks, $first_checks );
 
-	// 4c. Single-post read and CoreAccess::covers() still unlock post #22 (beyond cap 16) in 1 hash check.
+	// 4c. Single-post read, item REST route, CoreAccess::covers(), and authenticated non-editor all unlock post #22 in 1 hash check.
 	$_COOKIE[ $cookie_key ]          = $hasher->HashPassword( 'secret-pw-22' );
 	WpPostStore::$passwordHashChecks = 0;
 	CoreAccess::flush();
@@ -400,11 +451,38 @@ try {
 	eq( 'single-post findFirst unlocks post #22 beyond collection cap', (int) ( $unlocked['id'] ?? 0 ), $pw_posts[22] );
 	eq( 'single-post findFirst checks exactly 1 password hash', WpPostStore::$passwordHashChecks, 1 );
 
-	// Also verify CoreAccess::covers() unlocks post #22 via single-post password fallback.
+	// Fresh salted cookie for post #22: direct CoreAccess::covers() checks post #22 FIRST (not after 16 unrelated posts).
+	$_COOKIE[ $cookie_key ]          = $hasher->HashPassword( 'secret-pw-22' );
+	WpPostStore::$passwordHashChecks = 0;
 	CoreAccess::flush();
-	eq( 'CoreAccess::covers() unlocks post #22 with matching cookie', CoreAccess::covers( 'posts', 'read', $pw_posts[22], $anonymous ), true );
+	eq( 'fresh-cookie CoreAccess::covers() unlocks post #22 with matching cookie', CoreAccess::covers( 'posts', 'read', $pw_posts[22], $anonymous ), true );
+	eq( 'fresh-cookie CoreAccess::covers() checks exactly 1 password hash', WpPostStore::$passwordHashChecks, 1 );
+
+	// Fresh salted cookie for post #22 on REST item route (readDenial runs before covers): must return 200, not 404.
+	$_COOKIE[ $cookie_key ]          = $hasher->HashPassword( 'secret-pw-22' );
+	WpPostStore::$passwordHashChecks = 0;
+	CoreAccess::flush();
+	wp_set_current_user( 0 );
+	$item_res = rest_do_request( new \WP_REST_Request( 'GET', '/wp/v2/sp_posts/' . $pw_posts[22] ) );
+	eq( 'anonymous REST item route unlocks post #22 beyond cap in 1 hash check', array( $item_res->get_status(), WpPostStore::$passwordHashChecks ), array( 200, 1 ) );
+
+	// Fresh salted cookie for post #22 as authenticated non-editor (alice cannot edit ed's post): must prioritize target post #22.
+	$_COOKIE[ $cookie_key ]          = $hasher->HashPassword( 'secret-pw-22' );
+	WpPostStore::$passwordHashChecks = 0;
+	CoreAccess::flush();
+	$alice_unlocked = $db->findFirst( 'posts', array( 'where' => array( 'id' => $pw_posts[22] ) ), $alice );
+	eq( 'authenticated non-editor findFirst unlocks post #22 beyond cap in 1 hash check', array( (int) ( $alice_unlocked['id'] ?? 0 ), WpPostStore::$passwordHashChecks ), array( $pw_posts[22], 1 ) );
+
+	$_COOKIE[ $cookie_key ]          = $hasher->HashPassword( 'secret-pw-22' );
+	WpPostStore::$passwordHashChecks = 0;
+	CoreAccess::flush();
+	wp_set_current_user( $wp->userId( 'alice' ) );
+	$alice_item_res = rest_do_request( new \WP_REST_Request( 'GET', '/wp/v2/sp_posts/' . $pw_posts[22] ) );
+	eq( 'authenticated non-editor REST item route unlocks post #22 beyond cap in 1 hash check', array( $alice_item_res->get_status(), WpPostStore::$passwordHashChecks ), array( 200, 1 ) );
+	wp_set_current_user( 0 );
 } finally {
 	unset( $_COOKIE[ $cookie_key ] );
+	wp_set_current_user( 0 );
 	CoreAccess::flush();
 }
 
@@ -511,10 +589,129 @@ try {
 }
 eq( 'HyperDB still throws DbError(2006) if the primary handle itself is replaced mid-transaction', $reconnect_code, 2006 );
 
-// ================================================================ 6. Read-only GETs send zero START TRANSACTION & defer promoteDue()
+// 5e. Multi-dataset HyperDB preserves site dataset on transaction open and rejects cross-dataset writes.
+class TestFakeMultiDatasetHyperDb extends \wpdb {
+	public \ArrayObject $log;
+	public TestFakeMysqli $global_writer;
+	public TestFakeMysqli $site_writer;
+	public TestFakeMysqli $site_replica;
+	public function __construct() {
+		$this->prefix        = 'wp_site_';
+		$this->posts         = 'wp_site_posts';
+		$this->log           = new \ArrayObject();
+		$this->global_writer = new TestFakeMysqli( 'global', $this->log );
+		$this->site_writer   = new TestFakeMysqli( 'site', $this->log );
+		$this->site_replica  = new TestFakeMysqli( 'site_replica', $this->log );
+		$this->dbh           = $this->site_replica;
+	}
+	public function send_reads_to_masters(): void {
+	}
+	public function db_connect( $query = '' ) {
+		if ( ! is_string( $query ) ) {
+			return $this->global_writer;
+		}
+		if ( preg_match( '/^\s*SELECT\b/i', $query ) === 1 && stripos( $query, 'FOR UPDATE' ) === false ) {
+			return $this->site_replica;
+		}
+		// Route site tables (`wp_site_*`) to site_writer, everything else (including tableless queries) to global_writer.
+		if ( preg_match( '/\bwp_site_[A-Za-z0-9_]+\b/', $query ) === 1 ) {
+			$this->dbh = $this->site_writer;
+			return $this->site_writer;
+		}
+		$this->dbh = $this->global_writer;
+		return $this->global_writer;
+	}
+}
 
-$future_ts = gmdate( 'Y-m-d\TH:i:s.000\Z', time() + 3600 );
-$sched     = $db->insert(
+$multi_hyper = new TestFakeMultiDatasetHyperDb();
+$multi_conn  = new Connection( $multi_hyper );
+$multi_conn->transaction(
+	static function () use ( $multi_conn ): void {
+		$multi_conn->run( 'UPDATE wp_site_posts SET post_title = ?', array( 'site-ok' ) );
+	}
+);
+eq(
+	'multi-dataset HyperDB opens and commits transaction on the site dataset writer, never global',
+	$multi_hyper->log->getArrayCopy(),
+	array(
+		'site:query:START TRANSACTION',
+		'site:stmt:UPDATE wp_site_posts SET post_title = ?',
+		'site:query:COMMIT',
+	)
+);
+
+$multi_hyper->log->exchangeArray( array() );
+$cross_err = null;
+try {
+	$multi_conn->transaction(
+		static function () use ( $multi_conn ): void {
+			$multi_conn->run( 'UPDATE wp_global_opts SET option_value = ?', array( 'bad' ) );
+		}
+	);
+} catch ( DbError $e ) {
+	$cross_err = $e->getMessage();
+}
+check( 'multi-dataset HyperDB rejects cross-dataset direct write before executing on global writer', is_string( $cross_err ) && str_contains( $cross_err, 'cross-dataset' ), $cross_err );
+eq(
+	'rejected cross-dataset write never executes SQL on global writer',
+	$multi_hyper->log->getArrayCopy(),
+	array(
+		'site:query:START TRANSACTION',
+		'site:query:ROLLBACK',
+	)
+);
+
+// 5f. Failed savepoint recovery marks scope rollback-only and blocks subsequent run() AND wpdb query() writes.
+class TestFakeDeadlockMysqli extends TestFakeMysqli {
+	public function query( string $query, int $result_mode = MYSQLI_STORE_RESULT ): \mysqli_result|bool {
+		if ( str_starts_with( $query, 'ROLLBACK TO SAVEPOINT' ) ) {
+			$this->log[] = $this->role . ':fail:' . $query;
+			return false;
+		}
+		return parent::query( $query, $result_mode );
+	}
+}
+$deadlock_hyper          = new TestFakeHyperDb();
+$deadlock_hyper->primary = new TestFakeDeadlockMysqli( 'primary', $deadlock_hyper->log );
+$deadlock_conn           = new Connection( $deadlock_hyper );
+$blocked_run             = false;
+$blocked_wpdb            = false;
+$outer_commit_failed     = false;
+try {
+	$deadlock_conn->transaction(
+		static function () use ( $deadlock_conn, &$blocked_run, &$blocked_wpdb ): void {
+			try {
+				$deadlock_conn->transaction(
+					static function (): void {
+						throw new \RuntimeException( 'simulated deadlock' );
+					}
+				);
+			} catch ( \RuntimeException ) {
+			}
+			try {
+				$deadlock_conn->run( 'INSERT INTO wp_posts (post_title) VALUES (?)', array( 'must-not-autocommit' ) );
+			} catch ( DbError ) {
+				$blocked_run = true;
+			}
+			try {
+				apply_filters( 'query', "INSERT INTO wp_posts (post_title) VALUES ('must-not-autocommit-wpdb')" );
+			} catch ( DbError ) {
+				$blocked_wpdb = true;
+			}
+		}
+	);
+} catch ( \RuntimeException ) {
+	$outer_commit_failed = true;
+}
+eq( 'failed savepoint recovery blocks subsequent run(), wpdb query(), and outer commit', array( $blocked_run, $blocked_wpdb, $outer_commit_failed ), array( true, true, true ) );
+$leaked_inserts = array_filter( $deadlock_hyper->log->getArrayCopy(), static fn ( string $entry ): bool => str_contains( $entry, 'INSERT INTO wp_posts' ) );
+eq( 'blocked post-deadlock writes never execute against the database handle', array_values( $leaked_inserts ), array() );
+
+// ================================================================ 6. Read-only GETs, snapshot consistency for _rev, & cron promoteDue()
+
+$future_ts   = gmdate( 'Y-m-d\TH:i:s.000\Z', time() + 3600 );
+$future_time = strtotime( $future_ts );
+$sched       = $db->insert(
 	'bulletins',
 	array(
 		'title'       => 'Scheduled Bulletin',
@@ -523,7 +720,43 @@ $sched     = $db->insert(
 	),
 	true
 )[0];
-check( 'inserting a scheduled table row schedules WP-Cron sp_promote_due', wp_next_scheduled( Plugin::PROMOTE_DUE_HOOK ) !== false );
+check( 'inserting a scheduled table row schedules WP-Cron sp_promote_due for its timestamp', wp_next_scheduled( Plugin::PROMOTE_DUE_HOOK, array( $future_time ) ) !== false );
+
+// Distinct promotion times within WordPress's 10-minute dedup window each get their own cron event; identical times deduplicate.
+$near_time_1 = time() + 3900; // +5 min from $future_time
+$near_iso_1  = gmdate( 'Y-m-d\TH:i:s.000\Z', $near_time_1 );
+$sched_near  = $db->insert(
+	'bulletins',
+	array(
+		'title'       => 'Scheduled Bulletin +5m',
+		'status'      => 'scheduled',
+		'publishedAt' => $near_iso_1,
+	),
+	true
+)[0];
+$sched_same  = $db->insert(
+	'bulletins',
+	array(
+		'title'       => 'Scheduled Bulletin +5m dup',
+		'status'      => 'scheduled',
+		'publishedAt' => $near_iso_1,
+	),
+	true
+)[0];
+check( 'second scheduled row 5 minutes later gets its own sp_promote_due cron event', wp_next_scheduled( Plugin::PROMOTE_DUE_HOOK, array( $near_time_1 ) ) !== false );
+$cron_arr  = _get_cron_array();
+$at_near_1 = $cron_arr[ $near_time_1 ][ Plugin::PROMOTE_DUE_HOOK ] ?? array();
+eq( 'rows sharing the same target timestamp deduplicate to one cron event', count( $at_near_1 ), 1 );
+
+// Updating ONLY publishedAt on an existing scheduled row schedules a replacement event from the resulting row.
+$earlier_time = time() + 3300; // -5 min earlier than $future_time
+$earlier_iso  = gmdate( 'Y-m-d\TH:i:s.000\Z', $earlier_time );
+$db->update( 'bulletins', array( 'publishedAt' => $earlier_iso ), array( 'id' => $sched['id'] ) );
+check( 'publishedAt-only update on an existing scheduled row schedules replacement sp_promote_due event', wp_next_scheduled( Plugin::PROMOTE_DUE_HOOK, array( $earlier_time ) ) !== false );
+
+// Clean up extra scheduled rows so only $sched is promoted below.
+$db->delete( 'bulletins', array( 'id' => $sched_near['id'] ) );
+$db->delete( 'bulletins', array( 'id' => $sched_same['id'] ) );
 
 // Backdate publishedAt into the past so promoteDue() would promote it if called on GET.
 $wp->exec( "UPDATE {prefix}sp_bulletins SET `publishedAt` = '" . gmdate( 'Y-m-d\TH:i:s.000\Z', time() - 120 ) . "' WHERE `id` = " . (int) $sched['id'] );
@@ -538,33 +771,56 @@ $tx_spy        = static function ( mixed $sql ) use ( &$tx_statements ): mixed {
 };
 add_filter( 'query', $tx_spy );
 try {
-	// 6a. App GET on post-backed collection.
-	[$s1] = $wp->call( 'GET', '/posts', null, 'ed', array( 'limit' => '3' ) );
-	eq( 'App GET /posts succeeds', $s1, 200 );
-
-	// 6b. App GET on table-backed collection (bulletins).
+	// 6a. Non-_rev App GET on table-backed collection (bulletins).
 	[$s2] = $wp->call( 'GET', '/bulletins', null, 'ed' );
 	eq( 'App GET /bulletins succeeds', $s2, 200 );
+
+	// 6b. App GET /me and GET /_schema.
+	[$s_me] = $wp->call( 'GET', '/me', null, 'ed' );
+	eq( 'App GET /me succeeds', $s_me, 200 );
 
 	// 6c. TableController GET on /wp/v2/sp_bulletins.
 	wp_set_current_user( $wp->userId( 'ed' ) );
 	$t_req = new \WP_REST_Request( 'GET', '/wp/v2/sp_bulletins' );
 	$t_res = rest_do_request( $t_req );
 	eq( 'TableController GET /wp/v2/sp_bulletins succeeds', $t_res->get_status(), 200 );
-
-	// 6d. Staged read endpoint (GET /posts/<id>/staged).
-	[$st_status] = $wp->call( 'GET', '/posts/' . $post_ids[0] . '/staged', null, 'ed' );
-	check( 'Staged GET responds cleanly (200 or 404 when no staged copy)', in_array( $st_status, array( 200, 404 ), true ), $st_status );
 } finally {
 	remove_filter( 'query', $tx_spy );
 	wp_set_current_user( 0 );
 }
-eq( 'read-only GETs across App, TableController, and Staged emit ZERO START TRANSACTION / COMMIT statements', $tx_statements, array() );
+eq( 'read-only GETs without _rev (App /bulletins, /me, TableController) emit ZERO START TRANSACTION / COMMIT statements', $tx_statements, array() );
 eq(
 	'read-only GETs do NOT run promoteDue() inline on every dispatch',
 	$wp->scalar( 'SELECT `status` FROM {prefix}sp_bulletins WHERE `id` = ?', array( $sched['id'] ) ),
 	'scheduled'
 );
+
+// 6d. Reads that attach _rev (App GET /posts, App GET /posts/<id>, Staged::get, Staged::compare) run in one consistent snapshot.
+$rev_tx_states = array();
+Connection::$observer = static function ( string $sql ) use ( $conn, &$rev_tx_states ): void {
+	if ( str_contains( $sql, "post_type = 'revision'" ) ) {
+		$rev_tx_states[] = $conn->inTransaction();
+	}
+};
+$tx_statements = array();
+add_filter( 'query', $tx_spy );
+try {
+	[$s1] = $wp->call( 'GET', '/posts', null, 'ed', array( 'limit' => '3' ) );
+	eq( 'App GET /posts (with _rev) succeeds', $s1, 200 );
+	[$s_item] = $wp->call( 'GET', '/posts/' . $post_ids[0], null, 'ed' );
+	eq( 'App GET /posts/<id> (with _rev) succeeds', $s_item, 200 );
+	Staged::stage( 'posts', $post_ids[0], array( 'title' => 'Staged Snapshot Title' ), $editor );
+	$tx_statements = array();
+	$staged_get    = Staged::get( 'posts', $post_ids[0], $editor );
+	$staged_cmp    = Staged::compare( 'posts', $post_ids[0], $editor );
+	eq( 'Staged::get and Staged::compare both return _rev inside consistent snapshots', array( is_string( $staged_get['_rev'] ?? null ), is_string( $staged_cmp['_rev'] ?? null ), count( $tx_statements ) >= 4 ), array( true, true, true ) );
+	Staged::discard( 'posts', $post_ids[0], $editor );
+} finally {
+	remove_filter( 'query', $tx_spy );
+	Connection::$observer = null;
+}
+check( 'Rev queries during _rev-attaching GETs ran inside an active snapshot transaction', array() !== $rev_tx_states && array_values( array_unique( $rev_tx_states ) ) === array( true ), $rev_tx_states );
+
 // Firing the WP-Cron hook promotes the due scheduled row cleanly.
 do_action( Plugin::PROMOTE_DUE_HOOK );
 eq(
@@ -806,5 +1062,139 @@ $left_2  = (int) $wp->scalar( 'SELECT COUNT(*) FROM {prefix}sp__receipts' );
 eq( 'second Runner::maintain() clears the remaining 25 expired receipts', array( $sweep_2['swept'], $left_2 ), array( 25, 0 ) );
 
 putenv( 'SP_NOW' );
+
+// ================================================================ 10. Review regression checks (CoreAccess denial boundary, nested REST isolation, term multiplicity, unsafe onRead)
+
+// 10a. CoreAccess::covers() / hasAny() / keys() / mapMetaCap() deny cleanly when an update rule returns an invalid operator.
+$guarded_row = $db->insert( 'guarded', array( 'title' => 'Guarded Item' ), true, $editor )[0];
+$GLOBALS['bad_update_rule_enabled'] = true;
+CoreAccess::flush();
+try {
+	eq( 'CoreAccess::covers() denies instead of throwing on invalid filter operator', CoreAccess::covers( 'guarded', 'update', (int) $guarded_row['id'], $editor ), false );
+	CoreAccess::flush();
+	eq( 'CoreAccess::hasAny() denies instead of throwing on invalid filter operator', CoreAccess::hasAny( 'guarded', 'update', $editor ), false );
+	CoreAccess::flush();
+	eq( 'CoreAccess::keys() returns false instead of throwing on invalid filter operator', CoreAccess::keys( 'guarded', 'update', $editor ), false );
+	CoreAccess::flush();
+	eq( 'user_can(edit_post) denies instead of throwing on invalid update rule operator', user_can( $wp->userId( 'ed' ), 'edit_post', (int) $guarded_row['id'] ), false );
+} finally {
+	$GLOBALS['bad_update_rule_enabled'] = false;
+	CoreAccess::flush();
+}
+
+// 10b. PostsController nested REST list does not inherit the outer request's dispatch token/filter.
+wp_set_current_user( 0 );
+CoreAccess::flush();
+$nested_post_count = null;
+$nested_post_hook  = static function ( mixed $response ) use ( &$nested_post_count, &$nested_post_hook ): mixed {
+	remove_filter( 'rest_prepare_sp_posts', $nested_post_hook, 20 );
+	$inner = new \WP_REST_Request( 'GET', '/wp/v2/sp_posts' );
+	$inner->set_query_params( array( 'per_page' => 20 ) );
+	$inner_res         = rest_do_request( $inner );
+	$nested_post_count = (int) ( $inner_res->get_headers()['X-WP-Total'] ?? -1 );
+
+	return $response;
+};
+add_filter( 'rest_prepare_sp_posts', $nested_post_hook, 20 );
+try {
+	$outer_posts_req = new \WP_REST_Request( 'GET', '/wp/v2/sp_posts' );
+	$outer_posts_req->set_query_params( array( 'where' => json_encode( array( 'title' => 'Item 01' ) ) ) );
+	$outer_posts_res = rest_do_request( $outer_posts_req );
+} finally {
+	remove_filter( 'rest_prepare_sp_posts', $nested_post_hook, 20 );
+}
+eq( 'outer filtered posts request returns 1 matching post', (int) ( $outer_posts_res->get_headers()['X-WP-Total'] ?? -1 ), 1 );
+eq( 'nested unfiltered posts request sees all 12 public posts (no outer token leak)', $nested_post_count, 12 );
+
+// 10c. SpacePressQuery keeps one SQL result per term before counting/pagination even with duplicate termmeta rows,
+// and TermsController scopes its terms_clauses hook so nested get_terms() is not filtered by the outer request.
+$tag_a = $db->insert( 'tags', array( 'name' => 'Dup Tag A', 'color' => 'blue', 'rank' => 10 ), true )[0];
+$tag_b = $db->insert( 'tags', array( 'name' => 'Dup Tag B', 'color' => 'blue', 'rank' => 20 ), true )[0];
+// Add duplicate matching termmeta rows for sp_color and sp_rank on tag_a.
+add_term_meta( (int) $tag_a['id'], 'sp_color', 'blue', false );
+add_term_meta( (int) $tag_a['id'], 'sp_rank', '99', false );
+clean_term_cache( array( (int) $tag_a['id'] ), 'sp_tags' );
+
+$nested_terms_count = null;
+$nested_terms_hook  = static function ( mixed $response ) use ( &$nested_terms_count, &$nested_terms_hook ): mixed {
+	remove_filter( 'rest_prepare_sp_tags', $nested_terms_hook, 20 );
+	$all                = get_terms(
+		array(
+			'taxonomy'   => 'sp_tags',
+			'hide_empty' => false,
+		)
+	);
+	$nested_terms_count = is_array( $all ) ? count( $all ) : -1;
+
+	return $response;
+};
+add_filter( 'rest_prepare_sp_tags', $nested_terms_hook, 20 );
+try {
+	$term_req = new \WP_REST_Request( 'GET', '/wp/v2/sp_tags' );
+	$term_req->set_query_params(
+		array(
+			'where'    => json_encode( array( 'color' => 'blue' ) ),
+			'orderBy'  => 'rank',
+			'per_page' => 10,
+		)
+	);
+	$term_res = rest_do_request( $term_req );
+} finally {
+	remove_filter( 'rest_prepare_sp_tags', $nested_terms_hook, 20 );
+}
+$term_ids_out = array_map( static fn ( array $t ): int => (int) $t['id'], $term_res->get_data() );
+eq(
+	'duplicate termmeta rows do not multiply term results or X-WP-Total when filtering and sorting',
+	array( $term_res->get_status(), (int) ( $term_res->get_headers()['X-WP-Total'] ?? -1 ), $term_ids_out ),
+	array( 200, 2, array( (int) $tag_a['id'], (int) $tag_b['id'] ) )
+);
+check( 'nested get_terms() during TermsController response sees all tags (not restricted to outer where)', $nested_terms_count >= 4, $nested_terms_count );
+
+// 10d. When an unsafe onRead extension is registered (constraintReadsSafe() === false), REST post & term lists exclude rows it drops before pagination/counting.
+$excluded_post_id = $post_ids[0];
+$excluded_tag_id  = (int) $tag_a['id'];
+\SpacePress\Extensions::onRead(
+	static function ( array $rows, string $collection ) use ( $excluded_post_id, $excluded_tag_id ): array {
+		if ( 'posts' === $collection ) {
+			return array_values( array_filter( $rows, static fn ( array $r ): bool => (int) ( $r['id'] ?? 0 ) !== $excluded_post_id ) );
+		}
+		if ( 'tags' === $collection ) {
+			return array_values( array_filter( $rows, static fn ( array $r ): bool => (int) ( $r['id'] ?? 0 ) !== $excluded_tag_id ) );
+		}
+
+		return $rows;
+	}
+);
+CoreAccess::flush();
+wp_set_current_user( 0 );
+$unsafe_posts_req = new \WP_REST_Request( 'GET', '/wp/v2/sp_posts' );
+$unsafe_posts_req->set_query_params(
+	array(
+		'where'    => json_encode( array( 'status' => 'published' ) ),
+		'per_page' => 20,
+	)
+);
+$unsafe_posts_res = rest_do_request( $unsafe_posts_req );
+$unsafe_post_ids  = array_map( static fn ( array $item ): int => (int) $item['id'], $unsafe_posts_res->get_data() );
+eq(
+	'unsafe onRead row exclusion applies to PostsController REST list and X-WP-Total',
+	array( $unsafe_posts_res->get_status(), (int) ( $unsafe_posts_res->get_headers()['X-WP-Total'] ?? -1 ), in_array( $excluded_post_id, $unsafe_post_ids, true ) ),
+	array( 200, 11, false )
+);
+
+$unsafe_terms_req = new \WP_REST_Request( 'GET', '/wp/v2/sp_tags' );
+$unsafe_terms_req->set_query_params(
+	array(
+		'where'    => json_encode( array( 'color' => 'blue' ) ),
+		'per_page' => 10,
+	)
+);
+$unsafe_terms_res = rest_do_request( $unsafe_terms_req );
+$unsafe_term_ids  = array_map( static fn ( array $item ): int => (int) $item['id'], $unsafe_terms_res->get_data() );
+eq(
+	'unsafe onRead row exclusion applies to TermsController REST list and X-WP-Total',
+	array( $unsafe_terms_res->get_status(), (int) ( $unsafe_terms_res->get_headers()['X-WP-Total'] ?? -1 ), $unsafe_term_ids ),
+	array( 200, 1, array( (int) $tag_b['id'] ) )
+);
 
 finish( 'storage_hardening' );

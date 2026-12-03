@@ -44,6 +44,12 @@ final class Connection {
 	private ?\Closure $watch               = null;
 	private bool $rollbackOnly             = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 	private int $savepointSeq              = 0; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
+	/** Dataset-aware write hint used to open the active HyperDB transaction handle. */
+	private ?string $txHint = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
+	/** True while Connection itself is running transaction control SQL (START TRANSACTION / SAVEPOINT / COMMIT / ROLLBACK). */
+	private bool $inTxControl = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
+	/** Optional error handler isolating post-commit callback failures (e.g. during out-of-transaction job runs). */
+	private ?\Closure $afterCommitError = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 	/** Core writes in flight: editor-save hooks ignore posts SpacePress itself is writing (§4.9). */
 	private int $busy = 0;
 	/**
@@ -121,14 +127,38 @@ final class Connection {
 		}
 	}
 
+	/** Default site table name for HyperDB dataset-aware write hints when a query names no table. */
+	private function site_posts_table(): string {
+		$posts = isset( $this->wpdb->posts ) ? (string) $this->wpdb->posts : '';
+
+		return '' !== $posts ? $posts : $this->wpdb->prefix . 'posts';
+	}
+
+	/**
+	 * Build a dataset-aware write hint for HyperDB's `db_connect($query)` so non-global site datasets
+	 * keep their own writer instead of falling back to `global`.
+	 */
+	private function write_hint( string $sql = '' ): string {
+		if ( preg_match( '/^\s*(?:INSERT|UPDATE|DELETE|REPLACE)\b/i', $sql ) === 1 ) {
+			return $sql;
+		}
+		$table = null;
+		if ( '' !== $sql && preg_match( '/\b(?:FROM|JOIN|INTO|UPDATE)\s+`?([A-Za-z0-9_]+)`?/i', $sql, $m ) === 1 ) {
+			$table = $m[1];
+		}
+		$table ??= $this->site_posts_table();
+
+		return 'UPDATE `' . $table . '` SET 1 = 1 /* sp:write */';
+	}
+
 	/**
 	 * Resolve the mysqli handle for $sql. On stock wpdb this is `$this->wpdb->dbh`.
 	 * On HyperDB / LudicrousDB, `db_connect($hint)` routes plain reads to replicas safely and
-	 * routes writes / locking reads / active write transactions to the primary handle.
+	 * routes writes / locking reads / active write transactions to the dataset's primary handle.
 	 */
 	private function resolve_mysqli( string $sql, bool $force_write = false ): \mysqli {
 		if ( $this->is_hyperdb() && method_exists( $this->wpdb, 'db_connect' ) ) {
-			$hint = $force_write || ! self::plain_read( $sql ) ? '/* sp:write */ UPDATE' : $sql;
+			$hint = $force_write || ! self::plain_read( $sql ) ? $this->write_hint( $sql ) : $sql;
 			$dbh  = $this->wpdb->db_connect( $hint );
 			if ( $dbh instanceof \mysqli ) {
 				return $dbh;
@@ -148,10 +178,17 @@ final class Connection {
 			return $this->wpdb->dbh;
 		}
 		if ( $this->is_hyperdb() && method_exists( $this->wpdb, 'db_connect' ) ) {
-			return $this->wpdb->db_connect( '/* sp:write */ UPDATE' );
+			return $this->wpdb->db_connect( $this->txHint ?? $this->write_hint() ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		}
 
 		return $this->wpdb->dbh;
+	}
+
+	/** Reject application SQL once a transaction has been marked rollback-only (e.g. after deadlock / failed savepoint recovery). */
+	private function assert_not_rollback_only(): void {
+		if ( $this->rollbackOnly ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			throw new DbError( 'Cannot execute SQL: the transaction is marked rollback-only', 0 );
+		}
 	}
 
 	/** Verify the transaction's primary connection was not lost and replaced mid-transaction. */
@@ -174,6 +211,7 @@ final class Connection {
 	 * @return list<array<string, mixed>>
 	 */
 	public function run( string $sql, array $params = array() ): array {
+		$this->assert_not_rollback_only();
 		$this->assert_transaction_handle();
 		$this->before_statement( $sql );
 		if ( null !== self::$observer ) {
@@ -186,7 +224,19 @@ final class Connection {
 		}
 		$values = array_map( static fn ( $v ) => $v instanceof Bytes ? $v->value : $v, $values );
 		if ( $this->depth > 0 && ! $this->deferred && $this->handle instanceof \mysqli ) {
-			$mysqli = $this->handle;
+			if ( $this->is_hyperdb() ) {
+				$writer = $this->resolve_mysqli( $sql, true );
+				if ( $writer !== $this->handle ) {
+					if ( ! self::plain_read( $sql ) ) {
+						throw new DbError( 'cross-dataset write cannot run inside an active transaction on another HyperDB handle', 0 );
+					}
+					$mysqli = $this->resolve_mysqli( $sql, false );
+				} else {
+					$mysqli = $this->handle;
+				}
+			} else {
+				$mysqli = $this->handle;
+			}
 		} else {
 			$mysqli = $this->resolve_mysqli( $sql );
 		}
@@ -659,6 +709,7 @@ final class Connection {
 	 */
 	public function transaction( callable $fn ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP parameter name.
 		if ( $this->depth > 0 ) {
+			$this->assert_not_rollback_only();
 			if ( $this->deferred ) {
 				return $this->nested_deferred( $fn );
 			}
@@ -739,6 +790,41 @@ final class Connection {
 	}
 
 	/**
+	 * Run $fn inside one consistent database read snapshot (START TRANSACTION ... COMMIT on InnoDB),
+	 * even when called inside an outer deferred {@see reading()} scope, so multi-statement reads
+	 * (such as row content paired with `_rev` tokens) always observe the exact same commit.
+	 */
+	public function snapshot( callable $fn ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP parameter name.
+		if ( $this->depth > 0 ) {
+			$this->assert_not_rollback_only();
+			if ( $this->deferred ) {
+				$this->start();
+			}
+
+			return $fn();
+		}
+
+		return $this->transaction( $fn );
+	}
+
+	/**
+	 * Isolate post-commit `afterCommit` callback failures during $fn: if a write inside $fn commits
+	 * and one of its `afterCommit` callbacks throws, pass the throwable to $on_error instead of
+	 * aborting $fn after the database commit already succeeded.
+	 *
+	 * @param callable(\Throwable): void $on_error
+	 */
+	public function isolatingAfterCommit( callable $on_error, callable $fn ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP method name. Preserve the existing PHP parameter name.
+		$previous               = $this->afterCommitError; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		$this->afterCommitError = $on_error( ... ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		try {
+			return $fn();
+		} finally {
+			$this->afterCommitError = $previous; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		}
+	}
+
+	/**
 	 * Nested call inside a still-deferred reading() transaction: stays unsent while it only reads.
 	 * Because no enclosing frame has executed a write yet, rolling back the server transaction if
 	 * this frame writes and fails undoes only this frame without poisoning the outer reading().
@@ -756,6 +842,7 @@ final class Connection {
 					$this->tx_query( 'ROLLBACK' );
 					$this->deferred = true;
 					$this->handle   = null;
+					$this->txHint   = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 				} catch ( \Throwable ) {
 					$this->rollbackOnly = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 				}
@@ -775,12 +862,12 @@ final class Connection {
 
 	private function watch_statements(): void {
 		$this->pendingStorageCheck = $this->sqlite() ? null : $this->checkWriteStorage; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-		if ( ( $this->deferred || null !== $this->pendingStorageCheck ) && function_exists( 'add_filter' ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		if ( null === $this->watch && function_exists( 'add_filter' ) ) {
 			add_filter(
 				'query',
 				$this->watch = function ( mixed $sql ): mixed {
 					if ( is_string( $sql ) && trim( $sql ) !== '' ) {
-						$this->before_statement( $sql );
+						$this->before_statement( $sql, true );
 					}
 
 					return $sql;
@@ -790,17 +877,36 @@ final class Connection {
 		}
 	}
 
-	/** One compatibility check per write transaction, before either store or WordPress SQL can write. */
-	private function before_statement( string $sql ): void {
-		if ( ( ! $this->deferred && null === $this->pendingStorageCheck ) || self::plain_read( $sql ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+	/** Guard rollback-only scopes, verify storage before first write, materialize deferred tx, and check HyperDB dataset routing. */
+	private function before_statement( string $sql, bool $from_wpdb = false ): void {
+		if ( $this->inTxControl ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			return;
+		}
+		$this->assert_not_rollback_only();
+		if ( self::plain_read( $sql ) ) {
 			return;
 		}
 		if ( null !== $this->pendingStorageCheck ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-			( $this->pendingStorageCheck )(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			$check                     = $this->pendingStorageCheck; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			$this->pendingStorageCheck = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			try {
+				$check();
+			} catch ( \Throwable $e ) {
+				$this->pendingStorageCheck = $check; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+				throw $e;
+			}
 		}
 		if ( $this->deferred ) {
-			$this->start();
+			$this->start( $sql );
+			return;
+		}
+		if ( $from_wpdb && $this->depth > 0 && $this->is_hyperdb() ) {
+			$this->assert_transaction_handle();
+			$target = $this->resolve_mysqli( $sql, true );
+			if ( $target !== $this->handle ) {
+				throw new DbError( 'cross-dataset write cannot run inside an active transaction on another HyperDB handle', 0 );
+			}
+			$this->wpdb->dbh = $this->handle;
 		}
 	}
 
@@ -822,13 +928,18 @@ final class Connection {
 	 * `$wpdb->query()` (its `query` filter), where a second `$wpdb->query()` would change what wpdb
 	 * remembers about the statement it is about to run.
 	 */
-	private function start(): void {
+	private function start( string $sql = '' ): void {
 		$this->pin_primary();
-		$dbh = $this->sqlite() ? $this->wpdb->dbh : $this->resolve_mysqli( 'START TRANSACTION', true );
+		$hint              = $this->is_hyperdb() ? $this->write_hint( $sql ) : '';
+		$dbh               = $this->sqlite() ? $this->wpdb->dbh : $this->resolve_mysqli( $hint, true );
+		$prev              = $this->inTxControl; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		$this->inTxControl = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		try {
 			$started = $dbh instanceof \PDO ? $dbh->query( 'START TRANSACTION' ) : $dbh->query( 'START TRANSACTION' );
 		} catch ( \Throwable $e ) {
 			throw new DbError( 'START TRANSACTION failed: ' . $e->getMessage(), 0 );
+		} finally {
+			$this->inTxControl = $prev; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		}
 		if ( false === $started ) {
 			throw new DbError( 'START TRANSACTION failed: ' . ( $dbh instanceof \mysqli ? $dbh->error : '' ), $dbh instanceof \mysqli ? $dbh->errno : 0 );
@@ -836,6 +947,7 @@ final class Connection {
 		++$this->wpdb->num_queries; // counted where `$wpdb->query()` would have counted it
 		if ( $this->is_hyperdb() && $dbh instanceof \mysqli ) {
 			$this->wpdb->dbh = $dbh;
+			$this->txHint    = $hint; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		}
 		$this->deferred = false;
 		$this->handle   = $dbh;
@@ -851,16 +963,19 @@ final class Connection {
 		}
 		$this->pin_primary();
 		if ( $this->is_hyperdb() ) {
-			$this->handle = $this->resolve_mysqli( 'START TRANSACTION', true );
+			$hint         = $this->write_hint();
+			$this->txHint = $hint; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			$this->handle = $this->resolve_mysqli( $hint, true );
 			try {
 				$this->tx_query( 'START TRANSACTION' );
 			} catch ( \Throwable $e ) {
 				$this->handle = null;
+				$this->txHint = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 				throw $e;
 			}
 			$this->wpdb->dbh = $this->handle;
 		} else {
-			$this->query( 'START TRANSACTION' );
+			$this->tx_query( 'START TRANSACTION' );
 			$this->handle = $this->sqlite() ? $this->wpdb->dbh : $this->resolve_mysqli( 'START TRANSACTION', true );
 		}
 		$this->frames = array( self::empty_frame() );
@@ -920,7 +1035,7 @@ final class Connection {
 			wp_cache_set_comments_last_changed();
 		}
 		foreach ( $after as $cb ) {
-			$cb();
+			$this->run_after_commit( $cb );
 		}
 	}
 
@@ -967,7 +1082,20 @@ final class Connection {
 		if ( $this->depth > 0 && array() !== $this->frames ) {
 			$this->frames[ count( $this->frames ) - 1 ]['afterCommit'][] = $cb;
 		} else {
+			$this->run_after_commit( $cb );
+		}
+	}
+
+	private function run_after_commit( callable $cb ): void {
+		if ( null === $this->afterCommitError ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			$cb();
+
+			return;
+		}
+		try {
+			$cb();
+		} catch ( \Throwable $e ) {
+			( $this->afterCommitError )( $e ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		}
 	}
 
@@ -1184,15 +1312,21 @@ final class Connection {
 	 * on the exact pinned primary handle on HyperDB, or through `$wpdb->query()` otherwise.
 	 */
 	private function tx_query( string $sql ): void {
-		if ( $this->is_hyperdb() && $this->handle instanceof \mysqli ) {
-			if ( $this->handle->query( $sql ) === false ) {
-				throw new DbError( "$sql failed: " . $this->handle->error, $this->handle->errno );
-			}
-			++$this->wpdb->num_queries;
+		$prev              = $this->inTxControl; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		$this->inTxControl = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		try {
+			if ( $this->is_hyperdb() && $this->handle instanceof \mysqli ) {
+				if ( $this->handle->query( $sql ) === false ) {
+					throw new DbError( "$sql failed: " . $this->handle->error, $this->handle->errno );
+				}
+				++$this->wpdb->num_queries;
 
-			return;
+				return;
+			}
+			$this->query( $sql );
+		} finally {
+			$this->inTxControl = $prev; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		}
-		$this->query( $sql );
 	}
 
 	/** Clean all WordPress cache groups touched within $frame (posts, options, terms, term_meta, object_terms, comments, SCF). */
@@ -1329,6 +1463,7 @@ final class Connection {
 		$this->rollbackOnly = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		$this->deferred     = false;
 		$this->handle       = null;
+		$this->txHint       = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		$this->frames       = array();
 	}
 }

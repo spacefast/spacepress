@@ -1,5 +1,4 @@
-import { unlock } from '@spacepress-admin/admin-toolkit';
-import { privateApis as componentsPrivateApis } from '@wordpress/components';
+import { kebabCase } from '@wordpress/kebab-case';
 import { FONT_WEIGHTS, FONT_STYLES } from './constants';
 import { fetchInstallFontFace } from '../resolvers';
 import { formatFontFaceName } from './preview-styles';
@@ -9,7 +8,6 @@ import type { FontFamily, FontFace, FontUploadResult } from '../types';
  * Browser dependencies
  */
 const { File } = window;
-const { kebabCase } = unlock( componentsPrivateApis );
 
 export function setUIValuesNeeded(
 	font: FontFamily,

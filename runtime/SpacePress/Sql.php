@@ -77,7 +77,7 @@ final class Sql {
 	 * pagination directly into SQL without materializing primary keys.
 	 *
 	 * @param list<array|SqlPredicate> $guards
-	 * @return array{joins: string, where: string, orderBy: list<string>, params: list<int|float|string|null>, joinPrefix: string}
+	 * @return array{joins: string, where: string, orderBy: list<string>, params: list<int|float|string|null>, joinPrefix: string, subAlias: string, subJoins: string, subWhere: string, whereJoins: string, orderJoins: string}
 	 */
 	public static function clauses( Schema $schema, Store $store, string $collection, string $rootAlias, array $opts = array(), string $ptr = '', array $guards = array(), ?\Closure $guardsFor = null, bool $includeBaseWhere = true ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$prefix = 'sp_q' . ( ++self::$clauseSeq ) . '_'; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
@@ -86,46 +86,61 @@ final class Sql {
 		return $self->compile_clauses( $collection, $rootAlias, $prefix, $opts, $ptr, $guards, $includeBaseWhere ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 	}
 
-	/** @return array{joins: string, where: string, orderBy: list<string>, params: list<int|float|string|null>, joinPrefix: string} */
+	/** @return array{joins: string, where: string, orderBy: list<string>, params: list<int|float|string|null>, joinPrefix: string, subAlias: string, subJoins: string, subWhere: string, whereJoins: string, orderJoins: string} */
 	private function compile_clauses( string $collection, string $alias, string $joinPrefix, array $opts, string $ptr, array $guards, bool $includeBaseWhere ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$spec                 = $this->schema->collection( $collection );
 		$src                  = $this->source( $collection );
+		$sub                  = $joinPrefix . 'r'; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		$this->used[ $sub ]   = array();
 		$this->used[ $alias ] = array();
-		$this->joinPrefixes   = array( $alias => $joinPrefix . 'm' ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP property name. Preserve the existing PHP variable name.
+		$this->joinPrefixes   = array( // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			$sub   => $joinPrefix . 'm', // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			$alias => $joinPrefix . 'o', // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		);
 		$conds                = array();
 		$deleted              = $opts['deleted'] ?? 'exclude';
 		if ( $includeBaseWhere && '' !== $src->baseWhere ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP property name. Preserve the existing PHP variable name.
 			$base    = 'exclude' === $deleted
 				? $src->baseWhere // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 				: str_replace( "NOT IN ('trash', ", 'NOT IN (', $src->baseWhere ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-			$conds[] = $this->sub( $base, $alias, '' );
+			$conds[] = $this->sub( $base, $sub, '' );
 			if ( 'only' === $deleted ) {
-				$conds[] = $alias . ".post_status = 'trash'";
+				$conds[] = $sub . ".post_status = 'trash'";
 			}
 		} elseif ( $includeBaseWhere && ( $spec['softDelete'] ?? false ) && isset( $src->columns['_live'] ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			if ( 'exclude' === $deleted ) {
-				$conds[] = $this->cmp_ref( $collection, '_live', $alias ) . ' = 1';
+				$conds[] = $this->cmp_ref( $collection, '_live', $sub ) . ' = 1';
 			} elseif ( 'only' === $deleted ) {
-				$conds[] = $this->cmp_ref( $collection, '_live', $alias ) . ' IS NULL';
+				$conds[] = $this->cmp_ref( $collection, '_live', $sub ) . ' IS NULL';
 			}
 		}
 		if ( isset( $opts['where'] ) ) {
-			$conds[] = $this->filter( $collection, $opts['where'], $alias, $ptr . '/where' );
+			$conds[] = $this->filter( $collection, $opts['where'], $sub, $ptr . '/where' );
 		}
 		foreach ( $guards as $g ) {
-			$conds[] = $this->guard( $collection, $g, $alias );
+			$conds[] = $this->guard( $collection, $g, $sub );
 		}
-		$order = array();
+		$sub_where   = array() === $conds ? '1 = 1' : implode( ' AND ', $conds );
+		$sub_joins   = $this->joins( $collection, $sub );
+		$where       = str_replace( $sub . '.', $alias . '.', $sub_where );
+		$where_joins = str_replace( $sub . '.', $alias . '.', $sub_joins );
+		$order       = array();
 		if ( isset( $opts['orderBy'] ) ) {
 			$order = $this->orderBy( $collection, $opts['orderBy'], $alias, $ptr . '/orderBy' );
 		}
+		$order_joins = $this->joins( $collection, $alias );
 
 		return array(
-			'joins'      => $this->joins( $collection, $alias ),
-			'where'      => array() === $conds ? '1 = 1' : implode( ' AND ', $conds ),
+			'joins'      => $where_joins . $order_joins,
+			'where'      => $where,
 			'orderBy'    => $order,
 			'params'     => $this->params,
-			'joinPrefix' => $joinPrefix . 'm', // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			'joinPrefix' => $joinPrefix . 'o', // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			'subAlias'   => $sub,
+			'subJoins'   => $sub_joins,
+			'subWhere'   => $sub_where,
+			'whereJoins' => $where_joins,
+			'orderJoins' => $order_joins,
 		);
 	}
 

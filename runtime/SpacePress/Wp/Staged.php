@@ -91,7 +91,7 @@ final class Staged {
 	public static function get( string $collection, int|string $pk, ?Viewer $viewer ): array {
 		[$db, $posts, $spec] = self::kind( $collection );
 
-		return $db->reading(
+		return $db->snapshot(
 			static function () use ( $db, $posts, $spec, $collection, $pk, $viewer ): array {
 				[$live, $state] = self::open( $db, $posts, $spec, $collection, $pk, $viewer );
 
@@ -149,7 +149,7 @@ final class Staged {
 	public static function compare( string $collection, int|string $pk, ?Viewer $viewer ): array {
 		[$db, $posts, $spec] = self::kind( $collection );
 
-		return $db->reading(
+		return $db->snapshot(
 			static function () use ( $db, $posts, $spec, $collection, $pk, $viewer ): array {
 				[$live, $state] = self::open( $db, $posts, $spec, $collection, $pk, $viewer );
 				$state        ??= throw self::nothing( $collection, $pk );
@@ -320,7 +320,7 @@ final class Staged {
 		}
 		[$db, $posts, $spec] = self::kind( $collection );
 
-		return $db->reading(
+		return $db->snapshot(
 			static function () use ( $db, $posts, $spec, $collection, $claim ): ?array {
 				$live  = $db->editorRow( $collection, $claim['id'] );
 				$state = null === $live ? null : self::state( $posts, $spec, $collection, $claim['id'], $claim['revision'] );

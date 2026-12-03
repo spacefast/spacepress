@@ -20,6 +20,8 @@ final class Plugin {
 	/** What callers outside wp-admin's notices see while storage is behind; the detail is for admins. */
 	public const UNAVAILABLE = 'Storage is being upgraded; try again shortly';
 	public const MIN_SCF     = Platform::PLUGINS['secure-custom-fields']['version'];
+	/** Stock WP-Cron hook that promotes due scheduled rows in table-backed drafts collections. */
+	public const PROMOTE_DUE_HOOK = 'sp_promote_due';
 
 	private static ?self $instance   = null;
 	private static ?bool $has_ledger = null;
@@ -41,8 +43,9 @@ final class Plugin {
 	private array $drops = array();
 
 	/** A standalone deploy can replace schema.php mid-request. A managed build's files are immutable. */
-	private ?string $loadedHash       = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
-	private ?string $loadedSchemaHash = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
+	private ?string $loadedHash             = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
+	private ?string $loadedSchemaHash       = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
+	private ?string $verifiedStorageVersion = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 
 	public function __construct( public readonly string $dir, string $mainFile, public readonly Schema $schema ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		if ( ! Runtime::managed() ) {
@@ -281,6 +284,14 @@ final class Plugin {
 		// §6.3: WP cron's scheduled publish is promotion, not an edit: no hooks, no generated values, no revision.
 		add_action( 'publish_future_post', array( $this, 'promoting' ), 9, 1 );
 		add_action( 'publish_future_post', array( $this, 'promoted' ), 11, 1 );
+		add_action(
+			self::PROMOTE_DUE_HOOK,
+			function (): void {
+				if ( null === $this->unavailable() ) {
+					$this->app()->db->transaction( fn () => $this->app()->db->promoteDue() );
+				}
+			}
+		);
 		add_filter( 'wp_revisions_to_keep', array( $this, 'revisionsToKeep' ), PHP_INT_MAX, 2 );
 		add_filter( 'wp_save_post_revision_post_has_changed', array( $this, 'revisionHasChanged' ), 10, 3 );
 		add_action( '_wp_put_post_revision', array( $this, 'snapshotRevision' ), 10, 2 );
@@ -425,7 +436,7 @@ final class Plugin {
 	public function connection(): Connection {
 		global $wpdb;
 
-		return $this->connection ??= new Connection( $wpdb, $this->require_writable_storage( ... ) );
+		return $this->connection ??= new Connection( $wpdb, $this->requireWritableStorage( ... ) );
 	}
 
 	/** A URL inside the app plugin's directory (its compiled client modules). */
@@ -661,6 +672,11 @@ final class Plugin {
 		$schemaHash = $this->schemaHash(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		NativePosts::rememberPostTypes( $this->schema, $schemaHash ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		update_option( $this->schema_option(), $schemaHash, false ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		$this->loadedSchemaHash       = $schemaHash; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP property name. Preserve the existing PHP variable name.
+		$storage_version              = $this->storage_check_version();
+		$this->verifiedStorageVersion = $storage_version; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		update_option( $this->storage_ok_option(), $storage_version, false );
+		wp_cache_set( $this->storage_ok_option(), $storage_version, 'spacepress', HOUR_IN_SECONDS );
 
 		return $applied;
 	}
@@ -704,12 +720,47 @@ final class Plugin {
 		return $this->migrator()->nonInnoDb();
 	}
 
-	private function require_writable_storage(): void {
+	/**
+	 * Verify InnoDB + utf8mb4 storage compatibility, cached per schema hash/version so MySQL write
+	 * transactions do not query `information_schema.TABLES` on every write.
+	 */
+	public function requireWritableStorage(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		$version = $this->storage_check_version();
+		if ( $this->verifiedStorageVersion === $version ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase, WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing PHP property name. Preserve the existing comparison order.
+			return;
+		}
+		$key = $this->storage_ok_option();
+		if ( wp_cache_get( $key, 'spacepress' ) === $version || get_option( $key ) === $version ) {
+			$this->verifiedStorageVersion = $version; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			wp_cache_set( $key, $version, 'spacepress', HOUR_IN_SECONDS );
+
+			return;
+		}
 		$bad = $this->storageProblems();
 		if ( array() !== $bad ) {
 			error_log( '[spacepress] SpacePress requires InnoDB and utf8mb4: ' . implode( ', ', $bad ) );
 			throw new \SpacePress\HttpError( 503, 'unavailable', self::UNAVAILABLE );
 		}
+		$this->verifiedStorageVersion = $version; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		wp_cache_set( $key, $version, 'spacepress', HOUR_IN_SECONDS );
+	}
+
+	/** Clear the cached storage-compatibility verification (for schema changes or tests). */
+	public function forgetStorageCheckCache(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		$this->verifiedStorageVersion = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		$key                          = $this->storage_ok_option();
+		wp_cache_delete( $key, 'spacepress' );
+		delete_option( $key );
+	}
+
+	private function storage_ok_option(): string {
+		return 'sp_' . $this->schema->name() . '_storage_ok';
+	}
+
+	private function storage_check_version(): string {
+		$loaded = $this->loadedSchemaHash ??= $this->schemaHash(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+
+		return $loaded . ':' . $this->connection()->prefix() . ':' . (string) get_option( $this->schema_option(), '' );
 	}
 
 	/**

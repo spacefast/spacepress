@@ -8,6 +8,6 @@ node_modules/
 
 # sp/_generated/ is committed; sp/dist/ is build output.
 sp/dist/
-# @spacepress/frontend's build lock and staging, while a build runs.
+# The frontend build's lock and staging, while a build runs.
 sp/_generated/.spacepress-*-lock*
 sp/_generated/.spacepress-*-build-*/

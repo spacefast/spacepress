@@ -46,6 +46,13 @@ export function includeSourcePath(name) {
       'scripts/dev/live.mjs',
       'scripts/dev/live-client.js',
       'scripts/dev/studio-download.mjs',
+      // The frontend build the binary carries (src/frontend.rs).
+      'packages/frontend/package.json',
+      'packages/frontend/package-lock.json',
+      'packages/frontend/src/index.mjs',
+      'packages/frontend/src/index.d.ts',
+      'packages/frontend/bin/spacepress-frontend.mjs',
+      'packages/frontend/LICENSE',
     ].includes(name) ||
     name.startsWith('crates/oxc-browserslist/') ||
     name === 'tests/fixtures/sync-file-uid.json' ||

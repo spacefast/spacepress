@@ -103,6 +103,24 @@ fn embed_docs(manifest: &Path, out_dir: &Path) {
     std::fs::write(out_dir.join("skills_files.rs"), src).expect("write skills_files.rs");
 }
 
+/// Public TypeScript declarations for projects that use the native binary without npm: the type
+/// checker (`spacepress check`, src/typecheck.rs) serves them from memory.
+fn embed_editor_types(manifest: &Path, out_dir: &Path) {
+    let mut src = String::from("const EDITOR_TYPES: &[(&str, &str)] = &[\n");
+    for (source, target) in [("types/spacepress", "spacepress"), ("packages/client/src", "client")] {
+        let dir = manifest.join(source);
+        println!("cargo:rerun-if-changed={}", dir.display());
+        let mut files = Vec::new();
+        docs(&dir, &dir, false, &["ts"], &mut files);
+        for name in files.iter().filter(|name| name.ends_with(".d.ts")) {
+            let path = dir.join(name);
+            let _ = writeln!(src, "    ({:?}, include_str!({:?})),", format!("{target}/{name}"), path);
+        }
+    }
+    src.push_str("];\n");
+    std::fs::write(out_dir.join("editor_types.rs"), src).expect("write editor_types.rs");
+}
+
 fn main() {
     let manifest = std::env::var("CARGO_MANIFEST_DIR").expect("manifest dir");
     let root = Path::new(&manifest).join("runtime");
@@ -120,4 +138,5 @@ fn main() {
     let out_dir = Path::new(&out_dir);
     std::fs::write(out_dir.join("runtime_files.rs"), src).expect("write runtime_files.rs");
     embed_docs(Path::new(&manifest), out_dir);
+    embed_editor_types(Path::new(&manifest), out_dir);
 }

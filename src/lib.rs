@@ -48,6 +48,8 @@ pub mod schema_php;
 pub mod sort;
 pub mod storage;
 pub mod style;
+#[cfg(feature = "typecheck")]
+pub mod typecheck;
 pub mod types;
 pub mod uri;
 pub mod value;

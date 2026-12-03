@@ -776,6 +776,18 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
                 eprintln!("hint: {h}");
             }
         }
+        let types = crate::typecheck::check(&project, &built);
+        for line in &types.lines {
+            eprintln!("{line}");
+        }
+        if types.errors > 0 {
+            eprintln!(
+                "error: {} type error{}",
+                types.errors,
+                if types.errors == 1 { "" } else { "s" }
+            );
+            return ExitCode::from(1);
+        }
         println!("ok: {} ({:.0?})", built.summary(), started.elapsed());
         return ExitCode::SUCCESS;
     }

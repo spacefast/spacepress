@@ -321,8 +321,9 @@ export function Badge({ label }: { label: string }) {
         root,
         "cms/app/page.tsx",
         r#"import { Badge } from "../components/Badge";
+import type { PageProps } from "./$types";
 
-export default async function Home({ db }) {
+export default async function Home({ db }: PageProps) {
   const rows = await db.articles.list({ limit: 5 });
   return <main><h1>{rows.length}</h1><Badge label="Info" /></main>;
 }

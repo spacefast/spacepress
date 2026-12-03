@@ -481,7 +481,7 @@ fn check_validates_the_declared_graph_and_subset_without_network() {
     p.rejects("check", "acyclic declarative data");
     // Overwrites in other build-time data retain ordinary JavaScript semantics.
     std::fs::write(p.root.join("spacepress.config.ts"),
-        "import {defineConfig} from 'spacepress'; const other = {value:'old',value:'new'};  export default defineConfig({ plugins:{alpha:'1.0'} });"
+        "import {defineConfig} from 'spacepress'; const other = {...{value:'old'},value:'new'};  export default defineConfig({ plugins:{alpha:'1.0'} });"
     ).unwrap();
     assert!(p.run("check", &[]).status.success());
 

@@ -1,9 +1,24 @@
+"use client";
+
 import { Icon } from "./Icon";
 
-/** The light/dark switch. `DocsEnhancements` handles the click and remembers the choice. */
 export function ThemeToggle() {
+  const toggle = () => {
+    const root = document.documentElement;
+    const current = root.dataset.theme;
+    const dark = current === "dark" ||
+      (current !== "light" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+    const next = dark ? "light" : "dark";
+    root.dataset.theme = next;
+    try {
+      localStorage.setItem("sd-theme", next);
+    } catch {
+      // Storage can be blocked; the choice then lasts for this page.
+    }
+  };
+
   return (
-    <button type="button" className="sd-theme-toggle" data-sd-theme-toggle="" aria-label="Switch between light and dark">
+    <button type="button" className="sd-theme-toggle" onClick={toggle} aria-label="Switch between light and dark">
       <span className="sd-theme-sun">
         <Icon name="sun" size={16} />
       </span>

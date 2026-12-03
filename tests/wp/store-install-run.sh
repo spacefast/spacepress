@@ -43,14 +43,15 @@ root=/var/www/html/wp-content/plugins/spacepress-store
 # What installing could touch: every table and column, every option (roles, rewrite rules and
 # SpacePress's markers among them) except the test host's call log and Action Scheduler's queue-runner
 # lock, the migration ledger, posts and their meta, users' meta, Action Scheduler's pending actions
-# and WordPress's cron events, and the private files directory.
+# (except its own recurring-actions housekeeping hook, which any request may schedule) and WordPress's
+# cron events, and the private files directory.
 site() {
   local q
   for q in "SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() ORDER BY 1, 2" \
     "SELECT option_name, MD5(option_value) FROM wp_options WHERE option_name NOT LIKE '\\_transient%' AND option_name NOT LIKE '\\_site\\_transient%' AND option_name NOT IN ('sp_test_contract', 'installlane_hook_ran') AND option_name NOT LIKE 'action\\_scheduler\\_lock\\_%' ORDER BY 1" \
     "SELECT * FROM wp_sp__migrations ORDER BY app, id" "SELECT ID, post_type, post_status, post_name FROM wp_posts ORDER BY ID" \
     "SELECT post_id, meta_key, MD5(meta_value) FROM wp_postmeta ORDER BY 1, 2" "SELECT user_id, meta_key, MD5(meta_value) FROM wp_usermeta ORDER BY 1, 2" \
-    "SELECT hook, status, \`group_id\` FROM wp_actionscheduler_actions WHERE status = 'pending' ORDER BY 1"; do
+    "SELECT hook, status, \`group_id\` FROM wp_actionscheduler_actions WHERE status = 'pending' AND hook <> 'action_scheduler_run_recurring_actions_schedule_hook' ORDER BY 1"; do
     "$here/harness.sh" sql "$q" 2>/dev/null || echo "missing: $q"
   done
   wp cron event list --fields=hook --format=csv 2>/dev/null | sort
@@ -67,7 +68,7 @@ url=$(json url < "$work/harness.json")
 probe_route() { wp eval 'wp_mkdir_p(WPMU_PLUGIN_DIR); file_put_contents(WPMU_PLUGIN_DIR . "/test-probe-route.php", "<?php\nadd_filter(\"sp_private_probe_url\", fn (\$u) => str_replace(home_url(), \"http://wordpress\", \$u));\n");' >/dev/null; }
 probe_route
 
-# A boot runs the app's own `init` hook (tests/wp/store/install/sp/wp-hooks/init), which writes an
+# A boot runs the app's own `init` hook (tests/wp/store/install/sp/mark.ts), which writes an
 # option: that is the app serving, not SpacePress installing. So the boot checks here leave that one
 # option out, and the hook gets its own checks.
 fresh=$(site)
@@ -102,9 +103,10 @@ initialized=$(site)
 "$here/harness.sh" compose exec -T wordpress sh -c 'test -f /var/www/html/wp-content/uploads/spacepress-private/.htaccess' || fail "initialize wrote the private files' deny rules"
 [[ -n $(wp option get sp_search_shape --format=json) ]] || fail "initialize recorded the search shape"
 # Initialize ran from WP-CLI and no web request has reached the build yet: the first request to
-# SpacePress Admin's mount and to a kind URL already answer. Apache serves /wp-admin/new/ from the rule
-# initialize wrote into .htaccess.
-"$here/harness.sh" compose exec -T wordpress sh -c 'grep -q "wp-admin/new" /var/www/html/.htaccess' || fail "initialize wrote SpacePress Admin's rule into .htaccess"
+# SpacePress Admin's mount and to a kind URL already answer through WordPress rewrite rules without
+# mutating .htaccess.
+wp option get rewrite_rules --format=json | python3 -c 'import json,sys; rules=json.load(sys.stdin); assert isinstance(rules, dict) and rules.get("^wp-admin/new(?:/(.*))?$") == "index.php?sp_admin_route=$matches[1]", list(rules.items())[:10] if isinstance(rules, dict) else rules' || fail "initialize stored SpacePress Admin's rewrite rule"
+"$here/harness.sh" compose exec -T wordpress sh -c '! grep -q "wp-admin/new" /var/www/html/.htaccess' || fail "initialize did not mutate .htaccess for SpacePress Admin"
 note=$(wp --exec="define('SP_TEST_BUILD', '$build');" spacepress insert notes '{"title":"Hello"}')
 id=$(python3 -c 'import json,sys; d=json.load(sys.stdin)["data"]; print((d[0] if isinstance(d,list) else d)["id"])' <<< "$note")
 status=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' -H "X-SpacePress-Build: $build" "$url/wp-admin/new/")
@@ -143,7 +145,7 @@ done
 ok "rules WordPress rebuilds itself keep every kind URL and /wp-admin/new/ working"
 
 # Inspecting a candidate that changes only a URL pattern plans exactly one step; the same build plans none.
-sed -i.bak 's#url: "/notes/:id"#url: "/memos/:id"#' "$work/installlane/spacepress.config.ts" && rm "$work/installlane/spacepress.config.ts.bak"
+sed -i.bak 's#notes: "/notes/:id"#notes: "/memos/:id"#' "$work/installlane/spacepress.config.ts" && rm "$work/installlane/spacepress.config.ts.bak"
 "$bin" sources "$work/installlane" --out "$work/sources-url"
 moved=$("$bin" compile-to-store "$work/sources-url" "$store" "$work/sources-url" "$build" | json build)
 before=$(site)
@@ -157,8 +159,7 @@ steps=$(inspect "$moved" "['install']")
 ok "a candidate that changes only a URL pattern plans one step; the initialized build plans none"
 
 # The same for a taxonomy's pattern alone: its rule is part of what initialize flushes.
-sed -i.bak 's#url: "/memos/:id"#url: "/notes/:id"#' "$work/installlane/spacepress.config.ts" && rm "$work/installlane/spacepress.config.ts.bak"
-sed -i.bak 's#url: "/topics/:slug"#url: "/subjects/:slug"#' "$work/installlane/sp/topics.ts" && rm "$work/installlane/sp/topics.ts.bak"
+sed -i.bak -e 's#notes: "/memos/:id"#notes: "/notes/:id"#' -e 's#topics: "/topics/:slug"#topics: "/subjects/:slug"#' "$work/installlane/spacepress.config.ts" && rm "$work/installlane/spacepress.config.ts.bak"
 "$bin" sources "$work/installlane" --out "$work/sources-term-url"
 moved=$("$bin" compile-to-store "$work/sources-term-url" "$store" "$work/sources-term-url" "$build" | json build)
 steps=$(wp --exec="define('SP_TEST_BUILD', '$moved');" eval "echo json_encode(SpacePress\\Loader\\Loader::inspect('$root', '$moved')['install']);")
@@ -170,6 +171,7 @@ ok "a candidate that changes only a taxonomy URL pattern plans one step"
 # has no taxonomy plans no step: with no taxonomy the digest's input is the kind patterns alone, so a
 # deployment of this runtime to such a site needs no rewrite rebuild.
 rm "$work/installlane/sp/topics.ts"
+sed -i.bak '/topics: "\/subjects\/:slug",/d' "$work/installlane/spacepress.config.ts" && rm "$work/installlane/spacepress.config.ts.bak"
 "$bin" sources "$work/installlane" --out "$work/sources-no-term"
 plain=$("$bin" compile-to-store "$work/sources-no-term" "$store" "$work/sources-no-term" "$build" | json build)
 host "update_option('sp_kind_urls', md5((string) json_encode(['/notes/:id'])), true);" >/dev/null

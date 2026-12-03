@@ -507,8 +507,8 @@ export interface CollectionOptions<T extends AnyCollection = AnyCollection> {
   /** Bind table() to an already existing SQL table, without adding any prefix.
    * The first migration checks its columns; it never creates or copies this table. */
   existingTable?: string;
-  /** Project-relative Markdown/JSON files; implies uid: true. A `**` folder before the file pattern (`content/docs/` then `**` then `/*.md`) reads a folder tree into a hierarchical collection. */
-  sync?: `${string}/*.md` | `${string}/*.json`;
+  /** Project-relative Markdown/JSON files; implies uid: true. A `**` folder before the file pattern (`content/docs/` then `**` then `/*.md`) reads a folder tree into a hierarchical collection. One named file (`AGENTS.md`) holds exactly one record. A folder pattern (`skills/` then `*` then `/SKILL.md`) makes each folder one record named by its slug, with the folder's other files in a `files` json field. */
+  sync?: `${string}/*.md` | `${string}/*.json` | `${string}.md` | `${string}.json` | `${string}/*/${string}.md`;
   /** Items nest like WordPress Pages: adds `parent` and `order`, and `:path` in `url` is the parent chain. collection() only. */
   hierarchical?: boolean;
   uid?: boolean;
@@ -1558,9 +1558,17 @@ export interface ConfigInput<TLocales extends LocalesConfig = LocalesConfig> {
    */
   publicAuthors?: boolean;
   /**
-   * XML-RPC (`xmlrpc.php`, its RSD link and the pingback endpoint) as WordPress ships it. Default `true`.
-   * `false` turns it off: every call answers 403 and nothing advertises it, except Jetpack's own
-   * `jetpack.*` methods while its connection is loaded.
+   * List the published items of one collection at `/.well-known/agent-skills/index.json`
+   * (agentskills.io discovery 0.2.0), each item's Markdown at `/.well-known/agent-skills/<slug>/SKILL.md`
+   * and, with companion files, a zip of the folder. The kind needs a slug, a title, rich-text content
+   * and `access: { read: "anyone" }`. Nothing else is ever listed: drafts, private items and other
+   * kinds stay out.
+   */
+  agentSkills?: AnyCollection;
+  /**
+   * XML-RPC (`xmlrpc.php`, its RSD link and the pingback endpoint). Default `false`: every call
+   * answers 403 and nothing advertises it, except Jetpack's own `jetpack.*` methods while its
+   * connection is loaded. `true` enables XML-RPC while still stripping hidden SpacePress fields.
    */
   xmlrpc?: boolean;
   /**
@@ -1587,6 +1595,14 @@ export interface ConfigInput<TLocales extends LocalesConfig = LocalesConfig> {
    * for backend only; an external site's `https://` address to point links, previews and feeds there.
    */
   frontend?: false | `https://${string}` | `http://localhost${string}` | `http://127.0.0.1${string}`;
+  /**
+   * Browser code and Tailwind, built with Vite by the build the compiler ships (no
+   * `@spacepress/frontend` install). `true` builds `browser/index.ts`; an object names entries
+   * (`{ site: "browser/site.tsx" }`). Pages load an entry with
+   * `export const metadata = frontend.site` from `sp/_generated/frontend`. A plain stylesheet a page
+   * imports may `@import "tailwindcss"`. Written out literally: the build reads it before compiling.
+   */
+  browser?: boolean | Record<string, string>;
   /**
    * `"server"` (the default): `sp/app/` pages render on WordPress per request, and a page that
    * exports `prerender = true` is prebuilt. `"static"`: every page is prebuilt, and `spacepress export`

@@ -20,6 +20,8 @@ final class Plugin {
 	/** What callers outside wp-admin's notices see while storage is behind; the detail is for admins. */
 	public const UNAVAILABLE = 'Storage is being upgraded; try again shortly';
 	public const MIN_SCF     = Platform::PLUGINS['secure-custom-fields']['version'];
+	/** Stock WP-Cron hook that promotes due scheduled rows in table-backed drafts collections. */
+	public const PROMOTE_DUE_HOOK = 'sp_promote_due';
 
 	private static ?self $instance   = null;
 	private static ?bool $has_ledger = null;
@@ -252,6 +254,11 @@ final class Plugin {
 		ContentPages::register( $this );
 		RoutePages::register( $this );
 		KindUrls::register( $this );
+		// Before the twins: `/.well-known/agent-skills/<slug>/SKILL.md` is a skill, never a twin path.
+		$skills = $this->schema->raw()['agentSkills'] ?? null;
+		if ( is_string( $skills ) && $this->schema->hasCollection( $skills ) ) {
+			AgentSkills::register( $skills );
+		}
 		MarkdownTwins::register( $this->mainFile ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		Sitemap::register( $this );
 		SearchHandler::register( $this );
@@ -281,6 +288,14 @@ final class Plugin {
 		// §6.3: WP cron's scheduled publish is promotion, not an edit: no hooks, no generated values, no revision.
 		add_action( 'publish_future_post', array( $this, 'promoting' ), 9, 1 );
 		add_action( 'publish_future_post', array( $this, 'promoted' ), 11, 1 );
+		add_action(
+			self::PROMOTE_DUE_HOOK,
+			function (): void {
+				if ( null === $this->unavailable() ) {
+					$this->app()->db->transaction( fn () => $this->app()->db->promoteDue() );
+				}
+			}
+		);
 		add_filter( 'wp_revisions_to_keep', array( $this, 'revisionsToKeep' ), PHP_INT_MAX, 2 );
 		add_filter( 'wp_save_post_revision_post_has_changed', array( $this, 'revisionHasChanged' ), 10, 3 );
 		add_action( '_wp_put_post_revision', array( $this, 'snapshotRevision' ), 10, 2 );
@@ -291,7 +306,10 @@ final class Plugin {
 	private function register_editor_save(): void {
 		add_filter( 'pre_wp_unique_post_slug', array( EditorSave::class, 'uniqueSlug' ), PHP_INT_MAX, 5 );
 		add_filter( 'wp_insert_post_data', array( EditorSave::class, 'begin' ), PHP_INT_MAX, 4 );
-		add_action( 'wp_insert_post', array( EditorSave::class, 'inserted' ), 0, 1 );
+		// Learn the newly inserted post ID on transition_post_status (before status/save hooks can run
+		// nested writes) without reacting to unrelated clean_post_cache() events from metadata hooks.
+		add_action( 'transition_post_status', array( EditorSave::class, 'transitioned' ), PHP_INT_MIN, 3 );
+		add_action( 'wp_insert_post', array( EditorSave::class, 'inserted' ), PHP_INT_MIN, 3 );
 		// After fillEditorDefaults (8) and core's revision (9), before SpacePress's after hooks (20).
 		add_action( 'wp_after_insert_post', array( EditorSave::class, 'check' ), 9, 1 );
 		add_action( 'wp_after_insert_post', array( EditorSave::class, 'end' ), PHP_INT_MAX, 1 );
@@ -425,7 +443,7 @@ final class Plugin {
 	public function connection(): Connection {
 		global $wpdb;
 
-		return $this->connection ??= new Connection( $wpdb, $this->require_writable_storage( ... ) );
+		return $this->connection ??= new Connection( $wpdb, $this->requireWritableStorage( ... ) );
 	}
 
 	/** A URL inside the app plugin's directory (its compiled client modules). */
@@ -478,39 +496,58 @@ final class Plugin {
 			)
 		) as $id ) {
 			WpUserStore::fillDefaults( $this->schema, (int) $id );
-			WpUserStore::syncRole( (int) $id );
+			if ( ! WpUserStore::syncRole( (int) $id ) ) {
+				throw new \RuntimeException( 'Failed to synchronize sp_role for user #' . (int) $id );
+			}
 		}
+		WpUserStore::markRolesCurrent();
+	}
+
+	/** One-time `sp_role` recomputation on runtime-only upgrades when `WpAuth::map()` changed. */
+	private function maybe_sync_roles(): void {
+		if ( null !== $this->unavailable || ( $this->schema->auth()['collection'] ?? null ) === null || WpUserStore::rolesCurrent() ) {
+			return;
+		}
+		$this->unavailable = Migrator::upgrade(
+			$this->connection(),
+			WpUserStore::ROLE_VERSION_OPTION,
+			static fn (): bool => WpUserStore::rolesCurrent( true ),
+			static fn () => WpUserStore::syncAllRoles(),
+		);
 	}
 
 	public function maybeMigrate(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		if ( ! Runtime::installs() || $this->current() ) {
+		if ( ! Runtime::installs() ) {
 			return;
 		}
-		// A schema refusal holds until someone confirms or changes something: this build, or the
-		// ledger (`wp spacepress migrate` records progress there). Requests meanwhile skip the lock and the
-		// row counts and report it, rather than recounting large tables on every page load.
-		$refused = get_option( $this->refusal_option() );
-		if ( is_array( $refused ) && ( $refused['state'] ?? null ) === $this->refusal_state() ) {
-			$this->unavailable = (string) $refused['problem'];
-			$this->notice( $this->unavailable );
+		if ( ! $this->current() ) {
+			// A schema refusal holds until someone confirms or changes something: this build, or the
+			// ledger (`wp spacepress migrate` records progress there). Requests meanwhile skip the lock and the
+			// row counts and report it, rather than recounting large tables on every page load.
+			$refused = get_option( $this->refusal_option() );
+			if ( is_array( $refused ) && ( $refused['state'] ?? null ) === $this->refusal_state() ) {
+				$this->unavailable = (string) $refused['problem'];
+				$this->notice( $this->unavailable );
 
-			return;
-		}
-		// Concurrent first requests queue on one lock; whoever gets it after the holder sees the
-		// new hash. A failure or timeout leaves the hash stale, so the next request retries.
-		$this->unavailable = Migrator::upgrade(
-			$this->connection(),
-			$this->schema_option(),
-			fn () => $this->current( true ),
-			function (): void {
-				try {
-					$this->migrate_now();
-				} catch ( SchemaRefused $refused ) {
-					// upgrade() reports it (log and notice) from the message remember() builds.
-					throw new \RuntimeException( $this->remember( $refused ), 0, $refused );
-				}
+				return;
 			}
-		);
+			// Concurrent first requests queue on one lock; whoever gets it after the holder sees the
+			// new hash. A failure or timeout leaves the hash stale, so the next request retries.
+			$this->unavailable = Migrator::upgrade(
+				$this->connection(),
+				$this->schema_option(),
+				fn () => $this->current( true ),
+				function (): void {
+					try {
+						$this->migrate_now();
+					} catch ( SchemaRefused $refused ) {
+						// upgrade() reports it (log and notice) from the message remember() builds.
+						throw new \RuntimeException( $this->remember( $refused ), 0, $refused );
+					}
+				}
+			);
+		}
+		$this->maybe_sync_roles();
 	}
 
 	public function installSeed(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
@@ -661,6 +698,10 @@ final class Plugin {
 		$schemaHash = $this->schemaHash(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		NativePosts::rememberPostTypes( $this->schema, $schemaHash ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		update_option( $this->schema_option(), $schemaHash, false ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		$this->loadedSchemaHash = $schemaHash; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP property name. Preserve the existing PHP variable name.
+		// A record of a passing storage check let writes reach a table converted to MyISAM outside
+		// SpacePress; none is kept any more, and a site that has one drops it here.
+		delete_option( 'sp_' . $this->schema->name() . '_storage_ok' );
 
 		return $applied;
 	}
@@ -704,7 +745,13 @@ final class Plugin {
 		return $this->migrator()->nonInnoDb();
 	}
 
-	private function require_writable_storage(): void {
+	/**
+	 * Verify InnoDB + utf8mb4 storage. The connection calls this before the first write or locking
+	 * read of each outer app transaction (nested savepoints share it), so a table converted to MyISAM
+	 * outside SpacePress is refused at the next transaction that writes, whatever ran before in the
+	 * same request, job batch or CLI run, as docs/operations/deploy-self-hosted.md promises.
+	 */
+	public function requireWritableStorage(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$bad = $this->storageProblems();
 		if ( array() !== $bad ) {
 			error_log( '[spacepress] SpacePress requires InnoDB and utf8mb4: ' . implode( ', ', $bad ) );

@@ -1203,7 +1203,7 @@ impl Compiler<'_, '_> {
 pub(super) fn wire_type(ty: &Ty) -> Ty {
     match ty {
         Ty::Instance(_, fields) => wire_type(fields),
-        Ty::Obj(fields) => Ty::Obj(
+        Ty::Obj(fields) | Ty::ObjLiteral(fields) => Ty::Obj(
             fields
                 .iter()
                 .map(|(k, (t, opt))| (k.clone(), (wire_type(t), *opt)))

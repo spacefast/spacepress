@@ -55,9 +55,12 @@ npx spacepress build
 
 Deploy every generated plugin from `sp/dist/wp-content/plugins/` into your WordPress `wp-content/plugins/` directory: the platform plugins (`action-scheduler`, `secure-custom-fields`, `two-factor`, `mcp-adapter`), any plugins you pinned, then `spacepress-runtime`, `spacepress-identity`, `spacepress-app-<name>` and `spacepress-admin`. Activate them in that order; SpacePress Admin goes last because it registers only after the app has:
 
+Pass `--context=cli` when activating. WP-CLI 3 runs `wp plugin` commands in WordPress's admin context by default, and a plugin that redirects on activation (Polylang's setup wizard) then ends the command before the plugins after it activate:
+
 ```bash
-wp plugin activate action-scheduler secure-custom-fields two-factor mcp-adapter
-wp plugin activate spacepress-runtime spacepress-identity spacepress-app-my-app spacepress-admin
+wp plugin activate action-scheduler secure-custom-fields two-factor mcp-adapter --context=cli
+wp plugin activate spacepress-runtime spacepress-identity spacepress-app-my-app spacepress-admin --context=cli
+wp plugin list --status=active --field=name
 wp spacepress migrate
 wp spacepress seed --records=/path/to/wp-content/plugins/spacepress-app-my-app/sp/app/seed
 ```

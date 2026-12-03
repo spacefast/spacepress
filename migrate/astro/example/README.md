@@ -17,11 +17,11 @@ This example uses an `image()` field in its original schema. The importer report
 
 | Astro (`before/`) | SpacePress (`after/`) | How |
 | --- | --- | --- |
-| `src/content.config.ts`, `blog` | [`sp/schema.ts`](after/sp/schema.ts) `blog` | moved by hand: `heroImage: image()` has no SpacePress field (the build said so at the field), so the collection moved into `sp/` with `heroImage: text()` |
+| `src/content.config.ts`, `blog` | [`sp/schema.ts`](after/sp/schema.ts) `blog` | moved by hand: `heroImage: image()` has no SpacePress field (the build said so at the field), so the collection moved into `sp/` with `heroImage: f.text()` |
 | `src/content/blog/*.md` | `src/content/blog/*.md`, unchanged but two lines | synced into the kind by `spacepress sync`; `pubDate: 'Mar 02 2026'` became `2026-03-02`, `heroImage: ./first-light.svg` became `/images/first-light.svg` |
 | `src/layouts/Base.astro` | [`sp/app/layout.tsx`](after/sp/app/layout.tsx) | `<html>`/`<head>` dropped (WordPress writes them), `<slot />` → `{children}`, `title` prop → `metadata` |
-| `src/pages/index.astro`, `src/pages/blog/index.astro` | `sp/app/page.tsx`, `sp/app/blog/page.tsx` | `getCollection("blog")` → `db.query.blog.findMany({ orderBy: { pubDate: "desc" } })` |
-| `src/pages/blog/[...slug].astro` | [`sp/app/blog/[...path]/page.tsx`](after/sp/app/blog/[...path]/page.tsx) | `getStaticPaths()` → the kind's `url: "/blog/:path"`; `render(post)` → `<Content value={item.body} />` |
+| `src/pages/index.astro`, `src/pages/blog/index.astro` | `sp/app/page.tsx`, `sp/app/blog/page.tsx` | `getCollection("blog")` → `db.blog.list({ orderBy: { pubDate: "desc" } })` |
+| `src/pages/blog/[...slug].astro` | [`sp/app/blog/[...path]/page.tsx`](after/sp/app/blog/[...path]/page.tsx) | `getStaticPaths()` → the page loads its post by path (`db.blog.get({ path: params.path })`); `render(post)` → `<Content value={item.body} />` |
 | `src/pages/about.md` | `sp/app/about/page.md` | `layout:` dropped: the app layout wraps it |
 | `src/components/Likes.tsx`, `client:load` | [`sp/components/Likes.tsx`](after/sp/components/Likes.tsx) | `"use client"`, `useState` from `"react"`; no React on the page |
 | the hero image next to the post | `public/images/first-light.svg` | `astro:assets` doesn't run in SpacePress |

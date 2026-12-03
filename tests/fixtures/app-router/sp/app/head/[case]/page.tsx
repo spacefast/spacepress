@@ -1,0 +1,21 @@
+import type { PageProps } from "spacepress/app";
+
+// Each case is a computed `metadata` a literal would refuse to build: the page fails, never prints it.
+export const metadata = ({ params }: PageProps<"head/[case]">) => {
+  const name = params.case;
+  if (name === "comment") return { scripts: [{ inline: 'void "<!--";' }] };
+  if (name === "close") return { scripts: [{ inline: "void '</SCRIPT>';" }] };
+  if (name === "both") return { scripts: [{ inline: "void 0;", src: "/a.js" }] };
+  if (name === "deferInline") return { scripts: [{ inline: "void 0;", strategy: "defer" }] };
+  if (name === "badSrc") return { scripts: [{ src: "javascript:alert(1)" }] };
+  if (name === "badStrategy") return { scripts: [{ src: "/a.js", strategy: "lazy" }] };
+  if (name === "jsonFn") return { jsonLd: { name: "Info", detail: () => "missing" } };
+  if (name === "jsonNested") return { jsonLd: [{ name: "Info", list: [1, { when: new Date(0) }] }] };
+  if (name === "robots") return { robots: { maxImagePreview: "huge" } };
+  if (name === "graph") return { openGraph: { imageWidth: "1200" } };
+  return { scripts: [{ inline: "void 0;" }] };
+};
+
+export default function Case({ params }: PageProps<"head/[case]">) {
+  return <h1 className="case">{params.case}</h1>;
+}

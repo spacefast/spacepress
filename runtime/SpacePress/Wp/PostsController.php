@@ -102,47 +102,64 @@ final class PostsController extends \WP_REST_Posts_Controller {
 
 	private function read_items( \WP_REST_Request $request ) {
 		$viewer = CoreAccess::viewer() ?? throw new \LogicException( 'checked' );
+		$conn   = Plugin::instance()?->connection() ?? throw new \LogicException( 'No SpacePress app' );
 		try {
-			$query = SpacePressQuery::keys( $this->collection, $request, $viewer, searched: $searched );
+			$sp_query = SpacePressQuery::clauses( $this->collection, $request, $viewer, $conn->wpdb()->posts, searched: $searched );
 		} catch ( \SpacePress\HttpError $e ) {
 			return CoreAccess::error( $e );
 		}
-		if ( null !== $query && \SpacePress\Extensions::constraintReadsSafe() ) {
-			// The SpacePress query already applied the read rule and draft visibility. Reuse that
-			// result when core checks each post.
-			CoreAccess::readable( $this->collection, $query, $viewer );
-			$keys = $query;
-		} else {
-			$keys = CoreAccess::keys( $this->collection, 'read', $viewer );
-			if ( false === $keys ) {
+		$access_clauses = null;
+		if ( null === $sp_query || ! \SpacePress\Extensions::constraintReadsSafe() ) {
+			$access_clauses = CoreAccess::postClauses( $this->collection, 'read', $viewer );
+			if ( false === $access_clauses ) {
 				return CoreAccess::error( \SpacePress\Access::deny( $viewer->user, "read {$this->collection}" ) );
 			}
-			$keys = null === $keys ? null : array_map( 'intval', $keys );
-			if ( null !== $query ) {
-				$keys = null === $keys ? $query : array_values( array_intersect( $query, $keys ) );
-			}
 		}
-		if ( null === $keys ) {
+		if ( null === $sp_query && null === $access_clauses ) {
 			return SpacePressQuery::attach( $this->collection, $request, $viewer, parent::get_items( $request ) );
 		}
-		// Core maps the default empty `include` to post__in = [], which means no restriction.
-		$ordered = null !== $query && null !== $request['orderBy'];
 		// Rows SpacePress's query selected already passed its read rule and draft visibility: core's own
 		// status filter (published only, for most viewers) must not drop them again.
 		// Only a `status` the caller sent counts: core's own default (`publish`) is not a request.
-		$sent     = $request->get_query_params() + $request->get_body_params();
-		$statuses = null !== $query && ! isset( $sent['status'] ) ? array( 'post_status' => array( 'publish', 'future', 'draft', 'pending', 'private' ) ) : array();
-		$limit    = static function ( array $args ) use ( $keys, $ordered, $statuses, $searched ): array {
-			$in   = ! empty( $args['post__in'] ) ? array_values( array_intersect( $keys, array_map( 'intval', (array) $args['post__in'] ) ) ) : $keys;
-			$args = $searched ? SpacePressQuery::coreArgs( $args ) : $args;
+		$sent       = $request->get_query_params() + $request->get_body_params();
+		$statuses   = null !== $sp_query && ! isset( $sent['status'] ) ? array( 'post_status' => array( 'publish', 'future', 'draft', 'pending', 'private' ) ) : array();
+		$token      = SpacePressQuery::token();
+		$query_fn   = static function ( array $args ) use ( $statuses, $searched, $token ): array {
+			$args                    = $searched ? SpacePressQuery::coreArgs( $args ) : $args;
+			$args['sp_clause_token'] = $token;
 
-			return array( 'post__in' => array() === $in ? array( 0 ) : $in ) + ( $ordered ? array( 'orderby' => 'post__in' ) : array() ) + $statuses + $args;
+			return $statuses + $args;
 		};
-		add_filter( "rest_{$this->post_type}_query", $limit, PHP_INT_MAX );
+		$clauses_fn = static function ( array $clauses, \WP_Query $q ) use ( $token, $sp_query, $access_clauses, $conn ): array {
+			if ( $q->get( 'sp_clause_token' ) !== $token ) {
+				return $clauses;
+			}
+			if ( null !== $sp_query ) {
+				$clauses = SpacePressQuery::applyPostClauses( $clauses, $sp_query, $conn );
+			}
+			if ( null !== $access_clauses ) {
+				$clauses = SpacePressQuery::applyPostClauses( $clauses, $access_clauses, $conn );
+			}
+
+			return $clauses;
+		};
+		$mark_fn    = function ( mixed $posts, mixed $q ) use ( $token, $viewer ): mixed {
+			if ( $q instanceof \WP_Query && $q->get( 'sp_clause_token' ) === $token && is_array( $posts ) && \SpacePress\Extensions::constraintReadsSafe() ) {
+				$ids = array_values( array_filter( array_map( static fn ( $p ): int => (int) ( $p instanceof \WP_Post ? $p->ID : $p ), $posts ) ) );
+				CoreAccess::readable( $this->collection, $ids, $viewer );
+			}
+
+			return $posts;
+		};
+		add_filter( "rest_{$this->post_type}_query", $query_fn, PHP_INT_MAX );
+		add_filter( 'posts_clauses', $clauses_fn, PHP_INT_MAX, 2 );
+		add_filter( 'the_posts', $mark_fn, 5, 2 );
 		try {
 			return SpacePressQuery::attach( $this->collection, $request, $viewer, parent::get_items( $request ) );
 		} finally {
-			remove_filter( "rest_{$this->post_type}_query", $limit, PHP_INT_MAX );
+			remove_filter( "rest_{$this->post_type}_query", $query_fn, PHP_INT_MAX );
+			remove_filter( 'posts_clauses', $clauses_fn, PHP_INT_MAX );
+			remove_filter( 'the_posts', $mark_fn, 5 );
 		}
 	}
 

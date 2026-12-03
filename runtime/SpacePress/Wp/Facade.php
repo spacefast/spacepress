@@ -563,7 +563,8 @@ final class Facade {
 					) + $opts,
 					$viewer
 				);
-				$rows   = array_map( static fn ( array $r ) => self::rev( $kind, PostMeta::values( (string) $kind['name'], $r, array_map( 'strval', array_keys( $r ) ) ) ), $rows );
+				$rows   = array_map( static fn ( array $r ) => PostMeta::values( (string) $kind['name'], $r, array_map( 'strval', array_keys( $r ) ) ), $rows );
+				$rows   = Rev::attachAll( (string) $kind['name'], $rows );
 
 				return self::json(
 					200,

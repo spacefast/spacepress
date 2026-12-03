@@ -1524,41 +1524,50 @@ problem(
 	422,
 	'rejected'
 );
-// Catching an inner failure cannot make its partial writes durable.
+// Catching an inner failure rolls back its SQL SAVEPOINT without poisoning the outer transaction.
 $beforeInnerFailure = $committed;
-try {
-	$db->transaction(
-		function () use ( $db, &$committed ): void {
-			$db->update( 'items', array( 'qty' => 77 ), array( 'name' => 'Hammer' ) );
-			try {
-				$db->transaction(
-					function () use ( $db, &$committed ): void {
-						$db->insert( 'logs', array( 'message' => 'caught-inner-write' ) );
-						\SpacePress\Extensions::afterCommit(
-							function () use ( &$committed ) {
-								$committed[] = 'must not run';
-							}
-						);
-						throw new RuntimeException( 'inner failure' );
-					}
-				);
-			} catch ( RuntimeException ) {
-				$db->insert( 'logs', array( 'message' => 'after-caught-inner' ) );
+$innerRolledBack    = false;
+$outerRolledBack    = false;
+$db->transaction(
+	function () use ( $db, $wp, &$committed, &$innerRolledBack, &$outerRolledBack ): void {
+		$wp->connection()->onRollback(
+			static function () use ( &$outerRolledBack ): void {
+				$outerRolledBack = true;
 			}
+		);
+		$db->update( 'items', array( 'qty' => 77 ), array( 'name' => 'Hammer' ) );
+		try {
+			$db->transaction(
+				function () use ( $db, $wp, &$committed, &$innerRolledBack ): void {
+					$wp->connection()->onRollback(
+						static function () use ( &$innerRolledBack ): void {
+							$innerRolledBack = true;
+						}
+					);
+					$db->insert( 'logs', array( 'message' => 'caught-inner-write' ) );
+					\SpacePress\Extensions::afterCommit(
+						function () use ( &$committed ) {
+							$committed[] = 'must not run';
+						}
+					);
+					throw new RuntimeException( 'inner failure' );
+				}
+			);
+		} catch ( RuntimeException ) {
+			$db->insert( 'logs', array( 'message' => 'after-caught-inner' ) );
 		}
-	);
-	check( 'rollback-only commit throws', false );
-} catch ( RuntimeException $e ) {
-	eq( 'rollback-only commit throws', $e->getMessage(), 'Cannot commit: a joined transaction failed' );
-}
+	}
+);
 eq(
-	'caught inner failure rolls back the whole transaction and discards callbacks',
+	'caught inner failure rolls back only its savepoint and lets the outer transaction commit',
 	array(
 		$db->findFirst( 'items', array( 'where' => array( 'name' => 'Hammer' ) ) )['qty'],
-		$db->findMany( 'logs', array( 'where' => array( 'message' => array( 'in' => array( 'caught-inner-write', 'after-caught-inner' ) ) ) ) ),
+		array_column( $db->findMany( 'logs', array( 'where' => array( 'message' => array( 'in' => array( 'caught-inner-write', 'after-caught-inner' ) ) ) ) ), 'message' ),
 		$committed,
+		$innerRolledBack,
+		$outerRolledBack,
 	),
-	array( 6, array(), $beforeInnerFailure )
+	array( 77, array( 'after-caught-inner' ), $beforeInnerFailure, true, false )
 );
 // A post-commit failure cannot roll back durable data or undo callbacks already applied.
 problem(

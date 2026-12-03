@@ -99,8 +99,10 @@ final class WpTableStore implements Store, Links {
 			: ' (' . implode( ', ', array_map( $q, array_keys( $physical ) ) ) . ') VALUES (' . implode( ', ', array_fill( 0, count( $physical ), '?' ) ) . ')' );
 		$this->db->run( $sql, array_values( $physical ) );
 		$pk = $this->schema->collection( $collection )['primaryKey'];
+		$id = $values[ $pk ] ?? $this->db->insertId();
+		$this->schedule_due_promotion( $collection, $values );
 
-		return $values[ $pk ] ?? $this->db->insertId();
+		return $id;
 	}
 
 	public function update( string $collection, int|string $pk, array $values ): void {
@@ -114,6 +116,20 @@ final class WpTableStore implements Store, Links {
 			'UPDATE ' . $q( $this->table( $collection ) ) . " SET $assign WHERE " . $q( $pk_col ) . ' = ?',
 			array( ...array_values( $values ), $pk ),
 		);
+		$this->schedule_due_promotion( $collection, $values );
+	}
+
+	/** Schedule stock WP-Cron to promote a scheduled table-backed draft at its `publishedAt` timestamp. */
+	private function schedule_due_promotion( string $collection, array $values ): void {
+		$spec = $this->schema->collection( $collection );
+		if ( ! ( $spec['drafts'] ?? false ) || ( $values['status'] ?? null ) !== 'scheduled' || ! is_string( $values['publishedAt'] ?? null ) || ! function_exists( 'wp_schedule_single_event' ) ) {
+			return;
+		}
+		$at = strtotime( $values['publishedAt'] );
+		if ( false !== $at ) {
+			$this->db->touchOption( 'cron' );
+			wp_schedule_single_event( max( time(), $at ), Plugin::PROMOTE_DUE_HOOK );
+		}
 	}
 
 	public function delete( string $collection, int|string $pk ): void {

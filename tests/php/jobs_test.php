@@ -60,11 +60,14 @@ $functions = file_get_contents( dirname( __DIR__ ) . '/fixtures/blog/functions.p
 
 function job__notify($ctx, \SpacePress\JsObject $input)
 {
+    $GLOBALS['job_notify_in_tx'][] = \SpacePress\Wp\Plugin::instance()->connection()->inTransaction();
     if (($input->p['note'] ?? null) === 'fail') {
-        // Writes and enqueues first, so the failure must roll them back.
-        \SpacePress\db()->insert('comments', ['postId' => $input->p['postId'], 'name' => 'partial', 'body' => $ctx->p['jobId']]);
-        \SpacePress\Jobs\Jobs::enqueue('notify', ['postId' => $input->p['postId'], 'note' => 'from-failed']);
-        throw new \SpacePress\JsError('notify failed on attempt ' . $ctx->p['attempt']);
+        // User jobs run outside an open DB tx; wrap multi-step DB writes in a short transaction for atomic rollback.
+        \SpacePress\db()->transaction(static function () use ($ctx, $input): void {
+            \SpacePress\db()->insert('comments', ['postId' => $input->p['postId'], 'name' => 'partial', 'body' => $ctx->p['jobId']]);
+            \SpacePress\Jobs\Jobs::enqueue('notify', ['postId' => $input->p['postId'], 'note' => 'from-failed']);
+            throw new \SpacePress\JsError('notify failed on attempt ' . $ctx->p['attempt']);
+        });
     }
     \SpacePress\db()->insert('comments', ['postId' => $input->p['postId'], 'name' => 'job', 'body' => $ctx->p['jobId'] . ':' . $ctx->p['attempt'] . ':' . ($ctx->p['user'] === null ? 'nobody' : 'someone')]);
 }
@@ -272,7 +275,7 @@ eq(
 	array( 0, 0 )
 );
 
-// A commit callback that throws after the handler committed must not re-run the job.
+// A commit callback that throws after the completion transaction committed must not re-run the job.
 $committedJob = $db->transaction(
 	static fn () => Jobs::enqueue(
 		'notify',
@@ -282,16 +285,18 @@ $committedJob = $db->transaction(
 		)
 	)
 );
-$armed        = true;
-\SpacePress\Extensions::onWritten(
-	static function ( string $op, string $c, array $row ) use ( &$armed ): void {
-		if ( $armed && 'comments' === $c && 'job' === $row['name'] ) {
-			$armed = false;
-			\SpacePress\Extensions::afterCommit( static fn () => throw new \RuntimeException( 'callback after commit' ) );
-		}
+$armed                              = true;
+\SpacePress\Wp\Connection::$observer = static function ( string $sql ) use ( &$armed ): void {
+	if ( $armed && str_contains( $sql, 'sp__jobs' ) && str_contains( $sql, "'done'" ) ) {
+		$armed = false;
+		\SpacePress\Extensions::afterCommit( static fn () => throw new \RuntimeException( 'callback after commit' ) );
 	}
-);
-$result = Runner::run( $committedJob['id'] );
+};
+try {
+	$result = Runner::run( $committedJob['id'] );
+} finally {
+	\SpacePress\Wp\Connection::$observer = null;
+}
 eq(
 	'a commit-callback failure keeps the committed job done, its effect written once',
 	array(
@@ -300,6 +305,11 @@ eq(
 		$job( $committedJob['id'] )['state'],
 	),
 	array( 'done', 1, 'done' )
+);
+check(
+	'every user-defined job handler ran outside an open DB transaction',
+	array() !== ( $GLOBALS['job_notify_in_tx'] ?? array() ) && array_values( array_unique( $GLOBALS['job_notify_in_tx'] ) ) === array( false ),
+	$GLOBALS['job_notify_in_tx'] ?? array()
 );
 
 // ---- CLI: list, retry, cancel ------------------------------------------------------------------------------------

@@ -63,7 +63,7 @@ export const stamp = job({ retries: 2, agents: true }, async (input: { noteId: n
   if (input.info !== undefined && Object.keys(input.info).length !== 0) throw new Error("empty group changed");
   if (input.rows !== undefined && input.rows.length > 0 && Object.keys(input.rows[0]!).length !== 0) throw new Error("empty repeater item changed");
   if (input.fail) {
-    // Write first: the failure must roll this back on WordPress's connection.
+    // User jobs run outside an open DB transaction so long fetches never hold row locks; each write commits on its own.
     await db.update(jobNotes).set({ stamped: `partial ${ctx.attempt}` }).where({ id: input.noteId });
     throw new Error(`stamp failed on attempt ${ctx.attempt}`);
   }

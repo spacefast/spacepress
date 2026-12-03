@@ -35,13 +35,13 @@ final class CoreAccess {
 
 	/** @var ?array<string, array{string, string}> primitive cap => [collection, kind] */
 	private static ?array $primitives = null;
-	/** @var array<string, ?list<int|string>|false> "collection op user" => keys (null = all, false = denied) */
+	/** @var array<string, ?list<int|string>|false> "collection op user" => materialized keys (only when keys() is explicitly called) */
 	private static array $keys = array();
-	/** @var array<string, array{int, \Closure(): array}> first candidate checked and its full-list query */
-	private static array $single = array();
-	/** @var array<string, \Closure> evaluated filters awaiting their first item or list read */
-	private static array $pending = array();
-	/** @var array<string, array<int, true>> membership when individual checks use a full list */
+	/** @var array<string, array|null|false> "collection op user" => evaluated access scope (null = unrestricted, false = denied, array = Db::prepareAccess helpers) */
+	private static array $scope = array();
+	/** @var array<string, array<int, bool>> per-ID cached covers() answers so row-level checks never materialize the full table */
+	private static array $checked = array();
+	/** @var array<string, array<int, true>> membership when keys() was explicitly materialized */
 	private static array $members = array();
 	/** @var array<string, array<int, true>> rows a read as the viewer returned ({@see readable()}) */
 	private static array $readable = array();
@@ -91,8 +91,8 @@ final class CoreAccess {
 
 	public static function flush(): void {
 		self::$keys     = array();
-		self::$single   = array();
-		self::$pending  = array();
+		self::$scope    = array();
+		self::$checked  = array();
 		self::$members  = array();
 		self::$readable = array();
 		++self::$generation;
@@ -222,10 +222,10 @@ final class CoreAccess {
 		if ( 'trash' === $post->post_status ) {
 			$spec = self::schema()->collection( $collection );
 			if ( 'delete' === $op && ( $spec['softDelete'] ?? false ) ) {
-				return self::keys( $collection, 'restore', $viewer ) === null || self::keys( $collection, 'purge', $viewer ) === null;
+				return self::unrestricted( $collection, 'restore', $viewer ) || self::unrestricted( $collection, 'purge', $viewer );
 			}
 
-			return self::keys( $collection, $op, $viewer ) === null;
+			return self::unrestricted( $collection, $op, $viewer );
 		}
 
 		return self::covers( $collection, $op, $post->ID, $viewer );
@@ -237,7 +237,7 @@ final class CoreAccess {
 			return false;
 		}
 		if ( 'readAll' === $kind ) {
-			return self::keys( $collection, 'read', $viewer ) === null;
+			return self::unrestricted( $collection, 'read', $viewer );
 		}
 		if ( null === $viewer->user ) {
 			return false;
@@ -255,8 +255,8 @@ final class CoreAccess {
 			'create' => self::rule_may_allow( $collection, 'create', $viewer ),
 			'edit' => self::rule_may_allow( $collection, 'update', $viewer ) || self::rule_may_allow( $collection, 'create', $viewer ),
 			'delete' => self::rule_may_allow( $collection, 'delete', $viewer ),
-			'updateAll' => self::keys( $collection, 'update', $viewer ) === null,
-			'deleteAll' => self::keys( $collection, 'delete', $viewer ) === null,
+			'updateAll' => self::unrestricted( $collection, 'update', $viewer ),
+			'deleteAll' => self::unrestricted( $collection, 'delete', $viewer ),
 		};
 	}
 
@@ -312,65 +312,137 @@ final class CoreAccess {
 		return isset( $rule['fn'] ) || Access::evaluate( $rule, $viewer, $op, null ) !== false;
 	}
 
-	/** Does the viewer's $op rule cover row $pk (as stored, without a write's data)? */
+	/** Does the viewer's $op rule cover row $pk (as stored, without a write's data)? Never materializes the full table. */
 	public static function covers( string $collection, string $op, int|string $pk, Viewer $viewer ): bool {
-		if ( 'read' === $op && isset( self::$readable[ self::key( $collection, $op, $viewer ) ][ (int) $pk ] ) ) {
+		$key = self::key( $collection, $op, $viewer );
+		$id  = (int) $pk;
+		if ( 'read' === $op && isset( self::$readable[ $key ][ $id ] ) ) {
 			return true;
 		}
-		$key  = self::cache_keys( $collection, $op, $viewer, (int) $pk );
-		$keys = self::$keys[ $key ];
-		if ( null === $keys || false === $keys || array() === $keys ) {
-			return null === $keys;
+		if ( isset( self::$checked[ $key ] ) && array_key_exists( $id, self::$checked[ $key ] ) ) {
+			return self::$checked[ $key ][ $id ];
 		}
-		if ( isset( self::$single[ $key ] ) || count( $keys ) === 1 ) {
-			return (int) $keys[0] === (int) $pk;
-		}
-		if ( ! isset( self::$members[ $key ] ) ) {
-			foreach ( $keys as $id ) {
-				self::$members[ $key ][ (int) $id ] = true;
+		if ( array_key_exists( $key, self::$keys ) ) {
+			$keys = self::$keys[ $key ];
+			if ( null === $keys || false === $keys || array() === $keys ) {
+				return null === $keys;
 			}
+			if ( ! isset( self::$members[ $key ] ) ) {
+				foreach ( $keys as $k ) {
+					self::$members[ $key ][ (int) $k ] = true;
+				}
+			}
+
+			return isset( self::$members[ $key ][ $id ] );
 		}
-		return isset( self::$members[ $key ][ (int) $pk ] );
+		$scope = self::scope( $collection, $op, $viewer );
+		if ( null === $scope || false === $scope ) {
+			return null === $scope;
+		}
+
+		return self::$checked[ $key ][ $id ] = ( $scope['check'] )( $pk ); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Cache the per-ID check inline.
+	}
+
+	/** True when the viewer's $op rule covers every row without SQL filtering. */
+	private static function unrestricted( string $collection, string $op, Viewer $viewer ): bool {
+		return null === self::scope( $collection, $op, $viewer );
+	}
+
+	/** True when the viewer's $op rule covers at least one row (uses LIMIT 1, never full-table materialization). */
+	public static function hasAny( string $collection, string $op, Viewer $viewer ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		$scope = self::scope( $collection, $op, $viewer );
+		if ( null === $scope || false === $scope ) {
+			return null === $scope;
+		}
+
+		return ( $scope['hasAny'] )();
+	}
+
+	/**
+	 * SQL JOIN + WHERE clauses enforcing the viewer's $op rule on a post-backed collection against
+	 * `$wpdb->posts`: null = unrestricted (every row), false = denied, array = compiled clauses.
+	 *
+	 * @return array{joins: string, where: string, orderBy: list<string>, params: list<int|float|string|null>, joinPrefix: string}|null|false
+	 */
+	public static function postClauses( string $collection, string $op, Viewer $viewer, bool $includeBaseWhere = true ): array|null|false { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
+		$scope = self::scope( $collection, $op, $viewer );
+		if ( null === $scope || false === $scope ) {
+			return $scope;
+		}
+		$posts = Plugin::instance()?->connection()->wpdb()->posts ?? throw new \LogicException( 'No SpacePress app' );
+
+		return ( $scope['clauses'] )( $posts, $includeBaseWhere ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+	}
+
+	/**
+	 * SQL JOIN + WHERE clauses enforcing the viewer's $op rule on a taxonomy collection against `tt`:
+	 * null = unrestricted (every row), false = denied, array = compiled clauses.
+	 *
+	 * @return array{joins: string, where: string, orderBy: list<string>, params: list<int|float|string|null>, joinPrefix: string}|null|false
+	 */
+	public static function termClauses( string $collection, string $op, Viewer $viewer, bool $includeBaseWhere = true ): array|null|false { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
+		$scope = self::scope( $collection, $op, $viewer );
+		if ( null === $scope || false === $scope ) {
+			return $scope;
+		}
+
+		return ( $scope['clauses'] )( 'tt', $includeBaseWhere ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+	}
+
+	/**
+	 * Pre-evaluated guards if this viewer's scope was already checked during this request (so a list
+	 * query reuses the readDenial() decision without calling a function rule a second time).
+	 *
+	 * @return ?list<array|\SpacePress\SqlPredicate>
+	 */
+	public static function evaluatedGuards( string $collection, string $op, Viewer $viewer ): ?array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		$key = self::key( $collection, $op, $viewer );
+		if ( ! array_key_exists( $key, self::$scope ) ) {
+			return null;
+		}
+		$scope = self::$scope[ $key ];
+
+		return is_array( $scope ) ? $scope['guards'] : ( null === $scope ? array() : null );
 	}
 
 	/**
 	 * Rows the viewer's read, update or delete rule covers: null = every row, false = the rule denies,
-	 * else their primary keys. Cached until something that could change the answer happens.
+	 * else their primary keys. Prefer {@see postClauses()}, {@see covers()}, or {@see hasAny()};
+	 * only materializes primary keys when explicitly called.
 	 *
 	 * @return ?list<int|string>|false
 	 */
 	public static function keys( string $collection, string $op, Viewer $viewer ): array|null|false {
-		$key = self::cache_keys( $collection, $op, $viewer, null );
-		return self::$keys[ $key ];
-	}
-
-	/** One item asks only for its own key. A collection request or a second distinct item materializes the full set once. */
-	private static function cache_keys( string $collection, string $op, Viewer $viewer, ?int $candidate, bool $scope_only = false ): string {
 		$key = self::key( $collection, $op, $viewer );
-		try {
-			if ( ! $scope_only && isset( self::$single[ $key ] ) && self::$single[ $key ][0] !== $candidate ) {
-				[, $all]            = self::$single[ $key ];
-				self::$keys[ $key ] = $all();
-				unset( self::$single[ $key ] );
-			} elseif ( ! array_key_exists( $key, self::$keys ) ) {
-				$read = self::$pending[ $key ] ?? Plugin::instance()?->db()->preparePermittedKeys( $collection, $op, $viewer, validate: $scope_only );
-				if ( $scope_only && null !== $read ) {
-					self::$pending[ $key ] = $read;
-				} else {
-					$remaining          = null;
-					self::$keys[ $key ] = null === $read ? null : $read( $candidate, $remaining );
-					unset( self::$pending[ $key ] );
-					if ( null !== $remaining ) {
-						self::$single[ $key ] = array( $candidate, $remaining );
-					}
-				}
-			}
-		} catch ( HttpError ) {
-			unset( self::$single[ $key ], self::$pending[ $key ] );
-			self::$keys[ $key ] = false;
+		if ( array_key_exists( $key, self::$keys ) ) {
+			return self::$keys[ $key ];
+		}
+		$scope = self::scope( $collection, $op, $viewer );
+		if ( null === $scope || false === $scope ) {
+			return self::$keys[ $key ] = $scope; // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Cache the scope result inline.
 		}
 
-		return $key;
+		return self::$keys[ $key ] = ( $scope['all'] )(); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Cache the materialized keys inline.
+	}
+
+	/** Evaluate and cache the access scope once per (collection, op, viewer) without executing row queries. */
+	private static function scope( string $collection, string $op, Viewer $viewer, bool $validate = false ): array|null|false {
+		$key = self::key( $collection, $op, $viewer );
+		if ( array_key_exists( $key, self::$scope ) ) {
+			return self::$scope[ $key ];
+		}
+		try {
+			$access              = Plugin::instance()?->db()->prepareAccess( $collection, $op, $viewer, validate: $validate );
+			self::$scope[ $key ] = $access;
+			if ( null === $access ) {
+				self::$keys[ $key ] = null;
+			}
+		} catch ( HttpError ) {
+			self::$scope[ $key ] = false;
+			self::$keys[ $key ]  = false;
+		}
+
+		return self::$scope[ $key ];
 	}
 
 	// ================================================================ viewers
@@ -402,8 +474,7 @@ final class CoreAccess {
 		if ( null === $viewer ) {
 			return self::error( new HttpError( 403, 'suspended', 'This account is suspended' ) );
 		}
-		$key = self::cache_keys( $collection, 'read', $viewer, null, scope_only: true );
-		if ( ( self::$keys[ $key ] ?? null ) === false ) {
+		if ( false === self::scope( $collection, 'read', $viewer, validate: true ) ) {
 			return self::error( Access::deny( $viewer->user, "read $collection" ) );
 		}
 
@@ -531,7 +602,8 @@ final class CoreAccess {
 	}
 
 	/**
-	 * wp-admin lists of a SpacePress post type hold only the rows the viewer's read rule covers, and a
+	 * wp-admin lists of a SpacePress post type hold only the rows the viewer's read rule covers,
+	 * pushed directly into `WP_Query` via `posts_clauses` without materializing primary keys, and a
 	 * search there only reads the title when the content may be hidden from the viewer.
 	 */
 	public static function adminList( \WP_Query $query ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
@@ -539,10 +611,34 @@ final class CoreAccess {
 			|| ( $collection = self::collection( $type ) ) === null ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
 			return;
 		}
-		$viewer = self::viewer();
-		$keys   = null === $viewer ? false : self::keys( $collection, 'read', $viewer );
-		if ( is_array( $keys ) || false === $keys ) {
-			$query->set( 'post__in', false === $keys || array() === $keys ? array( 0 ) : array_map( 'intval', $keys ) );
+		$viewer  = self::viewer();
+		$clauses = null === $viewer ? false : self::postClauses( $collection, 'read', $viewer );
+		if ( false === $clauses ) {
+			$query->set( 'post__in', array( 0 ) );
+		} elseif ( is_array( $clauses ) ) {
+			$conn   = Plugin::instance()?->connection() ?? throw new \LogicException( 'No SpacePress app' );
+			$filter = static function ( array $wp_clauses, \WP_Query $q ) use ( $query, $clauses, $conn, &$filter ): array {
+				if ( $q !== $query ) {
+					return $wp_clauses;
+				}
+				remove_filter( 'posts_clauses', $filter, PHP_INT_MAX );
+
+				return SpacePressQuery::applyPostClauses( $wp_clauses, $clauses, $conn );
+			};
+			add_filter( 'posts_clauses', $filter, PHP_INT_MAX, 2 );
+			$mark = static function ( mixed $posts, mixed $q ) use ( $query, $collection, $viewer, &$mark ): mixed {
+				if ( $q !== $query ) {
+					return $posts;
+				}
+				remove_filter( 'the_posts', $mark, 10 );
+				if ( is_array( $posts ) && \SpacePress\Extensions::constraintReadsSafe() ) {
+					$ids = array_values( array_filter( array_map( static fn ( $p ): int => (int) ( $p instanceof \WP_Post ? $p->ID : $p ), $posts ) ) );
+					self::readable( $collection, $ids, $viewer );
+				}
+
+				return $posts;
+			};
+			add_filter( 'the_posts', $mark, 10, 2 );
 		}
 		$content = self::schema()->collection( $collection )['content'] ?? null;
 		if ( $query->get( 's' ) !== '' && null !== $content && ( null === $viewer || FieldAccess::mayHide( self::schema()->collection( $collection )['columns'][ $content ], $viewer ) ) ) {

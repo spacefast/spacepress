@@ -15,14 +15,25 @@ namespace SpacePress\Wp;
  * parameters are bound as quoted literals, rows are typed as mysqli types them, and the MySQL
  * functions the translator lacks (JSON_CONTAINS, JSON_OBJECTAGG) are registered on it.
  *
- * MySQL can't roll back object caches, so every post and option touched inside a transaction is
- * recorded and its cache cleaned when the transaction rolls back (§3.3).
+ * On HyperDB / LudicrousDB / Pressable, plain reads route through `$wpdb->db_connect($sql)` so
+ * read replicas stay usable and never receive writes; starting a write transaction pins reads to
+ * the primary (`send_reads_to_masters()`) and checks the primary handle rather than asserting one
+ * immutable `$wpdb->dbh` across replica reads.
+ *
+ * Nested `transaction()` calls use real SQL `SAVEPOINT` / `ROLLBACK TO SAVEPOINT` / `RELEASE SAVEPOINT`
+ * so a caught inner failure rolls back cleanly without poisoning the outer transaction.
+ *
+ * MySQL can't roll back object caches, so every post, option, term, term meta, object-term
+ * relationship and comment touched inside a transaction (or savepoint) is recorded and its cache
+ * cleaned when that transaction or savepoint rolls back (§3.3).
  */
 final class Connection {
 
 	private int $depth = 0;
-	/** The database handle the outermost transaction began on: a reconnect replaces it and ends the transaction. */
+	/** The primary database handle the outermost active transaction began on: a primary reconnect replaces it and ends the transaction. */
 	private mixed $handle = null;
+	/** The last mysqli handle a statement ran on (for ROW_COUNT() and insert_id outside a write tx). */
+	private ?\mysqli $lastMysqli = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 	/**
 	 * The outermost transaction is open here but the server has not been told yet ({@see reading()}):
 	 * START TRANSACTION goes out before the first statement that is not a plain SELECT, wherever it
@@ -32,25 +43,35 @@ final class Connection {
 	private ?\Closure $pendingStorageCheck = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 	private ?\Closure $watch               = null;
 	private bool $rollbackOnly             = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
+	private int $savepointSeq              = 0; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 	/** Core writes in flight: editor-save hooks ignore posts SpacePress itself is writing (§4.9). */
 	private int $busy = 0;
-	/** @var array<int, true> */
-	private array $touchedPosts = array(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
-	/** @var array<string, true> */
-	private array $touchedOptions = array(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
-	/** A post's caches were cleaned inside the open transaction ({@see wrotePost()}). */
-	private bool $wrotePost = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
-	/** The `clean_post_cache` listener is registered ({@see watchPostWrites()}). */
-	private bool $watchingPosts = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
-	/** @var list<callable> */
-	private array $beforeCommit = array(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
-	/** @var list<callable> */
-	private array $afterCommit = array(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
-	/** @var list<callable> */
-	private array $onRollback = array(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
+	/**
+	 * Active transaction/savepoint frames, outermost at index 0. Each frame owns the callbacks and
+	 * touched cache keys recorded at its nesting level so a rolled-back savepoint discards only its
+	 * own callbacks and cleans only its own caches.
+	 *
+	 * @var list<array{
+	 *   beforeCommit: list<callable>,
+	 *   afterCommit: list<callable>,
+	 *   onRollback: list<callable>,
+	 *   touchedPosts: array<int, true>,
+	 *   touchedOptions: array<string, true>,
+	 *   touchedTerms: array<int, array<string, true>>,
+	 *   touchedObjects: array<int, array{types: array<string, true>, taxonomies: array<string, true>}>,
+	 *   touchedComments: array<int, true>,
+	 *   wrotePost: bool,
+	 *   wroteTerm: bool,
+	 *   wroteComment: bool,
+	 * }>
+	 */
+	private array $frames = array();
+	/** Re-entrancy guard while cleaning WordPress caches on rollback. */
+	private bool $cleaningCaches = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
+	/** Whether the WordPress cache-write listeners are registered on this connection. */
+	private bool $watchingCaches = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 	/** Rows the last statement changed (SQLite driver; mysqli answers ROW_COUNT() itself). */
 	private int $changes = 0;
-	/** @var array<int, true> SQLite handles (by object id) that already carry SpacePress's functions */
 	/** @var \WeakMap<\PDO, true>|null the SQLite handles that already carry SpacePress's functions */
 	private static ?\WeakMap $prepared = null;
 	/** @var (\Closure(string): void)|null sees every statement run() is given (tests and measurement); null otherwise */
@@ -86,6 +107,63 @@ final class Connection {
 		return version_compare( (string) $this->wpdb->db_version(), '8.0', '>=' ) ? 'utf8mb4_0900_ai_ci' : 'utf8mb4_unicode_ci';
 	}
 
+	// ================================================================ HyperDB / handle routing
+
+	/** True when `$wpdb` is HyperDB, LudicrousDB, or another multi-handle router with primary pinning. */
+	private function is_hyperdb(): bool {
+		return method_exists( $this->wpdb, 'send_reads_to_masters' );
+	}
+
+	/** Pin reads to primary on multi-handle wpdb implementations while a write transaction is active. */
+	private function pin_primary(): void {
+		if ( $this->is_hyperdb() ) {
+			$this->wpdb->send_reads_to_masters();
+		}
+	}
+
+	/**
+	 * Resolve the mysqli handle for $sql. On stock wpdb this is `$this->wpdb->dbh`.
+	 * On HyperDB / LudicrousDB, `db_connect($hint)` routes plain reads to replicas safely and
+	 * routes writes / locking reads / active write transactions to the primary handle.
+	 */
+	private function resolve_mysqli( string $sql, bool $force_write = false ): \mysqli {
+		if ( $this->is_hyperdb() && method_exists( $this->wpdb, 'db_connect' ) ) {
+			$hint = $force_write || ! self::plain_read( $sql ) ? '/* sp:write */ UPDATE' : $sql;
+			$dbh  = $this->wpdb->db_connect( $hint );
+			if ( $dbh instanceof \mysqli ) {
+				return $dbh;
+			}
+		}
+		$dbh = $this->wpdb->dbh;
+		if ( ! $dbh instanceof \mysqli ) {
+			throw new \RuntimeException( 'SpacePress needs WordPress to use the mysqli driver or the SQLite Database Integration plugin' );
+		}
+
+		return $dbh;
+	}
+
+	/** The current primary handle to compare against `$this->handle` while a write transaction is open. */
+	private function active_primary_handle(): mixed {
+		if ( $this->sqlite() ) {
+			return $this->wpdb->dbh;
+		}
+		if ( $this->is_hyperdb() && method_exists( $this->wpdb, 'db_connect' ) ) {
+			return $this->wpdb->db_connect( '/* sp:write */ UPDATE' );
+		}
+
+		return $this->wpdb->dbh;
+	}
+
+	/** Verify the transaction's primary connection was not lost and replaced mid-transaction. */
+	private function assert_transaction_handle(): void {
+		if ( $this->depth > 0 && ! $this->deferred && null !== $this->handle && $this->active_primary_handle() !== $this->handle ) {
+			// A reconnect (wpdb retries after a lost connection) ended this transaction on the server:
+			// what follows would commit on its own. Refuse it, and the commit.
+			$this->rollbackOnly = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			throw new DbError( 'the database connection was lost and replaced during the transaction', 2006 );
+		}
+	}
+
 	// ================================================================ statements
 
 	/**
@@ -96,12 +174,7 @@ final class Connection {
 	 * @return list<array<string, mixed>>
 	 */
 	public function run( string $sql, array $params = array() ): array {
-		if ( $this->depth > 0 && null !== $this->handle && $this->wpdb->dbh !== $this->handle ) {
-			// A reconnect (wpdb retries after a lost connection) ended this transaction on the server:
-			// what follows would commit on its own. Refuse it, and the commit.
-			$this->rollbackOnly = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-			throw new DbError( 'the database connection was lost and replaced during the transaction', 2006 );
-		}
+		$this->assert_transaction_handle();
 		$this->before_statement( $sql );
 		if ( null !== self::$observer ) {
 			( self::$observer )( $sql );
@@ -112,8 +185,13 @@ final class Connection {
 			return $this->run_sqlite( $dbh, $sql, $values );
 		}
 		$values = array_map( static fn ( $v ) => $v instanceof Bytes ? $v->value : $v, $values );
-		$mysqli = $this->mysqli();
-		$stmt   = $mysqli->prepare( $sql );
+		if ( $this->depth > 0 && ! $this->deferred && $this->handle instanceof \mysqli ) {
+			$mysqli = $this->handle;
+		} else {
+			$mysqli = $this->resolve_mysqli( $sql );
+		}
+		$this->lastMysqli = $mysqli; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		$stmt             = $mysqli->prepare( $sql );
 		if ( false === $stmt ) {
 			throw new DbError( $mysqli->error . ' [' . $sql . ']', $mysqli->errno );
 		}
@@ -127,6 +205,78 @@ final class Connection {
 		} finally {
 			$stmt->close();
 		}
+	}
+
+	/**
+	 * Inline positional `?` parameters into SQL for WordPress query filters (`posts_clauses`,
+	 * `terms_clauses`, `pre_user_query`) that pass a complete SQL string to `$wpdb->query()`.
+	 * Skips single-quoted, double-quoted, and backtick-quoted spans so literal `?` characters are
+	 * never replaced, and uses `$wpdb->prepare('%s', ...)` for strings so `%` escapes match `$wpdb`.
+	 *
+	 * @param list<int|float|string|Bytes|null> $params
+	 */
+	public function inlineParams( string $sql, array $params ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		if ( array() === $params ) {
+			return $sql;
+		}
+		$out = '';
+		$len = strlen( $sql );
+		$i   = 0;
+		$at  = 0;
+		$p   = 0;
+		while ( $i < $len ) {
+			$ch = $sql[ $i ];
+			if ( '\'' === $ch || '"' === $ch || '`' === $ch ) {
+				$quote = $ch;
+				++$i;
+				while ( $i < $len ) {
+					if ( '`' !== $quote && '\\' === $sql[ $i ] && $i + 1 < $len ) {
+						$i += 2;
+						continue;
+					}
+					if ( $sql[ $i ] === $quote ) {
+						if ( $i + 1 < $len && $sql[ $i + 1 ] === $quote ) {
+							$i += 2;
+							continue;
+						}
+						++$i;
+						break;
+					}
+					++$i;
+				}
+				continue;
+			}
+			if ( '?' === $ch ) {
+				if ( ! array_key_exists( $p, $params ) ) {
+					throw new DbError( "statement has more placeholders than parameters [$sql]", 0 );
+				}
+				$out .= substr( $sql, $at, $i - $at ) . $this->quote_literal( $params[ $p++ ] );
+				$at   = $i + 1;
+			}
+			++$i;
+		}
+		if ( $p !== count( $params ) ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
+			throw new DbError( "statement has fewer placeholders than parameters [$sql]", 0 );
+		}
+
+		return $out . substr( $sql, $at );
+	}
+
+	private function quote_literal( mixed $value ): string {
+		if ( null === $value ) {
+			return 'NULL';
+		}
+		if ( is_int( $value ) ) {
+			return (string) $value;
+		}
+		if ( is_float( $value ) ) {
+			return \SpacePress\Js::numStr( $value );
+		}
+		if ( $value instanceof Bytes ) {
+			return "X'" . bin2hex( $value->value ) . "'";
+		}
+
+		return (string) $this->wpdb->prepare( '%s', (string) $value );
 	}
 
 	/**
@@ -415,8 +565,18 @@ final class Connection {
 		if ( $this->sqlite() ) {
 			return $this->changes;
 		}
+		$mysqli = $this->handle instanceof \mysqli ? $this->handle : ( $this->lastMysqli ?? $this->resolve_mysqli( 'UPDATE', true ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		$result = $mysqli->query( 'SELECT ROW_COUNT() AS n' );
+		if ( ! $result instanceof \mysqli_result ) {
+			return 0;
+		}
+		try {
+			$row = $result->fetch_assoc();
 
-		return (int) ( $this->run( 'SELECT ROW_COUNT() AS n' )[0]['n'] ?? 0 );
+			return (int) ( $row['n'] ?? 0 );
+		} finally {
+			$result->free();
+		}
 	}
 
 	/**
@@ -468,39 +628,75 @@ final class Connection {
 			throw new \LogicException( 'System DDL cannot run inside a transaction' );
 		}
 		foreach ( $statements as $statement ) {
-			$this->run( str_replace( '{prefix}', $this->prefix(), $statement ) );
+			$sql = str_replace( '{prefix}', $this->prefix(), $statement );
+			if ( preg_match( '/^\s*ALTER\s+TABLE\s+`((?:[^`]|``)+)`\s+ADD\s+COLUMN\s+`((?:[^`]|``)+)`/i', $sql, $m ) === 1 ) {
+				$table  = str_replace( '``', '`', $m[1] );
+				$column = str_replace( '``', '`', $m[2] );
+				if ( $this->run( 'SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?', array( $table, $column ) ) !== array() ) {
+					continue;
+				}
+			}
+			$this->run( $sql );
 		}
 	}
 
 	public function insertId(): int { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$dbh = $this->wpdb->dbh;
-
-		return (int) ( $dbh instanceof \PDO ? $dbh->lastInsertId() : $this->mysqli()->insert_id );
-	}
-
-	private function mysqli(): \mysqli {
-		$dbh = $this->wpdb->dbh;
-		if ( ! $dbh instanceof \mysqli ) {
-			throw new \RuntimeException( 'SpacePress needs WordPress to use the mysqli driver or the SQLite Database Integration plugin' );
+		if ( $dbh instanceof \PDO ) {
+			return (int) $dbh->lastInsertId();
 		}
+		$mysqli = $this->handle instanceof \mysqli ? $this->handle : ( $this->lastMysqli ?? $this->resolve_mysqli( 'UPDATE', true ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 
-		return $dbh;
+		return (int) $mysqli->insert_id;
 	}
 
 	// ================================================================ transactions
 
-	/** Open a transaction or join the open one. Any throwable rolls back and cleans caches. */
+	/**
+	 * Open a transaction or create a SQL SAVEPOINT inside an open one. Any throwable rolls back the
+	 * transaction (or savepoint) and cleans caches touched within that scope without poisoning an
+	 * enclosing transaction that catches the failure.
+	 */
 	public function transaction( callable $fn ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP parameter name.
 		if ( $this->depth > 0 ) {
+			if ( $this->deferred ) {
+				return $this->nested_deferred( $fn );
+			}
+			$this->assert_transaction_handle();
+			$savepoint      = 'sp_tx_' . ( ++$this->savepointSeq ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			$this->frames[] = self::empty_frame();
 			++$this->depth;
 			try {
-				return $fn();
+				$this->tx_query( 'SAVEPOINT ' . $savepoint );
 			} catch ( \Throwable $e ) {
+				array_pop( $this->frames );
+				--$this->depth;
 				$this->rollbackOnly = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 				throw $e;
-			} finally {
-				--$this->depth;
 			}
+			try {
+				$result = $fn();
+				$this->tx_query( 'RELEASE SAVEPOINT ' . $savepoint );
+			} catch ( \Throwable $e ) {
+				$frame = array_pop( $this->frames ) ?? self::empty_frame();
+				--$this->depth;
+				try {
+					$this->tx_query( 'ROLLBACK TO SAVEPOINT ' . $savepoint );
+					$this->tx_query( 'RELEASE SAVEPOINT ' . $savepoint );
+				} catch ( \Throwable ) {
+					$this->rollbackOnly = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+				}
+				$this->clean_caches( $frame );
+				foreach ( $frame['onRollback'] as $cb ) {
+					$cb();
+				}
+				throw $e;
+			}
+			$frame = array_pop( $this->frames ) ?? self::empty_frame();
+			--$this->depth;
+			$this->merge_into_top_frame( $frame );
+
+			return $result;
 		}
 		$this->begin();
 		try {
@@ -518,15 +714,18 @@ final class Connection {
 	 * {@see transaction()} for work that usually only reads (a GET handler): the same nesting,
 	 * rollback and afterCommit behaviour, but the server's transaction starts at the first statement
 	 * that is not a plain SELECT, on this connection or on `$wpdb` (core's and other plugins'
-	 * writes). Reads before that point are not in it, so they see committed data and hold no locks;
-	 * a locking read (`FOR UPDATE`) starts it like a write. Joins an open transaction as it is.
+	 * writes). Reads before that point are not in it, so they see committed data, can use read
+	 * replicas on HyperDB/Pressable, and hold no locks; a locking read (`FOR UPDATE`) starts it like
+	 * a write. Joins an open transaction as it is.
 	 */
 	public function reading( callable $fn ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP parameter name.
 		if ( $this->depth > 0 ) {
-			return $this->transaction( $fn );
+			return $this->deferred ? $this->nested_deferred( $fn ) : $this->transaction( $fn );
 		}
+		$this->frames   = array( self::empty_frame() );
 		$this->depth    = 1;
 		$this->deferred = true;
+		$this->watch_cache_writes();
 		$this->watch_statements();
 		try {
 			$result = $fn();
@@ -539,9 +738,44 @@ final class Connection {
 		return $result;
 	}
 
+	/**
+	 * Nested call inside a still-deferred reading() transaction: stays unsent while it only reads.
+	 * Because no enclosing frame has executed a write yet, rolling back the server transaction if
+	 * this frame writes and fails undoes only this frame without poisoning the outer reading().
+	 */
+	private function nested_deferred( callable $fn ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP parameter name.
+		$this->frames[] = self::empty_frame();
+		++$this->depth;
+		try {
+			$result = $fn();
+		} catch ( \Throwable $e ) {
+			$frame = array_pop( $this->frames ) ?? self::empty_frame();
+			--$this->depth;
+			if ( ! $this->deferred ) {
+				try {
+					$this->tx_query( 'ROLLBACK' );
+					$this->deferred = true;
+					$this->handle   = null;
+				} catch ( \Throwable ) {
+					$this->rollbackOnly = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+				}
+			}
+			$this->clean_caches( $frame );
+			foreach ( $frame['onRollback'] as $cb ) {
+				$cb();
+			}
+			throw $e;
+		}
+		$frame = array_pop( $this->frames ) ?? self::empty_frame();
+		--$this->depth;
+		$this->merge_into_top_frame( $frame );
+
+		return $result;
+	}
+
 	private function watch_statements(): void {
 		$this->pendingStorageCheck = $this->sqlite() ? null : $this->checkWriteStorage; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-		if ( $this->deferred || null !== $this->pendingStorageCheck ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		if ( ( $this->deferred || null !== $this->pendingStorageCheck ) && function_exists( 'add_filter' ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			add_filter(
 				'query',
 				$this->watch = function ( mixed $sql ): mixed {
@@ -571,7 +805,7 @@ final class Connection {
 	}
 
 	private function stop_watching_statements(): void {
-		if ( null !== $this->watch ) {
+		if ( null !== $this->watch && function_exists( 'remove_filter' ) ) {
 			remove_filter( 'query', $this->watch, PHP_INT_MAX );
 			$this->watch = null;
 		}
@@ -580,7 +814,7 @@ final class Connection {
 
 	/** A SELECT that takes no lock and writes nothing; anything else belongs inside the transaction. */
 	private static function plain_read( string $sql ): bool {
-		return preg_match( '/^\s*SELECT\b/i', $sql ) === 1 && preg_match( '/\bFOR\s+(UPDATE|SHARE)\b|\bLOCK\s+IN\s+SHARE\s+MODE\b|\bINTO\s+(OUTFILE|DUMPFILE|@)|:=|\b(GET_LOCK|RELEASE_LOCK|NEXTVAL|SETVAL|LAST_INSERT_ID)\s*\(/i', $sql ) !== 1;
+		return preg_match( '/^\s*SELECT\b/i', $sql ) === 1 && preg_match( '/\bFOR\s+(UPDATE|SHARE)\b|\bLOCK\s+IN\s+SHARE\s+MODE\b|\bINTO\s+(OUTFILE|DUMPFILE|@)|:=|\b(GET_LOCK|RELEASE_LOCK|NEXTVAL|SETVAL|LAST_INSERT_ID|ROW_COUNT)\s*\(/i', $sql ) !== 1;
 	}
 
 	/**
@@ -589,9 +823,10 @@ final class Connection {
 	 * remembers about the statement it is about to run.
 	 */
 	private function start(): void {
-		$dbh = $this->wpdb->dbh;
+		$this->pin_primary();
+		$dbh = $this->sqlite() ? $this->wpdb->dbh : $this->resolve_mysqli( 'START TRANSACTION', true );
 		try {
-			$started = $dbh instanceof \PDO ? $dbh->query( 'START TRANSACTION' ) : $this->mysqli()->query( 'START TRANSACTION' );
+			$started = $dbh instanceof \PDO ? $dbh->query( 'START TRANSACTION' ) : $dbh->query( 'START TRANSACTION' );
 		} catch ( \Throwable $e ) {
 			throw new DbError( 'START TRANSACTION failed: ' . $e->getMessage(), 0 );
 		}
@@ -599,6 +834,9 @@ final class Connection {
 			throw new DbError( 'START TRANSACTION failed: ' . ( $dbh instanceof \mysqli ? $dbh->error : '' ), $dbh instanceof \mysqli ? $dbh->errno : 0 );
 		}
 		++$this->wpdb->num_queries; // counted where `$wpdb->query()` would have counted it
+		if ( $this->is_hyperdb() && $dbh instanceof \mysqli ) {
+			$this->wpdb->dbh = $dbh;
+		}
 		$this->deferred = false;
 		$this->handle   = $dbh;
 	}
@@ -611,9 +849,23 @@ final class Connection {
 		if ( $this->depth > 0 ) {
 			throw new \LogicException( 'A transaction is already open' );
 		}
-		$this->query( 'START TRANSACTION' );
-		$this->handle = $this->wpdb->dbh;
+		$this->pin_primary();
+		if ( $this->is_hyperdb() ) {
+			$this->handle = $this->resolve_mysqli( 'START TRANSACTION', true );
+			try {
+				$this->tx_query( 'START TRANSACTION' );
+			} catch ( \Throwable $e ) {
+				$this->handle = null;
+				throw $e;
+			}
+			$this->wpdb->dbh = $this->handle;
+		} else {
+			$this->query( 'START TRANSACTION' );
+			$this->handle = $this->sqlite() ? $this->wpdb->dbh : $this->resolve_mysqli( 'START TRANSACTION', true );
+		}
+		$this->frames = array( self::empty_frame() );
 		$this->depth  = 1;
+		$this->watch_cache_writes();
 		$this->watch_statements();
 	}
 
@@ -625,8 +877,8 @@ final class Connection {
 		}
 		try {
 			// The transaction's own last statements (beforeCommit): they commit or roll back with it.
-			while ( array() !== $this->beforeCommit ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-				array_shift( $this->beforeCommit )(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			while ( isset( $this->frames[0] ) && array() !== $this->frames[0]['beforeCommit'] ) {
+				array_shift( $this->frames[0]['beforeCommit'] )();
 			}
 			if ( $this->rollbackOnly ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 				throw new \RuntimeException( 'Cannot commit: a joined transaction failed' );
@@ -636,13 +888,13 @@ final class Connection {
 			if ( ! $this->deferred ) {
 				// wpdb reconnects and retries a query after a lost connection: the server rolled the transaction
 				// back, and what ran after it (Action Scheduler's writes) committed on its own. Don't commit the rest.
-				if ( $this->wpdb->dbh !== $this->handle ) {
+				if ( $this->active_primary_handle() !== $this->handle ) {
 					throw new \RuntimeException( 'Cannot commit: the database connection was lost and replaced during the transaction' );
 				}
-				$this->query( 'COMMIT' );
+				$this->tx_query( 'COMMIT' );
 				// wpdb may have reconnected for the COMMIT itself: the server rolled the transaction back and
 				// the new connection committed nothing. Report it as the failure it is.
-				if ( $this->wpdb->dbh !== $this->handle ) {
+				if ( $this->active_primary_handle() !== $this->handle ) {
 					throw new \RuntimeException( 'Commit failed: the database connection was lost and replaced while committing' );
 				}
 			}
@@ -650,13 +902,22 @@ final class Connection {
 			$this->rollback();
 			throw $e;
 		}
-		$this->depth = 0;
-		$after       = $this->afterCommit; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-		$wrote_post  = $this->wrotePost; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		$top           = $this->frames[0] ?? self::empty_frame();
+		$this->depth   = 0;
+		$after         = $top['afterCommit'];
+		$wrote_post    = $top['wrotePost'];
+		$wrote_term    = $top['wroteTerm'];
+		$wrote_comment = $top['wroteComment'];
 		$this->reset();
 		// First, and not as an afterCommit callback: one of those throwing must not skip it.
-		if ( $wrote_post ) {
+		if ( $wrote_post && function_exists( 'wp_cache_set_posts_last_changed' ) ) {
 			wp_cache_set_posts_last_changed();
+		}
+		if ( $wrote_term && function_exists( 'wp_cache_set_terms_last_changed' ) ) {
+			wp_cache_set_terms_last_changed();
+		}
+		if ( $wrote_comment && function_exists( 'wp_cache_set_comments_last_changed' ) ) {
+			wp_cache_set_comments_last_changed();
 		}
 		foreach ( $after as $cb ) {
 			$cb();
@@ -667,13 +928,17 @@ final class Connection {
 	public function rollback(): void {
 		$this->stop_watching_statements();
 		$this->depth = 0;
-		$undo        = $this->onRollback; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		$combined    = self::empty_frame();
+		foreach ( $this->frames as $frame ) {
+			$combined = self::merge_frames( $combined, $frame );
+		}
+		$undo = $combined['onRollback'];
 		try {
 			if ( ! $this->deferred ) {
-				$this->query( 'ROLLBACK' );
+				$this->tx_query( 'ROLLBACK' );
 			}
 		} finally {
-			$this->clean_caches();
+			$this->clean_caches( $combined );
 			$this->reset();
 		}
 		foreach ( $undo as $cb ) {
@@ -691,25 +956,73 @@ final class Connection {
 	 * transaction back. Without a transaction it runs now.
 	 */
 	public function beforeCommit( callable $cb ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		$this->depth > 0 ? $this->beforeCommit[] = $cb : $cb(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		if ( $this->depth > 0 && array() !== $this->frames ) {
+			$this->frames[ count( $this->frames ) - 1 ]['beforeCommit'][] = $cb;
+		} else {
+			$cb();
+		}
 	}
 
 	public function afterCommit( callable $cb ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		$this->depth > 0 ? $this->afterCommit[] = $cb : $cb(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		if ( $this->depth > 0 && array() !== $this->frames ) {
+			$this->frames[ count( $this->frames ) - 1 ]['afterCommit'][] = $cb;
+		} else {
+			$cb();
+		}
 	}
 
 	public function onRollback( callable $cb ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		if ( $this->depth > 0 ) {
-			$this->onRollback[] = $cb; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		if ( $this->depth > 0 && array() !== $this->frames ) {
+			$this->frames[ count( $this->frames ) - 1 ]['onRollback'][] = $cb;
 		}
 	}
 
 	public function touchPost( int $id ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		$this->touchedPosts[ $id ] = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		if ( $this->depth > 0 && $id > 0 && ! $this->cleaningCaches && array() !== $this->frames ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			$this->frames[ count( $this->frames ) - 1 ]['touchedPosts'][ $id ] = true;
+		}
 	}
 
 	public function touchOption( string $name ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		$this->touchedOptions[ $name ] = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		if ( $this->depth > 0 && '' !== $name && ! $this->cleaningCaches && array() !== $this->frames ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			$this->frames[ count( $this->frames ) - 1 ]['touchedOptions'][ $name ] = true;
+		}
+	}
+
+	public function touchTerm( int $id, string $taxonomy = '' ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		if ( $this->depth > 0 && $id > 0 && ! $this->cleaningCaches && array() !== $this->frames ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			$idx = count( $this->frames ) - 1;
+			$this->frames[ $idx ]['touchedTerms'][ $id ] ??= array();
+			if ( '' !== $taxonomy ) {
+				$this->frames[ $idx ]['touchedTerms'][ $id ][ $taxonomy ] = true;
+			}
+			$this->frames[ $idx ]['wroteTerm'] = true;
+		}
+	}
+
+	public function touchObjectTerms( int $objectId, string $taxonomy = '', string $objectType = '' ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
+		if ( $this->depth > 0 && $objectId > 0 && ! $this->cleaningCaches && array() !== $this->frames ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP property name. Preserve the existing PHP variable name.
+			$idx = count( $this->frames ) - 1;
+			$this->frames[ $idx ]['touchedObjects'][ $objectId ] ??= array( // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+				'types'      => array(),
+				'taxonomies' => array(),
+			);
+			if ( '' !== $objectType ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+				$this->frames[ $idx ]['touchedObjects'][ $objectId ]['types'][ $objectType ] = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			}
+			if ( '' !== $taxonomy ) {
+				$this->frames[ $idx ]['touchedObjects'][ $objectId ]['taxonomies'][ $taxonomy ] = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			}
+			$this->frames[ $idx ]['wroteTerm'] = true;
+		}
+	}
+
+	public function touchComment( int $id ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		if ( $this->depth > 0 && $id > 0 && ! $this->cleaningCaches && array() !== $this->frames ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			$idx = count( $this->frames ) - 1;
+			$this->frames[ $idx ]['touchedComments'][ $id ] = true;
+			$this->frames[ $idx ]['wroteComment']           = true;
+		}
 	}
 
 	/**
@@ -719,19 +1032,130 @@ final class Connection {
 	 * commit() moves the stamp once more as soon as the write is visible.
 	 */
 	public function wrotePost(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		if ( $this->depth > 0 ) {
-			$this->wrotePost = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		if ( $this->depth > 0 && ! $this->cleaningCaches && array() !== $this->frames ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			$this->frames[ count( $this->frames ) - 1 ]['wrotePost'] = true;
 		}
 	}
 
 	/**
-	 * Calls wrotePost() on core's `clean_post_cache`, registered once per connection: stores are
-	 * built per editor save (Plugin::fillEditorDefaults), and each must not add another listener.
+	 * Calls wrotePost() and cache-touch tracking hooks on WordPress core cache mutations, registered
+	 * once per connection: stores are built per editor save (Plugin::fillEditorDefaults), and each
+	 * must not add another listener.
 	 */
 	public function watchPostWrites(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		if ( ! $this->watchingPosts ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-			$this->watchingPosts = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-			add_action( 'clean_post_cache', fn () => $this->wrotePost() );
+		$this->watch_cache_writes();
+	}
+
+	private function watch_cache_writes(): void {
+		if ( $this->watchingCaches || ! function_exists( 'add_action' ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			return;
+		}
+		$this->watchingCaches = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		add_action(
+			'clean_post_cache',
+			function ( mixed $post_id = 0 ): void {
+				$this->wrotePost();
+				if ( is_numeric( $post_id ) && (int) $post_id > 0 ) {
+					$this->touchPost( (int) $post_id );
+				}
+			}
+		);
+		foreach ( array( 'created_term', 'edited_term', 'delete_term' ) as $hook ) {
+			add_action(
+				$hook,
+				function ( mixed $term_id, mixed $tt_id = 0, mixed $taxonomy = '' ): void {
+					$this->touchTerm( (int) $term_id, is_string( $taxonomy ) ? $taxonomy : '' );
+				},
+				10,
+				3
+			);
+		}
+		add_action(
+			'clean_term_cache',
+			function ( mixed $ids, mixed $taxonomy = '' ): void {
+				$tax = is_string( $taxonomy ) ? $taxonomy : '';
+				foreach ( (array) $ids as $id ) {
+					$this->touchTerm( (int) $id, $tax );
+				}
+			},
+			10,
+			2
+		);
+		foreach ( array( 'added_term_meta', 'updated_term_meta', 'deleted_term_meta' ) as $hook ) {
+			add_action(
+				$hook,
+				function ( mixed $meta_id, mixed $object_id ): void {
+					$this->touchTerm( (int) $object_id );
+				},
+				10,
+				2
+			);
+		}
+		add_action(
+			'set_object_terms',
+			function ( mixed $object_id, mixed $terms = array(), mixed $tt_ids = array(), mixed $taxonomy = '' ): void {
+				$oid  = (int) $object_id;
+				$tax  = is_string( $taxonomy ) ? $taxonomy : '';
+				$type = $oid > 0 && function_exists( 'get_post_type' ) ? (string) get_post_type( $oid ) : '';
+				$this->touchObjectTerms( $oid, $tax, $type );
+				foreach ( (array) $terms as $t ) {
+					if ( is_numeric( $t ) && (int) $t > 0 ) {
+						$this->touchTerm( (int) $t, $tax );
+					}
+				}
+			},
+			10,
+			4
+		);
+		add_action(
+			'deleted_term_relationships',
+			function ( mixed $object_id, mixed $tt_ids = array(), mixed $taxonomy = '' ): void {
+				$oid  = (int) $object_id;
+				$tax  = is_string( $taxonomy ) ? $taxonomy : '';
+				$type = $oid > 0 && function_exists( 'get_post_type' ) ? (string) get_post_type( $oid ) : '';
+				$this->touchObjectTerms( $oid, $tax, $type );
+			},
+			10,
+			3
+		);
+		add_action(
+			'clean_object_term_cache',
+			function ( mixed $object_ids, mixed $object_type = '' ): void {
+				$type = is_string( $object_type ) ? $object_type : '';
+				foreach ( (array) $object_ids as $oid ) {
+					$this->touchObjectTerms( (int) $oid, '', $type );
+				}
+			},
+			10,
+			2
+		);
+		foreach ( array( 'wp_insert_comment', 'edit_comment', 'delete_comment', 'clean_comment_cache' ) as $hook ) {
+			add_action(
+				$hook,
+				function ( mixed $id ): void {
+					$this->touchComment( (int) $id );
+				}
+			);
+		}
+		add_action(
+			'transition_comment_status',
+			function ( mixed $new, mixed $old, mixed $comment ): void { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.newFound -- Preserve the existing PHP parameter name.
+				if ( $comment instanceof \WP_Comment ) {
+					$this->touchComment( (int) $comment->comment_ID );
+				}
+			},
+			10,
+			3
+		);
+		foreach ( array( 'added_comment_meta', 'updated_comment_meta', 'deleted_comment_meta' ) as $hook ) {
+			add_action(
+				$hook,
+				function ( mixed $meta_id, mixed $object_id ): void {
+					$this->touchComment( (int) $object_id );
+				},
+				10,
+				2
+			);
 		}
 	}
 
@@ -755,28 +1179,156 @@ final class Connection {
 		}
 	}
 
-	private function clean_caches(): void {
-		foreach ( array_keys( $this->touchedPosts ) as $id ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-			clean_post_cache( $id );
+	/**
+	 * Execute a transaction control statement (SAVEPOINT / RELEASE / ROLLBACK TO / COMMIT / ROLLBACK)
+	 * on the exact pinned primary handle on HyperDB, or through `$wpdb->query()` otherwise.
+	 */
+	private function tx_query( string $sql ): void {
+		if ( $this->is_hyperdb() && $this->handle instanceof \mysqli ) {
+			if ( $this->handle->query( $sql ) === false ) {
+				throw new DbError( "$sql failed: " . $this->handle->error, $this->handle->errno );
+			}
+			++$this->wpdb->num_queries;
+
+			return;
 		}
-		foreach ( array_keys( $this->touchedOptions ) as $name ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-			wp_cache_delete( $name, 'options' );
+		$this->query( $sql );
+	}
+
+	/** Clean all WordPress cache groups touched within $frame (posts, options, terms, term_meta, object_terms, comments, SCF). */
+	private function clean_caches( array $frame ): void {
+		$previous             = $this->cleaningCaches; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		$this->cleaningCaches = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		try {
+			foreach ( array_keys( $frame['touchedPosts'] ) as $id ) {
+				if ( function_exists( 'clean_post_cache' ) ) {
+					clean_post_cache( $id );
+				}
+			}
+			foreach ( array_keys( $frame['touchedOptions'] ) as $name ) {
+				if ( function_exists( 'wp_cache_delete' ) ) {
+					wp_cache_delete( $name, 'options' );
+				}
+			}
+			if ( array() !== $frame['touchedOptions'] && function_exists( 'wp_cache_delete' ) ) {
+				wp_cache_delete( 'alloptions', 'options' );
+				wp_cache_delete( 'notoptions', 'options' );
+			}
+			$terms_by_tax = array();
+			foreach ( $frame['touchedTerms'] as $term_id => $taxonomies ) {
+				if ( function_exists( 'wp_cache_delete' ) ) {
+					wp_cache_delete( $term_id, 'terms' );
+					wp_cache_delete( $term_id, 'term_meta' );
+				}
+				foreach ( array_keys( $taxonomies ) as $tax ) {
+					$terms_by_tax[ $tax ][] = $term_id;
+				}
+			}
+			foreach ( $terms_by_tax as $tax => $ids ) {
+				if ( function_exists( 'clean_term_cache' ) ) {
+					clean_term_cache( $ids, (string) $tax, true );
+				}
+				if ( function_exists( 'wp_cache_delete' ) ) {
+					wp_cache_delete( $tax . '_children', 'options' );
+				}
+			}
+			foreach ( $frame['touchedObjects'] as $object_id => $entry ) {
+				if ( function_exists( 'wp_cache_delete' ) ) {
+					wp_cache_delete( $object_id, 'object_terms' );
+					foreach ( array_keys( $entry['taxonomies'] ) as $tax ) {
+						wp_cache_delete( $object_id, $tax . '_relationships' );
+					}
+				}
+				$types = array_keys( $entry['types'] );
+				if ( array() === $types && function_exists( 'get_post_type' ) ) {
+					$detected = get_post_type( $object_id );
+					if ( is_string( $detected ) && '' !== $detected ) {
+						$types[] = $detected;
+					}
+				}
+				foreach ( $types as $type ) {
+					if ( function_exists( 'clean_object_term_cache' ) ) {
+						clean_object_term_cache( $object_id, (string) $type );
+					}
+				}
+			}
+			if ( ( array() !== $frame['touchedTerms'] || array() !== $frame['touchedObjects'] ) && function_exists( 'wp_cache_set_terms_last_changed' ) ) {
+				wp_cache_set_terms_last_changed();
+			}
+			foreach ( array_keys( $frame['touchedComments'] ) as $comment_id ) {
+				if ( function_exists( 'clean_comment_cache' ) ) {
+					clean_comment_cache( $comment_id );
+				}
+				if ( function_exists( 'wp_cache_delete' ) ) {
+					wp_cache_delete( $comment_id, 'comment' );
+					wp_cache_delete( $comment_id, 'comments' );
+					wp_cache_delete( $comment_id, 'comment_meta' );
+				}
+			}
+			if ( array() !== $frame['touchedComments'] && function_exists( 'wp_cache_set_comments_last_changed' ) ) {
+				wp_cache_set_comments_last_changed();
+			}
+			if ( function_exists( 'acf_get_store' ) ) {
+				acf_get_store( 'values' )->reset();
+			}
+		} finally {
+			$this->cleaningCaches = $previous; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		}
-		if ( array() !== $this->touchedOptions ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-			wp_cache_delete( 'alloptions', 'options' );
-			wp_cache_delete( 'notoptions', 'options' );
+	}
+
+	/** @return array{beforeCommit: list<callable>, afterCommit: list<callable>, onRollback: list<callable>, touchedPosts: array<int, true>, touchedOptions: array<string, true>, touchedTerms: array<int, array<string, true>>, touchedObjects: array<int, array{types: array<string, true>, taxonomies: array<string, true>}>, touchedComments: array<int, true>, wrotePost: bool, wroteTerm: bool, wroteComment: bool} */
+	private static function empty_frame(): array {
+		return array(
+			'beforeCommit'    => array(),
+			'afterCommit'     => array(),
+			'onRollback'      => array(),
+			'touchedPosts'    => array(),
+			'touchedOptions'  => array(),
+			'touchedTerms'    => array(),
+			'touchedObjects'  => array(),
+			'touchedComments' => array(),
+			'wrotePost'       => false,
+			'wroteTerm'       => false,
+			'wroteComment'    => false,
+		);
+	}
+
+	private function merge_into_top_frame( array $child ): void {
+		$idx                  = count( $this->frames ) - 1;
+		$this->frames[ $idx ] = self::merge_frames( $this->frames[ $idx ], $child );
+	}
+
+	private static function merge_frames( array $parent, array $child ): array { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.parentFound -- Preserve the existing PHP parameter name.
+		array_push( $parent['beforeCommit'], ...$child['beforeCommit'] );
+		array_push( $parent['afterCommit'], ...$child['afterCommit'] );
+		array_push( $parent['onRollback'], ...$child['onRollback'] );
+		$parent['touchedPosts']    += $child['touchedPosts'];
+		$parent['touchedOptions']  += $child['touchedOptions'];
+		$parent['touchedComments'] += $child['touchedComments'];
+		foreach ( $child['touchedTerms'] as $tid => $taxes ) {
+			$parent['touchedTerms'][ $tid ] = ( $parent['touchedTerms'][ $tid ] ?? array() ) + $taxes;
 		}
-		if ( function_exists( 'acf_get_store' ) ) {
-			acf_get_store( 'values' )->reset();
+		foreach ( $child['touchedObjects'] as $oid => $entry ) {
+			$existing                         = $parent['touchedObjects'][ $oid ] ?? array(
+				'types'      => array(),
+				'taxonomies' => array(),
+			);
+			$parent['touchedObjects'][ $oid ] = array(
+				'types'      => $existing['types'] + $entry['types'],
+				'taxonomies' => $existing['taxonomies'] + $entry['taxonomies'],
+			);
 		}
+		$parent['wrotePost']    = $parent['wrotePost'] || $child['wrotePost'];
+		$parent['wroteTerm']    = $parent['wroteTerm'] || $child['wroteTerm'];
+		$parent['wroteComment'] = $parent['wroteComment'] || $child['wroteComment'];
+
+		return $parent;
 	}
 
 	private function reset(): void {
 		$this->rollbackOnly = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		$this->deferred     = false;
 		$this->handle       = null;
-		$this->touchedPosts = $this->touchedOptions = array(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase, Squiz.PHP.DisallowMultipleAssignments.Found -- Preserve the existing PHP property name. Keep the assignment and its test together.
-		$this->wrotePost    = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-		$this->beforeCommit = $this->afterCommit = $this->onRollback = array(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase, Squiz.PHP.DisallowMultipleAssignments.Found -- Preserve the existing PHP property name. Keep the assignment and its test together.
+		$this->frames       = array();
 	}
 }

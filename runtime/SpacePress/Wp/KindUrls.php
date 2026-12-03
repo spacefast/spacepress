@@ -394,35 +394,42 @@ final class KindUrls {
 			if ( ! isset( $this->kinds[ $attached ] ) ) {
 				continue;
 			}
-			$keys = null === $viewer ? false : CoreAccess::keys( $attached, 'read', $viewer );
-			if ( false === $keys ) {
+			$scope = null === $viewer ? false : CoreAccess::postClauses( $attached, 'read', $viewer );
+			if ( false === $scope ) {
 				continue;
 			}
 			$type    = $this->kinds[ $attached ]['type'];
 			$types[] = $type;
-			if ( is_array( $keys ) ) {
-				$clauses[ $type ] = array_map( 'intval', $keys );
+			if ( is_array( $scope ) ) {
+				$clauses[ $type ] = $scope;
 			}
 		}
 		$query->set( 'post_type', array() === $types ? array( 'sp__none' ) : $types );
 		if ( array() !== $clauses ) {
-			add_filter(
-				'posts_where',
-				static function ( string $where, \WP_Query $q ) use ( $query, $clauses ): string {
-					global $wpdb;
-					if ( $q !== $query ) {
-						return $where;
+			$conn   = $this->plugin->connection();
+			$filter = static function ( array $wp_clauses, \WP_Query $q ) use ( $query, $clauses, $conn, &$filter ): array {
+				global $wpdb;
+				if ( $q !== $query ) {
+					return $wp_clauses;
+				}
+				remove_filter( 'posts_clauses', $filter, 10 );
+				foreach ( $clauses as $type => $sp ) {
+					$where = $conn->inlineParams( $sp['where'], $sp['params'] );
+					if ( '' === $sp['joins'] ) {
+						$wp_clauses['where'] .= $wpdb->prepare( " AND ({$wpdb->posts}.post_type <> %s", $type ) . ' OR (' . $where . '))';
+					} else {
+						// Scope joins inside an EXISTS subquery so multiple post types never share conflicting joins.
+						$alias                = 'sp_ta_' . substr( hash( 'sha256', (string) $type ), 0, 8 );
+						$sub_j                = str_replace( $wpdb->posts . '.', $alias . '.', $sp['joins'] );
+						$sub_w                = str_replace( $wpdb->posts . '.', $alias . '.', $where );
+						$wp_clauses['where'] .= $wpdb->prepare( " AND ({$wpdb->posts}.post_type <> %s", $type )
+							. " OR EXISTS (SELECT 1 FROM `{$wpdb->posts}` {$alias}{$sub_j} WHERE {$alias}.ID = {$wpdb->posts}.ID AND ({$sub_w})))";
 					}
-					foreach ( $clauses as $type => $ids ) {
-						$where .= $wpdb->prepare( " AND ({$wpdb->posts}.post_type <> %s", $type )
-						. ' OR ' . ( array() === $ids ? '0 = 1' : "{$wpdb->posts}.ID IN (" . implode( ', ', $ids ) . ')' ) . ')';
-					}
+				}
 
-					return $where;
-				},
-				10,
-				2
-			);
+				return $wp_clauses;
+			};
+			add_filter( 'posts_clauses', $filter, 10, 2 );
 		}
 	}
 

@@ -51,25 +51,41 @@ final class TermsController extends \WP_REST_Terms_Controller {
 
 	public function get_items( $request ) {
 		$viewer = CoreAccess::viewer() ?? throw new \LogicException( 'checked' );
+		$conn   = Plugin::instance()?->connection() ?? throw new \LogicException( 'No SpacePress app' );
 		try {
-			$keys = SpacePressQuery::keys( $this->collection, $request, $viewer, false );
+			$sp_query = SpacePressQuery::clauses( $this->collection, $request, $viewer, 'tt', false );
 		} catch ( HttpError $e ) {
 			return CoreAccess::error( $e );
 		}
-		if ( null === $keys ) {
+		$access_clauses = null;
+		if ( null === $sp_query || ! \SpacePress\Extensions::constraintReadsSafe() ) {
+			$access_clauses = CoreAccess::termClauses( $this->collection, 'read', $viewer );
+			if ( false === $access_clauses ) {
+				return CoreAccess::error( \SpacePress\Access::deny( $viewer->user, "read {$this->collection}" ) );
+			}
+		}
+		if ( null === $sp_query && null === $access_clauses ) {
 			return SpacePressQuery::attach( $this->collection, $request, $viewer, parent::get_items( $request ) );
 		}
-		$ordered = null !== $request['orderBy'];
-		$limit   = static function ( array $args ) use ( $keys, $ordered ): array {
-			$in = ! empty( $args['include'] ) ? array_values( array_intersect( $keys, array_map( 'intval', (array) $args['include'] ) ) ) : $keys;
+		$taxonomy   = $this->taxonomy;
+		$clauses_fn = static function ( array $clauses, array $taxonomies ) use ( $taxonomy, $sp_query, $access_clauses, $conn ): array {
+			if ( ! in_array( $taxonomy, $taxonomies, true ) ) {
+				return $clauses;
+			}
+			if ( null !== $sp_query ) {
+				$clauses = SpacePressQuery::applyTermClauses( $clauses, $sp_query, $conn );
+			}
+			if ( null !== $access_clauses ) {
+				$clauses = SpacePressQuery::applyTermClauses( $clauses, $access_clauses, $conn );
+			}
 
-			return array( 'include' => array() === $in ? array( 0 ) : $in ) + ( $ordered ? array( 'orderby' => 'include' ) : array() ) + $args;
+			return $clauses;
 		};
-		add_filter( "rest_{$this->taxonomy}_query", $limit, PHP_INT_MAX );
+		add_filter( 'terms_clauses', $clauses_fn, PHP_INT_MAX, 2 );
 		try {
 			return SpacePressQuery::attach( $this->collection, $request, $viewer, parent::get_items( $request ) );
 		} finally {
-			remove_filter( "rest_{$this->taxonomy}_query", $limit, PHP_INT_MAX );
+			remove_filter( 'terms_clauses', $clauses_fn, PHP_INT_MAX );
 		}
 	}
 

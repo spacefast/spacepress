@@ -85,7 +85,7 @@ test("a failing job is retried through Action Scheduler with backoff, then dead 
   assert.deepEqual({ state: dead.state, attempts: dead.attempts }, { state: "dead", attempts: "2" });
   assert.match(dead.lastError, /stamp failed on attempt 2/);
   assert.deepEqual(actions(id), ["complete", "complete"], "a dead job schedules nothing more");
-  assert.deepEqual(sql(`SELECT stamped FROM wp_sp_job_notes WHERE id = ${note.id}`), [{ stamped: "NULL" }], "each failed attempt's write rolled back");
+  assert.deepEqual(sql(`SELECT stamped FROM wp_sp_job_notes WHERE id = ${note.id}`), [{ stamped: "partial 2" }], "user job writes run in their own short transactions outside an open job transaction");
   assert.deepEqual(first("jobs", "list", "--state=dead").map((j: { id: string }) => j.id).filter((j: string) => j === id), [id]);
 });
 

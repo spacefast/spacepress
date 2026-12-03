@@ -41,8 +41,20 @@ final class WpPostStore implements Store {
 	private array $visibility         = array();
 	private int $visibilityGeneration = -1; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 
+	/** Maximum distinct post passwords hashed against a `wp-postpass_*` cookie per request. */
+	public const MAX_PASSWORD_HASH_CHECKS = 16;
+	/** Count of phpass CheckPassword() calls executed (for tests and telemetry). */
+	public static int $passwordHashChecks = 0; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
+
 	/** @var ?array{collection: string, viewer: \SpacePress\Viewer, password: string} */
 	private ?array $readPassword = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
+	/** Optional single post ID narrowing cookie verification on item reads. */
+	private ?int $passwordPostId   = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
+	private ?\PasswordHash $hasher = null;
+	/** @var array<string, string> cookie phpass hash => matched uppercase hex password */
+	private array $cookieMatch = array(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
+	/** @var array<string, array<string, bool>> cookie phpass hash => [uppercase hex password => matched] */
+	private array $cookieChecked = array(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 
 	/** What follows the item's id in the name of its staged revision ({@see stagedName()}). */
 	public const STAGED_SUFFIX = '-autosave-staged-v1';
@@ -124,6 +136,17 @@ final class WpPostStore implements Store {
 		}
 	}
 
+	/** Narrow `wp-postpass_*` cookie verification to a single post ID when reading one item. */
+	public function withPasswordPostId( ?int $postId, callable $fn ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase, Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP method name. Preserve the existing PHP variable name. Preserve the existing PHP parameter name.
+		$previous             = $this->passwordPostId; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		$this->passwordPostId = null !== $postId && $postId > 0 ? $postId : null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP property name. Preserve the existing PHP variable name.
+		try {
+			return $fn();
+		} finally {
+			$this->passwordPostId = $previous; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		}
+	}
+
 	public function readGuards( string $collection, \SpacePress\Viewer $viewer, bool $forSelect = false ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		if ( $this->sqlVisibility ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			$spec   = $this->schema->collection( $collection );
@@ -136,7 +159,7 @@ final class WpPostStore implements Store {
 			$this->visibility           = array();
 			$this->visibilityGeneration = CoreAccess::generation(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		}
-		$key = serialize( array( $collection, $viewer->user, $_COOKIE[ 'wp-postpass_' . COOKIEHASH ] ?? null, $this->readPassword, $forSelect, $this->trashVisible ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP property name. Preserve the existing PHP variable name.
+		$key = serialize( array( $collection, $viewer->user, $_COOKIE[ 'wp-postpass_' . COOKIEHASH ] ?? null, $this->readPassword, $forSelect, $this->trashVisible, $this->passwordPostId ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP property name. Preserve the existing PHP variable name.
 		if ( array_key_exists( $key, $this->visibility ) ) {
 			return $this->visibility[ $key ];
 		}
@@ -238,22 +261,84 @@ final class WpPostStore implements Store {
 		if ( null !== $proof && $proof['collection'] === $collection && $proof['viewer']->user === $viewer->user ) {
 			$accepted[] = strtoupper( bin2hex( $proof['password'] ) );
 		}
-		$cookie = $_COOKIE[ 'wp-postpass_' . COOKIEHASH ] ?? null;
-		if ( false !== $scope && is_string( $cookie ) && str_starts_with( $hash = wp_unslash( $cookie ), '$P$B' ) ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
-			require_once ABSPATH . WPINC . '/class-phpass.php';
-			$hasher    = new \PasswordHash( 8, true );
-			$passwords = $this->db->run(
-				'SELECT DISTINCT HEX(post_password) AS password FROM `' . $this->db->wpdb()->posts . '` WHERE post_type = ? AND HEX(post_password) NOT IN (?, ?)'
-				. ( null === $scope ? '' : ' AND ID IN (' . $scope['sql'] . ')' . $this->dialect->writeLock() ),
-				array( $spec['wp']['postType'], '', '30', ...( $scope['params'] ?? array() ) ),
-			);
-			foreach ( $passwords as $row ) {
-				if ( $hasher->CheckPassword( hex2bin( $row['password'] ), $hash ) ) {
-					$accepted[] = $row['password'];
+		$hash = false === $scope ? null : self::postpass_cookie();
+		if ( null !== $hash ) {
+			if ( isset( $this->cookieMatch[ $hash ] ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+				$accepted[] = $this->cookieMatch[ $hash ]; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			} elseif ( count( $this->cookieChecked[ $hash ] ?? array() ) < self::MAX_PASSWORD_HASH_CHECKS ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+				if ( null === $scope && null !== $this->passwordPostId ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+					$passwords = $this->db->run(
+						'SELECT HEX(post_password) AS password FROM `' . $this->db->wpdb()->posts . '` WHERE ID = ? AND post_type = ? AND HEX(post_password) NOT IN (?, ?) LIMIT 1',
+						array( $this->passwordPostId, $spec['wp']['postType'], '', '30' ), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+					);
+				} else {
+					$limit     = self::MAX_PASSWORD_HASH_CHECKS;
+					$passwords = $this->db->run(
+						'SELECT DISTINCT HEX(post_password) AS password FROM `' . $this->db->wpdb()->posts . '` WHERE post_type = ? AND HEX(post_password) NOT IN (?, ?)'
+						. ( null === $scope ? ' LIMIT ' . $limit : ' AND ID IN (' . $scope['sql'] . ') LIMIT ' . $limit . $this->dialect->writeLock() ),
+						array( $spec['wp']['postType'], '', '30', ...( $scope['params'] ?? array() ) ),
+					);
+				}
+				foreach ( $passwords as $row ) {
+					$hex = strtoupper( (string) $row['password'] );
+					if ( $this->check_cookie_hex( $hex, $hash ) ) {
+						$accepted[] = $hex;
+						break; // One cookie hash matches at most one distinct plaintext password.
+					}
 				}
 			}
 		}
 		return self::password_predicate( array_values( array_unique( $accepted ) ) );
+	}
+
+	/** True when a structurally valid WordPress `wp-postpass_*` cookie is present on this request. */
+	public static function hasPostPassCookie(): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		return null !== self::postpass_cookie();
+	}
+
+	/** Validate the WordPress `wp-postpass_*` cookie shape before touching the DB or phpass. */
+	private static function postpass_cookie(): ?string {
+		$cookie = $_COOKIE[ 'wp-postpass_' . COOKIEHASH ] ?? null;
+		if ( ! is_string( $cookie ) ) {
+			return null;
+		}
+		$hash = wp_unslash( $cookie );
+
+		return 34 === strlen( $hash ) && preg_match( '/^\$[PH]\$[0-9A-Za-z.\/]{31}$/', $hash ) === 1 ? $hash : null;
+	}
+
+	private function hasher(): \PasswordHash {
+		if ( null === $this->hasher ) {
+			require_once ABSPATH . WPINC . '/class-phpass.php';
+			$this->hasher = new \PasswordHash( 8, true );
+		}
+
+		return $this->hasher;
+	}
+
+	/** Bounded, memoized phpass verification for one uppercase hex password against $hash. */
+	private function check_cookie_hex( string $hex, string $hash ): bool {
+		if ( isset( $this->cookieMatch[ $hash ] ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			return $this->cookieMatch[ $hash ] === $hex; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		}
+		if ( isset( $this->cookieChecked[ $hash ] ) && array_key_exists( $hex, $this->cookieChecked[ $hash ] ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			return $this->cookieChecked[ $hash ][ $hex ]; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		}
+		if ( count( $this->cookieChecked[ $hash ] ?? array() ) >= self::MAX_PASSWORD_HASH_CHECKS ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			return false;
+		}
+		$raw = hex2bin( $hex );
+		if ( false === $raw ) {
+			return false;
+		}
+		++self::$passwordHashChecks; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		$matched                              = (bool) $this->hasher()->CheckPassword( $raw, $hash );
+		$this->cookieChecked[ $hash ][ $hex ] = $matched; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		if ( $matched ) {
+			$this->cookieMatch[ $hash ] = $hex; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		}
+
+		return $matched;
 	}
 
 	/** @param list<string> $accepted */
@@ -285,13 +370,12 @@ final class WpPostStore implements Store {
 			return true;
 		}
 		// Match WordPress's post-password cookie, without its REST filter borrowing the ambient user's edit authority.
-		$cookie = $_COOKIE[ 'wp-postpass_' . COOKIEHASH ] ?? null;
-		if ( ! is_string( $cookie ) || ! str_starts_with( $hash = wp_unslash( $cookie ), '$P$B' ) ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
+		$hash = self::postpass_cookie();
+		if ( null === $hash ) {
 			return false;
 		}
-		require_once ABSPATH . WPINC . '/class-phpass.php';
 
-		return ( new \PasswordHash( 8, true ) )->CheckPassword( $password, $hash );
+		return $this->check_cookie_hex( strtoupper( bin2hex( $password ) ), $hash );
 	}
 
 	private function build_source( string $collection, bool $includeDeleted = false ): Source { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.

@@ -424,7 +424,14 @@
       "code": "F4001",
       "fixture": "tests/fixtures/reject-type-recursion",
       "message": "96-level limit",
-      "guidance": "Recursive types are refused by bounded expansion; type operations also have a step and finite-key budget."
+      "guidance": "Generic recursive aliases (`type R<T> = { value: R<T> }`) are refused by bounded expansion; type operations also have a step and finite-key budget. Non-generic aliases may refer to themselves through an object field or array element (see recursive-type-aliases)."
+    },
+    {
+      "id": "recursive-type-aliases",
+      "status": "supported",
+      "evidence": "tests/compiler.rs",
+      "test": "recursive_aliases_and_discriminated_unions",
+      "guidance": "A non-generic type alias may refer to itself through an object field, array element or map value, as a document tree's `children: Inline[]` does, and so may aliases that refer to each other. Reads through a recursive edge see the alias's members, assignments check co-inductively, and the generated client names the type. An alias that reaches itself with no object or array between (`type A = A | string`) is refused, as is a recursive action input, which has no checked JSON shape. `x.kind === \"a\"`, `!==`, and `switch (x.kind)` cases (fall-through included) narrow an object union to the members whose literal `kind` field can match, as TypeScript's discriminated unions do."
     },
     {
       "id": "runtime-generic-functions",

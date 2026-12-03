@@ -52,6 +52,11 @@ thread_local! {
 
 /// An indexed read can select a named object property as well as an array
 /// element. Keep the remainder so container operations preserve nested values.
+/// Whether a write at `written` can change the value read at `view` (one is a prefix of the other).
+pub fn overlaps(written: &[Step], view: &[Step]) -> bool {
+    projected_suffix(written, view).is_some() || projected_suffix(view, written).is_some()
+}
+
 fn projected_suffix<'a>(path: &'a [Step], prefix: &[Step]) -> Option<&'a [Step]> {
     #[cfg(debug_assertions)]
     PROJECTIONS.with(|count| count.set(count.get() + 1));
@@ -469,7 +474,70 @@ fn descendant_constraint(ty: &Ty, constraint: &Ty) -> Ty {
     }
 }
 
+/// The members of a declared object union that a narrowed object can still be after a write
+/// strictly below one of its fields. Such a write leaves the field's own value in place, so
+/// restoring a field of a narrowed `heading` against the whole union would merge every member's
+/// field type into it. Writes are checked against the same members (`Compiler::argument_constraint`),
+/// so the restored field holds whatever the write stored. None for any other write: one that can
+/// replace a field itself can leave a value only another member's field allows.
+fn member_constraint(ty: &Ty, constraint: &Ty, path: &[Step]) -> Option<Ty> {
+    let [Step::Field(written), _, ..] = path else {
+        return None;
+    };
+    if let Ty::Obj(fields) | Ty::ObjLiteral(fields) = ty
+        && fields.get(written).is_some_and(|(t, _)| t.str_literal().is_some())
+    {
+        return None;
+    }
+    narrowed_members(ty, constraint)
+}
+
+/// The members of a declared object union `constraint` that a value narrowed to `ty` can be:
+/// those whose literal fields (`type: "heading"`) can hold each narrowed member's literals. None
+/// unless that is a strict subset, or when a narrowed member has no literal field to select by.
+pub(super) fn narrowed_members(ty: &Ty, constraint: &Ty) -> Option<Ty> {
+    let constraint = constraint.unfold();
+    let Ty::Union(members) = &constraint else { return None };
+    let parts: Vec<&Ty> = match ty {
+        Ty::Union(items) => items.iter().collect(),
+        ty => vec![ty],
+    };
+    let mut matching: Vec<Ty> = Vec::new();
+    for part in parts {
+        let (Ty::Obj(fields) | Ty::ObjLiteral(fields)) = part else {
+            return None;
+        };
+        let literals: Vec<(&String, &str)> = fields
+            .iter()
+            .filter_map(|(k, (t, _))| t.str_literal().map(|lit| (k, lit)))
+            .collect();
+        if literals.is_empty() {
+            return None;
+        }
+        for m in members {
+            if matches!(m, Ty::Obj(_) | Ty::ObjLiteral(_))
+                && !matching.contains(m)
+                && literals.iter().all(|(key, lit)| {
+                    m.field(key)
+                        .is_some_and(|(declared, _)| declared.unfold().can_be_str_literal(lit))
+                })
+            {
+                matching.push(m.clone());
+            }
+        }
+    }
+    (!matching.is_empty() && matching.len() < members.len()).then(|| Ty::union(matching))
+}
+
 fn restore(ty: &Ty, constraint: &Ty, path: &[Step]) -> Ty {
+    let member;
+    let constraint = match member_constraint(ty, constraint, path) {
+        Some(m) => {
+            member = m;
+            &member
+        }
+        None => constraint,
+    };
     let narrowed;
     let constraint =
         if matches!(path.first(), Some(Step::TypedDescendants(Some(_)))) && matches!(constraint, Ty::Union(_)) {

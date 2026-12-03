@@ -501,27 +501,28 @@ pub fn check_date_literal(_args: &[crate::ir::ArrEl], _span: Span) -> Result<(),
 }
 
 pub fn contains_typed_date(ty: &crate::types::Ty) -> bool {
-    use crate::types::Ty;
-    match ty {
-        Ty::Date => true,
-        Ty::Obj(fields) | Ty::ObjLiteral(fields) => fields.values().any(|(ty, _)| contains_typed_date(ty)),
-        Ty::Array(t) | Ty::NonEmptyArray(t) | Ty::Map(t) | Ty::Instance(_, t) => contains_typed_date(t),
-        Ty::Tuple(items) | Ty::ArrayLiteral(items) | Ty::Union(items) => items.iter().any(contains_typed_date),
-        _ => false,
-    }
+    crate::types::any_part(ty, &|t| *t == crate::types::Ty::Date)
 }
 
 pub fn check_string_coercion_type(ty: &crate::types::Ty, span: Span) -> Result<(), Diag> {
     use crate::types::Ty;
-    fn function(ty: &Ty) -> bool {
+    // Array elements join into the string, so a function anywhere in them is converted too,
+    // including below a recursive alias (`type R = [R[], () => string]`).
+    fn function(ty: &Ty, seen: &mut Vec<usize>) -> bool {
         match ty {
             Ty::Fn(..) => true,
-            Ty::Array(t) | Ty::NonEmptyArray(t) => function(t),
-            Ty::Tuple(items) | Ty::ArrayLiteral(items) | Ty::Union(items) => items.iter().any(function),
+            Ty::Rec(id) => {
+                !seen.contains(id) && {
+                    seen.push(*id);
+                    function(&ty.unfold(), seen)
+                }
+            }
+            Ty::Array(t) | Ty::NonEmptyArray(t) => function(t, seen),
+            Ty::Tuple(items) | Ty::ArrayLiteral(items) | Ty::Union(items) => items.iter().any(|t| function(t, seen)),
             _ => false,
         }
     }
-    if function(ty) {
+    if function(ty, &mut Vec::new()) {
         return Err(Diag::new(span, "function string coercion isn't supported")
             .help("pass an explicit string; function source text is not preserved"));
     }
@@ -529,26 +530,28 @@ pub fn check_string_coercion_type(ty: &crate::types::Ty, span: Span) -> Result<(
 }
 
 pub fn check_json_serialization_type(ty: &crate::types::Ty, span: Span) -> Result<(), Diag> {
-    use crate::types::Ty;
-    fn custom(ty: &Ty) -> bool {
+    use crate::types::{Ty, any_part};
+    // Whether a value of `ty` can be callable, looking through recursive aliases at its top
+    // (`toJSON: N` where `type N = { toJSON: N } | (() => string)`).
+    fn callable(ty: &Ty, seen: &mut Vec<usize>) -> bool {
         match ty {
-            Ty::Obj(fields) | Ty::ObjLiteral(fields) => fields.iter().any(|(key, (ty, _))| {
-                key == "toJSON" && !ty.all(|t| !matches!(t, Ty::Fn(..) | Ty::Unknown | Ty::Dynamic)) || custom(ty)
-            }),
-            Ty::Array(t) | Ty::NonEmptyArray(t) | Ty::Map(t) | Ty::Instance(_, t) => custom(t),
-            Ty::Tuple(items) | Ty::ArrayLiteral(items) | Ty::Union(items) => items.iter().any(custom),
+            Ty::Fn(..) | Ty::Unknown | Ty::Dynamic => true,
+            Ty::Union(items) => items.iter().any(|t| callable(t, seen)),
+            Ty::Rec(id) if !seen.contains(id) => {
+                seen.push(*id);
+                callable(&ty.unfold(), seen)
+            }
             _ => false,
         }
     }
-    fn html(ty: &Ty) -> bool {
-        match ty {
-            Ty::Html => true,
-            Ty::Obj(fields) | Ty::ObjLiteral(fields) => fields.values().any(|(ty, _)| html(ty)),
-            Ty::Array(t) | Ty::NonEmptyArray(t) | Ty::Map(t) | Ty::Instance(_, t) => html(t),
-            Ty::Tuple(items) | Ty::ArrayLiteral(items) | Ty::Union(items) => items.iter().any(html),
-            _ => false,
-        }
-    }
+    let custom = |ty: &Ty| {
+        any_part(ty, &|t| {
+            matches!(t, Ty::Obj(fields) | Ty::ObjLiteral(fields) if fields.iter().any(|(key, (ty, _))| {
+                key == "toJSON" && callable(ty, &mut Vec::new())
+            }))
+        })
+    };
+    let html = |ty: &Ty| any_part(ty, &|t| *t == Ty::Html);
     if html(ty) {
         return Err(Diag::new(span, "rendered JSX can't be serialized as JSON")
             .help("JSX renders only inside components; return the data, and render it in a component"));

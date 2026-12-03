@@ -1139,5 +1139,8 @@ pub fn gen_ts(schema: &Schema) -> String {
         out.push_str("; locales: GeneratedLocale");
     }
     out.push_str(" } }\n");
+    // Recursive JSON field types the kinds and globals name (`root: f.json<Tree>()`).
+    let recursive = crate::client::rec_types(&out, &[]);
+    out.push_str(&recursive);
     out
 }

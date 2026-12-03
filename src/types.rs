@@ -111,6 +111,9 @@ pub enum Ty {
     Files,
     /// A `files({ ... })` private file bucket: `bucket.get(id)`, `bucket.readText(id)`, `bucket.readBase64(id)`.
     FileBucket(String),
+    /// A reference back into a recursive type alias that is being defined (`children: Inline[]`
+    /// inside `type Inline = ...`). The alias's body is in [`REC_TYPES`]; [`Ty::unfold`] reads it.
+    Rec(usize),
 }
 
 /// Compile-time capability carried by a `db` handle.
@@ -423,11 +426,16 @@ impl Ty {
             Ty::Once => "Once".into(),
             Ty::Files => "Files".into(),
             Ty::FileBucket(b) => format!("file bucket \"{b}\""),
+            Ty::Rec(id) => REC_TYPES
+                .with(|t| t.borrow().get(*id).map(|(name, _)| name.clone()))
+                .unwrap_or_default(),
         }
     }
 
     pub fn field(&self, name: &str) -> Option<(Ty, bool)> {
         match self {
+            Ty::Rec(_) => self.unfold().field(name),
+            Ty::Union(items) if items.iter().any(|t| matches!(t, Ty::Rec(_))) => self.unfold().field(name),
             Ty::Instance(_, fields) => fields.field(name),
             Ty::Obj(fields) | Ty::ObjLiteral(fields) => fields.get(name).cloned(),
             Ty::Map(t) => Some(((**t).clone(), false)),
@@ -528,6 +536,73 @@ fn col_select(c: &Column, json_ty: &dyn Fn(&Column) -> Ty, insert: bool) -> Ty {
 pub struct JsonType {
     pub authored: Ty,
     pub runtime: Ty,
+}
+
+thread_local! {
+    /// The bodies of recursive type aliases by `Ty::Rec` id, with their names: one build's, from
+    /// its compile through its generated client ([`BuildTypes`]).
+    pub static REC_TYPES: std::cell::RefCell<Vec<(String, Ty)>> = Default::default();
+}
+
+/// One build's type tables, the recursive aliases and the resolved JSON column types: both start
+/// empty, and on drop give back the tables of the build they interrupted (a build run inside
+/// another's callback), so neither sees the other's ids or loses its own.
+pub struct BuildTypes(Vec<(String, Ty)>, std::collections::HashMap<usize, JsonType>);
+
+impl BuildTypes {
+    pub fn enter() -> Self {
+        BuildTypes(
+            REC_TYPES.with(|t| std::mem::take(&mut *t.borrow_mut())),
+            JSON_TYPES.with(|t| std::mem::take(&mut *t.borrow_mut())),
+        )
+    }
+}
+
+impl Drop for BuildTypes {
+    fn drop(&mut self) {
+        let outer = std::mem::take(&mut self.0);
+        REC_TYPES.with(|t| *t.borrow_mut() = outer);
+        let outer = std::mem::take(&mut self.1);
+        JSON_TYPES.with(|t| *t.borrow_mut() = outer);
+    }
+}
+
+/// Whether any part of `t` satisfies `pred`, looking through recursive alias references (each
+/// alias's body is visited once): a check over everything a value of the type can hold.
+pub fn any_part(t: &Ty, pred: &dyn Fn(&Ty) -> bool) -> bool {
+    fn go(t: &Ty, pred: &dyn Fn(&Ty) -> bool, seen: &mut Vec<usize>) -> bool {
+        if pred(t) {
+            return true;
+        }
+        match t {
+            Ty::Rec(id) => {
+                if seen.contains(id) {
+                    return false;
+                }
+                seen.push(*id);
+                go(&t.unfold(), pred, seen)
+            }
+            Ty::Obj(fields) | Ty::ObjLiteral(fields) => fields.values().any(|(t, _)| go(t, pred, seen)),
+            Ty::Array(t) | Ty::NonEmptyArray(t) | Ty::Map(t) | Ty::Instance(_, t) => go(t, pred, seen),
+            Ty::Tuple(items) | Ty::ArrayLiteral(items) | Ty::Union(items) => items.iter().any(|t| go(t, pred, seen)),
+            _ => false,
+        }
+    }
+    go(t, pred, &mut Vec::new())
+}
+
+impl Ty {
+    /// The type with a recursive alias reference at its top (alone or in a union) replaced by the
+    /// alias's body, one level: what reading a value of the type sees.
+    pub fn unfold(&self) -> Ty {
+        match self {
+            Ty::Rec(id) => REC_TYPES.with(|t| t.borrow()[*id].1.clone()),
+            Ty::Union(items) if items.iter().any(|t| matches!(t, Ty::Rec(_))) => {
+                Ty::union(items.iter().map(Ty::unfold))
+            }
+            other => other.clone(),
+        }
+    }
 }
 
 thread_local! {
@@ -1070,6 +1145,8 @@ fn wire_omits(t: &Ty) -> bool {
     match t {
         Ty::Undefined | Ty::Void | Ty::Fn(..) | Ty::Unknown | Ty::Dynamic => true,
         Ty::Union(items) => items.iter().any(wire_omits),
+        // A recursive alias whose members include `undefined` (`type N = undefined | { child: N }`).
+        Ty::Rec(_) => wire_omits(&t.unfold()),
         _ => false,
     }
 }
@@ -1078,8 +1155,28 @@ fn wire_present(t: &Ty) -> Ty {
     match t {
         Ty::Undefined | Ty::Void | Ty::Fn(..) => Ty::Never,
         Ty::Union(items) => Ty::union(items.iter().map(wire_present)),
+        // An alias with an `undefined` member names it too (as `null`, which an omitted property
+        // never is), so a present value is another alias: of its other members.
+        Ty::Rec(id) if wire_omits(t) => present_alias(*id, wire_present(&t.unfold())),
         _ => t.clone(),
     }
+}
+
+/// The recursive alias `name` of alias `id` with body `present`: one per build, so its own
+/// references to `id` (`{ child: U }`) stay references.
+fn present_alias(id: usize, present: Ty) -> Ty {
+    REC_TYPES.with(|t| {
+        let mut t = t.borrow_mut();
+        let name = t[id].0.clone();
+        let at = match t.iter().position(|(n, body)| *n == name && *body == present) {
+            Some(at) => at,
+            None => {
+                t.push((name, present));
+                t.len() - 1
+            }
+        };
+        Ty::Rec(at)
+    })
 }
 
 /// JSON nulls array slots and omits object properties without serializable values.

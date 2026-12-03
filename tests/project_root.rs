@@ -40,7 +40,8 @@ fn project() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
 fn compile(project: &Path) -> Result<pipeline::Built, String> {
     let program = loader::load_all(&project.join("spacepress.config.ts"))
         .map_err(|d| d.into_iter().map(|d| d.message).collect::<Vec<_>>().join("\n"))?;
-    pipeline::build(project, &program, || Ok(pipeline::Previous::none()), |_| None).map_err(|d| d.message)
+    pipeline::build(project, &program, || Ok(pipeline::Previous::none()), |_| None)
+        .map_err(|d| d.into_iter().map(|d| d.message).collect::<Vec<_>>().join("\n"))
 }
 
 #[test]

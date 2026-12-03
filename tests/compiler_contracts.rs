@@ -5713,7 +5713,7 @@ fn was_renames_only_what_a_table_stores() {
             || spacepress::pipeline::Previous::from_entries(entries.clone()),
             |_| None,
         )
-        .map_err(|d| d.message)
+        .map_err(|ds| ds.into_iter().map(|d| d.message).collect::<Vec<_>>().join("\n"))
     };
     let refused = |config: &str| build(config, vec![]).err().unwrap_or_default();
     let head = "import { defineConfig, collection, table, f } from 'spacepress';";

@@ -336,6 +336,9 @@ final class Fetch {
 				throw self::refuse( 'sp_fetch_host_denied', 'The fetch host is not permitted.' );
 			}
 		}
+		if ( self::is_blocked_by_wp( self::with_host( $url, $host ) ) ) {
+			throw self::refuse( 'sp_fetch_blocked_host', 'The fetch host is blocked by WP_HTTP_BLOCK_EXTERNAL.' );
+		}
 		$port      = (int) ( $parts['port'] ?? 443 );
 		$addresses = filter_var( $host, FILTER_VALIDATE_IP ) !== false ? array( $host ) : self::resolve( $host );
 		if ( array() === $addresses ) {
@@ -352,6 +355,17 @@ final class Fetch {
 		}
 
 		return array( $host, $port, $addresses[0] );
+	}
+
+	/** Honor WordPress's `WP_HTTP_BLOCK_EXTERNAL` / `WP_ACCESSIBLE_HOSTS` policy when `WP_Http` is loaded. */
+	private static function is_blocked_by_wp( string $url ): bool {
+		if ( function_exists( '_wp_http_get_object' ) ) {
+			return (bool) _wp_http_get_object()->block_request( $url );
+		}
+		if ( class_exists( '\WP_Http', false ) ) {
+			return (bool) ( new \WP_Http() )->block_request( $url );
+		}
+		return false;
 	}
 
 	/** @return list<string> */

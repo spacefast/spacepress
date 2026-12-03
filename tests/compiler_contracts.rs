@@ -6237,6 +6237,78 @@ export default defineConfig({ name: "ts-promises" });
 }
 
 #[test]
+fn authored_ts_promises_for_await_awaits_promise_elements() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        tmp.path().join("spacepress.config.ts"),
+        r#"import { defineConfig, mutation } from "spacepress";
+
+async function sumPromises(items: Promise<number>[]): Promise<number> {
+  let total = 0;
+  for await (const n of items) {
+    total += n;
+  }
+  return total;
+}
+
+export const probe = mutation({}, async () => {
+  const items: Promise<number>[] = [Promise.resolve(7)];
+  const awaited: number[] = [];
+  const types: string[] = [];
+  for await (const n of items) {
+    awaited.push(n);
+    types.push(typeof n);
+  }
+
+  const mixed: (Promise<number> | number)[] = [Promise.resolve(10), 20];
+  const mixedOut: number[] = [];
+  for await (const n of mixed) {
+    mixedOut.push(n + 1);
+  }
+
+  const plain: number[] = [1, 2, 3];
+  const plainOut: number[] = [];
+  for await (const n of plain) {
+    plainOut.push(n);
+  }
+
+  const helperSum = await sumPromises([Promise.resolve(3), Promise.resolve(4)]);
+
+  return { awaited, types, mixedOut, plainOut, helperSum };
+});
+
+export default defineConfig({ name: "ts-for-await-promises" });
+"#,
+    )
+    .unwrap();
+
+    let content = build_wp(tmp.path());
+    let actual = php(
+        r#"
+        require $argv[1];
+        $schema = require $argv[2] . '/schema.php';
+        require $argv[2] . '/functions.php';
+        $fn = '\\SpacePressApp\\' . $schema['actions']['probe']['handler'];
+        echo \SpacePress\Js::jsonStringify($fn(new \SpacePress\JsObject(), \SpacePress\Seam::ctx(['user' => null])));
+        "#,
+        &[
+            &content.join("plugins/spacepress-runtime/sp/bootstrap.php"),
+            &content.join("plugins/spacepress-app-ts-for-await-promises/sp/app"),
+        ],
+    );
+    assert_eq!(
+        actual,
+        json!({
+            "awaited": [7],
+            "types": ["number"],
+            "mixedOut": [11, 21],
+            "plainOut": [1, 2, 3],
+            "helperSum": 7,
+        })
+    );
+}
+
+#[test]
 fn authored_ts_fetch_supports_abort_signal_streaming_bodies_and_try_catch() {
     let dir = root().join("tests/differential");
     let mut origin = Command::new("node")

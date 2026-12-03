@@ -2700,14 +2700,16 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         );
                     }
                 }
+                let raw_el = el;
                 // Each `for await` value is awaited, so its type is the awaited one.
                 let el = if typed_await {
-                    widen_fresh_literals(&awaited_element(&el).expect("checked above"))
+                    widen_fresh_literals(&awaited_element(&raw_el).expect("checked above"))
                 } else if *is_await {
                     Ty::Dynamic
                 } else {
-                    widen_fresh_literals(&el)
+                    widen_fresh_literals(&raw_el)
                 };
+                let await_elements = typed_await && needs_element_await(&raw_el);
                 let mutable = *kind != DeclKind::Const;
                 let source = self.tmp_var();
                 let index = self.tmp_var();
@@ -2738,6 +2740,15 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         "{inner}if ({index} >= \\count({source}->a)) {{\n{inner}\tbreak;\n{inner}}}"
                     );
                     let _ = writeln!(out, "{inner}{value} = {source}->a[{index}];");
+                }
+                if await_elements {
+                    self.mark_uses_jobs();
+                    let site = php_str(&crate::diag::site(*span));
+                    let _ = writeln!(
+                        out,
+                        "{}{value} = \\SpacePress\\JsJobs::await({value}, {site});",
+                        pad(indent + 1)
+                    );
                 }
                 let mut previous = None;
                 if *kind == DeclKind::Var {
@@ -14506,6 +14517,15 @@ fn awaited_element(t: &Ty) -> Option<Ty> {
         // A class instance's `then` may be a method, which its field type doesn't show.
         Ty::Instance(..) | Ty::Class(_) => None,
         other => Some(other.clone()),
+    }
+}
+
+/// Whether a typed `for await` element can hold a `JsPromise` at runtime and must be awaited.
+fn needs_element_await(t: &Ty) -> bool {
+    match t {
+        Ty::Promise(_) | Ty::Unknown | Ty::Dynamic => true,
+        Ty::Union(items) => items.iter().any(needs_element_await),
+        _ => false,
     }
 }
 

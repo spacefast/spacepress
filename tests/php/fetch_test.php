@@ -1167,6 +1167,126 @@ try {
 	} finally {
 		putenv( false === $prev_budget ? 'SP_TIMER_BUDGET_MS' : 'SP_TIMER_BUDGET_MS=' . $prev_budget );
 	}
+
+	// 11. CWE-863: Honor WordPress WP_HTTP_BLOCK_EXTERNAL / WP_ACCESSIBLE_HOSTS on initial requests and redirects.
+	if ( ! defined( 'WP_HTTP_BLOCK_EXTERNAL' ) ) {
+		define( 'WP_HTTP_BLOCK_EXTERNAL', true );
+	}
+	if ( ! defined( 'WP_ACCESSIBLE_HOSTS' ) ) {
+		define( 'WP_ACCESSIBLE_HOSTS', 'async-origin.example,*.allowed.example' );
+	}
+	if ( ! class_exists( 'WP_Http', false ) ) {
+		// Minimal WordPress WP_Http::block_request() equivalent for standalone PHP testing.
+		class WP_Http {
+			public function block_request( string $uri ): bool {
+				if ( ! defined( 'WP_HTTP_BLOCK_EXTERNAL' ) || ! WP_HTTP_BLOCK_EXTERNAL ) {
+					return false;
+				}
+				$check = parse_url( $uri );
+				if ( ! is_array( $check ) || ! isset( $check['host'] ) ) {
+					return true;
+				}
+				if ( ! defined( 'WP_ACCESSIBLE_HOSTS' ) ) {
+					return true;
+				}
+				$accessible = preg_split( '|,\s*|', (string) WP_ACCESSIBLE_HOSTS );
+				if ( str_contains( (string) WP_ACCESSIBLE_HOSTS, '*' ) ) {
+					$patterns = array();
+					foreach ( $accessible as $host ) {
+						$patterns[] = str_replace( '\*', '.+', preg_quote( $host, '/' ) );
+					}
+					return ! preg_match( '/^(' . implode( '|', $patterns ) . ')$/i', $check['host'] );
+				}
+				return ! in_array( $check['host'], $accessible, true );
+			}
+		}
+	}
+
+	Fetch::$resolver = static fn ( string $host ): array => match ( $host ) {
+		'blocked.example', 'api.allowed.example' => array( '93.184.216.34' ),
+		default => array(),
+	};
+	try {
+		// First exercise the direct `class_exists( '\WP_Http', false )` path before `_wp_http_get_object` exists.
+		$wp_target_check = static function ( string $url ): array|string {
+			try {
+				return Fetch::target( $url );
+			} catch ( JsError $e ) {
+				return array( $e->jsName, $e->errorCode );
+			}
+		};
+		eq(
+			'WP_HTTP_BLOCK_EXTERNAL blocks non-allowlisted hosts and permits WP_ACCESSIBLE_HOSTS via WP_Http',
+			array(
+				$wp_target_check( 'https://blocked.example/secret' ),
+				$wp_target_check( 'https://BLOCKED.example./secret' ),
+				$wp_target_check( 'https://api.allowed.example/ok' ),
+				$wp_target_check( 'https://API.allowed.example./ok' ),
+			),
+			array(
+				array( 'TypeError', 'sp_fetch_blocked_host' ),
+				array( 'TypeError', 'sp_fetch_blocked_host' ),
+				array( 'api.allowed.example', 443, '93.184.216.34' ),
+				array( 'api.allowed.example', 443, '93.184.216.34' ),
+			)
+		);
+	} finally {
+		Fetch::$resolver = null;
+	}
+
+	if ( ! function_exists( '_wp_http_get_object' ) ) {
+		function _wp_http_get_object(): \WP_Http {
+			static $http = null;
+			if ( null === $http ) {
+				$http = new \WP_Http();
+			}
+			return $http;
+		}
+	}
+
+	$block_external_results = JsJobs::run(
+		static fn () => JsJobs::async(
+			static function () use ( $test_origin ): array {
+				$out = array();
+				// Allowlisted host on initial request succeeds.
+				$ok             = JsJobs::await( Fetch::call( $test_origin . '/echo' ) );
+				$out['allowed'] = $ok->status;
+
+				// Non-allowlisted host on initial request is refused before connecting.
+				try {
+					JsJobs::await( Fetch::call( 'https://blocked.example/secret' ) );
+					$out['blockedInitial'] = 'ok';
+				} catch ( JsError $e ) {
+					$out['blockedInitial'] = array( $e->jsName, $e->errorCode );
+				}
+
+				// Allowlisted host redirecting to a non-allowlisted host is refused on the redirect hop.
+				try {
+					JsJobs::await( Fetch::call( $test_origin . '/redirect?to=' . rawurlencode( 'https://blocked.example/secret' ) ) );
+					$out['blockedRedirect'] = 'ok';
+				} catch ( JsError $e ) {
+					$out['blockedRedirect'] = array( $e->jsName, $e->errorCode );
+				}
+
+				// Allowlisted host redirecting to an allowlisted host succeeds.
+				$redir_ok               = JsJobs::await( Fetch::call( $test_origin . '/redirect?to=/echo' ) );
+				$out['allowedRedirect'] = array( $redir_ok->status, $redir_ok->redirected );
+
+				return $out;
+			}
+		),
+		array()
+	);
+	eq(
+		'WP_HTTP_BLOCK_EXTERNAL blocks non-allowlisted initial and redirected hosts while permitting WP_ACCESSIBLE_HOSTS',
+		$block_external_results,
+		array(
+			'allowed'         => 200,
+			'blockedInitial'  => array( 'TypeError', 'sp_fetch_blocked_host' ),
+			'blockedRedirect' => array( 'TypeError', 'sp_fetch_blocked_host' ),
+			'allowedRedirect' => array( 200, true ),
+		)
+	);
 } finally {
 	Fetch::$configure_curl = null;
 	Fetch::reset();

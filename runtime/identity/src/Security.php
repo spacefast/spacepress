@@ -68,13 +68,16 @@ final class Security
         }
         do_action("zero_identity_session_event", $type, $uid, $id);
     }
+    /**
+     * Counts this attempt in the current fixed window and refuses it past $max. The window is read
+     * once, so an attempt that straddles a window edge is counted in the window it is checked in.
+     */
     public function limit(
         string $bucket,
         int $max = 10,
         int $window = 300,
     ): void {
-        $this->hit($bucket, $window);
-        if ($this->hits($bucket, $window) > $max) {
+        if ($this->hit($bucket, $window) > $max) {
             throw new Failure(
                 "rate_limited",
                 "Too many attempts. Try again later.",
@@ -82,21 +85,20 @@ final class Security
             );
         }
     }
-    private function hit(string $bucket, int $window): void
+    /** Adds one hit to the bucket's current window and returns that window's count, this hit included. */
+    private function hit(string $bucket, int $window): int
     {
+        $now = time();
+        $id = self::hash($bucket . ":" . intdiv($now, $window));
         $this->db->run(
             "INSERT INTO {$this->db->prefix}limits (id,hits,expires_at) VALUES (%s,1,%d) ON DUPLICATE KEY UPDATE hits=hits+1",
-            self::hash($bucket . ":" . intdiv(time(), $window)),
-            time() + $window,
+            $id,
+            $now + $window,
         );
-    }
-    private function hits(string $bucket, int $window): int
-    {
-        $row = $this->db->row(
+        return (int) $this->db->row(
             "SELECT hits FROM {$this->db->prefix}limits WHERE id=%s",
-            self::hash($bucket . ":" . intdiv(time(), $window)),
-        );
-        return (int) ($row["hits"] ?? 0);
+            $id,
+        )["hits"];
     }
     /**
      * A code a person reads from an email can be guessed. Code challenges name a budget: every

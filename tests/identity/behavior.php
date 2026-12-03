@@ -1,8 +1,9 @@
 <?php
 // Accounts, emails, providers, sessions, challenges and the issuer's code + refresh grants.
 declare(strict_types=1);
+require __DIR__ . '/clock.php';
 require __DIR__ . '/bootstrap.php';
-use Zero\Identity\{Plugin, Security, OAuth, Keys};
+use Zero\Identity\{Plugin, Security, OAuth, Keys, TestClock};
 
 $db = Plugin::$db;
 $accounts = Plugin::$accounts;
@@ -61,6 +62,17 @@ rejects(fn () => $security->consume($mine, 'reverify', '666666', $bound), 'rate_
 // The budget lapses only a full window after its last wrong code (here, that window has passed).
 $db->run("UPDATE {$db->prefix}limits SET expires_at=%d WHERE id=%s", time(), Security::hash('code-failures:reverify:' . $uid));
 check($security->consume($mine, 'reverify', '666666', $bound) !== [], 'a lapsed budget accepts the right code again');
+
+// A fixed-window limit counts an attempt in the window it checks, even when that window ends mid-attempt.
+$edge = (intdiv(time(), 300) + 1) * 300 - 1;
+TestClock::$now = $edge;
+for ($i = 0; $i < 5; $i++) {
+    $security->limit('boundary:' . $tag, 5, 300);
+}
+TestClock::$reads = 1;
+TestClock::$then = $edge + 1;
+rejects(fn () => $security->limit('boundary:' . $tag, 5, 300), 'rate_limited', 'a sixth attempt that straddles a window edge is refused');
+TestClock::$now = null;
 
 // Revocation serializes before a concurrent provider link that already read the session.
 $session = $sessions->create($uid)['session'];

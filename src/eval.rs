@@ -997,13 +997,8 @@ impl<'p> Evaluator<'p> {
         // reported; the body then doesn't run, so unbound names add no errors of their own.
         let mut import_err = None;
         for stmt in &module.body {
-            if let Stmt::Import { source, specs, .. } = stmt
-                && let Err(ctl) = self.bind_imports(id, source, specs, &scope)
-            {
-                // Earlier errors are recorded first, so they keep source order.
-                if let Some(Ctl::Err(d)) = import_err.replace(ctl) {
-                    self.diagnostics.push(d.phase(crate::diag::Code::Evaluation));
-                }
+            if let Stmt::Import { source, specs, .. } = stmt {
+                self.bind_imports(id, source, specs, &scope, &mut import_err);
             }
         }
         if let Some(ctl) = import_err {
@@ -1406,8 +1401,16 @@ impl<'p> Evaluator<'p> {
         Ok(namespace)
     }
 
-    fn bind_imports(&mut self, id: usize, source: &str, specs: &[ImportSpec], scope: &Rc<Scope>) -> R<()> {
-        let mut last_err: Option<Ctl> = None;
+    /// Binds one import statement's names. A failure becomes `last_err`, and the one it replaces
+    /// is recorded, so every failure across the module's imports keeps source order.
+    fn bind_imports(
+        &mut self,
+        id: usize,
+        source: &str,
+        specs: &[ImportSpec],
+        scope: &Rc<Scope>,
+        last_err: &mut Option<Ctl>,
+    ) {
         for spec in specs {
             if spec.type_only {
                 continue;
@@ -1439,7 +1442,6 @@ impl<'p> Evaluator<'p> {
             let value = match value {
                 Ok(v) => v,
                 Err(ctl) => {
-                    // Earlier errors are recorded first, so they keep source order.
                     if let Some(Ctl::Err(d)) = last_err.replace(ctl) {
                         self.diagnostics.push(d.phase(crate::diag::Code::Evaluation));
                     }
@@ -1462,10 +1464,6 @@ impl<'p> Evaluator<'p> {
                 },
             );
         }
-        if let Some(ctl) = last_err {
-            return Err(ctl);
-        }
-        Ok(())
     }
 
     fn bind_pattern(&mut self, pat: &Pat, value: Value, scope: &Rc<Scope>, mutable: bool) -> R<()> {

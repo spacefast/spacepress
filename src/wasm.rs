@@ -1021,14 +1021,16 @@ export const reversed = mutation({ access: "anyone" }, async ({ name }: { name: 
     fn every_failing_import_statement_reports_in_source_order() {
         let diags = source_diagnostics(serde_json::json!({
             "spacepress.config.ts": NOTES_CONFIG,
-            "sp/a.ts": "import { first } from \"./b\";\nimport { second } from \"./b\";\nexport const x = first + second;\n",
+            "sp/a.ts": "import { a, b } from \"./b\";\nimport { c, d } from \"./b\";\nexport const x = a + b + c + d;\n",
             "sp/b.ts": "export const y = 1;\n",
         }));
         assert_eq!(
             messages(&diags),
             [
-                "\"./b\" has no export named `first`",
-                "\"./b\" has no export named `second`"
+                "\"./b\" has no export named `a`",
+                "\"./b\" has no export named `b`",
+                "\"./b\" has no export named `c`",
+                "\"./b\" has no export named `d`"
             ],
             "{diags:#?}"
         );
@@ -1063,13 +1065,14 @@ export async function A() { const rows = await db.query.notes.findMany({}); retu
     }
 
     #[test]
-    fn a_failed_canonical_binding_adds_no_prebuilt_error_to_valid_pages() {
+    fn a_failed_canonical_binding_keeps_only_the_independent_prebuilt_checks() {
         let diags = source_diagnostics(serde_json::json!({
             "spacepress.config.ts": r#"import { collection, defineConfig, f } from "spacepress";
 export const notes = collection({ title: f.text(), slug: f.slug({ source: "title" }) }, { title: "title", access: { read: "anyone", create: "editor", update: "editor", delete: "editor" } });
 export default defineConfig({ name: "one-pass", output: "static" });
 "#,
             "sp/app/page.tsx": "export default function Home() { return <main>hi</main>; }\n",
+            "sp/app/live/page.tsx": "export const prerender = false;\nexport default function Live() { return <main>live</main>; }\n",
             "sp/app/notes/[slug]/page.tsx": r#"import { db } from "spacepress/server";
 import type { PageProps } from "spacepress/app";
 export const canonical = "notes";
@@ -1083,9 +1086,13 @@ export const canonical = "nope";
 export default function Z({ params }: PageProps<"zz/[id]">) { return <p>{params.id}</p>; }
 "#,
         }));
+        // The URL-listing check needs every kind's `url`; the static/prerender conflict doesn't.
         assert_eq!(
             messages(&diags),
-            ["`canonical = \"nope\"` names no collection, taxonomy, or built-in kind"],
+            [
+                "`canonical = \"nope\"` names no collection, taxonomy, or built-in kind",
+                "app/live/page.tsx says `prerender = false`, and `output: \"static\"` prebuilds every page"
+            ],
             "{diags:#?}"
         );
     }

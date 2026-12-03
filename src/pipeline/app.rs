@@ -1224,11 +1224,13 @@ pub fn register(
         }
         files.insert(path.clone(), file);
     }
-    let canonical = bind_canonical_routes(program, &files, ext);
-    let canonical_bound = canonical.is_ok();
-    if let Err(d) = canonical {
-        diagnostics.push(d.phase(crate::diag::Code::Schema));
-    }
+    let canonical_bound = match bind_canonical_routes(program, &files, ext) {
+        Ok(()) => true,
+        Err(d) => {
+            diagnostics.push(d.phase(crate::diag::Code::Schema));
+            false
+        }
+    };
     let kinds: Vec<(String, String)> = ext
         .schema
         .collections
@@ -1238,8 +1240,13 @@ pub fn register(
     // A page's stylesheets: what its layouts (root first) and the page itself import, then the
     // block components content may render on it.
     let module_of = |file: &str| program.app_files.iter().find(|(p, _)| p == file).map(|(_, m)| *m);
-    // Which pages list their URLs depends on every kind's `url`: unchecked when binding failed.
-    if canonical_bound && let Err(d) = prebuilt(program, &files, &kinds, ext.schema.output) {
+    // Which pages serve a kind depends on every kind's `url`, unknown when binding failed.
+    if let Err(d) = prebuilt(
+        program,
+        &files,
+        canonical_bound.then_some(&kinds[..]),
+        ext.schema.output,
+    ) {
         diagnostics.push(d.phase(crate::diag::Code::Schema));
     }
     let output = ext.schema.output;
@@ -1343,7 +1350,9 @@ pub fn viewer_calls(
 fn prebuilt(
     program: &loader::Program,
     files: &indexmap::IndexMap<String, AppFile>,
-    kinds: &[(String, String)],
+    // Each kind and its `url`; `None` when canonical binding failed, which skips the checks that
+    // ask whether a page serves a kind.
+    kinds: Option<&[(String, String)]>,
     output: Output,
 ) -> Result<(), Diag> {
     let span = |file: &str| {
@@ -1366,7 +1375,7 @@ fn prebuilt(
                 .help("remove `export const prerender = false`, or set `output: \"server\"` in spacepress.config.ts to render pages per request"));
         }
         let dynamic = route.segments.iter().any(|s| !matches!(s, app::Segment::Literal(_)));
-        let serves_kind = kinds.iter().any(|(_, url)| app::serves_kind_url(route, url).is_some());
+        let serves_kind = kinds.map(|kinds| kinds.iter().any(|(_, url)| app::serves_kind_url(route, url).is_some()));
         let prerender = file.prerender.unwrap_or(output == Output::Static);
         if file.static_params.is_some() {
             if !dynamic {
@@ -1376,7 +1385,7 @@ fn prebuilt(
                 )
                 .help("staticParams lists the values of a `[name]` folder; remove it from a page at one URL"));
             }
-            if serves_kind {
+            if serves_kind == Some(true) {
                 return Err(Diag::new(at, format!("{path} exports `staticParams`, and it serves a kind's `url`"))
                     .help("a page that serves a kind's url is prebuilt for every published item of that kind; remove staticParams"));
             }
@@ -1401,7 +1410,7 @@ fn prebuilt(
         } else {
             "remove `export const prerender = true` to render it per request"
         };
-        if dynamic && !serves_kind && file.static_params.is_none() {
+        if dynamic && serves_kind == Some(false) && file.static_params.is_none() {
             return Err(Diag::new(at, format!("{path} is prebuilt ({why}), and nothing lists its URLs"))
                 .help(format!("export `async function staticParams() {{ return [{{ {}: \"…\" }}]; }}` with one entry per page to build, or {fix}", app::params_of(path).first().map(|(n, _)| n.as_str()).unwrap_or("slug"))));
         }

@@ -42,7 +42,7 @@ echo "WordPress $(wp core version)"
 wp plugin activate spacepress-identity --context=cli
 wp plugin is-active spacepress-identity --context=cli || { echo "spacepress-identity did not activate" >&2; exit 1; }
 
-suites=(migrations behavior security-capabilities admin-applications native-password login-throttle credential-race email-race mfa-entrypoints webhooks provider-callback guests upgrade-race password-race mfa-race org-race passkeys shared-transaction)
+suites=(migrations behavior security-capabilities admin-applications native-password login-throttle hardening credential-race email-race mfa-entrypoints webhooks provider-callback guests upgrade-race password-race mfa-race org-race passkeys shared-transaction)
 for suite in "${suites[@]}"; do
   compose exec -T wordpress php "/opt/identity-tests/$suite.php"
 done

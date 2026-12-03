@@ -726,8 +726,8 @@ pub struct Schema {
     /// `defineConfig({ publicAuthors: true })`: core's author archives, author routes and user
     /// listings stay public, as WordPress ships them (the users kind's read rule can also allow it).
     pub public_authors: bool,
-    /// `defineConfig({ xmlrpc: false })`: XML-RPC answers nothing but Jetpack's connection. `true`
-    /// (the default) leaves it as WordPress ships it.
+    /// `defineConfig({ xmlrpc: true })`: leave XML-RPC enabled (with SpacePress field stripping).
+    /// `false` (the default) turns XML-RPC off except for Jetpack's connection.
     pub xmlrpc: bool,
     /// `defineConfig({ pings: false })`: pingbacks and trackbacks closed in and out. `true` (the
     /// default) leaves them to WordPress and the site's Discussion settings.
@@ -817,7 +817,7 @@ impl Default for Schema {
             frontend: None,
             output: Output::Server,
             public_authors: false,
-            xmlrpc: true,
+            xmlrpc: false,
             pings: true,
             sealed: None,
             runtime_schema: None,

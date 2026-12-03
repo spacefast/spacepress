@@ -6572,6 +6572,63 @@ CODE
 	}
 	check( 'assertLeases() throws LockBusy when a lease was lost to another holder', $fenced_caught );
 
+	// Review regression: once a lease is lost, catching LockBusy inside the callback must still block subsequent SQL.
+	$replacement_owner = str_repeat( 'c', 32 );
+	$subsequent_blocked = false;
+	$conn->locked(
+		'phase5:lost_persist',
+		0,
+		static function () use ( $conn, $locksTable, $replacement_owner, &$subsequent_blocked ): void {
+			$conn->run( "UPDATE `$locksTable` SET `owner` = ?, `expires_at` = ? WHERE `name` = ?", array( $replacement_owner, time() + 120, 'phase5:lost_persist' ) );
+			try {
+				$conn->assertLeases( true );
+			} catch ( \SpacePress\Wp\LockBusy ) {
+				// Swallow the first LockBusy; any further SQL in this callback must still be rejected.
+				try {
+					$conn->run( 'SELECT 1' );
+				} catch ( \SpacePress\Wp\LockBusy ) {
+					$subsequent_blocked = true;
+				}
+			}
+		}
+	);
+	$remaining_owner = $conn->run( "SELECT `owner` FROM `$locksTable` WHERE `name` = ?", array( 'phase5:lost_persist' ) )[0]['owner'] ?? null;
+	$conn->run( "DELETE FROM `$locksTable` WHERE `name` = ?", array( 'phase5:lost_persist' ) );
+	check( 'a lost lease remains recorded and rejects subsequent SQL until callback exits', $subsequent_blocked );
+	eq( 'owner-qualified cleanup preserves the replacement lease row after loss', $remaining_owner, $replacement_owner );
+
+	// Review regression: repeated forced assertLeases(true) calls within the same second do not inflate expires_at.
+	$conn->locked(
+		'phase5:no_inflate',
+		0,
+		static function () use ( $conn, $locksTable ): void {
+			$before = (int) ( $conn->run( "SELECT `expires_at` FROM `$locksTable` WHERE `name` = ?", array( 'phase5:no_inflate' ) )[0]['expires_at'] ?? 0 );
+			for ( $i = 0; $i < 10; $i++ ) {
+				$conn->assertLeases( true );
+			}
+			$after = (int) ( $conn->run( "SELECT `expires_at` FROM `$locksTable` WHERE `name` = ?", array( 'phase5:no_inflate' ) )[0]['expires_at'] ?? 0 );
+			check( 'forced assertLeases(true) does not inflate lease expiry past now + ttl', $after <= $before + 2 );
+		}
+	);
+
+	// Review regression: network locks (`spacepress-network:...`) use `$wpdb->base_prefix` even when site prefix differs.
+	$wpdb_ref       = $conn->wpdb();
+	$orig_prefix    = $wpdb_ref->prefix;
+	$orig_base      = $wpdb_ref->base_prefix;
+	$wpdb_ref->base_prefix = $orig_prefix;
+	$wpdb_ref->prefix      = $orig_prefix . 'sub2_';
+	try {
+		$net_rows = $conn->locked(
+			'spacepress-network:test',
+			0,
+			static fn (): array => $conn->run( "SELECT `name` FROM `{$orig_prefix}sp__locks` WHERE `name` = ?", array( 'spacepress-network:test' ) )
+		);
+		eq( 'network lock stores its lease row in base_prefix sp__locks', count( $net_rows ), 1 );
+	} finally {
+		$wpdb_ref->prefix      = $orig_prefix;
+		$wpdb_ref->base_prefix = $orig_base;
+	}
+
 	// 2. Online DDL stripping on SQLite + crash-recovery idempotent Migrator::migrate().
 	eq(
 		'Migrator::stripOnlineDdl strips ALGORITHM=INPLACE, LOCK=NONE cleanly',
@@ -6668,14 +6725,53 @@ CODE
 	$conn->run( "DROP TABLE IF EXISTS `$bad_parent`" );
 	exec( 'rm -rf ' . escapeshellarg( $bad_fk_dir ) );
 
+	// Review regressions: Migrator::column_matches() checks generated columns, MySQL literal apostrophes, and MariaDB implicit NULL.
+	$parse_col  = new ReflectionMethod( \SpacePress\Wp\Migrator::class, 'parse_column_def' );
+	$match_col  = new ReflectionMethod( \SpacePress\Wp\Migrator::class, 'column_matches' );
+	$want_total = $parse_col->invoke( null, 'BIGINT NULL' );
+	check(
+		'column recovery rejects STORED and VIRTUAL generated columns',
+		! $match_col->invoke( null, array( 't' => 'bigint', 'ct' => 'bigint', 'nul' => 'YES', 'def' => null, 'ex' => 'STORED GENERATED' ), $want_total, false )
+		&& ! $match_col->invoke( null, array( 't' => 'bigint', 'ct' => 'bigint', 'nul' => 'YES', 'def' => null, 'ex' => 'VIRTUAL GENERATED' ), $want_total, false )
+	);
+	$want_ready = $parse_col->invoke( null, "VARCHAR(32) NOT NULL DEFAULT 'ready'" );
+	check(
+		'MySQL literal default comparison preserves literal apostrophes instead of stripping quotes',
+		! $match_col->invoke( null, array( 't' => 'varchar', 'ct' => 'varchar(32)', 'nul' => 'NO', 'def' => "'ready'", 'ex' => '' ), $want_ready, false )
+		&& $match_col->invoke( null, array( 't' => 'varchar', 'ct' => 'varchar(32)', 'nul' => 'NO', 'def' => 'ready', 'ex' => '' ), $want_ready, false )
+	);
+	$want_opt = $parse_col->invoke( null, 'VARCHAR(32)' );
+	check(
+		'MariaDB optional column recovery accepts implicit unquoted NULL default and rejects quoted string NULL',
+		$match_col->invoke( null, array( 't' => 'varchar', 'ct' => 'varchar(32)', 'nul' => 'YES', 'def' => 'NULL', 'ex' => '' ), $want_opt, true )
+		&& ! $match_col->invoke( null, array( 't' => 'varchar', 'ct' => 'varchar(32)', 'nul' => 'YES', 'def' => "'NULL'", 'ex' => '' ), $want_opt, true )
+		&& ! $match_col->invoke( null, array( 't' => 'varchar', 'ct' => 'varchar(32)', 'nul' => 'YES', 'def' => 'NULL', 'ex' => '' ), $want_opt, false )
+	);
+	$want_quoted_ready = $parse_col->invoke( null, "VARCHAR(32) NOT NULL DEFAULT '''ready'''" );
+	check(
+		'MariaDB quoted default comparison distinguishes literal ready from quoted apostrophes',
+		$match_col->invoke( null, array( 't' => 'varchar', 'ct' => 'varchar(32)', 'nul' => 'NO', 'def' => "'ready'", 'ex' => '' ), $want_ready, true )
+		&& ! $match_col->invoke( null, array( 't' => 'varchar', 'ct' => 'varchar(32)', 'nul' => 'NO', 'def' => "'ready'", 'ex' => '' ), $want_quoted_ready, true )
+		&& $match_col->invoke( null, array( 't' => 'varchar', 'ct' => 'varchar(32)', 'nul' => 'NO', 'def' => "'''ready'''", 'ex' => '' ), $want_quoted_ready, true )
+	);
+	$parse_coll = new ReflectionMethod( \SpacePress\Wp\Migrator::class, 'parse_table_collation' );
+	eq( 'parse_table_collation extracts explicit COLLATE from CREATE TABLE options', $parse_coll->invoke( null, 'ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin' ), 'utf8mb4_bin' );
+	eq( 'parse_table_collation returns null when no explicit COLLATE is declared', $parse_coll->invoke( null, 'ENGINE=InnoDB DEFAULT CHARSET=utf8mb4' ), null );
+
 	// 3. Opting out of live-traffic init auto-migration via `sp_auto_migrate_on_init` filter.
 	eq( 'Runtime::autoMigrates() defaults to true', \SpacePress\Wp\Runtime::autoMigrates(), true );
-	$opt_out = static fn (): bool => false;
+	$opt_out         = static fn (): bool => false;
+	$orig_rt_tables  = get_option( 'sp_runtime_tables' );
 	add_filter( 'sp_auto_migrate_on_init', $opt_out );
 	try {
 		eq( 'sp_auto_migrate_on_init filter disables live-traffic init auto-migration', \SpacePress\Wp\Runtime::autoMigrates(), false );
+		update_option( 'sp_runtime_tables', 'stale-runtime-version', false );
+		check( 'Runtime::unavailable() refuses requests when auto-migration is off and system tables are stale', null !== \SpacePress\Wp\Runtime::unavailable() );
+		\SpacePress\Wp\Runtime::applySystemTables();
+		eq( 'Runtime::applySystemTables() clears the stale-system-tables refusal', \SpacePress\Wp\Runtime::unavailable(), null );
 	} finally {
 		remove_filter( 'sp_auto_migrate_on_init', $opt_out );
+		update_option( 'sp_runtime_tables', $orig_rt_tables, false );
 	}
 } )();
 

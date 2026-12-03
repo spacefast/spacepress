@@ -634,28 +634,56 @@ final class Connection {
 
 	/** @var array<string, true> connections/prefixes where `{prefix}sp__locks` has already been ensured */
 	private array $locksReady = array(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name style.
-	/** @var array<string, array{table: string, owner: string, ttl: int, expires: int}> active leases held on this connection */
+	/** @var array<string, array{table: string, owner: string, ttl: int, expires: int, lost: bool}> active leases held on this connection */
 	private array $heldLeases    = array(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name style.
 	private bool $checkingLeases = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name style.
 
 	/**
-	 * Hold a site-wide named lock while $fn runs using an atomic DB lease row in `{prefix}sp__locks`.
-	 * Works consistently across Pressable, Spacefast, Galera, proxied MySQL, and SQLite without
-	 * relying on session-scoped MySQL `GET_LOCK()` or container-local lock files.
+	 * Hold a site-wide (or network-wide) named lock while $fn runs using an atomic DB lease row in
+	 * `{prefix}sp__locks` (or `{base_prefix}sp__locks` for network locks), paired with MySQL's
+	 * session-scoped `GET_LOCK()` when supported so rolling upgrades exclude older workers and
+	 * in-flight MySQL DDL cannot be preempted while the session remains open.
 	 * Waits up to $seconds. Throws LockBusy only for contention or lost lease; infrastructure failures
-	 * remain RuntimeExceptions. Active leases are fenced and renewed while held so an expired worker
-	 * cannot overlap with a subsequent holder.
+	 * remain RuntimeExceptions. Active leases are fenced and renewed while held; once a lease is lost,
+	 * subsequent SQL in the callback is rejected until its finally block exits.
 	 */
-	public function locked( string $name, int $seconds, callable $fn, int $leaseSeconds = 120 ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP parameter name.
-		$table = $this->prefix() . 'sp__locks';
+	public function locked( string $name, int $seconds, callable $fn, int $leaseSeconds = 120, bool $network = false ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP parameter name.
+		$use_base = $network || str_starts_with( $name, 'spacepress-network:' );
+		$prefix   = $use_base && isset( $this->wpdb->base_prefix ) && '' !== (string) $this->wpdb->base_prefix
+			? (string) $this->wpdb->base_prefix
+			: $this->prefix();
+		$table    = $prefix . 'sp__locks';
 		$this->ensure_locks_table( $table );
-		$owner    = bin2hex( random_bytes( 16 ) );
-		$max_exec = (int) ini_get( 'max_execution_time' );
-		$ttl      = max( $leaseSeconds, $seconds + 60, $max_exec > 0 ? $max_exec + 60 : 0, 120 ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		$deadline = microtime( true ) + max( 0, $seconds );
-		$acquired = false;
-		$expires  = 0;
+		$owner      = bin2hex( random_bytes( 16 ) );
+		$max_exec   = (int) ini_get( 'max_execution_time' );
+		$ttl        = max( $leaseSeconds, $seconds + 60, $max_exec > 0 ? $max_exec + 60 : 0, 120 ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		$deadline   = microtime( true ) + max( 0, $seconds );
+		$acquired   = false;
+		$mysql_lock = false;
+		$try_mysql  = ! $this->sqlite();
+		$expires    = 0;
 		while ( true ) {
+			$got_mysql = false;
+			if ( $try_mysql ) {
+				try {
+					$rows = $this->run( 'SELECT GET_LOCK(?, 0) AS got', array( $name ) );
+					$got  = $rows[0]['got'] ?? null;
+					if ( null === $got ) {
+						$try_mysql = false;
+					} elseif ( 1 !== (int) $got ) {
+						if ( microtime( true ) >= $deadline ) {
+							throw new LockBusy( 'another request is still applying migrations; try again shortly' );
+						}
+						usleep( 50_000 );
+						continue;
+					} else {
+						$got_mysql = true;
+					}
+				} catch ( DbError ) {
+					// Proxies or clusters (e.g. Galera / Vitess) that forbid GET_LOCK fall back to the DB lease row.
+					$try_mysql = false;
+				}
+			}
 			$now     = time();
 			$expires = $now + $ttl;
 			try {
@@ -664,9 +692,13 @@ final class Connection {
 					"INSERT INTO `$table` (`name`, `owner`, `acquired_at`, `expires_at`) VALUES (?, ?, ?, ?)",
 					array( $name, $owner, $now, $expires )
 				);
-				$acquired = true;
+				$acquired   = true;
+				$mysql_lock = $got_mysql;
 				break;
 			} catch ( DbError $e ) {
+				if ( $got_mysql ) {
+					$this->release_mysql_lock( $name );
+				}
 				$message    = $e->getMessage();
 				$contention = 1062 === $e->getCode()
 					|| ( $this->sqlite() && ( str_contains( $message, 'database is locked' ) || str_contains( $message, 'database table is locked' ) ) );
@@ -684,6 +716,7 @@ final class Connection {
 			'owner'   => $owner,
 			'ttl'     => $ttl,
 			'expires' => $expires,
+			'lost'    => false,
 		);
 		try {
 			return $fn();
@@ -696,26 +729,46 @@ final class Connection {
 					$this->run( "DELETE FROM `$table` WHERE `name` = ? AND `owner` = ?", array( $name, $owner ) );
 				} catch ( \Throwable ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement.DetectedCatch -- A lost connection or dropped table lets the lease expire safely.
 				} finally {
+					if ( $mysql_lock ) {
+						$this->release_mysql_lock( $name );
+					}
 					$this->checkingLeases = $prev_checking; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
 				}
 			}
 		}
 	}
 
+	private function release_mysql_lock( string $name ): void {
+		$prev_checking        = $this->checkingLeases; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
+		$this->checkingLeases = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
+		try {
+			$this->run( 'SELECT RELEASE_LOCK(?)', array( $name ) );
+		} catch ( \Throwable ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement.DetectedCatch -- Connection disconnect releases MySQL locks automatically.
+		} finally {
+			$this->checkingLeases = $prev_checking; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
+		}
+	}
+
 	/**
 	 * Verify and atomically renew every active lease held on this connection.
-	 * Renews only while the lease row is still owned and unexpired (`expires_at > now`); if a lease
-	 * expired or was lost, throws LockBusy before further writes can execute.
+	 * Renews only while the lease row is still owned and unexpired (`expires_at > now`) without
+	 * inflating expiry past `now + ttl`. Once a lease is marked lost, subsequent SQL is rejected
+	 * until its enclosing `locked()` callback exits.
 	 */
 	public function assertLeases( bool $force = false ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name style.
 		if ( $this->checkingLeases || array() === $this->heldLeases ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
 			return;
 		}
+		foreach ( $this->heldLeases as $name => $lease ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
+			if ( ! empty( $lease['lost'] ) ) {
+				throw new LockBusy( "lost lock lease $name; another worker may have taken over" );
+			}
+		}
 		$now = time();
 		if ( $this->inTransaction() ) {
 			foreach ( $this->heldLeases as $name => $lease ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
 				if ( $now >= $lease['expires'] ) {
-					unset( $this->heldLeases[ $name ] ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
+					$this->heldLeases[ $name ]['lost'] = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
 					throw new LockBusy( "lost lock lease $name; another worker may have taken over" );
 				}
 			}
@@ -729,17 +782,29 @@ final class Connection {
 				if ( ! $force && $now < $renew_at ) {
 					continue;
 				}
-				$new_expires = max( $now + $lease['ttl'], $lease['expires'] + 1 );
 				$table       = $lease['table'];
-				$this->run(
-					"UPDATE `$table` SET `expires_at` = ? WHERE `name` = ? AND `owner` = ? AND `expires_at` > ?",
-					array( $new_expires, $name, $lease['owner'], $now )
-				);
-				if ( 1 !== $this->changes() ) {
-					unset( $this->heldLeases[ $name ] ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
-					throw new LockBusy( "lost lock lease $name; another worker may have taken over" );
+				$new_expires = $now + $lease['ttl'];
+				if ( $new_expires > $lease['expires'] ) {
+					$this->run(
+						"UPDATE `$table` SET `expires_at` = ? WHERE `name` = ? AND `owner` = ? AND `expires_at` > ?",
+						array( $new_expires, $name, $lease['owner'], $now )
+					);
+					if ( 1 !== $this->changes() ) {
+						$this->heldLeases[ $name ]['lost'] = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
+						throw new LockBusy( "lost lock lease $name; another worker may have taken over" );
+					}
+					$this->heldLeases[ $name ]['expires'] = $new_expires; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
+				} else {
+					$suffix = $this->sqlite() ? '' : ' FOR UPDATE';
+					$rows   = $this->run(
+						"SELECT 1 AS ok FROM `$table` WHERE `name` = ? AND `owner` = ? AND `expires_at` > ? LIMIT 1$suffix",
+						array( $name, $lease['owner'], $now )
+					);
+					if ( array() === $rows ) {
+						$this->heldLeases[ $name ]['lost'] = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
+						throw new LockBusy( "lost lock lease $name; another worker may have taken over" );
+					}
 				}
-				$this->heldLeases[ $name ]['expires'] = $new_expires; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
 			}
 		} finally {
 			$this->checkingLeases = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.

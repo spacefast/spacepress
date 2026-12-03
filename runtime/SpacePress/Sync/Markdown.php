@@ -290,13 +290,13 @@ final class Markdown {
 	 */
 	private static function hydrate_native_block( array $block, string $marker ): array {
 		$name = $block['blockName'] ?? null;
-		// Recursively hydrate existing nested blocks first.
+		if ( ! is_string( $name ) || ! in_array( $name, self::CONTAINER_BLOCKS, true ) ) {
+			return self::restore_marker_recursive( $block, $marker );
+		}
+		// Recursively hydrate existing nested blocks inside supported containers.
 		$existing_inner = array();
 		foreach ( $block['innerBlocks'] ?? array() as $child ) {
 			$existing_inner[] = self::hydrate_native_block( $child, $marker );
-		}
-		if ( ! is_string( $name ) || ! in_array( $name, self::CONTAINER_BLOCKS, true ) ) {
-			return self::restore_marker_in_block( $block, $existing_inner, $marker );
 		}
 		$chunks = $block['innerContent'] ?? array();
 		if ( array() === $chunks ) {
@@ -353,7 +353,7 @@ final class Markdown {
 			if ( $is_first ) {
 				if ( preg_match( $open_re, $chunk, $om ) === 1 ) {
 					$tail = substr( $chunk, strlen( $om[1] ) );
-					if ( str_starts_with( $tail, "\n\n" ) ) {
+					if ( str_starts_with( $tail, "\n\n" ) && str_ends_with( $tail, "\n\n" ) ) {
 						$md_body = trim( $tail, "\n" );
 						if ( '' !== trim( $md_body ) ) {
 							$parsed_sub = self::parse_inner_markdown( str_replace( $marker, '<!--', $md_body ) );
@@ -379,7 +379,7 @@ final class Markdown {
 			if ( $is_last ) {
 				if ( preg_match( $close_re, $chunk, $cm, PREG_OFFSET_CAPTURE ) === 1 ) {
 					$head = substr( $chunk, 0, (int) $cm[1][1] );
-					if ( str_ends_with( $head, "\n\n" ) ) {
+					if ( str_starts_with( $head, "\n\n" ) && str_ends_with( $head, "\n\n" ) ) {
 						$md_body = trim( $head, "\n" );
 						if ( '' !== trim( $md_body ) ) {
 							$parsed_sub = self::parse_inner_markdown( str_replace( $marker, '<!--', $md_body ) );
@@ -402,22 +402,24 @@ final class Markdown {
 				$new_content[] = str_replace( $marker, '<!--', $chunk );
 				continue;
 			}
-			// Middle chunk between two nested native blocks.
-			$md_body = trim( $chunk, "\n" );
-			if ( '' !== trim( $md_body ) ) {
-				$parsed_sub = self::parse_inner_markdown( str_replace( $marker, '<!--', $md_body ) );
-				if ( array() !== $parsed_sub ) {
-					$new_content[] = "\n\n";
-					foreach ( $parsed_sub as $i => $sub ) {
-						if ( $i > 0 ) {
-							$new_content[] = "\n\n";
+			// Middle chunk between two nested native blocks: require blank lines on both sides.
+			if ( str_starts_with( $chunk, "\n\n" ) && str_ends_with( $chunk, "\n\n" ) ) {
+				$md_body = trim( $chunk, "\n" );
+				if ( '' !== trim( $md_body ) ) {
+					$parsed_sub = self::parse_inner_markdown( str_replace( $marker, '<!--', $md_body ) );
+					if ( array() !== $parsed_sub ) {
+						$new_content[] = "\n\n";
+						foreach ( $parsed_sub as $i => $sub ) {
+							if ( $i > 0 ) {
+								$new_content[] = "\n\n";
+							}
+							$new_content[] = null;
+							$new_inner[]   = $sub;
 						}
-						$new_content[] = null;
-						$new_inner[]   = $sub;
+						$new_content[] = "\n\n";
+						$changed       = true;
+						continue;
 					}
-					$new_content[] = "\n\n";
-					$changed       = true;
-					continue;
 				}
 			}
 			$new_content[] = str_replace( $marker, '<!--', $chunk );
@@ -431,6 +433,16 @@ final class Markdown {
 		$block['innerHTML']    = implode( '', array_filter( $new_content, 'is_string' ) );
 
 		return $block;
+	}
+
+	/** Restores `$marker` back to `<!--` recursively inside an opaque block subtree without hydrating Markdown. */
+	private static function restore_marker_recursive( array $block, string $marker ): array {
+		$inner = array();
+		foreach ( $block['innerBlocks'] ?? array() as $child ) {
+			$inner[] = self::restore_marker_recursive( $child, $marker );
+		}
+
+		return self::restore_marker_in_block( $block, $inner, $marker );
 	}
 
 	/** Restores `$marker` back to `<!--` inside a block's HTML strings without altering structure. */
@@ -476,25 +488,27 @@ final class Markdown {
 	 * @return array{0: string, 1: string}
 	 */
 	private static function container_wrapper_patterns( string $name ): array {
+		$attrs = '(?:[^>"\']|"[^"]*"|\'[^\']*\')*';
+
 		return match ( $name ) {
 			'core/details' => array(
-				'/\A(\s*<details\b[^>]*>\s*<summary\b[^>]*>[\s\S]*?<\/summary>)/i',
+				'/\A(\s*<details\b' . $attrs . '>\s*<summary\b' . $attrs . '>[\s\S]*?<\/summary>)/i',
 				'/(<\/details>\s*)\z/i',
 			),
 			'core/cover' => array(
-				'/\A([\s\S]*?<div\b[^>]*class="[^"]*\bwp-block-cover__inner-container\b[^"]*"[^>]*>)/i',
+				'/\A([\s\S]*?<div\b' . $attrs . 'class="[^"]*\bwp-block-cover__inner-container\b[^"]*"' . $attrs . '>)/i',
 				'/(<\/div>\s*<\/div>\s*)\z/i',
 			),
 			'core/media-text' => array(
-				'/\A([\s\S]*?<div\b[^>]*class="[^"]*\bwp-block-media-text__content\b[^"]*"[^>]*>)/i',
+				'/\A([\s\S]*?<div\b' . $attrs . 'class="[^"]*\bwp-block-media-text__content\b[^"]*"' . $attrs . '>)/i',
 				'/(<\/div>\s*<\/div>\s*)\z/i',
 			),
 			'core/gallery' => array(
-				'/\A(\s*<figure\b[^>]*>)/i',
-				'/((?:<figcaption\b[^>]*>[\s\S]*?<\/figcaption>\s*)?<\/figure>\s*)\z/i',
+				'/\A(\s*<figure\b' . $attrs . '>)/i',
+				'/((?:<figcaption\b' . $attrs . '>[\s\S]*?<\/figcaption>\s*)?<\/figure>\s*)\z/i',
 			),
 			default => array(
-				'/\A(\s*<[a-zA-Z][a-zA-Z0-9-]*(?:\s[^>]*)?>)/s',
+				'/\A(\s*<[a-zA-Z][a-zA-Z0-9-]*(?:\s' . $attrs . ')?>)/s',
 				'/(<\/[a-zA-Z][a-zA-Z0-9-]*>\s*)\z/s',
 			),
 		};

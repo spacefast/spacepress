@@ -428,14 +428,21 @@ final class Migrator {
 		$sql = trim( self::stripOnlineDdl( self::scope_foreign_keys( SchemaCheck::sql( $statement ), $this->db->prefix() ) ) );
 		$sql = rtrim( $sql, "; \t\n\r" );
 
-		// 1. CREATE TABLE [IF NOT EXISTS] `tbl` (...)
-		if ( preg_match( '/\ACREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?`((?:[^`]|``)+)`\s*\(([\s\S]+)\)(?:\s+[\s\S]*)?\z/i', $sql, $m ) === 1 ) {
-			$table = str_replace( '``', '`', $m[1] );
+		$quoted_defaults = $this->uses_quoted_defaults();
+
+		// 1. CREATE TABLE [IF NOT EXISTS] `tbl` (...) [table options]
+		$create_parts = self::split_create_table_sql( $sql );
+		if ( null !== $create_parts ) {
+			['table' => $table, 'body' => $body, 'options' => $options] = $create_parts;
 			if ( ! $this->table_exists( $table ) ) {
 				return false;
 			}
-			$parsed = self::parse_create_table_body( $m[2] );
+			$parsed = self::parse_create_table_body( $body );
 			if ( null === $parsed || array() === $parsed['columns'] ) {
+				return false;
+			}
+			$want_collation = self::parse_table_collation( $options );
+			if ( null !== $want_collation && ! $this->table_collation_matches( $table, $want_collation ) ) {
 				return false;
 			}
 			$existing_cols = array_column( $this->table_columns( $table ), null, 'n' );
@@ -446,8 +453,14 @@ final class Migrator {
 				if ( in_array( $col_name, $parsed['primary'], true ) ) {
 					$col_def['nullable'] = false;
 				}
-				if ( ! self::column_matches( $existing_cols[ $col_name ], $col_def ) ) {
+				if ( ! self::column_matches( $existing_cols[ $col_name ], $col_def, $quoted_defaults ) ) {
 					return false;
+				}
+				if ( null !== $want_collation ) {
+					$col_collation = $existing_cols[ $col_name ]['col'] ?? null;
+					if ( is_string( $col_collation ) && '' !== $col_collation && strtolower( $col_collation ) !== $want_collation ) {
+						return false;
+					}
 				}
 			}
 			if ( array() !== $parsed['primary'] && ! $this->index_matches( $table, 'PRIMARY', true, $parsed['primary'] ) ) {
@@ -478,7 +491,7 @@ final class Migrator {
 			}
 			foreach ( $this->table_columns( $table ) as $row ) {
 				if ( (string) $row['n'] === $col ) {
-					return self::column_matches( $row, $want );
+					return self::column_matches( $row, $want, $quoted_defaults );
 				}
 			}
 
@@ -542,6 +555,10 @@ final class Migrator {
 		return false;
 	}
 
+	private function uses_quoted_defaults(): bool {
+		return $this->db->sqlite() || stripos( (string) $this->db->wpdb()->db_server_info(), 'mariadb' ) !== false;
+	}
+
 	private function table_exists( string $table ): bool {
 		$rows = $this->db->run(
 			'SELECT 1 AS ok FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? LIMIT 1',
@@ -551,25 +568,107 @@ final class Migrator {
 		return array() !== $rows;
 	}
 
-	/** @return list<array{n: string, t: string, ct: string, nul: string, def: mixed, ex: string}> */
+	private function table_collation_matches( string $table, string $want_collation ): bool {
+		$rows = $this->db->run(
+			'SELECT TABLE_COLLATION AS c FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? LIMIT 1',
+			array( $table )
+		);
+
+		return array() !== $rows && strtolower( (string) ( $rows[0]['c'] ?? '' ) ) === $want_collation;
+	}
+
+	/**
+	 * Splits `CREATE TABLE [IF NOT EXISTS] \`tbl\` (...) [options]` respecting quoted strings and nested parens.
+	 *
+	 * @return ?array{table: string, body: string, options: string}
+	 */
+	private static function split_create_table_sql( string $sql ): ?array {
+		if ( preg_match( '/\ACREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?`((?:[^`]|``)+)`\s*\(/i', $sql, $m ) !== 1 ) {
+			return null;
+		}
+		$start = strlen( $m[0] );
+		$len   = strlen( $sql );
+		$depth = 1;
+		$i     = $start;
+		while ( $i < $len ) {
+			$ch = $sql[ $i ];
+			if ( '\'' === $ch || '"' === $ch || '`' === $ch ) {
+				$quote = $ch;
+				++$i;
+				while ( $i < $len ) {
+					if ( '\\' === $sql[ $i ] && '`' !== $quote && $i + 1 < $len ) {
+						$i += 2;
+						continue;
+					}
+					if ( $sql[ $i ] === $quote ) {
+						if ( $i + 1 < $len && $sql[ $i + 1 ] === $quote ) {
+							$i += 2;
+							continue;
+						}
+						++$i;
+						break;
+					}
+					++$i;
+				}
+				continue;
+			}
+			if ( '(' === $ch ) {
+				++$depth;
+			} elseif ( ')' === $ch ) {
+				--$depth;
+				if ( 0 === $depth ) {
+					return array(
+						'table'   => str_replace( '``', '`', $m[1] ),
+						'body'    => substr( $sql, $start, $i - $start ),
+						'options' => trim( substr( $sql, $i + 1 ) ),
+					);
+				}
+			}
+			++$i;
+		}
+
+		return null;
+	}
+
+	/** Extracts an explicitly declared table collation from CREATE TABLE trailing options, or null. */
+	private static function parse_table_collation( string $options ): ?string {
+		if ( '' === $options ) {
+			return null;
+		}
+		if ( preg_match( '/\b(?:DEFAULT\s+)?COLLATE\s*=?\s*`?([A-Za-z0-9_]+)`?/i', $options, $m ) === 1 ) {
+			return strtolower( $m[1] );
+		}
+
+		return null;
+	}
+
+	/** @return list<array{n: string, t: string, ct: string, nul: string, def: mixed, ex: string, col: mixed}> */
 	private function table_columns( string $table ): array {
 		return $this->db->run(
-			'SELECT COLUMN_NAME AS n, DATA_TYPE AS t, COLUMN_TYPE AS ct, IS_NULLABLE AS nul, COLUMN_DEFAULT AS def, EXTRA AS ex FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?',
+			'SELECT COLUMN_NAME AS n, DATA_TYPE AS t, COLUMN_TYPE AS ct, IS_NULLABLE AS nul, COLUMN_DEFAULT AS def, EXTRA AS ex, COLLATION_NAME AS col FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?',
 			array( $table )
 		);
 	}
 
 	/** @param list<string> $want_cols */
 	private function index_matches( string $table, string $idx, bool $unique, array $want_cols ): bool {
-		$rows = $this->db->run(
-			'SELECT NON_UNIQUE AS u, COLUMN_NAME AS c, SUB_PART AS p FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ? ORDER BY SEQ_IN_INDEX',
-			array( $table, $idx )
-		);
+		$server_info = (string) $this->db->wpdb()->db_server_info();
+		$is_mariadb  = stripos( $server_info, 'mariadb' ) !== false;
+		$check_vis   = ! $this->db->sqlite() && ! $is_mariadb && version_compare( (string) $this->db->wpdb()->db_version(), '8.0', '>=' );
+		$select      = $check_vis
+			? 'SELECT NON_UNIQUE AS u, COLUMN_NAME AS c, SUB_PART AS p, IS_VISIBLE AS vis FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ? ORDER BY SEQ_IN_INDEX'
+			: 'SELECT NON_UNIQUE AS u, COLUMN_NAME AS c, SUB_PART AS p FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ? ORDER BY SEQ_IN_INDEX';
+		$rows        = $this->db->run( $select, array( $table, $idx ) );
 		if ( array() === $rows || array_column( $rows, 'c' ) !== $want_cols ) {
 			return false;
 		}
 
-		return array() === array_filter( $rows, static fn ( array $r ): bool => ( (int) ! $unique !== (int) $r['u'] ) || null !== $r['p'] );
+		return array() === array_filter(
+			$rows,
+			static fn ( array $r ): bool => ( (int) ! $unique !== (int) $r['u'] )
+				|| null !== $r['p']
+				|| ( $check_vis && 'YES' !== strtoupper( (string) ( $r['vis'] ?? 'YES' ) ) )
+		);
 	}
 
 	private function foreign_key_matches( string $table, string $fk, string $col, string $ref, string $rcol, string $on_delete, string $on_update ): bool {
@@ -891,9 +990,10 @@ final class Migrator {
 
 	/**
 	 * Compares a live `information_schema.COLUMNS` row against a parsed DDL column definition:
-	 * exact type, length/precision, signedness, nullability, AUTO_INCREMENT, and DEFAULT must all match.
+	 * exact type, length/precision, signedness, nullability, AUTO_INCREMENT, writability (non-generated),
+	 * and DEFAULT must all match.
 	 */
-	private static function column_matches( array $actual, array $want ): bool {
+	private static function column_matches( array $actual, array $want, bool $quoted_defaults = false ): bool {
 		$actual_type = strtolower( (string) ( $actual['t'] ?? '' ) );
 		$actual_ct   = strtolower( (string) ( $actual['ct'] ?? '' ) );
 		if ( $actual_type !== $want['type'] ) {
@@ -921,17 +1021,33 @@ final class Migrator {
 			return false;
 		}
 		$actual_extra = strtolower( (string) ( $actual['ex'] ?? '' ) );
-		$actual_auto  = str_contains( $actual_extra, 'auto_increment' );
+		// Reject generated columns (STORED / VIRTUAL / PERSISTENT GENERATED) while allowing MySQL 8 DEFAULT_GENERATED.
+		if ( preg_match( '/\b(?:stored|virtual|persistent)\s+generated\b/', $actual_extra ) === 1 ) {
+			return false;
+		}
+		$actual_auto = str_contains( $actual_extra, 'auto_increment' );
 		if ( $actual_auto !== $want['autoIncrement'] ) {
 			return false;
 		}
 
 		$actual_def = $actual['def'] ?? null;
 		if ( 'none' === $want['defaultKind'] ) {
-			return null === $actual_def;
+			if ( null === $actual_def ) {
+				return true;
+			}
+
+			// MariaDB reports an implicit NULL default for nullable columns as unquoted 'NULL' (literal 'NULL' is quoted as "'NULL'").
+			return $want['nullable'] && $quoted_defaults && is_string( $actual_def ) && 'NULL' === strtoupper( $actual_def );
 		}
 		if ( 'null' === $want['defaultKind'] ) {
-			return $want['nullable'] && ( null === $actual_def || 'NULL' === strtoupper( (string) $actual_def ) );
+			if ( ! $want['nullable'] ) {
+				return false;
+			}
+			if ( null === $actual_def ) {
+				return true;
+			}
+
+			return $quoted_defaults && is_string( $actual_def ) && 'NULL' === strtoupper( $actual_def );
 		}
 		if ( null === $actual_def ) {
 			return false;
@@ -948,15 +1064,17 @@ final class Migrator {
 
 			return $stripped === $want['defaultValue'];
 		}
-		if ( $norm_def === $want['defaultValue'] ) {
-			return true;
-		}
-		// MariaDB and SQLite may quote string defaults as `'value'` in information_schema.COLUMNS.
-		if ( strlen( $norm_def ) >= 2 && '\'' === $norm_def[0] && '\'' === $norm_def[ strlen( $norm_def ) - 1 ] ) {
-			return self::unescape_sql_string( substr( $norm_def, 1, -1 ) ) === $want['defaultValue'];
+		if ( $quoted_defaults ) {
+			// MariaDB and SQLite return SQL-quoted string defaults as `'value'` in information_schema.COLUMNS.
+			if ( strlen( $norm_def ) >= 2 && '\'' === $norm_def[0] && '\'' === $norm_def[ strlen( $norm_def ) - 1 ] ) {
+				return self::unescape_sql_string( substr( $norm_def, 1, -1 ) ) === $want['defaultValue'];
+			}
+
+			return $norm_def === $want['defaultValue'];
 		}
 
-		return false;
+		// MySQL returns literal unquoted defaults in information_schema.COLUMNS; never strip apostrophes.
+		return $norm_def === $want['defaultValue'];
 	}
 
 	/**

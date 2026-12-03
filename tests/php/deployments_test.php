@@ -302,11 +302,14 @@ check( 'Store::gc() retains the 3 newest builds and their trees', is_file( "$gc_
 $orig_history = get_option( \SpacePressPlugin\Site::HISTORY );
 $orig_live    = get_option( \SpacePressPlugin\Site::LIVE );
 $hist_builds  = array();
+$site_assets  = \SpacePressPlugin\Site::assets();
 for ( $i = 1; $i <= 5; $i++ ) {
 	$rt = hash( 'sha256', "site-rt-$i" );
 	$ap = hash( 'sha256', "site-ap-$i" );
 	wp_mkdir_p( "$root/runtime/$rt" );
 	wp_mkdir_p( "$root/app/$ap/plugins/spacepress-app-example" );
+	wp_mkdir_p( "$site_assets/runtime/$rt" );
+	wp_mkdir_p( "$site_assets/app/$ap" );
 	$m = json_encode(
 		array(
 			'format'   => 'spacepress.build.v1',
@@ -338,12 +341,41 @@ eq(
 );
 \SpacePressPlugin\Receiver::gc( 3 );
 check(
-	'Receiver::gc(3) deletes builds older than the last 3 while keeping the last 3 intact',
+	'Receiver::gc(3) deletes builds and public assets older than the last 3 while keeping the last 3 intact',
 	! is_dir( "$root/runtime/{$hist_builds[1]['runtime']}" )
 	&& ! is_dir( "$root/app/{$hist_builds[2]['app']}" )
+	&& ! is_dir( "$site_assets/runtime/{$hist_builds[1]['runtime']}" )
+	&& ! is_dir( "$site_assets/app/{$hist_builds[2]['app']}" )
 	&& is_dir( "$root/runtime/{$hist_builds[3]['runtime']}" )
 	&& is_dir( "$root/app/{$hist_builds[5]['app']}" )
+	&& is_dir( "$site_assets/runtime/{$hist_builds[3]['runtime']}" )
+	&& is_dir( "$site_assets/app/{$hist_builds[5]['app']}" )
 );
+// Review regression: retainedBuilds(3) counts history builds separately from protected (live/baseline/prepared) builds.
+update_option( \SpacePressPlugin\Site::LIVE, $hist_builds[3]['build'], true );
+update_option( \SpacePressPlugin\Site::PREPARED, $hist_builds[4]['build'], false );
+update_option(
+	\SpacePressPlugin\Site::HISTORY,
+	array(
+		array( 'build' => $hist_builds[3]['build'], 'kind' => 'deploy' ),
+		array( 'build' => $hist_builds[4]['build'], 'kind' => 'deploy' ),
+		array( 'build' => $hist_builds[5]['build'], 'kind' => 'deploy' ),
+		array( 'build' => $hist_builds[3]['build'], 'kind' => 'rollback' ),
+	),
+	false
+);
+$retained_sep = \SpacePressPlugin\Site::retainedBuilds( 3 );
+delete_option( \SpacePressPlugin\Site::PREPARED );
+check(
+	'Site::retainedBuilds(3) keeps the 3 newest history builds in addition to protected builds',
+	in_array( $hist_builds[3]['build'], $retained_sep, true )
+	&& in_array( $hist_builds[4]['build'], $retained_sep, true )
+	&& in_array( $hist_builds[5]['build'], $retained_sep, true )
+);
+for ( $i = 3; $i <= 5; $i++ ) {
+	\SpacePressPlugin\Trees::remove( "$site_assets/runtime/{$hist_builds[ $i ]['runtime']}" );
+	\SpacePressPlugin\Trees::remove( "$site_assets/app/{$hist_builds[ $i ]['app']}" );
+}
 // Restore live/history for the remainder of the test file.
 file_put_contents( "$root/build/$build.json", $bytes );
 file_put_contents( "$root/ready/$build.json", '{}' );
@@ -381,6 +413,101 @@ try {
 	delete_option( \SpacePressPlugin\Site::PREPARED );
 }
 eq( 'a prepared build reserves the baseline and blocks competing builds', $prep_problem, 'sp_prepared_pending' );
+
+// Review regression: rollback cannot select an unfinalized prepared build or clear Site::PREPARED.
+$prep_manifest = \SpacePressPlugin\Site::manifest( $prep_build );
+file_put_contents( "$root/runtime/{$hist_builds[5]['runtime']}/spacepress-loader.php", '<?php' );
+update_option( \SpacePressPlugin\Site::PREPARED, $prep_build, false );
+$rb_prepared_rejected = false;
+try {
+	\SpacePressPlugin\Receiver::rollback( $prep_build );
+} catch ( \RuntimeException $e ) {
+	$rb_prepared_rejected = str_contains( $e->getMessage(), 'prepared migrations awaiting finalization' );
+}
+check( 'rollback refuses an unfinalized prepared build', $rb_prepared_rejected );
+eq( 'rejected rollback leaves Site::PREPARED intact', \SpacePressPlugin\Site::prepared(), $prep_build );
+// Rolling back to an earlier live build must also preserve Site::PREPARED.
+file_put_contents( "$root/app/$app/manifest.json", json_encode( array( 'format' => 'spacepress.hosted.v1' ) ) );
+\SpacePressPlugin\Receiver::rollback( $build );
+eq( 'rolling back to an earlier live build keeps Site::PREPARED intact', \SpacePressPlugin\Site::prepared(), $prep_build );
+
+// Review regression: if HISTORY or LIVE fails to persist during Site::makeLive(), PREPARED is retained.
+$block_live_write = static function ( mixed $value, mixed $old ): mixed {
+	return $old;
+};
+add_filter( 'pre_update_option_' . \SpacePressPlugin\Site::LIVE, $block_live_write, 10, 2 );
+$pub_failed = false;
+try {
+	\SpacePressPlugin\Site::locked(
+		static function () use ( $prep_build, $prep_manifest ): void {
+			\SpacePressPlugin\Site::makeLive( $prep_build, $prep_manifest, 'deploy' );
+		}
+	);
+} catch ( \RuntimeException $e ) {
+	$pub_failed = str_contains( $e->getMessage(), 'prepared state preserved' );
+} finally {
+	remove_filter( 'pre_update_option_' . \SpacePressPlugin\Site::LIVE, $block_live_write, 10 );
+}
+check( 'Site::makeLive() throws when LIVE option fails to persist', $pub_failed );
+eq( 'failed Site::makeLive() publication retains Site::PREPARED', \SpacePressPlugin\Site::prepared(), $prep_build );
+
+// Review regression: lease takeover during Site::locked() fences Site::makeLive() so HISTORY/LIVE/PREPARED are untouched.
+$before_hist   = \SpacePressPlugin\Site::history();
+$before_live   = \SpacePressPlugin\Site::live();
+$fenced_deploy = false;
+try {
+	\SpacePressPlugin\Site::locked(
+		static function () use ( $wpdb, $prep_build, $prep_manifest ): void {
+			$locks = $wpdb->prefix . 'sp__locks';
+			$key   = 'spacepress:site:' . substr( hash( 'sha256', DB_NAME . ':' . $wpdb->prefix . ':deploy' ), 0, 40 );
+			// Simulate takeover by another worker.
+			$wpdb->query( $wpdb->prepare( "UPDATE `$locks` SET `owner` = %s, `expires_at` = %d WHERE `name` = %s", str_repeat( '9', 32 ), time() + 120, $key ) );
+			\SpacePressPlugin\Site::makeLive( $prep_build, $prep_manifest, 'deploy' );
+		}
+	);
+} catch ( \RuntimeException $e ) {
+	$fenced_deploy = str_contains( $e->getMessage(), 'Lost SpacePress deployment lock lease' );
+} finally {
+	$locks = $wpdb->prefix . 'sp__locks';
+	$key   = 'spacepress:site:' . substr( hash( 'sha256', DB_NAME . ':' . $wpdb->prefix . ':deploy' ), 0, 40 );
+	$wpdb->query( $wpdb->prepare( "DELETE FROM `$locks` WHERE `name` = %s", $key ) );
+}
+check( 'Site::makeLive() aborts after deployment lease takeover', $fenced_deploy );
+eq( 'fenced Site::makeLive() leaves HISTORY, LIVE, and PREPARED unchanged', array( \SpacePressPlugin\Site::history(), \SpacePressPlugin\Site::live(), \SpacePressPlugin\Site::prepared() ), array( $before_hist, $before_live, $prep_build ) );
+delete_option( \SpacePressPlugin\Site::PREPARED );
+
+// Review regression: upload part size budget stays strictly within MySQL max_allowed_packet after base64 expansion.
+$budget_1m = \SpacePressPlugin\Receiver::maxPacketPartBytes( 1048576 );
+check( 'maxPacketPartBytes(1 MiB) fits base64 + SQL overhead below 1 MiB', $budget_1m > 0 && ( (int) ceil( $budget_1m / 3 ) * 4 + 4096 ) < 1048576 );
+
+// Review regression: Loader stores pending deferred seeds per (root, build) without overwriting earlier builds.
+$queue_method = new ReflectionMethod( \SpacePress\Loader\Loader::class, 'queue_deferred_seed' );
+$clear_method = new ReflectionMethod( \SpacePress\Loader\Loader::class, 'clear_pending_seed' );
+$read_method  = new ReflectionMethod( \SpacePress\Loader\Loader::class, 'read_pending_seeds' );
+delete_option( \SpacePress\Loader\Loader::PENDING_SEED_OPTION );
+$build_a = str_repeat( '1', 64 );
+$build_b = str_repeat( '2', 64 );
+$rt_id   = str_repeat( '3', 64 );
+// Seed directory is not called because Action Scheduler is absent only when can_defer_seed() is false;
+// call read/clear/update directly via pending_seed_key to verify per-build isolation.
+$key_method = new ReflectionMethod( \SpacePress\Loader\Loader::class, 'pending_seed_key' );
+$key_a      = $key_method->invoke( null, $root, $build_a );
+$key_b      = $key_method->invoke( null, $root, $build_b );
+update_option(
+	\SpacePress\Loader\Loader::PENDING_SEED_OPTION,
+	array(
+		$key_a => array( 'root' => $root, 'build' => $build_a, 'runtime' => $rt_id ),
+		$key_b => array( 'root' => $root, 'build' => $build_b, 'runtime' => $rt_id ),
+	),
+	true
+);
+$clear_method->invoke( null, $root, $build_b );
+$remaining_seeds = $read_method->invoke( null, true );
+check(
+	'clearing build B pending seed preserves build A pending seed',
+	isset( $remaining_seeds[ $key_a ] ) && ! isset( $remaining_seeds[ $key_b ] )
+);
+delete_option( \SpacePress\Loader\Loader::PENDING_SEED_OPTION );
 
 // The running app's name, checked against a pushed build's: a pre-release build named a renamed app
 // for the earlier brand, a current build names an app as it is, whatever its name.

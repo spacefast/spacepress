@@ -346,7 +346,11 @@ final class Plugin {
 				if ( is_string( $mark ) ) {
 					Migrator::locked( $this->connection(), $this->schema_option(), fn () => $this->migrator()->markApplied( $mark ) );
 				}
-				$applied = $this->migrate_locked();
+				if ( get_option( 'sp_runtime_tables' ) !== Runtime::tablesVersion() && ! BrandUpgrade::pending() ) {
+					Migrator::locked( $this->connection(), 'sp_runtime_tables', array( Runtime::class, 'applySystemTables' ) );
+				}
+				$applied           = $this->migrate_locked();
+				$this->unavailable = null;
 				// With runtimeSchema: what this build leaves to the site's own schema versions (spec §2.10).
 				$runtime      = SchemaVersions::of( $this )?->deployCheck();
 				[$code, $out] = array( 0, \SpacePress\Js::jsonStringify( array( 'data' => array( 'applied' => $applied ) + ( null === $runtime ? array() : array( 'runtimeSchema' => array_diff_key( $runtime, array( 'refusals' => true ) ) ) ) ) ) );
@@ -509,34 +513,50 @@ final class Plugin {
 		$after = is_array( $saved ) && ( $saved['schema'] ?? null ) === $schema_hash ? max( 0, (int) ( $saved['after'] ?? 0 ) ) : 0;
 		global $wpdb;
 		$remaining = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$wpdb->users} WHERE ID > %d", $after ) );
-		if ( $remaining > self::BACKFILL_BATCH_SIZE && $this->schedule_backfill_batch( $after, $schema_hash, self::BACKFILL_BATCH_SIZE ) ) {
-			return;
+		if ( $remaining > self::BACKFILL_BATCH_SIZE ) {
+			update_option(
+				$this->backfill_cursor_option(),
+				array(
+					'after'  => $after,
+					'schema' => $schema_hash,
+					'size'   => self::BACKFILL_BATCH_SIZE,
+				),
+				false
+			);
+			if ( $this->schedule_backfill_batch( $after, $schema_hash, self::BACKFILL_BATCH_SIZE ) ) {
+				return;
+			}
 		}
 		$this->backfillMembersBatch( $after, $schema_hash, self::BACKFILL_BATCH_SIZE );
 	}
 
 	/**
 	 * Backfill one bounded batch of WordPress users (`ID > $afterId`), scheduling the next batch via
-	 * Action Scheduler (or WP-Cron fallback) when more users remain. If scheduling the continuation
-	 * fails, persists the cursor and throws so callers do not mark the schema migration complete.
+	 * Action Scheduler (or WP-Cron fallback) when more users remain. Ignores jobs enqueued for a
+	 * different schema generation, persists the cursor after every non-final batch so failed or
+	 * interrupted continuations resume automatically on the next request, and throws if scheduling fails.
 	 */
 	public function backfillMembersBatch( int $afterId = 0, ?string $schemaHash = null, int $batchSize = self::BACKFILL_BATCH_SIZE ): int { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP naming style.
 		if ( ( $this->schema->auth()['collection'] ?? null ) === null ) {
 			return 0;
 		}
+		$current_hash = $this->schemaHash();
+		if ( null !== $schemaHash && $schemaHash !== $current_hash ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			return 0;
+		}
 		$limit = max( 1, $batchSize ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		['count' => $processed, 'lastId' => $last_id, 'hasMore' => $has_more] = $this->run_backfill_batch( $afterId, $limit ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		if ( $has_more ) {
-			$hash = $schemaHash ?? $this->schemaHash(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-			if ( ! $this->schedule_backfill_batch( $last_id, $hash, $limit ) ) {
-				update_option(
-					$this->backfill_cursor_option(),
-					array(
-						'after'  => $last_id,
-						'schema' => $hash,
-					),
-					false
-				);
+			update_option(
+				$this->backfill_cursor_option(),
+				array(
+					'after'  => $last_id,
+					'schema' => $current_hash,
+					'size'   => $limit,
+				),
+				false
+			);
+			if ( ! $this->schedule_backfill_batch( $last_id, $current_hash, $limit ) ) {
 				throw new \RuntimeException( "Cannot schedule remaining SpacePress member backfill batch after user ID $last_id." );
 			}
 		} else {
@@ -544,6 +564,33 @@ final class Plugin {
 		}
 
 		return $processed;
+	}
+
+	/** Whether a deferred member backfill cursor for this schema generation is still unfinished. */
+	public function hasPendingBackfill( bool $fresh = false ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name style.
+		if ( ( $this->schema->auth()['collection'] ?? null ) === null ) {
+			return false;
+		}
+		if ( $fresh ) {
+			wp_cache_delete( $this->backfill_cursor_option(), 'options' );
+		}
+		$saved = get_option( $this->backfill_cursor_option() );
+
+		return is_array( $saved ) && ( $saved['schema'] ?? null ) === $this->schemaHash();
+	}
+
+	/** Re-enqueue an interrupted or failed deferred member backfill batch from its last saved cursor. */
+	private function ensure_pending_backfill(): void {
+		if ( ( $this->schema->auth()['collection'] ?? null ) === null ) {
+			return;
+		}
+		$saved = get_option( $this->backfill_cursor_option() );
+		if ( ! is_array( $saved ) || ( $saved['schema'] ?? null ) !== $this->schemaHash() ) {
+			return;
+		}
+		$after = max( 0, (int) ( $saved['after'] ?? 0 ) );
+		$size  = max( 1, (int) ( $saved['size'] ?? self::BACKFILL_BATCH_SIZE ) );
+		$this->schedule_backfill_batch( $after, $this->schemaHash(), $size );
 	}
 
 	/**
@@ -618,7 +665,14 @@ final class Plugin {
 	}
 
 	public function maybeMigrate(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		if ( ! Runtime::installs() || $this->current() ) {
+		if ( ! Runtime::installs() ) {
+			return;
+		}
+		if ( $this->current() ) {
+			if ( Runtime::autoMigrates() || ( defined( 'WP_CLI' ) && WP_CLI ) ) {
+				$this->ensure_pending_backfill();
+			}
+
 			return;
 		}
 		if ( ! Runtime::autoMigrates() && ! ( defined( 'WP_CLI' ) && WP_CLI ) ) {
@@ -842,7 +896,7 @@ final class Plugin {
 
 	/** Storage matches this build, read past the option cache: what the install marker records. */
 	public function installed(): bool {
-		return $this->current( true );
+		return $this->current( true ) && ! $this->hasPendingBackfill( true );
 	}
 
 	private function current( bool $fresh = false ): bool {

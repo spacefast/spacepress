@@ -516,18 +516,63 @@ if ( ! class_exists( Store::class, false ) ) {
 				&& \ActionScheduler::is_initialized();
 		}
 
-		/** Persist pending deferred seed metadata and enqueue the Action Scheduler job (or run inline on failure). */
+		private static function pending_seed_key( string $root, string $build ): string {
+			return $build . ':' . hash( 'sha256', rtrim( $root, '/' ) );
+		}
+
+		/**
+		 * Reads pending deferred-seed records keyed by build+root, normalizing any legacy single-record option.
+		 *
+		 * @return array<string, array{root: string, build: string, runtime: string}>
+		 */
+		private static function read_pending_seeds( bool $fresh = false ): array {
+			if ( $fresh ) {
+				wp_cache_delete( self::PENDING_SEED_OPTION, 'options' );
+			}
+			$raw = get_option( self::PENDING_SEED_OPTION );
+			if ( ! is_array( $raw ) ) {
+				return array();
+			}
+			if ( isset( $raw['root'], $raw['build'], $raw['runtime'] ) && is_string( $raw['build'] ) ) {
+				$root = rtrim( (string) $raw['root'], '/' );
+				$key  = self::pending_seed_key( $root, $raw['build'] );
+
+				return array(
+					$key => array(
+						'root'    => $root,
+						'build'   => $raw['build'],
+						'runtime' => (string) $raw['runtime'],
+					),
+				);
+			}
+			$entries = array();
+			foreach ( $raw as $key => $entry ) {
+				if ( is_array( $entry ) && is_string( $entry['root'] ?? null ) && is_string( $entry['build'] ?? null ) && is_string( $entry['runtime'] ?? null ) ) {
+					$root = rtrim( $entry['root'], '/' );
+					if ( '' !== $root && '' !== $entry['build'] && '' !== $entry['runtime'] ) {
+						$entries[ (string) $key ] = array(
+							'root'    => $root,
+							'build'   => $entry['build'],
+							'runtime' => $entry['runtime'],
+						);
+					}
+				}
+			}
+
+			return $entries;
+		}
+
+		/** Persist pending deferred seed metadata per (root, build) and enqueue the Action Scheduler job (or run inline on failure). */
 		private static function queue_deferred_seed( string $root, string $build, string $runtime, string $seed ): array {
-			$args = array( $root, $build, $runtime );
-			update_option(
-				self::PENDING_SEED_OPTION,
-				array(
-					'root'    => $root,
-					'build'   => $build,
-					'runtime' => $runtime,
-				),
-				true
+			$root    = rtrim( $root, '/' );
+			$args    = array( $root, $build, $runtime );
+			$entries = self::read_pending_seeds( true );
+			$entries[ self::pending_seed_key( $root, $build ) ] = array(
+				'root'    => $root,
+				'build'   => $build,
+				'runtime' => $runtime,
 			);
+			update_option( self::PENDING_SEED_OPTION, $entries, true );
 			if ( function_exists( 'as_has_scheduled_action' ) && as_has_scheduled_action( self::DEFERRED_SEED_HOOK, $args, 'spacepress' ) ) {
 				return array( 'deferred' => true );
 			}
@@ -547,31 +592,35 @@ if ( ! class_exists( Store::class, false ) ) {
 		}
 
 		private static function clear_pending_seed( string $root, string $build ): void {
-			$pending = get_option( self::PENDING_SEED_OPTION );
-			if ( is_array( $pending ) && ( $pending['root'] ?? null ) === $root && ( $pending['build'] ?? null ) === $build ) {
+			$entries = self::read_pending_seeds( true );
+			$key     = self::pending_seed_key( $root, $build );
+			if ( ! isset( $entries[ $key ] ) ) {
+				return;
+			}
+			unset( $entries[ $key ] );
+			if ( array() === $entries ) {
 				delete_option( self::PENDING_SEED_OPTION );
+			} else {
+				update_option( self::PENDING_SEED_OPTION, $entries, true );
 			}
 		}
 
 		/**
 		 * Re-enqueues a pending deferred deploy seed once the target build is live and mounted,
-		 * ensuring an action that raced before activation or was dropped is never silently lost.
+		 * ensuring an action that raced before activation, was dropped, or was restored via rollback
+		 * is never silently lost.
 		 */
 		public static function ensureDeferredSeed(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name style.
 			if ( null === self::$loaded || ! empty( self::$loaded['inspect'] ) || ! self::can_defer_seed() ) {
 				return;
 			}
-			$pending = get_option( self::PENDING_SEED_OPTION );
-			if ( ! is_array( $pending ) ) {
+			$entries = self::read_pending_seeds();
+			$key     = self::pending_seed_key( (string) self::$loaded['root'], (string) self::$loaded['build'] );
+			$entry   = $entries[ $key ] ?? null;
+			if ( ! is_array( $entry ) ) {
 				return;
 			}
-			$root    = rtrim( (string) ( $pending['root'] ?? '' ), '/' );
-			$build   = (string) ( $pending['build'] ?? '' );
-			$runtime = (string) ( $pending['runtime'] ?? '' );
-			if ( '' === $root || '' === $build || '' === $runtime || self::$loaded['root'] !== $root || self::$loaded['build'] !== $build ) {
-				return;
-			}
-			$args = array( $root, $build, $runtime );
+			$args = array( $entry['root'], $entry['build'], $entry['runtime'] );
 			if ( ! function_exists( 'as_has_scheduled_action' ) || ! as_has_scheduled_action( self::DEFERRED_SEED_HOOK, $args, 'spacepress' ) ) {
 				as_enqueue_async_action( self::DEFERRED_SEED_HOOK, $args, 'spacepress' );
 			}
@@ -596,17 +645,24 @@ if ( ! class_exists( Store::class, false ) ) {
 			return \SpacePress\Sync\Seed::run( $plugin, $seed, false, null, true, $runtime );
 		}
 
-		/** Action Scheduler callback (`sp_deploy_seed`): runs deferred content seeding in the background. */
+		/**
+		 * Action Scheduler callback (`sp_deploy_seed`): runs deferred content seeding in the background.
+		 * Verifies under the deployment lock that the target build is still live before running seed
+		 * writes, commits the updated receipt under `Store::locked()`, and clears only this build's
+		 * pending entry afterwards.
+		 */
 		public static function runDeferredSeed( string $root, string $build, string $runtime ): ?array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name style.
 			$root = rtrim( $root, '/' );
 			if ( null === self::$loaded || self::$loaded['root'] !== $root || self::$loaded['build'] !== $build
 				|| ! class_exists( \SpacePress\Wp\Runtime::class, false ) || \SpacePress\Wp\Runtime::plugin() === null ) {
 				// Another worker may still have the previous build loaded before/during cutover.
-				// Keep the pending seed queued for retry once a worker mounts the target build.
-				wp_cache_delete( self::PENDING_SEED_OPTION, 'options' );
-				$pending = get_option( self::PENDING_SEED_OPTION );
-				$matches = is_array( $pending ) && rtrim( (string) ( $pending['root'] ?? '' ), '/' ) === $root && ( $pending['build'] ?? null ) === $build;
-				if ( $matches && function_exists( 'as_schedule_single_action' ) ) {
+				// Only reschedule promptly when this build is actually live; if another build is live,
+				// leave this build's pending record intact so rollback resumes it via ensureDeferredSeed().
+				$entries = self::read_pending_seeds( true );
+				$key     = self::pending_seed_key( $root, $build );
+				wp_cache_delete( 'sp_live_build', 'options' );
+				$live = get_option( 'sp_live_build' );
+				if ( isset( $entries[ $key ] ) && $live === $build && function_exists( 'as_schedule_single_action' ) ) {
 					$args = array( $root, $build, $runtime );
 					if ( ! function_exists( 'as_has_scheduled_action' ) || ! as_has_scheduled_action( self::DEFERRED_SEED_HOOK, $args, 'spacepress' ) ) {
 						as_schedule_single_action( time() + 5, self::DEFERRED_SEED_HOOK, $args, 'spacepress' );
@@ -616,21 +672,54 @@ if ( ! class_exists( Store::class, false ) ) {
 				return null;
 			}
 			$seed = $root . '/app/' . self::$loaded['manifest']['app'] . '/seed';
-			if ( ! is_dir( $seed ) ) {
+
+			$execute = static function () use ( $root, $build, $runtime, $seed ): ?array {
+				wp_cache_delete( 'sp_live_build', 'options' );
+				wp_cache_delete( 'alloptions', 'options' );
+				$live = class_exists( \SpacePressPlugin\Site::class, false )
+					? \SpacePressPlugin\Site::live()
+					: get_option( 'sp_live_build' );
+				if ( is_string( $live ) && Store::validId( $live ) && $live !== $build ) {
+					// Another build became live before we acquired the lock; leave this build's pending work intact.
+					return null;
+				}
+				if ( class_exists( \SpacePressPlugin\Site::class, false ) && $live !== $build ) {
+					return null;
+				}
+				if ( ! is_dir( $seed ) ) {
+					self::clear_pending_seed( $root, $build );
+
+					return null;
+				}
+				$counts = self::run_seed( $seed, $runtime );
+				if ( class_exists( \SpacePressPlugin\Site::class, false ) && method_exists( \SpacePressPlugin\Site::class, 'assertLease' ) ) {
+					\SpacePressPlugin\Site::assertLease( 'deploy' );
+				}
+				// Hold the store flock across receipt read/write so GC cannot sweep `.tmp` before rename.
+				Store::locked(
+					$root,
+					static function () use ( $root, $build, $counts ): void {
+						$receipt = Store::receipt( $root, $build );
+						if ( is_array( $receipt ) ) {
+							$receipt['seed']     = $counts;
+							$receipt['seededAt'] = gmdate( 'c' );
+							Store::writeJson( $root, 'ready/' . $build . '.json', $receipt );
+						}
+					}
+				);
 				self::clear_pending_seed( $root, $build );
 
-				return null;
-			}
-			$counts  = self::run_seed( $seed, $runtime );
-			$receipt = Store::receipt( $root, $build );
-			if ( is_array( $receipt ) ) {
-				$receipt['seed']     = $counts;
-				$receipt['seededAt'] = gmdate( 'c' );
-				Store::writeJson( $root, 'ready/' . $build . '.json', $receipt );
-			}
-			self::clear_pending_seed( $root, $build );
+				return $counts;
+			};
 
-			return $counts;
+			if ( class_exists( \SpacePressPlugin\Site::class, false ) ) {
+				return \SpacePressPlugin\Site::locked( $execute, 'deploy', 30, 300, false );
+			}
+			$plugin   = \SpacePress\Wp\Runtime::plugin();
+			$conn     = $plugin->connection();
+			$lock_key = 'spacepress:site:' . substr( hash( 'sha256', DB_NAME . ':' . $conn->prefix() . ':deploy' ), 0, 40 );
+
+			return $conn->locked( $lock_key, 30, $execute, 300 );
 		}
 
 		/**

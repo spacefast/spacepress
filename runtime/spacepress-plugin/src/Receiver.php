@@ -147,6 +147,9 @@ final class Receiver {
 		$manifest = null === $live ? null : Site::manifest( $live );
 		$history  = Site::history();
 		$limit    = wp_convert_hr_to_bytes( (string) ini_get( 'post_max_size' ) );
+		$db_part  = self::maxPacketPartBytes();
+		$part     = $limit > 0 ? (int) min( self::PART, intdiv( $limit, 2 ) ) : self::PART;
+		$part     = (int) min( $part, $db_part );
 
 		return array(
 			'protocol'     => Site::PROTOCOL,
@@ -166,8 +169,8 @@ final class Receiver {
 			'installed'    => (object) Requirements::installed(),
 			'closed'       => Site::closed() ?? Site::conflict(),
 			'setup'        => admin_url( 'admin.php?page=' . Setup::PAGE ),
-			// A part is sent as a POST body, which PHP drops whole when it is over post_max_size.
-			'part'         => $limit > 0 ? (int) min( self::PART, intdiv( $limit, 2 ) ) : self::PART,
+			// A part is sent as a POST body (bounded by post_max_size) and staged base64-encoded in MySQL (bounded by max_allowed_packet).
+			'part'         => $part,
 			'live'         => null === $manifest ? null : array(
 				'build'    => $live,
 				'name'     => $manifest['name'],
@@ -407,7 +410,7 @@ final class Receiver {
 		if ( '' === $body ) {
 			throw new Refusal( 'sp_invalid', 'The part arrived empty; it may be larger than this server accepts (post_max_size).', 413 );
 		}
-		if ( strlen( $body ) > self::PART_LIMIT ) {
+		if ( strlen( $body ) > min( self::PART_LIMIT, self::maxPacketPartBytes() ) ) {
 			throw new Refusal( 'sp_invalid', 'The part is larger than this site takes; send parts of the size it names.', 413 );
 		}
 		$root = Site::store();
@@ -421,6 +424,37 @@ final class Receiver {
 			60,
 			300
 		);
+	}
+
+	/**
+	 * Maximum raw upload part size (in bytes) whose base64 representation plus SQL overhead fits
+	 * safely within MySQL's `max_allowed_packet` limit.
+	 */
+	public static function maxPacketPartBytes( ?int $max_allowed_packet = null ): int { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name style.
+		$packet = $max_allowed_packet;
+		if ( null === $packet ) {
+			global $wpdb;
+			if ( ! isset( $wpdb ) || $wpdb->dbh instanceof \PDO ) {
+				return self::PART_LIMIT;
+			}
+			$prev = $wpdb->suppress_errors( true );
+			try {
+				$raw = $wpdb->get_var( 'SELECT @@max_allowed_packet' );
+			} finally {
+				$wpdb->suppress_errors( $prev );
+			}
+			$packet = is_numeric( $raw ) ? (int) $raw : 0;
+		}
+		if ( $packet <= 0 ) {
+			return self::PART_LIMIT;
+		}
+		$headroom = min( 65536, max( 4096, intdiv( $packet, 8 ) ) );
+		if ( $packet <= $headroom ) {
+			return 16384;
+		}
+
+		// Base64 expands raw bytes by 4/3; keep encoded payload + SQL statement strictly below $packet.
+		return max( 16384, min( self::PART_LIMIT, intdiv( ( $packet - $headroom ) * 3, 4 ) ) );
 	}
 
 	/** Ensure the shared DB staging table for multipart deployment uploads exists. */
@@ -591,20 +625,40 @@ final class Receiver {
 			// compiled against the same build can't both install.
 			$receipt = Site::locked(
 				static function () use ( $root, $build, $deployment, $id, $phase ): array {
+					// Recheck admission under the deployment lock so concurrent changes cannot bypass checks.
+					self::deployment( $id );
+					Site::checkCommerce( $deployment['manifest'] );
 					self::current( $deployment['manifest'], $build );
 					$init_method = new \ReflectionMethod( \SpacePress\Loader\Loader::class, 'initialize' );
 					if ( 'prepare' === $phase && $init_method->getNumberOfParameters() < 3 ) {
 						throw new Refusal( 'sp_unsupported', 'This build runtime does not support staged activation phases; activate with phase=all.', 409 );
 					}
+					$already_prepared = Site::prepared() === $build;
+					if ( 'prepare' === $phase && ! $already_prepared ) {
+						// Persist the schema reservation BEFORE running migrations so an interruption mid-DDL
+						// still blocks competing builds compiled against the old baseline.
+						Site::reservePrepared( $build );
+					}
 					$init_options = array(
 						'deferSeed' => true,
 						'phase'     => 'prepare' === $phase ? 'migrate' : 'all',
 					);
-					$receipt      = $init_method->getNumberOfParameters() >= 3
-						? \SpacePress\Loader\Loader::initialize( $root, $build, $init_options )
-						: \SpacePress\Loader\Loader::initialize( $root, $build );
+					try {
+						$receipt = $init_method->getNumberOfParameters() >= 3
+							? \SpacePress\Loader\Loader::initialize( $root, $build, $init_options )
+							: \SpacePress\Loader\Loader::initialize( $root, $build );
+					} catch ( \SpacePress\Wp\SchemaRefused $refused ) {
+						// SchemaRefused is thrown before any DDL executes; release a freshly created reservation.
+						if ( 'prepare' === $phase && ! $already_prepared && ! is_file( "$root/ready/$build.progress.json" ) && Site::prepared() === $build ) {
+							delete_option( Site::PREPARED );
+						}
+						throw $refused;
+					}
 					if ( 'prepare' === $phase ) {
-						update_option( Site::PREPARED, $build, false );
+						Site::assertLease( 'deploy' );
+						if ( Site::prepared() !== $build ) {
+							Site::reservePrepared( $build );
+						}
 
 						return $receipt;
 					}
@@ -758,6 +812,9 @@ final class Receiver {
 				$manifest = Site::manifest( $build );
 				if ( null !== $manifest && Legacy::build( $manifest ) ) {
 					throw new \RuntimeException( 'This build was made by a pre-release SpacePress, which this plugin cannot run. Push the project again.' );
+				}
+				if ( Site::prepared() === $build ) {
+					throw new \RuntimeException( "Build $build has prepared migrations awaiting finalization and must be finalized through deployment activation, not rollback." );
 				}
 				if ( null === $manifest || ! Site::complete( $manifest ) || ! Site::ready( $build ) ) {
 					throw new \RuntimeException( 'Only a build that was live on this site before can be made live again.' );

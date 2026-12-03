@@ -193,12 +193,15 @@ $rich_md = Markdown::fromBlocks( $rich_gutenberg );
 check(
 	'core container blocks expose editable inner Markdown while preserving wrappers',
 	str_contains( $rich_md, "## Group title\n\nInside **group**." )
-	&& str_contains( $rich_md, "Left column." )
-	&& str_contains( $rich_md, "Right column." )
+	&& str_contains( $rich_md, "<div class=\"wp-block-column\" style=\"flex-basis:50%\">\n\nLeft column.\n\n</div>" )
+	&& str_contains( $rich_md, "<div class=\"wp-block-column\" style=\"flex-basis:50%\">\n\nRight column.\n\n</div>" )
 	&& str_contains( $rich_md, "## Hero" )
 	&& str_contains( $rich_md, "![One](https://example.com/1.jpg)" )
 	&& str_contains( $rich_md, "Hidden *text*." )
-	&& str_contains( $rich_md, "Beside media." )
+	&& str_contains( $rich_md, "<div class=\"wp-block-media-text__content\">\n\nBeside media.\n\n</div>" )
+	&& ! str_contains( $rich_md, '<p>Left column.</p>' )
+	&& ! str_contains( $rich_md, '<p>Right column.</p>' )
+	&& ! str_contains( $rich_md, '<p>Beside media.</p>' )
 	&& str_contains( $rich_md, '<!-- wp:embed {"url":"https://example.com/video"' )
 	&& str_contains( $rich_md, '<!-- wp:html -->' )
 	&& str_contains( $rich_md, '<!-- wp:paragraph {"align":"center"} -->' )
@@ -224,6 +227,23 @@ check(
 	&& str_contains( $hydrated_indented, 'middle_code();' )
 	&& str_contains( $hydrated_indented, 'last_code();' )
 );
+// Review regression 1: opaque native blocks must not hydrate descendant containers or literal Markdown.
+$opaque_wrapper = "<!-- wp:acme/wrapper -->\n<div class=\"acme-wrapper\"><!-- wp:group --><div class=\"wp-block-group\">\n\n**Literal**\n\n</div><!-- /wp:group --></div>\n<!-- /wp:acme/wrapper -->";
+eq( 'opaque native block preserves descendant group literal text verbatim', Markdown::toBlocks( $opaque_wrapper ), $opaque_wrapper );
+eq( 'opaque native block with descendant group round-trips losslessly', Markdown::key( Markdown::toBlocks( Markdown::fromBlocks( $opaque_wrapper ) ) ), Markdown::key( $opaque_wrapper ) );
+// Review regression 2: inner Markdown runs require blank lines on BOTH sides.
+$unblanked_middle = "<!-- wp:group -->\n<div class=\"wp-block-group\"><!-- wp:html --><span>a</span><!-- /wp:html -->**Literal**<!-- wp:html --><span>b</span><!-- /wp:html --></div>\n<!-- /wp:group -->";
+eq( 'middle literal text without blank lines on both sides is not hydrated as paragraph', Markdown::toBlocks( $unblanked_middle ), $unblanked_middle );
+$one_sided_edges = "<!-- wp:group -->\n<div class=\"wp-block-group\">\n\n**Lead**<!-- wp:html --><span>m</span><!-- /wp:html -->**Trail**\n\n</div>\n<!-- /wp:group -->";
+eq( 'leading/trailing runs with a blank line on only one edge stay literal', Markdown::toBlocks( $one_sided_edges ), $one_sided_edges );
+// Review regression 3: `>` inside a quoted wrapper attribute must not break container opening-tag matching.
+$quoted_gt_group = "<!-- wp:group -->\n<div class=\"wp-block-group\" data-label=\"A>B\"><!-- wp:paragraph --><p>Editable <strong>body</strong>.</p><!-- /wp:paragraph --></div>\n<!-- /wp:group -->";
+$quoted_gt_md    = Markdown::fromBlocks( $quoted_gt_group );
+check(
+	'container with quoted > in wrapper attribute exports inner paragraph as Markdown',
+	str_contains( $quoted_gt_md, '<div class="wp-block-group" data-label="A>B">' . "\n\nEditable **body**.\n\n</div>" )
+);
+eq( 'container with quoted > in wrapper attribute round-trips losslessly', Markdown::key( Markdown::toBlocks( $quoted_gt_md ) ), Markdown::key( $quoted_gt_group ) );
 $quoted_block = Markdown::toBlocks( "```html\n<!-- wp:woocommerce/checkout /-->\n```\n\n" . $native_checkout );
 check( 'serialized block examples inside fences remain code', str_contains( $quoted_block, '<!-- wp:code' ) && str_contains( $quoted_block, '&lt;!-- wp:woocommerce/checkout /--&gt;' ) && substr_count( $quoted_block, '<!-- wp:woocommerce/checkout' ) === 1 );
 foreach ( array( 'Use `<!-- wp:woocommerce/checkout /-->` to add checkout.', '    <!-- wp:woocommerce/checkout /-->' ) as $example ) {

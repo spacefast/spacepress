@@ -44,7 +44,11 @@ final class Runtime {
 		add_action(
 			'init',
 			static function (): void {
-				if ( ! self::installs() || ( ! self::autoMigrates() && ! ( defined( 'WP_CLI' ) && WP_CLI ) ) || get_option( 'sp_runtime_tables' ) === self::tablesVersion() || Platform::problems() !== array() || BrandUpgrade::pending() ) {
+				if ( ! self::installs() || get_option( 'sp_runtime_tables' ) === self::tablesVersion() || Platform::problems() !== array() || BrandUpgrade::pending() ) {
+					return;
+				}
+				if ( ! self::autoMigrates() && ! ( defined( 'WP_CLI' ) && WP_CLI ) ) {
+					self::$unavailable = 'Pending SpacePress system table migrations require explicit execution (wp spacepress migrate).';
 					return;
 				}
 				global $wpdb;
@@ -379,6 +383,7 @@ final class Runtime {
 		// Features finish their own install here (private files write their deny rules and probe).
 		do_action( 'sp_runtime_tables_installed' );
 		update_option( 'sp_runtime_tables', self::tablesVersion(), false );
+		self::$unavailable = null;
 		InstallMarker::forget();
 	}
 
@@ -441,7 +446,15 @@ final class Runtime {
 	}
 
 	public static function unavailable(): ?string {
-		return self::$unavailable;
+		if ( null !== self::$unavailable ) {
+			return self::$unavailable;
+		}
+		if ( ! self::$managed && ! ( defined( 'WP_CLI' ) && WP_CLI ) && ! self::autoMigrates()
+			&& get_option( 'sp_runtime_tables' ) !== self::tablesVersion() && ! BrandUpgrade::pending() ) {
+			return 'Pending SpacePress system table migrations require explicit execution (wp spacepress migrate).';
+		}
+
+		return null;
 	}
 
 	public static function plugin(): ?Plugin {

@@ -24,6 +24,8 @@ try {
 	$_SERVER['HTTP_AUTHORIZATION'] = 'Bearer invalid.jwt.token';
 	check( 0 === Bearer::resolve( $uid ), 'invalid Bearer returns 0 even when cookie user is present' );
 	check( 'invalid_token' === Bearer::failure(), 'invalid Bearer sets failure=invalid_token' );
+	$_SERVER['HTTP_AUTHORIZATION'] = 'Bearer invalid';
+	check( 0 === Bearer::resolve( $uid ) && 'invalid_token' === Bearer::failure(), 'malformed Bearer returns 0 even when cookie user is present' );
 
 	$expired = Keys::sign(
 		array(

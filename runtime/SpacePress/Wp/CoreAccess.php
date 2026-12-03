@@ -580,12 +580,40 @@ final class CoreAccess {
 			}
 			if ( count( $cols ) < 3 ) {
 				$query->set( 'search_columns', $cols );
+				// WordPress's relevance ORDER BY (parse_search_order) still inspects post_excerpt and
+				// post_content even when search_columns excludes them; use a safe ordering instead.
+				$orderby = $query->get( 'orderby' );
+				if ( '' === $orderby || null === $orderby || 'relevance' === $orderby ) {
+					$query->set( 'orderby', 'date' );
+				}
 			}
 		}
 		$slug = $spec['slug'] ?? null;
-		if ( 'name' === $query->get( 'orderby' ) && null !== $slug && ( null === $viewer || FieldAccess::mayHide( $spec['columns'][ $slug ], $viewer ) ) ) {
-			$query->set( 'orderby', 'date' );
+		if ( null !== $slug && ( null === $viewer || FieldAccess::mayHide( $spec['columns'][ $slug ], $viewer ) ) ) {
+			$orderby = $query->get( 'orderby' );
+			if ( self::orders_by_slug( $orderby ) ) {
+				$query->set( 'orderby', 'date' );
+			}
 		}
+	}
+
+	private static function orders_by_slug( mixed $orderby ): bool {
+		if ( is_string( $orderby ) ) {
+			foreach ( preg_split( '/\s+/', trim( $orderby ) ) ?: array() as $part ) { // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep falsey fallback.
+				if ( in_array( $part, array( 'name', 'post_name', 'post_name__in' ), true ) ) {
+					return true;
+				}
+			}
+			return false;
+		}
+		if ( is_array( $orderby ) ) {
+			foreach ( array_keys( $orderby ) as $part ) {
+				if ( in_array( (string) $part, array( 'name', 'post_name', 'post_name__in' ), true ) ) {
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 
 	/**
@@ -608,9 +636,14 @@ final class CoreAccess {
 		}
 		$viewer = self::viewer();
 		if ( null === $viewer || ( $parent_id > 0 && ! self::covers( $collection, 'read', $parent_id, $viewer ) ) ) {
-			self::unset( $prepared, array( 'post_title', 'post_content', 'post_excerpt', 'post_name', 'link', 'guid', 'post_password', 'terms', 'custom_fields', 'post_thumbnail', 'enclosure' ) );
+			if ( ! class_exists( \IXR_Error::class, false ) && defined( 'ABSPATH' ) && defined( 'WPINC' ) && is_file( ABSPATH . WPINC . '/IXR/class-IXR-error.php' ) ) {
+				require_once ABSPATH . WPINC . '/IXR/class-IXR-error.php';
+			}
+			if ( class_exists( \IXR_Error::class ) ) {
+				return new \IXR_Error( 403, __( 'Sorry, you are not allowed to read this post.' ) );
+			}
 
-			return $prepared;
+			return array();
 		}
 		$spec   = self::schema()->collection( $collection );
 		$stored = null;
@@ -783,6 +816,10 @@ final class CoreAccess {
 		$content = self::schema()->collection( $collection )['content'] ?? null;
 		if ( $query->get( 's' ) !== '' && null !== $content && ( null === $viewer || FieldAccess::mayHide( self::schema()->collection( $collection )['columns'][ $content ], $viewer ) ) ) {
 			$query->set( 'search_columns', array( 'post_title' ) );
+			$orderby = $query->get( 'orderby' );
+			if ( '' === $orderby || null === $orderby || 'relevance' === $orderby ) {
+				$query->set( 'orderby', 'date' );
+			}
 		}
 	}
 

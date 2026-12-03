@@ -16,7 +16,7 @@ declare(strict_types=1);
  *     client IP resolution (`SP_TRUSTED_PROXIES`).
  */
 
-use SpacePress\Identity\{Bearer, Keys, OAuth, Plugin as IdentityPlugin, Security};
+use SpacePress\Identity\{Bearer, Keys, Mfa, OAuth, Plugin as IdentityPlugin, Security};
 use SpacePress\Schema;
 use SpacePress\Wp\{CoreAccess, EditorSave, Hardening, WpAuth, WpUserStore};
 
@@ -158,12 +158,28 @@ eq( 'contributor is refused on author-only read (403)', $st, 403 );
 eq( 'real author succeeds on author-only create (201)', $st, 201 );
 
 // Runtime-only upgrade backfills stale sp_role values for existing Contributors without a schema change.
+// First verify a failed role write does NOT mark roles current and propagates failure into Plugin::unavailable().
 update_user_meta( $contribId, WpUserStore::ROLE_META, 'author' );
 delete_option( WpUserStore::ROLE_VERSION_OPTION );
+\SpacePress\Wp\InstallMarker::forget();
+$blockRoleMeta = static fn ( mixed $check, int $objectId, string $metaKey ): mixed => WpUserStore::ROLE_META === $metaKey ? false : $check;
+add_filter( 'update_user_metadata', $blockRoleMeta, PHP_INT_MAX, 3 );
+try {
+	\SpacePress\Wp\Plugin::instance()->maybeMigrate();
+} finally {
+	remove_filter( 'update_user_metadata', $blockRoleMeta, PHP_INT_MAX );
+}
+eq( 'failed role write leaves role mapping version unmarked', WpUserStore::rolesCurrent( true ), false );
+check( 'failed role upgrade propagates failure into Plugin::unavailable()', \SpacePress\Wp\Plugin::instance()->unavailable() !== null );
+
+// Clear unavailable for the next simulated request and verify retry succeeds.
+$unavailableProp = new \ReflectionProperty( \SpacePress\Wp\Plugin::class, 'unavailable' );
+$unavailableProp->setValue( \SpacePress\Wp\Plugin::instance(), null );
 \SpacePress\Wp\InstallMarker::forget();
 \SpacePress\Wp\Plugin::instance()->maybeMigrate();
 eq( 'runtime-only upgrade recomputes stale contributor sp_role to subscriber', get_user_meta( $contribId, WpUserStore::ROLE_META, true ), 'subscriber' );
 eq( 'runtime-only upgrade records current role mapping version', (int) get_option( WpUserStore::ROLE_VERSION_OPTION, 0 ), WpUserStore::ROLE_VERSION );
+eq( 'successful role upgrade leaves Plugin::unavailable() null', \SpacePress\Wp\Plugin::instance()->unavailable(), null );
 
 // ---------------------------------------------------------------- 1b. XML-RPC method filtering, search restriction, revisions & stripping
 $filteredMethods = apply_filters(
@@ -250,18 +266,18 @@ wp_set_current_user( $adminId );
 $forAdmin = apply_filters( 'xmlrpc_prepare_post', $prepared, $rawPost, array( 'post', 'custom_fields' ) );
 eq( 'xmlrpc_prepare_post keeps all readable fields for admin', array_column( $forAdmin['custom_fields'], 'key' ), array( 'sp_secret', 'sp_score' ) );
 
-// Subscriber cannot read the post at all: xmlrpc_prepare_post strips all content/meta fields.
+// Subscriber cannot read the post at all: xmlrpc_prepare_post rejects the direct read with IXR_Error(403) and zero metadata.
 wp_set_current_user( $subId );
 $forSub = apply_filters( 'xmlrpc_prepare_post', $prepared, $rawPost, array( 'post', 'custom_fields' ) );
 check(
-	'xmlrpc_prepare_post strips content, title and custom_fields for unauthorized viewer',
-	! array_key_exists( 'post_title', $forSub ) && ! array_key_exists( 'post_content', $forSub ) && ! array_key_exists( 'custom_fields', $forSub ),
+	'xmlrpc_prepare_post rejects unauthorized direct read with 403 IXR_Error (no metadata leaked)',
+	$forSub instanceof \IXR_Error && 403 === $forSub->code,
 	$forSub
 );
 $revForSub = apply_filters( 'xmlrpc_prepare_post', $prepared, $revisionPost, array( 'post', 'custom_fields' ) );
 check(
-	'xmlrpc_prepare_post strips content, title and custom_fields on revision for unauthorized viewer',
-	! array_key_exists( 'post_title', $revForSub ) && ! array_key_exists( 'post_content', $revForSub ) && ! array_key_exists( 'custom_fields', $revForSub ),
+	'xmlrpc_prepare_post rejects unauthorized revision read with 403 IXR_Error',
+	$revForSub instanceof \IXR_Error && 403 === $revForSub->code,
 	$revForSub
 );
 
@@ -295,6 +311,18 @@ try {
 	eq( 'Bearer::failure() records invalid_token', Bearer::failure(), 'invalid_token' );
 	$_SERVER['HTTP_AUTHORIZATION'] = 'bearer invalid.jwt.token';
 	eq( 'Bearer::resolve() returns 0 on lowercase bearer scheme with cookie user', Bearer::resolve( $adminId ), 0 );
+
+	// Malformed explicit Bearer credentials (non-JWT, empty token) MUST NOT fall back to cookie user.
+	foreach ( array( 'Bearer invalid', 'Bearer', 'Bearer   ', 'Bearer a.b', 'bearer not-a-jwt' ) as $malformed ) {
+		$_SERVER['HTTP_AUTHORIZATION'] = $malformed;
+		eq( "Bearer::resolve() returns 0 on malformed header '$malformed' with cookie user", Bearer::resolve( $adminId ), 0 );
+		eq( "Bearer::failure() records invalid_token for '$malformed'", Bearer::failure(), 'invalid_token' );
+	}
+
+	// Non-Bearer Authorization schemes (e.g. Basic) are ignored by Bearer::resolve().
+	$_SERVER['HTTP_AUTHORIZATION'] = 'Basic dXNlcjpwYXNz';
+	eq( 'Bearer::resolve() preserves cookie user on non-Bearer Authorization scheme', Bearer::resolve( $adminId ), $adminId );
+	eq( 'Bearer::failure() is null on non-Bearer Authorization scheme', Bearer::failure(), null );
 
 	// Expired / revoked / suspended Bearer alongside cookie user MUST also return 0.
 	$expiredJwt = Keys::sign(
@@ -477,7 +505,8 @@ $expectDie(
 );
 eq( 'rolled back empty-content clear leaves original content intact', get_post( $validCliId )->post_content, 'Long enough body text' );
 
-// Explicit internal SpacePress system write bypasses EditorSave validation.
+// Explicit internal SpacePress system write bypasses EditorSave validation ONLY for the designated write;
+// child collection writes triggered by its save_post hooks are still validated!
 $sysId = EditorSave::asSystem(
 	static fn () => wp_insert_post(
 		array(
@@ -488,6 +517,101 @@ $sysId = EditorSave::asSystem(
 	)
 );
 check( 'EditorSave::asSystem() explicitly allows internal SpacePress system writes', is_int( $sysId ) && $sysId > 0, $sysId );
+
+$docsBeforeSysChild = count( $db->findMany( 'authorDocs', array() ) );
+$pageChildHook      = static function ( int $postId, \WP_Post $post ) use ( &$pageChildHook ): void {
+	if ( 'page' !== $post->post_type ) {
+		return;
+	}
+	remove_action( 'save_post', $pageChildHook, 10 );
+	wp_insert_post(
+		array(
+			'post_type'   => 'sp_author_docs',
+			'post_status' => 'publish',
+			'post_title'  => str_repeat( 'P', 60 ),
+		)
+	);
+};
+add_action( 'save_post', $pageChildHook, 10, 2 );
+$expectDie(
+	'child collection write from Page save_post inside EditorSave::asSystem() is still validated and refused',
+	static fn () => EditorSave::asSystem(
+		static fn () => wp_insert_post(
+			array(
+				'post_type'   => 'page',
+				'post_status' => 'publish',
+				'post_title'  => 'System Route Page',
+			)
+		),
+		'page',
+		null
+	),
+	422
+);
+remove_action( 'save_post', $pageChildHook, 10 );
+eq( 'invalid child write inside Page asSystem() did not persist', count( $db->findMany( 'authorDocs', array() ) ), $docsBeforeSysChild );
+
+// Unrelated clean_post_cache() inside a metadata hook must NOT steal a create scope's post ID.
+$cleanOtherHook = static function ( int $metaId, int $objectId, string $metaKey ) use ( &$cleanOtherHook, $validCliId ): void {
+	if ( 'sp_score' !== $metaKey || $objectId === $validCliId ) {
+		return;
+	}
+	remove_action( 'added_post_meta', $cleanOtherHook, 10 );
+	clean_post_cache( $validCliId );
+};
+add_action( 'added_post_meta', $cleanOtherHook, 10, 3 );
+$metaCleanId = wp_insert_post(
+	array(
+		'post_type'   => 'sp_author_docs',
+		'post_status' => 'publish',
+		'post_title'  => 'Meta Clean Safe',
+		'meta_input'  => array( 'sp_score' => '15' ),
+	)
+);
+remove_action( 'added_post_meta', $cleanOtherHook, 10 );
+eq( 'create scope committed cleanly despite metadata hook cleaning another post cache', \SpacePress\Wp\Plugin::instance()->connection()->inTransaction(), false );
+EditorSave::shutdown();
+check( 'newly inserted post persists after shutdown when metadata hook cleaned existing post cache', is_int( $metaCleanId ) && $metaCleanId > 0 && get_post( $metaCleanId ) instanceof \WP_Post );
+
+// Joined wp_update_post(..., false, false) (omitting wp_after_insert_post) inside Db::transaction()
+// MUST block commit until validation completes, while delaying wp_after_insert_post until before commit succeeds.
+$skippedHooksBlocked = false;
+try {
+	$db->transaction(
+		static function () use ( $validCliId ): void {
+			wp_update_post(
+				array(
+					'ID'         => $validCliId,
+					'post_title' => str_repeat( 'U', 60 ),
+				),
+				false,
+				false
+			);
+		}
+	);
+} catch ( \RuntimeException $e ) {
+	$skippedHooksBlocked = str_contains( $e->getMessage(), 'Cannot commit' );
+}
+check( 'Db::transaction() blocks commit when joined wp_update_post omits wp_after_insert_post', $skippedHooksBlocked );
+eq( 'rolled back unchecked joined update leaves original title intact', get_post( $validCliId )->post_title, 'Valid Cron Doc' );
+
+// Caller that deliberately delays wp_after_insert_post and invokes it before commit still succeeds.
+$db->transaction(
+	static function () use ( $validCliId ): void {
+		$beforePost = get_post( $validCliId );
+		wp_update_post(
+			array(
+				'ID'         => $validCliId,
+				'post_title' => 'Delayed After Hook OK',
+			),
+			false,
+			false
+		);
+		wp_after_insert_post( get_post( $validCliId ), true, $beforePost );
+	}
+);
+eq( 'delayed wp_after_insert_post before commit succeeds', get_post( $validCliId )->post_title, 'Delayed After Hook OK' );
+wp_update_post( array( 'ID' => $validCliId, 'post_title' => 'Valid Cron Doc' ) );
 
 // 4b. Nested save_post stack:
 // Nested invalid save inside save_post hook MUST be caught and roll back BOTH outer and inner writes!
@@ -521,14 +645,15 @@ $expectDie(
 	422
 );
 remove_action( 'save_post', $nestedInvalidHook, 10 );
-// Verify rollback happened IMMEDIATELY on refusal, BEFORE calling EditorSave::shutdown().
-eq( 'connection is no longer in a transaction immediately after nested validation refusal', \SpacePress\Wp\Plugin::instance()->connection()->inTransaction(), false );
-eq( 'outer post rolled back immediately when nested save_post failed validation', count( $db->findMany( 'authorDocs', array() ) ), $docsBefore );
-eq( 'inner post rolled back immediately when nested save_post failed validation', count( $db->findMany( 'adminAudit', array() ) ), $auditBefore );
+// Uncaught refusal keeps transaction rollback-only until shutdown (cannot commit), then shutdown rolls back both rows.
+eq( 'connection is marked rollback-only after uncaught nested validation refusal', \SpacePress\Wp\Plugin::instance()->connection()->isRollbackOnly(), true );
 EditorSave::shutdown();
+eq( 'connection is no longer in a transaction after shutdown rollback', \SpacePress\Wp\Plugin::instance()->connection()->inTransaction(), false );
+eq( 'outer post rolled back when nested save_post failed validation', count( $db->findMany( 'authorDocs', array() ) ), $docsBefore );
+eq( 'inner post rolled back when nested save_post failed validation', count( $db->findMany( 'adminAudit', array() ) ), $auditBefore );
 
 // Nested unauthorized save inside save_post hook: author saves authorDocs (allowed), hook attempts
-// to insert into admin-only adminAudit (FORBIDDEN) -> MUST be refused and roll back both immediately!
+// to insert into admin-only adminAudit (FORBIDDEN) -> MUST be refused and roll back both!
 wp_set_current_user( $authorId );
 $nestedUnauthHook = static function ( int $postId, \WP_Post $post ) use ( &$nestedUnauthHook ): void {
 	if ( 'sp_author_docs' !== $post->post_type ) {
@@ -556,10 +681,50 @@ $expectDie(
 	403
 );
 remove_action( 'save_post', $nestedUnauthHook, 10 );
-eq( 'connection is no longer in a transaction immediately after nested auth refusal', \SpacePress\Wp\Plugin::instance()->connection()->inTransaction(), false );
-eq( 'outer post rolled back immediately when nested save_post failed authorization', count( $db->findMany( 'authorDocs', array() ) ), $docsBefore );
-eq( 'inner admin-only post not created by author via nested save_post', count( $db->findMany( 'adminAudit', array() ) ), $auditBefore );
+eq( 'connection is marked rollback-only after uncaught nested auth refusal', \SpacePress\Wp\Plugin::instance()->connection()->isRollbackOnly(), true );
 EditorSave::shutdown();
+eq( 'connection is no longer in a transaction after nested auth shutdown rollback', \SpacePress\Wp\Plugin::instance()->connection()->inTransaction(), false );
+eq( 'outer post rolled back when nested save_post failed authorization', count( $db->findMany( 'authorDocs', array() ) ), $docsBefore );
+eq( 'inner admin-only post not created by author via nested save_post', count( $db->findMany( 'adminAudit', array() ) ), $auditBefore );
+
+// If a pre_post_update callback catches a refused nested save BEFORE WordPress runs $wpdb->update(),
+// the outer transaction MUST stay open in rollback-only mode so the outer update rolls back too!
+wp_set_current_user( $adminId );
+$preUpdateSwallowed = null;
+$preUpdateHook      = static function ( int $postId ) use ( &$preUpdateHook, &$preUpdateSwallowed, $validCliId ): void {
+	if ( $postId !== $validCliId ) {
+		return;
+	}
+	remove_action( 'pre_post_update', $preUpdateHook, 10 );
+	try {
+		wp_insert_post(
+			array(
+				'post_type'   => 'sp_admin_audit',
+				'post_status' => 'publish',
+				'post_title'  => str_repeat( 'P', 35 ),
+			)
+		);
+	} catch ( \Throwable $e ) {
+		$preUpdateSwallowed = $e;
+	}
+};
+add_action( 'pre_post_update', $preUpdateHook, 10, 1 );
+$expectDie(
+	'outer wp_update_post refuses and rolls back when pre_post_update hook swallowed nested refusal',
+	static fn () => wp_update_post(
+		array(
+			'ID'         => $validCliId,
+			'post_title' => 'Must Not Persist Outside Tx',
+		)
+	),
+	422
+);
+remove_action( 'pre_post_update', $preUpdateHook, 10 );
+check( 'pre_post_update hook caught nested refusal', $preUpdateSwallowed instanceof \SpacePress\HttpError && 422 === $preUpdateSwallowed->status );
+eq( 'connection is not in a transaction immediately after pre_post_update swallowed refusal', \SpacePress\Wp\Plugin::instance()->connection()->inTransaction(), false );
+clean_post_cache( $validCliId );
+eq( 'outer update did NOT persist outside transaction after pre_post_update swallowed nested refusal', get_post( $validCliId )->post_title, 'Valid Cron Doc' );
+eq( 'inner row did NOT persist after pre_post_update swallowed nested refusal', count( $db->findMany( 'adminAudit', array() ) ), $auditBefore );
 
 // Even if the enclosing save_post hook catches and swallows the nested refusal exception, the outer
 // save MUST NOT commit the refused inner row (or the outer row).
@@ -701,28 +866,98 @@ check( 'Keys::sign() succeeds across master key ring rotation', is_array( Keys::
 $storedAfterK2 = get_option( 'sp_identity_signing_keys' );
 check( 'lazy re-seal re-wrapped key from k1 to k2', str_starts_with( $storedAfterK2[0]['private'], 'v1:k2:' ) );
 
-// Step E: Once k1 is dropped from the ring, k2-sealed key still signs cleanly.
+// Step E: Once k1 is dropped from the ring, k2-sealed key still signs cleanly AND MFA authenticators
+// enrolled while k1 was active STILL verify cleanly (versioned wrapping is scoped to signing keys).
+$masterKeyValue = 'k1:super-secret-master-key-one';
+$mfa            = new Mfa( IdentityPlugin::$db, IdentityPlugin::$security );
+IdentityPlugin::$accounts->ensure( $authorId );
+$mfaSetup = $mfa->setup( $authorId, 'alice@example.test' );
+$mfaTotp  = \SpacePress\Identity\Vendor\OTPHP\TOTP::createFromSecret( $mfaSetup['secret'] );
 $masterKeyValue = 'k2:new-rotated-master-key';
 $jwt5           = Keys::sign( array( 'iss' => OAuth::issuer(), 'sub' => '5', 'exp' => time() + 300 ) );
 check( 'k2-sealed key works after k1 is removed from the ring', is_array( Keys::verify( $jwt5 ) ) );
+check( 'MFA authenticator enrolled under k1 still verifies after k1 is retired', $mfa->verify( $authorId, $mfaTotp->now(), true ) );
 
-// Step F: resealAll() throws Failure if update_option() fails to persist, never misreporting success or 0.
+// Step F: Signing-key cache changes are published ONLY after outer commit, never polluted on rollback.
+$committedKeys = get_option( 'sp_identity_signing_keys' );
+$committedKid  = $committedKeys[0]['kid'];
+$cacheInsideTx = null;
+try {
+	IdentityPlugin::$db->transaction(
+		static function () use ( &$cacheInsideTx ): void {
+			Keys::rotate();
+			$cacheInsideTx = maybe_unserialize( wp_cache_get( 'sp_identity_signing_keys', 'options' ) );
+			throw new \RuntimeException( 'rollback outer tx' );
+		}
+	);
+} catch ( \RuntimeException ) {
+	// Expected rollback.
+}
+eq( 'uncommitted Keys::rotate() inside outer transaction does not publish to shared option cache', $cacheInsideTx[0]['kid'] ?? null, $committedKid );
+eq( 'outer transaction rollback leaves committed signing-key option cache unchanged', get_option( 'sp_identity_signing_keys' )[0]['kid'] ?? null, $committedKid );
+
+// Same check when Keys::rotate() joins a SpacePress Db::transaction(): rollback leaves cache intact, commit publishes!
+$cacheInsideSpTx = null;
+try {
+	$db->transaction(
+		static function () use ( &$cacheInsideSpTx ): void {
+			Keys::rotate();
+			$cacheInsideSpTx = maybe_unserialize( wp_cache_get( 'sp_identity_signing_keys', 'options' ) );
+			throw new \RuntimeException( 'rollback SpacePress tx' );
+		}
+	);
+} catch ( \RuntimeException ) {
+	// Expected rollback.
+}
+eq( 'uncommitted Keys::rotate() inside SpacePress transaction does not publish to shared option cache', $cacheInsideSpTx[0]['kid'] ?? null, $committedKid );
+eq( 'SpacePress transaction rollback leaves committed signing-key option cache unchanged', get_option( 'sp_identity_signing_keys' )[0]['kid'] ?? null, $committedKid );
+
+$db->transaction(
+	static function (): void {
+		Keys::rotate();
+	}
+);
+check( 'SpacePress transaction commit invalidates signing-key option cache so new key is visible', get_option( 'sp_identity_signing_keys' )[0]['kid'] !== $committedKid );
+
+// Step G: resealAll() throws Failure if SQL persistence fails, never misreporting success or 0.
 $masterKeyValue = 'k3:third-master-key,k2:new-rotated-master-key';
-$blockUpdate    = static fn ( mixed $value, mixed $old ): mixed => $old;
-add_filter( 'pre_update_option_sp_identity_signing_keys', $blockUpdate, PHP_INT_MAX, 2 );
+$blockSqlUpdate = static fn ( string $sql ): string => str_starts_with( ltrim( $sql ), 'UPDATE' ) && str_contains( $sql, 'sp_identity_signing_keys' )
+	? 'INVALID SQL TO SIMULATE PERSISTENCE FAILURE'
+	: $sql;
+add_filter( 'query', $blockSqlUpdate, PHP_INT_MAX );
+$prevSuppress = $GLOBALS['wpdb']->suppress_errors( true );
 $resealFailed = false;
 try {
 	Keys::resealAll();
 } catch ( \SpacePress\Identity\Failure $e ) {
 	$resealFailed = 'key_persistence_failed' === $e->kind;
 } finally {
-	remove_filter( 'pre_update_option_sp_identity_signing_keys', $blockUpdate, PHP_INT_MAX );
+	$GLOBALS['wpdb']->suppress_errors( $prevSuppress );
+	remove_filter( 'query', $blockSqlUpdate, PHP_INT_MAX );
 }
-check( 'Keys::resealAll() throws Failure when persistence fails', $resealFailed );
-eq( 'Keys::resealAll() succeeds and returns resealed count once persistence works', Keys::resealAll(), 1 );
+check( 'Keys::resealAll() throws Failure when SQL persistence fails', $resealFailed );
+eq( 'Keys::resealAll() succeeds and returns resealed count once persistence works', Keys::resealAll(), 2 );
 eq( 'Keys::resealAll() returns 0 when all keys are already sealed under active key', Keys::resealAll(), 0 );
 
+// Step H: Managed app Env::isolate() prevents Security::env() from inheriting process environment or constants.
 remove_filter( 'sp_identity_master_key', $masterKeyFilter );
+$envProp    = new \ReflectionProperty( \SpacePress\Env::class, 'variables' );
+$savedVars  = $envProp->getValue();
+$savedEnvMk = getenv( 'SP_IDENTITY_MASTER_KEY' );
+putenv( 'SP_IDENTITY_MASTER_KEY=k9:host-process-secret' );
+try {
+	\SpacePress\Env::isolate( array() );
+	eq( 'managed app with Env::isolate([]) does not inherit host SP_IDENTITY_MASTER_KEY', Security::masterKeys(), array() );
+	\SpacePress\Env::isolate( array( 'SP_IDENTITY_MASTER_KEY' => 'k8:app-isolated-secret' ) );
+	eq( 'managed app reads SP_IDENTITY_MASTER_KEY from its isolated env', array_keys( Security::masterKeys() ), array( 'k8' ) );
+} finally {
+	$envProp->setValue( null, $savedVars );
+	if ( false === $savedEnvMk ) {
+		putenv( 'SP_IDENTITY_MASTER_KEY' );
+	} else {
+		putenv( 'SP_IDENTITY_MASTER_KEY=' . $savedEnvMk );
+	}
+}
 
 // ---------------------------------------------------------------- 5b. Proxy-aware client IP (SP_TRUSTED_PROXIES) & atomic login rate limiting
 $savedServer = array(
@@ -894,5 +1129,50 @@ $editorBodySearch = wp_get_recent_posts(
 	)
 );
 eq( 'XML-RPC wp.getPosts search matches editor-readable post_content for editor', count( $editorBodySearch ), 1 );
+
+// Relevance ranking MUST NOT leak hidden post_content to authors while staying enabled for editors.
+// With 7+ search terms, WP_Query::parse_search_order() skips title-word rules and ranks directly by
+// sentence matches in post_excerpt / post_content; both titles contain all 7 words in reverse order.
+$olderDocId = wp_insert_post(
+	array(
+		'post_type'    => 'sp_author_docs',
+		'post_status'  => 'publish',
+		'post_title'   => 'eta zeta eps del gam bet alp',
+		'post_content' => 'Hidden body containing exact phrase alp bet gam del eps zeta eta',
+		'post_date'    => '2026-01-01 00:00:00',
+	)
+);
+$newerDocId = wp_insert_post(
+	array(
+		'post_type'    => 'sp_author_docs',
+		'post_status'  => 'publish',
+		'post_title'   => 'eta zeta eps del gam bet alp',
+		'post_content' => 'Unrelated hidden body text here',
+		'post_date'    => '2026-01-02 00:00:00',
+	)
+);
+wp_set_current_user( $authorId );
+$authorRelQuery = new \WP_Query(
+	array(
+		'post_type'      => 'sp_author_docs',
+		's'              => 'alp bet gam del eps zeta eta',
+		'orderby'        => 'relevance',
+		'posts_per_page' => 1,
+	)
+);
+eq( 'XML-RPC relevance query overrides orderby to date when search_columns excludes hidden content', $authorRelQuery->get( 'orderby' ), 'date' );
+eq( 'XML-RPC search does not rank older post first based on hidden post_content', (int) ( $authorRelQuery->posts[0]->ID ?? 0 ), (int) $newerDocId );
+
+wp_set_current_user( $editorId );
+$editorRelQuery = new \WP_Query(
+	array(
+		'post_type'      => 'sp_author_docs',
+		's'              => 'alp bet gam del eps zeta eta',
+		'orderby'        => 'relevance',
+		'posts_per_page' => 1,
+	)
+);
+eq( 'XML-RPC relevance query preserves relevance ordering when all search columns are readable', $editorRelQuery->get( 'orderby' ), 'relevance' );
+eq( 'XML-RPC relevance search ranks exact-body match first for editor', (int) ( $editorRelQuery->posts[0]->ID ?? 0 ), (int) $olderDocId );
 
 finish( 'security_hardening_test' );

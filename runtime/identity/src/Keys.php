@@ -30,7 +30,7 @@ final class Keys {
 		$details   = openssl_pkey_get_details( $resource );
 		$new_entry = array(
 			'kid'     => bin2hex( random_bytes( 12 ) ),
-			'private' => Security::seal( $private ),
+			'private' => Security::seal( $private, true ),
 			'public'  => $details['key'],
 			'n'       => JWT::urlsafeB64Encode( $details['rsa']['n'] ),
 			'e'       => JWT::urlsafeB64Encode( $details['rsa']['e'] ),
@@ -55,10 +55,10 @@ final class Keys {
 	}
 
 	public static function current(): array {
-		$keys = get_option( self::OPTION, array() );
+		$keys = self::read();
 		if ( ! $keys ) {
 			self::rotate();
-			$keys = get_option( self::OPTION );
+			$keys = self::read( true );
 		}
 		return $keys[0];
 	}
@@ -102,7 +102,7 @@ final class Keys {
 					$needs = false;
 					$plain = Security::open( $entry['private'], $needs );
 					if ( $needs ) {
-						$entry['private'] = Security::seal( $plain );
+						$entry['private'] = Security::seal( $plain, true );
 						++$changed;
 					}
 				}
@@ -133,7 +133,7 @@ final class Keys {
 							$still_needs = true;
 						}
 						if ( $still_needs ) {
-							$entry['private'] = Security::seal( $private_key );
+							$entry['private'] = Security::seal( $private_key, true );
 							$changed          = true;
 						}
 					} else {
@@ -141,7 +141,7 @@ final class Keys {
 							$needs = false;
 							$plain = Security::open( $entry['private'], $needs );
 							if ( $needs ) {
-								$entry['private'] = Security::seal( $plain );
+								$entry['private'] = Security::seal( $plain, true );
 								$changed          = true;
 							}
 						} catch ( Failure ) {
@@ -158,13 +158,16 @@ final class Keys {
 
 	/**
 	 * Atomically read, transform, and persist the signing-key option under a row lock so concurrent
-	 * rotations and reseals never overwrite each other's writes.
+	 * rotations and reseals never overwrite each other's writes. Writes go straight to `$wpdb->options`
+	 * without publishing uncommitted state into WordPress's shared option cache; cache invalidation is
+	 * deferred until the outermost transaction commits (and dropped on rollback).
 	 *
 	 * @param callable(array): array{0: array, 1: mixed, 2: bool} $fn
 	 */
 	private static function mutate( callable $fn, bool $create ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve naming style.
-		$apply = static function ( array $keys ) use ( $fn ): mixed {
-			[$next, $result, $dirty] = $fn( $keys );
+		if ( ! isset( Plugin::$db ) ) {
+			$existing                = get_option( self::OPTION, array() );
+			[$next, $result, $dirty] = $fn( is_array( $existing ) ? $existing : array() );
 			if ( $dirty ) {
 				wp_cache_delete( self::OPTION, 'options' );
 				wp_cache_delete( 'notoptions', 'options' );
@@ -177,23 +180,31 @@ final class Keys {
 				}
 			}
 			return $result;
-		};
-		if ( ! isset( Plugin::$db ) ) {
-			$existing = get_option( self::OPTION, array() );
-			return $apply( is_array( $existing ) ? $existing : array() );
 		}
-		try {
-			return Plugin::$db->transaction(
-				static function () use ( $apply, $create ): mixed {
-					$wpdb = Plugin::$db->wp;
-					$row  = Plugin::$db->row(
+		return Plugin::$db->transaction(
+			static function () use ( $fn, $create ): mixed {
+				$wpdb = Plugin::$db->wp;
+				$row  = Plugin::$db->row(
+					"SELECT option_value FROM {$wpdb->options} WHERE option_name=%s FOR UPDATE",
+					self::OPTION,
+				);
+				if ( null === $row && $create ) {
+					$autoload = function_exists( 'wp_determine_option_autoload_value' ) ? 'off' : 'no';
+					Plugin::$db->run(
+						"INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, %s)",
+						self::OPTION,
+						maybe_serialize( array() ),
+						$autoload,
+					);
+					$row = Plugin::$db->row(
 						"SELECT option_value FROM {$wpdb->options} WHERE option_name=%s FOR UPDATE",
 						self::OPTION,
 					);
+				}
+				$keys                    = null !== $row ? maybe_unserialize( $row['option_value'] ) : array();
+				[$next, $result, $dirty] = $fn( is_array( $keys ) ? $keys : array() );
+				if ( $dirty ) {
 					if ( null === $row ) {
-						if ( ! $create ) {
-							return $apply( array() );
-						}
 						$autoload = function_exists( 'wp_determine_option_autoload_value' ) ? 'off' : 'no';
 						Plugin::$db->run(
 							"INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, %s)",
@@ -201,20 +212,27 @@ final class Keys {
 							maybe_serialize( array() ),
 							$autoload,
 						);
-						$row = Plugin::$db->row(
-							"SELECT option_value FROM {$wpdb->options} WHERE option_name=%s FOR UPDATE",
-							self::OPTION,
+					}
+					$serialized = maybe_serialize( array_values( $next ) );
+					$updated    = $wpdb->update(
+						$wpdb->options,
+						array( 'option_value' => $serialized ),
+						array( 'option_name' => self::OPTION ),
+						array( '%s' ),
+						array( '%s' ),
+					);
+					if ( false === $updated ) {
+						throw new Failure(
+							'key_persistence_failed',
+							'Signing keys could not be saved.',
+							500,
 						);
 					}
-					$keys = null !== $row ? maybe_unserialize( $row['option_value'] ) : array();
-					return $apply( is_array( $keys ) ? $keys : array() );
+					Plugin::$db->touchOption( self::OPTION );
 				}
-			);
-		} catch ( \Throwable $e ) {
-			wp_cache_delete( self::OPTION, 'options' );
-			wp_cache_delete( 'notoptions', 'options' );
-			throw $e;
-		}
+				return $result;
+			}
+		);
 	}
 
 	/**
@@ -258,10 +276,25 @@ final class Keys {
 	}
 
 	/** @return list<array> */
+	private static function read( bool $direct = false ): array {
+		if ( isset( Plugin::$db ) && ( $direct || Plugin::$db->inTransaction() ) ) {
+			$wpdb = Plugin::$db->wp;
+			$row  = Plugin::$db->row(
+				"SELECT option_value FROM {$wpdb->options} WHERE option_name=%s",
+				self::OPTION,
+			);
+			$keys = null !== $row ? maybe_unserialize( $row['option_value'] ) : array();
+			return is_array( $keys ) ? array_values( $keys ) : array();
+		}
+		$keys = get_option( self::OPTION, array() );
+		return is_array( $keys ) ? array_values( $keys ) : array();
+	}
+
+	/** @return list<array> */
 	private static function live(): array {
 		return array_values(
 			array_filter(
-				get_option( self::OPTION, array() ),
+				self::read(),
 				fn( $k ) => ( $k['retire_at'] ?? PHP_INT_MAX ) > time(),
 			),
 		);

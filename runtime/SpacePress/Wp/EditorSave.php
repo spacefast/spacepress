@@ -33,35 +33,72 @@ use SpacePress\Viewer;
  */
 final class EditorSave {
 
-	/** @var list<array{owner: string, collection: string, postId: ?int, before: ?array, covers: list<string>, declared: ?array, supplied: list<string>, checked: bool, claimed: bool, nested: bool, transactional: bool, prepared?: bool, failed?: \Throwable}> */
+	/** @var list<array{id: int, owner: string, collection: string, postId: ?int, before: ?array, covers: list<string>, declared: ?array, supplied: list<string>, checked: bool, claimed: bool, nested: bool, transactional: bool, prepared?: bool, failed?: \Throwable}> */
 	private static array $stack = array();
-	/** @var array<int, \Throwable> outer post IDs already rolled back due to a refused nested save */
-	private static array $aborted = array();
-	/** Explicit internal SpacePress system writes that bypass EditorSave validation. */
-	private static int $system = 0;
+	private static int $seq     = 0;
+	/** @var list<array{postType: ?string, postId: ?int, claimed: bool, stackDepth: int}> */
+	private static array $system = array();
 
 	/**
-	 * Run an internal SpacePress system write without EditorSave intercepting it.
-	 * Only for trusted SpacePress runtime internals (e.g. route/content page sync).
+	 * Run an internal SpacePress system write without EditorSave intercepting that designated write.
+	 * Only for trusted SpacePress runtime internals (e.g. route/content page sync). Any child writes
+	 * triggered by the Page's save callbacks open their own save scopes and are fully validated.
 	 */
-	public static function asSystem( callable $fn ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP naming conventions.
-		++self::$system;
+	public static function asSystem( callable $fn, ?string $postType = null, ?int $postId = null ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP naming conventions.
+		self::$system[] = array(
+			'postType'   => $postType, // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			'postId'     => $postId, // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			'claimed'    => false,
+			'stackDepth' => count( self::$stack ),
+		);
 		try {
 			return $fn();
 		} finally {
-			--self::$system;
+			array_pop( self::$system );
 		}
 	}
 
 	public static function isSystem(): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		return self::$system > 0;
+		$n = count( self::$system );
+		return $n > 0 && count( self::$stack ) === self::$system[ $n - 1 ]['stackDepth'];
+	}
+
+	private static function system_matches( string $postType, ?int $postId, bool $require_unclaimed ): bool { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		$n = count( self::$system );
+		if ( 0 === $n ) {
+			return false;
+		}
+		$frame = self::$system[ $n - 1 ];
+		if ( count( self::$stack ) !== $frame['stackDepth'] ) {
+			return false;
+		}
+		if ( $require_unclaimed && $frame['claimed'] ) {
+			return false;
+		}
+		if ( null !== $frame['postType'] && $frame['postType'] !== $postType ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			return false;
+		}
+		if ( null !== $frame['postId'] && $frame['postId'] !== $postId ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			return false;
+		}
+
+		return true;
+	}
+
+	private static function claim_system( string $postType, ?int $postId ): bool { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		if ( ! self::system_matches( $postType, $postId, true ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			return false;
+		}
+		self::$system[ count( self::$system ) - 1 ]['claimed'] = true;
+
+		return true;
 	}
 
 	/** Native collision resolution must not reveal competing slugs before save authorization. */
 	public static function uniqueSlug( mixed $override, string $slug, ?int $postId, string $status, string $postType ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
 		$postId ??= 0; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$plugin   = Plugin::instance();
-		if ( null === $plugin || self::busy() || self::isSystem() || get_current_user_id() === 0
+		if ( null === $plugin || self::busy() || self::system_matches( $postType, $postId > 0 ? $postId : null, 0 === $postId ) || get_current_user_id() === 0 // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			|| ( $collection = CoreAccess::collection( $postType ) ) === null // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Keep the assignment and its test together. Preserve the existing PHP variable name.
 			|| ( $column = $plugin->schema->collection( $collection )['slug'] ?? null ) === null ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
 			return $override;
@@ -127,14 +164,20 @@ final class EditorSave {
 			return CoreAccess::error( $e );
 		}
 		if ( $plugin->connection()->inTransaction() ) {
-			$depth         = count( self::$stack );
-			self::$stack[] = self::scope( 'rest', $collection, $postId, $before, $declared, $supplied, nested: true, transactional: false ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			$depth = count( self::$stack );
+			self::push_joined(
+				$plugin->connection(),
+				self::scope( 'rest', $collection, $postId, $before, $declared, $supplied, nested: true, transactional: false ) // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			);
 			try {
 				$result = $save();
 				if ( is_wp_error( $result ) ) {
 					// Core may fail after writing the post or some fields: the enclosing transaction is
 					// the only rollback point, so its work is abandoned rather than half-committed.
 					throw new HttpError( (int) ( $result->get_error_data()['status'] ?? 500 ), (string) $result->get_error_code(), $result->get_error_message() );
+				}
+				if ( count( self::$stack ) > $depth + 1 ) {
+					throw new \RuntimeException( 'Cannot commit: a joined editor save did not complete validation' );
 				}
 				if ( ! ( self::top()['checked'] ?? true ) ) {
 					self::authorize();
@@ -155,13 +198,16 @@ final class EditorSave {
 		}
 		self::open( 'rest', $collection, $postId, $before, $declared, $supplied ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		try {
-			$result = $save();
-			if ( ! is_wp_error( $result ) && ! ( self::top()['checked'] ?? true ) ) {
-				self::authorize();
-			}
+			$result         = $save();
 			$nested_failure = self::$stack[0]['failed'] ?? null;
 			if ( null !== $nested_failure ) {
 				throw $nested_failure;
+			}
+			if ( ! is_wp_error( $result ) && count( self::$stack ) > 1 ) {
+				throw new \RuntimeException( 'Cannot commit: a joined editor save did not complete validation' );
+			}
+			if ( ! is_wp_error( $result ) && ! ( self::top()['checked'] ?? true ) ) {
+				self::authorize();
 			}
 		} catch ( Refused $e ) {
 			self::rollback();
@@ -243,13 +289,17 @@ final class EditorSave {
 	/** wp_insert_post_data: open the save of a SpacePress post before core writes it. */
 	public static function begin( mixed $data, mixed $postarr, mixed $unsanitized = null, mixed $update = false ): mixed {
 		$plugin = Plugin::instance();
-		if ( ! is_array( $data ) || null === $plugin || $plugin->connection()->busy() || self::isSystem()
-			|| ( $collection = CoreAccess::collection( (string) ( $data['post_type'] ?? '' ) ) ) === null ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
+		if ( ! is_array( $data ) || null === $plugin || $plugin->connection()->busy() ) {
 			return $data;
 		}
-		$id = $update && is_array( $postarr ) ? (int) ( $postarr['ID'] ?? 0 ) : 0;
-		if ( $id > 0 ) {
-			unset( self::$aborted[ $id ] );
+		$post_type = (string) ( $data['post_type'] ?? '' );
+		$id        = $update && is_array( $postarr ) ? (int) ( $postarr['ID'] ?? 0 ) : 0;
+		if ( self::claim_system( $post_type, $id > 0 ? $id : null ) ) {
+			return $data;
+		}
+		$collection = CoreAccess::collection( $post_type );
+		if ( null === $collection ) {
+			return $data;
 		}
 		$top = self::top();
 		// A REST or restore scope claims its own wp_insert_post / wp_update_post once; any other save
@@ -267,7 +317,10 @@ final class EditorSave {
 		}
 		[$declared, $supplied] = self::formData( $collection );
 		if ( $plugin->connection()->inTransaction() ) {
-			self::$stack[] = self::scope( 'core', $collection, $id > 0 ? $id : null, $before, $declared, $supplied, nested: true, transactional: false );
+			self::push_joined(
+				$plugin->connection(),
+				self::scope( 'core', $collection, $id > 0 ? $id : null, $before, $declared, $supplied, nested: true, transactional: false )
+			);
 		} else {
 			self::open( 'core', $collection, $id > 0 ? $id : null, $before, $declared, $supplied );
 		}
@@ -281,36 +334,38 @@ final class EditorSave {
 		return $data;
 	}
 
-	/** clean_post_cache / wp_insert_post: an insert learns its post id here. */
-	public static function inserted( mixed $postId ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+	/** transition_post_status: an insert learns its post id before status/save hooks can run nested writes. */
+	public static function transitioned( mixed $newStatus, mixed $oldStatus, mixed $post ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve readable parameter names.
+		if ( 'new' === $oldStatus && $post instanceof \WP_Post ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve readable parameter name.
+			self::claim_insert_id( $post->ID, $post->post_type );
+		}
+	}
+
+	/** wp_insert_post: fallback ID capture for inserts that skip transition_post_status. */
+	public static function inserted( mixed $postId, mixed $post = null, mixed $update = false ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		if ( ! $update ) {
+			$type = $post instanceof \WP_Post ? $post->post_type : (string) get_post_type( (int) $postId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			self::claim_insert_id( (int) $postId, $type ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		}
+	}
+
+	private static function claim_insert_id( int $postId, string $postType ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve readable parameter names.
 		$top = self::top();
 		if ( null === $top || ! $top['claimed'] || null !== $top['postId'] || self::busy() || self::isSystem()
-			|| CoreAccess::collection( (string) get_post_type( (int) $postId ) ) !== $top['collection'] ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			|| CoreAccess::collection( $postType ) !== $top['collection'] ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve readable parameter name.
 			return;
 		}
-		self::$stack[ count( self::$stack ) - 1 ]['postId'] = (int) $postId; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		Plugin::instance()?->connection()->touchPost( (int) $postId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		self::$stack[ count( self::$stack ) - 1 ]['postId'] = $postId; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve readable parameter name.
+		Plugin::instance()?->connection()->touchPost( $postId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve readable parameter name.
 	}
 
 	public static function check( mixed $post ): void {
-		$id = $post instanceof \WP_Post ? $post->ID : (int) $post;
-		if ( isset( self::$aborted[ $id ] ) ) {
-			$error = self::$aborted[ $id ];
-			unset( self::$aborted[ $id ] );
-			$problem = \SpacePress\App::problem( $error );
-			wp_die(
-				esc_html( $problem['detail'] ),
-				'',
-				array(
-					'response'  => $problem['status'],
-					'code'      => $problem['code'],
-					'back_link' => true,
-				)
-			);
-			throw $error;
-		}
 		$top = self::top();
-		if ( null !== $top && 'restore' !== $top['owner'] && ! $top['checked'] && self::owns( $post ) ) {
+		if ( null === $top || ! self::owns( $post ) ) {
+			return;
+		}
+		self::die_if_failed( $top );
+		if ( 'restore' !== $top['owner'] && ! $top['checked'] ) {
 			self::authorize_or_die();
 		}
 	}
@@ -318,6 +373,7 @@ final class EditorSave {
 	public static function end( mixed $post ): void {
 		$top = self::top();
 		if ( null !== $top && 'core' === $top['owner'] && self::owns( $post ) ) {
+			self::die_if_failed( $top );
 			if ( ! $top['checked'] ) {
 				self::authorize_or_die();
 			}
@@ -334,8 +390,9 @@ final class EditorSave {
 			self::$stack[ count( self::$stack ) - 1 ]['prepared'] = false; // prepared at pre_delete_post: core started it, it goes on in it
 			return;
 		}
-		if ( null === $plugin || self::busy() || self::isSystem() || $plugin->connection()->inTransaction()
-			|| ( $collection = CoreAccess::collection( (string) get_post_type( (int) $postId ) ) ) === null ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Keep the assignment and its test together. Preserve the existing PHP variable name.
+		$post_type = (string) get_post_type( (int) $postId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		if ( null === $plugin || self::busy() || self::claim_system( $post_type, (int) $postId ) || $plugin->connection()->inTransaction() // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			|| ( $collection = CoreAccess::collection( $post_type ) ) === null ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
 			return;
 		}
 		self::open( 'delete', $collection, (int) $postId, null, null, array() ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -352,7 +409,8 @@ final class EditorSave {
 		if ( null !== $top && 'delete' === $top['owner'] && ( $top['prepared'] ?? false ) ) {
 			self::rollback(); // a prepared delete that never started: a later pre_delete_post declined it
 		}
-		if ( null === $plugin || self::busy() || self::isSystem() || $plugin->connection()->inTransaction() ) {
+		$post_type = (string) get_post_type( $postId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		if ( null === $plugin || self::busy() || self::system_matches( $post_type, $postId, true ) || $plugin->connection()->inTransaction() ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			return false;
 		}
 		self::open( 'delete', $collection, $postId, null, null, array() ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -381,6 +439,7 @@ final class EditorSave {
 	public static function endDelete( mixed $postId ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
 		$top = self::top();
 		if ( null !== $top && 'delete' === $top['owner'] && $top['postId'] === (int) $postId ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			self::die_if_failed( $top );
 			self::commit();
 		}
 	}
@@ -403,6 +462,7 @@ final class EditorSave {
 	public static function endRestore( mixed $postId ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
 		$top = self::top();
 		if ( null !== $top && 'restore' === $top['owner'] && $top['postId'] === (int) $postId ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			self::die_if_failed( $top );
 			self::authorize_or_die();
 			self::commit();
 		}
@@ -414,7 +474,6 @@ final class EditorSave {
 	 * caught it, or the request died. SpacePress's after hooks may not have run, so it rolls back.
 	 */
 	public static function shutdown(): void {
-		self::$aborted = array();
 		if ( array() !== self::$stack ) {
 			self::rollback();
 		}
@@ -480,13 +539,11 @@ final class EditorSave {
 
 	/**
 	 * Ensure a refused nested save can never be committed by its enclosing transaction, even if a
-	 * hook catches and swallows the thrown exception.
+	 * hook (such as `pre_post_update` or `save_post`) catches and swallows the thrown exception.
 	 *
-	 * - When EditorSave owns the outermost non-REST transaction (`core`/`restore`/`delete`), WordPress
-	 *   has no outer catch block around the save, so we roll back the entire transaction immediately.
-	 * - When an outer REST save or external `Db::transaction()` owns the transaction, we mark the
-	 *   connection rollback-only (and record the failure on the root REST scope) so the outer owner
-	 *   cannot commit the refused inner write.
+	 * Keeps the outer transaction open in rollback-only mode while retaining the outer scope and its
+	 * recorded failure so any remaining WordPress writes stay inside the transaction and roll back
+	 * cleanly at the outer save boundary (`check()`/`end()`/`rest()`) or at `shutdown()`.
 	 */
 	private static function abort_nested( \Throwable $error ): void {
 		$top    = self::top();
@@ -494,22 +551,40 @@ final class EditorSave {
 		if ( null !== $top && null !== $top['postId'] ) {
 			$plugin?->connection()->touchPost( $top['postId'] );
 		}
-		$root = self::$stack[0] ?? null;
-		if ( null !== $root && $root['transactional'] && 'rest' !== $root['owner'] ) {
-			if ( null !== $root['postId'] ) {
-				self::$aborted[ $root['postId'] ] = $error;
-			}
-			self::rollback();
-
-			return;
-		}
 		$plugin?->connection()->markRollbackOnly();
-		if ( null !== $root && 'rest' === $root['owner'] && ! isset( self::$stack[0]['failed'] ) ) {
+		if ( isset( self::$stack[0] ) && ! isset( self::$stack[0]['failed'] ) ) {
 			self::$stack[0]['failed'] = $error;
 		}
 		if ( null !== $top && $top['nested'] && 'rest' !== $top['owner'] ) {
 			array_pop( self::$stack );
 		}
+	}
+
+	/** Roll back and refuse at the outer boundary when a nested save failed inside this scope. */
+	private static function die_if_failed( array $top ): void {
+		$error = $top['failed'] ?? null;
+		if ( ! $error instanceof \Throwable ) {
+			return;
+		}
+		if ( 'rest' === $top['owner'] ) {
+			throw $error;
+		}
+		if ( $top['nested'] ) {
+			self::abort_nested( $error );
+			throw $error;
+		}
+		self::rollback();
+		$problem = \SpacePress\App::problem( $error );
+		wp_die(
+			esc_html( $problem['detail'] ),
+			'',
+			array(
+				'response'  => $problem['status'],
+				'code'      => $problem['code'],
+				'back_link' => true,
+			)
+		);
+		throw $error;
 	}
 
 	/**
@@ -532,7 +607,7 @@ final class EditorSave {
 		self::$stack[ count( self::$stack ) - 1 ]['checked'] = true;
 
 		$plugin = Plugin::instance();
-		if ( null === $top['postId'] || null === $plugin || self::isSystem() ) {
+		if ( null === $top['postId'] || null === $plugin ) {
 			return;
 		}
 		['collection' => $collection, 'postId' => $id, 'before' => $before] = $top;
@@ -658,6 +733,32 @@ final class EditorSave {
 	}
 
 	/**
+	 * Push a scope that joined an already-open transaction and register commit/rollback guards with
+	 * the transaction owner so an unfinished save (e.g. `wp_update_post(..., false, false)` that
+	 * omits `wp_after_insert_post`) can never commit without reaching validation.
+	 */
+	private static function push_joined( Connection $connection, array $scope ): void {
+		self::$stack[] = $scope;
+		$scope_id      = $scope['id'];
+		$connection->beforeCommit(
+			static function () use ( $scope_id ): void {
+				foreach ( self::$stack as $s ) {
+					if ( $s['id'] === $scope_id ) {
+						throw new \RuntimeException( 'Cannot commit: a joined editor save did not complete validation' );
+					}
+				}
+			}
+		);
+		$connection->onRollback(
+			static function () use ( $scope_id ): void {
+				self::$stack = array_values(
+					array_filter( self::$stack, static fn ( array $s ): bool => $s['id'] !== $scope_id )
+				);
+			}
+		);
+	}
+
+	/**
 	 * A save's state. `covers`: the update-rule filters (serialized) that match the row as it is
 	 * before the save, for the rule evaluated without data and with the request's declared data.
 	 */
@@ -683,6 +784,7 @@ final class EditorSave {
 
 		// A save opened by its own insert has claimed it; a REST or restore scope claims the first one it makes.
 		return array(
+			'id'            => ++self::$seq,
 			'owner'         => $owner,
 			'collection'    => $collection,
 			'postId'        => $postId, // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.

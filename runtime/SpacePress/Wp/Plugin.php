@@ -291,9 +291,10 @@ final class Plugin {
 	private function register_editor_save(): void {
 		add_filter( 'pre_wp_unique_post_slug', array( EditorSave::class, 'uniqueSlug' ), PHP_INT_MAX, 5 );
 		add_filter( 'wp_insert_post_data', array( EditorSave::class, 'begin' ), PHP_INT_MAX, 4 );
-		// Learn the newly inserted post ID before transition_post_status / save_post hooks can run nested writes.
-		add_action( 'clean_post_cache', array( EditorSave::class, 'inserted' ), PHP_INT_MIN, 1 );
-		add_action( 'wp_insert_post', array( EditorSave::class, 'inserted' ), 0, 1 );
+		// Learn the newly inserted post ID on transition_post_status (before status/save hooks can run
+		// nested writes) without reacting to unrelated clean_post_cache() events from metadata hooks.
+		add_action( 'transition_post_status', array( EditorSave::class, 'transitioned' ), PHP_INT_MIN, 3 );
+		add_action( 'wp_insert_post', array( EditorSave::class, 'inserted' ), PHP_INT_MIN, 3 );
 		// After fillEditorDefaults (8) and core's revision (9), before SpacePress's after hooks (20).
 		add_action( 'wp_after_insert_post', array( EditorSave::class, 'check' ), 9, 1 );
 		add_action( 'wp_after_insert_post', array( EditorSave::class, 'end' ), PHP_INT_MAX, 1 );
@@ -480,7 +481,9 @@ final class Plugin {
 			)
 		) as $id ) {
 			WpUserStore::fillDefaults( $this->schema, (int) $id );
-			WpUserStore::syncRole( (int) $id );
+			if ( ! WpUserStore::syncRole( (int) $id ) ) {
+				throw new \RuntimeException( 'Failed to synchronize sp_role for user #' . (int) $id );
+			}
 		}
 		WpUserStore::markRolesCurrent();
 	}
@@ -490,7 +493,7 @@ final class Plugin {
 		if ( null !== $this->unavailable || ( $this->schema->auth()['collection'] ?? null ) === null || WpUserStore::rolesCurrent() ) {
 			return;
 		}
-		Migrator::upgrade(
+		$this->unavailable = Migrator::upgrade(
 			$this->connection(),
 			WpUserStore::ROLE_VERSION_OPTION,
 			static fn (): bool => WpUserStore::rolesCurrent( true ),

@@ -692,6 +692,10 @@ final class Connection {
 		}
 	}
 
+	public function isRollbackOnly(): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		return $this->depth > 0 && $this->rollbackOnly; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+	}
+
 	/**
 	 * Run $cb as the open transaction's last statements, just before COMMIT, so what it writes is
 	 * held for the shortest time and commits or rolls back with everything else. A throw rolls the

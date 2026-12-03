@@ -149,12 +149,25 @@ final class WpUserStore implements Store {
 	 * The ladder role every member row, filter and access rule reads: kept in `sp_role` usermeta
 	 * and recomputed from WP_User::has_cap (WordPress's own ordered role/capability merge, exactly
 	 * what authentication uses) whenever a user's roles or capabilities change.
+	 *
+	 * Returns true once the stored `sp_role` matches the mapped role (or the user no longer exists),
+	 * and false if persistence failed so bulk backfills never mark stale roles current.
 	 */
-	public static function syncRole( int $userId ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+	public static function syncRole( int $userId ): bool { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$user = get_userdata( $userId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		if ( $user instanceof \WP_User ) {
-			update_user_meta( $userId, self::ROLE_META, WpAuth::map( $user )['role'] ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		if ( ! $user instanceof \WP_User ) {
+			return true;
 		}
+		$expected = WpAuth::map( $user )['role'];
+		$written  = update_user_meta( $userId, self::ROLE_META, $expected ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		if ( false !== $written ) {
+			return true;
+		}
+		// `update_user_meta()` returns false both when the value already matched and when the DB
+		// write failed; compare against a fresh read to distinguish no-op from failure.
+		wp_cache_delete( $userId, 'user_meta' ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+
+		return get_user_meta( $userId, self::ROLE_META, true ) === $expected; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 	}
 
 	/** Whether every user's stored `sp_role` reflects the current `WpAuth::map()` version. */
@@ -179,7 +192,9 @@ final class WpUserStore implements Store {
 				'number' => -1,
 			)
 		) as $id ) {
-			self::syncRole( (int) $id );
+			if ( ! self::syncRole( (int) $id ) ) {
+				throw new \RuntimeException( 'Failed to synchronize sp_role for user #' . (int) $id );
+			}
 		}
 		self::markRolesCurrent();
 	}

@@ -18,9 +18,15 @@ final class Security {
 	}
 	private const WRAP_PREFIX = 'v1:';
 
-	public static function seal( string $value ): string {
+	/**
+	 * Encrypt a secret. Pass `$versioned = true` for signing keys wrapped under the rotatable
+	 * `SP_IDENTITY_MASTER_KEY` ring (migrated via `Keys::resealAll()`); other secrets (MFA TOTP
+	 * seeds, webhook secrets) stay on the WordPress salt so retiring a master key never invalidates
+	 * enrolled authenticators or webhooks.
+	 */
+	public static function seal( string $value, bool $versioned = false ): string {
 		$nonce = random_bytes( SODIUM_CRYPTO_SECRETBOX_NONCEBYTES );
-		$ring  = self::masterKeys();
+		$ring  = $versioned ? self::masterKeys() : array();
 		if ( array() !== $ring ) {
 			$kid = (string) array_key_first( $ring );
 			return self::WRAP_PREFIX . $kid . ':' . base64_encode(
@@ -292,8 +298,11 @@ final class Security {
 	}
 
 	private static function env( string $name ): string {
-		$value = class_exists( \SpacePress\Env::class ) ? \SpacePress\Env::get( $name ) : null;
-		if ( null === $value && defined( $name ) && is_scalar( constant( $name ) ) ) {
+		if ( class_exists( \SpacePress\Env::class ) ) {
+			return trim( (string) ( \SpacePress\Env::get( $name ) ?? '' ) );
+		}
+		$value = null;
+		if ( defined( $name ) && is_scalar( constant( $name ) ) ) {
 			$value = (string) constant( $name );
 		}
 		if ( null === $value ) {

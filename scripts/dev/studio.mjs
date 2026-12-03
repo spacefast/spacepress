@@ -148,6 +148,12 @@ export async function setupSite(run, spec, options) {
   }
 }
 
+// Studio counts each launch and, in an automated run (CI=…), prints "Would have bumped stat: …" to
+// stdout instead, which ends up in front of WP-CLI's own output. Its hidden --avoid-telemetry skips
+// the launch stats. It goes last: Studio's `wp` reads WP-CLI's arguments from argv[3] on and
+// removes the flag from them itself.
+const STUDIO_QUIET = ['--avoid-telemetry'];
+
 function studioEnvironment(env = process.env) {
   // Studio binds localhost using normal DNS lookup, while Node's connections can ignore ::1
   // on a host with only IPv6 loopback. Prefer IPv4 for Studio and its workers.
@@ -158,7 +164,7 @@ function executeStudio(studio, site, args, options) {
   const preload = ['create', 'start'].includes(args[0])
     ? ['--import', pathToFileURL(join(here, 'studio-download.mjs')).href]
     : [];
-  return execute(process.execPath, [...preload, studio, ...args, '--path', site], {
+  return execute(process.execPath, [...preload, studio, ...args, '--path', site, ...STUDIO_QUIET], {
     ...options, label: studio, env: studioEnvironment(options?.env),
     filterUpdate: ['create', 'start', 'stop', 'status'].includes(args[0]),
   });
@@ -749,7 +755,7 @@ async function exportSite(content, seed) {
   async function cleanup() {
     if (created) {
       await run(['stop'], { capture: true }).catch(() => {});
-      await execute(process.execPath, [studio, 'delete', site, '--no-files'], { capture: true, env: studioEnvironment() }).catch(() => {});
+      await execute(process.execPath, [studio, 'delete', site, '--no-files', ...STUDIO_QUIET], { capture: true, env: studioEnvironment() }).catch(() => {});
       created = false;
     }
     await rm(work, { recursive: true, force: true });
@@ -849,7 +855,7 @@ async function main() {
   };
   if (mode === 'wp') {
     // `spacepress wp` and the site commands: WP-CLI's own stdio and exit status, untouched.
-    const child = spawn(process.execPath, [await binary(), 'wp', ...process.argv.slice(4), '--path', managed.owner.site], {
+    const child = spawn(process.execPath, [await binary(), 'wp', ...process.argv.slice(4), '--path', managed.owner.site, ...STUDIO_QUIET], {
       stdio: 'inherit', env: studioEnvironment(studioEnv),
     });
     const [code, signal] = await once(child, 'exit');

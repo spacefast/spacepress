@@ -474,7 +474,7 @@ final class Migrator {
 				return false;
 			}
 
-			return array_filter( $rows, static fn ( array $r ): bool => (int) $r['u'] !== (int) ! $unique ) === array();
+			return array() === array_filter( $rows, static fn ( array $r ): bool => (int) ! $unique !== (int) $r['u'] );
 		}
 
 		// 4. ALTER TABLE `tbl` DROP INDEX `idx`

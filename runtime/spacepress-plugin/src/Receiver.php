@@ -440,9 +440,9 @@ final class Receiver {
 		$expires = $now + HOUR_IN_SECONDS;
 		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name is derived from $wpdb->prefix.
 		$wpdb->query( $wpdb->prepare( "DELETE FROM `$table` WHERE `deployment` = %s AND `kind` = %s AND `part_index` = %d", $id, $kind, $index ) );
-		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name is derived from $wpdb->prefix.
 		$inserted = $wpdb->query(
 			$wpdb->prepare(
+				// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name is derived from $wpdb->prefix.
 				"INSERT INTO `$table` (`deployment`, `kind`, `part_index`, `total`, `sha256`, `bytes`, `body`, `expires_at`) VALUES (%s, %s, %d, %d, %s, %d, %s, %d)",
 				$id,
 				$kind,
@@ -570,12 +570,12 @@ final class Receiver {
 			$receipt = Site::locked(
 				static function () use ( $root, $build, $deployment, $id, $phase ): array {
 					self::current( $deployment['manifest'] );
-					$init_method   = new \ReflectionMethod( \SpacePress\Loader\Loader::class, 'initialize' );
-					$init_options  = array(
+					$init_method  = new \ReflectionMethod( \SpacePress\Loader\Loader::class, 'initialize' );
+					$init_options = array(
 						'deferSeed' => true,
 						'phase'     => 'prepare' === $phase ? 'migrate' : 'all',
 					);
-					$receipt       = $init_method->getNumberOfParameters() >= 3
+					$receipt      = $init_method->getNumberOfParameters() >= 3
 						? \SpacePress\Loader\Loader::initialize( $root, $build, $init_options )
 						: \SpacePress\Loader\Loader::initialize( $root, $build );
 					if ( 'prepare' === $phase ) {

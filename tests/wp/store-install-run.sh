@@ -43,14 +43,15 @@ root=/var/www/html/wp-content/plugins/spacepress-store
 # What installing could touch: every table and column, every option (roles, rewrite rules and
 # SpacePress's markers among them) except the test host's call log and Action Scheduler's queue-runner
 # lock, the migration ledger, posts and their meta, users' meta, Action Scheduler's pending actions
-# and WordPress's cron events, and the private files directory.
+# (except its own recurring-actions housekeeping hook, which any request may schedule) and WordPress's
+# cron events, and the private files directory.
 site() {
   local q
   for q in "SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() ORDER BY 1, 2" \
     "SELECT option_name, MD5(option_value) FROM wp_options WHERE option_name NOT LIKE '\\_transient%' AND option_name NOT LIKE '\\_site\\_transient%' AND option_name NOT IN ('sp_test_contract', 'installlane_hook_ran') AND option_name NOT LIKE 'action\\_scheduler\\_lock\\_%' ORDER BY 1" \
     "SELECT * FROM wp_sp__migrations ORDER BY app, id" "SELECT ID, post_type, post_status, post_name FROM wp_posts ORDER BY ID" \
     "SELECT post_id, meta_key, MD5(meta_value) FROM wp_postmeta ORDER BY 1, 2" "SELECT user_id, meta_key, MD5(meta_value) FROM wp_usermeta ORDER BY 1, 2" \
-    "SELECT hook, status, \`group_id\` FROM wp_actionscheduler_actions WHERE status = 'pending' ORDER BY 1"; do
+    "SELECT hook, status, \`group_id\` FROM wp_actionscheduler_actions WHERE status = 'pending' AND hook <> 'action_scheduler_run_recurring_actions_schedule_hook' ORDER BY 1"; do
     "$here/harness.sh" sql "$q" 2>/dev/null || echo "missing: $q"
   done
   wp cron event list --fields=hook --format=csv 2>/dev/null | sort

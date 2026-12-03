@@ -417,12 +417,16 @@ fn shadow_snapshot(c: &Collection, schema: &Schema, queried: &std::collections::
         }),
     );
     for col in c.shadow_meta_columns() {
+        let phys = col.physical_name();
+        if phys.eq_ignore_ascii_case("post_id") || phys.eq_ignore_ascii_case("_live") {
+            continue;
+        }
         let mut snap = column_snapshot(col, schema);
         snap["notNull"] = json!(false);
         snap["primaryKey"] = json!(false);
         snap["autoIncrement"] = json!(false);
         snap["default"] = Json::Null;
-        cols.insert(col.physical_name().to_string(), snap);
+        cols.insert(phys.to_string(), snap);
     }
     let mut table = json!({
         "editor": false,
@@ -435,7 +439,11 @@ fn shadow_snapshot(c: &Collection, schema: &Schema, queried: &std::collections::
         .iter()
         .filter(|(table_name, col)| table_name == &c.table && c.columns.contains_key(col))
         .map(|(_, col)| c.columns[col].physical_name().to_string())
-        .filter(|phys| phys != "post_id" && phys != "_live" && table["columns"].get(phys).is_some())
+        .filter(|phys| {
+            !phys.eq_ignore_ascii_case("post_id")
+                && !phys.eq_ignore_ascii_case("_live")
+                && table["columns"].get(phys).is_some()
+        })
         .collect();
     q_cols.sort();
     q_cols.dedup();
@@ -455,9 +463,11 @@ fn shadow_snapshot(c: &Collection, schema: &Schema, queried: &std::collections::
                 })
                 .collect();
             if !physical_fields.is_empty()
-                && physical_fields
-                    .iter()
-                    .all(|f| f != "post_id" && f != "_live" && table["columns"].get(f).is_some())
+                && physical_fields.iter().all(|f| {
+                    !f.eq_ignore_ascii_case("post_id")
+                        && !f.eq_ignore_ascii_case("_live")
+                        && table["columns"].get(f).is_some()
+                })
             {
                 Some(json!({ "columns": physical_fields, "unique": unique }))
             } else {
@@ -2506,5 +2516,64 @@ mod tests {
             assert!(m1.sql.contains(&format!("`f{i:02}` ")), "missing f{i:02} in {}", m1.sql);
         }
         assert!(apply_step(&mut history, &v1).unwrap().is_none());
+    }
+
+    #[test]
+    fn shadow_table_preserves_internal_columns_against_reserved_field_names() {
+        use crate::schema::{ColType, Column, Schema};
+
+        let mut schema = Schema {
+            name: "reservedapp".into(),
+            ..Default::default()
+        };
+        let post_id_exact = Column::new("post_id", ColType::Integer);
+        let post_id_mixed = Column::new("Post_id", ColType::Integer);
+        let live_exact = Column::new("_live", ColType::Text);
+        let live_mixed = Column::new("_Live", ColType::Text);
+        let mut aliased = Column::new("externalPost", ColType::Integer);
+        aliased.storage_name = Some("POST_ID".into());
+        let valid = Column::new("sku", ColType::Text);
+        let mut runtime_only = Column::new("rtField", ColType::Text);
+        runtime_only.runtime_added = true;
+
+        schema.collections.insert(
+            "items".into(),
+            post_collection(
+                "items",
+                vec![
+                    post_id_exact,
+                    post_id_mixed,
+                    live_exact,
+                    live_mixed,
+                    aliased,
+                    valid,
+                    runtime_only,
+                ],
+            ),
+        );
+        // Collection with ONLY a runtime-added field emits no shadow table and no `metaTable`.
+        let mut rt_only_col = Column::new("dynamicNote", ColType::Text);
+        rt_only_col.runtime_added = true;
+        schema
+            .collections
+            .insert("notes".into(), post_collection("notes", vec![rt_only_col]));
+
+        let v1 = snapshot(&schema);
+        let mut history = Vec::new();
+        let (m1, _) = apply_step(&mut history, &v1).unwrap().unwrap();
+        assert!(m1.sql.contains("CREATE TABLE `{prefix}sp__meta_items`"), "{}", m1.sql);
+        assert!(m1.sql.contains("`post_id` BIGINT UNSIGNED NOT NULL"), "{}", m1.sql);
+        assert!(m1.sql.contains("PRIMARY KEY (`post_id`)"), "{}", m1.sql);
+        assert!(m1.sql.contains("`_live` TINYINT(1) DEFAULT 1"), "{}", m1.sql);
+        assert!(!m1.sql.contains("`Post_id`"), "{}", m1.sql);
+        assert!(!m1.sql.contains("`_Live`"), "{}", m1.sql);
+        assert!(!m1.sql.contains("`POST_ID`"), "{}", m1.sql);
+        assert!(!m1.sql.contains("`rtField`"), "{}", m1.sql);
+        assert!(m1.sql.contains("`sku` LONGTEXT"), "{}", m1.sql);
+        assert!(!m1.sql.contains("sp__meta_notes"), "{}", m1.sql);
+
+        let php = crate::schema_php::render(&schema);
+        assert!(php.contains("'metaColumns' => ['sku']"), "{php}");
+        assert!(!php.contains("sp__meta_notes"), "{php}");
     }
 }

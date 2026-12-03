@@ -23,6 +23,7 @@ use SpacePress\Sql;
 use SpacePress\Viewer;
 use SpacePress\Wp\CompositeStore;
 use SpacePress\Wp\DbError;
+use SpacePress\Wp\DestructiveMigrations;
 use SpacePress\Wp\Migrator;
 use SpacePress\Wp\Plugin;
 use SpacePress\Wp\PostMetaShadow;
@@ -67,6 +68,12 @@ $wide_columns = array(
 		'type'   => 'group',
 		'fields' => array(
 			'metaTitle' => array( 'type' => 'text' ),
+		),
+	),
+	'seo_meta'     => array(
+		'type'   => 'group',
+		'fields' => array(
+			'title' => array( 'type' => 'text' ),
 		),
 	),
 	'steps'        => array(
@@ -125,7 +132,7 @@ $wide_columns = array(
 	),
 );
 
-$wide_meta_cols = array( 'sku', 'code', 'tags', 'photos', 'extra', 'seo', 'steps' );
+$wide_meta_cols = array( 'sku', 'code', 'tags', 'photos', 'extra', 'seo', 'seo_meta', 'steps' );
 $wide_ddl_cols  = array(
 	'`post_id` BIGINT UNSIGNED NOT NULL',
 	'`_live` TINYINT(1) DEFAULT 1',
@@ -135,6 +142,7 @@ $wide_ddl_cols  = array(
 	'`photos` LONGTEXT',
 	'`extra` LONGTEXT',
 	'`seo` LONGTEXT',
+	'`seo_meta` LONGTEXT',
 	'`steps` LONGTEXT',
 );
 
@@ -885,5 +893,390 @@ $cols = array_column(
 	'n'
 );
 check( 'online DDL added `note` column to sp__meta_legacy_articles', in_array( 'note', $cols, true ), implode( ', ', $cols ) );
+
+// ================================================================
+// 6. Hardening & edge-case regressions
+// ================================================================
+
+// 6a. Empty string '' representation matches between write-through and sync_post/backfill.
+$empty_id = (int) $db->insert(
+	'wide_items',
+	array(
+		'title' => 'Empty Text Item',
+		'sku'   => 'SKU-EMPTY-1',
+		'f05'   => '',
+	),
+	true,
+	$editor
+)[0]['id'];
+eq(
+	'write-through stores empty text as NULL in shadow table (matching wp_postmeta NULLIF)',
+	$conn->run( 'SELECT `f05` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?', array( $empty_id ) )[0]['f05'],
+	null
+);
+$shadow->sync_post( 'wide_items', $empty_id );
+eq(
+	'sync_post preserves identical NULL representation for empty text',
+	$conn->run( 'SELECT `f05` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?', array( $empty_id ) )[0]['f05'],
+	null
+);
+
+// 6b. Overlapping group prefixes (`seo` vs `seo_meta`): nested edit refreshes true owner `seo_meta`.
+$overlap_id = (int) $db->insert(
+	'wide_items',
+	array(
+		'title'    => 'Overlap Group Item',
+		'sku'      => 'SKU-OVERLAP-1',
+		'seo'      => array( 'metaTitle' => 'Keep SEO' ),
+		'seo_meta' => array( 'title' => 'Old Meta Title' ),
+	),
+	true,
+	$editor
+)[0]['id'];
+update_post_meta( $overlap_id, 'sp_seo_meta_title', 'Updated Meta Title' );
+$overlap_read = $db->findFirst( 'wide_items', array( 'where' => array( 'id' => $overlap_id ) ), $editor );
+eq( 'overlapping group edit preserves seo.metaTitle', $overlap_read['seo']['metaTitle'] ?? null, 'Keep SEO' );
+eq( 'overlapping group edit updates seo_meta.title in shadow table', $overlap_read['seo_meta']['title'] ?? null, 'Updated Meta Title' );
+
+// 6c. Direct update_post_meta duplicate SKU outside a transaction rolls back wp_postmeta + cache atomically.
+$direct_id  = (int) $db->insert(
+	'wide_items',
+	array(
+		'title' => 'Direct Meta Rollback',
+		'sku'   => 'SKU-DIRECT-ORIG',
+		'code'  => 'CODE-BULK-1',
+	),
+	true,
+	$editor
+)[0]['id'];
+$direct_dup = null;
+try {
+	update_post_meta( $direct_id, 'sp_sku', 'SKU-OVERLAP-1' );
+} catch ( \SpacePress\HttpError $e ) {
+	$direct_dup = $e->errorCode; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+}
+eq( 'direct update_post_meta duplicate SKU throws unique_violation', $direct_dup, 'unique_violation' );
+eq( 'direct update_post_meta rollback leaves wp_postmeta (and cache) unchanged', get_post_meta( $direct_id, 'sp_sku', true ), 'SKU-DIRECT-ORIG' );
+eq(
+	'direct update_post_meta rollback leaves shadow table unchanged',
+	$conn->run( 'SELECT `sku` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?', array( $direct_id ) )[0]['sku'],
+	'SKU-DIRECT-ORIG'
+);
+
+// 6d. Bulk delete (`delete_post_meta_by_key`) clears shadowed values across all affected posts and releases uniqueness.
+$bulk_id = (int) $db->insert(
+	'wide_items',
+	array(
+		'title' => 'Bulk Meta Delete 2',
+		'sku'   => 'SKU-BULK-2',
+		'code'  => 'CODE-BULK-2',
+	),
+	true,
+	$editor
+)[0]['id'];
+delete_post_meta_by_key( 'sp_code' );
+eq(
+	'delete_post_meta_by_key clears code in shadow row 1',
+	$conn->run( 'SELECT `code` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?', array( $direct_id ) )[0]['code'],
+	null
+);
+eq(
+	'delete_post_meta_by_key clears code in shadow row 2',
+	$conn->run( 'SELECT `code` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?', array( $bulk_id ) )[0]['code'],
+	null
+);
+// Reusing CODE-BULK-1 now succeeds because the bulk delete released it in the shadow table.
+update_post_meta( $bulk_id, 'sp_code', 'CODE-BULK-1' );
+eq(
+	'code released by delete_post_meta_by_key can be reused',
+	$conn->run( 'SELECT `code` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?', array( $bulk_id ) )[0]['code'],
+	'CODE-BULK-1'
+);
+
+// 6e. Post-type change via wp_update_post deletes old collection's shadow row and releases its unique value.
+$retype_id = (int) $db->insert(
+	'wide_items',
+	array(
+		'title' => 'Retype Target',
+		'sku'   => 'SKU-RETYPE-1',
+	),
+	true,
+	$editor
+)[0]['id'];
+wp_update_post(
+	array(
+		'ID'        => $retype_id,
+		'post_type' => 'post',
+	)
+);
+eq(
+	'changing post_type to unmanaged removes old shadow row',
+	$conn->run( 'SELECT 1 FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?', array( $retype_id ) ),
+	array()
+);
+$retype_reuse_id = (int) $db->insert(
+	'wide_items',
+	array(
+		'title' => 'Retype Reuse',
+		'sku'   => 'SKU-RETYPE-1',
+	),
+	true,
+	$editor
+)[0]['id'];
+check( 'SKU released by post_type change can be reused by new item', $retype_reuse_id > 0 );
+
+// 6f. pre_delete_post returning false refuses WpPostStore::delete() and preserves the shadow row.
+$refuse_id     = (int) $db->insert(
+	'wide_items',
+	array(
+		'title' => 'Refused Delete',
+		'sku'   => 'SKU-REFUSE-DEL',
+	),
+	true,
+	$editor
+)[0]['id'];
+$refuse_filter = static fn ( mixed $delete, \WP_Post $post ): mixed => (int) $post->ID === $refuse_id ? false : $delete;
+add_filter( 'pre_delete_post', $refuse_filter, 10, 2 );
+$refuse_err = null;
+try {
+	$db->transaction( static fn () => $store->delete( 'wide_items', $refuse_id ) );
+} catch ( \Throwable $e ) {
+	$refuse_err = $e->getMessage();
+} finally {
+	remove_filter( 'pre_delete_post', $refuse_filter, 10 );
+}
+check( 'refused wp_delete_post throws and aborts delete transaction', null !== $refuse_err && str_contains( $refuse_err, 'refused deletion' ), (string) $refuse_err );
+eq(
+	'refused delete preserves shadow row intact',
+	$conn->run( 'SELECT `sku` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?', array( $refuse_id ) )[0]['sku'],
+	'SKU-REFUSE-DEL'
+);
+
+// 6g. Wide 68-field collection stays queryable with bounded joins while backfill is pending.
+$saved_shadow_state = get_option( 'sp_shadowapp_meta_shadow', array() );
+$pending_state      = is_array( $saved_shadow_state ) ? $saved_shadow_state : array();
+$pending_state['wide_items'] = array(
+	'status'    => 'pending',
+	'signature' => $shadow->signature( 'wide_items' ),
+	'cursor'    => 0,
+	'synced'    => 0,
+	'conflicts' => array(),
+);
+update_option( 'sp_shadowapp_meta_shadow', $pending_state, false );
+PostMetaShadow::forget_cache();
+eq( 'wide_items reports is_ready() = false while pending', $shadow->is_ready( 'wide_items' ), false );
+$pending_wide_sql = Sql::select(
+	$plugin->schema,
+	$store,
+	'wide_items',
+	array(
+		'where'   => array( 'sku' => 'SKU-OVERLAP-1' ),
+		'orderBy' => array( 'f06' => 'desc' ),
+	)
+);
+check(
+	'pending wide_items read uses bounded wp_postmeta joins (<= 3, well below MySQL 61-join ceiling)',
+	substr_count( $pending_wide_sql['sql'], 'LEFT JOIN' ) <= 3,
+	'joins=' . substr_count( $pending_wide_sql['sql'], 'LEFT JOIN' ) . ' sql=' . $pending_wide_sql['sql']
+);
+$pending_wide_rows = $db->findMany(
+	'wide_items',
+	array(
+		'where'   => array( 'sku' => 'SKU-OVERLAP-1' ),
+		'orderBy' => array( 'f06' => 'desc' ),
+	),
+	$editor
+);
+eq( 'pending wide_items read returns matching row', count( $pending_wide_rows ), 1 );
+eq( 'pending wide_items read hydrates projected fields from meta cache', $pending_wide_rows[0]['seo_meta']['title'] ?? null, 'Updated Meta Title' );
+update_option( 'sp_shadowapp_meta_shadow', $saved_shadow_state, false );
+PostMetaShadow::forget_cache();
+
+// 6h. Stale backfill generation/cursor rejection & failed enqueue handling.
+$cur_sig = $shadow->signature( 'legacy_articles' );
+$stale_state = get_option( 'sp_shadowapp_meta_shadow', array() );
+$stale_state['legacy_articles'] = array(
+	'status'    => 'pending',
+	'signature' => $cur_sig,
+	'cursor'    => 0,
+	'synced'    => 0,
+	'conflicts' => array(),
+);
+update_option( 'sp_shadowapp_meta_shadow', $stale_state, false );
+PostMetaShadow::forget_cache();
+
+$stale_sig_res = $shadow->run_batch( 'legacy_articles', 999999, 2, false, 'stale-old-signature' );
+eq( 'stale signature backfill batch is rejected without marking ready', $stale_sig_res['status'], 'stale' );
+eq( 'collection remains pending after stale signature batch', $shadow->is_ready( 'legacy_articles' ), false );
+
+$stale_cursor_res = $shadow->run_batch( 'legacy_articles', 999999, 2, false, $cur_sig );
+eq( 'mismatched cursor backfill batch is rejected without marking ready', $stale_cursor_res['status'], 'stale' );
+eq( 'collection remains pending after mismatched cursor batch', $shadow->is_ready( 'legacy_articles' ), false );
+
+// Failed Action Scheduler / WP-Cron enqueue reports schedule_failed and preserves recoverable cursor.
+if ( function_exists( 'as_unschedule_all_actions' ) ) {
+	as_unschedule_all_actions( PostMetaShadow::BACKFILL_HOOK, null, 'spacepress-shadowapp' );
+}
+wp_clear_scheduled_hook( PostMetaShadow::BACKFILL_HOOK, array( 'legacy_articles', 0, PostMetaShadow::DEFAULT_BATCH_SIZE, $cur_sig ) );
+$block_as   = static fn ( mixed $pre, mixed $ts, mixed $hook ): mixed => PostMetaShadow::BACKFILL_HOOK === $hook ? 0 : $pre;
+$block_cron = static fn ( mixed $pre, mixed $event ): mixed => is_object( $event ) && PostMetaShadow::BACKFILL_HOOK === ( $event->hook ?? null ) ? false : $pre;
+add_filter( 'pre_as_schedule_single_action', $block_as, 10, 3 );
+add_filter( 'pre_schedule_event', $block_cron, 10, 2 );
+try {
+	$failed_enqueue = $shadow->after_migrate( 2 );
+} finally {
+	remove_filter( 'pre_as_schedule_single_action', $block_as, 10 );
+	remove_filter( 'pre_schedule_event', $block_cron, 10 );
+}
+eq( 'failed backfill enqueue reports schedule_failed instead of scheduled', $failed_enqueue['legacy_articles']['status'] ?? null, 'schedule_failed' );
+$saved_after_fail = get_option( 'sp_shadowapp_meta_shadow', array() );
+eq( 'failed backfill enqueue preserves pending cursor=0 for recovery', $saved_after_fail['legacy_articles']['cursor'] ?? null, 0 );
+
+// 6i. Runtime-only fields on a collection without metaTable are excluded from shadow paths.
+$rt_schema = new \SpacePress\Schema(
+	array(
+		'name'        => 'rtapp',
+		'collections' => array(
+			'notes' => array(
+				'key'        => 'notes',
+				'editor'     => true,
+				'primaryKey' => 'id',
+				'title'      => 'title',
+				'columns'    => array(
+					'id'          => array( 'type' => 'integer', 'primaryKey' => true ),
+					'title'       => array( 'type' => 'text' ),
+					'runtimeNote' => array( 'type' => 'text' ),
+				),
+				'wp'         => array(
+					'postType'       => 'sp_notes',
+					'groupKey'       => 'group_sp_notes',
+					'metaPrefix'     => 'sp_',
+					'fieldKeyPrefix' => 'field_sp_notes_',
+				),
+			),
+		),
+	)
+);
+eq( 'collection without metaTable returns null from meta_table()', $rt_schema->meta_table( 'notes' ), null );
+eq( 'collection without metaTable returns empty shadow_columns()', \SpacePress\Schema::shadow_columns( $rt_schema->collection( 'notes' ) ), array() );
+
+// 6j. DestructiveMigrations::dropTable() protects active shadow tables and allows retired shadow tables.
+$danger_dir = $wp->dir . '/danger-shadow-migrations';
+mkdir( $danger_dir . '/20261203031000_aaaaaa_create_shadow', 0777, true );
+mkdir( $danger_dir . '/20261203032000_bbbbbb_retire_shadow', 0777, true );
+file_put_contents(
+	$danger_dir . '/20261203031000_aaaaaa_create_shadow/ops.json',
+	wp_json_encode(
+		array(
+			'id'  => '20261203031000_aaaaaa_create_shadow',
+			'ops' => array(
+				array(
+					'op'            => 'createTable',
+					'table'         => 'sp__meta_retired_kind',
+					'physicalTable' => '{prefix}sp__meta_retired_kind',
+					'def'           => array(
+						'shadow'  => array( 'collection' => 'retired_kind' ),
+						'columns' => array(
+							'post_id' => array( 'type' => 'integer', 'primaryKey' => true ),
+							'_live'   => array( 'type' => 'boolean' ),
+						),
+					),
+				),
+				array(
+					'op'            => 'createTable',
+					'table'         => 'sp__meta_legacy_articles',
+					'physicalTable' => '{prefix}sp__meta_legacy_articles',
+					'def'           => array(
+						'shadow'  => array( 'collection' => 'legacy_articles' ),
+						'columns' => array(
+							'post_id' => array( 'type' => 'integer', 'primaryKey' => true ),
+							'_live'   => array( 'type' => 'boolean' ),
+						),
+					),
+				),
+			),
+		)
+	)
+);
+file_put_contents(
+	$danger_dir . '/20261203032000_bbbbbb_retire_shadow/ops.json',
+	wp_json_encode(
+		array(
+			'id'  => '20261203032000_bbbbbb_retire_shadow',
+			'ops' => array(
+				array(
+					'op'            => 'retireTable',
+					'table'         => 'sp__meta_retired_kind',
+					'physicalTable' => '{prefix}sp__meta_retired_kind',
+				),
+				array(
+					'op'            => 'retireTable',
+					'table'         => 'sp__meta_legacy_articles',
+					'physicalTable' => '{prefix}sp__meta_legacy_articles',
+				),
+			),
+		)
+	)
+);
+$conn->run( 'CREATE TABLE `' . $wpdb->prefix . 'sp__meta_retired_kind` (`post_id` BIGINT UNSIGNED NOT NULL, `_live` TINYINT(1) DEFAULT 1, PRIMARY KEY (`post_id`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4' );
+$ledger_tbl = $wpdb->prefix . 'sp__migrations';
+$conn->run(
+	"INSERT INTO `$ledger_tbl` (`app`, `id`, `kind`, `applied_at`) VALUES (?, ?, 'schema', ?)",
+	array( 'shadowapp', '20261203032000_bbbbbb_retire_shadow', '2026-12-03T03:20:00.000Z' )
+);
+// Enable danger provider for this test via reflection/schema helper using a dedicated Plugin with danger enabled.
+DestructiveMigrations::registerFor( $plugin );
+$danger_plugin = new Plugin(
+	$wp->dir,
+	$wp->dir . '/plugin.php',
+	new \SpacePress\Schema(
+		$schema + array(
+			'migrationProviders' => array(
+				DestructiveMigrations::PROVIDER_ID => array(
+					'cliOnly'        => true,
+					'requireArchive' => false,
+				),
+			),
+		)
+	)
+);
+// Active shadow table (sp__meta_legacy_articles) must be refused as active_table!
+$active_drop_code = null;
+try {
+	DestructiveMigrations::dropTable(
+		$danger_plugin,
+		'sp__meta_legacy_articles',
+		array(
+			'confirmRows' => 5,
+			'reason'      => 'test active guard',
+		),
+		$danger_dir,
+		true
+	);
+} catch ( \SpacePress\HttpError $e ) {
+	$active_drop_code = $e->errorCode; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+}
+eq( 'DestructiveMigrations::dropTable refuses active shadow table', $active_drop_code, 'active_table' );
+
+// Retired shadow table (sp__meta_retired_kind) is allowed through cleanup guard and dropped!
+$retired_drop = DestructiveMigrations::dropTable(
+	$danger_plugin,
+	'sp__meta_retired_kind',
+	array(
+		'confirmRows' => 0,
+		'reason'      => 'purge retired shadow table',
+	),
+	$danger_dir,
+	true
+);
+eq( 'DestructiveMigrations::dropTable drops retired shadow table', $retired_drop['operation'] ?? null, 'drop-table' );
+eq(
+	'retired shadow table is gone from DB after dropTable',
+	$conn->run(
+		'SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?',
+		array( $wpdb->prefix . 'sp__meta_retired_kind' )
+	),
+	array()
+);
 
 finish( 'postmeta_shadow_test' );

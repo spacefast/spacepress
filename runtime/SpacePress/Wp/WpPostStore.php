@@ -59,6 +59,13 @@ final class WpPostStore implements Store {
 	/** What follows the item's id in the name of its staged revision ({@see stagedName()}). */
 	public const STAGED_SUFFIX = '-autosave-staged-v1';
 
+	/**
+	 * Above this many custom meta fields, non-shadow (pending-backfill or revision) reads avoid
+	 * per-field `wp_postmeta` projection joins (staying safely under MySQL's 61-table join ceiling)
+	 * and hydrate projected meta fields via one batched `update_meta_cache()` pass.
+	 */
+	private const WIDE_META_THRESHOLD = 40;
+
 	private readonly PostMetaShadow $shadow;
 
 	public function __construct(
@@ -436,6 +443,7 @@ final class WpPostStore implements Store {
 		$shadow_join  = null !== $shadow_table
 			? 'LEFT JOIN ' . $this->dialect->quote( $shadow_table ) . ' {j} ON {j}.post_id = {a}.ID'
 			: '';
+		$hydrate_wide = null === $shadow_table && $this->is_wide_meta_collection( $spec );
 		$refs         = array();
 		foreach ( $spec['columns'] as $col => $def ) {
 			$col    = (string) $col;
@@ -450,6 +458,19 @@ final class WpPostStore implements Store {
 					ColumnRef::kindFor( $type ),
 					'meta',
 				);
+				continue;
+			}
+			if ( $hydrate_wide && $this->isMeta( $spec, $col ) ) {
+				$refs[ $col ] = match ( true ) {
+					'integer' === $type, 'media' === $type, 'file' === $type => new ColumnRef( 'NULL', $m( $col ), "CAST($v AS SIGNED)", 'scalar' ),
+					'real' === $type => new ColumnRef( 'NULL', $m( $col ), "CAST($v AS DECIMAL(30,10))", 'scalar' ),
+					'timestamp' === $type => new ColumnRef( 'NULL', $m( $col ), $v, 'scalar' ),
+					'date' === $type => new ColumnRef( 'NULL', $m( $col ), $v, 'scalar' ),
+					'json' === $type => new ColumnRef( 'NULL', $m( $col ), $v, 'json' ),
+					'select' === $type, 'mediaList' === $type => new ColumnRef( 'NULL', $m( $col ), '{j}.meta_value', 'serialized-list' ),
+					in_array( $type, array( 'group', 'repeater', 'blocks' ), true ) => new ColumnRef( 'NULL', $m( $col ), "NULLIF(NULLIF({j}.meta_value, ''), '0')", 'json' ),
+					default => new ColumnRef( 'NULL', $m( $col ), $v, 'scalar' ),
+				};
 				continue;
 			}
 			$refs[ $col ] = match ( true ) {
@@ -543,27 +564,44 @@ final class WpPostStore implements Store {
 	 * @param list<array<string, mixed>> $rows
 	 * @return list<array<string, mixed>>
 	 */
-	private function finish( string $collection, array $rows, bool $from_shadow = true ): array {
+	private function finish( string $collection, array $rows, bool $from_shadow = true, bool $meta_hydrated = false ): array {
 		if ( array() === $rows ) {
 			return array();
 		}
-		$spec        = $this->schema->collection( $collection );
-		$pk          = $spec['primaryKey'];
-		$shadow_cols = $from_shadow && $this->shadow->is_ready( $collection ) ? Schema::shadow_columns( $spec ) : array();
-		$lists       = array();
-		$nested      = array();
-		foreach ( $spec['columns'] as $col => $def ) {
-			// A read that selected some columns (`columns`) finishes only those.
-			if ( isset( $shadow_cols[ (string) $col ] ) ) {
-				continue;
-			}
-			if ( $this->isMeta( $spec, (string) $col ) && array_key_exists( $col, $rows[0] ) ) {
-				if ( 'select' === $def['type'] || 'mediaList' === $def['type'] ) {
-					$lists[] = (string) $col;
-				} elseif ( in_array( $def['type'], array( 'group', 'repeater', 'blocks' ), true ) ) {
-					$nested[] = (string) $col;
+		$spec         = $this->schema->collection( $collection );
+		$pk           = $spec['primaryKey'];
+		$shadow_cols  = $from_shadow && $this->shadow->is_ready( $collection ) ? Schema::shadow_columns( $spec ) : array();
+		$hydrate_wide = ! $meta_hydrated && array() === $shadow_cols && $this->is_wide_meta_collection( $spec ) && isset( $rows[0][ $pk ] );
+		$lists        = array();
+		$nested       = array();
+		$wide_cols    = array();
+		if ( ! $meta_hydrated ) {
+			foreach ( $spec['columns'] as $col => $def ) {
+				$col = (string) $col;
+				// A read that selected some columns (`columns`) finishes only those.
+				if ( isset( $shadow_cols[ $col ] ) ) {
+					continue;
+				}
+				if ( $this->isMeta( $spec, $col ) && array_key_exists( $col, $rows[0] ) ) {
+					if ( $hydrate_wide ) {
+						$wide_cols[ $col ] = $def;
+					} elseif ( 'select' === $def['type'] || 'mediaList' === $def['type'] ) {
+						$lists[] = $col;
+					} elseif ( in_array( $def['type'], array( 'group', 'repeater', 'blocks' ), true ) ) {
+						$nested[] = $col;
+					}
 				}
 			}
+		}
+		if ( array() !== $wide_cols ) {
+			update_meta_cache( 'post', array_column( $rows, $pk ) );
+			foreach ( $rows as &$row ) {
+				$id = (int) $row[ $pk ];
+				foreach ( $wide_cols as $col => $def ) {
+					$row[ $col ] = $this->shadow->read_column_from_meta( $spec, $id, $col, $def );
+				}
+			}
+			unset( $row );
 		}
 		foreach ( $rows as &$row ) {
 			foreach ( $lists as $col ) {
@@ -668,7 +706,7 @@ final class WpPostStore implements Store {
 		$is_revision = str_contains( $where, "'revision'" );
 		$src         = $is_revision ? $this->build_source( $collection, false, false ) : $this->source( $collection );
 		$spec        = $this->schema->collection( $collection );
-		$hydrate_all = $is_revision && count( Schema::shadow_columns( $spec ) ) > 40;
+		$hydrate_all = $is_revision && $this->is_wide_meta_collection( $spec );
 		$select      = array();
 		$joins       = array();
 		$shared      = array();
@@ -716,7 +754,7 @@ final class WpPostStore implements Store {
 			}
 			unset( $row );
 
-			return $this->finish( $collection, $rows, true );
+			return $this->finish( $collection, $rows, false, true );
 		}
 
 		return $this->finish( $collection, $rows, ! $is_revision );
@@ -778,9 +816,14 @@ final class WpPostStore implements Store {
 	}
 
 	public function delete( string $collection, int|string $pk ): void {
-		$this->db->touchPost( (int) $pk );
-		$this->shadow->delete_row( $collection, (int) $pk );
-		$this->db->core( static fn () => wp_delete_post( (int) $pk, true ) );
+		$id = (int) $pk;
+		$this->db->touchPost( $id );
+		$deleted = $this->db->core( static fn () => wp_delete_post( $id, true ) );
+		clean_post_cache( $id );
+		if ( false === $deleted || get_post( $id ) instanceof \WP_Post ) {
+			throw new \RuntimeException( "Could not delete $collection post $id (WordPress refused deletion)" );
+		}
+		$this->shadow->delete_row( $collection, $id );
 	}
 
 	public function softDelete( string $collection, int|string $pk, string $at, ?int $userId, ?string $group ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -1040,6 +1083,20 @@ final class WpPostStore implements Store {
 
 		// A many-ref's links live in SpacePress's join table, not in postmeta.
 		return ! ( $spec['columns'][ $col ]['system'] ?? false ) && ( $spec['columns'][ $col ]['type'] ?? null ) !== 'refList';
+	}
+
+	private function is_wide_meta_collection( array $spec ): bool {
+		$count = 0;
+		foreach ( array_keys( $spec['columns'] ?? array() ) as $col ) {
+			if ( $this->isMeta( $spec, (string) $col ) ) {
+				++$count;
+				if ( $count > self::WIDE_META_THRESHOLD ) {
+					return true;
+				}
+			}
+		}
+
+		return false;
 	}
 
 	/**
@@ -1449,8 +1506,8 @@ final class WpPostStore implements Store {
 				if ( str_ends_with( $key, '__live' ) ) {
 					$key = substr( $key, 0, -strlen( '__live' ) );
 				}
-				if ( preg_match( '/^(?:.*__)?([A-Za-z0-9_]+)_unique$/', $key, $km ) === 1 ) {
-					$key = $km[1];
+				if ( str_ends_with( $key, '_unique' ) ) {
+					$key = substr( $key, 0, -strlen( '_unique' ) );
 				} elseif ( 'PRIMARY' === $key || 'post_id' === $key ) {
 					$key = null;
 				}

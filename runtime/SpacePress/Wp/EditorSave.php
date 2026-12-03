@@ -317,7 +317,7 @@ final class EditorSave {
 			if ( null !== $plugin ) {
 				try {
 					$plugin->post_meta_shadow()->sync_post( self::$open['collection'], (int) $postId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-				} catch ( HttpError $e ) {
+				} catch ( HttpError | DbError $e ) {
 					self::fail( $e );
 				}
 			}

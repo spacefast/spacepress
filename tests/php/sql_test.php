@@ -591,9 +591,14 @@ $wc = Sql::clauses(
 			'f05' => array( 'gte' => 1 ),
 			'f65' => array( 'lte' => 9 ),
 		),
-		'orderBy' => array( 'f65' => 'asc' ),
+		'orderBy' => array(
+			'f65' => 'asc',
+			'f03' => 'desc',
+		),
 	)
 );
-eq( 'shadow table: Sql::clauses emits exactly 1 LEFT JOIN across multiple meta columns', substr_count( $wc['joins'], 'LEFT JOIN' ), 1 );
+eq( 'shadow table: Sql::clauses emits exactly 1 LEFT JOIN across multiple where meta columns', substr_count( $wc['whereJoins'], 'LEFT JOIN' ), 1 );
+eq( 'shadow table: Sql::clauses emits exactly 1 LEFT JOIN in EXISTS subJoins across multiple meta columns', substr_count( $wc['subJoins'], 'LEFT JOIN' ), 1 );
+eq( 'shadow table: Sql::clauses emits exactly 1 LEFT JOIN across multiple orderBy meta columns', substr_count( $wc['orderJoins'], 'LEFT JOIN' ), 1 );
 
 finish( 'sql_test' );

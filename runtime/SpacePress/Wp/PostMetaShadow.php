@@ -52,19 +52,19 @@ final class PostMetaShadow {
 	}
 
 	/** True when `{prefix}sp__meta_<kind>` physically exists in the database. */
-	public function has_table( string $collection ): bool {
+	public function has_table( string $collection, bool $primary = false ): bool {
 		$table = $this->table( $collection );
 		if ( null === $table ) {
 			return false;
 		}
 		$key = $this->db->prefix() . ':' . $table;
-		if ( array_key_exists( $key, self::$table_exists ) ) {
+		if ( array_key_exists( $key, self::$table_exists ) && ( self::$table_exists[ $key ] || ! $primary ) ) {
 			return self::$table_exists[ $key ];
 		}
-		$rows                       = $this->db->run(
-			'SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?',
-			array( $table )
-		);
+		$sql                        = 'SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?';
+		$rows                       = $primary
+			? $this->db->run_on_primary( $sql, array( $table ), $table )
+			: $this->db->run( $sql, array( $table ) );
 		self::$table_exists[ $key ] = array() !== $rows;
 
 		return self::$table_exists[ $key ];
@@ -75,15 +75,18 @@ final class PostMetaShadow {
 	 * current declared shadow columns. Reads only switch to the single shadow join when ready.
 	 */
 	public function is_ready( string $collection ): bool {
-		if ( ! $this->has_table( $collection ) ) {
+		if ( null === $this->table( $collection ) ) {
 			return false;
 		}
 		$state = $this->state();
 		$entry = $state[ $collection ] ?? null;
+		if ( ! is_array( $entry )
+			|| 'ready' !== ( $entry['status'] ?? null )
+			|| ( $entry['signature'] ?? null ) !== $this->signature( $collection ) ) {
+			return false;
+		}
 
-		return is_array( $entry )
-			&& 'ready' === ( $entry['status'] ?? null )
-			&& ( $entry['signature'] ?? null ) === $this->signature( $collection );
+		return $this->has_table( $collection );
 	}
 
 	/** Deterministic fingerprint of `$collection`'s compiled shadow columns. */
@@ -151,12 +154,21 @@ final class PostMetaShadow {
 
 	/**
 	 * Normalize a SpacePress storage value for `{prefix}sp__meta_<kind>`.
+	 * Matches `meta_to_shadow_value()` and `WpPostStore`'s `NULLIF(meta_value, '')` contract so
+	 * write-through inserts/updates and postmeta backfills store identical representations for `''`.
 	 */
 	public static function storage_to_shadow_value( array $def, mixed $stored ): int|float|string|null {
 		if ( null === $stored ) {
 			return null;
 		}
 		$type = (string) ( $def['type'] ?? 'text' );
+		if ( '' === $stored ) {
+			if ( in_array( $type, array( 'select', 'mediaList' ), true ) && ( $def['notNull'] ?? false ) ) {
+				return '[]';
+			}
+
+			return null;
+		}
 
 		return match ( $type ) {
 			'integer', 'media', 'file' => is_numeric( $stored ) ? (int) $stored : null,
@@ -321,6 +333,27 @@ final class PostMetaShadow {
 		}
 	}
 
+	/** True when `$meta_key` belongs to a declared shadow column of `$collection` and its shadow table exists. */
+	public function owns_meta_key( string $collection, string $meta_key ): bool {
+		if ( ! $this->has_table( $collection ) ) {
+			return false;
+		}
+
+		return array() !== self::matching_columns_for_meta_key( $this->schema->collection( $collection ), $meta_key );
+	}
+
+	/** True when `$meta_key` belongs to any collection's declared shadow column (for bulk-delete filtering). */
+	public function has_any_shadow_owner( string $meta_key ): bool {
+		foreach ( $this->schema->collections() as $collection => $spec ) {
+			if ( null !== $this->table( (string) $collection )
+				&& array() !== self::matching_columns_for_meta_key( $spec, $meta_key ) ) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
 	/**
 	 * Synchronize a single postmeta mutation (`added_post_meta` / `updated_post_meta` / `deleted_post_meta`)
 	 * if `$meta_key` belongs to a declared shadow column of `$collection`.
@@ -329,29 +362,111 @@ final class PostMetaShadow {
 		if ( ! $this->has_table( $collection ) ) {
 			return;
 		}
-		$spec   = $this->schema->collection( $collection );
-		$prefix = (string) ( $spec['wp']['metaPrefix'] ?? 'sp_' );
-		if ( ! str_starts_with( $meta_key, $prefix ) ) {
+		$spec    = $this->schema->collection( $collection );
+		$matched = self::matching_columns_for_meta_key( $spec, $meta_key );
+		if ( array() === $matched ) {
 			return;
 		}
 		$shadow  = Schema::shadow_columns( $spec );
-		$rest    = substr( $meta_key, strlen( $prefix ) );
-		$matched = null;
+		$updates = array();
+		foreach ( $matched as $col ) {
+			$updates[ $col ] = $this->read_column_from_meta( $spec, $post_id, $col, $shadow[ $col ] );
+		}
+		$this->upsert_columns( $collection, $post_id, $updates );
+	}
+
+	/**
+	 * Resolve every declared shadow column in `$spec` that owns `$meta_key`.
+	 * For nested SCF columns (`group`, `repeater`, `blocks`), validates declared subfield names so
+	 * overlapping prefixes such as `seo` and `seo_meta` refresh the true owner column.
+	 *
+	 * @return list<string>
+	 */
+	private static function matching_columns_for_meta_key( array $spec, string $meta_key ): array {
+		$prefix = (string) ( $spec['wp']['metaPrefix'] ?? 'sp_' );
+		if ( ! str_starts_with( $meta_key, $prefix ) ) {
+			return array();
+		}
+		$shadow = Schema::shadow_columns( $spec );
+		$rest   = substr( $meta_key, strlen( $prefix ) );
 		if ( isset( $shadow[ $rest ] ) ) {
-			$matched = $rest;
-		} else {
-			foreach ( $shadow as $col => $def ) {
-				if ( in_array( $def['type'] ?? '', array( 'group', 'repeater', 'blocks' ), true ) && str_starts_with( $rest, $col . '_' ) ) {
-					$matched = $col;
-					break;
+			return array( $rest );
+		}
+		$structured = array();
+		foreach ( $shadow as $col => $def ) {
+			if ( in_array( $def['type'] ?? '', array( 'group', 'repeater', 'blocks' ), true ) && str_starts_with( $rest, $col . '_' ) ) {
+				$suffix = substr( $rest, strlen( $col ) + 1 );
+				if ( self::structured_subkey_matches( $def, $suffix ) ) {
+					$structured[] = (string) $col;
 				}
 			}
 		}
-		if ( null === $matched ) {
-			return;
+		usort( $structured, static fn ( string $a, string $b ): int => strlen( $b ) <=> strlen( $a ) );
+
+		return $structured;
+	}
+
+	/** True when `$suffix` (after `<col>_`) matches a declared subfield path of a `group`, `repeater`, or `blocks` column. */
+	private static function structured_subkey_matches( array $def, string $suffix ): bool {
+		if ( '' === $suffix ) {
+			return false;
 		}
-		$val = $this->read_column_from_meta( $spec, $post_id, $matched, $shadow[ $matched ] );
-		$this->upsert_columns( $collection, $post_id, array( $matched => $val ) );
+		$type = (string) ( $def['type'] ?? '' );
+		if ( 'group' === $type ) {
+			$fields = is_array( $def['fields'] ?? null ) ? $def['fields'] : array();
+			if ( array() === $fields ) {
+				return true;
+			}
+
+			return self::field_map_matches_suffix( $fields, $suffix );
+		}
+		if ( preg_match( '/^\d+_(.+)$/', $suffix, $m ) !== 1 ) {
+			return false;
+		}
+		$row_suffix = $m[1];
+		if ( 'repeater' === $type ) {
+			$fields = is_array( $def['fields'] ?? null ) ? $def['fields'] : array();
+			if ( array() === $fields ) {
+				return true;
+			}
+
+			return self::field_map_matches_suffix( $fields, $row_suffix );
+		}
+		if ( 'blocks' === $type ) {
+			$layouts = is_array( $def['layouts'] ?? null ) ? $def['layouts'] : array();
+			if ( array() === $layouts ) {
+				return true;
+			}
+			foreach ( $layouts as $layout_fields ) {
+				if ( is_array( $layout_fields ) && self::field_map_matches_suffix( $layout_fields, $row_suffix ) ) {
+					return true;
+				}
+			}
+
+			return false;
+		}
+
+		return false;
+	}
+
+	private static function field_map_matches_suffix( array $fields, string $suffix ): bool {
+		foreach ( $fields as $sub => $sub_def ) {
+			$sub = (string) $sub;
+			if ( $suffix === $sub ) {
+				return true;
+			}
+			if ( str_starts_with( $suffix, $sub . '_' ) ) {
+				if ( is_array( $sub_def ) && in_array( $sub_def['type'] ?? '', array( 'group', 'repeater', 'blocks' ), true ) ) {
+					if ( self::structured_subkey_matches( $sub_def, substr( $suffix, strlen( $sub ) + 1 ) ) ) {
+						return true;
+					}
+				} else {
+					return true;
+				}
+			}
+		}
+
+		return false;
 	}
 
 	/** Toggle `_live` on `{prefix}sp__meta_<kind>` (trash sets NULL; restore sets 1 and enforces SQL UNIQUE). */
@@ -412,11 +527,11 @@ final class PostMetaShadow {
 		$results = array();
 		foreach ( $this->schema->collections() as $collection => $spec ) {
 			$collection = (string) $collection;
-			if ( ! $this->has_table( $collection ) ) {
+			if ( ! $this->has_table( $collection, true ) ) {
 				continue;
 			}
 			$sig   = $this->signature( $collection );
-			$state = $this->state();
+			$state = $this->state( true );
 			$entry = $state[ $collection ] ?? null;
 			if ( is_array( $entry ) && 'ready' === ( $entry['status'] ?? null ) && ( $entry['signature'] ?? null ) === $sig ) {
 				$results[ $collection ] = array( 'status' => 'ready' );
@@ -424,9 +539,10 @@ final class PostMetaShadow {
 			}
 			$post_type = (string) $spec['wp']['postType'];
 			$posts_tbl = self::quote( $this->db->wpdb()->posts );
-			$count_row = $this->db->run(
+			$count_row = $this->db->run_on_primary(
 				"SELECT COUNT(*) AS n FROM $posts_tbl WHERE post_type = ? AND post_status NOT IN ('auto-draft', 'inherit')",
-				array( $post_type )
+				array( $post_type ),
+				$this->db->wpdb()->posts
 			);
 			$total     = (int) ( $count_row[0]['n'] ?? 0 );
 			if ( 0 === $total ) {
@@ -460,7 +576,15 @@ final class PostMetaShadow {
 					'conflicts' => array(),
 				)
 			);
-			self::schedule_batch( $this->schema->name(), $collection, 0, self::DEFAULT_BATCH_SIZE );
+			$scheduled = self::schedule_batch( $this->schema->name(), $collection, 0, self::DEFAULT_BATCH_SIZE, $sig );
+			if ( ! $scheduled ) {
+				error_log( sprintf( '[spacepress] failed to schedule meta shadow backfill for %s (cursor 0); run `wp spacepress backfill-meta %s` to complete', $collection, $collection ) );
+				$results[ $collection ] = array(
+					'status' => 'schedule_failed',
+					'total'  => $total,
+				);
+				continue;
+			}
 			$results[ $collection ] = array(
 				'status' => 'scheduled',
 				'total'  => $total,
@@ -473,6 +597,9 @@ final class PostMetaShadow {
 	/**
 	 * Backfill one cursor batch (`ID > $after_id LIMIT $batch_size`) for `$collection`.
 	 * When `$schedule_next` is true and more rows remain, enqueues the next Action Scheduler / WP-Cron batch.
+	 * Binds batches to `$expected_signature` (when supplied) and rejects stale generations or mismatched
+	 * cursors before writing or advancing readiness state. Each post is backfilled inside a locked
+	 * transaction so concurrent writes cannot be overwritten by an older postmeta snapshot.
 	 *
 	 * @return array{done: bool, status: string, processed: int, lastId: int, conflicts: list<int>}
 	 */
@@ -481,11 +608,55 @@ final class PostMetaShadow {
 		int $after_id = 0,
 		int $batch_size = self::DEFAULT_BATCH_SIZE,
 		bool $schedule_next = true,
+		?string $expected_signature = null,
 	): array {
-		if ( ! $this->has_table( $collection ) ) {
+		if ( ! $this->has_table( $collection, true ) ) {
 			return array(
 				'done'      => true,
 				'status'    => 'skipped',
+				'processed' => 0,
+				'lastId'    => $after_id,
+				'conflicts' => array(),
+			);
+		}
+		$sig        = $this->signature( $collection );
+		$prev_state = $this->state( true )[ $collection ] ?? array();
+		if ( null !== $expected_signature ) {
+			if ( $expected_signature !== $sig ) {
+				return array(
+					'done'      => true,
+					'status'    => 'stale',
+					'processed' => 0,
+					'lastId'    => $after_id,
+					'conflicts' => array(),
+				);
+			}
+			if ( is_array( $prev_state ) && ( $prev_state['signature'] ?? null ) === $sig ) {
+				if ( 'ready' === ( $prev_state['status'] ?? null ) ) {
+					return array(
+						'done'      => true,
+						'status'    => 'ready',
+						'processed' => 0,
+						'lastId'    => (int) ( $prev_state['cursor'] ?? $after_id ),
+						'conflicts' => array(),
+					);
+				}
+				if ( 'pending' === ( $prev_state['status'] ?? null )
+					&& array_key_exists( 'cursor', $prev_state )
+					&& (int) $prev_state['cursor'] !== $after_id ) {
+					return array(
+						'done'      => true,
+						'status'    => 'stale',
+						'processed' => 0,
+						'lastId'    => $after_id,
+						'conflicts' => array(),
+					);
+				}
+			}
+		} elseif ( $after_id > 0 && ( ! is_array( $prev_state ) || ( $prev_state['signature'] ?? null ) !== $sig ) ) {
+			return array(
+				'done'      => true,
+				'status'    => 'stale',
 				'processed' => 0,
 				'lastId'    => $after_id,
 				'conflicts' => array(),
@@ -495,16 +666,11 @@ final class PostMetaShadow {
 		$post_type  = (string) $spec['wp']['postType'];
 		$posts_tbl  = self::quote( $this->db->wpdb()->posts );
 		$batch_size = max( 1, $batch_size );
-		$rows       = $this->db->run(
+		$rows       = $this->db->run_on_primary(
 			"SELECT ID, post_status FROM $posts_tbl WHERE post_type = ? AND post_status NOT IN ('auto-draft', 'inherit') AND ID > ? ORDER BY ID ASC LIMIT $batch_size",
-			array( $post_type, $after_id )
+			array( $post_type, $after_id ),
+			$this->db->wpdb()->posts
 		);
-		$ids        = array_map( static fn ( array $r ): int => (int) $r['ID'], $rows );
-		if ( array() !== $ids ) {
-			update_meta_cache( 'post', $ids );
-		}
-		$sig        = $this->signature( $collection );
-		$prev_state = $this->state()[ $collection ] ?? array();
 		$prev_sync  = 0 === $after_id ? 0 : (int) ( $prev_state['synced'] ?? 0 );
 		$conflicts  = 0 === $after_id ? array() : array_map( 'intval', (array) ( $prev_state['conflicts'] ?? array() ) );
 		$synced     = 0;
@@ -514,8 +680,9 @@ final class PostMetaShadow {
 			$pid     = (int) $row['ID'];
 			$last_id = $pid;
 			try {
-				$this->sync_post( $collection, $pid );
-				++$synced;
+				if ( $this->backfill_post( $collection, $pid, $post_type ) ) {
+					++$synced;
+				}
 			} catch ( HttpError $e ) {
 				if ( 'unique_violation' === $e->errorCode ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 					$conflicts[] = $pid;
@@ -524,6 +691,23 @@ final class PostMetaShadow {
 				}
 				throw $e;
 			}
+		}
+
+		// Re-check generation before advancing persisted state so a concurrent reset/deploy is never clobbered.
+		$latest_state = $this->state( true )[ $collection ] ?? array();
+		if ( null !== $expected_signature
+			&& is_array( $latest_state )
+			&& ( ( $latest_state['signature'] ?? null ) !== $sig
+				|| ( 'pending' === ( $latest_state['status'] ?? null )
+					&& array_key_exists( 'cursor', $latest_state )
+					&& (int) $latest_state['cursor'] !== $after_id ) ) ) {
+			return array(
+				'done'      => true,
+				'status'    => 'stale',
+				'processed' => $synced,
+				'lastId'    => $last_id,
+				'conflicts' => array_values( array_unique( $conflicts ) ),
+			);
 		}
 
 		$conflicts = array_values( array_unique( $conflicts ) );
@@ -539,13 +723,18 @@ final class PostMetaShadow {
 					'conflicts' => $conflicts,
 				)
 			);
+			$status = 'pending';
 			if ( $schedule_next ) {
-				self::schedule_batch( $this->schema->name(), $collection, $last_id, $batch_size );
+				$scheduled = self::schedule_batch( $this->schema->name(), $collection, $last_id, $batch_size, $sig );
+				if ( ! $scheduled ) {
+					error_log( sprintf( '[spacepress] failed to schedule next meta shadow backfill batch for %s after #%d', $collection, $last_id ) );
+					$status = 'schedule_failed';
+				}
 			}
 
 			return array(
 				'done'      => false,
-				'status'    => 'pending',
+				'status'    => $status,
 				'processed' => $synced,
 				'lastId'    => $last_id,
 				'conflicts' => $conflicts,
@@ -571,6 +760,69 @@ final class PostMetaShadow {
 			'processed' => $synced,
 			'lastId'    => $last_id,
 			'conflicts' => $conflicts,
+		);
+	}
+
+	/**
+	 * Backfill a single post inside a transaction while locking `wp_posts`, `wp_postmeta`, and the
+	 * shadow row in canonical write order so a concurrent live write can never be overwritten by a
+	 * pre-lock postmeta snapshot.
+	 */
+	private function backfill_post( string $collection, int $post_id, string $post_type ): bool {
+		$table = $this->table( $collection );
+		if ( null === $table || ! $this->has_table( $collection, true ) ) {
+			return false;
+		}
+		$spec         = $this->schema->collection( $collection );
+		$posts_tbl    = self::quote( $this->db->wpdb()->posts );
+		$postmeta_tbl = self::quote( $this->db->wpdb()->postmeta );
+		$lock         = $this->db->sqlite() ? '' : ' FOR UPDATE';
+
+		return (bool) $this->db->transaction(
+			function () use ( $collection, $table, $spec, $posts_tbl, $postmeta_tbl, $lock, $post_id, $post_type ): bool {
+				$post_rows = $this->db->run(
+					"SELECT post_status FROM $posts_tbl WHERE ID = ? AND post_type = ? LIMIT 1$lock",
+					array( $post_id, $post_type )
+				);
+				if ( array() === $post_rows ) {
+					return false;
+				}
+				if ( '' !== $lock ) {
+					$this->db->run(
+						"SELECT meta_id FROM $postmeta_tbl WHERE post_id = ?$lock",
+						array( $post_id )
+					);
+				}
+				if ( function_exists( 'wp_cache_delete' ) ) {
+					wp_cache_delete( $post_id, 'post_meta' );
+				}
+				$live   = self::live_flag( (string) $post_rows[0]['post_status'] );
+				$exists = $this->row_exists( $table, $post_id, '' !== $lock );
+				$row    = $this->hydrate_row( $spec, $post_id, $live, array() );
+				$sets   = $row;
+				unset( $sets['post_id'] );
+				try {
+					if ( $exists ) {
+						$this->execute_update( $table, $post_id, $sets );
+
+						return true;
+					}
+					try {
+						$this->execute_insert( $table, $row );
+					} catch ( DbError $e ) {
+						if ( self::is_primary_key_duplicate( $e ) ) {
+							$this->execute_update( $table, $post_id, $sets );
+
+							return true;
+						}
+						throw $e;
+					}
+				} catch ( DbError $e ) {
+					throw $this->map_error( $collection, $e );
+				}
+
+				return true;
+			}
 		);
 	}
 
@@ -611,32 +863,64 @@ final class PostMetaShadow {
 		return $out;
 	}
 
-	/** Schedule one backfill batch via Action Scheduler (preferred) or stock WP-Cron fallback. */
-	public static function schedule_batch( string $app, string $collection, int $after_id, int $batch_size = self::DEFAULT_BATCH_SIZE ): void {
-		$group = 'spacepress-' . $app;
-		$args  = array(
+	/**
+	 * Schedule one backfill batch via Action Scheduler (preferred) or stock WP-Cron fallback.
+	 * Returns true when an equivalent batch is already scheduled or enqueued successfully, false on failure.
+	 */
+	public static function schedule_batch(
+		string $app,
+		string $collection,
+		int $after_id,
+		int $batch_size = self::DEFAULT_BATCH_SIZE,
+		?string $signature = null,
+		?int $when = null,
+	): bool {
+		$group     = 'spacepress-' . $app;
+		$timestamp = null !== $when ? $when : time();
+		$args      = array(
 			'collection' => $collection,
 			'after_id'   => $after_id,
 			'batch_size' => $batch_size,
 		);
+		$cron_args = array( $collection, $after_id, $batch_size );
+		if ( null !== $signature ) {
+			$args['signature'] = $signature;
+			$cron_args[]       = $signature;
+		}
 		if ( function_exists( 'as_schedule_single_action' ) ) {
-			$enqueue = static function () use ( $args, $group ): void {
+			$enqueue = static function () use ( $args, $group, $timestamp ): bool {
 				if ( function_exists( 'as_has_scheduled_action' ) && as_has_scheduled_action( self::BACKFILL_HOOK, $args, $group ) ) {
-					return;
+					return true;
 				}
-				as_schedule_single_action( time(), self::BACKFILL_HOOK, $args, $group, true );
+				$id = as_schedule_single_action( $timestamp, self::BACKFILL_HOOK, $args, $group, true );
+
+				return is_int( $id ) && $id > 0;
 			};
 			if ( did_action( 'action_scheduler_init' ) ) {
-				$enqueue();
-			} else {
-				add_action( 'action_scheduler_init', $enqueue, 20, 0 );
+				return $enqueue();
 			}
+			add_action(
+				'action_scheduler_init',
+				static function () use ( $enqueue, $collection, $after_id ): void {
+					if ( ! $enqueue() ) {
+						error_log( sprintf( '[spacepress] failed to enqueue Action Scheduler meta shadow backfill for %s after #%d', $collection, $after_id ) );
+					}
+				},
+				20,
+				0
+			);
 
-			return;
+			return true;
 		}
-		if ( function_exists( 'wp_schedule_single_event' ) && ! wp_next_scheduled( self::BACKFILL_HOOK, array( $collection, $after_id, $batch_size ) ) ) {
-			wp_schedule_single_event( time(), self::BACKFILL_HOOK, array( $collection, $after_id, $batch_size ) );
+		if ( ! function_exists( 'wp_schedule_single_event' ) ) {
+			return false;
 		}
+		if ( function_exists( 'wp_next_scheduled' ) && wp_next_scheduled( self::BACKFILL_HOOK, $cron_args ) ) {
+			return true;
+		}
+		$scheduled = wp_schedule_single_event( $timestamp, self::BACKFILL_HOOK, $cron_args );
+
+		return false !== $scheduled && ! ( $scheduled instanceof \WP_Error );
 	}
 
 	/** @return array<string, array<string, mixed>> */
@@ -669,10 +953,11 @@ final class PostMetaShadow {
 		return $row;
 	}
 
-	private function row_exists( string $table, int $post_id ): bool {
+	private function row_exists( string $table, int $post_id, bool $for_update = false ): bool {
 		$quoted = self::quote( $table );
+		$lock   = $for_update && ! $this->db->sqlite() ? ' FOR UPDATE' : '';
 
-		return $this->db->run( "SELECT 1 FROM $quoted WHERE `post_id` = ? LIMIT 1", array( $post_id ) ) !== array();
+		return $this->db->run( "SELECT 1 FROM $quoted WHERE `post_id` = ? LIMIT 1$lock", array( $post_id ) ) !== array();
 	}
 
 	/** @param array<string, int|float|string|null> $row */
@@ -714,8 +999,8 @@ final class PostMetaShadow {
 		if ( str_ends_with( $key, '__live' ) ) {
 			$key = substr( $key, 0, -strlen( '__live' ) );
 		}
-		if ( preg_match( '/^(?:.*__)?([A-Za-z0-9_]+)_unique$/', $key, $m ) === 1 ) {
-			$key = $m[1];
+		if ( str_ends_with( $key, '_unique' ) ) {
+			$key = substr( $key, 0, -strlen( '_unique' ) );
 		} elseif ( str_starts_with( $key, 'idx_' ) ) {
 			$key = substr( $key, 4 );
 		}
@@ -734,11 +1019,14 @@ final class PostMetaShadow {
 	}
 
 	/** @return array<string, array<string, mixed>> */
-	private function state(): array {
+	private function state( bool $fresh = false ): array {
 		$opt = $this->option_name();
 		$key = $this->db->prefix() . ':' . $opt;
-		if ( isset( self::$state_cache[ $key ] ) ) {
+		if ( ! $fresh && isset( self::$state_cache[ $key ] ) ) {
 			return self::$state_cache[ $key ];
+		}
+		if ( $fresh && function_exists( 'wp_cache_delete' ) ) {
+			wp_cache_delete( $opt, 'options' );
 		}
 		$raw                       = get_option( $opt, array() );
 		self::$state_cache[ $key ] = is_array( $raw ) ? $raw : array();
@@ -750,7 +1038,7 @@ final class PostMetaShadow {
 	private function save_collection_state( string $collection, array $entry ): void {
 		$opt                  = $this->option_name();
 		$key                  = $this->db->prefix() . ':' . $opt;
-		$state                = $this->state();
+		$state                = $this->state( true );
 		$state[ $collection ] = $entry;
 		update_option( $opt, $state, false );
 		self::$state_cache[ $key ] = $state;

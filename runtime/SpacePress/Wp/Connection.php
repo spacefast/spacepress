@@ -211,6 +211,26 @@ final class Connection {
 	 * @return list<array<string, mixed>>
 	 */
 	public function run( string $sql, array $params = array() ): array {
+		return $this->execute_statement( $sql, $params, false, null );
+	}
+
+	/**
+	 * Run a read or DDL-check statement on the primary writer handle for `$table_hint` on HyperDB
+	 * (or the current handle on stock wpdb / SQLite), avoiding stale read-replica observations right
+	 * after DDL or writes.
+	 *
+	 * @param list<int|float|string|null> $params
+	 * @return list<array<string, mixed>>
+	 */
+	public function run_on_primary( string $sql, array $params = array(), ?string $table_hint = null ): array {
+		return $this->execute_statement( $sql, $params, true, $table_hint );
+	}
+
+	/**
+	 * @param list<int|float|string|null> $params
+	 * @return list<array<string, mixed>>
+	 */
+	private function execute_statement( string $sql, array $params, bool $force_primary, ?string $table_hint ): array {
 		$this->assert_not_rollback_only();
 		$this->assert_transaction_handle();
 		$this->before_statement( $sql );
@@ -222,15 +242,18 @@ final class Connection {
 		if ( $dbh instanceof \PDO ) {
 			return $this->run_sqlite( $dbh, $sql, $values );
 		}
-		$values = array_map( static fn ( $v ) => $v instanceof Bytes ? $v->value : $v, $values );
+		$values   = array_map( static fn ( $v ) => $v instanceof Bytes ? $v->value : $v, $values );
+		$hint_sql = null !== $table_hint && '' !== $table_hint
+			? 'UPDATE `' . str_replace( '`', '``', $table_hint ) . '` SET 1 = 1 /* sp:write */'
+			: $sql;
 		if ( $this->depth > 0 && ! $this->deferred && $this->handle instanceof \mysqli ) {
 			if ( $this->is_hyperdb() ) {
-				$writer = $this->resolve_mysqli( $sql, true );
+				$writer = $this->resolve_mysqli( $hint_sql, true );
 				if ( $writer !== $this->handle ) {
 					if ( ! self::plain_read( $sql ) ) {
 						throw new DbError( 'cross-dataset write cannot run inside an active transaction on another HyperDB handle', 0 );
 					}
-					$mysqli = $this->resolve_mysqli( $sql, false );
+					$mysqli = $force_primary ? $writer : $this->resolve_mysqli( $sql, false );
 				} else {
 					$mysqli = $this->handle;
 				}
@@ -238,7 +261,7 @@ final class Connection {
 				$mysqli = $this->handle;
 			}
 		} else {
-			$mysqli = $this->resolve_mysqli( $sql );
+			$mysqli = $this->resolve_mysqli( $force_primary ? $hint_sql : $sql, $force_primary );
 		}
 		$this->lastMysqli = $mysqli; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		$stmt             = $mysqli->prepare( $sql );
@@ -682,7 +705,7 @@ final class Connection {
 			if ( preg_match( '/^\s*ALTER\s+TABLE\s+`((?:[^`]|``)+)`\s+ADD\s+COLUMN\s+`((?:[^`]|``)+)`/i', $sql, $m ) === 1 ) {
 				$table  = str_replace( '``', '`', $m[1] );
 				$column = str_replace( '``', '`', $m[2] );
-				if ( $this->run( 'SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?', array( $table, $column ) ) !== array() ) {
+				if ( $this->run_on_primary( 'SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?', array( $table, $column ), $table ) !== array() ) {
 					continue;
 				}
 			}
@@ -1280,6 +1303,17 @@ final class Connection {
 				$hook,
 				function ( mixed $meta_id, mixed $object_id ): void {
 					$this->touchComment( (int) $object_id );
+				},
+				10,
+				2
+			);
+		}
+		foreach ( array( 'added_post_meta', 'updated_post_meta', 'deleted_post_meta' ) as $hook ) {
+			add_action(
+				$hook,
+				function ( mixed $meta_id, mixed $object_id ): void {
+					$this->wrotePost();
+					$this->touchPost( (int) $object_id );
 				},
 				10,
 				2

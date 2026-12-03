@@ -328,27 +328,34 @@ final class Schema {
 	/**
 	 * The 1:1 shadow index table name (without `$wpdb->prefix`) for a post-backed collection's
 	 * declared custom meta columns (`sp__meta_<kind>`), or null when the collection has none.
+	 * Requires an explicit compiled `metaTable` and at least one eligible shadow column so
+	 * collections without compiled shadow columns (including runtime-added collections and
+	 * collections whose compiled fields were all removed) never write to a stale or missing table.
 	 */
 	public function meta_table( string $collection ): ?string {
 		$spec = $this->collection( $collection );
-		if ( isset( $spec['metaTable'] ) && is_string( $spec['metaTable'] ) && '' !== $spec['metaTable'] ) {
-			return $spec['metaTable'];
+		if ( ! isset( $spec['metaTable'] ) || ! is_string( $spec['metaTable'] ) || '' === $spec['metaTable'] ) {
+			return null;
 		}
 		if ( ! ( $spec['editor'] ?? false ) || ( $spec['wp'] ?? null ) === null || isset( $spec['commerce'] ) || ( $spec['taxonomy'] ?? false ) ) {
 			return null;
 		}
 
-		return self::shadow_columns( $spec ) !== array() ? 'sp__meta_' . $collection : null;
+		return self::shadow_columns( $spec ) !== array() ? $spec['metaTable'] : null;
 	}
 
 	/**
 	 * Declared custom meta columns of a post-backed collection indexed in `{prefix}sp__meta_<kind>`,
 	 * keyed by logical column name. Excludes core `wp_posts` columns, system/derived columns,
-	 * `refList` join-table columns, and runtime-added columns outside `metaColumns`.
+	 * `refList` join-table columns, internal shadow columns (`post_id`, `_live`), and runtime-added
+	 * columns outside `metaColumns`.
 	 *
 	 * @return array<string, array>
 	 */
 	public static function shadow_columns( array $spec ): array {
+		if ( ! isset( $spec['metaTable'] ) || ! is_string( $spec['metaTable'] ) || '' === $spec['metaTable'] ) {
+			return array();
+		}
 		if ( ! ( $spec['editor'] ?? false ) || ( $spec['wp'] ?? null ) === null || isset( $spec['commerce'] ) || ( $spec['taxonomy'] ?? false ) ) {
 			return array();
 		}
@@ -368,8 +375,12 @@ final class Schema {
 			: null;
 		$out      = array();
 		foreach ( $spec['columns'] ?? array() as $col => $def ) {
-			$col = (string) $col;
+			$col  = (string) $col;
+			$phys = is_string( $def['column'] ?? null ) && '' !== $def['column'] ? $def['column'] : $col;
 			if ( isset( $core[ $col ] ) || ( $def['system'] ?? false ) || ( $def['derived'] ?? false ) || ( $def['type'] ?? null ) === 'refList' ) {
+				continue;
+			}
+			if ( strcasecmp( $phys, 'post_id' ) === 0 || strcasecmp( $phys, '_live' ) === 0 ) {
 				continue;
 			}
 			if ( null !== $compiled && ! isset( $compiled[ $col ] ) ) {

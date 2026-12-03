@@ -467,6 +467,31 @@ test("`wp zero migrate --mark-applied` waits for the migration lock, marks, and 
   }
 });
 
+test("a migration stores line breaks and backslashes in defaults byte for byte on a NO_BACKSLASH_ESCAPES session", () => {
+  // A host's sql_mode reaches the shared $wpdb session. The schema hash stays current, so WordPress's
+  // own init doesn't migrate: only initialize() below does, after the session takes the mode.
+  const app = fileURLToPath(new URL(`.wp-content/plugins/${harness.plugin}/zero/app/`, import.meta.url));
+  const file = app + "migrations/9999_upgrade_probe.sql";
+  const value = "line\nfeed\r\nreturn\\slash";
+  // The literal as the compiler writes it (src/migrate.rs `string`).
+  const literal = "'line\\nfeed\\r\\nreturn\\\\slash'";
+  writeFileSync(file, "CREATE TABLE `{prefix}upgrade_probe` (`n` INT NOT NULL, `note` VARCHAR(191) DEFAULT " + literal + " NOT NULL, `body` LONGTEXT DEFAULT (" + literal + ")) ENGINE=InnoDB;\n--> statement-breakpoint\nINSERT INTO `{prefix}upgrade_probe` (`n`) VALUES (1);\n");
+  try {
+    const out = JSON.parse(wp("eval", `
+      global $wpdb;
+      $wpdb->query("SET SESSION sql_mode = CONCAT_WS(',', NULLIF(@@SESSION.sql_mode, ''), 'NO_BACKSLASH_ESCAPES')");
+      $applied = \\Zero\\Wp\\Runtime::plugin()->initialize();
+      echo wp_json_encode(['applied' => $applied, 'mode' => $wpdb->get_var('SELECT @@SESSION.sql_mode'), 'row' => $wpdb->get_row('SELECT note, body FROM wp_upgrade_probe', ARRAY_A)]);`));
+    assert.deepEqual(out.applied, ["9999_upgrade_probe"]);
+    assert.deepEqual(out.row, { note: value, body: value });
+    assert.match(out.mode, /(^|,)NO_BACKSLASH_ESCAPES(,|$)/, "the session keeps its own mode afterwards");
+  } finally {
+    rmSync(file, { force: true });
+    sql("DROP TABLE IF EXISTS wp_upgrade_probe");
+    sql("DELETE FROM wp_zero__migrations WHERE id LIKE '9999%'");
+  }
+});
+
 /** Runs a PHP fixture from tests/wp/fixtures inside WordPress (`wp eval`) and parses its JSON output. */
 const evalFixture = (name: string) =>
   JSON.parse(wp("eval", readFileSync(fileURLToPath(new URL(`fixtures/${name}`, import.meta.url)), "utf8").replace(/^<\?php\s*/, "")));

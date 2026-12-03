@@ -248,6 +248,27 @@ $recorded = $db->row("SELECT option_value FROM {$wpdb->options} WHERE option_nam
 check(($recorded['option_value'] ?? '') === '3' && $accounts->owner($failedEmail) === 0, 'a migration interrupted by a storage failure is not recorded');
 Schema::migrate($db);
 check($accounts->owner($failedEmail) === $failed && $accounts->emailLogin($failedEmail) === $failed, 'the next migration backfills the account after all');
+// The backfill decides under each account's lock: an address the account proves after the scan
+// is its own, so the profile address isn't carried over beside it.
+$racedEmail = 'raced_' . $tag . '@example.test';
+$raced = wp_insert_user(['user_login' => 'raced_' . $tag, 'user_pass' => Security::token(), 'user_email' => $racedEmail, 'role' => 'author']);
+$db->insert('accounts', ['wp_user_id' => $raced, 'created_at' => time()]);
+update_option('zero_identity_schema_version', '3', false);
+$provenEmail = 'proven_' . $tag . '@example.test';
+$prove = static function (string $query) use (&$prove, $accounts, $db, $raced, $provenEmail): string {
+    if (preg_match("/accounts WHERE wp_user_id={$raced} FOR UPDATE/", $query)) {
+        remove_filter('query', $prove);
+        $accounts->claim($raced, $provenEmail, 'email_code');
+    }
+    return $query;
+};
+add_filter('query', $prove);
+try {
+    Schema::migrate($db);
+} finally {
+    remove_filter('query', $prove);
+}
+check($accounts->owner($provenEmail) === $raced && $accounts->owner($racedEmail) === 0, 'an address proven after the scan keeps the profile address from being carried over beside it');
 // A pending migration runs on the next request, where zero-identity loads as an ordinary active
 // plugin before WordPress's pluggable functions. The backfill must not need them.
 $bootEmail = 'boot_' . $tag . '@example.test';

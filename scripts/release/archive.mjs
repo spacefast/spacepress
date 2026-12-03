@@ -16,7 +16,7 @@ export async function archive({ binary, target, output, revision, workingTree = 
   if (!/^[0-9a-f]{40}$/.test(revision)) throw new Error('Supply the exact 40-character Git source revision.');
   const observed = (await exec('git', ['rev-parse', 'HEAD'], { cwd: fileURLToPath(root) })).stdout.trim();
   if (observed !== revision) throw new Error('Source revision differs from the observed checkout HEAD.');
-  const sourceInputs = ['types', 'src', 'runtime', 'scripts', 'build.rs', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain', 'LICENSE', 'LICENSING.md', 'licenses'];
+  const sourceInputs = ['types', 'src', 'runtime', 'scripts', 'packages/frontend', 'build.rs', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain', 'LICENSE', 'LICENSING.md', 'licenses'];
   const untracked = (await exec('git', ['ls-files', '--others', '--exclude-standard', '--', ...sourceInputs], { cwd: fileURLToPath(root) })).stdout.trim();
   if (untracked && !workingTree) throw new Error('Uncommitted compiler/runtime source files exist; commit the release sources or use --working-tree only for a local test archive.');
   try { await exec('git', ['diff', '--quiet', 'HEAD', '--', ...sourceInputs], { cwd: fileURLToPath(root) }); }

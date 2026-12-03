@@ -106,6 +106,11 @@ server component inside SpacePress's TSX subset: props in, markup out, no hooks
 and no event handlers. The page imports it, so PHP prints the first frame. The
 browser entry imports the same file and hydrates that markup with React.
 
+```ts
+// spacepress.config.ts
+export default defineConfig({ name: "site", browser: { counter: "browser/counter.tsx" } });
+```
+
 ```tsx
 // sp/components/Counter.view.tsx
 export function CounterView({ label, count }: { label: string; count: number }) {
@@ -153,7 +158,7 @@ hydrateRoot(root, <Counter />);
 PHP prints what React's `renderToStaticMarkup` prints, byte for byte, but
 without the `<!-- -->` markers React's own server render puts between adjacent
 text nodes. So never put two pieces of text side by side in a view: write
-`{`${label}: `}`, not `{label}: `. Otherwise React reports a hydration
+`` {`${label}: `} ``, not `{label}: `. Otherwise React reports a hydration
 mismatch and renders the island again on the client.
 `tests/fixtures/react-islands` is a working example. Its test checks the
 markup against React and the hydration in Chromium.

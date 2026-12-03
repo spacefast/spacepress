@@ -284,7 +284,7 @@ To render the island's first frame on the server, keep its markup in a pure view
 component with props and no hooks or event handlers, such as `sp/components/Counter.view.tsx`. The
 page renders the view in PHP. The browser entry imports the same file and calls `hydrateRoot` on
 that markup. PHP prints what React's `renderToStaticMarkup` prints. It doesn't print React's `<!-- -->`
-markers between adjacent text nodes, so in a view write `{`${label}: `}`, never `{label}: `.
+markers between adjacent text nodes, so in a view write `` {`${label}: `} ``, never `{label}: `.
 The [frontend package README](https://github.com/spacefast/spacepress/tree/main/packages/frontend#readme)
 has the whole example, including Tailwind stylesheets.
 

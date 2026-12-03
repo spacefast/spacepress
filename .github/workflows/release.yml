@@ -18,6 +18,11 @@ on:
         description: Exact Cargo/npm version (for example 0.3.0)
         required: true
         type: string
+      publish_npm:
+        description: Publish the assembled CLI tarballs to npm via Trusted Publishing (main only)
+        required: false
+        default: false
+        type: boolean
   push:
     tags: ['v*']
 
@@ -130,7 +135,7 @@ jobs:
         env:
           REQUESTED_VERSION: ${{ inputs.version || (startsWith(github.ref, 'refs/tags/') && github.ref_name) || '' }}
         run: node scripts/release/version.mjs "$REQUESTED_VERSION"
-      - run: node --test packages/cli/test/*.test.mjs packages/create-spacepress/test/*.test.mjs scripts/release/archive.test.mjs scripts/release/runtime-archive.test.mjs scripts/release/pack-check.test.mjs scripts/release/source-zip.test.mjs
+      - run: node --test packages/cli/test/*.test.mjs packages/create-spacepress/test/*.test.mjs scripts/release/archive.test.mjs scripts/release/runtime-archive.test.mjs scripts/release/pack-check.test.mjs scripts/release/publish-npm.test.mjs scripts/release/source-zip.test.mjs
       - name: Install adapter build dependencies
         run: |
           npm ci --prefix packages/astro --ignore-scripts --no-audit --no-fund
@@ -231,12 +236,45 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      # Tagging is a separate maintainer action. PR/manual runs only retain Actions artifacts.
-      # The npm tarballs are attached for the maintainer to publish; this workflow never runs npm publish.
+      # Tagging is a separate maintainer action. PR/manual dry-runs only retain Actions artifacts.
       - name: Attach compiler assets to the tagged GitHub release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes "Unsigned compiler assets. See compiler-assets.json for source and checksums."
+          prerelease=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then prerelease=(--prerelease); fi
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --verify-tag "${prerelease[@]}" --title "$GITHUB_REF_NAME" --notes "Unsigned compiler assets. See compiler-assets.json for source and checksums."
           gh release upload "$GITHUB_REF_NAME" release/spacepress-v*.tar.gz release/spacepress-v*.tar.gz.sha256 release/spacepress-runtime-v*.tar.gz release/spacepress-runtime-v*.tar.gz.sha256 release/spacepress.wasm release/spacepress-source.zip release/compiler-assets.json release/spacepress-source.tar.gz release/*.tgz
+
+  publish-npm:
+    needs: [assemble]
+    if: >-
+      github.repository == 'spacefast/spacepress' &&
+      ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+        (github.event_name == 'workflow_dispatch' && inputs.publish_npm == true && github.ref == 'refs/heads/main'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      # npm Trusted Publishing (OIDC) requires id-token: write on a GitHub-hosted runner.
+      id-token: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .node-version
+          registry-url: https://registry.npmjs.org
+      # Trusted Publishing requires npm >= 11.5.1.
+      - name: Use pinned npm 11
+        run: npm install -g npm@11.18.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: spacepress-release-unsigned
+          path: release
+      - name: Publish CLI packages to npm via Trusted Publishing
+        env:
+          REQUESTED_VERSION: ${{ inputs.version || (startsWith(github.ref, 'refs/tags/') && github.ref_name) || '' }}
+        run: node scripts/release/publish-npm.mjs release "$REQUESTED_VERSION"

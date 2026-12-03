@@ -366,26 +366,25 @@ test('watch inputs include imported TypeScript, public files and Markdown pages 
   await writeFile(join(project, 'README.md'), 'notes');
   await writeFile(join(project, 'sp/app/about/notes.md'), 'notes');
   assert.equal(await sourceDigest(project), styles);
-  await writeFile(join(project, 'package.json'), '{"devDependencies":{"@spacepress/frontend":"0.1.0"}}');
+  // With the frontend build on (the compiler sets SP_DEV_FRONTEND for `spacepress dev`), what
+  // Tailwind scans is a build input too, and the watcher rebuilds on it.
+  process.env.SP_DEV_FRONTEND = '1';
+  t.after(() => { delete process.env.SP_DEV_FRONTEND; });
   const frontend = await sourceDigest(project);
-  await waitForDigest(frontend);
   await writeFile(join(project, 'sp/app/about/notes.md'), '<aside class="text-lg">Notes</aside>');
   const tailwind = await sourceDigest(project);
   assert.notEqual(tailwind, frontend);
   await waitForDigest(tailwind);
-  // `browser` in the config turns the same build on with no package.json entry.
+  // The compiler says whether the frontend build is on (SP_DEV_FRONTEND, from the parsed
+  // config's `browser` or an older package.json); the digest follows what it says.
   await writeFile(join(project, 'package.json'), '{}');
   await writeFile(join(project, 'sp/app/about/notes.md'), '<aside class="text-xl">Notes</aside>');
-  const off = await sourceDigest(project);
+  const off = await sourceDigest(project, false);
   await writeFile(join(project, 'sp/app/about/notes.md'), '<aside class="text-2xl">Notes</aside>');
-  assert.equal(await sourceDigest(project), off);
-  const config = join(project, 'spacepress.config.ts');
-  const previous = await readFile(config, 'utf8').catch(() => null);
-  await writeFile(config, 'export default defineConfig({ name: "watch", browser: true });');
-  const on = await sourceDigest(project);
+  assert.equal(await sourceDigest(project, false), off);
+  const on = await sourceDigest(project, true);
   await writeFile(join(project, 'sp/app/about/notes.md'), '<aside class="text-3xl">Notes</aside>');
-  assert.notEqual(await sourceDigest(project), on);
-  if (previous === null) await rm(config); else await writeFile(config, previous);
+  assert.notEqual(await sourceDigest(project, true), on);
 });
 
 test('--url and --host name one address for WordPress and one for SpacePress to listen on, and refuse what names none', () => {

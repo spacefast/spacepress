@@ -563,21 +563,13 @@ ini_set('opcache.revalidate_freq', '0');
 })();
 `;
 
-export async function sourceDigest(project) {
+// Whether the frontend build reads more than sources (`.md`, `.html`, images: Tailwind scans them).
+// The compiler decides it from the parsed config (`browser`, or `@spacepress/frontend` in an older
+// project's package.json) and passes it to this process (src/commands/dev.rs): no second parser here.
+const frontendEnabled = () => process.env.SP_DEV_FRONTEND === '1';
+
+export async function sourceDigest(project, frontend = frontendEnabled()) {
   const digest = createHash('sha256');
-  let frontend = false;
-  try {
-    // `browser` in the config turns the compiler's bundled frontend build on (src/layout.rs `Browser`).
-    frontend = /\bbrowser\s*:\s*(?:true|\{)/.test(await readFile(join(project, 'spacepress.config.ts'), 'utf8'));
-  } catch {
-    // No config: the compiler reports it when it builds.
-  }
-  try {
-    const pkg = JSON.parse(await readFile(join(project, 'package.json'), 'utf8'));
-    frontend ||= ['dependencies', 'devDependencies'].some((key) => typeof pkg?.[key]?.['@spacepress/frontend'] === 'string');
-  } catch {
-    // The compiler reports a malformed package.json when it builds.
-  }
   const appDir = await projectAppDir(project);
   const generated = generatedFor(appDir);
   const ignoredPath = ignoredPathFor(generated);

@@ -35,12 +35,59 @@ fn error(message: String) -> Diag {
     Diag::new(Span::NONE, message).code(crate::diag::Code::Import)
 }
 
-/// The directory holding this binary's frontend build, ready to import: `src/index.mjs` with its
-/// pinned dependencies in `node_modules/`. Installed on first use with `npm ci` from the embedded
-/// lockfile (no install scripts), then reused by every project and every later run.
-pub(crate) fn toolchain() -> Result<PathBuf> {
-    use sha2::{Digest, Sha256};
-    let cache = match std::env::var_os(CACHE_ENV).filter(|s| !s.is_empty()) {
+/// The Node.js the frontend build runs on (`PATH`'s `node`), checked against the embedded
+/// package's `engines.node` before anything is installed or imported, so an old Node is reported
+/// as such and never as a missing dependency deep inside Rolldown.
+fn check_node() -> Result<String> {
+    let out = Command::new("node")
+        .args(["-p", "process.version + ' ' + process.platform + ' ' + process.arch + ' ' + (process.report.getReport().header.glibcVersionRuntime ? 'glibc' : 'musl')"])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| error(format!("the frontend build needs Node.js and npm on PATH: {e}")))?;
+    if !out.status.success() {
+        return Err(error(format!(
+            "the frontend build couldn't run Node.js: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    let report = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let version = report.split(' ').next().unwrap_or_default();
+    let manifest: serde_json::Value =
+        serde_json::from_str(PACKAGE[0].1).expect("packages/frontend/package.json is JSON");
+    let wanted = manifest["engines"]["node"]
+        .as_str()
+        .expect("packages/frontend declares engines.node");
+    if !node_satisfies(version, wanted) {
+        return Err(error(format!(
+            "the frontend build needs Node.js {wanted}, and `node` on PATH is {version}"
+        ))
+        .help("Install a newer Node.js (the version in this repository's .node-version works), then run the command again."));
+    }
+    Ok(report)
+}
+
+/// `vX.Y.Z` against the `>=A.B.C` range `packages/frontend` declares.
+fn node_satisfies(version: &str, wanted: &str) -> bool {
+    let parse = |text: &str| -> Option<(u64, u64, u64)> {
+        let mut parts = text.trim().trim_start_matches(['v', '>', '=', ' ']).split('.');
+        Some((
+            parts.next()?.parse().ok()?,
+            parts.next().unwrap_or("0").parse().ok()?,
+            parts.next().unwrap_or("0").split(['-', '+']).next()?.parse().ok()?,
+        ))
+    };
+    match (
+        parse(version),
+        wanted.trim().starts_with(">=").then(|| parse(wanted)).flatten(),
+    ) {
+        (Some(have), Some(need)) => have >= need,
+        _ => false,
+    }
+}
+
+/// The cache directory: `SP_FRONTEND_CACHE` (made absolute), else `sp/frontend` in the user's cache.
+fn cache_root() -> Result<PathBuf> {
+    let dir = match std::env::var_os(CACHE_ENV).filter(|s| !s.is_empty()) {
         Some(dir) => PathBuf::from(dir),
         None => std::env::var_os("XDG_CACHE_HOME")
             .filter(|s| !s.is_empty())
@@ -50,6 +97,75 @@ pub(crate) fn toolchain() -> Result<PathBuf> {
             .ok_or_else(|| error("set XDG_CACHE_HOME to a writable cache directory for the frontend build".into()))?
             .join("sp/frontend"),
     };
+    std::path::absolute(&dir).map_err(|e| error(format!("can't use {} for the frontend build: {e}", dir.display())))
+}
+
+/// Creates `dir` (and its parents) readable and writable by this user alone.
+fn private_dir(dir: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)
+}
+
+/// Takes group and other write permission off `path` and everything below it (never following a
+/// symbolic link).
+#[cfg(unix)]
+fn owner_only(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let meta = std::fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() {
+        return Ok(());
+    }
+    let mode = meta.permissions().mode();
+    if mode & 0o022 != 0 {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode & !0o022))?;
+    }
+    if meta.is_dir() {
+        for entry in std::fs::read_dir(path)? {
+            owner_only(&entry?.path())?;
+        }
+    }
+    Ok(())
+}
+
+/// What runs as code from the cache must be this user's and writable by nobody else: another
+/// account that could write there could put code in every later build. Checked on the cache, the
+/// entry, and the files that load first.
+fn trusted(path: &Path) -> std::result::Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::symlink_metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        // This process's user: the owner of a file it creates.
+        let uid = tempfile::tempfile()
+            .and_then(|f| f.metadata())
+            .map(|m| m.uid())
+            .map_err(|e| format!("can't tell which user this is: {e}"))?;
+        if meta.file_type().is_symlink() {
+            return Err(format!("{} is a symbolic link", path.display()));
+        }
+        if meta.uid() != uid {
+            return Err(format!("{} belongs to another user", path.display()));
+        }
+        if meta.mode() & 0o022 != 0 {
+            return Err(format!("{} is writable by other users", path.display()));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+/// The directory holding this binary's frontend build, ready to import: `src/index.mjs` with its
+/// pinned dependencies in `node_modules/`. Installed on first use with `npm ci` from the embedded
+/// lockfile (no install scripts), checked by importing it once, then reused by every project and
+/// every later run on the same Node platform.
+pub(crate) fn toolchain() -> Result<PathBuf> {
+    use sha2::{Digest, Sha256};
+    let platform = check_node()?;
+    let cache = cache_root()?;
     let mut hash = Sha256::new();
     for (name, source) in PACKAGE {
         hash.update(name.as_bytes());
@@ -57,42 +173,98 @@ pub(crate) fn toolchain() -> Result<PathBuf> {
         hash.update(source.as_bytes());
         hash.update([0]);
     }
+    // Native packages differ by platform (Lightning CSS, Rolldown, Tailwind's oxide): a cache shared
+    // between machines or Node builds keeps one entry each. The Node version is left out.
+    hash.update(platform.split_once(' ').map_or("", |(_, rest)| rest).as_bytes());
     let digest: String = hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
-    let dir = cache.join(&digest[..16]);
+    let key = &digest[..16];
+    let dir = cache.join(key);
     let ready = dir.join(".installed");
+    let refuse = |why: String| {
+        error(format!("refusing the frontend build cache: {why}")).help(format!(
+            "Remove {} (or set {CACHE_ENV} to a directory only you can write), then run the command again.",
+            dir.display()
+        ))
+    };
+    let accept = || -> Result<PathBuf> {
+        for path in [
+            cache.as_path(),
+            dir.as_path(),
+            &ready,
+            &dir.join("src/index.mjs"),
+            &dir.join("node_modules"),
+        ] {
+            trusted(path).map_err(refuse)?;
+        }
+        Ok(dir.clone())
+    };
     if ready.is_file() {
-        return Ok(dir);
+        return accept();
     }
-    std::fs::create_dir_all(&cache).map_err(|e| error(format!("can't create {}: {e}", cache.display())))?;
+    private_dir(&cache).map_err(|e| error(format!("can't create {}: {e}", cache.display())))?;
+    trusted(&cache).map_err(refuse)?;
     // One install at a time per cache; a second process waits for it, then finds it done.
-    let lock = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(cache.join(format!("{}.lock", &digest[..16])))
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let lock = options
+        .open(cache.join(format!("{key}.lock")))
         .and_then(|lock| lock.lock().map(|()| lock))
         .map_err(|e| error(format!("can't lock the frontend build cache: {e}")))?;
     if ready.is_file() {
-        return Ok(dir);
+        return accept();
     }
-    // A fresh directory each time: an install that was stopped never counts as done.
+    // A fresh directory each time: an install that was stopped never counts as done. tempfile
+    // creates it owner-only.
     let staging = tempfile::Builder::new()
-        .prefix(&format!(".{}-", &digest[..16]))
+        .prefix(&format!(".{key}-"))
         .tempdir_in(&cache)
         .map_err(|e| error(format!("can't stage the frontend build: {e}")))?;
     for (name, source) in PACKAGE {
         let path = staging.path().join(name);
-        std::fs::create_dir_all(path.parent().expect("package files are in a directory"))
+        private_dir(path.parent().expect("package files are in a directory"))
             .and_then(|()| std::fs::write(&path, source))
             .map_err(|e| error(format!("can't write the frontend build: {e}")))?;
     }
+    // npm reads only this install's own settings: no user or global .npmrc, no enclosing workspace
+    // or project, and every optional package (native bindings are optional dependencies) whatever
+    // the environment says. The registry and proxy still come from the environment.
+    let npmrc = staging.path().join(".npmrc");
+    let global = staging.path().join(".npmrc-global");
+    for file in [&npmrc, &global] {
+        std::fs::write(file, "").map_err(|e| error(format!("can't write the frontend build: {e}")))?;
+    }
     eprintln!("Installing the frontend build's pinned packages (once per SpacePress version) ...");
-    let status = Command::new(if cfg!(windows) { "npm.cmd" } else { "npm" })
+    let mut npm = Command::new(if cfg!(windows) { "npm.cmd" } else { "npm" });
+    for (name, _) in std::env::vars_os() {
+        let lower = name.to_string_lossy().to_ascii_lowercase();
+        if lower.starts_with("npm_config_")
+            && !matches!(
+                lower.as_str(),
+                "npm_config_registry"
+                    | "npm_config_proxy"
+                    | "npm_config_https_proxy"
+                    | "npm_config_noproxy"
+                    | "npm_config_cafile"
+                    | "npm_config_cache"
+            )
+        {
+            npm.env_remove(&name);
+        }
+    }
+    let status = npm
         .current_dir(staging.path())
+        .env("npm_config_userconfig", &npmrc)
+        .env("npm_config_globalconfig", &global)
+        .args(["ci", "--prefix"])
+        .arg(staging.path())
         .args([
-            "ci",
+            "--workspaces=false",
+            "--include-workspace-root=false",
+            "--install-links=false",
             "--omit=dev",
+            "--include=optional",
             "--ignore-scripts",
             "--no-audit",
             "--no-fund",
@@ -102,15 +274,45 @@ pub(crate) fn toolchain() -> Result<PathBuf> {
         .stdout(std::io::stderr())
         .stderr(Stdio::inherit())
         .status()
-        .map_err(|e| error(format!("the frontend build needs Node.js 22+ and npm: {e}")))?;
+        .map_err(|e| error(format!("the frontend build needs npm on PATH: {e}")))?;
     if !status.success() {
         return Err(
             error(format!("couldn't install the frontend build's packages ({status})"))
                 .help("Check that npm can reach its registry (HTTPS_PROXY for a proxy), then run the command again."),
         );
     }
+    // npm can finish with a tree that doesn't load (a native binding it skipped). Load what the
+    // build loads before the entry counts as installed.
+    let probe = Command::new("node")
+        .current_dir(staging.path())
+        .args([
+            "--input-type=module",
+            "--eval",
+            "const m = await import(process.argv[1]); await import('lightningcss'); await import('@tailwindcss/oxide'); await import('rolldown'); if (typeof m.buildFrontend !== 'function') process.exit(1);",
+        ])
+        .arg(file_url(&staging.path().join("src/index.mjs"))?)
+        .stdin(Stdio::null())
+        .stdout(std::io::stderr())
+        .stderr(Stdio::inherit())
+        .status()
+        .map_err(|e| error(format!("can't start Node.js to check the frontend build: {e}")))?;
+    if !probe.success() {
+        return Err(error(format!(
+            "the frontend build's packages installed but don't load ({probe})"
+        ))
+        .help("A native package for this platform is missing; check npm's output above and run the command again."));
+    }
+    // npm writes with the process's umask: take write access from everyone but this user, on every
+    // file and directory of the entry, before it counts as installed.
     std::fs::write(staging.path().join(".installed"), b"")
         .map_err(|e| error(format!("can't finish the frontend build install: {e}")))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        owner_only(staging.path())
+            .and_then(|()| std::fs::set_permissions(staging.path(), std::fs::Permissions::from_mode(0o700)))
+            .map_err(|e| error(format!("can't protect the frontend build: {e}")))?;
+    }
     let staged = staging.keep();
     if let Err(e) = std::fs::rename(&staged, &dir) {
         let _ = std::fs::remove_dir_all(&staged);
@@ -122,13 +324,20 @@ pub(crate) fn toolchain() -> Result<PathBuf> {
         }
     }
     drop(lock);
-    Ok(dir)
+    accept()
+}
+
+/// A path as the `file:` URL Node's `import()` takes: absolute, percent-encoded (`#`, `?`, spaces).
+fn file_url(path: &Path) -> Result<String> {
+    let absolute = std::path::absolute(path).map_err(|e| error(format!("{}: {e}", path.display())))?;
+    url::Url::from_file_path(&absolute)
+        .map(String::from)
+        .map_err(|()| error(format!("{} can't be a file URL", absolute.display())))
 }
 
 /// `import(...)` of the bundled build, for the scripts below.
 pub(crate) fn module_url() -> Result<String> {
-    let index = toolchain()?.join("src/index.mjs");
-    Ok(format!("file://{}", index.to_string_lossy().replace('\\', "/")))
+    file_url(&toolchain()?.join("src/index.mjs"))
 }
 
 /// Builds the project's frontend assets and answers the lock that keeps another build from
@@ -155,15 +364,17 @@ pub(crate) fn prepare_styles(project: &Path) -> Result<Option<File>> {
         Ok(lock)
     })()
     .map_err(|e| error(format!("can't lock frontend assets for this build: {e}")))?;
+    // The app directory as the compiler resolved and checked it: every build below writes its
+    // metadata under `<dir>/_generated/`.
+    let layout = crate::layout::Layout::from_project(project)?;
     let browser = crate::layout::Browser::from_fs(&root.scoped(&disk), &project.join(crate::layout::CONFIG))?;
     match &browser {
         crate::layout::Browser::Entries(entries) if std::env::var_os(DEV_SERVES_ENTRIES).is_none() => {
-            build_entries(project, entries)?
+            build_entries(project, layout.root(), entries)?
         }
         crate::layout::Browser::Entries(_) => {}
-        crate::layout::Browser::Off => rebuild_entries(project)?,
+        crate::layout::Browser::Off => rebuild_entries(project, layout.root())?,
     }
-    let layout = crate::layout::Layout::from_project(project)?;
     let styles = crate::loader::stylesheet_inputs(project)?;
     if styles.is_empty() && !project.join(layout.frontend_styles()).is_file() {
         // The browser entries were just rebuilt into public/: the lock still covers reading them.
@@ -208,7 +419,7 @@ pub(crate) const DEV_SERVES_ENTRIES: &str = "SP_DEV_SERVES_FRONTEND";
 
 /// `defineConfig({ browser })`'s entries, built into `public/spacepress-assets/` with their
 /// metadata in `<dir>/_generated/frontend.ts`, before anything reads them.
-fn build_entries(project: &Path, entries: &[(String, String)]) -> Result<()> {
+fn build_entries(project: &Path, dir: &str, entries: &[(String, String)]) -> Result<()> {
     let entries: serde_json::Map<String, serde_json::Value> = entries
         .iter()
         .map(|(name, file)| (name.clone(), file.clone().into()))
@@ -220,10 +431,11 @@ fn build_entries(project: &Path, entries: &[(String, String)]) -> Result<()> {
             "--eval",
             r#"
 const { buildFrontend } = await import(process.env.SP_FRONTEND_MODULE);
-await buildFrontend({ root: process.cwd(), entries: JSON.parse(process.env.SP_FRONTEND_ENTRIES), logLevel: 'warn' });
+await buildFrontend({ root: process.cwd(), dir: process.env.SP_FRONTEND_DIR, entries: JSON.parse(process.env.SP_FRONTEND_ENTRIES), logLevel: 'warn' });
 "#,
         ])
         .env("SP_FRONTEND_MODULE", module_url()?)
+        .env("SP_FRONTEND_DIR", dir)
         .env("SP_FRONTEND_ENTRIES", serde_json::Value::Object(entries).to_string())
         .stdin(Stdio::null())
         .stdout(std::io::stderr())
@@ -243,7 +455,7 @@ await buildFrontend({ root: process.cwd(), entries: JSON.parse(process.env.SP_FR
 /// the one from before the session's edits. A project with no record (a fresh checkout) is left to
 /// its own build script, as before. A project whose config names its entries builds them instead
 /// ([`build_entries`]).
-fn rebuild_entries(project: &Path) -> Result<()> {
+fn rebuild_entries(project: &Path, dir: &str) -> Result<()> {
     if std::env::var_os(DEV_SERVES_ENTRIES).is_some() || !project.join(".sp/frontend-dev.json").is_file() {
         return Ok(());
     }
@@ -254,10 +466,11 @@ fn rebuild_entries(project: &Path) -> Result<()> {
             "--eval",
             r#"
 const { rebuildFrontend } = await import(process.env.SP_FRONTEND_MODULE);
-await rebuildFrontend({ root: process.cwd() });
+await rebuildFrontend({ root: process.cwd(), dir: process.env.SP_FRONTEND_DIR });
 "#,
         ])
         .env("SP_FRONTEND_MODULE", module_url()?)
+        .env("SP_FRONTEND_DIR", dir)
         .stdin(Stdio::null())
         // The command's own standard output is its report (`built … -> …`); Vite's goes to stderr.
         .stdout(std::io::stderr())
@@ -303,5 +516,45 @@ pub(crate) fn cli(args: &[String]) -> std::process::ExitCode {
             eprint!("{}", crate::diag::render(&d, &project));
             std::process::ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The engines check compares numbers, not strings: 22.9 is older than 22.23.4.
+    #[test]
+    fn node_versions_compare_against_the_package_range() {
+        for (version, ok) in [
+            ("v22.23.4", true),
+            ("v22.23.5", true),
+            ("v24.1.0", true),
+            ("v22.23.1", false),
+            ("v22.9.0", false),
+            ("v18.19.0", false),
+            ("v26.0.0-nightly2026", true),
+            ("garbage", false),
+        ] {
+            assert_eq!(node_satisfies(version, ">=22.23.4"), ok, "{version}");
+        }
+        assert!(
+            !node_satisfies("v22.23.4", "^22"),
+            "an unsupported range shape is refused"
+        );
+    }
+
+    /// A cache path with `#`, `?` or spaces, relative or absolute, is a file URL Node imports.
+    #[test]
+    fn module_paths_become_absolute_percent_encoded_file_urls() {
+        let url = file_url(Path::new("cache#1/a b?/src/index.mjs")).unwrap();
+        let parsed = url::Url::parse(&url).unwrap();
+        assert_eq!(parsed.scheme(), "file");
+        assert_eq!(parsed.fragment(), None);
+        assert_eq!(parsed.query(), None);
+        assert_eq!(
+            parsed.to_file_path().unwrap(),
+            std::env::current_dir().unwrap().join("cache#1/a b?/src/index.mjs")
+        );
     }
 }

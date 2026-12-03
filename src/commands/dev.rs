@@ -381,11 +381,14 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
                 .ok()
                 .and_then(|root| crate::loader::frontend_enabled(&root.scoped(&disk), &project).ok())
                 .unwrap_or(false);
+            let layout = crate::layout::Layout::from_project(&project).unwrap_or_default();
             if enabled {
                 let module = crate::frontend::module_url().map_err(|d| d.message.clone())?;
-                command.env("SP_FRONTEND_MODULE", module);
+                command
+                    .env("SP_FRONTEND_MODULE", module)
+                    .env("SP_FRONTEND_DIR", layout.root())
+                    .env("SP_DEV_FRONTEND", "1");
             }
-            let layout = crate::layout::Layout::from_project(&project).unwrap_or_default();
             command
                 .arg(std::env::current_exe().map_err(|e| e.to_string())?)
                 .arg(args.out.clone().unwrap_or_else(|| project.join(layout.wp_content())))

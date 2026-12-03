@@ -93,7 +93,8 @@ export async function startFrontend(project, managed, { site, local, host, liste
   process.env.NODE_ENV = 'development';
   const { serveFrontend } = await import(module);
   const server = await serveFrontend({
-    root: project, host, site, frameworks: settings.frameworks, entries: Object.fromEntries(entries),
+    // The app directory as the compiler resolved it (src/commands/dev.rs).
+    root: project, dir: process.env.SP_FRONTEND_DIR, host, site, frameworks: settings.frameworks, entries: Object.fromEntries(entries),
     // The port of the last start, so a proxy pointed at it stays right; another when it is taken.
     port: managed.owner.frontendPort ?? 0,
     reach: (vite) => viteAddress({ site, local, host, listen, ...vite }),

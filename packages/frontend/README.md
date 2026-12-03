@@ -7,8 +7,14 @@ the app plugin and WordPress serves them.
 The `spacepress` compiler carries this package: there is nothing to install.
 The first build on a machine installs its pinned Vite, Rolldown and Tailwind
 from this package's lockfile into `~/.cache/sp/frontend/<hash>`
-(`SP_FRONTEND_CACHE` picks another directory). That needs Node.js 22 and npm on
-the machine that builds. Nothing is written into the project's `node_modules`.
+(`SP_FRONTEND_CACHE` picks another directory). That needs Node.js 22.23.4 or
+newer (this package's `engines.node`) and npm on the machine that builds. The
+install ignores the user's and any enclosing project's npm settings and
+workspaces, and takes the registry and proxy from the environment. It is
+checked by loading it once, then kept per platform, readable and writable by
+your user only. A build refuses a cache entry that belongs to someone else or
+that other users can write. Nothing is written into the project's
+`node_modules`.
 The project installs only what its browser code imports: React, Motion, Radix
 and so on.
 

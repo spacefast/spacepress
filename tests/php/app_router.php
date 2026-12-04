@@ -250,6 +250,7 @@ $out  = array(
 	'base'                => $url,
 	'page access'         => $access,
 	'home'                => page( $home ),
+	'downloads'           => page( fetch( "$url/downloads/" ) ),
 	'home description'    => str_contains( $home['body'], '<meta name="description" content="Notes.">' ),
 	'home cache'          => $home['headers']['cache-control'] ?? null,
 	'router module'       => str_contains( $home['body'], 'sp/Render/client/router.js' ),

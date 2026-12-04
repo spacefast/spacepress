@@ -151,6 +151,9 @@ export declare function Comments(props: { for: { id: number }; className?: strin
  * place. `id` is a literal, unique on the page; it names the region to the server.
  */
 export declare function Live(props: { id: string; children?: JSX.Children }): JSX.Element;
+/** Link to public files using raw root-relative paths, in the order supplied. */
+export declare function FileList(props: { paths: readonly string[] }): JSX.Element;
+
 /**
  * Numbered links to the other pages of a listing, as a `<nav>` that works without JavaScript:
  * `<Pagination page={search.page} pages={Math.ceil(total / 20)} />`. Each link is this URL with

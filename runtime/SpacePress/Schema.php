@@ -431,8 +431,12 @@ final class Schema {
 			?? throw HttpError::notFound( "Unknown action '$name'" );
 	}
 
-	/** Public description (§2): no function names, hooks, beforeCreateFills or WP identifiers. */
-	public function describe(): array {
+	/**
+	 * Pure in-memory collection and global metadata (no runtime diagnostics, DB queries, or extensions).
+	 *
+	 * @return array{collections: array<string, array>, globals: array<string, array>}
+	 */
+	public function describe_model(): array {
 		$collections = array();
 		foreach ( $this->kinds() as $name => $c ) {
 			$collections[ $name ] = array(
@@ -470,7 +474,19 @@ final class Schema {
 				'access' => array_map( self::access_summary( ... ), Access::globalRules( $g ) ),
 			) + ( isset( $g['ui'] ) ? array( 'ui' => $g['ui'] ) : array() );
 		}
-		$actions = array();
+
+		return array(
+			'collections' => $collections,
+			'globals'     => $globals,
+		);
+	}
+
+	/** Public description (§2): no function names, hooks, beforeCreateFills or WP identifiers. */
+	public function describe(): array {
+		$model       = $this->describe_model();
+		$collections = $model['collections'];
+		$globals     = $model['globals'];
+		$actions     = array();
 		foreach ( $this->actions() as $name => $a ) {
 			$actions[ $name ] = array(
 				'input'      => array_map( self::public_column( ... ), $a['input'] ?? array() ),

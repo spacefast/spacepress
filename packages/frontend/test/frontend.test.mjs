@@ -37,6 +37,11 @@ test('builds browser entries and native Tailwind utilities with route-level asse
   const asset = (url) => path.join(root, 'public', url);
   assert.match(await readFile(asset(first.main.links[1].href), 'utf8'), /from the alias/);
   assert.match(await readFile(asset(first.main.links[0].href), 'utf8'), /font-size:19px/);
+  const immutable = JSON.parse(await readFile(path.join(root, 'public/spacepress-assets/.spacepress-immutable.json'), 'utf8'));
+  assert.equal(immutable.version, 1);
+  for (const url of [first.main.scripts[0], first.main.links[0].href, first.main.links[1].href, first.style.links[0].href]) {
+    assert.ok(immutable.files.includes(url.replace(/^\/spacepress-assets\//, '')), `missing ${url} from .spacepress-immutable.json`);
+  }
   const metadata = 'sp/_generated/frontend.ts';
   const generated = await readFile(path.join(root, metadata), 'utf8');
   const crlf = generated.replaceAll('\n', '\r\n');

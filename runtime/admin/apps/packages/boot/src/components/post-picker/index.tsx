@@ -1,7 +1,5 @@
-import { useState, useMemo, useEffect, useCallback } from 'react';
-import { usePostFields } from '@spacepress-admin/fields-next';
+import { lazy, useState, useMemo, useEffect, useCallback } from 'react';
 import { unlock, viewToQuery } from '@spacepress-admin/admin-toolkit';
-import { DataViewsPicker } from '@spacepress-admin/dataviews';
 import type { View } from '@spacepress-admin/dataviews';
 import {
 	privateApis as coreDataPrivateApis,
@@ -119,14 +117,21 @@ const fallbackView: View = {
 	search: '',
 };
 
-export default function PostPicker( {
+type LoadedDeps = {
+	usePostFields: ( typeof import('@spacepress-admin/fields-next') )['usePostFields'];
+	DataViewsPicker: ( typeof import('@spacepress-admin/dataviews') )['DataViewsPicker'];
+};
+
+function PostPickerInner( {
 	currentSelection,
 	postType,
 	queryParams,
 	onSelect,
 	multiple,
 	itemListLabel = __( 'Posts list', 'spacepress-admin' ),
-}: PostPickerProps ) {
+	usePostFields,
+	DataViewsPicker,
+}: PostPickerProps & LoadedDeps ) {
 	const [ selection, setSelection ] =
 		useState< string[] >( currentSelection );
 	const registry = useRegistry();
@@ -315,3 +320,23 @@ export default function PostPicker( {
 		</>
 	);
 }
+
+const PostPicker = lazy( async () => {
+	const [ { usePostFields }, { DataViewsPicker } ] = await Promise.all( [
+		import( '@spacepress-admin/fields-next' ),
+		import( '@spacepress-admin/dataviews' ),
+	] );
+	return {
+		default: function LoadedPostPicker( props: PostPickerProps ) {
+			return (
+				<PostPickerInner
+					{ ...props }
+					usePostFields={ usePostFields }
+					DataViewsPicker={ DataViewsPicker }
+				/>
+			);
+		},
+	};
+} );
+
+export default PostPicker;

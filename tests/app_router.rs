@@ -1237,6 +1237,19 @@ fn builds_tailwind_with_the_bundled_frontend_and_no_install() {
         .output()
         .unwrap();
     assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+    let built_plugin = dir.join("cms/dist/wp-content/plugins/spacepress-app-bundled");
+    let immutable_php = std::fs::read_to_string(built_plugin.join("sp/app/public-immutable.php")).unwrap();
+    assert!(
+        immutable_php.contains(&format!("'{}' => true", &css[1..])),
+        "built CSS should be recorded in sp/app/public-immutable.php: {immutable_php}"
+    );
+    let css_basename = css.rsplit('/').next().unwrap();
+    let styles_htaccess =
+        std::fs::read_to_string(built_plugin.join("public/spacepress-styles/assets/.htaccess")).unwrap();
+    assert!(
+        styles_htaccess.contains(&css_basename.replace('.', "\\.")),
+        "built CSS basename should be listed in styles assets .htaccess: {styles_htaccess}"
+    );
     // The build reads `browser` before compiling, so it must be written out.
     for (config, message) in [
         (
@@ -8598,8 +8611,11 @@ fn generated_public_asset_dirs_skip_symlinks_and_fallback_cleanly() {
     let project = tempfile::tempdir().unwrap();
     let project = project.path();
     std::fs::create_dir_all(project.join("sp/app/[...slug]")).unwrap();
-    std::fs::create_dir_all(project.join("public/spacepress-styles/assets")).unwrap();
-    std::fs::create_dir_all(project.join("public/spacepress-assets")).unwrap();
+    std::fs::create_dir_all(project.join("public/spacepress-styles/assets/child")).unwrap();
+    std::fs::create_dir_all(project.join("public/spacepress-styles/assets/public/spacepress-styles/assets")).unwrap();
+    std::fs::create_dir_all(project.join("public/spacepress-styles/custom")).unwrap();
+    std::fs::create_dir_all(project.join("public/spacepress-assets/assets")).unwrap();
+    std::fs::create_dir_all(project.join("public/spacepress-islands/assets")).unwrap();
     std::fs::create_dir_all(project.join("public/typedpress-styles/assets")).unwrap();
     std::fs::write(
         project.join("spacepress.config.ts"),
@@ -8618,7 +8634,15 @@ export default defineConfig({ name: "legacyassets", admin: false });"#,
     )
     .unwrap();
     let style_body = "body{color:rebeccapurple}\n";
+    let unhashed_style_body = "body{color:tomato}\n";
+    let default2_style_body = "body{color:navy}\n";
+    let descendant_style_body = "body{color:teal}\n";
+    let nested_public_style_body = "body{color:coral}\n";
+    let sibling_style_body = "body{color:olive}\n";
     let asset_body = "export const legacy = true;\n";
+    let unhashed_asset_body = "export const custom = true;\n";
+    let mobilev2_asset_body = "export const mobile = true;\n";
+    let island_body = "export const counter = 1;\n";
     let typed_style_body = "main{margin:0}\n";
     std::fs::write(
         project.join("public/logo.svg"),
@@ -8626,18 +8650,117 @@ export default defineConfig({ name: "legacyassets", admin: false });"#,
     )
     .unwrap();
     std::fs::write(
-        project.join("public/spacepress-styles/assets/app-abc123.css"),
+        project.join("public/spacepress-styles/.spacepress-immutable.json"),
+        r#"{"version":1,"files":["assets/app-a1b2c3d4.css"]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("public/spacepress-styles/assets/app-a1b2c3d4.css"),
         style_body,
     )
     .unwrap();
-    std::fs::write(project.join("public/spacepress-assets/chunk-def456.js"), asset_body).unwrap();
     std::fs::write(
-        project.join("public/typedpress-styles/assets/theme-7890ab.css"),
+        project.join("public/spacepress-styles/assets/app.css"),
+        unhashed_style_body,
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("public/spacepress-styles/assets/app-default2.css"),
+        default2_style_body,
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("public/spacepress-styles/assets/child/app-a1b2c3d4.css"),
+        descendant_style_body,
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("public/spacepress-styles/assets/public/spacepress-styles/assets/app-a1b2c3d4.css"),
+        nested_public_style_body,
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("public/spacepress-styles/custom/app-a1b2c3d4.css"),
+        sibling_style_body,
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("public/spacepress-assets/.spacepress-immutable.json"),
+        r#"{"version":1,"files":["assets/main-Bx7kP9_2.js"]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("public/spacepress-assets/assets/main-Bx7kP9_2.js"),
+        asset_body,
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("public/spacepress-assets/assets/my-custom-component.js"),
+        unhashed_asset_body,
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("public/spacepress-assets/assets/ui-mobilev2.js"),
+        mobilev2_asset_body,
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("public/spacepress-islands/.spacepress-immutable.json"),
+        r#"{"version":1,"files":["assets/counter-Bx7kP9_2.js"]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("public/spacepress-islands/assets/counter-Bx7kP9_2.js"),
+        island_body,
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("public/typedpress-styles/.spacepress-immutable.json"),
+        r#"{"version":1,"files":["assets/theme-7890abcd.css"]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("public/typedpress-styles/assets/theme-7890abcd.css"),
         typed_style_body,
     )
     .unwrap();
 
     build(project);
+    let built_public = project.join("sp/dist/wp-content/plugins/spacepress-app-legacyassets/public");
+    for (dir, expected_pattern) in [
+        (
+            "spacepress-styles/assets",
+            r#"<If "%{REQUEST_FILENAME} =~ m#/public/spacepress-styles/assets/(?:app-a1b2c3d4\.css)$# && !(%{REQUEST_FILENAME} =~ m#/public/spacepress-styles/assets/.+/#)">"#,
+        ),
+        (
+            "spacepress-assets/assets",
+            r#"<If "%{REQUEST_FILENAME} =~ m#/public/spacepress-assets/assets/(?:main-Bx7kP9_2\.js)$# && !(%{REQUEST_FILENAME} =~ m#/public/spacepress-assets/assets/.+/#)">"#,
+        ),
+        (
+            "spacepress-islands/assets",
+            r#"<If "%{REQUEST_FILENAME} =~ m#/public/spacepress-islands/assets/(?:counter-Bx7kP9_2\.js)$# && !(%{REQUEST_FILENAME} =~ m#/public/spacepress-islands/assets/.+/#)">"#,
+        ),
+        (
+            "typedpress-styles/assets",
+            r#"<If "%{REQUEST_FILENAME} =~ m#/public/typedpress-styles/assets/(?:theme-7890abcd\.css)$# && !(%{REQUEST_FILENAME} =~ m#/public/typedpress-styles/assets/.+/#)">"#,
+        ),
+    ] {
+        let htaccess = std::fs::read_to_string(built_public.join(dir).join(".htaccess")).unwrap();
+        assert!(
+            htaccess.contains(expected_pattern) && htaccess.contains("public, max-age=31536000, immutable"),
+            "expected directory-scoped <If> immutable cache header in public/{dir}/.htaccess: {htaccess}"
+        );
+    }
+    assert!(
+        !built_public
+            .join("spacepress-styles/.spacepress-immutable.json")
+            .exists(),
+        ".spacepress-immutable.json must not be shipped publicly"
+    );
+    assert!(
+        !built_public.join("spacepress-styles/custom/.htaccess").exists(),
+        "sibling directory with unrecorded same-named file must not get immutable .htaccess"
+    );
     let out = Command::new("php")
         .args(["-d", "memory_limit=512M"])
         .arg(root().join("tests/php/public_generated_fallback.php"))
@@ -8696,22 +8819,90 @@ export default defineConfig({ name: "legacyassets", admin: false });"#,
                 "status": 200,
                 "type": "text/css; charset=utf-8",
                 "body": style_body,
-                "cache": "public, max-age=300",
+                "cache": "public, max-age=31536000, immutable",
                 "nosniff": "nosniff",
                 "cors": "*",
                 "hasEtag": true,
+            },
+            "unhashedStyle": {
+                "status": 200,
+                "type": "text/css; charset=utf-8",
+                "body": unhashed_style_body,
+                "cache": "public, max-age=300",
+                "nosniff": "nosniff",
+            },
+            "default2Style": {
+                "status": 200,
+                "type": "text/css; charset=utf-8",
+                "body": default2_style_body,
+                "cache": "public, max-age=300",
+                "nosniff": "nosniff",
+            },
+            "descendantStyle": {
+                "status": 200,
+                "type": "text/css; charset=utf-8",
+                "body": descendant_style_body,
+                "cache": "public, max-age=300",
+                "nosniff": "nosniff",
+            },
+            "nestedPublicStyle": {
+                "status": 200,
+                "type": "text/css; charset=utf-8",
+                "body": nested_public_style_body,
+                "cache": "public, max-age=300",
+                "nosniff": "nosniff",
+            },
+            "siblingStyle": {
+                "status": 200,
+                "type": "text/css; charset=utf-8",
+                "body": sibling_style_body,
+                "cache": "public, max-age=300",
+                "nosniff": "nosniff",
             },
             "asset": {
                 "status": 200,
                 "type": "text/javascript; charset=utf-8",
                 "body": asset_body,
+                "cache": "public, max-age=31536000, immutable",
+                "nosniff": "nosniff",
+            },
+            "unhashedAsset": {
+                "status": 200,
+                "type": "text/javascript; charset=utf-8",
+                "body": unhashed_asset_body,
+                "cache": "public, max-age=300",
+                "nosniff": "nosniff",
+            },
+            "mobilev2Asset": {
+                "status": 200,
+                "type": "text/javascript; charset=utf-8",
+                "body": mobilev2_asset_body,
+                "cache": "public, max-age=300",
+                "nosniff": "nosniff",
+            },
+            "island": {
+                "status": 200,
+                "type": "text/javascript; charset=utf-8",
+                "body": island_body,
+                "cache": "public, max-age=31536000, immutable",
                 "nosniff": "nosniff",
             },
             "typedStyle": {
                 "status": 200,
                 "type": "text/css; charset=utf-8",
                 "body": typed_style_body,
+                "cache": "public, max-age=31536000, immutable",
                 "nosniff": "nosniff",
+            },
+            "htaccessMatches": {
+                "/public/spacepress-styles/assets/app-a1b2c3d4.css": true,
+                "/public/spacepress-styles/assets/child/app-a1b2c3d4.css": false,
+                "/public/spacepress-styles/assets/public/spacepress-styles/assets/app-a1b2c3d4.css": false,
+                "/public/spacepress-styles/assets/app.css": false,
+                "/public/spacepress-styles/assets/app-default2.css": false,
+                "/public/spacepress-styles/assets/ui-mobilev2.js": false,
+                "/public/spacepress-styles/assets/my-custom-component.js": false,
+                "/public/spacepress-styles/assets/app-a1b2c3d4.css.map": false,
             },
             "head": {
                 "status": 200,

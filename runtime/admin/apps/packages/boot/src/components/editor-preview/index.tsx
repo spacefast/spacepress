@@ -1,6 +1,5 @@
-import { useRef } from 'react';
+import { lazy, useRef } from 'react';
 import { unlock } from '@spacepress-admin/admin-toolkit';
-import { withEditor, withStylesId } from '@spacepress-admin/lazy-editor';
 import { Disabled } from '@wordpress/components';
 import {
 	privateApis as blockEditorPrivateApis,
@@ -71,4 +70,11 @@ function EditorPreview( {
 	);
 }
 
-export default withStylesId( withEditor( EditorPreview ) );
+const LazyEditorPreview = lazy( async () => {
+	const { withEditor, withStylesId } = await import(
+		'@spacepress-admin/lazy-editor'
+	);
+	return { default: withStylesId( withEditor( EditorPreview ) ) };
+} );
+
+export default LazyEditorPreview;

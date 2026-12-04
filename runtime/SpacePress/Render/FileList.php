@@ -11,9 +11,11 @@ final class FileList {
 
 	public static function render( mixed $paths ): Html {
 		$paths = $paths instanceof JsArray ? $paths->a : $paths;
-		static $row_template, $list_template;
+		static $row_template, $list_template, $document_template, $stylesheet;
 		$row_template  ??= rtrim( (string) file_get_contents( __DIR__ . '/FileListRow.html' ) );
 		$list_template ??= rtrim( (string) file_get_contents( __DIR__ . '/FileList.html' ) );
+		$document_template ??= rtrim( (string) file_get_contents( __DIR__ . '/FileListDocument.html' ) );
+		$stylesheet ??= (string) file_get_contents( __DIR__ . '/FileList.css' );
 		$rows            = '';
 		foreach ( is_array( $paths ) ? $paths : array() as $path ) {
 			if ( ! is_string( $path ) || ! str_starts_with( $path, '/' ) || str_contains( $path, '\\' ) || preg_match( '/[\x00-\x1f\x7f]/', $path ) ) {
@@ -23,14 +25,20 @@ final class FileList {
 			if ( array_intersect( $segments, array( '', '.', '..' ) ) !== array() ) {
 				continue;
 			}
+			$name      = $segments[ count( $segments ) - 1 ];
+			$extension = pathinfo( $name, PATHINFO_EXTENSION );
+			$badge     = $extension !== '' && strlen( $extension ) <= 4
+				? '<span class="sf-tile-ext">' . Html::escape( $extension ) . '</span>'
+				: '';
 			$rows .= strtr(
 				$row_template,
 				array(
 					'{{href}}'  => '/' . implode( '/', array_map( 'rawurlencode', $segments ) ),
-					'{{label}}' => Html::escape( $segments[ count( $segments ) - 1 ] ),
+					'{{label}}' => Html::escape( $name ),
+					'{{tile}}'  => str_replace( '{{badge}}', $badge, $document_template ),
 				)
 			);
 		}
-		return Html::raw( str_replace( '{{rows}}', $rows, $list_template ) );
+		return Html::raw( '<style>' . $stylesheet . '</style>' . str_replace( '{{rows}}', $rows, $list_template ) );
 	}
 }

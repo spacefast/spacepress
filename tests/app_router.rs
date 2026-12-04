@@ -133,15 +133,15 @@ fn app_router_serves_pages_on_wordpress() {
     };
     let (status, _, downloads) = page("downloads");
     assert_eq!(status, 200);
-    assert!(
-        downloads.contains(concat!(
-            "<ul>",
-            "<li><a href=\"/downloads/r%C3%A9sum%C3%A9%20%26%20notes.pdf\">résumé &amp; notes.pdf</a></li>",
-            "<li><a href=\"/downloads/price%23list%21%282026%29.csv\">price#list!(2026).csv</a></li>",
-            "</ul>",
-        )),
-        "{downloads}"
-    );
+    let (_, list) = downloads.split_once("<ul class=\"sf-files\" role=\"list\">").unwrap();
+    let (list, _) = list.split_once("</ul>").unwrap();
+    assert_eq!(list.matches("<li>").count(), 2);
+    let first = list.find("href=\"/downloads/r%C3%A9sum%C3%A9%20%26%20notes.pdf\"").unwrap();
+    let second = list.find("href=\"/downloads/price%23list%21%282026%29.csv\"").unwrap();
+    assert!(first < second, "{list}");
+    assert!(list.contains("class=\"sf-file-name\">résumé &amp; notes.pdf</span>"));
+    assert!(list.contains("class=\"sf-file-name\">price#list!(2026).csv</span>"));
+    assert!(downloads.contains("grid-template-columns:repeat(auto-fill,minmax(122px,1fr))"));
     let access = &seen["page access"];
     for (link, path) in [
         ("Office", "/office/?view=todo#queue"),

@@ -1928,10 +1928,11 @@ const bc = (v: "b" | "c") => v;
 export const m = mutation({}, async (_ctx, { a, b }: { a: "x" | "y"; b: "b" | "c" }) => { if (a === "x" && b === "b") return "b"; return xy(a) + bc(b); });"#,
         // `x!` narrows the true branch.
         r#"export const m = mutation({}, async (_ctx, { x }: { x: string | null }) => { if (x! === "a") return x.length; if (typeof x! === "string") return x.length; return 0; });"#,
-        // `"k" in x!` throws on null before entering either branch.
+        // `"k" in x!` throws on null before entering either branch; TypeScript still keeps `null` on
+        // the false side, so the check asserts it again.
         r#"type A = { k: number }; type B = { j: number };
 const get = (n: number): A | B | null => (n > 0 ? { k: 1 } : n < 0 ? { j: 2 } : null);
-export const m = mutation({}, async (_ctx, { n }: { n: number }) => { const x = get(n); if ("k" in x!) return x.k; return x.j; });"#,
+export const m = mutation({}, async (_ctx, { n }: { n: number }) => { const x = get(n); if ("k" in x!) return x.k; return x!.j; });"#,
         r#"const onlyA = (v: "a") => v;
 export const m = mutation({}, async (_ctx, { input }: { input: { role: string } | null }) => {
   if (input && input?.role === "a") return onlyA(input.role);

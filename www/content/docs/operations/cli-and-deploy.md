@@ -13,7 +13,7 @@ These run on the project's files. `spacepress help <command>` shows each one's a
 | Command | What it does |
 |---|---|
 | `spacepress dev` / `dev stop` / `dev status` | Start the local WordPress + SQLite site and rebuild on change; stop it, keeping its data; report it. |
-| `spacepress check [--json] [--frozen] [--fix]` | Compile and report problems without writing output. `--fix` applies lint fixes. `--json` includes each route's cache plan. |
+| `spacepress check [--json] [--frozen] [--fix]` | Compile, type-check with the built-in TypeScript checker (no `tsconfig.json` needed), and report problems without writing output. `--fix` applies lint fixes. `--json` includes each route's cache plan and `typeDiagnostics`. |
 | `spacepress build [--frozen]` | Write the WordPress plugins to `sp/dist/wp-content/plugins/`, plus migrations, types, `api`, the typed client and OpenAPI. `--frozen` fails when a lock would change. |
 | `spacepress export [--site <url>] [--subset-fonts]` | Write `sp/app/` as a static site to `sp/dist/static/` (`output: "static"`). |
 | `spacepress add <module>` | Copy `shop`, `db` or `api-reference` into the project as files you own. |

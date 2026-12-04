@@ -56,6 +56,15 @@ export function includeSourcePath(name) {
       'packages/ui/src/index.mjs',
     ].includes(name) ||
     name.startsWith('crates/oxc-browserslist/') ||
+    // Declarations embedded by build.rs (`embed_editor_types`) for `spacepress check`.
+    /^types\/spacepress\/[^/]+\.d\.ts$/.test(name) ||
+    /^packages\/client\/src\/[^/]+\.d\.ts$/.test(name) ||
+    (/^types\/(?:node|undici-types)\//.test(name) &&
+      (name.endsWith('.d.ts') ||
+        name === 'types/node/package.json' ||
+        name === 'types/undici-types/package.json' ||
+        name === 'types/node/LICENSE' ||
+        name === 'types/undici-types/LICENSE')) ||
     name === 'tests/fixtures/sync-file-uid.json' ||
     name === 'tests/compatibility/registry.json' ||
     name === 'tests/fixtures/platform.json' ||

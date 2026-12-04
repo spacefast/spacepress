@@ -181,11 +181,8 @@ fn has_side_effects(callee: &Expression<'_>) -> bool {
         return false;
     };
     let property = member.property.name.as_str();
-    if matches!(
+    matches!(
         property,
         "shift" | "pop" | "push" | "unshift" | "splice" | "sort" | "reverse" | "next" | "random" | "now" | "randomUUID"
-    ) {
-        return true;
-    }
-    false
+    )
 }

@@ -23,6 +23,7 @@ pub mod css;
 pub mod diag;
 pub mod eval;
 pub mod extract;
+pub mod file_list;
 pub mod ir;
 pub mod json_schema;
 pub mod kind_url;
@@ -49,6 +50,8 @@ pub mod schema_php;
 pub mod sort;
 pub mod storage;
 pub mod style;
+#[cfg(feature = "typecheck")]
+pub mod typecheck;
 pub mod types;
 pub mod uri;
 pub mod value;

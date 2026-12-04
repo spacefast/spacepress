@@ -542,7 +542,7 @@ pub fn load(fs: Rc<dyn Fs>, project: &Path) -> Result<(crate::loader::Program, B
         return Err(vec![
             Diag::new(Span::NONE, format!("no spacepress.config.ts in {}", project.display()))
                 .help("add spacepress.config.ts, or put Markdown files (`index.md`, `about.md`) in the folder to build them as a site")
-                .code(crate::diag::Code::Import),
+                .code(Code::Import),
         ]);
     };
     let generated = site.files.keys().cloned().collect();

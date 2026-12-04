@@ -410,7 +410,7 @@ export function Notes() {
           {waiting && link !== "" && (
             <label className="sf-caption welcome-link">
               Browser didn’t open? Copy this address into it:
-              <input className="sf-field" readOnly value={link} onFocus={(event) => (event.target as HTMLInputElement).select()} />
+              <input className="sf-field" readOnly value={link} onFocus={(event: FocusEvent) => (event.target as HTMLInputElement).select()} />
             </label>
           )}
           {notice !== "" && (

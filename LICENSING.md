@@ -15,7 +15,7 @@ compiled application files — is MIT (or your chosen license).
 | Path | What |
 |---|---|
 | `migrate/zero/wp/` | the offline WordPress importer, licensed under GPL-2.0-or-later |
-| `runtime/SpacePress/` | the PHP runtime, shipped as the `spacepress-runtime` plugin (excluding the MIT JSON data contracts listed below) |
+| `runtime/SpacePress/` | the PHP runtime, shipped as the `spacepress-runtime` plugin (excluding the MIT data contracts and markup templates listed below) |
 | `runtime/identity/` | the `spacepress-identity` plugin and its screens |
 | `runtime/admin/` | the `spacepress-admin` plugin and its screens, emitted unless `admin: false` |
 | `runtime/spacepress-plugin/` | the `spacepress` WordPress deployment plugin |
@@ -32,6 +32,7 @@ versioned, SHA-256-pinned archive (`spacepress-runtime-v<version>.tar.gz` +
 | `src/`, `crates/`, `build.rs`, `Cargo.toml`, `Cargo.lock` | the Rust compiler and CLI (`license = "MIT"`) |
 | `runtime/client/` | the typed TypeScript client |
 | `runtime/SpacePress/Cli/commands.json`, `runtime/SpacePress/Wp/guard.json`, `runtime/SpacePress/Commerce/operations.json`, `runtime/SpacePress/theme/spacepress-default/theme.json` | shared JSON contract/data tables read by the compiler |
+| `runtime/SpacePress/Render/FileList.html`, `runtime/SpacePress/Render/FileListRow.html` | shared HTML templates read by the static host renderer and the PHP runtime |
 | `types/` | the `"spacepress"` type declarations |
 | `packages/` | all npm packages (`spacepress`, `@spacepress/cli-*`, `create-spacepress`, `@spacepress/astro`, `@spacepress/blocks`, `@spacepress/admin-ui`) |
 | `examples/`, `www/`, `skills/`, `scripts/`, `tests/` | examples, the website and documentation, agent skills, tooling and tests |
@@ -99,6 +100,7 @@ Third-party code keeps its own license and is not relicensed by this file:
 | `runtime/admin/build/` | the bundled admin screens |
 | `tests/emdash/` | examples adapted from EmDash (MIT, Copyright Cloudflare Inc.); each keeps its upstream license file |
 | `migrate/src/zero/client08/preact/` | Preact (MIT), for imported client pages |
+| `types/node/`, `types/undici-types/` | the `.d.ts` files of `@types/node` 22.19.17 (MIT, Copyright Microsoft Corporation) and `undici-types` 6.21.0 (MIT, Copyright Matteo Collina and Undici contributors), unmodified, with their `LICENSE` and `package.json`; the compiler embeds them for the type check in `spacepress check` |
 | `runtime/client/commerce.ts`, `runtime/client/cart-store.ts`, `runtime/client/cart-react.ts` | the Woo cart client, its optimistic store and its React hooks, adapted from Spacefast's Woo Store SDK ([spacefast/woo-store-sdk](https://github.com/spacefast/woo-store-sdk), MIT): the cart contracts, the error handling and the optimistic quantity and removal updates follow `@woo/storefront-core` (`packages/core/src/contracts.ts`, `transport.ts` and `resources/cart.ts`). That repository has no root LICENSE file; each of its packages declares MIT in its `package.json`. |
 | `tests/fixtures/openapi-3.1.schema.json` | the OpenAPI Initiative's JSON Schema for OpenAPI 3.1 documents (Apache-2.0), unmodified; a test validates the generated `openapi.json` with it and no build ships it |
 

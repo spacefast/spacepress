@@ -20,18 +20,18 @@ export function TaskList() {
         {rows.map((task) => (
           <li key={task.id}>
             <label style={{ textDecoration: task.done ? "line-through" : "none" }}>
-              <input type="checkbox" checked={task.done} onChange={(event) => toggle.mutate({ id: task.id, done: event.target.checked })} /> {task.title}
+              <input type="checkbox" checked={task.done} onChange={(event: Event) => toggle.mutate({ id: task.id, done: (event.target as HTMLInputElement).checked })} /> {task.title}
             </label>
           </li>
         ))}
       </ul>
-      <form onSubmit={async (event) => {
+      <form onSubmit={async (event: Event) => {
         event.preventDefault();
         if (!title.trim()) return;
         await add.mutate({ title: title.trim() });
         setTitle("");
       }} style={{ display: "flex", gap: ".5rem" }}>
-        <input value={title} onInput={(event) => setTitle(event.target.value)} placeholder="Add a task" aria-label="New task" />
+        <input value={title} onInput={(event: Event) => setTitle((event.target as HTMLInputElement).value)} placeholder="Add a task" aria-label="New task" />
         <button type="submit" disabled={add.pending}>Add</button>
       </form>
       <p>{left} of the latest {rows.length} left, saved in WordPress.</p>

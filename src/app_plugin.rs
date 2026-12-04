@@ -333,9 +333,21 @@ fn build_files(
         }
     }
     let mut has_public = false;
+    let mut generated_public_dirs: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
     for (rel, bytes) in public {
         if crate::assets::shippable_public_path(&rel) {
             has_public = true;
+            for dir in [
+                "spacepress-assets",
+                "spacepress-styles",
+                "spacepress-islands",
+                "typedpress-styles",
+            ] {
+                if rel.starts_with(dir) && rel.as_bytes().get(dir.len()) == Some(&b'/') {
+                    generated_public_dirs.insert(dir);
+                    break;
+                }
+            }
             files.push((at(&format!("public/{rel}")), bytes));
         }
     }
@@ -344,6 +356,12 @@ fn build_files(
             at("public/.htaccess"),
             crate::assets::PUBLIC_HTACCESS.as_bytes().to_vec(),
         ));
+        for dir in generated_public_dirs {
+            files.push((
+                at(&format!("public/{dir}/.htaccess")),
+                crate::assets::HTACCESS.as_bytes().to_vec(),
+            ));
+        }
     }
     files
 }

@@ -8611,6 +8611,14 @@ export default defineConfig({ name: "legacyassets", admin: false });"#,
     .unwrap();
 
     build(project);
+    let built_public = project.join("sp/dist/wp-content/plugins/spacepress-app-legacyassets/public");
+    for dir in ["spacepress-styles", "spacepress-assets", "typedpress-styles"] {
+        let htaccess = std::fs::read_to_string(built_public.join(dir).join(".htaccess")).unwrap();
+        assert!(
+            htaccess.contains("public, max-age=31536000, immutable"),
+            "expected immutable cache header in public/{dir}/.htaccess: {htaccess}"
+        );
+    }
     let out = Command::new("php")
         .args(["-d", "memory_limit=512M"])
         .arg(root().join("tests/php/public_generated_fallback.php"))
@@ -8669,7 +8677,7 @@ export default defineConfig({ name: "legacyassets", admin: false });"#,
                 "status": 200,
                 "type": "text/css; charset=utf-8",
                 "body": style_body,
-                "cache": "public, max-age=300",
+                "cache": "public, max-age=31536000, immutable",
                 "nosniff": "nosniff",
                 "cors": "*",
                 "hasEtag": true,

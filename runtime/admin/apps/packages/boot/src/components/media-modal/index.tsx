@@ -1,5 +1,4 @@
-import type { ReactNode } from 'react';
-import importAttachment from '@spacepress-admin/attachment-importer';
+import { Suspense, type ReactNode } from 'react';
 import { addFilter } from '@wordpress/hooks';
 import { Modal, Button, FormFileUpload } from '@wordpress/components';
 import { useState, useMemo } from '@wordpress/element';
@@ -123,7 +122,10 @@ export function MediaModal({ render, onSelect, allowedTypes, multiple, value }: 
 							onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
 								const files = event.target.files;
 								if (files) {
-									importAttachment(registry, Array.from(files));
+									const list = Array.from(files);
+									void import('@spacepress-admin/attachment-importer').then(({ default: importAttachment }) => {
+										importAttachment(registry, list);
+									});
 								}
 							}}
 							multiple={true}
@@ -135,6 +137,7 @@ export function MediaModal({ render, onSelect, allowedTypes, multiple, value }: 
 						/>
 					}
 				>
+					<Suspense fallback={null}>
 					<PostPicker
 						currentSelection={currentSelection}
 						onSelect={(items) => {
@@ -168,6 +171,7 @@ export function MediaModal({ render, onSelect, allowedTypes, multiple, value }: 
 						}}
 						itemListLabel={__('Media list', 'spacepress-admin')}
 					/>
+					</Suspense>
 				</Modal>
 			)}
 		</>

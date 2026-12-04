@@ -1,14 +1,27 @@
+import { StrictMode } from 'react';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 const mockNavigate = jest.fn();
 const mockUpdateView = jest.fn();
 let mockSearch: Record<string, unknown> = { page: 2 };
-let mockParams: Record<string, string> = { collection: 'articles', slug: '1' };
+let mockParams: Record<string, string> = { collection: 'articles', slug: '1', name: 'site' };
 let mockSchemaColumns: Record<string, unknown> = {
 	id: { type: 'integer', autoIncrement: true },
 	title: { type: 'text' },
 	status: { type: 'text', enum: ['draft', 'published'] },
+};
+let mockSchemaGlobals: Record<string, unknown> = {
+	site: {
+		label: 'Site Settings',
+		fields: { tagline: { type: 'text' } },
+		access: { update: 'editor' },
+	},
+	branding: {
+		label: 'Branding',
+		fields: { accent: { type: 'text' } },
+		access: { update: 'editor' },
+	},
 };
 let mockPostCount = 0;
 let mockSchemaFetchCount = 0;
@@ -38,9 +51,15 @@ jest.mock('@wordpress/api-fetch', () => ({
 								access: { read: 'anyone', create: 'editor', update: 'editor' },
 							},
 						},
-						globals: {},
+						globals: mockSchemaGlobals,
 					},
 				};
+			}
+			if (target.endsWith('/site')) {
+				return { data: { tagline: 'Fast' } };
+			}
+			if (target.endsWith('/branding')) {
+				return { data: { accent: '#1efe57' } };
 			}
 			if (target.endsWith('/articles') && opts.method === 'POST') {
 				mockPostCount += 1;
@@ -118,20 +137,32 @@ jest.mock('@spacepress/admin-ui/styles.css', () => ({}));
 jest.mock('./style.scss', () => ({}));
 
 import { resetSchemaCache } from './api';
-import { CollectionList, NewDocument, PlainDocument } from './screens';
+import { CollectionList, GlobalDocument, NewDocument, PlainDocument } from './screens';
 
 describe('schema screens', () => {
 	beforeEach(() => {
 		mockNavigate.mockReset();
 		mockUpdateView.mockReset();
 		mockSearch = { page: 2 };
-		mockParams = { collection: 'articles', slug: '1' };
+		mockParams = { collection: 'articles', slug: '1', name: 'site' };
 		mockPostCount = 0;
 		mockSchemaFetchCount = 0;
 		mockSchemaColumns = {
 			id: { type: 'integer', autoIncrement: true },
 			title: { type: 'text' },
 			status: { type: 'text', enum: ['draft', 'published'] },
+		};
+		mockSchemaGlobals = {
+			site: {
+				label: 'Site Settings',
+				fields: { tagline: { type: 'text' } },
+				access: { update: 'editor' },
+			},
+			branding: {
+				label: 'Branding',
+				fields: { accent: { type: 'text' } },
+				access: { update: 'editor' },
+			},
 		};
 		resetSchemaCache();
 		window.spAdmin = {
@@ -269,6 +300,94 @@ describe('schema screens', () => {
 		};
 		render(<NewDocument />);
 		expect(await screen.findByRole('textbox', { name: 'Subtitle' })).toBeInTheDocument();
+		expect(mockSchemaFetchCount).toBe(1);
+	});
+
+	test('StrictMode initial boot consumes inlined schema with 0 schema fetches, then refreshes on navigation', async () => {
+		window.spAdmin = {
+			native: {},
+			api: '/wp-json/spacepress/v1',
+			readable: ['articles'],
+			role: 'admin',
+			schema: {
+				kinds: {
+					articles: {
+						type: 'table',
+						label: 'Articles',
+						primaryKey: 'id',
+						title: 'title',
+						columns: mockSchemaColumns,
+						access: { read: 'anyone', create: 'editor', update: 'editor' },
+					},
+				},
+				globals: mockSchemaGlobals,
+			},
+		};
+
+		const { rerender } = render(
+			<StrictMode>
+				<PlainDocument />
+			</StrictMode>
+		);
+		expect(await screen.findByRole('textbox', { name: 'Title' })).toHaveValue('Record One');
+		expect(mockSchemaFetchCount).toBe(0);
+
+		// Navigating directly to record 2 after a server schema change triggers 1 fresh schema fetch.
+		mockSchemaColumns = {
+			...mockSchemaColumns,
+			subtitle: { type: 'text' },
+		};
+		mockParams = { collection: 'articles', slug: '2', name: 'site' };
+		rerender(
+			<StrictMode>
+				<PlainDocument />
+			</StrictMode>
+		);
+		expect(await screen.findByRole('textbox', { name: 'Subtitle' })).toHaveValue(
+			'New schema field'
+		);
+		expect(mockSchemaFetchCount).toBe(1);
+	});
+
+	test('GlobalDocument refreshes schema when navigating directly from global A to global B', async () => {
+		window.spAdmin = {
+			native: {},
+			api: '/wp-json/spacepress/v1',
+			readable: ['articles'],
+			role: 'admin',
+			schema: {
+				kinds: {},
+				globals: mockSchemaGlobals,
+			},
+		};
+
+		mockParams = { collection: 'articles', slug: '1', name: 'site' };
+		const { rerender } = render(
+			<StrictMode>
+				<GlobalDocument />
+			</StrictMode>
+		);
+		expect(await screen.findByRole('heading', { name: 'Site Settings' })).toBeInTheDocument();
+		expect(mockSchemaFetchCount).toBe(0);
+
+		// Server schema updates global B's label before navigating directly from global A -> global B.
+		mockSchemaGlobals = {
+			...mockSchemaGlobals,
+			branding: {
+				label: 'Brand Identity v2',
+				fields: { accent: { type: 'text' } },
+				access: { update: 'editor' },
+			},
+		};
+		mockParams = { collection: 'articles', slug: '1', name: 'branding' };
+		rerender(
+			<StrictMode>
+				<GlobalDocument />
+			</StrictMode>
+		);
+		expect(
+			await screen.findByRole('heading', { name: 'Brand Identity v2' })
+		).toBeInTheDocument();
 		expect(mockSchemaFetchCount).toBe(1);
 	});
 });

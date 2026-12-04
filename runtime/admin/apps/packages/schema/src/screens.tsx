@@ -30,10 +30,10 @@ import {
 	type Row,
 } from './model';
 import {
+	claimInitialInlineSchema,
 	getAdminClient,
-	hasUnconsumedInlineSchema,
-	markInitialInlineSchemaConsumed,
 	native,
+	peekUseInitialInlineSchema,
 	screenCollectionSpec,
 	useLoad,
 	type Load,
@@ -133,11 +133,20 @@ function useDocumentChangeBridge(onSaved?: (result: Row) => Promise<void> | void
 	return { onChangeState, handleSaved, savedError };
 }
 
-function useRefreshScreenSchema(): boolean {
-	const [refreshSchema] = useState(() => !hasUnconsumedInlineSchema());
-	useEffect(() => {
-		markInitialInlineSchemaConsumed();
-	}, []);
+function useScreenInstanceToken(): symbol {
+	const ref = useRef<symbol | null>(null);
+	if (ref.current === null) {
+		ref.current = Symbol();
+	}
+	return ref.current;
+}
+
+function useRefreshScreenSchema(screenKey: string): boolean {
+	const instanceToken = useScreenInstanceToken();
+	const refreshSchema = !peekUseInitialInlineSchema(screenKey, instanceToken);
+	useLayoutEffect(() => {
+		claimInitialInlineSchema(screenKey, instanceToken);
+	}, [screenKey, instanceToken]);
 	return refreshSchema;
 }
 
@@ -145,7 +154,7 @@ export function Overview() {
 	const navigate = useNavigate();
 	const href = useRouteHref();
 	const client = getAdminClient();
-	const refreshSchema = useRefreshScreenSchema();
+	const refreshSchema = useRefreshScreenSchema('overview');
 	return (
 		<AdminClientProvider client={client}>
 			<SharedCollectionOverview
@@ -161,7 +170,11 @@ export function Overview() {
 
 export function CollectionList() {
 	const { collection } = useParams({ from: '/collections/$collection' });
-	const state = useLoad(() => screenCollectionSpec(collection), [collection]);
+	const instanceToken = useScreenInstanceToken();
+	const state = useLoad(
+		() => screenCollectionSpec(collection, `collection:${collection}:list`, instanceToken),
+		[collection, instanceToken]
+	);
 	if (state.kind !== 'ready') {
 		return (
 			<div className="sp-ui-root sp-ui-page">
@@ -345,7 +358,11 @@ export function DocumentForm({
 
 export function NewDocument() {
 	const { collection } = useParams({ from: '/collections/$collection/-/new' });
-	const state = useLoad(() => screenCollectionSpec(collection), [collection]);
+	const instanceToken = useScreenInstanceToken();
+	const state = useLoad(
+		() => screenCollectionSpec(collection, `collection:${collection}:new`, instanceToken),
+		[collection, instanceToken]
+	);
 	const navigate = useNavigate();
 	const href = useRouteHref();
 	const client = getAdminClient();
@@ -451,7 +468,11 @@ export function PlainDocument() {
 	const { collection, slug: id } = useParams({
 		from: '/collections/$collection/$slug',
 	});
-	const state = useLoad(() => screenCollectionSpec(collection), [collection, id]);
+	const instanceToken = useScreenInstanceToken();
+	const state = useLoad(
+		() => screenCollectionSpec(collection, `collection:${collection}:${id}`, instanceToken),
+		[collection, id, instanceToken]
+	);
 	const navigate = useNavigate();
 	const href = useRouteHref();
 	const client = getAdminClient();
@@ -490,7 +511,7 @@ export function Globals() {
 	const navigate = useNavigate();
 	const href = useRouteHref();
 	const client = getAdminClient();
-	const refreshSchema = useRefreshScreenSchema();
+	const refreshSchema = useRefreshScreenSchema('globals');
 	return (
 		<AdminClientProvider client={client}>
 			<SharedGlobalsOverview
@@ -507,7 +528,7 @@ export function Globals() {
 export function GlobalDocument() {
 	const { name } = useParams({ from: '/globals/$name' });
 	const client = getAdminClient();
-	const refreshSchema = useRefreshScreenSchema();
+	const refreshSchema = useRefreshScreenSchema(`global:${name}`);
 	const { onChangeState } = useDocumentChangeBridge();
 	return (
 		<AdminClientProvider client={client}>

@@ -62,7 +62,12 @@ let cachedSpAdmin: unknown;
 let cachedClient: SpacepressAdminClient | null = null;
 let bypassInlineSchema = false;
 let bypassedBootstrap: unknown = null;
-let consumedInlineBootstrap: unknown = undefined;
+let inlineScreenState: {
+	bootstrap: unknown;
+	initialKey: string;
+	initialInstance: symbol;
+	leftInitial: boolean;
+} | null = null;
 
 function readInlineSchema(): unknown {
 	const currentBootstrap = window.spAdmin ?? null;
@@ -133,7 +138,7 @@ export function unwrap(value: unknown): unknown {
 export function resetSchemaCache(): void {
 	bypassInlineSchema = true;
 	bypassedBootstrap = window.spAdmin ?? null;
-	consumedInlineBootstrap = undefined;
+	inlineScreenState = null;
 	cachedClient?.clearSchemaCache();
 	cachedClient = null;
 	cachedSpAdmin = undefined;
@@ -143,6 +148,9 @@ export function schema(options?: { force?: boolean }): Promise<Schema> {
 	if (options?.force) {
 		bypassInlineSchema = true;
 		bypassedBootstrap = window.spAdmin ?? null;
+		if (inlineScreenState) {
+			inlineScreenState.leftInitial = true;
+		}
 	}
 	return getAdminClient().schema(options);
 }
@@ -154,31 +162,71 @@ export async function collectionSpec(
 	if (options?.force) {
 		bypassInlineSchema = true;
 		bypassedBootstrap = window.spAdmin ?? null;
+		if (inlineScreenState) {
+			inlineScreenState.leftInitial = true;
+		}
 	}
 	return getAdminClient().collectionSpec(name, options);
 }
 
 /**
- * Whether the server-inlined `window.spAdmin.schema` is still fresh for the initial
- * page-load screen (pure check; call `markInitialInlineSchemaConsumed()` after mount).
+ * Pure check for whether `screenKey` on `instanceToken` may still use the server-inlined
+ * `window.spAdmin.schema` without a network fetch (true only for the initial page-load screen
+ * instance, including React StrictMode's double-render/double-effect on that same mount).
  */
-export function hasUnconsumedInlineSchema(): boolean {
-	const inlined = readInlineSchema();
+export function peekUseInitialInlineSchema(
+	screenKey: string,
+	instanceToken: symbol
+): boolean {
+	if (!readInlineSchema()) return false;
 	const currentBootstrap = window.spAdmin ?? null;
-	return Boolean(inlined && consumedInlineBootstrap !== currentBootstrap);
+	if (!inlineScreenState || inlineScreenState.bootstrap !== currentBootstrap) {
+		return true;
+	}
+	return (
+		!inlineScreenState.leftInitial &&
+		inlineScreenState.initialKey === screenKey &&
+		inlineScreenState.initialInstance === instanceToken
+	);
 }
 
-export function markInitialInlineSchemaConsumed(): void {
-	if (readInlineSchema()) {
-		consumedInlineBootstrap = window.spAdmin ?? null;
+/**
+ * Record the screen key & mount instance that claimed or left the initial inline schema.
+ * Returns `true` when this call stays on the initial inline-boot screen (0 fetches),
+ * or `false` when it must fetch a fresh schema from the API.
+ */
+export function claimInitialInlineSchema(
+	screenKey: string,
+	instanceToken: symbol
+): boolean {
+	if (!readInlineSchema()) return false;
+	const currentBootstrap = window.spAdmin ?? null;
+	if (!inlineScreenState || inlineScreenState.bootstrap !== currentBootstrap) {
+		inlineScreenState = {
+			bootstrap: currentBootstrap,
+			initialKey: screenKey,
+			initialInstance: instanceToken,
+			leftInitial: false,
+		};
+		return true;
 	}
+	if (
+		!inlineScreenState.leftInitial &&
+		inlineScreenState.initialKey === screenKey &&
+		inlineScreenState.initialInstance === instanceToken
+	) {
+		return true;
+	}
+	inlineScreenState.leftInitial = true;
+	return false;
 }
 
-export function screenCollectionSpec(name: string): Promise<Collection> {
-	const useInline = hasUnconsumedInlineSchema();
-	if (useInline) {
-		markInitialInlineSchemaConsumed();
-	}
+export function screenCollectionSpec(
+	name: string,
+	screenKey: string,
+	instanceToken: symbol
+): Promise<Collection> {
+	const useInline = claimInitialInlineSchema(screenKey, instanceToken);
 	return collectionSpec(name, { force: !useInline });
 }
 

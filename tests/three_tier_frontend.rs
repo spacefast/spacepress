@@ -501,6 +501,52 @@ export default function Home() {
 }
 
 #[test]
+fn app_link_selects_a_react_island_and_keeps_server_helpers_out() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(
+        root,
+        "spacepress.config.ts",
+        r#"import { defineConfig } from "spacepress";
+export default defineConfig({ name: "link-demo" });"#,
+    );
+    let component = "sp/components/Navigation.tsx";
+    write(
+        root,
+        component,
+        r#""use client";
+import { type PageProps } from "spacepress/app";
+export function Navigation() { return <a href="/">Home</a>; }"#,
+    );
+    assert!(loader::react_island_inputs(root).unwrap().is_empty());
+
+    write(
+        root,
+        component,
+        r#""use client";
+import { Link as Anchor, type PageProps } from "spacepress/app";
+export function Navigation() { return <Anchor href="/">Home</Anchor>; }"#,
+    );
+    let islands = loader::react_island_inputs(root).unwrap();
+    assert_eq!(islands.len(), 1);
+    assert_eq!(islands[0].namespace, "link-demo/Navigation");
+
+    for invalid in ["{ Link as Anchor, notFound }", "* as app", "Anchor"] {
+        write(
+            root,
+            component,
+            &format!(
+                r#""use client";
+import {invalid} from "spacepress/app";
+export function Navigation() {{ return <div />; }}"#
+            ),
+        );
+        let err = compile_err(root);
+        assert!(err.contains("can't import \"spacepress/app\""), "{invalid}: {err}");
+    }
+}
+
+#[test]
 fn tier3_react_island_still_refuses_server_only_imports() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

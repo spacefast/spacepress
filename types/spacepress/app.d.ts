@@ -1,5 +1,5 @@
 // "spacepress/app": pages, layouts and HTTP routes under <dir>/app/ (docs/spec/rendering.md §2–§4).
-// Types only: the compiler lowers these to PHP; nothing here runs in Node or the browser.
+// The native compiler lowers these helpers to PHP. Link also renders in React.
 /// <reference path="./assets.d.ts" />
 import type { AccessCtx, Action, ReadOnlyDb, RouteRequest, RouteResponse, User } from "./index.d.ts";
 import type { JSX } from "./jsx-runtime.d.ts";
@@ -265,15 +265,28 @@ export declare function Image(props: {
   id?: string;
   style?: Record<string, string | number | undefined>;
 }): JSX.Element;
+// React's JSX declarations merge into these interfaces when the consumer installs
+// React types. A native-only project can type-check without that dependency.
+declare global {
+  namespace React.JSX {
+    interface IntrinsicElements {}
+    interface Element {}
+  }
+}
+type ReactAnchor = React.JSX.IntrinsicElements extends { a: infer Anchor } ? Anchor : {};
+type ReactAnchorChildren = ReactAnchor[Extract<"children", keyof ReactAnchor>];
+
 /**
- * A link. A path on this site navigates inside the router region (`@wordpress/interactivity-router`)
- * once JavaScript runs; without it, it is an ordinary link.
+ * Link to a route in native pages or React. Native pages use the WordPress router
+ * for eligible links. React renders an ordinary anchor during SSR and hydration.
  */
-export declare function Link(props: {
+export declare function Link(props: Omit<ReactAnchor, "href" | "children" | "aria-current"> & {
   href: Href;
-  children?: JSX.Element | string | number | (JSX.Element | string | number)[];
+  children?: JSX.Children | ReactAnchorChildren;
+  /** Load the destination document in the current browsing context. */
+  reloadDocument?: boolean;
   prefetch?: boolean;
-  /** Override automatic sign-in routing for a local destination. By default its page and layout guards decide. */
+  /** WordPress only. Override automatic sign-in routing for a local destination. */
   requireAuth?: boolean;
   className?: string;
   id?: string;
@@ -281,7 +294,7 @@ export declare function Link(props: {
   rel?: string;
   target?: string;
   "aria-current"?: string;
-}): JSX.Element;
+}): JSX.Element & React.JSX.Element;
 
 /** A GET search form using the app's `q` query parameter. */
 export declare function Search(props: { action?: Href; label?: string; placeholder?: string; className?: string }): JSX.Element;

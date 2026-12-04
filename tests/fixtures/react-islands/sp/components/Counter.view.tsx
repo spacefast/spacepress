@@ -3,6 +3,8 @@
 //
 // Text next to text is one expression (a template literal): PHP prints `{label}: ` as one text
 // node, while React's server renderer puts `<!-- -->` between the two and hydration expects them.
+import { Link } from "spacepress/app";
+
 export type CounterViewProps = {
   label: string;
   count: number;
@@ -35,6 +37,7 @@ export function CounterView({ label, count, tags, note, pressed }: CounterViewPr
       <button type="button" className="counter-button" aria-pressed={pressed}>
         Add one
       </button>
+      <Link href="/oracle/?view=docs#example" reloadDocument>See reference</Link>
     </section>
   );
 }

@@ -112,11 +112,16 @@ test('buildReactIslands bundles React 19 islands (useContext + useReducer + npm 
     'export function clsx(...parts) { return parts.filter(Boolean).join(" "); }\n',
   );
   await writeFile(
+    path.join(root, 'sp/components/navigation.ts'),
+    'export { Link as DocumentLink } from "spacepress/app";\n',
+  );
+  await writeFile(
     path.join(root, 'sp/components/Drawer.tsx'),
     `"use client";
 import { createContext, useContext, useReducer, useId, type ReactNode } from "react";
 import { clsx } from "mini-clsx";
 import { Disclosure } from "spacepress/ui";
+import { DocumentLink } from "./navigation";
 
 const ThemeCtx = createContext("ocean");
 
@@ -131,6 +136,7 @@ export function Drawer({ title, start = 1, children }: { title: string; start?: 
   return (
     <aside id={id} className={clsx("sp-drawer", \`theme-\${theme}\`)} data-count={count}>
       <button type="button" onClick={() => dispatch(1)}>{title} ({count})</button>
+      <DocumentLink href="/notes">Notes</DocumentLink>
       <Disclosure summary="Details" defaultOpen={true}>
         {children}
       </Disclosure>
@@ -203,6 +209,7 @@ export function Drawer({ title, start = 1, children }: { title: string; start?: 
   assert.match(ssrWithSlot, /class="sp-drawer theme-ocean"/);
   assert.match(ssrWithSlot, /data-count="3"/);
   assert.match(ssrWithSlot, /Menu.*3/);
+  assert.match(ssrWithSlot, /<a [^>]*href="\/notes"[^>]*>Notes<\/a>/);
   assert.match(ssrWithSlot, /<sp-slot[^>]*data-sp-slot=""[^>]*><\/sp-slot>/);
 
   const ssrPlain = entry.ssr[keyNoChildren];

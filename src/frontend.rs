@@ -12,8 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// `packages/frontend` as the binary carries it: the files an install of the package has,
-/// plus the React adapter for `@spacepress/ui` (`ui/index.mjs`) so islands can import
-/// `spacepress/ui` or `@spacepress/ui` without a separate install.
+/// plus the React adapters for `spacepress/app` and `@spacepress/ui` for projects without a separate install.
 const PACKAGE: &[(&str, &str)] = &[
     ("package.json", include_str!("../packages/frontend/package.json")),
     (
@@ -22,6 +21,7 @@ const PACKAGE: &[(&str, &str)] = &[
     ),
     ("src/index.mjs", include_str!("../packages/frontend/src/index.mjs")),
     ("src/index.d.ts", include_str!("../packages/frontend/src/index.d.ts")),
+    ("app.mjs", include_str!("../types/spacepress/stubs/app.mjs")),
     ("ui/index.mjs", include_str!("../packages/ui/src/index.mjs")),
     (
         "bin/spacepress-frontend.mjs",

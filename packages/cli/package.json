@@ -56,6 +56,8 @@
     "./package.json": "./package.json"
   },
   "files": ["bin", "client", "lib", "types", "LICENSE", "README.md"],
+  "peerDependencies": { "react": "^18.0.0 || ^19.0.0" },
+  "peerDependenciesMeta": { "react": { "optional": true } },
   "optionalDependencies": {
     "@spacepress/cli-darwin-arm64": "1.0.0",
     "@spacepress/cli-darwin-x64": "1.0.0",

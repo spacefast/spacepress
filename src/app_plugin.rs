@@ -397,8 +397,13 @@ fn build_files(
             std::collections::BTreeMap::new();
         for rel in &immutable_public {
             if let Some((parent, name)) = rel.rsplit_once('/')
+                && !parent.is_empty()
                 && !name.is_empty()
+                && !parent.contains('"')
+                && !parent.contains('%')
                 && !name.contains('"')
+                && !name.contains('%')
+                && !parent.bytes().any(|b| b < 0x20 || b == 0x7f)
                 && !name.bytes().any(|b| b < 0x20 || b == 0x7f)
             {
                 immutable_by_dir
@@ -410,7 +415,7 @@ fn build_files(
         for (dir, names) in immutable_by_dir {
             files.push((
                 at(&format!("public/{dir}/.htaccess")),
-                crate::assets::immutable_htaccess(&names).into_bytes(),
+                crate::assets::immutable_htaccess(&dir, &names).into_bytes(),
             ));
         }
     }
@@ -603,6 +608,10 @@ mod tests {
                     b"body{color:red}".to_vec(),
                 ),
                 (
+                    "spacepress-styles/assets/child/app-a1b2c3d4.css".to_string(),
+                    b"body{color:purple}".to_vec(),
+                ),
+                (
                     "spacepress-styles/custom/app-a1b2c3d4.css".to_string(),
                     b"body{color:green}".to_vec(),
                 ),
@@ -646,8 +655,10 @@ mod tests {
         let styles_htaccess =
             find("spacepress-app-demo/public/spacepress-styles/assets/.htaccess").expect("styles assets .htaccess");
         assert!(
-            styles_htaccess.contains("<FilesMatch \"^(?:app-a1b2c3d4\\.css)$\">"),
-            "expected exact escaped basename list in styles .htaccess: {styles_htaccess}"
+            styles_htaccess.contains(
+                "<If \"%{REQUEST_FILENAME} =~ m#/public/spacepress-styles/assets/(?:app-a1b2c3d4\\.css)$# && !(%{REQUEST_FILENAME} =~ m#/public/spacepress-styles/assets/.+/#)\">"
+            ),
+            "expected directory-scoped <If> rule in styles .htaccess: {styles_htaccess}"
         );
         assert!(!styles_htaccess.contains("app.css"), "{styles_htaccess}");
         assert!(!styles_htaccess.contains("app-default2.css"), "{styles_htaccess}");
@@ -656,8 +667,10 @@ mod tests {
         let islands_htaccess =
             find("spacepress-app-demo/public/spacepress-islands/assets/.htaccess").expect("islands assets .htaccess");
         assert!(
-            islands_htaccess.contains("<FilesMatch \"^(?:counter-Bx7kP9_2\\.js)$\">"),
-            "expected exact escaped basename list in islands .htaccess: {islands_htaccess}"
+            islands_htaccess.contains(
+                "<If \"%{REQUEST_FILENAME} =~ m#/public/spacepress-islands/assets/(?:counter-Bx7kP9_2\\.js)$# && !(%{REQUEST_FILENAME} =~ m#/public/spacepress-islands/assets/.+/#)\">"
+            ),
+            "expected directory-scoped <If> rule in islands .htaccess: {islands_htaccess}"
         );
 
         let immutable_php =
@@ -673,6 +686,7 @@ mod tests {
         assert!(!immutable_php.contains("app.css"), "{immutable_php}");
         assert!(!immutable_php.contains("app-default2.css"), "{immutable_php}");
         assert!(!immutable_php.contains("ui-mobilev2.js"), "{immutable_php}");
+        assert!(!immutable_php.contains("child/app-a1b2c3d4.css"), "{immutable_php}");
         assert!(!immutable_php.contains("custom/app-a1b2c3d4.css"), "{immutable_php}");
         assert!(!immutable_php.contains("missing.css"), "{immutable_php}");
     }

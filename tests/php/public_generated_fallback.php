@@ -56,6 +56,8 @@ $plugin_public = $site->content . '/plugins/spacepress-app-legacyassets/public';
 $style_rel          = 'spacepress-styles/assets/app-a1b2c3d4.css';
 $unhashed_style_rel = 'spacepress-styles/assets/app.css';
 $default2_style_rel = 'spacepress-styles/assets/app-default2.css';
+$descendant_rel     = 'spacepress-styles/assets/child/app-a1b2c3d4.css';
+$nested_public_rel  = 'spacepress-styles/assets/public/spacepress-styles/assets/app-a1b2c3d4.css';
 $sibling_style_rel  = 'spacepress-styles/custom/app-a1b2c3d4.css';
 $asset_rel          = 'spacepress-assets/assets/main-Bx7kP9_2.js';
 $unhashed_asset_rel = 'spacepress-assets/assets/my-custom-component.js';
@@ -134,6 +136,8 @@ $out['afterRuntimeUpgrade'] = array(
 $style_resp          = fetch( "$url/$style_rel" );
 $unhashed_style_resp = fetch( "$url/$unhashed_style_rel" );
 $default2_style_resp = fetch( "$url/$default2_style_rel" );
+$descendant_resp     = fetch( "$url/$descendant_rel" );
+$nested_public_resp  = fetch( "$url/$nested_public_rel" );
 $sibling_style_resp  = fetch( "$url/$sibling_style_rel" );
 $asset_resp          = fetch( "$url/$asset_rel" );
 $unhashed_asset_resp = fetch( "$url/$unhashed_asset_rel" );
@@ -145,25 +149,29 @@ $etag                = $style_resp['headers']['etag'] ?? '';
 $style_304           = fetch( "$url/$style_rel", 'GET', array( "If-None-Match: $etag" ) );
 $missing_resp        = fetch( "$url/spacepress-styles/assets/missing.css/" );
 
-// Verify the emitted per-directory Apache <FilesMatch> regex via PCRE matches ONLY build-recorded basenames.
+// Verify the emitted directory-scoped Apache <If> regexes via PCRE match ONLY direct recorded files.
 $styles_htaccess  = (string) file_get_contents( $plugin_public . '/spacepress-styles/assets/.htaccess' );
 $htaccess_matches = array();
-if ( preg_match( '/<FilesMatch "([^"]+)">/', $styles_htaccess, $m ) === 1 ) {
-	$pattern = '/' . str_replace( '/', '\\/', $m[1] ) . '/';
+if ( preg_match( '/<If "%\{REQUEST_FILENAME\} =~ m#([^#]+)# && !\(%\{REQUEST_FILENAME\} =~ m#([^#]+)#\)">/', $styles_htaccess, $m ) === 1 ) {
+	$allow_pattern = '#' . $m[1] . '#';
+	$deny_pattern  = '#' . $m[2] . '#';
 	foreach ( array(
-		'app-a1b2c3d4.css',
-		'app.css',
-		'app-default2.css',
-		'ui-mobilev2.js',
-		'my-custom-component.js',
-		'app-a1b2c3d4.css.map',
+		'/public/spacepress-styles/assets/app-a1b2c3d4.css',
+		'/public/spacepress-styles/assets/child/app-a1b2c3d4.css',
+		'/public/spacepress-styles/assets/public/spacepress-styles/assets/app-a1b2c3d4.css',
+		'/public/spacepress-styles/assets/app.css',
+		'/public/spacepress-styles/assets/app-default2.css',
+		'/public/spacepress-styles/assets/ui-mobilev2.js',
+		'/public/spacepress-styles/assets/my-custom-component.js',
+		'/public/spacepress-styles/assets/app-a1b2c3d4.css.map',
 	) as $sample ) {
-		$htaccess_matches[ $sample ] = preg_match( $pattern, $sample ) === 1;
+		$full                        = '/var/www/html/wp-content/plugins/spacepress-app-legacyassets' . $sample;
+		$htaccess_matches[ $sample ] = preg_match( $allow_pattern, $full ) === 1 && preg_match( $deny_pattern, $full ) === 0;
 	}
 }
 
 $out['fallback'] = array(
-	'style'           => array(
+	'style'             => array(
 		'status'  => $style_resp['status'],
 		'type'    => $style_resp['type'],
 		'body'    => $style_resp['body'],
@@ -172,21 +180,35 @@ $out['fallback'] = array(
 		'cors'    => $style_resp['headers']['access-control-allow-origin'] ?? null,
 		'hasEtag' => '' !== $etag,
 	),
-	'unhashedStyle'   => array(
+	'unhashedStyle'     => array(
 		'status'  => $unhashed_style_resp['status'],
 		'type'    => $unhashed_style_resp['type'],
 		'body'    => $unhashed_style_resp['body'],
 		'cache'   => $unhashed_style_resp['headers']['cache-control'] ?? null,
 		'nosniff' => $unhashed_style_resp['headers']['x-content-type-options'] ?? null,
 	),
-	'default2Style'   => array(
+	'default2Style'     => array(
 		'status'  => $default2_style_resp['status'],
 		'type'    => $default2_style_resp['type'],
 		'body'    => $default2_style_resp['body'],
 		'cache'   => $default2_style_resp['headers']['cache-control'] ?? null,
 		'nosniff' => $default2_style_resp['headers']['x-content-type-options'] ?? null,
 	),
-	'siblingStyle'    => array(
+	'descendantStyle'   => array(
+		'status'  => $descendant_resp['status'],
+		'type'    => $descendant_resp['type'],
+		'body'    => $descendant_resp['body'],
+		'cache'   => $descendant_resp['headers']['cache-control'] ?? null,
+		'nosniff' => $descendant_resp['headers']['x-content-type-options'] ?? null,
+	),
+	'nestedPublicStyle' => array(
+		'status'  => $nested_public_resp['status'],
+		'type'    => $nested_public_resp['type'],
+		'body'    => $nested_public_resp['body'],
+		'cache'   => $nested_public_resp['headers']['cache-control'] ?? null,
+		'nosniff' => $nested_public_resp['headers']['x-content-type-options'] ?? null,
+	),
+	'siblingStyle'      => array(
 		'status'  => $sibling_style_resp['status'],
 		'type'    => $sibling_style_resp['type'],
 		'body'    => $sibling_style_resp['body'],

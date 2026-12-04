@@ -133,15 +133,27 @@ fn app_router_serves_pages_on_wordpress() {
     };
     let (status, _, downloads) = page("downloads");
     assert_eq!(status, 200);
-    assert!(
-        downloads.contains(concat!(
+    let expected_downloads = spacepress::file_list::list(
+        &[
+            "/downloads/résumé & notes.pdf",
+            "/downloads/price#list!(2026).csv",
+            "//example.com/file",
+            "/downloads/../config",
+        ]
+        .into_iter()
+        .map(spacepress::file_list::row)
+        .collect::<String>(),
+    );
+    assert_eq!(
+        expected_downloads,
+        concat!(
             "<ul>",
             "<li><a href=\"/downloads/r%C3%A9sum%C3%A9%20%26%20notes.pdf\">résumé &amp; notes.pdf</a></li>",
             "<li><a href=\"/downloads/price%23list%21%282026%29.csv\">price#list!(2026).csv</a></li>",
             "</ul>",
-        )),
-        "{downloads}"
+        )
     );
+    assert!(downloads.contains(&expected_downloads), "{downloads}");
     let access = &seen["page access"];
     for (link, path) in [
         ("Office", "/office/?view=todo#queue"),

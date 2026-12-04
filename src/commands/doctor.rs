@@ -192,7 +192,12 @@ fn remote(
         serde_json::from_str(&body).map_err(|_| "site returned an invalid schema document".to_string())?;
     let runtime = &description["data"]["runtime"];
     let series = runtime["series"].as_str().unwrap_or("missing");
-    check(checks, "site runtime series", series == platform::SERIES, series);
+    check(
+        checks,
+        "site runtime series",
+        platform::COMPATIBLE_SERIES.contains(&series),
+        series,
+    );
     {
         let versions = &runtime["wp"];
         let identity = versions["identity"].as_bool();

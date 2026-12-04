@@ -3279,7 +3279,7 @@ fn blog_example_matches_the_frozen_schema_and_builds_the_plugin() {
     let content = project.join("sp/dist/wp-content");
     let manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(content.join("spacepress-manifest.json")).unwrap()).unwrap();
-    assert_eq!(manifest["runtime"], "0.3");
+    assert_eq!(manifest["runtime"], "1.0");
     assert_eq!(manifest["app"], "blog");
     for slug in ["spacepress-runtime", "spacepress-identity", "spacepress-app-blog"] {
         let archive = std::fs::File::open(content.join("plugins").join(format!("{slug}.zip"))).unwrap();

@@ -37,7 +37,7 @@ test('release archives reject uncommitted inputs and retain payloads in drive-st
   await assert.rejects(run(), (error) => error.code === 1 && /Uncommitted compiler\/runtime source files/.test(error.stderr));
   await rm(join(root, 'scripts/deploy/added.php'));
 
-  for (const directory of ['src', 'runtime', 'types/spacepress']) await mkdir(join(root, directory), { recursive: true });
+  for (const directory of ['src', 'runtime', 'types/spacepress', 'types/node', 'types/undici-types']) await mkdir(join(root, directory), { recursive: true });
   await mkdir(join(root, 'licenses'));
   for (const name of ['LICENSE', 'LICENSING.md']) await copyFile(new URL(`../../${name}`, import.meta.url), join(root, name));
   const version = JSON.parse(await readFile(join(root, 'packages/cli/package.json'), 'utf8')).version;
@@ -45,6 +45,8 @@ test('release archives reject uncommitted inputs and retain payloads in drive-st
   await writeFile(join(root, 'src/lib.rs'), 'pub fn fixture() {}\n');
   await exec('cargo', ['generate-lockfile', '--offline'], { cwd: root });
   await writeFile(join(root, 'types/spacepress/index.d.ts'), 'export interface Fixture {}\n');
+  await writeFile(join(root, 'types/node/LICENSE'), 'MIT License (Node types fixture)\n');
+  await writeFile(join(root, 'types/undici-types/LICENSE'), 'MIT License (Undici types fixture)\n');
   await writeFile(join(root, 'runtime/LICENSE'), 'GPL runtime notice that must stay out of the MIT compiler archive\n');
   const binary = join(root, 'fixture-spacepress');
   await writeFile(binary, 'Compiler fixture bytes\n');
@@ -59,6 +61,8 @@ test('release archives reject uncommitted inputs and retain payloads in drive-st
   await exec('tar', ['-xzf', receipt.name, '-C', extracted], { cwd: directory });
   assert.equal(await readFile(join(extracted, 'spacepress'), 'utf8'), 'Compiler fixture bytes\n');
   assert.equal(await readFile(join(extracted, 'types/index.d.ts'), 'utf8'), 'export interface Fixture {}\n');
+  assert.equal(await readFile(join(extracted, 'licenses/types/node/LICENSE'), 'utf8'), 'MIT License (Node types fixture)\n');
+  assert.equal(await readFile(join(extracted, 'licenses/types/undici-types/LICENSE'), 'utf8'), 'MIT License (Undici types fixture)\n');
   await assert.rejects(readFile(join(extracted, 'licenses/GPL-2.0-or-later.txt')), { code: 'ENOENT' });
   await assert.rejects(readFile(join(extracted, 'licenses/runtime/LICENSE')), { code: 'ENOENT' });
   for (const name of ['LICENSE', 'LICENSING.md']) {

@@ -4,6 +4,7 @@
     "sp/schema.ts": "WordPress collection + SQL table",
     "sp/actions.ts": "Server mutation compiled to PHP",
     "sp/app/layout.tsx": "Shared shell for all pages",
+    "sp/app/page.tsx": "Server-rendered article index",
     "sp/app/articles/[slug]/page.tsx": "Server-rendered article page",
     "sp/components/ClapButton.tsx": "Compiled to WordPress Interactivity API"
   },
@@ -12,6 +13,7 @@
     "sp/schema.ts": "data model",
     "sp/actions.ts": "server RPC",
     "sp/app/layout.tsx": "layout",
+    "sp/app/page.tsx": "home page",
     "sp/app/articles/[slug]/page.tsx": "dynamic route",
     "sp/components/ClapButton.tsx": "client island"
   }

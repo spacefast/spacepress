@@ -271,7 +271,7 @@ All documentation lives in [`www/content/docs/`](www/content/docs/), is publishe
 
 ## Building From Source
 
-Requires Rust (`rust-toolchain` pins `1.98.0`) and Node.js 22+ (`.node-version` pins `22.23.4`). See [`CONTRIBUTING.md`](CONTRIBUTING.md) for PHP 8.2+ test suite prerequisites, compiler internals, and coding standards.
+Requires Rust (`rust-toolchain` pins `1.100.1`) and Node.js 22+ (`.node-version` pins `22.23.4`). See [`CONTRIBUTING.md`](CONTRIBUTING.md) for PHP 8.2+ test suite prerequisites, compiler internals, and coding standards.
 
 ```bash
 # Build the native CLI binary (embeds runtime/, skills/, and www/content/docs/ via build.rs)

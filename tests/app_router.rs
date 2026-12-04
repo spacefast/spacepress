@@ -131,6 +131,29 @@ fn app_router_serves_pages_on_wordpress() {
             p["body"].as_str().unwrap_or_default().to_string(),
         )
     };
+    let (status, _, downloads) = page("downloads");
+    assert_eq!(status, 200);
+    let expected_downloads = spacepress::file_list::list(
+        &[
+            "/downloads/résumé & notes.pdf",
+            "/downloads/price#list!(2026).csv",
+            "//example.com/file",
+            "/downloads/../config",
+        ]
+        .into_iter()
+        .map(spacepress::file_list::row)
+        .collect::<String>(),
+    );
+    assert_eq!(
+        expected_downloads,
+        concat!(
+            "<ul>",
+            "<li><a href=\"/downloads/r%C3%A9sum%C3%A9%20%26%20notes.pdf\">résumé &amp; notes.pdf</a></li>",
+            "<li><a href=\"/downloads/price%23list%21%282026%29.csv\">price#list!(2026).csv</a></li>",
+            "</ul>",
+        )
+    );
+    assert!(downloads.contains(&expected_downloads), "{downloads}");
     let access = &seen["page access"];
     for (link, path) in [
         ("Office", "/office/?view=todo#queue"),
@@ -473,7 +496,11 @@ fn app_router_serves_pages_on_wordpress() {
         .lines()
         .map(|l| l.split(']').next().unwrap().trim_start_matches("- ["))
         .collect();
-    assert_eq!(titles, ["About", "Field guide", "Colophon", "Notes", "Home"], "{llms}");
+    assert_eq!(
+        titles,
+        ["About", "Field guide", "Colophon", "Downloads", "Notes", "Home"],
+        "{llms}"
+    );
     // WordPress keeps its own URLs.
     assert_eq!(seen["rest"], 200);
     assert_eq!(seen["feed"], 200);

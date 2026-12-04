@@ -11,6 +11,7 @@ let mockSchemaColumns: Record<string, unknown> = {
 	status: { type: 'text', enum: ['draft', 'published'] },
 };
 let mockPostCount = 0;
+let mockSchemaFetchCount = 0;
 
 jest.mock('@wordpress/route', () => ({
 	useNavigate: () => mockNavigate,
@@ -24,6 +25,7 @@ jest.mock('@wordpress/api-fetch', () => ({
 		async (opts: { url?: string; path?: string; method?: string; data?: Record<string, unknown> }) => {
 			const target = opts.url ?? opts.path ?? '';
 			if (target.endsWith('/spacepress/v1')) {
+				mockSchemaFetchCount += 1;
 				return {
 					data: {
 						kinds: {
@@ -125,6 +127,7 @@ describe('schema screens', () => {
 		mockSearch = { page: 2 };
 		mockParams = { collection: 'articles', slug: '1' };
 		mockPostCount = 0;
+		mockSchemaFetchCount = 0;
 		mockSchemaColumns = {
 			id: { type: 'integer', autoIncrement: true },
 			title: { type: 'text' },
@@ -231,5 +234,41 @@ describe('schema screens', () => {
 			'New schema field'
 		);
 		expect(screen.getByRole('textbox', { name: 'Title' })).toHaveValue('Record Two');
+	});
+
+	test('initial screen boot consumes inlined window.spAdmin.schema without fetching, then subsequent navigation fetches fresh schema', async () => {
+		window.spAdmin = {
+			native: {},
+			api: '/wp-json/spacepress/v1',
+			readable: ['articles'],
+			role: 'admin',
+			schema: {
+				kinds: {
+					articles: {
+						type: 'table',
+						label: 'Articles',
+						primaryKey: 'id',
+						title: 'title',
+						columns: mockSchemaColumns,
+						access: { read: 'anyone', create: 'editor', update: 'editor' },
+					},
+				},
+				globals: {},
+			},
+		};
+
+		const first = render(<NewDocument />);
+		expect(await screen.findByRole('textbox', { name: 'Title' })).toBeInTheDocument();
+		expect(mockSchemaFetchCount).toBe(0);
+		first.unmount();
+
+		// Subsequent navigation fetches fresh schema from API and sees new fields.
+		mockSchemaColumns = {
+			...mockSchemaColumns,
+			subtitle: { type: 'text' },
+		};
+		render(<NewDocument />);
+		expect(await screen.findByRole('textbox', { name: 'Subtitle' })).toBeInTheDocument();
+		expect(mockSchemaFetchCount).toBe(1);
 	});
 });

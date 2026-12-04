@@ -1,5 +1,4 @@
-import type { ReactNode } from 'react';
-import importAttachment from '@spacepress-admin/attachment-importer';
+import { Suspense, type ReactNode } from 'react';
 import { addFilter } from '@wordpress/hooks';
 import { Modal, Button, FormFileUpload } from '@wordpress/components';
 import { useState, useMemo } from '@wordpress/element';
@@ -8,6 +7,7 @@ import type { Attachment, RestAttachment } from '@wordpress/media-utils';
 import { __ } from '@wordpress/i18n';
 import { upload } from '@wordpress/icons';
 import { useRegistry } from '@wordpress/data';
+import { store as noticesStore } from '@wordpress/notices';
 import PostPicker from '../post-picker';
 import './style.scss';
 
@@ -123,7 +123,21 @@ export function MediaModal({ render, onSelect, allowedTypes, multiple, value }: 
 							onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
 								const files = event.target.files;
 								if (files) {
-									importAttachment(registry, Array.from(files));
+									const list = Array.from(files);
+									void import('@spacepress-admin/attachment-importer')
+										.then(({ default: importAttachment }) =>
+											importAttachment(registry, list),
+										)
+										.catch((error: unknown) => {
+											const message =
+												error instanceof Error && error.message
+													? error.message
+													: __('Failed to load media uploader.', 'spacepress-admin');
+											registry.dispatch(noticesStore).createErrorNotice(message, {
+												type: 'snackbar',
+												id: 'media-upload-notice',
+											});
+										});
 								}
 							}}
 							multiple={true}
@@ -135,6 +149,7 @@ export function MediaModal({ render, onSelect, allowedTypes, multiple, value }: 
 						/>
 					}
 				>
+					<Suspense fallback={null}>
 					<PostPicker
 						currentSelection={currentSelection}
 						onSelect={(items) => {
@@ -168,6 +183,7 @@ export function MediaModal({ render, onSelect, allowedTypes, multiple, value }: 
 						}}
 						itemListLabel={__('Media list', 'spacepress-admin')}
 					/>
+					</Suspense>
 				</Modal>
 			)}
 		</>

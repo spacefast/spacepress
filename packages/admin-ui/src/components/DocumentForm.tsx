@@ -118,7 +118,7 @@ export function DocumentForm({
 
   useLayoutEffect(() => {
     onChangeStateRef.current?.({
-      dirty: dirty || hasPendingUploads,
+      dirty: dirty || hasPendingUploads || !drafts.valid,
       valid: drafts.valid,
       saving: busy || hasPendingUploads,
       save: saveChanges,

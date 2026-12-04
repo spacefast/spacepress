@@ -60,22 +60,44 @@ export function bootstrap() {
 
 let cachedSpAdmin: unknown;
 let cachedClient: SpacepressAdminClient | null = null;
+let bypassInlineSchema = false;
+let bypassedBootstrap: unknown = null;
+let consumedInlineBootstrap: unknown = undefined;
+
+function readInlineSchema(): unknown {
+	const currentBootstrap = window.spAdmin ?? null;
+	if (bypassInlineSchema && currentBootstrap !== bypassedBootstrap) {
+		bypassInlineSchema = false;
+		bypassedBootstrap = null;
+	}
+	if (bypassInlineSchema) return undefined;
+	const inlined =
+		window.spAdmin && typeof window.spAdmin === 'object'
+			? (window.spAdmin as Record<string, unknown>).schema
+			: undefined;
+	return inlined && typeof inlined === 'object' && !Array.isArray(inlined)
+		? inlined
+		: undefined;
+}
 
 /**
  * Shared SpacePress admin client backed by WordPress's `apiFetch` and `window.spAdmin`.
- * Automatically refreshes whenever `window.spAdmin` is replaced (e.g. between tests).
+ * Automatically refreshes whenever `window.spAdmin` is replaced (e.g. between tests) and
+ * seeds its schema cache from `window.spAdmin.schema` when present on initial page boot.
  */
 export function getAdminClient(): SpacepressAdminClient {
 	if (cachedClient && cachedSpAdmin === window.spAdmin) {
 		return cachedClient;
 	}
 	const boot = bootstrap();
+	const initialSchema = readInlineSchema();
 	cachedSpAdmin = window.spAdmin;
 	cachedClient = new SpacepressAdminClient({
 		transport: createApiFetchTransport(apiFetch, { apiBaseUrl: boot.api }),
 		role: boot.role,
 		native: boot.native,
 		readable: boot.readable,
+		initialSchema,
 	});
 	return cachedClient;
 }
@@ -109,22 +131,55 @@ export function unwrap(value: unknown): unknown {
 }
 
 export function resetSchemaCache(): void {
+	bypassInlineSchema = true;
+	bypassedBootstrap = window.spAdmin ?? null;
+	consumedInlineBootstrap = undefined;
 	cachedClient?.clearSchemaCache();
 	cachedClient = null;
 	cachedSpAdmin = undefined;
 }
 
-export async function schema(options?: { force?: boolean }): Promise<Schema> {
-	return getAdminClient().schema({ force: options?.force ?? true });
+export function schema(options?: { force?: boolean }): Promise<Schema> {
+	if (options?.force) {
+		bypassInlineSchema = true;
+		bypassedBootstrap = window.spAdmin ?? null;
+	}
+	return getAdminClient().schema(options);
 }
 
 export async function collectionSpec(
 	name: string,
 	options?: { force?: boolean }
 ): Promise<Collection> {
-	return getAdminClient().collectionSpec(name, {
-		force: options?.force ?? true,
-	});
+	if (options?.force) {
+		bypassInlineSchema = true;
+		bypassedBootstrap = window.spAdmin ?? null;
+	}
+	return getAdminClient().collectionSpec(name, options);
+}
+
+/**
+ * Whether the server-inlined `window.spAdmin.schema` is still fresh for the initial
+ * page-load screen (pure check; call `markInitialInlineSchemaConsumed()` after mount).
+ */
+export function hasUnconsumedInlineSchema(): boolean {
+	const inlined = readInlineSchema();
+	const currentBootstrap = window.spAdmin ?? null;
+	return Boolean(inlined && consumedInlineBootstrap !== currentBootstrap);
+}
+
+export function markInitialInlineSchemaConsumed(): void {
+	if (readInlineSchema()) {
+		consumedInlineBootstrap = window.spAdmin ?? null;
+	}
+}
+
+export function screenCollectionSpec(name: string): Promise<Collection> {
+	const useInline = hasUnconsumedInlineSchema();
+	if (useInline) {
+		markInitialInlineSchemaConsumed();
+	}
+	return collectionSpec(name, { force: !useInline });
 }
 
 export function message(error: unknown): string {

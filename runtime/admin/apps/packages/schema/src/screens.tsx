@@ -30,9 +30,11 @@ import {
 	type Row,
 } from './model';
 import {
-	collectionSpec,
 	getAdminClient,
+	hasUnconsumedInlineSchema,
+	markInitialInlineSchemaConsumed,
 	native,
+	screenCollectionSpec,
 	useLoad,
 	type Load,
 } from './api';
@@ -131,14 +133,23 @@ function useDocumentChangeBridge(onSaved?: (result: Row) => Promise<void> | void
 	return { onChangeState, handleSaved, savedError };
 }
 
+function useRefreshScreenSchema(): boolean {
+	const [refreshSchema] = useState(() => !hasUnconsumedInlineSchema());
+	useEffect(() => {
+		markInitialInlineSchemaConsumed();
+	}, []);
+	return refreshSchema;
+}
+
 export function Overview() {
 	const navigate = useNavigate();
 	const href = useRouteHref();
 	const client = getAdminClient();
+	const refreshSchema = useRefreshScreenSchema();
 	return (
 		<AdminClientProvider client={client}>
 			<SharedCollectionOverview
-				refreshSchema
+				refreshSchema={refreshSchema}
 				onSelectCollection={(collection) => {
 					void navigate({ to: `/collections/${collection}` });
 				}}
@@ -150,7 +161,7 @@ export function Overview() {
 
 export function CollectionList() {
 	const { collection } = useParams({ from: '/collections/$collection' });
-	const state = useLoad(() => collectionSpec(collection), [collection]);
+	const state = useLoad(() => screenCollectionSpec(collection), [collection]);
 	if (state.kind !== 'ready') {
 		return (
 			<div className="sp-ui-root sp-ui-page">
@@ -334,7 +345,7 @@ export function DocumentForm({
 
 export function NewDocument() {
 	const { collection } = useParams({ from: '/collections/$collection/-/new' });
-	const state = useLoad(() => collectionSpec(collection), [collection]);
+	const state = useLoad(() => screenCollectionSpec(collection), [collection]);
 	const navigate = useNavigate();
 	const href = useRouteHref();
 	const client = getAdminClient();
@@ -440,7 +451,7 @@ export function PlainDocument() {
 	const { collection, slug: id } = useParams({
 		from: '/collections/$collection/$slug',
 	});
-	const state = useLoad(() => collectionSpec(collection), [collection, id]);
+	const state = useLoad(() => screenCollectionSpec(collection), [collection, id]);
 	const navigate = useNavigate();
 	const href = useRouteHref();
 	const client = getAdminClient();
@@ -479,10 +490,11 @@ export function Globals() {
 	const navigate = useNavigate();
 	const href = useRouteHref();
 	const client = getAdminClient();
+	const refreshSchema = useRefreshScreenSchema();
 	return (
 		<AdminClientProvider client={client}>
 			<SharedGlobalsOverview
-				refreshSchema
+				refreshSchema={refreshSchema}
 				onSelectGlobal={(name) => {
 					void navigate({ to: `/globals/${name}` });
 				}}
@@ -495,12 +507,13 @@ export function Globals() {
 export function GlobalDocument() {
 	const { name } = useParams({ from: '/globals/$name' });
 	const client = getAdminClient();
+	const refreshSchema = useRefreshScreenSchema();
 	const { onChangeState } = useDocumentChangeBridge();
 	return (
 		<AdminClientProvider client={client}>
 			<SharedGlobalDocumentView
 				name={name}
-				refreshSchema
+				refreshSchema={refreshSchema}
 				onChangeState={onChangeState}
 			/>
 		</AdminClientProvider>

@@ -387,7 +387,7 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
                 return Err(Diag::new(
                     dir_span,
                     format!(
-                        "`dir` must be a relative directory string like \"sp\" or \"cms\", not {}",
+                        "`dir` must be a relative directory string like \"sp\", \"cms\", or \".\", not {}",
                         other.describe()
                     ),
                 ));

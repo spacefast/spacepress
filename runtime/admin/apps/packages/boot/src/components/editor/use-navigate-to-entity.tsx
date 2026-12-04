@@ -1,4 +1,3 @@
-import { entityEditorPath } from '@spacepress-admin/schema';
 import { useMemo, useCallback, useEffect, useRef } from 'react';
 import { useNavigate, privateApis as routePrivateApis } from '@wordpress/route';
 import { unlock } from '@spacepress-admin/admin-toolkit';
@@ -39,7 +38,8 @@ type EntityRecord = {
  */
 export function useNavigateToEntity(
 	currentEntity: EntityRecord,
-	isPreview: boolean
+	isPreview: boolean,
+	entityEditorPath: ( postType: string, postId: string ) => string
 ) {
 	const navigate = useNavigate();
 	const router = useRouter();
@@ -64,7 +64,7 @@ export function useNavigateToEntity(
 				to: entityEditorPath(params.postType, params.postId),
 			} );
 		},
-		[ navigate ]
+		[ navigate, entityEditorPath ]
 	);
 
 	// Show back button only if we can go back AND current entity differs from the

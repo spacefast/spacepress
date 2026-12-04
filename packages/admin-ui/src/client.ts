@@ -209,7 +209,7 @@ export class SpacepressAdminClient {
     return res.body;
   }
 
-  async schema(options?: { force?: boolean }): Promise<Schema> {
+  schema(options?: { force?: boolean }): Promise<Schema> {
     if (!options?.force && this.schemaPromise) return this.schemaPromise;
     const pending = this.requestJson({ path: this.apiPrefix })
       .then((described) => parseDescribedSchema(described))

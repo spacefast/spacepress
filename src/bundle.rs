@@ -186,7 +186,7 @@ impl Fs for Recording {
 
 impl Recording {
     fn probe(&self, path: &Path, test: impl Fn(&dyn Fs, &Path) -> bool) -> bool {
-        match self.canonicalize(path) {
+        match self.project.contain(&*self.fs, path) {
             Ok(real) => test(&*self.fs, &real),
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => test(&*self.fs, path),
             Err(_) => false,
@@ -235,7 +235,7 @@ fn capture_after_build(
     }
     let mut app = SourceBundle::default();
     let mut vendor = SourceBundle::default();
-    if fs.exists(&project.join(program.layout.old_ledger())) {
+    if !program.layout.is_root() && fs.exists(&project.join(program.layout.old_ledger())) {
         return Err(crate::pipeline::moved_ledger_for(&program.layout));
     }
     let migration_dir = project.join(program.layout.migrations());
@@ -1210,10 +1210,12 @@ pub(crate) fn compile_tree(
         .transpose()?
         .unwrap_or_default();
     let old_ledger = layout.old_ledger();
-    if sources.files.keys().any(|path| {
-        path.strip_prefix(&old_ledger)
-            .is_some_and(|suffix| suffix.starts_with('/'))
-    }) {
+    if !layout.is_root()
+        && sources.files.keys().any(|path| {
+            path.strip_prefix(&old_ledger)
+                .is_some_and(|suffix| suffix.starts_with('/'))
+        })
+    {
         return Err(crate::pipeline::moved_ledger_for(&layout));
     }
     // A capture from before `sp/app/` may hold TSX pages for the old renderer (`pages/`, with

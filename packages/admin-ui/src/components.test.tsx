@@ -167,6 +167,7 @@ describe("@spacepress/admin-ui components", () => {
     await user.type(jsonBox, "not json");
     expect(screen.getByRole("alert")).toHaveTextContent("Enter valid JSON");
     expect(states[states.length - 1]?.valid).toBe(false);
+    expect(states[states.length - 1]?.dirty).toBe(true);
     expect(submitBtn).toBeDisabled();
 
     await user.clear(jsonBox);

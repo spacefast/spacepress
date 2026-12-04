@@ -1,6 +1,8 @@
 import { FileList } from "spacepress/app";
 
+export const metadata = { title: "Downloads" };
+
 export default function Downloads() {
-  const paths = ["/downloads/résumé & notes.pdf", "/downloads/price#list.csv"];
-  return <FileList paths={paths.concat(["//example.com/file", "/downloads/../config"])}/>;
+  const paths = ["/downloads/résumé & notes.pdf", "/downloads/price#list!(2026).csv"];
+  return <FileList paths={paths.concat(["//example.com/file", "/downloads/../config"])} />;
 }

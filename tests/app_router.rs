@@ -137,7 +137,7 @@ fn app_router_serves_pages_on_wordpress() {
         downloads.contains(concat!(
             "<ul>",
             "<li><a href=\"/downloads/r%C3%A9sum%C3%A9%20%26%20notes.pdf\">résumé &amp; notes.pdf</a></li>",
-            "<li><a href=\"/downloads/price%23list.csv\">price#list.csv</a></li>",
+            "<li><a href=\"/downloads/price%23list%21%282026%29.csv\">price#list!(2026).csv</a></li>",
             "</ul>",
         )),
         "{downloads}"
@@ -484,7 +484,11 @@ fn app_router_serves_pages_on_wordpress() {
         .lines()
         .map(|l| l.split(']').next().unwrap().trim_start_matches("- ["))
         .collect();
-    assert_eq!(titles, ["About", "Field guide", "Colophon", "Notes", "Home"], "{llms}");
+    assert_eq!(
+        titles,
+        ["About", "Field guide", "Colophon", "Downloads", "Notes", "Home"],
+        "{llms}"
+    );
     // WordPress keeps its own URLs.
     assert_eq!(seen["rest"], 200);
     assert_eq!(seen["feed"], 200);

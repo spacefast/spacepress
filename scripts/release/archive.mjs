@@ -35,6 +35,11 @@ export async function archive({ binary, target, output, revision, workingTree = 
     await cp(new URL('types/spacepress/', root), join(stage, 'types'), { recursive: true });
     await mkdir(join(stage, 'licenses'));
     for (const name of ['LICENSE', 'LICENSING.md', 'Cargo.lock']) await copyFile(new URL(name, root), join(stage, name));
+    for (const notice of ['types/node/LICENSE', 'types/undici-types/LICENSE']) {
+      const destination = join(stage, 'licenses', notice);
+      await mkdir(dirname(destination), { recursive: true });
+      await copyFile(new URL(notice, root), destination);
+    }
     // Cargo.lock owns versions/checksums; retain upstream license text as well as expressions.
     const metadata = JSON.parse((await exec('cargo', ['metadata', '--locked', '--format-version', '1', '--filter-platform', target], {
       cwd: fileURLToPath(root), maxBuffer: 16 * 1024 * 1024,

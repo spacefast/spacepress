@@ -62,7 +62,7 @@ impl std::fmt::Display for TypeDiagnostic {
 
 /// Type-checks `project` as `built` compiled it.
 pub fn check(project: &Path, built: &Built) -> Report {
-    let project = tspath::normalize_path(&project.to_string_lossy());
+    let project = normalize_project(project);
     let overlay = Overlay::new(&project, built);
     let roots = root_files(&project, &built.layout, &overlay);
     let config = config(built.layout.root(), &roots);
@@ -74,6 +74,36 @@ pub fn check(project: &Path, built: &Built) -> Report {
         .expect("spawn the type checker")
         .join()
         .expect("the type checker panicked")
+}
+
+/// Normalizes `project` for tsrs, stripping the Windows verbatim prefix (`\\?\`) that
+/// `std::fs::canonicalize` adds so tsrs does not mistake `\\?\C:\...` for a `//` network path
+/// (`TS5116`).
+fn normalize_project(project: &Path) -> String {
+    let raw = project.to_string_lossy();
+    let stripped = if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        std::borrow::Cow::Owned(format!(r"\\{rest}"))
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        std::borrow::Cow::Borrowed(rest)
+    } else {
+        raw
+    };
+    normalize_path_no_trailing(&stripped)
+}
+
+fn normalize_path_no_trailing(path: &str) -> String {
+    let normalized = tspath::normalize_path(path);
+    let root_len = tspath::get_root_length(&normalized);
+    if normalized.len() > root_len {
+        tspath::remove_trailing_directory_separator(&normalized).to_string()
+    } else {
+        normalized
+    }
+}
+
+fn overlay_key(path: &str, case_sensitive: bool) -> String {
+    let normalized = normalize_path_no_trailing(path);
+    tspath::get_canonical_file_name(&normalized, case_sensitive)
 }
 
 /// The compiler options, with paths relative to `.sp/`:
@@ -136,11 +166,9 @@ fn root_files(project: &str, layout: &crate::layout::Layout, overlay: &Overlay) 
     for dir in [layout.root(), "emails"] {
         walk(root, Path::new(dir), &skip, &generated, &mut files);
     }
-    let prefix = format!("{project}/");
-    for path in overlay.files.keys() {
-        let rel = &path[prefix.len()..];
+    for rel in &overlay.generated_files {
         if rel.starts_with(&generated) && !rel.starts_with(&skip[0]) {
-            files.insert(rel.to_string());
+            files.insert(rel.clone());
         }
     }
     files.insert(".sp/types/spacepress/assets.d.ts".into());
@@ -174,18 +202,12 @@ fn run(project: String, overlay: Overlay, config: &serde_json::Value) -> Report 
         fs: Arc::clone(&fs),
         cwd: project.clone(),
     };
-    let config_file = format!("{project}/.sp/tsconfig.json");
+    let config_dir = tspath::combine_paths(&project, &[".sp"]);
+    let config_file = tspath::combine_paths(&config_dir, &["tsconfig.json"]);
     let path = tspath::to_path(&config_file, &project, fs.use_case_sensitive_file_names());
     let (json, mut errors) = tsrs_tsoptions::parse_config_file_text_to_json(&config_file, path, &config.to_string());
-    let parsed = tsrs_tsoptions::parse_json_config_file_content(
-        json,
-        &host,
-        &format!("{project}/.sp"),
-        None,
-        &config_file,
-        &[],
-        None,
-    );
+    let parsed =
+        tsrs_tsoptions::parse_json_config_file_content(json, &host, &config_dir, None, &config_file, &[], None);
     let compiler_host = tsrs_compiler::new_cached_fs_compiler_host(
         &project,
         Arc::clone(&fs),
@@ -267,17 +289,19 @@ impl ParseConfigHost for Host {
 /// overlaid file wins over one on disk at the same path. Writes are refused: the check emits nothing.
 struct Overlay {
     os: &'static dyn FS,
+    case_sensitive: bool,
+    /// Relative paths of generated files (under `<dir>/_generated/`) to include as root files.
+    generated_files: Vec<String>,
+    /// Overlaid file contents, keyed by canonical path (`overlay_key`).
     files: BTreeMap<String, String>,
-    /// Each directory above an overlaid file: (files, directories) directly in it.
+    /// Each directory above an overlaid file: (files, directories) directly in it, keyed by
+    /// canonical directory path (`overlay_key`).
     dirs: BTreeMap<String, (BTreeSet<String>, BTreeSet<String>)>,
 }
 
 impl Overlay {
     fn new(project: &str, built: &Built) -> Self {
-        let mut files = BTreeMap::new();
-        for (name, text) in EDITOR_TYPES {
-            files.insert(format!("{project}/.sp/{name}"), (*text).to_string());
-        }
+        let os = tsrs_vfs::osvfs::fs();
         let layout = &built.layout;
         let mut generated = vec![
             (layout.db_types(), built.gen_ts.clone()),
@@ -297,49 +321,75 @@ impl Overlay {
                 ));
             }
         }
-        for (rel, text) in generated {
-            files.insert(tspath::normalize_path(&format!("{project}/{rel}")), text);
+        Self::from_parts(os, os.use_case_sensitive_file_names(), project, generated)
+    }
+
+    fn from_parts(os: &'static dyn FS, case_sensitive: bool, project: &str, generated: Vec<(String, String)>) -> Self {
+        let mut files = BTreeMap::new();
+        let mut original_paths = Vec::with_capacity(EDITOR_TYPES.len() + generated.len());
+        let mut generated_files = Vec::with_capacity(generated.len());
+        for (name, text) in EDITOR_TYPES {
+            let full = normalize_path_no_trailing(&tspath::combine_paths(project, &[".sp", name]));
+            files.insert(overlay_key(&full, case_sensitive), (*text).to_string());
+            original_paths.push(full);
         }
+        for (rel, text) in generated {
+            let rel_norm = tspath::normalize_slashes(&rel);
+            let full = normalize_path_no_trailing(&tspath::combine_paths(project, &[&rel_norm]));
+            files.insert(overlay_key(&full, case_sensitive), text);
+            original_paths.push(full);
+            generated_files.push(rel_norm);
+        }
+        let project_key = overlay_key(project, case_sensitive);
         let mut dirs: BTreeMap<String, (BTreeSet<String>, BTreeSet<String>)> = BTreeMap::new();
-        for path in files.keys() {
-            let (mut parent, mut name, mut is_file) = split(path);
+        for path in &original_paths {
+            let mut current = path.clone();
+            let mut is_file = true;
             loop {
-                let entry = dirs.entry(parent.to_string()).or_default();
-                if is_file {
-                    entry.0.insert(name.to_string())
-                } else {
-                    entry.1.insert(name.to_string())
-                };
-                if parent.len() <= project.len() {
+                let parent = tspath::get_directory_path(&current);
+                let name = tspath::get_base_file_name(&current);
+                if name.is_empty() || parent == current {
                     break;
                 }
-                (parent, name, is_file) = (split(parent).0, split(parent).1, false);
+                let parent_key = overlay_key(&parent, case_sensitive);
+                let entry = dirs.entry(parent_key.clone()).or_default();
+                if is_file {
+                    entry.0.insert(name);
+                } else {
+                    entry.1.insert(name);
+                }
+                if parent_key == project_key || parent.len() <= project.len() {
+                    break;
+                }
+                current = parent;
+                is_file = false;
             }
         }
         Overlay {
-            os: tsrs_vfs::osvfs::fs(),
+            os,
+            case_sensitive,
+            generated_files,
             files,
             dirs,
         }
     }
-}
 
-fn split(path: &str) -> (&str, &str, bool) {
-    let i = path.rfind('/').unwrap_or(0);
-    (&path[..i.max(1)], &path[i + 1..], true)
+    fn key(&self, path: &str) -> String {
+        overlay_key(path, self.case_sensitive)
+    }
 }
 
 impl FS for Overlay {
     fn use_case_sensitive_file_names(&self) -> bool {
-        self.os.use_case_sensitive_file_names()
+        self.case_sensitive
     }
 
     fn file_exists(&self, path: &str) -> bool {
-        self.files.contains_key(path) || self.os.file_exists(path)
+        self.files.contains_key(&self.key(path)) || self.os.file_exists(path)
     }
 
     fn read_file(&self, path: &str) -> Option<String> {
-        match self.files.get(path) {
+        match self.files.get(&self.key(path)) {
             Some(text) => Some(text.clone()),
             None => self.os.read_file(path),
         }
@@ -362,7 +412,7 @@ impl FS for Overlay {
     }
 
     fn directory_exists(&self, path: &str) -> bool {
-        self.dirs.contains_key(path) || self.os.directory_exists(path)
+        self.dirs.contains_key(&self.key(path)) || self.os.directory_exists(path)
     }
 
     fn get_accessible_entries(&self, path: &str) -> Entries {
@@ -371,7 +421,7 @@ impl FS for Overlay {
         } else {
             Entries::default()
         };
-        if let Some((files, dirs)) = self.dirs.get(path) {
+        if let Some((files, dirs)) = self.dirs.get(&self.key(path)) {
             for name in files {
                 if !entries.files.contains(name) {
                     entries.files.push(name.clone());
@@ -387,8 +437,9 @@ impl FS for Overlay {
     }
 
     fn stat(&self, path: &str) -> Option<FileInfo> {
-        let name = split(path).1.to_string();
-        if let Some(text) = self.files.get(path) {
+        let key = self.key(path);
+        let name = tspath::get_base_file_name(path);
+        if let Some(text) = self.files.get(&key) {
             return Some(FileInfo {
                 name,
                 size: text.len() as i64,
@@ -396,7 +447,7 @@ impl FS for Overlay {
                 mod_time: None,
             });
         }
-        if self.dirs.contains_key(path) && !self.os.directory_exists(path) {
+        if self.dirs.contains_key(&key) && !self.os.directory_exists(path) {
             return Some(FileInfo {
                 name,
                 size: 0,
@@ -408,9 +459,53 @@ impl FS for Overlay {
     }
 
     fn realpath(&self, path: &str) -> String {
-        if self.files.contains_key(path) || (self.dirs.contains_key(path) && !self.os.directory_exists(path)) {
+        let key = self.key(path);
+        if self.files.contains_key(&key) || (self.dirs.contains_key(&key) && !self.os.directory_exists(path)) {
             return path.to_string();
         }
         self.os.realpath(path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_project_strips_windows_verbatim_prefix() {
+        let drive = normalize_project(Path::new(r"\\?\D:\a\spacepress\spacepress\examples\pantry"));
+        assert_eq!(drive, "D:/a/spacepress/spacepress/examples/pantry");
+        assert!(!tspath::is_network_path(&drive));
+
+        let unc = normalize_project(Path::new(r"\\?\UNC\server\share\app"));
+        assert_eq!(unc, "//server/share/app");
+
+        assert_eq!(normalize_project(Path::new("/tmp/my-app/")), "/tmp/my-app");
+        assert_eq!(normalize_project(Path::new("/")), "/");
+        assert_eq!(normalize_project(Path::new(r"\\?\D:\")), "D:/");
+    }
+
+    #[test]
+    fn overlay_matches_case_insensitively_when_host_is_case_insensitive() {
+        let project = "D:/a/spacepress/examples/pantry";
+        let overlay = Overlay::from_parts(
+            tsrs_vfs::osvfs::fs(),
+            false,
+            project,
+            vec![("sp/_generated/db.d.ts".into(), "export type DB = {};".into())],
+        );
+        assert!(overlay.file_exists("d:/a/spacepress/examples/pantry/.sp/types/spacepress/index.d.ts"));
+        assert!(overlay.file_exists("D:/A/SPACEPRESS/EXAMPLES/PANTRY/SP/_GENERATED/DB.D.TS"));
+        assert_eq!(
+            overlay
+                .read_file("d:/a/spacepress/examples/pantry/sp/_generated/db.d.ts")
+                .as_deref(),
+            Some("export type DB = {};")
+        );
+        assert!(overlay.directory_exists("d:/a/spacepress/examples/pantry/.sp/types"));
+        let entries = overlay.get_accessible_entries("d:/a/spacepress/examples/pantry/.sp");
+        assert!(entries.directories.contains(&"types".to_string()));
+        assert!(entries.directories.contains(&"node_modules".to_string()));
+        assert_eq!(overlay.generated_files, vec!["sp/_generated/db.d.ts"]);
     }
 }

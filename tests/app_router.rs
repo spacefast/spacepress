@@ -131,6 +131,17 @@ fn app_router_serves_pages_on_wordpress() {
             p["body"].as_str().unwrap_or_default().to_string(),
         )
     };
+    let (status, _, downloads) = page("downloads");
+    assert_eq!(status, 200);
+    assert!(
+        downloads.contains(concat!(
+            "<ul>",
+            "<li><a href=\"/downloads/r%C3%A9sum%C3%A9%20%26%20notes.pdf\">résumé &amp; notes.pdf</a></li>",
+            "<li><a href=\"/downloads/price%23list.csv\">price#list.csv</a></li>",
+            "</ul>",
+        )),
+        "{downloads}"
+    );
     let access = &seen["page access"];
     for (link, path) in [
         ("Office", "/office/?view=todo#queue"),

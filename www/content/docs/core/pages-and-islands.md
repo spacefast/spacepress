@@ -101,6 +101,20 @@ add nonces or manage scripts see them.
 
 Use `<Link>` (Interactivity Router navigation), `<Content>` (block content via `the_content`), `<Html>` (sanitized HTML), `<Comments>`, `<Pagination>`, `<Search>`, `<SearchResults>`, `<LoginForm>`, `<TemplatePart>`, `<Live id="...">`, and `useFormState(action)` for `<form action={myAction}>` submissions that work without JavaScript.
 
+### List public files
+
+Put files under `public/` and use their root-relative paths in `FileList`. Pass filenames as they appear on disk, including spaces. SpacePress encodes each link and uses the filename as its label.
+
+```tsx
+import { FileList } from "spacepress/app";
+
+export default function Downloads() {
+  return <FileList paths={["/downloads/guide.pdf", "/downloads/price list.csv"]} />;
+}
+```
+
+You can also pass a `string[]` from your own data source. Only pass paths intended for the page’s audience.
+
 ### Responsive imported images
 
 Import a local JPEG, PNG, or WebP and pass its URL to `<Image>` or `<img>`. When packaging the plugin, SpacePress can produce smaller WebP files at widths of 480, 960, and 1600 pixels. The generated `srcset` includes only widths below the original that save bytes. Set `sizes` to match your layout. A priority image's preload uses the same candidates as the image. An explicit `srcSet` takes precedence.

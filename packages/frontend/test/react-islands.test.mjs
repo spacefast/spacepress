@@ -197,6 +197,12 @@ export function Drawer({ title, start = 1, children }: { title: string; start?: 
   assert.match(blockBundle, /demo\/drawer/);
   assert.match(blockBundle, /data-sp-children/);
 
+  const immutable = JSON.parse(await readFile(path.join(root, 'public/spacepress-islands/.spacepress-immutable.json'), 'utf8'));
+  assert.equal(immutable.version, 1);
+  for (const url of [entry.scripts[0], entry.blockScripts[0], clientPreload.href, blockPreload.href]) {
+    assert.ok(immutable.files.includes(url.replace(/^\/spacepress-islands\//, '')), `missing ${url} from .spacepress-immutable.json`);
+  }
+
   // Verify build-time renderToString SSR HTML includes context/reducer output and <sp-slot> placeholder!
   assert.ok(entry.ssr, 'SSR map generated');
   const ssrWithSlot = entry.ssr[keyWithChildren];

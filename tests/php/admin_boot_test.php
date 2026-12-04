@@ -162,23 +162,6 @@ eq(
 	'/types/attachment/edit/$id'
 );
 
-// Content-hashed asset filename guard matches Vite/hex hashes and rejects unhashed names.
-eq(
-	'PublicFiles::is_content_hashed_asset distinguishes hashed and unhashed filenames',
-	array(
-		\SpacePress\Wp\PublicFiles::is_content_hashed_asset( 'spacepress-styles/assets/app-a1b2c3d4.css' ),
-		\SpacePress\Wp\PublicFiles::is_content_hashed_asset( 'spacepress-assets/main-Bx7kP9_2.js' ),
-		\SpacePress\Wp\PublicFiles::is_content_hashed_asset( 'spacepress-islands/assets/drawer.a1b2c3d4.js' ),
-		\SpacePress\Wp\PublicFiles::is_content_hashed_asset( 'spacepress-styles/assets/app.css' ),
-		\SpacePress\Wp\PublicFiles::is_content_hashed_asset( 'spacepress-assets/my-custom-component.js' ),
-		\SpacePress\Wp\PublicFiles::is_content_hashed_asset( 'spacepress-styles/assets/app-darkmode.css' ),
-		\SpacePress\Wp\PublicFiles::is_content_hashed_asset( 'spacepress-styles/assets/app-MainView.js' ),
-		\SpacePress\Wp\PublicFiles::is_content_hashed_asset( 'spacepress-styles/assets/app-abc123.css' ),
-		\SpacePress\Wp\PublicFiles::is_content_hashed_asset( 'spacepress-styles/assets/app-a1b2c3d4.html' ),
-	),
-	array( true, true, true, false, false, false, false, false, false )
-);
-
 // Lightweight Kinds::describe_admin skips diagnostic extensions and DB writes while stripping hidden columns.
 delete_option( 'sp_runtime_site_id' );
 $admin_schema = \SpacePress\Wp\Kinds::describe_admin( $site->plugin() );

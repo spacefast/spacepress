@@ -12,6 +12,7 @@ const assetDirectory = 'spacepress-assets';
 const styleDirectory = 'spacepress-styles';
 const islandDirectory = 'spacepress-islands';
 const marker = '.spacepress-frontend';
+const immutableRecord = '.spacepress-immutable.json';
 // What buildFrontend was last asked to build here: `spacepress build`, `push` and `dev` read it.
 const record = '.sp/frontend-dev.json';
 // Every address Vite serves in `spacepress dev` is below this path, so a proxy in front of the site can
@@ -191,6 +192,30 @@ async function entryMetadata(manifest, name, source, output, directory = assetDi
   await writeFile(path.join(output, launcher), `import ${JSON.stringify(`../${entry.file}`)};\n`);
   links.push({ rel: 'modulepreload', href: url(entry.file) });
   return { scripts: [url(launcher)], links };
+}
+
+function collectImmutableFiles(manifest, launchers = []) {
+  const files = new Set();
+  const add = (rel) => {
+    if (typeof rel !== 'string' || !rel || rel.startsWith('/') || rel.includes('\\')) return;
+    const segments = rel.split('/');
+    if (segments.some((seg) => !seg || seg === '.' || seg === '..' || seg.startsWith('.'))) return;
+    files.add(rel);
+  };
+  for (const chunk of Object.values(manifest)) {
+    if (!chunk || typeof chunk !== 'object') continue;
+    if (typeof chunk.file === 'string' && chunk.file.startsWith('assets/')) add(chunk.file);
+    for (const style of chunk.css ?? []) {
+      if (typeof style === 'string' && style.startsWith('assets/')) add(style);
+    }
+    for (const asset of chunk.assets ?? []) {
+      if (typeof asset === 'string' && asset.startsWith('assets/')) add(asset);
+    }
+  }
+  for (const launcher of launchers) {
+    if (typeof launcher === 'string' && launcher.startsWith('entrypoints/')) add(launcher);
+  }
+  return [...files].sort();
 }
 
 async function frameworkPlugins(root, frameworks) {
@@ -782,6 +807,7 @@ export async function buildReactIslands({ root = process.cwd(), dir, islands = [
       }
 
       const result = {};
+      let immutableFiles = [];
       if (inputs.length) {
         await build({
           root,
@@ -804,15 +830,23 @@ export async function buildReactIslands({ root = process.cwd(), dir, islands = [
         const manifest = JSON.parse(await readFile(manifestFile, 'utf8'));
         await mkdir(path.join(output, 'entrypoints'));
         const ssrByNamespace = await renderStaticSsr(root, islands);
+        const launchers = [];
+        const prefixUrl = `/${islandDirectory}/`;
         for (const island of islands) {
           const info = islandEntries.get(island.namespace);
           const clientMeta = await entryMetadata(manifest, info.clientName, info.clientRel, output, islandDirectory);
+          for (const script of clientMeta.scripts) {
+            if (script.startsWith(prefixUrl)) launchers.push(script.slice(prefixUrl.length));
+          }
           const entry = {
             scripts: clientMeta.scripts,
             links: clientMeta.links,
           };
           if (info.blockName && info.blockRel) {
             const blockMeta = await entryMetadata(manifest, info.blockName, info.blockRel, output, islandDirectory);
+            for (const script of blockMeta.scripts) {
+              if (script.startsWith(prefixUrl)) launchers.push(script.slice(prefixUrl.length));
+            }
             entry.blockScripts = blockMeta.scripts;
             entry.blockLinks = blockMeta.links;
           }
@@ -825,11 +859,13 @@ export async function buildReactIslands({ root = process.cwd(), dir, islands = [
           }
           result[island.namespace] = entry;
         }
+        immutableFiles = collectImmutableFiles(manifest, launchers);
         await rm(path.dirname(manifestFile), { recursive: true });
       } else {
         await mkdir(output);
       }
       await writeFile(path.join(output, marker), '');
+      await writeFile(path.join(output, immutableRecord), `${JSON.stringify({ version: 1, files: immutableFiles })}\n`);
       const metadata = path.join(staging, metadataName);
       await writeFile(metadata, `${header}${JSON.stringify(result)}}\n`);
 
@@ -949,9 +985,12 @@ async function compileFrontend({ root, appDir = 'sp', inputs, publicDir, generat
     });
 
     const result = {};
+    let immutableFiles = [];
     if (inputs.length) {
       const manifestFile = path.join(output, '.vite', 'manifest.json');
       const manifest = JSON.parse(await readFile(manifestFile, 'utf8'));
+      const launchers = [];
+      const prefixUrl = `/${directory}/`;
       if (!stylesOnly) await mkdir(path.join(output, 'entrypoints'));
       for (const [name, file] of inputs) {
         const source = file.split(path.sep).join('/');
@@ -963,13 +1002,18 @@ async function compileFrontend({ root, appDir = 'sp', inputs, publicDir, generat
           result[source] = `/${directory}/${entry.file}`;
         } else {
           result[name] = await entryMetadata(manifest, name, source, output);
+          for (const script of result[name].scripts) {
+            if (script.startsWith(prefixUrl)) launchers.push(script.slice(prefixUrl.length));
+          }
         }
       }
+      immutableFiles = collectImmutableFiles(manifest, launchers);
       await rm(path.dirname(manifestFile), { recursive: true });
     } else {
       await mkdir(output);
     }
     await writeFile(path.join(output, marker), '');
+    await writeFile(path.join(output, immutableRecord), `${JSON.stringify({ version: 1, files: immutableFiles })}\n`);
     const metadata = path.join(staging, metadataName);
     if (stylesOnly) {
       await writeFile(metadata, `${header}${JSON.stringify(result)}}\n`);

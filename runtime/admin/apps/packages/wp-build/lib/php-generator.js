@@ -198,6 +198,27 @@ export async function generatePhpIndex() {
 		} );
 	}
 
+	// Generate a unique function prefix based on the current working directory
+	const pluginName = basename( process.cwd() ).replace(
+		/[^a-zA-Z0-9_]/g,
+		'_'
+	);
+	const functionPrefix = `wp_plugin_build_${ pluginName }_`;
+
+	// Rename template functions before substituting route/module metadata so values
+	// inside staticData can never be rewritten by the function-prefix pass.
+	const rawTemplate = await readFile( templatePath, 'utf8' );
+	const functionMatches = Array.from(
+		rawTemplate.matchAll( /^\s*function (?<name>[^\(]+)/gm )
+	);
+	const prefixedTemplate = functionMatches.reduce( ( content, match ) => {
+		const { name } = match.groups;
+		return content.replace(
+			new RegExp( name + '(?![a-zA-Z0-9_])', 'g' ),
+			( m ) => functionPrefix + m.replace( /^wp_plugin_build_/, '' )
+		);
+	}, rawTemplate );
+
 	const replacements = {
 		__PLUGIN_MODULE_PREFIX__: modulePrefix,
 		__ADMIN_MODULES__: toPhpLiteral( adminModules, '\t' ),
@@ -206,29 +227,10 @@ export async function generatePhpIndex() {
 		__DASHBOARD_WIDGETS__: toPhpLiteral( dashboardWidgets, '\t' ),
 		__FIELD_COLLECTIONS__: toPhpLiteral( fieldCollections, '\t' ),
 	};
-	const template = ( await readFile( templatePath, 'utf8' ) ).replace(
+	const uniquePhp = prefixedTemplate.replace(
 		/__(?:PLUGIN_MODULE_PREFIX|ADMIN_MODULES|FRONTEND_MODULES|ROUTES|DASHBOARD_WIDGETS|FIELD_COLLECTIONS)__/g,
 		( token ) => replacements[ token ]
 	);
-
-	// Generate a unique function prefix based on the current working directory
-	const pluginName = basename( process.cwd() ).replace(
-		/[^a-zA-Z0-9_]/g,
-		'_'
-	);
-	const functionPrefix = `wp_plugin_build_${ pluginName }_`;
-
-	// Replace function names in the template
-	const functionMatches = Array.from(
-		template.matchAll( /^\s*function (?<name>[^\(]+)/gm )
-	);
-	const uniquePhp = functionMatches.reduce( ( content, match ) => {
-		const { name } = match.groups;
-		return content.replace(
-			new RegExp( name + '(?![a-zA-Z0-9_])', 'g' ),
-			( m ) => functionPrefix + m.replace( /^wp_plugin_build_/, '' )
-		);
-	}, template );
 
 	await writeFile( 'build/index.php', uniquePhp );
 }

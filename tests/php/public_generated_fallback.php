@@ -55,8 +55,12 @@ $plugin_public = $site->content . '/plugins/spacepress-app-legacyassets/public';
 
 $style_rel          = 'spacepress-styles/assets/app-a1b2c3d4.css';
 $unhashed_style_rel = 'spacepress-styles/assets/app.css';
-$asset_rel          = 'spacepress-assets/main-Bx7kP9_2.js';
-$unhashed_asset_rel = 'spacepress-assets/my-custom-component.js';
+$default2_style_rel = 'spacepress-styles/assets/app-default2.css';
+$sibling_style_rel  = 'spacepress-styles/custom/app-a1b2c3d4.css';
+$asset_rel          = 'spacepress-assets/assets/main-Bx7kP9_2.js';
+$unhashed_asset_rel = 'spacepress-assets/assets/my-custom-component.js';
+$mobilev2_asset_rel = 'spacepress-assets/assets/ui-mobilev2.js';
+$island_rel         = 'spacepress-islands/assets/counter-Bx7kP9_2.js';
 $typed_style_rel    = 'typedpress-styles/assets/theme-7890abcd.css';
 
 $initial_option = get_option( \SpacePress\Wp\PublicFiles::SYMLINKS_OPTION );
@@ -78,7 +82,7 @@ $out = array(
 // Simulate a runtime-only upgrade from an older runtime: manifest hash, routes, source, and root
 // are unchanged, `pending` is false, there is no `policy` field, and the document root still holds
 // previously managed symlinks for generated asset directories.
-foreach ( array( 'spacepress-styles/assets', 'spacepress-assets', 'typedpress-styles/assets' ) as $dir ) {
+foreach ( array( 'spacepress-styles/assets', 'spacepress-assets/assets', 'typedpress-styles/assets' ) as $dir ) {
 	mkdir( $public_root . '/' . $dir, 0755, true );
 }
 foreach ( array( $style_rel, $asset_rel, $typed_style_rel ) as $rel ) {
@@ -91,6 +95,7 @@ $legacy_option['dirs']    = array(
 	'spacepress-styles',
 	'spacepress-styles/assets',
 	'spacepress-assets',
+	'spacepress-assets/assets',
 	'typedpress-styles',
 	'typedpress-styles/assets',
 );
@@ -128,31 +133,30 @@ $out['afterRuntimeUpgrade'] = array(
 // Legacy root URLs still resolve cleanly via `PublicFiles::serve_fallback()` even without symlinks.
 $style_resp          = fetch( "$url/$style_rel" );
 $unhashed_style_resp = fetch( "$url/$unhashed_style_rel" );
+$default2_style_resp = fetch( "$url/$default2_style_rel" );
+$sibling_style_resp  = fetch( "$url/$sibling_style_rel" );
 $asset_resp          = fetch( "$url/$asset_rel" );
 $unhashed_asset_resp = fetch( "$url/$unhashed_asset_rel" );
+$mobilev2_asset_resp = fetch( "$url/$mobilev2_asset_rel" );
+$island_resp         = fetch( "$url/$island_rel" );
 $typed_style_resp    = fetch( "$url/$typed_style_rel" );
 $style_head          = fetch( "$url/$style_rel", 'HEAD' );
 $etag                = $style_resp['headers']['etag'] ?? '';
 $style_304           = fetch( "$url/$style_rel", 'GET', array( "If-None-Match: $etag" ) );
 $missing_resp        = fetch( "$url/spacepress-styles/assets/missing.css/" );
 
-// Verify the emitted Apache <FilesMatch> regex via PCRE matches hashed assets and rejects unhashed names.
-$styles_htaccess  = (string) file_get_contents( $plugin_public . '/spacepress-styles/.htaccess' );
+// Verify the emitted per-directory Apache <FilesMatch> regex via PCRE matches ONLY build-recorded basenames.
+$styles_htaccess  = (string) file_get_contents( $plugin_public . '/spacepress-styles/assets/.htaccess' );
 $htaccess_matches = array();
 if ( preg_match( '/<FilesMatch "([^"]+)">/', $styles_htaccess, $m ) === 1 ) {
 	$pattern = '/' . str_replace( '/', '\\/', $m[1] ) . '/';
 	foreach ( array(
 		'app-a1b2c3d4.css',
-		'main-Bx7kP9_2.js',
-		'island-drawer.a1b2c3d4.js',
-		'hero-0123456789ab.png',
-		'chunk-D_fKmNpQ.js',
 		'app.css',
+		'app-default2.css',
+		'ui-mobilev2.js',
 		'my-custom-component.js',
-		'app-darkmode.css',
-		'app-MainView.js',
-		'app-abc123.css',
-		'app-a1b2c3d4.html',
+		'app-a1b2c3d4.css.map',
 	) as $sample ) {
 		$htaccess_matches[ $sample ] = preg_match( $pattern, $sample ) === 1;
 	}
@@ -175,6 +179,20 @@ $out['fallback'] = array(
 		'cache'   => $unhashed_style_resp['headers']['cache-control'] ?? null,
 		'nosniff' => $unhashed_style_resp['headers']['x-content-type-options'] ?? null,
 	),
+	'default2Style'   => array(
+		'status'  => $default2_style_resp['status'],
+		'type'    => $default2_style_resp['type'],
+		'body'    => $default2_style_resp['body'],
+		'cache'   => $default2_style_resp['headers']['cache-control'] ?? null,
+		'nosniff' => $default2_style_resp['headers']['x-content-type-options'] ?? null,
+	),
+	'siblingStyle'    => array(
+		'status'  => $sibling_style_resp['status'],
+		'type'    => $sibling_style_resp['type'],
+		'body'    => $sibling_style_resp['body'],
+		'cache'   => $sibling_style_resp['headers']['cache-control'] ?? null,
+		'nosniff' => $sibling_style_resp['headers']['x-content-type-options'] ?? null,
+	),
 	'asset'           => array(
 		'status'  => $asset_resp['status'],
 		'type'    => $asset_resp['type'],
@@ -188,6 +206,20 @@ $out['fallback'] = array(
 		'body'    => $unhashed_asset_resp['body'],
 		'cache'   => $unhashed_asset_resp['headers']['cache-control'] ?? null,
 		'nosniff' => $unhashed_asset_resp['headers']['x-content-type-options'] ?? null,
+	),
+	'mobilev2Asset'   => array(
+		'status'  => $mobilev2_asset_resp['status'],
+		'type'    => $mobilev2_asset_resp['type'],
+		'body'    => $mobilev2_asset_resp['body'],
+		'cache'   => $mobilev2_asset_resp['headers']['cache-control'] ?? null,
+		'nosniff' => $mobilev2_asset_resp['headers']['x-content-type-options'] ?? null,
+	),
+	'island'          => array(
+		'status'  => $island_resp['status'],
+		'type'    => $island_resp['type'],
+		'body'    => $island_resp['body'],
+		'cache'   => $island_resp['headers']['cache-control'] ?? null,
+		'nosniff' => $island_resp['headers']['x-content-type-options'] ?? null,
 	),
 	'typedStyle'      => array(
 		'status'  => $typed_style_resp['status'],

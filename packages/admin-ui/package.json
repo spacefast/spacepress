@@ -1,0 +1,47 @@
+{
+  "name": "@spacepress/admin-ui",
+  "version": "0.1.0",
+  "description": "Shared MIT schema-driven collection tables, forms, and Spacefast-styled UI primitives for SpacePress.",
+  "license": "MIT",
+  "homepage": "https://github.com/spacefast/spacepress/tree/main/packages/admin-ui#readme",
+  "bugs": "https://github.com/spacefast/spacepress/issues",
+  "keywords": ["spacepress", "admin", "collections", "forms", "tables", "react", "spacefast"],
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./styles.css": "./src/styles/admin-ui.css",
+    "./package.json": "./package.json"
+  },
+  "files": ["dist", "src/styles", "LICENSE", "README.md"],
+  "peerDependencies": {
+    "react": "^18.0.0 || ^19.0.0",
+    "react-dom": "^18.0.0 || ^19.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "18.3.27",
+    "@types/react-dom": "18.3.7",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "typescript": "5.9.3"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepack": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/spacefast/spacepress.git",
+    "directory": "packages/admin-ui"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

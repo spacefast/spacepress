@@ -1,24 +1,33 @@
 import apiFetch from '@wordpress/api-fetch';
-import { decodeEntities } from '@wordpress/html-entities';
-import { useEffect, useState } from 'react';
 import {
-	object,
+	SpacepressAdminClient,
+	createApiFetchTransport,
+	formatErrorMessage,
+	useAsyncLoad,
+	type ListOptions,
+	type ListResult,
+	type LoadState,
+	type NativeCollectionMap,
+} from '@spacepress/admin-ui';
+import {
 	map,
-	parseSchema,
-	text,
+	object,
 	strings,
-	allowed,
-	type Row,
+	text,
 	type Collection,
+	type Row,
+	type Schema,
 } from './model';
+
 declare global {
 	interface Window {
 		spAdmin?: unknown;
 	}
 }
+
 export function bootstrap() {
 	const b = object(window.spAdmin);
-	const native = Object.fromEntries(
+	const native: NativeCollectionMap = Object.fromEntries(
 		Object.entries(map(b.native)).map(([name, raw]) => {
 			const n = object(raw),
 				path = text(n.path),
@@ -27,11 +36,17 @@ export function bootstrap() {
 				throw new Error('Missing native collection transport.');
 			return [
 				name,
-				{ path, postType, terms: Object.fromEntries(Object.entries(map(n.terms ?? {})).map(([column, value]) => {
-					const key = text(value);
-					if (!key) throw new Error('Missing native taxonomy field.');
-					return [column, key];
-				})) },
+				{
+					path,
+					postType,
+					terms: Object.fromEntries(
+						Object.entries(map(n.terms ?? {})).map(([column, value]) => {
+							const key = text(value);
+							if (!key) throw new Error('Missing native taxonomy field.');
+							return [column, key];
+						})
+					),
+				},
 			];
 		})
 	);
@@ -42,9 +57,33 @@ export function bootstrap() {
 		role: text(b.role) ?? 'subscriber',
 	};
 }
+
+let cachedSpAdmin: unknown;
+let cachedClient: SpacepressAdminClient | null = null;
+
+/**
+ * Shared SpacePress admin client backed by WordPress's `apiFetch` and `window.spAdmin`.
+ * Automatically refreshes whenever `window.spAdmin` is replaced (e.g. between tests).
+ */
+export function getAdminClient(): SpacepressAdminClient {
+	if (cachedClient && cachedSpAdmin === window.spAdmin) {
+		return cachedClient;
+	}
+	const boot = bootstrap();
+	cachedSpAdmin = window.spAdmin;
+	cachedClient = new SpacepressAdminClient({
+		transport: createApiFetchTransport(apiFetch, { apiBaseUrl: boot.api }),
+		role: boot.role,
+		native: boot.native,
+		readable: boot.readable,
+	});
+	return cachedClient;
+}
+
 export function native(collection: string) {
 	return bootstrap().native[collection];
 }
+
 /**
  * A request to SpacePress's API (`/wp-json/spacepress/v1`, from `window.spAdmin.api`): `url` instead of `path`, so
  * api-fetch sends the nonce and the cookie and parses problems as for any core route.
@@ -52,188 +91,88 @@ export function native(collection: string) {
 export function api(path: string): { url: string } {
 	return { url: bootstrap().api + path };
 }
+
 /** An api-fetch target for a collection: its core route when it has one, else SpacePress's API. */
-export function target(collection: string, suffix = ''): { path: string } | { url: string } {
+export function target(
+	collection: string,
+	suffix = ''
+): { path: string } | { url: string } {
 	const n = native(collection);
-	return n ? { path: n.path + suffix } : api(`/${encodeURIComponent(collection)}${suffix}`);
+	return n
+		? { path: n.path + suffix }
+		: api(`/${encodeURIComponent(collection)}${suffix}`);
 }
+
 export function unwrap(value: unknown): unknown {
 	const r = object(value);
 	return 'data' in r ? r.data : r;
 }
-export async function schema() {
-	const described = object(unwrap(await apiFetch(api(''))));
-	// The facade lists kinds; the admin's model reads them as collections (those SpacePress stores).
-	const kinds = map(described.kinds);
-	return parseSchema({ ...described, collections: Object.fromEntries(Object.entries(kinds).filter(([, k]) => ['post', 'users', 'table'].includes(String(object(k).type)))) });
+
+export async function schema(): Promise<Schema> {
+	return getAdminClient().schema();
 }
-export async function collectionSpec(name: string) {
-	const c = (await schema()).collections[name];
-	if (!c) throw new Error('Collection not found.');
-	return c;
+
+export async function collectionSpec(name: string): Promise<Collection> {
+	return getAdminClient().collectionSpec(name);
 }
+
 export function message(error: unknown): string {
-	if (error instanceof Error) return error.message;
-	try {
-		const e = object(error),
-			d = e.data && typeof e.data === 'object' ? object(e.data) : {};
-		return [
-			text(e.detail) ?? text(e.message) ?? 'Request failed.',
-			text(e.pointer) ?? text(d.pointer),
-		]
-			.filter(Boolean)
-			.join(' ');
-	} catch {
-		return 'Request failed.';
-	}
+	return formatErrorMessage(error);
 }
+
 export type Load<T> =
 	| { kind: 'loading' }
-	| { kind: 'error'; message: string }
+	| { kind: 'error'; message: string; error?: unknown }
 	| { kind: 'ready'; value: T };
+
 export function useLoad<T>(
 	load: () => Promise<T>,
 	deps: readonly unknown[]
-): Load<T> {
-	const [state, setState] = useState<Load<T>>({ kind: 'loading' });
-	useEffect(() => {
-		let active = true;
-		setState({ kind: 'loading' });
-		load().then(
-			(value) => {
-				if (active) setState({ kind: 'ready', value });
-			},
-			(e: unknown) => {
-				if (active) setState({ kind: 'error', message: message(e) });
-			}
-		);
-		return () => {
-			active = false;
-		};
-	}, deps);
-	return state;
+): LoadState<T> {
+	return useAsyncLoad(load, deps);
 }
+
 export function collectionForPostType(postType: string): string {
-	return (
-		Object.entries(bootstrap().native).find(
-			([, n]) => n.postType === postType
-		)?.[0] ?? postType
-	);
+	return getAdminClient().collectionForPostType(postType);
 }
+
 /** Native meta already has SpacePress's decoded field names and value shapes. */
 export function fromNative(c: Collection, value: unknown): Row {
-	const terms = native(c.name)?.terms ?? {};
-	const r = object(value),
-		result: Row = Object.fromEntries(
-			Object.entries(map(r.meta ?? {})).filter(([key]) =>
-				key in c.columns && !(key in terms) && key !== c.primaryKey &&
-				![c.title, c.content, c.slug, c.excerpt, 'status', 'publishedAt'].includes(key)
-			)
-		);
-	for (const [column, key] of Object.entries(terms)) {
-		if (column in c.columns && key in r) result[column] = r[key];
-	}
-	const core = (key: string, col: string | undefined, decode = false) => {
-		if (!col || !(key in r)) return;
-		const v = r[key];
-		if (v && typeof v === 'object') {
-			const obj = object(v);
-			if (obj.raw !== undefined) {
-				result[col] = obj.raw;
-			} else if (typeof obj.rendered === 'string') {
-				result[col] = decode ? decodeEntities(obj.rendered) : obj.rendered;
-			} else {
-				result[col] = obj.rendered;
-			}
-		} else {
-			result[col] = v;
-		}
-	};
-	core('id', c.primaryKey);
-	core('title', c.title, true);
-	core('content', c.content, false);
-	core('slug', c.slug, true);
-	core('excerpt', c.excerpt, true);
-	core('status', 'status');
-	core('date_gmt', 'publishedAt');
-	if (typeof r.modified_gmt === 'string' && r.modified_gmt) {
-		result._modified = r.modified_gmt;
-	}
-	if (typeof r.link === 'string' && r.link) {
-		result._link = r.link;
-	}
-	if (result.status === 'publish') result.status = 'published';
-	if (result.status === 'future') result.status = 'scheduled';
-	return result;
+	return getAdminClient().fromNative(c, value);
 }
+
 export function toNative(c: Collection, values: Row): Row {
-	const terms = native(c.name)?.terms ?? {};
-	const result: Row = {},
-		meta: Row = {};
-	for (const [key, v] of Object.entries(values)) {
-		if (key === c.primaryKey) continue;
-		if (key in terms) result[terms[key]] = v;
-		else if (key === c.title) result.title = v;
-		else if (key === c.content) result.content = v;
-		else if (key === c.slug) result.slug = v;
-		else if (key === c.excerpt) result.excerpt = v;
-		else if (key === 'status')
-			result.status =
-				v === 'published' ? 'publish' : v === 'scheduled' ? 'future' : v;
-		else if (key === 'publishedAt') result.date_gmt = v;
-		else
-			meta[key] = v;
-	}
-	if (Object.keys(meta).length) result.meta = meta;
-	return result;
+	return getAdminClient().toNative(c, values);
 }
-export async function read(c: Collection, id: string): Promise<{ row: Row; editable: boolean }> {
-	const one = `/${encodeURIComponent(id)}`;
-	let editable = allowed(c.access.update, bootstrap().role);
-	if (!native(c.name)) {
-		return { row: object(unwrap(await apiFetch(target(c.name, one)))), editable };
-	}
-	const path = (target(c.name, one) as { path: string }).path;
-	let value: unknown;
-	try {
-		value = await apiFetch({ path: `${path}?context=${editable ? 'edit' : 'view'}` });
-	} catch (error: unknown) {
-		const problem = object(error);
-		const data = problem.data && typeof problem.data === 'object' ? object(problem.data) : {};
-		const status = Number(problem.status ?? data.status);
-		if (!editable || ![401, 403].includes(status)) throw error;
-		// Function access summaries cannot establish row-level edit authority.
-		// A readable record still opens, with the native editor and writes disabled.
-		value = await apiFetch({ path: `${path}?context=view` });
-		editable = false;
-	}
-	return { row: fromNative(c, value), editable };
+
+export async function read(
+	c: Collection,
+	id: string
+): Promise<{ row: Row; editable: boolean }> {
+	return getAdminClient().read(c, id);
 }
+
 /** Gutenberg writes core fields; use a partial form when one is masked or read-only. */
-export function nativeEditor(c: Collection, row: Row, editable: boolean): boolean {
-	const role = bootstrap().role;
-	const writable = (rule: unknown) =>
-		(rule === undefined || rule === true || rule === 'anyone' ||
-			['guest', 'subscriber', 'author', 'editor', 'admin'].includes(String(rule))) &&
-		allowed(rule, role);
-	return Boolean(native(c.name) && c.content && editable &&
-		[c.content, c.title, c.slug, 'status', 'publishedAt'].every((key) =>
-			!key || !c.columns[key] || (key in row && writable(c.columns[key].write))));
+export function nativeEditor(
+	c: Collection,
+	row: Row,
+	editable: boolean
+): boolean {
+	return getAdminClient().usesNativeEditor(c, row, editable);
 }
+
 export async function save(
 	c: Collection,
 	values: Row,
 	id?: string
 ): Promise<Row> {
-	const v = await apiFetch({
-		...target(c.name, id ? '/' + encodeURIComponent(id) : ''),
-		method: id && !native(c.name) ? 'PATCH' : 'POST',
-		data: native(c.name) ? toNative(c, values) : values,
-	});
-	return native(c.name) ? fromNative(c, v) : object(unwrap(v));
+	return getAdminClient().save(c, values, id);
 }
+
 /** parse:false keeps pagination headers; parse the same problem body on failures. */
-export async function response(to: { path: string } | { url: string }): Promise<Response> {
+export async function response(
+	to: { path: string } | { url: string }
+): Promise<Response> {
 	try {
 		return await apiFetch({ ...to, parse: false });
 	} catch (e: unknown) {
@@ -244,79 +183,24 @@ export async function response(to: { path: string } | { url: string }): Promise<
 		throw e;
 	}
 }
+
 export async function remove(c: Collection, id: string): Promise<void> {
-	await apiFetch({
-		...target(c.name, '/' + encodeURIComponent(id)),
-		method: 'DELETE',
-	});
+	return getAdminClient().remove(c, id);
 }
+
 export async function list(
 	c: Collection,
-	opts: {
-		page: number;
-		perPage: number;
-		search?: string;
-		status?: string;
-		orderBy?: string;
-		direction?: string;
-	}
-) {
-	const q = new URLSearchParams();
-	if (native(c.name)) {
-		q.set('context', 'view');
-		const statuses = c.columns.status?.options ?? [];
-		const wpStatus = (s: string) =>
-			s === 'published' ? 'publish' : s === 'scheduled' ? 'future' : s;
-		if (opts.status && opts.status !== 'all') {
-			q.set('status', wpStatus(opts.status));
-		} else if (
-			statuses.length &&
-			allowed(c.access.update, bootstrap().role) &&
-			['author', 'editor', 'admin'].includes(bootstrap().role)
-		) {
-			q.set('status', statuses.map(wpStatus).join(','));
-		}
-		q.set('per_page', String(opts.perPage));
-		q.set('page', String(opts.page));
-		if (opts.search) q.set('search', opts.search);
-		if (opts.orderBy)
-			q.set('orderby', opts.orderBy === c.title ? 'title' : opts.orderBy === '_modified' ? 'modified' : 'id');
-		q.set('order', opts.direction ?? 'desc');
-	} else {
-		q.set('limit', String(opts.perPage + 1));
-		q.set('offset', String((opts.page - 1) * opts.perPage));
-		const where: Row = {};
-		if (opts.search && c.title) {
-			where[c.title] = { like: `%${opts.search}%` };
-		}
-		if (opts.status && opts.status !== 'all' && 'status' in c.columns) {
-			where.status = opts.status;
-		}
-		if (Object.keys(where).length) {
-			q.set('where', JSON.stringify(where));
-		}
-		if (opts.orderBy)
-			q.set('orderBy', `${opts.direction === 'asc' ? '' : '-'}${opts.orderBy}`);
-	}
-	const result = await response(target(c.name, `?${q}`));
-	const payload: unknown = await result.json(),
-		rows = native(c.name) ? payload : unwrap(payload);
-	if (!Array.isArray(rows)) throw new Error('Expected a list from the API.');
-	return {
-		hasMore: rows.length > opts.perPage,
-		rows: rows
-			.slice(0, opts.perPage)
-			.map((r: unknown) => (native(c.name) ? fromNative(c, r) : object(r))),
-		total: native(c.name)
-			? Number(result.headers.get('X-WP-Total'))
-			: undefined,
-	};
+	opts: ListOptions
+): Promise<ListResult> {
+	return getAdminClient().list(c, opts);
 }
 
 /** Resolve editor navigation through the active SpacePress adapter or the native WordPress routes. */
 export function entityEditorPath(postType: string, postId: string): string {
-    const collection = Object.entries(bootstrap().native).find(([, value]) => value.postType === postType)?.[0];
-    return collection
-        ? `/collections/${encodeURIComponent(collection)}/${encodeURIComponent(postId)}`
-        : `/types/${encodeURIComponent(postType)}/edit/${encodeURIComponent(postId)}`;
+	const collection = Object.entries(bootstrap().native).find(
+		([, value]) => value.postType === postType
+	)?.[0];
+	return collection
+		? `/collections/${encodeURIComponent(collection)}/${encodeURIComponent(postId)}`
+		: `/types/${encodeURIComponent(postType)}/edit/${encodeURIComponent(postId)}`;
 }

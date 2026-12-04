@@ -1,0 +1,364 @@
+import type { ReactNode } from "react";
+
+import { AdminApiError } from "../client";
+import { allowed, defaults, singularLabel, type Collection, type Row } from "../model";
+import { DocumentForm, type DocumentChangeHandle } from "./DocumentForm";
+import { LoadingState, useAdminClient, useAsyncLoad } from "./context";
+
+function BackLink({
+  href,
+  label,
+  onBack,
+}: {
+  href?: string;
+  label: string;
+  onBack: () => void;
+}) {
+  if (href) {
+    return (
+      <a
+        href={href}
+        className="sp-ui-breadcrumb"
+        onClick={(e) => {
+          if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+            e.preventDefault();
+            onBack();
+          }
+        }}
+      >
+        <span aria-hidden="true">←</span> {label}
+      </a>
+    );
+  }
+  return (
+    <button type="button" className="sp-ui-breadcrumb" onClick={onBack}>
+      <span aria-hidden="true">←</span> {label}
+    </button>
+  );
+}
+
+export function CollectionOverview({
+  onSelectCollection,
+  getCollectionHref,
+  readable,
+}: {
+  onSelectCollection: (collection: string) => void;
+  getCollectionHref?: (collection: string) => string | undefined;
+  readable?: string[];
+}) {
+  const client = useAdminClient();
+  const state = useAsyncLoad(() => client.schema(), [client]);
+  const allowedList = readable ?? client.readable;
+
+  return (
+    <div className="sp-ui-root sp-ui-page">
+      <header className="sp-ui-header">
+        <div className="sp-ui-header-text">
+          <h1 className="sp-ui-title">Collections</h1>
+          <p className="sp-ui-subtitle">Your app’s content and data.</p>
+        </div>
+      </header>
+      <div className="sp-ui-body">
+        {state.kind !== "ready" ? (
+          <LoadingState state={state} />
+        ) : (
+          <div className="sp-ui-cards">
+            {Object.values(state.value.collections)
+              .filter((c) => !allowedList || allowedList.includes(c.name))
+              .map((c) => {
+                const href = getCollectionHref?.(c.name);
+                const content = (
+                  <>
+                    <h2>{c.label}</h2>
+                    {c.ui?.description ? <p>{c.ui.description}</p> : null}
+                    <span className="sp-ui-card-meta">
+                      {Object.keys(c.columns).length} fields
+                    </span>
+                  </>
+                );
+                return href ? (
+                  <a
+                    key={c.name}
+                    href={href}
+                    className="sp-ui-card"
+                    onClick={(e) => {
+                      if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                        e.preventDefault();
+                        onSelectCollection(c.name);
+                      }
+                    }}
+                  >
+                    {content}
+                  </a>
+                ) : (
+                  <button
+                    key={c.name}
+                    type="button"
+                    className="sp-ui-card"
+                    onClick={() => onSelectCollection(c.name)}
+                  >
+                    {content}
+                  </button>
+                );
+              })}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function NewDocumentView({
+  collection: c,
+  onBack,
+  backHref,
+  onCreated,
+  onChangeState,
+  headerActions,
+}: {
+  collection: Collection;
+  onBack: () => void;
+  backHref?: string;
+  onCreated: (row: Row) => Promise<void> | void;
+  onChangeState?: (state: DocumentChangeHandle) => void;
+  headerActions?: ReactNode;
+}) {
+  const client = useAdminClient();
+  const singular = singularLabel(c);
+  const canCreate = allowed(c.access.create, client.role);
+  const initial = defaults(c.columns, (column) => allowed(column.create, client.role));
+  if (
+    c.content &&
+    c.columns.status?.options.includes("draft") &&
+    allowed(c.columns.status.create, client.role)
+  ) {
+    initial.status = "draft";
+  }
+
+  return (
+    <div className="sp-ui-root sp-ui-page">
+      <header className="sp-ui-header">
+        <div className="sp-ui-header-text">
+          <BackLink href={backHref} label={`Back to ${c.label}`} onBack={onBack} />
+          <h1 className="sp-ui-title">New {singular}</h1>
+        </div>
+        {headerActions ? <div className="sp-ui-header-actions">{headerActions}</div> : null}
+      </header>
+      <div className="sp-ui-body is-constrained">
+        {!canCreate ? (
+          <div role="alert" className="sp-ui-notice sp-ui-notice-warning">
+            <span>You cannot create records in this collection.</span>
+          </div>
+        ) : null}
+        <DocumentForm
+          key={c.name}
+          fields={c.columns}
+          initial={initial}
+          editing={false}
+          omit={[c.primaryKey]}
+          disabled={!canCreate}
+          label={`Create ${singular}`}
+          submit={(values) => client.save(c, values)}
+          onSaved={onCreated}
+          onChangeState={onChangeState}
+        />
+      </div>
+    </div>
+  );
+}
+
+export function EditDocumentView({
+  collection: c,
+  id,
+  onBack,
+  backHref,
+  onNativeEditorRequired,
+  onChangeState,
+  headerActions,
+}: {
+  collection: Collection;
+  id: string;
+  onBack: () => void;
+  backHref?: string;
+  /** Called when the record requires Gutenberg instead of the schema form. */
+  onNativeEditorRequired?: (row: Row) => ReactNode;
+  onChangeState?: (state: DocumentChangeHandle) => void;
+  headerActions?: ReactNode;
+}) {
+  const client = useAdminClient();
+  const state = useAsyncLoad(() => client.read(c, id), [client, c, id]);
+
+  if (state.kind !== "ready") {
+    return (
+      <div className="sp-ui-root sp-ui-page">
+        <header className="sp-ui-header">
+          <div className="sp-ui-header-text">
+            <BackLink href={backHref} label={`Back to ${c.label}`} onBack={onBack} />
+            <h1 className="sp-ui-title">Edit {singularLabel(c)}</h1>
+          </div>
+        </header>
+        <LoadingState state={state} />
+      </div>
+    );
+  }
+
+  const { row, editable } = state.value;
+  if (onNativeEditorRequired && client.usesNativeEditor(c, row, editable)) {
+    return <>{onNativeEditorRequired(row)}</>;
+  }
+
+  return (
+    <div className="sp-ui-root sp-ui-page">
+      <header className="sp-ui-header">
+        <div className="sp-ui-header-text">
+          <BackLink href={backHref} label={`Back to ${c.label}`} onBack={onBack} />
+          <h1 className="sp-ui-title">Edit {singularLabel(c)}</h1>
+        </div>
+        {headerActions ? <div className="sp-ui-header-actions">{headerActions}</div> : null}
+      </header>
+      <div className="sp-ui-body is-constrained">
+        <DocumentForm
+          key={`${c.name}/${id}`}
+          fields={c.columns}
+          initial={row}
+          editing
+          omit={[c.primaryKey]}
+          disabled={!editable}
+          submit={(changes) => client.save(c, changes, id)}
+          onChangeState={onChangeState}
+        />
+      </div>
+    </div>
+  );
+}
+
+export function GlobalsOverview({
+  onSelectGlobal,
+  getGlobalHref,
+}: {
+  onSelectGlobal: (name: string) => void;
+  getGlobalHref?: (name: string) => string | undefined;
+}) {
+  const client = useAdminClient();
+  const state = useAsyncLoad(async () => {
+    const s = await client.schema();
+    return (
+      await Promise.all(
+        Object.entries(s.globals).map(async ([name, g]) => {
+          try {
+            await client.readGlobal(name);
+            return { name, label: g.label, description: g.ui?.description };
+          } catch (error: unknown) {
+            if (error instanceof AdminApiError && (error.status === 401 || error.status === 403)) {
+              return null;
+            }
+            throw error;
+          }
+        }),
+      )
+    ).filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+  }, [client]);
+
+  return (
+    <div className="sp-ui-root sp-ui-page">
+      <header className="sp-ui-header">
+        <div className="sp-ui-header-text">
+          <h1 className="sp-ui-title">Globals</h1>
+          <p className="sp-ui-subtitle">Site-wide structured settings and content.</p>
+        </div>
+      </header>
+      <div className="sp-ui-body">
+        {state.kind !== "ready" ? (
+          <LoadingState state={state} />
+        ) : (
+          <div className="sp-ui-cards">
+            {state.value.map((g) => {
+              const href = getGlobalHref?.(g.name);
+              const content = (
+                <>
+                  <h2>{g.label}</h2>
+                  {g.description ? <p>{g.description}</p> : null}
+                </>
+              );
+              return href ? (
+                <a
+                  key={g.name}
+                  href={href}
+                  className="sp-ui-card"
+                  onClick={(e) => {
+                    if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                      e.preventDefault();
+                      onSelectGlobal(g.name);
+                    }
+                  }}
+                >
+                  {content}
+                </a>
+              ) : (
+                <button
+                  key={g.name}
+                  type="button"
+                  className="sp-ui-card"
+                  onClick={() => onSelectGlobal(g.name)}
+                >
+                  {content}
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function GlobalDocumentView({
+  name,
+  onChangeState,
+}: {
+  name: string;
+  onChangeState?: (state: DocumentChangeHandle) => void;
+}) {
+  const client = useAdminClient();
+  const state = useAsyncLoad(async () => {
+    const g = (await client.schema()).globals[name];
+    if (!g) throw new Error("Global not found.");
+    return { g, row: await client.readGlobal(name) };
+  }, [client, name]);
+
+  if (state.kind !== "ready") {
+    return (
+      <div className="sp-ui-root sp-ui-page">
+        <header className="sp-ui-header">
+          <div className="sp-ui-header-text">
+            <h1 className="sp-ui-title">Global</h1>
+          </div>
+        </header>
+        <LoadingState state={state} />
+      </div>
+    );
+  }
+
+  const { g, row } = state.value;
+  return (
+    <div className="sp-ui-root sp-ui-page">
+      <header className="sp-ui-header">
+        <div className="sp-ui-header-text">
+          <h1 className="sp-ui-title">{g.label}</h1>
+          {g.ui?.description ? <p className="sp-ui-subtitle">{g.ui.description}</p> : null}
+        </div>
+      </header>
+      <div className="sp-ui-body is-constrained">
+        <DocumentForm
+          key={name}
+          fields={g.fields}
+          initial={row}
+          editing
+          disabled={!allowed(g.access.update, client.role)}
+          submit={(changes) => client.saveGlobal(name, changes)}
+          onChangeState={onChangeState}
+        />
+      </div>
+    </div>
+  );
+}

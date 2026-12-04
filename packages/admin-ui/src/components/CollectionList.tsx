@@ -1,0 +1,675 @@
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+
+import { formatErrorMessage } from "../client";
+import {
+  allowed,
+  defaultListColumns,
+  label as humanLabel,
+  singularLabel,
+  stripHtml,
+  type Collection,
+  type Column,
+  type Row,
+} from "../model";
+import { LoadingState, useAdminClient, useAsyncLoad } from "./context";
+
+export type CollectionListQuery = {
+  page?: number;
+  perPage?: number;
+  search?: string;
+  status?: string;
+  orderBy?: string;
+  direction?: "asc" | "desc";
+};
+
+export type CollectionListProps = {
+  collection: Collection;
+  query: CollectionListQuery;
+  onQueryChange: (next: CollectionListQuery) => void;
+  onCreate: () => void;
+  onEdit: (row: Row) => void;
+  /** Optional href builder for row title links (enables native link navigation & open-in-new-tab). */
+  getRowHref?: (row: Row) => string | undefined;
+  /** Optional controlled visible secondary columns (for persisted table view preferences). */
+  visibleColumns?: string[];
+  onVisibleColumnsChange?: (columns: string[]) => void;
+  onResetView?: () => void;
+  isViewModified?: boolean;
+  /** Optional extra header actions (e.g. "Open full admin"). */
+  headerActions?: ReactNode;
+};
+
+function formatDate(value: unknown): string {
+  if (typeof value !== "string" || !value) return "—";
+  const normalized =
+    value.includes("T") && !/[zZ]|[+-]\d{2}:?\d{2}$/.test(value) ? `${value}Z` : value;
+  const parsed = new Date(normalized);
+  if (Number.isNaN(parsed.getTime())) return value;
+  return new Intl.DateTimeFormat(undefined, {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+  }).format(parsed);
+}
+
+function statusTone(status: string): string {
+  switch (status.toLowerCase()) {
+    case "published":
+    case "publish":
+    case "active":
+    case "completed":
+    case "paid":
+      return "is-success";
+    case "scheduled":
+    case "future":
+    case "processing":
+      return "is-info";
+    case "pending":
+    case "review":
+    case "private":
+      return "is-warning";
+    case "failed":
+    case "cancelled":
+    case "canceled":
+    case "trash":
+    case "archived":
+      return "is-error";
+    default:
+      return "";
+  }
+}
+
+function formatCellText(value: unknown): string {
+  if (value === null || value === undefined || value === "") return "—";
+  if (typeof value === "boolean") return value ? "Yes" : "No";
+  if (typeof value === "number") return String(value);
+  if (typeof value === "string") {
+    const cleaned = value.includes("<") ? stripHtml(value) : value;
+    return cleaned || "—";
+  }
+  if (Array.isArray(value)) return `${value.length} item${value.length === 1 ? "" : "s"}`;
+  if (typeof value === "object") return JSON.stringify(value);
+  return String(value);
+}
+
+function renderCellValue(id: string, col: Column | undefined, value: unknown): ReactNode {
+  if (id === "_modified") {
+    return <span className="sp-ui-cell-muted">{formatDate(value)}</span>;
+  }
+  if (!col) return <span className="sp-ui-cell-truncate">{formatCellText(value)}</span>;
+  if (id === "status" || col.type === "enum" || col.options.length > 0) {
+    if (typeof value !== "string" || !value) return <span className="sp-ui-cell-muted">—</span>;
+    return (
+      <span className={`sp-ui-badge ${statusTone(value)}`.trim()}>{humanLabel(value)}</span>
+    );
+  }
+  if (col.type === "boolean") {
+    const truthy = value === true || value === 1;
+    return (
+      <span className={`sp-ui-badge ${truthy ? "is-success" : ""}`.trim()}>
+        {truthy ? "Yes" : "No"}
+      </span>
+    );
+  }
+  if (col.type === "date" || col.type === "timestamp" || col.type === "datetime") {
+    return <span className="sp-ui-cell-muted">{formatDate(value)}</span>;
+  }
+  if (id === "slug" || col.type === "url" || col.type === "email") {
+    const textVal = formatCellText(value);
+    return textVal === "—" ? (
+      <span className="sp-ui-cell-muted">—</span>
+    ) : (
+      <code className="sp-ui-cell-code">{textVal}</code>
+    );
+  }
+  const formatted = formatCellText(value);
+  return formatted === "—" ? (
+    <span className="sp-ui-cell-muted">—</span>
+  ) : (
+    <span className="sp-ui-cell-truncate">{formatted}</span>
+  );
+}
+
+export function CollectionList({
+  collection: c,
+  query,
+  onQueryChange,
+  onCreate,
+  onEdit,
+  getRowHref,
+  visibleColumns,
+  onVisibleColumnsChange,
+  onResetView,
+  isViewModified,
+  headerActions,
+}: CollectionListProps) {
+  const client = useAdminClient();
+  const [revision, setRevision] = useState(0);
+  const [actionError, setActionError] = useState("");
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [confirmDelete, setConfirmDelete] = useState<Row[] | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [viewMenuOpen, setViewMenuOpen] = useState(false);
+  const viewMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!viewMenuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setViewMenuOpen(false);
+    };
+    const onPointerDown = (e: MouseEvent) => {
+      if (viewMenuRef.current && !viewMenuRef.current.contains(e.target as Node)) {
+        setViewMenuOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("mousedown", onPointerDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("mousedown", onPointerDown);
+    };
+  }, [viewMenuOpen]);
+
+  const page = Math.max(1, query.page ?? 1);
+  const perPage = Math.min(100, Math.max(1, query.perPage ?? 20));
+  const search = query.search ?? "";
+  const statusFilter = query.status ?? "all";
+  const orderBy = query.orderBy ?? c.primaryKey;
+  const direction = query.direction ?? "desc";
+
+  const singular = singularLabel(c);
+  const isNative = Boolean(client.nativeConfig(c.name));
+  const canCreate = allowed(c.access.create, client.role);
+  const canDelete = allowed(c.access.delete, client.role);
+  const canFilterStatus = Boolean(
+    c.columns.status?.options?.length &&
+      c.columns.status.options.length > 1 &&
+      (!isNative ||
+        (allowed(c.access.update, client.role) &&
+          ["author", "editor", "admin"].includes(client.role))),
+  );
+
+  const state = useAsyncLoad(
+    () =>
+      client.list(c, {
+        page,
+        perPage,
+        search,
+        status: canFilterStatus ? statusFilter : undefined,
+        orderBy,
+        direction,
+      }),
+    [client, c, page, perPage, search, statusFilter, canFilterStatus, orderBy, direction, revision],
+  );
+
+  const titleField = c.title && c.title in c.columns ? c.title : c.primaryKey;
+  const defaultSecondaryColumns = useMemo(() => {
+    const cols = defaultListColumns(c, titleField);
+    if (isNative && !c.ui?.defaultColumns?.length && cols.length < 4) {
+      cols.push("_modified");
+    }
+    return cols;
+  }, [c, titleField, isNative]);
+
+  const availableSecondaryColumns = useMemo(() => {
+    const cols = Object.keys(c.columns).filter((id) => id !== titleField);
+    if (isNative) cols.push("_modified");
+    return cols;
+  }, [c, titleField, isNative]);
+
+  const secondaryColumns = useMemo(() => {
+    if (visibleColumns) {
+      return visibleColumns.filter(
+        (id) => id !== titleField && availableSecondaryColumns.includes(id),
+      );
+    }
+    return defaultSecondaryColumns;
+  }, [visibleColumns, titleField, availableSecondaryColumns, defaultSecondaryColumns]);
+
+  const toggleColumn = (colId: string) => {
+    if (!onVisibleColumnsChange) return;
+    const next = secondaryColumns.includes(colId)
+      ? secondaryColumns.filter((id) => id !== colId)
+      : [...secondaryColumns, colId];
+    onVisibleColumnsChange(next);
+  };
+
+  const rows = state.kind === "ready" ? state.value.rows : [];
+  const rowId = (row: Row) => String(row[c.primaryKey]);
+  const visibleSelected = selectedIds.filter((id) => rows.some((r) => rowId(r) === id));
+  const allSelected = rows.length > 0 && visibleSelected.length === rows.length;
+
+  const toggleSort = (field: string) => {
+    const nextDir: "asc" | "desc" =
+      orderBy === field && direction === "desc" ? "asc" : "desc";
+    onQueryChange({ ...query, page: 1, orderBy: field, direction: nextDir });
+  };
+
+  const runDelete = async (items: Row[]) => {
+    setDeleting(true);
+    setActionError("");
+    try {
+      await Promise.all(items.map((item) => client.remove(c, rowId(item))));
+      setConfirmDelete(null);
+      setSelectedIds([]);
+      setRevision((r) => r + 1);
+    } catch (e: unknown) {
+      setActionError(formatErrorMessage(e));
+      setConfirmDelete(null);
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const totalItems =
+    state.kind === "ready"
+      ? (state.value.total ?? (page - 1) * perPage + rows.length + (state.value.hasMore ? 1 : 0))
+      : 0;
+  const totalPages = Math.max(1, Math.ceil(totalItems / perPage));
+  const hasNext = state.kind === "ready" && (state.value.hasMore || page < totalPages);
+
+  return (
+    <div className="sp-ui-root sp-ui-page">
+      <header className="sp-ui-header">
+        <div className="sp-ui-header-text">
+          <h1 className="sp-ui-title">{c.label}</h1>
+          {c.ui?.description ? <p className="sp-ui-subtitle">{c.ui.description}</p> : null}
+        </div>
+        <div className="sp-ui-header-actions">
+          {headerActions}
+          {state.kind === "ready" ? (
+            <button
+              type="button"
+              className="sp-ui-btn sp-ui-btn-primary"
+              disabled={!canCreate}
+              onClick={onCreate}
+            >
+              New {singular}
+            </button>
+          ) : null}
+        </div>
+      </header>
+
+      {state.kind !== "ready" ? (
+        <LoadingState state={state} />
+      ) : (
+        <>
+          {canFilterStatus ? (
+            <div className="sp-ui-tabs" role="tablist" aria-label="Filter by status">
+              {["all", ...(c.columns.status?.options ?? [])].map((status) => {
+                const active = statusFilter === status;
+                return (
+                  <button
+                    key={status}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    className={`sp-ui-tab${active ? " is-active" : ""}`}
+                    onClick={() =>
+                      onQueryChange({
+                        ...query,
+                        page: 1,
+                        status: status === "all" ? undefined : status,
+                      })
+                    }
+                  >
+                    {status === "all" ? "All" : humanLabel(status)}
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
+
+          <div className="sp-ui-toolbar">
+            {c.title ? (
+              <input
+                type="search"
+                className="sp-ui-search"
+                placeholder={`Search ${c.label.toLowerCase()}…`}
+                aria-label={`Search ${c.label}`}
+                value={search}
+                onChange={(e) =>
+                  onQueryChange({ ...query, page: 1, search: e.target.value || undefined })
+                }
+              />
+            ) : (
+              <div />
+            )}
+            <div className="sp-ui-toolbar-right">
+              {canDelete && visibleSelected.length > 0 ? (
+                <button
+                  type="button"
+                  className="sp-ui-btn sp-ui-btn-danger sp-ui-btn-sm"
+                  onClick={() =>
+                    setConfirmDelete(rows.filter((r) => visibleSelected.includes(rowId(r))))
+                  }
+                >
+                  Delete {visibleSelected.length} selected
+                </button>
+              ) : null}
+              {onVisibleColumnsChange ? (
+                <div className="sp-ui-view-options" ref={viewMenuRef}>
+                  <button
+                    type="button"
+                    className="sp-ui-btn sp-ui-btn-secondary sp-ui-btn-sm"
+                    aria-expanded={viewMenuOpen}
+                    aria-haspopup="dialog"
+                    onClick={() => setViewMenuOpen((open) => !open)}
+                  >
+                    View options
+                  </button>
+                  {viewMenuOpen ? (
+                    <div
+                      className="sp-ui-view-config"
+                      role="dialog"
+                      aria-label="View options"
+                    >
+                      <div className="sp-ui-view-config-title">Columns</div>
+                      <div className="sp-ui-view-config-list">
+                        {availableSecondaryColumns.map((colId) => {
+                          const col = c.columns[colId];
+                          const heading =
+                            colId === "_modified"
+                              ? "Updated"
+                              : (col?.label ?? humanLabel(colId));
+                          const active = secondaryColumns.includes(colId);
+                          return (
+                            <button
+                              key={colId}
+                              type="button"
+                              aria-pressed={active}
+                              className={`sp-ui-view-config-item${active ? " is-active" : ""}`}
+                              onClick={() => toggleColumn(colId)}
+                            >
+                              {heading}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {onResetView ? (
+                        <div className="sp-ui-view-config-footer">
+                          <button
+                            type="button"
+                            className="sp-ui-btn sp-ui-btn-ghost sp-ui-btn-sm"
+                            disabled={!isViewModified}
+                            onClick={() => {
+                              onResetView();
+                            }}
+                          >
+                            Reset view
+                          </button>
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          </div>
+
+          {actionError ? (
+            <div className="sp-ui-body" style={{ paddingBottom: 0 }}>
+              <div role="alert" className="sp-ui-notice sp-ui-notice-error">
+                <span>{actionError}</span>
+                <button
+                  type="button"
+                  className="sp-ui-btn sp-ui-btn-ghost sp-ui-btn-sm"
+                  onClick={() => setActionError("")}
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          ) : null}
+
+          {rows.length === 0 ? (
+            <div className="sp-ui-empty">
+              {search || statusFilter !== "all"
+                ? `No matching ${c.label.toLowerCase()} found.`
+                : `No ${c.label.toLowerCase()} yet.`}
+            </div>
+          ) : (
+            <>
+              <div className="sp-ui-table-wrap">
+                <table className="sp-ui-table">
+                  <thead>
+                    <tr>
+                      {canDelete ? (
+                        <th style={{ width: 36 }}>
+                          <input
+                            type="checkbox"
+                            className="sp-ui-checkbox"
+                            aria-label={`Select all ${c.label}`}
+                            checked={allSelected}
+                            onChange={(e) =>
+                              setSelectedIds(e.target.checked ? rows.map(rowId) : [])
+                            }
+                          />
+                        </th>
+                      ) : null}
+                      <th
+                        aria-sort={
+                          orderBy === titleField
+                            ? direction === "asc"
+                              ? "ascending"
+                              : "descending"
+                            : undefined
+                        }
+                      >
+                        <button
+                          type="button"
+                          className="sp-ui-sort-btn"
+                          onClick={() => toggleSort(titleField)}
+                        >
+                          {c.columns[titleField]?.label ?? humanLabel(titleField)}
+                          {orderBy === titleField ? (
+                            <span aria-hidden="true">{direction === "asc" ? " ↑" : " ↓"}</span>
+                          ) : null}
+                        </button>
+                      </th>
+                      {secondaryColumns.map((colId) => {
+                        const col = c.columns[colId];
+                        const sortable =
+                          colId === "_modified" ||
+                          colId === c.primaryKey ||
+                          (!isNative && col !== undefined);
+                        const heading =
+                          colId === "_modified" ? "Updated" : (col?.label ?? humanLabel(colId));
+                        return (
+                          <th
+                            key={colId}
+                            aria-sort={
+                              sortable && orderBy === colId
+                                ? direction === "asc"
+                                  ? "ascending"
+                                  : "descending"
+                                : undefined
+                            }
+                          >
+                            {sortable ? (
+                              <button
+                                type="button"
+                                className="sp-ui-sort-btn"
+                                onClick={() => toggleSort(colId)}
+                              >
+                                {heading}
+                                {orderBy === colId ? (
+                                  <span aria-hidden="true">
+                                    {direction === "asc" ? " ↑" : " ↓"}
+                                  </span>
+                                ) : null}
+                              </button>
+                            ) : (
+                              heading
+                            )}
+                          </th>
+                        );
+                      })}
+                      <th style={{ textAlign: "right" }}>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rows.map((row) => {
+                      const id = rowId(row);
+                      const checked = visibleSelected.includes(id);
+                      const titleText = formatCellText(row[titleField]);
+                      const href = getRowHref?.(row);
+                      const link = typeof row._link === "string" && row._link ? row._link : null;
+                      return (
+                        <tr key={id}>
+                          {canDelete ? (
+                            <td>
+                              <input
+                                type="checkbox"
+                                className="sp-ui-checkbox"
+                                aria-label={`Select ${titleText}`}
+                                checked={checked}
+                                onChange={(e) =>
+                                  setSelectedIds((prev) =>
+                                    e.target.checked
+                                      ? [...new Set([...prev, id])]
+                                      : prev.filter((item) => item !== id),
+                                  )
+                                }
+                              />
+                            </td>
+                          ) : null}
+                          <td>
+                            {href ? (
+                              <a
+                                href={href}
+                                className="sp-ui-row-title"
+                                onClick={(e) => {
+                                  if (
+                                    !e.metaKey &&
+                                    !e.ctrlKey &&
+                                    !e.shiftKey &&
+                                    !e.altKey &&
+                                    e.button === 0
+                                  ) {
+                                    e.preventDefault();
+                                    onEdit(row);
+                                  }
+                                }}
+                              >
+                                {titleText}
+                              </a>
+                            ) : (
+                              <button
+                                type="button"
+                                className="sp-ui-row-title"
+                                onClick={() => onEdit(row)}
+                              >
+                                {titleText}
+                              </button>
+                            )}
+                          </td>
+                          {secondaryColumns.map((colId) => (
+                            <td key={colId}>
+                              {renderCellValue(colId, c.columns[colId], row[colId])}
+                            </td>
+                          ))}
+                          <td>
+                            <div className="sp-ui-row-actions">
+                              <button
+                                type="button"
+                                className="sp-ui-btn sp-ui-btn-ghost sp-ui-btn-sm"
+                                onClick={() => onEdit(row)}
+                              >
+                                Edit
+                              </button>
+                              {link ? (
+                                <a
+                                  href={link}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="sp-ui-btn sp-ui-btn-ghost sp-ui-btn-sm"
+                                >
+                                  View
+                                </a>
+                              ) : null}
+                              {canDelete ? (
+                                <button
+                                  type="button"
+                                  className="sp-ui-btn sp-ui-btn-ghost sp-ui-btn-sm"
+                                  onClick={() => setConfirmDelete([row])}
+                                >
+                                  Delete
+                                </button>
+                              ) : null}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="sp-ui-pagination">
+                <span>
+                  {state.value.total !== undefined
+                    ? `${state.value.total} item${state.value.total === 1 ? "" : "s"} · Page ${page} of ${totalPages}`
+                    : `Page ${page}`}
+                </span>
+                <div className="sp-ui-pagination-controls">
+                  <button
+                    type="button"
+                    className="sp-ui-btn sp-ui-btn-secondary sp-ui-btn-sm"
+                    disabled={page <= 1}
+                    onClick={() => onQueryChange({ ...query, page: Math.max(1, page - 1) })}
+                  >
+                    Previous
+                  </button>
+                  <button
+                    type="button"
+                    className="sp-ui-btn sp-ui-btn-secondary sp-ui-btn-sm"
+                    disabled={!hasNext}
+                    onClick={() => onQueryChange({ ...query, page: page + 1 })}
+                  >
+                    Next
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
+        </>
+      )}
+
+      {confirmDelete ? (
+        <div className="sp-ui-dialog-backdrop" role="dialog" aria-modal="true">
+          <div className="sp-ui-dialog">
+            <h2>
+              {confirmDelete.length === 1
+                ? `Delete ${singular}`
+                : `Delete ${confirmDelete.length} ${c.label}`}
+            </h2>
+            <p>
+              {confirmDelete.length === 1
+                ? `Delete "${formatCellText(confirmDelete[0]?.[c.title ?? c.primaryKey])}"?`
+                : `Delete ${confirmDelete.length} selected items?`}
+            </p>
+            <div className="sp-ui-dialog-actions">
+              <button
+                type="button"
+                className="sp-ui-btn sp-ui-btn-secondary"
+                disabled={deleting}
+                onClick={() => setConfirmDelete(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="sp-ui-btn sp-ui-btn-danger"
+                disabled={deleting}
+                onClick={() => void runDelete(confirmDelete)}
+              >
+                {deleting ? "Deleting…" : "Delete"}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}

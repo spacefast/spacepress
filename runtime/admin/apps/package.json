@@ -8,8 +8,8 @@
 	"packageManager": "pnpm@10.16.0",
 	"scripts": {
 		"build": "node build.mjs",
-		"typecheck": "tsc -p . --noEmit && tsc -p wp-journey",
-		"test": "jest"
+		"typecheck": "pnpm --filter @spacepress/admin-ui build && pnpm --filter @spacepress/admin-ui typecheck && tsc -p . --noEmit && tsc -p wp-journey",
+		"test": "pnpm --filter @spacepress/admin-ui build && jest"
 	},
 	"dependencies": {
 		"@wordpress/base-styles": "catalog:",

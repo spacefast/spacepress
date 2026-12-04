@@ -13,9 +13,18 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const apps = dirname(fileURLToPath(import.meta.url));
+const adminUi = resolve(apps, "../../../packages/admin-ui");
 const out = resolve(apps, "../build");
 const staging = join(apps, "build");
 const meta = join(apps, ".build-meta.json");
+
+// Build the shared MIT @spacepress/admin-ui workspace package first so wp-build bundles fresh dist/.
+const builtAdminUi = spawnSync(
+  process.execPath,
+  [join(apps, "node_modules/typescript/bin/tsc"), "-p", join(adminUi, "tsconfig.build.json")],
+  { cwd: adminUi, stdio: ["ignore", "inherit", "inherit"] },
+);
+if (builtAdminUi.status !== 0) process.exit(builtAdminUi.status ?? 1);
 
 // wp-build writes to ./build; the committed bundle lives one level up, beside the plugin's PHP.
 // Start from nothing on both sides so an interrupted run leaves nothing behind in the bundle.
@@ -35,6 +44,8 @@ await rename(staging, out);
 // checkout and after a local typecheck alike.
 const generated = (name) =>
   name === "node_modules" || name === ".tsout" || name === "build" || name === ".build-meta.json" || name.endsWith(".tsbuildinfo");
+const adminUiGenerated = (name) =>
+  name === "node_modules" || name === "dist" || name.endsWith(".tsbuildinfo");
 
 // Regular files below dir, depth first. Symlinks are neither files nor directories here.
 async function files(dir, skip = () => false) {
@@ -78,7 +89,11 @@ for (const input of [...Object.keys(recorded.inputs), ...recorded.sassInputs]) {
   // last `node_modules/` on is the package path, which every module's node_modules links into
   // the same store entry.
   const linked = join(apps, "node_modules", input.slice(input.lastIndexOf("node_modules/") + "node_modules/".length));
-  inputs.push(await realpath(linked));
+  try {
+    inputs.push(await realpath(linked));
+  } catch {
+    inputs.push(input);
+  }
 }
 const licenses = new Map();
 const isNotice = (name) => /^(LICEN[CS]E|COPYING|NOTICE)(\b|[.\-_])/i.test(name);
@@ -137,26 +152,36 @@ for (const input of inputs) {
     break;
   }
 }
-// Notices that live in this workspace rather than in node_modules.
+// Notices that live in this workspace (including @spacepress/admin-ui) rather than in node_modules.
 const workspaceNotices = [];
 for (const root of ["packages", "routes", "fields"]) {
   for (const file of await files(join(apps, root), generated)) {
-    if (isNotice(file.slice(file.lastIndexOf(sep) + 1))) workspaceNotices.push(file);
+    if (isNotice(file.slice(file.lastIndexOf(sep) + 1))) {
+      workspaceNotices.push([relative(apps, file).split(sep).join("/"), file]);
+    }
   }
 }
-workspaceNotices.sort();
+for (const file of await files(adminUi, adminUiGenerated)) {
+  if (isNotice(file.slice(file.lastIndexOf(sep) + 1))) {
+    workspaceNotices.push([`packages/admin-ui/${relative(adminUi, file).split(sep).join("/")}`, file]);
+  }
+}
+workspaceNotices.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 const sections = [...licenses.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, text]) => text);
-for (const file of workspaceNotices) {
-  sections.push(`${relative(apps, file).split(sep).join("/")}\n${await readFile(file, "utf8")}`);
+for (const [label, file] of workspaceNotices) {
+  sections.push(`${label}\n${await readFile(file, "utf8")}`);
 }
 await writeFile(join(out, "THIRD-PARTY-LICENSES.txt"), sections.join("\n\n---\n\n"));
 
 // sources = sha256 of "<sha256 hex>  <path>\n" lines (sha256sum format), one per source file
-// under apps/, sorted by POSIX path. tests/php/vendor_drift.php recomputes it.
+// under apps/ and packages/admin-ui/, sorted by POSIX path. tests/php/vendor_drift.php recomputes it.
 const sha256 = (data) => createHash("sha256").update(data).digest("hex");
 const lines = [];
 for (const path of await files(apps, generated)) {
   lines.push([relative(apps, path).split(sep).join("/"), sha256(await readFile(path))]);
+}
+for (const path of await files(adminUi, adminUiGenerated)) {
+  lines.push([`../../../packages/admin-ui/${relative(adminUi, path).split(sep).join("/")}`, sha256(await readFile(path))]);
 }
 lines.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 await writeFile(

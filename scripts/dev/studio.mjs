@@ -227,12 +227,25 @@ export async function lock(state) {
   }
 }
 
+function isValidAppDir(value) {
+  if (typeof value !== 'string' || !value || value.trim() !== value) return false;
+  if (value === '.') return true;
+  if (value.startsWith('/') || value.endsWith('/') || value.includes('\\') || value.includes('\0') || isAbsolute(value)) {
+    return false;
+  }
+  const segments = value.split('/');
+  if (segments.some((part) => !part || part === '.' || part === '..' || part.startsWith('.') || part === 'node_modules')) {
+    return false;
+  }
+  return segments[0] !== 'public' && segments[0] !== 'emails';
+}
+
 async function projectAppDir(project) {
   try {
     const src = await readFile(join(project, 'spacepress.config.ts'), 'utf8');
     const stripped = src.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, '');
     const match = stripped.match(/(?:^|[{,\s])(?:["']dir["']|dir)\s*:\s*(['"`])([^'"`]+)\1/);
-    if (match?.[2]) return match[2];
+    if (match?.[2] && isValidAppDir(match[2])) return match[2];
   } catch {
     // Default to "sp".
   }
@@ -533,7 +546,7 @@ export async function forward(host, port, upstream) {
 const appRel = (appDir, sub) => (appDir === '.' ? sub : `${appDir}/${sub}`);
 
 // Directory names never watched anywhere, and the project paths SpacePress writes itself.
-const IGNORED_NAMES = new Set(['.sp', '.git', 'node_modules']);
+const IGNORED_NAMES = new Set(['.sp', '.git', 'node_modules', 'target']);
 // public/spacepress-assets is the compiler's output too: a build writes the browser entries' bundle
 // there again, which must not read as a source change and start the next build.
 const generatedFor = (appDir) => new Set([appRel(appDir, '_generated'), appRel(appDir, 'dist'), 'public/spacepress-styles', 'public/spacepress-assets']);
@@ -932,7 +945,7 @@ async function main() {
   const build = async (allowDestructive = false) => {
     const appDir = await projectAppDir(project);
     // Before the history check, which would read a moved ledger as changed and point at --allow-destructive.
-    if (await exists(join(project, appDir, 'migrations'))) {
+    if (appDir === 'sp' && await exists(join(project, appDir, 'migrations'))) {
       const oldLedger = appRel(appDir, 'migrations');
       const newLedger = appRel(appDir, '_generated/migrations');
       const generated = appRel(appDir, '_generated');

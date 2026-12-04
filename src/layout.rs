@@ -291,11 +291,24 @@ impl Layout {
     pub fn is_under_root(&self, normalized_rel: &str) -> bool {
         if self.is_root() {
             let trimmed = normalized_rel.trim_start_matches("./");
-            !trimmed.is_empty()
-                && !trimmed.starts_with('/')
-                && trimmed.as_bytes().get(1) != Some(&b':')
-                && !trimmed.split('/').any(|part| part == "..")
-                && !matches!(trimmed.split('/').next(), Some("public" | "emails" | "node_modules"))
+            if trimmed.is_empty()
+                || trimmed.starts_with('/')
+                || trimmed.contains('\\')
+                || trimmed.as_bytes().get(1) == Some(&b':')
+            {
+                return false;
+            }
+            let mut parts = trimmed.split('/');
+            let Some(first) = parts.next() else {
+                return false;
+            };
+            if first.is_empty()
+                || first.starts_with('.')
+                || matches!(first, "public" | "emails" | "node_modules" | "dist")
+            {
+                return false;
+            }
+            !parts.any(|part| part.is_empty() || part == "." || part == "..")
         } else {
             normalized_rel
                 .strip_prefix(&self.root)
@@ -305,7 +318,7 @@ impl Layout {
 
     pub fn is_under_generated(&self, normalized_rel: &str) -> bool {
         let gen_prefix = format!("{}/", self.generated());
-        normalized_rel.starts_with(&gen_prefix) || normalized_rel.contains(&format!("/{gen_prefix}"))
+        normalized_rel.starts_with(&gen_prefix)
     }
 }
 
@@ -328,6 +341,33 @@ pub const BROWSER_ENTRY: &str = "browser/index.ts";
 impl Browser {
     pub fn on(&self) -> bool {
         matches!(self, Browser::Entries(_))
+    }
+
+    /// Project-relative `(files, dirs)` owned by configured browser entries so root-dir (`dir: "."`)
+    /// server discovery and typechecking skip browser entries and their dedicated subdirectories
+    /// (excluding SpacePress app directories `app/`, `components/`, `emails/`).
+    pub fn excluded_root_paths(&self) -> (Vec<String>, Vec<String>) {
+        let Self::Entries(entries) = self else {
+            return (Vec::new(), Vec::new());
+        };
+        let mut files = Vec::new();
+        let mut dirs = Vec::new();
+        for (_, raw) in entries {
+            let norm = raw.replace('\\', "/");
+            let norm = norm.trim_start_matches("./");
+            if norm.is_empty() {
+                continue;
+            }
+            files.push(norm.to_string());
+            if let Some((parent, _)) = norm.rsplit_once('/')
+                && !parent.is_empty()
+                && !matches!(parent.split('/').next(), Some("app" | "components" | "emails"))
+                && !dirs.iter().any(|d| d == parent)
+            {
+                dirs.push(parent.to_string());
+            }
+        }
+        (files, dirs)
     }
 
     pub fn from_fs(fs: &dyn crate::loader::Fs, entry: &Path) -> Result<Self> {
@@ -746,12 +786,19 @@ mod tests {
         assert!(!layout.is_under_root("public/site.css"));
         assert!(!layout.is_under_root("emails/style.css"));
         assert!(!layout.is_under_root("node_modules/pkg/index.css"));
+        assert!(!layout.is_under_root("dist/site.css"));
+        assert!(!layout.is_under_root(".sp/site.css"));
+        assert!(!layout.is_under_root(".hidden/site.css"));
+        assert!(!layout.is_under_root("."));
+        assert!(!layout.is_under_root(".."));
+        assert!(!layout.is_under_root("app\\site.css"));
         assert!(!layout.is_under_root("/abs/site.css"));
         assert!(!layout.is_under_root("../outside.css"));
+        assert!(!layout.is_under_root("app/../outside.css"));
         assert!(!layout.is_under_root(""));
 
         assert!(layout.is_under_generated("_generated/db.d.ts"));
-        assert!(layout.is_under_generated("sub/_generated/db.d.ts"));
+        assert!(!layout.is_under_generated("sub/_generated/db.d.ts"));
         assert!(!layout.is_under_generated("app/page.tsx"));
 
         let (msg, help) = old_in_checkout_for(

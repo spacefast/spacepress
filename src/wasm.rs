@@ -462,7 +462,7 @@ pub fn operation(operation: &str, request: &str) -> String {
                             &root,
                             &program,
                             || {
-                                if fs.exists(&root.join(program.layout.old_ledger())) {
+                                if program.layout.is_default() && fs.exists(&root.join(program.layout.old_ledger())) {
                                     return Err(pipeline::moved_ledger_for(&program.layout));
                                 }
                                 let dir = root.join(program.layout.migrations());

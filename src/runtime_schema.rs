@@ -42,20 +42,26 @@ const FIELD_KEYS: &[&str] = &[
 ];
 
 fn refuse(at: &str, message: impl std::fmt::Display) -> Diag {
-    Diag::new(Span::NONE, format!("{LOCK}: {at}: {message}")).code(Code::Schema)
+    Diag::new(Span::NONE, format!("{at}: {message}")).code(Code::Schema)
 }
 
 fn located(at: &str, diag: Diag, phase: Code) -> Diag {
     Diag {
-        message: format!("{LOCK}: {at}: {}", diag.message),
+        message: format!("{at}: {}", diag.message),
         span: Span::NONE,
         ..diag
     }
     .phase(phase)
 }
 
+fn prefix_lock(lock_rel: &str, mut diag: Diag) -> Diag {
+    diag.message = format!("{lock_rel}: {}", diag.message);
+    diag
+}
+
 /// The lock, read once per build.
 pub struct Lock {
+    lock_rel: String,
     version: u64,
     hash: String,
     /// Kinds the lock adds fields to, whether or not it lists any: (is a global, kind).
@@ -101,9 +107,18 @@ pub fn declare(program: &Program, ev: &mut Evaluator<'_>, config: &Value) -> Res
     let text = program
         .project
         .read_to_string(&*program.fs, &path)
-        .map_err(|e| Diag::new(Span::NONE, format!("can't read {LOCK}: {e}")).code(Code::Import))?;
+        .map_err(|e| Diag::new(Span::NONE, format!("can't read {lock_rel}: {e}")).code(Code::Import))?;
     let lock: Json = serde_json::from_str(&text)
-        .map_err(|e| Diag::new(Span::NONE, format!("{LOCK} isn't valid JSON: {e}")).code(Code::Schema))?;
+        .map_err(|e| Diag::new(Span::NONE, format!("{lock_rel} isn't valid JSON: {e}")).code(Code::Schema))?;
+    declare_lock(&lock_rel, &lock, ev, cfg).map_err(|d| prefix_lock(&lock_rel, d))
+}
+
+fn declare_lock(
+    lock_rel: &str,
+    lock: &Json,
+    ev: &mut Evaluator<'_>,
+    cfg: &crate::value::ObjCell,
+) -> Result<Option<Lock>, Diag> {
     let top = lock
         .as_object()
         .ok_or_else(|| refuse("lock", "must be a JSON object"))?;
@@ -139,6 +154,7 @@ pub fn declare(program: &Program, ev: &mut Evaluator<'_>, config: &Value) -> Res
         .and_then(Json::as_str)
         .ok_or_else(|| refuse("hash", "must be the site's schema version hash"))?;
     let mut out = Lock {
+        lock_rel: lock_rel.to_string(),
         version,
         hash: hash.to_string(),
         added: Vec::new(),
@@ -340,6 +356,10 @@ pub fn apply(lock: Option<&Lock>, ev: &mut Evaluator<'_>, ext: &mut Extracted) -
     if ext.schema.runtime_schema.is_none() {
         return Ok(());
     }
+    apply_lock(lock, ev, ext).map_err(|d| prefix_lock(&lock.lock_rel, d))
+}
+
+fn apply_lock(lock: &Lock, ev: &mut Evaluator<'_>, ext: &mut Extracted) -> Result<(), Diag> {
     for (global, kind) in &lock.added {
         if !global && let Some(collection) = ext.schema.collections.get_mut(kind) {
             collection.runtime_added = true;
@@ -1456,5 +1476,37 @@ mod tests {
             assert_eq!(code(&refused), "F3001", "{}", refused.message);
             assert!(refused.message.contains(expected), "{}", refused.message);
         }
+    }
+
+    #[test]
+    fn root_dir_lock_diagnostics_name_root_lock_path() {
+        let project = PathBuf::from("/p");
+        let files = BTreeMap::from([
+            (
+                project.join("spacepress.config.ts"),
+                "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"rt\", dir: \".\", runtimeSchema: true });\n"
+                    .to_string(),
+            ),
+            (
+                project.join("_generated/runtime-schema.json"),
+                serde_json::json!({ "format": 2, "version": 1, "hash": "h" }).to_string(),
+            ),
+        ]);
+        let refused = crate::diag::isolated(|| {
+            let program = crate::loader::load_from(
+                Rc::new(crate::wasm::Memory::new(files)),
+                &project.join("spacepress.config.ts"),
+            )
+            .map_err(|d| d.into_iter().next().expect("a diagnostic"))?;
+            pipeline::build(&project, &program, || Ok(Previous::none()), |_| None)
+                .map(|built| built.schema)
+                .map_err(|d| d.into_iter().next().expect("a diagnostic"))
+        })
+        .expect_err("invalid format lock");
+        assert!(
+            refused.message.starts_with("_generated/runtime-schema.json: "),
+            "expected root lock path in diagnostic, got: {}",
+            refused.message
+        );
     }
 }

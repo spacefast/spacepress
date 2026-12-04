@@ -884,12 +884,14 @@ test('dir "." ignores root _generated and dist while tracking root app page.md, 
   await writeFile(join(project, 'theme.json'), '{"version":3}\n');
   const initial = await sourceDigest(project);
 
-  // Generated outputs at project root must not change the source digest.
+  // Generated outputs and target/ at project root must not change the source digest.
   await mkdir(join(project, '_generated/migrations/20261121120000_000001_init'), { recursive: true });
   await writeFile(join(project, '_generated/db.d.ts'), 'export type DB = {};\n');
   await writeFile(join(project, '_generated/migrations/20261121120000_000001_init/ops.json'), '{"version":1,"ops":[]}\n');
   await mkdir(join(project, 'dist/wp-content'), { recursive: true });
   await writeFile(join(project, 'dist/wp-content/out.ts'), 'export const built = 1;\n');
+  await mkdir(join(project, 'target/debug'), { recursive: true });
+  await writeFile(join(project, 'target/debug/out.ts'), 'export const ignored = 1;\n');
   assert.equal(await sourceDigest(project), initial);
 
   // Root-level page.md and theme.json edits change the source digest.

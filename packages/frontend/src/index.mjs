@@ -240,6 +240,19 @@ async function frameworkPlugins(root, frameworks) {
 
 const appRel = (appDir, sub) => (appDir === '.' ? sub : `${appDir}/${sub}`);
 
+function isValidAppDir(value) {
+  if (typeof value !== 'string' || !value || value.trim() !== value) return false;
+  if (value === '.') return true;
+  if (value.startsWith('/') || value.endsWith('/') || value.includes('\\') || value.includes('\0') || path.isAbsolute(value)) {
+    return false;
+  }
+  const segments = value.split('/');
+  if (segments.some((part) => !part || part === '.' || part === '..' || part.startsWith('.') || part === 'node_modules')) {
+    return false;
+  }
+  return segments[0] !== 'public' && segments[0] !== 'emails';
+}
+
 // The app directory (`defineConfig({ dir })`). The compiler resolves and passes `dir` on every
 // build it runs; standalone CLI and package API callers that omit `dir` infer it from
 // spacepress.config.ts and fall back to "sp".
@@ -256,10 +269,7 @@ async function resolveAppDir(root, dir) {
     }
   }
   const value = candidate === undefined ? 'sp' : candidate;
-  const valid = typeof value === 'string' && value.length > 0 && (
-    value === '.' || (!path.isAbsolute(value) && !value.split(/[\\/]/).some((part) => !part || part === '.' || part === '..'))
-  );
-  if (!valid) {
+  if (!isValidAppDir(value)) {
     throw new Error(`Invalid app directory "${value}": a relative path inside the project, such as "sp" or ".".`);
   }
   return value;
@@ -329,7 +339,9 @@ export async function rebuildFrontend({ root = process.cwd(), dir } = {}) {
  * leave WordPress running. `entries` maps an entry's name to its source file.
  */
 export async function serveFrontend({ root, dir, host, port = 0, site, reach, entries, frameworks = {} }) {
+  root = await realpath(root);
   const appDir = await resolveAppDir(root, dir);
+  const rootPosix = normalizePath(root).replace(/\/+$/, '');
   const { default: react } = await import('@vitejs/plugin-react');
   const modules = new Map(Object.entries(entries).map(([name, entry]) => [`/@spacepress/${name}.js`, entry]));
   const token = randomUUID();
@@ -417,9 +429,12 @@ for (const link of document.querySelectorAll('link[rel="stylesheet"], link[rel="
         cors: { origin: new URL(site).origin },
         fs: {
           // Keep Vite's default denials and exclude Studio's local WordPress and compiled artifacts.
-          deny: ['.env', '.env.*', '*.{crt,pem,key,p12,pfx,cer,der}', '.npmrc', '.yarnrc.yml', '**/.git/**', '**/.sp/**', `**/${appRel(appDir, 'dist')}/**`],
+          // Anchor the app's dist/ to the project root so dir: "." never blocks node_modules/*/dist/**.
+          deny: ['.env', '.env.*', '*.{crt,pem,key,p12,pfx,cer,der}', '.npmrc', '.yarnrc.yml', '**/.git/**', '**/.sp/**', `${rootPosix}/${appRel(appDir, 'dist')}/**`],
         },
-        watch: { ignored: ['**/.sp/**', `**/${appRel(appDir, '_generated')}/**`, `**/${appRel(appDir, 'dist')}/**`, '**/public/spacepress-{assets,styles}/**'] },
+        watch: {
+          ignored: ['**/.sp/**', `${rootPosix}/${appRel(appDir, '_generated')}/**`, `${rootPosix}/${appRel(appDir, 'dist')}/**`, '**/public/spacepress-{assets,styles}/**'],
+        },
       },
     });
     return {

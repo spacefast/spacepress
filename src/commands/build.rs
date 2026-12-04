@@ -81,7 +81,7 @@ fn migrations_dir(project: &Path, layout: &layout::Layout) -> PathBuf {
 /// Reads all committed `<id>/ops.json` migration folders in `<dir>/_generated/migrations/` and folds
 /// them into the baseline schema state.
 fn read_previous(project: &Path, layout: &layout::Layout) -> Result<pipeline::Previous, Diag> {
-    if project.join(layout.old_ledger()).exists() {
+    if layout.is_default() && project.join(layout.old_ledger()).exists() {
         return Err(pipeline::moved_ledger_for(layout));
     }
     let root = crate::project_root::ProjectRoot::new(&loader::Disk, project)

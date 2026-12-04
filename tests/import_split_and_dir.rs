@@ -543,6 +543,16 @@ export default function Welcome({ name }: { name: string }) {
     // Non-SpacePress files at project root must never be scanned as app modules or typechecked.
     write(
         &root,
+        "vite.config.ts",
+        "import { defineConfig } from 'vite';\nexport default defineConfig({});\n",
+    );
+    write(&root, "vitest.config.mts", "export default { test: {} };\n");
+    write(&root, "migrations/001_legacy.sql", "SELECT 1;\n");
+    write(&root, "migrations/helper.ts", "this is not valid typescript !!!\n");
+    write(&root, "unrelated.php", "<?php echo 'not app source';\n");
+    write(&root, "README.md", "# Root project\n");
+    write(
+        &root,
         "public/not-source.ts",
         "import fs from 'node:fs'; export const bad = fs;\n",
     );
@@ -553,7 +563,9 @@ export default function Welcome({ name }: { name: string }) {
         "this is not valid typescript !!!\n",
     );
     write(&root, ".git/hook.ts", "this is not valid typescript !!!\n");
-    write(&root, ".hidden/scratch.ts", "this is not valid typescript !!!\n");
+    write(&root, ".git/config", "[core]\n\trepositoryformatversion = 0\n");
+    write(&root, ".sp/dev/credential.json", "{\"secret\":\"do-not-leak\"}\n");
+    write(&root, ".hidden/scratch.ts", "export const SECRET = 1;\n");
     write(&root, "browser/index.ts", "document.title = 'browser entry';\n");
     write(
         &root,
@@ -692,6 +704,98 @@ export default async function Home({ db }: PageProps) {
         email_fence_err.contains("emails/"),
         "expected emails/ fence diagnostic, got:\n{email_fence_err}"
     );
+    fs::remove_file(root.join("bad_email_import.ts")).unwrap();
+
+    // Security fence: hidden dot-prefixed paths (.sp, .git, .hidden), dist/, and public/ are refused.
+    write(&root, "public/hello.txt", "static asset");
+    for (spec, expected) in [
+        ("./.sp/dev/credential.json?raw", "dot-prefixed"),
+        ("./.git/config?raw", "dot-prefixed"),
+        ("./.hidden/scratch", "dot-prefixed"),
+        ("./dist/wp-content/spacepress-manifest.json?raw", "dist/"),
+        ("./public/hello.txt?raw", "public/"),
+    ] {
+        write(
+            &root,
+            "bad_secret_import.ts",
+            &format!("import leaked from \"{spec}\";\nexport const x = leaked;\n"),
+        );
+        let err = compile_err(&root);
+        assert!(
+            err.contains(expected),
+            "expected fence refusal mentioning `{expected}` for `{spec}`, got:\n{err}"
+        );
+        fs::remove_file(root.join("bad_secret_import.ts")).unwrap();
+    }
+}
+
+#[test]
+fn root_dir_layout_skips_custom_browser_dir_and_astro_content_config() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(
+        root,
+        "spacepress.config.ts",
+        r#"import { defineConfig } from "spacepress";
+export default defineConfig({
+  name: "root-custom-browser",
+  dir: ".",
+  browser: { site: "web/site.ts" },
+});
+"#,
+    );
+    write(
+        root,
+        "schema.ts",
+        r#"import { collection, f } from "spacepress";
+export const notes = collection({ title: f.text() }, { access: { read: "anyone" } });
+"#,
+    );
+    // Custom browser entry + sibling helper using browser-only globals must not be scanned as server app modules or typechecked.
+    write(
+        root,
+        "web/helper.ts",
+        "export function mark() { document.title = 'ok'; }\n",
+    );
+    write(root, "web/site.ts", "import { mark } from \"./helper\";\nmark();\n");
+    // Astro content config is parsed statically by astro_content::module, never loaded as an app module or checked by tsrs.
+    write(
+        root,
+        "src/content.config.ts",
+        r#"import { defineCollection, z } from "astro:content";
+import { glob } from "astro/loaders";
+
+const blog = defineCollection({
+  loader: glob({ pattern: "**/*.md", base: "./src/content/blog" }),
+  schema: z.object({ title: z.string() }),
+});
+export const collections = { blog };
+"#,
+    );
+    write(
+        root,
+        "vite.config.ts",
+        "import { defineConfig } from 'vite';\nexport default defineConfig({});\n",
+    );
+
+    let built = compile_ok(root);
+    assert!(built.schema.collections.contains_key("notes"));
+    assert!(built.schema.collections.contains_key("blog"));
+
+    let bin = env!("CARGO_BIN_EXE_spacepress");
+    let check_out = Command::new(bin)
+        .args(["check", "--json", root.to_str().unwrap()])
+        .output()
+        .expect("run spacepress check --json");
+    let stdout = String::from_utf8_lossy(&check_out.stdout);
+    assert!(
+        check_out.status.success(),
+        "spacepress check --json failed:\nstdout:\n{stdout}\nstderr:\n{}",
+        String::from_utf8_lossy(&check_out.stderr)
+    );
+    let json: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON");
+    assert_eq!(json["ok"], true, "{json}");
+    assert!(json.get("typeDiagnostics").is_none(), "{json}");
 }
 
 #[test]
@@ -734,6 +838,9 @@ export default async function Home({ db }: PageProps) {
     write(&project, "public/hello.txt", "hi");
     write(&project, "public/ignored.ts", "not valid ts !!!");
     write(&project, "target/ignored.ts", "not valid ts !!!");
+    write(&project, "migrations/001_legacy.sql", "SELECT 1;\n");
+    write(&project, "unrelated.php", "<?php echo 'unrelated';\n");
+    write(&project, "README.md", "# Unrelated readme\n");
     write(&project, "emails/_helper.ts", "export const h = 1;");
     write(
         &project,
@@ -745,13 +852,24 @@ export default async function Home({ db }: PageProps) {
         spacepress::bundle::capture(std::rc::Rc::new(loader::Disk), &project, true).expect("capture root-dir project");
     let app_bundle: serde_json::Value = serde_json::from_str(&capture.app).unwrap();
     let captured_files = app_bundle["files"].as_object().unwrap();
+    let captured_canonical = app_bundle["canonical"].as_object().unwrap();
     assert!(captured_files.contains_key("spacepress.config.ts"));
     assert!(captured_files.contains_key("schema.ts"));
     assert!(captured_files.contains_key("app/page.tsx"));
     assert!(captured_files.contains_key("emails/welcome.tsx"));
     assert!(!captured_files.contains_key("public/ignored.ts"));
     assert!(!captured_files.contains_key("target/ignored.ts"));
-    for key in captured_files.keys() {
+    assert!(!captured_files.contains_key("unrelated.php"));
+    assert!(!captured_files.contains_key("README.md"));
+    assert!(
+        !captured_canonical.contains_key("unrelated.php"),
+        "unrelated.php must not pollute canonical: {captured_canonical:?}"
+    );
+    assert!(
+        !captured_canonical.contains_key("README.md"),
+        "README.md must not pollute canonical: {captured_canonical:?}"
+    );
+    for key in captured_files.keys().chain(captured_canonical.keys()) {
         assert!(!key.starts_with("./"), "captured key has './' prefix: {key}");
     }
 

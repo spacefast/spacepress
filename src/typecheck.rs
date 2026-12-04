@@ -159,15 +159,42 @@ fn root_files(project: &str, layout: &crate::layout::Layout, overlay: &Overlay) 
     }
     let generated = layout.generated();
     let client = layout.client();
-    let mut skip = vec![client.clone(), layout.dist()];
+    let mut skip_dirs = vec![client.clone(), layout.dist()];
+    let mut skip_files = Vec::new();
     if layout.is_root() {
         for dir in ["public", "target", "browser", "migrations"] {
-            skip.push(dir.to_string());
+            skip_dirs.push(dir.to_string());
         }
-        walk(root, Path::new(""), &skip, &generated, &mut files);
+        skip_files.push(crate::astro_content::CONFIG.to_string());
+        let disk = crate::loader::Disk;
+        if let Ok(project_root) = crate::project_root::ProjectRoot::new(&disk, root)
+            && let Ok(browser) =
+                crate::layout::Browser::from_fs(&project_root.scoped(&disk), &root.join(crate::layout::CONFIG))
+        {
+            let (browser_files, browser_dirs) = browser.excluded_root_paths();
+            skip_files.extend(browser_files);
+            skip_dirs.extend(browser_dirs);
+        }
+        walk(
+            root,
+            Path::new(""),
+            &skip_dirs,
+            &skip_files,
+            &generated,
+            true,
+            &mut files,
+        );
     } else {
         for dir in [layout.root(), "emails"] {
-            walk(root, Path::new(dir), &skip, &generated, &mut files);
+            walk(
+                root,
+                Path::new(dir),
+                &skip_dirs,
+                &skip_files,
+                &generated,
+                false,
+                &mut files,
+            );
         }
     }
     for rel in &overlay.generated_files {
@@ -179,21 +206,41 @@ fn root_files(project: &str, layout: &crate::layout::Layout, overlay: &Overlay) 
     files.into_iter().collect()
 }
 
-fn walk(root: &Path, rel: &Path, skip: &[String], generated: &str, out: &mut BTreeSet<String>) {
+fn walk(
+    root: &Path,
+    rel: &Path,
+    skip_dirs: &[String],
+    skip_files: &[String],
+    generated: &str,
+    is_root_layout: bool,
+    out: &mut BTreeSet<String>,
+) {
     let Ok(entries) = std::fs::read_dir(root.join(rel)) else {
         return;
     };
+    let at_project_root = is_root_layout && rel.as_os_str().is_empty();
     for entry in entries.filter_map(Result::ok) {
         let name = entry.file_name().to_string_lossy().into_owned();
         let path = rel.join(&name);
         let key = path.to_string_lossy().replace('\\', "/");
-        if name.starts_with('.') || name == "node_modules" || skip.contains(&key) || key == generated {
+        if name.starts_with('.') || name == "node_modules" || skip_dirs.contains(&key) || key == generated {
             continue;
         }
         let Ok(kind) = entry.file_type() else { continue };
         if kind.is_dir() {
-            walk(root, &path, skip, generated, out);
+            walk(root, &path, skip_dirs, skip_files, generated, is_root_layout, out);
         } else if [".ts", ".tsx", ".mts", ".cts"].iter().any(|ext| name.ends_with(ext)) {
+            if skip_files.contains(&key) {
+                continue;
+            }
+            if at_project_root
+                && !matches!(name.as_str(), "spacepress.config.ts" | "spacefast.config.ts")
+                && [".config.ts", ".config.mts", ".config.cts"]
+                    .iter()
+                    .any(|suffix| name.ends_with(suffix))
+            {
+                continue;
+            }
             out.insert(key);
         }
     }
@@ -518,16 +565,31 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let project = tmp.path();
         for (rel, body) in [
-            ("spacepress.config.ts", "export default {};"),
+            (
+                "spacepress.config.ts",
+                "export default defineConfig({ name: \"t\", dir: \".\", browser: { site: \"web/site.tsx\" } });",
+            ),
             ("schema.ts", "export const x = 1;"),
             ("app/page.tsx", "export default function Home() { return null; }"),
             (
                 "emails/welcome.tsx",
                 "export default function Welcome() { return null; }",
             ),
+            (
+                "vite.config.ts",
+                "import { defineConfig } from 'vite'; export default defineConfig({});",
+            ),
+            ("vitest.config.mts", "export default {};"),
+            (
+                "src/content.config.ts",
+                "import { defineCollection } from 'astro:content'; export const collections = {};",
+            ),
+            ("web/site.tsx", "window.alert(1);"),
+            ("web/helper.ts", "export const w = document.title;"),
             ("public/ignored.ts", "this is not valid ts ???"),
             ("target/ignored.ts", "this is not valid ts ???"),
             ("browser/index.ts", "window.alert(1);"),
+            ("migrations/001.ts", "this is not valid ts ???"),
             ("node_modules/pkg/index.ts", "export const bad = ???;"),
             (".git/hook.ts", "not ts"),
             ("_generated/stale.ts", "not ts"),
@@ -557,9 +619,15 @@ mod tests {
         assert!(roots.contains(&"_generated/db.d.ts".to_string()), "{roots:?}");
         assert!(roots.contains(&"_generated/api.d.ts".to_string()), "{roots:?}");
         for forbidden in [
+            "vite.config.ts",
+            "vitest.config.mts",
+            "src/content.config.ts",
+            "web/site.tsx",
+            "web/helper.ts",
             "public/ignored.ts",
             "target/ignored.ts",
             "browser/index.ts",
+            "migrations/001.ts",
             "node_modules/pkg/index.ts",
             ".git/hook.ts",
             "_generated/stale.ts",

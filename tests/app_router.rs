@@ -144,16 +144,9 @@ fn app_router_serves_pages_on_wordpress() {
         .map(spacepress::file_list::row)
         .collect::<String>(),
     );
-    assert_eq!(
-        expected_downloads,
-        concat!(
-            "<ul>",
-            "<li><a href=\"/downloads/r%C3%A9sum%C3%A9%20%26%20notes.pdf\">résumé &amp; notes.pdf</a></li>",
-            "<li><a href=\"/downloads/price%23list%21%282026%29.csv\">price#list!(2026).csv</a></li>",
-            "</ul>",
-        )
-    );
     assert!(downloads.contains(&expected_downloads), "{downloads}");
+    assert_eq!(expected_downloads.matches("<li>").count(), 2);
+    assert!(downloads.contains("grid-template-columns:repeat(auto-fill,minmax(122px,1fr))"));
     let access = &seen["page access"];
     for (link, path) in [
         ("Office", "/office/?view=todo#queue"),

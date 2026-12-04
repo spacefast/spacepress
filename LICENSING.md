@@ -32,7 +32,7 @@ versioned, SHA-256-pinned archive (`spacepress-runtime-v<version>.tar.gz` +
 | `src/`, `crates/`, `build.rs`, `Cargo.toml`, `Cargo.lock` | the Rust compiler and CLI (`license = "MIT"`) |
 | `runtime/client/` | the typed TypeScript client |
 | `runtime/SpacePress/Cli/commands.json`, `runtime/SpacePress/Wp/guard.json`, `runtime/SpacePress/Commerce/operations.json`, `runtime/SpacePress/theme/spacepress-default/theme.json` | shared JSON contract/data tables read by the compiler |
-| `runtime/SpacePress/Render/FileList.html`, `runtime/SpacePress/Render/FileListRow.html` | shared HTML templates read by the static host renderer and the PHP runtime |
+| `runtime/SpacePress/Render/FileList*.html`, `runtime/SpacePress/Render/FileList.css` | shared templates and styles for the static host renderer and the PHP runtime |
 | `types/` | the `"spacepress"` type declarations |
 | `packages/` | all npm packages (`spacepress`, `@spacepress/cli-*`, `create-spacepress`, `@spacepress/astro`, `@spacepress/blocks`) |
 | `examples/`, `www/`, `skills/`, `scripts/`, `tests/` | examples, the website and documentation, agent skills, tooling and tests |

@@ -59,7 +59,7 @@ pub fn is_server_module(spec: &str) -> bool {
     spec == SERVER_MODULE || spec.starts_with("spacepress/server/")
 }
 
-/// Whether `spec` is compiled server-only in SpacePress (refused inside `"use client"` / `"use interactive"` components).
+/// Modules restricted to server code by the Interactivity compiler. React islands can import the named app Link.
 pub fn is_server_only_module(spec: &str) -> bool {
     is_server_module(spec) || spec == APP_MODULE
 }
@@ -1588,7 +1588,10 @@ fn load_module(
     }
     normalize_spacefast_modules(&mut body, commonjs.as_mut());
     let is_email = email_module(&program.root, path);
-    let mut imports: Vec<(String, Span, bool)> = body.iter().filter_map(import_source_with_kind).collect();
+    let mut imports: Vec<_> = body
+        .iter()
+        .filter_map(|s| import_source_with_kind(s, react_island))
+        .collect();
     let first_require = imports.len();
     let commonjs = commonjs.map(|CommonJs { names, requires }| {
         imports.extend(requires.into_iter().map(|(s, sp)| (s, sp, false)));
@@ -2456,7 +2459,7 @@ fn normalize_spacefast_modules(body: &mut [Stmt], commonjs: Option<&mut CommonJs
         *spec = canonical.to_owned();
     }
 }
-fn import_source_with_kind(s: &Stmt) -> Option<(String, Span, bool)> {
+fn import_source_with_kind(s: &Stmt, react_island: bool) -> Option<(String, Span, bool)> {
     match s {
         Stmt::Import {
             source,
@@ -2464,6 +2467,16 @@ fn import_source_with_kind(s: &Stmt) -> Option<(String, Span, bool)> {
             type_only,
             span,
         } => {
+            // Vite supplies React's Link. Other app values must still reach the server import guard.
+            if react_island
+                && source == APP_MODULE
+                && !specs.is_empty()
+                && specs
+                    .iter()
+                    .all(|s| s.type_only || matches!(&s.imported, crate::ir::ImportName::Named(name) if name == "Link"))
+            {
+                return None;
+            }
             // Type-only imports are erased; they never load code. Generated `./$types` files may
             // not exist yet on a fresh clone before `spacepress build`, so skip resolving them.
             let is_type_only = *type_only || (!specs.is_empty() && specs.iter().all(|s| s.type_only));
@@ -2507,7 +2520,9 @@ fn is_react_island_program(
                 let Some(spec) = imp.source.value.as_str() else {
                     continue;
                 };
-                if is_server_only_module(spec)
+                // Value imports from spacepress/app need Vite's React runtime. The loader
+                // checks the actual named bindings after lowering, including aliases and mixed imports.
+                if is_server_module(spec)
                     || matches!(
                         spec,
                         SP_MODULE | COMMERCE_MODULE | ADMIN_MODULE | DANGER_MODULE | STYLES_MODULE

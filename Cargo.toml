@@ -60,6 +60,7 @@ wuff = { version = "0.2.10", optional = true }
 tsrs_ast = { version = "=7.1.0-beta.tsrs8", optional = true }
 tsrs_compiler = { version = "=7.1.0-beta.tsrs8", optional = true }
 tsrs_core = { version = "=7.1.0-beta.tsrs8", optional = true }
+tsrs_module = { version = "=7.1.0-beta.tsrs8", optional = true }
 tsrs_scanner = { version = "=7.1.0-beta.tsrs8", optional = true }
 tsrs_tsoptions = { version = "=7.1.0-beta.tsrs8", optional = true }
 tsrs_vfs = { version = "=7.1.0-beta.tsrs8", optional = true }
@@ -79,7 +80,7 @@ default = ["cli"]
 # The commands: project I/O, plugin downloads, runtime assets (src/runtime_assets.rs).
 host = ["dep:oxc_isolated_declarations", "og"]
 # Type-checks a project with the embedded tsrs checker (`spacepress check`).
-typecheck = ["dep:tsrs_ast", "dep:tsrs_compiler", "dep:tsrs_core", "dep:tsrs_scanner", "dep:tsrs_tsoptions", "dep:tsrs_vfs"]
+typecheck = ["dep:tsrs_ast", "dep:tsrs_compiler", "dep:tsrs_core", "dep:tsrs_module", "dep:tsrs_scanner", "dep:tsrs_tsoptions", "dep:tsrs_vfs"]
 # Renders Open Graph cards with takumi (`spacepress::og`).
 og = ["dep:takumi"]
 cli = ["host", "typecheck", "dep:flate2", "dep:tempfile", "dep:ureq", "dep:zip", "dep:html5gum", "dep:skera", "dep:skrifa", "dep:ttf2woff2", "dep:wuff"]

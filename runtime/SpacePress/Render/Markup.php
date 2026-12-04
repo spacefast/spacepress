@@ -28,22 +28,27 @@ final class Markup {
 	}
 
 	/**
-	 * `<Link href prefetch?>children</Link>`: an `<a>` with React's attribute rules. A same-site
+	 * `<Link href prefetch? reloadDocument?>children</Link>`: an `<a>` with React's attribute rules. A same-site
 	 * URL gets `data-wp-on--click` for the router region's navigation once the router store is
-	 * on the page; without JavaScript it is an ordinary link. A path a `sp/app/` page serves is
+	 * on the page unless `reloadDocument` is true. A path a `sp/app/` page serves is
 	 * written as that page's one address (`/docs/intro/` under `/%postname%/`, AppRouter::href),
 	 * so following it is never a redirect.
 	 *
 	 * @param array<string, mixed> $props
 	 */
 	public static function link( array $props, mixed $children ): Html {
-		$prefetch    = $props['prefetch'] ?? false;
-		$requireAuth = $props['requireAuth'] ?? null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		unset( $props['prefetch'], $props['requireAuth'] );
+		$prefetch        = $props['prefetch'] ?? false;
+		$reload_document = $props['reloadDocument'] ?? false;
+		$requireAuth     = $props['requireAuth'] ?? null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		unset( $props['prefetch'], $props['reloadDocument'], $props['requireAuth'] );
 		$href  = $props['href'] ?? null;
 		$local = is_string( $href ) ? self::local_href( $href ) : null;
 		if ( null !== $local ) {
-			$props['href'] = home_url( \SpacePress\Wp\AppRouter::href( $local ) );
+			$absolute_href = home_url( \SpacePress\Wp\AppRouter::href( $local ) );
+			// A root-relative document link stays on the visitor's host, including in a preview.
+			$props['href'] = true === $reload_document && str_starts_with( $href, '/' )
+				? set_url_scheme( $absolute_href, 'relative' )
+				: $absolute_href;
 			$path          = (string) ( wp_parse_url( $local, PHP_URL_PATH ) ?? '/' );
 			$router        = \SpacePress\Wp\AppRouter::instance();
 			if ( '/' === $path && \SpacePress\Wp\AppRouter::wordPressHomeQuery( $local ) ) {
@@ -58,11 +63,11 @@ final class Markup {
 					return Html::element( 'a', $props, $children );
 				}
 				if ( ! is_user_logged_in() ) {
-					$props['href'] = wp_login_url( $props['href'] );
+					$props['href'] = wp_login_url( $absolute_href );
 					return Html::element( 'a', $props, $children );
 				}
 			}
-			$template = $router?->linkTemplateFor( $path );
+			$template = true === $reload_document ? null : $router?->linkTemplateFor( $path );
 			if ( null !== $template ) {
 				Navigation::used();
 				$props['data-wp-interactive'] = Navigation::NAMESPACE;

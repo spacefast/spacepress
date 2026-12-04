@@ -58,3 +58,19 @@ Run `npx spacepress --help` or `npx spacepress help <command>` for complete opti
 
 - Documentation: [spacepress.dev/docs](https://spacepress.dev/docs) · [Interactive Guide](https://spacepress.dev/guide)
 - License: MIT (both `spacepress` and `@spacepress/cli-<platform>` are pure MIT; the GPL-2.0-or-later WordPress PHP runtime plugins are downloaded separately on demand into `$SP_RUNTIME_CACHE_DIR` when set, otherwise `$XDG_CACHE_HOME/sp/runtime` when `XDG_CACHE_HOME` is set, falling back to `~/.cache/sp/runtime` (`%LOCALAPPDATA%\sp\runtime` on Windows). See [`LICENSING.md`](../../LICENSING.md)).
+
+## Links in React and native pages
+
+Use the same import in a SpacePress page, a React island, or a separately bundled React app.
+
+```tsx
+import { Link } from "spacepress/app";
+
+export function DocsLink() {
+  return <Link href="/docs/" reloadDocument>Docs</Link>;
+}
+```
+
+A root-relative href follows the origin serving the React document, including a preview inside an iframe. An absolute URL names its destination explicitly. React renders an anchor on the server and hydrates it with the application's React instance. In a SpacePress project, put `"use client"` at the top of a component file that attaches React event handlers to the link.
+
+In a native page, `reloadDocument` loads a fresh document for pages that initialize scripts on load. Omit it to use the WordPress router and its optional prefetch. WordPress resolves protected routes on the server. An explicit `requireAuth` link belongs in a native page where WordPress can build the sign-in URL for the visitor.

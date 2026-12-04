@@ -88,13 +88,19 @@ foreach ( array(
 		'prefetch' => $a->getAttribute( 'data-wp-on--mouseenter' ),
 	);
 }
-$authLinks = array();
-$target    = '/notes/dawn-on-the-ridge?q=tea%20time&sort=new#body';
+$authLinks      = array();
+$target         = '/notes/dawn-on-the-ridge?q=tea%20time&sort=new#body';
+$document_props = array(
+	'reloadDocument' => true,
+	'requireAuth'    => true,
+);
 foreach ( array(
 	'guest'  => null,
 	'member' => 'subscriber',
 ) as $role => $user ) {
 	$site->actAs( $user );
+	$authLinks[ $role ]['document path']     = $renderLink( array( 'href' => $target ) + $document_props )->getAttribute( 'href' );
+	$authLinks[ $role ]['document absolute'] = $renderLink( array( 'href' => $url . $target ) + $document_props )->getAttribute( 'href' );
 	foreach ( array(
 		'protected path'     => array( $target, true ),
 		'protected absolute' => array( $url . $target, true ),

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
@@ -17,6 +18,49 @@ function ssrKey(props, hasChildren) {
   const json = JSON.stringify(canonical(props));
   return createHash('sha256').update(`${hasChildren ? '1:' : '0:'}${json}`).digest('hex').slice(0, 16);
 }
+
+test('a symlinked spacepress/app renders with the React installed by the island project', async (t) => {
+  const root = await mkdtemp(fileURLToPath(new URL('../test/.linked-app-', import.meta.url)));
+  const store = await mkdtemp(path.join(tmpdir(), 'spacepress-store-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  t.after(() => rm(store, { recursive: true, force: true }));
+  const pkg = path.join(store, 'node_modules/spacepress');
+  await mkdir(pkg, { recursive: true });
+  await mkdir(path.join(root, 'node_modules'));
+  await symlink(pkg, path.join(root, 'node_modules/spacepress'), 'junction');
+  await writeFile(path.join(pkg, 'package.json'), JSON.stringify({
+    name: 'spacepress',
+    exports: { './package.json': './package.json', './app': './app.mjs' },
+  }));
+  await writeFile(path.join(pkg, 'app.mjs'), `
+    import { createElement, useId } from 'react';
+    export function Link(props) {
+      return createElement('a', { ...props, 'data-linked-id': useId() });
+    }
+  `);
+  await mkdir(path.join(root, 'sp/components'), { recursive: true });
+  await writeFile(path.join(root, 'sp/components/Menu.tsx'), `
+    import { Link } from 'spacepress/app';
+    export function Menu() { return <Link href="/notes">Notes</Link>; }
+  `);
+  const key = ssrKey({}, false);
+  async function checkLink() {
+    const manifest = await buildReactIslands({
+      root, dir: 'sp', logLevel: 'silent',
+      islands: [{
+        id: 'island-menu', namespace: 'demo/Menu', source: 'sp/components/Menu.tsx', exportName: 'Menu',
+        ssrCases: [{ key, props: {}, hasChildren: false }],
+      }],
+    });
+    assert.match(manifest['demo/Menu'].ssr?.[key] ?? '', /<a href="\/notes" data-linked-id="[^"]+">Notes<\/a>/);
+  }
+  await t.test('package has no local React', checkLink);
+  await t.test('package has another copy of React', async () => {
+    const reactDir = path.dirname(fileURLToPath(import.meta.resolve('react/package.json')));
+    await cp(reactDir, path.join(store, 'node_modules/react'), { recursive: true });
+    await checkLink();
+  });
+});
 
 test('@spacepress/ui React 19 adapter renders accessible SSR markup for all 5 primitives', async (t) => {
   const root = await mkdtemp(fileURLToPath(new URL('../test/.ui-adapter-', import.meta.url)));
@@ -112,11 +156,16 @@ test('buildReactIslands bundles React 19 islands (useContext + useReducer + npm 
     'export function clsx(...parts) { return parts.filter(Boolean).join(" "); }\n',
   );
   await writeFile(
+    path.join(root, 'sp/components/navigation.ts'),
+    'export { Link as DocumentLink } from "spacepress/app";\n',
+  );
+  await writeFile(
     path.join(root, 'sp/components/Drawer.tsx'),
     `"use client";
 import { createContext, useContext, useReducer, useId, type ReactNode } from "react";
 import { clsx } from "mini-clsx";
 import { Disclosure } from "spacepress/ui";
+import { DocumentLink } from "./navigation";
 
 const ThemeCtx = createContext("ocean");
 
@@ -131,6 +180,7 @@ export function Drawer({ title, start = 1, children }: { title: string; start?: 
   return (
     <aside id={id} className={clsx("sp-drawer", \`theme-\${theme}\`)} data-count={count}>
       <button type="button" onClick={() => dispatch(1)}>{title} ({count})</button>
+      <DocumentLink href="/notes">Notes</DocumentLink>
       <Disclosure summary="Details" defaultOpen={true}>
         {children}
       </Disclosure>
@@ -143,7 +193,7 @@ export function Drawer({ title, start = 1, children }: { title: string; start?: 
   const keyWithChildren = ssrKey({ title: 'Menu', start: 3 }, true);
   const keyNoChildren = ssrKey({ title: 'Plain', start: 2 }, false);
 
-  const manifest = await buildReactIslands({
+  const options = {
     root,
     dir: 'sp',
     logLevel: 'silent',
@@ -163,7 +213,8 @@ export function Drawer({ title, start = 1, children }: { title: string; start?: 
         ],
       },
     ],
-  });
+  };
+  const manifest = await buildReactIslands(options);
 
   const entry = manifest['demo/Drawer'];
   assert.ok(entry, 'Drawer manifest entry exists');
@@ -203,6 +254,7 @@ export function Drawer({ title, start = 1, children }: { title: string; start?: 
   assert.match(ssrWithSlot, /class="sp-drawer theme-ocean"/);
   assert.match(ssrWithSlot, /data-count="3"/);
   assert.match(ssrWithSlot, /Menu.*3/);
+  assert.match(ssrWithSlot, /<a [^>]*href="\/notes"[^>]*>Notes<\/a>/);
   assert.match(ssrWithSlot, /<sp-slot[^>]*data-sp-slot=""[^>]*><\/sp-slot>/);
 
   const ssrPlain = entry.ssr[keyNoChildren];
@@ -213,6 +265,14 @@ export function Drawer({ title, start = 1, children }: { title: string; start?: 
   const written = JSON.parse(await readFile(path.join(root, 'sp/_generated/react-islands.json'), 'utf8'));
   assert.equal(written.generatedBy, 'spacepress-frontend');
   assert.deepEqual(written.islands['demo/Drawer'], entry);
+
+  await t.test('a local re-export of a server-only app helper fails at bundle time', async () => {
+    await writeFile(
+      path.join(root, 'sp/components/navigation.ts'),
+      'export { notFound as DocumentLink } from "spacepress/app";\n',
+    );
+    await assert.rejects(buildReactIslands(options), /"notFound" is not exported/);
+  });
 });
 
 test('__spDepEffect shallow Object.is dependency tracking skips unchanged runs and runs cleanup properly', () => {

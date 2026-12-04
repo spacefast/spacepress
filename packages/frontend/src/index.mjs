@@ -47,6 +47,19 @@ function uiFallback(root) {
     return fallback ? [{ find: /^(?:@spacepress|spacepress)\/ui(?:\/react)?$/, replacement: fallback }] : [];
   }
 }
+// Let Vite select the installed package's export conditions. Native projects may use the
+// compiler without installing spacepress, so the binary carries the same React Link module.
+function appFallback(root) {
+  try {
+    createRequire(path.join(root, 'package.json')).resolve('spacepress/package.json');
+    return [];
+  } catch {
+    const embedded = path.resolve(ownDir, '../app.mjs');
+    const workspace = path.resolve(ownDir, '../../../types/spacepress/stubs/app.mjs');
+    const replacement = existsSync(embedded) ? embedded : workspace;
+    return existsSync(replacement) ? [{ find: /^spacepress\/app$/, replacement }] : [];
+  }
+}
 // When an embedded adapter outside the project root (such as `ui/index.mjs` in the toolchain cache)
 // imports `react` or `react-dom`, resolve them from the project's own node_modules so there is
 // never a missing-peer error or a second React copy.
@@ -68,12 +81,13 @@ function projectReactAliases(root) {
   }
   return aliases;
 }
-const frontendResolve = (root) => ({
+const frontendResolve = (root, reactAliases = projectReactAliases(root)) => ({
   alias: [
     { find: /^@\//, replacement: `${path.join(root, 'src')}/` },
     ...tailwindFallback(root),
     ...uiFallback(root),
-    ...projectReactAliases(root),
+    ...appFallback(root),
+    ...reactAliases,
   ],
   dedupe: ['react', 'react-dom', 'preact', 'solid-js', 'vue'],
 });
@@ -648,12 +662,12 @@ async function renderStaticSsr(root, islands) {
     publicDir: false,
     appType: 'custom',
     oxc: { jsx: { runtime: 'automatic' } },
-    resolve: {
-      alias: [{ find: /^@\//, replacement: `${path.join(root, 'src')}/` }, ...tailwindFallback(root), ...uiFallback(root)],
-      dedupe: ['react', 'react-dom', 'preact', 'solid-js', 'vue'],
-    },
+    // The SSR plugin below resolves React to Node's instance in the project.
+    resolve: frontendResolve(root, []),
     ssr: {
       external: ['react', 'react-dom'],
+      // A linked spacepress package can live outside the project's React dependency tree.
+      noExternal: ['spacepress'],
     },
     plugins: [
       tailwind(),

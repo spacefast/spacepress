@@ -20,7 +20,7 @@ Labels:
 
 | label | captured at | how |
 |---|---|---|
-| `head` | the SpacePress 1.0 API redesign (`db.<kind>.*`, `(ctx, input)`, `f.*`, `extend()`, route-owned URLs, flat `#sp/api`) (2026-11-27) | `tests/fixtures/spacepress-sources/capture.sh head`, with the compiler built from that commit |
+| `head` | 1:1 postmeta shadow index tables (`{prefix}sp__meta_<kind>`) for typed post-backed `collection()` fields (2026-12-03) | `tests/fixtures/spacepress-sources/capture.sh head`, with the compiler built from that commit |
 
 The examples are `pantry` (SQL tables, references, a job, actions), `blog` (post-backed kinds, a user
 projection, a global, files, synced content, `public/`) and `full-site` (`sp/app/` pages and

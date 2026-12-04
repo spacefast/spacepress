@@ -94,7 +94,8 @@ pub(super) fn list(options: &Options) -> Vec<Value> {
         tool(
             "dev_status",
             "The local dev site",
-            "Whether this project has a local WordPress dev site, whether it is running, its URL and port, and \
+            "Whether this project has a local WordPress dev site, whether it is running (`starting` until SpacePress \
+             answers, `running`, `stopped`), its URL and port, and \
              whether a `spacepress dev` process is rebuilding it on save (`watching`, `pid`, `log`). `error` is that \
              process's last build when it failed, with the compiler's diagnostics; fix the source and it rebuilds. `spacepress dev --detach` \
              starts it in the background; `spacepress dev stop` stops it and keeps its data.",

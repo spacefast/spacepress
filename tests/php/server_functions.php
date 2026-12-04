@@ -20,6 +20,9 @@ $schedules = static fn (): array => array_map(
 	$wp->sql( "SELECT `args`, `schedule` FROM {prefix}actionscheduler_actions WHERE `hook` = 'sp_job_schedule' AND `status` = 'pending' ORDER BY `args`" ),
 );
 $runDue    = static fn () => ActionScheduler_QueueRunner::instance()->run( 'SpacePress tests' );
+// The queue runner stops starting actions once its process has run 30 seconds; this test waits for the
+// clock below, so the runner gets no time limit.
+add_filter( 'action_scheduler_queue_runner_time_limit', static fn () => 3600 );
 
 // ---- a query: typed input, an omitted optional field takes its default -------------------------------------------
 $wp->exec( "INSERT INTO {prefix}sp_notes (`title`) VALUES ('one'), ('two'), ('three')" );
@@ -103,6 +106,17 @@ eq( 'a nullable field must still be sent', array( $status, $problem['pointer'] ?
 $tag = wp_get_ability( 'fns/tag' )->get_input_schema();
 eq( 'the ability schema states the type and what is required', array( $tag['properties']['tags']['items']['type'] ?? null, $tag['required'] ?? array() ), array( 'string', array( 'who', 'tags', 'note' ) ) );
 
+// Rate limits count in fixed one-minute windows. The calls `add` counts, from here to the 429 below,
+// must fall in one window: wait (bounded) until enough of the current minute is left for them.
+$inOneMinute = static function ( int $seconds ): void {
+	for ( $tries = 0; 60 - time() % 60 < $seconds; $tries++ ) {
+		if ( $tries > 65 * 20 ) {
+			throw new RuntimeException( 'the clock did not reach the next minute' );
+		}
+		usleep( 50_000 );
+	}
+};
+$inOneMinute( 15 );
 // ---- a mutation: one transaction with the job it queues on the job's own export ---------------------------------
 [$status, $added] = $call( 'add', array( 'title' => 'four' ) );
 eq( 'a mutation writes', $status, 200 );
@@ -127,6 +141,7 @@ eq( 'Action Scheduler runs the queued job', $wp->scalar( 'SELECT `stamped` FROM 
 eq( 'the declared limit (3/min) is used up by the calls above, failed ones included', $call( 'add', array( 'title' => 'six' ) )[0], 429 );
 $_SERVER['REMOTE_ADDR'] = '192.0.2.7';
 eq( 'another address has its own count', $call( 'add', array( 'title' => 'six' ) )[0], 200 );
+$inOneMinute( 15 );
 $opened = array_map( static fn () => $call( 'open', array() )[0], range( 1, 31 ) );
 eq( 'a mutation open to anyone gets 30 calls a minute by default', array( $opened[29], $opened[30] ), array( 200, 429 ) );
 

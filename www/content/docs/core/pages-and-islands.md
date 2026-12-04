@@ -22,6 +22,81 @@ With `template = "theme"`, WordPress renders the TSX page in the block theme's
 the header, footer, or other blocks around it. Use `template = "blank"` when
 your layout supplies those elements.
 
+### Head tags with `metadata`
+
+`export const metadata` (an object, or a function of the page props) sets the
+document head. A page's fields override its layouts' field by field; `links`,
+`jsonLd` and `scripts` add up from the root layout down, each entry once.
+
+```tsx
+export const metadata = {
+  title: { default: "Field Notes", template: "%s · Field Notes" },
+  description: "Notes.",
+  canonical: "/",
+  viewport: "width=device-width, initial-scale=1, viewport-fit=cover",
+  themeColor: "#030303",
+  robots: { index: true, follow: true, maxImagePreview: "large" },
+  openGraph: {
+    type: "website",
+    siteName: "Field Notes",
+    locale: "en_US",
+    image: "/og.png",
+    imageWidth: 1200,
+    imageHeight: 630,
+    imageAlt: "A notebook",
+    imageType: "image/png",
+  },
+  twitter: { card: "summary_large_image", site: "@fieldnotes", imageAlt: "A notebook" },
+  links: [
+    { rel: "alternate", href: "/es/", hreflang: "es-ES" },
+    { rel: "preload", href: "/fonts/brand.woff2", as: "font", type: "font/woff2", crossorigin: "" },
+    { rel: "icon", href: "/favicon.png", type: "image/png", sizes: "32x32" },
+  ],
+  jsonLd: { "@context": "https://schema.org", "@graph": [{ "@type": "WebSite", name: "Field Notes" }] },
+  scripts: [
+    "/app.js", // a script module: public/app.js
+    { inline: 'document.documentElement.dataset.theme = localStorage.getItem("theme") ?? "dark";' },
+    { src: "/consent.js", strategy: "defer" },
+  ],
+};
+```
+
+- `viewport` replaces the default `width=device-width, initial-scale=1`, and
+  `themeColor` prints `<meta name="theme-color">`.
+- `robots` sets the robots meta tag: `index` and `follow` (false adds
+  `noindex`/`nofollow`, true writes `index`/`follow` out) and
+  `maxImagePreview` (`"none"`, `"standard"` or `"large"`, WordPress's default
+  on a public site).
+- `openGraph` takes `title`, `description`, `type`, `siteName`, `locale`,
+  `image` with `imageWidth`, `imageHeight`, `imageAlt` and `imageType`, and
+  `video` with `videoType`, `videoWidth` and `videoHeight`. `twitter` takes
+  `card`, `site`, `title`, `description`, `image` and `imageAlt`. An image's
+  details print only with the image.
+- `links` take `rel` and `href`, and optionally `type`, `hreflang`, `title`,
+  `sizes`, `as` and `crossorigin` (`""` prints a bare `crossorigin`).
+- `jsonLd` is one JSON-LD document or a list of them. Each prints in its own
+  `<script type="application/ld+json">`, with `<`, `>` and `&` escaped inside
+  the JSON.
+- A string in `scripts` is a script module: a path on this site (a file in
+  `public/`), an `https://` URL, or an imported `.js?url` asset. An object is
+  a classic script. `{ inline }` (a string, or an imported `./hint.js?raw`)
+  runs at the top of `<head>`, before any stylesheet, so a theme or signed-in
+  hint is in place before the page paints. `{ src }` loads a script there the
+  same way; add `strategy: "defer"` or `"async"` to load it without blocking.
+
+`<Link>` navigation within one template swaps only the page and keeps the
+document, head included: the new page's title changes, and its other head tags
+(links, JSON-LD, meta tags) stay as the first page printed them until a full
+load. Crawlers load each page fully, so they always read its own head. A script
+module the next page names loads on that navigation, once per document, as a
+`"use client"` component's code does. A classic script doesn't: it runs when a
+document loads. Put behaviour a page needs after a navigation in a script
+module or a `"use client"` component, and keep classic scripts for what must
+happen before the first paint.
+
+All of them print through WordPress's script and head APIs, so plugins that
+add nonces or manage scripts see them.
+
 ## Built-in server components (`spacepress/app`)
 
 Use `<Link>` (Interactivity Router navigation), `<Content>` (block content via `the_content`), `<Html>` (sanitized HTML), `<Comments>`, `<Pagination>`, `<Search>`, `<SearchResults>`, `<LoginForm>`, `<TemplatePart>`, `<Live id="...">`, and `useFormState(action)` for `<form action={myAction}>` submissions that work without JavaScript.
@@ -263,6 +338,32 @@ export function CopyButtons({ label }: { label: string }) {
   return <span hidden />;
 }
 ```
+
+## React islands with npm packages
+
+A `"use client"` island compiles to the Interactivity API and ships no React. When an island needs
+React itself or a React library from npm (Motion, Radix UI, a chart library), bundle it with
+Vite instead. The compiler ships that build, so the project installs only the libraries.
+
+```ts
+// spacepress.config.ts
+import { defineConfig } from "spacepress";
+
+export default defineConfig({ name: "site", browser: { counter: "browser/counter.tsx" } });
+```
+
+`browser: true` builds `browser/index.ts`. `spacepress build`, `dev`, `push` and `export` build the
+entries first, and `spacepress frontend` runs that step alone. A page loads an entry through the
+generated metadata: `export const metadata = frontend.counter`, imported from
+`sp/_generated/frontend`.
+
+To render the island's first frame on the server, keep its markup in a pure view: a server
+component with props and no hooks or event handlers, such as `sp/components/Counter.view.tsx`. The
+page renders the view in PHP. The browser entry imports the same file and calls `hydrateRoot` on
+that markup. PHP prints what React's `renderToStaticMarkup` prints. It doesn't print React's `<!-- -->`
+markers between adjacent text nodes, so in a view write `` {`${label}: `} ``, never `{label}: `.
+The [frontend package README](https://github.com/spacefast/spacepress/tree/main/packages/frontend#readme)
+has the whole example, including Tailwind stylesheets.
 
 ## Components as blocks
 

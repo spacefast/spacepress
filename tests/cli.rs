@@ -432,6 +432,128 @@ fn push_and_login_say_what_they_need_before_they_reach_a_site() {
 }
 
 #[test]
+fn logout_revokes_remote_application_password_before_forgetting_local_credential() {
+    use std::io::{BufRead as _, BufReader, Write as _};
+    use std::net::TcpListener;
+
+    let work = tempfile::tempdir().unwrap();
+    let config = work.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+
+    // 1. Successful remote introspect + DELETE revokes on the site and removes local sites.json entry.
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let site = format!("http://{addr}");
+    std::fs::write(
+        config.join("sites.json"),
+        serde_json::json!({
+            "sites": {
+                &site: {
+                    "rest": format!("{site}/wp-json"),
+                    "user": "alice",
+                    "password": "abcd efgh ijkl mnop"
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let handle = std::thread::spawn(move || {
+        let mut requests = Vec::new();
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut first = String::new();
+            reader.read_line(&mut first).unwrap();
+            let mut auth_header = String::new();
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line.to_ascii_lowercase().starts_with("authorization:") {
+                    auth_header = line.trim().to_string();
+                }
+                if line == "\r\n" || line.is_empty() {
+                    break;
+                }
+            }
+            let parts: Vec<&str> = first.split_whitespace().collect();
+            let (method, path) = (parts[0].to_string(), parts[1].to_string());
+            let body = if method == "GET" {
+                r#"{"uuid":"aaaa1111-2222-3333-4444-555566667777"}"#
+            } else {
+                r#"{"deleted":true}"#
+            };
+            requests.push((method, path, auth_header));
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+        requests
+    });
+    let out = first()
+        .args(["logout", &site])
+        .env("SP_CONFIG_DIR", &config)
+        .output()
+        .unwrap();
+    let requests = handle.join().unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stdout).contains("revoked the application password"),
+        "{}",
+        text(&out.stdout)
+    );
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].0, "GET");
+    assert_eq!(
+        requests[0].1,
+        "/wp-json/wp/v2/users/me/application-passwords/introspect"
+    );
+    assert!(requests[0].2.contains("Basic "), "{}", requests[0].2);
+    assert_eq!(requests[1].0, "DELETE");
+    assert_eq!(
+        requests[1].1,
+        "/wp-json/wp/v2/users/me/application-passwords/aaaa1111-2222-3333-4444-555566667777"
+    );
+    let remaining: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(config.join("sites.json")).unwrap()).unwrap();
+    assert!(remaining["sites"].as_object().unwrap().is_empty());
+
+    // 2. When the site cannot be reached, logout warns on stderr and still removes the local entry.
+    let dead_site = "http://127.0.0.1:1";
+    std::fs::write(
+        config.join("sites.json"),
+        serde_json::json!({
+            "sites": {
+                dead_site: {
+                    "rest": format!("{dead_site}/wp-json"),
+                    "user": "alice",
+                    "password": "abcd efgh ijkl mnop"
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let out = first()
+        .args(["logout", dead_site])
+        .env("SP_CONFIG_DIR", &config)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stderr).contains("warning: could not revoke the application password"),
+        "{}",
+        text(&out.stderr)
+    );
+    let remaining: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(config.join("sites.json")).unwrap()).unwrap();
+    assert!(remaining["sites"].as_object().unwrap().is_empty());
+}
+
+#[test]
 fn plugin_writes_the_archive_where_it_is_told() {
     let work = tempfile::tempdir().unwrap();
     let out = first().arg("plugin").current_dir(work.path()).output().unwrap();
@@ -1600,6 +1722,34 @@ fn mcp_commands_is_the_command_table_and_dev_status_reports_a_project_with_no_si
         serde_json::from_slice::<serde_json::Value>(&status.stdout).unwrap(),
         expected
     );
+    // A start in progress: the site is registered and a `spacepress dev` process (this test, for a
+    // live pid) holds the session, but has not recorded the site as ready. Studio may already
+    // answer on the port; the report still says `starting`, and `sync` waits for it.
+    std::fs::write(dev.join("owner.json"), r#"{"version":1,"created":true}"#).unwrap();
+    let pid = std::process::id();
+    std::fs::write(dev.join("session.json"), format!(r#"{{"pid":{pid}}}"#)).unwrap();
+    let starting = mcp.ok("dev_status", serde_json::json!({}));
+    assert_eq!(starting["state"], "starting", "{starting}");
+    assert_eq!(starting["pid"], pid);
+    std::fs::write(
+        dev.join("state.json"),
+        r#"{"version":1,"url":"http://localhost:9","port":9,"session":1,"pid":null}"#,
+    )
+    .unwrap();
+    assert_eq!(mcp.ok("dev_status", serde_json::json!({}))["state"], "starting");
+    let sync = first().args(["sync", "--check"]).arg(project.path()).output().unwrap();
+    assert!(
+        text(&sync.stderr).contains("the dev site is still starting"),
+        "{}",
+        text(&sync.stderr)
+    );
+    // Once that process records the site as ready, the report is the port's.
+    std::fs::write(
+        dev.join("state.json"),
+        format!(r#"{{"version":1,"url":"http://localhost:9","port":9,"session":{pid},"pid":null}}"#),
+    )
+    .unwrap();
+    assert_eq!(mcp.ok("dev_status", serde_json::json!({}))["state"], "stopped");
     mcp.finish();
 }
 
@@ -3093,8 +3243,12 @@ fn every_skill_has_the_agent_skills_layout_and_names_only_commands_and_pages_tha
             "{name}"
         );
         assert!(value("compatibility").len() <= 500, "{name}");
-        // The compatibility line names the versions this compiler targets.
-        let series = env!("CARGO_PKG_VERSION").rsplit_once('.').unwrap().0;
+        // The compatibility line names the series (major.minor) this compiler targets, prereleases
+        // included: 0.3.3-rc.1 is SpacePress 0.3.
+        let series = {
+            let mut parts = env!("CARGO_PKG_VERSION").split('.');
+            format!("{}.{}", parts.next().unwrap(), parts.next().unwrap())
+        };
         assert!(
             value("compatibility").contains(&format!("SpacePress {series} ")),
             "{name}: {}",

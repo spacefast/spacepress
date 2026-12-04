@@ -689,7 +689,7 @@ mod tests {
             || Ok(crate::pipeline::Previous::none()),
             |_| None,
         )
-        .unwrap_or_else(|d| panic!("{}", d.message));
+        .unwrap_or_else(|d| panic!("{d:?}"));
         let content = &built.schema.app.as_ref().unwrap().content;
         let mut pages: Vec<_> = content
             .values()

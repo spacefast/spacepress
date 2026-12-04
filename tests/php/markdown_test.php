@@ -167,7 +167,83 @@ eq( 'an escaped < is text, never an element', str_contains( Markdown::toBlocks( 
 $native_checkout = '<!-- wp:woocommerce/checkout --><div class="wp-block-woocommerce-checkout"></div><!-- /wp:woocommerce/checkout -->';
 $native_stored   = Markdown::toBlocks( "Before checkout.\n\n" . $native_checkout . "\n\nAfter checkout." );
 check( 'native blocks stay serialized between Markdown paragraphs', str_contains( $native_stored, $native_checkout ) && substr_count( $native_stored, '<!-- wp:paragraph -->' ) === 2 );
-problem( 'native page blocks cannot round-trip through a Markdown sync record', static fn () => Markdown::fromBlocks( $native_stored ), 422, 'not_representable' );
+$native_md = Markdown::fromBlocks( $native_stored );
+check( 'unknown/third-party blocks round-trip losslessly through Markdown', str_contains( $native_md, 'Before checkout.' ) && str_contains( $native_md, $native_checkout ) && str_contains( $native_md, 'After checkout.' ) );
+eq( 'unknown/third-party block Markdown is a lossless fixed point', Markdown::key( Markdown::toBlocks( $native_md ) ), Markdown::key( $native_stored ) );
+eq( 'unknown/third-party block Markdown is byte-stable', Markdown::fromBlocks( Markdown::toBlocks( $native_md ) ), $native_md );
+
+// Rich core Gutenberg blocks (columns, column, buttons, button, cover, gallery, embed, group, details,
+// media-text, html) plus styled prose blocks all round-trip losslessly with editable inner Markdown.
+$rich_gutenberg = implode(
+	"\n\n",
+	array(
+		'<!-- wp:group {"layout":{"type":"constrained"}} -->' . "\n" . '<div class="wp-block-group"><!-- wp:heading --><h2 class="wp-block-heading">Group title</h2><!-- /wp:heading --><!-- wp:paragraph --><p>Inside <strong>group</strong>.</p><!-- /wp:paragraph --></div>' . "\n" . '<!-- /wp:group -->',
+		'<!-- wp:columns -->' . "\n" . '<div class="wp-block-columns"><!-- wp:column {"width":"50%"} --><div class="wp-block-column" style="flex-basis:50%"><!-- wp:paragraph --><p>Left column.</p><!-- /wp:paragraph --></div><!-- /wp:column --><!-- wp:column {"width":"50%"} --><div class="wp-block-column" style="flex-basis:50%"><!-- wp:paragraph --><p>Right column.</p><!-- /wp:paragraph --></div><!-- /wp:column --></div>' . "\n" . '<!-- /wp:columns -->',
+		'<!-- wp:buttons -->' . "\n" . '<div class="wp-block-buttons"><!-- wp:button {"backgroundColor":"vivid-cyan-blue"} --><div class="wp-block-button"><a class="wp-block-button__link has-vivid-cyan-blue-background-color has-background wp-element-button" href="/buy">Buy now</a></div><!-- /wp:button --></div>' . "\n" . '<!-- /wp:buttons -->',
+		'<!-- wp:cover {"url":"https://example.com/hero.jpg","dimRatio":40} -->' . "\n" . '<div class="wp-block-cover"><span aria-hidden="true" class="wp-block-cover__background has-background-dim-40 has-background-dim"></span><img class="wp-block-cover__image-background" alt="" src="https://example.com/hero.jpg" data-object-fit="cover"/><div class="wp-block-cover__inner-container"><!-- wp:heading --><h2 class="wp-block-heading">Hero</h2><!-- /wp:heading --></div></div>' . "\n" . '<!-- /wp:cover -->',
+		'<!-- wp:gallery {"linkTo":"none"} -->' . "\n" . '<figure class="wp-block-gallery has-nested-images columns-default is-cropped"><!-- wp:image {"className":"size-full"} --><figure class="wp-block-image size-full"><img src="https://example.com/1.jpg" alt="One"/></figure><!-- /wp:image --><!-- wp:image {"id":99,"sizeSlug":"large"} --><figure class="wp-block-image size-large"><img src="https://example.com/2.jpg" alt="Two" class="wp-image-99"/></figure><!-- /wp:image --><figcaption class="blocks-gallery-caption">Album</figcaption></figure>' . "\n" . '<!-- /wp:gallery -->',
+		'<!-- wp:details -->' . "\n" . '<details class="wp-block-details"><summary>More info</summary><!-- wp:paragraph --><p>Hidden <em>text</em>.</p><!-- /wp:paragraph --></details>' . "\n" . '<!-- /wp:details -->',
+		'<!-- wp:media-text {"mediaId":42,"mediaType":"image"} -->' . "\n" . '<div class="wp-block-media-text is-stacked-on-mobile"><figure class="wp-block-media-text__media"><img src="https://example.com/m.jpg" alt="" class="wp-image-42 size-full"/></figure><div class="wp-block-media-text__content"><!-- wp:paragraph --><p>Beside media.</p><!-- /wp:paragraph --></div></div>' . "\n" . '<!-- /wp:media-text -->',
+		'<!-- wp:embed {"url":"https://example.com/video","type":"video","providerNameSlug":"youtube"} -->' . "\n" . '<figure class="wp-block-embed is-type-video is-provider-youtube wp-block-embed-youtube"><div class="wp-block-embed__wrapper">' . "\n" . 'https://example.com/video' . "\n" . '</div></figure>' . "\n" . '<!-- /wp:embed -->',
+		'<!-- wp:html -->' . "\n" . '<div class="custom-embed" data-id="7">Raw <span>HTML</span></div>' . "\n" . '<!-- /wp:html -->',
+		'<!-- wp:paragraph {"align":"center"} -->' . "\n" . '<p class="has-text-align-center">Centered prose</p>' . "\n" . '<!-- /wp:paragraph -->',
+	)
+);
+$rich_md = Markdown::fromBlocks( $rich_gutenberg );
+check(
+	'core container blocks expose editable inner Markdown while preserving wrappers',
+	str_contains( $rich_md, "## Group title\n\nInside **group**." )
+	&& str_contains( $rich_md, "<div class=\"wp-block-column\" style=\"flex-basis:50%\">\n\nLeft column.\n\n</div>" )
+	&& str_contains( $rich_md, "<div class=\"wp-block-column\" style=\"flex-basis:50%\">\n\nRight column.\n\n</div>" )
+	&& str_contains( $rich_md, "## Hero" )
+	&& str_contains( $rich_md, "![One](https://example.com/1.jpg)" )
+	&& str_contains( $rich_md, "Hidden *text*." )
+	&& str_contains( $rich_md, "<div class=\"wp-block-media-text__content\">\n\nBeside media.\n\n</div>" )
+	&& ! str_contains( $rich_md, '<p>Left column.</p>' )
+	&& ! str_contains( $rich_md, '<p>Right column.</p>' )
+	&& ! str_contains( $rich_md, '<p>Beside media.</p>' )
+	&& str_contains( $rich_md, '<!-- wp:embed {"url":"https://example.com/video"' )
+	&& str_contains( $rich_md, '<!-- wp:html -->' )
+	&& str_contains( $rich_md, '<!-- wp:paragraph {"align":"center"} -->' )
+);
+eq( 'rich core Gutenberg blocks round-trip with identical document key', Markdown::key( Markdown::toBlocks( $rich_md ) ), Markdown::key( $rich_gutenberg ) );
+eq( 'rich core Gutenberg Markdown is a byte-stable fixed point', Markdown::fromBlocks( Markdown::toBlocks( $rich_md ) ), $rich_md );
+// Thread 5: a container holding blank-line-delimited literal Markdown with no innerBlocks must not silently mutate.
+$ambiguous_group = "<!-- wp:group -->\n<div class=\"wp-block-group\">\n\n**Literal**\n\n</div>\n<!-- /wp:group -->";
+$ambiguous_code  = null;
+try {
+	Markdown::fromBlocks( $ambiguous_group );
+} catch ( \SpacePress\HttpError $e ) {
+	$ambiguous_code = array( $e->status, $e->errorCode );
+}
+eq( 'ambiguous container with literal Markdown refuses with 422 instead of mutating', $ambiguous_code, array( 422, 'not_representable' ) );
+// Thread 6: indented code blocks inside a container next to nested native blocks keep their 4-space indentation.
+$indented_container = "<!-- wp:group -->\n<div class=\"wp-block-group\">\n\n    first_code();\n\n<!-- wp:html --><span>mid</span><!-- /wp:html -->\n\n    middle_code();\n\n<!-- wp:html --><span>end</span><!-- /wp:html -->\n\n    last_code();\n\n</div>\n<!-- /wp:group -->";
+$hydrated_indented  = Markdown::toBlocks( $indented_container );
+check(
+	'indented code blocks in leading, middle, and trailing container chunks hydrate as core/code',
+	substr_count( $hydrated_indented, '<!-- wp:code -->' ) === 3
+	&& str_contains( $hydrated_indented, 'first_code();' )
+	&& str_contains( $hydrated_indented, 'middle_code();' )
+	&& str_contains( $hydrated_indented, 'last_code();' )
+);
+// Review regression 1: opaque native blocks must not hydrate descendant containers or literal Markdown.
+$opaque_wrapper = "<!-- wp:acme/wrapper -->\n<div class=\"acme-wrapper\"><!-- wp:group --><div class=\"wp-block-group\">\n\n**Literal**\n\n</div><!-- /wp:group --></div>\n<!-- /wp:acme/wrapper -->";
+eq( 'opaque native block preserves descendant group literal text verbatim', Markdown::toBlocks( $opaque_wrapper ), $opaque_wrapper );
+eq( 'opaque native block with descendant group round-trips losslessly', Markdown::key( Markdown::toBlocks( Markdown::fromBlocks( $opaque_wrapper ) ) ), Markdown::key( $opaque_wrapper ) );
+// Review regression 2: inner Markdown runs require blank lines on BOTH sides.
+$unblanked_middle = "<!-- wp:group -->\n<div class=\"wp-block-group\"><!-- wp:html --><span>a</span><!-- /wp:html -->**Literal**<!-- wp:html --><span>b</span><!-- /wp:html --></div>\n<!-- /wp:group -->";
+eq( 'middle literal text without blank lines on both sides is not hydrated as paragraph', Markdown::toBlocks( $unblanked_middle ), $unblanked_middle );
+$one_sided_edges = "<!-- wp:group -->\n<div class=\"wp-block-group\">\n\n**Lead**<!-- wp:html --><span>m</span><!-- /wp:html -->**Trail**\n\n</div>\n<!-- /wp:group -->";
+eq( 'leading/trailing runs with a blank line on only one edge stay literal', Markdown::toBlocks( $one_sided_edges ), $one_sided_edges );
+// Review regression 3: `>` inside a quoted wrapper attribute must not break container opening-tag matching.
+$quoted_gt_group = "<!-- wp:group -->\n<div class=\"wp-block-group\" data-label=\"A>B\"><!-- wp:paragraph --><p>Editable <strong>body</strong>.</p><!-- /wp:paragraph --></div>\n<!-- /wp:group -->";
+$quoted_gt_md    = Markdown::fromBlocks( $quoted_gt_group );
+check(
+	'container with quoted > in wrapper attribute exports inner paragraph as Markdown',
+	str_contains( $quoted_gt_md, '<div class="wp-block-group" data-label="A>B">' . "\n\nEditable **body**.\n\n</div>" )
+);
+eq( 'container with quoted > in wrapper attribute round-trips losslessly', Markdown::key( Markdown::toBlocks( $quoted_gt_md ) ), Markdown::key( $quoted_gt_group ) );
 $quoted_block = Markdown::toBlocks( "```html\n<!-- wp:woocommerce/checkout /-->\n```\n\n" . $native_checkout );
 check( 'serialized block examples inside fences remain code', str_contains( $quoted_block, '<!-- wp:code' ) && str_contains( $quoted_block, '&lt;!-- wp:woocommerce/checkout /--&gt;' ) && substr_count( $quoted_block, '<!-- wp:woocommerce/checkout' ) === 1 );
 foreach ( array( 'Use `<!-- wp:woocommerce/checkout /-->` to add checkout.', '    <!-- wp:woocommerce/checkout /-->' ) as $example ) {

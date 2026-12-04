@@ -86,7 +86,7 @@ jobs:
       - name: Install test tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y php8.3-cli php8.3-sqlite3 php8.3-mbstring php8.3-gd php8.3-curl php8.3-zip
+          sudo apt-get install -y php8.3-cli php8.3-intl php8.3-sqlite3 php8.3-mbstring php8.3-gd php8.3-curl php8.3-zip
           sudo update-alternatives --set php /usr/bin/php8.3
           php --version
           npm install --global typescript@5.9.3
@@ -230,7 +230,7 @@ jobs:
       - name: Install build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y php8.3-cli php8.3-sqlite3 php8.3-mbstring php8.3-gd php8.3-curl php8.3-zip
+          sudo apt-get install -y php8.3-cli php8.3-intl php8.3-sqlite3 php8.3-mbstring php8.3-gd php8.3-curl php8.3-zip
           sudo update-alternatives --set php /usr/bin/php8.3
           rustup toolchain install "$(cat rust-toolchain)" --profile minimal
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -309,7 +309,7 @@ jobs:
       - name: Install PHP extensions
         run: |
           sudo apt-get update
-          sudo apt-get install -y php8.3-cli php8.3-sqlite3 php8.3-mbstring php8.3-gd php8.3-curl php8.3-zip
+          sudo apt-get install -y php8.3-cli php8.3-intl php8.3-sqlite3 php8.3-mbstring php8.3-gd php8.3-curl php8.3-zip
           sudo update-alternatives --set php /usr/bin/php8.3
           php --version
       # WordPress core and the pinned plugins the in-process suites boot (tests/php/wp.php), pinned by SHA-256.
@@ -424,7 +424,7 @@ jobs:
       - run: node --test runtime/client/*.test.ts
       - run: node --test tests/showcase/build-app.test.mjs tests/showcase/rebuild-service.test.mjs
       - run: node --test scripts/dev/studio.test.mjs
-      - run: node --test packages/cli/test/*.test.mjs packages/create-spacepress/test/*.test.mjs scripts/release/archive.test.mjs scripts/release/publish-npm.test.mjs
+      - run: node --test packages/cli/test/*.test.mjs packages/create-spacepress/test/*.test.mjs scripts/release/archive.test.mjs scripts/release/runtime-archive.test.mjs scripts/release/publish-npm.test.mjs
 
   wp:
     if: github.event_name != 'pull_request'
@@ -707,7 +707,7 @@ jobs:
       - name: Install build and test tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y php8.3-cli php8.3-sqlite3 php8.3-mbstring php8.3-gd php8.3-curl
+          sudo apt-get install -y php8.3-cli php8.3-intl php8.3-sqlite3 php8.3-mbstring php8.3-gd php8.3-curl
           sudo update-alternatives --set php /usr/bin/php8.3
           rustup toolchain install "$(cat rust-toolchain)" --profile minimal
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4

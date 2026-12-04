@@ -685,7 +685,7 @@ fn rejects_jsx_outside_the_subset_with_a_location_and_fix() {
     // The fix a `<script>` gets is the one that loads a script, not the one for a title.
     rejects(
         "reject-jsx-script-case",
-        "load a script module with `scripts` in `export const metadata`",
+        "load a script with `scripts` in `export const metadata`",
         "sp/components/Search.tsx:2:15",
     );
     rejects(
@@ -3280,7 +3280,7 @@ fn blog_example_matches_the_frozen_schema_and_builds_the_plugin() {
     let content = project.join("sp/dist/wp-content");
     let manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(content.join("spacepress-manifest.json")).unwrap()).unwrap();
-    assert_eq!(manifest["runtime"], "0.3");
+    assert_eq!(manifest["runtime"], "1.0");
     assert_eq!(manifest["app"], "blog");
     for slug in ["spacepress-runtime", "spacepress-identity", "spacepress-app-blog"] {
         let archive = std::fs::File::open(content.join("plugins").join(format!("{slug}.zip"))).unwrap();
@@ -3445,6 +3445,15 @@ fn rejects_phase2_static_contracts() {
             "`.primaryKey()` is gone: every kind has an integer `id`",
         ),
         ("reject-sync-directory", "two collections sync into the same directory"),
+        (
+            "reject-sync-root-shared",
+            "two collections sync into the same directory",
+        ),
+        (
+            "reject-sync-bundle-files",
+            "keeps the folder's other files in a `files` field",
+        ),
+        ("reject-agent-skills-private", "agent skills are public"),
         ("reject-sync-outside", "sync directory must stay inside the project"),
         ("reject-sync-content", "Markdown sync needs a content designation"),
         ("reject-sync-uid", "uid: false cannot be combined with sync"),
@@ -4133,24 +4142,23 @@ export default defineConfig({ name: "kindurls", publicAuthors: true });
 "#,
     );
     assert_eq!(built["publicAuthors"], true);
-    // `xmlrpc` and `pings` are WordPress's own unless the config turns them off (spec.md §6): schema.php
-    // carries them only as `false`.
+    // `xmlrpc` is off by default (schema.php carries it only as `true`); `pings` is WordPress's own
+    // unless the config turns it off (schema.php carries it only as `false`).
     assert!(built.get("xmlrpc").is_none() && built.get("pings").is_none(), "{built}");
     let built = schema(
         r#"import { defineConfig } from "spacepress";
 export default defineConfig({ name: "kindurls", xmlrpc: true, pings: true });
 "#,
     );
-    assert!(built.get("xmlrpc").is_none() && built.get("pings").is_none(), "{built}");
+    assert_eq!(built["xmlrpc"], true);
+    assert!(built.get("pings").is_none(), "{built}");
     let built = schema(
         r#"import { defineConfig } from "spacepress";
 export default defineConfig({ name: "kindurls", xmlrpc: false, pings: false });
 "#,
     );
-    assert_eq!(
-        (&built["xmlrpc"], &built["pings"]),
-        (&serde_json::json!(false), &serde_json::json!(false))
-    );
+    assert!(built.get("xmlrpc").is_none(), "{built}");
+    assert_eq!(built["pings"], false);
     let refused = tmp.path().join("app-public-authors");
     std::fs::create_dir_all(&refused).unwrap();
     std::fs::write(
@@ -5838,9 +5846,23 @@ fn the_openapi_document_describes_what_the_api_answers() {
         { "kind": "members", "op": "list" },
     ] });
     let first = check("POST", "/_live", None, &[], &json(queries.clone()), 200);
+    assert!(
+        first["data"]["revisions"]["notes"].as_u64().is_some(),
+        "expected revisions.notes in POST /_live response: {first}"
+    );
     let results = first["data"]["results"].as_array().unwrap();
     assert!(results.iter().all(|r| r["changed"] == true), "{first}");
     assert_eq!(results[4]["data"], json!([]), "a visitor reads no member");
+    // A batch with no viewer-authorized shared counter omits `revisions`, which the schema also allows.
+    let no_revs = check(
+        "POST",
+        "/_live",
+        None,
+        &[],
+        &json(json!({ "queries": [{ "kind": "members", "op": "list" }] })),
+        200,
+    );
+    assert!(no_revs["data"].get("revisions").is_none(), "{no_revs}");
     let mut again = queries.clone();
     for (query, result) in again["queries"].as_array_mut().unwrap().iter_mut().zip(results) {
         if let Some(token) = result.get("token") {

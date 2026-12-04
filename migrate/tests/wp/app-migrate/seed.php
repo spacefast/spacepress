@@ -9,7 +9,7 @@ $sql   = "CREATE TABLE `$table` (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
     createdAt TEXT NULL, updatedAt TEXT NULL,
     title TEXT NULL, done TEXT NULL, score DOUBLE NULL,
-    note TEXT NULL, category TEXT NULL, owner TEXT NULL, parent TEXT NULL,
+    note TEXT NULL, category TEXT NULL, owner TEXT NULL, parent TEXT NULL, deletedBy TEXT NULL,
     PRIMARY KEY (id), KEY by_owner (owner(191), createdAt(191), id), KEY by_done (done(191), createdAt(191), id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci";
 if ( $wpdb->query( $sql ) === false ) {

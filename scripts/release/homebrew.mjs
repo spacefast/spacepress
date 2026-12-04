@@ -33,7 +33,7 @@ class SpacePress < Formula
   desc "Compile a typed backend and run native WordPress locally"
   homepage "https://github.com/spacefast/spacepress"
   version "${version}"
-  license all_of: ["MIT", "GPL-2.0-or-later"]
+  license "MIT"
 
   depends_on "node"
 
@@ -60,8 +60,8 @@ ${asset(targets['linux-x64'], '      ')}
 
   test do
     (testpath/"spacepress.config.ts").write <<~TS
-      import { defineConfig, table, text } from 'spacepress';
-      export const notes = table({ title: text() });
+      import { defineConfig, table, f } from 'spacepress';
+      export const notes = table({ title: f.text() });
       export default defineConfig({});
     TS
     system "#{bin}/spacepress", "check", testpath

@@ -2,14 +2,16 @@
 import assert from 'node:assert/strict';
 import { spawn, execFile } from 'node:child_process';
 import { once } from 'node:events';
-import { access, mkdir, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, copyFile, mkdir, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { basename, delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { archive } from './archive.mjs';
+import { runtimeArchive } from './runtime-archive.mjs';
 import { root } from './version.mjs';
 import { releaseTarget } from '../../packages/cli/lib/release.mjs';
+import { studioJson, studioPassword } from '../dev/studio.mjs';
 import { stopOwnedDaemon } from './studio-cleanup.mjs';
 
 const exec = promisify(execFile);
@@ -17,7 +19,7 @@ const repo = fileURLToPath(root);
 const compiler = process.env.SP_SETUP_BINARY;
 const work = process.env.SP_SETUP_EVIDENCE;
 if (!compiler || !work || !resolve(work).startsWith('/tmp/spacepress-framework-setup-')) throw new Error('Set SP_SETUP_BINARY to your real built compiler and SP_SETUP_EVIDENCE to a NEW /tmp/spacepress-framework-setup-* directory.');
-await mkdir(work); // Exclusive ownership, never adopt a pre-existing test directory.
+await mkdir(work, { mode: 0o700 }); // Exclusive ownership, never adopt a pre-existing test directory.
 const release = join(work, 'release');
 const cache = join(work, 'cache');
 const project = join(work, 'my-app');
@@ -25,9 +27,16 @@ const tools = join(work, 'tools');
 const temp = join(work, 'tmp');
 const pathTools = join(work, 'path-tools');
 for (const directory of [tools, temp, pathTools, join(work, 'studio-config')]) await mkdir(directory);
-await writeFile(join(work, 'studio-config/shared.json'), JSON.stringify({ version: 1, analyticsOptOut: true }));
+await writeFile(join(work, 'studio-config/config.json'), JSON.stringify({ version: 2, preferences: { analyticsOptOut: true } }));
 const { stdout: head } = await exec('git', ['rev-parse', 'HEAD'], { cwd: repo });
 const artifact = await archive({ binary: compiler, target: releaseTarget(), output: release, revision: head.trim(), workingTree: true });
+if (process.env.SP_SETUP_RUNTIME_ARCHIVE) {
+  const src = resolve(process.env.SP_SETUP_RUNTIME_ARCHIVE);
+  await copyFile(src, join(release, basename(src)));
+  await copyFile(`${src}.sha256`, join(release, `${basename(src)}.sha256`));
+} else {
+  await runtimeArchive({ output: release, revision: head.trim(), workingTree: true });
+}
 await symlink(process.execPath, join(pathTools, 'node'));
 for (const name of ['npm', 'npx', 'sh', 'bash', 'uname', 'tar', 'gzip', 'unzip', 'chmod']) {
   for (const directory of process.env.PATH.split(delimiter)) {
@@ -58,7 +67,7 @@ const run = async (file, args, options = {}) => {
   return result.stdout;
 };
 let session, siteCreated = false, primary;
-const studio = (args) => run('npx', ['--yes', '--package', 'wp-studio@2.2.0', '--', 'studio', ...args], { cwd: work });
+const studio = (args) => run('npx', ['--yes', '--package', 'wp-studio@2.5.0', '--', 'studio', ...args], { cwd: work });
 try {
   for (const unavailable of ['cargo', 'rustc', 'docker', 'php']) await assert.rejects(exec(unavailable, ['--version'], { env }), (error) => error.code === 'ENOENT');
   const pack = async (directory) => JSON.parse(await run('npm', ['pack', directory, '--json', '--pack-destination', work], { cwd: repo }))[0].filename;
@@ -120,7 +129,7 @@ try {
     (error) => error instanceof SpacePressError && error.status === 401,
   );
   // Create a post through native WordPress and read it through the generated client.
-  const password = (await run('npm', ['run', '--silent', 'wp', '--', 'user', 'application-password', 'create', 'admin', 'setup-acceptance', '--porcelain'])).trim();
+  const password = studioPassword(await run('npm', ['run', '--silent', 'wp', '--', 'user', 'application-password', 'create', 'admin', 'setup-acceptance', '--porcelain']));
   const created = await fetch(`${base}/wp-json/wp/v2/sp_notes`, {
     method: 'POST', headers: { 'content-type': 'application/json', authorization: `Basic ${Buffer.from(`admin:${password}`).toString('base64')}` },
     body: JSON.stringify({ title: 'From native WordPress', status: 'publish', content: 'One server, real SQLite.' }),
@@ -145,9 +154,9 @@ finally {
     catch (error) { cleanup.push(`Stop: ${error.message}`); }
     try {
       const site = join(project, '.sp/dev/wordpress');
-      const listed = JSON.parse(await studio(['list', '--format=json']));
+      const listed = studioJson(await studio(['list', '--format=json']));
       if (listed.some((entry) => resolve(entry.path) === site)) await studio(['delete', '--path', site, '--no-files', '--format=json']);
-      assert.equal(JSON.parse(await studio(['list', '--format=json'])).some((entry) => resolve(entry.path) === site), false);
+      assert.equal(studioJson(await studio(['list', '--format=json'])).some((entry) => resolve(entry.path) === site), false);
       cleanup.push('Owned WordPress site absent from isolated Studio registry.');
       await rm(join(project, '.sp/dev'), { recursive: true, force: true });
       await assert.rejects(access(join(project, '.sp/dev')), (error) => error.code === 'ENOENT');

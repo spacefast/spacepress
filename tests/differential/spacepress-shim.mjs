@@ -34,19 +34,17 @@ export const f = {
   blocks: (layouts) => chain({ kind: "blocks", layouts }),
 };
 export const defineConfig = (c) => c;
-// Lane D: once() receipts and pending enqueue keys, in memory for one Node run.
+// Lane D: once() receipts and pending enqueue keys, in memory for one Node run. A once() runs in its
+// own savepoint, as the runtime's nested transaction does: a failure (thrown by its callback or by
+// snapshotting a result JSON can't hold) leaves no receipt, and a caller that catches it carries on.
 const receipts = new Map();
-let rollbackOnly = false;
 export const once = async (key, fn) => {
-  try {
-    if (receipts.has(key)) return structuredClone(receipts.get(key));
+  if (receipts.has(key)) return structuredClone(receipts.get(key));
+  return transaction(async () => {
     const result = (await fn()) ?? null;
     receipts.set(key, structuredClone(result));
     return result;
-  } catch (error) {
-    rollbackOnly = true;
-    throw error;
-  }
+  });
 };
 // A query or mutation keeps its handler; a job is queued through its own export.
 const fn = (options, handler) => Object.assign((input) => handler({ user: null, once }, input), { ...options, handler, $first: "action" });
@@ -68,19 +66,14 @@ export const cron = (schedule, handler) => ({ schedule, handler, $first: "job" }
 export const transaction = async (fn) => {
   const previousReceipts = new Map(receipts);
   const previousPending = new Map([...pending].map(([job, keys]) => [job, new Map(keys)]));
-  rollbackOnly = false;
   try {
-    const result = await fn();
-    if (rollbackOnly) throw new Error("Internal server error");
-    return result;
+    return await fn();
   } catch (error) {
     receipts.clear();
     pending.clear();
     for (const [key, value] of previousReceipts) receipts.set(key, value);
     for (const [job, keys] of previousPending) pending.set(job, keys);
     throw error;
-  } finally {
-    rollbackOnly = false;
   }
 };
 export const db = new Proxy({}, { get() { throw new Error("db isn't available in differential tests"); } });

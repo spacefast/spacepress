@@ -98,14 +98,17 @@ test("sync on WordPress", async (t) => {
     created = item;
   });
 
-  await t.test("blocks Markdown can't carry are refused by name, never dropped", async () => {
+  await t.test("blocks Markdown syntax can't simplify are preserved losslessly, never dropped", async () => {
     const [{ ID }] = sql(`SELECT post_id AS ID FROM wp_postmeta WHERE meta_key = '_sp_uid' AND meta_value = '${guideUid}'`);
     const table = `<!-- wp:table -->\n<figure class="wp-block-table"><table><tbody><tr><td>a</td></tr></tbody></table></figure>\n<!-- /wp:table -->`;
     await http("POST", `${core}/sp_guides/${ID}`, { as: "editor", body: { content: table } });
     const item = (await pull("guides")).get(guideUid);
-    assert.equal(item.refused, "not_representable");
-    assert.match(item.message, /core\/table/);
+    assert.equal(item.refused, undefined);
+    assert.equal(item.record.body, `${table}\n`);
     await problem("POST", "/sync/guides", { as: "editor", body: { record, expect: created.digest } }, { status: 409, code: "sync_stale", pointer: undefined });
+    const roundTripped = await push(item.record, item.digest);
+    assert.equal(roundTripped.status, 200, JSON.stringify(roundTripped.json));
+    assert.equal((await pull("guides")).get(guideUid).record.body, `${table}\n`);
     await http("POST", `${core}/sp_guides/${ID}`, { as: "editor", body: { content: "<!-- wp:paragraph -->\n<p>Plain again.</p>\n<!-- /wp:paragraph -->" } });
     created = (await pull("guides")).get(guideUid);
     assert.equal(created.record.body, "Plain again.\n");

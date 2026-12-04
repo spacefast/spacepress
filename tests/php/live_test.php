@@ -1060,4 +1060,232 @@ eq( 'MAX_QUERIES is accepted', count( $route( null, array( 'queries' => array_fi
 problem( 'an oversized body', static fn () => $route( null, '{"queries":[],"pad":"' . str_repeat( 'x', Live::MAX_BODY ) . '"}' ), 413, 'payload_too_large' );
 problem( 'invalid JSON', static fn () => $route( null, '{nope' ), 400, 'invalid_json' );
 
+// ---------------------------------------------------------------- _sync & _events transports + object-cache revisions
+
+$sync_route = static function ( ?string $who, array $query = array(), string $method = 'GET', mixed $body = '' ) use ( $wp ): array {
+	$wp->actAs( $who );
+	try {
+		[$status, $headers, $out] = \SpacePress\Wp\Facade::route(
+			$wp->plugin(),
+			$method,
+			'/_sync',
+			$query,
+			is_string( $body ) ? $body : (string) json_encode( $body )
+		);
+
+		return array( $status, $headers, '' === $out ? null : json_decode( (string) $out, true ) );
+	} finally {
+		$wp->actAs( null );
+	}
+};
+
+$events_route = static function ( ?string $who, array $query = array(), string $method = 'GET' ) use ( $wp ): array {
+	$wp->actAs( $who );
+	try {
+		[$status, $headers, $out] = \SpacePress\Wp\Facade::route( $wp->plugin(), $method, '/_events', $query, '' );
+		if ( $out instanceof \Closure ) {
+			$rendered = '';
+			ob_start(
+				static function ( string $chunk ) use ( &$rendered ): string {
+					$rendered .= $chunk;
+
+					return '';
+				}
+			);
+			$out();
+			ob_end_clean();
+		} else {
+			$rendered = (string) $out;
+		}
+
+		return array( $status, $headers, $rendered );
+	} finally {
+		$wp->actAs( null );
+	}
+};
+
+// Initial _sync returns 200 with current revisions when caller starts at 0.
+[$st, $hdr, $body_sync] = $sync_route( null, array( 'topics' => 'todos:0,lists:0' ) );
+eq( '_sync returns 200 when revisions differ from 0', $st, 200 );
+check( '_sync includes todos and lists revisions', isset( $body_sync['data']['revisions']['todos'], $body_sync['data']['revisions']['lists'] ), $body_sync );
+$todos_rev = (int) $body_sync['data']['revisions']['todos'];
+$lists_rev = (int) $body_sync['data']['revisions']['lists'];
+check( '_sync advertises X-SpacePress-Revisions header', isset( $hdr[ \SpacePress\Wp\SyncTransport::HEADER_REVISIONS ] ), $hdr );
+
+// Calling _sync with current revisions returns 304 Not Modified with empty body.
+[$st304, $hdr304, $body304] = $sync_route( null, array( 'topics' => "todos:$todos_rev,lists:$lists_rev" ) );
+eq( '_sync returns 304 Not Modified when unchanged', array( $st304, $body304 ), array( 304, null ) );
+eq( '_sync 304 keeps Cache-Control private', $hdr304['Cache-Control'], 'private, no-store' );
+
+// Object cache holds the warmed counter and invalidates monotonically on committed mutation (not rollback).
+$cached_before = \SpacePress\Live\Versions::cached_version( 'todos', \SpacePress\Live\Versions::ALL );
+eq( 'object cache holds warmed todos revision', $cached_before, $todos_rev );
+
+try {
+	$db->transaction(
+		static function () use ( $db ): void {
+			$db->insert( 'todos', array( 'title' => 'rolled-back-sync' ) );
+			throw new RuntimeException( 'abort' );
+		}
+	);
+} catch ( RuntimeException ) {
+	// expected rollback
+}
+[$st_after_rb] = $sync_route( null, array( 'topics' => "todos:$todos_rev" ) );
+eq( 'rolled-back write does not bump _sync revision (stays 304)', $st_after_rb, 304 );
+
+// A committed mutation via Facade bumps revision AND piggybacks X-SpacePress-Revisions header.
+$wp->actAs( 'sub' );
+[$m_status, $m_headers] = \SpacePress\Wp\Facade::route(
+	$wp->plugin(),
+	'POST',
+	'/todos',
+	array(),
+	(string) json_encode( array( 'title' => 'piggyback-test' ) )
+);
+$wp->actAs( null );
+eq( 'mutation succeeds with 201', $m_status, 201 );
+eq(
+	'mutation piggybacks incremented X-SpacePress-Revisions header',
+	$m_headers[ \SpacePress\Wp\SyncTransport::HEADER_REVISIONS ] ?? null,
+	'todos:' . ( $todos_rev + 1 )
+);
+
+// Now _sync with the old revision returns 200 with changed=["todos"] and incremented revision.
+[$st_bumped, , $bumped_body] = $sync_route( null, array( 'topics' => "todos:$todos_rev,lists:$lists_rev" ) );
+eq( '_sync returns 200 after committed mutation', $st_bumped, 200 );
+eq( '_sync reports only todos changed', $bumped_body['data']['changed'], array( 'todos' ) );
+eq( '_sync reports incremented todos revision', (int) $bumped_body['data']['revisions']['todos'], $todos_rev + 1 );
+
+// POST /_sync can batch query evaluation alongside revision check.
+[$st_post_sync, , $post_sync_body] = $sync_route(
+	null,
+	array(),
+	'POST',
+	array(
+		'topics'  => array( 'todos' => $todos_rev ),
+		'queries' => array( $q ),
+	)
+);
+eq( 'POST /_sync returns 200 with batched query results', array( $st_post_sync, count( $post_sync_body['data']['results'] ?? array() ) ), array( 200, 1 ) );
+
+// Authorization enforcement on _sync.
+problem( '_sync refuses unknown topic with 404', static fn () => $sync_route( null, array( 'topics' => 'nonexistent:0' ) ), 404, 'not_found', '/topics' );
+problem( '_sync refuses empty topics with 422', static fn () => $sync_route( null, array( 'topics' => '' ) ), 422, 'invalid_input', '/topics' );
+problem(
+	'_sync refuses oversized GET queries payload with 413',
+	static fn () => $sync_route(
+		null,
+		array(
+			'topics'  => 'todos:0',
+			'queries' => '[' . str_repeat( ' ', Live::MAX_BODY ) . ']',
+		)
+	),
+	413,
+	'payload_too_large'
+);
+problem( '_sync refuses anonymous viewer on editor-only secrets with 401', static fn () => $sync_route( null, array( 'topics' => 'secrets:0' ) ), 401, 'unauthenticated' );
+problem( '_sync refuses subscriber on editor-only secrets with 403', static fn () => $sync_route( 'sub', array( 'topics' => 'secrets:0' ) ), 403, 'forbidden' );
+
+// X-SpacePress-Revisions never leaks private collection bumps to unauthorized viewers.
+\SpacePress\Live\Versions::reset_request_bumps();
+$db->insert( 'secrets', array( 'title' => 'top-secret' ) );
+$bumps_for = static function ( ?string $who ) use ( $wp, $db ): ?string {
+	$wp->actAs( $who );
+	try {
+		return \SpacePress\Wp\SyncTransport::viewer_bumps_header( $db, \SpacePress\Wp\CoreAccess::viewer() );
+	} finally {
+		$wp->actAs( null );
+	}
+};
+eq( 'viewer_bumps_header hides private secrets from anonymous viewer', $bumps_for( null ), null );
+eq( 'viewer_bumps_header hides private secrets from subscriber viewer', $bumps_for( 'sub' ), null );
+check( 'viewer_bumps_header exposes secrets to authorized editor', str_starts_with( (string) $bumps_for( 'ed' ), 'secrets:' ) );
+\SpacePress\Live\Versions::reset_request_bumps();
+
+// Islands::live skips dynamic "skip"/null/false query args and missing get ids without throwing.
+$skipped_list = \SpacePress\Islands::live( 'todos', 'skip', true, 'list' );
+eq( 'Islands::live skips "skip" args cleanly', array( $skipped_list->p['loading'], $skipped_list->p['$live'] ), array( false, null ) );
+$skipped_get = \SpacePress\Islands::live( 'todos', array(), true, 'get', null );
+eq( 'Islands::live skips null get id cleanly', array( $skipped_get->p['loading'], $skipped_get->p['$live'] ), array( false, null ) );
+
+// _events SSE transport: 501 when disabled, auth enforced before streaming, valid SSE frames when enabled.
+problem(
+	'_events returns 501 sse_disabled when SP_SSE_ENABLED is off',
+	static fn () => $events_route(
+		null,
+		array(
+			'topics' => 'todos:0',
+			'once'   => '1',
+		)
+	),
+	501,
+	'sse_disabled'
+);
+add_filter( 'sp_sse_enabled', '__return_true' );
+problem(
+	'_events enforces viewer auth before opening stream (401)',
+	static fn () => $events_route(
+		null,
+		array(
+			'topics' => 'secrets:0',
+			'once'   => '1',
+		)
+	),
+	401,
+	'unauthenticated'
+);
+problem(
+	'_events enforces viewer auth before opening stream (403)',
+	static fn () => $events_route(
+		'sub',
+		array(
+			'topics' => 'secrets:0',
+			'once'   => '1',
+		)
+	),
+	403,
+	'forbidden'
+);
+[$sse_status, $sse_headers, $sse_body] = $events_route(
+	null,
+	array(
+		'topics' => "todos:$todos_rev",
+		'once'   => '1',
+	)
+);
+eq( '_events returns 200 text/event-stream when enabled', array( $sse_status, $sse_headers['Content-Type'] ), array( 200, 'text/event-stream; charset=utf-8' ) );
+check( '_events emits retry and invalidate SSE frame when topic bumped', str_contains( $sse_body, "retry: 2000\n\n" ) && str_contains( $sse_body, "event: invalidate\n" ) && str_contains( $sse_body, '"changed":["todos"]' ), $sse_body );
+[$sse_ready_status, , $sse_ready_body] = $events_route(
+	null,
+	array(
+		'topics' => 'todos:' . ( $todos_rev + 1 ),
+		'once'   => '1',
+	)
+);
+eq( '_events emits ready SSE frame when topic is current', array( $sse_ready_status, str_contains( $sse_ready_body, "event: ready\n" ) ), array( 200, true ) );
+remove_filter( 'sp_sse_enabled', '__return_true' );
+
+// Pre-read batch revisions: pending results do not advertise their topic revision.
+$pending_eval = Live::evaluate( $db, $as( null ), array( $q, $q ), 0 );
+eq( 'budget 0 marks second query pending', array( isset( $pending_eval[0]['changed'] ), $pending_eval[1]['pending'] ?? false ), array( true, true ) );
+
+// Cache stays pinned to the exact committed DB revision (never double-incremented if warmed).
+$db_ver_before = \SpacePress\Live\Versions::read( $db->store()->db, array( array( 'todos', \SpacePress\Live\Versions::ALL ) ) )[0];
+\SpacePress\Live\Versions::reset_request_bumps();
+$db->insert( 'todos', array( 'title' => 'exact-db-version' ) );
+$db_ver_after   = \SpacePress\Live\Versions::read( $db->store()->db, array( array( 'todos', \SpacePress\Live\Versions::ALL ) ) )[0];
+$fast_ver_after = \SpacePress\Live\Versions::read_fast( $db->store()->db, array( array( 'todos', \SpacePress\Live\Versions::ALL ) ) )[0];
+eq( 'read_fast matches exact committed DB version', array( $db_ver_after, $fast_ver_after ), array( $db_ver_before + 1, $db_ver_before + 1 ) );
+eq( 'cached_version matches exact committed DB version after warm', \SpacePress\Live\Versions::cached_version( 'todos', \SpacePress\Live\Versions::ALL ), $db_ver_after );
+
+// RuntimeSchema reserves `cache` so a collection cannot shadow client.cache.
+$cache_refused = false;
+try {
+	\SpacePress\RuntimeSchema\Kinds::collection( 'cache', array( 'fields' => array( 'title' => array( 'type' => 'text', 'notNull' => true ) ) ) );
+} catch ( \SpacePress\RuntimeSchema\Refused ) {
+	$cache_refused = true;
+}
+check( 'RuntimeSchema::Kinds refuses reserved collection name cache', $cache_refused );
+
 finish( 'live' );

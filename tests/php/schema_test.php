@@ -69,12 +69,25 @@ foreach ( array(
 		check( 'incompatible schema is refused', false );
 	} catch ( RuntimeException $e ) {
 		$expected = 5 !== $raw['version'] ? 'schema.php version 5 required; rebuild with this SpacePress version'
-			: 'schema.php built for runtime ' . ( $raw['runtime'] ?? '(missing)' ) . '; this runtime is 0.3; rebuild with this SpacePress version';
+			: 'schema.php built for runtime ' . ( $raw['runtime'] ?? '(missing)' ) . '; this runtime is ' . Schema::SERIES . '; rebuild with this SpacePress version';
 		eq( 'incompatible schema is refused', $e->getMessage(), $expected );
 	}
 }
+foreach ( array( '1.0', '0.3' ) as $compat_series ) {
+	file_put_contents(
+		$tmp,
+		'<?php return ' . var_export(
+			array(
+				'version' => 5,
+				'runtime' => $compat_series,
+			),
+			true
+		) . ';'
+	);
+	eq( "compatible runtime series $compat_series loads", Schema::load( $tmp )->runtime(), $compat_series );
+}
 unlink( $tmp );
-eq( 'v5 reader reports its contract', array( $schema->version(), $schema->runtime() ), array( 5, '0.3' ) );
+eq( 'v5 reader reports its contract', array( $schema->version(), $schema->runtime() ), array( 5, '1.0' ) );
 
 $phase2_raw = json_decode( file_get_contents( __DIR__ . '/../fixtures/phase2.schema.json' ), true, 512, JSON_THROW_ON_ERROR );
 $phase2     = new Schema( $phase2_raw );

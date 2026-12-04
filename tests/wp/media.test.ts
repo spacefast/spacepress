@@ -461,7 +461,7 @@ test("a site already on runtime tables 0.2 gains the files table and working pro
   // What a site that ran the runtime before private files existed looks like: no table, no private
   // directory, no secret, no probe verdict, and no reactivation.
   probe(); // routes the probe to the in-network host (harness only)
-  sql("DROP TABLE wp_sp__files");
+  sql("DROP TABLE wp_sp__file_state, wp_sp__files");
   wp("eval", `
     array_map('unlink', glob(\\SpacePress\\Wp\\WpFiles::root() . '/{,.}*', GLOB_BRACE) ?: []);
     foreach (['sp_runtime_private_ok', 'sp_runtime_private_checked', 'sp_runtime_secret'] as $o) delete_option($o);
@@ -689,7 +689,9 @@ test("a media item reads on the API exactly as on core's media route: its parent
     const publicJson = JSON.stringify(inspect);
     assert.equal(publicJson.includes("SP_TEST_UPLOAD_SECRET"), false);
     assert.equal(publicJson.includes("1111111111111111111111111111111111111111111111111111111111111111"), false);
-    const fileKey = sql(`SELECT path FROM wp_sp__files WHERE id=${file.id}`)[0].path.slice(3);
+    // Through WordPress, not `mariadb --batch`, which escapes the prefix's backslash in its output.
+    const fileKey = wp("eval", `global $wpdb; echo substr((string) $wpdb->get_var("SELECT path FROM {$wpdb->prefix}sp__files WHERE id = ${file.id}"), 3);`);
+    assert.ok(fileKey.includes("scope_\\quoted%/") && fileKey.includes("/files/"), fileKey);
     const unsignedObject = "http://garage:3900/spacepress-uploads/" + fileKey.split("/").map(encodeURIComponent).join("/");
     assert.equal(wp("eval", `echo wp_remote_retrieve_response_code(wp_remote_get(${JSON.stringify(unsignedObject)}));`), "403", "the provider denies unsigned private-object reads");
     // Provisioning can run again after uploads without replacing the bucket, key or objects.
@@ -860,7 +862,7 @@ test("a media item reads on the API exactly as on core's media route: its parent
       [$objects] = \SpacePress\Wp\Uploads::store()->page(\SpacePress\Wp\Uploads::prefix(), null);
       echo wp_json_encode(['remaining' => array_column($objects, 'key')]);
     `));
-    assert.equal(recovered.remaining.includes(fileKey), false, "outage-deferred private deletion is retried");
+    assert.equal(recovered.remaining.includes(fileKey), true, "retired private file bytes survive maintenance for revision restore");
     assert.ok(Object.values(manifest).every((entry) => !recovered.remaining.includes(entry.key)), "deleted media objects are collected");
     assert.equal((await fetch((await replica.media.get(attachment.id)).url)).status, 200, "reconciliation retains referenced objects");
     assert.equal(replicaPhp("echo count(glob(sys_get_temp_dir() . '/spacepress-uploads-*') ?: []);"), "0", "successful requests clean processing scratch data");

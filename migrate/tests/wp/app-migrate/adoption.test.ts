@@ -103,6 +103,15 @@ test("adopts original rows and keeps legacy action results and mutation atomicit
   const markerBefore = installMarker();
   assert.equal(markerBefore.length, 1);
   const ledgerBefore = sql("SELECT app, id FROM wp_sp__migrations ORDER BY app, id");
+  // What a release that cached passing storage checks left behind: its exact "storage OK" record
+  // for this build. The runtime must check the engine anyway.
+  const storageOk = `sp_${harness.plugin.slice("spacepress-app-".length)}_storage_ok`;
+  // The old release's key: the loaded build's hash, the prefix, the recorded hash (equal when the build is current).
+  assert.equal(wp("eval", "echo \\SpacePress\\Wp\\Runtime::plugin()->buildIsCurrent() ? 'current' : 'stale';").trim(), "current");
+  wp("eval", `$p = \\SpacePress\\Wp\\Runtime::plugin(); $h = get_option('${schemaOption}'); update_option('${storageOk}', $h . ':' . $p->connection()->prefix() . ':' . $h, false);`);
+  const seeded = sql(`SELECT option_value FROM wp_options WHERE option_name = '${storageOk}'`);
+  assert.equal(seeded.length, 1);
+  assert.match(String(Object.values(seeded[0]!)[0]), /^[^:]+:[^:]+:[^:]+$/);
   // Legacy prefix indexes exceed MyISAM's key limit; restore them after the engine probe.
   sql(`ALTER TABLE ${table} DROP INDEX by_owner, DROP INDEX by_done, ENGINE=MyISAM`);
   try {

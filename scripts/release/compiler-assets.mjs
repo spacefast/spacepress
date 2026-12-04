@@ -6,6 +6,7 @@ import { readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { assetName, releaseTargets } from "../../packages/cli/lib/release.mjs";
+import { runtimeAssetName } from "./runtime-archive.mjs";
 import { releaseVersion } from "./version.mjs";
 
 const SHARED_ASSETS = ["spacepress-source.zip", "spacepress.wasm"];
@@ -16,13 +17,17 @@ export async function writeCompilerAssets(directory, revision, version) {
   }
   const resolvedVersion = version ?? (await releaseVersion());
   const present = new Set(await readdir(directory));
-  const expected = releaseTargets.map((target) => assetName({ version: resolvedVersion, target }));
+  const runtimeArchive = runtimeAssetName({ version: resolvedVersion });
+  const expected = [
+    ...releaseTargets.map((target) => assetName({ version: resolvedVersion, target })),
+    runtimeArchive,
+  ];
   const missing = [...SHARED_ASSETS, ...expected.flatMap((name) => [name, `${name}.sha256`])].filter(
     (name) => !present.has(name),
   );
   if (missing.length) throw new Error(`Release assets missing: ${missing.join(", ")}`);
   const stray = [...present].filter(
-    (name) => /^spacepress-v.+\.tar\.gz$/.test(name) && !expected.includes(name),
+    (name) => /^spacepress-(?:runtime-)?v.+\.tar\.gz$/.test(name) && !expected.includes(name),
   );
   if (stray.length) {
     throw new Error(`Unexpected compiler archives (wrong version or target): ${stray.join(", ")}`);

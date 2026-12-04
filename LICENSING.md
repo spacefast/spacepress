@@ -99,6 +99,7 @@ Third-party code keeps its own license and is not relicensed by this file:
 | `runtime/admin/build/` | the bundled admin screens |
 | `tests/emdash/` | examples adapted from EmDash (MIT, Copyright Cloudflare Inc.); each keeps its upstream license file |
 | `migrate/src/zero/client08/preact/` | Preact (MIT), for imported client pages |
+| `types/node/`, `types/undici-types/` | the `.d.ts` files of `@types/node` 22.19.17 (MIT, Copyright Microsoft Corporation) and `undici-types` 6.21.0 (MIT, Copyright Matteo Collina and Undici contributors), unmodified, with their `LICENSE` and `package.json`; the compiler embeds them for the type check in `spacepress check` |
 | `runtime/client/commerce.ts`, `runtime/client/cart-store.ts`, `runtime/client/cart-react.ts` | the Woo cart client, its optimistic store and its React hooks, adapted from Spacefast's Woo Store SDK ([spacefast/woo-store-sdk](https://github.com/spacefast/woo-store-sdk), MIT): the cart contracts, the error handling and the optimistic quantity and removal updates follow `@woo/storefront-core` (`packages/core/src/contracts.ts`, `transport.ts` and `resources/cart.ts`). That repository has no root LICENSE file; each of its packages declares MIT in its `package.json`. |
 | `tests/fixtures/openapi-3.1.schema.json` | the OpenAPI Initiative's JSON Schema for OpenAPI 3.1 documents (Apache-2.0), unmodified; a test validates the generated `openapi.json` with it and no build ships it |
 

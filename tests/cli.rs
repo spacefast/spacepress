@@ -1457,6 +1457,27 @@ fn mcp_check_returns_the_envelope_first_check_json_prints_and_sees_edits() {
     let refused = mcp.call("schema", serde_json::json!({}));
     assert_eq!(refused["isError"], true);
     assert_eq!(refused["structuredContent"], broken);
+    // A project that compiles but doesn't type-check: the type errors, with no tsconfig.json.
+    std::fs::write(
+        &config,
+        format!("{CONFIG}const probe = {{ a: \"x\" }} satisfies {{ a: number }};\n"),
+    )
+    .unwrap();
+    let mistyped = mcp.ok("check", serde_json::json!({}));
+    assert_eq!(mistyped["ok"], false);
+    assert_eq!(
+        mistyped["typeDiagnostics"],
+        serde_json::json!([{
+            "file": "spacepress.config.ts", "line": 4, "column": 17, "code": "TS2322", "severity": "error",
+            "message": "Type 'string' is not assignable to type 'number'.",
+        }])
+    );
+    let printed = first().arg("check").arg(project.path()).output().unwrap();
+    assert_eq!(printed.status.code(), Some(1));
+    assert_eq!(
+        text(&printed.stderr),
+        "spacepress.config.ts(4,17): error TS2322: Type 'string' is not assignable to type 'number'.\nerror: 1 type error\n"
+    );
     std::fs::write(&config, CONFIG).unwrap();
     assert_eq!(mcp.ok("schema", serde_json::json!({}))["name"], "clilane");
     // Checking wrote nothing into the project.

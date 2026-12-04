@@ -4984,7 +4984,9 @@ fn language_construct_type_rules() {
         .unwrap();
         let (out, report) = checked(tmp.path());
         match refusal {
-            None => assert_eq!(out.status.code(), Some(0), "{declarations}: {report}"),
+            // The compiler's own rules: TypeScript can be stricter (a `never` do-while test still
+            // needs a return there), which `typeDiagnostics` reports separately.
+            None => assert_eq!(report["diagnostics"], json!([]), "{declarations}: {report}"),
             Some(message) => {
                 assert_eq!(out.status.code(), Some(1), "{declarations}: {report}");
                 assert!(

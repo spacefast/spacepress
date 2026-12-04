@@ -80,6 +80,26 @@ function statusTone(status: string): string {
   }
 }
 
+const NON_SORTABLE_COLUMN_TYPES = new Set([
+  "json",
+  "group",
+  "repeater",
+  "blocks",
+  "mediaList",
+  "select",
+  "refList",
+]);
+
+function isSortableColumn(c: Collection, colId: string, isNative: boolean): boolean {
+  if (colId === "_modified" || colId === c.primaryKey) return true;
+  if (isNative) return colId === c.title;
+  const col = c.columns[colId];
+  if (!col) return false;
+  if (col.multiple || NON_SORTABLE_COLUMN_TYPES.has(col.type)) return false;
+  if (c.kindType === "post" && c.content === colId) return false;
+  return true;
+}
+
 function formatCellText(value: unknown): string {
   if (value === null || value === undefined || value === "") return "—";
   if (typeof value === "boolean") return value ? "Yes" : "No";
@@ -88,7 +108,9 @@ function formatCellText(value: unknown): string {
     const cleaned = value.includes("<") ? stripHtml(value) : value;
     return cleaned || "—";
   }
-  if (Array.isArray(value)) return `${value.length} item${value.length === 1 ? "" : "s"}`;
+  if (Array.isArray(value)) {
+    return value.length === 0 ? "—" : value.length === 1 ? "1 item" : `${value.length} items`;
+  }
   if (typeof value === "object") return JSON.stringify(value);
   return String(value);
 }
@@ -97,8 +119,11 @@ function renderCellValue(id: string, col: Column | undefined, value: unknown): R
   if (id === "_modified") {
     return <span className="sp-ui-cell-muted">{formatDate(value)}</span>;
   }
+  if (value === null || value === undefined || value === "") {
+    return <span className="sp-ui-cell-muted">—</span>;
+  }
   if (!col) return <span className="sp-ui-cell-truncate">{formatCellText(value)}</span>;
-  if (id === "status" || col.type === "enum" || col.options.length > 0) {
+  if (id === "status" || ((col.type === "enum" || col.options.length > 0) && typeof value === "string")) {
     if (typeof value !== "string" || !value) return <span className="sp-ui-cell-muted">—</span>;
     return (
       <span className={`sp-ui-badge ${statusTone(value)}`.trim()}>{humanLabel(value)}</span>
@@ -599,32 +624,42 @@ export function CollectionList({
                           />
                         </th>
                       ) : null}
-                      <th
-                        aria-sort={
-                          orderBy === titleField
-                            ? direction === "asc"
-                              ? "ascending"
-                              : "descending"
-                            : undefined
-                        }
-                      >
-                        <button
-                          type="button"
-                          className="sp-ui-sort-btn"
-                          onClick={() => toggleSort(titleField)}
-                        >
-                          {c.columns[titleField]?.label ?? humanLabel(titleField)}
-                          {orderBy === titleField ? (
-                            <span aria-hidden="true">{direction === "asc" ? " ↑" : " ↓"}</span>
-                          ) : null}
-                        </button>
-                      </th>
+                      {(() => {
+                        const titleSortable = isSortableColumn(c, titleField, isNative);
+                        const titleHeading =
+                          c.columns[titleField]?.label ?? humanLabel(titleField);
+                        return (
+                          <th
+                            aria-sort={
+                              titleSortable && orderBy === titleField
+                                ? direction === "asc"
+                                  ? "ascending"
+                                  : "descending"
+                                : undefined
+                            }
+                          >
+                            {titleSortable ? (
+                              <button
+                                type="button"
+                                className="sp-ui-sort-btn"
+                                onClick={() => toggleSort(titleField)}
+                              >
+                                {titleHeading}
+                                {orderBy === titleField ? (
+                                  <span aria-hidden="true">
+                                    {direction === "asc" ? " ↑" : " ↓"}
+                                  </span>
+                                ) : null}
+                              </button>
+                            ) : (
+                              titleHeading
+                            )}
+                          </th>
+                        );
+                      })()}
                       {secondaryColumns.map((colId) => {
                         const col = c.columns[colId];
-                        const sortable =
-                          colId === "_modified" ||
-                          colId === c.primaryKey ||
-                          (!isNative && col !== undefined);
+                        const sortable = isSortableColumn(c, colId, isNative);
                         const heading =
                           colId === "_modified" ? "Updated" : (col?.label ?? humanLabel(colId));
                         return (

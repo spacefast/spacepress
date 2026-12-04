@@ -1182,4 +1182,122 @@ describe("@spacepress/admin-ui components", () => {
     });
     await waitFor(() => expect(requestedLimits).toContain("51"));
   });
+
+  test("CollectionList restricts sorting to SQL-sortable columns, formats array values as item counts, and renders null booleans as em dash", async () => {
+    const richCollection: Collection = {
+      name: "guides",
+      label: "Guides",
+      primaryKey: "id",
+      title: "title",
+      ui: { defaultColumns: ["tags", "featured", "steps", "meta", "sections", "summary"] },
+      access: { read: "anyone" },
+      columns: columns({
+        id: { type: "integer", autoIncrement: true },
+        title: { type: "text" },
+        tags: { type: "select", multiple: true, enum: ["news", "guide", "tutorial"] },
+        featured: { type: "boolean" },
+        steps: { type: "repeater", fields: { label: { type: "text" } } },
+        meta: { type: "group", fields: { note: { type: "text" } } },
+        sections: { type: "blocks", layouts: { text: { body: { type: "text" } } } },
+        summary: { type: "text" },
+      }),
+    };
+
+    const client = makeClient(() => ({
+      status: 200,
+      headers: {},
+      body: {
+        data: [
+          {
+            id: 1,
+            title: "Guide A",
+            tags: ["news", "guide"],
+            featured: true,
+            steps: [{ label: "Step 1" }],
+            meta: { note: "hi" },
+            sections: [],
+            summary: "First",
+          },
+          {
+            id: 2,
+            title: "Guide B",
+            tags: ["news"],
+            featured: false,
+            steps: [],
+            meta: null,
+            sections: [],
+            summary: "Second",
+          },
+          {
+            id: 3,
+            title: "Guide C",
+            tags: [],
+            featured: null,
+            steps: [],
+            meta: null,
+            sections: [],
+            summary: "Third",
+          },
+          {
+            id: 4,
+            title: "Guide D",
+            tags: ["news", "guide", "tutorial"],
+            // featured omitted -> undefined
+            steps: [],
+            meta: null,
+            sections: [],
+            summary: "Fourth",
+          },
+        ],
+      },
+    }));
+
+    const queryChanges: CollectionListQuery[] = [];
+    const user = userEvent.setup();
+    render(
+      <AdminClientProvider client={client}>
+        <CollectionList
+          collection={richCollection}
+          query={{ page: 1, perPage: 20 }}
+          onQueryChange={(next) => queryChanges.push(next)}
+          onCreate={() => undefined}
+          onEdit={() => undefined}
+        />
+      </AdminClientProvider>,
+    );
+
+    const rowA = await screen.findByRole("row", { name: /Guide A/ });
+    const rowB = screen.getByRole("row", { name: /Guide B/ });
+    const rowC = screen.getByRole("row", { name: /Guide C/ });
+    const rowD = screen.getByRole("row", { name: /Guide D/ });
+
+    // Array values (e.g. select().many()) render as item counts / em dash when empty.
+    expect(within(rowA).getByText("2 items")).toBeInTheDocument();
+    expect(within(rowB).getByText("1 item")).toBeInTheDocument();
+    expect(within(rowD).getByText("3 items")).toBeInTheDocument();
+
+    // Booleans render Yes for true, No for false, and em dash for null / undefined.
+    expect(within(rowA).getByText("Yes")).toBeInTheDocument();
+    expect(within(rowB).getByText("No")).toBeInTheDocument();
+    expect(within(rowC).queryByText("No")).not.toBeInTheDocument();
+    expect(within(rowC).queryByText("Yes")).not.toBeInTheDocument();
+    expect(within(rowD).queryByText("No")).not.toBeInTheDocument();
+    expect(within(rowD).queryByText("Yes")).not.toBeInTheDocument();
+    expect(within(rowC).getAllByText("—").length).toBeGreaterThanOrEqual(2);
+
+    // Non-SQL-sortable columns (repeater, group, blocks, select/multiple) have plain text headers, not sort buttons.
+    for (const label of ["Steps", "Meta", "Sections", "Tags"]) {
+      const header = screen.getByRole("columnheader", { name: label });
+      expect(within(header).queryByRole("button")).not.toBeInTheDocument();
+      await user.click(header);
+    }
+    expect(queryChanges).toHaveLength(0);
+
+    // Scalar columns (Summary, Featured, Title) remain sortable.
+    const summaryHeader = screen.getByRole("columnheader", { name: "Summary" });
+    await user.click(within(summaryHeader).getByRole("button", { name: "Summary" }));
+    expect(queryChanges).toEqual([
+      expect.objectContaining({ page: 1, orderBy: "summary", direction: "desc" }),
+    ]);
+  });
 });

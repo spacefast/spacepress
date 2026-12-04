@@ -7,7 +7,7 @@ const LIST: &str = include_str!("../runtime/SpacePress/Render/FileList.html");
 pub fn row(path: &str) -> String {
     let href = path
         .split('/')
-        .map(|segment| crate::uri::encode(segment, true))
+        .map(crate::uri::encode_path_segment)
         .collect::<Vec<_>>()
         .join("/");
     let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or_default();
@@ -18,11 +18,7 @@ pub fn row(path: &str) -> String {
     };
     let (before_href, rest) = ROW.trim_end().split_once("{{href}}").expect("file list href slot");
     let (before_label, after_label) = rest.split_once("{{label}}").expect("file list label slot");
-    format!(
-        "{before_href}{}{before_label}{}{after_label}",
-        escape(&href),
-        escape(&label)
-    )
+    format!("{before_href}{href}{before_label}{}{after_label}", escape(&label))
 }
 
 /// Wrap rendered row fragments or a host's row insertion marker.

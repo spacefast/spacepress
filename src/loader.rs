@@ -1443,7 +1443,7 @@ fn component_files(fs: &dyn Fs, dir: &Path) -> Result<Vec<PathBuf>> {
 /// to the test runner, and dot-entries and symlinked directories are skipped, so editor and VCS
 /// state never become code. A test file that an app module imports still loads, as an import.
 pub fn app_files(fs: &dyn Fs, root: &Path) -> Result<Vec<PathBuf>> {
-    app_files_filtered(fs, root, false, &[], &[])
+    app_files_filtered(fs, root, false, &[])
 }
 
 fn app_files_for(
@@ -1453,28 +1453,18 @@ fn app_files_for(
     browser: &crate::layout::Browser,
 ) -> Result<Vec<PathBuf>> {
     if !layout.is_root() {
-        return app_files_filtered(fs, root, false, &[], &[]);
+        return app_files_filtered(fs, root, false, &[]);
     }
-    let (browser_files, browser_dirs) = browser.excluded_root_paths();
-    let mut skip_files: Vec<PathBuf> = browser_files
+    let mut skip_files: Vec<PathBuf> = browser
+        .excluded_root_files()
         .into_iter()
         .map(|file| normalize_path(&root.join(file)))
         .collect();
     skip_files.push(normalize_path(&root.join(crate::astro_content::CONFIG)));
-    let skip_dirs: Vec<PathBuf> = browser_dirs
-        .into_iter()
-        .map(|dir| normalize_path(&root.join(dir)))
-        .collect();
-    app_files_filtered(fs, root, true, &skip_files, &skip_dirs)
+    app_files_filtered(fs, root, true, &skip_files)
 }
 
-fn app_files_filtered(
-    fs: &dyn Fs,
-    root: &Path,
-    is_project_root: bool,
-    skip_files: &[PathBuf],
-    skip_dirs: &[PathBuf],
-) -> Result<Vec<PathBuf>> {
+fn app_files_filtered(fs: &dyn Fs, root: &Path, is_project_root: bool, skip_files: &[PathBuf]) -> Result<Vec<PathBuf>> {
     let mut out = Vec::new();
     if !fs.is_dir(root) {
         return Ok(out);
@@ -1493,9 +1483,6 @@ fn app_files_filtered(
                 && (RESERVED_DIRS.contains(&name.as_ref())
                     || (is_project_root && ROOT_RESERVED_DIRS.contains(&name.as_ref())));
             if top_reserved {
-                continue;
-            }
-            if is_project_root && !skip_dirs.is_empty() && skip_dirs.contains(&normalize_path(&path)) {
                 continue;
             }
             if fs.is_dir(&path) {

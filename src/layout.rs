@@ -343,31 +343,22 @@ impl Browser {
         matches!(self, Browser::Entries(_))
     }
 
-    /// Project-relative `(files, dirs)` owned by configured browser entries so root-dir (`dir: "."`)
-    /// server discovery and typechecking skip browser entries and their dedicated subdirectories
-    /// (excluding SpacePress app directories `app/`, `components/`, `emails/`).
-    pub fn excluded_root_paths(&self) -> (Vec<String>, Vec<String>) {
+    /// Project-relative entry files configured under `defineConfig({ browser })` so root-dir
+    /// (`dir: "."`) server discovery and typechecking skip those exact browser entrypoints without
+    /// hiding sibling server modules in the same folder.
+    pub fn excluded_root_files(&self) -> Vec<String> {
         let Self::Entries(entries) = self else {
-            return (Vec::new(), Vec::new());
+            return Vec::new();
         };
         let mut files = Vec::new();
-        let mut dirs = Vec::new();
         for (_, raw) in entries {
             let norm = raw.replace('\\', "/");
             let norm = norm.trim_start_matches("./");
-            if norm.is_empty() {
-                continue;
-            }
-            files.push(norm.to_string());
-            if let Some((parent, _)) = norm.rsplit_once('/')
-                && !parent.is_empty()
-                && !matches!(parent.split('/').next(), Some("app" | "components" | "emails"))
-                && !dirs.iter().any(|d| d == parent)
-            {
-                dirs.push(parent.to_string());
+            if !norm.is_empty() {
+                files.push(norm.to_string());
             }
         }
-        (files, dirs)
+        files
     }
 
     pub fn from_fs(fs: &dyn crate::loader::Fs, entry: &Path) -> Result<Self> {

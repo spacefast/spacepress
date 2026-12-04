@@ -188,11 +188,14 @@ test('dir "." anchors Vite fs.deny to root/dist without blocking node_modules/*/
   });
   t.after(() => dev.close());
 
-  const base = `http://127.0.0.1:${dev.port}/__sp_vite/@fs`;
-  const denied = await fetch(`${base}${path.join(root, 'dist/secret.js')}`);
+  const fsUrl = (rel) => {
+    const normalized = path.join(root, rel).split(path.sep).join('/');
+    return `http://127.0.0.1:${dev.port}/__sp_vite/@fs${normalized.startsWith('/') ? '' : '/'}${normalized}`;
+  };
+  const denied = await fetch(fsUrl('dist/secret.js'));
   assert.equal(denied.status, 403, 'root dist/ must be denied under dir "."');
 
-  const allowed = await fetch(`${base}${path.join(root, 'node_modules/some-pkg/dist/index.js')}`);
+  const allowed = await fetch(fsUrl('node_modules/some-pkg/dist/index.js'));
   assert.equal(allowed.status, 200, 'node_modules/*/dist/ must remain accessible under dir "."');
   assert.match(await allowed.text(), /ok\s*=\s*42/);
 });

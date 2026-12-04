@@ -546,10 +546,16 @@ export async function forward(host, port, upstream) {
 const appRel = (appDir, sub) => (appDir === '.' ? sub : `${appDir}/${sub}`);
 
 // Directory names never watched anywhere, and the project paths SpacePress writes itself.
-const IGNORED_NAMES = new Set(['.sp', '.git', 'node_modules', 'target']);
+const IGNORED_NAMES = new Set(['.sp', '.git', 'node_modules']);
 // public/spacepress-assets is the compiler's output too: a build writes the browser entries' bundle
 // there again, which must not read as a source change and start the next build.
-const generatedFor = (appDir) => new Set([appRel(appDir, '_generated'), appRel(appDir, 'dist'), 'public/spacepress-styles', 'public/spacepress-assets']);
+const generatedFor = (appDir) => new Set([
+  appRel(appDir, '_generated'),
+  appRel(appDir, 'dist'),
+  'public/spacepress-styles',
+  'public/spacepress-assets',
+  ...(appDir === '.' ? ['target'] : []),
+]);
 const ignoredPathFor = (generated) => (name) => IGNORED_NAMES.has(name.split('/').at(-1)) || generated.has(name);
 const isSourceFor = (appDir) => {
   const appPrefix = appDir === '.' ? 'app/' : `${appDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/app/`;
@@ -945,7 +951,7 @@ async function main() {
   const build = async (allowDestructive = false) => {
     const appDir = await projectAppDir(project);
     // Before the history check, which would read a moved ledger as changed and point at --allow-destructive.
-    if (appDir === 'sp' && await exists(join(project, appDir, 'migrations'))) {
+    if (appDir !== '.' && await exists(join(project, appDir, 'migrations'))) {
       const oldLedger = appRel(appDir, 'migrations');
       const newLedger = appRel(appDir, '_generated/migrations');
       const generated = appRel(appDir, '_generated');

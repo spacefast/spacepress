@@ -171,9 +171,7 @@ fn root_files(project: &str, layout: &crate::layout::Layout, overlay: &Overlay) 
             && let Ok(browser) =
                 crate::layout::Browser::from_fs(&project_root.scoped(&disk), &root.join(crate::layout::CONFIG))
         {
-            let (browser_files, browser_dirs) = browser.excluded_root_paths();
-            skip_files.extend(browser_files);
-            skip_dirs.extend(browser_dirs);
+            skip_files.extend(browser.excluded_root_files());
         }
         walk(
             root,
@@ -567,7 +565,7 @@ mod tests {
         for (rel, body) in [
             (
                 "spacepress.config.ts",
-                "export default defineConfig({ name: \"t\", dir: \".\", browser: { site: \"web/site.tsx\" } });",
+                "export default defineConfig({ name: \"t\", dir: \".\", browser: { site: \"src/browser.ts\" } });",
             ),
             ("schema.ts", "export const x = 1;"),
             ("app/page.tsx", "export default function Home() { return null; }"),
@@ -584,8 +582,8 @@ mod tests {
                 "src/content.config.ts",
                 "import { defineCollection } from 'astro:content'; export const collections = {};",
             ),
-            ("web/site.tsx", "window.alert(1);"),
-            ("web/helper.ts", "export const w = document.title;"),
+            ("src/browser.ts", "window.alert(1);"),
+            ("src/helper.ts", "export const serverHelper = 1;"),
             ("public/ignored.ts", "this is not valid ts ???"),
             ("target/ignored.ts", "this is not valid ts ???"),
             ("browser/index.ts", "window.alert(1);"),
@@ -614,6 +612,7 @@ mod tests {
         let roots = root_files(&project_str, &layout, &overlay);
         assert!(roots.contains(&"spacepress.config.ts".to_string()), "{roots:?}");
         assert!(roots.contains(&"schema.ts".to_string()), "{roots:?}");
+        assert!(roots.contains(&"src/helper.ts".to_string()), "{roots:?}");
         assert!(roots.contains(&"app/page.tsx".to_string()), "{roots:?}");
         assert!(roots.contains(&"emails/welcome.tsx".to_string()), "{roots:?}");
         assert!(roots.contains(&"_generated/db.d.ts".to_string()), "{roots:?}");
@@ -622,8 +621,7 @@ mod tests {
             "vite.config.ts",
             "vitest.config.mts",
             "src/content.config.ts",
-            "web/site.tsx",
-            "web/helper.ts",
+            "src/browser.ts",
             "public/ignored.ts",
             "target/ignored.ts",
             "browser/index.ts",

@@ -235,7 +235,7 @@ fn capture_after_build(
     }
     let mut app = SourceBundle::default();
     let mut vendor = SourceBundle::default();
-    if program.layout.is_default() && fs.exists(&project.join(program.layout.old_ledger())) {
+    if !program.layout.is_root() && fs.exists(&project.join(program.layout.old_ledger())) {
         return Err(crate::pipeline::moved_ledger_for(&program.layout));
     }
     let migration_dir = project.join(program.layout.migrations());
@@ -1210,7 +1210,7 @@ pub(crate) fn compile_tree(
         .transpose()?
         .unwrap_or_default();
     let old_ledger = layout.old_ledger();
-    if layout.is_default()
+    if !layout.is_root()
         && sources.files.keys().any(|path| {
             path.strip_prefix(&old_ledger)
                 .is_some_and(|suffix| suffix.starts_with('/'))

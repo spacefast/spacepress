@@ -894,12 +894,16 @@ test('dir "." ignores root _generated and dist while tracking root app page.md, 
   await writeFile(join(project, 'target/debug/out.ts'), 'export const ignored = 1;\n');
   assert.equal(await sourceDigest(project), initial);
 
-  // Root-level page.md and theme.json edits change the source digest.
+  // Root-level page.md, nested app/target/ route, and theme.json edits change the source digest.
   await writeFile(join(project, 'app/about/page.md'), '# About us\n');
   const afterMd = await sourceDigest(project);
   assert.notEqual(afterMd, initial);
+  await mkdir(join(project, 'app/target'), { recursive: true });
+  await writeFile(join(project, 'app/target/page.tsx'), 'export default function Target() { return null; }\n');
+  const afterNestedTarget = await sourceDigest(project);
+  assert.notEqual(afterNestedTarget, afterMd);
   await writeFile(join(project, 'theme.json'), '{"version":3,"styles":{}}\n');
-  assert.notEqual(await sourceDigest(project), afterMd);
+  assert.notEqual(await sourceDigest(project), afterNestedTarget);
 
   // migrationHistory reads _generated/migrations/ directly at project root.
   const history = await migrationHistory(project);

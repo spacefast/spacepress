@@ -730,7 +730,7 @@ export default async function Home({ db }: PageProps) {
 }
 
 #[test]
-fn root_dir_layout_skips_custom_browser_dir_and_astro_content_config() {
+fn root_dir_layout_skips_custom_browser_entry_preserves_siblings_and_skips_astro_config() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     write(
@@ -740,7 +740,7 @@ fn root_dir_layout_skips_custom_browser_dir_and_astro_content_config() {
 export default defineConfig({
   name: "root-custom-browser",
   dir: ".",
-  browser: { site: "web/site.ts" },
+  browser: { site: "src/browser.ts" },
 });
 "#,
     );
@@ -751,13 +751,24 @@ export default defineConfig({
 export const notes = collection({ title: f.text() }, { access: { read: "anyone" } });
 "#,
     );
-    // Custom browser entry + sibling helper using browser-only globals must not be scanned as server app modules or typechecked.
+    // Custom browser entry must be skipped, while sibling server modules in `src/` stay discovered and registered.
     write(
         root,
-        "web/helper.ts",
+        "browser/helper.ts",
         "export function mark() { document.title = 'ok'; }\n",
     );
-    write(root, "web/site.ts", "import { mark } from \"./helper\";\nmark();\n");
+    write(
+        root,
+        "src/browser.ts",
+        "import { mark } from \"../browser/helper\";\nmark();\n",
+    );
+    write(
+        root,
+        "src/helper.ts",
+        r#"import { f, table } from "spacepress";
+export const bookmarks = table({ url: f.text() }, { access: { read: "anyone" } });
+"#,
+    );
     // Astro content config is parsed statically by astro_content::module, never loaded as an app module or checked by tsrs.
     write(
         root,
@@ -780,6 +791,10 @@ export const collections = { blog };
 
     let built = compile_ok(root);
     assert!(built.schema.collections.contains_key("notes"));
+    assert!(
+        built.schema.collections.contains_key("bookmarks"),
+        "sibling server module src/helper.ts must not be hidden by browser entry src/browser.ts"
+    );
     assert!(built.schema.collections.contains_key("blog"));
 
     let bin = env!("CARGO_BIN_EXE_spacepress");

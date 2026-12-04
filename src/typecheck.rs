@@ -27,6 +27,9 @@ use tsrs_vfs::{Entries, FS, FileInfo, FileMode};
 
 use crate::pipeline::Built;
 
+mod jsx;
+pub use jsx::BrowserRuntime;
+
 include!(concat!(env!("OUT_DIR"), "/editor_types.rs"));
 
 /// The checker's diagnostics, sorted, and how many are errors.
@@ -65,12 +68,22 @@ pub fn check(project: &Path, built: &Built) -> Report {
     let project = normalize_project(project);
     let overlay = Overlay::new(&project, built);
     let roots = root_files(&project, &built.layout, &overlay);
-    let config = config(built.layout.root(), &roots);
+    let browser_files: BTreeMap<_, _> = built
+        .browser_files
+        .iter()
+        .map(|(rel, runtime)| {
+            let path = tspath::combine_paths(&project, &[&tspath::normalize_slashes(&rel.to_string_lossy())]);
+            (overlay.key(&path), *runtime)
+        })
+        .collect();
+    let has_islands = browser_files.values().any(|runtime| *runtime == BrowserRuntime::React);
+    let config = config(built.layout.root(), &roots, has_islands);
+    let browser_files = has_islands.then_some(browser_files);
     // Type checking recurses deeply (tsrs's own command line runs on a 512 MB stack).
     std::thread::Builder::new()
         .name("typecheck".into())
         .stack_size(512 << 20)
-        .spawn(move || run(project, overlay, &config))
+        .spawn(move || run(project, overlay, &config, browser_files))
         .expect("spawn the type checker")
         .join()
         .expect("the type checker panicked")
@@ -111,7 +124,7 @@ fn overlay_key(path: &str, case_sensitive: bool) -> String {
 /// the public modules (and `react-email`
 /// for `emails/`) mapped to the declarations under `.sp/types/`, local JavaScript modules resolved
 /// but not checked, and `./$types` beside each route through `rootDirs`.
-fn config(dir: &str, files: &[String]) -> serde_json::Value {
+fn config(dir: &str, files: &[String], has_islands: bool) -> serde_json::Value {
     let mut paths = serde_json::Map::new();
     for brand in ["spacepress", "spacefast"] {
         for (subpath, target) in [
@@ -124,7 +137,9 @@ fn config(dir: &str, files: &[String]) -> serde_json::Value {
             paths.insert(format!("{brand}{subpath}"), json!([format!("./types/{target}.d.ts")]));
         }
     }
-    paths.insert("react".into(), json!(["./types/spacepress/react-shim.d.ts"]));
+    if !has_islands {
+        paths.insert("react".into(), json!(["./types/spacepress/react-shim.d.ts"]));
+    }
     paths.insert("react-email".into(), json!(["./types/spacepress/react-email.d.ts"]));
     for prefix in ["#sp", "#spacefast"] {
         paths.insert(
@@ -140,7 +155,7 @@ fn config(dir: &str, files: &[String]) -> serde_json::Value {
         "compilerOptions": {
             "target": "ES2022", "module": "ESNext", "moduleResolution": "bundler",
             "strict": true, "noEmit": true, "allowJs": true, "allowImportingTsExtensions": true, "types": ["node"],
-            "jsx": "react-jsx", "jsxImportSource": "spacepress",
+            "jsx": "react-jsx", "jsxImportSource": if has_islands { "#sp/check" } else { "spacepress" },
             "rootDirs": ["..", format!("../{dir}/_generated/types")], "paths": paths
         },
         "files": files.iter().map(|f| format!("../{f}")).collect::<Vec<_>>(),
@@ -195,7 +210,12 @@ fn walk(root: &Path, rel: &Path, skip: &[String], generated: &str, out: &mut BTr
     }
 }
 
-fn run(project: String, overlay: Overlay, config: &serde_json::Value) -> Report {
+fn run(
+    project: String,
+    overlay: Overlay,
+    config: &serde_json::Value,
+    browser_files: Option<BTreeMap<String, BrowserRuntime>>,
+) -> Report {
     tsrs_compiler::worker_pool();
     let fs: Arc<dyn FS> = Arc::new(tsrs_vfs::bundled::wrap_fs(overlay));
     let host = Host {
@@ -216,7 +236,11 @@ fn run(project: String, overlay: Overlay, config: &serde_json::Value) -> Report 
         None,
         None,
     );
-    let program = tsrs_compiler::new_program(tsrs_compiler::ProgramOptions::new(P::new(parsed), compiler_host));
+    let mut options = tsrs_compiler::ProgramOptions::new(P::new(parsed), compiler_host);
+    if let Some(files) = browser_files {
+        jsx::configure(&mut options, files, fs.use_case_sensitive_file_names());
+    }
+    let program = tsrs_compiler::new_program(options);
     let ctx = tsrs_compiler::Context::default();
     errors.extend(tsrs_compiler::get_diagnostics_of_any_program(
         &ctx,

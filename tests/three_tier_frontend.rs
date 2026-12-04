@@ -547,6 +547,100 @@ export function Navigation() {{ return <div />; }}"#
 }
 
 #[test]
+fn check_uses_project_react_in_islands_and_native_jsx_on_pages() {
+    let host = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/host-types");
+    assert!(
+        host.join("node_modules/@types/react").is_dir(),
+        "run npm ci --prefix tests/host-types"
+    );
+    let tmp = tempfile::tempdir_in(host).unwrap();
+    let root = tmp.path();
+    write(
+        root,
+        "spacepress.config.ts",
+        r#"import { defineConfig } from "spacepress";
+export default defineConfig({ name: "typed-links" });"#,
+    );
+    let island = r#""use client";
+import { Link } from "spacepress/app";
+import { useId } from "react";
+export function Navigation() {
+  const id = useId();
+  return <Link id={id} href="/docs" onClick={event => event.currentTarget.focus()}>Docs</Link>;
+}"#;
+    let page = r#"import { Navigation } from "../components/Navigation";
+import { Link } from "spacepress/app";
+function NativeLink() { return <Link href="/">Home</Link>; }
+export default async function Home() { return <main><NativeLink /><Navigation /></main>; }"#;
+    write(
+        root,
+        "sp/components/Pulse.tsx",
+        r#""use client";
+import { useRef } from "react";
+export function Pulse() {
+  const button = useRef<HTMLButtonElement>();
+  return <button ref={button}>OK</button>;
+}"#,
+    );
+    let component = "sp/components/Navigation.tsx";
+    write(root, component, island);
+    write(root, "sp/app/page.tsx", page);
+    write(
+        root,
+        "sp/app/docs/page.tsx",
+        "export default function Docs() { return <main />; }",
+    );
+    let check = || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_spacepress"))
+            .args(["check", "--json"])
+            .arg(root)
+            .output()
+            .unwrap()
+    };
+    let valid = check();
+    assert!(valid.status.success(), "{}", String::from_utf8_lossy(&valid.stdout));
+
+    write(
+        root,
+        component,
+        &island.replace("/docs", "/typo").replace("focus()", "missing"),
+    );
+    // Leave the invalid component unmounted so this tests the native JSX type diagnostic.
+    write(
+        root,
+        "sp/app/page.tsx",
+        &page
+            .replace("<NativeLink />", "")
+            .replace("href=\"/\"", "href=\"/\" onClick={() => 0}"),
+    );
+    let invalid = check();
+    assert_eq!(invalid.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&invalid.stdout).unwrap();
+    let errors = report["typeDiagnostics"].as_array().unwrap();
+    let locations: Vec<_> = errors
+        .iter()
+        .map(|e| {
+            (
+                e["file"].as_str().unwrap(),
+                e["line"].as_u64().unwrap(),
+                e["column"].as_u64().unwrap(),
+                e["code"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        locations,
+        [
+            ("sp/app/page.tsx", 3, 47, "TS2322"),
+            (component, 6, 24, "TS2322"),
+            (component, 6, 75, "TS2339")
+        ],
+        "{errors:?}"
+    );
+    assert!(errors[2]["message"].as_str().unwrap().contains("HTMLAnchorElement"));
+}
+
+#[test]
 fn tier3_react_island_still_refuses_server_only_imports() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

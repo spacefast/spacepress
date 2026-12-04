@@ -71,6 +71,6 @@ export function DocsLink() {
 }
 ```
 
-A root-relative href follows the origin serving the React document, including a preview inside an iframe. An absolute URL names its destination explicitly. React renders an anchor on the server and hydrates it with the application's React instance.
+A root-relative href follows the origin serving the React document, including a preview inside an iframe. An absolute URL names its destination explicitly. React renders an anchor on the server and hydrates it with the application's React instance. In a SpacePress project, put `"use client"` at the top of a component file that attaches React event handlers to the link.
 
 In a native page, `reloadDocument` loads a fresh document for pages that initialize scripts on load. Omit it to use the WordPress router and its optional prefetch. WordPress resolves protected routes on the server. An explicit `requireAuth` link belongs in a native page where WordPress can build the sign-in URL for the visitor.

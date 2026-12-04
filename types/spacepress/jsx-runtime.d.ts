@@ -7,6 +7,12 @@ export interface NativeProps<Props> { readonly [nativeProps]: Props }
 
 export namespace JSX {
   type LibraryManagedAttributes<C, P> = C extends NativeProps<infer Props> ? Props : P;
+  // Server components render native markup. An imported React island returns a
+  // React element and is mounted by the compiler at that JSX call site.
+  type ComponentResult = Element | { type: unknown; props: unknown; key: unknown } | null;
+  type ElementType = keyof IntrinsicElements
+    | ((...args: never[]) => ComponentResult | Promise<ComponentResult>)
+    | (new (...args: never[]) => { render(): unknown });
   /** Rendered HTML: what a component returns. */
   interface Element {
     readonly __spHtml: true;

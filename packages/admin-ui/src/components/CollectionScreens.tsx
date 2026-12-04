@@ -1,4 +1,4 @@
-import { useCallback, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { AdminApiError } from "../client.js";
 import { allowed, defaults, singularLabel, type Collection, type Row } from "../model.js";
@@ -41,13 +41,19 @@ export function CollectionOverview({
   onSelectCollection,
   getCollectionHref,
   readable,
+  refreshSchema = false,
 }: {
   onSelectCollection: (collection: string) => void;
   getCollectionHref?: (collection: string) => string | undefined;
   readable?: string[];
+  /** When true, bypasses the client's cached schema on mount so schema edits appear immediately. */
+  refreshSchema?: boolean;
 }) {
   const client = useAdminClient();
-  const state = useAsyncLoad(() => client.schema(), [client]);
+  const state = useAsyncLoad(
+    () => client.schema({ force: refreshSchema }),
+    [client, refreshSchema],
+  );
   const allowedList = readable ?? client.readable;
 
   return (
@@ -126,7 +132,24 @@ export function NewDocumentView({
   const client = useAdminClient();
   const singular = singularLabel(c);
   const canCreate = allowed(c.access.create, client.role);
-  const submit = useCallback((values: Row) => client.save(c, values), [client, c]);
+  const [createdRow, setCreatedRow] = useState<Row | null>(null);
+  const createdRowRef = useRef<Row | null>(null);
+  useEffect(() => {
+    createdRowRef.current = null;
+    setCreatedRow(null);
+  }, [c.name]);
+  const submit = useCallback(
+    async (values: Row) => {
+      if (createdRowRef.current) {
+        return createdRowRef.current;
+      }
+      const result = await client.save(c, values);
+      createdRowRef.current = result;
+      setCreatedRow(result);
+      return result;
+    },
+    [client, c],
+  );
   const initial = defaults(c.columns, (column) => allowed(column.create, client.role));
   if (
     c.content &&
@@ -157,7 +180,7 @@ export function NewDocumentView({
           initial={initial}
           editing={false}
           omit={[c.primaryKey]}
-          disabled={!canCreate}
+          disabled={!canCreate || createdRow !== null}
           label={`Create ${singular}`}
           submit={submit}
           onSaved={onCreated}
@@ -237,13 +260,16 @@ export function EditDocumentView({
 export function GlobalsOverview({
   onSelectGlobal,
   getGlobalHref,
+  refreshSchema = false,
 }: {
   onSelectGlobal: (name: string) => void;
   getGlobalHref?: (name: string) => string | undefined;
+  /** When true, bypasses the client's cached schema on mount so schema edits appear immediately. */
+  refreshSchema?: boolean;
 }) {
   const client = useAdminClient();
   const state = useAsyncLoad(async () => {
-    const s = await client.schema();
+    const s = await client.schema({ force: refreshSchema });
     return (
       await Promise.all(
         Object.entries(s.globals).map(async ([name, g]) => {
@@ -259,7 +285,7 @@ export function GlobalsOverview({
         }),
       )
     ).filter((entry): entry is NonNullable<typeof entry> => entry !== null);
-  }, [client]);
+  }, [client, refreshSchema]);
 
   return (
     <div className="sp-ui-root sp-ui-page">
@@ -317,16 +343,19 @@ export function GlobalsOverview({
 export function GlobalDocumentView({
   name,
   onChangeState,
+  refreshSchema = false,
 }: {
   name: string;
   onChangeState?: (state: DocumentChangeHandle) => void;
+  /** When true, bypasses the client's cached schema on mount so schema edits appear immediately. */
+  refreshSchema?: boolean;
 }) {
   const client = useAdminClient();
   const state = useAsyncLoad(async () => {
-    const g = (await client.schema()).globals[name];
+    const g = (await client.schema({ force: refreshSchema })).globals[name];
     if (!g) throw new Error("Global not found.");
     return { g, row: await client.readGlobal(name) };
-  }, [client, name]);
+  }, [client, name, refreshSchema]);
   const submit = useCallback((changes: Row) => client.saveGlobal(name, changes), [client, name]);
 
   if (state.kind !== "ready") {

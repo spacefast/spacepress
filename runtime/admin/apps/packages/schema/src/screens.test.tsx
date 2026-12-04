@@ -1,8 +1,14 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 const mockNavigate = jest.fn();
 let mockSearch: Record<string, unknown> = { page: 2 };
+let mockSchemaColumns: Record<string, unknown> = {
+	id: { type: 'integer', autoIncrement: true },
+	title: { type: 'text' },
+	status: { type: 'text', enum: ['draft', 'published'] },
+};
+let mockPostCount = 0;
 
 jest.mock('@wordpress/route', () => ({
 	useNavigate: () => mockNavigate,
@@ -12,47 +18,55 @@ jest.mock('@wordpress/route', () => ({
 
 jest.mock('@wordpress/api-fetch', () => ({
 	__esModule: true,
-	default: jest.fn(async (opts: { url?: string; path?: string }) => {
-		const target = opts.url ?? opts.path ?? '';
-		if (target.endsWith('/spacepress/v1')) {
-			return {
-				data: {
-					kinds: {
-						articles: {
-							type: 'table',
-							label: 'Articles',
-							primaryKey: 'id',
-							title: 'title',
-							columns: {
-								id: { type: 'integer', autoIncrement: true },
-								title: { type: 'text' },
-								status: { type: 'text', enum: ['draft', 'published'] },
+	default: jest.fn(
+		async (opts: { url?: string; path?: string; method?: string; data?: Record<string, unknown> }) => {
+			const target = opts.url ?? opts.path ?? '';
+			if (target.endsWith('/spacepress/v1')) {
+				return {
+					data: {
+						kinds: {
+							articles: {
+								type: 'table',
+								label: 'Articles',
+								primaryKey: 'id',
+								title: 'title',
+								columns: mockSchemaColumns,
+								access: { read: 'anyone', create: 'editor', update: 'editor' },
 							},
-							access: { read: 'anyone', create: 'editor', update: 'editor' },
 						},
+						globals: {},
 					},
-					globals: {},
-				},
-			};
+				};
+			}
+			if (target.endsWith('/articles') && opts.method === 'POST') {
+				mockPostCount += 1;
+				return {
+					data: { id: 404, ...(opts.data ?? {}) },
+				};
+			}
+			if (target.includes('/articles?')) {
+				return {
+					data: [{ id: 1, title: 'Hello', status: 'published', subtitle: 'Fresh field' }],
+				};
+			}
+			return {};
 		}
-		if (target.includes('/articles?')) {
-			return {
-				data: [{ id: 1, title: 'Hello', status: 'published' }],
-			};
-		}
-		return {};
-	}),
+	),
 }));
 
-jest.mock('@spacepress-admin/admin-toolkit', () => ({
-	useEntityValidity: () => ({
-		documentChanges: null,
-		setDocumentChanges: jest.fn(),
-	}),
-	useRouter: () => ({
-		buildLocation: ({ to }: { to: string }) => ({ href: to }),
-	}),
-}));
+jest.mock('@spacepress-admin/admin-toolkit', () => {
+	// eslint-disable-next-line @typescript-eslint/no-require-imports
+	const React = require('react') as typeof import('react');
+	return {
+		useEntityValidity: () => {
+			const [documentChanges, setDocumentChanges] = React.useState<unknown>(null);
+			return { documentChanges, setDocumentChanges };
+		},
+		useRouter: () => ({
+			buildLocation: ({ to }: { to: string }) => ({ href: to }),
+		}),
+	};
+});
 
 jest.mock('@spacepress-admin/views', () => ({
 	useView: (config: {
@@ -84,12 +98,20 @@ jest.mock('@spacepress-admin/views', () => ({
 jest.mock('@spacepress/admin-ui/styles.css', () => ({}));
 jest.mock('./style.scss', () => ({}));
 
-import { CollectionList } from './screens';
+import { resetSchemaCache } from './api';
+import { CollectionList, NewDocument } from './screens';
 
-describe('schema screens CollectionTable', () => {
+describe('schema screens', () => {
 	beforeEach(() => {
-		mockNavigate.mockClear();
+		mockNavigate.mockReset();
 		mockSearch = { page: 2 };
+		mockPostCount = 0;
+		mockSchemaColumns = {
+			id: { type: 'integer', autoIncrement: true },
+			title: { type: 'text' },
+			status: { type: 'text', enum: ['draft', 'published'] },
+		};
+		resetSchemaCache();
 		window.spAdmin = {
 			native: {},
 			api: '/wp-json/spacepress/v1',
@@ -114,5 +136,49 @@ describe('schema screens CollectionTable', () => {
 				status: 'published',
 			},
 		});
+	});
+
+	test('NewDocument surfaces navigation failure after creation, disables duplicate POST, and provides a direct link to retry opening the created record', async () => {
+		mockNavigate.mockRejectedValueOnce(new Error('Router blocked'));
+		mockNavigate.mockResolvedValueOnce(undefined);
+
+		const user = userEvent.setup();
+		render(<NewDocument />);
+
+		const titleInput = await screen.findByRole('textbox', { name: 'Title' });
+		await user.type(titleInput, 'Created Once');
+		const createBtn = screen.getByRole('button', { name: 'Create Article' });
+		await user.click(createBtn);
+
+		const alert = await screen.findByRole('alert');
+		expect(alert).toHaveTextContent(/Record created, but navigation failed: Router blocked/);
+		expect(mockPostCount).toBe(1);
+		expect(createBtn).toBeDisabled();
+
+		const openLink = screen.getByRole('link', { name: 'Open created record' });
+		expect(openLink).toHaveAttribute('href', '/collections/articles/404');
+		await user.click(openLink);
+
+		await waitFor(() => expect(mockNavigate).toHaveBeenCalledTimes(2));
+		expect(mockNavigate).toHaveBeenLastCalledWith({
+			to: '/collections/articles/404',
+		});
+		expect(mockPostCount).toBe(1);
+	});
+
+	test('reopening a collection screen after a schema change observes new fields without a page reload', async () => {
+		const first = render(<NewDocument />);
+		expect(await screen.findByRole('textbox', { name: 'Title' })).toBeInTheDocument();
+		expect(screen.queryByRole('textbox', { name: 'Subtitle' })).not.toBeInTheDocument();
+		first.unmount();
+
+		// Simulate a backend schema update without replacing window.spAdmin or reloading the page.
+		mockSchemaColumns = {
+			...mockSchemaColumns,
+			subtitle: { type: 'text' },
+		};
+
+		render(<NewDocument />);
+		expect(await screen.findByRole('textbox', { name: 'Subtitle' })).toBeInTheDocument();
 	});
 });

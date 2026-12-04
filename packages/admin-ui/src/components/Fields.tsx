@@ -2,6 +2,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useId,
   useLayoutEffect,
   useRef,
@@ -38,6 +39,7 @@ type FieldState = {
   operation: "create" | "update";
   validation: FieldDrafts;
   role: string;
+  onUploadPendingChange?: (delta: 1 | -1) => void;
 };
 
 export type FieldTree = {
@@ -340,18 +342,40 @@ function FileField({
   value,
   onChange,
   disabled,
+  onUploadPendingChange,
 }: {
   column: Column;
   value: unknown;
   onChange: (v: unknown) => void;
   disabled: boolean;
+  onUploadPendingChange?: (delta: 1 | -1) => void;
 }) {
   const client = useAdminClient();
+  const inheritedUploadPending = useContext(EditingState)?.onUploadPendingChange;
+  const notifyUploadPending = onUploadPendingChange ?? inheritedUploadPending;
+  const notifyUploadPendingRef = useRef(notifyUploadPending);
+  notifyUploadPendingRef.current = notifyUploadPending;
+  const inFlightRef = useRef(0);
+  const mountedRef = useRef(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const bucket = column.bucket ?? "";
   const inputId = useId();
   const inputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      const remaining = inFlightRef.current;
+      if (remaining > 0) {
+        inFlightRef.current = 0;
+        for (let i = 0; i < remaining; i++) {
+          notifyUploadPendingRef.current?.(-1);
+        }
+      }
+    };
+  }, []);
 
   const state = useAsyncLoad(
     async () => (value == null ? null : client.getFile(bucket, String(value))),
@@ -412,16 +436,31 @@ function FileField({
             event.target.value = "";
             setBusy(true);
             setError("");
-            void client
-              .uploadFile(bucket, file)
-              .then((row) => {
+            inFlightRef.current += 1;
+            notifyUploadPendingRef.current?.(1);
+            void (async () => {
+              try {
+                const row = await client.uploadFile(bucket, file);
                 if (typeof row.id !== "number") {
                   throw new Error("The upload returned no file identity.");
                 }
-                onChange(row.id);
-              })
-              .catch((e: unknown) => setError(formatErrorMessage(e)))
-              .finally(() => setBusy(false));
+                if (mountedRef.current) {
+                  onChange(row.id);
+                }
+              } catch (e: unknown) {
+                if (mountedRef.current) {
+                  setError(formatErrorMessage(e));
+                }
+              } finally {
+                if (inFlightRef.current > 0) {
+                  inFlightRef.current -= 1;
+                  notifyUploadPendingRef.current?.(-1);
+                }
+                if (mountedRef.current) {
+                  setBusy(false);
+                }
+              }
+            })();
           }}
         />
         {value != null ? (
@@ -798,6 +837,7 @@ export function Fields({
   jsonDrafts,
   path = "",
   role: roleProp,
+  onUploadPendingChange,
 }: {
   fields: Columns;
   values: Row;
@@ -809,6 +849,7 @@ export function Fields({
   jsonDrafts?: FieldDrafts;
   path?: string;
   role?: string;
+  onUploadPendingChange?: (delta: 1 | -1) => void;
 }) {
   const client = useAdminClient();
   const inherited = useContext(EditingState);
@@ -826,6 +867,7 @@ export function Fields({
     operation: editing ? "update" : "create",
     validation,
     role,
+    onUploadPendingChange,
   };
   return (
     <EditingState.Provider value={state}>

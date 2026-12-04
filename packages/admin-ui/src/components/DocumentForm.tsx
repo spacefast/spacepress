@@ -41,12 +41,21 @@ export function DocumentForm({
   const [changes, setChanges] = useState<Row>({});
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [pendingUploads, setPendingUploads] = useState(0);
   const [saved, setSaved] = useState(false);
   const [pendingSaved, setPendingSaved] = useState<Row | null>(null);
   const [objects] = useState(() => new EditingObjects());
   const drafts = useFieldDrafts({ fields, values, objects, editing, omit, role: client.role });
   const dirty = Object.keys(changes).length > 0;
+  const hasPendingUploads = pendingUploads > 0;
   const saving = useRef(false);
+  const pendingUploadsRef = useRef(0);
+
+  const handleUploadPendingChange = useCallback((delta: 1 | -1) => {
+    const next = Math.max(0, pendingUploadsRef.current + delta);
+    pendingUploadsRef.current = next;
+    setPendingUploads(next);
+  }, []);
 
   const submitRef = useRef(submit);
   submitRef.current = submit;
@@ -67,6 +76,11 @@ export function DocumentForm({
   const handledSavedRef = useRef<Row | null>(null);
 
   const saveChanges = useCallback(async (): Promise<Row | void> => {
+    if (pendingUploadsRef.current > 0) {
+      const message = "Wait for file uploads to finish before saving.";
+      setError(message);
+      throw new Error(message);
+    }
     if (disabledRef.current || !validRef.current) throw new Error("Fix errors before saving.");
     if (saving.current) throw new Error("A save is already in progress.");
     saving.current = true;
@@ -106,27 +120,29 @@ export function DocumentForm({
     onChangeStateRef.current?.({
       dirty,
       valid: drafts.valid,
-      saving: busy,
+      saving: busy || hasPendingUploads,
       save: saveChanges,
     });
-  }, [dirty, drafts.valid, busy, saveChanges]);
+  }, [dirty, drafts.valid, busy, hasPendingUploads, saveChanges]);
 
   useEffect(() => {
-    if (!pendingSaved || !onSavedRef.current || dirty || busy || !drafts.valid) return;
+    if (!pendingSaved || !onSavedRef.current || dirty || busy || hasPendingUploads || !drafts.valid) {
+      return;
+    }
     if (handledSavedRef.current === pendingSaved) return;
     handledSavedRef.current = pendingSaved;
     setPendingSaved(null);
     void Promise.resolve(onSavedRef.current(pendingSaved)).catch((err: unknown) =>
       setError(formatErrorMessage(err)),
     );
-  }, [pendingSaved, dirty, busy, drafts.valid]);
+  }, [pendingSaved, dirty, busy, hasPendingUploads, drafts.valid]);
 
   return (
     <form
       className="sp-ui-form"
       onSubmit={(e) => {
         e.preventDefault();
-        if (disabled || busy || !drafts.valid) return;
+        if (disabled || busy || pendingUploadsRef.current > 0 || !drafts.valid) return;
         void saveChanges()
           .then((result) => {
             if (result && onSaved) setPendingSaved(result);
@@ -152,6 +168,7 @@ export function DocumentForm({
         editing={editing}
         omit={omit}
         disabled={disabled || busy}
+        onUploadPendingChange={handleUploadPendingChange}
         onChange={(key, v) => {
           const nextValues = { ...valuesRef.current, [key]: v };
           valuesRef.current = nextValues;
@@ -166,7 +183,7 @@ export function DocumentForm({
         <button
           type="submit"
           className="sp-ui-btn sp-ui-btn-primary"
-          disabled={disabled || busy || !drafts.valid || (editing && !dirty)}
+          disabled={disabled || busy || hasPendingUploads || !drafts.valid || (editing && !dirty)}
         >
           {busy ? "Saving…" : label}
         </button>

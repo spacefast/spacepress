@@ -108,12 +108,23 @@ export function unwrap(value: unknown): unknown {
 	return 'data' in r ? r.data : r;
 }
 
-export async function schema(): Promise<Schema> {
-	return getAdminClient().schema();
+export function resetSchemaCache(): void {
+	cachedClient?.clearSchemaCache();
+	cachedClient = null;
+	cachedSpAdmin = undefined;
 }
 
-export async function collectionSpec(name: string): Promise<Collection> {
-	return getAdminClient().collectionSpec(name);
+export async function schema(options?: { force?: boolean }): Promise<Schema> {
+	return getAdminClient().schema({ force: options?.force ?? true });
+}
+
+export async function collectionSpec(
+	name: string,
+	options?: { force?: boolean }
+): Promise<Collection> {
+	return getAdminClient().collectionSpec(name, {
+		force: options?.force ?? true,
+	});
 }
 
 export function message(error: unknown): string {

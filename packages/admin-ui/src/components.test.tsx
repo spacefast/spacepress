@@ -507,16 +507,14 @@ describe("@spacepress/admin-ui components", () => {
     await user.clear(titleBox);
     await user.type(titleBox, "Edited");
 
-    // Start a file upload that stays in flight while we submit the form.
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(saveCalls).toEqual([{ title: "Edited" }]);
+
+    // A file upload starts and completes while the save request is still in flight.
     const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
     fireEvent.change(fileInput, {
       target: { files: [new File(["pdf"], "late.pdf", { type: "application/pdf" })] },
     });
-
-    await user.click(screen.getByRole("button", { name: "Save changes" }));
-    expect(saveCalls).toEqual([{ title: "Edited" }]);
-
-    // File upload resolves while the save request is still in flight.
     await act(async () => {
       resolveUpload({ status: 201, headers: {}, body: { data: { id: 55, filename: "late.pdf" } } });
     });
@@ -770,5 +768,226 @@ describe("@spacepress/admin-ui components", () => {
       expect(screen.queryByRole("button", { name: "Alpha" })).not.toBeInTheDocument(),
     );
     expect(screen.getByRole("button", { name: "Beta" })).toBeInTheDocument();
+  });
+
+  test("NewDocumentView blocks submit while a FileField upload is in flight, submits once with the uploaded ID, and never double-POSTs", async () => {
+    let resolveUpload!: (res: AdminResponse) => void;
+    const postBodies: Row[] = [];
+    const created: Row[] = [];
+    let latestHandle: DocumentChangeHandle | null = null;
+
+    const uploadCollection: Collection = {
+      name: "docs",
+      label: "Docs",
+      primaryKey: "id",
+      title: "title",
+      access: { read: "anyone", create: "editor", update: "editor" },
+      columns: columns({
+        id: { type: "integer", autoIncrement: true },
+        title: { type: "text", notNull: true },
+        attachment: { type: "file", bucket: "docs" },
+      }),
+    };
+
+    const client = makeClient((req) => {
+      if (req.path === "/spacepress/v1/files/docs" && req.method === "POST") {
+        return new Promise<AdminResponse>((resolve) => {
+          resolveUpload = resolve;
+        });
+      }
+      if (req.path === "/spacepress/v1/files/docs/77") {
+        return {
+          status: 200,
+          headers: {},
+          body: { data: { id: 77, filename: "spec.pdf", url: "https://example.test/spec.pdf" } },
+        };
+      }
+      if (req.path === "/spacepress/v1/docs" && req.method === "POST") {
+        const body = req.body as Row;
+        postBodies.push(body);
+        return { status: 201, headers: {}, body: { data: { id: 201, ...body } } };
+      }
+      return { status: 404, headers: {}, body: {} };
+    });
+
+    const user = userEvent.setup();
+    const { container } = render(
+      <AdminClientProvider client={client}>
+        <NewDocumentView
+          collection={uploadCollection}
+          onBack={() => undefined}
+          onCreated={(row) => {
+            created.push(row);
+          }}
+          onChangeState={(handle) => {
+            latestHandle = handle;
+          }}
+        />
+      </AdminClientProvider>,
+    );
+
+    await user.type(screen.getByRole("textbox", { name: "Title" }), "Spec");
+
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(fileInput, {
+      target: { files: [new File(["pdf"], "spec.pdf", { type: "application/pdf" })] },
+    });
+
+    const createBtn = screen.getByRole("button", { name: "Create Doc" });
+    expect(createBtn).toBeDisabled();
+    expect(latestHandle?.saving).toBe(true);
+
+    // Programmatic save (e.g. leave-dialog Save) is also rejected while upload is pending.
+    await act(async () => {
+      await expect(latestHandle!.save()).rejects.toThrow(/Wait for file uploads to finish/);
+    });
+    expect(postBodies).toHaveLength(0);
+
+    // Once upload resolves, submit re-enables and sends a single POST with attachment: 77.
+    await act(async () => {
+      resolveUpload({ status: 201, headers: {}, body: { data: { id: 77, filename: "spec.pdf" } } });
+    });
+
+    expect(createBtn).toBeEnabled();
+    expect(latestHandle?.saving).toBe(false);
+
+    await user.click(createBtn);
+    await waitFor(() =>
+      expect(created).toEqual([{ id: 201, title: "Spec", attachment: 77 }]),
+    );
+    expect(postBodies).toEqual([{ title: "Spec", attachment: 77 }]);
+
+    // Create button is disabled after creation and any extra save call cannot double-POST.
+    expect(createBtn).toBeDisabled();
+    await act(async () => {
+      await expect(latestHandle!.save()).rejects.toThrow();
+    });
+    expect(postBodies).toHaveLength(1);
+  });
+
+  test("CollectionList steps back from page 2 to page 1 when the last item on page 2 is deleted", async () => {
+    let page1Rows: Row[] = [
+      { id: 1, title: "First", slug: "first", status: "published" },
+    ];
+    let page2Rows: Row[] = [
+      { id: 2, title: "Only On Page Two", slug: "second", status: "draft" },
+    ];
+    const client = makeClient((req) => {
+      if (req.method === "DELETE" && req.path.endsWith("/2")) {
+        page2Rows = [];
+        return { status: 204, headers: {}, body: null };
+      }
+      if (req.path.startsWith("/spacepress/v1/articles?")) {
+        const params = new URLSearchParams(req.path.split("?")[1] ?? "");
+        const offset = Number(params.get("offset") ?? "0");
+        return {
+          status: 200,
+          headers: {},
+          body: { data: offset === 0 ? page1Rows : page2Rows },
+        };
+      }
+      return { status: 404, headers: {}, body: {} };
+    });
+
+    function PagedHarness() {
+      const [query, setQuery] = useState<CollectionListQuery>({ page: 2, perPage: 1 });
+      return (
+        <AdminClientProvider client={client}>
+          <CollectionList
+            collection={SAMPLE_COLLECTION}
+            query={query}
+            onQueryChange={setQuery}
+            onCreate={() => undefined}
+            onEdit={() => undefined}
+          />
+          <output data-testid="current-page">{String(query.page ?? 1)}</output>
+        </AdminClientProvider>
+      );
+    }
+
+    const user = userEvent.setup();
+    render(<PagedHarness />);
+
+    const row = await screen.findByRole("row", { name: /Only On Page Two/ });
+    await user.click(within(row).getByRole("button", { name: "Delete" }));
+    const dialog = screen.getByRole("dialog", { name: "Delete Article" });
+    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+
+    await waitFor(() => expect(screen.getByTestId("current-page")).toHaveTextContent("1"));
+    expect(await screen.findByRole("button", { name: "First" })).toBeInTheDocument();
+  });
+
+  test("CollectionList empty page > 1 still renders a Previous page button if host does not change page", async () => {
+    const client = makeClient(() => ({ status: 200, headers: {}, body: { data: [] } }));
+    const queries: CollectionListQuery[] = [];
+    const user = userEvent.setup();
+    render(
+      <AdminClientProvider client={client}>
+        <CollectionList
+          collection={SAMPLE_COLLECTION}
+          query={{ page: 2, perPage: 20 }}
+          onQueryChange={(next) => queries.push(next)}
+          onCreate={() => undefined}
+          onEdit={() => undefined}
+        />
+      </AdminClientProvider>,
+    );
+
+    const prevBtn = await screen.findByRole("button", { name: "Previous page" });
+    expect(queries.some((q) => q.page === 1)).toBe(true);
+    await user.click(prevBtn);
+    expect(queries[queries.length - 1]?.page).toBe(1);
+  });
+
+  test("CollectionList delete dialog traps focus inside dialog while deletion is pending", async () => {
+    let resolveDelete!: (res: AdminResponse) => void;
+    const client = makeClient((req) => {
+      if (req.method === "DELETE") {
+        return new Promise<AdminResponse>((resolve) => {
+          resolveDelete = resolve;
+        });
+      }
+      return {
+        status: 200,
+        headers: {},
+        body: { data: [{ id: 1, title: "Alpha", slug: "alpha", status: "published" }] },
+      };
+    });
+
+    const user = userEvent.setup();
+    render(
+      <AdminClientProvider client={client}>
+        <CollectionList
+          collection={SAMPLE_COLLECTION}
+          query={{ page: 1, perPage: 20 }}
+          onQueryChange={() => undefined}
+          onCreate={() => undefined}
+          onEdit={() => undefined}
+        />
+      </AdminClientProvider>,
+    );
+
+    const row = await screen.findByRole("row", { name: /Alpha/ });
+    await user.click(within(row).getByRole("button", { name: "Delete" }));
+    const dialogBackdrop = screen.getByRole("dialog", { name: "Delete Article" });
+    await user.click(within(dialogBackdrop).getByRole("button", { name: "Delete" }));
+
+    // While deleting, both buttons are disabled and focus moves to the dialog container.
+    expect(within(dialogBackdrop).getByRole("button", { name: "Cancel" })).toBeDisabled();
+    expect(within(dialogBackdrop).getByRole("button", { name: "Deleting…" })).toBeDisabled();
+    expect(dialogBackdrop.contains(document.activeElement)).toBe(true);
+
+    // Tab and Shift+Tab must remain trapped inside the dialog while deleting.
+    await user.tab();
+    expect(dialogBackdrop.contains(document.activeElement)).toBe(true);
+    await user.tab({ shift: true });
+    expect(dialogBackdrop.contains(document.activeElement)).toBe(true);
+
+    await act(async () => {
+      resolveDelete({ status: 204, headers: {}, body: null });
+    });
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Delete Article" })).not.toBeInTheDocument(),
+    );
   });
 });

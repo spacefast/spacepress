@@ -181,7 +181,11 @@ export function CollectionList({
               'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
             ),
           );
-          if (focusables.length === 0) return;
+          if (focusables.length === 0) {
+            e.preventDefault();
+            dialog.focus();
+            return;
+          }
           const first = focusables[0];
           const last = focusables[focusables.length - 1];
           const active = document.activeElement as HTMLElement | null;
@@ -210,6 +214,12 @@ export function CollectionList({
       }
     }
   }, [isConfirmOpen]);
+
+  useEffect(() => {
+    if (isConfirmOpen && deleting) {
+      confirmDialogRef.current?.focus();
+    }
+  }, [isConfirmOpen, deleting]);
 
   useEffect(() => {
     if (!viewMenuOpen) return;
@@ -293,6 +303,24 @@ export function CollectionList({
     onVisibleColumnsChange(next);
   };
 
+  const queryRef = useRef(query);
+  queryRef.current = query;
+  const onQueryChangeRef = useRef(onQueryChange);
+  onQueryChangeRef.current = onQueryChange;
+  const steppedBackKeyRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (state.kind !== "ready") return;
+    if (state.value.rows.length > 0 || page <= 1) {
+      steppedBackKeyRef.current = null;
+      return;
+    }
+    const key = `${c.name}:${page}:${search}:${statusFilter}:${revision}`;
+    if (steppedBackKeyRef.current === key) return;
+    steppedBackKeyRef.current = key;
+    onQueryChangeRef.current({ ...queryRef.current, page: page - 1 });
+  }, [state, c.name, page, search, statusFilter, revision]);
+
   const rows = state.kind === "ready" ? state.value.rows : [];
   const rowId = (row: Row) => String(row[c.primaryKey]);
   const visibleSelected = selectedIds.filter((id) => rows.some((r) => rowId(r) === id));
@@ -331,6 +359,11 @@ export function CollectionList({
       }
       if (succeededIds.size > 0) {
         setSelectedIds((prev) => prev.filter((id) => !succeededIds.has(id)));
+        const clearedPage =
+          page > 1 && rows.length > 0 && rows.every((r) => succeededIds.has(rowId(r)));
+        if (clearedPage) {
+          onQueryChangeRef.current({ ...queryRef.current, page: page - 1 });
+        }
         setRevision((r) => r + 1);
       }
       if (firstError !== null) {
@@ -500,9 +533,22 @@ export function CollectionList({
         <LoadingState state={state} />
       ) : rows.length === 0 ? (
         <div className="sp-ui-empty">
-          {search || statusFilter !== "all"
-            ? `No matching ${c.label.toLowerCase()} found.`
-            : `No ${c.label.toLowerCase()} yet.`}
+          <p>
+            {page > 1
+              ? `No ${c.label.toLowerCase()} on page ${page}.`
+              : search || statusFilter !== "all"
+                ? `No matching ${c.label.toLowerCase()} found.`
+                : `No ${c.label.toLowerCase()} yet.`}
+          </p>
+          {page > 1 ? (
+            <button
+              type="button"
+              className="sp-ui-btn sp-ui-btn-secondary sp-ui-btn-sm"
+              onClick={() => onQueryChange({ ...query, page: Math.max(1, page - 1) })}
+            >
+              Previous page
+            </button>
+          ) : null}
         </div>
       ) : (
         <>
@@ -717,7 +763,7 @@ export function CollectionList({
           aria-modal="true"
           aria-labelledby={confirmTitleId}
         >
-          <div className="sp-ui-dialog" ref={confirmDialogRef}>
+          <div className="sp-ui-dialog" ref={confirmDialogRef} tabIndex={-1}>
             <h2 id={confirmTitleId}>
               {confirmDelete.length === 1
                 ? `Delete ${singular}`

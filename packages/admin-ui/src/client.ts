@@ -174,8 +174,12 @@ export class SpacepressAdminClient {
     );
   }
 
-  resetSchemaCache(): void {
+  clearSchemaCache(): void {
     this.schemaPromise = null;
+  }
+
+  resetSchemaCache(): void {
+    this.clearSchemaCache();
   }
 
   /** Resolve the viewer's live SpacePress role via `GET <apiPrefix>/me` if needed. */
@@ -205,8 +209,8 @@ export class SpacepressAdminClient {
     return res.body;
   }
 
-  async schema(): Promise<Schema> {
-    if (this.schemaPromise) return this.schemaPromise;
+  async schema(options?: { force?: boolean }): Promise<Schema> {
+    if (!options?.force && this.schemaPromise) return this.schemaPromise;
     const pending = this.requestJson({ path: this.apiPrefix })
       .then((described) => parseDescribedSchema(described))
       .catch((error: unknown) => {
@@ -217,8 +221,8 @@ export class SpacepressAdminClient {
     return pending;
   }
 
-  async collectionSpec(name: string): Promise<Collection> {
-    const c = (await this.schema()).collections[name];
+  async collectionSpec(name: string, options?: { force?: boolean }): Promise<Collection> {
+    const c = (await this.schema(options)).collections[name];
     if (!c) throw new Error("Collection not found.");
     return c;
   }

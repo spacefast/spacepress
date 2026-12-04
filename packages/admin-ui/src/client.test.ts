@@ -175,6 +175,12 @@ describe("@spacepress/admin-ui client & transports", () => {
     expect(Object.keys((await preloaded.schema()).collections)).toEqual(["notes"]);
     expect(calls).toHaveLength(1);
 
+    preloaded.clearSchemaCache();
+    expect(Object.keys((await preloaded.schema()).collections)).toEqual(["notes"]);
+    expect(calls).toHaveLength(2);
+    expect(Object.keys((await preloaded.schema({ force: true })).collections)).toEqual(["notes"]);
+    expect(calls).toHaveLength(3);
+
     expect(await preloaded.resolveRole()).toBe("editor");
     expect(preloaded.role).toBe("editor");
 

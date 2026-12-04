@@ -10,6 +10,7 @@ import {
 	GlobalsOverview as SharedGlobalsOverview,
 	LoadingState,
 	NewDocumentView as SharedNewDocumentView,
+	formatErrorMessage,
 	type CollectionListQuery,
 	type DocumentChangeHandle,
 } from '@spacepress/admin-ui';
@@ -73,6 +74,7 @@ function useRouteHref() {
 function useDocumentChangeBridge(onSaved?: (result: Row) => Promise<void> | void) {
 	const { documentChanges, setDocumentChanges } = useEntityValidity();
 	const [pendingSaved, setPendingSaved] = useState<Row | null>(null);
+	const [savedError, setSavedError] = useState('');
 	const onSavedRef = useRef(onSaved);
 	onSavedRef.current = onSaved;
 	const handledSavedRef = useRef<Row | null>(null);
@@ -105,14 +107,19 @@ function useDocumentChangeBridge(onSaved?: (result: Row) => Promise<void> | void
 		if (handledSavedRef.current === pendingSaved) return;
 		handledSavedRef.current = pendingSaved;
 		setPendingSaved(null);
-		void Promise.resolve(onSavedRef.current(pendingSaved));
+		setSavedError('');
+		void Promise.resolve()
+			.then(() => onSavedRef.current?.(pendingSaved))
+			.catch((err: unknown) => {
+				setSavedError(formatErrorMessage(err));
+			});
 	}, [pendingSaved, documentChanges]);
 
 	const handleSaved = useCallback((result: Row) => {
 		if (onSavedRef.current) setPendingSaved(result);
 	}, []);
 
-	return { onChangeState, handleSaved };
+	return { onChangeState, handleSaved, savedError };
 }
 
 export function Overview() {
@@ -122,6 +129,7 @@ export function Overview() {
 	return (
 		<AdminClientProvider client={client}>
 			<SharedCollectionOverview
+				refreshSchema
 				onSelectCollection={(collection) => {
 					void navigate({ to: `/collections/${collection}` });
 				}}
@@ -290,10 +298,15 @@ export function DocumentForm({
 	onSaved?: (result: Row) => Promise<void>;
 }) {
 	const client = getAdminClient();
-	const { onChangeState, handleSaved } = useDocumentChangeBridge(onSaved);
+	const { onChangeState, handleSaved, savedError } = useDocumentChangeBridge(onSaved);
 	return (
 		<AdminClientProvider client={client}>
 			<div className="sp-ui-root">
+				{savedError ? (
+					<div role="alert" className="sp-ui-notice sp-ui-notice-error">
+						<span>{savedError}</span>
+					</div>
+				) : null}
 				<SharedDocumentForm
 					fields={fields}
 					initial={initial}
@@ -316,17 +329,38 @@ export function NewDocument() {
 	const navigate = useNavigate();
 	const href = useRouteHref();
 	const client = getAdminClient();
+	const [createdId, setCreatedId] = useState<string | null>(null);
+	const [navError, setNavError] = useState('');
+
+	useEffect(() => {
+		setCreatedId(null);
+		setNavError('');
+	}, [collection]);
+
+	const openCreatedRecord = useCallback(
+		async (id: string) => {
+			setNavError('');
+			try {
+				await navigate({
+					to: `/collections/${collection}/${encodeURIComponent(id)}`,
+				});
+			} catch (err: unknown) {
+				setNavError(formatErrorMessage(err));
+			}
+		},
+		[collection, navigate]
+	);
 
 	const onCreated = useCallback(
 		async (row: Row) => {
 			if (state.kind !== 'ready') return;
-			await navigate({
-				to: `/collections/${collection}/${encodeURIComponent(String(row[state.value.primaryKey]))}`,
-			});
+			const id = String(row[state.value.primaryKey]);
+			setCreatedId(id);
+			await openCreatedRecord(id);
 		},
-		[collection, navigate, state]
+		[openCreatedRecord, state]
 	);
-	const { onChangeState, handleSaved } = useDocumentChangeBridge(onCreated);
+	const { onChangeState, handleSaved, savedError } = useDocumentChangeBridge(onCreated);
 
 	if (state.kind !== 'ready') {
 		return (
@@ -341,8 +375,45 @@ export function NewDocument() {
 		);
 	}
 
+	const createdPath =
+		createdId !== null
+			? `/collections/${collection}/${encodeURIComponent(createdId)}`
+			: null;
+	const failureMessage = navError || savedError;
+
 	return (
 		<AdminClientProvider client={client}>
+			{failureMessage ? (
+				<div className="sp-ui-root" style={{ padding: '16px 24px 0' }}>
+					<div role="alert" className="sp-ui-notice sp-ui-notice-error">
+						<span>
+							{createdId !== null
+								? `Record created, but navigation failed: ${failureMessage}`
+								: failureMessage}
+						</span>
+						{createdId !== null && createdPath ? (
+							<a
+								href={href(createdPath)}
+								className="sp-ui-btn sp-ui-btn-secondary sp-ui-btn-sm"
+								onClick={(e) => {
+									if (
+										!e.metaKey &&
+										!e.ctrlKey &&
+										!e.shiftKey &&
+										!e.altKey &&
+										e.button === 0
+									) {
+										e.preventDefault();
+										void openCreatedRecord(createdId);
+									}
+								}}
+							>
+								Open created record
+							</a>
+						) : null}
+					</div>
+				</div>
+			) : null}
 			<SharedNewDocumentView
 				collection={state.value}
 				backHref={href(`/collections/${collection}`)}
@@ -402,6 +473,7 @@ export function Globals() {
 	return (
 		<AdminClientProvider client={client}>
 			<SharedGlobalsOverview
+				refreshSchema
 				onSelectGlobal={(name) => {
 					void navigate({ to: `/globals/${name}` });
 				}}
@@ -417,7 +489,11 @@ export function GlobalDocument() {
 	const { onChangeState } = useDocumentChangeBridge();
 	return (
 		<AdminClientProvider client={client}>
-			<SharedGlobalDocumentView name={name} onChangeState={onChangeState} />
+			<SharedGlobalDocumentView
+				name={name}
+				refreshSchema
+				onChangeState={onChangeState}
+			/>
 		</AdminClientProvider>
 	);
 }

@@ -64,6 +64,9 @@ export default function Links() {
     <Link href="/?p=1#article" prefetch>Post</Link>
     <Link href="/?feed=rss2" prefetch>Feed</Link>
     <Link href="/?view=compact#section" prefetch>App</Link>
+    <Link href="/links?view=compact#section" prefetch reloadDocument>Reload</Link>
+    <Link href="/links" prefetch reloadDocument={false}>Navigate</Link>
+    <Link href="/?view=compact#section" reloadDocument>Guarded reload</Link>
   </main>;
 }"#,
         ),
@@ -1334,6 +1337,15 @@ fn refuses_route_shapes_and_exports_with_a_fix() {
             "import { Link } from \"spacepress/app\";\nexport default function P() { return <Link href=\"//evil.example\">x</Link>; }\n",
         )],
         "isn't a URL a link can point to",
+        "sp/app/page.tsx:2:",
+    );
+    rejects(
+        &dir,
+        &[(
+            "sp/app/page.tsx",
+            "import { Link } from \"spacepress/app\";\nexport default function P() { return <Link href=\"/\" reloadDocument=\"true\">x</Link>; }\n",
+        )],
+        "`<Link reloadDocument>` takes boolean",
         "sp/app/page.tsx:2:",
     );
     let _ = std::fs::remove_dir_all(dir);

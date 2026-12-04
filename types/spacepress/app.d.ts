@@ -1,5 +1,5 @@
 // "spacepress/app": pages, layouts and HTTP routes under <dir>/app/ (docs/spec/rendering.md §2–§4).
-// Types only: the compiler lowers these to PHP; nothing here runs in Node or the browser.
+// The native compiler lowers these helpers to PHP. Link also renders in React.
 /// <reference path="./assets.d.ts" />
 import type { AccessCtx, Action, ReadOnlyDb, RouteRequest, RouteResponse, User } from "./index.d.ts";
 import type { JSX } from "./jsx-runtime.d.ts";
@@ -200,11 +200,13 @@ export declare function Image(props: {
 }): JSX.Element;
 /**
  * A link. A path on this site navigates inside the router region (`@wordpress/interactivity-router`)
- * once JavaScript runs; without it, it is an ordinary link.
+ * once JavaScript runs. React renders an ordinary anchor during SSR and hydration.
  */
 export declare function Link(props: {
   href: Href;
-  children?: JSX.Element | string | number | (JSX.Element | string | number)[];
+  children?: LinkChild;
+  /** Load the destination document in the current browsing context. */
+  reloadDocument?: boolean;
   prefetch?: boolean;
   /** Override automatic sign-in routing for a local destination. By default its page and layout guards decide. */
   requireAuth?: boolean;
@@ -214,7 +216,11 @@ export declare function Link(props: {
   rel?: string;
   target?: string;
   "aria-current"?: string;
-}): JSX.Element;
+}): JSX.Element & { type: "a"; props: unknown; key: string | null };
+
+// A React element's public shape lets React children and nested links type-check
+// in shared components, including native projects with no React installation.
+type LinkChild = JSX.Child | { type: unknown; props: unknown; key: string | null } | Iterable<LinkChild>;
 
 /** A GET search form using the app's `q` query parameter. */
 export declare function Search(props: { action?: Href; label?: string; placeholder?: string; className?: string }): JSX.Element;

@@ -19,6 +19,8 @@ export type Column = {
   create?: string | boolean;
   write?: string | boolean;
   initial?: unknown;
+  /** True on authored custom fields stored as product meta on WooCommerce product collections. */
+  commerceMeta?: boolean;
 };
 
 /** Form-owned identity and provenance; never serialized into document values. */
@@ -81,6 +83,8 @@ export type Collection = {
   storage?: string;
   /** REST kind type from `/wp-json/spacepress/v1` (`post`, `users`, `table`, `taxonomy`). */
   kindType?: string;
+  /** Commerce collection kind reported by `/wp-json/spacepress/v1` (`product`, `order`, etc.). */
+  commerce?: string;
   /** Core REST route reported by `/wp-json/spacepress/v1`, e.g. `/wp/v2/posts`. */
   route?: string;
   ui?: KindUi;
@@ -195,6 +199,7 @@ export function columns(value: unknown): Columns {
           create: summary(access.create),
           write: summary(access.update),
           initial: d.value,
+          ...(c.commerceMeta === true ? { commerceMeta: true } : {}),
         },
       ];
     }),
@@ -250,6 +255,7 @@ export function parseSchema(value: unknown): Schema {
             excerpt: text(c.excerpt),
             storage: text(c.storage) ?? text(c.kind),
             kindType: text(c.type),
+            commerce: text(c.commerce),
             route: text(c.route),
             ui: parseKindUi(c.ui),
             access: map(c.access),

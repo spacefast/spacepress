@@ -82,13 +82,20 @@ describe("@spacepress/admin-ui model", () => {
       collections: {
         notes: {
           label: "Notes",
-          columns: { id: { type: "integer", autoIncrement: true }, title: { type: "text" } },
+          commerce: "product",
+          columns: {
+            id: { type: "integer", autoIncrement: true },
+            title: { type: "text" },
+            brand: { type: "text", commerceMeta: true },
+          },
           access: {},
         },
       },
       globals: {},
     });
     expect(Object.keys(direct.collections)).toEqual(["notes"]);
+    expect(direct.collections.notes.commerce).toBe("product");
+    expect(direct.collections.notes.columns.brand.commerceMeta).toBe(true);
   });
 
   test("label, singularLabel, defaultListColumns, stripHtml, and decodeHtmlEntities", () => {

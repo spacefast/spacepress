@@ -1300,4 +1300,125 @@ describe("@spacepress/admin-ui components", () => {
       expect.objectContaining({ page: 1, orderBy: "summary", direction: "desc" }),
     ]);
   });
+
+  test("CollectionList honors commerce sort allowlists (paidAt non-sortable, createdAt sortable on orders; authored meta sortable, url non-sortable on products)", async () => {
+    const ordersCollection: Collection = {
+      name: "orders",
+      label: "Orders",
+      primaryKey: "id",
+      commerce: "order",
+      ui: { defaultColumns: ["status", "createdAt", "paidAt", "paymentMethod", "total"] },
+      access: { read: "admin" },
+      columns: columns({
+        id: { type: "integer", autoIncrement: true },
+        status: { type: "text" },
+        createdAt: { type: "timestamp" },
+        paidAt: { type: "timestamp" },
+        paymentMethod: { type: "text" },
+        total: { type: "text" },
+      }),
+    };
+    const productsCollection: Collection = {
+      name: "products",
+      label: "Products",
+      primaryKey: "id",
+      title: "name",
+      commerce: "product",
+      ui: { defaultColumns: ["price", "url", "brand"] },
+      access: { read: "anyone" },
+      columns: columns({
+        id: { type: "integer", autoIncrement: true },
+        name: { type: "text" },
+        price: { type: "text" },
+        url: { type: "url" },
+        brand: { type: "text", commerceMeta: true },
+      }),
+    };
+
+    const client = makeClient((req) => {
+      if (req.path.startsWith("/spacepress/v1/orders?")) {
+        return {
+          status: 200,
+          headers: {},
+          body: {
+            data: [
+              {
+                id: 10,
+                status: "completed",
+                createdAt: "2026-05-01T10:00:00Z",
+                paidAt: "2026-05-01T10:05:00Z",
+                paymentMethod: "stripe",
+                total: "42.00",
+              },
+            ],
+          },
+        };
+      }
+      return {
+        status: 200,
+        headers: {},
+        body: {
+          data: [
+            { id: 1, name: "Mug", price: "15.00", url: "https://example.test/mug", brand: "Acme" },
+          ],
+        },
+      };
+    });
+
+    const queryChanges: CollectionListQuery[] = [];
+    const user = userEvent.setup();
+    const { unmount } = render(
+      <AdminClientProvider client={client}>
+        <CollectionList
+          collection={ordersCollection}
+          query={{ page: 1, perPage: 20 }}
+          onQueryChange={(next) => queryChanges.push(next)}
+          onCreate={() => undefined}
+          onEdit={() => undefined}
+        />
+      </AdminClientProvider>,
+    );
+
+    await screen.findByRole("button", { name: "10" });
+
+    // Non-allowed order columns render plain text headers without sort buttons.
+    for (const label of ["Paid At", "Payment Method"]) {
+      const header = screen.getByRole("columnheader", { name: label });
+      expect(within(header).queryByRole("button")).not.toBeInTheDocument();
+      await user.click(header);
+    }
+    expect(queryChanges).toHaveLength(0);
+
+    // Allowed order column (Created At) remains sortable.
+    const createdHeader = screen.getByRole("columnheader", { name: "Created At" });
+    await user.click(within(createdHeader).getByRole("button", { name: "Created At" }));
+    expect(queryChanges).toEqual([
+      expect.objectContaining({ page: 1, orderBy: "createdAt", direction: "desc" }),
+    ]);
+    unmount();
+
+    // Products: url is not sortable; price and commerceMeta brand are sortable.
+    queryChanges.length = 0;
+    render(
+      <AdminClientProvider client={client}>
+        <CollectionList
+          collection={productsCollection}
+          query={{ page: 1, perPage: 20 }}
+          onQueryChange={(next) => queryChanges.push(next)}
+          onCreate={() => undefined}
+          onEdit={() => undefined}
+        />
+      </AdminClientProvider>,
+    );
+
+    await screen.findByRole("button", { name: "Mug" });
+    const urlHeader = screen.getByRole("columnheader", { name: "Url" });
+    expect(within(urlHeader).queryByRole("button")).not.toBeInTheDocument();
+
+    const brandHeader = screen.getByRole("columnheader", { name: "Brand" });
+    await user.click(within(brandHeader).getByRole("button", { name: "Brand" }));
+    expect(queryChanges).toEqual([
+      expect.objectContaining({ page: 1, orderBy: "brand", direction: "desc" }),
+    ]);
+  });
 });

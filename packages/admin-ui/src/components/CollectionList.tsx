@@ -90,6 +90,32 @@ const NON_SORTABLE_COLUMN_TYPES = new Set([
   "refList",
 ]);
 
+const COMMERCE_PRODUCT_SORTABLE = new Set([
+  "id",
+  "uid",
+  "name",
+  "slug",
+  "description",
+  "shortDescription",
+  "status",
+  "sku",
+  "price",
+  "availability",
+  "virtual",
+  "downloadable",
+  "stockQuantity",
+]);
+
+const COMMERCE_ORDER_SORTABLE = new Set([
+  "id",
+  "status",
+  "createdAt",
+  "updatedAt",
+  "customer",
+  "total",
+  "currency",
+]);
+
 function isSortableColumn(c: Collection, colId: string, isNative: boolean): boolean {
   if (colId === "_modified" || colId === c.primaryKey) return true;
   if (isNative) return colId === c.title;
@@ -97,6 +123,12 @@ function isSortableColumn(c: Collection, colId: string, isNative: boolean): bool
   if (!col) return false;
   if (col.multiple || NON_SORTABLE_COLUMN_TYPES.has(col.type)) return false;
   if (c.kindType === "post" && c.content === colId) return false;
+  if (c.commerce === "order") {
+    return COMMERCE_ORDER_SORTABLE.has(colId);
+  }
+  if (c.commerce === "product") {
+    return COMMERCE_PRODUCT_SORTABLE.has(colId) || col.commerceMeta === true;
+  }
   return true;
 }
 

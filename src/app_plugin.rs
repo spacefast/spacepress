@@ -413,10 +413,9 @@ fn build_files(
             }
         }
         for (dir, names) in immutable_by_dir {
-            files.push((
-                at(&format!("public/{dir}/.htaccess")),
-                crate::assets::immutable_htaccess(&dir, &names).into_bytes(),
-            ));
+            if let Some(htaccess) = crate::assets::immutable_htaccess(&dir, &names) {
+                files.push((at(&format!("public/{dir}/.htaccess")), htaccess.into_bytes()));
+            }
         }
     }
     files

@@ -65,6 +65,7 @@ export default function Links() {
     <Link href="/?feed=rss2" prefetch>Feed</Link>
     <Link href="/?view=compact#section" prefetch>App</Link>
     <Link href="/links?view=compact#section" prefetch reloadDocument>Reload</Link>
+    <Link href="/" requireAuth={false} reloadDocument>Reload home</Link>
     <Link href="/links" prefetch reloadDocument={false}>Navigate</Link>
     <Link href="/?view=compact#section" reloadDocument>Guarded reload</Link>
   </main>;
@@ -470,6 +471,13 @@ fn app_router_serves_item_pages_under_a_subdirectory() {
         false
     ]);
     let login = serde_json::json!([seen["login for target"], "", "", false]);
+    assert_eq!(protected["guest"]["document path"], seen["login for target"]);
+    assert_eq!(protected["guest"]["document absolute"], seen["login for target"]);
+    assert_eq!(
+        protected["member"]["document path"],
+        "/blog/notes/dawn-on-the-ridge/?q=tea%20time&sort=new#body"
+    );
+    assert_eq!(protected["member"]["document absolute"], direct[0]);
     for name in ["protected path", "protected absolute"] {
         assert_eq!(protected["guest"][name], login, "{name}: {seen}");
         assert_eq!(protected["member"][name], direct, "{name}: {seen}");

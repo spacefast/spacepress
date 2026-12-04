@@ -56,7 +56,8 @@ $expected = array(
 	'Post'           => array( "$url/?p=1#article", false, false ),
 	'Feed'           => array( "$url/?feed=rss2", false, false ),
 	'App'            => array( add_query_arg( 'redirect_to', urlencode( "$url/?view=compact#section" ), "$url/wp-login.php" ), false, false ),
-	'Reload'         => array( "$url/links/?view=compact#section", false, false ),
+	'Reload'         => array( '/links/?view=compact#section', false, false ),
+	'Reload home'    => array( '/', false, false ),
 	'Navigate'       => array( "$url/links/", true, true ),
 	'Guarded reload' => array( add_query_arg( 'redirect_to', urlencode( "$url/?view=compact#section" ), "$url/wp-login.php" ), false, false ),
 );

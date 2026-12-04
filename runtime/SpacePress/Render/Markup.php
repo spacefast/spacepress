@@ -44,7 +44,11 @@ final class Markup {
 		$href  = $props['href'] ?? null;
 		$local = is_string( $href ) ? self::local_href( $href ) : null;
 		if ( null !== $local ) {
-			$props['href'] = home_url( \SpacePress\Wp\AppRouter::href( $local ) );
+			$absolute_href = home_url( \SpacePress\Wp\AppRouter::href( $local ) );
+			// A root-relative document link stays on the visitor's host, including in a preview.
+			$props['href'] = true === $reload_document && str_starts_with( $href, '/' )
+				? set_url_scheme( $absolute_href, 'relative' )
+				: $absolute_href;
 			$path          = (string) ( wp_parse_url( $local, PHP_URL_PATH ) ?? '/' );
 			$router        = \SpacePress\Wp\AppRouter::instance();
 			if ( '/' === $path && \SpacePress\Wp\AppRouter::wordPressHomeQuery( $local ) ) {
@@ -59,7 +63,7 @@ final class Markup {
 					return Html::element( 'a', $props, $children );
 				}
 				if ( ! is_user_logged_in() ) {
-					$props['href'] = wp_login_url( $props['href'] );
+					$props['href'] = wp_login_url( $absolute_href );
 					return Html::element( 'a', $props, $children );
 				}
 			}

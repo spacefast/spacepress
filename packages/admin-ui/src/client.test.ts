@@ -6,8 +6,8 @@ import {
   formatErrorMessage,
   type AdminRequest,
   type AdminResponse,
-} from "./client";
-import { columns, type Collection } from "./model";
+} from "./client.js";
+import { columns, type Collection } from "./model.js";
 
 function mockTransport(handler: (req: AdminRequest) => Promise<AdminResponse> | AdminResponse) {
   const calls: AdminRequest[] = [];
@@ -46,40 +46,84 @@ describe("@spacepress/admin-ui client & transports", () => {
     ).rejects.toThrow(/Direct file uploads require/);
   });
 
-  test("createApiFetchTransport routes spacepress prefix to apiBaseUrl and core routes to path", async () => {
-    const calls: Array<Record<string, unknown>> = [];
-    const apiFetch = async (opts: Record<string, unknown>) => {
-      calls.push(opts);
-      if (opts.path === "/wp/v2/forbidden") {
-        throw { code: "rest_forbidden", message: "Nope", data: { status: 403 } };
+  test("createApiFetchTransport routes prefixes, preserves apiFetch parse default, and only uses parse:false when needsHeaders is set", async () => {
+    class MockResponse {
+      readonly status: number;
+      readonly statusText = "OK";
+      readonly headers: Map<string, string>;
+      private readonly payload: unknown;
+      constructor(payload: unknown, init: { status: number; headers: Record<string, string> }) {
+        this.status = init.status;
+        this.headers = new Map(
+          Object.entries(init.headers).map(([k, v]) => [k.toLowerCase(), v]),
+        );
+        this.payload = payload;
       }
-      return { ok: true };
-    };
+      async json() {
+        return this.payload;
+      }
+    }
+    const prevResponse = globalThis.Response;
+    (globalThis as unknown as { Response: unknown }).Response = MockResponse;
+    try {
+      const calls: Array<Record<string, unknown>> = [];
+      const apiFetch = async (opts: Record<string, unknown>) => {
+        calls.push(opts);
+        if (opts.path === "/wp/v2/forbidden") {
+          throw { code: "rest_forbidden", message: "Nope", data: { status: 403 } };
+        }
+        if (opts.parse === false) {
+          return new MockResponse([{ id: 1 }], {
+            status: 200,
+            headers: { "Content-Type": "application/json", "X-WP-Total": "42" },
+          });
+        }
+        return { ok: true };
+      };
 
-    const transport = createApiFetchTransport(apiFetch, {
-      apiBaseUrl: "https://example.test/wp-json/spacepress/v1/",
-    });
+      const transport = createApiFetchTransport(apiFetch, {
+        apiBaseUrl: "https://example.test/wp-json/spacepress/v1/",
+      });
 
-    const r1 = await transport.request({ path: "/spacepress/v1/notes?limit=5", method: "GET" });
-    expect(r1).toEqual({ status: 200, headers: {}, body: { ok: true } });
-    expect(calls[0]).toMatchObject({
-      url: "https://example.test/wp-json/spacepress/v1/notes?limit=5",
-      parse: false,
-    });
-    expect("path" in calls[0]).toBe(false);
+      const r1 = await transport.request({ path: "/spacepress/v1/notes?limit=5", method: "GET" });
+      expect(r1).toEqual({ status: 200, headers: {}, body: { ok: true } });
+      expect(calls[0]).toMatchObject({
+        url: "https://example.test/wp-json/spacepress/v1/notes?limit=5",
+      });
+      expect("path" in calls[0]).toBe(false);
+      expect("parse" in calls[0]).toBe(false);
 
-    const r2 = await transport.request({ path: "/wp/v2/sp_posts/3", method: "POST", body: { title: "Hi" } });
-    expect(r2.status).toBe(200);
-    expect(calls[1]).toMatchObject({
-      path: "/wp/v2/sp_posts/3",
-      method: "POST",
-      data: { title: "Hi" },
-      parse: false,
-    });
+      const r2 = await transport.request({
+        path: "/wp/v2/sp_posts/3",
+        method: "POST",
+        body: { title: "Hi" },
+      });
+      expect(r2.status).toBe(200);
+      expect(calls[1]).toMatchObject({
+        path: "/wp/v2/sp_posts/3",
+        method: "POST",
+        data: { title: "Hi" },
+      });
+      expect("parse" in calls[1]).toBe(false);
 
-    const r3 = await transport.request({ path: "/wp/v2/forbidden" });
-    expect(r3.status).toBe(403);
-    expect(r3.body).toEqual({ code: "rest_forbidden", message: "Nope", data: { status: 403 } });
+      const rHeaders = await transport.request({
+        path: "/wp/v2/sp_posts?per_page=10",
+        needsHeaders: true,
+      });
+      expect(calls[2]).toMatchObject({
+        path: "/wp/v2/sp_posts?per_page=10",
+        parse: false,
+      });
+      expect(rHeaders.status).toBe(200);
+      expect(rHeaders.headers["x-wp-total"]).toBe("42");
+      expect(rHeaders.body).toEqual([{ id: 1 }]);
+
+      const r3 = await transport.request({ path: "/wp/v2/forbidden" });
+      expect(r3.status).toBe(403);
+      expect(r3.body).toEqual({ code: "rest_forbidden", message: "Nope", data: { status: 403 } });
+    } finally {
+      (globalThis as unknown as { Response: unknown }).Response = prevResponse;
+    }
   });
 
   test("schema caching, initialSchema, resolveRole, and error formatting", async () => {
@@ -261,6 +305,7 @@ describe("@spacepress/admin-ui client & transports", () => {
     });
     expect(calls[0].path).toContain("status=draft%2Cpublish%2Cfuture");
     expect(calls[0].path).toContain("orderby=modified");
+    expect(calls[0].needsHeaders).toBe(true);
 
     const fallbackRead = await client.read(posts, "9");
     expect(fallbackRead).toEqual({
@@ -275,22 +320,28 @@ describe("@spacepress/admin-ui client & transports", () => {
       role: "editor",
       inferNativePostEditor: true,
     });
-    const postKind: Collection = { ...posts, kindType: "post" };
-    expect(
-      externalClient.usesNativeEditor(
-        postKind,
-        { id: 9, title: "x", body: "y", slug: "z", status: "draft" },
-        true,
-      ),
-    ).toBe(true);
-    expect(
-      externalClient.usesNativeEditor(
-        postKind,
-        { id: 9, title: "x", body: "y", slug: "z", status: "draft" },
-        false,
-      ),
-    ).toBe(false);
+    const postKind: Collection = { ...posts, kindType: "post", route: "/wp/v2/sp_posts" };
+    const sampleRow = { id: 9, title: "x", body: "y", slug: "z", status: "draft" };
+    expect(externalClient.usesNativeEditor(postKind, sampleRow, true)).toBe(true);
+    expect(externalClient.usesNativeEditor(postKind, sampleRow, false)).toBe(false);
     expect(externalClient.usesNativeEditor(notes, { id: 1, title: "x" }, true)).toBe(false);
+    // Missing or non-/wp/v2/ route must not infer Gutenberg
+    expect(
+      externalClient.usesNativeEditor({ ...postKind, route: undefined }, sampleRow, true),
+    ).toBe(false);
+    expect(
+      externalClient.usesNativeEditor({ ...postKind, route: "/custom/v1/posts" }, sampleRow, true),
+    ).toBe(false);
+    // Dynamic record-level or insufficient update rules must not infer Gutenberg
+    for (const rule of ["owner", "self", "rule", { authorId: "$viewer.id" }, false, "admin"]) {
+      expect(
+        externalClient.usesNativeEditor(
+          { ...postKind, access: { ...postKind.access, update: rule } },
+          sampleRow,
+          true,
+        ),
+      ).toBe(false);
+    }
 
     const tableList = await client.list(notes, {
       page: 1,
@@ -302,6 +353,8 @@ describe("@spacepress/admin-ui client & transports", () => {
     });
     expect(tableList.hasMore).toBe(true);
     expect(tableList.rows).toEqual([{ id: 1, title: "A" }]);
+    const notesCall = calls.find((req) => req.path.startsWith("/spacepress/v1/notes?"));
+    expect(notesCall?.needsHeaders).toBeUndefined();
 
     expect(await client.save(notes, { title: "Edited" }, "1")).toEqual({ id: 1, title: "Edited" });
     await client.remove(notes, "1");
@@ -310,5 +363,39 @@ describe("@spacepress/admin-ui client & transports", () => {
     expect(await client.searchMedia("hero")).toEqual([{ value: "55", label: "Hero & Banner" }]);
     expect(await client.getFile("docs", 3)).toMatchObject({ id: 3, filename: "spec.pdf" });
     expect(await client.uploadFile("docs", new File(["hi"], "new.pdf"))).toMatchObject({ id: 4 });
+  });
+
+  test("facade list reads continuation cursor when perPage=100 reaches the API limit cap", async () => {
+    const notes: Collection = {
+      name: "notes",
+      label: "Notes",
+      primaryKey: "id",
+      title: "title",
+      access: { read: "anyone" },
+      columns: columns({ id: { type: "integer" }, title: { type: "text" } }),
+    };
+    const hundredRows = Array.from({ length: 100 }, (_, i) => ({ id: i + 1, title: `Note ${i + 1}` }));
+    let responseBody: Record<string, unknown> = {
+      data: hundredRows,
+      cursor: "eyJvZmZzZXQiOjEwMH0",
+    };
+    const { transport } = mockTransport(() => ({
+      status: 200,
+      headers: {},
+      body: responseBody,
+    }));
+    const client = new SpacepressAdminClient({ transport, role: "admin" });
+
+    const withCursor = await client.list(notes, { page: 1, perPage: 100 });
+    expect(withCursor.rows).toHaveLength(100);
+    expect(withCursor.hasMore).toBe(true);
+
+    responseBody = { data: hundredRows, nextCursor: "next-token" };
+    const withNextCursor = await client.list(notes, { page: 1, perPage: 100 });
+    expect(withNextCursor.hasMore).toBe(true);
+
+    responseBody = { data: hundredRows, cursor: null };
+    const withoutCursor = await client.list(notes, { page: 1, perPage: 100 });
+    expect(withoutCursor.hasMore).toBe(false);
   });
 });

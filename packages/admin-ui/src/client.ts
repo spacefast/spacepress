@@ -9,7 +9,7 @@ import {
   type Collection,
   type Row,
   type Schema,
-} from "./model";
+} from "./model.js";
 
 export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
@@ -20,6 +20,8 @@ export type AdminRequest = {
   body?: unknown;
   formData?: FormData;
   signal?: AbortSignal;
+  /** When true, transport should include HTTP response headers (e.g. `X-WP-Total`). */
+  needsHeaders?: boolean;
 };
 
 export type AdminResponse = {
@@ -298,21 +300,27 @@ export class SpacepressAdminClient {
   /** Whether a record should open in Gutenberg instead of the schema form. */
   usesNativeEditor(c: Collection, row: Row, editable: boolean): boolean {
     const role = this.currentRole;
-    const isPostCollection =
-      Boolean(this.nativeConfig(c.name)) ||
-      (this.inferNativePostEditor && c.kindType === "post");
-    const writable = (rule: unknown) =>
+    const isStaticWritableRule = (rule: unknown) =>
       (rule === undefined ||
         rule === true ||
         rule === "anyone" ||
-        ["guest", "subscriber", "author", "editor", "admin"].includes(String(rule))) &&
+        (typeof rule === "string" &&
+          ["guest", "subscriber", "author", "editor", "admin"].includes(rule))) &&
       allowed(rule, role);
+    const isPostCollection =
+      Boolean(this.nativeConfig(c.name)) ||
+      (this.inferNativePostEditor &&
+        c.kindType === "post" &&
+        typeof c.route === "string" &&
+        c.route.startsWith("/wp/v2/") &&
+        isStaticWritableRule(c.access.update));
     return Boolean(
       isPostCollection &&
         c.content &&
         editable &&
         [c.content, c.title, c.slug, "status", "publishedAt"].every(
-          (key) => !key || !c.columns[key] || (key in row && writable(c.columns[key].write)),
+          (key) =>
+            !key || !c.columns[key] || (key in row && isStaticWritableRule(c.columns[key].write)),
         ),
     );
   }
@@ -361,13 +369,26 @@ export class SpacepressAdminClient {
         q.set("orderBy", `${opts.direction === "asc" ? "" : "-"}${opts.orderBy}`);
       }
     }
-    const result = await this.requestRaw({ path: this.targetPath(c.name, `?${q}`) });
+    const result = await this.requestRaw({
+      path: this.targetPath(c.name, `?${q}`),
+      ...(isNative ? { needsHeaders: true } : {}),
+    });
+    const envelope = !isNative && isRow(result.body) ? result.body : null;
+    const cursor = envelope ? (text(envelope.cursor) ?? text(envelope.nextCursor)) : undefined;
     const rows = isNative ? result.body : unwrapEnvelope(result.body);
     if (!Array.isArray(rows)) throw new Error("Expected a list from the API.");
     const totalHeader = headerValue(result.headers, "X-WP-Total");
-    const total = isNative && totalHeader !== undefined ? Number(totalHeader) : undefined;
+    const envelopeTotal =
+      envelope && typeof envelope.total === "number" && Number.isFinite(envelope.total)
+        ? envelope.total
+        : undefined;
+    const total = isNative
+      ? totalHeader !== undefined
+        ? Number(totalHeader)
+        : undefined
+      : envelopeTotal;
     return {
-      hasMore: rows.length > opts.perPage,
+      hasMore: Boolean(cursor) || rows.length > opts.perPage,
       rows: rows
         .slice(0, opts.perPage)
         .map((r: unknown) => (isNative ? this.fromNative(c, r) : object(r))),
@@ -522,15 +543,18 @@ export function createApiFetchTransport(
         req.path === apiPrefix || req.path.startsWith(`${apiPrefix}/`) || req.path.startsWith(`${apiPrefix}?`)
           ? { url: `${apiBaseUrl}${req.path.slice(apiPrefix.length)}` }
           : { path: req.path };
+      const fetchOptions: Parameters<ApiFetchLike>[0] = {
+        ...target,
+        method: req.method,
+        data: req.formData ? undefined : req.body,
+        body: req.formData,
+        signal: req.signal,
+      };
+      if (req.needsHeaders) {
+        fetchOptions.parse = false;
+      }
       try {
-        const raw = await apiFetchFn({
-          ...target,
-          method: req.method,
-          data: req.formData ? undefined : req.body,
-          body: req.formData,
-          parse: false,
-          signal: req.signal,
-        });
+        const raw = await apiFetchFn(fetchOptions);
         if (typeof Response !== "undefined" && raw instanceof Response) {
           const headers: Record<string, string> = {};
           raw.headers.forEach((value, key) => {

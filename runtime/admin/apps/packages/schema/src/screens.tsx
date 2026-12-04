@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearch } from '@wordpress/route';
 import {
 	AdminClientProvider,
@@ -73,6 +73,9 @@ function useRouteHref() {
 function useDocumentChangeBridge(onSaved?: (result: Row) => Promise<void> | void) {
 	const { documentChanges, setDocumentChanges } = useEntityValidity();
 	const [pendingSaved, setPendingSaved] = useState<Row | null>(null);
+	const onSavedRef = useRef(onSaved);
+	onSavedRef.current = onSaved;
+	const handledSavedRef = useRef<Row | null>(null);
 
 	const onChangeState = useCallback(
 		(state: DocumentChangeHandle) => {
@@ -91,7 +94,7 @@ function useDocumentChangeBridge(onSaved?: (result: Row) => Promise<void> | void
 	useEffect(() => {
 		if (
 			!pendingSaved ||
-			!onSaved ||
+			!onSavedRef.current ||
 			!documentChanges ||
 			documentChanges.dirty ||
 			documentChanges.saving ||
@@ -99,16 +102,15 @@ function useDocumentChangeBridge(onSaved?: (result: Row) => Promise<void> | void
 		) {
 			return;
 		}
+		if (handledSavedRef.current === pendingSaved) return;
+		handledSavedRef.current = pendingSaved;
 		setPendingSaved(null);
-		void Promise.resolve(onSaved(pendingSaved));
-	}, [pendingSaved, onSaved, documentChanges]);
+		void Promise.resolve(onSavedRef.current(pendingSaved));
+	}, [pendingSaved, documentChanges]);
 
-	const handleSaved = useCallback(
-		(result: Row) => {
-			if (onSaved) setPendingSaved(result);
-		},
-		[onSaved]
-	);
+	const handleSaved = useCallback((result: Row) => {
+		if (onSavedRef.current) setPendingSaved(result);
+	}, []);
 
 	return { onChangeState, handleSaved };
 }
@@ -154,6 +156,8 @@ function CollectionTable({ c }: { c: Collection }) {
 	const href = useRouteHref();
 	const client = getAdminClient();
 	const statusFilter = text(search.status);
+	const page = Math.max(1, Number(search.page) || 1);
+	const searchText = text(search.search) ?? '';
 
 	const defaultView = useMemo<View>(() => {
 		const titleField = c.title && c.title in c.columns ? c.title : c.primaryKey;
@@ -176,25 +180,15 @@ function CollectionTable({ c }: { c: Collection }) {
 		slug: 'all',
 		defaultView,
 		queryParams: {
-			page: Math.max(1, Number(search.page) || 1),
-			search: text(search.search) ?? '',
-		},
-		onChangeQueryParams: (next) => {
-			void navigate({
-				to: `/collections/${collection}`,
-				search: {
-					page: next.page,
-					search: next.search || undefined,
-					status: statusFilter || undefined,
-				},
-			});
+			page,
+			search: searchText,
 		},
 	});
 
 	const query: CollectionListQuery = {
-		page: savedView.page ?? 1,
+		page,
 		perPage: Math.min(100, Math.max(1, savedView.perPage ?? 20)),
-		search: savedView.search ?? '',
+		search: searchText,
 		status: statusFilter,
 		orderBy: savedView.sort?.field ?? c.primaryKey,
 		direction: savedView.sort?.direction === 'asc' ? 'asc' : 'desc',
@@ -202,31 +196,44 @@ function CollectionTable({ c }: { c: Collection }) {
 
 	const handleQueryChange = useCallback(
 		(next: CollectionListQuery) => {
+			const nextPage = Math.max(1, next.page ?? 1);
+			const nextSearch = next.search || undefined;
 			const nextStatus = next.status && next.status !== 'all' ? next.status : undefined;
-			if (nextStatus !== statusFilter) {
+			if (
+				nextPage !== page ||
+				(nextSearch ?? '') !== searchText ||
+				nextStatus !== statusFilter
+			) {
 				void navigate({
 					to: `/collections/${collection}`,
 					search: {
-						page: next.page ?? 1,
-						search: next.search || undefined,
+						page: nextPage,
+						search: nextSearch,
 						status: nextStatus,
 					},
 				});
 			}
-			updateView({
-				...savedView,
-				page: next.page ?? 1,
-				perPage: next.perPage ?? savedView.perPage ?? 20,
-				search: next.search ?? '',
-				sort: next.orderBy
-					? {
-							field: next.orderBy,
-							direction: next.direction === 'asc' ? 'asc' : 'desc',
-						}
-					: savedView.sort,
-			});
+			const nextPerPage = next.perPage ?? savedView.perPage ?? 20;
+			const nextSort = next.orderBy
+				? {
+						field: next.orderBy,
+						direction:
+							next.direction === 'asc' ? ('asc' as const) : ('desc' as const),
+					}
+				: savedView.sort;
+			if (
+				nextPerPage !== savedView.perPage ||
+				nextSort?.field !== savedView.sort?.field ||
+				nextSort?.direction !== savedView.sort?.direction
+			) {
+				updateView({
+					...savedView,
+					perPage: nextPerPage,
+					sort: nextSort,
+				});
+			}
 		},
-		[collection, navigate, savedView, statusFilter, updateView]
+		[collection, navigate, page, savedView, searchText, statusFilter, updateView]
 	);
 
 	return (

@@ -1,18 +1,27 @@
-import { createContext, useCallback, useContext, useId, useLayoutEffect, useState } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
-import { formatErrorMessage } from "../client";
+import { formatErrorMessage } from "../client.js";
 import {
   EditingObjects,
   allowed,
   defaults,
   object,
+  safeHref,
   text,
   visible,
   type Column,
   type Columns,
   type Row,
-} from "../model";
-import { useAdminClient, useAsyncLoad } from "./context";
+} from "../model.js";
+import { useAdminClient, useAsyncLoad } from "./context.js";
 
 function scalar(v: unknown): string {
   return typeof v === "string" || typeof v === "number" ? String(v) : "";
@@ -254,10 +263,12 @@ function ReferenceField({
               setActiveIndex((prev) =>
                 all.length ? (prev <= 0 ? all.length - 1 : prev - 1) : -1,
               );
-            } else if (e.key === "Enter" && open && activeIndex >= 0 && activeIndex < all.length) {
+            } else if (e.key === "Enter" && open) {
               e.preventDefault();
-              const chosen = all[activeIndex];
-              if (chosen) selectOption(chosen);
+              if (activeIndex >= 0 && activeIndex < all.length) {
+                const chosen = all[activeIndex];
+                if (chosen) selectOption(chosen);
+              }
             } else if (e.key === "Escape") {
               setOpen(false);
               setTyping(false);
@@ -340,21 +351,32 @@ function FileField({
   const [error, setError] = useState("");
   const bucket = column.bucket ?? "";
   const inputId = useId();
+  const inputRef = useRef<HTMLInputElement | null>(null);
 
   const state = useAsyncLoad(
     async () => (value == null ? null : client.getFile(bucket, String(value))),
     [client, bucket, value],
   );
 
+  const fileUrl = state.kind === "ready" && state.value ? safeHref(state.value.url) : undefined;
+  const fileLabel =
+    state.kind === "ready" && state.value
+      ? (text(state.value.filename) ?? `File #${String(value)}`)
+      : undefined;
+
   return (
     <fieldset className="sp-ui-fieldset" disabled={disabled || busy}>
       <legend>{column.label}</legend>
       {column.help ? <p className="sp-ui-help">{column.help}</p> : null}
-      {state.kind === "ready" && state.value ? (
+      {fileLabel ? (
         <p className="sp-ui-help">
-          <a href={text(state.value.url)} target="_blank" rel="noopener noreferrer">
-            {text(state.value.filename) ?? `File #${String(value)}`}
-          </a>
+          {fileUrl ? (
+            <a href={fileUrl} target="_blank" rel="noopener noreferrer">
+              {fileLabel}
+            </a>
+          ) : (
+            <span>{fileLabel}</span>
+          )}
         </p>
       ) : null}
       {state.kind === "error" ? (
@@ -368,17 +390,26 @@ function FileField({
         </div>
       ) : null}
       <div className="sp-ui-form-actions">
-        <label htmlFor={inputId} className="sp-ui-btn sp-ui-btn-secondary">
+        <button
+          type="button"
+          className="sp-ui-btn sp-ui-btn-secondary"
+          disabled={disabled || busy}
+          onClick={() => inputRef.current?.click()}
+        >
           {busy ? "Uploading…" : value == null ? "Upload file" : "Replace file"}
-        </label>
+        </button>
         <input
+          ref={inputRef}
           id={inputId}
           type="file"
-          hidden
+          tabIndex={-1}
+          aria-hidden="true"
+          className="sp-ui-sr-only"
           disabled={disabled || busy}
           onChange={(event) => {
             const file = event.target.files?.[0];
             if (!file) return;
+            event.target.value = "";
             setBusy(true);
             setError("");
             void client

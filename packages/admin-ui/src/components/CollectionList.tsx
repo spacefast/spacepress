@@ -1,17 +1,18 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 
-import { formatErrorMessage } from "../client";
+import { formatErrorMessage } from "../client.js";
 import {
   allowed,
   defaultListColumns,
   label as humanLabel,
+  safeHref,
   singularLabel,
   stripHtml,
   type Collection,
   type Column,
   type Row,
-} from "../model";
-import { LoadingState, useAdminClient, useAsyncLoad } from "./context";
+} from "../model.js";
+import { LoadingState, useAdminClient, useAsyncLoad } from "./context.js";
 
 export type CollectionListQuery = {
   page?: number;
@@ -151,6 +152,64 @@ export function CollectionList({
   const [deleting, setDeleting] = useState(false);
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
   const viewMenuRef = useRef<HTMLDivElement | null>(null);
+  const confirmTitleId = useId();
+  const deleteTriggerRef = useRef<HTMLElement | null>(null);
+  const confirmDialogRef = useRef<HTMLDivElement | null>(null);
+  const confirmCancelRef = useRef<HTMLButtonElement | null>(null);
+  const deletingRef = useRef(deleting);
+  deletingRef.current = deleting;
+  const wasConfirmOpenRef = useRef(false);
+
+  const isConfirmOpen = confirmDelete !== null;
+  useEffect(() => {
+    if (isConfirmOpen) {
+      wasConfirmOpenRef.current = true;
+      confirmCancelRef.current?.focus();
+      const onKeyDown = (e: KeyboardEvent) => {
+        if (e.key === "Escape") {
+          if (!deletingRef.current) {
+            e.preventDefault();
+            setConfirmDelete(null);
+          }
+          return;
+        }
+        if (e.key === "Tab") {
+          const dialog = confirmDialogRef.current;
+          if (!dialog) return;
+          const focusables = Array.from(
+            dialog.querySelectorAll<HTMLElement>(
+              'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
+            ),
+          );
+          if (focusables.length === 0) return;
+          const first = focusables[0];
+          const last = focusables[focusables.length - 1];
+          const active = document.activeElement as HTMLElement | null;
+          if (e.shiftKey) {
+            if (!active || active === first || !dialog.contains(active)) {
+              e.preventDefault();
+              last.focus();
+            }
+          } else if (!active || active === last || !dialog.contains(active)) {
+            e.preventDefault();
+            first.focus();
+          }
+        }
+      };
+      document.addEventListener("keydown", onKeyDown);
+      return () => {
+        document.removeEventListener("keydown", onKeyDown);
+      };
+    }
+    if (wasConfirmOpenRef.current) {
+      wasConfirmOpenRef.current = false;
+      const trigger = deleteTriggerRef.current;
+      deleteTriggerRef.current = null;
+      if (trigger?.isConnected) {
+        trigger.focus();
+      }
+    }
+  }, [isConfirmOpen]);
 
   useEffect(() => {
     if (!viewMenuOpen) return;
@@ -245,16 +304,38 @@ export function CollectionList({
     onQueryChange({ ...query, page: 1, orderBy: field, direction: nextDir });
   };
 
+  const openConfirmDelete = (items: Row[], trigger: HTMLElement | null) => {
+    deleteTriggerRef.current = trigger;
+    setConfirmDelete(items);
+  };
+
   const runDelete = async (items: Row[]) => {
     setDeleting(true);
     setActionError("");
     try {
-      await Promise.all(items.map((item) => client.remove(c, rowId(item))));
-      setConfirmDelete(null);
-      setSelectedIds([]);
-      setRevision((r) => r + 1);
-    } catch (e: unknown) {
-      setActionError(formatErrorMessage(e));
+      const results = await Promise.allSettled(
+        items.map(async (item) => {
+          const id = rowId(item);
+          await client.remove(c, id);
+          return id;
+        }),
+      );
+      const succeededIds = new Set<string>();
+      let firstError: unknown = null;
+      for (const result of results) {
+        if (result.status === "fulfilled") {
+          succeededIds.add(result.value);
+        } else if (firstError === null) {
+          firstError = result.reason;
+        }
+      }
+      if (succeededIds.size > 0) {
+        setSelectedIds((prev) => prev.filter((id) => !succeededIds.has(id)));
+        setRevision((r) => r + 1);
+      }
+      if (firstError !== null) {
+        setActionError(formatErrorMessage(firstError));
+      }
       setConfirmDelete(null);
     } finally {
       setDeleting(false);
@@ -290,146 +371,141 @@ export function CollectionList({
         </div>
       </header>
 
-      {state.kind !== "ready" ? (
-        <LoadingState state={state} />
-      ) : (
-        <>
-          {canFilterStatus ? (
-            <div className="sp-ui-tabs" role="tablist" aria-label="Filter by status">
-              {["all", ...(c.columns.status?.options ?? [])].map((status) => {
-                const active = statusFilter === status;
-                return (
-                  <button
-                    key={status}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    className={`sp-ui-tab${active ? " is-active" : ""}`}
-                    onClick={() =>
-                      onQueryChange({
-                        ...query,
-                        page: 1,
-                        status: status === "all" ? undefined : status,
-                      })
-                    }
-                  >
-                    {status === "all" ? "All" : humanLabel(status)}
-                  </button>
-                );
-              })}
-            </div>
-          ) : null}
-
-          <div className="sp-ui-toolbar">
-            {c.title ? (
-              <input
-                type="search"
-                className="sp-ui-search"
-                placeholder={`Search ${c.label.toLowerCase()}…`}
-                aria-label={`Search ${c.label}`}
-                value={search}
-                onChange={(e) =>
-                  onQueryChange({ ...query, page: 1, search: e.target.value || undefined })
+      {canFilterStatus ? (
+        <div className="sp-ui-tabs" role="tablist" aria-label="Filter by status">
+          {["all", ...(c.columns.status?.options ?? [])].map((status) => {
+            const active = statusFilter === status;
+            return (
+              <button
+                key={status}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                className={`sp-ui-tab${active ? " is-active" : ""}`}
+                onClick={() =>
+                  onQueryChange({
+                    ...query,
+                    page: 1,
+                    status: status === "all" ? undefined : status,
+                  })
                 }
-              />
-            ) : (
-              <div />
-            )}
-            <div className="sp-ui-toolbar-right">
-              {canDelete && visibleSelected.length > 0 ? (
-                <button
-                  type="button"
-                  className="sp-ui-btn sp-ui-btn-danger sp-ui-btn-sm"
-                  onClick={() =>
-                    setConfirmDelete(rows.filter((r) => visibleSelected.includes(rowId(r))))
-                  }
-                >
-                  Delete {visibleSelected.length} selected
-                </button>
-              ) : null}
-              {onVisibleColumnsChange ? (
-                <div className="sp-ui-view-options" ref={viewMenuRef}>
-                  <button
-                    type="button"
-                    className="sp-ui-btn sp-ui-btn-secondary sp-ui-btn-sm"
-                    aria-expanded={viewMenuOpen}
-                    aria-haspopup="dialog"
-                    onClick={() => setViewMenuOpen((open) => !open)}
-                  >
-                    View options
-                  </button>
-                  {viewMenuOpen ? (
-                    <div
-                      className="sp-ui-view-config"
-                      role="dialog"
-                      aria-label="View options"
-                    >
-                      <div className="sp-ui-view-config-title">Columns</div>
-                      <div className="sp-ui-view-config-list">
-                        {availableSecondaryColumns.map((colId) => {
-                          const col = c.columns[colId];
-                          const heading =
-                            colId === "_modified"
-                              ? "Updated"
-                              : (col?.label ?? humanLabel(colId));
-                          const active = secondaryColumns.includes(colId);
-                          return (
-                            <button
-                              key={colId}
-                              type="button"
-                              aria-pressed={active}
-                              className={`sp-ui-view-config-item${active ? " is-active" : ""}`}
-                              onClick={() => toggleColumn(colId)}
-                            >
-                              {heading}
-                            </button>
-                          );
-                        })}
-                      </div>
-                      {onResetView ? (
-                        <div className="sp-ui-view-config-footer">
-                          <button
-                            type="button"
-                            className="sp-ui-btn sp-ui-btn-ghost sp-ui-btn-sm"
-                            disabled={!isViewModified}
-                            onClick={() => {
-                              onResetView();
-                            }}
-                          >
-                            Reset view
-                          </button>
-                        </div>
-                      ) : null}
+              >
+                {status === "all" ? "All" : humanLabel(status)}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+
+      <div className="sp-ui-toolbar">
+        {c.title ? (
+          <input
+            type="search"
+            className="sp-ui-search"
+            placeholder={`Search ${c.label.toLowerCase()}…`}
+            aria-label={`Search ${c.label}`}
+            value={search}
+            onChange={(e) =>
+              onQueryChange({ ...query, page: 1, search: e.target.value || undefined })
+            }
+          />
+        ) : (
+          <div />
+        )}
+        <div className="sp-ui-toolbar-right">
+          {canDelete && visibleSelected.length > 0 ? (
+            <button
+              type="button"
+              className="sp-ui-btn sp-ui-btn-danger sp-ui-btn-sm"
+              onClick={(e) =>
+                openConfirmDelete(
+                  rows.filter((r) => visibleSelected.includes(rowId(r))),
+                  e.currentTarget,
+                )
+              }
+            >
+              Delete {visibleSelected.length} selected
+            </button>
+          ) : null}
+          {onVisibleColumnsChange ? (
+            <div className="sp-ui-view-options" ref={viewMenuRef}>
+              <button
+                type="button"
+                className="sp-ui-btn sp-ui-btn-secondary sp-ui-btn-sm"
+                aria-expanded={viewMenuOpen}
+                aria-haspopup="dialog"
+                onClick={() => setViewMenuOpen((open) => !open)}
+              >
+                View options
+              </button>
+              {viewMenuOpen ? (
+                <div className="sp-ui-view-config" role="dialog" aria-label="View options">
+                  <div className="sp-ui-view-config-title">Columns</div>
+                  <div className="sp-ui-view-config-list">
+                    {availableSecondaryColumns.map((colId) => {
+                      const col = c.columns[colId];
+                      const heading =
+                        colId === "_modified" ? "Updated" : (col?.label ?? humanLabel(colId));
+                      const active = secondaryColumns.includes(colId);
+                      return (
+                        <button
+                          key={colId}
+                          type="button"
+                          aria-pressed={active}
+                          className={`sp-ui-view-config-item${active ? " is-active" : ""}`}
+                          onClick={() => toggleColumn(colId)}
+                        >
+                          {heading}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {onResetView ? (
+                    <div className="sp-ui-view-config-footer">
+                      <button
+                        type="button"
+                        className="sp-ui-btn sp-ui-btn-ghost sp-ui-btn-sm"
+                        disabled={!isViewModified}
+                        onClick={() => {
+                          onResetView();
+                        }}
+                      >
+                        Reset view
+                      </button>
                     </div>
                   ) : null}
                 </div>
               ) : null}
             </div>
-          </div>
-
-          {actionError ? (
-            <div className="sp-ui-body" style={{ paddingBottom: 0 }}>
-              <div role="alert" className="sp-ui-notice sp-ui-notice-error">
-                <span>{actionError}</span>
-                <button
-                  type="button"
-                  className="sp-ui-btn sp-ui-btn-ghost sp-ui-btn-sm"
-                  onClick={() => setActionError("")}
-                >
-                  Dismiss
-                </button>
-              </div>
-            </div>
           ) : null}
+        </div>
+      </div>
 
-          {rows.length === 0 ? (
-            <div className="sp-ui-empty">
-              {search || statusFilter !== "all"
-                ? `No matching ${c.label.toLowerCase()} found.`
-                : `No ${c.label.toLowerCase()} yet.`}
-            </div>
-          ) : (
-            <>
+      {actionError ? (
+        <div className="sp-ui-body" style={{ paddingBottom: 0 }}>
+          <div role="alert" className="sp-ui-notice sp-ui-notice-error">
+            <span>{actionError}</span>
+            <button
+              type="button"
+              className="sp-ui-btn sp-ui-btn-ghost sp-ui-btn-sm"
+              onClick={() => setActionError("")}
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {state.kind !== "ready" ? (
+        <LoadingState state={state} />
+      ) : rows.length === 0 ? (
+        <div className="sp-ui-empty">
+          {search || statusFilter !== "all"
+            ? `No matching ${c.label.toLowerCase()} found.`
+            : `No ${c.label.toLowerCase()} yet.`}
+        </div>
+      ) : (
+        <>
               <div className="sp-ui-table-wrap">
                 <table className="sp-ui-table">
                   <thead>
@@ -513,8 +589,8 @@ export function CollectionList({
                       const id = rowId(row);
                       const checked = visibleSelected.includes(id);
                       const titleText = formatCellText(row[titleField]);
-                      const href = getRowHref?.(row);
-                      const link = typeof row._link === "string" && row._link ? row._link : null;
+                      const href = safeHref(getRowHref?.(row));
+                      const link = safeHref(row._link);
                       return (
                         <tr key={id}>
                           {canDelete ? (
@@ -592,7 +668,7 @@ export function CollectionList({
                                 <button
                                   type="button"
                                   className="sp-ui-btn sp-ui-btn-ghost sp-ui-btn-sm"
-                                  onClick={() => setConfirmDelete([row])}
+                                  onClick={(e) => openConfirmDelete([row], e.currentTarget)}
                                 >
                                   Delete
                                 </button>
@@ -631,15 +707,18 @@ export function CollectionList({
                   </button>
                 </div>
               </div>
-            </>
-          )}
         </>
       )}
 
       {confirmDelete ? (
-        <div className="sp-ui-dialog-backdrop" role="dialog" aria-modal="true">
-          <div className="sp-ui-dialog">
-            <h2>
+        <div
+          className="sp-ui-dialog-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={confirmTitleId}
+        >
+          <div className="sp-ui-dialog" ref={confirmDialogRef}>
+            <h2 id={confirmTitleId}>
               {confirmDelete.length === 1
                 ? `Delete ${singular}`
                 : `Delete ${confirmDelete.length} ${c.label}`}
@@ -651,6 +730,7 @@ export function CollectionList({
             </p>
             <div className="sp-ui-dialog-actions">
               <button
+                ref={confirmCancelRef}
                 type="button"
                 className="sp-ui-btn sp-ui-btn-secondary"
                 disabled={deleting}

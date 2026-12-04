@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
-import { formatErrorMessage } from "../client";
-import { EditingObjects, type Columns, type Row } from "../model";
-import { Fields, useFieldDrafts } from "./Fields";
-import { useAdminClient } from "./context";
+import { formatErrorMessage } from "../client.js";
+import { EditingObjects, type Columns, type Row } from "../model.js";
+import { Fields, useFieldDrafts } from "./Fields.js";
+import { useAdminClient } from "./context.js";
 
 export type DocumentChangeHandle = {
   dirty: boolean;
@@ -48,18 +48,50 @@ export function DocumentForm({
   const dirty = Object.keys(changes).length > 0;
   const saving = useRef(false);
 
+  const submitRef = useRef(submit);
+  submitRef.current = submit;
+  const disabledRef = useRef(disabled);
+  disabledRef.current = disabled;
+  const validRef = useRef(drafts.valid);
+  validRef.current = drafts.valid;
+  const editingRef = useRef(editing);
+  editingRef.current = editing;
+  const changesRef = useRef(changes);
+  changesRef.current = changes;
+  const valuesRef = useRef(values);
+  valuesRef.current = values;
+  const onChangeStateRef = useRef(onChangeState);
+  onChangeStateRef.current = onChangeState;
+  const onSavedRef = useRef(onSaved);
+  onSavedRef.current = onSaved;
+  const handledSavedRef = useRef<Row | null>(null);
+
   const saveChanges = useCallback(async (): Promise<Row | void> => {
-    if (disabled || !drafts.valid) throw new Error("Fix errors before saving.");
+    if (disabledRef.current || !validRef.current) throw new Error("Fix errors before saving.");
     if (saving.current) throw new Error("A save is already in progress.");
     saving.current = true;
     setBusy(true);
     setError("");
     setSaved(false);
+    const submitted = { ...changesRef.current };
+    const payload = editingRef.current ? submitted : { ...valuesRef.current };
     try {
-      const result = await submit(editing ? changes : values);
-      if (result) setValues(result);
-      setChanges({});
-      setSaved(true);
+      const result = await submitRef.current(payload);
+      const remaining: Row = {};
+      for (const [key, value] of Object.entries(changesRef.current)) {
+        if (!(key in submitted) || !Object.is(value, submitted[key])) {
+          remaining[key] = value;
+        }
+      }
+      const hasRemaining = Object.keys(remaining).length > 0;
+      changesRef.current = remaining;
+      setChanges(remaining);
+      if (result) {
+        const merged = hasRemaining ? { ...result, ...remaining } : result;
+        valuesRef.current = merged;
+        setValues(merged);
+      }
+      setSaved(!hasRemaining);
       return result;
     } catch (e: unknown) {
       setError(formatErrorMessage(e));
@@ -68,19 +100,26 @@ export function DocumentForm({
       saving.current = false;
       setBusy(false);
     }
-  }, [disabled, drafts.valid, submit, editing, changes, values]);
+  }, []);
 
   useLayoutEffect(() => {
-    onChangeState?.({ dirty, valid: drafts.valid, saving: busy, save: saveChanges });
-  }, [onChangeState, dirty, drafts.valid, busy, saveChanges]);
+    onChangeStateRef.current?.({
+      dirty,
+      valid: drafts.valid,
+      saving: busy,
+      save: saveChanges,
+    });
+  }, [dirty, drafts.valid, busy, saveChanges]);
 
   useEffect(() => {
-    if (!pendingSaved || !onSaved || dirty || busy || !drafts.valid) return;
+    if (!pendingSaved || !onSavedRef.current || dirty || busy || !drafts.valid) return;
+    if (handledSavedRef.current === pendingSaved) return;
+    handledSavedRef.current = pendingSaved;
     setPendingSaved(null);
-    void Promise.resolve(onSaved(pendingSaved)).catch((err: unknown) =>
+    void Promise.resolve(onSavedRef.current(pendingSaved)).catch((err: unknown) =>
       setError(formatErrorMessage(err)),
     );
-  }, [pendingSaved, onSaved, dirty, busy, drafts.valid]);
+  }, [pendingSaved, dirty, busy, drafts.valid]);
 
   return (
     <form
@@ -114,8 +153,12 @@ export function DocumentForm({
         omit={omit}
         disabled={disabled || busy}
         onChange={(key, v) => {
-          setValues((prev) => ({ ...prev, [key]: v }));
-          setChanges((prev) => ({ ...prev, [key]: v }));
+          const nextValues = { ...valuesRef.current, [key]: v };
+          valuesRef.current = nextValues;
+          const nextChanges = { ...changesRef.current, [key]: v };
+          changesRef.current = nextChanges;
+          setValues(nextValues);
+          setChanges(nextChanges);
           setSaved(false);
         }}
       />

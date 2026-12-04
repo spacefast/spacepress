@@ -1,9 +1,9 @@
-import type { ReactNode } from "react";
+import { useCallback, type ReactNode } from "react";
 
-import { AdminApiError } from "../client";
-import { allowed, defaults, singularLabel, type Collection, type Row } from "../model";
-import { DocumentForm, type DocumentChangeHandle } from "./DocumentForm";
-import { LoadingState, useAdminClient, useAsyncLoad } from "./context";
+import { AdminApiError } from "../client.js";
+import { allowed, defaults, singularLabel, type Collection, type Row } from "../model.js";
+import { DocumentForm, type DocumentChangeHandle } from "./DocumentForm.js";
+import { LoadingState, useAdminClient, useAsyncLoad } from "./context.js";
 
 function BackLink({
   href,
@@ -126,6 +126,7 @@ export function NewDocumentView({
   const client = useAdminClient();
   const singular = singularLabel(c);
   const canCreate = allowed(c.access.create, client.role);
+  const submit = useCallback((values: Row) => client.save(c, values), [client, c]);
   const initial = defaults(c.columns, (column) => allowed(column.create, client.role));
   if (
     c.content &&
@@ -158,7 +159,7 @@ export function NewDocumentView({
           omit={[c.primaryKey]}
           disabled={!canCreate}
           label={`Create ${singular}`}
-          submit={(values) => client.save(c, values)}
+          submit={submit}
           onSaved={onCreated}
           onChangeState={onChangeState}
         />
@@ -187,6 +188,7 @@ export function EditDocumentView({
 }) {
   const client = useAdminClient();
   const state = useAsyncLoad(() => client.read(c, id), [client, c, id]);
+  const submit = useCallback((changes: Row) => client.save(c, changes, id), [client, c, id]);
 
   if (state.kind !== "ready") {
     return (
@@ -224,7 +226,7 @@ export function EditDocumentView({
           editing
           omit={[c.primaryKey]}
           disabled={!editable}
-          submit={(changes) => client.save(c, changes, id)}
+          submit={submit}
           onChangeState={onChangeState}
         />
       </div>
@@ -325,6 +327,7 @@ export function GlobalDocumentView({
     if (!g) throw new Error("Global not found.");
     return { g, row: await client.readGlobal(name) };
   }, [client, name]);
+  const submit = useCallback((changes: Row) => client.saveGlobal(name, changes), [client, name]);
 
   if (state.kind !== "ready") {
     return (
@@ -355,7 +358,7 @@ export function GlobalDocumentView({
           initial={row}
           editing
           disabled={!allowed(g.access.update, client.role)}
-          submit={(changes) => client.saveGlobal(name, changes)}
+          submit={submit}
           onChangeState={onChangeState}
         />
       </div>

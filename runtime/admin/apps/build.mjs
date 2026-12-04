@@ -78,6 +78,7 @@ const recordedScripts = Object.keys(recorded.outputs)
 if (JSON.stringify(scripts) !== JSON.stringify(recordedScripts)) {
   throw new Error(`metafiles cover ${recordedScripts.length} scripts but the bundle has ${scripts.length}`);
 }
+const adminUiReal = await realpath(adminUi);
 const store = join(apps, "node_modules", ".pnpm");
 const inputs = [];
 for (const input of [...Object.keys(recorded.inputs), ...recorded.sassInputs]) {
@@ -88,11 +89,19 @@ for (const input of [...Object.keys(recorded.inputs), ...recorded.sassInputs]) {
   // The recorded path is relative to a module directory we no longer know; the part from the
   // last `node_modules/` on is the package path, which every module's node_modules links into
   // the same store entry.
-  const linked = join(apps, "node_modules", input.slice(input.lastIndexOf("node_modules/") + "node_modules/".length));
+  const pkgPath = input.slice(input.lastIndexOf("node_modules/") + "node_modules/".length);
+  const linked = join(apps, "node_modules", pkgPath);
   try {
     inputs.push(await realpath(linked));
-  } catch {
-    inputs.push(input);
+  } catch (error) {
+    if (pkgPath.startsWith("@spacepress/admin-ui/")) {
+      const resolved = await realpath(resolve(adminUi, pkgPath.slice("@spacepress/admin-ui/".length)));
+      if (resolved.startsWith(adminUiReal + sep)) {
+        inputs.push(resolved);
+        continue;
+      }
+    }
+    throw error;
   }
 }
 const licenses = new Map();

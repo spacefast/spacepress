@@ -8,10 +8,11 @@ import {
   label,
   parseDescribedSchema,
   parseSchema,
+  safeHref,
   singularLabel,
   stripHtml,
   visible,
-} from "./model";
+} from "./model.js";
 
 describe("@spacepress/admin-ui model", () => {
   test("parseDescribedSchema handles envelope, unwrapped kinds, and pre-normalized schemas", () => {
@@ -181,5 +182,28 @@ describe("@spacepress/admin-ui model", () => {
     editing.replace(a, b);
     expect(editing.isNew(b)).toBe(true);
     expect(editing.key(b)).toBe(keyA);
+  });
+
+  test("safeHref allows root-relative paths and http(s) URLs and rejects unsafe schemes", () => {
+    expect(safeHref("/posts/1")).toBe("/posts/1");
+    expect(safeHref("/collections/articles/1?tab=edit#top")).toBe(
+      "/collections/articles/1?tab=edit#top",
+    );
+    expect(safeHref("https://example.test/file.pdf")).toBe("https://example.test/file.pdf");
+    expect(safeHref("http://localhost:8080/a")).toBe("http://localhost:8080/a");
+    expect(safeHref("  HTTPS://example.test/ok  ")).toBe("HTTPS://example.test/ok");
+
+    expect(safeHref("javascript:alert(1)")).toBeUndefined();
+    expect(safeHref("  JaVaScRiPt:alert(1)")).toBeUndefined();
+    expect(safeHref("data:text/html,<script>alert(1)</script>")).toBeUndefined();
+    expect(safeHref("vbscript:msgbox(1)")).toBeUndefined();
+    expect(safeHref("//evil.test/phish")).toBeUndefined();
+    expect(safeHref("/\\evil.test/phish")).toBeUndefined();
+    expect(safeHref("relative/path")).toBeUndefined();
+    expect(safeHref("https://example.test/\nfoo")).toBeUndefined();
+    expect(safeHref("")).toBeUndefined();
+    expect(safeHref("   ")).toBeUndefined();
+    expect(safeHref(null)).toBeUndefined();
+    expect(safeHref(123)).toBeUndefined();
   });
 });

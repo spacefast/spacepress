@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 
-import { formatErrorMessage, type SpacepressAdminClient } from "../client";
+import { formatErrorMessage, type SpacepressAdminClient } from "../client.js";
 
 export type LoadState<T> =
   | { kind: "loading" }

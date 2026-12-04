@@ -1,20 +1,20 @@
 import { useState } from "react";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-import { SpacepressAdminClient, type AdminRequest, type AdminResponse } from "./client";
-import { CollectionList, type CollectionListQuery } from "./components/CollectionList";
+import { SpacepressAdminClient, type AdminRequest, type AdminResponse } from "./client.js";
+import { CollectionList, type CollectionListQuery } from "./components/CollectionList.js";
 import {
   CollectionOverview,
   EditDocumentView,
   GlobalDocumentView,
   GlobalsOverview,
   NewDocumentView,
-} from "./components/CollectionScreens";
-import { DocumentForm, type DocumentChangeHandle } from "./components/DocumentForm";
-import { Fields } from "./components/Fields";
-import { AdminClientProvider } from "./components/context";
-import { columns, type Collection, type Row } from "./model";
+} from "./components/CollectionScreens.js";
+import { DocumentForm, type DocumentChangeHandle } from "./components/DocumentForm.js";
+import { Fields } from "./components/Fields.js";
+import { AdminClientProvider } from "./components/context.js";
+import { columns, type Collection, type Row } from "./model.js";
 
 function makeClient(
   handler: (req: AdminRequest) => Promise<AdminResponse> | AdminResponse,
@@ -403,5 +403,372 @@ describe("@spacepress/admin-ui components", () => {
     await user.type(tagline, "Updated");
     await user.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Saved."));
+  });
+
+  test("NewDocumentView with state-backed onChangeState does not render-loop and saves cleanly", async () => {
+    const client = makeClient((req) => {
+      if (req.path === "/spacepress/v1/articles" && req.method === "POST") {
+        return { status: 201, headers: {}, body: { data: { id: 101, ...(req.body as Row) } } };
+      }
+      return { status: 404, headers: {}, body: {} };
+    });
+
+    let parentRenders = 0;
+    let bridgeUpdates = 0;
+    const created: Row[] = [];
+    let latestHandle: DocumentChangeHandle | null = null;
+
+    function BridgedHost() {
+      parentRenders++;
+      const [handle, setHandle] = useState<DocumentChangeHandle | null>(null);
+      latestHandle = handle;
+      return (
+        <AdminClientProvider client={client}>
+          <NewDocumentView
+            collection={SAMPLE_COLLECTION}
+            onBack={() => undefined}
+            onCreated={(row) => {
+              created.push(row);
+            }}
+            onChangeState={(next) => {
+              bridgeUpdates++;
+              setHandle(next);
+            }}
+          />
+          <output data-testid="dirty-flag">{String(Boolean(handle?.dirty))}</output>
+        </AdminClientProvider>
+      );
+    }
+
+    const user = userEvent.setup();
+    render(<BridgedHost />);
+
+    expect(parentRenders).toBeLessThan(6);
+    expect(bridgeUpdates).toBe(1);
+    expect(screen.getByTestId("dirty-flag")).toHaveTextContent("false");
+    const initialSaveFn = latestHandle?.save;
+
+    await user.type(screen.getByRole("textbox", { name: "Title" }), "Stable");
+    expect(screen.getByTestId("dirty-flag")).toHaveTextContent("true");
+    expect(latestHandle?.save).toBe(initialSaveFn);
+    expect(parentRenders).toBeLessThan(12);
+
+    await user.click(screen.getByRole("button", { name: "Create Article" }));
+    await waitFor(() => expect(created).toEqual([{ id: 101, title: "Stable", status: "draft", featured: false }]));
+    await waitFor(() => expect(screen.getByTestId("dirty-flag")).toHaveTextContent("false"));
+    expect(parentRenders).toBeLessThan(20);
+  });
+
+  test("DocumentForm preserves edits/uploads arriving during an in-flight save and stays dirty", async () => {
+    let resolveUpload!: (res: AdminResponse) => void;
+    let resolveSave!: (row: Row) => void;
+    const saveCalls: Row[] = [];
+
+    const client = makeClient((req) => {
+      if (req.path === "/spacepress/v1/files/docs" && req.method === "POST") {
+        return new Promise<AdminResponse>((resolve) => {
+          resolveUpload = resolve;
+        });
+      }
+      if (req.path === "/spacepress/v1/files/docs/55") {
+        return {
+          status: 200,
+          headers: {},
+          body: { data: { id: 55, filename: "late.pdf", url: "https://example.test/late.pdf" } },
+        };
+      }
+      return { status: 404, headers: {}, body: {} };
+    });
+
+    const states: DocumentChangeHandle[] = [];
+    const user = userEvent.setup();
+    const { container } = render(
+      <AdminClientProvider client={client}>
+        <DocumentForm
+          fields={columns({
+            title: { type: "text" },
+            attachment: { type: "file", bucket: "docs" },
+          })}
+          initial={{ title: "Initial", attachment: null }}
+          editing
+          disabled={false}
+          submit={(changes) => {
+            saveCalls.push(changes);
+            return new Promise<Row>((resolve) => {
+              resolveSave = resolve;
+            });
+          }}
+          onChangeState={(s) => states.push(s)}
+        />
+      </AdminClientProvider>,
+    );
+
+    const titleBox = screen.getByRole("textbox", { name: "Title" });
+    await user.clear(titleBox);
+    await user.type(titleBox, "Edited");
+
+    // Start a file upload that stays in flight while we submit the form.
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(fileInput, {
+      target: { files: [new File(["pdf"], "late.pdf", { type: "application/pdf" })] },
+    });
+
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(saveCalls).toEqual([{ title: "Edited" }]);
+
+    // File upload resolves while the save request is still in flight.
+    await act(async () => {
+      resolveUpload({ status: 201, headers: {}, body: { data: { id: 55, filename: "late.pdf" } } });
+    });
+
+    // Save request now resolves with server state that predates the late upload.
+    await act(async () => {
+      resolveSave({ title: "Edited", attachment: null });
+    });
+
+    // The late upload must survive on the form, keep it dirty, and not be wiped as Saved.
+    expect(await screen.findByRole("link", { name: "late.pdf" })).toHaveAttribute(
+      "href",
+      "https://example.test/late.pdf",
+    );
+    expect(states[states.length - 1]?.dirty).toBe(true);
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeEnabled();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+
+    // A second save submits only the surviving attachment change.
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(saveCalls[1]).toEqual({ attachment: 55 });
+    await act(async () => {
+      resolveSave({ title: "Edited", attachment: 55 });
+    });
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Saved."));
+    expect(states[states.length - 1]?.dirty).toBe(false);
+  });
+
+  test("CollectionList keeps search input mounted and focused while reloading", async () => {
+    let resolveSearch!: (res: AdminResponse) => void;
+    const client = makeClient((req) => {
+      if (req.path.includes("where=")) {
+        return new Promise<AdminResponse>((resolve) => {
+          resolveSearch = resolve;
+        });
+      }
+      return {
+        status: 200,
+        headers: {},
+        body: { data: [{ id: 1, title: "Alpha", slug: "alpha", status: "published" }] },
+      };
+    });
+
+    function SearchHarness() {
+      const [query, setQuery] = useState<CollectionListQuery>({ page: 1, perPage: 20 });
+      return (
+        <AdminClientProvider client={client}>
+          <CollectionList
+            collection={SAMPLE_COLLECTION}
+            query={query}
+            onQueryChange={setQuery}
+            onCreate={() => undefined}
+            onEdit={() => undefined}
+          />
+        </AdminClientProvider>
+      );
+    }
+
+    const user = userEvent.setup();
+    render(<SearchHarness />);
+
+    await screen.findByRole("button", { name: "Alpha" });
+    const searchInput = screen.getByRole("searchbox", { name: "Search Articles" });
+    await user.click(searchInput);
+    await user.type(searchInput, "B");
+
+    // While loading, the loading indicator is shown AND focus stays on the same search input.
+    expect(screen.getByRole("status")).toHaveTextContent("Loading");
+    expect(document.activeElement).toBe(searchInput);
+
+    await act(async () => {
+      resolveSearch({
+        status: 200,
+        headers: {},
+        body: { data: [{ id: 2, title: "Beta", slug: "beta", status: "draft" }] },
+      });
+    });
+
+    await screen.findByRole("button", { name: "Beta" });
+    expect(document.activeElement).toBe(searchInput);
+    expect(searchInput).toHaveValue("B");
+  });
+
+  test("FileField exposes a keyboard-focusable upload button and rejects unsafe file URLs", async () => {
+    const client = makeClient((req) => {
+      if (req.path === "/spacepress/v1/files/docs/9") {
+        return {
+          status: 200,
+          headers: {},
+          body: { data: { id: 9, filename: "evil.pdf", url: "javascript:alert(1)" } },
+        };
+      }
+      return { status: 404, headers: {}, body: {} };
+    });
+
+    const { container } = render(
+      <AdminClientProvider client={client}>
+        <Fields
+          fields={columns({
+            doc: { type: "file", bucket: "docs" },
+          })}
+          values={{ doc: 9 }}
+          onChange={() => undefined}
+        />
+      </AdminClientProvider>,
+    );
+
+    // Unsafe javascript: URL must render as plain text, not an anchor tag.
+    expect(await screen.findByText("evil.pdf")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "evil.pdf" })).not.toBeInTheDocument();
+
+    const uploadButton = screen.getByRole("button", { name: "Replace file" });
+    uploadButton.focus();
+    expect(document.activeElement).toBe(uploadButton);
+
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+    expect(fileInput).toHaveAttribute("tabindex", "-1");
+    expect(fileInput).toHaveAttribute("aria-hidden", "true");
+    expect(fileInput).toHaveClass("sp-ui-sr-only");
+  });
+
+  test("ReferenceField prevents form submission when pressing Enter while open", async () => {
+    const client = makeClient((req) => {
+      if (req.path === "/spacepress/v1") {
+        return {
+          status: 200,
+          headers: {},
+          body: {
+            data: {
+              kinds: {
+                authors: {
+                  type: "table",
+                  label: "Authors",
+                  primaryKey: "id",
+                  title: "name",
+                  columns: { id: { type: "integer" }, name: { type: "text" } },
+                  access: { read: "anyone" },
+                },
+              },
+              globals: {},
+            },
+          },
+        };
+      }
+      if (req.path.startsWith("/spacepress/v1/authors?")) {
+        return { status: 200, headers: {}, body: { data: [] } };
+      }
+      return { status: 404, headers: {}, body: {} };
+    });
+
+    let formSubmitted = 0;
+    const user = userEvent.setup();
+    render(
+      <AdminClientProvider client={client}>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            formSubmitted++;
+          }}
+        >
+          <Fields
+            fields={columns({
+              authorId: { type: "integer", references: { collection: "authors", column: "id" } },
+            })}
+            values={{ authorId: null }}
+            onChange={() => undefined}
+          />
+          <button type="submit">Submit</button>
+        </form>
+      </AdminClientProvider>,
+    );
+
+    const combo = screen.getByRole("combobox", { name: "Author Id" });
+    await user.click(combo);
+    await user.type(combo, "Unknown{Enter}");
+    expect(formSubmitted).toBe(0);
+  });
+
+  test("CollectionList delete dialog focuses Cancel, closes on Escape restoring focus, refreshes on partial delete, and filters unsafe _link", async () => {
+    let rows: Row[] = [
+      {
+        id: 1,
+        title: "Alpha",
+        slug: "alpha",
+        status: "published",
+        _link: "https://example.test/alpha",
+      },
+      {
+        id: 2,
+        title: "Beta",
+        slug: "beta",
+        status: "draft",
+        _link: "javascript:alert(1)",
+      },
+    ];
+    const client = makeClient((req) => {
+      if (req.method === "DELETE" && req.path.endsWith("/1")) {
+        rows = rows.filter((r) => r.id !== 1);
+        return { status: 204, headers: {}, body: null };
+      }
+      if (req.method === "DELETE" && req.path.endsWith("/2")) {
+        return { status: 500, headers: {}, body: { message: "Locked record" } };
+      }
+      if (req.path.startsWith("/spacepress/v1/articles?")) {
+        return { status: 200, headers: {}, body: { data: rows } };
+      }
+      return { status: 404, headers: {}, body: {} };
+    });
+
+    const user = userEvent.setup();
+    render(
+      <AdminClientProvider client={client}>
+        <CollectionList
+          collection={SAMPLE_COLLECTION}
+          query={{ page: 1, perPage: 20 }}
+          onQueryChange={() => undefined}
+          onCreate={() => undefined}
+          onEdit={() => undefined}
+        />
+      </AdminClientProvider>,
+    );
+
+    const alphaRow = await screen.findByRole("row", { name: /Alpha/ });
+    expect(within(alphaRow).getByRole("link", { name: "View" })).toHaveAttribute(
+      "href",
+      "https://example.test/alpha",
+    );
+    const betaRow = screen.getByRole("row", { name: /Beta/ });
+    expect(within(betaRow).queryByRole("link", { name: "View" })).not.toBeInTheDocument();
+
+    // Open delete confirmation dialog: Cancel receives focus, Escape closes and restores focus.
+    const deleteTrigger = within(betaRow).getByRole("button", { name: "Delete" });
+    await user.click(deleteTrigger);
+
+    const dialog = screen.getByRole("dialog", { name: "Delete Article" });
+    const cancelBtn = within(dialog).getByRole("button", { name: "Cancel" });
+    expect(document.activeElement).toBe(cancelBtn);
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Delete Article" })).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(deleteTrigger);
+
+    // Partial bulk delete: item 1 succeeds, item 2 fails -> error shown AND list reloads without item 1.
+    await user.click(screen.getByRole("checkbox", { name: "Select all Articles" }));
+    await user.click(screen.getByRole("button", { name: "Delete 2 selected" }));
+    const bulkDialog = screen.getByRole("dialog", { name: "Delete 2 Articles" });
+    await user.click(within(bulkDialog).getByRole("button", { name: "Delete" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Locked record");
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Alpha" })).not.toBeInTheDocument(),
+    );
+    expect(screen.getByRole("button", { name: "Beta" })).toBeInTheDocument();
   });
 });

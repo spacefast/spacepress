@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { buildFrontend, rebuildFrontend } from '../src/index.mjs';
+import { buildFrontend, rebuildFrontend, serveFrontend } from '../src/index.mjs';
 
 async function fixture(t) {
   const project = await mkdtemp(fileURLToPath(new URL('../test/.frontend-', import.meta.url)));
@@ -157,8 +157,47 @@ test('CLI and API infer configured app directory when dir is omitted, and honor 
   assert.match(await readFile(path.join(root, 'custom/sp/_generated/frontend.ts'), 'utf8'), /\/spacepress-assets\/entrypoints\/main-/);
 
   // Invalid dir (explicit or from config) is rejected.
-  await assert.rejects(buildFrontend({ root, dir: '' }), /Invalid app directory/);
-  await assert.rejects(buildFrontend({ root, dir: '../outside' }), /Invalid app directory/);
+  for (const invalid of ['', ' . ', '../outside', './foo', 'foo/.', '.sp', 'public', 'emails', 'node_modules', 'a\\b']) {
+    await assert.rejects(buildFrontend({ root, dir: invalid }), /Invalid app directory/, `expected rejection for ${JSON.stringify(invalid)}`);
+  }
+});
+
+test('dir "." anchors Vite fs.deny to root/dist without blocking node_modules/*/dist', async (t) => {
+  const root = await fixture(t);
+  await rm(path.join(root, 'sp'), { recursive: true, force: true });
+  await writeFile(path.join(root, 'spacepress.config.ts'), 'export default { name: "root", dir: "." };\n');
+  await writeFile(path.join(root, 'browser/index.ts'), 'document.title = "root";\n');
+  await mkdir(path.join(root, 'dist'), { recursive: true });
+  await writeFile(path.join(root, 'dist/secret.js'), 'export const secret = 1;\n');
+  await mkdir(path.join(root, 'node_modules/some-pkg/dist'), { recursive: true });
+  await writeFile(path.join(root, 'node_modules/some-pkg/dist/index.js'), 'export const ok = 42;\n');
+
+  const built = await buildFrontend({ root, dir: '.' });
+  assert.match(await readFile(path.join(root, '_generated/frontend.ts'), 'utf8'), /\/spacepress-assets\/entrypoints\/main-/);
+  await assert.rejects(readFile(path.join(root, 'sp/_generated/frontend.ts')), { code: 'ENOENT' });
+
+  const dev = await serveFrontend({
+    root,
+    dir: '.',
+    host: '127.0.0.1',
+    site: 'http://127.0.0.1:8881',
+    reach: async ({ port }) => `http://127.0.0.1:${port}`,
+    entries: {
+      main: { source: 'browser/index.ts', links: built.main.links.map((l) => l.href) },
+    },
+  });
+  t.after(() => dev.close());
+
+  const fsUrl = (rel) => {
+    const normalized = path.join(root, rel).split(path.sep).join('/');
+    return `http://127.0.0.1:${dev.port}/__sp_vite/@fs${normalized.startsWith('/') ? '' : '/'}${normalized}`;
+  };
+  const denied = await fetch(fsUrl('dist/secret.js'));
+  assert.equal(denied.status, 403, 'root dist/ must be denied under dir "."');
+
+  const allowed = await fetch(fsUrl('node_modules/some-pkg/dist/index.js'));
+  assert.equal(allowed.status, 200, 'node_modules/*/dist/ must remain accessible under dir "."');
+  assert.match(await allowed.text(), /ok\s*=\s*42/);
 });
 
 test('serves frontend assets only on the route that uses them', { skip: !process.env.SP_BIN }, async (t) => {

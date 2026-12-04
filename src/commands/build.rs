@@ -81,7 +81,7 @@ fn migrations_dir(project: &Path, layout: &layout::Layout) -> PathBuf {
 /// Reads all committed `<id>/ops.json` migration folders in `<dir>/_generated/migrations/` and folds
 /// them into the baseline schema state.
 fn read_previous(project: &Path, layout: &layout::Layout) -> Result<pipeline::Previous, Diag> {
-    if project.join(layout.old_ledger()).exists() {
+    if !layout.is_root() && project.join(layout.old_ledger()).exists() {
         return Err(pipeline::moved_ledger_for(layout));
     }
     let root = crate::project_root::ProjectRoot::new(&loader::Disk, project)
@@ -944,6 +944,16 @@ mod tests {
         std::fs::create_dir_all(project.path().join("sp/migrations")).unwrap();
         let error = read_previous(project.path(), &crate::layout::Layout::default()).unwrap_err();
         assert_eq!(error.message, "sp/migrations/ moved to sp/_generated/migrations/");
+
+        // Custom subdirectories still refuse a legacy `<dir>/migrations/` ledger.
+        std::fs::create_dir_all(project.path().join("cms/migrations")).unwrap();
+        let cms_err = read_previous(project.path(), &crate::layout::Layout::new("cms").unwrap()).unwrap_err();
+        assert_eq!(cms_err.message, "cms/migrations/ moved to cms/_generated/migrations/");
+
+        // Root-dir layout (`dir: "."`) never had a legacy SpacePress ledger, so a root `migrations/` dir is ignored.
+        std::fs::create_dir_all(project.path().join("migrations")).unwrap();
+        let root_prev = read_previous(project.path(), &crate::layout::Layout::new(".").unwrap()).unwrap();
+        assert!(root_prev.ids.is_empty());
     }
 
     /// Every changed file is linted, not only the first: a syntax error anywhere fails the build.

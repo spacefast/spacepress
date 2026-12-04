@@ -65,7 +65,7 @@ pub fn check(project: &Path, built: &Built) -> Report {
     let project = normalize_project(project);
     let overlay = Overlay::new(&project, built);
     let roots = root_files(&project, &built.layout, &overlay);
-    let config = config(built.layout.root(), &roots);
+    let config = config(&built.layout, &roots);
     // Type checking recurses deeply (tsrs's own command line runs on a 512 MB stack).
     std::thread::Builder::new()
         .name("typecheck".into())
@@ -111,7 +111,7 @@ fn overlay_key(path: &str, case_sensitive: bool) -> String {
 /// the public modules (and `react-email`
 /// for `emails/`) mapped to the declarations under `.sp/types/`, local JavaScript modules resolved
 /// but not checked, and `./$types` beside each route through `rootDirs`.
-fn config(dir: &str, files: &[String]) -> serde_json::Value {
+fn config(layout: &crate::layout::Layout, files: &[String]) -> serde_json::Value {
     let mut paths = serde_json::Map::new();
     for brand in ["spacepress", "spacefast"] {
         for (subpath, target) in [
@@ -126,22 +126,18 @@ fn config(dir: &str, files: &[String]) -> serde_json::Value {
     }
     paths.insert("react".into(), json!(["./types/spacepress/react-shim.d.ts"]));
     paths.insert("react-email".into(), json!(["./types/spacepress/react-email.d.ts"]));
+    let api_types = layout.api_types();
+    let client_types = format!("{}/client.d.ts", layout.client());
     for prefix in ["#sp", "#spacefast"] {
-        paths.insert(
-            format!("{prefix}/api"),
-            json!([format!("../{dir}/_generated/api.d.ts")]),
-        );
-        paths.insert(
-            format!("{prefix}/client"),
-            json!([format!("../{dir}/_generated/client/client.d.ts")]),
-        );
+        paths.insert(format!("{prefix}/api"), json!([format!("../{api_types}")]));
+        paths.insert(format!("{prefix}/client"), json!([format!("../{client_types}")]));
     }
     json!({
         "compilerOptions": {
             "target": "ES2022", "module": "ESNext", "moduleResolution": "bundler",
             "strict": true, "noEmit": true, "allowJs": true, "allowImportingTsExtensions": true, "types": ["node"],
             "jsx": "react-jsx", "jsxImportSource": "spacepress",
-            "rootDirs": ["..", format!("../{dir}/_generated/types")], "paths": paths
+            "rootDirs": ["..", format!("../{}", layout.route_types_dir())], "paths": paths
         },
         "files": files.iter().map(|f| format!("../{f}")).collect::<Vec<_>>(),
     })
@@ -162,12 +158,45 @@ fn root_files(project: &str, layout: &crate::layout::Layout, overlay: &Overlay) 
         }
     }
     let generated = layout.generated();
-    let skip = [layout.client(), layout.dist()];
-    for dir in [layout.root(), "emails"] {
-        walk(root, Path::new(dir), &skip, &generated, &mut files);
+    let client = layout.client();
+    let mut skip_dirs = vec![client.clone(), layout.dist()];
+    let mut skip_files = Vec::new();
+    if layout.is_root() {
+        for dir in ["public", "target", "browser", "migrations"] {
+            skip_dirs.push(dir.to_string());
+        }
+        skip_files.push(crate::astro_content::CONFIG.to_string());
+        let disk = crate::loader::Disk;
+        if let Ok(project_root) = crate::project_root::ProjectRoot::new(&disk, root)
+            && let Ok(browser) =
+                crate::layout::Browser::from_fs(&project_root.scoped(&disk), &root.join(crate::layout::CONFIG))
+        {
+            skip_files.extend(browser.excluded_root_files());
+        }
+        walk(
+            root,
+            Path::new(""),
+            &skip_dirs,
+            &skip_files,
+            &generated,
+            true,
+            &mut files,
+        );
+    } else {
+        for dir in [layout.root(), "emails"] {
+            walk(
+                root,
+                Path::new(dir),
+                &skip_dirs,
+                &skip_files,
+                &generated,
+                false,
+                &mut files,
+            );
+        }
     }
     for rel in &overlay.generated_files {
-        if rel.starts_with(&generated) && !rel.starts_with(&skip[0]) {
+        if rel.starts_with(&generated) && !rel.starts_with(&client) {
             files.insert(rel.clone());
         }
     }
@@ -175,21 +204,41 @@ fn root_files(project: &str, layout: &crate::layout::Layout, overlay: &Overlay) 
     files.into_iter().collect()
 }
 
-fn walk(root: &Path, rel: &Path, skip: &[String], generated: &str, out: &mut BTreeSet<String>) {
+fn walk(
+    root: &Path,
+    rel: &Path,
+    skip_dirs: &[String],
+    skip_files: &[String],
+    generated: &str,
+    is_root_layout: bool,
+    out: &mut BTreeSet<String>,
+) {
     let Ok(entries) = std::fs::read_dir(root.join(rel)) else {
         return;
     };
+    let at_project_root = is_root_layout && rel.as_os_str().is_empty();
     for entry in entries.filter_map(Result::ok) {
         let name = entry.file_name().to_string_lossy().into_owned();
         let path = rel.join(&name);
         let key = path.to_string_lossy().replace('\\', "/");
-        if name.starts_with('.') || name == "node_modules" || skip.contains(&key) || key == generated {
+        if name.starts_with('.') || name == "node_modules" || skip_dirs.contains(&key) || key == generated {
             continue;
         }
         let Ok(kind) = entry.file_type() else { continue };
         if kind.is_dir() {
-            walk(root, &path, skip, generated, out);
+            walk(root, &path, skip_dirs, skip_files, generated, is_root_layout, out);
         } else if [".ts", ".tsx", ".mts", ".cts"].iter().any(|ext| name.ends_with(ext)) {
+            if skip_files.contains(&key) {
+                continue;
+            }
+            if at_project_root
+                && !matches!(name.as_str(), "spacepress.config.ts" | "spacefast.config.ts")
+                && [".config.ts", ".config.mts", ".config.cts"]
+                    .iter()
+                    .any(|suffix| name.ends_with(suffix))
+            {
+                continue;
+            }
             out.insert(key);
         }
     }
@@ -507,5 +556,96 @@ mod tests {
         assert!(entries.directories.contains(&"types".to_string()));
         assert!(entries.directories.contains(&"node_modules".to_string()));
         assert_eq!(overlay.generated_files, vec!["sp/_generated/db.d.ts"]);
+    }
+
+    #[test]
+    fn root_dir_layout_config_and_root_files_avoid_dot_slash_and_exclude_non_app_dirs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path();
+        for (rel, body) in [
+            (
+                "spacepress.config.ts",
+                "export default defineConfig({ name: \"t\", dir: \".\", browser: { site: \"src/browser.ts\" } });",
+            ),
+            ("schema.ts", "export const x = 1;"),
+            ("app/page.tsx", "export default function Home() { return null; }"),
+            (
+                "emails/welcome.tsx",
+                "export default function Welcome() { return null; }",
+            ),
+            (
+                "vite.config.ts",
+                "import { defineConfig } from 'vite'; export default defineConfig({});",
+            ),
+            ("vitest.config.mts", "export default {};"),
+            (
+                "src/content.config.ts",
+                "import { defineCollection } from 'astro:content'; export const collections = {};",
+            ),
+            ("src/browser.ts", "window.alert(1);"),
+            ("src/helper.ts", "export const serverHelper = 1;"),
+            ("public/ignored.ts", "this is not valid ts ???"),
+            ("target/ignored.ts", "this is not valid ts ???"),
+            ("browser/index.ts", "window.alert(1);"),
+            ("migrations/001.ts", "this is not valid ts ???"),
+            ("node_modules/pkg/index.ts", "export const bad = ???;"),
+            (".git/hook.ts", "not ts"),
+            ("_generated/stale.ts", "not ts"),
+            ("dist/out.ts", "not ts"),
+        ] {
+            let path = project.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+        }
+        let layout = crate::layout::Layout::new(".").unwrap();
+        let project_str = normalize_project(project);
+        let overlay = Overlay::from_parts(
+            tsrs_vfs::osvfs::fs(),
+            true,
+            &project_str,
+            vec![
+                ("_generated/db.d.ts".into(), "export type DB = {};".into()),
+                ("_generated/api.d.ts".into(), "export const api = {};".into()),
+                ("_generated/client/index.ts".into(), "export const c = 1;".into()),
+            ],
+        );
+        let roots = root_files(&project_str, &layout, &overlay);
+        assert!(roots.contains(&"spacepress.config.ts".to_string()), "{roots:?}");
+        assert!(roots.contains(&"schema.ts".to_string()), "{roots:?}");
+        assert!(roots.contains(&"src/helper.ts".to_string()), "{roots:?}");
+        assert!(roots.contains(&"app/page.tsx".to_string()), "{roots:?}");
+        assert!(roots.contains(&"emails/welcome.tsx".to_string()), "{roots:?}");
+        assert!(roots.contains(&"_generated/db.d.ts".to_string()), "{roots:?}");
+        assert!(roots.contains(&"_generated/api.d.ts".to_string()), "{roots:?}");
+        for forbidden in [
+            "vite.config.ts",
+            "vitest.config.mts",
+            "src/content.config.ts",
+            "src/browser.ts",
+            "public/ignored.ts",
+            "target/ignored.ts",
+            "browser/index.ts",
+            "migrations/001.ts",
+            "node_modules/pkg/index.ts",
+            ".git/hook.ts",
+            "_generated/stale.ts",
+            "_generated/client/index.ts",
+            "dist/out.ts",
+        ] {
+            assert!(
+                !roots.contains(&forbidden.to_string()),
+                "unexpected {forbidden} in {roots:?}"
+            );
+        }
+        for file in &roots {
+            assert!(!file.starts_with("./"), "messy './' prefix in root_files: {file}");
+        }
+        let cfg = config(&layout, &roots);
+        assert_eq!(cfg["compilerOptions"]["paths"]["#sp/api"][0], "../_generated/api.d.ts");
+        assert_eq!(
+            cfg["compilerOptions"]["paths"]["#sp/client"][0],
+            "../_generated/client/client.d.ts"
+        );
+        assert_eq!(cfg["compilerOptions"]["rootDirs"], json!(["..", "../_generated/types"]));
     }
 }

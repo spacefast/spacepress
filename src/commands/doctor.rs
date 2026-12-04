@@ -71,7 +71,7 @@ pub(super) fn run(args: &Args) -> ExitCode {
         check(&mut checks, "site", false, error);
     }
     if let Some(site) = &site
-        && project.join(crate::wordpress::abilities::LOCK).is_file()
+        && project.join(layout.abilities_lock()).is_file()
     {
         match super::abilities::list(site, credential.as_ref())
             .and_then(|listed| super::abilities::drift(&project, &listed))

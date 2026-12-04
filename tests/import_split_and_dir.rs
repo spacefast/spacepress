@@ -410,10 +410,17 @@ fn invalid_dir_values_are_refused() {
         "\"\"",
         "\"/cms\"",
         "\"cms/\"",
+        "\"..\"",
         "\"../cms\"",
+        "\"./foo\"",
+        "\"foo/.\"",
+        "\"./\"",
+        "\".sp\"",
         "\".hidden\"",
         "\"node_modules\"",
         "\"public\"",
+        "\"emails\"",
+        "\"a\\\\b\"",
         "123",
     ] {
         let tmp = tempfile::tempdir().unwrap();
@@ -431,6 +438,499 @@ fn invalid_dir_values_are_refused() {
             "expected invalid dir diagnostic for {bad_dir}, got:\n{msg}"
         );
     }
+}
+
+#[test]
+fn root_dir_layout_builds_checks_and_excludes_non_source_dirs() {
+    let outer = tempfile::tempdir().unwrap();
+    let root = outer.path().join("project");
+    fs::create_dir_all(&root).unwrap();
+    write(outer.path(), "outside.ts", "export const OUTSIDE = 1;\n");
+
+    write(
+        &root,
+        "spacepress.config.ts",
+        r#"import { defineConfig } from "spacepress";
+export default defineConfig({
+  name: "root-demo",
+  dir: ".",
+});
+"#,
+    );
+    write(
+        &root,
+        "schema.ts",
+        r#"import { collection, f, mutation } from "spacepress";
+import { wp } from "spacepress/server/wp";
+
+export const posts = collection({
+  title: f.text().min(1),
+}, { access: { read: "anyone", create: "anyone" } });
+
+export const publishPost = mutation({ access: "anyone" }, async ({ db }, { title }: { title: string }) => {
+  return await db.posts.create({ title });
+});
+
+export const more = wp.filter("excerpt_more", () => "...");
+"#,
+    );
+    write(
+        &root,
+        "components/Badge.tsx",
+        r##""use client";
+import { useState } from "react";
+import { useMutation } from "spacepress/react";
+import { api } from "#sp/api";
+
+export function Badge({ label }: { label: string }) {
+  const [open, setOpen] = useState(false);
+  const add = useMutation(api.publishPost);
+  return (
+    <button
+      type="button"
+      disabled={add.pending}
+      onClick={async () => {
+        setOpen(!open);
+        await add.mutate({ title: label });
+      }}
+    >
+      {open ? "Open" : label}
+    </button>
+  );
+}
+"##,
+    );
+    write(&root, "app/site.css", "body { margin: 0; font-family: sans-serif; }\n");
+    write(&root, "app/icon.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\"/>\n");
+    write(
+        &root,
+        "app/layout.tsx",
+        r#"import "./site.css";
+import type { LayoutProps } from "./$types";
+
+export default function RootLayout({ children }: LayoutProps) {
+  return <div className="shell">{children}</div>;
+}
+"#,
+    );
+    write(
+        &root,
+        "app/page.tsx",
+        r#"import { Badge } from "../components/Badge";
+import type { PageProps } from "./$types";
+
+export default async function Home({ db }: PageProps) {
+  const rows = await db.posts.list({ limit: 5 });
+  return <main><h1>{rows.length}</h1><Badge label="Info" /></main>;
+}
+"#,
+    );
+    write(
+        &root,
+        "emails/_helper.ts",
+        "export function greet(name: string) { return `Hello ${name}`; }\n",
+    );
+    write(
+        &root,
+        "emails/welcome.tsx",
+        r#"import { greet } from "./_helper";
+
+export default function Welcome({ name }: { name: string }) {
+  return <div>{greet(name)}</div>;
+}
+"#,
+    );
+    // Non-SpacePress files at project root must never be scanned as app modules or typechecked.
+    write(
+        &root,
+        "vite.config.ts",
+        "import { defineConfig } from 'vite';\nexport default defineConfig({});\n",
+    );
+    write(&root, "vitest.config.mts", "export default { test: {} };\n");
+    write(&root, "migrations/001_legacy.sql", "SELECT 1;\n");
+    write(&root, "migrations/helper.ts", "this is not valid typescript !!!\n");
+    write(&root, "unrelated.php", "<?php echo 'not app source';\n");
+    write(&root, "README.md", "# Root project\n");
+    write(
+        &root,
+        "public/not-source.ts",
+        "import fs from 'node:fs'; export const bad = fs;\n",
+    );
+    write(&root, "target/generated.ts", "this is not valid typescript !!!\n");
+    write(
+        &root,
+        "node_modules/fake/index.ts",
+        "this is not valid typescript !!!\n",
+    );
+    write(&root, ".git/hook.ts", "this is not valid typescript !!!\n");
+    write(&root, ".git/config", "[core]\n\trepositoryformatversion = 0\n");
+    write(&root, ".sp/dev/credential.json", "{\"secret\":\"do-not-leak\"}\n");
+    write(&root, ".hidden/scratch.ts", "export const SECRET = 1;\n");
+    write(&root, "browser/index.ts", "document.title = 'browser entry';\n");
+    write(
+        &root,
+        "tables.client.ts",
+        "import { createClient } from \"./_generated/client/index.ts\";\nexport const client = createClient({ url: \"https://example.test\" });\n",
+    );
+
+    let bin = env!("CARGO_BIN_EXE_spacepress");
+    let build_out = Command::new(bin)
+        .args(["build", root.to_str().unwrap()])
+        .output()
+        .expect("run spacepress build");
+    assert!(
+        build_out.status.success(),
+        "spacepress build failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&build_out.stdout),
+        String::from_utf8_lossy(&build_out.stderr)
+    );
+
+    // Everything lives at project root (_generated/, dist/), never sp/.
+    assert!(!root.join("sp").exists(), "should not create sp/ when dir is '.'");
+    assert!(root.join("_generated/db.d.ts").is_file());
+    assert!(root.join("_generated/routes.d.ts").is_file());
+    assert!(root.join("_generated/types/app/$types.d.ts").is_file());
+    assert!(root.join("_generated/api.js").is_file());
+    assert!(root.join("_generated/api.d.ts").is_file());
+    assert!(root.join("_generated/openapi.json").is_file());
+    assert!(root.join("_generated/client/index.ts").is_file());
+    assert!(root.join("_generated/migrations").is_dir());
+    assert!(root.join("dist/wp-content/spacepress-manifest.json").is_file());
+
+    let route_types = fs::read_to_string(root.join("_generated/types/app/$types.d.ts")).unwrap();
+    assert!(
+        !route_types.contains("./app"),
+        "route types should not contain './' prefixes:\n{route_types}"
+    );
+    let functions_php =
+        fs::read_to_string(root.join("dist/wp-content/plugins/spacepress-app-root-demo/sp/app/functions.php")).unwrap();
+    let schema_php =
+        fs::read_to_string(root.join("dist/wp-content/plugins/spacepress-app-root-demo/sp/app/schema.php")).unwrap();
+    for (name, body) in [("functions.php", &functions_php), ("schema.php", &schema_php)] {
+        assert!(
+            !body.contains("./app/") && !body.contains("./schema.ts") && !body.contains("./_generated"),
+            "{name} should not contain messy './' prefixes"
+        );
+    }
+
+    // `spacepress check --json` (with tsrs and no tsconfig.json) passes cleanly.
+    assert!(!root.join("tsconfig.json").exists());
+    let check_out = Command::new(bin)
+        .args(["check", "--json", root.to_str().unwrap()])
+        .output()
+        .expect("run spacepress check --json");
+    let check_stdout = String::from_utf8_lossy(&check_out.stdout);
+    assert!(
+        check_out.status.success(),
+        "spacepress check --json failed:\nstdout:\n{check_stdout}\nstderr:\n{}",
+        String::from_utf8_lossy(&check_out.stderr)
+    );
+    let check_json: serde_json::Value = serde_json::from_str(&check_stdout).expect("valid JSON");
+    assert_eq!(check_json["ok"], true, "{check_json}");
+    assert!(check_json.get("typeDiagnostics").is_none(), "{check_json}");
+
+    // A TypeScript-only type error in `app/page.tsx` is caught by tsrs with clean `app/page.tsx` path.
+    let original_page = fs::read_to_string(root.join("app/page.tsx")).unwrap();
+    write(
+        &root,
+        "app/page.tsx",
+        r#"import { Badge } from "../components/Badge";
+import type { PageProps } from "./$types";
+
+type Bad = NonExistentType;
+
+export default async function Home({ db }: PageProps) {
+  const rows = await db.posts.list({ limit: 5 });
+  return <main><h1>{rows.length}</h1><Badge label="Info" /></main>;
+}
+"#,
+    );
+    let type_err_out = Command::new(bin)
+        .args(["check", "--json", root.to_str().unwrap()])
+        .output()
+        .expect("run spacepress check --json with type error");
+    assert!(!type_err_out.status.success(), "expected type error to fail check");
+    let type_err_json: serde_json::Value = serde_json::from_slice(&type_err_out.stdout).expect("valid type error JSON");
+    let diag_file = type_err_json["typeDiagnostics"][0]["file"].as_str().unwrap_or("");
+    assert_eq!(
+        diag_file, "app/page.tsx",
+        "expected clean tsrs file path: {type_err_json}"
+    );
+    write(&root, "app/page.tsx", &original_page);
+
+    // `spacepress init` writes AGENTS.md cleanly without `./app/` or `./_generated/`.
+    let init_out = Command::new(bin)
+        .args(["init", root.to_str().unwrap()])
+        .output()
+        .expect("run spacepress init");
+    assert!(
+        init_out.status.success(),
+        "spacepress init failed:\n{}",
+        String::from_utf8_lossy(&init_out.stderr)
+    );
+    let agents = fs::read_to_string(root.join("AGENTS.md")).unwrap();
+    assert!(agents.contains("`app/`"), "AGENTS.md should document app/");
+    assert!(
+        agents.contains("`_generated/`"),
+        "AGENTS.md should document _generated/"
+    );
+    assert!(agents.contains("`dist/`"), "AGENTS.md should document dist/");
+    assert!(
+        !agents.contains("./app/") && !agents.contains("./_generated/") && !agents.contains("./dist/"),
+        "AGENTS.md should not contain './' layout prefixes:\n{agents}"
+    );
+
+    // Import fence blocks escaping the project root without messy "outside ./".
+    write(
+        &root,
+        "escape.ts",
+        "import { OUTSIDE } from \"../outside\";\nexport const x = OUTSIDE;\n",
+    );
+    let fence_err = compile_err(&root);
+    assert!(
+        fence_err.contains("outside the project root") && !fence_err.contains("outside ./"),
+        "expected clean project-root fence diagnostic, got:\n{fence_err}"
+    );
+    fs::remove_file(root.join("escape.ts")).unwrap();
+
+    // Non-.tsx imports from emails/ are still fenced out of app code.
+    write(
+        &root,
+        "bad_email_import.ts",
+        "import { greet } from \"./emails/_helper\";\nexport const x = greet(\"world\");\n",
+    );
+    let email_fence_err = compile_err(&root);
+    assert!(
+        email_fence_err.contains("emails/"),
+        "expected emails/ fence diagnostic, got:\n{email_fence_err}"
+    );
+    fs::remove_file(root.join("bad_email_import.ts")).unwrap();
+
+    // Security fence: hidden dot-prefixed paths (.sp, .git, .hidden), dist/, and public/ are refused.
+    write(&root, "public/hello.txt", "static asset");
+    for (spec, expected) in [
+        ("./.sp/dev/credential.json?raw", "dot-prefixed"),
+        ("./.git/config?raw", "dot-prefixed"),
+        ("./.hidden/scratch", "dot-prefixed"),
+        ("./dist/wp-content/spacepress-manifest.json?raw", "dist/"),
+        ("./public/hello.txt?raw", "public/"),
+    ] {
+        write(
+            &root,
+            "bad_secret_import.ts",
+            &format!("import leaked from \"{spec}\";\nexport const x = leaked;\n"),
+        );
+        let err = compile_err(&root);
+        assert!(
+            err.contains(expected),
+            "expected fence refusal mentioning `{expected}` for `{spec}`, got:\n{err}"
+        );
+        fs::remove_file(root.join("bad_secret_import.ts")).unwrap();
+    }
+}
+
+#[test]
+fn root_dir_layout_skips_custom_browser_entry_preserves_siblings_and_skips_astro_config() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(
+        root,
+        "spacepress.config.ts",
+        r#"import { defineConfig } from "spacepress";
+export default defineConfig({
+  name: "root-custom-browser",
+  dir: ".",
+  browser: { site: "src/browser.ts" },
+});
+"#,
+    );
+    write(
+        root,
+        "schema.ts",
+        r#"import { collection, f } from "spacepress";
+export const notes = collection({ title: f.text() }, { access: { read: "anyone" } });
+"#,
+    );
+    // Custom browser entry must be skipped, while sibling server modules in `src/` stay discovered and registered.
+    write(
+        root,
+        "browser/helper.ts",
+        "export function mark() { document.title = 'ok'; }\n",
+    );
+    write(
+        root,
+        "src/browser.ts",
+        "import { mark } from \"../browser/helper\";\nmark();\n",
+    );
+    write(
+        root,
+        "src/helper.ts",
+        r#"import { f, table } from "spacepress";
+export const bookmarks = table({ url: f.text() }, { access: { read: "anyone" } });
+"#,
+    );
+    // Astro content config is parsed statically by astro_content::module, never loaded as an app module or checked by tsrs.
+    write(
+        root,
+        "src/content.config.ts",
+        r#"import { defineCollection, z } from "astro:content";
+import { glob } from "astro/loaders";
+
+const blog = defineCollection({
+  loader: glob({ pattern: "**/*.md", base: "./src/content/blog" }),
+  schema: z.object({ title: z.string() }),
+});
+export const collections = { blog };
+"#,
+    );
+    write(
+        root,
+        "vite.config.ts",
+        "import { defineConfig } from 'vite';\nexport default defineConfig({});\n",
+    );
+
+    let built = compile_ok(root);
+    assert!(built.schema.collections.contains_key("notes"));
+    assert!(
+        built.schema.collections.contains_key("bookmarks"),
+        "sibling server module src/helper.ts must not be hidden by browser entry src/browser.ts"
+    );
+    assert!(built.schema.collections.contains_key("blog"));
+
+    let bin = env!("CARGO_BIN_EXE_spacepress");
+    let check_out = Command::new(bin)
+        .args(["check", "--json", root.to_str().unwrap()])
+        .output()
+        .expect("run spacepress check --json");
+    let stdout = String::from_utf8_lossy(&check_out.stdout);
+    assert!(
+        check_out.status.success(),
+        "spacepress check --json failed:\nstdout:\n{stdout}\nstderr:\n{}",
+        String::from_utf8_lossy(&check_out.stderr)
+    );
+    let json: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON");
+    assert_eq!(json["ok"], true, "{json}");
+    assert!(json.get("typeDiagnostics").is_none(), "{json}");
+}
+
+#[test]
+fn root_dir_layout_captures_and_compiles_to_store() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("project");
+    let bundle_dir = tmp.path().join("bundle");
+    let assets_dir = tmp.path().join("assets");
+    let store_dir = tmp.path().join("store");
+    fs::create_dir_all(&project).unwrap();
+    fs::create_dir_all(&bundle_dir).unwrap();
+    fs::create_dir_all(assets_dir.join("public")).unwrap();
+
+    write(
+        &project,
+        "spacepress.config.ts",
+        r#"import { defineConfig } from "spacepress";
+export default defineConfig({ name: "hosted-root", dir: "." });
+"#,
+    );
+    write(
+        &project,
+        "schema.ts",
+        r#"import { f, table } from "spacepress";
+export const notes = table({
+  title: f.text(),
+}, { access: { read: "anyone", create: "anyone" } });
+"#,
+    );
+    write(
+        &project,
+        "app/page.tsx",
+        r#"import type { PageProps } from "./$types";
+export default async function Home({ db }: PageProps) {
+  const rows = await db.notes.list({ limit: 5 });
+  return <main>{rows.length}</main>;
+}
+"#,
+    );
+    write(&project, "public/hello.txt", "hi");
+    write(&project, "public/ignored.ts", "not valid ts !!!");
+    write(&project, "target/ignored.ts", "not valid ts !!!");
+    write(&project, "migrations/001_legacy.sql", "SELECT 1;\n");
+    write(&project, "unrelated.php", "<?php echo 'unrelated';\n");
+    write(&project, "README.md", "# Unrelated readme\n");
+    write(&project, "emails/_helper.ts", "export const h = 1;");
+    write(
+        &project,
+        "emails/welcome.tsx",
+        "import { h } from \"./_helper\";\nexport default function Welcome() { return <p>{h}</p>; }\n",
+    );
+
+    let capture =
+        spacepress::bundle::capture(std::rc::Rc::new(loader::Disk), &project, true).expect("capture root-dir project");
+    let app_bundle: serde_json::Value = serde_json::from_str(&capture.app).unwrap();
+    let captured_files = app_bundle["files"].as_object().unwrap();
+    let captured_canonical = app_bundle["canonical"].as_object().unwrap();
+    assert!(captured_files.contains_key("spacepress.config.ts"));
+    assert!(captured_files.contains_key("schema.ts"));
+    assert!(captured_files.contains_key("app/page.tsx"));
+    assert!(captured_files.contains_key("emails/welcome.tsx"));
+    assert!(!captured_files.contains_key("public/ignored.ts"));
+    assert!(!captured_files.contains_key("target/ignored.ts"));
+    assert!(!captured_files.contains_key("unrelated.php"));
+    assert!(!captured_files.contains_key("README.md"));
+    assert!(
+        !captured_canonical.contains_key("unrelated.php"),
+        "unrelated.php must not pollute canonical: {captured_canonical:?}"
+    );
+    assert!(
+        !captured_canonical.contains_key("README.md"),
+        "README.md must not pollute canonical: {captured_canonical:?}"
+    );
+    for key in captured_files.keys().chain(captured_canonical.keys()) {
+        assert!(!key.starts_with("./"), "captured key has './' prefix: {key}");
+    }
+
+    fs::write(bundle_dir.join(spacepress::bundle::APP_FILE), &capture.app).unwrap();
+    fs::write(bundle_dir.join(spacepress::bundle::VENDOR_FILE), &capture.vendor).unwrap();
+    fs::write(bundle_dir.join(spacepress::bundle::MANIFEST_FILE), &capture.manifest).unwrap();
+    fs::write(assets_dir.join("public/hello.txt"), "hi").unwrap();
+
+    let first = spacepress::host::compile_to_store(&bundle_dir, &store_dir, &assets_dir, None)
+        .expect("initial compile_to_store for dir='.'");
+    assert_eq!(first.manifest.name, "hosted-root");
+    assert!(first.manifest.baseline.is_none());
+    let storage_path = store_dir.join(first.manifest.storage.as_deref().unwrap());
+    assert!(storage_path.is_file(), "storage.json should exist");
+    let baseline_dir = store_dir.join("baseline").join(&first.build_id);
+    assert!(baseline_dir.join("storage.json").is_file());
+    assert!(baseline_dir.join("snapshot.json").is_file());
+    assert!(baseline_dir.join("migrations").is_dir());
+
+    // Evolve schema and compile a second build against the first build's baseline.
+    write(
+        &project,
+        "schema.ts",
+        r#"import { f, table } from "spacepress";
+export const notes = table({
+  title: f.text(),
+  body: f.text().optional(),
+}, { access: { read: "anyone", create: "anyone" } });
+"#,
+    );
+    let capture2 = spacepress::bundle::capture(std::rc::Rc::new(loader::Disk), &project, true)
+        .expect("capture second root-dir build");
+    let bundle_dir2 = tmp.path().join("bundle2");
+    fs::create_dir_all(&bundle_dir2).unwrap();
+    fs::write(bundle_dir2.join(spacepress::bundle::APP_FILE), &capture2.app).unwrap();
+    fs::write(bundle_dir2.join(spacepress::bundle::VENDOR_FILE), &capture2.vendor).unwrap();
+    fs::write(bundle_dir2.join(spacepress::bundle::MANIFEST_FILE), &capture2.manifest).unwrap();
+
+    let second = spacepress::host::compile_to_store(&bundle_dir2, &store_dir, &assets_dir, Some(&first.build_id))
+        .expect("incremental compile_to_store for dir='.'");
+    assert_eq!(second.manifest.baseline.as_deref(), Some(first.build_id.as_str()));
+    assert_ne!(second.build_id, first.build_id);
+    let migrations_count = fs::read_dir(store_dir.join("baseline").join(&second.build_id).join("migrations"))
+        .unwrap()
+        .count();
+    assert_eq!(migrations_count, 2, "expected initial + incremental migration");
 }
 
 #[test]

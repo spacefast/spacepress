@@ -90,3 +90,40 @@ test('schema() clears cache on rejection so transient errors retry', async () =>
 	expect(mockedApiFetch).toHaveBeenCalledTimes(2);
 	expect(Object.keys(recovered.collections)).toEqual(['articles']);
 });
+
+test('resetSchemaCache() bypasses the initial page-load inline schema and fetches fresh from API', async () => {
+	window.spAdmin = {
+		native: {},
+		readable: ['articles'],
+		role: 'admin',
+		api: '/wp-json/spacepress/v1',
+		schema: describedPayload,
+	};
+
+	const initial = await schema();
+	expect(mockedApiFetch).not.toHaveBeenCalled();
+	expect(Object.keys(initial.collections)).toEqual(['articles']);
+
+	const updatedPayload = {
+		...describedPayload,
+		kinds: {
+			...describedPayload.kinds,
+			notes: {
+				type: 'table',
+				label: 'Notes',
+				primaryKey: 'id',
+				columns: {
+					id: { type: 'integer', autoIncrement: true },
+				},
+				access: { read: 'anyone' },
+			},
+		},
+	};
+	mockedApiFetch.mockResolvedValueOnce({ data: updatedPayload });
+
+	resetSchemaCache();
+	const refreshed = await schema();
+
+	expect(mockedApiFetch).toHaveBeenCalledTimes(1);
+	expect(Object.keys(refreshed.collections)).toEqual(['articles', 'notes']);
+});

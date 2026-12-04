@@ -144,12 +144,13 @@ foreach ( $sp_admin_plugin->schema->collections() as $name => $collection ) {
 		);
 	}
 }
-// Inline the viewer's schema description (exact same payload as `GET /wp-json/spacepress/v1`)
-// to eliminate the initial schema() -> list() network waterfall.
+$sp_admin_initial_route = sp_admin_initial_route();
+
+// Inline lightweight in-memory schema metadata (`kinds` + `globals`) only on routes that consume
+// `@spacepress-admin/schema`, avoiding diagnostic DB queries and the initial schema() network hop.
 $sp_admin_schema = null;
-if ( null === $sp_admin_plugin->unavailable() ) {
-	$sp_admin_plugin->app();
-	$sp_admin_schema = \SpacePress\Wp\Kinds::describe( $sp_admin_plugin );
+if ( null === $sp_admin_plugin->unavailable() && sp_admin_route_uses_schema( $sp_admin_initial_route['path'] ) ) {
+	$sp_admin_schema = \SpacePress\Wp\Kinds::describe_admin( $sp_admin_plugin );
 }
 $sp_admin_bootstrap = array(
 	'native'   => $sp_admin_native,
@@ -170,8 +171,6 @@ wp_add_inline_script(
 	) . ';',
 	'after'
 );
-
-$sp_admin_initial_route = sp_admin_initial_route();
 
 // Preload endpoints used by `getEntityRecord` (entity configs) and by the root route loader.
 $sp_admin_preload_paths = array(
@@ -202,17 +201,6 @@ $sp_admin_preload_paths = array(
 		)
 	),
 );
-
-$sp_admin_collection_preload = sp_admin_collection_list_preload_path(
-	$sp_admin_initial_route,
-	$sp_admin_native,
-	$sp_admin_readable,
-	$sp_admin_schema,
-	$sp_admin_role
-);
-if ( null !== $sp_admin_collection_preload ) {
-	$sp_admin_preload_paths[] = $sp_admin_collection_preload;
-}
 
 $sp_admin_preload_data = array_reduce(
 	$sp_admin_preload_paths,

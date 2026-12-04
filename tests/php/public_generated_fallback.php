@@ -53,9 +53,11 @@ function fetch( string $url, string $method = 'GET', array $headers = array() ):
 $public_root   = $site->dir . '/public-root';
 $plugin_public = $site->content . '/plugins/spacepress-app-legacyassets/public';
 
-$style_rel       = 'spacepress-styles/assets/app-abc123.css';
-$asset_rel       = 'spacepress-assets/chunk-def456.js';
-$typed_style_rel = 'typedpress-styles/assets/theme-7890ab.css';
+$style_rel          = 'spacepress-styles/assets/app-a1b2c3d4.css';
+$unhashed_style_rel = 'spacepress-styles/assets/app.css';
+$asset_rel          = 'spacepress-assets/main-Bx7kP9_2.js';
+$unhashed_asset_rel = 'spacepress-assets/my-custom-component.js';
+$typed_style_rel    = 'typedpress-styles/assets/theme-7890abcd.css';
 
 $initial_option = get_option( \SpacePress\Wp\PublicFiles::SYMLINKS_OPTION );
 
@@ -124,16 +126,40 @@ $out['afterRuntimeUpgrade'] = array(
 );
 
 // Legacy root URLs still resolve cleanly via `PublicFiles::serve_fallback()` even without symlinks.
-$style_resp       = fetch( "$url/$style_rel" );
-$asset_resp       = fetch( "$url/$asset_rel" );
-$typed_style_resp = fetch( "$url/$typed_style_rel" );
-$style_head       = fetch( "$url/$style_rel", 'HEAD' );
-$etag             = $style_resp['headers']['etag'] ?? '';
-$style_304        = fetch( "$url/$style_rel", 'GET', array( "If-None-Match: $etag" ) );
-$missing_resp     = fetch( "$url/spacepress-styles/assets/missing.css/" );
+$style_resp          = fetch( "$url/$style_rel" );
+$unhashed_style_resp = fetch( "$url/$unhashed_style_rel" );
+$asset_resp          = fetch( "$url/$asset_rel" );
+$unhashed_asset_resp = fetch( "$url/$unhashed_asset_rel" );
+$typed_style_resp    = fetch( "$url/$typed_style_rel" );
+$style_head          = fetch( "$url/$style_rel", 'HEAD' );
+$etag                = $style_resp['headers']['etag'] ?? '';
+$style_304           = fetch( "$url/$style_rel", 'GET', array( "If-None-Match: $etag" ) );
+$missing_resp        = fetch( "$url/spacepress-styles/assets/missing.css/" );
+
+// Verify the emitted Apache <FilesMatch> regex via PCRE matches hashed assets and rejects unhashed names.
+$styles_htaccess  = (string) file_get_contents( $plugin_public . '/spacepress-styles/.htaccess' );
+$htaccess_matches = array();
+if ( preg_match( '/<FilesMatch "([^"]+)">/', $styles_htaccess, $m ) === 1 ) {
+	$pattern = '/' . str_replace( '/', '\\/', $m[1] ) . '/';
+	foreach ( array(
+		'app-a1b2c3d4.css',
+		'main-Bx7kP9_2.js',
+		'island-drawer.a1b2c3d4.js',
+		'hero-0123456789ab.png',
+		'chunk-D_fKmNpQ.js',
+		'app.css',
+		'my-custom-component.js',
+		'app-darkmode.css',
+		'app-MainView.js',
+		'app-abc123.css',
+		'app-a1b2c3d4.html',
+	) as $sample ) {
+		$htaccess_matches[ $sample ] = preg_match( $pattern, $sample ) === 1;
+	}
+}
 
 $out['fallback'] = array(
-	'style'        => array(
+	'style'           => array(
 		'status'  => $style_resp['status'],
 		'type'    => $style_resp['type'],
 		'body'    => $style_resp['body'],
@@ -142,26 +168,43 @@ $out['fallback'] = array(
 		'cors'    => $style_resp['headers']['access-control-allow-origin'] ?? null,
 		'hasEtag' => '' !== $etag,
 	),
-	'asset'        => array(
+	'unhashedStyle'   => array(
+		'status'  => $unhashed_style_resp['status'],
+		'type'    => $unhashed_style_resp['type'],
+		'body'    => $unhashed_style_resp['body'],
+		'cache'   => $unhashed_style_resp['headers']['cache-control'] ?? null,
+		'nosniff' => $unhashed_style_resp['headers']['x-content-type-options'] ?? null,
+	),
+	'asset'           => array(
 		'status'  => $asset_resp['status'],
 		'type'    => $asset_resp['type'],
 		'body'    => $asset_resp['body'],
+		'cache'   => $asset_resp['headers']['cache-control'] ?? null,
 		'nosniff' => $asset_resp['headers']['x-content-type-options'] ?? null,
 	),
-	'typedStyle'   => array(
+	'unhashedAsset'   => array(
+		'status'  => $unhashed_asset_resp['status'],
+		'type'    => $unhashed_asset_resp['type'],
+		'body'    => $unhashed_asset_resp['body'],
+		'cache'   => $unhashed_asset_resp['headers']['cache-control'] ?? null,
+		'nosniff' => $unhashed_asset_resp['headers']['x-content-type-options'] ?? null,
+	),
+	'typedStyle'      => array(
 		'status'  => $typed_style_resp['status'],
 		'type'    => $typed_style_resp['type'],
 		'body'    => $typed_style_resp['body'],
+		'cache'   => $typed_style_resp['headers']['cache-control'] ?? null,
 		'nosniff' => $typed_style_resp['headers']['x-content-type-options'] ?? null,
 	),
-	'head'         => array(
+	'htaccessMatches' => $htaccess_matches,
+	'head'            => array(
 		'status' => $style_head['status'],
 		'body'   => $style_head['body'],
 		'length' => $style_head['headers']['content-length'] ?? null,
 	),
-	'notModified'  => $style_304['status'],
-	'missingIsCss' => str_contains( (string) ( $missing_resp['type'] ?? '' ), 'text/css' ),
-	'missingBody'  => str_contains( $missing_resp['body'], 'catch-all' ),
+	'notModified'     => $style_304['status'],
+	'missingIsCss'    => str_contains( (string) ( $missing_resp['type'] ?? '' ), 'text/css' ),
+	'missingBody'     => str_contains( $missing_resp['body'], 'catch-all' ),
 );
 
 $site->destroy();

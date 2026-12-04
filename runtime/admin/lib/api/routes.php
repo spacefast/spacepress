@@ -104,6 +104,12 @@ function sp_admin_initial_route( $request_uri = null, $p_param = null ) {
 		if ( '' !== $p_param ) {
 			$raw_path     = (string) ( wp_parse_url( $p_param, PHP_URL_PATH ) ?? '/' );
 			$query_string = (string) ( wp_parse_url( $p_param, PHP_URL_QUERY ) ?? '' );
+			if ( function_exists( 'sp_admin_route_below' ) && function_exists( 'sp_admin_url' ) ) {
+				$p_below = sp_admin_route_below( $raw_path, sp_admin_url( '/' ) );
+				if ( null !== $p_below ) {
+					$raw_path = $p_below;
+				}
+			}
 		}
 	}
 
@@ -180,73 +186,17 @@ function sp_admin_match_route( array $routes, $path ) {
 }
 
 /**
- * Build the REST preload path for an initial `/collections/<name>` native collection list request.
+ * Whether an initial admin route reads `@spacepress-admin/schema` during first render.
  *
- * Mirrors the default `list()` query in `@spacepress-admin/schema` so `createPreloadingMiddleware`
- * serves both the body and `X-WP-Total` header on first paint.
- *
- * @param array{path: string, query: array<string, mixed>} $initial_route Initial route from `sp_admin_initial_route()`.
- * @param array<string, array{path: string}>               $native        Native collection transport map.
- * @param string[]                                         $readable      Readable collection names for this viewer.
- * @param array|null                                       $schema        Described schema payload for this viewer.
- * @param string                                           $role          Viewer role name.
- * @return string|null REST path with query string, or null when not applicable.
+ * @param string $path Normalized route path from `sp_admin_initial_route()`.
+ * @return bool
  */
-function sp_admin_collection_list_preload_path( array $initial_route, array $native, array $readable, $schema, $role ) {
-	if ( preg_match( '#^/collections/([^/]+)$#', $initial_route['path'], $matches ) !== 1 ) {
-		return null;
-	}
-	$collection = rawurldecode( $matches[1] );
-	if ( ! isset( $native[ $collection ]['path'] ) || ! in_array( $collection, $readable, true ) ) {
-		return null;
-	}
-	$kind = is_array( $schema ) && isset( $schema['kinds'][ $collection ] ) && is_array( $schema['kinds'][ $collection ] )
-		? $schema['kinds'][ $collection ]
-		: null;
-	if ( null === $kind ) {
-		return null;
-	}
+function sp_admin_route_uses_schema( $path ) {
+	$path = (string) $path;
 
-	$raw_statuses = $kind['columns']['status']['enum'] ?? null;
-	$statuses     = is_array( $raw_statuses )
-		? array_values( array_filter( $raw_statuses, 'is_string' ) )
-		: array();
-	$wp_status    = static fn ( string $s ): string => 'published' === $s ? 'publish' : ( 'scheduled' === $s ? 'future' : $s );
-
-	$roles_rank     = array(
-		'guest'      => 0,
-		'subscriber' => 1,
-		'author'     => 2,
-		'editor'     => 3,
-		'admin'      => 4,
-	);
-	$update_rule    = $kind['access']['update'] ?? null;
-	$update_allowed = false !== $update_rule
-		&& ( ! is_string( $update_rule ) || ! isset( $roles_rank[ $update_rule ] ) || ( $roles_rank[ $role ] ?? -1 ) >= $roles_rank[ $update_rule ] );
-	$can_edit_role  = in_array( $role, array( 'author', 'editor', 'admin' ), true );
-	$can_filter     = count( $statuses ) > 1 && $update_allowed && $can_edit_role;
-	$query          = $initial_route['query'];
-	$status_filter  = $can_filter && is_string( $query['status'] ?? null ) && '' !== $query['status']
-		? $query['status']
-		: 'all';
-
-	$params = array( 'context' => 'view' );
-	if ( 'all' !== $status_filter ) {
-		$params['status'] = $wp_status( $status_filter );
-	} elseif ( array() !== $statuses && $update_allowed && $can_edit_role ) {
-		$params['status'] = implode( ',', array_map( $wp_status, $statuses ) );
-	}
-
-	$page               = max( 1, (int) ( $query['page'] ?? 1 ) );
-	$params['per_page'] = '20';
-	$params['page']     = (string) $page;
-	if ( is_string( $query['search'] ?? null ) && '' !== $query['search'] ) {
-		$params['search'] = $query['search'];
-	}
-	$pk                = is_string( $kind['primaryKey'] ?? null ) ? $kind['primaryKey'] : 'id';
-	$title_col         = is_string( $kind['title'] ?? null ) ? $kind['title'] : null;
-	$params['orderby'] = $pk === $title_col ? 'title' : 'id';
-	$params['order']   = 'desc';
-
-	return $native[ $collection ]['path'] . '?' . http_build_query( $params, '', '&', PHP_QUERY_RFC3986 );
+	return '/' === $path
+		|| '/collections' === $path
+		|| str_starts_with( $path, '/collections/' )
+		|| '/globals' === $path
+		|| str_starts_with( $path, '/globals/' );
 }

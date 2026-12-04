@@ -8591,7 +8591,9 @@ export default defineConfig({ name: "legacyassets", admin: false });"#,
     )
     .unwrap();
     let style_body = "body{color:rebeccapurple}\n";
+    let unhashed_style_body = "body{color:tomato}\n";
     let asset_body = "export const legacy = true;\n";
+    let unhashed_asset_body = "export const custom = true;\n";
     let typed_style_body = "main{margin:0}\n";
     std::fs::write(
         project.join("public/logo.svg"),
@@ -8599,13 +8601,23 @@ export default defineConfig({ name: "legacyassets", admin: false });"#,
     )
     .unwrap();
     std::fs::write(
-        project.join("public/spacepress-styles/assets/app-abc123.css"),
+        project.join("public/spacepress-styles/assets/app-a1b2c3d4.css"),
         style_body,
     )
     .unwrap();
-    std::fs::write(project.join("public/spacepress-assets/chunk-def456.js"), asset_body).unwrap();
     std::fs::write(
-        project.join("public/typedpress-styles/assets/theme-7890ab.css"),
+        project.join("public/spacepress-styles/assets/app.css"),
+        unhashed_style_body,
+    )
+    .unwrap();
+    std::fs::write(project.join("public/spacepress-assets/main-Bx7kP9_2.js"), asset_body).unwrap();
+    std::fs::write(
+        project.join("public/spacepress-assets/my-custom-component.js"),
+        unhashed_asset_body,
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("public/typedpress-styles/assets/theme-7890abcd.css"),
         typed_style_body,
     )
     .unwrap();
@@ -8615,8 +8627,8 @@ export default defineConfig({ name: "legacyassets", admin: false });"#,
     for dir in ["spacepress-styles", "spacepress-assets", "typedpress-styles"] {
         let htaccess = std::fs::read_to_string(built_public.join(dir).join(".htaccess")).unwrap();
         assert!(
-            htaccess.contains("public, max-age=31536000, immutable"),
-            "expected immutable cache header in public/{dir}/.htaccess: {htaccess}"
+            htaccess.contains("<FilesMatch ") && htaccess.contains("public, max-age=31536000, immutable"),
+            "expected FilesMatch-scoped immutable cache header in public/{dir}/.htaccess: {htaccess}"
         );
     }
     let out = Command::new("php")
@@ -8682,17 +8694,46 @@ export default defineConfig({ name: "legacyassets", admin: false });"#,
                 "cors": "*",
                 "hasEtag": true,
             },
+            "unhashedStyle": {
+                "status": 200,
+                "type": "text/css; charset=utf-8",
+                "body": unhashed_style_body,
+                "cache": "public, max-age=300",
+                "nosniff": "nosniff",
+            },
             "asset": {
                 "status": 200,
                 "type": "text/javascript; charset=utf-8",
                 "body": asset_body,
+                "cache": "public, max-age=31536000, immutable",
+                "nosniff": "nosniff",
+            },
+            "unhashedAsset": {
+                "status": 200,
+                "type": "text/javascript; charset=utf-8",
+                "body": unhashed_asset_body,
+                "cache": "public, max-age=300",
                 "nosniff": "nosniff",
             },
             "typedStyle": {
                 "status": 200,
                 "type": "text/css; charset=utf-8",
                 "body": typed_style_body,
+                "cache": "public, max-age=31536000, immutable",
                 "nosniff": "nosniff",
+            },
+            "htaccessMatches": {
+                "app-a1b2c3d4.css": true,
+                "main-Bx7kP9_2.js": true,
+                "island-drawer.a1b2c3d4.js": true,
+                "hero-0123456789ab.png": true,
+                "chunk-D_fKmNpQ.js": true,
+                "app.css": false,
+                "my-custom-component.js": false,
+                "app-darkmode.css": false,
+                "app-MainView.js": false,
+                "app-abc123.css": false,
+                "app-a1b2c3d4.html": false,
             },
             "head": {
                 "status": 200,

@@ -76,14 +76,23 @@ function parseDescribedSchema(raw: unknown) {
 }
 
 let schemaCache: { source: unknown; promise: Promise<ReturnType<typeof parseSchema>> } | null = null;
+let bypassInlineSchema = false;
+let bypassedBootstrap: unknown = null;
 
 export function resetSchemaCache(): void {
 	schemaCache = null;
+	bypassInlineSchema = true;
+	bypassedBootstrap = window.spAdmin ?? null;
 }
 
 export function schema() {
+	const currentBootstrap = window.spAdmin ?? null;
+	if (bypassInlineSchema && currentBootstrap !== bypassedBootstrap) {
+		bypassInlineSchema = false;
+		bypassedBootstrap = null;
+	}
 	const inlined =
-		window.spAdmin && typeof window.spAdmin === 'object'
+		!bypassInlineSchema && window.spAdmin && typeof window.spAdmin === 'object'
 			? (window.spAdmin as Record<string, unknown>).schema
 			: undefined;
 	if (inlined && typeof inlined === 'object' && !Array.isArray(inlined)) {

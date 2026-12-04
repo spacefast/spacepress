@@ -221,7 +221,7 @@ function Root() {
 					selectStore(rootStore).getMenuItems()
 				),
 			});
-		});
+		}).catch(() => {});
 		return () => {
 			active = false;
 			if (loadedStore) {

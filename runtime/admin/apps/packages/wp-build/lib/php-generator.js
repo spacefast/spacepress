@@ -198,19 +198,18 @@ export async function generatePhpIndex() {
 		} );
 	}
 
-	const template = ( await readFile( templatePath, 'utf8' ) )
-		.replaceAll( '__PLUGIN_MODULE_PREFIX__', modulePrefix )
-		.replace( '__ADMIN_MODULES__', () => toPhpLiteral( adminModules, '\t' ) )
-		.replace( '__FRONTEND_MODULES__', () =>
-			frontendModules.map( phpString ).join( ', ' )
-		)
-		.replace( '__ROUTES__', () => toPhpLiteral( routes, '\t' ) )
-		.replace( '__DASHBOARD_WIDGETS__', () =>
-			toPhpLiteral( dashboardWidgets, '\t' )
-		)
-		.replace( '__FIELD_COLLECTIONS__', () =>
-			toPhpLiteral( fieldCollections, '\t' )
-		);
+	const replacements = {
+		__PLUGIN_MODULE_PREFIX__: modulePrefix,
+		__ADMIN_MODULES__: toPhpLiteral( adminModules, '\t' ),
+		__FRONTEND_MODULES__: frontendModules.map( phpString ).join( ', ' ),
+		__ROUTES__: toPhpLiteral( routes, '\t' ),
+		__DASHBOARD_WIDGETS__: toPhpLiteral( dashboardWidgets, '\t' ),
+		__FIELD_COLLECTIONS__: toPhpLiteral( fieldCollections, '\t' ),
+	};
+	const template = ( await readFile( templatePath, 'utf8' ) ).replace(
+		/__(?:PLUGIN_MODULE_PREFIX|ADMIN_MODULES|FRONTEND_MODULES|ROUTES|DASHBOARD_WIDGETS|FIELD_COLLECTIONS)__/g,
+		( token ) => replacements[ token ]
+	);
 
 	// Generate a unique function prefix based on the current working directory
 	const pluginName = basename( process.cwd() ).replace(

@@ -359,7 +359,7 @@ fn build_files(
         for dir in generated_public_dirs {
             files.push((
                 at(&format!("public/{dir}/.htaccess")),
-                crate::assets::HTACCESS.as_bytes().to_vec(),
+                crate::assets::GENERATED_PUBLIC_HTACCESS.as_bytes().to_vec(),
             ));
         }
     }
@@ -524,6 +524,43 @@ mod tests {
             .err()
             .expect("multiline license should fail");
         assert!(errs.iter().any(|d| d.message.contains("`license`")), "{errs:?}");
+    }
+
+    #[test]
+    fn generated_public_htaccess_scopes_immutable_cache_to_hashed_files() {
+        let fs = memory_fs(
+            r#"import { defineConfig } from 'spacepress'; export default defineConfig({ name: 'demo' });"#,
+        );
+        let program = loader::load_from(fs, Path::new("/app/spacepress.config.ts")).expect("load");
+        let built =
+            pipeline::build(Path::new("/app"), &program, || Ok(pipeline::Previous::none()), |_| None).expect("build");
+        let (_, files) = package(
+            &built,
+            Vec::new(),
+            vec![
+                ("spacepress-styles/assets/app.css".to_string(), b"body{}".to_vec()),
+                (
+                    "spacepress-styles/assets/app-a1b2c3d4.css".to_string(),
+                    b"body{color:red}".to_vec(),
+                ),
+            ],
+        );
+        let htaccess = files
+            .iter()
+            .find(|(p, _)| p == "spacepress-app-demo/public/spacepress-styles/.htaccess")
+            .map(|(_, b)| String::from_utf8_lossy(b).into_owned())
+            .expect("generated public dir should include .htaccess");
+        assert!(
+            htaccess.contains(&format!("<FilesMatch \"{}\">", crate::assets::CONTENT_HASHED_ASSET_PATTERN)),
+            "expected <FilesMatch> guard around immutable cache header: {htaccess}"
+        );
+        assert!(htaccess.contains("public, max-age=31536000, immutable"), "{htaccess}");
+        assert!(htaccess.contains("</FilesMatch>"), "{htaccess}");
+        assert_eq!(
+            htaccess,
+            crate::assets::GENERATED_PUBLIC_HTACCESS,
+            "generated public dirs must use the FilesMatch-scoped htaccess, not unscoped assets::HTACCESS"
+        );
     }
 
     #[cfg(feature = "host")]

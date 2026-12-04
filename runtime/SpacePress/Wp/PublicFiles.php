@@ -30,6 +30,14 @@ final class PublicFiles {
 	/** `public/` directories holding generated frontend bundles (served from `wp-content/`, kept out of root symlinks). */
 	private const GENERATED_ASSET_DIRS = array( 'spacepress-assets/', 'spacepress-styles/', 'spacepress-islands/', 'typedpress-styles/' );
 
+	/**
+	 * Basename pattern for content-hashed generated frontend assets: 8+ lowercase hex chars
+	 * (e.g. `app-a1b2c3d4.css`, `island.a1b2c3d4.js`, `hero-0123456789ab.png`) or Vite's 8-char
+	 * base64url token containing a digit+letter or mixed-case+underscore (e.g. `main-Bx7kP9_2.js`).
+	 * Excludes unhashed names (`app.css`, `my-custom-component.js`, `app-darkmode.css`) and HTML.
+	 */
+	private const CONTENT_HASHED_ASSET_REGEX = '/^.+[-.](?:[0-9a-f]{8,}|(?=[A-Za-z0-9_]{8}\.)(?:(?=[A-Za-z0-9_]*[0-9])(?=[A-Za-z0-9_]*[A-Za-z])|(?=[A-Za-z0-9_]*[A-Z])(?=[A-Za-z0-9_]*[a-z])(?=[A-Za-z0-9_]*_))[A-Za-z0-9_]{8})\.(?!(?i:html?)$)[A-Za-z0-9]+$/';
+
 	/** By extension; anything else is `application/octet-stream`. */
 	private const TYPES = array(
 		'html'        => 'text/html; charset=utf-8',
@@ -291,6 +299,13 @@ final class PublicFiles {
 		}
 
 		return false;
+	}
+
+	/** Whether `$rel`'s basename carries a content hash safe for 1-year immutable caching. */
+	public static function is_content_hashed_asset( string $rel ): bool {
+		$name = basename( $rel );
+
+		return '' !== $name && preg_match( self::CONTENT_HASHED_ASSET_REGEX, $name ) === 1;
 	}
 
 	/** Fingerprint of reserved paths and literal app routes that affect symlink eligibility. */
@@ -753,7 +768,7 @@ final class PublicFiles {
 
 		return array(
 			'file'      => $real,
-			'immutable' => $generated,
+			'immutable' => $generated && self::is_content_hashed_asset( $rel ),
 		);
 	}
 

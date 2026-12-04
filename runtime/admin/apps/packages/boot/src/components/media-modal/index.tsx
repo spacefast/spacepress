@@ -7,6 +7,7 @@ import type { Attachment, RestAttachment } from '@wordpress/media-utils';
 import { __ } from '@wordpress/i18n';
 import { upload } from '@wordpress/icons';
 import { useRegistry } from '@wordpress/data';
+import { store as noticesStore } from '@wordpress/notices';
 import PostPicker from '../post-picker';
 import './style.scss';
 
@@ -123,9 +124,20 @@ export function MediaModal({ render, onSelect, allowedTypes, multiple, value }: 
 								const files = event.target.files;
 								if (files) {
 									const list = Array.from(files);
-									void import('@spacepress-admin/attachment-importer').then(({ default: importAttachment }) => {
-										importAttachment(registry, list);
-									});
+									void import('@spacepress-admin/attachment-importer')
+										.then(({ default: importAttachment }) =>
+											importAttachment(registry, list),
+										)
+										.catch((error: unknown) => {
+											const message =
+												error instanceof Error && error.message
+													? error.message
+													: __('Failed to load media uploader.', 'spacepress-admin');
+											registry.dispatch(noticesStore).createErrorNotice(message, {
+												type: 'snackbar',
+												id: 'media-upload-notice',
+											});
+										});
 								}
 							}}
 							multiple={true}

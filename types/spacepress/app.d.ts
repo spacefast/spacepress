@@ -2,7 +2,7 @@
 // The native compiler lowers these helpers to PHP. Link also renders in React.
 /// <reference path="./assets.d.ts" />
 import type { AccessCtx, Action, ReadOnlyDb, RouteRequest, RouteResponse, User } from "./index.d.ts";
-import type { JSX } from "./jsx-runtime.d.ts";
+import type { JSX, NativeProps } from "./jsx-runtime.d.ts";
 
 export type { RouteRequest, RouteResponse };
 
@@ -265,24 +265,22 @@ export declare function Image(props: {
   id?: string;
   style?: Record<string, string | number | undefined>;
 }): JSX.Element;
-// React's JSX declarations merge into these interfaces when the consumer installs
-// React types. A native-only project can type-check without that dependency.
+// These interfaces merge with the application's React types, including React 18
+// versions before React.JSX. Native projects can use Link without installing React.
 declare global {
-  namespace React.JSX {
-    interface IntrinsicElements {}
-    interface Element {}
+  namespace React {
+    interface AnchorHTMLAttributes<T> {}
+    interface RefAttributes<T> {}
   }
 }
-type ReactAnchor = React.JSX.IntrinsicElements extends { a: infer Anchor } ? Anchor : {};
-type ReactAnchorChildren = ReactAnchor[Extract<"children", keyof ReactAnchor>];
+type AnchorElement = typeof globalThis extends { HTMLAnchorElement: { prototype: infer Anchor } } ? Anchor : never;
+type ReactAnchor = React.AnchorHTMLAttributes<AnchorElement> & React.RefAttributes<AnchorElement>;
+type ReactChild = ReactAnchor[Extract<"children", keyof ReactAnchor>];
+type ReactLinkElement = Extract<ReactChild, { type: unknown; props: unknown; key: unknown }>;
 
-/**
- * Link to a route in native pages or React. Native pages use the WordPress router
- * for eligible links. React renders an ordinary anchor during SSR and hydration.
- */
-export declare function Link(props: Omit<ReactAnchor, "href" | "children" | "aria-current"> & {
+interface NativeLinkProps {
   href: Href;
-  children?: JSX.Children | ReactAnchorChildren;
+  children?: JSX.Children;
   /** Load the destination document in the current browsing context. */
   reloadDocument?: boolean;
   prefetch?: boolean;
@@ -294,7 +292,17 @@ export declare function Link(props: Omit<ReactAnchor, "href" | "children" | "ari
   rel?: string;
   target?: string;
   "aria-current"?: string;
-}): JSX.Element & React.JSX.Element;
+}
+
+type ReactLinkProps = Omit<ReactAnchor, "href"> & Pick<NativeLinkProps, "href" | "reloadDocument">;
+
+/**
+ * Link to a route in native pages or React. Native pages use the WordPress router
+ * for eligible links. React renders an ordinary anchor during SSR and hydration.
+ */
+export declare const Link: NativeProps<NativeLinkProps> & ((
+  props: NativeLinkProps | ReactLinkProps
+) => JSX.Element & ([ReactLinkElement] extends [never] ? unknown : ReactLinkElement));
 
 /** A GET search form using the app's `q` query parameter. */
 export declare function Search(props: { action?: Href; label?: string; placeholder?: string; className?: string }): JSX.Element;

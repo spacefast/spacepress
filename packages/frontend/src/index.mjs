@@ -666,6 +666,8 @@ async function renderStaticSsr(root, islands) {
     resolve: frontendResolve(root, []),
     ssr: {
       external: ['react', 'react-dom'],
+      // A linked spacepress package can live outside the project's React dependency tree.
+      noExternal: ['spacepress'],
     },
     plugins: [
       tailwind(),

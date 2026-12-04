@@ -836,8 +836,12 @@ fn value(json: &Json) -> Value {
 /// yet. The site reads the file when a change is proposed and when a removed name is declared by
 /// the build it runs, never otherwise.
 pub fn references(schema: &crate::schema::Schema, root: &Path) -> Json {
-    let lock = root.join(LOCK);
-    let generated = root.join("sp/_generated");
+    references_with_layout(schema, root, &crate::layout::Layout::default())
+}
+
+pub fn references_with_layout(schema: &crate::schema::Schema, root: &Path, layout: &crate::layout::Layout) -> Json {
+    let lock = root.join(layout.runtime_schema_lock());
+    let generated = root.join(layout.generated());
     let sources = crate::diag::sources(|path| !path.starts_with(&generated) && path != lock);
     let mut words = std::collections::HashSet::new();
     for source in &sources {

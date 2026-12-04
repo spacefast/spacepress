@@ -530,16 +530,18 @@ export async function forward(host, port, upstream) {
   };
 }
 
+const appRel = (appDir, sub) => (appDir === '.' ? sub : `${appDir}/${sub}`);
+
 // Directory names never watched anywhere, and the project paths SpacePress writes itself.
 const IGNORED_NAMES = new Set(['.sp', '.git', 'node_modules']);
 // public/spacepress-assets is the compiler's output too: a build writes the browser entries' bundle
 // there again, which must not read as a source change and start the next build.
-const generatedFor = (appDir) => new Set([`${appDir}/_generated`, `${appDir}/dist`, 'public/spacepress-styles', 'public/spacepress-assets']);
+const generatedFor = (appDir) => new Set([appRel(appDir, '_generated'), appRel(appDir, 'dist'), 'public/spacepress-styles', 'public/spacepress-assets']);
 const ignoredPathFor = (generated) => (name) => IGNORED_NAMES.has(name.split('/').at(-1)) || generated.has(name);
 const isSourceFor = (appDir) => {
-  const escaped = appDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const pageMd = new RegExp(`^${escaped}/app/(?:.*/)?page\\.md$`);
-  const themeJson = `${appDir}/theme.json`;
+  const appPrefix = appDir === '.' ? 'app/' : `${appDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/app/`;
+  const pageMd = new RegExp(`^${appPrefix}(?:.*/)?page\\.md$`);
+  const themeJson = appRel(appDir, 'theme.json');
   return (name) => /\.(?:[cm]?[jt]sx?|css|svg)$/.test(name) || name.split('/')[0] === 'public' || pageMd.test(name) || name === themeJson || name === 'package.json';
 };
 // Tailwind can scan markup and Vite can read fonts and images referenced from CSS.
@@ -931,7 +933,10 @@ async function main() {
     const appDir = await projectAppDir(project);
     // Before the history check, which would read a moved ledger as changed and point at --allow-destructive.
     if (await exists(join(project, appDir, 'migrations'))) {
-      throw new Error(`${appDir}/migrations/ moved to ${appDir}/_generated/migrations/; move it with \`mkdir -p ${appDir}/_generated && rmdir ${appDir}/_generated/migrations 2>/dev/null; git mv ${appDir}/migrations ${appDir}/_generated/migrations\`, then start again.`);
+      const oldLedger = appRel(appDir, 'migrations');
+      const newLedger = appRel(appDir, '_generated/migrations');
+      const generated = appRel(appDir, '_generated');
+      throw new Error(`${oldLedger}/ moved to ${newLedger}/; move it with \`mkdir -p ${generated} && rmdir ${newLedger} 2>/dev/null; git mv ${oldLedger} ${newLedger}\`, then start again.`);
     }
     const args = ['build', project, '--out', content, '--diagnostics-file', diagnosticPath];
     if (managed.owner.snapshot && !allowDestructive) {

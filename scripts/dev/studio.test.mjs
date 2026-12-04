@@ -874,3 +874,32 @@ test('migrationHistory hashes folder-based ops.json and migration.sql entries in
   const second = await migrationHistory(project);
   assert.notEqual(second['20261121120100_000002_add_col/migration.sql'], first['20261121120100_000002_add_col/migration.sql']);
 });
+
+test('dir "." ignores root _generated and dist while tracking root app page.md, theme.json, and migrations', async (t) => {
+  const project = await mkdtemp(join(tmpdir(), 'spacepress-dev-root-dir-'));
+  t.after(() => rm(project, { recursive: true, force: true }));
+  await writeFile(join(project, 'spacepress.config.ts'), 'export default defineConfig({ name: "root", dir: "." });\n');
+  await mkdir(join(project, 'app/about'), { recursive: true });
+  await writeFile(join(project, 'app/about/page.md'), '# About\n');
+  await writeFile(join(project, 'theme.json'), '{"version":3}\n');
+  const initial = await sourceDigest(project);
+
+  // Generated outputs at project root must not change the source digest.
+  await mkdir(join(project, '_generated/migrations/20261121120000_000001_init'), { recursive: true });
+  await writeFile(join(project, '_generated/db.d.ts'), 'export type DB = {};\n');
+  await writeFile(join(project, '_generated/migrations/20261121120000_000001_init/ops.json'), '{"version":1,"ops":[]}\n');
+  await mkdir(join(project, 'dist/wp-content'), { recursive: true });
+  await writeFile(join(project, 'dist/wp-content/out.ts'), 'export const built = 1;\n');
+  assert.equal(await sourceDigest(project), initial);
+
+  // Root-level page.md and theme.json edits change the source digest.
+  await writeFile(join(project, 'app/about/page.md'), '# About us\n');
+  const afterMd = await sourceDigest(project);
+  assert.notEqual(afterMd, initial);
+  await writeFile(join(project, 'theme.json'), '{"version":3,"styles":{}}\n');
+  assert.notEqual(await sourceDigest(project), afterMd);
+
+  // migrationHistory reads _generated/migrations/ directly at project root.
+  const history = await migrationHistory(project);
+  assert.deepEqual(Object.keys(history), ['20261121120000_000001_init/ops.json']);
+});

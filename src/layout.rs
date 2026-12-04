@@ -43,7 +43,8 @@ pub const WP_CONTENT: &str = "sp/dist/wp-content";
 /// (default `"sp"`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Layout {
-    /// Relative path of the SpacePress app directory (e.g. `"sp"`, `"cms"`, `"src/sp"`).
+    /// Relative path of the SpacePress app directory (e.g. `"sp"`, `"cms"`, `"src/sp"`, or `"."`
+    /// for project root).
     pub root: String,
 }
 
@@ -142,7 +143,7 @@ impl Layout {
                 other => {
                     return Err(Diag::new(
                         span_of(other.span()),
-                        "`dir` in defineConfig() must be a static string literal (e.g. \"sp\" or \"cms\")",
+                        "`dir` in defineConfig() must be a static string literal (e.g. \"sp\", \"cms\", or \".\")",
                     )
                     .help("set `dir` directly to a relative path string so SpacePress knows which folder to scan")
                     .code(Code::Schema));
@@ -160,9 +161,15 @@ impl Layout {
         self.root == ROOT
     }
 
+    pub fn is_root(&self) -> bool {
+        self.root == "."
+    }
+
     pub fn rel(&self, sub: &str) -> String {
         if sub.is_empty() {
             self.root.clone()
+        } else if self.is_root() {
+            sub.to_string()
         } else {
             format!("{}/{sub}", self.root)
         }
@@ -274,13 +281,26 @@ impl Layout {
     }
 
     pub fn root_path(&self, project: &Path) -> PathBuf {
-        project.join(&self.root)
+        if self.is_root() {
+            project.to_path_buf()
+        } else {
+            project.join(&self.root)
+        }
     }
 
     pub fn is_under_root(&self, normalized_rel: &str) -> bool {
-        normalized_rel
-            .strip_prefix(&self.root)
-            .is_some_and(|rest| rest.starts_with('/'))
+        if self.is_root() {
+            let trimmed = normalized_rel.trim_start_matches("./");
+            !trimmed.is_empty()
+                && !trimmed.starts_with('/')
+                && trimmed.as_bytes().get(1) != Some(&b':')
+                && !trimmed.split('/').any(|part| part == "..")
+                && !matches!(trimmed.split('/').next(), Some("public" | "emails" | "node_modules"))
+        } else {
+            normalized_rel
+                .strip_prefix(&self.root)
+                .is_some_and(|rest| rest.starts_with('/'))
+        }
     }
 
     pub fn is_under_generated(&self, normalized_rel: &str) -> bool {
@@ -421,9 +441,9 @@ impl Browser {
     }
 }
 
-/// Validates `defineConfig({ dir })`: a clean relative path with forward slashes, no traversal,
-/// no dot-directories, and not colliding with reserved root directories (`node_modules`, `public`,
-/// `emails`).
+/// Validates `defineConfig({ dir })`: `"."` (project root) or a clean relative path with forward
+/// slashes, no traversal, no dot-directories, and not colliding with reserved root directories
+/// (`node_modules`, `public`, `emails`).
 pub fn validate_dir(raw: &str, span: Span) -> Result<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed != raw {
@@ -431,15 +451,18 @@ pub fn validate_dir(raw: &str, span: Span) -> Result<String> {
             span,
             format!("invalid `dir` {raw:?}: must be a non-empty relative path"),
         )
-        .help("use a relative folder name like \"sp\", \"cms\", or \"src/sp\"")
+        .help("use a relative folder name like \"sp\", \"cms\", \"src/sp\", or \".\"")
         .code(Code::Schema));
+    }
+    if raw == "." {
+        return Ok(".".to_string());
     }
     if raw.starts_with('/') || raw.ends_with('/') || raw.contains('\\') || raw.contains('\0') {
         return Err(Diag::new(
             span,
             format!("invalid `dir` \"{raw}\": use a relative path without leading/trailing slashes or backslashes"),
         )
-        .help("write `dir: \"cms\"` or `dir: \"src/sp\"`")
+        .help("write `dir: \"cms\"`, `dir: \"src/sp\"`, or `dir: \".\"`")
         .code(Code::Schema));
     }
     let segments: Vec<&str> = raw.split('/').collect();
@@ -448,7 +471,7 @@ pub fn validate_dir(raw: &str, span: Span) -> Result<String> {
             span,
             format!("invalid `dir` \"{raw}\": cannot contain `.` or `..` or empty segments"),
         )
-        .help("write a clean relative path inside the project, e.g. \"sp\" or \"src/sp\"")
+        .help("write a clean relative path inside the project, e.g. \"sp\", \"src/sp\", or \".\"")
         .code(Code::Schema));
     }
     if segments.iter().any(|s| s.starts_with('.') || *s == "node_modules") {
@@ -633,4 +656,117 @@ pub fn old_in_checkout_for(
         moves.join(" && ")
     );
     Some((message, help))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_dir_accepts_root_and_clean_relative_paths() {
+        for valid in [".", "sp", "cms", "src/sp", "apps/blog-cms"] {
+            assert_eq!(validate_dir(valid, Span::NONE).unwrap(), valid);
+        }
+    }
+
+    #[test]
+    fn validate_dir_rejects_traversal_slashes_dots_and_reserved_roots() {
+        for invalid in [
+            "",
+            " ",
+            " . ",
+            "..",
+            "../sp",
+            "sp/..",
+            "./foo",
+            "foo/.",
+            "./.",
+            "./",
+            "/.",
+            "/sp",
+            "sp/",
+            "a//b",
+            r"a\b",
+            ".sp",
+            ".hidden",
+            "foo/.bar",
+            "node_modules",
+            "foo/node_modules",
+            "public",
+            "public/sub",
+            "emails",
+            "emails/sub",
+        ] {
+            assert!(
+                validate_dir(invalid, Span::NONE).is_err(),
+                "expected validate_dir({invalid:?}) to fail"
+            );
+        }
+    }
+
+    #[test]
+    fn root_layout_paths_have_no_dot_slash_prefix() {
+        let layout = Layout::new(".").unwrap();
+        assert!(layout.is_root());
+        assert!(!layout.is_default());
+        assert_eq!(layout.root(), ".");
+        assert_eq!(layout.rel(""), ".");
+        assert_eq!(layout.rel("schema.ts"), "schema.ts");
+        assert_eq!(layout.generated(), "_generated");
+        assert_eq!(layout.migrations(), "_generated/migrations");
+        assert_eq!(layout.old_ledger(), "migrations");
+        assert_eq!(layout.db_types(), "_generated/db.d.ts");
+        assert_eq!(layout.routes_types(), "_generated/routes.d.ts");
+        assert_eq!(layout.route_types_dir(), "_generated/types");
+        assert_eq!(layout.api_js(), "_generated/api.js");
+        assert_eq!(layout.api_types(), "_generated/api.d.ts");
+        assert_eq!(layout.client(), "_generated/client");
+        assert_eq!(layout.openapi(), "_generated/openapi.json");
+        assert_eq!(layout.wp_plugins_lock(), "_generated/wp-plugins.lock.json");
+        assert_eq!(layout.plugins_lock(), "_generated/plugins.lock.json");
+        assert_eq!(layout.abilities_lock(), "_generated/abilities.json");
+        assert_eq!(layout.runtime_schema_lock(), "_generated/runtime-schema.json");
+        assert_eq!(layout.theme_tokens(), "_generated/theme.css");
+        assert_eq!(layout.theme_host_tokens(), "_generated/theme-tokens.css");
+        assert_eq!(layout.frontend_styles(), "_generated/frontend-styles.json");
+        assert_eq!(layout.react_islands(), "_generated/react-islands.json");
+        assert_eq!(layout.theme_file(), "theme.json");
+        assert_eq!(layout.wp_hooks(), "wp-hooks");
+        assert_eq!(layout.components(), "components");
+        assert_eq!(layout.app(), "app");
+        assert_eq!(layout.dist(), "dist");
+        assert_eq!(layout.wp_content(), "dist/wp-content");
+        assert_eq!(layout.static_out(), "dist/static");
+        assert_eq!(layout.astro_content_module(), "_astro_content.ts");
+        assert_eq!(layout.root_path(Path::new("/proj")), PathBuf::from("/proj"));
+
+        assert!(layout.is_under_root("app/site.css"));
+        assert!(layout.is_under_root("site.css"));
+        assert!(layout.is_under_root("components/button.css"));
+        assert!(!layout.is_under_root("public/site.css"));
+        assert!(!layout.is_under_root("emails/style.css"));
+        assert!(!layout.is_under_root("node_modules/pkg/index.css"));
+        assert!(!layout.is_under_root("/abs/site.css"));
+        assert!(!layout.is_under_root("../outside.css"));
+        assert!(!layout.is_under_root(""));
+
+        assert!(layout.is_under_generated("_generated/db.d.ts"));
+        assert!(layout.is_under_generated("sub/_generated/db.d.ts"));
+        assert!(!layout.is_under_generated("app/page.tsx"));
+
+        let (msg, help) = old_in_checkout_for(
+            |p| p == Path::new("/proj/spacepress.gen.ts"),
+            Path::new("/proj"),
+            &layout,
+        )
+        .unwrap();
+        assert!(
+            msg.contains("_generated/db.d.ts") && !msg.contains("./_generated"),
+            "{msg}"
+        );
+        assert!(
+            help.contains("mkdir -p _generated") && !help.contains("./_generated"),
+            "{help}"
+        );
+    }
 }

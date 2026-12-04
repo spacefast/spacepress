@@ -1165,7 +1165,7 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, discover_styles: bool) -> std:
         return Err(vec![Diag::new(Span::NONE, message).help(help).code(diag::Code::Import)]);
     }
     let sp_dir = program.layout.root_path(&program.root);
-    match app_files(&scoped, &sp_dir) {
+    match app_files_for(&scoped, &sp_dir, &program.layout, &browser) {
         Ok(files) => {
             for path in files {
                 match discovered(&scoped, &path)
@@ -1239,7 +1239,10 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, discover_styles: bool) -> std:
                     program.layout.wp_hooks()
                 ),
             )
-            .help("import `{ wp }` from \"spacepress/server/wp\" and export `wp.filter(\"the_content\", (ctx, content) => ...)` from sp/server.ts, then remove the wp-hooks/ folder")
+            .help(format!(
+                "import `{{ wp }}` from \"spacepress/server/wp\" and export `wp.filter(\"the_content\", (ctx, content) => ...)` from {}, then remove the wp-hooks/ folder",
+                program.layout.rel("server.ts")
+            ))
             .code(diag::Code::Import),
         );
     }
@@ -1324,6 +1327,11 @@ pub const RESERVED_DIRS: &[&str] = &[
     "dist",
     "node_modules",
 ];
+
+/// Additional top-level folders skipped when `defineConfig({ dir: "." })` places SpacePress at the
+/// project root: these belong to other SpacePress roles (`emails/`, `browser/`, legacy `migrations/`)
+/// or build tooling (`target/`), never server app modules.
+pub const ROOT_RESERVED_DIRS: &[&str] = &["emails", "target", "browser", "migrations"];
 
 /// JSX belongs to components: a `.tsx` module that `spacepress.config.ts`, an app module or a
 /// `sp/wp-hooks/` handler reaches through its imports is refused, even if its JSX never runs at
@@ -1435,6 +1443,26 @@ fn component_files(fs: &dyn Fs, dir: &Path) -> Result<Vec<PathBuf>> {
 /// to the test runner, and dot-entries and symlinked directories are skipped, so editor and VCS
 /// state never become code. A test file that an app module imports still loads, as an import.
 pub fn app_files(fs: &dyn Fs, root: &Path) -> Result<Vec<PathBuf>> {
+    app_files_filtered(fs, root, false, &[])
+}
+
+fn app_files_for(
+    fs: &dyn Fs,
+    root: &Path,
+    layout: &crate::layout::Layout,
+    browser: &crate::layout::Browser,
+) -> Result<Vec<PathBuf>> {
+    let browser_files: Vec<PathBuf> = match browser {
+        crate::layout::Browser::Entries(entries) if layout.is_root() => entries
+            .iter()
+            .map(|(_, file)| normalize_path(&root.join(file)))
+            .collect(),
+        _ => Vec::new(),
+    };
+    app_files_filtered(fs, root, layout.is_root(), &browser_files)
+}
+
+fn app_files_filtered(fs: &dyn Fs, root: &Path, is_project_root: bool, skip_files: &[PathBuf]) -> Result<Vec<PathBuf>> {
     let mut out = Vec::new();
     if !fs.is_dir(root) {
         return Ok(out);
@@ -1450,7 +1478,9 @@ pub fn app_files(fs: &dyn Fs, root: &Path) -> Result<Vec<PathBuf>> {
                 continue;
             }
             if fs.is_dir(&path) {
-                let top = dir == root && RESERVED_DIRS.contains(&name.as_ref());
+                let top = dir == root
+                    && (RESERVED_DIRS.contains(&name.as_ref())
+                        || (is_project_root && ROOT_RESERVED_DIRS.contains(&name.as_ref())));
                 if !top && name != "node_modules" && !fs.is_symlink(&path) {
                     stack.push(path);
                 }
@@ -1460,7 +1490,15 @@ pub fn app_files(fs: &dyn Fs, root: &Path) -> Result<Vec<PathBuf>> {
                     .any(|suffix| name.ends_with(suffix))
                 && fs.is_file(&path)
             {
-                out.push(path);
+                let root_non_app = is_project_root
+                    && dir == root
+                    && (matches!(name.as_ref(), "spacepress.config.ts" | "spacefast.config.ts")
+                        || name.ends_with(".client.ts"));
+                let browser_entry =
+                    is_project_root && !skip_files.is_empty() && skip_files.contains(&normalize_path(&path));
+                if !root_non_app && !browser_entry {
+                    out.push(path);
+                }
             }
         }
     }
@@ -2392,11 +2430,36 @@ fn fence(
     }
     // App code imports email templates to render them with `mail.render()`.
     let template = email_module(root, &target) && target.extension().is_some_and(|e| e == "tsx");
-    if !spec.starts_with('.') || installed(from) || template || target.starts_with(layout.root_path(root)) {
+    let in_app_root = target.starts_with(layout.root_path(root)) && !email_module(root, &target);
+    if !spec.starts_with('.') || installed(from) || template || in_app_root {
         return Ok(target);
     }
-    let dir = layout.root();
     let importer = from.strip_prefix(root).unwrap_or(from).display().to_string();
+    if layout.is_root() {
+        let shown = target
+            .strip_prefix(root)
+            .map(|rel| rel.display().to_string())
+            .unwrap_or_else(|_| target.display().to_string());
+        if email_module(root, &target) {
+            return Err(Diag::new(
+                span,
+                format!("{importer} imports \"{spec}\" ({shown}), which is inside emails/"),
+            )
+            .code(diag::Code::ImportFence)
+            .help(
+                "app code may only import .tsx email templates from emails/; move shared helpers into the project root",
+            ));
+        }
+        return Err(Diag::new(
+            span,
+            format!("{importer} imports \"{spec}\" ({shown}), which is outside the project root"),
+        )
+        .code(diag::Code::ImportFence)
+        .help(format!(
+            "SpacePress loads app code only from the project root: move {shown} inside the project root and import it from there, or install it as an npm package"
+        )));
+    }
+    let dir = layout.root();
     let (shown, destination) = match target.strip_prefix(root) {
         Ok(rel) => (rel.display().to_string(), format!("{dir}/{}", rel.display())),
         Err(_) => (target.display().to_string(), format!("{dir}/")),

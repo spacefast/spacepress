@@ -1,4 +1,3 @@
-import { entityEditorPath } from '@spacepress-admin/schema';
 import { useEffect, useRef } from 'react';
 import { useNavigate } from '@wordpress/route';
 import { useSelect } from '@wordpress/data';
@@ -14,7 +13,11 @@ import { store as coreStore } from '@wordpress/core-data';
  * @param postType The post type being edited
  * @param postId   The post ID being edited
  */
-export function useRedirectOnSave( postType: string, postId: string ) {
+export function useRedirectOnSave(
+	postType: string,
+	postId: string,
+	entityEditorPath: ( postType: string, postId: string ) => string
+) {
 	const navigate = useNavigate();
 	const hasRedirectedRef = useRef( false );
 	const initialStatusRef = useRef< string | null >( null );
@@ -58,5 +61,5 @@ export function useRedirectOnSave( postType: string, postId: string ) {
 				replace: true,
 			} );
 		}
-	}, [ postStatus, postType, postId, navigate ] );
+	}, [ postStatus, postType, postId, navigate, entityEditorPath ] );
 }

@@ -61,11 +61,67 @@ export function unwrap(value: unknown): unknown {
 	const r = object(value);
 	return 'data' in r ? r.data : r;
 }
-export async function schema() {
-	const described = object(unwrap(await apiFetch(api(''))));
+function parseDescribedSchema(raw: unknown) {
+	const described = object(raw);
 	// The facade lists kinds; the admin's model reads them as collections (those SpacePress stores).
 	const kinds = map(described.kinds);
-	return parseSchema({ ...described, collections: Object.fromEntries(Object.entries(kinds).filter(([, k]) => ['post', 'users', 'table'].includes(String(object(k).type)))) });
+	return parseSchema({
+		...described,
+		collections: Object.fromEntries(
+			Object.entries(kinds).filter(([, k]) =>
+				['post', 'users', 'table'].includes(String(object(k).type))
+			)
+		),
+	});
+}
+
+let schemaCache: { source: unknown; promise: Promise<ReturnType<typeof parseSchema>> } | null = null;
+let bypassInlineSchema = false;
+let bypassedBootstrap: unknown = null;
+
+export function resetSchemaCache(): void {
+	schemaCache = null;
+	bypassInlineSchema = true;
+	bypassedBootstrap = window.spAdmin ?? null;
+}
+
+export function schema() {
+	const currentBootstrap = window.spAdmin ?? null;
+	if (bypassInlineSchema && currentBootstrap !== bypassedBootstrap) {
+		bypassInlineSchema = false;
+		bypassedBootstrap = null;
+	}
+	const inlined =
+		!bypassInlineSchema && window.spAdmin && typeof window.spAdmin === 'object'
+			? (window.spAdmin as Record<string, unknown>).schema
+			: undefined;
+	if (inlined && typeof inlined === 'object' && !Array.isArray(inlined)) {
+		if (schemaCache && schemaCache.source === inlined) {
+			return schemaCache.promise;
+		}
+		try {
+			const promise = Promise.resolve(parseDescribedSchema(inlined));
+			schemaCache = { source: inlined, promise };
+			return promise;
+		} catch {
+			// Fall back to fetching from the API if the bootstrapped payload is malformed.
+		}
+	}
+	if (schemaCache && schemaCache.source === undefined) {
+		return schemaCache.promise;
+	}
+	const pending = (async () => {
+		const described = unwrap(await apiFetch(api('')));
+		return parseDescribedSchema(described);
+	})();
+	const entry = { source: undefined, promise: pending };
+	schemaCache = entry;
+	pending.catch(() => {
+		if (schemaCache === entry) {
+			schemaCache = null;
+		}
+	});
+	return pending;
 }
 export async function collectionSpec(name: string) {
 	const c = (await schema()).collections[name];

@@ -355,6 +355,8 @@ function FileField({
   const notifyUploadPending = onUploadPendingChange ?? inheritedUploadPending;
   const notifyUploadPendingRef = useRef(notifyUploadPending);
   notifyUploadPendingRef.current = notifyUploadPending;
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
   const inFlightRef = useRef(0);
   const mountedRef = useRef(true);
   const [busy, setBusy] = useState(false);
@@ -445,7 +447,7 @@ function FileField({
                   throw new Error("The upload returned no file identity.");
                 }
                 if (mountedRef.current) {
-                  onChange(row.id);
+                  onChangeRef.current(row.id);
                 }
               } catch (e: unknown) {
                 if (mountedRef.current) {
@@ -566,6 +568,10 @@ function FieldInput({
   path: string;
 }) {
   const id = useId();
+  const valueRef = useRef(value);
+  valueRef.current = value;
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
   const writable = (col: Column) =>
     allowed(operation === "create" ? col.create : col.write, role);
 
@@ -585,10 +591,17 @@ function FieldInput({
           fields={c.fields}
           values={row}
           onChange={(key, v) => {
-            const next = { ...row, [key]: v };
-            objects.replace(row, next);
+            const latestRow =
+              valueRef.current &&
+              typeof valueRef.current === "object" &&
+              !Array.isArray(valueRef.current)
+                ? object(valueRef.current)
+                : {};
+            const next = { ...latestRow, [key]: v };
+            objects.replace(latestRow, next);
             if (!persisted) objects.mark(next);
-            onChange(next);
+            valueRef.current = next;
+            onChangeRef.current(next);
           }}
           editing={persisted}
           disabled={disabled}
@@ -609,12 +622,46 @@ function FieldInput({
           const nestedFields = c.type === "blocks" ? (c.layouts[layout] ?? {}) : c.fields;
           const persisted =
             editing && !(item !== null && typeof item === "object" && objects.isNew(item));
+          const itemObjectKey =
+            item !== null && typeof item === "object" ? objects.key(item) : undefined;
+          const resolveCurrentIndex = (latestRows: unknown[]) => {
+            if (itemObjectKey !== undefined) {
+              return latestRows.findIndex(
+                (r) => r !== null && typeof r === "object" && objects.key(r) === itemObjectKey,
+              );
+            }
+            return index < latestRows.length ? index : -1;
+          };
           const update = (v: unknown, fresh = false) => {
+            const latestRows: unknown[] = Array.isArray(valueRef.current) ? valueRef.current : [];
+            const currentIndex = resolveCurrentIndex(latestRows);
+            if (currentIndex < 0) return;
+            const currentItem = latestRows[currentIndex];
             if (v !== null && typeof v === "object") {
-              if (item !== null && typeof item === "object") objects.replace(item, v);
+              if (currentItem !== null && typeof currentItem === "object") {
+                objects.replace(currentItem, v);
+              }
               if (!persisted || fresh) objects.mark(v);
             }
-            onChange(rows.map((r, i) => (i === index ? v : r)));
+            const nextRows = latestRows.map((r, i) => (i === currentIndex ? v : r));
+            valueRef.current = nextRows;
+            onChangeRef.current(nextRows);
+          };
+          const updateField = (key: string, v: unknown) => {
+            const latestRows: unknown[] = Array.isArray(valueRef.current) ? valueRef.current : [];
+            const currentIndex = resolveCurrentIndex(latestRows);
+            if (currentIndex < 0) return;
+            const currentItem = latestRows[currentIndex];
+            const latestRow =
+              currentItem !== null && typeof currentItem === "object" ? object(currentItem) : {};
+            const nextRow = { ...latestRow, [key]: v };
+            if (currentItem !== null && typeof currentItem === "object") {
+              objects.replace(currentItem, nextRow);
+            }
+            if (!persisted) objects.mark(nextRow);
+            const nextRows = latestRows.map((r, i) => (i === currentIndex ? nextRow : r));
+            valueRef.current = nextRows;
+            onChangeRef.current(nextRows);
           };
           const itemKey =
             item !== null && typeof item === "object"
@@ -661,7 +708,7 @@ function FieldInput({
                     path={rowPath(path, row, c, objects)}
                     fields={nestedFields}
                     values={row}
-                    onChange={(key, v) => update({ ...row, [key]: v })}
+                    onChange={updateField}
                     editing={persisted}
                     disabled={disabled}
                   />
@@ -672,7 +719,16 @@ function FieldInput({
                   type="button"
                   className="sp-ui-btn sp-ui-btn-danger sp-ui-btn-sm"
                   disabled={disabled}
-                  onClick={() => onChange(rows.filter((_, i) => i !== index))}
+                  onClick={() => {
+                    const latestRows: unknown[] = Array.isArray(valueRef.current)
+                      ? valueRef.current
+                      : [];
+                    const currentIndex = resolveCurrentIndex(latestRows);
+                    if (currentIndex < 0) return;
+                    const nextRows = latestRows.filter((_, i) => i !== currentIndex);
+                    valueRef.current = nextRows;
+                    onChangeRef.current(nextRows);
+                  }}
                 >
                   Remove {index + 1}
                 </button>
@@ -686,6 +742,7 @@ function FieldInput({
             className="sp-ui-btn sp-ui-btn-secondary"
             disabled={disabled}
             onClick={() => {
+              const latestRows: unknown[] = Array.isArray(valueRef.current) ? valueRef.current : [];
               const firstLayout = layouts[0] ?? "";
               const item =
                 c.type === "mediaList"
@@ -694,7 +751,9 @@ function FieldInput({
                     ? { layout: firstLayout, ...defaults(c.layouts[firstLayout] ?? {}, writable) }
                     : defaults(c.fields, writable);
               if (item) objects.mark(item);
-              onChange([...rows, item]);
+              const nextRows = [...latestRows, item];
+              valueRef.current = nextRows;
+              onChangeRef.current(nextRows);
             }}
           >
             Add {c.label}
@@ -852,6 +911,8 @@ export function Fields({
   onUploadPendingChange?: (delta: 1 | -1) => void;
 }) {
   const client = useAdminClient();
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
   const inherited = useContext(EditingState);
   const role = roleProp ?? inherited?.role ?? client.role;
   const [local] = useState(() => new EditingObjects());
@@ -878,7 +939,7 @@ export function Fields({
             path={`${path}${key}`}
             column={c}
             value={values[key]}
-            onChange={(v) => onChange(key, v)}
+            onChange={(v) => onChangeRef.current(key, v)}
             disabled={
               disabled ||
               !allowed(state.operation === "create" ? c.create : c.write, state.role)

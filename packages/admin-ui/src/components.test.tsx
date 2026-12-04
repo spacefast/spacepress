@@ -990,4 +990,196 @@ describe("@spacepress/admin-ui components", () => {
       expect(screen.queryByRole("dialog", { name: "Delete Article" })).not.toBeInTheDocument(),
     );
   });
+
+  test("nested FileField upload inside a group preserves sibling edits and marks a clean form dirty immediately", async () => {
+    let resolveUpload!: (res: AdminResponse) => void;
+    const submitted: Row[] = [];
+    const handles: DocumentChangeHandle[] = [];
+
+    const client = makeClient((req) => {
+      if (req.path === "/spacepress/v1/files/media" && req.method === "POST") {
+        return new Promise<AdminResponse>((resolve) => {
+          resolveUpload = resolve;
+        });
+      }
+      if (req.path === "/spacepress/v1/files/media/91") {
+        return {
+          status: 200,
+          headers: {},
+          body: { data: { id: 91, filename: "hero.png", url: "https://example.test/hero.png" } },
+        };
+      }
+      return { status: 404, headers: {}, body: {} };
+    });
+
+    const user = userEvent.setup();
+    const { container } = render(
+      <AdminClientProvider client={client}>
+        <DocumentForm
+          fields={columns({
+            hero: {
+              type: "group",
+              fields: {
+                image: { type: "file", bucket: "media" },
+                caption: { type: "text" },
+              },
+            },
+          })}
+          initial={{ hero: { image: null, caption: "Original" } }}
+          editing
+          disabled={false}
+          submit={async (changes) => {
+            submitted.push(changes);
+            return changes;
+          }}
+          onChangeState={(handle) => handles.push(handle)}
+        />
+      </AdminClientProvider>,
+    );
+
+    expect(handles[handles.length - 1]?.dirty).toBe(false);
+
+    // Start upload on a previously clean form: must immediately guard navigation (dirty + saving).
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(fileInput, {
+      target: { files: [new File(["png"], "hero.png", { type: "image/png" })] },
+    });
+    expect(handles[handles.length - 1]?.dirty).toBe(true);
+    expect(handles[handles.length - 1]?.saving).toBe(true);
+
+    // Edit sibling caption while upload is in flight.
+    const captionInput = screen.getByRole("textbox", { name: "Caption" });
+    await user.clear(captionInput);
+    await user.type(captionInput, "Updated caption");
+
+    // Resolve upload: must merge image=91 WITHOUT clobbering the sibling caption edit.
+    await act(async () => {
+      resolveUpload({ status: 201, headers: {}, body: { data: { id: 91, filename: "hero.png" } } });
+    });
+
+    expect(captionInput).toHaveValue("Updated caption");
+    expect(await screen.findByRole("link", { name: "hero.png" })).toHaveAttribute(
+      "href",
+      "https://example.test/hero.png",
+    );
+
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() =>
+      expect(submitted).toEqual([{ hero: { image: 91, caption: "Updated caption" } }]),
+    );
+  });
+
+  test("DocumentForm catches synchronous onSaved throws without crashing", async () => {
+    const client = makeClient(() => ({ status: 200, headers: {}, body: {} }));
+    const user = userEvent.setup();
+    render(
+      <AdminClientProvider client={client}>
+        <DocumentForm
+          fields={columns({ title: { type: "text" } })}
+          initial={{ title: "" }}
+          editing={false}
+          disabled={false}
+          submit={async (values) => ({ id: 1, ...values })}
+          onSaved={() => {
+            throw new Error("Sync boom");
+          }}
+        />
+      </AdminClientProvider>,
+    );
+
+    await user.type(screen.getByRole("textbox", { name: "Title" }), "Hello");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Sync boom");
+    expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue("Hello");
+  });
+
+  test("CollectionList empty-page recovery steps 3 -> 2 and stops on populated page 2", async () => {
+    const requestedOffsets: number[] = [];
+    const client = makeClient(async (req) => {
+      const params = new URLSearchParams(req.path.split("?")[1] ?? "");
+      const offset = Number(params.get("offset") ?? "0");
+      requestedOffsets.push(offset);
+      // Delay page 2 slightly so stale page 3 empty state is observed across the page=2 render.
+      if (offset === 1) {
+        await Promise.resolve();
+        return {
+          status: 200,
+          headers: {},
+          body: { data: [{ id: 2, title: "Page Two Item", slug: "p2", status: "published" }] },
+        };
+      }
+      if (offset === 0) {
+        return {
+          status: 200,
+          headers: {},
+          body: { data: [{ id: 1, title: "Page One Item", slug: "p1", status: "published" }] },
+        };
+      }
+      return { status: 200, headers: {}, body: { data: [] } };
+    });
+
+    function Page3Harness() {
+      const [query, setQuery] = useState<CollectionListQuery>({ page: 3, perPage: 1 });
+      return (
+        <AdminClientProvider client={client}>
+          <CollectionList
+            collection={SAMPLE_COLLECTION}
+            query={query}
+            onQueryChange={setQuery}
+            onCreate={() => undefined}
+            onEdit={() => undefined}
+          />
+          <output data-testid="page-num">{String(query.page)}</output>
+        </AdminClientProvider>
+      );
+    }
+
+    render(<Page3Harness />);
+    expect(await screen.findByRole("button", { name: "Page Two Item" })).toBeInTheDocument();
+    expect(screen.getByTestId("page-num")).toHaveTextContent("2");
+    expect(requestedOffsets).toEqual([2, 1]);
+  });
+
+  test("CollectionList View options exposes Items per page control and resets to page 1", async () => {
+    const requestedLimits: string[] = [];
+    const client = makeClient((req) => {
+      const params = new URLSearchParams(req.path.split("?")[1] ?? "");
+      requestedLimits.push(params.get("limit") ?? "");
+      return {
+        status: 200,
+        headers: {},
+        body: { data: [{ id: 1, title: "Alpha", slug: "alpha", status: "published" }] },
+      };
+    });
+
+    function PerPageHarness() {
+      const [query, setQuery] = useState<CollectionListQuery>({ page: 2, perPage: 20 });
+      return (
+        <AdminClientProvider client={client}>
+          <CollectionList
+            collection={SAMPLE_COLLECTION}
+            query={query}
+            onQueryChange={setQuery}
+            onCreate={() => undefined}
+            onEdit={() => undefined}
+          />
+          <output data-testid="query-out">{JSON.stringify(query)}</output>
+        </AdminClientProvider>
+      );
+    }
+
+    const user = userEvent.setup();
+    render(<PerPageHarness />);
+    await screen.findByRole("button", { name: "Alpha" });
+
+    await user.click(screen.getByRole("button", { name: "View options" }));
+    const popover = screen.getByRole("dialog", { name: "View options" });
+    await user.click(within(popover).getByRole("radio", { name: "50" }));
+
+    expect(JSON.parse(screen.getByTestId("query-out").textContent ?? "")).toMatchObject({
+      page: 1,
+      perPage: 50,
+    });
+    await waitFor(() => expect(requestedLimits).toContain("51"));
+  });
 });

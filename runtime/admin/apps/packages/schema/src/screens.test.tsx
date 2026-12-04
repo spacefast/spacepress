@@ -1,8 +1,10 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 const mockNavigate = jest.fn();
+const mockUpdateView = jest.fn();
 let mockSearch: Record<string, unknown> = { page: 2 };
+let mockParams: Record<string, string> = { collection: 'articles', slug: '1' };
 let mockSchemaColumns: Record<string, unknown> = {
 	id: { type: 'integer', autoIncrement: true },
 	title: { type: 'text' },
@@ -13,7 +15,7 @@ let mockPostCount = 0;
 jest.mock('@wordpress/route', () => ({
 	useNavigate: () => mockNavigate,
 	useSearch: () => mockSearch,
-	useParams: () => ({ collection: 'articles' }),
+	useParams: () => mockParams,
 }));
 
 jest.mock('@wordpress/api-fetch', () => ({
@@ -44,6 +46,16 @@ jest.mock('@wordpress/api-fetch', () => ({
 					data: { id: 404, ...(opts.data ?? {}) },
 				};
 			}
+			if (target.endsWith('/articles/1')) {
+				return {
+					data: { id: 1, title: 'Record One', status: 'published' },
+				};
+			}
+			if (target.endsWith('/articles/2')) {
+				return {
+					data: { id: 2, title: 'Record Two', status: 'draft', subtitle: 'New schema field' },
+				};
+			}
 			if (target.includes('/articles?')) {
 				return {
 					data: [{ id: 1, title: 'Hello', status: 'published', subtitle: 'Fresh field' }],
@@ -64,6 +76,10 @@ jest.mock('@spacepress-admin/admin-toolkit', () => {
 		},
 		useRouter: () => ({
 			buildLocation: ({ to }: { to: string }) => ({ href: to }),
+			history: {
+				createHref: (href: string) =>
+					`/wp-admin/admin.php?page=spacepress-admin&p=${encodeURIComponent(href)}&embed=1`,
+			},
 		}),
 	};
 });
@@ -80,7 +96,8 @@ jest.mock('@spacepress-admin/views', () => ({
 			search: config.queryParams?.search ?? '',
 		},
 		isModified: false,
-		updateView: (nextView: { page?: number; search?: string }) => {
+		updateView: (nextView: { page?: number; search?: string; perPage?: number }) => {
+			mockUpdateView(nextView);
 			const nextPage = Number(nextView.page ?? 1);
 			const nextSearch = nextView.search ?? '';
 			if (
@@ -99,12 +116,14 @@ jest.mock('@spacepress/admin-ui/styles.css', () => ({}));
 jest.mock('./style.scss', () => ({}));
 
 import { resetSchemaCache } from './api';
-import { CollectionList, NewDocument } from './screens';
+import { CollectionList, NewDocument, PlainDocument } from './screens';
 
 describe('schema screens', () => {
 	beforeEach(() => {
 		mockNavigate.mockReset();
+		mockUpdateView.mockReset();
 		mockSearch = { page: 2 };
+		mockParams = { collection: 'articles', slug: '1' };
 		mockPostCount = 0;
 		mockSchemaColumns = {
 			id: { type: 'integer', autoIncrement: true },
@@ -120,11 +139,16 @@ describe('schema screens', () => {
 		};
 	});
 
-	test('changing status tab from page 2 navigates once with page=1 and the new status', async () => {
+	test('changing status tab from page 2 navigates once with page=1 and row links preserve history URL format', async () => {
 		const user = userEvent.setup();
 		render(<CollectionList />);
 
-		await screen.findByRole('link', { name: 'Hello' });
+		const rowLink = await screen.findByRole('link', { name: 'Hello' });
+		expect(rowLink).toHaveAttribute(
+			'href',
+			'/wp-admin/admin.php?page=spacepress-admin&p=%2Fcollections%2Farticles%2F1&embed=1'
+		);
+
 		await user.click(screen.getByRole('tab', { name: 'Published' }));
 
 		expect(mockNavigate).toHaveBeenCalledTimes(1);
@@ -136,9 +160,14 @@ describe('schema screens', () => {
 				status: 'published',
 			},
 		});
+
+		await user.click(screen.getByRole('button', { name: 'View options' }));
+		const popover = screen.getByRole('dialog', { name: 'View options' });
+		await user.click(within(popover).getByRole('radio', { name: '50' }));
+		expect(mockUpdateView).toHaveBeenCalledWith(expect.objectContaining({ perPage: 50 }));
 	});
 
-	test('NewDocument surfaces navigation failure after creation, disables duplicate POST, and provides a direct link to retry opening the created record', async () => {
+	test('NewDocument surfaces navigation failure after creation with history-formatted retry link and disables duplicate POST', async () => {
 		mockNavigate.mockRejectedValueOnce(new Error('Router blocked'));
 		mockNavigate.mockResolvedValueOnce(undefined);
 
@@ -156,7 +185,10 @@ describe('schema screens', () => {
 		expect(createBtn).toBeDisabled();
 
 		const openLink = screen.getByRole('link', { name: 'Open created record' });
-		expect(openLink).toHaveAttribute('href', '/collections/articles/404');
+		expect(openLink).toHaveAttribute(
+			'href',
+			'/wp-admin/admin.php?page=spacepress-admin&p=%2Fcollections%2Farticles%2F404&embed=1'
+		);
 		await user.click(openLink);
 
 		await waitFor(() => expect(mockNavigate).toHaveBeenCalledTimes(2));
@@ -180,5 +212,24 @@ describe('schema screens', () => {
 
 		render(<NewDocument />);
 		expect(await screen.findByRole('textbox', { name: 'Subtitle' })).toBeInTheDocument();
+	});
+
+	test('PlainDocument reloads collection spec when switching directly between records in the same collection', async () => {
+		const { rerender } = render(<PlainDocument />);
+		expect(await screen.findByRole('textbox', { name: 'Title' })).toHaveValue('Record One');
+		expect(screen.queryByRole('textbox', { name: 'Subtitle' })).not.toBeInTheDocument();
+
+		// Backend schema gains a new field before switching directly from record 1 to record 2.
+		mockSchemaColumns = {
+			...mockSchemaColumns,
+			subtitle: { type: 'text' },
+		};
+		mockParams = { collection: 'articles', slug: '2' };
+		rerender(<PlainDocument />);
+
+		expect(await screen.findByRole('textbox', { name: 'Subtitle' })).toHaveValue(
+			'New schema field'
+		);
+		expect(screen.getByRole('textbox', { name: 'Title' })).toHaveValue('Record Two');
 	});
 });

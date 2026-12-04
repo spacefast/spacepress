@@ -911,6 +911,36 @@
   padding: 2px 6px;
 }
 
+.sp-ui-view-config-perpage {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  padding: 2px 4px 6px;
+}
+
+.sp-ui-view-config-pill {
+  border: 1px solid var(--sp-border);
+  border-radius: var(--sp-radius-sm);
+  background: transparent;
+  color: var(--sp-muted-fg);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 5px 6px;
+  cursor: pointer;
+}
+
+.sp-ui-view-config-pill:hover {
+  background: var(--sp-muted);
+  color: var(--sp-fg);
+}
+
+.sp-ui-view-config-pill.is-active {
+  background: var(--sp-muted);
+  border-color: var(--sp-input);
+  color: var(--sp-fg);
+}
+
 .sp-ui-view-config-list {
   display: flex;
   flex-direction: column;

@@ -52,12 +52,21 @@ export function Loading({ state }: { state: Load<unknown> }) {
 
 function useRouteHref() {
 	const router = useRouter() as
-		| { buildLocation?: (opts: { to: string }) => { href?: string } }
+		| {
+				buildLocation?: (opts: {
+					to: string;
+					search?: Record<string, unknown>;
+				}) => { href?: string };
+				history?: { createHref?: (href: string) => string };
+		  }
 		| undefined;
 	return useCallback(
-		(to: string): string => {
+		(to: string, search?: Record<string, unknown>): string => {
 			try {
-				return router?.buildLocation?.({ to })?.href ?? to;
+				const built =
+					router?.buildLocation?.(search ? { to, search } : { to })
+						?.href ?? to;
+				return router?.history?.createHref?.(built) ?? built;
 			} catch {
 				return to;
 			}
@@ -431,7 +440,7 @@ export function PlainDocument() {
 	const { collection, slug: id } = useParams({
 		from: '/collections/$collection/$slug',
 	});
-	const state = useLoad(() => collectionSpec(collection), [collection]);
+	const state = useLoad(() => collectionSpec(collection), [collection, id]);
 	const navigate = useNavigate();
 	const href = useRouteHref();
 	const client = getAdminClient();

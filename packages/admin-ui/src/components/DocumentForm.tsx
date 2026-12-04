@@ -118,7 +118,7 @@ export function DocumentForm({
 
   useLayoutEffect(() => {
     onChangeStateRef.current?.({
-      dirty,
+      dirty: dirty || hasPendingUploads,
       valid: drafts.valid,
       saving: busy || hasPendingUploads,
       save: saveChanges,
@@ -132,9 +132,9 @@ export function DocumentForm({
     if (handledSavedRef.current === pendingSaved) return;
     handledSavedRef.current = pendingSaved;
     setPendingSaved(null);
-    void Promise.resolve(onSavedRef.current(pendingSaved)).catch((err: unknown) =>
-      setError(formatErrorMessage(err)),
-    );
+    void Promise.resolve()
+      .then(() => onSavedRef.current?.(pendingSaved))
+      .catch((err: unknown) => setError(formatErrorMessage(err)));
   }, [pendingSaved, dirty, busy, hasPendingUploads, drafts.valid]);
 
   return (

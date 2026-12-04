@@ -259,15 +259,17 @@ export function CollectionList({
   );
 
   const state = useAsyncLoad(
-    () =>
-      client.list(c, {
+    async () => ({
+      ...(await client.list(c, {
         page,
         perPage,
         search,
         status: canFilterStatus ? statusFilter : undefined,
         orderBy,
         direction,
-      }),
+      })),
+      page,
+    }),
     [client, c, page, perPage, search, statusFilter, canFilterStatus, orderBy, direction, revision],
   );
 
@@ -307,21 +309,21 @@ export function CollectionList({
   queryRef.current = query;
   const onQueryChangeRef = useRef(onQueryChange);
   onQueryChangeRef.current = onQueryChange;
-  const steppedBackKeyRef = useRef<string | null>(null);
+  const steppedBackValueRef = useRef<object | null>(null);
 
   useEffect(() => {
-    if (state.kind !== "ready") return;
+    if (state.kind !== "ready" || state.value.page !== page) return;
     if (state.value.rows.length > 0 || page <= 1) {
-      steppedBackKeyRef.current = null;
+      steppedBackValueRef.current = null;
       return;
     }
-    const key = `${c.name}:${page}:${search}:${statusFilter}:${revision}`;
-    if (steppedBackKeyRef.current === key) return;
-    steppedBackKeyRef.current = key;
+    if (steppedBackValueRef.current === state.value) return;
+    steppedBackValueRef.current = state.value;
     onQueryChangeRef.current({ ...queryRef.current, page: page - 1 });
-  }, [state, c.name, page, search, statusFilter, revision]);
+  }, [state, page]);
 
-  const rows = state.kind === "ready" ? state.value.rows : [];
+  const isCurrentReady = state.kind === "ready" && state.value.page === page;
+  const rows = isCurrentReady ? state.value.rows : [];
   const rowId = (row: Row) => String(row[c.primaryKey]);
   const visibleSelected = selectedIds.filter((id) => rows.some((r) => rowId(r) === id));
   const allSelected = rows.length > 0 && visibleSelected.length === rows.length;
@@ -375,12 +377,16 @@ export function CollectionList({
     }
   };
 
-  const totalItems =
-    state.kind === "ready"
-      ? (state.value.total ?? (page - 1) * perPage + rows.length + (state.value.hasMore ? 1 : 0))
-      : 0;
+  const perPageOptions = useMemo(() => {
+    const base = [10, 20, 50, 100];
+    return base.includes(perPage) ? base : [...base, perPage].sort((a, b) => a - b);
+  }, [perPage]);
+
+  const totalItems = isCurrentReady
+    ? (state.value.total ?? (page - 1) * perPage + rows.length + (state.value.hasMore ? 1 : 0))
+    : 0;
   const totalPages = Math.max(1, Math.ceil(totalItems / perPage));
-  const hasNext = state.kind === "ready" && (state.value.hasMore || page < totalPages);
+  const hasNext = isCurrentReady && (state.value.hasMore || page < totalPages);
 
   return (
     <div className="sp-ui-root sp-ui-page">
@@ -460,57 +466,81 @@ export function CollectionList({
               Delete {visibleSelected.length} selected
             </button>
           ) : null}
-          {onVisibleColumnsChange ? (
-            <div className="sp-ui-view-options" ref={viewMenuRef}>
-              <button
-                type="button"
-                className="sp-ui-btn sp-ui-btn-secondary sp-ui-btn-sm"
-                aria-expanded={viewMenuOpen}
-                aria-haspopup="dialog"
-                onClick={() => setViewMenuOpen((open) => !open)}
-              >
-                View options
-              </button>
-              {viewMenuOpen ? (
-                <div className="sp-ui-view-config" role="dialog" aria-label="View options">
-                  <div className="sp-ui-view-config-title">Columns</div>
-                  <div className="sp-ui-view-config-list">
-                    {availableSecondaryColumns.map((colId) => {
-                      const col = c.columns[colId];
-                      const heading =
-                        colId === "_modified" ? "Updated" : (col?.label ?? humanLabel(colId));
-                      const active = secondaryColumns.includes(colId);
-                      return (
-                        <button
-                          key={colId}
-                          type="button"
-                          aria-pressed={active}
-                          className={`sp-ui-view-config-item${active ? " is-active" : ""}`}
-                          onClick={() => toggleColumn(colId)}
-                        >
-                          {heading}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  {onResetView ? (
-                    <div className="sp-ui-view-config-footer">
+          <div className="sp-ui-view-options" ref={viewMenuRef}>
+            <button
+              type="button"
+              className="sp-ui-btn sp-ui-btn-secondary sp-ui-btn-sm"
+              aria-expanded={viewMenuOpen}
+              aria-haspopup="dialog"
+              onClick={() => setViewMenuOpen((open) => !open)}
+            >
+              View options
+            </button>
+            {viewMenuOpen ? (
+              <div className="sp-ui-view-config" role="dialog" aria-label="View options">
+                <div className="sp-ui-view-config-title">Items per page</div>
+                <div
+                  className="sp-ui-view-config-perpage"
+                  role="radiogroup"
+                  aria-label="Items per page"
+                >
+                  {perPageOptions.map((size) => {
+                    const active = perPage === size;
+                    return (
                       <button
+                        key={size}
                         type="button"
-                        className="sp-ui-btn sp-ui-btn-ghost sp-ui-btn-sm"
-                        disabled={!isViewModified}
-                        onClick={() => {
-                          onResetView();
-                        }}
+                        role="radio"
+                        aria-checked={active}
+                        className={`sp-ui-view-config-pill${active ? " is-active" : ""}`}
+                        onClick={() => onQueryChange({ ...query, page: 1, perPage: size })}
                       >
-                        Reset view
+                        {size}
                       </button>
-                    </div>
-                  ) : null}
+                    );
+                  })}
                 </div>
-              ) : null}
-            </div>
-          ) : null}
+                {onVisibleColumnsChange ? (
+                  <>
+                    <div className="sp-ui-view-config-title">Columns</div>
+                    <div className="sp-ui-view-config-list">
+                      {availableSecondaryColumns.map((colId) => {
+                        const col = c.columns[colId];
+                        const heading =
+                          colId === "_modified" ? "Updated" : (col?.label ?? humanLabel(colId));
+                        const active = secondaryColumns.includes(colId);
+                        return (
+                          <button
+                            key={colId}
+                            type="button"
+                            aria-pressed={active}
+                            className={`sp-ui-view-config-item${active ? " is-active" : ""}`}
+                            onClick={() => toggleColumn(colId)}
+                          >
+                            {heading}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </>
+                ) : null}
+                {onResetView ? (
+                  <div className="sp-ui-view-config-footer">
+                    <button
+                      type="button"
+                      className="sp-ui-btn sp-ui-btn-ghost sp-ui-btn-sm"
+                      disabled={!isViewModified}
+                      onClick={() => {
+                        onResetView();
+                      }}
+                    >
+                      Reset view
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
         </div>
       </div>
 
@@ -529,8 +559,8 @@ export function CollectionList({
         </div>
       ) : null}
 
-      {state.kind !== "ready" ? (
-        <LoadingState state={state} />
+      {!isCurrentReady ? (
+        <LoadingState state={state.kind === "error" ? state : { kind: "loading" }} />
       ) : rows.length === 0 ? (
         <div className="sp-ui-empty">
           <p>

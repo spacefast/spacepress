@@ -18,6 +18,10 @@ runtime/identity/apps/node_modules/
 /packages/blocks/dist/
 /packages/blocks/vendor/
 
+# The shared @spacepress/admin-ui package
+/packages/admin-ui/node_modules/
+/packages/admin-ui/dist/
+
 
 
 # Disposable SQL adoption proof artifacts.

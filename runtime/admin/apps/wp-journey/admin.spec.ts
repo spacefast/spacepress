@@ -275,7 +275,7 @@ if (!subdir) {
 			.click();
 		await expect(
 			page
-				.locator('.components-notice__content')
+				.locator('.sp-ui-notice, .components-notice__content')
 				.getByText('Saved.', { exact: true })
 		).toBeVisible();
 		await page.reload();
@@ -336,7 +336,7 @@ if (!subdir) {
 		const jsonFields = page.getByRole('button', { name: 'Fields', exact: true });
 		await expect(jsonFields).toBeVisible();
 		if ((await jsonFields.getAttribute('aria-expanded')) !== 'true') await jsonFields.click();
-		const payload = page.locator('.spacepress-schema-json').filter({ hasText: 'Payload' }).locator('textarea');
+		const payload = page.locator('.sp-ui-json, .spacepress-schema-json').filter({ hasText: 'Payload' }).locator('textarea');
 		await expect(payload).toHaveValue(JSON.stringify({ committed: true }, null, 2));
 		await payload.fill('unfinished');
 		await expect(page.getByRole('alert').filter({ hasText: 'Enter valid JSON' })).toBeVisible();
@@ -405,7 +405,7 @@ if (!subdir) {
 		expect(plain.status(), await plain.text()).toBe(201);
 		const plainId = (await plain.json()).data.id;
 		await page.goto(`${site}/wp-admin/new/collections/events/${plainId}`);
-		const extra = page.locator('.spacepress-schema-json').filter({ hasText: 'Extra' }).locator('textarea');
+		const extra = page.locator('.sp-ui-json, .spacepress-schema-json').filter({ hasText: 'Extra' }).locator('textarea');
 		await extra.fill('plain invalid-only draft');
 		await expect(extra).toHaveAttribute('aria-invalid', 'true');
 		const leaving = page.waitForEvent('dialog');
@@ -511,7 +511,7 @@ if (!subdir) {
 		await expect(page.getByRole('textbox', { name: 'Body', exact: true })).toHaveCount(0);
 		await page.getByRole('textbox', { name: 'Title', exact: true }).fill(`${title} edited`);
 		await page.getByRole('button', { name: 'Save changes', exact: true }).click();
-		await expect(page.locator('.components-notice__content').getByText('Saved.', { exact: true })).toBeVisible();
+		await expect(page.locator('.sp-ui-notice, .components-notice__content').getByText('Saved.', { exact: true })).toBeVisible();
 		const readback = await request.get(`${site}/wp-json/spacepress/v1/dossier/${dossierId}`, {
 			headers: { Authorization: `Basic ${Buffer.from(`admin:${harness.users.admin.appPassword}`).toString('base64')}` },
 		});
@@ -559,7 +559,7 @@ if (!subdir) {
 			.click();
 		await expect(
 			page
-				.locator('.components-notice__content')
+				.locator('.sp-ui-notice, .components-notice__content')
 				.getByText('Saved.', { exact: true })
 		).toBeVisible();
 		await page.reload();

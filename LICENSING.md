@@ -34,7 +34,7 @@ versioned, SHA-256-pinned archive (`spacepress-runtime-v<version>.tar.gz` +
 | `runtime/SpacePress/Cli/commands.json`, `runtime/SpacePress/Wp/guard.json`, `runtime/SpacePress/Commerce/operations.json`, `runtime/SpacePress/theme/spacepress-default/theme.json` | shared JSON contract/data tables read by the compiler |
 | `runtime/SpacePress/Render/FileList.html`, `runtime/SpacePress/Render/FileListRow.html` | shared HTML templates read by the static host renderer and the PHP runtime |
 | `types/` | the `"spacepress"` type declarations |
-| `packages/` | all npm packages (`spacepress`, `@spacepress/cli-*`, `create-spacepress`, `@spacepress/astro`, `@spacepress/blocks`) |
+| `packages/` | all npm packages (`spacepress`, `@spacepress/cli-*`, `create-spacepress`, `@spacepress/astro`, `@spacepress/blocks`, `@spacepress/admin-ui`) |
 | `examples/`, `www/`, `skills/`, `scripts/`, `tests/` | examples, the website and documentation, agent skills, tooling and tests |
 
 and everything else not listed under GPL-2.0-or-later above.
@@ -86,6 +86,7 @@ resolves `CARGO_MANIFEST_DIR/runtime` (or `SP_RUNTIME_DIR`) offline.
 | `create-spacepress` | MIT |
 | `@spacepress/astro` | MIT |
 | `@spacepress/blocks` | MIT. Contains no vendored WordPress bundle; resolves `@wordpress/blocks`, `@wordpress/block-library`, and `@wordpress/element` peer dependencies (GPL-2.0-or-later) from the user's installed `node_modules` at runtime. |
+| `@spacepress/admin-ui` | MIT. Pure React schema-driven collection tables, forms, client, and Spacefast-styled UI primitives with zero `@wordpress/*` dependencies. |
 
 ## Third-party code
 

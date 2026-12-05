@@ -50,6 +50,23 @@ if ( is_dir( $adminApps ) ) {
 			$notices[] = $rel;
 		}
 	}
+	$adminUi = __DIR__ . '/../../packages/admin-ui';
+	if ( is_dir( $adminUi ) ) {
+		$adminUiGenerated = static fn ( string $name ) => in_array( $name, array( 'node_modules', 'dist' ), true ) || str_ends_with( $name, '.tsbuildinfo' );
+		$adminUiFiles     = new RecursiveIteratorIterator(
+			new RecursiveCallbackFilterIterator(
+				new RecursiveDirectoryIterator( $adminUi, FilesystemIterator::SKIP_DOTS ),
+				static fn ( SplFileInfo $f ) => ! $adminUiGenerated( $f->getFilename() ) && ! $f->isLink() && ( $f->isDir() || $f->isFile() ),
+			)
+		);
+		foreach ( $adminUiFiles as $file ) {
+			$rel                                      = substr( $file->getPathname(), strlen( $adminUi ) + 1 );
+			$lines[ '../../../packages/admin-ui/' . $rel ] = hash_file( 'sha256', $file->getPathname() );
+			if ( preg_match( '/^(LICEN[CS]E|COPYING|NOTICE)(\\b|[.\\-_])/i', $file->getFilename() ) ) {
+				$notices[] = 'packages/admin-ui/' . $rel;
+			}
+		}
+	}
 	ksort( $lines, SORT_STRING );
 	$digest = hash( 'sha256', implode( '', array_map( static fn ( $path, $hash ) => "$hash  $path\n", array_keys( $lines ), $lines ) ) );
 	$built  = json_decode( file_get_contents( __DIR__ . '/../../runtime/admin/build/.manifest.json' ), true, 512, JSON_THROW_ON_ERROR );

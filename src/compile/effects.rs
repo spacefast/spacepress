@@ -3029,6 +3029,11 @@ impl Graph {
         (Vec::new(), false)
     }
 
+    fn is_shared_binding(&self, binding: Span, owner: Span) -> bool {
+        self.captured.contains(&binding)
+            || (!self.functions.contains_key(&binding) && self.bindings.get(&binding) != Some(&owner))
+    }
+
     /// Applies every rule until none adds a fact. Each rule only adds facts, and adds more when
     /// its inputs grow, so the result is the least fixpoint whatever the order and grouping of
     /// rule applications. That lets each pass skip work an earlier pass already did: places
@@ -3109,7 +3114,7 @@ impl Graph {
                 let call = &self.calls[index];
                 for (arg, param) in self.call_bindings(call, function) {
                     if let Some(arg) = arg {
-                        if self.captured.contains(&param.binding) || self.captured.contains(&arg.binding) {
+                        if self.captured.contains(&param.binding) || self.is_shared_binding(arg.binding, call.owner) {
                             captured_call_aliases.push((arg.clone(), param.clone(), call.owner));
                         }
                         linked.push((arg, param, call.owner));
@@ -3122,7 +3127,7 @@ impl Graph {
                 {
                     let args_captured = self.captured.contains(&arguments.binding);
                     for argument in call.args.iter().flatten() {
-                        if args_captured || self.captured.contains(&argument.binding) {
+                        if args_captured || self.is_shared_binding(argument.binding, call.owner) {
                             captured_call_aliases.push((argument.clone(), arguments.at(Step::Index), call.owner));
                         }
                         linked.push((argument.clone(), arguments.at(Step::Index), call.owner));
@@ -3290,7 +3295,7 @@ impl Graph {
                                 truncated = true;
                                 break;
                             }
-                            if self.captured.contains(&cur.binding) {
+                            if self.is_shared_binding(cur.binding, call.owner) {
                                 let mut left = p1.clone();
                                 left.path.extend_from_slice(&src_suffix);
                                 if left.path.len() > max_depth || cur.path.len() > max_depth {

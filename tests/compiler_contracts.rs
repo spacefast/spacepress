@@ -4934,7 +4934,7 @@ echo \SpacePress\Js::jsonStringify($handler(new \SpacePress\JsObject(), new \Spa
         long_chain.push_str(&format!("  const v{i} = v{};\n", i - 1));
     }
     long_chain.push_str("  return { inner: v1100 };\n}\n");
-    let rejected_cases: [(&str, String); 12] = [
+    let rejected_cases: [(&str, String); 13] = [
         (
             "aliased-two-args",
             r#"import { defineConfig, mutation } from "spacepress";
@@ -5129,6 +5129,24 @@ export default defineConfig({ name: "s10" });
 "#
             .to_string(),
         ),
+        (
+            "module-object-callback-alias",
+            r#"import { defineConfig, mutation } from "spacepress";
+import { passThrough } from "./sp/pass.mjs";
+const o: { count: 0 | 1 } = { count: 1 };
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const q = o;
+  let out: 0 | 1 = 0;
+  passThrough(q, (p: { count: 0 | 1 }) => {
+    o.count++;
+    out = p.count;
+  });
+  return out;
+});
+export default defineConfig({ name: "s11" });
+"#
+            .to_string(),
+        ),
     ];
     for (label, source) in rejected_cases {
         let dir = tempfile::tempdir().unwrap();
@@ -5150,6 +5168,13 @@ export default defineConfig({ name: "s10" });
             write_app(
                 dir.path().join("sp/zero.mjs"),
                 "export function runZeroParam(x, cb) { cb({ a: x, b: x }); }\n",
+            )
+            .unwrap();
+        }
+        if label == "module-object-callback-alias" {
+            write_app(
+                dir.path().join("sp/pass.mjs"),
+                "export function passThrough(x, cb) { cb(x); }\n",
             )
             .unwrap();
         }

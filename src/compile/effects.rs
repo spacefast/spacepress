@@ -900,6 +900,8 @@ struct Graph {
     javascript_modules: IndexSet<usize>,
     javascript_functions: IndexSet<Span>,
     scalar_functions: IndexSet<Span>,
+    /// Parameters with a scalar TypeScript type annotation.
+    scalar_params: IndexSet<Span>,
     /// Functions with at least one return expression that is not a guaranteed runtime primitive.
     non_primitive_return: IndexSet<Span>,
     /// Functions that read any object/array member (`obj.prop` or `obj[idx]`).
@@ -1010,6 +1012,9 @@ impl Graph {
             .map(|p| {
                 self.bind(&p.pat, &mut names, f.span);
                 let param = Place::new(p.pat.span());
+                if !p.rest && p.ann.as_ref().is_some_and(scalar_return_annotation) {
+                    self.scalar_params.insert(param.binding);
+                }
                 self.bindings.insert(param.binding, owner);
                 self.external.insert(param.binding);
                 self.bind_value(&p.pat, Some(param.clone()), owner);
@@ -2809,11 +2814,12 @@ impl Graph {
                     continue;
                 }
                 let call = &self.calls[index];
-                if impure_functions.contains(&function) {
-                    for (arg, param) in self.call_bindings(call, function) {
-                        if let Some(arg) = arg {
-                            linked.push((arg, param, call.owner));
-                        }
+                let impure = impure_functions.contains(&function);
+                for (arg, param) in self.call_bindings(call, function) {
+                    if let Some(arg) = arg
+                        && (impure || !self.scalar_params.contains(&param.binding))
+                    {
+                        linked.push((arg, param, call.owner));
                     }
                 }
                 if let Some(arguments) = self
@@ -2933,9 +2939,6 @@ impl Graph {
             let end = self.escaped.len();
             for p in unread(&self.escaped, solved.escaped_indexed, end) {
                 let binding_owner = self.bindings.get(&p.binding).copied();
-                if binding_owner.is_none() && p.path.contains(&Step::Result) {
-                    continue;
-                }
                 let id = intern(&mut self.places, coarsened(p.at(Step::Descendants), &self.widened));
                 solved.escaped_by_owner.entry(binding_owner).or_default().push(id);
             }

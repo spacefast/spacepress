@@ -4934,7 +4934,7 @@ echo \SpacePress\Js::jsonStringify($handler(new \SpacePress\JsObject(), new \Spa
         long_chain.push_str(&format!("  const v{i} = v{};\n", i - 1));
     }
     long_chain.push_str("  return { inner: v1100 };\n}\n");
-    let rejected_cases: [(&str, String); 32] = [
+    let rejected_cases: [(&str, String); 33] = [
         (
             "aliased-two-args",
             r#"import { defineConfig, mutation } from "spacepress";
@@ -5525,6 +5525,26 @@ export default defineConfig({ name: "s30" });
 "#
             .to_string(),
         ),
+        (
+            "pure-predicate-map-alias",
+            r#"import { defineConfig, mutation } from "spacepress";
+type Cell = { n: 0 | 1 };
+function present(x: Cell | undefined): boolean { return x !== undefined; }
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const map = new Map<string, Cell>([["a", { n: 1 }]]);
+  const a = map.get("a")!;
+  const b = map.get("a")!;
+  if (present(a) && present(b)) {
+    const wide: { n: number } = a;
+    wide.n++;
+    return b.n;
+  }
+  return 0;
+});
+export default defineConfig({ name: "s31" });
+"#
+            .to_string(),
+        ),
     ];
     for (label, source) in rejected_cases {
         let dir = tempfile::tempdir().unwrap();
@@ -5672,6 +5692,29 @@ export const m = mutation({ access: "admin" }, async (): Promise<number> => {
   return 0;
 });
 export default defineConfig({ name: "inv3" });
+"#,
+        ),
+        (
+            "helper-clears-module-map-field",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null };
+const cache = new Map<string, Box>([["x", { v: 2 }]]);
+function get(): Box { return cache.get("x")!; }
+function clear() {
+  const q: Box = cache.get("x")!;
+  q.v = null;
+}
+function read(): number {
+  const b = get();
+  if (b.v !== null) {
+    clear();
+    return b.v;
+  }
+  return 0;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => read());
+export default defineConfig({ name: "inv4" });
 "#,
         ),
     ];

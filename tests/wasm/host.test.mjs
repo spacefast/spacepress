@@ -144,3 +144,37 @@ test('wasm check compiles 800 functions with 8 chained bare-identifier calls wel
   const mib = exports.memory.buffer.byteLength / (1024 * 1024);
   assert.ok(mib < 256, `expected wasm32 memory < 256 MiB, got ${mib.toFixed(1)} MiB`);
 });
+
+test('wasm check compiles 300 handlers sharing object helpers and classes well below the wasm32 memory ceiling', () => {
+  const lines = [
+    `import { defineConfig, mutation } from 'spacepress';`,
+    `type Item = { id: number; label: string; count: number | null };`,
+    `class Logger { prefix = 'app'; format(s: string) { return this.prefix + ':' + s; } }`,
+  ];
+  for (let h = 0; h < 10; h++) {
+    lines.push(`function helper${h}(x: Item): Item { return { id: x.id + ${h}, label: x.label, count: x.count }; }`);
+  }
+  for (let i = 0; i < 300; i++) {
+    const h0 = i % 10;
+    const h1 = (i + 1) % 10;
+    lines.push(
+      `export const action${i} = mutation({ access: 'admin' }, async (_ctx, { id, label }: { id: number; label: string }) => {`,
+      `  const logger = new Logger();`,
+      `  const base: Item = { id, label, count: 1 };`,
+      `  const a = helper${h0}(base);`,
+      `  const b = helper${h1}(a);`,
+      `  b.count = 2;`,
+      `  const tag = logger.format(b.label);`,
+      `  return { id: b.id, tag, count: b.count };`,
+      `});`,
+    );
+  }
+  lines.push(`export default defineConfig({ name: 'wasm-realistic' });`);
+  const result = call(exports, 'sp_check', {
+    project: '/project',
+    files: { 'spacepress.config.ts': lines.join('\n') + '\n' },
+  });
+  assert.deepEqual(result.check.diagnostics, []);
+  const mib = exports.memory.buffer.byteLength / (1024 * 1024);
+  assert.ok(mib < 256, `expected wasm32 memory < 256 MiB, got ${mib.toFixed(1)} MiB`);
+});

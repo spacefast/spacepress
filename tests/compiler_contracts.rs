@@ -4940,6 +4940,76 @@ export const run = mutation({ access: "admin" }, async (_ctx, { n }: { n: number
         );
     }
 
+    // Realistic app shape with classes, field writes, property reads, shared object helpers,
+    // and method calls must also scale linearly in solver facts (not quadratically across handlers).
+    let realistic = |num_handlers: usize, num_helpers: usize| -> String {
+        let mut source = String::from(
+            r#"import { defineConfig, mutation } from "spacepress";
+type Item = { id: number; label: string; count: number | null };
+class Logger { prefix = "app"; format(s: string) { return this.prefix + ":" + s; } }
+"#,
+        );
+        for h in 0..num_helpers {
+            source.push_str(&format!(
+                "function helper{h}(x: Item): Item {{ return {{ id: x.id + {h}, label: x.label, count: x.count }}; }}\n"
+            ));
+        }
+        for i in 0..num_handlers {
+            let h0 = i % num_helpers;
+            let h1 = (i + 1) % num_helpers;
+            source.push_str(&format!(
+                r#"export const action{i} = mutation({{ access: "admin" }}, async (_ctx, {{ id, label }}: {{ id: number; label: string }}) => {{
+  const logger = new Logger();
+  const base: Item = {{ id, label, count: 1 }};
+  const a = helper{h0}(base);
+  const b = helper{h1}(a);
+  b.count = 2;
+  const tag = logger.format(b.label);
+  return {{ id: b.id, tag, count: b.count }};
+}});
+"#
+            ));
+        }
+        source.push_str("export default defineConfig({ name: \"realistic-handlers\" });\n");
+        source
+    };
+    let measure_realistic = |num_handlers: usize| -> (u64, u64) {
+        let project = tempfile::tempdir().unwrap();
+        let work = project.path().join("work.txt");
+        write_app(project.path().join("spacepress.config.ts"), realistic(num_handlers, 10)).unwrap();
+        let out = first()
+            .args(["check", "--json"])
+            .arg(project.path())
+            .env("SP_DEBUG_EFFECTS_WORK", &work)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+        if cfg!(debug_assertions) {
+            let text = std::fs::read_to_string(&work).expect("debug builds record solver work");
+            let field = |name: &str| -> u64 {
+                text.split_whitespace()
+                    .find_map(|part| part.strip_prefix(name)?.strip_prefix('='))
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or_else(|| panic!("{name} in {text:?}"))
+            };
+            (field("projections"), field("facts"))
+        } else {
+            (0, 0)
+        }
+    };
+    let (real_proj_50, real_facts_50) = measure_realistic(50);
+    let (real_proj_100, real_facts_100) = measure_realistic(100);
+    if cfg!(debug_assertions) {
+        assert!(
+            real_facts_100 < 100_000 && real_proj_100 < 100_000,
+            "realistic app blew up: 100 handlers used {real_proj_100} projections and {real_facts_100} facts"
+        );
+        assert!(
+            real_facts_100 <= 3 * real_facts_50.max(1) && real_proj_100 <= 3 * real_proj_50.max(1),
+            "realistic app grew superlinearly: 50=({real_proj_50}, {real_facts_50}) vs 100=({real_proj_100}, {real_facts_100})"
+        );
+    }
+
     // Soundness check: a helper that returns or stores a parameter still propagates mutations
     // back to the caller's argument.
     let sound = tempfile::tempdir().unwrap();

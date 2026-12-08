@@ -4934,7 +4934,7 @@ echo \SpacePress\Js::jsonStringify($handler(new \SpacePress\JsObject(), new \Spa
         long_chain.push_str(&format!("  const v{i} = v{};\n", i - 1));
     }
     long_chain.push_str("  return { inner: v1100 };\n}\n");
-    let rejected_cases: [(&str, String); 21] = [
+    let rejected_cases: [(&str, String); 22] = [
         (
             "aliased-two-args",
             r#"import { defineConfig, mutation } from "spacepress";
@@ -5307,6 +5307,27 @@ export default defineConfig({ name: "s19" });
 "#
             .to_string(),
         ),
+        (
+            "object-assign-store-helper-return-alias",
+            r#"import { defineConfig, mutation } from "spacepress";
+import { store } from "./sp/store.mjs";
+type Cell = { n: 0 | 1 };
+function pick(p: Cell): Cell {
+  const box: { x: Cell } = { x: { n: 0 } };
+  store(box, p);
+  return box.x;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const x: Cell = { n: 1 };
+  const a: { n: number } = pick(x);
+  const b = pick(x);
+  a.n++;
+  return b.n;
+});
+export default defineConfig({ name: "s20" });
+"#
+            .to_string(),
+        ),
     ];
     for (label, source) in rejected_cases {
         let dir = tempfile::tempdir().unwrap();
@@ -5342,6 +5363,13 @@ export default defineConfig({ name: "s19" });
             write_app(
                 dir.path().join("sp/argidx.mjs"),
                 "export function firstArgNum() { return arguments[0]; }\nexport function firstArgStr() { return arguments[\"0\"]; }\n",
+            )
+            .unwrap();
+        }
+        if label == "object-assign-store-helper-return-alias" {
+            write_app(
+                dir.path().join("sp/store.mjs"),
+                "export function store(box, p) { Object.assign(box, { x: p }); }\n",
             )
             .unwrap();
         }

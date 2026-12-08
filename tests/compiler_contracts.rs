@@ -4925,6 +4925,134 @@ echo \SpacePress\Js::jsonStringify($handler(new \SpacePress\JsObject(), new \Spa
         ],
     );
     assert_eq!(result, json!({ "a": 3, "c": 15 }));
+
+    // Soundness checks: each of these mutations must widen `count` past `0 | 1` so the
+    // compiler rejects the narrow `0 | 1` return type instead of emitting an unsound client.
+    let mut long_chain = String::from("function longId(p: { count: number }): { count: number } {\n  let v0 = p;\n");
+    for i in 1..=70 {
+        long_chain.push_str(&format!("  const v{i} = v{};\n", i - 1));
+    }
+    long_chain.push_str("  return v70;\n}\n");
+    let rejected_cases: [(&str, String); 5] = [
+        (
+            "aliased-two-args",
+            r#"import { defineConfig, mutation } from "spacepress";
+function bumpAndRead(a: { count: number }, b: { count: 0 | 1 }): 0 | 1 {
+  a.count++;
+  return b.count;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const o: { count: 0 | 1 } = { count: 1 };
+  const q = o;
+  return bumpAndRead(o, q);
+});
+export default defineConfig({ name: "s1" });
+"#
+            .to_string(),
+        ),
+        (
+            "returned-closure-capture",
+            r#"import { defineConfig, mutation } from "spacepress";
+function make(a: { count: number }): () => void {
+  return () => { a.count++; };
+}
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const o = { count: 1 };
+  const run = make(o);
+  run();
+  return o.count;
+});
+export default defineConfig({ name: "s2" });
+"#
+            .to_string(),
+        ),
+        (
+            "returned-rest-array",
+            r#"import { defineConfig, mutation } from "spacepress";
+function wrap(...args: { count: number }[]): { count: number }[] {
+  return args;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const o = { count: 1 };
+  const arr = wrap(o);
+  arr[0].count++;
+  return o.count;
+});
+export default defineConfig({ name: "s3" });
+"#
+            .to_string(),
+        ),
+        (
+            "returned-arguments-js",
+            r#"import { defineConfig, mutation } from "spacepress";
+import { wrapArgs } from "./sp/wrap.mjs";
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const o = { count: 1 };
+  const arr = wrapArgs(o);
+  arr[0].count++;
+  return o.count;
+});
+export default defineConfig({ name: "s4" });
+"#
+            .to_string(),
+        ),
+        (
+            "long-local-copy-chain",
+            format!(
+                r#"import {{ defineConfig, mutation }} from "spacepress";
+{long_chain}
+export const m = mutation({{ access: "admin" }}, async (): Promise<0 | 1> => {{
+  const o = {{ count: 1 }};
+  const r = longId(o);
+  r.count++;
+  return o.count;
+}});
+export default defineConfig({{ name: "s5" }});
+"#
+            ),
+        ),
+    ];
+    for (label, source) in rejected_cases {
+        let dir = tempfile::tempdir().unwrap();
+        if label == "returned-arguments-js" {
+            write_app(
+                dir.path().join("sp/wrap.mjs"),
+                "export function wrapArgs() { return arguments; }\n",
+            )
+            .unwrap();
+        }
+        write_app(dir.path().join("spacepress.config.ts"), source).unwrap();
+        let (out, report) = checked(dir.path());
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "{label}: expected narrow `0 | 1` return to be rejected: {report}"
+        );
+    }
+
+    // A later numeric write to a captured local must not reject a valid earlier call.
+    let valid_earlier = tempfile::tempdir().unwrap();
+    write_app(
+        valid_earlier.path().join("spacepress.config.ts"),
+        r#"import { defineConfig, mutation } from "spacepress";
+function keep(v: 0 | 1): 0 | 1 { return v; }
+export const m = mutation({ access: "admin" }, async () => {
+  let n: 0 | 1 = 1;
+  const read = () => n;
+  const before: 0 | 1 = keep(n);
+  n++;
+  return { before, after: read() };
+});
+export default defineConfig({ name: "valid-earlier" });
+"#,
+    )
+    .unwrap();
+    let (out, report) = checked(valid_earlier.path());
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "later write to captured binding rejected valid earlier call: {report}"
+    );
 }
 
 /// A token parser shaped like picomatch's `parse()`: each branch writes through `prev`,

@@ -140,7 +140,10 @@ export class Compiler {
         const hint = mib >= 3072
           ? ` (likely hit the 4096 MiB wasm32 memory ceiling at ${mib} MiB)`
           : ` (wasm32 memory at ${mib} MiB)`;
-        throw new Error(`SpacePress wasm compiler trapped: ${error.message}${hint}`, { cause: error });
+        throw Object.assign(
+          new WebAssembly.RuntimeError(`SpacePress wasm compiler trapped: ${error.message}${hint}`),
+          { cause: error },
+        );
       }
       throw error;
     }

@@ -396,7 +396,6 @@ final class BrandUpgrade
             }
         }
         $options = self::present($db, $wpdb->options, 'option_name', $options);
-        // whose posts a stopped attempt already moved) still has its caps granted.
         $kinds = $postTypes + $taxonomies;
         $postTypes = self::present($db, $wpdb->posts, 'post_type', $postTypes);
         $taxonomies = self::present($db, $wpdb->term_taxonomy, 'taxonomy', $taxonomies);

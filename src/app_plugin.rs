@@ -131,9 +131,6 @@ pub(crate) fn is_gpl2_license(license: &str) -> bool {
     )
 }
 
-/// Note: for explicit GPL-2.0 `defineConfig({ license })` configs, CLI packaging (`emit::app_files`)
-/// additionally appends `spacepress-app-<name>/LICENSE` from external runtime assets; `wasm::compile`
-/// returns this output directly without embedding GPL text in the browser binary.
 pub(crate) fn package(
     built: &Built,
     migrations: impl IntoIterator<Item = (String, Vec<u8>)>,

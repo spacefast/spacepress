@@ -7843,7 +7843,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
     }
 
     fn jsx_element(&mut self, tag: &str, jsx: &Jsx, span: Span) -> Result<Out> {
-        // Browsers lowercase tag names, so every tag rule matches the lowercased name
+        // Browsers lowercase tag names, so every tag rule matches the lowercased name.
         let folded_tag = tag.to_ascii_lowercase();
         if matches!(
             folded_tag.as_str(),

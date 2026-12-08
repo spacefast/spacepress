@@ -29,6 +29,7 @@ delete_option( 'sp_rewrite_rules' );
 
 // Exactly the capability names WordPress derives from this app's `capability_type` ([<type>_item,
 // <type>]): the meta caps on the singular and the primitive caps on the plural. Matched whole, so
+// another plugin's `edit_acme_sp_posts` is never touched, whoever granted what.
 $caps = array();
 foreach ( (array) ( $schema['collections'] ?? array() ) as $collection ) {
 	if ( ( $collection['editor'] ?? true ) && isset( $collection['wp']['postType'] ) ) {

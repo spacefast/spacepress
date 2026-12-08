@@ -207,6 +207,7 @@ final class Hardening {
 				foreach ( $leaks as $code ) {
 					$errors->remove( $code );
 				}
+				// Other errors (an empty field, a plugin's captcha) don't depend on the account and still
 				// show. wp-login.php adds `?error=` link errors after the request; a known account never sees them.
 				if ( array() === $leaks || array_diff( $errors->get_error_codes(), array( 'invalidkey', 'expiredkey' ) ) !== array() || headers_sent() ) {
 					return;

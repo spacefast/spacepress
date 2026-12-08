@@ -1179,13 +1179,7 @@ impl Graph {
             AssignPat::Default(inner, default) => {
                 let d = self.expr(default, names, env, owner);
                 self.assign_pattern(inner, (src, shallow), names, env, owner, event);
-                if let Some(d) = d {
-                    for target in inner.targets() {
-                        if let Some(p) = self.expr(target, names, env, owner) {
-                            self.copy(Some(d.clone()), Some(p), owner);
-                        }
-                    }
-                }
+                self.assign_pattern_copy(inner, (d, false), names, env, owner);
             }
             AssignPat::Obj { props, rest, .. } => {
                 for (key, p) in props {
@@ -1215,6 +1209,58 @@ impl Graph {
                 }
                 if let Some(r) = rest {
                     self.assign_pattern(r, (src, true), names, env, owner, event);
+                }
+            }
+        }
+    }
+
+    /// Projects a default value through a destructuring assignment pattern to record alias copies
+    /// without re-evaluating nested defaults/computed keys or re-recording write events.
+    fn assign_pattern_copy(
+        &mut self,
+        pat: &AssignPat,
+        (src, shallow): (Option<Place>, bool),
+        names: &mut Names,
+        env: &Rc<Scope>,
+        owner: Span,
+    ) {
+        let Some(src) = src else {
+            return;
+        };
+        match pat {
+            AssignPat::Target(target) => {
+                if let Some(p) = self.expr(target, names, env, owner) {
+                    if shallow {
+                        self.copy_members(Some(src), Some(p), owner, ClassCopyKind::Shallow);
+                    } else {
+                        self.copy(Some(src), Some(p), owner);
+                    }
+                }
+            }
+            AssignPat::Default(inner, _) => {
+                self.assign_pattern_copy(inner, (Some(src), shallow), names, env, owner);
+            }
+            AssignPat::Obj { props, rest, .. } => {
+                for (key, p) in props {
+                    let step = match key {
+                        PropKey::Static(k) => Step::Field(k.clone()),
+                        PropKey::Computed(k) => match &k.kind {
+                            ExprKind::Str(k) => Step::Field(k.clone()),
+                            _ => Step::Index,
+                        },
+                    };
+                    self.assign_pattern_copy(p, (Some(src.at(step)), false), names, env, owner);
+                }
+                if let Some(r) = rest {
+                    self.assign_pattern_copy(r, (Some(src), true), names, env, owner);
+                }
+            }
+            AssignPat::Arr { elems, rest, .. } => {
+                for p in elems.iter().flatten() {
+                    self.assign_pattern_copy(p, (Some(src.at(Step::Index)), false), names, env, owner);
+                }
+                if let Some(r) = rest {
+                    self.assign_pattern_copy(r, (Some(src), true), names, env, owner);
                 }
             }
         }

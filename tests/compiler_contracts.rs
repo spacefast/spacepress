@@ -4934,7 +4934,7 @@ echo \SpacePress\Js::jsonStringify($handler(new \SpacePress\JsObject(), new \Spa
         long_chain.push_str(&format!("  const v{i} = v{};\n", i - 1));
     }
     long_chain.push_str("  return { inner: v1100 };\n}\n");
-    let rejected_cases: [(&str, String); 15] = [
+    let rejected_cases: [(&str, String); 18] = [
         (
             "aliased-two-args",
             r#"import { defineConfig, mutation } from "spacepress";
@@ -5172,6 +5172,75 @@ export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
   return o.count;
 });
 export default defineConfig({ name: "s13" });
+"#
+            .to_string(),
+        ),
+        (
+            "map-lookup-shared-result",
+            r#"import { defineConfig, mutation } from "spacepress";
+type Cell = { n: 0 | 1 };
+function lookup(m: Map<string, Cell>): Cell {
+  const x = m.get("x");
+  if (x === undefined) throw new Error("missing");
+  return x;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const cache = new Map<string, Cell>();
+  cache.set("x", { n: 1 });
+  const a: { n: number } = lookup(cache);
+  const b = lookup(cache);
+  a.n++;
+  return b.n;
+});
+export default defineConfig({ name: "s14" });
+"#
+            .to_string(),
+        ),
+        (
+            "factory-computed-key-self-alias",
+            r#"import { defineConfig, mutation } from "spacepress";
+type Cell = { n: 0 | 1 };
+function make() {
+  const x: Cell = { n: 1 };
+  const table: Record<string, Cell> = {};
+  for (const key of ["a", "b"]) table[key] = x;
+  return table;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const table = make();
+  const a = table.a;
+  const b = table.b;
+  if (a === undefined || b === undefined) return 0;
+  const wide: { n: number } = a;
+  wide.n++;
+  return b.n;
+});
+export default defineConfig({ name: "s15" });
+"#
+            .to_string(),
+        ),
+        (
+            "argument-computed-key-self-alias",
+            r#"import { defineConfig, mutation } from "spacepress";
+type Cell = { n: 0 | 1 };
+function consume(table: Record<string, Cell>): 0 | 1 {
+  const a = table.a;
+  const b = table.b;
+  if (a === undefined || b === undefined) return 0;
+  const wide: { n: number } = a;
+  wide.n++;
+  return b.n;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const x: Cell = { n: 1 };
+  const table: Record<string, Cell> = {};
+  const ka = "a";
+  const kb = "b";
+  table[ka] = x;
+  table[kb] = x;
+  return consume(table);
+});
+export default defineConfig({ name: "s16" });
 "#
             .to_string(),
         ),

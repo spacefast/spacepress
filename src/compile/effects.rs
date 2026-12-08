@@ -2767,10 +2767,16 @@ impl Graph {
         let mut adj: IndexMap<Span, Vec<(&Place, &Place)>> = IndexMap::new();
         let mut binding_adj: IndexMap<Span, Vec<Span>> = IndexMap::new();
         for &(a, b) in copies {
-            if self.bindings.get(&a.binding) != Some(&function) || self.captured.contains(&a.binding) {
+            if self.bindings.get(&a.binding) != Some(&function)
+                || self.captured.contains(&a.binding)
+                || self.external.contains(&a.binding)
+            {
                 interface.insert(a.binding);
             }
-            if self.bindings.get(&b.binding) != Some(&function) || self.captured.contains(&b.binding) {
+            if self.bindings.get(&b.binding) != Some(&function)
+                || self.captured.contains(&b.binding)
+                || self.external.contains(&b.binding)
+            {
                 interface.insert(b.binding);
             }
             adj.entry(a.binding).or_default().push((a, b));
@@ -2779,12 +2785,12 @@ impl Graph {
             binding_adj.entry(b.binding).or_default().push(a.binding);
         }
         // Fast binding-level connected-component filter: skip interface bindings that cannot
-        // reach any other interface binding and sit in an acyclic (tree) component — a cycle
-        // inside a component (e.g. a factory returning `{ a: x, b: x }`) can alias two fields of
-        // the same interface binding even when it has degree 1.
+        // reach any other interface binding and sit in an acyclic (tree) component with no
+        // `Step::Index` edge — a cycle (e.g. `{ a: x, b: x }`) or an index edge (`table[k] = x`)
+        // can alias two distinct fields of the same interface binding.
         let mut comp_id: IndexMap<Span, usize> = IndexMap::new();
         let mut comp_interfaces: Vec<Vec<Span>> = Vec::new();
-        let mut comp_has_cycle: Vec<bool> = Vec::new();
+        let mut comp_has_self_alias_path: Vec<bool> = Vec::new();
         for &b in binding_adj.keys() {
             if comp_id.contains_key(&b) {
                 continue;
@@ -2793,12 +2799,21 @@ impl Graph {
             let mut ifaces = Vec::new();
             let mut nodes = 0usize;
             let mut degree_sum = 0usize;
+            let mut has_index = false;
             let mut stack = vec![b];
             comp_id.insert(b, cid);
             while let Some(cur) = stack.pop() {
                 nodes += 1;
                 if interface.contains(&cur) {
                     ifaces.push(cur);
+                }
+                if !has_index
+                    && let Some(edges) = adj.get(&cur)
+                    && edges
+                        .iter()
+                        .any(|(u, v)| u.path.contains(&Step::Index) || v.path.contains(&Step::Index))
+                {
+                    has_index = true;
                 }
                 if let Some(neighbors) = binding_adj.get(&cur) {
                     degree_sum += neighbors.len();
@@ -2810,7 +2825,7 @@ impl Graph {
                 }
             }
             comp_interfaces.push(ifaces);
-            comp_has_cycle.push(degree_sum / 2 >= nodes);
+            comp_has_self_alias_path.push(degree_sum / 2 >= nodes || has_index);
         }
         let max_depth = self.max_depth;
         let mut needs_fallback = false;
@@ -2818,7 +2833,7 @@ impl Graph {
             let Some(&cid) = comp_id.get(&start_binding) else {
                 continue;
             };
-            if comp_interfaces[cid].len() < 2 && !comp_has_cycle[cid] {
+            if comp_interfaces[cid].len() < 2 && !comp_has_self_alias_path[cid] {
                 continue;
             }
             let start_place = if start_binding == function {
@@ -2866,7 +2881,9 @@ impl Graph {
                     }
                     if interface.contains(&next_cur.binding)
                         && (next_cur.binding != function || next_cur.path.first() == Some(&Step::Result))
-                        && (next_cur.binding != start_binding || next_src != next_cur.path)
+                        && (next_cur.binding != start_binding
+                            || next_src != next_cur.path
+                            || next_src.contains(&Step::Index))
                     {
                         out.insert((
                             Place {
@@ -2991,7 +3008,10 @@ impl Graph {
             }
             return (mapped, overflowed);
         }
-        if self.bindings.get(&place.binding) != Some(&function) || self.captured.contains(&place.binding) {
+        if self.bindings.get(&place.binding) != Some(&function)
+            || self.captured.contains(&place.binding)
+            || self.external.contains(&place.binding)
+        {
             return (vec![(place.clone(), Vec::new())], false);
         }
         (Vec::new(), false)
@@ -3282,7 +3302,7 @@ impl Graph {
                                     left.path.extend_from_slice(suffix);
                                     if left.path.len() > max_depth {
                                         truncated = true;
-                                    } else if left != *p2 {
+                                    } else if left != *p2 || left.path.contains(&Step::Index) {
                                         callee_aliases.push((left, p2.clone()));
                                     }
                                 } else if let Some(suffix) = projected_suffix(&cur.path, &arg2.path) {
@@ -3292,7 +3312,7 @@ impl Graph {
                                     right.path.extend_from_slice(suffix);
                                     if left.path.len() > max_depth || right.path.len() > max_depth {
                                         truncated = true;
-                                    } else if left != right {
+                                    } else if left != right || left.path.contains(&Step::Index) {
                                         callee_aliases.push((left, right));
                                     }
                                 }
@@ -3375,7 +3395,7 @@ impl Graph {
                                 b.path.extend_from_slice(extra_r);
                                 if a.path.len() > max_depth || b.path.len() > max_depth {
                                     overflowed = true;
-                                } else if a != b {
+                                } else if a != b || a.path.contains(&Step::Index) {
                                     summary_copies.push((a, b, call.owner));
                                 }
                             }

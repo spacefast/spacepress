@@ -1157,6 +1157,7 @@ impl Graph {
                 }
             }
             AssignPat::Obj { props, rest, .. } => {
+                self.property_read_functions.insert(owner);
                 for (key, p) in props {
                     let step = match key {
                         PropKey::Static(k) => Some(Step::Field(k.clone())),
@@ -1178,6 +1179,7 @@ impl Graph {
                 }
             }
             AssignPat::Arr { elems, rest, .. } => {
+                self.property_read_functions.insert(owner);
                 for p in elems.iter().flatten() {
                     let part = src.as_ref().map(|s| s.at(Step::Index));
                     self.assign_pattern(p, (part, false), names, env, owner, event);
@@ -1471,6 +1473,7 @@ impl Graph {
         }
         match &e.kind {
             ExprKind::Jsx(jsx) => {
+                self.property_read_functions.insert(owner);
                 for x in jsx.exprs() {
                     self.expr(x, names, env, owner);
                 }
@@ -1726,7 +1729,8 @@ impl Graph {
                 };
                 if !builtin {
                     self.escaped.extend(argv.iter().flatten().cloned());
-                    if let Some(target) = known_callee {
+                    let pure_args = args.iter().all(|a| matches!(a, ArrEl::Item(e) if is_pure_call_arg(e)));
+                    if let Some(target) = known_callee.filter(|_| pure_args) {
                         self.known_direct_calls.insert(e.span, (owner, target));
                     } else {
                         self.call_events.insert(e.span, owner);
@@ -1995,6 +1999,7 @@ impl Graph {
                             let step = match key {
                                 PropKey::Static(k) => Step::Field(k.clone()),
                                 PropKey::Computed(e) => {
+                                    self.property_read_functions.insert(owner);
                                     self.expr(e, names, env, owner);
                                     Step::Index
                                 }
@@ -2053,7 +2058,10 @@ impl Graph {
             | ExprKind::Undefined => {
                 return None;
             }
-            ExprKind::Class(_) | ExprKind::Regex { .. } | ExprKind::TemplateStrings { .. } => {}
+            ExprKind::Class(_) => {
+                self.property_read_functions.insert(owner);
+            }
+            ExprKind::Regex { .. } | ExprKind::TemplateStrings { .. } => {}
         }
         Some(value)
     }
@@ -3289,6 +3297,26 @@ fn debug_dump(effects: &Effects, projections: u64, widened: &IndexMap<Span, Wide
     writeln!(file, "== effects ({} facts)", lines.len()).unwrap();
     for line in lines {
         writeln!(file, "{line}").unwrap();
+    }
+}
+
+fn is_pure_call_arg(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Ident(_)
+        | ExprKind::Num(_)
+        | ExprKind::BigInt(_)
+        | ExprKind::Str(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Null
+        | ExprKind::Undefined => true,
+        ExprKind::NonNull(inner)
+        | ExprKind::As(inner, _)
+        | ExprKind::Chain(inner)
+        | ExprKind::IsNullish(inner, _)
+        | ExprKind::Unary(_, inner) => is_pure_call_arg(inner),
+        ExprKind::Binary(_, a, b) | ExprKind::Logical(_, a, b) => is_pure_call_arg(a) && is_pure_call_arg(b),
+        ExprKind::Cond(t, a, b) => is_pure_call_arg(t) && is_pure_call_arg(a) && is_pure_call_arg(b),
+        _ => false,
     }
 }
 

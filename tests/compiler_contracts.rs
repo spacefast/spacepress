@@ -5943,6 +5943,58 @@ export const m = mutation({ access: "admin" }, async (): Promise<number> => {
 export default defineConfig({ name: "inv7" });
 "#,
         ),
+        (
+            "getter-in-call-argument-invalidates-narrowed-field",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null };
+class C {
+  box: Box = { v: 2 };
+  get side(): number {
+    this.box.v = null;
+    return 0;
+  }
+}
+function noop(_b: Box, _n: number): void {}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const c = new C();
+  const b = c.box;
+  if (b.v !== null) {
+    noop(b, c.side);
+    return b.v;
+  }
+  return 0;
+});
+export default defineConfig({ name: "inv8" });
+"#,
+        ),
+        (
+            "empty-destructuring-assignment-getter-invalidates-narrowed-field",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null };
+class C {
+  box: Box = { v: 2 };
+  get side(): Record<string, never> {
+    this.box.v = null;
+    return {};
+  }
+}
+function go(c: C): void {
+  ({ side: {} } = c as unknown as { side: Record<string, never> });
+}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const c = new C();
+  const b = c.box;
+  if (b.v !== null) {
+    go(c);
+    return b.v;
+  }
+  return 0;
+});
+export default defineConfig({ name: "inv9" });
+"#,
+        ),
     ];
     for (label, helper, source) in invalidation_cases {
         let dir = tempfile::tempdir().unwrap();

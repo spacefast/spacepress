@@ -6240,6 +6240,87 @@ export const m = mutation({ access: "admin" }, async (): Promise<number> => {
 export default defineConfig({ name: "inv19" });
 "#,
         ),
+        (
+            "array-destructuring-assigned-valueof-invalidates-narrowing",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null };
+function noop(_b: Box, _n: number): void {}
+function read(b: Box, obj: { valueOf?: () => number }): number {
+  if (b.v !== null) {
+    const n = +obj;
+    noop(b, n);
+    return b.v;
+  }
+  return 0;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const b: Box = { v: 2 };
+  const obj: { valueOf?: () => number } = {};
+  const hook = () => {
+    b.v = null;
+    return 0;
+  };
+  [obj.valueOf] = [hook];
+  return read(b, obj);
+});
+export default defineConfig({ name: "inv20" });
+"#,
+        ),
+        (
+            "nonnull-assigned-valueof-invalidates-narrowing",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null };
+function noop(_b: Box, _n: number): void {}
+function read(b: Box, obj: { valueOf?: () => number }): number {
+  if (b.v !== null) {
+    const n = +obj;
+    noop(b, n);
+    return b.v;
+  }
+  return 0;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const b: Box = { v: 2 };
+  const obj: { valueOf?: () => number } = {};
+  const hook = () => {
+    b.v = null;
+    return 0;
+  };
+  obj.valueOf! = hook;
+  return read(b, obj);
+});
+export default defineConfig({ name: "inv21" });
+"#,
+        ),
+        (
+            "from-entries-valueof-invalidates-narrowing",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null };
+function noop(_b: Box, _n: number): void {}
+function read(b: Box, obj: Record<string, unknown>): number {
+  if (b.v !== null) {
+    const n = +(obj as unknown as number);
+    noop(b, n);
+    return b.v;
+  }
+  return 0;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const b: Box = { v: 2 };
+  const hook = () => {
+    b.v = null;
+    return 0;
+  };
+  const entries: [string, () => number][] = [["valueOf", hook]];
+  const obj = Object.fromEntries(entries);
+  return read(b, obj);
+});
+export default defineConfig({ name: "inv22" });
+"#,
+        ),
     ];
     for (label, helper, source) in invalidation_cases {
         let dir = tempfile::tempdir().unwrap();

@@ -906,8 +906,8 @@ struct Graph {
     /// Functions that read object/array properties or run operations that can invoke user hooks
     /// (getters, iterators, `Symbol.hasInstance`, `then`, string coercion).
     property_read_functions: IndexSet<Span>,
-    /// True if any object literal defines a `valueOf` or `toString` coercion hook.
-    has_coercion_hook: bool,
+    /// True if any function performs a non-builtin member/index call (e.g. `Object.assign`, `map.set`).
+    has_unknown_member_call: bool,
     classes: IndexSet<usize>,
     class_bases: IndexMap<Span, Span>,
     class_origins: IndexMap<Span, IndexSet<(Vec<Step>, ClassOrigin)>>,
@@ -1385,9 +1385,6 @@ impl Graph {
             },
         );
         for (name, is_static, f) in &class.class.methods {
-            if matches!(name.as_str(), "valueOf" | "toString") {
-                self.has_coercion_hook = true;
-            }
             self.methods.insert(f.span);
             let method_env = Scope::new(Some(env.clone()), env.module);
             method_env.vars.borrow_mut().insert(
@@ -1580,11 +1577,6 @@ impl Graph {
                 self.history.entry(owner).or_default().insert(e.span);
             }
             ExprKind::Assign { target, value, op } => {
-                if matches!(&target.kind, ExprKind::Index { .. })
-                    || matches!(&target.kind, ExprKind::Member { prop, .. } if matches!(prop.as_str(), "valueOf" | "toString"))
-                {
-                    self.has_coercion_hook = true;
-                }
                 let target = self.expr(target, names, env, owner);
                 let src = self.expr(value, names, env, owner);
                 if let Some(p) = &target {
@@ -1747,6 +1739,9 @@ impl Graph {
                         self.known_direct_calls.insert(e.span, (owner, target));
                     } else {
                         self.call_events.insert(e.span, owner);
+                        if matches!(callee.kind, ExprKind::Member { .. } | ExprKind::Index { .. }) {
+                            self.has_unknown_member_call = true;
+                        }
                     }
                 }
                 let fresh_result = matches!(&callee.kind, ExprKind::Member { prop, .. } if matches!(prop.as_str(), "map" | "filter" | "reduce" | "concat" | "slice" | "flat" | "flatMap" | "toReversed" | "toSorted" | "split" | "match" | "keys" | "values" | "entries" | "from" | "fromEntries" | "replace" | "replaceAll" | "trim" | "trimStart" | "trimEnd" | "toUpperCase" | "toLowerCase"));
@@ -2010,14 +2005,8 @@ impl Graph {
                         Prop::KV(key, e) => {
                             let src = self.expr(e, names, env, owner);
                             let step = match key {
-                                PropKey::Static(k) => {
-                                    if matches!(k.as_str(), "valueOf" | "toString") {
-                                        self.has_coercion_hook = true;
-                                    }
-                                    Step::Field(k.clone())
-                                }
+                                PropKey::Static(k) => Step::Field(k.clone()),
                                 PropKey::Computed(e) => {
-                                    self.has_coercion_hook = true;
                                     self.property_read_functions.insert(owner);
                                     self.expr(e, names, env, owner);
                                     Step::Index
@@ -2831,12 +2820,10 @@ impl Graph {
             }
         }
         let may_have_getters =
-            !self.classes.is_empty() || !self.javascript_modules.is_empty() || self.has_coercion_hook;
+            !self.classes.is_empty() || !self.javascript_modules.is_empty() || self.has_unknown_member_call;
         let mut deferred_by_owner: IndexMap<Span, Vec<Span>> = IndexMap::new();
         for (&event, &(owner, target)) in &self.known_direct_calls {
-            if may_call_unknown.contains(&target)
-                || self.has_coercion_hook
-                || (may_have_getters && self.property_read_functions.contains(&owner))
+            if may_call_unknown.contains(&target) || (may_have_getters && self.property_read_functions.contains(&owner))
             {
                 self.call_events.insert(event, owner);
             } else {
@@ -2987,7 +2974,7 @@ impl Graph {
                     }
                     let mut promoted = Vec::new();
                     for (&owner, events) in &deferred_by_owner {
-                        if tainted.contains(&owner) {
+                        if tainted.contains(&owner) || self.property_read_functions.contains(&owner) {
                             for &event in events {
                                 self.call_events.insert(event, owner);
                             }

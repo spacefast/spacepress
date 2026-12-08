@@ -15078,9 +15078,6 @@ mod host_secret_tests {
 }
 
 #[cfg(test)]
-mod php_layout_tests {}
-
-#[cfg(test)]
 mod php_binding_tests {
     #[test]
     fn source_documentation_does_not_confuse_job_queue_declaration_lookup() {

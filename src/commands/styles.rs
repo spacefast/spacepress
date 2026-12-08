@@ -97,6 +97,3 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
     println!("pulled the site's styles -> {theme_rel} and {tokens_rel}; commit both, then build and deploy");
     Ok(ExitCode::SUCCESS)
 }
-
-#[cfg(test)]
-mod tests {}

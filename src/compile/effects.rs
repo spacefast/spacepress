@@ -900,6 +900,8 @@ struct Graph {
     javascript_modules: IndexSet<usize>,
     javascript_functions: IndexSet<Span>,
     scalar_functions: IndexSet<Span>,
+    /// Functions with at least one return expression that can evaluate to a non-primitive place.
+    non_primitive_return: IndexSet<Span>,
     classes: IndexSet<usize>,
     class_bases: IndexMap<Span, Span>,
     class_origins: IndexMap<Span, IndexSet<(Vec<Step>, ClassOrigin)>>,
@@ -1047,6 +1049,9 @@ impl Graph {
         match &f.body {
             FnBody::Expr(e) => {
                 let result = self.expr(e, &mut names, env, f.span);
+                if result.is_some() {
+                    self.non_primitive_return.insert(owner);
+                }
                 if !self.scalar_functions.contains(&owner) {
                     self.copy(result, Some(value.at(Step::Result)), owner);
                 }
@@ -1696,11 +1701,7 @@ impl Graph {
                     self.call_events.insert(e.span, owner);
                     self.escaped.extend(argv.iter().flatten().cloned());
                 }
-                let known_scalar_callee = callee_value
-                    .as_ref()
-                    .is_some_and(|p| p.path.is_empty() && self.scalar_functions.contains(&p.binding));
-                let fresh_result = known_scalar_callee
-                    || matches!(&callee.kind, ExprKind::Member { prop, .. } if matches!(prop.as_str(), "map" | "filter" | "reduce" | "concat" | "slice" | "flat" | "flatMap" | "toReversed" | "toSorted" | "split" | "match" | "keys" | "values" | "entries" | "from" | "fromEntries" | "replace" | "replaceAll" | "trim" | "trimStart" | "trimEnd" | "toUpperCase" | "toLowerCase"));
+                let fresh_result = matches!(&callee.kind, ExprKind::Member { prop, .. } if matches!(prop.as_str(), "map" | "filter" | "reduce" | "concat" | "slice" | "flat" | "flatMap" | "toReversed" | "toSorted" | "split" | "match" | "keys" | "values" | "entries" | "from" | "fromEntries" | "replace" | "replaceAll" | "trim" | "trimStart" | "trimEnd" | "toUpperCase" | "toLowerCase"));
                 if !fresh_result {
                     self.external.insert(value.binding);
                 }
@@ -2072,6 +2073,9 @@ impl Graph {
             }
             Stmt::Return(Some(e), _) => {
                 let src = self.expr(e, names, env, owner);
+                if src.is_some() {
+                    self.non_primitive_return.insert(owner);
+                }
                 if !self.scalar_functions.contains(&owner) {
                     self.copy(src, Some(Place::new(owner).at(Step::Result)), owner);
                 }
@@ -2728,9 +2732,35 @@ impl Graph {
         for (binding, view) in &self.parameter_views {
             views.entry(view.binding).or_default().push((*binding, view.clone()));
         }
+        // Only external bindings that are parameters, captured, copied, or passed to a call can
+        // be observed or narrowed after a call event; dead expression temporaries (e.g. the RHS
+        // of `total += fn(i)`) cannot be read again.
+        let mut live_bindings: IndexSet<Span> = self.captured.iter().copied().collect();
+        for params in self.functions.values() {
+            for p in params {
+                live_bindings.insert(p.binding);
+            }
+        }
+        for (src, dest, _) in &self.copies {
+            if src != dest {
+                live_bindings.insert(src.binding);
+                live_bindings.insert(dest.binding);
+            }
+        }
+        for call in &self.calls {
+            live_bindings.insert(call.callee.binding);
+            if let Some(recv) = &call.receiver {
+                live_bindings.insert(recv.binding);
+            }
+            for arg in call.args.iter().flatten() {
+                live_bindings.insert(arg.binding);
+            }
+        }
         let mut external_by_owner: IndexMap<Span, Vec<Span>> = IndexMap::new();
         for &binding in &self.external {
-            if let Some(&owner) = self.bindings.get(&binding) {
+            if live_bindings.contains(&binding)
+                && let Some(&owner) = self.bindings.get(&binding)
+            {
                 external_by_owner.entry(owner).or_default().push(binding);
             }
         }
@@ -2790,7 +2820,7 @@ impl Graph {
                         linked.push((argument.clone(), arguments.at(Step::Index), call.owner));
                     }
                 }
-                if !self.scalar_functions.contains(&function) {
+                if self.non_primitive_return.contains(&function) || self.field_initializers.contains_key(&function) {
                     let result = self
                         .field_initializers
                         .get(&function)

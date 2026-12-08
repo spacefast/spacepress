@@ -742,6 +742,12 @@ fn unread<T>(set: &IndexSet<T>, from: usize, to: usize) -> impl Iterator<Item = 
 struct Solved {
     /// Call edges whose argument, `arguments` and result copies exist.
     linked: IndexSet<(usize, Span)>,
+    /// Functions reachable from JavaScript callers (transitively), whose scalar-annotated
+    /// parameters may still receive dynamic objects across a JS call boundary.
+    js_reachable: IndexSet<Span>,
+    /// Call edges whose scalar-annotated parameters have already been linked because their
+    /// caller became reachable from JavaScript.
+    scalar_linked: IndexSet<(usize, Span)>,
     viewed_incoming: usize,
     viewed_incoming_writes: usize,
     numeric_from: IndexMap<Span, usize>,
@@ -2770,43 +2776,60 @@ impl Graph {
                 impure_functions.insert(owner);
             }
         }
-        let mut solved = Solved::default();
+        let mut solved = Solved {
+            js_reachable: self.javascript_functions.clone(),
+            ..Solved::default()
+        };
         loop {
             let before = self.sizes();
+            let js_before = solved.js_reachable.len();
             self.link_class_origins();
             let mut linked = Vec::new();
             for (index, function) in self.call_edges() {
-                if !solved.linked.insert((index, function)) {
-                    continue;
-                }
                 let call = &self.calls[index];
                 let impure = impure_functions.contains(&function);
-                let js_caller = self.javascript_functions.contains(&call.owner);
-                for (arg, param) in self.call_bindings(call, function) {
-                    if let Some(arg) = arg
-                        && impure
-                        && (js_caller || !self.scalar_params.contains(&param.binding))
-                    {
-                        linked.push((arg, param, call.owner));
-                    }
+                let js_caller = solved.js_reachable.contains(&call.owner);
+                if js_caller {
+                    solved.js_reachable.insert(function);
                 }
-                if let Some(arguments) = self
-                    .argument_values
-                    .get(&function)
-                    .filter(|arguments| self.argument_reads.contains(&arguments.binding))
-                {
-                    for argument in call.args.iter().flatten() {
-                        linked.push((argument.clone(), arguments.at(Step::Index), call.owner));
+                if solved.linked.insert((index, function)) {
+                    for (arg, param) in self.call_bindings(call, function) {
+                        if let Some(arg) = arg
+                            && impure
+                            && (js_caller || !self.scalar_params.contains(&param.binding))
+                        {
+                            linked.push((arg, param, call.owner));
+                        }
                     }
-                }
-                if !self.scalar_functions.contains(&function) {
-                    let result = self
-                        .field_initializers
+                    if js_caller {
+                        solved.scalar_linked.insert((index, function));
+                    }
+                    if let Some(arguments) = self
+                        .argument_values
                         .get(&function)
-                        .map_or_else(|| call.result.clone(), |field| call.result.at(field.clone()));
-                    linked.push((Place::new(function).at(Step::Result), result, call.owner));
+                        .filter(|arguments| self.argument_reads.contains(&arguments.binding))
+                    {
+                        for argument in call.args.iter().flatten() {
+                            linked.push((argument.clone(), arguments.at(Step::Index), call.owner));
+                        }
+                    }
+                    if !self.scalar_functions.contains(&function) {
+                        let result = self
+                            .field_initializers
+                            .get(&function)
+                            .map_or_else(|| call.result.clone(), |field| call.result.at(field.clone()));
+                        linked.push((Place::new(function).at(Step::Result), result, call.owner));
+                    }
+                    self.reachable.insert(function);
+                } else if js_caller && impure && solved.scalar_linked.insert((index, function)) {
+                    for (arg, param) in self.call_bindings(call, function) {
+                        if let Some(arg) = arg
+                            && self.scalar_params.contains(&param.binding)
+                        {
+                            linked.push((arg, param, call.owner));
+                        }
+                    }
                 }
-                self.reachable.insert(function);
             }
             self.copies.extend(linked);
             // Function values and slice methods flow along every reachable copy.
@@ -3038,7 +3061,7 @@ impl Graph {
             if !over.is_empty() {
                 return Err(over);
             }
-            if before == self.sizes() {
+            if before == self.sizes() && js_before == solved.js_reachable.len() {
                 break;
             }
         }

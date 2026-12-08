@@ -4934,7 +4934,7 @@ echo \SpacePress\Js::jsonStringify($handler(new \SpacePress\JsObject(), new \Spa
         long_chain.push_str(&format!("  const v{i} = v{};\n", i - 1));
     }
     long_chain.push_str("  return { inner: v1100 };\n}\n");
-    let rejected_cases: [(&str, String); 11] = [
+    let rejected_cases: [(&str, String); 12] = [
         (
             "aliased-two-args",
             r#"import { defineConfig, mutation } from "spacepress";
@@ -5111,6 +5111,24 @@ export default defineConfig({ name: "s9" });
 "#
             .to_string(),
         ),
+        (
+            "zero-param-callback-arguments-internal-alias",
+            r#"import { defineConfig, mutation } from "spacepress";
+import { runZeroParam } from "./sp/zero.mjs";
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const x: { count: 0 | 1 } = { count: 1 };
+  let out: 0 | 1 = 0;
+  runZeroParam(x, function () {
+    const pair = arguments[0] as { a: { count: number }; b: { count: 0 | 1 } };
+    pair.a.count++;
+    out = pair.b.count;
+  });
+  return out;
+});
+export default defineConfig({ name: "s10" });
+"#
+            .to_string(),
+        ),
     ];
     for (label, source) in rejected_cases {
         let dir = tempfile::tempdir().unwrap();
@@ -5125,6 +5143,13 @@ export default defineConfig({ name: "s9" });
             write_app(
                 dir.path().join("sp/args.mjs"),
                 "export function bumpViaArguments(p) { arguments[0].count++; return p.count; }\n",
+            )
+            .unwrap();
+        }
+        if label == "zero-param-callback-arguments-internal-alias" {
+            write_app(
+                dir.path().join("sp/zero.mjs"),
+                "export function runZeroParam(x, cb) { cb({ a: x, b: x }); }\n",
             )
             .unwrap();
         }
@@ -5198,6 +5223,33 @@ export default defineConfig({ name: "method-arguments-this" });
         out.status.code(),
         Some(0),
         "method reading arguments.length wrongly aliased `this` to formal parameters: {report}"
+    );
+
+    // Reading `arguments.length` must not alias an omitted default parameter to a passed parameter.
+    let omitted_default = tempfile::tempdir().unwrap();
+    write_app(
+        omitted_default.path().join("spacepress.config.ts"),
+        r#"import { defineConfig, mutation } from "spacepress";
+function bump(p: { count: 0 | 1 }, q: { count: number } = { count: 0 }): 0 | 1 {
+  const n = arguments.length;
+  if (n > 0) {
+    q.count++;
+  }
+  return p.count;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const o: { count: 0 | 1 } = { count: 1 };
+  return bump(o);
+});
+export default defineConfig({ name: "omitted-default-arguments" });
+"#,
+    )
+    .unwrap();
+    let (out, report) = checked(omitted_default.path());
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "omitted default parameter wrongly aliased to passed argument via arguments.length: {report}"
     );
 }
 

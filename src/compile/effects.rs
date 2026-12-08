@@ -3120,13 +3120,6 @@ impl Graph {
                     .get(&function)
                     .filter(|arguments| self.argument_reads.contains(&arguments.binding))
                 {
-                    // Inside a function that reads `arguments`, `arguments[Index]` aliases each
-                    // formal parameter locally without merging unrelated callers. Skip the
-                    // synthetic `this` receiver on methods, which is excluded from `arguments`.
-                    let first_arg = usize::from(self.methods.contains(&function));
-                    for param in self.functions[&function].iter().skip(first_arg) {
-                        captured_call_aliases.push((param.clone(), arguments.at(Step::Index), function));
-                    }
                     let args_captured = self.captured.contains(&arguments.binding);
                     for argument in call.args.iter().flatten() {
                         if args_captured || self.captured.contains(&argument.binding) {
@@ -3257,21 +3250,35 @@ impl Graph {
             for &(index, function) in &call_edges {
                 let call = &self.calls[index];
                 let bindings = self.call_bindings(call, function);
-                // Detect aliased arguments passed to the same call — both across distinct
-                // argument positions (`f(o, o)`, `const q = o; f(o, q)`) and within a single
-                // argument whose fields alias (`f({ left: x, right: x })`).
-                let has_aliased_arg = bindings
+                // Detect aliased arguments passed to the same call — across distinct argument
+                // positions (`f(o, o)`, `const q = o; f(o, q)`), within a single argument
+                // (`f({ left: x, right: x })`), and including `arguments[Index]` when read.
+                let mut call_param_bindings = bindings.clone();
+                if let Some(arguments) = self
+                    .argument_values
+                    .get(&function)
+                    .filter(|arguments| self.argument_reads.contains(&arguments.binding))
+                {
+                    for argument in &call.args {
+                        if argument.is_some() {
+                            call_param_bindings.push((argument.clone(), arguments.at(Step::Index)));
+                        }
+                    }
+                }
+                let has_aliased_arg = call_param_bindings
                     .iter()
                     .any(|(a, _)| a.as_ref().is_some_and(|p| solved.aliases.contains_key(&p.binding)))
-                    || bindings.iter().filter(|(a, _)| a.is_some()).count() >= 2;
+                    || call_param_bindings.iter().filter(|(a, _)| a.is_some()).count() >= 2;
                 if !solved.fallback_aliases.contains(&function)
                     && has_aliased_arg
                     && solved.same_call_checked.get(&(index, function)) != Some(&alias_version)
                 {
                     solved.same_call_checked.insert((index, function), alias_version);
-                    for i in 0..bindings.len() {
-                        let Some(arg1) = &bindings[i].0 else { continue };
-                        let p1 = &bindings[i].1;
+                    for i in 0..call_param_bindings.len() {
+                        let Some(arg1) = &call_param_bindings[i].0 else {
+                            continue;
+                        };
+                        let p1 = &call_param_bindings[i].1;
                         let mut visited: IndexSet<(Vec<Step>, Place)> = IndexSet::new();
                         let mut queue = std::collections::VecDeque::new();
                         let init = (Vec::new(), arg1.clone());
@@ -3292,7 +3299,7 @@ impl Graph {
                                     summary_copies.push((left, cur.clone(), call.owner));
                                 }
                             }
-                            for (offset, (arg2, p2)) in bindings[i..].iter().enumerate() {
+                            for (offset, (arg2, p2)) in call_param_bindings[i..].iter().enumerate() {
                                 let Some(arg2) = arg2 else { continue };
                                 if cur.binding != arg2.binding {
                                     continue;

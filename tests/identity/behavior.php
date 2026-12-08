@@ -274,9 +274,9 @@ check($accounts->owner($provenEmail) === $raced && $accounts->owner($racedEmail)
 $bootEmail = 'boot_' . $tag . '@example.test';
 $boot = wp_insert_user(['user_login' => 'boot_' . $tag, 'user_pass' => Security::token(), 'user_email' => $bootEmail, 'role' => 'author']);
 $db->insert('accounts', ['wp_user_id' => $boot, 'created_at' => time()]);
-update_option('zero_identity_schema_version', '3', false);
+update_option('zero_identity_schema_version', '4', false);
 [$out, $err, $code] = finish_worker(worker('boot-worker.php', []));
 $recorded = $db->row("SELECT option_value FROM {$wpdb->options} WHERE option_name='zero_identity_schema_version'");
-check($code === 0 && $out === 'BOOTED' && $err === '', 'a request with a pending v4 migration boots (' . trim($out . ' ' . $err) . ')');
-check(($recorded['option_value'] ?? '') === '4' && $accounts->owner($bootEmail) === $boot, 'the request records v4 and backfills the account');
+check($code === 0 && $out === 'BOOTED' && $err === '', 'a request with a pending v5 migration boots (' . trim($out . ' ' . $err) . ')');
+check(($recorded['option_value'] ?? '') === '5' && $accounts->owner($bootEmail) === $boot, 'the request records v5 and backfills the account');
 echo "All behavior checks passed.\n";

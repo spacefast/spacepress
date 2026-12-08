@@ -900,12 +900,9 @@ struct Graph {
     javascript_modules: IndexSet<usize>,
     javascript_functions: IndexSet<Span>,
     scalar_functions: IndexSet<Span>,
-    /// Parameters with a scalar TypeScript type annotation.
-    scalar_params: IndexSet<Span>,
-    /// Functions with at least one return expression that is not a guaranteed runtime primitive.
-    non_primitive_return: IndexSet<Span>,
-    /// Functions that read any object/array member (`obj.prop` or `obj[idx]`).
-    member_read_functions: IndexSet<Span>,
+    /// Direct calls to immutable compiled functions, deferred from `call_events` / `escaped`
+    /// unless the callee transitively invokes an unknown call.
+    known_direct_calls: IndexMap<Span, (Span, Span, Vec<Place>)>,
     classes: IndexSet<usize>,
     class_bases: IndexMap<Span, Span>,
     class_origins: IndexMap<Span, IndexSet<(Vec<Step>, ClassOrigin)>>,
@@ -989,9 +986,6 @@ impl Graph {
         if self.javascript_modules.contains(&f.module) {
             self.javascript_functions.insert(owner);
         }
-        if f.is_generator || f.is_async {
-            self.non_primitive_return.insert(owner);
-        }
         if f.ret.as_ref().is_some_and(scalar_return_annotation) {
             self.scalar_functions.insert(owner);
         }
@@ -1015,9 +1009,6 @@ impl Graph {
             .map(|p| {
                 self.bind(&p.pat, &mut names, f.span);
                 let param = Place::new(p.pat.span());
-                if !p.rest && p.ann.as_ref().is_some_and(scalar_return_annotation) {
-                    self.scalar_params.insert(param.binding);
-                }
                 self.bindings.insert(param.binding, owner);
                 self.external.insert(param.binding);
                 self.bind_value(&p.pat, Some(param.clone()), owner);
@@ -1059,9 +1050,6 @@ impl Graph {
         match &f.body {
             FnBody::Expr(e) => {
                 let result = self.expr(e, &mut names, env, f.span);
-                if !is_guaranteed_primitive_expr(e) {
-                    self.non_primitive_return.insert(owner);
-                }
                 if !self.scalar_functions.contains(&owner) {
                     self.copy(result, Some(value.at(Step::Result)), owner);
                 }
@@ -1510,7 +1498,6 @@ impl Graph {
                 return Some(self.function(f, names, env));
             }
             ExprKind::Member { obj, prop, .. } => {
-                self.member_read_functions.insert(owner);
                 if let Some(value) = self.static_member(e, names, env) {
                     return self.value_place(&value);
                 }
@@ -1540,7 +1527,6 @@ impl Graph {
                 return member;
             }
             ExprKind::Index { obj, index, .. } => {
-                self.member_read_functions.insert(owner);
                 let obj = self.expr(obj, names, env, owner);
                 self.expr(index, names, env, owner);
                 let step = match &index.kind {
@@ -1592,9 +1578,7 @@ impl Graph {
                         self.record(EffectSet::FunctionNumeric, owner, p.clone());
                     }
                 }
-                if !matches!(op, Some(AssignOp::Bin(_))) {
-                    self.copy(src, target.clone(), owner);
-                }
+                self.copy(src, target.clone(), owner);
                 self.history.entry(owner).or_default().insert(e.span);
                 return target;
             }
@@ -1709,13 +1693,38 @@ impl Graph {
                     || matches!(&callee.kind, ExprKind::Member { prop, .. } if prop == "match")
                     || matches!(&callee.kind, ExprKind::Member { obj, prop, .. } if prop == "from" && argv.len() == 1 && matches!(&obj.kind, ExprKind::Ident(n) if n == "Array"))
                     || matches!(&callee.kind, ExprKind::Member { prop, .. } if matches!(prop.as_str(), "replace" | "replaceAll") && matches!(args.get(1), Some(ArrEl::Item(Expr { kind: ExprKind::Str(_), .. }))));
+                let known_callee = match &callee.kind {
+                    ExprKind::Ident(name) if !names.iter().rev().any(|s| s.contains_key(name)) => {
+                        env.lookup_with_scope(name).and_then(|(binding, scope)| {
+                            if binding.mutable
+                                || (self.javascript_modules.contains(&env.module)
+                                    && super::module_binding_cell(name, &binding, scope, env.module).is_some())
+                            {
+                                return None;
+                            }
+                            match &binding.value {
+                                Value::Closure(c) if !self.javascript_modules.contains(&c.func.module) => {
+                                    Some(c.func.span)
+                                }
+                                _ => None,
+                            }
+                        })
+                    }
+                    _ => None,
+                };
                 if !builtin {
-                    self.call_events.insert(e.span, owner);
-                    self.escaped.extend(argv.iter().flatten().cloned());
+                    if let Some(target) = known_callee {
+                        self.known_direct_calls
+                            .insert(e.span, (owner, target, argv.iter().flatten().cloned().collect()));
+                    } else {
+                        self.call_events.insert(e.span, owner);
+                        self.escaped.extend(argv.iter().flatten().cloned());
+                    }
                 }
                 let fresh_result = matches!(&callee.kind, ExprKind::Member { prop, .. } if matches!(prop.as_str(), "map" | "filter" | "reduce" | "concat" | "slice" | "flat" | "flatMap" | "toReversed" | "toSorted" | "split" | "match" | "keys" | "values" | "entries" | "from" | "fromEntries" | "replace" | "replaceAll" | "trim" | "trimStart" | "trimEnd" | "toUpperCase" | "toLowerCase"));
                 if !fresh_result {
                     self.external.insert(value.binding);
+                    self.bindings.insert(value.binding, owner);
                 }
                 let borrowed_call = match &callee.kind {
                     ExprKind::Member { prop, .. } => matches!(prop.as_str(), "call" | "apply"),
@@ -1849,9 +1858,7 @@ impl Graph {
                         "filter" | "sort" | "toSorted" | "reverse" | "toReversed" | "slice" | "splice" | "fill" => {
                             self.copy(element, Some(value.at(Step::Index)), owner)
                         }
-                        "find" | "findLast" | "at" | "pop" | "shift" | "get" => {
-                            self.copy(element, Some(value.clone()), owner)
-                        }
+                        "find" | "findLast" | "at" | "pop" | "shift" => self.copy(element, Some(value.clone()), owner),
                         "concat" => {
                             self.copy(element, Some(value.at(Step::Index)), owner);
                             for arg in &argv {
@@ -2087,9 +2094,6 @@ impl Graph {
             }
             Stmt::Return(Some(e), _) => {
                 let src = self.expr(e, names, env, owner);
-                if !is_guaranteed_primitive_expr(e) {
-                    self.non_primitive_return.insert(owner);
-                }
                 if !self.scalar_functions.contains(&owner) {
                     self.copy(src, Some(Place::new(owner).at(Step::Result)), owner);
                 }
@@ -2746,67 +2750,40 @@ impl Graph {
         for (binding, view) in &self.parameter_views {
             views.entry(view.binding).or_default().push((*binding, view.clone()));
         }
-        // Only external bindings that are parameters, captured, copied, or passed to a call can
-        // be observed or narrowed after a call event; dead expression temporaries (e.g. the RHS
-        // of `total += fn(i)`) cannot be read again.
-        let mut live_bindings: IndexSet<Span> = self.captured.iter().copied().collect();
-        for params in self.functions.values() {
-            for p in params {
-                live_bindings.insert(p.binding);
-            }
-        }
-        for (src, dest, _) in &self.copies {
-            if src != dest {
-                live_bindings.insert(src.binding);
-                live_bindings.insert(dest.binding);
-            }
-        }
-        for call in &self.calls {
-            live_bindings.insert(call.callee.binding);
-            if let Some(recv) = &call.receiver {
-                live_bindings.insert(recv.binding);
-            }
-            for arg in call.args.iter().flatten() {
-                live_bindings.insert(arg.binding);
-            }
-        }
-        let mut external_by_owner: IndexMap<Span, Vec<Span>> = IndexMap::new();
+        let mut external_by_owner: IndexMap<Option<Span>, Vec<Span>> = IndexMap::new();
         for &binding in &self.external {
-            if live_bindings.contains(&binding)
-                && let Some(&owner) = self.bindings.get(&binding)
-            {
-                external_by_owner.entry(owner).or_default().push(binding);
-            }
+            let owner = self.bindings.get(&binding).copied();
+            external_by_owner.entry(owner).or_default().push(binding);
         }
-        // Functions that perform any write, call, capture, non-trivial copy, or `arguments` read.
-        // A function outside this set is purely read-only and cannot transfer aliases or mutations.
-        let mut impure_functions: IndexSet<Span> = self
-            .function_writes
-            .iter()
-            .chain(&self.function_numeric)
-            .filter_map(|(&owner, set)| (!set.order.is_empty()).then_some(owner))
-            .collect();
-        for (src, dest, owner) in &self.copies {
-            if src != dest {
-                impure_functions.insert(*owner);
+        // Direct calls to immutable compiled TypeScript functions that perform no writes and
+        // never invoke unknown code or constructors (directly or transitively) cannot mutate
+        // state or leak their arguments.
+        let mut may_call_unknown: IndexSet<Span> = self.call_events.values().copied().collect();
+        for (&owner, set) in self.function_writes.iter().chain(&self.function_numeric) {
+            if !set.order.is_empty() {
+                may_call_unknown.insert(owner);
             }
         }
         for call in &self.calls {
-            impure_functions.insert(call.owner);
-        }
-        impure_functions.extend(self.call_events.values().copied());
-        impure_functions.extend(self.member_read_functions.iter().copied());
-        for (_, _, _, owner) in &self.borrowed_slices {
-            impure_functions.insert(*owner);
-        }
-        for &binding in &self.captured {
-            if let Some(&owner) = self.bindings.get(&binding) {
-                impure_functions.insert(owner);
+            if call.construction.is_some() {
+                may_call_unknown.insert(call.owner);
             }
         }
-        for (&owner, arguments) in &self.argument_values {
-            if self.argument_reads.contains(&arguments.binding) {
-                impure_functions.insert(owner);
+        loop {
+            let before = may_call_unknown.len();
+            for &(owner, target, _) in self.known_direct_calls.values() {
+                if may_call_unknown.contains(&target) {
+                    may_call_unknown.insert(owner);
+                }
+            }
+            if may_call_unknown.len() == before {
+                break;
+            }
+        }
+        for (&event, (owner, target, args)) in &self.known_direct_calls {
+            if may_call_unknown.contains(target) {
+                self.call_events.insert(event, *owner);
+                self.escaped.extend(args.iter().cloned());
             }
         }
         let mut solved = Solved::default();
@@ -2819,12 +2796,8 @@ impl Graph {
                     continue;
                 }
                 let call = &self.calls[index];
-                let impure = impure_functions.contains(&function);
-                let js_caller = self.javascript_functions.contains(&call.owner);
                 for (arg, param) in self.call_bindings(call, function) {
-                    if let Some(arg) = arg
-                        && (impure || js_caller || !self.scalar_params.contains(&param.binding))
-                    {
+                    if let Some(arg) = arg {
                         linked.push((arg, param, call.owner));
                     }
                 }
@@ -2837,13 +2810,11 @@ impl Graph {
                         linked.push((argument.clone(), arguments.at(Step::Index), call.owner));
                     }
                 }
-                if self.non_primitive_return.contains(&function) || self.field_initializers.contains_key(&function) {
-                    let result = self
-                        .field_initializers
-                        .get(&function)
-                        .map_or_else(|| call.result.clone(), |field| call.result.at(field.clone()));
-                    linked.push((Place::new(function).at(Step::Result), result, call.owner));
-                }
+                let result = self
+                    .field_initializers
+                    .get(&function)
+                    .map_or_else(|| call.result.clone(), |field| call.result.at(field.clone()));
+                linked.push((Place::new(function).at(Step::Result), result, call.owner));
                 self.reachable.insert(function);
             }
             self.copies.extend(linked);
@@ -2996,8 +2967,13 @@ impl Graph {
                         .any(|p| !p.path.is_empty() && escaped(p, escapes_seen));
                 if changes_external {
                     if let Some(owner) = self.event_owners.get(event)
-                        && let Some(bindings) = external_by_owner.get(owner)
+                        && let Some(bindings) = external_by_owner.get(&Some(*owner))
                     {
+                        for &binding in bindings {
+                            paths.insert(intern(places, Place::new(binding).at(Step::Descendants)));
+                        }
+                    }
+                    if let Some(bindings) = external_by_owner.get(&None) {
                         for &binding in bindings {
                             paths.insert(intern(places, Place::new(binding).at(Step::Descendants)));
                         }
@@ -3297,25 +3273,6 @@ fn debug_dump(effects: &Effects, projections: u64, widened: &IndexMap<Span, Wide
     for line in lines {
         writeln!(file, "{line}").unwrap();
     }
-}
-
-fn is_guaranteed_primitive_expr(e: &Expr) -> bool {
-    matches!(
-        &e.kind,
-        ExprKind::Num(_)
-            | ExprKind::BigInt(_)
-            | ExprKind::Str(_)
-            | ExprKind::Bool(_)
-            | ExprKind::Null
-            | ExprKind::Undefined
-            | ExprKind::Binary(_, _, _)
-            | ExprKind::Unary(_, _)
-            | ExprKind::Instanceof(_, _)
-            | ExprKind::In(_, _)
-            | ExprKind::IsNullish(_, _)
-            | ExprKind::Template(_, _)
-            | ExprKind::Delete(_)
-    )
 }
 
 fn scalar_return_annotation(annotation: &TyAnn) -> bool {

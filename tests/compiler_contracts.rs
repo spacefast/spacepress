@@ -4934,7 +4934,7 @@ echo \SpacePress\Js::jsonStringify($handler(new \SpacePress\JsObject(), new \Spa
         long_chain.push_str(&format!("  const v{i} = v{};\n", i - 1));
     }
     long_chain.push_str("  return { inner: v1100 };\n}\n");
-    let rejected_cases: [(&str, String); 36] = [
+    let rejected_cases: [(&str, String); 37] = [
         (
             "aliased-two-args",
             r#"import { defineConfig, mutation } from "spacepress";
@@ -5585,17 +5585,46 @@ export default defineConfig({ name: "s33" });
             r#"import { defineConfig, mutation } from "spacepress";
 type Cell = { n: 0 | 1 };
 export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
-  const map = new Map<string, Cell>([["a", { n: 1 }]]);
-  const a = map.get("a")!;
-  const b = map.get("a")!;
+  const a: Cell = { n: 1 };
+  const map = new Map<string, Cell>();
+  map.set("k", a);
+  const b = map.get("k")!;
   let s = "";
-  s += String(a);
-  s += String(b);
-  const wide: { n: number } = a;
+  s += a;
+  s += b;
+  const wide: { n: number } = b;
   wide.n++;
-  return b.n;
+  return a.n;
 });
 export default defineConfig({ name: "s34" });
+"#
+            .to_string(),
+        ),
+        (
+            "typed-caller-scalar-param-writable-alias",
+            r#"import { defineConfig, mutation } from "spacepress";
+type Cell = { n: 0 | 1 };
+function present(x: number | undefined): boolean {
+  return x !== undefined;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const set = new Set<Cell>([{ n: 1 }]);
+  const a = Array.from(set.values())[0]!;
+  const b = Array.from(set.values())[0]!;
+  const pa: { v: number } = { v: 0 };
+  const pb: { v: number } = { v: 0 };
+  const wa: { v: number | Cell } = pa;
+  const wb: { v: number | Cell } = pb;
+  wa.v = a;
+  wb.v = b;
+  if (present(pa.v) && present(pb.v)) {
+    const w: { n: number } = a;
+    w.n++;
+    return b.n;
+  }
+  return 0;
+});
+export default defineConfig({ name: "s35" });
 "#
             .to_string(),
         ),
@@ -5799,6 +5828,34 @@ export default defineConfig({ name: "inv4" });
             "{label}: expected narrowed field read after mutating call to be rejected: {report}"
         );
     }
+
+    // A user-defined `.get()` method returning a fresh object must not alias receiver fields.
+    let custom_get = tempfile::tempdir().unwrap();
+    write_app(
+        custom_get.path().join("spacepress.config.ts"),
+        r#"import { defineConfig, mutation } from "spacepress";
+type Cell = { n: 0 | 1 };
+class Store {
+  cell: Cell = { n: 1 };
+  get(): { n: number } {
+    return { n: 1 };
+  }
+}
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const s = new Store();
+  s.get().n++;
+  return s.cell.n;
+});
+export default defineConfig({ name: "custom-get" });
+"#,
+    )
+    .unwrap();
+    let (out, report) = checked(custom_get.path());
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "user-defined get() returning fresh object should not alias receiver fields: {report}"
+    );
 
     // An empty helper must not invalidate a narrowed field on a local alias.
     let noop_alias = tempfile::tempdir().unwrap();

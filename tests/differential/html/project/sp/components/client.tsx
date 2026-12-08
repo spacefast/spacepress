@@ -47,3 +47,24 @@ export function Shelf({ books: initial, open: shown }: { books: Book[]; open: bo
     </section>
   );
 }
+
+type Group = { key: string; items: { key: string; label: string }[] };
+
+// Callbacks in a list item that read the item: the `<template>` has no item on the server, so the
+// browser computes them.
+export function Tally({ groups, done: initial }: { groups: Group[]; done: string[] }) {
+  const [done, setDone] = useState(initial);
+  return (
+    <section>
+      <button onClick={() => setDone([])}>clear</button>
+      {groups.map((g) => (
+        <div key={g.key} title={g.items.some((it) => done.includes(it.key)) ? "started" : "new"}>
+          <b>{g.items.filter((it) => done.includes(it.key)).length}/{g.items.length}</b>
+          <ul>
+            {g.items.filter((it) => done.includes(it.key)).map((it) => <li key={it.key}>{it.label}</li>)}
+          </ul>
+        </div>
+      ))}
+    </section>
+  );
+}

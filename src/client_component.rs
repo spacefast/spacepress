@@ -1282,12 +1282,24 @@ impl Analysis {
     }
 
     /// Whether an expression only reads things the client can recompute: state, props, derived
-    /// values, shared state and literals. Directives bind such expressions; anything else is
-    /// server-only and rendered once.
+    /// values, shared state and literals, including through an arrow callback such as
+    /// `items.filter((it) => done.includes(it.key))`. Directives bind such expressions; anything
+    /// else is server-only and rendered once.
     pub fn reactive(&self, e: &Expr) -> bool {
+        !matches!(e.kind, ExprKind::Func(_)) && self.reads(e, None) == Some(true)
+    }
+
+    /// Whether `e` reads something reactive, or None when the browser can't compute it. `locals`
+    /// are the parameters of the callbacks `e` sits in, if it sits in one.
+    fn reads(&self, e: &Expr, locals: Option<&BTreeSet<String>>) -> Option<bool> {
         let mut reads = false;
         let mut ok = true;
         visit(e, &mut |x| match &x.kind {
+            ExprKind::Ident(n) if locals.is_some_and(|l| l.contains(n)) => {}
+            // A module helper called from a callback stays on the server, rendered once.
+            ExprKind::Ident(n) if locals.is_some() && !self.bindings.contains_key(n) && !self.is_global(n) => {
+                ok = false
+            }
             ExprKind::Ident(n) => match self.bindings.get(n) {
                 Some(
                     Binding::State { .. }
@@ -1301,10 +1313,32 @@ impl Analysis {
                 Some(Binding::Static(_)) | None => {}
                 Some(_) => ok = false,
             },
+            // A synchronous arrow returning an expression: its body is computable when everything
+            // it reads besides its own parameters is.
+            ExprKind::Func(f) if f.is_arrow && !f.is_async && !f.is_generator => {
+                let FnBody::Expr(body) = &f.body else {
+                    ok = false;
+                    return;
+                };
+                let mut inner = locals.cloned().unwrap_or_default();
+                for p in &f.params {
+                    pattern_defaults(&p.pat, &mut |_| ok = false);
+                    if p.default.is_some() || p.rest {
+                        ok = false;
+                    }
+                    let mut names = Vec::new();
+                    p.pat.bindings(&mut names);
+                    inner.extend(names.into_iter().map(|(n, _)| n.to_string()));
+                }
+                match self.reads(body, Some(&inner)) {
+                    Some(r) => reads |= r,
+                    None => ok = false,
+                }
+            }
             ExprKind::Jsx(_) | ExprKind::Await(_) | ExprKind::Func(_) => ok = false,
             _ => {}
         });
-        reads && ok
+        ok.then_some(reads)
     }
 
     fn needs_eager_bindings(&self, component: &Func) -> bool {

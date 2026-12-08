@@ -297,6 +297,7 @@ eq( '?status= shorthand', $titles( req( 'GET', '/posts', as: 'ed', query: array(
 isProblem( 'anonymous GET of a draft by id is masked', req( 'GET', "/posts/{$draft['id']}" ), 404, 'not_found' );
 eq( 'shorthand read + drafts: anonymous sees published authors only', array_column( req( 'GET', '/authors' )[1], 'name' ), array( 'Alice' ) );
 eq( '… editors see every status', array_column( req( 'GET', '/authors', as: 'ed', query: array( 'orderBy' => 'id' ) )[1], 'name' ), array( 'Alice', 'Ghost' ) );
+eq( '… authors are below editor', array_column( req( 'GET', '/authors', as: 'alice' )[1], 'name' ), array( 'Alice' ) );
 eq( 'GET /me', array( req( 'GET', '/me' )[1], req( 'GET', '/me', as: 'alice' )[1] ), array( null, $users['alice'] ) );
 // No identity plugin: there is no issuer, and the only signed-in viewer is a WordPress user.
 eq(

@@ -783,6 +783,53 @@ mod tests {
     }
 
     #[test]
+    fn names_follow_the_bytes() {
+        let a = asset("sp/app/site.css", "body { margin: 0 }");
+        let b = asset("sp/app/site.css", "body { margin: 1px }");
+        assert_ne!(a.file, b.file);
+        assert!(a.file.starts_with("site-"));
+        let svg = Asset::new(
+            "sp/app/about/compass.svg",
+            Kind::File,
+            b"<svg viewBox=\"0 0 64 48\"/>".to_vec(),
+            0,
+        )
+        .unwrap();
+        assert!(svg.file.starts_with("compass-") && svg.file.ends_with(".svg"));
+        assert_eq!(
+            svg.meta,
+            Some(ImageMeta {
+                width: 64,
+                height: 48,
+                format: "svg".into()
+            })
+        );
+        // Minimal 1x2 PNG header (IHDR width=1, height=2).
+        let png_bytes = vec![
+            0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, b'I', b'H', b'D', b'R', 0x00, 0x00,
+            0x00, 0x01, 0x00, 0x00, 0x00, 0x02, 0x08, 0x02, 0x00, 0x00, 0x00,
+        ];
+        let png = Asset::new("sp/app/about/hero.png", Kind::File, png_bytes.clone(), 0).unwrap();
+        assert!(png.file.starts_with("hero-") && png.file.ends_with(".png"));
+        assert_eq!(
+            png.meta,
+            Some(ImageMeta {
+                width: 1,
+                height: 2,
+                format: "png".into()
+            })
+        );
+        let inline = Asset::new("sp/app/about/hero.png", Kind::Inline, png_bytes, 0).unwrap();
+        assert!(!inline.emits_file());
+        assert!(inline.text.as_deref().unwrap().starts_with("data:image/png;base64,"));
+        assert_eq!(kind(Path::new("font.woff2")), Some(Kind::File));
+        assert_eq!(kind(Path::new("clip.mp4")), Some(Kind::File));
+        assert_eq!(kind(Path::new(".hidden.png")), None);
+        assert_eq!(kind(Path::new("data.json")), None);
+        assert_eq!(kind(Path::new("evil.php")), None);
+    }
+
+    #[test]
     fn immutable_htaccess_chunks_400_files_under_apache_line_limit() {
         let names: std::collections::BTreeSet<String> = (0..400).map(|i| format!("chunk-{i:03}-a1b2c3d4.js")).collect();
         let htaccess = immutable_htaccess("spacepress-assets/assets", &names).expect("htaccess");

@@ -309,6 +309,12 @@ mod tests {
     }
 
     #[test]
+    fn a_tag_is_its_kebab_case_block_name() {
+        assert_eq!(kebab("Callout"), "callout");
+        assert_eq!(kebab("CodeGroup"), "code-group");
+    }
+
+    #[test]
     fn lists_and_objects_are_repeaters_and_groups() {
         let tier = obj(&[
             ("name", Ty::Str, false),

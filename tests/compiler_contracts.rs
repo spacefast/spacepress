@@ -4934,7 +4934,7 @@ echo \SpacePress\Js::jsonStringify($handler(new \SpacePress\JsObject(), new \Spa
         long_chain.push_str(&format!("  const v{i} = v{};\n", i - 1));
     }
     long_chain.push_str("  return { inner: v1100 };\n}\n");
-    let rejected_cases: [(&str, String); 18] = [
+    let rejected_cases: [(&str, String); 20] = [
         (
             "aliased-two-args",
             r#"import { defineConfig, mutation } from "spacepress";
@@ -5241,6 +5241,48 @@ export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
   return consume(table);
 });
 export default defineConfig({ name: "s16" });
+"#
+            .to_string(),
+        ),
+        (
+            "computed-destructuring-return-alias",
+            r#"import { defineConfig, mutation } from "spacepress";
+type Cell = { n: 0 | 1 };
+function pick(p: Cell): Cell {
+  let q: Cell = { n: 0 };
+  const k = "x";
+  ({ [k]: q } = { x: p });
+  return q;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const input: Cell = { n: 1 };
+  const a: { n: number } = pick(input);
+  const b = pick(input);
+  a.n++;
+  return b.n;
+});
+export default defineConfig({ name: "s17" });
+"#
+            .to_string(),
+        ),
+        (
+            "map-values-iterator-return-alias",
+            r#"import { defineConfig, mutation } from "spacepress";
+type Cell = { n: 0 | 1 };
+function pick(m: Map<string, Cell>): Cell {
+  const x = Array.from(m.values())[0];
+  if (x === undefined) throw new Error("empty");
+  return x;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const input = new Map<string, Cell>();
+  input.set("x", { n: 1 });
+  const a: { n: number } = pick(input);
+  const b = pick(input);
+  a.n++;
+  return b.n;
+});
+export default defineConfig({ name: "s18" });
 "#
             .to_string(),
         ),

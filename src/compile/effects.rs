@@ -1195,9 +1195,9 @@ impl Graph {
                             self.expr(k, names, env, owner);
                             match &k.kind {
                                 ExprKind::Str(k) => Some(Step::Field(k.clone())),
-                                // A computed key reads an unknown field: the value is a copy of
-                                // some part of the source, which the target sees as its own.
-                                _ => None,
+                                // A computed key reads an unknown field: track it through
+                                // `Step::Index` so aliases to any static field are preserved.
+                                _ => Some(Step::Index),
                             }
                         }
                     };
@@ -1736,8 +1736,14 @@ impl Graph {
                 let known_scalar_callee = callee_value
                     .as_ref()
                     .is_some_and(|p| p.path.is_empty() && self.scalar_functions.contains(&p.binding));
+                let is_object_static = matches!(
+                    &callee.kind,
+                    ExprKind::Member { obj, .. }
+                        if matches!(&obj.kind, ExprKind::Ident(n) if n == "Object")
+                            && self.ident("Object", names, env).is_none()
+                );
                 let fresh_result = known_scalar_callee
-                    || matches!(&callee.kind, ExprKind::Member { prop, .. } if matches!(prop.as_str(), "map" | "filter" | "reduce" | "concat" | "slice" | "flat" | "flatMap" | "toReversed" | "toSorted" | "split" | "match" | "keys" | "values" | "entries" | "from" | "fromEntries" | "replace" | "replaceAll" | "trim" | "trimStart" | "trimEnd" | "toUpperCase" | "toLowerCase"));
+                    || matches!(&callee.kind, ExprKind::Member { prop, .. } if matches!(prop.as_str(), "map" | "filter" | "reduce" | "concat" | "slice" | "flat" | "flatMap" | "toReversed" | "toSorted" | "split" | "match" | "from" | "fromEntries" | "replace" | "replaceAll" | "trim" | "trimStart" | "trimEnd" | "toUpperCase" | "toLowerCase") || (is_object_static && matches!(prop.as_str(), "keys" | "values" | "entries")));
                 if !fresh_result {
                     self.external.insert(value.binding);
                 }

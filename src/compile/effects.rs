@@ -994,6 +994,12 @@ impl Graph {
         if f.is_async || f.is_generator {
             self.property_read_functions.insert(owner);
         }
+        if f.params
+            .iter()
+            .any(|p| p.rest || !p.ann.as_ref().is_some_and(scalar_return_annotation))
+        {
+            self.property_read_functions.insert(owner);
+        }
         if f.ret.as_ref().is_some_and(scalar_return_annotation) {
             self.scalar_functions.insert(owner);
         }
@@ -2047,7 +2053,12 @@ impl Graph {
                 self.expr(b, names, env, owner);
                 return None;
             }
-            ExprKind::Unary(_, e) | ExprKind::IsNullish(e, _) => {
+            ExprKind::Unary(_, e) => {
+                self.property_read_functions.insert(owner);
+                self.expr(e, names, env, owner);
+                return None;
+            }
+            ExprKind::IsNullish(e, _) => {
                 self.expr(e, names, env, owner);
                 return None;
             }

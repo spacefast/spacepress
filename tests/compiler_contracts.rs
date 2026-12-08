@@ -6393,6 +6393,40 @@ export const m = mutation({ access: "admin" }, async (): Promise<{ v: number }> 
 export default defineConfig({ name: "inv25" });
 "#,
         ),
+        (
+            "unary-coercion-type-guard-invalidated-across-noop",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null; valueOf(): number };
+function valid(b: Box): b is { v: number; valueOf(): number } {
+  return +b === 2;
+}
+function noop(_b: Box, _n: number): void {}
+function read(b: Box, obj: { valueOf?: () => number }): { v: number; valueOf(): number } {
+  if (valid(b)) {
+    const n = +obj;
+    noop(b, n);
+    return b;
+  }
+  return { v: 0, valueOf() { return 0; } };
+}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const b: Box = {
+    v: 2,
+    valueOf() {
+      return this.v ?? 0;
+    },
+  };
+  const obj: { valueOf?: () => number } = {};
+  obj.valueOf = () => {
+    b.v = null;
+    return 0;
+  };
+  return read(b, obj).v;
+});
+export default defineConfig({ name: "inv26" });
+"#,
+        ),
     ];
     for (label, helper, source) in invalidation_cases {
         let dir = tempfile::tempdir().unwrap();

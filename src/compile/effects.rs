@@ -771,11 +771,16 @@ struct Solved {
     aliases: IndexMap<Span, Vec<(Place, Place)>>,
     /// Per-function alias summaries between interface places (params, result, captured, non-local).
     alias_summaries: IndexMap<Span, IndexSet<(Place, Place)>>,
+    /// Functions whose alias summary exceeded depth or state bounds and fall back to direct
+    /// call-edge aliasing in `summary_copies` so no alias path is ever dropped.
+    fallback_aliases: IndexSet<Span>,
+    /// Call edges whose direct call-edge aliases have already been added via `fallback_aliases`.
+    fallback_linked: IndexSet<(usize, Span)>,
     /// Number of copies owned by each function when its alias summary was last computed.
     function_copy_counts: IndexMap<Span, usize>,
     /// How many summary pairs of `function` have already been instantiated at each call edge.
     edge_summaries: IndexMap<(usize, Span), usize>,
-    /// Number of alias edges when each call edge was last checked for aliased arguments (`f(o, q)`).
+    /// Number of alias edges when each call edge was last checked for aliased arguments (`f(o, q)` or `f({a: x, b: x})`).
     same_call_checked: IndexMap<(usize, Span), usize>,
     /// Places of each numbered set already closed under aliases, by `EffectSet` and key.
     expanded: [IndexMap<Span, usize>; 4],
@@ -2786,11 +2791,14 @@ impl Graph {
     }
 
     /// Computes caller-visible alias pairs between interface places of `function` (parameters,
-    /// `arguments`, return `Result`, and non-local bindings) using only copies owned by `function`.
-    fn compute_alias_summary(&self, function: Span, copies: &[(&Place, &Place)]) -> IndexSet<(Place, Place)> {
+    /// `arguments`, return `Result`, captured, and non-local bindings) using only copies owned by
+    /// `function`. Returns `(summary, needs_fallback)`: if exploration exceeds `RUNAWAY_ABOVE`
+    /// states or `max_depth`, `needs_fallback` is true so the solver falls back to direct call-edge
+    /// aliasing for `function` instead of dropping any alias path.
+    fn compute_alias_summary(&self, function: Span, copies: &[(&Place, &Place)]) -> (IndexSet<(Place, Place)>, bool) {
         let mut out = IndexSet::new();
         if copies.is_empty() {
-            return out;
+            return (out, false);
         }
         let mut signature: IndexSet<Span> = self.functions[&function].iter().map(|p| p.binding).collect();
         if let Some(arguments) = self
@@ -2843,6 +2851,7 @@ impl Graph {
             comp_interfaces.push(ifaces);
         }
         let max_depth = self.max_depth;
+        let mut needs_fallback = false;
         for &start_binding in &signature {
             let Some(&cid) = comp_id.get(&start_binding) else {
                 continue;
@@ -2858,27 +2867,33 @@ impl Graph {
             };
             let mut visited: IndexSet<(Vec<Step>, Place)> = IndexSet::new();
             let mut queue = std::collections::VecDeque::new();
-            let init = (start_place.path.clone(), start_place.clone());
+            let init = (start_place.path.clone(), start_place);
             visited.insert(init.clone());
             queue.push_back(init);
-            let mut truncated = false;
             while let Some((src_path, cur)) = queue.pop_front() {
-                // Keep per-binding summary exploration bounded even on cyclic local graphs;
-                // if truncated, fall back soundly to root-level edges to every reachable
-                // interface binding in this component so no alias is ever silently dropped.
                 if visited.len() > RUNAWAY_ABOVE {
-                    truncated = true;
+                    needs_fallback = true;
                     break;
                 }
                 for &(u, v) in adj.get(&cur.binding).into_iter().flatten() {
                     let next = if let Some(suffix) = projected_suffix(&cur.path, &u.path) {
                         let mut target = v.clone();
                         target.path.extend_from_slice(suffix);
-                        (target.path.len() <= max_depth).then_some((src_path.clone(), target))
+                        if target.path.len() > max_depth {
+                            needs_fallback = true;
+                            None
+                        } else {
+                            Some((src_path.clone(), target))
+                        }
                     } else if let Some(suffix) = projected_suffix(&u.path, &cur.path) {
                         let mut next_src = src_path.clone();
                         next_src.extend_from_slice(suffix);
-                        (next_src.len() <= max_depth && v.path.len() <= max_depth).then_some((next_src, v.clone()))
+                        if next_src.len() > max_depth || v.path.len() > max_depth {
+                            needs_fallback = true;
+                            None
+                        } else {
+                            Some((next_src, v.clone()))
+                        }
                     } else {
                         None
                     };
@@ -2905,21 +2920,11 @@ impl Graph {
                     }
                 }
             }
-            if truncated {
-                for &other in &comp_interfaces[cid] {
-                    if other == start_binding {
-                        continue;
-                    }
-                    let other_place = if other == function {
-                        Place::new(function).at(Step::Result)
-                    } else {
-                        Place::new(other)
-                    };
-                    out.insert((start_place.clone(), other_place));
-                }
+            if needs_fallback {
+                break;
             }
         }
-        out
+        (out, needs_fallback)
     }
 
     /// Maps one endpoint of `function`'s alias summary to caller places for `call`.
@@ -3073,6 +3078,7 @@ impl Graph {
         }
         loop {
             let before = self.sizes();
+            let fallback_before = solved.fallback_aliases.len();
             self.link_class_origins();
             let call_edges = self.call_edges();
             let mut linked = Vec::new();
@@ -3206,10 +3212,17 @@ impl Graph {
                 }
             }
             for (&function, fn_copies) in &copies_by_fn {
+                if solved.fallback_aliases.contains(&function) {
+                    continue;
+                }
                 let prev_count = solved.function_copy_counts.get(&function).copied().unwrap_or(0);
                 if fn_copies.len() != prev_count {
-                    let summary = self.compute_alias_summary(function, fn_copies);
-                    solved.alias_summaries.entry(function).or_default().extend(summary);
+                    let (summary, needs_fallback) = self.compute_alias_summary(function, fn_copies);
+                    if needs_fallback {
+                        solved.fallback_aliases.insert(function);
+                    } else {
+                        solved.alias_summaries.entry(function).or_default().extend(summary);
+                    }
                     solved.function_copy_counts.insert(function, fn_copies.len());
                 }
             }
@@ -3218,16 +3231,21 @@ impl Graph {
             for &(index, function) in &call_edges {
                 let call = &self.calls[index];
                 let bindings = self.call_bindings(call, function);
-                // Detect aliased arguments passed to the same call (`f(o, o)` or `const q = o; f(o, q)`).
-                if bindings.iter().filter(|(a, _)| a.is_some()).count() >= 2
+                // Detect aliased arguments passed to the same call — both across distinct
+                // argument positions (`f(o, o)`, `const q = o; f(o, q)`) and within a single
+                // argument whose fields alias (`f({ left: x, right: x })`).
+                let has_aliased_arg = bindings
+                    .iter()
+                    .any(|(a, _)| a.as_ref().is_some_and(|p| solved.aliases.contains_key(&p.binding)))
+                    || bindings.iter().filter(|(a, _)| a.is_some()).count() >= 2;
+                if !solved.fallback_aliases.contains(&function)
+                    && has_aliased_arg
                     && solved.same_call_checked.get(&(index, function)) != Some(&alias_version)
                 {
                     solved.same_call_checked.insert((index, function), alias_version);
                     for i in 0..bindings.len() {
                         let Some(arg1) = &bindings[i].0 else { continue };
                         let p1 = &bindings[i].1;
-                        // Explore places reachable from `arg1` through `solved.aliases` so distinct
-                        // caller bindings that alias each other (`const q = o; f(o, q)`) are caught.
                         let mut visited: IndexSet<(Vec<Step>, Place)> = IndexSet::new();
                         let mut queue = std::collections::VecDeque::new();
                         let init = (Vec::new(), arg1.clone());
@@ -3239,16 +3257,21 @@ impl Graph {
                                 truncated = true;
                                 break;
                             }
-                            for (arg2, p2) in &bindings[(i + 1)..] {
+                            for (offset, (arg2, p2)) in bindings[i..].iter().enumerate() {
                                 let Some(arg2) = arg2 else { continue };
                                 if cur.binding != arg2.binding {
+                                    continue;
+                                }
+                                if offset == 0 && src_suffix.is_empty() && cur.path == arg2.path {
                                     continue;
                                 }
                                 if let Some(suffix) = projected_suffix(&arg2.path, &cur.path) {
                                     let mut left = p1.clone();
                                     left.path.extend_from_slice(&src_suffix);
                                     left.path.extend_from_slice(suffix);
-                                    if left.path.len() <= max_depth && left != *p2 {
+                                    if left.path.len() > max_depth {
+                                        truncated = true;
+                                    } else if left != *p2 {
                                         summary_copies.push((left, p2.clone(), function));
                                     }
                                 } else if let Some(suffix) = projected_suffix(&cur.path, &arg2.path) {
@@ -3256,7 +3279,9 @@ impl Graph {
                                     left.path.extend_from_slice(&src_suffix);
                                     let mut right = p2.clone();
                                     right.path.extend_from_slice(suffix);
-                                    if left.path.len() <= max_depth && right.path.len() <= max_depth && left != right {
+                                    if left.path.len() > max_depth || right.path.len() > max_depth {
+                                        truncated = true;
+                                    } else if left != right {
                                         summary_copies.push((left, right, function));
                                     }
                                 }
@@ -3265,12 +3290,21 @@ impl Graph {
                                 let next = if let Some(suffix) = projected_suffix(&cur.path, &u.path) {
                                     let mut target = v.clone();
                                     target.path.extend_from_slice(suffix);
-                                    (target.path.len() <= max_depth).then_some((src_suffix.clone(), target))
+                                    if target.path.len() > max_depth {
+                                        truncated = true;
+                                        None
+                                    } else {
+                                        Some((src_suffix.clone(), target))
+                                    }
                                 } else if let Some(suffix) = projected_suffix(&u.path, &cur.path) {
                                     let mut next_suffix = src_suffix.clone();
                                     next_suffix.extend_from_slice(suffix);
-                                    (next_suffix.len() <= max_depth && v.path.len() <= max_depth)
-                                        .then_some((next_suffix, v.clone()))
+                                    if next_suffix.len() > max_depth || v.path.len() > max_depth {
+                                        truncated = true;
+                                        None
+                                    } else {
+                                        Some((next_suffix, v.clone()))
+                                    }
                                 } else {
                                     None
                                 };
@@ -3282,16 +3316,38 @@ impl Graph {
                             }
                         }
                         if truncated {
-                            for (arg2, p2) in &bindings[(i + 1)..] {
-                                if arg2.is_some() && *p1 != *p2 {
-                                    summary_copies.push((p1.clone(), p2.clone(), function));
-                                }
-                            }
+                            solved.fallback_aliases.insert(function);
+                            break;
                         }
                     }
                 }
-                if let Some(summary) = solved.alias_summaries.get(&function) {
+                if solved.fallback_aliases.contains(&function) {
+                    if solved.fallback_linked.insert((index, function)) {
+                        for (arg, param) in &bindings {
+                            if let Some(arg) = arg {
+                                summary_copies.push((arg.clone(), param.clone(), call.owner));
+                            }
+                        }
+                        if let Some(arguments) = self
+                            .argument_values
+                            .get(&function)
+                            .filter(|arguments| self.argument_reads.contains(&arguments.binding))
+                        {
+                            for argument in call.args.iter().flatten() {
+                                summary_copies.push((argument.clone(), arguments.at(Step::Index), call.owner));
+                            }
+                        }
+                        if !self.scalar_functions.contains(&function) {
+                            let result = self
+                                .field_initializers
+                                .get(&function)
+                                .map_or_else(|| call.result.clone(), |field| call.result.at(field.clone()));
+                            summary_copies.push((Place::new(function).at(Step::Result), result, call.owner));
+                        }
+                    }
+                } else if let Some(summary) = solved.alias_summaries.get(&function) {
                     let cursor = solved.edge_summaries.entry((index, function)).or_default();
+                    let mut overflowed = false;
                     for (left, right) in unread(summary, *cursor, summary.len()) {
                         let lefts = self.map_summary_place(call, function, &bindings, left);
                         if lefts.is_empty() {
@@ -3304,13 +3360,18 @@ impl Graph {
                                 a.path.extend_from_slice(extra_l);
                                 let mut b = mr.clone();
                                 b.path.extend_from_slice(extra_r);
-                                if a.path.len() <= max_depth && b.path.len() <= max_depth && a != b {
+                                if a.path.len() > max_depth || b.path.len() > max_depth {
+                                    overflowed = true;
+                                } else if a != b {
                                     summary_copies.push((a, b, call.owner));
                                 }
                             }
                         }
                     }
                     *cursor = summary.len();
+                    if overflowed {
+                        solved.fallback_aliases.insert(function);
+                    }
                 }
             }
             self.summary_copies.extend(summary_copies);
@@ -3497,7 +3558,7 @@ impl Graph {
             if !over.is_empty() {
                 return Err(over);
             }
-            if before == self.sizes() {
+            if before == self.sizes() && fallback_before == solved.fallback_aliases.len() {
                 break;
             }
         }

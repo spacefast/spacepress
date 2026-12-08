@@ -4928,12 +4928,13 @@ echo \SpacePress\Js::jsonStringify($handler(new \SpacePress\JsObject(), new \Spa
 
     // Soundness checks: each of these mutations must widen `count` past `0 | 1` so the
     // compiler rejects the narrow `0 | 1` return type instead of emitting an unsound client.
-    let mut long_chain = String::from("function longId(p: { count: number }): { count: number } {\n  let v0 = p;\n");
-    for i in 1..=70 {
+    let mut long_chain =
+        String::from("function longId(p: { count: number }): { inner: { count: number } } {\n  const v0 = p;\n");
+    for i in 1..=1100 {
         long_chain.push_str(&format!("  const v{i} = v{};\n", i - 1));
     }
-    long_chain.push_str("  return v70;\n}\n");
-    let rejected_cases: [(&str, String); 5] = [
+    long_chain.push_str("  return { inner: v1100 };\n}\n");
+    let rejected_cases: [(&str, String); 7] = [
         (
             "aliased-two-args",
             r#"import { defineConfig, mutation } from "spacepress";
@@ -4947,6 +4948,21 @@ export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
   return bumpAndRead(o, q);
 });
 export default defineConfig({ name: "s1" });
+"#
+            .to_string(),
+        ),
+        (
+            "single-arg-internal-alias",
+            r#"import { defineConfig, mutation } from "spacepress";
+function bumpPair(p: { left: { count: number }; right: { count: 0 | 1 } }): 0 | 1 {
+  p.left.count++;
+  return p.right.count;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const x: { count: 0 | 1 } = { count: 1 };
+  return bumpPair({ left: x, right: x });
+});
+export default defineConfig({ name: "s1b" });
 "#
             .to_string(),
         ),
@@ -4975,7 +4991,9 @@ function wrap(...args: { count: number }[]): { count: number }[] {
 export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
   const o = { count: 1 };
   const arr = wrap(o);
-  arr[0].count++;
+  for (const item of arr) {
+    item.count++;
+  }
   return o.count;
 });
 export default defineConfig({ name: "s3" });
@@ -4989,7 +5007,9 @@ import { wrapArgs } from "./sp/wrap.mjs";
 export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
   const o = { count: 1 };
   const arr = wrapArgs(o);
-  arr[0].count++;
+  for (const item of arr) {
+    item.count++;
+  }
   return o.count;
 });
 export default defineConfig({ name: "s4" });
@@ -4997,19 +5017,37 @@ export default defineConfig({ name: "s4" });
             .to_string(),
         ),
         (
-            "long-local-copy-chain",
+            "long-local-copy-chain-wrapped-return",
             format!(
                 r#"import {{ defineConfig, mutation }} from "spacepress";
 {long_chain}
 export const m = mutation({{ access: "admin" }}, async (): Promise<0 | 1> => {{
   const o = {{ count: 1 }};
   const r = longId(o);
-  r.count++;
+  r.inner.count++;
   return o.count;
 }});
 export default defineConfig({{ name: "s5" }});
 "#
             ),
+        ),
+        (
+            "three-level-property-read",
+            r#"import { defineConfig, mutation } from "spacepress";
+function unwrap3(p: { v: { v: { v: { count: number } } } }): { count: number } {
+  const a = p.v;
+  const b = a.v;
+  return b.v;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const x = { count: 1 };
+  const leaf = unwrap3({ v: { v: { v: x } } });
+  leaf.count++;
+  return x.count;
+});
+export default defineConfig({ name: "s6" });
+"#
+            .to_string(),
         ),
     ];
     for (label, source) in rejected_cases {
@@ -5027,6 +5065,14 @@ export default defineConfig({{ name: "s5" }});
             out.status.code(),
             Some(1),
             "{label}: expected narrow `0 | 1` return to be rejected: {report}"
+        );
+        assert!(
+            report["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| d["message"].as_str().unwrap_or("").contains("0 | 1")),
+            "{label}: expected return-type `0 | 1` diagnostic, got: {report}"
         );
     }
 

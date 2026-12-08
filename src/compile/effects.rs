@@ -2824,8 +2824,7 @@ impl Graph {
             !self.classes.is_empty() || !self.javascript_modules.is_empty() || self.has_potential_mutation;
         let mut deferred_by_owner: IndexMap<Span, Vec<Span>> = IndexMap::new();
         for (&event, &(owner, target)) in &self.known_direct_calls {
-            if may_call_unknown.contains(&target) || (may_have_getters && self.property_read_functions.contains(&owner))
-            {
+            if may_call_unknown.contains(&target) || (may_have_getters && may_call_unknown.contains(&owner)) {
                 self.call_events.insert(event, owner);
             } else {
                 deferred_by_owner.entry(owner).or_default().push(event);
@@ -2980,7 +2979,7 @@ impl Graph {
                     }
                     let mut promoted = Vec::new();
                     for (&owner, events) in &deferred_by_owner {
-                        if tainted.contains(&owner) || self.property_read_functions.contains(&owner) {
+                        if tainted.contains(&owner) || may_call_unknown.contains(&owner) {
                             for &event in events {
                                 self.call_events.insert(event, owner);
                             }

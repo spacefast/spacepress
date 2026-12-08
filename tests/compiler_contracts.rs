@@ -6364,6 +6364,35 @@ export const m = mutation({ access: "admin" }, async (): Promise<number> => read
 export default defineConfig({ name: "inv24" });
 "#,
         ),
+        (
+            "type-guard-narrowing-invalidated-across-noop-after-coercion",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null };
+function valid(b: Box): b is { v: number } {
+  return b.v !== null;
+}
+function noop(_b: Box, _n: number): void {}
+function read(b: Box, obj: { valueOf?: () => number }): { v: number } {
+  if (valid(b)) {
+    const n = +obj;
+    noop(b, n);
+    return b;
+  }
+  return { v: 0 };
+}
+export const m = mutation({ access: "admin" }, async (): Promise<{ v: number }> => {
+  const b: Box = { v: 2 };
+  const obj: { valueOf?: () => number } = {};
+  obj.valueOf = () => {
+    b.v = null;
+    return 0;
+  };
+  return read(b, obj);
+});
+export default defineConfig({ name: "inv25" });
+"#,
+        ),
     ];
     for (label, helper, source) in invalidation_cases {
         let dir = tempfile::tempdir().unwrap();
@@ -6380,8 +6409,11 @@ export default defineConfig({ name: "inv24" });
         let return_line = source
             .lines()
             .enumerate()
-            .find_map(|(idx, line)| line.trim_start().starts_with("return b.v").then_some((idx + 1) as u64))
-            .unwrap_or_else(|| panic!("{label}: missing `return b.v` line"));
+            .find_map(|(idx, line)| {
+                let trimmed = line.trim_start();
+                matches!(trimmed, "return b.v;" | "return b.v.n;" | "return b;").then_some((idx + 1) as u64)
+            })
+            .unwrap_or_else(|| panic!("{label}: missing `return b.v` or `return b;` line"));
         let diagnostics = report["diagnostics"].as_array().unwrap();
         assert!(
             !diagnostics.is_empty()

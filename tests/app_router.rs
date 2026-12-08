@@ -2874,7 +2874,7 @@ fn refuses_client_code_outside_the_subset() {
         ),
         (
             "{xs.map((x) => <li key={x.id}>{x.t ?? <em>empty</em>}</li>)}",
-            "`x` can't be evaluated on the server inside a reactive template",
+            "`x` is a reactive list item and can't be evaluated on the server inside a reactive template",
         ),
     ] {
         rejects(
@@ -2906,7 +2906,7 @@ fn refuses_client_code_outside_the_subset() {
                 "function Badge({ label }: { label: string }) { return <span>{label}</span>; }\nexport function A() { const [xs] = useState([{ id: 1, t: \"a\" }]); return <ul>{xs.map((x) => <li key={x.id}><Badge label={x.t} /></li>)}</ul>; }",
             ),
         )],
-        "`x` can't be evaluated on the server inside a reactive template",
+        "`x` is a reactive list item and can't be evaluated on the server inside a reactive template",
         "sp/components/A.tsx:4:",
     );
     rejects(

@@ -34,9 +34,9 @@ pub(super) struct ClientCtx {
     /// PHP variable names of component-level mutable/derived locals (`useState`, `useLive`,
     /// `useMutation`, derived `const`) that cannot be evaluated on the server inside a `<template>`.
     pub template_reactive: Vec<String>,
-    /// First read of a `template_nulls` or `template_reactive` variable in PHP that will actually
-    /// execute inside `<template>`.
-    pub template_read: Option<(String, Span)>,
+    /// First read of a `template_nulls` (`is_item = true`) or `template_reactive` (`is_item = false`)
+    /// variable in PHP that will actually execute inside `<template>`.
+    pub template_read: Option<(String, Span, bool)>,
 }
 
 impl ClientCtx {
@@ -811,10 +811,17 @@ impl Compiler<'_, '_> {
         ctx.template = was;
         ctx.template_read = saved_read;
         let body = result?.wrapped();
-        if let Some((name, span)) = leak {
+        if let Some((name, span, is_item)) = leak {
+            let message = if is_item {
+                format!(
+                    "`{name}` is a reactive list item and can't be evaluated on the server inside a reactive template"
+                )
+            } else {
+                format!("`{name}` can't be evaluated on the server inside a reactive template")
+            };
             return Err(refuse(
                 span,
-                format!("`{name}` can't be evaluated on the server inside a reactive template"),
+                message,
                 "use intrinsic elements and browser-computable expressions inside reactive lists and conditionals, or move this computation outside",
             ));
         }

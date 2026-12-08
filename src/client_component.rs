@@ -2860,9 +2860,13 @@ pub fn js_str(s: &str) -> String {
 /// Every expression below `e`, `e` first.
 pub fn visit(e: &Expr, f: &mut dyn FnMut(&Expr)) {
     f(e);
-    let mut go = |x: &Expr| visit(x, f);
+    visit_direct_children(e, &mut |x| visit(x, f));
+}
+
+/// Immediate child expressions of `e` (without descending into `ExprKind::Func` bodies).
+fn visit_direct_children(e: &Expr, go: &mut dyn FnMut(&Expr)) {
     match &e.kind {
-        ExprKind::Template(_, xs) | ExprKind::Sequence(xs) => xs.iter().for_each(&mut go),
+        ExprKind::Template(_, xs) | ExprKind::Sequence(xs) => xs.iter().for_each(&mut *go),
         ExprKind::Array(items) => items.iter().for_each(|i| match i {
             ArrEl::Item(x) | ArrEl::Spread(x) => go(x),
         }),
@@ -2906,7 +2910,7 @@ pub fn visit(e: &Expr, f: &mut dyn FnMut(&Expr)) {
             go(value)
         }
         ExprKind::Update { target, .. } => go(target),
-        ExprKind::Jsx(j) => j.exprs().into_iter().for_each(&mut go),
+        ExprKind::Jsx(j) => j.exprs().into_iter().for_each(&mut *go),
         _ => {}
     }
 }

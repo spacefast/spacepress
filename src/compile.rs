@@ -2369,10 +2369,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 if let Some(ctx) = self.client.as_mut()
                     && ctx.template
                     && ctx.template_read.is_none()
-                    && (ctx.template_nulls.iter().any(|p| p == &l.php)
-                        || ctx.template_reactive.iter().any(|p| p == &l.php))
                 {
-                    ctx.template_read = Some((name.to_string(), span));
+                    if ctx.template_nulls.iter().any(|p| p == &l.php) {
+                        ctx.template_read = Some((name.to_string(), span, true));
+                    } else if ctx.template_reactive.iter().any(|p| p == &l.php) {
+                        ctx.template_read = Some((name.to_string(), span, false));
+                    }
                 }
                 return Ok(Resolved::Local(l));
             }
@@ -2433,9 +2435,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
             if let Some(ctx) = self.client.as_mut()
                 && ctx.template
                 && ctx.template_read.is_none()
-                && (ctx.template_nulls.iter().any(|p| p == &l.php) || ctx.template_reactive.iter().any(|p| p == &l.php))
             {
-                ctx.template_read = Some((name.to_string(), span));
+                if ctx.template_nulls.iter().any(|p| p == &l.php) {
+                    ctx.template_read = Some((name.to_string(), span, true));
+                } else if ctx.template_reactive.iter().any(|p| p == &l.php) {
+                    ctx.template_read = Some((name.to_string(), span, false));
+                }
             }
             return Ok(Resolved::Local(l));
         }

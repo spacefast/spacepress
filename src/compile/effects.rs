@@ -964,8 +964,6 @@ struct Graph {
     captured_data: IndexMap<(u8, usize), Place>,
     external: IndexSet<Span>,
     escaped: Places,
-    /// Bindings passed directly as arguments to non-builtin calls.
-    call_escaped: IndexSet<Span>,
     call_events: IndexMap<Span, Span>,
     event_owners: IndexMap<Span, Span>,
     calls: Vec<Call>,
@@ -1779,10 +1777,7 @@ impl Graph {
                     || matches!(&callee.kind, ExprKind::Member { prop, .. } if matches!(prop.as_str(), "replace" | "replaceAll") && matches!(args.get(1), Some(ArrEl::Item(Expr { kind: ExprKind::Str(_), .. }))));
                 if !builtin {
                     self.call_events.insert(e.span, owner);
-                    for arg in argv.iter().flatten() {
-                        self.call_escaped.insert(arg.binding);
-                        self.escaped.insert(arg.clone());
-                    }
+                    self.escaped.extend(argv.iter().flatten().cloned());
                 }
                 let known_scalar_callee = callee_value
                     .as_ref()
@@ -1995,26 +1990,6 @@ impl Graph {
                                     );
                                     if !spreads.contains(&index) {
                                         break;
-                                    }
-                                }
-                            }
-                            ("Object", "assign") if env.lookup(global).is_none() => {
-                                // `Object.assign(target, ...sources)` returns `target` and copies
-                                // own enumerable properties from each source onto `target`.
-                                let mut targets = Vec::new();
-                                for (index, argument) in argv.iter().enumerate() {
-                                    if let Some(target) = argument {
-                                        self.copy(Some(target.clone()), Some(value.clone()), owner);
-                                        targets.push(target.clone());
-                                    }
-                                    if !spreads.contains(&index) {
-                                        break;
-                                    }
-                                }
-                                let src_start = if spreads.contains(&0) { 0 } else { 1 };
-                                for target in &targets {
-                                    for src in argv.get(src_start..).into_iter().flatten().flatten() {
-                                        self.copy(Some(src.at(Step::Index)), Some(target.at(Step::Index)), owner);
                                     }
                                 }
                             }
@@ -2847,14 +2822,12 @@ impl Graph {
             if self.bindings.get(&a.binding) != Some(&function)
                 || self.captured.contains(&a.binding)
                 || self.external.contains(&a.binding)
-                || self.call_escaped.contains(&a.binding)
             {
                 interface.insert(a.binding);
             }
             if self.bindings.get(&b.binding) != Some(&function)
                 || self.captured.contains(&b.binding)
                 || self.external.contains(&b.binding)
-                || self.call_escaped.contains(&b.binding)
             {
                 interface.insert(b.binding);
             }
@@ -3090,7 +3063,6 @@ impl Graph {
         if self.bindings.get(&place.binding) != Some(&function)
             || self.captured.contains(&place.binding)
             || self.external.contains(&place.binding)
-            || self.call_escaped.contains(&place.binding)
         {
             return (vec![(place.clone(), Vec::new())], false);
         }
@@ -3170,6 +3142,7 @@ impl Graph {
             let call_edges = self.call_edges();
             let mut linked = Vec::new();
             let mut captured_call_aliases = Vec::new();
+            let mut result_aliases = Vec::new();
             for &(index, function) in &call_edges {
                 if !solved.linked.insert((index, function)) {
                     continue;
@@ -3201,12 +3174,15 @@ impl Graph {
                         .field_initializers
                         .get(&function)
                         .map_or_else(|| call.result.clone(), |field| call.result.at(field.clone()));
-                    linked.push((Place::new(function).at(Step::Result), result, call.owner));
+                    let fn_result = Place::new(function).at(Step::Result);
+                    result_aliases.push((fn_result.clone(), result.clone()));
+                    linked.push((fn_result, result, call.owner));
                 }
                 self.reachable.insert(function);
             }
             self.call_copies.extend(linked);
             self.summary_copies.extend(captured_call_aliases);
+            self.callee_aliases.extend(result_aliases);
             // Function values and slice methods flow along every reachable copy (local and call).
             let mut sources: IndexMap<Span, Vec<(&Place, &Place)>> = IndexMap::new();
             for (src, dest, owner) in self.copies.iter().chain(&self.call_copies) {

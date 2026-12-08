@@ -4934,7 +4934,7 @@ echo \SpacePress\Js::jsonStringify($handler(new \SpacePress\JsObject(), new \Spa
         long_chain.push_str(&format!("  const v{i} = v{};\n", i - 1));
     }
     long_chain.push_str("  return { inner: v1100 };\n}\n");
-    let rejected_cases: [(&str, String); 22] = [
+    let rejected_cases: [(&str, String); 24] = [
         (
             "aliased-two-args",
             r#"import { defineConfig, mutation } from "spacepress";
@@ -5328,6 +5328,52 @@ export default defineConfig({ name: "s20" });
 "#
             .to_string(),
         ),
+        (
+            "class-getter-return-alias",
+            r#"import { defineConfig, mutation } from "spacepress";
+type Cell = { n: 0 | 1 };
+class Box {
+  constructor(public item: Cell) {}
+  get value(): Cell { return this.item; }
+}
+function pick(p: Cell): Cell { return new Box(p).value; }
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const x: Cell = { n: 1 };
+  const a: { n: number } = pick(x);
+  const b = pick(x);
+  a.n++;
+  return b.n;
+});
+export default defineConfig({ name: "s21" });
+"#
+            .to_string(),
+        ),
+        (
+            "constructor-define-property-return-alias",
+            r#"import { defineConfig, mutation } from "spacepress";
+import { defineX } from "./sp/define.mjs";
+type Cell = { n: 0 | 1 };
+class Store {
+  constructor(box: { x: Cell }, p: Cell) {
+    defineX(box, p);
+  }
+}
+function pick(p: Cell): Cell {
+  const box: { x: Cell } = { x: { n: 0 } };
+  new Store(box, p);
+  return box.x;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const x: Cell = { n: 1 };
+  const a: { n: number } = pick(x);
+  const b = pick(x);
+  a.n++;
+  return b.n;
+});
+export default defineConfig({ name: "s22" });
+"#
+            .to_string(),
+        ),
     ];
     for (label, source) in rejected_cases {
         let dir = tempfile::tempdir().unwrap();
@@ -5370,6 +5416,13 @@ export default defineConfig({ name: "s20" });
             write_app(
                 dir.path().join("sp/store.mjs"),
                 "export function store(box, p) { Object.assign(box, { x: p }); }\n",
+            )
+            .unwrap();
+        }
+        if label == "constructor-define-property-return-alias" {
+            write_app(
+                dir.path().join("sp/define.mjs"),
+                "export function defineX(box, p) { Object.defineProperty(box, \"x\", { value: p, writable: true, enumerable: true, configurable: true }); }\n",
             )
             .unwrap();
         }
@@ -5470,6 +5523,34 @@ export default defineConfig({ name: "inv3" });
             "{label}: expected narrowed field read after mutating call to be rejected: {report}"
         );
     }
+
+    // An empty `Object.assign(pair, {})` must not falsely alias independent sibling fields.
+    let empty_assign = tempfile::tempdir().unwrap();
+    write_app(
+        empty_assign.path().join("sp/noop.mjs"),
+        "export function touch(pair) { Object.assign(pair, {}); }\n",
+    )
+    .unwrap();
+    write_app(
+        empty_assign.path().join("spacepress.config.ts"),
+        r#"import { defineConfig, mutation } from "spacepress";
+import { touch } from "./sp/noop.mjs";
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const pair: { a: { n: 0 | 1 }; b: { n: number } } = { a: { n: 1 }, b: { n: 1 } };
+  touch(pair);
+  pair.b.n++;
+  return pair.a.n;
+});
+export default defineConfig({ name: "empty-assign" });
+"#,
+    )
+    .unwrap();
+    let (out, report) = checked(empty_assign.path());
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "empty Object.assign should not alias independent sibling fields: {report}"
+    );
 
     // A duplicate-argument call `inspect(shared, shared)` must not merge distinct arguments
     // at other call sites `inspect(shared, other)`.

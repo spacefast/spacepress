@@ -768,6 +768,8 @@ struct Solved {
     aliased: IndexSet<usize>,
     /// Reachable summary copies already in `aliases`, by position in `summary_copies`.
     summary_aliased: IndexSet<usize>,
+    /// Duplicate-argument callee aliases already in `aliases`, by position in `callee_aliases`.
+    callee_aliased: IndexSet<usize>,
     aliases: IndexMap<Span, Vec<(Place, Place)>>,
     /// Per-function alias summaries between interface places (params, result, captured, non-local).
     alias_summaries: IndexMap<Span, IndexSet<(Place, Place)>>,
@@ -949,10 +951,15 @@ struct Graph {
     /// through a shared callee; per-function alias summaries instantiate only real caller-visible
     /// aliases into `copies`.
     call_copies: IndexSet<(Place, Place, Span)>,
-    /// Per-call-site alias summary copies and same-call duplicate-arg aliases.
+    /// Per-call-site alias summary copies.
     /// Used only by `solved.aliases` (and nested alias summaries), never by directed
     /// `values`, `slice_methods`, `link_class_origins`, or `escaped`.
     summary_copies: IndexSet<(Place, Place, Span)>,
+    /// Duplicate-argument and intra-argument aliases for a callee's body (`f(o, o)`,
+    /// `f({ left: x, right: x })`). Loaded into `solved.aliases` so writes through one
+    /// parameter reach the other inside the callee, but kept out of `alias_summaries` so
+    /// one aliased call does not merge distinct arguments at other call sites.
+    callee_aliases: IndexSet<(Place, Place)>,
     class_copy_kinds: IndexMap<(Place, Place, Span), ClassCopyKind>,
     captured_data: IndexMap<(u8, usize), Place>,
     external: IndexSet<Span>,
@@ -2664,7 +2671,7 @@ impl Graph {
         }
     }
 
-    fn sizes(&self) -> [usize; 16] {
+    fn sizes(&self) -> [usize; 17] {
         let total = |sets: &IndexMap<Span, IdSet>| sets.values().map(IdSet::len).sum::<usize>();
         [
             self.reachable.len(),
@@ -2676,6 +2683,7 @@ impl Graph {
             self.copies.len(),
             self.call_copies.len(),
             self.summary_copies.len(),
+            self.callee_aliases.len(),
             self.numeric.len(),
             self.writes.len(),
             total(&self.function_numeric),
@@ -2916,6 +2924,25 @@ impl Graph {
             let mut overflowed = false;
             if let Some(suffix) = place.path.strip_prefix(&[Step::Index]) {
                 for arg in call.args.iter().flatten() {
+                    let mut target = arg.clone();
+                    target.path.extend_from_slice(suffix);
+                    if target.path.len() > max_depth {
+                        overflowed = true;
+                    } else {
+                        mapped.push((target, Vec::new()));
+                    }
+                }
+            } else if let Some((Step::Field(key), suffix)) = place.path.split_first()
+                && let Ok(index) = key.parse::<usize>()
+                && index.to_string() == *key
+            {
+                let has_spread_before = call.spreads.iter().any(|&s| s <= index);
+                let args: Vec<&Place> = if has_spread_before {
+                    call.args.iter().flatten().collect()
+                } else {
+                    call.args.get(index).and_then(Option::as_ref).into_iter().collect()
+                };
+                for arg in args {
                     let mut target = arg.clone();
                     target.path.extend_from_slice(suffix);
                     if target.path.len() > max_depth {
@@ -3187,7 +3214,8 @@ impl Graph {
                 }
             }
             let mut summary_copies = Vec::new();
-            let alias_version = solved.aliased.len() + solved.summary_aliased.len();
+            let mut callee_aliases = Vec::new();
+            let alias_version = solved.aliased.len() + solved.summary_aliased.len() + solved.callee_aliased.len();
             for &(index, function) in &call_edges {
                 let call = &self.calls[index];
                 let bindings = self.call_bindings(call, function);
@@ -3255,7 +3283,7 @@ impl Graph {
                                     if left.path.len() > max_depth {
                                         truncated = true;
                                     } else if left != *p2 {
-                                        summary_copies.push((left, p2.clone(), function));
+                                        callee_aliases.push((left, p2.clone()));
                                     }
                                 } else if let Some(suffix) = projected_suffix(&cur.path, &arg2.path) {
                                     let mut left = p1.clone();
@@ -3265,7 +3293,7 @@ impl Graph {
                                     if left.path.len() > max_depth || right.path.len() > max_depth {
                                         truncated = true;
                                     } else if left != right {
-                                        summary_copies.push((left, right, function));
+                                        callee_aliases.push((left, right));
                                     }
                                 }
                             }
@@ -3360,6 +3388,7 @@ impl Graph {
                 }
             }
             self.summary_copies.extend(summary_copies);
+            self.callee_aliases.extend(callee_aliases);
             let mut escaped_by_binding: IndexMap<Span, Vec<&Place>> = IndexMap::new();
             for e in &self.escaped {
                 escaped_by_binding.entry(e.binding).or_default().push(e);
@@ -3461,6 +3490,21 @@ impl Graph {
             }
             for (index, (a, b, owner)) in self.summary_copies.iter().enumerate() {
                 if self.reachable.contains(owner) && solved.summary_aliased.insert(index) {
+                    solved
+                        .aliases
+                        .entry(a.binding)
+                        .or_default()
+                        .push((a.clone(), b.clone()));
+                    solved
+                        .aliases
+                        .entry(b.binding)
+                        .or_default()
+                        .push((b.clone(), a.clone()));
+                    aliased.extend([a.binding, b.binding]);
+                }
+            }
+            for (index, (a, b)) in self.callee_aliases.iter().enumerate() {
+                if solved.callee_aliased.insert(index) {
                     solved
                         .aliases
                         .entry(a.binding)

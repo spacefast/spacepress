@@ -4934,7 +4934,7 @@ echo \SpacePress\Js::jsonStringify($handler(new \SpacePress\JsObject(), new \Spa
         long_chain.push_str(&format!("  const v{i} = v{};\n", i - 1));
     }
     long_chain.push_str("  return { inner: v1100 };\n}\n");
-    let rejected_cases: [(&str, String); 13] = [
+    let rejected_cases: [(&str, String); 15] = [
         (
             "aliased-two-args",
             r#"import { defineConfig, mutation } from "spacepress";
@@ -5147,6 +5147,34 @@ export default defineConfig({ name: "s11" });
 "#
             .to_string(),
         ),
+        (
+            "returned-arguments-numeric-index",
+            r#"import { defineConfig, mutation } from "spacepress";
+import { firstArgNum } from "./sp/argidx.mjs";
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const o: { count: 0 | 1 } = { count: 1 };
+  const r = firstArgNum(o) as { count: number };
+  r.count++;
+  return o.count;
+});
+export default defineConfig({ name: "s12" });
+"#
+            .to_string(),
+        ),
+        (
+            "returned-arguments-string-index",
+            r#"import { defineConfig, mutation } from "spacepress";
+import { firstArgStr } from "./sp/argidx.mjs";
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const o: { count: 0 | 1 } = { count: 1 };
+  const r = firstArgStr(o) as { count: number };
+  r.count++;
+  return o.count;
+});
+export default defineConfig({ name: "s13" });
+"#
+            .to_string(),
+        ),
     ];
     for (label, source) in rejected_cases {
         let dir = tempfile::tempdir().unwrap();
@@ -5175,6 +5203,13 @@ export default defineConfig({ name: "s11" });
             write_app(
                 dir.path().join("sp/pass.mjs"),
                 "export function passThrough(x, cb) { cb(x); }\n",
+            )
+            .unwrap();
+        }
+        if label == "returned-arguments-numeric-index" || label == "returned-arguments-string-index" {
+            write_app(
+                dir.path().join("sp/argidx.mjs"),
+                "export function firstArgNum() { return arguments[0]; }\nexport function firstArgStr() { return arguments[\"0\"]; }\n",
             )
             .unwrap();
         }
@@ -5275,6 +5310,34 @@ export default defineConfig({ name: "inv3" });
             "{label}: expected narrowed field read after mutating call to be rejected: {report}"
         );
     }
+
+    // A duplicate-argument call `inspect(shared, shared)` must not merge distinct arguments
+    // at other call sites `inspect(shared, other)`.
+    let distinct_after_dup = tempfile::tempdir().unwrap();
+    write_app(
+        distinct_after_dup.path().join("spacepress.config.ts"),
+        r#"import { defineConfig, mutation } from "spacepress";
+function inspect(a: { count: number }, b: { count: number }): number {
+  return a.count + b.count;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const shared: { count: 0 | 1 } = { count: 1 };
+  const other: { count: number } = { count: 1 };
+  inspect(shared, shared);
+  inspect(shared, other);
+  other.count++;
+  return shared.count;
+});
+export default defineConfig({ name: "dup-isolated" });
+"#,
+    )
+    .unwrap();
+    let (out, report) = checked(distinct_after_dup.path());
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "duplicate-argument call should not merge distinct arguments at other call sites: {report}"
+    );
 
     // A later numeric write to a captured local must not reject a valid earlier call.
     let valid_earlier = tempfile::tempdir().unwrap();

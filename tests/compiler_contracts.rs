@@ -5995,6 +5995,59 @@ export const m = mutation({ access: "admin" }, async (): Promise<number> => {
 export default defineConfig({ name: "inv9" });
 "#,
         ),
+        (
+            "saved-getter-result-before-noop-invalidates-narrowed-field",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null };
+class C {
+  box: Box = { v: 2 };
+  get side(): number {
+    this.box.v = null;
+    return 0;
+  }
+}
+function noop(_b: Box, _n: number): void {}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const c = new C();
+  const b = c.box;
+  if (b.v !== null) {
+    const n = c.side;
+    noop(b, n);
+    return b.v;
+  }
+  return 0;
+});
+export default defineConfig({ name: "inv10" });
+"#,
+        ),
+        (
+            "async-return-thenable-getter-invalidates-narrowed-field",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null };
+class C {
+  box: Box = { v: 2 };
+  get then(): undefined {
+    this.box.v = null;
+    return undefined;
+  }
+}
+async function go(c: C): Promise<C> {
+  return c;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const c = new C();
+  const b = c.box;
+  if (b.v !== null) {
+    await go(c);
+    return b.v;
+  }
+  return 0;
+});
+export default defineConfig({ name: "inv11" });
+"#,
+        ),
     ];
     for (label, helper, source) in invalidation_cases {
         let dir = tempfile::tempdir().unwrap();

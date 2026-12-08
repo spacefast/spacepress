@@ -989,6 +989,9 @@ impl Graph {
         if self.javascript_modules.contains(&f.module) {
             self.javascript_functions.insert(owner);
         }
+        if f.is_async || f.is_generator {
+            self.property_read_functions.insert(owner);
+        }
         if f.ret.as_ref().is_some_and(scalar_return_annotation) {
             self.scalar_functions.insert(owner);
         }
@@ -2811,8 +2814,10 @@ impl Graph {
                 break;
             }
         }
+        let may_have_getters = !self.classes.is_empty() || !self.javascript_modules.is_empty();
         for (&event, &(owner, target)) in &self.known_direct_calls {
-            if may_call_unknown.contains(&target) {
+            if may_call_unknown.contains(&target) || (may_have_getters && self.property_read_functions.contains(&owner))
+            {
                 self.call_events.insert(event, owner);
             }
         }

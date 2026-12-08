@@ -1500,6 +1500,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 analysis,
                 root_pending: true,
                 template: false,
+                items: Vec::new(),
+                template_nulls: Vec::new(),
+                template_reactive: Vec::new(),
+                template_read: None,
             });
         }
         self.current = name.clone();
@@ -2361,7 +2365,16 @@ impl<'a, 'p> Compiler<'a, 'p> {
         for s in fx.scopes.iter().rev() {
             if let Some(l) = s.get(name) {
                 require_initialized_local(name, l, span)?;
-                return Ok(Resolved::Local(l.clone()));
+                let l = l.clone();
+                if let Some(ctx) = self.client.as_mut()
+                    && ctx.template
+                    && ctx.template_read.is_none()
+                    && (ctx.template_nulls.iter().any(|p| p == &l.php)
+                        || ctx.template_reactive.iter().any(|p| p == &l.php))
+                {
+                    ctx.template_read = Some((name.to_string(), span));
+                }
+                return Ok(Resolved::Local(l));
             }
         }
         let mut functions = vec![fx.function];
@@ -2416,6 +2429,13 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     caps.push((var.clone(), l.mutable || by_reference));
                 }
                 cur = c.outer.as_deref_mut();
+            }
+            if let Some(ctx) = self.client.as_mut()
+                && ctx.template
+                && ctx.template_read.is_none()
+                && (ctx.template_nulls.iter().any(|p| p == &l.php) || ctx.template_reactive.iter().any(|p| p == &l.php))
+            {
+                ctx.template_read = Some((name.to_string(), span));
             }
             return Ok(Resolved::Local(l));
         }
@@ -8140,11 +8160,51 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 ))
             }
             JsxKind::Fragment => {
-                let children = self.jsx_children(&jsx.children)?;
+                let children = if self.client.is_some() {
+                    self.jsx_client_children(&jsx.children, false)?.0
+                } else {
+                    self.jsx_children(&jsx.children)?
+                };
                 Ok(Out::atom(self.fold_children(children), Ty::Html))
             }
             JsxKind::Intrinsic(tag) => self.jsx_element(tag, jsx, span),
         }
+    }
+
+    fn jsx_client_children(&mut self, children: &[Expr], alone: bool) -> Result<(Vec<String>, Option<String>)> {
+        let mut out = Vec::new();
+        let mut text_directive = None;
+        for child in children {
+            if let ExprKind::Str(text) = &child.kind {
+                out.push(format!("\\SpacePress\\Html::raw({})", php_str(&jsx_escape(text))));
+                continue;
+            }
+            // A list or conditional over state: the server renders it now, and the browser
+            // re-renders it from a `<template>` when the state changes.
+            if let Some(reactive) = self.client_reactive(child)? {
+                out.push(self.client_reactive_php(child, reactive)?);
+                continue;
+            }
+            let saved_read = self.client.as_mut().and_then(|c| c.template_read.take());
+            let v = self.expr(child)?;
+            let v = self.finish_value(v, child.span)?;
+            self.jsx_child_type(&v.ty, child.span)?;
+            let child_read = self.client.as_mut().and_then(|c| c.template_read.take());
+            let is_reactive = self.client.as_ref().is_some_and(|c| c.reactive(child));
+            let (php, directive) = self.client_text(child, v.php, alone)?;
+            if let Some(c) = self.client.as_mut() {
+                c.template_read = if c.template && is_reactive {
+                    saved_read
+                } else {
+                    saved_read.or(child_read)
+                };
+            }
+            if let Some(r) = directive {
+                text_directive = Some(r);
+            }
+            out.push(php);
+        }
+        Ok((out, text_directive))
     }
 
     fn jsx_children(&mut self, children: &[Expr]) -> Result<Vec<String>> {
@@ -8314,11 +8374,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     // left to its directive: the server has no item to compute it from. A style
                     // object keeps the properties that don't change.
                     let value = match self.client.as_ref() {
-                        Some(ctx) if ctx.template && ctx.analysis.reactive(value) => match &value.kind {
+                        Some(ctx) if ctx.template && ctx.reactive(value) => match &value.kind {
                             ExprKind::Object(props) if name.eq_ignore_ascii_case("style") => {
                                 let fixed: Vec<Prop> = props
                                     .iter()
-                                    .filter(|p| !matches!(p, Prop::KV(_, v) if ctx.analysis.reactive(v)))
+                                    .filter(|p| !matches!(p, Prop::KV(_, v) if ctx.reactive(v)))
                                     .cloned()
                                     .collect();
                                 &Expr {
@@ -8415,26 +8475,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
         let mut client_children = None;
         if self.client.is_some() && !RAW_TEXT_TAGS.contains(&folded_tag.as_str()) {
             let alone = jsx.children.len() == 1;
-            let mut out = Vec::new();
-            for child in &jsx.children {
-                if let ExprKind::Str(text) = &child.kind {
-                    out.push(format!("\\SpacePress\\Html::raw({})", php_str(&jsx_escape(text))));
-                    continue;
-                }
-                // A list or conditional over state: the server renders it now, and the browser
-                // re-renders it from a `<template>` when the state changes.
-                if let Some(reactive) = self.client_reactive(child)? {
-                    out.push(self.client_reactive_php(child, reactive)?);
-                    continue;
-                }
-                let v = self.expr(child)?;
-                let v = self.finish_value(v, child.span)?;
-                self.jsx_child_type(&v.ty, child.span)?;
-                let (php, directive) = self.client_text(child, v.php, alone)?;
-                if let Some(r) = directive {
-                    entries.push(format!("'data-wp-text' => {}", php_str(&r)));
-                }
-                out.push(php);
+            let (out, text_directive) = self.jsx_client_children(&jsx.children, alone)?;
+            if let Some(r) = text_directive {
+                entries.push(format!("'data-wp-text' => {}", php_str(&r)));
             }
             client_children = Some(out);
         }

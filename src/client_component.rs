@@ -101,9 +101,24 @@ pub enum Binding {
     Shared,
     /// An imported CSS module's class map, known at build time: inlined as a JavaScript object.
     Static(String),
-    /// The item of a list a `data-wp-each--<name>` template renders: `context.<name>`, set per
-    /// item by the Interactivity runtime.
-    Item,
+}
+
+/// One derived getter in the store: its expression and the reactive list items in scope where it
+/// was written (empty for component-level derived `const`s).
+#[derive(Debug, Clone)]
+pub struct Derived {
+    pub name: String,
+    pub expr: Expr,
+    pub items: BTreeSet<String>,
+}
+
+/// One action handler in the store: its function and the reactive list items in scope where it was
+/// written (empty for component-level handlers).
+#[derive(Debug, Clone)]
+pub struct Action {
+    pub name: String,
+    pub func: Rc<Func>,
+    pub items: BTreeSet<String>,
 }
 
 /// One `useQuery(...)` / `useLive(...)` subscription in a client component.
@@ -135,10 +150,10 @@ pub struct Analysis {
     pub bindings: BTreeMap<String, Binding>,
     /// useState fields in source order: (field, initial expression).
     pub state: Vec<(String, Expr)>,
-    /// Derived consts in source order.
-    pub derived: Vec<(String, Expr)>,
-    /// Named handler functions (`const inc = () => …` / `function inc() {…}`).
-    pub actions: Vec<(String, Rc<Func>)>,
+    /// Derived consts and markup getters in source order.
+    pub derived: Vec<Derived>,
+    /// Named and inline handler functions (`const inc = () => …` / `function inc() {…}`).
+    pub actions: Vec<Action>,
     /// Inline handlers in JSX get a generated name: span → name.
     pub inline: BTreeMap<(u32, u32), String>,
     /// `useEffect(fn, deps)` / `useWatch(fn)` (watch) and `useMount(fn)` / `useEffect(fn, [])` (init) callbacks.
@@ -796,9 +811,10 @@ pub fn analyse(
                                     "pass state, props, derived values, or plain objects/literals as query arguments",
                                 ));
                             }
-                            let reactive = a.reactive(&query)
-                                || a.reactive(&enabled)
-                                || id_expr.as_ref().is_some_and(|id| a.reactive(id));
+                            let empty_items = BTreeSet::new();
+                            let reactive = a.reactive(&query, &empty_items)
+                                || a.reactive(&enabled, &empty_items)
+                                || id_expr.as_ref().is_some_and(|id| a.reactive(id, &empty_items));
                             a.live.push(LiveQuery {
                                 field: name.clone(),
                                 kind,
@@ -973,16 +989,28 @@ pub fn analyse(
                     ));
                 };
                 if let ExprKind::Func(func) = &init.kind {
-                    a.actions.push((name.clone(), func.clone()));
+                    a.actions.push(Action {
+                        name: name.clone(),
+                        func: func.clone(),
+                        items: BTreeSet::new(),
+                    });
                     a.bindings.insert(name.clone(), Binding::Action);
                 } else {
-                    a.derived.push((name.clone(), init.clone()));
+                    a.derived.push(Derived {
+                        name: name.clone(),
+                        expr: init.clone(),
+                        items: BTreeSet::new(),
+                    });
                     a.bindings.insert(name.clone(), Binding::Derived);
                 }
             }
             Stmt::Func(func) => {
                 let name = func.name.clone().unwrap_or_default();
-                a.actions.push((name.clone(), func.clone()));
+                a.actions.push(Action {
+                    name: name.clone(),
+                    func: func.clone(),
+                    items: BTreeSet::new(),
+                });
                 a.bindings.insert(name, Binding::Action);
             }
             Stmt::Expr(e) => {
@@ -1105,7 +1133,11 @@ pub fn analyse(
                         };
                         n += 1;
                         let name = format!("on{}{n}", capitalize(&event));
-                        a.actions.push((name.clone(), callback(1)?));
+                        a.actions.push(Action {
+                            name: name.clone(),
+                            func: callback(1)?,
+                            items: BTreeSet::new(),
+                        });
                         a.events.push((target, event, name));
                     }
                     Some(other) => {
@@ -1247,11 +1279,12 @@ impl Analysis {
     }
 
     /// The directive reference for an identifier used in markup: `context.count`, `state.label`.
-    pub fn reference(&self, name: &str) -> Option<String> {
+    pub fn reference(&self, name: &str, items: &BTreeSet<String>) -> Option<String> {
+        if items.contains(name) {
+            return Some(format!("context.{name}"));
+        }
         match self.bindings.get(name)? {
-            Binding::State { .. } | Binding::Mutation(_) | Binding::Prop | Binding::Item => {
-                Some(format!("context.{name}"))
-            }
+            Binding::State { .. } | Binding::Mutation(_) | Binding::Prop => Some(format!("context.{name}")),
             Binding::Derived | Binding::Shared => Some(format!("state.{name}")),
             Binding::Action => Some(format!("actions.{name}")),
             _ => None,
@@ -1260,7 +1293,7 @@ impl Analysis {
 
     /// The name of the action for a handler expression in markup: a named handler, or a generated
     /// name for an inline arrow (recorded so the store defines it).
-    pub fn handler(&mut self, value: &Expr, event: &str) -> Result<String> {
+    pub fn handler(&mut self, value: &Expr, event: &str, items: &BTreeSet<String>) -> Result<String> {
         match &value.kind {
             ExprKind::Ident(n) if self.bindings.get(n) == Some(&Binding::Action) => Ok(n.clone()),
             ExprKind::Func(f) => {
@@ -1270,7 +1303,11 @@ impl Analysis {
                 }
                 let name = format!("{event}{}", self.inline.len() + 1);
                 self.inline.insert(key, name.clone());
-                self.actions.push((name.clone(), f.clone()));
+                self.actions.push(Action {
+                    name: name.clone(),
+                    func: f.clone(),
+                    items: items.clone(),
+                });
                 Ok(name)
             }
             _ => Err(refuse(
@@ -1282,63 +1319,258 @@ impl Analysis {
     }
 
     /// Whether an expression only reads things the client can recompute: state, props, derived
-    /// values, shared state and literals, including through an arrow callback such as
-    /// `items.filter((it) => done.includes(it.key))`. Directives bind such expressions; anything
-    /// else is server-only and rendered once.
-    pub fn reactive(&self, e: &Expr) -> bool {
-        !matches!(e.kind, ExprKind::Func(_)) && self.reads(e, None) == Some(true)
+    /// values, shared state, active list items and literals, including through synchronous
+    /// callbacks such as `items.filter((it) => done.includes(it.key))` or `.reduce(...)`.
+    /// Directives bind such expressions; anything else is server-only and rendered once.
+    pub fn reactive(&self, e: &Expr, items: &BTreeSet<String>) -> bool {
+        !matches!(e.kind, ExprKind::Func(_)) && self.reads(e, items, None) == Some(true)
     }
 
-    /// Whether `e` reads something reactive, or None when the browser can't compute it. `locals`
-    /// are the parameters of the callbacks `e` sits in, if it sits in one.
-    fn reads(&self, e: &Expr, locals: Option<&BTreeSet<String>>) -> Option<bool> {
+    /// Whether `e` reads something reactive, or None when the browser can't compute it. `items`
+    /// are the enclosing reactive `.map()` item names; `locals` are the parameters and local
+    /// declarations of any callbacks `e` sits in.
+    fn reads(&self, e: &Expr, items: &BTreeSet<String>, locals: Option<&BTreeSet<String>>) -> Option<bool> {
         let mut reads = false;
         let mut ok = true;
         visit(e, &mut |x| match &x.kind {
+            ExprKind::Ident(n) if n == "this" || n == "arguments" => ok = false,
             ExprKind::Ident(n) if locals.is_some_and(|l| l.contains(n)) => {}
-            // A module helper called from a callback stays on the server, rendered once.
-            ExprKind::Ident(n) if locals.is_some() && !self.bindings.contains_key(n) && !self.is_global(n) => {
-                ok = false
-            }
+            ExprKind::Ident(n) if items.contains(n) => reads = true,
             ExprKind::Ident(n) => match self.bindings.get(n) {
                 Some(
-                    Binding::State { .. }
-                    | Binding::Mutation(_)
-                    | Binding::Prop
-                    | Binding::Derived
-                    | Binding::Shared
-                    | Binding::Item,
+                    Binding::State { .. } | Binding::Mutation(_) | Binding::Prop | Binding::Derived | Binding::Shared,
                 ) => reads = true,
-                // A class map is the same on both sides: inlined into the store.
+                // A class map is inlined into the store; an unbound name is either a browser
+                // global (valid in JS) or a module helper (which `js()` refuses when the whole
+                // expression is reactive, and stays server-only when `reads` is false).
                 Some(Binding::Static(_)) | None => {}
                 Some(_) => ok = false,
             },
-            // A synchronous arrow returning an expression: its body is computable when everything
-            // it reads besides its own parameters is.
-            ExprKind::Func(f) if f.is_arrow && !f.is_async && !f.is_generator => {
-                let FnBody::Expr(body) = &f.body else {
-                    ok = false;
-                    return;
-                };
-                let mut inner = locals.cloned().unwrap_or_default();
-                for p in &f.params {
-                    pattern_defaults(&p.pat, &mut |_| ok = false);
-                    if p.default.is_some() || p.rest {
-                        ok = false;
-                    }
-                    let mut names = Vec::new();
-                    p.pat.bindings(&mut names);
-                    inner.extend(names.into_iter().map(|(n, _)| n.to_string()));
-                }
-                match self.reads(body, Some(&inner)) {
-                    Some(r) => reads |= r,
-                    None => ok = false,
-                }
-            }
-            ExprKind::Jsx(_) | ExprKind::Await(_) | ExprKind::Func(_) => ok = false,
+            ExprKind::Func(f) => match self.reads_func(f, items, locals) {
+                Some(r) => reads |= r,
+                None => ok = false,
+            },
+            ExprKind::Jsx(_)
+            | ExprKind::Await(_)
+            | ExprKind::Yield { .. }
+            | ExprKind::Class(_)
+            | ExprKind::Delete(_)
+            | ExprKind::AssignPattern(..)
+            | ExprKind::BigInt(_)
+            | ExprKind::TemplateStrings { .. } => ok = false,
             _ => {}
         });
         ok.then_some(reads)
+    }
+
+    /// Synchronous arrow or `function` callback computable in the browser (mirrors [`Self::callback`]).
+    fn reads_func(&self, f: &Func, items: &BTreeSet<String>, locals: Option<&BTreeSet<String>>) -> Option<bool> {
+        if f.is_async || f.is_generator || f.receives_this {
+            return None;
+        }
+        let mut reads = false;
+        let mut inner = locals.cloned().unwrap_or_default();
+        if !f.is_arrow
+            && let Some(name) = &f.name
+        {
+            inner.insert(name.clone());
+        }
+        for p in &f.params {
+            let mut names = Vec::new();
+            p.pat.bindings(&mut names);
+            inner.extend(names.into_iter().map(|(n, _)| n.to_string()));
+        }
+        for p in &f.params {
+            let mut ok = true;
+            pattern_defaults(&p.pat, &mut |d| match self.reads(d, items, Some(&inner)) {
+                Some(r) => reads |= r,
+                None => ok = false,
+            });
+            if !ok {
+                return None;
+            }
+            if let Some(d) = &p.default {
+                reads |= self.reads(d, items, Some(&inner))?;
+            }
+        }
+        match &f.body {
+            FnBody::Expr(body) => reads |= self.reads(body, items, Some(&inner))?,
+            FnBody::Block(stmts) => reads |= self.reads_stmts(stmts, items, &inner)?,
+        }
+        Some(reads)
+    }
+
+    /// Statements inside a synchronous callback body (mirrors [`Self::stmts`] / [`Self::stmt`]).
+    fn reads_stmts(&self, stmts: &[Stmt], items: &BTreeSet<String>, outer: &BTreeSet<String>) -> Option<bool> {
+        let mut locals = outer.clone();
+        for s in stmts {
+            match s {
+                Stmt::Func(f) => locals.extend(f.name.clone()),
+                Stmt::Decl { pat, .. } => {
+                    let mut names = Vec::new();
+                    pat.bindings(&mut names);
+                    locals.extend(names.into_iter().map(|(n, _)| n.to_string()));
+                }
+                _ => {}
+            }
+        }
+        let mut reads = false;
+        for s in stmts {
+            reads |= self.reads_stmt(s, items, &mut locals)?;
+        }
+        Some(reads)
+    }
+
+    fn reads_stmt(&self, s: &Stmt, items: &BTreeSet<String>, locals: &mut BTreeSet<String>) -> Option<bool> {
+        let mut reads = false;
+        match s {
+            Stmt::Expr(e) | Stmt::Return(Some(e), _) | Stmt::Throw(e) => {
+                reads |= self.reads(e, items, Some(locals))?;
+            }
+            Stmt::Return(None, _) | Stmt::Break(..) | Stmt::Continue(..) => {}
+            Stmt::Decl { kind, pat, init, .. } => {
+                if *kind == DeclKind::Var {
+                    return None;
+                }
+                let mut names = Vec::new();
+                pat.bindings(&mut names);
+                locals.extend(names.into_iter().map(|(n, _)| n.to_string()));
+                let mut ok = true;
+                pattern_defaults(pat, &mut |d| match self.reads(d, items, Some(locals)) {
+                    Some(r) => reads |= r,
+                    None => ok = false,
+                });
+                if !ok {
+                    return None;
+                }
+                if let Some(e) = init {
+                    reads |= self.reads(e, items, Some(locals))?;
+                }
+            }
+            Stmt::If(c, t, e) => {
+                reads |= self.reads(c, items, Some(locals))?;
+                reads |= self.reads_stmts(t, items, locals)?;
+                if let Some(e) = e {
+                    reads |= self.reads_stmts(e, items, locals)?;
+                }
+            }
+            Stmt::For {
+                init,
+                test,
+                update,
+                body,
+                ..
+            } => {
+                let mut inner = locals.clone();
+                if let Some(init) = init.as_deref() {
+                    if matches!(init, Stmt::Block(_)) {
+                        return None;
+                    }
+                    reads |= self.reads_stmt(init, items, &mut inner)?;
+                }
+                if let Some(t) = test {
+                    reads |= self.reads(t, items, Some(&inner))?;
+                }
+                if let Some(u) = update {
+                    reads |= self.reads(u, items, Some(&inner))?;
+                }
+                reads |= self.reads_stmts(body, items, &inner)?;
+            }
+            Stmt::ForOf {
+                is_await,
+                kind,
+                pat,
+                iter,
+                body,
+                ..
+            } => {
+                if *is_await || *kind == DeclKind::Var {
+                    return None;
+                }
+                reads |= self.reads(iter, items, Some(locals))?;
+                let mut inner = locals.clone();
+                let mut names = Vec::new();
+                pat.bindings(&mut names);
+                inner.extend(names.into_iter().map(|(n, _)| n.to_string()));
+                let mut ok = true;
+                pattern_defaults(pat, &mut |d| match self.reads(d, items, Some(&inner)) {
+                    Some(r) => reads |= r,
+                    None => ok = false,
+                });
+                if !ok {
+                    return None;
+                }
+                reads |= self.reads_stmts(body, items, &inner)?;
+            }
+            Stmt::ForIn {
+                kind,
+                target,
+                iter,
+                body,
+                ..
+            } => {
+                if matches!(kind, Some(DeclKind::Var)) {
+                    return None;
+                }
+                reads |= self.reads(iter, items, Some(locals))?;
+                let mut inner = locals.clone();
+                match kind {
+                    Some(_) => {
+                        let ExprKind::Ident(n) = &target.kind else {
+                            return None;
+                        };
+                        inner.insert(n.clone());
+                    }
+                    None => {
+                        reads |= self.reads(target, items, Some(&inner))?;
+                    }
+                }
+                reads |= self.reads_stmts(body, items, &inner)?;
+            }
+            Stmt::While(test, body) | Stmt::DoWhile(body, test) => {
+                reads |= self.reads(test, items, Some(locals))?;
+                reads |= self.reads_stmts(body, items, locals)?;
+            }
+            Stmt::Labeled(_, body, _) => {
+                reads |= self.reads_stmt(body, items, locals)?;
+            }
+            Stmt::Switch { disc, cases, .. } => {
+                reads |= self.reads(disc, items, Some(locals))?;
+                let inner = locals.clone();
+                for (test, body) in cases {
+                    if let Some(t) = test {
+                        reads |= self.reads(t, items, Some(&inner))?;
+                    }
+                    reads |= self.reads_stmts(body, items, &inner)?;
+                }
+            }
+            Stmt::Try {
+                block,
+                param,
+                handler,
+                finalizer,
+            } => {
+                reads |= self.reads_stmts(block, items, locals)?;
+                if let Some(h) = handler {
+                    let mut inner = locals.clone();
+                    if let Some((n, _)) = param {
+                        inner.insert(n.clone());
+                    }
+                    reads |= self.reads_stmts(h, items, &inner)?;
+                }
+                if let Some(f) = finalizer {
+                    reads |= self.reads_stmts(f, items, locals)?;
+                }
+            }
+            Stmt::Block(b) => {
+                reads |= self.reads_stmts(b, items, locals)?;
+            }
+            Stmt::Func(f) => {
+                reads |= self.reads_func(f, items, Some(locals))?;
+            }
+            _ => return None,
+        }
+        Some(reads)
     }
 
     fn needs_eager_bindings(&self, component: &Func) -> bool {
@@ -1349,8 +1581,8 @@ impl Analysis {
         // Core evaluates derived getters on the first render. Their action implementations
         // and any helper for calling a server action must already be present.
         let mut eager = false;
-        for (_, expr) in &self.derived {
-            visit_deep(expr, &mut |x| {
+        for d in &self.derived {
+            visit_deep(&d.expr, &mut |x| {
                 eager |= match &x.kind {
                     ExprKind::Ident(n) => matches!(
                         self.bindings.get(n),
@@ -1383,7 +1615,7 @@ impl Analysis {
                         match &value.kind {
                             ExprKind::Func(f) => !f.params.is_empty(),
                             ExprKind::Ident(n) => {
-                                self.actions.iter().any(|(name, f)| name == n && !f.params.is_empty())
+                                self.actions.iter().any(|a| a.name == *n && !a.func.params.is_empty())
                             }
                             _ => false,
                         }
@@ -1409,9 +1641,18 @@ impl Analysis {
         for (name, init) in &self.shared {
             let _ = writeln!(out, "    {name}: {},", self.js(init, &Scope::default())?);
         }
-        for (name, e) in &self.derived {
-            let body = format!("      return {};\n", self.js(e, &Scope::default())?);
-            let _ = writeln!(out, "    get {name}() {{\n{}{body}    }},", prologue(&body, "      "));
+        for d in &self.derived {
+            let scope = Scope {
+                items: d.items.clone(),
+                ..Scope::default()
+            };
+            let body = format!("      return {};\n", self.js(&d.expr, &scope)?);
+            let _ = writeln!(
+                out,
+                "    get {}() {{\n{}{body}    }},",
+                d.name,
+                prologue(&body, "      ")
+            );
         }
         out.push_str("  }");
         Ok(out)
@@ -1423,6 +1664,7 @@ impl Analysis {
         let Some(policy) = &self.loading else { return Ok(None) };
         let policy = serde_json::to_string(policy).expect("loading policy");
         let names = |items: &[(String, Rc<Func>)]| items.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
+        let action_names: Vec<String> = self.actions.iter().map(|a| a.name.clone()).collect();
         let mut watches: Vec<String> = self.watch.iter().map(|w| w.name.clone()).collect();
         let mut mounts = names(&self.init);
         if self.has_dep_effects() {
@@ -1440,7 +1682,7 @@ impl Analysis {
             js_str(&self.namespace),
             self.state_source()?,
             js_str(implementation),
-            serde_json::to_string(&names(&self.actions)).unwrap(),
+            serde_json::to_string(&action_names).unwrap(),
             serde_json::to_string(&watches).unwrap(),
             serde_json::to_string(&mounts).unwrap(),
         )))
@@ -1501,18 +1743,19 @@ impl Analysis {
             let _ = writeln!(out, "  state: {},", self.state_source()?);
         }
         out.push_str("  actions: {\n");
-        for (name, f) in &self.actions {
-            out.push_str(&self.function(name, f, "    ")?);
+        for act in &self.actions {
+            out.push_str(&self.function(&act.name, &act.func, &act.items, "    ")?);
         }
         out.push_str("  },\n  callbacks: {\n");
+        let no_items = BTreeSet::new();
         for effect in &self.watch {
             match &effect.deps {
-                None => out.push_str(&self.function(&effect.name, &effect.func, "    ")?),
+                None => out.push_str(&self.function(&effect.name, &effect.func, &no_items, "    ")?),
                 Some(deps) => out.push_str(&self.dep_effect_function(&effect.name, &effect.func, deps, "    ")?),
             }
         }
         for (name, f) in &self.init {
-            out.push_str(&self.function(name, f, "    ")?);
+            out.push_str(&self.function(name, f, &no_items, "    ")?);
         }
         if self.has_dep_effects() {
             out.push_str(
@@ -1591,8 +1834,11 @@ impl Analysis {
 
     /// One action or callback: an async handler is a generator (each `await` a `yield`), and a
     /// handler that touches the event's sync-only API is wrapped in `withSyncEvent`.
-    fn function(&self, name: &str, f: &Func, pad: &str) -> Result<String> {
-        let mut scope = Scope::default();
+    fn function(&self, name: &str, f: &Func, items: &BTreeSet<String>, pad: &str) -> Result<String> {
+        let mut scope = Scope {
+            items: items.clone(),
+            ..Scope::default()
+        };
         let params = self.params(f, &mut scope)?.join(", ");
         scope.awaits = if f.is_async { Awaits::Yield } else { Awaits::Refuse };
         // Defaults run before the function body. Give nontrivial parameters an enclosing scope
@@ -1968,8 +2214,9 @@ impl Analysis {
                 ));
             }
             ExprKind::Ident(n) if scope.locals.contains(n) => n.clone(),
+            ExprKind::Ident(n) if scope.items.contains(n) => format!("context.{n}"),
             ExprKind::Ident(n) => match self.bindings.get(n) {
-                Some(Binding::State { .. } | Binding::Mutation(_) | Binding::Prop | Binding::Item) => {
+                Some(Binding::State { .. } | Binding::Mutation(_) | Binding::Prop) => {
                     format!("context.{n}")
                 }
                 // A derived value's getter reads `getContext()`, and a handler reads it when it
@@ -2417,6 +2664,13 @@ impl Analysis {
         if let ExprKind::Ident(n) = &root.kind
             && !scope.locals.contains(n)
         {
+            if scope.items.contains(n) {
+                return Err(refuse(
+                    target.span,
+                    format!("`{n}` can't be assigned here"),
+                    "keep changing values in `useState`",
+                ));
+            }
             return match self.bindings.get(n) {
                 Some(Binding::State { setter: Some(s) }) if std::ptr::eq(root, target) => Err(refuse(
                     target.span,
@@ -2443,10 +2697,11 @@ impl Analysis {
     }
 }
 
-/// Locals declared inside a handler, and what `await` compiles to where the code runs.
+/// Locals declared inside a handler, active reactive list items, and what `await` compiles to.
 #[derive(Debug, Default, Clone)]
 pub struct Scope {
     pub locals: BTreeSet<String>,
+    pub items: BTreeSet<String>,
     pub awaits: Awaits,
     /// Inside a callback nested in a handler, which may run after the handler has returned.
     pub deferred: bool,
@@ -2739,7 +2994,7 @@ fn func_exprs(func: &Func, f: &mut dyn FnMut(&Expr)) {
 }
 
 /// [`visit`], descending into function bodies too.
-fn visit_deep(e: &Expr, f: &mut dyn FnMut(&Expr)) {
+pub fn visit_deep(e: &Expr, f: &mut dyn FnMut(&Expr)) {
     visit(e, &mut |x| {
         f(x);
         if let ExprKind::Func(func) = &x.kind {

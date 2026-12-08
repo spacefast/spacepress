@@ -263,7 +263,7 @@
     "component": "components/client.tsx#Tally",
     "props": {
       "groups": [
-        { "key": "a", "items": [{ "key": "a1", "label": "One" }, { "key": "a2", "label": "<Two>" }] },
+        { "key": "a", "items": [{ "key": "a1", "label": "One" }, { "key": "a2", "label": "<Two>" }], "extra": ["x", "y"] },
         { "key": "b", "items": [{ "key": "b1", "label": "Three" }] }
       ],
       "done": ["a2"]

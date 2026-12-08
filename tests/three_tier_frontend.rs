@@ -820,3 +820,109 @@ export function Widget({ text }: { text: string }) {
         "changing an npm dependency of a plugin React island must change the plugin browser approval digest"
     );
 }
+
+#[test]
+fn reactive_list_items_stay_scoped_and_optional_map_fragments_and_callbacks_compile() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(
+        root,
+        "spacepress.config.ts",
+        "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"template-safety\" });\n",
+    );
+    write(
+        root,
+        "sp/components/Board.tsx",
+        r#""use client";
+import { useState } from "react";
+
+const BRAND = "teal";
+const it = "footer-copy";
+
+type Group = { key: string; items?: { key: string; on: boolean }[] };
+
+export function Board({ groups }: { groups: Group[] }) {
+  const [count, setCount] = useState(0);
+  const check = () => {
+    console.log(history.length);
+  };
+  return (
+    <div style={{ color: BRAND, opacity: count > 0 ? 1 : 0.5 }}>
+      <button onClick={check}>check</button>
+      <button onClick={() => setCount(count + 1)}>inc</button>
+      <>{count}</>
+      <ul>
+        {groups.map((history) => (
+          <li key={history.key}>
+            <>
+              <span>
+                {(history.items ?? []).reduce((acc, item) => {
+                  if (item.on) return acc + 1;
+                  return acc;
+                }, 0)}
+              </span>
+              <em>
+                {history.items?.map((it) => (
+                  <b key={it.key}>{it.key}</b>
+                ))}
+              </em>
+            </>
+          </li>
+        ))}
+      </ul>
+      <footer>{it}</footer>
+    </div>
+  );
+}
+"#,
+    );
+
+    let built = compile_ok(root);
+    let island = built.schema.islands.get("template-safety/Board").expect("Board island");
+
+    // A list item named `history` must NOT shadow browser global `history` in component-level handlers.
+    assert!(
+        island.source.contains("console.log(history.length)"),
+        "list item `history` leaked into component handler:\n{}",
+        island.source
+    );
+    assert!(
+        !island.source.contains("console.log(context.history.length)"),
+        "list item `history` poisoned component handler:\n{}",
+        island.source
+    );
+    // Optional `.map()` generates a nullish-coalesced `?? []` array getter and `data-wp-each--it`.
+    assert!(
+        island.source.contains("(context.history.items ?? [])"),
+        "expected optional map to default to []:\n{}",
+        island.source
+    );
+    assert!(
+        built.functions_php.contains("'data-wp-each--it'"),
+        "expected nested optional map directive:\n{}",
+        built.functions_php
+    );
+    // Fragment `<>{count}</>` gets a `data-wp-text` span instead of being silently static.
+    assert!(
+        built.functions_php.contains("'data-wp-text' => 'context.count'"),
+        "expected fragment child to emit data-wp-text:\n{}",
+        built.functions_php
+    );
+    // Mixed static/reactive `style` emits `data-wp-style--opacity` without leaking `BRAND` to JS.
+    assert!(
+        built.functions_php.contains("'data-wp-style--opacity'"),
+        "expected reactive style property directive:\n{}",
+        built.functions_php
+    );
+    assert!(
+        !island.source.contains("BRAND"),
+        "static style property leaked into store:\n{}",
+        island.source
+    );
+    // Module const `it` rendered after the list is static (no `data-wp-text="context.it"`).
+    assert!(
+        !built.functions_php.contains("'data-wp-text' => 'context.it'"),
+        "list item `it` leaked into <footer>{{it}}</footer> after the list:\n{}",
+        built.functions_php
+    );
+}

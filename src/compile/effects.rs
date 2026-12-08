@@ -772,7 +772,7 @@ struct Solved {
     external_touched: IndexSet<Span>,
     /// Write events that visited a hidden non-empty-path alias not yet known to be external or escaped.
     has_hidden_alias: IndexSet<Span>,
-    /// Functions whose `function_writes` contains a non-local external or escaped write.
+    /// Functions whose `function_writes` contains an external or escaped write.
     function_writes_external: IndexSet<Span>,
     /// Places and escapes a function's `function_writes` was checked against without changing an external value.
     function_external_checked: IndexMap<Span, (usize, usize)>,
@@ -3227,13 +3227,16 @@ impl Graph {
                     .copied()
                     .unwrap_or_default();
                 let place = |id: &Id| &self.places[*id as usize];
-                let changes_external = paths.unread(places_seen, paths.len()).iter().map(place).any(|p| {
-                    !p.path.is_empty()
-                        && self.bindings.get(&p.binding) != Some(function)
-                        && (self.external.contains(&p.binding) || escaped(p, 0))
-                }) || paths.unread(0, places_seen).iter().map(place).any(|p| {
-                    !p.path.is_empty() && self.bindings.get(&p.binding) != Some(function) && escaped(p, escapes_seen)
-                });
+                let changes_external = paths
+                    .unread(places_seen, paths.len())
+                    .iter()
+                    .map(place)
+                    .any(|p| !p.path.is_empty() && (self.external.contains(&p.binding) || escaped(p, 0)))
+                    || paths
+                        .unread(0, places_seen)
+                        .iter()
+                        .map(place)
+                        .any(|p| !p.path.is_empty() && escaped(p, escapes_seen));
                 if changes_external {
                     solved.function_writes_external.insert(*function);
                 } else {

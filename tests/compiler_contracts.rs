@@ -6046,6 +6046,28 @@ export default defineConfig({ name: "inv4e" });
 "#,
         ),
         (
+            "array-filter-callback-mutating-module-map-invalidates-narrowing",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null };
+const boxes: Map<string, Box> = new Map([["k", { v: 1 }]]);
+function clear() {
+  const box = boxes.get("k")!;
+  box.v = null;
+  return box;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const b = boxes.get("k")!;
+  if (b.v !== null) {
+    [0].filter(clear);
+    return b.v;
+  }
+  return 0;
+});
+export default defineConfig({ name: "inv4f" });
+"#,
+        ),
+        (
             "getter-side-effect-invalidates-narrowed-field",
             None,
             r#"import { defineConfig, mutation } from "spacepress";

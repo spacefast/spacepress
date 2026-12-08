@@ -2945,7 +2945,12 @@ impl Graph {
             if !deferred_by_owner.is_empty() {
                 let mut tainted: IndexSet<Span> = IndexSet::new();
                 for (&owner, set) in self.function_writes.iter().chain(&self.function_numeric) {
-                    if set.order.iter().any(|&id| !self.places[id as usize].path.is_empty()) {
+                    if set.order.iter().any(|&id| {
+                        let place = &self.places[id as usize];
+                        !place.path.is_empty()
+                            || self.captured.contains(&place.binding)
+                            || self.bindings.get(&place.binding) != Some(&owner)
+                    }) {
                         tainted.insert(owner);
                     }
                 }

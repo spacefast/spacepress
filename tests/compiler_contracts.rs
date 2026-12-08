@@ -6321,6 +6321,30 @@ export const m = mutation({ access: "admin" }, async (): Promise<number> => {
 export default defineConfig({ name: "inv22" });
 "#,
         ),
+        (
+            "captured-rebind-in-valueof-invalidates-narrowing",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null };
+function noop(_b: Box): void {}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  let b: Box = { v: 2 };
+  const obj = {
+    valueOf() {
+      b = { v: null };
+      return 0;
+    },
+  };
+  if (b.v !== null) {
+    const _n = +obj;
+    noop(b);
+    return b.v;
+  }
+  return 0;
+});
+export default defineConfig({ name: "inv23" });
+"#,
+        ),
     ];
     for (label, helper, source) in invalidation_cases {
         let dir = tempfile::tempdir().unwrap();

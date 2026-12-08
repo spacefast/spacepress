@@ -4,16 +4,10 @@ declare(strict_types=1);
 
 namespace SpacePress;
 
-/**
- * Shared rules for the crypto built-ins (Node\Crypto, Node\Hash) and Web Crypto's `randomUUID`. Hash and HMAC data is capped at 1 MiB in total. A MAC key read from
- * `process.env.NAME` is trimmed, and a missing or blank one is refused; any other key is used as
- * given.
- */
 final class Crypto {
 
 	public const MAX_DATA = 1048576;
 
-	/** `createHmac(algorithm, process.env.NAME)`'s key: the variable trimmed, which must be set. */
 	public static function envKey( string $name ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Called by compiled PHP.
 		$value  = Env::get( $name );
 		$secret = null === $value ? '' : self::trim( $value );
@@ -34,7 +28,6 @@ final class Crypto {
 		return substr( $h, 0, 8 ) . '-' . substr( $h, 8, 4 ) . '-' . substr( $h, 12, 4 ) . '-' . substr( $h, 16, 4 ) . '-' . substr( $h, 20 );
 	}
 
-	/** Rust's `str::trim`: Unicode White_Space at both ends, which the original keyring applied. */
 	private static function trim( string $value ): string {
 		$space   = '[\x{9}-\x{D}\x{20}\x{85}\x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}]';
 		$trimmed = preg_replace( "/\\A$space+|$space+\\z/u", '', $value );

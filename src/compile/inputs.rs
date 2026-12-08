@@ -1,21 +1,12 @@
-//! The input of a `query()`, `mutation()`, `job(options, handler)` or `cron()` is its handler's first
-//! parameter type: `async ({ id, limit = 10 }: { id: number; limit?: number }) => ...`. This module
-//! reads that type before anything uses the input, and turns it into the input fields the rest of
-//! SpacePress already knows (the runtime's validation, the client, the Ability and OpenAPI schemas,
-//! admin screens), so a typed input is validated exactly as the old `input: { ... }` columns were.
-
 use super::*;
 use crate::extract::Slot;
 
 /// A handler's inferred input: the slot it belongs to, its fields, and its parameter type.
 pub type Inferred = (Slot, IndexMap<String, Column>, Ty);
 
-/// A field of an inferred input, in the order the type lists them.
 struct Field {
     name: String,
     ty: Ty,
-    /// `limit?: number`: the caller may leave it out, and the handler's destructuring default
-    /// (`{ limit = 10 }`) applies.
     optional: bool,
 }
 
@@ -60,9 +51,7 @@ impl Compiler<'_, '_> {
         (out, errors)
     }
 
-    /// The input fields of one handler, and the type its second parameter (after `ctx`) has inside the handler.
     fn inferred_input(&mut self, f: &Func, what: &str) -> Result<(IndexMap<String, Column>, Ty)> {
-        // Param 0 is `ctx` (after hidden `this` if present); param 1 is the typed input.
         let Some(p) = f.params.get(usize::from(receives_this(f)) + 1) else {
             return Ok((IndexMap::new(), Ty::Obj(IndexMap::new())));
         };
@@ -74,9 +63,7 @@ impl Compiler<'_, '_> {
                 help,
             );
         }
-        // Installed package TypeScript is type-erased; its declared parameter type still names the input.
         let Some(ann) = p.ann.as_ref().or(p.declared.as_ref()) else {
-            // `async (input: { ... }, ctx) => ...`: the 0.3 order, with `ctx` second.
             if matches!(&p.pat, Pat::Id(name, _) if name == "ctx") {
                 return err_help(
                     p.span,
@@ -107,7 +94,6 @@ impl Compiler<'_, '_> {
                     "use a plain identifier (letters, digits and underscores)",
                 );
             }
-            // An optional property's undefined is presence, not a value the caller sends.
             let t = if *optional { strip_undefined(t) } else { t.clone() };
             fields.push(Field {
                 name: name.clone(),
@@ -123,7 +109,6 @@ impl Compiler<'_, '_> {
         Ok((input, ty))
     }
 
-    /// One field: a column the runtime validates, typed as the parameter type says.
     fn input_column(&mut self, field: &Field, span: Span) -> Result<Column> {
         let nullable = field.ty.is_nullable() && field.ty != Ty::Unknown;
         let base = field.ty.non_null();
@@ -165,7 +150,6 @@ impl Compiler<'_, '_> {
                 );
             }
             _ => {
-                // As for `json<T>()`: what JSON brings back must still be a T.
                 if !assignable(&types::json_wire_type(&base), &base) {
                     return err_help(
                         span,
@@ -177,7 +161,6 @@ impl Compiler<'_, '_> {
                         "use string, number, boolean, null, or arrays and objects of those",
                     );
                 }
-                // `unknown` is any JSON value; every other type is checked against its JSON Schema.
                 let shape = if base == Ty::Unknown {
                     None
                 } else {
@@ -200,18 +183,13 @@ impl Compiler<'_, '_> {
                 c
             }
         };
-        // Null only where the type says so; left out only where the property is optional. A field
-        // the caller leaves out stays out, so the handler reads `undefined` and its destructuring
-        // default applies.
         col.not_null = !nullable;
         col.omit = field.optional;
-        // `name: string | null` must be sent, as null or a string; only `name?:` may be left out.
         col.required = nullable && !field.optional;
         Ok(col)
     }
 }
 
-/// `string` literals of a union like `"asc" | "desc"`, or None.
 fn string_literals(t: &Ty) -> Option<Vec<String>> {
     let items: Vec<&Ty> = match t {
         Ty::Union(items) => items.iter().collect(),

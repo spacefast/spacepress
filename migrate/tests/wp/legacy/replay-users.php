@@ -1,6 +1,4 @@
 <?php
-// Loads users.json (the rows the ORIGINAL identity plugin wrote, captured by users-seed.php) with
-// their original ids. Creates the original identity tables with that plugin's own column shapes.
 declare(strict_types=1);
 
 global $wpdb;

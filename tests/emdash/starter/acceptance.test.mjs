@@ -13,8 +13,6 @@ async function save(name, value) {
   await writeFile(join(evidence, name), typeof value === 'string' ? value : JSON.stringify(value, null, 2));
 }
 
-// One owner for the three related examples. Each subtest proves its own seam:
-// blank's native WordPress, starter's native/SCF editing, blog's delivery surfaces.
 test('official publishing counterparts run on native Studio with owned cleanup', { timeout: 1200000 }, async (t) => {
   for (const mode of ['blank', 'starter', 'blog']) await t.test(mode, { timeout: 600000 }, async (t) => {
     const project = await makeProject(mode);
@@ -185,7 +183,6 @@ test('official publishing counterparts run on native Studio with owned cleanup',
       await wp(project, 'option', 'update', 'blogname', 'Renamed native publication');
       assert.match(await html('/'), /Renamed native publication/);
       await save('blog-final.html', conversation);
-      // Restarting native dev preserves editor data and unrelated plugins.
       const unrelated = join(receipt.site, 'wp-content/plugins/publication-unrelated');
       await mkdir(unrelated);
       await writeFile(join(unrelated, 'publication-unrelated.php'), '<?php /* Plugin Name: Publication unrelated */');

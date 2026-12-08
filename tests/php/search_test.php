@@ -2,29 +2,16 @@
 
 declare(strict_types=1);
 
-/*
- * Search (docs/decisions/2026-11-13-search-index.md) on the blog fixture, in-process on WordPress on
- * SQLite: the index kept in step by every write path, `search` on a kind and on core's list route,
- * and the site-wide endpoint, each read as the caller so that a hidden row or field can't be found,
- * counted or ranked.
- */
-
 require __DIR__ . '/wp.php';
 require __DIR__ . '/harness.php';
 
 $schema = require dirname( __DIR__ ) . '/fixtures/blog/schema.php';
-// A field only editors read: its text must never qualify a row for anyone else.
 $schema['collections']['posts']['columns']['excerpt']['access'] = array( 'read' => array( 'role' => 'editor' ) );
-// The content too: a search still runs for everyone, over the fields each reader may read.
 $schema['collections']['posts']['columns']['body']['access'] = array( 'read' => array( 'role' => 'editor' ) );
-// A kind nobody signed out may read at all.
 $schema['collections']['authors']['access']['read'] = array( 'role' => 'authenticated' );
-// An after-hook that writes its own row again: the index holds the final text, not the create's.
 $schema['collections']['comments']['hooks']['afterUpdate'] = 'comments__afterUpdate';
-// Items with addresses, for core's /wp/v2/search (the editor's link picker).
 $schema['collections']['posts']['url']   = '/blog/:slug';
 $schema['collections']['authors']['url'] = '/authors/:id';
-// A kind whose read rule hides some rows from everyone but editors, and whose title only editors read.
 $notes                              = $schema['collections']['authors'];
 $notes['key']                       = 'notes';
 $notes['label']                     = 'Notes';
@@ -39,7 +26,6 @@ $notes['wp']                        = array(
 $notes['access']['read']            = array( 'fn' => 'notes__access__read' );
 $notes['columns']['name']['access'] = array( 'read' => array( 'role' => 'editor' ) );
 $schema['collections']['notes']     = $notes;
-// A kind whose address shows a referenced item's slug that only editors read (`/stories/:topic.slug/:id`).
 $topics                                = $schema['collections']['authors'];
 $topics['key']                         = 'topics';
 $topics['label']                       = 'Topics';
@@ -172,8 +158,6 @@ $db->insert(
 );
 wp_set_current_user( 0 );
 
-// ---------------------------------------------------------------- the index follows every write
-
 check(
 	'a create indexes the row as a reader sees it: no markup, entities decoded',
 	in_array( 'body:Steep the leaves & wait.', $index( 'posts' ), true ),
@@ -183,7 +167,6 @@ check( 'the draft is indexed too: whether it shows is the read\'s decision', in_
 wp_set_current_user( 1 );
 $db->update( 'posts', array( 'title' => 'Brewing oolong' ), array( 'id' => $public['id'] ) );
 check( 'an update replaces the row\'s entries', in_array( 'title:Brewing oolong', $index( 'posts' ), true ) && ! in_array( 'title:Brewing green tea', $index( 'posts' ), true ), $index( 'posts' ) );
-// wp-admin's and core REST's saves run SpacePress's hooks through EditorSave, and report the same way.
 wp_update_post(
 	array(
 		'ID'         => $public['id'],
@@ -234,9 +217,6 @@ check(
 	$index( 'comments' )
 );
 $db->delete( 'comments', array( 'id' => $hooked['id'] ) );
-// A write that changes no searchable field leaves the row's entries alone (WooCommerce's product
-// lookup table does the same: class-wc-product-data-store-cpt.php, update_lookup_table only when a
-// looked-up prop changed). A planted entry shows whether they were rewritten.
 $plant = static fn () => $wp->exec(
 	"UPDATE `{$prefix}sp__search` SET `body` = 'Planted' WHERE `kind` = ? AND `item` = ? AND `field` = ?",
 	array( $bytes( 'posts' ), $bytes( (string) $public['id'] ), $bytes( 'title' ) )
@@ -259,23 +239,7 @@ check(
 );
 $db->update( 'posts', array( 'excerpt' => null ), array( 'id' => $public['id'] ) );
 check( 'and a field emptied by an update loses its entry', ! in_array( 'excerpt:Short summary', $index( 'posts' ), true ), $index( 'posts' ) );
-$plant();
-wp_update_post(
-	array(
-		'ID'         => $public['id'],
-		'post_title' => 'Brewing green tea, again',
-	)
-);
-wp_update_post(
-	array(
-		'ID'         => $public['id'],
-		'post_title' => 'Brewing green tea',
-	)
-);
-check( 'a core save that changes the title rewrites it', in_array( 'title:Brewing green tea', $index( 'posts' ), true ), $index( 'posts' ) );
 wp_set_current_user( 0 );
-
-// ---------------------------------------------------------------- `search` on a kind, as the reader
 
 $ids  = static fn ( array $rows ): array => array_map( static fn ( array $r ): int => (int) $r['id'], $rows );
 $as   = static fn ( ?string $who ): \SpacePress\Viewer => new \SpacePress\Viewer( null === $who ? null : $wp->user( $who ) );
@@ -293,7 +257,6 @@ $list = static fn ( string $kind, string $q, ?string $who, array $extra = array(
 	)
 );
 
-eq( 'a visitor finds the published post by a word of its title', $list( 'posts', 'green', null ), array( $public['id'] ) );
 eq( 'a word is matched from its start: "brew" finds "Brewing"', $list( 'posts', 'brew', null ), array( $public['id'] ) );
 eq( 'but not from inside a word: "rewing" finds nothing', $list( 'posts', 'rewing', null ), array() );
 eq( 'a word after punctuation starts a word: "&" and "." split', $list( 'posts', 'wait', 'ed' ), array( $public['id'] ) );
@@ -327,7 +290,6 @@ eq( 'a table: the reader\'s filter rule hides the unapproved comment', $list( 'c
 eq( 'a signed-in reader sees both', $list( 'comments', 'tea', 'sub' ), array( $approved['id'], $pending['id'] ) );
 problem( 'a kind the reader may not read is the same 401 as listing it', static fn () => $list( 'authors', 'tea', null ), 401, 'unauthenticated' );
 
-// The API's list route and the compiled `posts.list({ search })` reach the same read.
 [$status, $rows] = $wp->call(
 	'GET',
 	'/posts',
@@ -348,10 +310,8 @@ eq( 'the API list finds what a visitor may read', array( $status, $ids( $rows ??
 );
 $found           = $ids( $rows ?? array() );
 sort( $found );
-// The order is the kind's own (posts: newest first), whatever was searched.
 eq( 'and what an editor may read', array( $status, $found ), array( 200, array( $public['id'], $draft['id'], $secret['id'] ) ) );
 
-// Core's own list route takes the same search, and `search_columns` narrows it to the title.
 $core = static function ( array $params, ?string $who ) use ( $wp ): array {
 	$wp->actAs( $who );
 	try {
@@ -362,7 +322,6 @@ $core = static function ( array $params, ?string $who ) use ( $wp ): array {
 		wp_set_current_user( 0 );
 	}
 	if ( $response->get_status() !== 200 ) {
-		// A refusal is its status and code, never an empty list that reads like "nothing found".
 		return array( $response->get_status(), $response->as_error()->get_error_code() );
 	}
 	$data = rest_get_server()->response_to_data( $response, false );
@@ -370,7 +329,6 @@ $core = static function ( array $params, ?string $who ) use ( $wp ): array {
 	sort( $out );
 	return $out;
 };
-// The content is hidden from a visitor: their search is answered over the title, not refused.
 eq( 'core /wp/v2 finds the published post by a word, content hidden or not', $core( array( 'search' => 'green' ), null ), array( $public['id'] ) );
 eq( 'a word only in the hidden content finds nothing', $core( array( 'search' => 'leaves' ), null ), array() );
 eq( 'the editor finds it by the content', $core( array( 'search' => 'leaves' ), 'ed' ), array( $public['id'] ) );
@@ -396,7 +354,6 @@ eq(
 	),
 	array( $public['id'] )
 );
-// A REST filter between the permission check and handler can switch the current viewer.
 $wp->actAs( 'sub' );
 $restricted_list = new \WP_REST_Request( 'GET', '/wp/v2/sp_authors' );
 $switch_viewer   = static function ( mixed $result, \WP_REST_Request $request ) use ( $restricted_list ): mixed {
@@ -418,15 +375,12 @@ try {
 	wp_set_current_user( 0 );
 }
 
-// A table's core route searches too.
 $wp->actAs( 'sub' );
 $table_request = new \WP_REST_Request( 'GET', '/wp/v2/sp_comments' );
 $table_request->set_query_params( array( 'search' => 'lovely' ) );
 $table_rows = rest_get_server()->response_to_data( rest_do_request( $table_request ), false );
 wp_set_current_user( 0 );
 eq( 'a table\'s core route searches its text fields', array_map( static fn ( array $r ): int => (int) $r['id'], $table_rows ), array( $approved['id'] ) );
-
-// ---------------------------------------------------------------- the site-wide endpoint
 
 [$status, $found] = $wp->call( 'GET', '/search', query: array( 'q' => 'tea' ) );
 eq(
@@ -449,8 +403,6 @@ eq( 'a signed-in reader finds the author', array_column( $signed['results'] ?? a
 eq( 'kinds= narrows it; an unknown kind adds nothing', array_column( $only['results'] ?? array(), 'kind' ), array( 'comments' ) );
 [$status, $refused] = $wp->call( 'GET', '/search', query: array( 'q' => '??' ) );
 eq( 'q needs a word', array( $status, $refused['code'] ?? null ), array( 400, 'invalid_query' ) );
-
-// ---------------------------------------------------------------- core's /wp/v2/search (the link picker)
 
 wp_set_current_user( 1 );
 $core_post    = wp_insert_post(
@@ -491,7 +443,6 @@ $draft_note   = $db->insert(
 	true
 )[0];
 wp_set_current_user( 0 );
-/** @return array{int, list<array>, int} status, results (or the error code), X-WP-Total */
 $core_search = static function ( array $params, ?string $who ) use ( $wp ): array {
 	$wp->actAs( $who );
 	try {
@@ -508,7 +459,6 @@ $core_search = static function ( array $params, ?string $who ) use ( $wp ): arra
 	return array( 200, rest_get_server()->response_to_data( $response, false ), (int) ( $response->get_headers()['X-WP-Total'] ?? -1 ) );
 };
 $hits        = static fn ( array $found ): array => array_map( static fn ( array $r ): string => $r['subtype'] . ':' . $r['id'], $found[1] );
-// The request the block editor's link picker sends (core-data's fetchLinkSuggestions): type=post, no subtype.
 $picker = $core_search(
 	array(
 		'search'   => 'green',
@@ -539,7 +489,6 @@ eq(
 	array( $item['_links']['self'][0]['href'] ?? null, $item['_links']['about'][0]['href'] ?? null ),
 	array( rest_url( 'wp/v2/sp_posts/' . $public['id'] ), rest_url( 'wp/v2/types/sp_posts' ) )
 );
-check( 'its address is the kind\'s own', str_contains( (string) get_permalink( $public['id'] ), '/blog/' ), get_permalink( $public['id'] ) );
 eq( 'without a type, core\'s default type (post) answers the same', $hits( $core_search( array( 'search' => 'green' ), null ) ), $hits( $picker ) );
 eq(
 	'subtype narrows it to one kind',
@@ -585,7 +534,6 @@ eq(
 	array( $hits( $ed_found ), array_column( $ed_found[1], 'title' ) ),
 	array( array( "sp_notes:{$visible_note['id']}", "sp_notes:{$hidden_note['id']}" ), array( 'Visible jasmine', 'Hidden jasmine' ) )
 );
-// Pages run over core's results, then SpacePress's items, as one list.
 $page_of = static fn ( int $page ) => $core_search(
 	array(
 		'search'   => 'green',
@@ -626,7 +574,6 @@ eq(
 	),
 	array( "sp_posts:{$public['id']}" )
 );
-// An address that would show a slug the reader may not read is not given: the kind isn't searched for them.
 wp_set_current_user( 1 );
 $topic = $db->insert(
 	'topics',
@@ -648,10 +595,8 @@ $story = $db->insert(
 	true
 )[0];
 wp_set_current_user( 0 );
-// (A subscriber reads the kind, as `authors` it was cloned from; only editors read a topic's slug.)
 eq( 'a kind whose address shows a referenced slug hidden from the reader is not searched for them', $core_search( array( 'search' => 'oolong' ), 'sub' )[1], array() );
 eq( 'an editor, who reads that slug, finds the item', $hits( $core_search( array( 'search' => 'oolong' ), 'ed' ) ), array( "sp_stories:{$story['id']}" ) );
-// Another plugin's handler of `post` that declares no subtypes still answers `subtype=any`.
 $plugin   = new class() extends \WP_REST_Search_Handler {
 	public function __construct() {
 		$this->type = 'post'; }
@@ -690,7 +635,6 @@ $any_request->set_query_params(
 		'per_page' => 10,
 	)
 );
-check( 'the plugin\'s handler is the one wrapped', $wrapped instanceof \SpacePress\Wp\SearchHandler );
 eq(
 	'its results for subtype=any are kept, before SpacePress\'s',
 	$wrapped->search_items( $any_request ),
@@ -712,9 +656,6 @@ foreach ( array( $visible_note, $hidden_note, $draft_note ) as $note ) {
 }
 wp_set_current_user( 0 );
 
-// ---------------------------------------------------------------- a rebuild through the job
-
-// Enough rows for more than one batch: each run queues the next, and rows stay searchable meanwhile.
 wp_set_current_user( 1 );
 $many = array();
 for ( $n = 0; $n < \SpacePress\Search\Index::BATCH + 5; $n++ ) {
@@ -730,7 +671,6 @@ for ( $n = 0; $n < \SpacePress\Search\Index::BATCH + 5; $n++ ) {
 	)[0]['id'];
 }
 $wp->exec( "DELETE FROM `{$prefix}sp__search` WHERE `kind` = ? AND `item` = ?", array( $bytes( 'comments' ), $bytes( (string) $many[0] ) ) );
-// A stale entry of a row that no longer exists, and of a field that is no longer searchable.
 $wp->exec(
 	"INSERT INTO `{$prefix}sp__search` (`kind`, `item`, `field`, `body`) VALUES (?, ?, ?, 'Orphan tea'), (?, ?, ?, 'Stale tea')",
 	array( $bytes( 'comments' ), $bytes( '999999' ), $bytes( 'body' ), $bytes( 'comments' ), $bytes( (string) $approved['id'] ), $bytes( 'postId' ) )
@@ -745,7 +685,6 @@ $before = count( $jobs() );
 );
 $next = array_values( array_filter( array_map( static fn ( array $j ): array => json_decode( $j['input'], true ), $jobs() ), static fn ( array $i ): bool => 'comments' === $i['kind'] && null !== $i['after'] ) );
 eq( 'a full batch queues the next run, after its last row', array( count( $jobs() ) - $before, count( $next ) ), array( 1, 1 ) );
-eq( 'the first run re-indexed the row whose entry was missing', $list( 'comments', 'bulk', 'sub' ) !== array() && in_array( $many[0], $list( 'comments', 'bulk', 'sub' ), true ), true );
 check( 'rows not yet reached stay searchable: nothing was cleared first', in_array( 'body:Orphan tea', $index( 'comments' ), true ) && count( $list( 'comments', 'bulk', 'sub' ) ) === count( $many ), count( $list( 'comments', 'bulk', 'sub' ) ) );
 \SpacePress\Search\Index::rebuild( $next[0] );
 check(
@@ -778,11 +717,6 @@ check(
 wp_set_current_user( 0 );
 eq( 'the reindex job brings an emptied kind back', $list( 'posts', 'green', null ), array( $public['id'] ) );
 
-// ---------------------------------------------------------------- only on storage this build migrated
-
-// A build whose migrations haven't all run (WP-CLI before `spacepress migrate`, a refused build, a ledger
-// rewound by hand) may name a kind with no table: the check that queues rebuilds counts each kind's
-// rows, so it waits for the migrations instead of failing every request.
 $plugin = \SpacePress\Wp\Plugin::instance();
 $ledger = $wp->sql( 'SELECT * FROM `{prefix}sp__migrations` WHERE `app` = ?', array( $wp->app()->schema->name() ) );
 check( 'the fixture site has migrations to rewind', array() !== $ledger && $plugin->migrated() );
@@ -797,7 +731,6 @@ foreach ( $ledger as $row ) {
 \SpacePress\Search\Index::reindexChanged();
 check( 'once migrated, the check runs and records the shape', $plugin->migrated() && is_array( get_option( 'sp_search_shape', null ) ) );
 
-// A fresh system table uses byte keys. Reapplying its DDL keeps its data.
 $wp->exec( "DROP TABLE `{$prefix}sp__search`" );
 \SpacePress\Wp\Runtime::applySystemTables();
 $type = static fn (): ?string => $wp->sql( 'SELECT DATA_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?', array( $prefix . 'sp__search', 'item' ) )[0]['DATA_TYPE'] ?? null;

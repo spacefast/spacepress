@@ -1,6 +1,3 @@
-// Records the immutable source and checksums of a release's compiler assets, after checking that
-// every target the release workflow builds has its archive and a matching .sha256 under the name
-// the npm launcher downloads (packages/cli/lib/release.mjs).
 import { createHash } from "node:crypto";
 import { readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";

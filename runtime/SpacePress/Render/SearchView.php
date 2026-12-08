@@ -24,21 +24,16 @@ use function SpacePress\db;
  */
 final class SearchView {
 
-	/** The query parameter. */
 	public const PARAM = 'q';
-	/** The page parameter, the same one `<Pagination>` uses. */
 	public const PAGE = 'page';
-	/** Rows per page (one kind) and per kind (site-wide), unless `perPage` says otherwise. */
 	public const PER_PAGE = 10;
 
 	private static bool $searched = false;
 
-	/** Whether this render ran a search: its response is the visitor's alone. */
 	public static function marked(): bool {
 		return self::$searched;
 	}
 
-	/** The search form. */
 	public static function form( ?string $action, mixed $label, mixed $placeholder, mixed $class ): Html { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.classFound -- Preserve the existing PHP parameter name.
 		$label = is_string( $label ) && '' !== $label ? $label : __( 'Search' );
 		$q     = self::query();
@@ -68,12 +63,6 @@ final class SearchView {
 		);
 	}
 
-	/**
-	 * The results of `q` on `$kind` (or every searchable kind with a URL, with no kind), as the
-	 * visitor reads them. An empty `q` renders nothing. `$kind` is a registered collection known at
-	 * build time; the site-wide search's `kind=` narrows to one kind (one the search doesn't cover
-	 * gives no results, as the API does).
-	 */
 	public static function results( ?string $kind, mixed $q, mixed $page, mixed $perPage, mixed $class ): Html { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase, Universal.NamingConventions.NoReservedKeywordParameterNames.classFound -- Preserve the existing PHP variable name. Preserve the existing PHP parameter name.
 		$q = is_string( $q ) ? trim( $q ) : '';
 		if ( '' === $q ) {
@@ -151,19 +140,12 @@ final class SearchView {
 		);
 	}
 
-	/**
-	 * The kinds a site-wide search covers: those the index covers (searchable fields, an API list)
-	 * that also have a URL to link a result to.
-	 *
-	 * @return list<string>
-	 */
 	private static function kinds(): array {
 		$urls = db()->schema()->collections();
 
 		return array_values( array_filter( Index::kinds(), static fn ( string $k ): bool => isset( $urls[ $k ]['url'] ) && is_string( $urls[ $k ]['url'] ) ) );
 	}
 
-	/** @return array{list<array<string, mixed>>, int} the page of rows and how many match */
 	private static function read( string $kind, string $q, int $limit, int $offset, \SpacePress\Viewer $viewer ): array {
 		$locale = \SpacePress\Locale\Module::localized( $kind ) ? array( 'locale' => '*' ) : array();
 		try {
@@ -179,7 +161,7 @@ final class SearchView {
 			$total = db()->count( $kind, null, $viewer, array( 'search' => $q ) + $locale );
 		} catch ( \SpacePress\HttpError $e ) {
 			if ( in_array( $e->status, array( 401, 403 ), true ) ) {
-				return array( array(), 0 ); // a kind the visitor may not read is left out, as the API does
+				return array( array(), 0 );
 			}
 			throw $e;
 		}
@@ -187,7 +169,6 @@ final class SearchView {
 		return array( $rows, $total );
 	}
 
-	/** @param list<array<string, mixed>> $rows */
 	private static function list( string $kind, array $rows ): ?Html {
 		if ( array() === $rows ) {
 			return null;
@@ -212,19 +193,16 @@ final class SearchView {
 		return (string) ( $spec['label'] ?? $spec['wp']['labels']['name'] ?? $kind );
 	}
 
-	/** The trimmed `q` of this request, or null. */
 	private static function query(): ?string {
 		$q = $_GET[ self::PARAM ] ?? null;
 
 		return is_string( $q ) && trim( $q ) !== '' ? trim( $q ) : null;
 	}
 
-	/** This page's path, for a form with no action. */
 	private static function here(): string {
 		return (string) ( wp_parse_url( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ), PHP_URL_PATH ) ?? '/' );
 	}
 
-	/** This page with `q` kept, `kind` set and no page number. */
 	private static function narrowed( string $kind ): string {
 		$q = self::query() ?? '';
 

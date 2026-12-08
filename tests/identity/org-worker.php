@@ -16,7 +16,6 @@ $r->set_body_params(
 	)
 );
 try {
-	// As Api::sensitive runs it: one transaction whose membership check (a plain read) comes first.
 	$db->transaction( fn () => ( new Organizations( $db, Plugin::$security, Plugin::$accounts ) )->handle( 'organizations/role', 'POST', $r, $input['actor'] ) );
 	echo "updated\n";
 } catch ( Failure $e ) {

@@ -11,37 +11,22 @@ use SpacePress\Viewer;
 
 use function SpacePress\db;
 
-/**
- * At-most-once results (§6.1): `once(key, fn)` in compiled code and the `Idempotency-Key` header on
- * creates and `idempotent: true` actions. A receipt is written in the caller's transaction, so a
- * rollback forgets it and the next attempt runs again.
- */
 final class Receipts {
 
 	public const MAX_KEY = 64;
 
-	/** Fingerprint of the operation input that once() calls are made for (§6.1: same key + different input → 409). */
 	private static string $fingerprint = '';
 
-	/** Active once() scope ID for nested-vs-sibling tracking (0 = top-level). */
 	private static int $scope_id = 0;
 
-	/** Monotonic scope ID allocator. */
 	private static int $next_scope_id = 0;
 
-	/**
-	 * Pending sibling tail promise per parent scope ID, so concurrent sibling once() calls
-	 * never interleave SQL savepoints on the single database connection.
-	 *
-	 * @var array<int, \SpacePress\JsPromise>
-	 */
 	private static array $active_child = array();
 
 	public static function scope(): int {
 		return self::$scope_id;
 	}
 
-	/** Run $fn with the active once() scope ID set to $scope_id. */
 	public static function inScope( int $scope_id, callable $fn ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Match runtime helper conventions.
 		$previous       = self::$scope_id;
 		self::$scope_id = $scope_id;
@@ -52,23 +37,15 @@ final class Receipts {
 		}
 	}
 
-	/** Run $fn under a fresh once() scope ID (used by nested synchronous JsJobs::run roots). */
 	public static function inFreshScope( callable $fn ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Match runtime helper conventions.
 		return self::inScope( ++self::$next_scope_id, $fn );
 	}
 
-	/** Clear in-flight async once() tracking when an outermost JsJobs::run() finishes. */
 	public static function reset(): void {
 		self::$scope_id     = 0;
 		self::$active_child = array();
 	}
 
-	/**
-	 * once() is bound to the input of the operation it runs in: an action or create body
-	 * (aroundOperation) or a job's input (Runner). Other contexts (update/delete hooks, wp-admin saves,
-	 * CLI) bind to the key alone, so their keys must name what they guard (e.g. include the row id).
-	 */
-	/** Run $fn with once() bound to this input: the action/create body, or the job's input. */
 	public static function withFingerprint( string $hash, callable $fn ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP method name. Preserve the existing PHP parameter name.
 		$previous          = self::$fingerprint;
 		self::$fingerprint = $hash;
@@ -79,7 +56,6 @@ final class Receipts {
 		}
 	}
 
-	/** `once(key, fn)`: scope 'fn', keyed per calling user, bound to the current operation's input. */
 	public static function once( string $scope, mixed $key, \Closure $fn ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP parameter name.
 		if ( ! is_string( $key ) ) {
 			throw new \SpacePress\JsError( 'once key must be a string', 'TypeError' );
@@ -143,7 +119,6 @@ final class Receipts {
 		return $promise;
 	}
 
-	/** Extensions::aroundOperation: creates always, actions when `idempotent: true`. */
 	public static function around( string $scope, array $spec, string $rawBody, array $headers, ?Viewer $viewer, callable $next ): Response { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$key  = $headers['idempotency-key'] ?? null;
 		$next = static fn (): Response => self::withFingerprint( hash( 'sha256', $rawBody ), $next ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -185,11 +160,6 @@ final class Receipts {
 		return $key;
 	}
 
-	/**
-	 * Claim a receipt key in the current transaction, or return the stored result on replay.
-	 *
-	 * @return ?array stored result on replay, or null when freshly claimed
-	 */
 	private static function claim( mixed $scope_bytes, mixed $key_bytes, int $user_id, string $hash, string $where, bool &$replayed ): ?array {
 		// Claim first: the primary key decides a race (the loser waits, then is ignored), and no
 		// locking read ever runs on an absent key, so two first uses can't deadlock on gap locks.
@@ -228,7 +198,6 @@ final class Receipts {
 		return is_array( $result ) ? $result : array();
 	}
 
-	/** @param callable(): array $run @return array the stored result */
 	private static function remember( string $scope, string $key, int $user_id, string $hash, callable $run, bool &$replayed = false, ?callable $snapshot = null ): array {
 		return db()->transaction(
 			static function () use ( $scope, $key, $user_id, $hash, $run, &$replayed, $snapshot ): array {

@@ -7,32 +7,14 @@ namespace SpacePress\Wp;
 use SpacePress\App;
 use SpacePress\Viewer;
 
-/**
- * SpacePress's query arguments on a core list route (spec §3a): `where`, `orderBy` and `with`, in the same
- * forms as the facade's query string. They compile through SpacePress's read pipeline as the viewer
- * and push JOINs, WHERE predicates, access SQL and ORDER BY directly into WordPress's own query
- * (`posts_clauses`, `terms_clauses`, `pre_user_query`), so the read rule, draft visibility and field
- * masks decide exactly as they do for `posts.list()` while WordPress paginates directly in SQL
- * without materializing primary keys into `post__in` / `ORDER BY FIELD(...)`.
- */
 final class SpacePressQuery {
 
 	private static int $tokenSeq = 0; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 
-	/** Unique per-dispatch token so `posts_clauses` / `terms_clauses` / `pre_user_query` hooks match only their own query. */
 	public static function token(): string {
 		return 'sp_' . ( ++self::$tokenSeq ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 	}
 
-	/**
-	 * Compile `where`/`orderBy`/`search`/`locale` (plus the viewer's read guards) into SQL clauses
-	 * against $rootAlias (`$wpdb->posts`, `tt`, or `$wpdb->users`), or null when the request has
-	 * none of those parameters.
-	 * $searched is set when SpacePress's search ran: the caller then drops core's own search from
-	 * the query ({@see coreArgs()}). The request itself is left alone, so core's `Link` headers keep it.
-	 *
-	 * @return ?array{joins: string, where: string, orderBy: list<string>, params: list<int|float|string|null>, joinPrefix: string, ordered: bool}
-	 */
 	public static function clauses( string $collection, \WP_REST_Request $request, Viewer $viewer, string $rootAlias, bool $search = true, ?bool &$searched = null, bool $includeBaseWhere = true ): ?array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$searched = false;
 		$given    = self::given( $request, array( 'where', 'orderBy' ) );
@@ -55,14 +37,6 @@ final class SpacePressQuery {
 		return $compiled + array( 'ordered' => null !== $request['orderBy'] && array() !== $compiled['orderBy'] );
 	}
 
-	/**
-	 * The ids `where`/`orderBy`/`search` select, in order, through `Db::findMany()` (running `onRead`
-	 * callbacks), or null when the request has none of them and `$force` is false. Used when
-	 * `Extensions::constraintReadsSafe()` is false so custom read-extension row exclusions apply
-	 * before pagination and counting.
-	 *
-	 * @return ?list<int>
-	 */
 	public static function keys( string $collection, \WP_REST_Request $request, Viewer $viewer, bool $search = true, ?bool &$searched = null, bool $force = false, ?bool &$has_sp_params = null ): ?array {
 		$searched      = false;
 		$given         = self::given( $request, array( 'where', 'orderBy' ) );
@@ -85,16 +59,6 @@ final class SpacePressQuery {
 		return array_map( static fn ( array $r ): int => (int) $r[ $pk ], $rows );
 	}
 
-	/**
-	 * Merge compiled SpacePress SQL clauses into a `WP_Query` `posts_clauses` array.
-	 * Uses a multiplicity-safe `EXISTS` predicate when filtering requires meta joins, deduplicates
-	 * `wp_postmeta` sort joins to at most one row per post, and wraps joined `ORDER BY` expressions
-	 * in `MIN(...)` when `WP_Query` sets `GROUP BY` (e.g. a `tax_query`) for `ONLY_FULL_GROUP_BY`.
-	 *
-	 * @param array<string, string> $clauses
-	 * @param array{joins: string, where: string, orderBy: list<string>, params: list<int|float|string|null>, joinPrefix: string, subAlias?: string, subJoins?: string, subWhere?: string, whereJoins?: string, orderJoins?: string, ordered?: bool} $sp
-	 * @return array<string, string>
-	 */
 	public static function applyPostClauses( array $clauses, array $sp, Connection $conn ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$wpdb        = $conn->wpdb();
 		$where_joins = (string) ( $sp['whereJoins'] ?? $sp['joins'] ?? '' );
@@ -137,16 +101,6 @@ final class SpacePressQuery {
 		return $clauses;
 	}
 
-	/**
-	 * Merge compiled SpacePress SQL clauses into a `WP_Term_Query` `terms_clauses` array.
-	 * Keeps one SQL result per term before counting and pagination by pushing joined filters into
-	 * `EXISTS` and deduplicating `wp_termmeta` sort joins to at most one row per term (skipped on
-	 * `COUNT(*)` queries).
-	 *
-	 * @param array<string, string> $clauses
-	 * @param array{joins: string, where: string, orderBy: list<string>, params: list<int|float|string|null>, joinPrefix: string, subAlias?: string, subJoins?: string, subWhere?: string, whereJoins?: string, orderJoins?: string, ordered?: bool} $sp
-	 * @return array<string, string>
-	 */
 	public static function applyTermClauses( array $clauses, array $sp, Connection $conn ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$wpdb        = $conn->wpdb();
 		$where_joins = (string) ( $sp['whereJoins'] ?? $sp['joins'] ?? '' );
@@ -176,13 +130,6 @@ final class SpacePressQuery {
 		return $clauses;
 	}
 
-	/**
-	 * Merge compiled SpacePress SQL clauses into a `WP_User_Query` via `pre_user_query`.
-	 * Keeps one SQL result per user by pushing joined filters into `EXISTS` and deduplicating
-	 * `wp_usermeta` sort joins to at most one row per user.
-	 *
-	 * @param array{joins: string, where: string, orderBy: list<string>, params: list<int|float|string|null>, joinPrefix: string, subAlias?: string, subJoins?: string, subWhere?: string, whereJoins?: string, orderJoins?: string, ordered?: bool} $sp
-	 */
 	public static function applyUserQuery( \WP_User_Query $query, array $sp, Connection $conn ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$wpdb        = $conn->wpdb();
 		$where_joins = (string) ( $sp['whereJoins'] ?? $sp['joins'] ?? '' );
@@ -207,10 +154,6 @@ final class SpacePressQuery {
 		}
 	}
 
-	/**
-	 * Rewrite `LEFT JOIN <meta_table>` sort joins so each object joins at most one meta row
-	 * (its lowest primary-key meta row), preventing duplicate meta entries from multiplying rows.
-	 */
 	private static function single_row_meta_joins( string $joins, string $meta_table, string $pk_col, string $fk_col ): string {
 		if ( '' === $joins ) {
 			return '';
@@ -238,10 +181,6 @@ final class SpacePressQuery {
 		return $args;
 	}
 
-	/**
-	 * `with`: each item of a core response gets its relations under `with`, as First rows. A refusal
-	 * (an unknown relation, a link through a hidden field) answers instead of the items.
-	 */
 	public static function attach( string $collection, \WP_REST_Request $request, Viewer $viewer, mixed $response ): mixed {
 		$given = self::given( $request, array( 'with' ) );
 		if ( array() === $given || ! $response instanceof \WP_REST_Response || ! is_array( $data = $response->get_data() ) ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
@@ -254,10 +193,7 @@ final class SpacePressQuery {
 		$pk     = $db->schema()->collection( $collection )['primaryKey'];
 		try {
 			$with = App::listOptions( $given )['with'];
-			// A media field in `with` is a column (populated in place); relations ride along anyway.
 			$columns = array( $pk => true ) + array_fill_keys( array_keys( array_intersect_key( $with, $db->schema()->collection( $collection )['columns'] ) ), true );
-			// The parents are the items core answered (any locale); a `many` relation follows the
-			// requested locale, as the pipeline resolves it per parent (Locale\Read).
 			$locale = self::locale( $collection, $request );
 			$rows   = $db->findMany(
 				$collection,
@@ -287,14 +223,6 @@ final class SpacePressQuery {
 		return $response;
 	}
 
-	/**
-	 * `search`: every word in a searchable field the viewer may read (spec §2.6), through the search
-	 * index ({@see \SpacePress\Search\Index}). `search_columns` narrows it to core's title, content and
-	 * excerpt columns, each meaning the kind's own title or content field; on the users route, `name`
-	 * is the member's name (`id`, `username`, `slug` and `email` aren't searchable fields).
-	 *
-	 * @return ?array{search: string, searchFields?: list<string>}
-	 */
 	private static function search( string $collection, \WP_REST_Request $request ): ?array {
 		$term = $request['search'];
 		if ( ! is_string( $term ) || '' === $term ) {
@@ -319,28 +247,21 @@ final class SpacePressQuery {
 		);
 	}
 
-	/** @return array<string, mixed> the named query params the request supplied */
 	private static function given( \WP_REST_Request $request, array $names ): array {
 		$query = $request->get_query_params();
 
 		return array_intersect_key( $query, array_flip( $names ) );
 	}
 
-	/**
-	 * SpacePress's `locale` argument (`fr`, or `*`): the rows of that locale, else each group's fallback, as
-	 * SpacePress's read pipeline picks them. Without it a core list holds every language (Polylang's `lang`
-	 * narrows it). An item read takes it too: the group member in that locale.
-	 */
 	public static function locale( string $collection, \WP_REST_Request $request ): ?array {
 		$locale = $request->get_query_params()['locale'] ?? null;
 		if ( null === $locale && Facade::dispatching() && \SpacePress\Locale\Module::localized( $collection ) ) {
-			return array(); // SpacePress's own default for the API: the default locale's rows, with fallback
+			return array();
 		}
 
 		return null === $locale ? null : array( 'locale' => $locale );
 	}
 
-	/** A core list holds every language (Polylang's `lang` narrows it), not only the default locale. */
 	private static function all_locales( string $collection ): array {
 		return \SpacePress\Locale\Module::localized( $collection ) ? array( 'locale' => '*' ) : array();
 	}

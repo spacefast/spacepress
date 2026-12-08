@@ -1,11 +1,7 @@
-// The docs page around a doc's content: the sidebar tree, breadcrumbs, the article with its page
-// actions and pager, and the table of contents. All server components: the page works, links and
-// prints without JavaScript; the islands (search, tabs, the enhancer) add to it.
 import { Content, Link, type Heading, type NavItem, type PagerLink, type ReactNode } from "spacepress/app";
 import type { JSX } from "spacepress/jsx-runtime";
 import { Icon } from "./Icon";
 
-/** What a doc page shows of its record. */
 export interface DocItem {
   title: string;
   description?: string | null;
@@ -13,20 +9,14 @@ export interface DocItem {
   updatedAt?: string | null;
 }
 
-/** The site-wide settings the docs chrome reads. */
 export interface DocsSite {
-  /** The site's name, in the header and in page titles. */
   title: string;
-  /** The public origin (`https://spacepress.dev`): absolute links for the chat page actions. */
   url?: string;
-  /** `owner/name` on GitHub: the header link and "Edit this page". */
   github?: string;
-  /** The branch and folder the docs' Markdown lives in, for "Edit this page" (`main/www/content/docs`). */
   editPath?: string;
   resources?: { title: string; href: string }[];
 }
 
-/** The sidebar: each section a collapsible group, the current page and its ancestors open. */
 export function Sidebar({ items, label = "Docs" }: { items: NavItem[]; label?: string }) {
   return (
     <nav className="sd-sidebar" aria-label={label}>
@@ -70,7 +60,6 @@ function SidebarList({ items, depth }: { items: NavItem[]; depth: number }): JSX
   );
 }
 
-/** The current page's ancestors in the tree, root first, ending with the page itself. */
 export function trail(items: NavItem[]): NavItem[] {
   for (const item of items) {
     if (item.current) return [item];
@@ -103,7 +92,6 @@ export function Breadcrumbs({ items, home }: { items: NavItem[]; home?: { title:
   );
 }
 
-/** "On this page": the doc's `##` and `###` headings. The enhancer marks the one in view. */
 export function TableOfContents({ headings, title = "On this page" }: { headings: Heading[]; title?: string }) {
   if (headings.length === 0) return null;
   return (
@@ -153,10 +141,6 @@ export function Pager({ prev, next }: { prev: PagerLink | null; next: PagerLink 
   );
 }
 
-/**
- * Copy the page as Markdown, open its Markdown twin, ask a chat assistant about it, or edit it on
- * GitHub. `markdown` is the page's `.md` twin, which the runtime serves for every public page.
- */
 export function PageActions({
   title,
   markdown,
@@ -166,7 +150,6 @@ export function PageActions({
   title: string;
   markdown: string;
   site: DocsSite;
-  /** The doc's file below `site.editPath` (`guides/install.md`). */
   source?: string;
 }) {
   const absolute = site.url ? `${site.url}${markdown}` : markdown;
@@ -221,7 +204,6 @@ export function PageActions({
   );
 }
 
-/** `2026-11-26T10:00:00Z` → `November 26, 2026`, read from the ISO text (UTC). */
 function formatDate(iso: string): string {
   const months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
   const year = iso.slice(0, 4);
@@ -231,7 +213,6 @@ function formatDate(iso: string): string {
   return `${months[month - 1]} ${day}, ${year}`;
 }
 
-/** The three-column doc page. `headerAction` sits beside the breadcrumbs. `children` follows the content. */
 export function DocPage({
   item,
   tree,
@@ -257,9 +238,6 @@ export function DocPage({
   headerAction?: ReactNode;
   children?: ReactNode;
 }) {
-  // Client navigation diffs the next page into this one. Keyed by the page, the article and the
-  // mobile menu are built fresh instead: a menu someone opened closes, and code blocks a script
-  // drew are replaced by the next page's, not patched with its text.
   return (
     <div className="sd-docs">
       <aside className="sd-docs-sidebar">

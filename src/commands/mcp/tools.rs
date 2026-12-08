@@ -1,13 +1,8 @@
-//! The tools `spacepress mcp` lists. Each is something the binary already does: the compiler behind
-//! `spacepress check`, the command table behind `spacepress help`, the dev site behind `spacepress dev status`, and
-//! the site commands (`spacepress find`, `spacepress action`, `spacepress insert`, `spacepress update`).
-
 use super::{INVALID_PARAMS, Options, RpcError, child, docs};
 use crate::commands::{build, describe, dev};
 use serde_json::{Map, Value, json};
 use std::process::Command;
 
-/// Rows `query` returns when the caller names no limit, and the most it returns.
 const DEFAULT_ROWS: u64 = 20;
 const MOST_ROWS: u64 = 500;
 
@@ -33,7 +28,6 @@ fn tool(name: &str, title: &str, description: &str, input: Value, annotations: V
     json!({ "name": name, "title": title, "description": description, "inputSchema": input, "annotations": annotations })
 }
 
-/// The tools, in one fixed order. The write tools are listed only under `--allow-writes`.
 pub(super) fn list(options: &Options) -> Vec<Value> {
     let read = json!({ "readOnlyHint": true, "openWorldHint": false });
     let kind = json!({ "type": "string", "description": "A kind's name as `schema` lists it." });
@@ -225,7 +219,6 @@ fn name_argument<'a>(arguments: &'a Arguments, name: &str) -> Result<&'a str, St
     }
 }
 
-/// Refuses an argument the tool does not take: a misspelt `where` must not read as "no filter".
 fn known_arguments(options: &Options, name: &str, arguments: &Arguments) -> Result<(), String> {
     let tools = list(options);
     let Some(properties) = tools
@@ -246,7 +239,6 @@ fn known_arguments(options: &Options, name: &str, arguments: &Arguments) -> Resu
     })
 }
 
-/// The project has a dev site: `spacepress dev` wrote its marker (scripts/dev/studio.mjs).
 fn dev_site(options: &Options) -> Result<(), String> {
     if dev::created(&options.project) {
         Ok(())
@@ -255,32 +247,23 @@ fn dev_site(options: &Options) -> Result<(), String> {
     }
 }
 
-/// `spacepress mcp <dir> --compile [--types]`: the project compiled as `spacepress check` compiles it, as
-/// one JSON document: the diagnostics `envelope`, and the `schema` description when there are no
-/// diagnostics. `--types` also type-checks it, as the `check` tool does. It runs in a process of its own
-/// (see [`compile`]).
 pub(super) fn compiled(project: &std::path::Path, types: bool) -> Value {
     let (envelope, built) = build::check(project, build::frozen(false), types);
     json!({ "envelope": envelope, "schema": built.map(|built| describe::project_with_layout(&built.schema, &built.layout)) })
 }
 
-/// Why a command run for a tool gave no answer, as the tool's result.
 fn not_run(what: &str, ran: child::Ran, options: &Options) -> Value {
     match ran {
         child::Ran::TimedOut => failed(format!(
             "{what} took longer than {} seconds and was stopped; SP_MCP_TIMEOUT sets the limit",
             options.timeout.as_secs()
         )),
-        // Never sent: the client cancelled the request.
         child::Ran::Cancelled => failed(format!("{what} was cancelled")),
         child::Ran::Failed(error) => failed(format!("cannot run {what}: {error}")),
         child::Ran::Finished(_) => unreachable!("a finished command has an answer"),
     }
 }
 
-/// The project compiled in a separate process: the diagnostics envelope, and the description of its
-/// schema when there are no diagnostics. A server that runs for hours then keeps nothing from one
-/// compile to the next, and a compile is bounded and cancellable like the site commands.
 fn compile(options: &Options, types: bool) -> Result<(Value, Option<Value>), Value> {
     let mut command =
         Command::new(std::env::current_exe().map_err(|e| failed(format!("cannot run the compiler: {e}")))?);
@@ -312,8 +295,6 @@ fn compile(options: &Options, types: bool) -> Result<(Value, Option<Value>), Val
     }
 }
 
-/// A kind's storage name, which the site commands take, for the name the author gave it. A name the
-/// project does not have (or a project that does not compile) is passed on for the site to judge.
 fn storage_name(options: &Options, kind: &str) -> Result<String, Value> {
     let (_, schema) = compile(options, false)?;
     Ok(schema
@@ -330,8 +311,6 @@ fn document(stdout: &str) -> Option<Value> {
         .find_map(|line| serde_json::from_str::<Value>(line.trim()).ok().filter(Value::is_object))
 }
 
-/// Runs `spacepress <args>` in the project, as an author would, and answers with what it printed. The
-/// site commands print one JSON document: `{"data": …}`, or `{"error": …}` with a non-zero status.
 fn site_command(options: &Options, args: &[String]) -> Value {
     let first = match std::env::current_exe() {
         Ok(first) => first,
@@ -351,7 +330,6 @@ fn site_command(options: &Options, args: &[String]) -> Value {
             "structuredContent": answer,
             "isError": true,
         }),
-        // Not a document: the site could not be reached. What the command said is the explanation.
         None => {
             let stderr = String::from_utf8_lossy(&output.stderr);
             let said: Vec<&str> = stdout
@@ -374,8 +352,6 @@ fn site_command(options: &Options, args: &[String]) -> Value {
 
 fn query(options: &Options, arguments: &Arguments) -> Result<Value, String> {
     let kind = name_argument(arguments, "kind")?;
-    // Without `site` the read is this project's dev site. Any `site` is another site as far as this
-    // server can tell, so each one needs the flag.
     let site = text(arguments, "site")?;
     match site {
         None => {}
@@ -470,13 +446,11 @@ fn write(options: &Options, name: &str, arguments: &Arguments) -> Result<Value, 
             vec!["update".to_string(), kind, filter, set]
         }
     };
-    // No --site: the write tools reach this project's dev site and no other.
     Ok(site_command(options, &args))
 }
 
 pub(super) fn call(options: &Options, name: &str, arguments: &Arguments) -> Result<Value, RpcError> {
     let result = match name {
-        // These two check their arguments themselves, after the refusals that explain a flag.
         "query" => query(options, arguments),
         "run_action" | "insert" | "update" => write(options, name, arguments),
         "schema" | "check" | "docs_search" | "docs_read" | "commands" | "dev_status"
@@ -534,7 +508,6 @@ pub(super) fn call(options: &Options, name: &str, arguments: &Arguments) -> Resu
         "commands" => Ok(ok(
             serde_json::from_str(crate::cli::COMMANDS).expect("runtime/SpacePress/Cli/commands.json is JSON")
         )),
-        // Studio's own status, for a site with no state file, is bounded and cancellable too.
         "dev_status" => dev::status_with(&options.project, |studio| match child::run(options, studio) {
             child::Ran::Finished(output) => Ok(output),
             ran => Err(

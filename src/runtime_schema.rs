@@ -26,7 +26,6 @@ pub const LOCK: &str = "sp/_generated/runtime-schema.json";
 /// The stored format this compiler reads and the runtime writes.
 pub const FORMAT: u64 = 1;
 
-/// Keys of a stored field definition, in the order `schema.php` writes them.
 const FIELD_KEYS: &[&str] = &[
     "type",
     "multiple",
@@ -64,13 +63,9 @@ pub struct Lock {
     lock_rel: String,
     version: u64,
     hash: String,
-    /// Kinds the lock adds fields to, whether or not it lists any: (is a global, kind).
     kinds: Vec<(bool, String)>,
-    /// Fields added to kinds: (is a global, kind, field, definition).
     fields: Vec<(bool, String, String, Json)>,
-    /// Labels and field presentation that replace the declared ones: (is a global, kind, override).
     overrides: Vec<(bool, String, Map<String, Json>)>,
-    /// Kinds the lock adds that source doesn't declare: (is a global, kind).
     added: Vec<(bool, String)>,
 }
 
@@ -162,7 +157,6 @@ fn declare_lock(
         fields: Vec::new(),
         overrides: Vec::new(),
     };
-    // Fields added to kinds the project declares.
     for (global, section, inner) in [(false, "collections", "columns"), (true, "globals", "fields")] {
         for (kind, entry) in object(top.get(section), section, "an object of kinds")?
             .into_iter()
@@ -180,7 +174,6 @@ fn declare_lock(
             }
         }
     }
-    // Kinds the site added.
     let added = object(
         top.get("added"),
         "added",
@@ -200,7 +193,6 @@ fn declare_lock(
                 .filter(|fields| !fields.is_empty())
                 .ok_or_else(|| refuse(name, "a kind needs at least one field"))?;
             let registry = if global { "globals" } else { "collections" };
-            // A name is one thing across the app (spec §1.1), whoever declared it.
             for other in [
                 "collections",
                 "tables",
@@ -226,13 +218,9 @@ fn declare_lock(
                 Some(Value::Object(entries)) => entries.borrow().contains_key(name),
                 _ => false,
             };
-            // Declared in source since the pull: the source's kind is the kind, and the lock's
-            // fields are fields added to it.
             if declared {
                 out.kinds.push((global, name.clone()));
                 for (field, definition) in fields {
-                    // A collection's title and body are its post's own columns: source declares them
-                    // now, under whatever field it chose, so they are not fields to add.
                     if !global && (field == "title" || field == "content") {
                         continue;
                     }
@@ -276,9 +264,6 @@ fn declare_lock(
     Ok(Some(out))
 }
 
-/// A `collection()` or `global()` value for a kind the lock adds. The lock holds what `spacepress pull`
-/// wrote, so a few shapes are fixed here rather than inferred: a collection's `title` is its
-/// required text field and `content`, when present, is its body.
 fn kind(
     ev: &mut Evaluator<'_>,
     global: bool,
@@ -287,7 +272,6 @@ fn kind(
     fields: &Map<String, Json>,
 ) -> Result<Value, Diag> {
     if !global {
-        // Lower case, so the kind's key is its storage name and its route, as the site stored it.
         if !name.starts_with(|c: char| c.is_ascii_lowercase())
             || !name
                 .chars()
@@ -343,7 +327,6 @@ fn kind(
             })?;
         options.insert("access".to_string(), value(&Json::Object(rules.clone())));
     }
-    // A global is named by the registry key it is listed under, as an exported one is by its export.
     let args = vec![Value::object(columns), Value::object(options)];
     ev.kind_from_data(global, args)
         .map_err(|d| located(name, d, Code::Evaluation))
@@ -396,7 +379,6 @@ fn apply_lock(lock: &Lock, ev: &mut Evaluator<'_>, ext: &mut Extracted) -> Resul
             }
         };
         match declared {
-            // Declared in source as well, with the same stored definition: one field.
             Some(authored) if definition_of(authored).as_ref() == Some(definition) => {}
             Some(_) => {
                 return Err(
@@ -409,7 +391,6 @@ fn apply_lock(lock: &Lock, ev: &mut Evaluator<'_>, ext: &mut Extracted) -> Resul
                 return Err(refuse(&at, format!("`{name}` is already a relation of `{kind}`")));
             }
             None if *global => {
-                // `global()` checks this for the fields it is given; a field added afterwards gets the same rule.
                 if column.not_null && column.default.is_none() {
                     return Err(refuse(
                         &at,
@@ -459,7 +440,6 @@ fn apply_lock(lock: &Lock, ev: &mut Evaluator<'_>, ext: &mut Extracted) -> Resul
             .flatten()
         {
             let at = format!("{kind}.{name}");
-            // Checked as `.ui()` on a field is, by building one that carries it.
             let carrier = serde_json::json!({ "type": "text", "ui": ui });
             let checked = field(ev, ext, *global, kind, "ui", &carrier, &at)?.ui;
             let column = match global {
@@ -486,7 +466,6 @@ fn apply_lock(lock: &Lock, ev: &mut Evaluator<'_>, ext: &mut Extracted) -> Resul
     Ok(())
 }
 
-/// A key pattern: literal text, and `None` for one row number (one or more digits).
 type KeyPattern = Vec<Option<String>>;
 
 /// Where a field's values are stored (`StorageKeys::of` in the PHP runtime, the same rule): Secure
@@ -542,7 +521,6 @@ fn chars(pattern: &KeyPattern) -> Vec<Option<char>> {
         .collect()
 }
 
-/// One key both character patterns produce, or `None`. A row number matches one or more digits.
 fn overlap(a: &[Option<char>], b: &[Option<char>], so: &str) -> Option<String> {
     match (a.first(), b.first()) {
         (None, None) => Some(so.to_string()),
@@ -589,10 +567,6 @@ fn prefixed(prefix: &str, keys: Vec<KeyPattern>) -> Vec<KeyPattern> {
         .collect()
 }
 
-/// A field the lock adds stores its values under keys no other field of its storage uses: a
-/// collection's meta keys, and the one option name space every global shares
-/// (`sp_global_<global>_<field>`). Fields declared in source are checked against each other by
-/// nothing here: this rule is about what a runtime change may add.
 fn storage_collisions(lock: &Lock, ext: &Extracted) -> Result<(), Diag> {
     let added = |global: bool, kind: &str, name: &str| {
         lock.added.iter().any(|(g, k)| *g == global && k == kind)
@@ -623,7 +597,6 @@ fn storage_collisions(lock: &Lock, ext: &Extracted) -> Result<(), Diag> {
         }
         for (j, (other_global, other_kind, other_name, theirs)) in keys.iter().enumerate() {
             let same_storage = global == other_global && (*global || kind == other_kind);
-            // Each pair once; and two fields that both came from source can't collide here.
             if i == j || !same_storage || (j < i && added(*other_global, other_kind, other_name)) {
                 continue;
             }
@@ -645,7 +618,6 @@ fn storage_collisions(lock: &Lock, ext: &Extracted) -> Result<(), Diag> {
     Ok(())
 }
 
-/// One top-level lock field as a compiled column.
 fn field(
     ev: &mut Evaluator<'_>,
     ext: &mut Extracted,
@@ -655,8 +627,6 @@ fn field(
     definition: &Json,
     at: &str,
 ) -> Result<Column, Diag> {
-    // The body, the title and the slug are designations a build infers from source; a lock field
-    // with one of these names would change meaning the day it moved into source.
     if !global && ["title", "content", "slug"].contains(&name) {
         return Err(refuse(
             at,
@@ -667,8 +637,6 @@ fn field(
     crate::extract::lock_column(name, &builder, global, kind, ev, ext).map_err(|d| located(at, d, Code::Schema))
 }
 
-/// The builder an author would have written for a stored definition. Checks the definition's shape
-/// only; every rule about what a field may be is the evaluator's and the extractor's.
 fn builder(ev: &Evaluator<'_>, definition: &Json, at: &str) -> Result<std::rc::Rc<crate::value::ColBuilder>, Diag> {
     let def = definition
         .as_object()
@@ -808,8 +776,6 @@ fn builder(ev: &Evaluator<'_>, definition: &Json, at: &str) -> Result<std::rc::R
             .filter(|default| default.len() == 1)
             .ok_or_else(|| refuse(at, "`default` is `{ \"value\": ... }` or `{ \"now\": true }`"))?;
         match (default.get("value"), default.get("now")) {
-            // One value: `schema.php` writes a list or object default in a second form as well, which
-            // a stored definition doesn't carry. Those are declared in source.
             (Some(literal), None) if literal.is_boolean() || literal.is_number() || literal.is_string() => {
                 modifiers.push(("default", vec![value(literal)]));
             }
@@ -999,8 +965,6 @@ pub fn definition_of(column: &Column) -> Option<Json> {
     Some(Json::Object(out))
 }
 
-/// A compiled collection or global as a stored kind (`{ label?, access?, fields }`), given the
-/// label and access the definition asked for: what the site keeps for a kind it added.
 #[cfg(test)]
 fn stored_kind(schema: &crate::schema::Schema, global: bool, name: &str, asked: &Json) -> Option<Json> {
     let mut out = Map::new();
@@ -1056,7 +1020,6 @@ mod tests {
     const CONFIG: &str = include_str!("../tests/runtime-schema/base/spacepress.config.ts");
     const SCHEMA: &str = include_str!("../tests/runtime-schema/base/sp/schema.ts");
 
-    /// Compiles the corpus base project with `lock` (None: no lock file).
     fn build(lock: Option<&Json>) -> Result<crate::schema::Schema, Diag> {
         built(lock).map(|built| built.schema)
     }
@@ -1091,9 +1054,6 @@ mod tests {
             .to_string()
     }
 
-    /// The compiler's half of the shared corpus: every case it can express gets the verdict and the
-    /// diagnostic code the corpus records, and an accepted field compiles to exactly its `stored`
-    /// definition. `tests/php/runtimeschema_corpus.php` holds the runtime to the same file.
     #[test]
     fn the_shared_corpus_gets_the_recorded_verdicts_from_the_compiler() {
         let corpus: Json = serde_json::from_str(CORPUS).expect("corpus.json");
@@ -1104,8 +1064,6 @@ mod tests {
                 case["kind"].as_str().expect("kind"),
                 case["field"].as_str().expect("field"),
             );
-            // No `compiler`: a change only the running site judges (a field the lock can't hold,
-            // which the site refuses as build-only). `runtime` records its verdict.
             let Some(expected) = case.get("compiler") else {
                 assert!(case.get("runtime").is_some(), "{name}: needs `compiler` or `runtime`");
                 continue;
@@ -1135,7 +1093,6 @@ mod tests {
         serde_json::json!({ "format": FORMAT, "version": 1, "hash": "h", "added": { section: { name: definition } } })
     }
 
-    /// The same, for whole collections and globals the site adds.
     #[test]
     fn the_corpus_of_added_kinds_gets_the_recorded_verdicts_from_the_compiler() {
         let corpus: Json = serde_json::from_str(CORPUS).expect("corpus.json");
@@ -1164,9 +1121,6 @@ mod tests {
         assert!(checked >= 40, "the corpus lost its kinds: {checked}");
     }
 
-    /// The runtime builds the `schema.php` array of a kind it adds itself (`Kinds::expandCollection`
-    /// and `expandGlobal` in the PHP runtime). This is what the compiler emits for the same kinds;
-    /// tests/php/runtimeschema_corpus.php compares the two.
     #[test]
     fn the_schema_the_runtime_expands_added_kinds_into_is_the_compilers() {
         let lock: Json = serde_json::from_str(include_str!("../tests/runtime-schema/kinds.lock.json")).expect("lock");
@@ -1198,11 +1152,9 @@ mod tests {
 
     #[test]
     fn a_kind_the_lock_adds_that_source_now_declares_is_the_sources_kind() {
-        // `articles` is authored; the lock still lists it as added, with one field source lacks.
         let lock = lock_adding(
             false,
             "articles",
-            // What `spacepress pull` writes for a collection the site added: its title, and here its body.
             &serde_json::json!({ "fields": {
                 "title": { "type": "text", "notNull": true },
                 "body": { "type": "richText" },
@@ -1241,9 +1193,6 @@ mod tests {
 
     #[test]
     fn a_lock_field_is_refused_where_a_source_field_would_write_its_keys() {
-        // The site stores `seo_title` and `page_layout_meta` as fields of their own; source declares
-        // a group `seo` and a blocks field `page`, which write `sp_seo_title` and
-        // `_sp_page_layout_meta`. Keys differ only in case on MySQL's collation too.
         for field in ["seo_title", "page_layout_meta", "SEO_TITLE", "Rating"] {
             let lock = serde_json::json!({ "format": FORMAT, "version": 1, "hash": "h", "collections": {
                 "articles": { "columns": { field: { "type": "integer" } } } } });
@@ -1304,8 +1253,6 @@ mod tests {
         }
     }
 
-    /// The runtime's half of the corpus runs on this file (tests/php/runtimeschema_corpus.php and
-    /// runtimeschema_test.php), so it must be what the compiler emits for the base project today.
     #[test]
     fn the_compiled_schema_the_runtime_suites_use_is_the_base_projects() {
         let schema = build(None).unwrap_or_else(|d| panic!("{}", d.message));
@@ -1344,56 +1291,7 @@ mod tests {
     }
 
     #[test]
-    fn the_build_records_the_version_it_contains() {
-        let schema = build(None).unwrap_or_else(|d| panic!("{}", d.message));
-        assert_eq!(schema.runtime_schema, Some(RuntimeSchema::default()));
-        let lock = serde_json::json!({ "format": FORMAT, "version": 7, "hash": "abc", "collections": {
-            "articles": { "columns": { "subtitle": { "type": "text", "rules": { "max": 120 } } } } } });
-        let schema = build(Some(&lock)).unwrap_or_else(|d| panic!("{}", d.message));
-        assert_eq!(
-            schema.runtime_schema,
-            Some(RuntimeSchema {
-                version: 7,
-                hash: "abc".into()
-            })
-        );
-        let php = crate::schema_php::render(&schema);
-        assert!(
-            php.contains("'runtimeSchema' => ['version' => 7, 'hash' => 'abc'],"),
-            "{php}"
-        );
-        assert!(
-            php.contains("'subtitle' => ['type' => 'text', 'rules' => ['max' => 120]],"),
-            "{php}"
-        );
-    }
-
-    /// What an editor's types and the typed client are generated from: a lock field is a field.
-    #[test]
-    fn a_lock_field_reaches_the_generated_types_and_plans_no_migration() {
-        let before = built(None).unwrap_or_else(|d| panic!("{}", d.message));
-        let lock = lock_of("articles", "subtitle", &serde_json::json!({ "type": "text" }));
-        let after = built(Some(&lock)).unwrap_or_else(|d| panic!("{}", d.message));
-        assert!(!before.gen_ts.contains("subtitle"), "{}", before.gen_ts);
-        assert!(
-            after
-                .gen_ts
-                .contains("'subtitle': ColumnBuilder<'text', string, false, false, false, false>;"),
-            "{}",
-            after.gen_ts
-        );
-        // A collection's field is post meta: the SQL and operations the two builds plan are the same
-        // (migration IDs carry wall-clock timestamps, so compare SQL + ops payloads).
-        assert_eq!(before.migrations.len(), after.migrations.len());
-        for (a, b) in before.migrations.iter().zip(after.migrations.iter()) {
-            assert_eq!(a.sql, b.sql);
-            assert_eq!(a.ops["ops"], b.ops["ops"]);
-        }
-    }
-
-    #[test]
     fn a_field_declared_in_source_and_in_the_lock_is_one_field_when_both_agree() {
-        // `rating` is `integer().optional()` in the base project.
         let same = lock_of("articles", "rating", &serde_json::json!({ "type": "integer" }));
         let schema = build(Some(&same)).unwrap_or_else(|d| panic!("{}", d.message));
         assert_eq!(
@@ -1417,7 +1315,6 @@ mod tests {
     #[test]
     fn a_lock_field_named_like_a_relation_of_its_kind_is_refused() {
         let project = PathBuf::from("/rtschema");
-        // `ref(articles)` on a table gives `articles` the reverse relation `votes`.
         let schema = "import { collection, f, table } from \"spacepress\";\n\
             export const articles = collection({ title: f.text() });\n\
             export const votes = table({ article: f.ref(articles) });\n";

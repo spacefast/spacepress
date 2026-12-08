@@ -8,17 +8,14 @@ use crate::schema::{Access, Collection, Column, DefaultKind, RelKind, Schema};
 use indexmap::IndexMap;
 use std::fmt::Write as _;
 
-/// Where a column appears: keys that only make sense at the top level are dropped elsewhere.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Ctx {
     Column,
-    /// Sub-fields, global fields, action inputs.
     Nested,
 }
 
 fn generator(d: &DefaultKind) -> String {
     match d {
-        // Container literals carry JSON text so schema.php never erases their object/list shape.
         DefaultKind::Value(v) if v.is_object() || v.is_array() => format!(
             "['value' => {}, 'json' => {}]",
             php_json(v),
@@ -56,7 +53,6 @@ fn column(c: &Column, ctx: Ctx, indent: usize) -> String {
             e.iter().map(|v| php_str(v)).collect::<Vec<_>>().join(", ")
         )
     });
-    // Kind options come right after the type (the order §2's example uses).
     let multiple = c.ty == crate::schema::ColType::Select;
     if multiple {
         parts.push("'multiple' => true".into());
@@ -261,12 +257,10 @@ fn collection(out: &mut String, c: &Collection) {
         let _ = writeln!(out, "            'retention' => {},", retention_php(r));
     }
     if c.editor && !c.staged {
-        // Staged versions are on for every collection; only the opt-out is written.
         let _ = writeln!(out, "            'staged' => false,");
     }
     let _ = writeln!(out, "            'comments' => {},", c.comments);
     if let Some(p) = &c.comment_policy {
-        // spec §2.3, defaults filled; the comment enforcement reads it through Schema::commentPolicy().
         let _ = writeln!(
             out,
             "            'commentPolicy' => ['guests' => {}, 'moderation' => '{}', 'threaded' => {}, 'closeAfterDays' => {}, 'types' => [{}]],",
@@ -361,7 +355,6 @@ fn collection(out: &mut String, c: &Collection) {
     );
     if let Some(url) = &c.url {
         let _ = writeln!(out, "            'url' => {},", php_str(url));
-        // A kind at the site root leaves WordPress's and SpacePress's own first segments alone.
         if url == "/:path" {
             let _ = writeln!(
                 out,
@@ -395,7 +388,6 @@ fn collection(out: &mut String, c: &Collection) {
             );
         }
     } else if let Some(tax) = &c.taxonomy {
-        // A taxonomy's terms are core's (ruling 25): `wp_terms`, `wp_term_taxonomy`, term meta.
         let t = &c.table;
         let on: Vec<String> = tax.on.iter().map(|k| php_str(k)).collect();
         let _ = writeln!(
@@ -405,7 +397,6 @@ fn collection(out: &mut String, c: &Collection) {
         );
         let _ = writeln!(out, "            'table' => null,");
     } else if c.editor {
-        // WordPress's own posts/pages keep core's `post`/`page` type; their field group is named for the built-in.
         let t = if c.native {
             if c.hierarchical {
                 "wp_pages".to_string()
@@ -463,8 +454,6 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
     let _ = writeln!(out, "    'runtime' => '{}',", crate::platform::SERIES);
     let _ = writeln!(out, "    'name' => {},", php_str(&schema.name));
     let _ = writeln!(out, "    'admin' => {},", schema.admin);
-    // WordPress's and SpacePress's own first path segments: the `public/` folder at the site root
-    // (SpacePress\Wp\PublicFiles) never answers for them, whatever it holds.
     let _ = writeln!(
         out,
         "    'reserved' => [{}],",
@@ -474,8 +463,6 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
             .collect::<Vec<_>>()
             .join(", ")
     );
-    // The complete allow-list (docs/sealed.md), the same one the build's manifests carry: the runtime
-    // reads it here and decides nothing itself.
     if let Some(slugs) = crate::bundle::sealed_plugins(schema, crate::app_plugin::sp_plugins(schema)) {
         let slugs: Vec<String> = slugs.iter().map(|slug| php_str(slug)).collect();
         let _ = writeln!(out, "    'sealed' => ['plugins' => [{}]],", slugs.join(", "));
@@ -486,11 +473,9 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
     if let Some(kind) = &schema.agent_skills {
         let _ = writeln!(out, "    'agentSkills' => {},", php_str(kind));
     }
-    // `defineConfig({ meta })`: the site's public title, description and images (SpacePress\Wp\SiteMeta).
     if let Some(meta) = &schema.meta {
         let _ = writeln!(out, "    'meta' => {},", crate::compile::php_json(&meta.json()));
     }
-    // `defineConfig({ style })`'s sign-in fonts: WordPress.com font CDN stylesheets and each slot's stack.
     if let Some(style) = &schema.style {
         let _ = writeln!(
             out,
@@ -498,7 +483,6 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
             crate::compile::php_json(&crate::style::login_fonts(style))
         );
     }
-    // `xmlrpc` is off by default (written only when enabled); `pings` is WordPress's own unless off.
     if schema.xmlrpc {
         out.push_str("    'xmlrpc' => true,\n");
     }
@@ -610,8 +594,6 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
                 .as_ref()
                 .map(|(file, _)| format!(", 'entry' => {}", php_str(file)))
                 .unwrap_or_default();
-            // `client`: the store runs its actions through the typed client (`SpacePress\Islands`
-            // gives a store built before that its action URLs and nonce instead).
             let _ = writeln!(
                 out,
                 "        {} => ['file' => {}{entry}, 'actions' => [{}]{assets}{}{}],",
@@ -708,8 +690,6 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
                 ),
                 None => "null".into(),
             };
-            // A preceding callback can redirect or stop the request before a role guard runs.
-            // Infer sign-in only if the first guard that could refuse a guest requires a role.
             let files = r.layouts.iter().chain(r.page.iter());
             let mut guard_files = Vec::new();
             let mut requires_login = None;
@@ -784,7 +764,6 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
             "        'notFound' => {},",
             app.not_found.as_ref().map(route).unwrap_or_else(|| "null".into())
         );
-        // App routes have unique literal paths with precedence over parameter matches.
         let mut literal = Vec::new();
         let mut dynamic = Vec::new();
         for (position, route) in app.routes.iter().enumerate() {
@@ -886,8 +865,6 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
         }
         out.push_str("        ],\n");
     }
-    // The fields each WordPress class view exposes (hook arguments, function results): the
-    // catalog's, so the runtime and the types agree. Only apps that touch WordPress carry them.
     if schema.wp_views {
         out.push_str("    ],\n    'wpViews' => [\n");
         for class in ["WP_Post", "WP_User"] {
@@ -940,8 +917,6 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
     for c in schema.collections.values().filter(|c| c.taxonomy.is_none()) {
         collection(&mut out, c);
     }
-    // Taxonomies (docs/decisions/2026-11-11-authoring-surface.md, ruling 25): the same kind shape,
-    // read and written by the term store; the runtime finds them by name like any kind.
     if schema.collections.values().any(|c| c.taxonomy.is_some()) {
         out.push_str("    ],\n    'taxonomies' => [\n");
         for c in schema.collections.values().filter(|c| c.taxonomy.is_some()) {
@@ -1003,8 +978,6 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
         let _ = writeln!(out, "        ],");
     }
     out.push_str("    ],\n");
-    // `adminScreen()` declarations, as sp_admin_register_screen() takes them (SpacePress\Wp\Plugin
-    // registers them on `sp_admin_screens` when SpacePress Admin is active).
     if !schema.screens.is_empty() {
         out.push_str("    'screens' => [\n");
         for (id, screen) in &schema.screens {
@@ -1037,7 +1010,6 @@ pub fn gen_ts(schema: &Schema) -> String {
     let mut out = String::from(
         "// Generated by `spacepress build`. Do not edit.\nimport type { Collection, ColumnBuilder, Relations, One, Many, Global, FileBucket, Job, Id } from \"spacepress\";\n",
     );
-    // One field as its builder type: kind, value, required, defaulted, translated, key.
     let builder = |col: &Column, value: String| {
         let kind = if col.auto_increment {
             "id"
@@ -1095,9 +1067,6 @@ pub fn gen_ts(schema: &Schema) -> String {
         let _ = writeln!(out, "  }}, {}, {}, {}>;", c.auth, php_str(storage), c.hierarchical);
     }
     out.push_str("};\n");
-    // Globals register by export like kinds (docs/spec/spec.md §1.1), so they are typed the same
-    // way: structurally, with no import of the sources that export them. A job is typed by its own
-    // export (`notifyLowStock.enqueue(...)`).
     let has_globals = !schema.globals.is_empty();
     if has_globals {
         out.push_str("type Globals = {\n");

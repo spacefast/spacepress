@@ -11,44 +11,18 @@ use SpacePress\Seam;
 use SpacePress\Wp\Runtime;
 use WP_HTML_Tag_Processor as Tags;
 
-/**
- * Components in Markdown (docs/decisions/2026-11-13-components-in-markdown.md).
- *
- * A server component its file lists in `export const blocks = ["Callout"]` is one block in the
- * editor and one tag in a Markdown file:
- *
- *     <Callout type="warning" title="Heads up">
- *     Mind the **gap**.
- *     </Callout>
- *
- * is stored as
- *
- *     <!-- wp:<app>/callout {"type":"warning","title":"Heads up"} -->
- *     <!-- wp:paragraph --><p>Mind the <strong>gap</strong>.</p><!-- /wp:paragraph -->
- *     <!-- /wp:<app>/callout -->
- *
- * The tag's attributes are the block's attributes, typed by the component's props; what is between
- * the tags is Markdown, stored as the block's inner blocks, so the editor edits it as any content.
- * The block renders on the server through the component itself: its `children` are the inner
- * blocks, rendered. Writing the block back gives the same tag, so `spacepress sync` round-trips it.
- */
 final class Blocks {
 
-	/** Set while core's block renderer (the editor's preview) is answering. */
 	private static bool $previewing = false;
 
-	/** Set while it answers client/blocks.js, which edits the preview in place: text props are marked. */
 	private static bool $marking = false;
 
-	/** The four invisible characters a marked prop's path is spelled in, two bits each. */
 	private const DIGITS = array( "\u{200B}", "\u{200C}", "\u{200D}", "\u{2060}" );
 
-	/** @return array<string, array{tag: string, component: string, attributes: array<string, array>}> by block name */
 	public static function all(): array {
 		return Runtime::plugin()?->schema->contentBlocks() ?? array();
 	}
 
-	/** @return ?array{string, array} the block name and spec for a tag (`Callout`) */
 	private static function by_tag( string $tag ): ?array {
 		foreach ( self::all() as $name => $spec ) {
 			if ( $spec['tag'] === $tag ) {
@@ -58,13 +32,6 @@ final class Blocks {
 		return null;
 	}
 
-	/**
-	 * init: each component block is a dynamic block, rendered by its component. In the editor,
-	 * client/blocks.js edits it on its own preview: the server renders the component with each text
-	 * prop marked (self::mark), the script turns the marks into `data-sp-edit*` attributes on the
-	 * elements that show them, and a click there edits the prop in place. A block with `children`
-	 * holds inner blocks, edited where the component places them.
-	 */
 	public static function register(): void {
 		$blocks = self::all();
 		if ( array() === $blocks ) {
@@ -146,11 +113,6 @@ final class Blocks {
 		}
 	}
 
-	/**
-	 * The attributes as the editor holds them. A choice prop the component may go without gets an empty
-	 * choice, so the editor's select can show and return to "not set"; a choice it needs defaults to its
-	 * first value, so the select shows what is saved. An empty string is an unset prop (self::props).
-	 */
 	private static function attributes( array $spec ): array {
 		// `required` inside object schemas is SpacePress's check of a Markdown tag (self::fits) and the
 		// editor's empty values, not WordPress's: core validates registered attributes on every render
@@ -170,7 +132,6 @@ final class Blocks {
 		return $attributes;
 	}
 
-	/** A schema with every `required` list removed, nested ones too. */
 	private static function without_required( array $schema ): array {
 		unset( $schema['required'] );
 		foreach ( array( 'items', 'properties' ) as $key ) {
@@ -182,13 +143,6 @@ final class Blocks {
 		return $schema;
 	}
 
-	/**
-	 * A block's props, in the order they are stored: the attributes the component declares, without
-	 * an empty string (the editor stores a cleared field as `""`), and a required choice the block
-	 * doesn't store yet as its default.
-	 *
-	 * @return array<string, mixed>
-	 */
 	private static function props( array $spec, array $attrs ): array {
 		$attributes = self::attributes( $spec );
 		$props      = array();
@@ -206,7 +160,6 @@ final class Blocks {
 		return $props;
 	}
 
-	/** A stored list or object prop as the component reads it: a JavaScript array or object, by its schema. */
 	private static function js( mixed $value, array $schema ): mixed {
 		if ( ! is_array( $value ) ) {
 			return $value;
@@ -222,13 +175,6 @@ final class Blocks {
 		return new JsObject( $object );
 	}
 
-	/**
-	 * The editor's preview: each text, media and link prop carries its path (`title`, `tiers.0.name`)
-	 * in invisible characters, which client/inline.js reads off the rendered HTML to find the element
-	 * that shows it. Text is wrapped (U+2063, the path, U+2062, the text, U+2064), so the script knows
-	 * where it starts and ends; a URL is followed by its mark (U+2063, the path, U+2064), so it still
-	 * starts with its scheme and passes the renderer's URL checks.
-	 */
 	private static function mark( mixed $value, array $field, string $path ): mixed {
 		$kind = $field['kind'] ?? null;
 		if ( is_string( $value ) && '' !== $value && in_array( $kind, array( 'text', 'media', 'url' ), true ) ) {
@@ -252,7 +198,6 @@ final class Blocks {
 		return $out;
 	}
 
-	/** Whether `$content` starts with Gutenberg's saved top-level wrapper for this exact React island. */
 	private static function is_saved_react_island( string $content, string $island_namespace ): bool {
 		return 1 === preg_match(
 			'/\A\s*<div\b[^>]*\bdata-sp-react-island="' . preg_quote( \SpacePress\Html::escape( $island_namespace ), '/' ) . '"/',
@@ -260,11 +205,7 @@ final class Blocks {
 		);
 	}
 
-	/** The component, called with the block's attributes as props and its rendered inner blocks as `children`. */
 	private static function render( array $spec, array $attrs, string $content ): string {
-		// Tier 3 React 19 island block: when Gutenberg's `save()` already serialized static SSR HTML
-		// into `post_content` (`data-sp-react-island="<namespace>"`), serve that HTML directly with
-		// zero Node in production and enqueue the frontend hydration bundle (`hydrateRoot`).
 		if ( is_string( $spec['reactIsland'] ?? null ) ) {
 			\SpacePress\Islands::useReactIsland( $spec['reactIsland'] );
 			if ( ! self::previewing() && self::is_saved_react_island( $content, $spec['reactIsland'] ) ) {
@@ -284,7 +225,6 @@ final class Blocks {
 				$value         = $marked ? self::mark( $value, $spec['fields'][ $key ] ?? array(), (string) $key ) : $value;
 				$props[ $key ] = self::js( $value, $spec['attributes'][ $key ] ?? array() );
 			}
-			// The editor places the block's inner blocks where the component puts its children.
 			$props['children'] = Html::raw( $marked && ! empty( $spec['children'] ) ? '<div data-sp-children=""></div>' : $content );
 
 			return Html::child( Html::component( $fn( ... ), new JsObject( $props ) ) );
@@ -292,8 +232,6 @@ final class Blocks {
 		try {
 			$html = $call( self::$marking );
 		} catch ( \Throwable $error ) {
-			// A component that uses a prop as a key (`ICONS[name]`) can't read a marked value: the
-			// preview renders unmarked, and its props are edited in the sidebar.
 			if ( ! self::$marking ) {
 				throw $error;
 			}
@@ -310,12 +248,10 @@ final class Blocks {
 		return $html;
 	}
 
-	/** Whether this is the block editor asking the server to render a block for its preview. */
 	private static function previewing(): bool {
 		return self::$previewing;
 	}
 
-	/** How many elements the HTML has at its top level; null if it has text there too. */
 	private static function roots( string $html ): ?int {
 		$tags = \WP_HTML_Processor::create_fragment( $html );
 		if ( null === $tags ) {
@@ -341,15 +277,6 @@ final class Blocks {
 		return $roots;
 	}
 
-	// ------------------------------------------------------------------ Markdown ⇄ blocks
-
-	/**
-	 * Markdown → Markdown with each component tag replaced by a block-literal fence the converter
-	 * stores verbatim, and the Markdown between the tags converted on its own. Tags must open and
-	 * close on lines of their own.
-	 *
-	 * @param callable(string): string $convert Markdown to stored blocks
-	 */
 	public static function toBlocks( string $markdown, callable $convert ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( self::all() === array() || ! preg_match( '/^<[A-Z]/m', $markdown ) ) {
 			return $convert( $markdown );
@@ -401,19 +328,11 @@ final class Blocks {
 		return $out . self::flush( $text, $convert );
 	}
 
-	/** @param list<string> $lines */
 	private static function flush( array $lines, callable $convert ): string {
 		$markdown = implode( "\n", $lines );
 		return trim( $markdown ) === '' ? '' : $convert( $markdown );
 	}
 
-	/**
-	 * A line that opens a component: `<Callout type="warning">` or `<Callout ... />`, alone on its
-	 * line. Attribute values are double-quoted strings, `{true}`/`{false}`, `{number}`, or a list or
-	 * object as JSON: `tiers={[{"name":"Pro"}]}`.
-	 *
-	 * @return ?\ArrayObject{0: string, 1: array<string, mixed>, 2: bool}
-	 */
 	private static function open_tag( string $line ): ?\ArrayObject {
 		if ( 1 !== preg_match( '/^ {0,3}<([A-Z][A-Za-z0-9]*)/', $line, $m ) ) {
 			return null;
@@ -449,7 +368,6 @@ final class Blocks {
 			if ( '{' !== ( $line[ $at ] ?? '' ) ) {
 				return null;
 			}
-			// The expression runs to its matching `}`: braces inside JSON strings don't count.
 			$depth  = 0;
 			$string = false;
 			for ( $i = $at; $i < $n; $i++ ) {
@@ -473,7 +391,6 @@ final class Blocks {
 		}
 	}
 
-	/** The value of `key={expression}`: true, false, a number, or JSON for a list or an object. */
 	private static function expression( string $key, string $source ): mixed {
 		if ( 'true' === $source || 'false' === $source ) {
 			return 'true' === $source;
@@ -488,7 +405,6 @@ final class Blocks {
 		throw new \SpacePress\HttpError( 422, 'invalid_input', "$key={{$source}} isn't a value a block holds: use \"text\", {true}, {false}, a number, or a list or object as JSON" );
 	}
 
-	/** Whether a value fits an attribute's schema (string, number, boolean, array or object, nested). */
 	private static function fits( mixed $value, array $schema ): bool {
 		return match ( $schema['type'] ?? null ) {
 			'string' => is_string( $value ) && ( ! isset( $schema['enum'] ) || in_array( $value, $schema['enum'], true ) ),
@@ -500,7 +416,6 @@ final class Blocks {
 				static fn ( bool $ok, int|string $key ): bool => $ok && isset( $schema['properties'][ $key ] ) && ( null === $value[ $key ] || self::fits( $value[ $key ], $schema['properties'][ $key ] ) ),
 				true
 			) && array_reduce(
-				// Every field the component needs is there and set.
 				(array) ( $schema['required'] ?? array() ),
 				static fn ( bool $ok, mixed $key ): bool => $ok && is_string( $key ) && isset( $value[ $key ] ),
 				true
@@ -509,7 +424,6 @@ final class Blocks {
 		};
 	}
 
-	/** What a schema takes, for an error: `"note" | "warning"`, `number`, `a list`. */
 	private static function takes( array $schema ): string {
 		return match ( true ) {
 			isset( $schema['enum'] ) => implode( ' | ', array_map( static fn ( $v ) => "\"$v\"", $schema['enum'] ) ),
@@ -519,7 +433,6 @@ final class Blocks {
 		};
 	}
 
-	/** One component block: its attributes checked against the component's props, its content inside. */
 	private static function block( string $name, array $spec, array $attrs, string $inner ): string {
 		$tag = $spec['tag'];
 		foreach ( $attrs as $key => $value ) {
@@ -541,13 +454,6 @@ final class Blocks {
 		return "<!-- wp:$name$comment -->\n" . ( '' === $inner ? '' : rtrim( $inner, "\n" ) . "\n" ) . "<!-- /wp:$name -->\n\n";
 	}
 
-	/**
-	 * Stored blocks → Markdown: each component block becomes its tag around its inner blocks'
-	 * Markdown. Every other block goes through $produce.
-	 *
-	 * @param list<array> $blocks parsed blocks
-	 * @param callable(string): string $produce stored blocks (with no component block) to Markdown
-	 */
 	public static function fromBlocks( array $blocks, callable $produce ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$all   = self::all();
 		$out   = array();
@@ -590,13 +496,6 @@ final class Blocks {
 		return array() === $out ? '' : implode( "\n\n", $out ) . "\n";
 	}
 
-	/**
-	 * Parsed blocks with every component block's attributes completed ({@see complete()}), as
-	 * fromBlocks writes them; other blocks unchanged.
-	 *
-	 * @param list<array> $blocks parsed blocks
-	 * @return list<array>
-	 */
 	public static function completed( array $blocks ): array {
 		$all = self::all();
 		foreach ( $blocks as $i => $block ) {
@@ -612,11 +511,6 @@ final class Blocks {
 		return $blocks;
 	}
 
-	/**
-	 * A stored value with each required field of its objects present: a block saved before a field
-	 * became required (the sidebar used to remove a cleared field) is written back with that field's
-	 * empty value, as the editor now stores it, so the tag is one a Markdown file can hold.
-	 */
 	private static function complete( mixed $value, array $schema ): mixed {
 		if ( ! is_array( $value ) ) {
 			return $value;
@@ -639,7 +533,6 @@ final class Blocks {
 		return $value;
 	}
 
-	/** A schema's empty value, as client/inline.js `empty` makes it. */
 	private static function blank( array $schema ): mixed {
 		return match ( $schema['type'] ?? null ) {
 			'number' => 0,
@@ -650,7 +543,6 @@ final class Blocks {
 		};
 	}
 
-	/** Whether stored blocks hold a component block anywhere. */
 	public static function has( array $blocks ): bool {
 		$all = self::all();
 		foreach ( $blocks as $block ) {

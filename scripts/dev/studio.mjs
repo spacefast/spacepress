@@ -26,7 +26,6 @@ export async function wordpressVersion(fetcher = fetch) {
     const update = data.offers?.find((offer) => ['autoupdate', 'upgrade'].includes(offer.response));
     return typeof update?.version === 'string' ? update.version : WORDPRESS_VERSION;
   } catch {
-    // Keep the supported floor when the update service is unavailable.
     return WORDPRESS_VERSION;
   }
 }
@@ -42,7 +41,6 @@ async function atomicJson(path, value) {
 }
 
 async function studioBinary() {
-  // npx supplies the pinned package on PATH; don't depend on Studio's private JS exports.
   for (const directory of process.env.PATH.split(delimiter)) {
     const npmPackage = resolve(directory, '../wp-studio/package.json');
     if (await exists(npmPackage)) {
@@ -68,8 +66,6 @@ export function studioStderr(stream, write) {
   stream.on('data', (chunk) => {
     if (pending === null) return write(chunk);
     pending += chunk;
-    // Chunks need not end on a line or an escape sequence: until the first line is complete, keep
-    // holding output that could still be the start of the box's top border.
     const plain = pending.replace(/\x1b\[[\d;]*m/g, '').replace(/\x1b(?:\[[\d;]*)?$/, '').trimStart();
     const newline = plain.indexOf('\n');
     const firstLine = (newline === -1 ? plain : plain.slice(0, newline)).trimEnd();
@@ -128,7 +124,6 @@ export function studioJson(stdout) {
   throw new SyntaxError('Studio did not return a JSON object or array.');
 }
 
-// WP-CLI --porcelain prints WordPress's generated 24-character application password.
 export function studioPassword(stdout) {
   const values = stdout.trim().split(/\r?\n/).filter((line) => /^(?:[a-zA-Z0-9]{24}|[a-zA-Z0-9]{4}(?: [a-zA-Z0-9]{4}){5})$/.test(line));
   if (values.length !== 1) throw new Error('WP-CLI did not return one application password.');
@@ -247,7 +242,6 @@ async function projectAppDir(project) {
     const match = stripped.match(/(?:^|[{,\s])(?:["']dir["']|dir)\s*:\s*(['"`])([^'"`]+)\1/);
     if (match?.[2] && isValidAppDir(match[2])) return match[2];
   } catch {
-    // Default to "sp".
   }
   return 'sp';
 }
@@ -279,9 +273,6 @@ async function appRevision(content) {
 
 const fileHash = async (path) => createHash('sha256').update(await readFile(path)).digest('hex');
 
-// What identifies each plugin's files in a build: the hash of the ZIP the build wrote beside the
-// folder (SpacePress's own plugins), else the tree hash the manifest pins (a dependency), else the
-// version. A plugin whose print is unchanged since the last publish is not copied again.
 export async function pluginPrints(content, manifest) {
   const prints = {};
   for (const [slug, version] of Object.entries(manifest.plugins)) {
@@ -300,7 +291,6 @@ async function availablePort(port) {
   });
 }
 
-// `changed(slug)` says whether a plugin's files differ from what the site holds; by default all do.
 export async function publishPlugins(content, managed, changed = () => true) {
   const manifest = await json(join(content, 'spacepress-manifest.json'));
   if (managed.owner.app && managed.owner.app !== manifest.app) {
@@ -310,7 +300,6 @@ export async function publishPlugins(content, managed, changed = () => true) {
   if (!plugins.every((slug) => /^[a-z0-9][a-z0-9-]*$/.test(slug))) throw new Error('Invalid plugin slug in build manifest.');
   const target = join(managed.owner.site, 'wp-content/plugins');
   await plainDirectory(target);
-  // Preflight the entire set before replacing anything. Extra plugins belong to the site owner.
   for (const slug of plugins) {
     const destination = join(target, slug);
     if (await exists(destination)) {
@@ -355,16 +344,8 @@ export async function publishPlugins(content, managed, changed = () => true) {
   return { manifest, activate, spec };
 }
 
-// `spacepress dev --url` and `--host`: the address WordPress writes into every page (`url`), and the
-// address of this machine SpacePress listens on (`listen`). Studio 2.5.0 serves a site on localhost
-// only, and names it http://localhost:<port> or a `.local` domain behind its own proxy on ports
-// 80 and 443, so neither is Studio's to set.
-// A host name as DNS spells it: letters, digits and hyphens between dots. Nothing else reaches the
-// PHP file addressPhp writes, or the address WordPress prints into pages.
 const HOSTNAME = /^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/i;
 
-// An IP address that stands for every interface: 0.0.0.0 or ::, however it is spelled (Node's own
-// address matching, which also reads IPv4-mapped IPv6 such as ::ffff:0:0).
 const EVERY = new BlockList();
 EVERY.addAddress('0.0.0.0', 'ipv4');
 EVERY.addAddress('::', 'ipv6');
@@ -397,15 +378,12 @@ export function siteAddress(flags, port) {
   return { url, listen: host ?? null };
 }
 
-// --host as the address the relay binds: a name resolved once, here, so what is checked is what is
-// bound, and an address standing for every interface is refused whatever spelled it.
 export async function listenAddress(host) {
   const { address } = await lookup(host);
   if (unspecified(address)) throw new Error(`--host ${host} is ${address}, which is every interface of this machine; name one address of it.`);
   return address;
 }
 
-// A PHP single-quoted string holding `text`.
 const phpString = (text) => `'${text.replaceAll('\\', '\\\\').replaceAll("'", "\\'")}'`;
 
 // What WordPress reads before it loads. `home` and `siteurl` are answered before Studio's WP_HOME
@@ -436,19 +414,6 @@ unset( $sp_dev_url, $sp_dev_address, $sp_dev_option );
 const ADDRESS_FILE = 'sp-dev-address.php';
 const ADDRESS_LINE = `if ( is_file( ABSPATH . '${ADDRESS_FILE}' ) ) { require ABSPATH . '${ADDRESS_FILE}'; } // spacepress dev --url / --host`;
 
-// Where in wp-config.php the address line goes, found by PHP's own tokenizer: PHP code that reads
-// the file at the path in $sp_config and prints the byte offset of the `require_once ABSPATH .
-// 'wp-settings.php';` that loads WordPress, or -1 when the file is not shaped so that it surely is
-// that one. The require must be the file's last code (only whitespace, comments, a `?>` and blank
-// text after it), as in wp-config-sample.php and the configs WordPress and Studio write, and the
-// code just before it must be a bare `;` or `}` (one that ends a statement or block, not a brace
-// inside a string, which is no token of its own) or the open tag. A require in a string, a
-// heredoc, a comment, an attribute or text outside PHP is not code; one in a function, class or
-// braced block is followed by that block's `}`; one that is an unbraced if/else/while body
-// follows `)` or `else`. Files
-// with alternative control syntax (`if (…): … endif;`), which can leave a block open at the end of
-// a file, are refused, and so are files that name wp-settings.php more than once or use return,
-// exit, die, goto or __halt_compiler anywhere: the last require might then never run.
 export const SETTINGS_OFFSET = String.raw`
 $code = array();
 $offset = 0;
@@ -487,10 +452,6 @@ foreach (array(array('require', 'ABSPATH', '.', 'file', ';'), array('require', '
 echo $found;
 `;
 
-// wp-config.php with the one line that reads the address file, put on its own line before the
-// require_once of wp-settings.php that PHP runs. `offset` is SETTINGS_OFFSET's answer for `config`.
-// Only where that require starts its line (indentation aside), so the line put before it can't
-// split a statement; anything else is refused before a file is written.
 export function withAddressLine(config, offset) {
   if (config.includes(ADDRESS_FILE)) return config;
   const bytes = Buffer.from(config, 'utf8');
@@ -502,7 +463,6 @@ export function withAddressLine(config, offset) {
   return `${config.slice(0, start)}${ADDRESS_LINE}\n${config.slice(start)}`;
 }
 
-// `php(code)` runs PHP code and answers what it printed.
 export const settingsOffset = async (php, config) => {
   const out = (await php(`$sp_config = ${phpString(config)};${SETTINGS_OFFSET}`)).trim();
   if (!/^-?\d+$/.test(out)) throw new Error(`Could not read wp-config.php with PHP's tokenizer: ${out.slice(0, 200)}`);
@@ -519,8 +479,6 @@ async function announce(site, url, php) {
   if (patched !== source) await writeFile(config, patched);
 }
 
-// --host: connections to this machine's address, passed to Studio's listener and back unchanged.
-// The address bound is the one `host` resolves to, refused when that is every interface.
 export async function forward(host, port, upstream) {
   const bind = await listenAddress(host);
   const open = new Set();
@@ -545,10 +503,7 @@ export async function forward(host, port, upstream) {
 
 const appRel = (appDir, sub) => (appDir === '.' ? sub : `${appDir}/${sub}`);
 
-// Directory names never watched anywhere, and the project paths SpacePress writes itself.
 const IGNORED_NAMES = new Set(['.sp', '.git', 'node_modules']);
-// public/spacepress-assets is the compiler's output too: a build writes the browser entries' bundle
-// there again, which must not read as a source change and start the next build.
 const generatedFor = (appDir) => new Set([
   appRel(appDir, '_generated'),
   appRel(appDir, 'dist'),
@@ -563,12 +518,8 @@ const isSourceFor = (appDir) => {
   const themeJson = appRel(appDir, 'theme.json');
   return (name) => /\.(?:[cm]?[jt]sx?|css|svg)$/.test(name) || name.split('/')[0] === 'public' || pageMd.test(name) || name === themeJson || name === 'package.json';
 };
-// Tailwind can scan markup and Vite can read fonts and images referenced from CSS.
 const isFrontendSource = (name) => /\.(?:html?|mdx?|png|jpe?g|gif|webp|avif|woff2?|ttf|otf)$/.test(name);
 
-// The Studio site's must-use plugin, written on every start. While `spacepress dev` watches,
-// live.json (scripts/dev/live.mjs) names the session and its build, and every document a person
-// opens carries the reload client, all from the site's own address.
 export const DEV_PLUGIN = `<?php
 // Written by spacepress dev. Local development only.
 // Allow identity callbacks on the site's HTTP origin.
@@ -627,9 +578,6 @@ ini_set('opcache.revalidate_freq', '0');
 })();
 `;
 
-// Whether the frontend build reads more than sources (`.md`, `.html`, images: Tailwind scans them).
-// Reread on each digest so enabling `browser` in spacepress.config.ts or adding
-// `@spacepress/frontend` in package.json while `spacepress dev` watches takes effect immediately.
 async function frontendEnabled(project) {
   if (process.env.SP_DEV_FRONTEND === '1') return true;
   try {
@@ -638,14 +586,12 @@ async function frontendEnabled(project) {
       return true;
     }
   } catch {
-    // The compiler reports a malformed package.json when it builds.
   }
   try {
     const src = await readFile(join(project, 'spacepress.config.ts'), 'utf8');
     const stripped = src.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, '');
     if (/(?:^|[{,\s])(?:["']browser["']|browser)\s*:\s*(?:true\b|\{)/.test(stripped)) return true;
   } catch {
-    // No config file.
   }
   return false;
 }
@@ -674,8 +620,6 @@ export async function sourceDigest(project, frontend) {
   return digest.digest('hex');
 }
 
-// Native recursive watchers descend into generated trees before event filters run.
-// Watch authored directories individually so rebuild output is never traversed.
 export async function watchSources(project, onChange, onError) {
   const appDir = await projectAppDir(project);
   const generated = generatedFor(appDir);
@@ -712,8 +656,6 @@ export async function watchSources(project, onChange, onError) {
                 const name = relative(project, join(directory, String(filename))).split(sep).join('/');
                 if (ignoredPath(name) || [...generated].some((dir) => name.startsWith(`${dir}/`))) return;
                 if (event === 'rename') {
-                  // Discover new directories before notifying: files may have been created
-                  // before their directory acquired its own watch handle.
                   void refresh().then(changed, failed);
                 } else if (isSource(name) || isFrontendSource(name)) {
                   changed();
@@ -747,10 +689,6 @@ export async function watchSources(project, onChange, onError) {
   return { close };
 }
 
-// `spacepress export` from local content: a throwaway WordPress on SQLite, in a temporary directory, with
-// the build's plugins active and sp/content/ seeded as a publish seeds a Space. Prints one JSON
-// line ({url, credential}) once it serves, keeps serving until its standard input closes, then stops
-// and removes the site. The site is never a project's dev site and holds nothing but the export's input.
 async function exportSite(content, seed) {
   const work = await mkdtemp(join(tmpdir(), 'spacepress-export-'));
   const site = join(work, 'wordpress');
@@ -763,13 +701,11 @@ async function exportSite(content, seed) {
   });
   let created = false;
   let printed = false;
-  // Ctrl-C or a stop signal reaches this process too: the site is removed before it exits.
   let stopping = null;
   const stop = () => { stopping ??= cleanup().finally(() => process.exit(130)); return stopping; };
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
   process.once('SIGHUP', stop);
-  // `spacepress` closes this pipe when it is done or gone: from then on, the site has no reason to live.
   const released = new Promise((done) => { process.stdin.once('end', done); process.stdin.once('close', done); });
   process.stdin.resume();
   released.then(() => { if (!printed) stop(); });
@@ -800,8 +736,6 @@ async function exportSite(content, seed) {
     const inactive = activate.filter((slug) => !active.includes(slug));
     if (inactive.length > 0) throw new Error(`These plugins did not activate: ${inactive.join(', ')}`);
     await setupSite(run, { site, wordpress: WORDPRESS_VERSION, sqlite: '3.1.2', localized: manifest.locales !== null }, { capture: true });
-    // WordPress's sample post, page and comment are not the project's content: gone before SpacePress
-    // stores anything of its own.
     await run(['wp', 'post', 'delete', '1', '2', '3', '--force'], { capture: true }).catch(() => {});
     await run(['wp', 'spacepress', 'migrate'], { capture: true });
     if (seed && await exists(seed)) {
@@ -815,7 +749,6 @@ async function exportSite(content, seed) {
     printed = true;
     await released;
   } finally {
-    // A failed startup must not leave the parent's lifetime pipe keeping Node alive.
     process.stdin.pause();
     if (stopping) await stopping;
     else await cleanup();
@@ -827,7 +760,6 @@ async function main() {
   if (process.argv[2] === 'export') return exportSite(resolve(process.argv[3]), process.argv[4] ? resolve(process.argv[4]) : null);
   const [mode, directory, first, output, requestedPort = '8787', ...flags] = process.argv.slice(2);
   const noWatch = flags.includes('--no-watch');
-  // A --url or --host that names no address is refused before anything is built or started.
   if (mode === 'start') siteAddress(flags, Number(requestedPort));
   const project = await realpath(directory);
   const managed = await ownedState(project, mode === 'start');
@@ -848,8 +780,6 @@ async function main() {
     }
     return noStatus(true);
   }
-  // The environment this command was given. Vite's NODE_ENV (scripts/dev/frontend.mjs) is this
-  // process's alone and reaches neither Studio nor the compiler.
   const studioEnv = { ...process.env };
   let studio;
   const binary = () => studio ??= studioBinary();
@@ -875,7 +805,6 @@ async function main() {
     }
   };
   if (mode === 'wp') {
-    // `spacepress wp` and the site commands: WP-CLI's own stdio and exit status, untouched.
     const child = spawn(process.execPath, [await binary(), 'wp', ...process.argv.slice(4), '--path', managed.owner.site, ...STUDIO_QUIET], {
       stdio: 'inherit', env: studioEnvironment(studioEnv),
     });
@@ -884,7 +813,6 @@ async function main() {
     return;
   }
   if (mode === 'status') {
-    // A start in progress holds the session and has not yet recorded the site as ready.
     const session = await json(join(managed.state, 'session.json')).catch(() => null);
     const ready = await json(join(managed.state, 'state.json')).catch(() => null);
     if (Number.isSafeInteger(session?.pid) && session.pid > 0 && processAlive(session.pid) && ready?.session !== session.pid) {
@@ -921,15 +849,12 @@ async function main() {
   if (mode !== 'start') throw new Error(`Unknown dev command: ${mode}`);
   const content = resolve(output);
   if (inside(content, managed.state) || inside(managed.state, content)) throw new Error('--out must not overlap .sp/dev.');
-  // Nothing to put in the background when the command returns by itself.
   if (flags.includes('--detach') && !noWatch) return detached(managed);
   const release = await lock(managed.state);
   const statePath = join(managed.state, 'state.json');
   const diagnosticPath = join(managed.state, 'diagnostics.json');
   await rm(join(managed.state, 'stop'), { force: true });
   let watcher, timer, stopTimer, stopping = false, running = false, dirty = false, siteStarted = false, siteUrl, relay, live;
-  // What `spacepress dev status --json` reads: where the site is, the process that rebuilds it, and the
-  // last build's error while it stands. Written once the site is up, and again when the error changes.
   let state, buildError = null;
   const record = async () => {
     if (state && JSON.stringify(state.error) !== JSON.stringify(buildError)) {
@@ -950,7 +875,6 @@ async function main() {
   let publishedRevision;
   const build = async (allowDestructive = false) => {
     const appDir = await projectAppDir(project);
-    // Before the history check, which would read a moved ledger as changed and point at --allow-destructive.
     if (appDir !== '.' && await exists(join(project, appDir, 'migrations'))) {
       const oldLedger = appRel(appDir, 'migrations');
       const newLedger = appRel(appDir, '_generated/migrations');
@@ -959,8 +883,6 @@ async function main() {
     }
     const args = ['build', project, '--out', content, '--diagnostics-file', diagnosticPath];
     if (managed.owner.snapshot && !allowDestructive) {
-      // A prebuilt/edited migration can hide an intermediate destructive step even if the final
-      // snapshot looks unchanged. Only the dev-owned build may extend the accepted history.
       const history = JSON.stringify(await migrationHistory(project));
       if (history !== JSON.stringify(managed.owner.migrations) && history !== JSON.stringify(managed.owner.pending?.migrations)) {
         throw new Error('Migration history changed outside spacepress dev. Inspect it, then restart once with --allow-destructive to apply deliberately.');
@@ -971,7 +893,6 @@ async function main() {
     }
     await rm(diagnosticPath, { force: true });
     try {
-      // While Vite serves the browser entries, the compiler leaves their built bundle alone.
       await execute(first, args, { timeout: 300000, log: true, env: frontend?.serving ? { ...studioEnv, SP_DEV_SERVES_FRONTEND: '1' } : studioEnv });
     } catch (error) {
       error.diagnostics = (await json(diagnosticPath).catch(() => null))?.diagnostics;
@@ -986,9 +907,6 @@ async function main() {
     await atomicJson(managed.marker, managed.owner);
     return revision;
   };
-  // `wp spacepress migrate`, checked against live rows (spec §2.9). With --allow-destructive, a refused
-  // drop is confirmed at the counts the refusal reports; anything else (a required field rows lack)
-  // stays an error to fix in the schema.
   const migrate = async (allowDestructive) => {
     try {
       await runStudio(['wp', 'spacepress', 'migrate'], { capture: true });
@@ -999,12 +917,7 @@ async function main() {
       await runStudio(['wp', 'spacepress', 'migrate', `--drop=${problem.drop.join(',')}`]);
     }
   };
-  // What the site holds from the last configure that finished: nothing until the first one, and
-  // nothing again after one that failed part-way, so the next one does every step.
   let applied = null;
-  // Puts a build on the site. Only the steps the change needs run, because each `studio wp` starts
-  // WordPress and takes about a second: a page, style or public-file edit copies the app plugin and
-  // starts none.
   const configure = async (allowDestructive = false) => {
     const previous = applied;
     applied = null;
@@ -1017,25 +930,19 @@ async function main() {
     for (const slug of retired) await plainDirectory(join(managed.owner.site, 'wp-content/plugins', slug));
     if (retired.length) await runStudio(['wp', 'plugin', 'deactivate', ...retired]);
     const { activate, spec } = await publishPlugins(content, managed, (slug) => prints[slug] !== previous?.prints[slug]);
-    // The plugin set: activation, and the development identity app (SpacePress Identity may be new).
     const plugins = !previous || retired.length > 0 || Object.keys(prints).some((slug) => !(slug in previous.prints));
     if (plugins) {
       const active = studioJson(await runStudio(['wp', 'plugin', 'list', '--status=active', '--format=json'], { capture: true })).map((plugin) => plugin.name);
-      // Each activation gets a fresh WordPress bootstrap, including plugins_loaded dependencies.
       for (const slug of activate) {
         if (!active.includes(slug)) await runStudio(['wp', 'plugin', 'activate', slug, '--context=cli']);
       }
-      // An activation that exits early can still report success: check the set.
       const now = studioJson(await runStudio(['wp', 'plugin', 'list', '--status=active', '--format=json', '--context=cli'], { capture: true })).map((plugin) => plugin.name);
       const inactive = activate.filter((slug) => !now.includes(slug));
       if (inactive.length > 0) throw new Error(`These plugins did not activate: ${inactive.join(', ')}`);
     }
-    // The platform check: at startup, and when what it checks (a localized app) changed.
     if (!previous || JSON.stringify(spec) !== previous.spec) {
       await setupSite(runStudio, spec);
     }
-    // Storage: at startup, when the migration history changed, and when the compiled schema did
-    // (the command also records the schema the storage matches). Page and function edits change neither.
     if (!previous || schema !== previous.schema || JSON.stringify(history) !== JSON.stringify(managed.owner.migrations)) {
       await migrate(allowDestructive);
     }
@@ -1055,14 +962,11 @@ async function main() {
     running = true;
     if (!await exists(join(project, 'spacepress.config.ts'))) throw new Error(`No spacepress.config.ts in ${project}`);
     let digest = await sourceDigest(project);
-    // --allow-destructive applies to the first build that reaches the site: when the first build
-    // fails, the rebuild after the fix is that build, so the flag holds until a configure succeeds.
     let allowDestructive = flags.includes('--allow-destructive');
     const report = async (error) => {
       console.error(error.message);
       console.error('Fix the error and save to retry.');
       buildError = { message: error.diagnostics?.[0]?.message ?? error.message, diagnostics: error.diagnostics ?? [] };
-      // Open pages and `dev status` learn of it; neither may hide the error itself.
       await Promise.all([live?.failed(error), record()]).catch((failure) => console.error(failure.message));
     };
     let startupError, initialRevision;
@@ -1087,14 +991,11 @@ async function main() {
     }
     siteStarted = true;
     const status = studioJson(await runStudio(['status', '--format', 'json'], { capture: true }));
-    // Where Studio listens, and where the site is opened: the same unless --url or --host says otherwise.
     const local = status.siteUrl.replace(/\/$/, '');
     const port = Number(new URL(local).port) || 80;
     const address = siteAddress(flags, port);
     const url = address.url ?? local;
-    // The development identity app stays registered for this machine's own address.
     siteUrl = local;
-    // Studio's own PHP, through WP-CLI without loading WordPress.
     await announce(managed.owner.site, address.url, (code) => runStudio(['wp', 'eval', '--skip-wordpress', code], { capture: true }));
     const { startFrontend } = await import(pathToFileURL(join(here, 'frontend.mjs')));
     frontend = await startFrontend(project, managed, {
@@ -1110,7 +1011,6 @@ async function main() {
     const devAssets = join(dirname(mu), 'spacepress-dev');
     await mkdir(devAssets, { recursive: true });
     const publish = (signal) => atomicJson(join(devAssets, 'live.json'), signal);
-    // No session yet: a signal left by a process that was killed is not this one's.
     await publish(null);
     if (!startupError) {
       await configure(allowDestructive);
@@ -1119,8 +1019,6 @@ async function main() {
       const response = await fetch(`${local}/wp-json/spacepress/v1`, { signal: AbortSignal.timeout(15000) });
       if (!response.ok) throw new Error(`SpacePress application is not ready: HTTP ${response.status}. Run spacepress doctor --site ${local}`);
     }
-    // The session starts once the site holds this build, so a page left open from an earlier
-    // session reloads into it and not into what the site held before.
     if (!noWatch) {
       const { liveUpdates } = await import(pathToFileURL(join(here, 'live.mjs')));
       await cp(join(here, 'live-client.js'), join(devAssets, 'live-client.js'));
@@ -1140,8 +1038,6 @@ async function main() {
     else if (address.url) summary.push(`Listening on this machine only: point your proxy for ${url} at ${local}`);
     summary.push(`Data persists in ${managed.owner.site}\nStop: spacepress dev stop ${JSON.stringify(project)}`);
     console.log(summary.join('\n'));
-    // What `spacepress dev status --json` and `spacepress mcp` read without starting Studio: where the site
-    // is, and the process that rebuilds it on save (none after --no-watch).
     state = {
       version: 1, url, local, port, session: process.pid,
       pid: noWatch ? null : process.pid, log: process.send ? join(managed.state, 'dev.log') : null,
@@ -1149,11 +1045,7 @@ async function main() {
       error: buildError,
     };
     await atomicJson(statePath, state);
-    // The records the build seeded from content/ match their files: record that agreement as the sync
-    // base, so the first edit to a seeded file syncs instead of conflicting. It changes nothing else.
-    // After a failed first build, the first successful rebuild seeds the site and adopts instead.
     let adopted = false;
-    // Only the dev site's own minted credential: a SP_APP_PASSWORD or SP_TOKEN here is meant for another site.
     const { SP_APP_PASSWORD: _password, SP_TOKEN: _token, ...adoptEnv } = studioEnv;
     const adopt = () => execute(first, ['sync', project, '--adopt'], { capture: true, env: adoptEnv })
       .then(() => { adopted = true; return null; })
@@ -1163,12 +1055,9 @@ async function main() {
         return warning;
       });
     if (!startupError) {
-      // --detach prints the summary, not this log: the warning goes in both.
       const warning = await adopt();
       if (warning) summary.push(warning);
     }
-    // Started by --detach: tell the waiting command the site is ready, and whether the first build
-    // failed, then let it go.
     if (process.send) {
       process.send({ ready: true, summary: summary.join('\n'), failed: startupError?.message ?? null });
       process.channel?.unref();
@@ -1189,8 +1078,6 @@ async function main() {
           console.log('\nSources changed; rebuilding…');
           try {
             const revision = await build(allowDestructive);
-            // A rebuilt bundle names its launchers by content, so Vite's launcher map follows it,
-            // whether or not the app plugin changed.
             await frontend?.refresh();
             const changed = revision !== publishedRevision || Boolean(managed.owner.pending);
             if (changed) {
@@ -1210,13 +1097,8 @@ async function main() {
     }
     watcher = await watchSources(project, () => {
       if (stopping) return;
-      // Long enough to take an editor's several writes of one save as one; a change that lands
-      // during the build is built next (dirty).
       dirty = true; clearTimeout(timer); timer = setTimeout(rebuild, 80);
     }, (error) => { console.error(`File watcher: ${error.message}`); void stop(); });
-    // The `spacepress dev` command this process runs under, when it stays attached (a --detach start
-    // has a channel to the command that started it, which returns). Ctrl+C reaches this process
-    // itself, but a `kill` of that command does not: when it is gone, stop as `dev stop` does.
     const attached = process.send ? NaN : Number(process.env.SP_DEV_PARENT);
     const abandoned = () => {
       if (!Number.isSafeInteger(attached) || attached <= 0) return false;
@@ -1241,19 +1123,13 @@ async function main() {
       await runStudio(['stop']).catch((error) => console.error(error.message));
     }
     await rm(join(managed.state, 'stop'), { force: true });
-    // This process no longer rebuilds the site; the URL and port stay for the next start.
     const recorded = await json(statePath).catch(() => null);
     if (recorded?.pid === process.pid) await atomicJson(statePath, { ...recorded, pid: null, log: null, error: null });
     await release();
   }
 }
 
-// What `spacepress dev --detach` says once the background process reports the site is up: standard
-// output, standard error and the exit status. A first build that failed leaves the process running,
-// as it does in the foreground (saving a fix rebuilds), but the command exits 1 and prints the
-// error: a script or an agent that goes on after `spacepress dev --detach` must not take a site that
-// does not serve the current source for a started app.
-export function detachedReport({ summary, failed }, pid, log) {
+function detachedReport({ summary, failed }, pid, log) {
   const out = `${summary}\nRunning in the background (pid ${pid}), rebuilding on save.\nLog:  ${log}`;
   if (!failed) return { out, error: '', code: 0 };
   return {
@@ -1264,12 +1140,7 @@ export function detachedReport({ summary, failed }, pid, log) {
   };
 }
 
-// `spacepress dev --detach`: the same command as a background process in its own session, so it outlives
-// the terminal or the agent that started it. Its output goes to .sp/dev/dev.log. This process
-// waits for the one message the child sends when the site is ready, prints what the child printed,
-// and returns; a child that stops before that has failed, and its output is the explanation.
 async function detached(managed) {
-  // A running session keeps its log: refuse before the file is opened for writing.
   const session = await json(join(managed.state, 'session.json')).catch(() => null);
   let active = Number.isSafeInteger(session?.pid) && session.pid > 0;
   if (active) {

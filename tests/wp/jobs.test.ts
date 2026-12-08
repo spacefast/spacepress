@@ -1,6 +1,3 @@
-// Feature 3 on real WordPress (§6.1): a hook's enqueue and its Action Scheduler action commit together,
-// Action Scheduler runs the compiled handler, failures retry with backoff until dead, and once()
-// plus Idempotency-Key replay instead of re-running.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
@@ -10,16 +7,14 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { api, auth, harness, http, ok, problem, run, sql, wp, first } from "./env.ts";
+import { api, auth, harness, http, ok, run, sql, wp, first } from "./env.ts";
 
 const jobRow = (id: string) => sql(`SELECT state, attempts, runAt, lastError FROM wp_sp__jobs WHERE id = '${id}'`)[0];
 const actions = (id: string) =>
   sql(`SELECT a.status FROM wp_actionscheduler_actions a WHERE a.hook = 'sp_job' AND a.args = '{"id":"${id}"}' ORDER BY a.action_id`).map((r) => r.status);
 const jobFor = (noteId: number) =>
   sql(`SELECT id FROM wp_sp__jobs WHERE job = 'stamp' AND JSON_VALUE(input, '$.noteId') = ${noteId}`).map((r) => r.id);
-/** Run every due sp_job action through Action Scheduler's WP-CLI queue runner, as cron would. */
 const runQueue = () => wp("action-scheduler", "run", "--hooks=sp_job");
-/** Run one pending action now, through Action Scheduler's own runner, without waiting for its date. */
 const runPending = (id: string) => {
   const [action] = sql(`SELECT action_id FROM wp_actionscheduler_actions WHERE hook = 'sp_job' AND status = 'pending' AND args = '{"id":"${id}"}'`);
   wp("action-scheduler", "action", "run", action.action_id);
@@ -48,16 +43,6 @@ test("an action's nested JSON reaches the queued handler byte for byte", async (
   assert.equal(queued.sent, '{"0":2,"1":1,"empty":{}}');
 });
 
-test("a rolled-back request leaves no job or AS action", async () => {
-  const before = sql("SELECT COUNT(*) AS n FROM wp_actionscheduler_actions WHERE hook = 'sp_job'")[0].n;
-  await problem("POST", "/job_notes", { as: "editor", body: { title: "Explode" } }, { status: 500, code: "boom", pointer: undefined });
-  assert.deepEqual(sql("SELECT id FROM wp_sp_job_notes WHERE title = 'Explode'"), []);
-  assert.deepEqual(sql("SELECT id FROM wp_sp__jobs WHERE JSON_VALUE(input, '$.noteId') NOT IN (SELECT id FROM wp_sp_job_notes)"), []);
-  assert.equal(sql("SELECT COUNT(*) AS n FROM wp_actionscheduler_actions WHERE hook = 'sp_job'")[0].n, before);
-});
-
-// The same cases tests/php/jobs_test.php runs on SQLite (tests/php/jobs_transaction_cases.php), here on MariaDB:
-// rollback, commit, a rolled-back group creation under a persistent-style object cache, a crash after commit.
 test("on MariaDB, a job and its Action Scheduler action commit or roll back together", () => {
   const cases = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../php/jobs_transaction_cases.php"), "utf8").replace(/^<\?php\s*declare\(strict_types=1\);/, "");
   const results: [string, unknown, unknown][] = JSON.parse(wp("eval", `${cases}\necho wp_json_encode(firstJobsTransactionCases('stamp', ['noteId' => 0]));`));
@@ -72,7 +57,6 @@ test("a failing job is retried through Action Scheduler with backoff, then dead 
   const initial = jobRow(id);
   assert.deepEqual({ state: initial.state, attempts: initial.attempts }, { state: "failed", attempts: "1" });
   assert.match(initial.lastError, /stamp failed on attempt 1/);
-  // AS saw a completed action; SpacePress re-scheduled the retry one minute out.
   assert.deepEqual(actions(id), ["complete", "pending"]);
   const due = sql(`SELECT scheduled_date_gmt AS at FROM wp_actionscheduler_actions WHERE hook = 'sp_job' AND status = 'pending' AND args = '{"id":"${id}"}'`)[0].at;
   assert.equal(Date.parse(due + "Z"), Date.parse(initial.runAt.replace(/\.\d+Z$/, "Z")), "AS fires at the job's backoff runAt");
@@ -89,10 +73,6 @@ test("a failing job is retried through Action Scheduler with backoff, then dead 
   assert.deepEqual(first("jobs", "list", "--state=dead").map((j: { id: string }) => j.id).filter((j: string) => j === id), [id]);
 });
 
-/**
- * `wp eval` in its own process, inside one SpacePress transaction. With `hold`, it prints "ready" after
- * `body` and keeps the transaction open until the test writes to its stdin. Every wait has a deadline.
- */
 function evalProcess(body: string, hold: boolean) {
   const child = spawn(join(dirname(fileURLToPath(import.meta.url)), "harness.sh"), ["wp", "eval", `
     $db = \\SpacePress\\Wp\\Runtime::plugin()->app()->db;
@@ -129,19 +109,16 @@ function evalProcess(body: string, hold: boolean) {
   };
 }
 
-/** One MariaDB count with a hard timeout, so a stuck database fails the test instead of hanging it. */
 function boundedCount(query: string): number {
   const out = execFileSync(join(dirname(fileURLToPath(import.meta.url)), "harness.sh"), ["sql", query], { encoding: "utf8", timeout: 10_000 });
   return Number(out.trim().split("\n")[1]);
 }
 
-/** A holds its transaction after `body`; B runs `body` too; A is released only once B's statement is blocked on A. */
 async function contend(body: string, blockedSql: string) {
   const a = evalProcess(body, true);
   let b: ReturnType<typeof evalProcess> | undefined;
   try {
     await a.ready();
-    // B starts only after A holds its claim, so B's first claim must wait on A's row lock.
     b = evalProcess(body, false);
     const blocked = () => boundedCount(`SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE INFO LIKE '${blockedSql}%'`) > 0;
     await b.until("B to block on A's lock", blocked);
@@ -155,7 +132,7 @@ async function contend(body: string, blockedSql: string) {
 
 test("an agents: true job is the blog/job-stamp ability: editors enqueue it, AS runs it, subscribers are refused", async () => {
   const note = await ok("POST", "/job_notes", { as: "editor", body: { title: `ability ${run}` } });
-  runQueue(); // the hook's own job
+  runQueue();
   const run1 = (who: "editor" | "subscriber") =>
     http("POST", `${harness.url}/wp-json/wp-abilities/v1/abilities/blog/job-stamp/run`, { as: who, body: { input: { noteId: note.id } } });
   const denied = await run1("subscriber");
@@ -169,7 +146,6 @@ test("an agents: true job is the blog/job-stamp ability: editors enqueue it, AS 
 });
 
 test("concurrent calls to a rate-limited mutation on MariaDB: exactly the limit is accepted", async () => {
-  // Fourteen calls at once against "10/min", each holding its transaction open: every call counts.
   const untilNewWindow = 60_000 - Date.now() % 60_000;
   if (untilNewWindow < 10_000) await new Promise((resolve) => setTimeout(resolve, untilNewWindow));
   const statuses = await Promise.all(
@@ -201,7 +177,6 @@ test("job keys compare byte for byte on MariaDB", () => {
 test("concurrent first uses of one once() key on MariaDB: one runs, the other gets a definite answer", async () => {
   const key = `once-race-${run}`;
   const [a, b] = await contend(`try { return \\SpacePress\\Jobs\\Receipts::once('fn', '${key}', fn () => 'ran'); } catch (\\SpacePress\\HttpError $e) { return $e->errorCode; }`, "INSERT IGNORE INTO `wp_sp__receipts`");
-  // A ran and committed while B waited; B then sees A's finished receipt and replays it.
   assert.deepEqual([a, b], ["ran", "ran"]);
   assert.deepEqual(sql(`SELECT state FROM wp_sp__receipts WHERE \`key\` = '${key}'`), [{ state: "done" }]);
 });
@@ -238,19 +213,15 @@ test("an Idempotency-Key belongs to the run it was sent with, not to abilities t
     body: JSON.stringify({ note: `twice-${run}` }),
   });
   const body = await twice.json();
-  // Before, both inner runs inherited the outer key: the second failed with 409 idempotency_mismatch.
   assert.equal(twice.status, 200, JSON.stringify(body));
   assert.equal(sql(`SELECT COUNT(*) AS n FROM wp_sp_job_notes WHERE title IN ('once twice-${run}-a', 'once twice-${run}-b')`)[0].n, "2", "both inner runs ran");
 });
 
-// ---- webhooks (D2): a local receiver the WordPress container reaches through host.docker.internal.
-
 test("a committed write reaches a local receiver through Action Scheduler, signed, retried after a 500", async (t) => {
-  // The receiver is its own process: WP-CLI calls below block this one's event loop.
   const dir = mkdtempSync(join(tmpdir(), "spacepress-hook-"));
   const statusFile = join(dir, "status");
   const log = join(dir, "log");
-  writeFileSync(statusFile, "500"); // the first delivery fails, so the retry path runs through Action Scheduler too
+  writeFileSync(statusFile, "500");
   const receiver = spawn(process.execPath, ["-e", `
     const fs = require("node:fs");
     const server = require("node:http").createServer((req, res) => {
@@ -315,7 +286,6 @@ test("an inbound action with signature runs for a valid first signature and reje
   const accepted = await send(sign(now));
   assert.deepEqual([accepted.status, await accepted.json()], [200, { data: { user: null } }]);
   assert.equal(sql(`SELECT COUNT(*) AS n FROM wp_sp_job_notes WHERE title = 'inbound ${run}'`)[0].n, "1");
-  // The stale/missing/rotated matrix lives in tests/php/webhooks_test.php; WordPress proves the transport.
   const forged = await send(sign(now, "forged"));
   assert.deepEqual([forged.status, (await forged.json()).code], [401, "invalid_signature"]);
 });

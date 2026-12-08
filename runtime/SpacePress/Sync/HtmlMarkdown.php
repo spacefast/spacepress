@@ -6,16 +6,6 @@ namespace SpacePress\Sync;
 
 use WP_HTML_Processor as Html;
 
-/**
- * Rendered HTML → Markdown for reading (Markdown::renderPost()), on core's HTML Processor, so the HTML is
- * read the way a browser reads it. It writes what a reader sees: headings, paragraphs, lists, quotes,
- * code, tables, rules, links, images, emphasis. Every other element contributes its text, as a block
- * when it is a block-level element. Hidden elements (`hidden`, `<script>`, `<style>`, `<template>`,
- * form controls) contribute nothing.
- *
- * The output is Markdown text, never HTML: text is written as the reader saw it, and the caller
- * escapes any `<` that could start a tag.
- */
 final class HtmlMarkdown {
 
 	private const BLOCK    = array(
@@ -47,7 +37,6 @@ final class HtmlMarkdown {
 		'H5' => 5,
 		'H6' => 6,
 	);
-	/** Elements whose content a reader never sees. */
 	private const SKIP = array(
 		'SCRIPT',
 		'STYLE',
@@ -71,19 +60,13 @@ final class HtmlMarkdown {
 		'TITLE',
 	);
 
-	/** @var list<string> finished Markdown blocks */
 	private array $blocks = array();
-	/** Inline Markdown of the block being written. */
 	private string $line = '';
-	/** @var list<array{tag: string, prefix: string, ordered: bool, n: int}> open lists and quotes */
 	private array $containers = array();
-	/** @var list<string> hrefs of open links */
 	private array $links = array();
 	private int $pre     = 0;
 	private string $code = '';
-	/** The fence language of the open `<pre>`: its or its `<code>`'s `language-<x>` class. */
 	private string $language = '';
-	/** Whether the last block written is a list item, so the next item joins it without a blank line. */
 	private bool $listOpen = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 	private ?array $table  = null;
 
@@ -217,8 +200,6 @@ final class HtmlMarkdown {
 		};
 	}
 
-	// ================================================================ text and inline
-
 	private function text( string $text ): void {
 		if ( $this->pre > 0 ) {
 			$this->code .= $text;
@@ -233,9 +214,6 @@ final class HtmlMarkdown {
 		}
 		$text = str_replace( array( '\\', '[', ']', '*', '_', '`' ), array( '\\\\', '\\[', '\\]', '\\*', '\\_', '\\`' ), $text );
 		if ( $line_start ) {
-			// Text a reader saw as text, never Markdown structure: a heading (`\#`), quote (`\>`), list
-			// item (`\-`, `1\.`), `~~~` fence, `---` rule or `===` setext underline. Backticks, `*` and
-			// `_` are escaped everywhere above, so ``` fences and `***`/`___` rules can't start here.
 			$text = (string) preg_replace( array( '/^(#{1,6}|[>+-])(?=\s|$)/', '/^(\d{1,9})([.)])(?=\s|$)/', '/^(~{3,}|-{2,}|={1,})/' ), array( '\\\\$1', '$1\\\\$2', '\\\\$1' ), $text );
 		}
 		$this->emit( $text );
@@ -277,14 +255,11 @@ final class HtmlMarkdown {
 		return str_replace( array( ' ', '(', ')', '<', '>' ), array( '%20', '%28', '%29', '%3C', '%3E' ), $url );
 	}
 
-	// ================================================================ blocks
-
 	private function start_block( string $prefix ): void {
 		$this->flush();
 		$this->line = $prefix;
 	}
 
-	/** Finish the block being written, with the open lists' and quotes' prefixes. */
 	private function flush(): void {
 		$line       = rtrim( (string) preg_replace( '/[ \t]+\n/', "  \n", $this->line ) );
 		$this->line = '';
@@ -366,7 +341,6 @@ final class HtmlMarkdown {
 	private function close_container(): void {
 		$this->flush();
 		$closed = array_pop( $this->containers );
-		// A list nested in an item hands back to its parent list: the next item joins it.
 		$this->listOpen = null !== $closed && 'BLOCKQUOTE' !== $closed['tag'] && array() !== $this->containers && 'BLOCKQUOTE' !== end( $this->containers )['tag']; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 	}
 
@@ -377,7 +351,6 @@ final class HtmlMarkdown {
 		$this->language = $language;
 	}
 
-	/** `x` from a `language-x` class, as the code block writes the fence language. */
 	private static function language( Html $p ): string {
 		return preg_match( '/(?:^|\s)language-([A-Za-z0-9_+#.-]+)/', (string) $p->get_attribute( 'class' ), $m ) === 1 ? $m[1] : '';
 	}
@@ -408,8 +381,6 @@ final class HtmlMarkdown {
 		$this->push( '---' );
 		$this->listOpen = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 	}
-
-	// ================================================================ tables
 
 	private function open_table(): void {
 		$this->flush();

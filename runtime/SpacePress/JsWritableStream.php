@@ -40,7 +40,6 @@ final class JsWritableStream {
 		);
 	}
 
-	/** A stream into a PHP stream resource: each chunk is written as bytes. */
 	public static function toResource( mixed $handle ): self { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return new self(
 			new JsObject(
@@ -81,7 +80,6 @@ final class JsWritableStream {
 		return JsUndefined::Value;
 	}
 
-	/** Runs one sink operation after every earlier one has settled. */
 	private function chain( \Closure $operation ): JsPromise {
 		$next       = $this->tail->then(
 			function () use ( $operation ) {

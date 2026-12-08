@@ -1,6 +1,3 @@
-// The browser-less sign-in a frontend performs, over real HTTP against the identity stack: email
-// code through Mailpit, consent with the session cookie + CSRF, the PKCE token exchange, Bearer on
-// the WordPress REST API, refresh rotation and reuse, CORS for the registered origin, suspension.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -22,7 +19,6 @@ function php(script: string, input: string): string {
   return execFileSync("docker", [...compose, "wordpress", "php", `/opt/identity-tests/${script}`], { input, encoding: "utf8" }).trim();
 }
 
-/** Poll Mailpit for the newest code sent to `to` (no sleeps: each poll is a real request). */
 const read = new Set<string>();
 async function codeFor(to: string): Promise<string> {
   const deadline = Date.now() + 15_000;
@@ -49,7 +45,6 @@ async function identity(op: string, body: unknown, cookie = ""): Promise<{ statu
   return { status: res.status, json: await res.json(), cookie: set ? set.split(";")[0] : cookie };
 }
 
-/** Email-code sign-in: returns the identity session cookie. */
 async function signIn(email: string): Promise<string> {
   const start = await identity("sign-in/email", { email });
   assert.equal(start.status, 200, JSON.stringify(start.json));
@@ -58,7 +53,6 @@ async function signIn(email: string): Promise<string> {
   return done.cookie;
 }
 
-/** Authorization code + PKCE with only fetch: authorize page → consent POST → token. */
 async function authorize(cookie: string) {
   const verifier = b64(randomBytes(48));
   const query = new URLSearchParams({

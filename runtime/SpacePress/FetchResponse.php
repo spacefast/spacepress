@@ -4,10 +4,6 @@ declare(strict_types=1);
 
 namespace SpacePress;
 
-/**
- * What `await fetch(...)` returns: the WHATWG Response fields and streaming body (`ReadableStream`).
- * `text()`, `json()`, `arrayBuffer()`, `bytes()` and `blob()` return promises that consume the body once.
- */
 final class FetchResponse implements \JsonSerializable, \Stringable {
 
 	public readonly bool $ok;
@@ -150,7 +146,6 @@ final class FetchResponse implements \JsonSerializable, \Stringable {
 		return '[object Response]';
 	}
 
-	/** Build a JSON response from a route handler. */
 	public static function from_json( mixed $data, mixed $init = null ): self {
 		$body     = Js::jsonStringify( JsBinary::refuseWire( $data, 'Response.json' ) ) ?? 'null';
 		$response = self::from( $body, $init );
@@ -160,7 +155,6 @@ final class FetchResponse implements \JsonSerializable, \Stringable {
 		return $response;
 	}
 
-	/** Construct a Response from authored route code. */
 	public static function from( string $body = '', mixed $init = null ): self {
 		$options     = is_array( $init ) ? $init : ( $init instanceof JsObject ? $init->p : array() );
 		$status      = $options['status'] ?? 200;
@@ -180,7 +174,6 @@ final class FetchResponse implements \JsonSerializable, \Stringable {
 		);
 	}
 
-	/** Route transport representation. */
 	public function to_route_array(): array {
 		$body = null !== $this->raw_body && null === $this->stream
 			? $this->raw_body

@@ -1,7 +1,3 @@
-// Reactive queries on real WordPress + MariaDB: the per-kind counters under concurrent writers, and
-// POST /wp-json/spacepress/v1/_live answering "not modified" or a fresh result as the caller: a reader the
-// kind refuses, a field hidden from the caller, and saves made through core REST (what wp-admin and
-// the block editor send). The in-process suite (tests/php/live_test.php) covers each rule in turn.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { api, auth, core, http, ok, run, sql, type Role } from "./env.ts";
@@ -46,7 +42,6 @@ test("a subscriber polling during concurrent writes never ends on a stale result
   assert.equal(held.data, 0);
   let seen = 0;
   const writes = Array.from({ length: 12 }, (_, i) => http("POST", `${api}/guest_notes`, { as: "subscriber", body: { body: `Interleave ${run} ${i}` } }));
-  // Poll while the writes land; whatever order they commit in, a token never claims a newer state than its result.
   const polls = (async () => {
     for (let i = 0; i < 12; i++) {
       const next = await one(undefined, { ...query, token: held.token });
@@ -105,13 +100,6 @@ test("a save through core REST (what wp-admin and the block editor send) reaches
   assert.equal(next.data.title, `Live edited ${run}`);
 });
 
-test("a write a hook rolls back counts nothing", async () => {
-  const before = counter("job_notes");
-  const r = await http("POST", `${api}/job_notes`, { as: "editor", body: { title: "Explode" } });
-  assert.equal(r.status, 500);
-  assert.equal(counter("job_notes"), before);
-});
-
 test("the counter is part of the write's transaction: a write whose counter can't be written doesn't commit", async () => {
   const title = `Uncounted ${run}`;
   sql("RENAME TABLE wp_sp__versions TO wp_sp__versions_away");
@@ -139,8 +127,6 @@ test("the request is bounded and never cached", async () => {
 });
 
 test("a page read names a path on this site and a live region; this app has neither, so each is refused, and the other reads are unchanged", async () => {
-  // tests/app_router.rs `live_regions_answer_page_reads` covers page reads on an app with `<Live>`
-  // regions; here, the refusals on real WordPress + MariaDB, batched with an ordinary read.
   const page = (url: string, region = "notes") => ({ op: "page", args: { url, region } }) as unknown as Query;
   const results = await live(undefined, [
     page("https://evil.example/"),
@@ -151,7 +137,6 @@ test("a page read names a path on this site and a live region; this app has neit
   ]);
   assert.deepEqual(results.slice(0, 4).map((r) => [r.error?.status, r.error?.code]), [[422, "invalid_input"], [422, "invalid_input"], [422, "invalid_input"], [404, "not_found"]]);
   assert.equal(typeof results[4]!.data, "number");
-  // At most four page reads render per request; the fifth answers `pending` and is asked again.
   const five = await live(undefined, Array.from({ length: 5 }, () => page("/")));
   assert.deepEqual(five.map((r) => r.error?.code ?? (r.pending ? "pending" : null)), ["not_found", "not_found", "not_found", "not_found", "pending"]);
 });

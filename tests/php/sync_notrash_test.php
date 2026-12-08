@@ -2,12 +2,6 @@
 
 declare(strict_types=1);
 
-/*
- * Content sync on a site whose trash is off (`EMPTY_TRASH_DAYS` 0, wp-config.php). WordPress's
- * wp_trash_post() then deletes the post for good. A sync never deletes: its trash is refused before
- * anything is written, and the post, its revisions and the rows that depend on it stay.
- */
-
 define( 'EMPTY_TRASH_DAYS', 0 );
 
 require __DIR__ . '/wp.php';

@@ -30,7 +30,6 @@ export const version = mutation({}, () => { return '${version}'; });
 export default defineConfig({ admin: ${admin} });
 `;
 
-// `spacepress mcp` over stdio: one request per tool call, then end of input, which stops the server.
 async function mcp(flags, env, calls) {
   const meta = { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': {} };
   const running = exec(first, ['mcp', ...flags], { env, timeout: 600000, maxBuffer: 4 * 1024 * 1024 });
@@ -66,14 +65,12 @@ test('Docker-free dev supports editing, jobs, identity, uploads, rebuild recover
   const project = join(root, 'app');
   const tools = join(root, 'tools');
   await mkdir(project); await mkdir(tools); await mkdir(join(project, 'public'));
-  // The complete dev process gets no docker or host php executable on PATH.
   for (const name of ['node', 'npx', 'npm', 'sh', 'bash', 'uname', 'tar', 'unzip', 'chmod']) {
     for (const directory of process.env.PATH.split(delimiter)) {
       try { await symlink(await realpath(join(directory, name)), join(tools, name)); break; }
       catch (error) { if (!['ENOENT', 'ENOTDIR'].includes(error.code)) throw error; }
     }
   }
-  // Whatever runs this suite, `spacepress dev` sees no agent and no CI unless a step below says so.
   const { CI: _ci, CLAUDECODE: _claude, CODEX_SANDBOX: _codex, AI_AGENT: _ai, AGENT: _agent, ...inherited } = process.env;
   const env = { ...inherited, PATH: tools };
   await writeFile(join(project, 'spacepress.config.ts'), config('first'));
@@ -118,26 +115,19 @@ test('Docker-free dev supports editing, jobs, identity, uploads, rebuild recover
   const originalTypes = await readFile(dbTypes, 'utf8');
   assert.match(originalTypes, /processed/);
   assert.doesNotMatch(await (await fetch(base)).text(), /spacepress-dev\/live-client/);
-  // The summary links SpacePress Admin where it is mounted. The address is served by WordPress itself
-  // (no .htaccess rule): a signed-out visitor is sent to sign in and comes back to it; signed in, it
-  // lands on wp-admin's own page for SpacePress Admin (tests/wp/admin.test.ts covers that redirect).
   assert.match(firstStart, new RegExp(`SpacePress Admin: ${base}/wp-admin/new/\n`));
   const adminLink = await fetch(`${base}/wp-admin/new/`, { redirect: 'manual' });
   assert.equal(adminLink.status, 302);
   assert.equal(adminLink.headers.get('location'), `${base}/wp-login.php?redirect_to=${encodeURIComponent(`${base}/wp-admin/new/`)}`);
-  // A coding agent's view of the same site: its state and URL, a read, and (only when the server
-  // was started with --allow-writes) a write and an action, all through the site commands.
   const [devStatus, refusedInsert] = await mcp([project], env, [
     ['dev_status', {}],
     ['insert', { kind: 'items', rows: [{ name: 'Not written' }] }],
   ]);
-  // Started with --no-watch: the site runs, and no process is rebuilding it.
   const expected = {
     state: 'running', url: base, port: Number(new URL(base).port), admin: `${base}/wp-admin/`, site: await realpath(site),
     watching: false, pid: null, log: null, error: null, wordpress: status.wpVersion, php: status.phpVersion,
   };
   assert.deepEqual(devStatus.structuredContent, expected);
-  // `spacepress dev status --json` is the same report, from the state file `spacepress dev` wrote.
   assert.deepEqual(JSON.parse(await command(['dev', 'status', project, '--json'], env)), expected);
   assert.equal(JSON.parse(await readFile(join(project, '.sp/dev/state.json'), 'utf8')).url, base);
   assert.equal(refusedInsert.isError, true);
@@ -152,7 +142,6 @@ test('Docker-free dev supports editing, jobs, identity, uploads, rebuild recover
   assert.deepEqual(read.structuredContent, { data: [{ name: 'From an agent' }] });
   assert.equal(updated.isError, false, JSON.stringify(updated));
   assert.deepEqual(ran.structuredContent, { data: 'first' });
-  // The refused insert wrote nothing: the one row is the allowed server's.
   assert.deepEqual(all.structuredContent.data.map((row) => row.name), ['Renamed by an agent']);
   const wp = (...args) => command(['wp', '--site', project, ...args], env);
   const password = await wp('user', 'application-password', 'create', 'admin', 'spacepress-acceptance', '--porcelain');
@@ -166,7 +155,6 @@ test('Docker-free dev supports editing, jobs, identity, uploads, rebuild recover
       });
     } catch (error) {
       console.error('Native request failed:', method, path, error.cause ?? error);
-      // Diagnose a fresh read-only connection without replaying the failed operation.
       const health = await new Promise((done) => {
         const probe = get(`${base}/wp-json/spacepress/v1`, { agent: false, signal: AbortSignal.timeout(3000) }, (response) => {
           response.resume();
@@ -203,7 +191,6 @@ test('Docker-free dev supports editing, jobs, identity, uploads, rebuild recover
   assert.deepEqual(stories.find((row) => row.id === story.id).details, { count: 2 });
   const identity = await request('/wp-json/spacepress-identity/v1/sign-in/password', { method: 'POST', body: { login: 'admin', password: 'spacepress-test-admin' }, headers: { origin: base } });
   assert.equal(identity.kind, 'signed_in');
-  // Create real image bytes with Studio's own PHP, then upload through native WordPress REST.
   const image = Buffer.from(await wp('eval', '$i=imagecreatetruecolor(12,8); ob_start(); imagepng($i); echo base64_encode(ob_get_clean());'), 'base64');
   const uploadResponse = await fetch(`${base}/wp-json/wp/v2/media`, { method: 'POST', headers: {
     authorization, 'content-type': 'image/png', 'content-disposition': 'attachment; filename="spacepress-local.png"',
@@ -220,8 +207,6 @@ test('Docker-free dev supports editing, jobs, identity, uploads, rebuild recover
   assert.equal(JSON.parse(await command(['dev', 'status', project], env)).isOnline, false);
   assert.equal((await mcp([project], env, [['dev_status', {}]]))[0].structuredContent.state, 'stopped');
   assert.deepEqual(JSON.parse(await command(['dev', 'status', project, '--json'], env)), { ...expected, state: 'stopped' });
-  // A browser on another machine: the site is opened at an address Studio does not listen on, here
-  // a relay on another port of another loopback name. Every page must work from that address alone.
   const relay = createServer((client) => {
     const upstream = connect(Number(new URL(base).port), 'localhost');
     for (const socket of [client, upstream]) socket.on('error', () => { client.destroy(); upstream.destroy(); });
@@ -243,7 +228,6 @@ test('Docker-free dev supports editing, jobs, identity, uploads, rebuild recover
     const context = await browser.newContext();
     context.setDefaultTimeout(90000);
     const client = 'script[src*="spacepress-dev/live-client.js"]';
-    // Two tabs on the home page, and one on the file public/index.html (the summary's "App:" link).
     const tabs = await Promise.all([context.newPage(), context.newPage()]);
     const publicFile = await context.newPage();
     const requests = [];
@@ -253,11 +237,9 @@ test('Docker-free dev supports editing, jobs, identity, uploads, rebuild recover
     await publicFile.goto(`${announced}/index.html`);
     await publicFile.getByRole('heading', { name: 'Native SpacePress dev' }).waitFor();
     await publicFile.locator(client).waitFor({ state: 'attached' });
-    // The file itself is served as written: the client is added to the answer, not to the project.
     assert.equal(await readFile(join(project, 'public/index.html'), 'utf8'), '<h1>Native SpacePress dev</h1>');
     await publicFile.evaluate(() => { window.spDevLoaded = 'before the edit'; });
 
-    // The login page, wp-admin and SpacePress Admin carry the client too.
     const admin = await context.newPage();
     await admin.goto(`${announced}/wp-login.php`);
     await admin.locator(client).waitFor({ state: 'attached' });
@@ -271,7 +253,6 @@ test('Docker-free dev supports editing, jobs, identity, uploads, rebuild recover
     await admin.locator(client).waitFor({ state: 'attached' });
     await admin.evaluate(() => { window.spDevLoaded = 'before the edit'; });
 
-    // A page rendered to be kept (spacepress export, a prerender) has no client in it.
     assert.match(await (await fetch(base)).text(), /spacepress-dev\/live-client\.js\?build=/);
     assert.doesNotMatch(await (await fetch(base, { headers: { 'x-spacepress-export': '1' } })).text(), /spacepress-dev/);
     assert.doesNotMatch(await (await fetch(base, { headers: { 'x-spacepress-prerender': `1.${'a'.repeat(64)}` } })).text(), /spacepress-dev/);
@@ -281,7 +262,6 @@ test('Docker-free dev supports editing, jobs, identity, uploads, rebuild recover
     await Promise.all(tabs.map((page) => page.getByRole('heading', { name: 'Updated dev page' }).waitFor()));
     console.log(`Save to reloaded page: ${Math.round(performance.now() - saved)} ms`);
     cursor = await session.wait('Updated.', cursor);
-    // Every open document reloaded, whatever kind of page it is.
     for (const page of [publicFile, admin]) await page.waitForFunction(() => window.spDevLoaded === undefined);
     await publicFile.getByRole('heading', { name: 'Native SpacePress dev' }).waitFor();
 
@@ -304,13 +284,11 @@ test('Docker-free dev supports editing, jobs, identity, uploads, rebuild recover
       assert.match(await overlay.locator('pre').textContent(), /\S/);
     }
     assert.deepEqual(await files(), lastGood);
-    // The running site says what is wrong with it, to `dev status --json` and to an agent.
     const failing = JSON.parse(await command(['dev', 'status', project, '--json'], env));
     assert.equal(failing.state, 'running');
     assert.equal(failing.error.diagnostics[0].code, 'F1001');
     assert.equal(failing.error.message, failing.error.diagnostics[0].message);
     assert.deepEqual((await mcp([project], env, [['dev_status', {}]]))[0].structuredContent.error, failing.error);
-    // Dismissed, the error stays away while it is the same error; the other tab keeps its own.
     await tabs[0].locator('spacepress-dev-error').getByRole('button', { name: 'Dismiss' }).click();
     await tabs[0].locator('spacepress-dev-error').waitFor({ state: 'detached' });
     await new Promise((done) => setTimeout(done, 1500));
@@ -325,13 +303,9 @@ test('Docker-free dev supports editing, jobs, identity, uploads, rebuild recover
     }));
     await publicFile.locator('spacepress-dev-error').waitFor({ state: 'detached' });
     assert.equal(JSON.parse(await command(['dev', 'status', project, '--json'], env)).error, null);
-    // Nothing these pages asked of this machine went anywhere but the announced address: no reload
-    // channel on another port or name, which a browser on another machine could not reach.
-    // (WordPress's own admin bar asks gravatar.com for the signed-in user's picture.)
     assert.ok(requests.some((url) => url.startsWith(`${announced}/wp-content/mu-plugins/spacepress-dev/live.json`)));
     const local = (url) => ['localhost', '127.0.0.1', '[::1]'].includes(new URL(url).hostname);
     assert.deepEqual(requests.filter((url) => /^https?:/.test(url) && local(url) && !url.startsWith(`${announced}/`)), []);
-    // One tab stays open across the restart below.
     followed = tabs[0];
     await followed.evaluate(() => { window.spDevLoaded = 'before the restart'; });
     await Promise.all([tabs[1], publicFile, admin].map((page) => page.close()));
@@ -355,14 +329,10 @@ if (defined('WP_CLI') && WP_CLI) {
   const interruptedExit = once(session.child, 'exit');
   await command(['dev', 'stop', project], env);
   assert.deepEqual(await interruptedExit, [0, null]);
-  // A stopped session leaves no reload signal: pages rendered without it carry no client.
   assert.equal(await readFile(liveFile, 'utf8'), 'null\n');
   await rm(failurePlugin);
-  // --foreground keeps the command attached even where it would go to the background by itself.
   session = foreground(['dev', project, '--foreground'], { ...env, CLAUDECODE: '1' });
   cursor = await session.wait('Watching config');
-  // The tab left open follows the new session: it stops asking the stopped one and reloads.
-  // (The browser subtest above leaves it; when that failed, the steps after this still run.)
   if (followed) {
     await followed.waitForFunction(() => window.spDevLoaded === undefined);
     await followed.close();
@@ -376,7 +346,6 @@ if (defined('WP_CLI') && WP_CLI) {
   await writeFile(join(project, 'spacepress.config.ts'), config('would-drop-shelf'));
   cursor = await session.wait('Local data was preserved.', cursor);
   assert.equal((await api('/items')).find((row) => row.id === item.id).shelf, 'A2');
-  // Restoring the config must not replay a hidden DROP migration from the rejected save.
   await writeFile(join(project, 'spacepress.config.ts'), config('third', 'shelf: f.text().optional(),', false));
   cursor = await session.wait('Updated.', cursor);
   assert.equal((await api('/items')).find((row) => row.id === item.id).shelf, 'A2');
@@ -392,7 +361,6 @@ if (defined('WP_CLI') && WP_CLI) {
   await command(['dev', 'stop', project], env);
   assert.deepEqual(await exit, [0, null]);
   assert.equal(JSON.parse(await command(['dev', 'status', project], env)).isOnline, false);
-  // --detach: the command returns once the site is up, and a background process keeps rebuilding.
   const started = await command(['dev', project, '--detach'], env);
   assert.match(started, new RegExp(`Website:   ${base}/`));
   const background = JSON.parse(await command(['dev', 'status', project, '--json'], env));
@@ -400,7 +368,7 @@ if (defined('WP_CLI') && WP_CLI) {
   assert.deepEqual(background, { ...expected, watching: true, pid: background.pid, log });
   assert.ok(Number.isSafeInteger(background.pid) && background.pid !== process.pid);
   assert.match(started, new RegExp(`Running in the background \\(pid ${background.pid}\\)`));
-  process.kill(background.pid, 0); // it exists
+  process.kill(background.pid, 0);
   const waitForLog = (text) => new Promise((done, fail) => {
     const timeout = setTimeout(() => finish(new Error(`Timed out waiting for ${text} in ${log}`)), 180000);
     const watcher = watch(join(project, '.sp/dev'), () => void check());
@@ -408,29 +376,22 @@ if (defined('WP_CLI') && WP_CLI) {
     const check = () => readFile(log, 'utf8').then((content) => { if (content.includes(text)) finish(); }, () => {});
     void check();
   });
-  // A second start, attached or not, is refused and leaves the running session's log alone.
   await assert.rejects(command(['dev', project, '--detach'], env), /Another spacepress dev command owns this project/);
   assert.match(await readFile(log, 'utf8'), /Website:/);
   await writeFile(join(project, 'spacepress.config.ts'), config('background', 'shelf: f.text().optional(),', false));
   await waitForLog('Updated.');
   assert.equal(await api('/actions/version', { method: 'POST', body: {} }), 'background');
-  // An agent's shell (no terminal, CLAUDECODE set) gets the same without the flag; here the
-  // session above still owns the project, so the background start is what is refused.
   await assert.rejects(command(['dev', project], { ...env, CLAUDECODE: '1' }), /running in the background, because CLAUDECODE is set[^]*Another spacepress dev command owns this project/);
   await command(['dev', 'stop', project], env);
-  // `dev stop` returns when the watcher has released the project; the process itself ends just after.
   await new Promise((done, fail) => {
     const deadline = setTimeout(() => finish(new Error(`The background spacepress dev (pid ${background.pid}) is still running after dev stop`)), 60000);
     const finish = (error) => { clearTimeout(deadline); clearInterval(probe); error ? fail(error) : done(); };
     const gone = () => { try { process.kill(background.pid, 0); } catch (error) { if (error.code === 'ESRCH') finish(); } };
     const probe = setInterval(gone, 100); gone();
   });
-  // The stopped watcher is no longer on record, so a later process with its number is not taken for it.
   const recorded = JSON.parse(await readFile(join(project, '.sp/dev/state.json'), 'utf8'));
   assert.deepEqual([recorded.pid, recorded.log, recorded.url], [null, null, base]);
   assert.deepEqual(JSON.parse(await command(['dev', 'status', project, '--json'], env)), { ...expected, state: 'stopped' });
-  // --detach with a first build that fails: WordPress still starts and the process keeps watching,
-  // but the command exits 1 with the error, and the status carries it until a build succeeds.
   await writeFile(pageFile, 'export default function Page() { return ; const broken = ; }\n');
   const refused = await command(['dev', project, '--detach'], env).then(() => null, (error) => error);
   assert.equal(refused?.code, 1, 'spacepress dev --detach exits 1 when the first build fails');
@@ -440,7 +401,6 @@ if (defined('WP_CLI') && WP_CLI) {
   assert.deepEqual([broken.state, broken.watching, broken.error.diagnostics[0].code], ['running', true, 'F1001']);
   assert.match(refused.stderr, new RegExp(`WordPress is running in the background \\(pid ${broken.pid}\\)`));
   assert.deepEqual((await mcp([project], env, [['dev_status', {}]]))[0].structuredContent.error, broken.error);
-  // The site still serves the last build, and saving a fix rebuilds it.
   assert.equal(await api('/actions/version', { method: 'POST', body: {} }), 'background');
   await writeFile(pageFile, pageSource('Fixed in the background'));
   await waitForLog('Updated.');

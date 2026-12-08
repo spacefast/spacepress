@@ -154,7 +154,6 @@ fn getrandom(buf: &mut [u8]) {
     {
         return;
     }
-    // Without /dev/urandom: hash the clock, the process and an address; uniqueness, not secrecy, is needed.
     let entropy = format!(
         "{:?}{}{:p}",
         std::time::SystemTime::now(),

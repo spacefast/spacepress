@@ -6,7 +6,6 @@ namespace SpacePress\Identity;
 
 final class Plugin {
 
-	/** Equal to the spacepress-runtime version built alongside it (`Runtime::identity()` compares them). */
 	/**
 	 * Identity's authenticator as a Two Factor method ({@see TwoFactorProvider}). A key without
 	 * backslashes: Two Factor stores it in user meta and in the WordPress session, and WordPress's
@@ -21,7 +20,6 @@ final class Plugin {
 	public static Sessions $sessions;
 	public static Security $security;
 	public static Api $api;
-	/** What core's application-password check last answered on this request: the user, the error, or null. */
 	private static \WP_User|\WP_Error|null $application_password = null;
 	public static function applicationPassword(): \WP_User|\WP_Error|null { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return self::$application_password;
@@ -33,20 +31,10 @@ final class Plugin {
 	private static function refusal( Failure $error ): \WP_Error {
 		return new \WP_Error( $error->kind, $error->getMessage(), array( 'status' => $error->status ) );
 	}
-	/**
-	 * Whether a build from the store mounted identity (`SpacePress\Loader\Loader::load`): then booting
-	 * installs nothing, and {@see install()} runs when the host initializes the build.
-	 */
 	public static function managed(): bool {
 		return class_exists( \SpacePress\Loader\Loader::class, false ) && \SpacePress\Loader\Loader::loaded() !== null;
 	}
 
-	/**
-	 * Everything identity writes to be ready on this site: the schema, the signing key, the
-	 * password-check material and its inventory schedule.
-	 * What a plugin-installed site does on activation and boot; a managed build runs it from
-	 * `Loader::initialize`.
-	 */
 	public static function install(): void {
 		self::install_storage();
 		Keys::current();
@@ -59,15 +47,8 @@ final class Plugin {
 		}
 	}
 
-	/**
-	 * False while the runtime has yet to move this site's identity storage from the pre-release name
-	 * (`SpacePress\Wp\BrandUpgrade`, which records `sp_brand_upgrade`): installing now would create
-	 * empty tables beside the site's own. The runtime runs that move when it registers the app, then
-	 * calls {@see install()}. The earlier name is the schema version option the old identity wrote.
-	 */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Keep the name used by the identity bootstrap.
 	public static function storageCurrent(): bool {
-		// The runtime's marker answers on a settled site (autoloaded: no query).
 		$upgrade = get_option( 'sp_brand_upgrade', 0 );
 
 		return 'started' !== $upgrade && ( (int) $upgrade > 0 || ! Legacy::stored() );
@@ -78,11 +59,7 @@ final class Plugin {
 		self::$db       = new DB( $wpdb );
 		self::$security = new Security( self::$db );
 		self::$accounts = new Accounts( self::$db, self::$security );
-		// A site that installs SpacePress as plugins installs identity on boot; a build mounted from the
-		// store installs nothing until the host initializes it (install()).
 		if ( ! self::managed() ) {
-			// The install checks below and provisionPasswordHash() read these on every request, and
-			// none is autoloaded: one query instead of one each.
 			wp_prime_option_caches( array( 'sp_identity_schema_version', ...Accounts::INSTALL_OPTIONS ) );
 			add_action( 'plugins_loaded', array( Accounts::class, 'provisionPasswordHash' ) );
 		}
@@ -107,10 +84,6 @@ final class Plugin {
 		);
 		if ( ! self::managed() ) {
 			self::install_storage();
-			// Identity's storage under the pre-release name, on a site without the runtime to move it:
-			// decided once every plugin has loaded (WordPress loads identity before the runtime), and
-			// a conflict is reported, not fatal. A settled site (an autoloaded marker) reads nothing for
-			// it; a current schema version alone doesn't say so: the earlier storage may sit beside it.
 			if ( ! Legacy::settled() && ! Legacy::stored() ) {
 				Legacy::settle();
 			} elseif ( ! Legacy::settled() ) {
@@ -122,7 +95,6 @@ final class Plugin {
 							Legacy::move( $wpdb );
 							self::install_storage();
 						} catch ( \Throwable $failure ) {
-							// Any failure, a database error too: reported, never fatal to the request.
 							error_log( '[spacepress] ' . $failure->getMessage() );
 							add_action( 'admin_notices', static fn () => current_user_can( 'manage_options' ) && printf( '<div class="notice notice-error"><p>%s</p></div>', esc_html( 'SpacePress Identity: ' . $failure->getMessage() ) ) );
 						}
@@ -173,12 +145,6 @@ final class Plugin {
 				);
 			}
 		);
-		// Failed password attempts through WordPress's own sign-in (wp-login.php, XML-RPC unless the
-		// app turns it off, any caller of wp_authenticate) are limited atomically per client address
-		// (proxy-aware via SP_TRUSTED_PROXIES) and per login, with the limits of Identity's own password
-		// sign-in ({@see Api}, `sign-in/password`). A slot is reserved atomically before core verifies
-		// the password so concurrent bursts cannot race past the limit, and released if sign-in succeeds
-		// or fails for a non-guess reason. Once full, every attempt is refused until the window ends.
 		$buckets  = static fn( string $login ): array => array(
 			'wp-password:' . Security::clientIp(),
 			'wp-password-account:' . strtolower( $login ),
@@ -214,7 +180,6 @@ final class Plugin {
 						try {
 							self::$security->release( $b, $created, $prev, $expires );
 						} catch ( Failure ) {
-							// Best-effort release if storage failed mid-reservation.
 						}
 					}
 					$attempt = array(
@@ -258,7 +223,6 @@ final class Plugin {
 						try {
 							self::$security->release( $bucket, $created, $prev, $expires );
 						} catch ( Failure ) {
-							// Storage unavailable on release; slot will expire with the window.
 						}
 					}
 					$attempt['reserved'] = array();
@@ -279,7 +243,6 @@ final class Plugin {
 				if ( $already_counted ) {
 					return;
 				}
-				// Fallback for callers that invoke wp_login_failed outside authenticate().
 				if ( ! is_string( $login ) || '' === $login || ( $error instanceof \WP_Error && array_intersect( $error->get_error_codes(), $ownCodes ) ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve naming style.
 					return;
 				}
@@ -287,7 +250,6 @@ final class Plugin {
 					try {
 						self::$security->limit( $bucket, PHP_INT_MAX );
 					} catch ( Failure ) {
-						// Storage can't count this one; the next attempt's check refuses if it still can't.
 					}
 				}
 			},
@@ -399,8 +361,6 @@ final class Plugin {
 			100,
 			2,
 		);
-		// Identity's authenticator is a Two Factor method: wp-login.php's second step for an account
-		// with Identity MFA, whatever Two Factor's own settings say about other methods.
 		add_filter( 'two_factor_provider_classname_' . self::TWO_FACTOR_KEY, static fn () => TwoFactorProvider::class );
 		add_filter(
 			'two_factor_providers',
@@ -410,10 +370,6 @@ final class Plugin {
 			: $providers,
 			20
 		);
-		// An account with Identity MFA has Identity's factor as its only second step: Two Factor's
-		// other methods (emailed codes, its own TOTP) would be a weaker factor than the one the
-		// account set up, and a WordPress sign-in made with one never opens an identity session
-		// ({@see browserSession}).
 		add_filter(
 			'two_factor_enabled_providers_for_user',
 			static function ( $enabled, $uid ) {
@@ -430,8 +386,6 @@ final class Plugin {
 			PHP_INT_MAX,
 			2
 		);
-		// One sign-in: signing in on wp-login.php as someone else sets this browser's identity session
-		// aside, and signing out of WordPress ends it.
 		$identityCookie = static function ( ?int $keepFor ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			$secret = (string) ( $_COOKIE[ Sessions::cookieName() ] ?? '' );
 			if ( '' === $secret ) {
@@ -446,7 +400,6 @@ final class Plugin {
 					self::$sessions->revoke( (int) $session['wp_user_id'], (string) $session['id'] );
 				}
 			} catch ( Failure ) {
-				// The cookie goes either way.
 			}
 			if ( ! headers_sent() ) {
 				Sessions::cookie( '', time() - 3600 );
@@ -455,10 +408,6 @@ final class Plugin {
 		};
 		add_action( 'wp_login', static fn ( $login, $user ) => $identityCookie( $user instanceof \WP_User ? (int) $user->ID : 0 ), 10, 2 ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		add_action( 'wp_logout', static fn () => $identityCookie( null ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		// On the sign-in form (wp-login.php's, or `<LoginForm />`) when it signs in for Identity (an
-		// application's authorization, the account screens): the ways in that need no WordPress
-		// password, for accounts made with an email code, a passkey or a provider. They sign in to
-		// Identity, not to the WordPress pages, so other sign-ins don't offer them.
 		add_action(
 			'login_form',
 			static function (): void {
@@ -513,9 +462,7 @@ final class Plugin {
 				4
 			);
 		}
-		// A deleted WordPress user takes its identity (credentials, emails, account) with it.
 		add_action( 'delete_user', static fn ( $uid ) => self::$accounts->forgetUser( (int) $uid ) );
-		// A password set anywhere (profile, reset, wp_set_password) ends every identity sign-in.
 		$passwordChanged = static function ( $user ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			$uid = $user instanceof \WP_User ? (int) $user->ID : (int) $user;
 			if ( $uid > 0 && self::$db->row( 'SELECT wp_user_id FROM ' . self::$db->prefix . 'accounts WHERE wp_user_id=%d', $uid ) ) {
@@ -535,8 +482,6 @@ final class Plugin {
 			10,
 			2
 		);
-		// Guests can't plant WordPress credentials (password, application passwords) a former
-		// holder of the guest could keep after an upgrade: those belong to saved accounts.
 		add_filter( 'wp_is_application_passwords_available_for_user', static fn ( $available, $user ) => $available && ! ( $user instanceof \WP_User && in_array( 'sp_guest', (array) $user->roles, true ) ), 10, 2 );
 		// Application passwords skip the `authenticate` filter; refuse inactive accounts here too.
 		add_action(
@@ -580,7 +525,6 @@ final class Plugin {
 			10,
 			3
 		);
-		// Core's own application-password actions (what rest_application_password_collect_status records).
 		add_action(
 			'application_password_did_authenticate',
 			static function ( $user ): void {
@@ -593,10 +537,8 @@ final class Plugin {
 				self::$application_password = $error instanceof \WP_Error ? $error : null;
 			}
 		);
-		// Access tokens on the REST API (`Authorization: Bearer`), after core's own resolvers.
 		add_filter( 'determine_current_user', array( Bearer::class, 'resolve' ), 20 );
 		add_filter( 'rest_authentication_errors', array( Bearer::class, 'errors' ), 20 );
-		// Core cookies and application passwords must also pass the live account check.
 		add_filter(
 			'determine_current_user',
 			static function ( $uid ) {
@@ -725,7 +667,6 @@ final class Plugin {
 			}
 		);
 		if ( defined( 'WP_CLI' ) && WP_CLI ) {
-			// `wp spacepress identity …`: one `spacepress` namespace, owned by the runtime's dispatcher.
 			$register = static fn() => \SpacePress\Wp\Runtime::command(
 				'identity',
 				Cli::run( ... ),
@@ -733,7 +674,6 @@ final class Plugin {
 			did_action( 'sp_runtime_loaded' )
 				? $register()
 				: add_action( 'sp_runtime_loaded', $register );
-			// Without the runtime (identity on its own), `wp spacepress` serves `identity` only.
 			add_action(
 				'plugins_loaded',
 				static function () {
@@ -756,11 +696,6 @@ final class Plugin {
 			);
 		}
 	}
-	/**
-	 * Whether this sign-in is wp-login.php's own and Two Factor will ask $user for Identity's factor
-	 * before any cookie is sent: Two Factor is loaded, requires a second step for the user, and
-	 * offers Identity's authenticator among the user's methods. Otherwise the password is refused.
-	 */
 	private static function second_step( \WP_User $user ): bool {
 		if ( ( $GLOBALS['pagenow'] ?? '' ) !== 'wp-login.php' || ! class_exists( \Two_Factor_Core::class, false )
 			|| ( defined( 'XMLRPC_REQUEST' ) && XMLRPC_REQUEST ) || ( defined( 'REST_REQUEST' ) && REST_REQUEST ) ) {
@@ -770,10 +705,6 @@ final class Plugin {
 		return ! is_wp_error( $available ) && isset( $available[ self::TWO_FACTOR_KEY ] )
 			&& \Two_Factor_Core::is_user_using_two_factor( $user );
 	}
-	/**
-	 * The issuer's route prefix below home_url() (default `/identity`).
-	 * Hosts may override via the SP_AUTH_PREFIX constant or `sp_auth_prefix` filter (e.g. `/__spacefast/auth`).
-	 */
 	public static function basePath(): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$prefix =
 			defined( 'SP_AUTH_PREFIX' ) &&
@@ -790,31 +721,19 @@ final class Plugin {
 		$normalized = '/' . trim( $prefix, '/' );
 		return '/' === $normalized ? '/identity' : $normalized;
 	}
-	/** A path below the issuer as an absolute URL: `/authorize?…` → `https://site<basePath>/authorize?…`. */
 	private static function url( string $below ): string {
 		return home_url( self::basePath() . $below );
 	}
-	/**
-	 * This browser's identity session: its own (`zi_session`), or one opened now from the
-	 * WordPress sign-in it holds, the site's one sign-in page. The new session is never fresher nor
-	 * longer-lived than the WordPress session it came from, and is written as this browser's
-	 * cookie. Null when the browser is signed in to neither.
-	 */
 	public static function browserSession( bool $bridge = true ): ?array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$session = self::$sessions->find( (string) ( $_COOKIE[ Sessions::cookieName() ] ?? '' ) );
 		$uid     = (int) wp_validate_auth_cookie( '', 'logged_in' );
 		if ( $session && ( 0 === $uid || (int) $session['wp_user_id'] === $uid ) ) {
 			return $session;
 		}
-		// The browser is signed in to WordPress as someone else than its identity cookie says (a
-		// planted cookie, a guest handoff, a sign-in elsewhere): WordPress's sign-in wins.
 		if ( $session ) {
 			Sessions::cookie( '', time() - 3600 );
 			unset( $_COOKIE[ Sessions::cookieName() ] );
 		}
-		// Until this site's storage has `sessions.wp_token` (a managed build serves requests before
-		// its initialize), a WordPress sign-in opens no identity session: one it couldn't tie to the
-		// WordPress session would outlive it.
 		if ( ! $bridge || ! Schema::ready() ) {
 			return null;
 		}
@@ -823,11 +742,9 @@ final class Plugin {
 		if ( ! is_array( $wp ) || in_array( self::$accounts->status( $uid ), array( 'suspended', 'deletion_requested', 'deleted' ), true ) ) {
 			return null;
 		}
-		// An account with Identity MFA counts as signed in only when that WordPress sign-in passed
-		// Identity's factor on wp-login.php (Two Factor records the method on the session). A
-		// session made any other way (another Two Factor method, a plugin that sets the auth cookie
-		// itself) doesn't open an identity session. A sign-in made before the rename recorded the
-		// provider's earlier name.
+		// WordPress also creates sessions for sign-ins that bypass Two Factor. Two Factor records its
+		// provider on the WordPress session, so only a session with Identity's provider can open
+		// an Identity session for an account that has Identity MFA.
 		if ( ( new Mfa( self::$db, self::$security ) )->enabled( $uid )
 			&& ( ! in_array( $wp['two-factor-provider'] ?? null, array( self::TWO_FACTOR_KEY, Legacy::TWO_FACTOR_KEY ), true ) || empty( $wp['two-factor-login'] ) ) ) {
 			return null;
@@ -850,21 +767,10 @@ final class Plugin {
 		return $home['scheme'] . '://' . $home['host'] . ( isset( $home['port'] ) ? ':' . $home['port'] : '' )
 			. ( str_starts_with( $uri, '/' ) ? $uri : '/' );
 	}
-	/**
-	 * RP-initiated logout (`/identity/logout`). One sign-in means one sign-out: it ends this
-	 * browser's identity session and, for the same user, its WordPress session.
-	 *
-	 * - With an `id_token_hint` that is still valid and names the browser's WordPress user, the
-	 *   application has shown who is signing out: both end and the browser goes back.
-	 * - Otherwise (no hint, an expired one, another user's) a link alone must not sign anyone out of
-	 *   the site: the browser gets a confirmation page whose form (POST, a nonce bound to the
-	 *   WordPress session, this site's Origin) ends both.
-	 */
 	private static function logout(): never {
 		$post  = 'POST' === $_SERVER['REQUEST_METHOD'];
 		$query = $post ? $_POST : $_GET;
 		$oauth = new OAuth( self::$db, self::$accounts );
-		// Checked first, revoked last: nothing ends before the decision below says it may.
 		$request   = $oauth->logoutRequest( $query );
 		$target    = $request['target'];
 		$uid       = (int) wp_validate_auth_cookie( '', 'logged_in' );
@@ -896,15 +802,9 @@ final class Plugin {
 				. esc_html__( 'Stay signed in', 'spacepress-identity' ) . '</a></main></body></html>';
 			exit();
 		}
-		// Here the sign-out may happen: the hint names this browser's user, the user confirmed, or
-		// the request carries no WordPress session (an application's own client, a cookieless HTTP
-		// call, a cross-site image that drops this site's Lax cookies).
 		if ( $named || $confirmed ) {
 			$oauth->endLogout( $request['claims'] );
 		} elseif ( is_array( $hint ) ) {
-			// Nobody here showed who is signing out: a current hint may still end the identity
-			// session it names, an expired one ends nothing, and neither reaches the WordPress
-			// session that identity session came from, which only that browser may end.
 			$oauth->endLogout( $hint, false );
 		}
 		if ( $session ) {
@@ -918,12 +818,6 @@ final class Plugin {
 		wp_redirect( $target, 303 );
 		exit();
 	}
-	/**
-	 * Sends a browser with no identity session to the site's one sign-in page, coming back to
-	 * `$back`. A browser already signed in to WordPress before this site's storage links WordPress
-	 * sessions (a managed build serving before its initialize) would come straight back without one,
-	 * and round again: it gets a short "try again" page instead.
-	 */
 	private static function to_login( string $back ): never {
 		if ( ! Schema::ready() && (int) wp_validate_auth_cookie( '', 'logged_in' ) > 0 ) {
 			status_header( 503 );
@@ -938,11 +832,9 @@ final class Plugin {
 		wp_redirect( wp_login_url( $back ) );
 		exit();
 	}
-	/** The issuer's URL path (`/identity`, or host-configured prefix, including any subdirectory install path). */
 	public static function path(): string {
 		return untrailingslashit( (string) wp_parse_url( home_url( self::basePath() ), PHP_URL_PATH ) );
 	}
-	/** Echo CORS headers for an enabled application's registered origin (`applications.origins`). */
 	private static function cors( bool $credentials ): void {
 		$origin = (string) ( $_SERVER['HTTP_ORIGIN'] ?? '' );
 		header( 'Vary: Origin', false );
@@ -1022,10 +914,8 @@ final class Plugin {
 			if ( '/jwks' === $route ) {
 				self::json( Keys::jwks() );
 			}
-			// Discovery and the keys are the same for everyone; everything below answers for a browser.
 			self::uncached();
 			if ( in_array( $route, array( '/token', '/revoke', '/handoff' ), true ) ) {
-				// Public clients call these from their own origin: no cookies, no credentials.
 				self::cors( false );
 				if ( 'OPTIONS' === $_SERVER['REQUEST_METHOD'] ) {
 					status_header( 204 );
@@ -1085,12 +975,10 @@ final class Plugin {
 					self::$sessions,
 				) )->callback( $provider );
 				$result   = self::$api->providerLogin( $signedIn['uid'] ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-				// A pending application authorization continues after the provider (and MFA).
 				$params = array_filter(
 					array(
 						'factor'    => 'mfa_required' === $result['kind'] ? $result['challenge_id'] : null,
 						'return_to' => $signedIn['return_to'] ?: null, // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase, Universal.Operators.DisallowShortTernary.Found -- Preserve the existing PHP variable name. Keep the existing falsey fallback.
-						// A reauthentication resumes through its browser-bound cookie after the factor.
 						'reauth'    => '/authorize?resume=1' === $signedIn['return_to'] ? '1' : null, // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 					)
 				);
@@ -1125,7 +1013,6 @@ final class Plugin {
 							$resume['payload']['prior_session'] ||
 						(int) $freshSession['created_at'] < // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 							$resume['payload']['requested_at'] ||
-						// A session opened from a WordPress sign-in carries that sign-in's time.
 						(int) $freshSession['verified_at'] < // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 							$resume['payload']['requested_at']
 					) {
@@ -1144,8 +1031,6 @@ final class Plugin {
 				unset( $query['handoff'] );
 				$auth = $oauth->authorization( $query );
 				if ( null !== $handoff && 'GET' === $_SERVER['REQUEST_METHOD'] ) {
-					// A guest arrives from its app: sign this browser in as that guest, then let
-					// the hosted screen attach an email before consenting.
 					$created = $oauth->redeemHandoff( $handoff );
 					Sessions::cookie( $created['secret'], $created['session']['expires_at'] );
 					wp_safe_redirect(
@@ -1189,9 +1074,7 @@ final class Plugin {
 							'samesite' => 'Lax',
 						)
 					);
-					// A new sign-in on the site's one sign-in page: WordPress drops its cookies for
-					// `reauth`, and this browser's identity session is set aside, so only a sign-in
-					// made after this request resumes the authorization.
+					// WordPress clears its sign-in cookies when reauth is requested.
 					Sessions::cookie( '', time() - 3600 );
 					wp_redirect( wp_login_url( self::url( '/authorize?resume=1' ), true ) );
 					exit();
@@ -1252,10 +1135,6 @@ final class Plugin {
 			if ( ! in_array( $route, array( '', '/', '/account' ), true ) ) {
 				self::json( array( 'error' => 'not_found' ), 404 );
 			}
-			// The site has one sign-in page, wp-login.php. These screens are the account's, for a
-			// browser that is signed in. Two exceptions keep the sign-ins that have no WordPress
-			// password: `methods` (email code, passkey, an external provider), which the sign-in
-			// form links to, and a second factor still owed after an external provider (`factor`).
 			if ( ! isset( $_GET['factor'] ) && ! isset( $_GET['methods'] ) && self::browserSession() === null ) {
 				$continue = Providers::continuation( $_GET['return_to'] ?? '' );
 				self::to_login( '' !== $continue ? self::url( $continue ) : self::here() );

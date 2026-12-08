@@ -11,21 +11,6 @@ import { exclusive } from "./exclusive.ts";
 import { toContentNodes } from "../jsx-runtime.ts";
 import type { ContentNode, SourceLocation } from "../nodes.ts";
 
-/**
- * Run an authored `.tsx` at build time and return what its default export
- * rendered.
- *
- * Bundle it to one ES module with esbuild (the dev JSX transform, so every
- * element carries its file, line and column), write it to a fresh temp
- * directory, import it, call the default export once. The JSX runtime is
- * resolved to this package's own copy, so nothing in the author's
- * `node_modules` can change what a file compiles to.
- *
- * Authored modules are trusted code run in this process, like any build
- * config. The neutral platform makes a static `node:*` import a bundle error,
- * which catches the common accident; it is not a sandbox.
- */
-
 const requireFromHere = createRequire(import.meta.url);
 
 const RUNTIME_SPECIFIER = /^@spacepress\/blocks(?:\/(?:jsx-runtime|jsx-dev-runtime))?$/;
@@ -36,12 +21,10 @@ function runtimePlugin(): Plugin {
     setup(b) {
       b.onResolve({ filter: RUNTIME_SPECIFIER }, (args) => {
         const sub = args.path === "@spacepress/blocks" ? "index" : args.path.slice("@spacepress/blocks/".length);
-        // During development the sources are .ts beside this file; a built package has .js.
         for (const ext of [".ts", ".js"]) {
           try {
             return { path: requireFromHere.resolve(`../${sub}${ext}`) };
           } catch {
-            /* try the next */
           }
         }
         return null;
@@ -66,10 +49,6 @@ function esbuildLocation(root: string, message: EsbuildMessage): SourceLocation 
   return { file: path.resolve(root, message.location.file), line: message.location.line, column: message.location.column + 1 };
 }
 
-/**
- * The author's frame of a thrown error: the first bundle frame, mapped back
- * through esbuild's source map to a file that is not this package's runtime.
- */
 function thrownLocation(error: unknown, bundlePath: string, map: SourceMap, scratch: string): SourceLocation | undefined {
   if (!(error instanceof Error) || typeof error.stack !== "string") return undefined;
   // fileURLToPath, not URL.pathname: a space in the package or temp path is `%20` in the URL and a space on disk.
@@ -151,8 +130,6 @@ export async function renderModule(file: string): Promise<ModuleResult> {
     return { nodes: [], diagnostics };
   }
 
-  // Module work (see exclusive.ts): never while any caller has the serializer's DOM globals installed.
-  // A refused admission never runs the callback, so the scratch directory is removed out here.
   return exclusive("module", async (): Promise<ModuleResult> => {
   try {
     await writeFile(bundlePath, code);
@@ -169,8 +146,6 @@ export async function renderModule(file: string): Promise<ModuleResult> {
       };
     }
     try {
-      // Normalizing here keeps a non-content return value (`() => new Date()`) inside the
-      // same diagnostic boundary as a throw from inside the JSX.
       return { nodes: toContentNodes((namespace.default as () => unknown)(), { file: entry, line: 1, column: 1 }), diagnostics: [] };
     } catch (error) {
       return { nodes: [], diagnostics: [failure(error, entry, bundlePath, map, scratch, sourceRoot)] };
@@ -185,17 +160,13 @@ export async function renderModule(file: string): Promise<ModuleResult> {
 }
 
 function failure(error: unknown, entry: string, bundlePath: string, map: SourceMap, scratch: string, sourceRoot: string): Diagnostic {
-  // The runtime is bundled into the module, so its ContentError is a copy; match by shape.
   const code = (error as { code?: unknown })?.code;
   const isContent = error instanceof ContentError || (error instanceof Error && error.name === "ContentError" && typeof code === "string");
   const content = isContent ? (error as ContentError) : undefined;
   let loc = content?.loc ?? thrownLocation(error, bundlePath, map, scratch) ?? { file: entry, line: 1, column: 1 };
-  // Keep the caller's authored spelling when a source lives below an aliased project directory.
   if (loc.file.startsWith(`${sourceRoot}${path.sep}`)) {
     loc = { ...loc, file: path.resolve(path.dirname(entry), path.relative(sourceRoot, loc.file)) };
   }
-  // An error with no position of its own kept its component call site aside; now that the stack
-  // has given it the authored position, the two are joined as they are for any located error.
   const calledFrom = content?.calledFrom;
   if (calledFrom !== undefined && loc.usedAt === undefined && !(loc.file === calledFrom.file && loc.line === calledFrom.line && loc.column === calledFrom.column)) {
     loc = { ...loc, usedAt: calledFrom };

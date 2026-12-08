@@ -1,25 +1,3 @@
-//! `spacepress export [dir] [--out dir] [--site url] [--base /path] [--site-url https://…] [--subset-fonts]`: the app's
-//! `sp/app/` pages as a static site that needs no WordPress to serve it
-//! (docs/decisions/2026-11-13-static-output.md).
-//!
-//! The project must say `output: "static"`. Pages are rendered by a WordPress running the build:
-//! - without `--site`, a throwaway WordPress on SQLite (the Studio runner `spacepress dev` uses), with the
-//!   build's plugins and `sp/content/` seeded as a publish seeds a Space; it is removed after;
-//! - with `--site`, the hosted site, which must run this checkout's build, signed in as an editor
-//!   (`remote::sign_in`: the credential `spacepress login` stored, or `SP_APP_PASSWORD` / `SP_TOKEN`).
-//!
-//! Each URL the site lists (`GET /wp-json/spacepress/v1/prerender`) is fetched as a signed-out visitor with
-//! its prerender token, with its Markdown twin. The export writes `<path>.html` and `<path>.md`,
-//! `404.html`, `sitemap.xml`, `llms.txt`, `robots.txt`, `_redirects` with a refresh page at each old
-//! URL, and every same-site file the pages reference (stylesheets, images, script modules including
-//! the Interactivity API runtime) at the path WordPress serves it from. Same-site URLs become
-//! root-relative, under `--base`.
-//!
-//! A page that renders a link to a same-site URL the export does not contain (a page rendered per
-//! request, the sign-in or comment form, the REST API) is refused, with the page and the fix: the
-//! link would 404 on the static host. With `--site`, sign-in, comment and action URLs stay on the
-//! hosted site and keep working there.
-
 mod fonts;
 
 use crate::sync::client::{Client, Credential};
@@ -31,7 +9,6 @@ use std::process::{Child, ExitCode, Stdio};
 use std::sync::LazyLock;
 use std::time::Duration;
 
-/// The patterns the export runs over every page, compiled once.
 fn pattern(source: &str) -> regex::Regex {
     regex::Regex::new(source).expect("export pattern")
 }
@@ -60,7 +37,6 @@ static NOINDEX: LazyLock<regex::Regex> =
 
 const USAGE: &str = "usage: spacepress export [dir] [--out dir] [--site url] [--base /path] [--site-url https://example.com] [--subset-fonts]   (--site: as an editor)";
 
-/// WordPress endpoints a page may link or post to that stay on the hosted site with `--site`.
 const HOSTED: &[&str] = &["/wp-login.php", "/wp-comments-post.php", "/wp-admin", "/identity"];
 
 struct Flags {
@@ -169,7 +145,6 @@ fn run(flags: Flags) -> Result<(), String> {
         ));
     }
     let out = output_dir(&project, layout, flags.out.as_deref())?;
-    // The build the pages render from. Local: this checkout's, written as `spacepress build` writes it.
     let (site, credential, _local) = match &flags.site {
         Some(site) => {
             let site = site.trim_end_matches('/').to_string();
@@ -201,15 +176,12 @@ fn run(flags: Flags) -> Result<(), String> {
         _ => format!("{site}: {}", p.message()),
     })?;
     if flags.site.is_some() {
-        // The checkout's compiled app plugin, hashed as the site hashes its own (Prebuilt::appHash):
-        // every file below sp/app/, so a change to any page, component or action counts.
         let public = crate::emit::public_files(&project).map_err(|e| format!("couldn't read public/: {e}"))?;
         let (_, packaged) = crate::app_plugin::package(&built, Vec::new(), public);
         let mut files: Vec<(String, Vec<u8>)> = packaged
             .into_iter()
             .filter_map(|(path, bytes)| {
                 let rest = path.split_once('/')?.1.strip_prefix("sp/app/")?;
-                // Migrations are the site's ledger, not code a page renders with.
                 (!rest.starts_with("migrations/")).then(|| (rest.to_string(), bytes))
             })
             .collect();
@@ -244,9 +216,6 @@ fn run(flags: Flags) -> Result<(), String> {
     Ok(())
 }
 
-// ------------------------------------------------------------------ the local site
-
-/// The throwaway WordPress `scripts/dev/studio.mjs export` runs; stopped and removed on drop.
 struct Local {
     child: Child,
     url: String,
@@ -293,7 +262,6 @@ impl Local {
                 return Err(format!("the local WordPress didn't start:\n{line}{err}"));
             }
         };
-        // The seed directory was copied into the site; the temp directory goes now.
         drop(work);
         Ok(Local {
             url: ready["url"].as_str().unwrap_or_default().to_string(),
@@ -305,15 +273,11 @@ impl Local {
 
 impl Drop for Local {
     fn drop(&mut self) {
-        // Closing standard input tells the runner to stop and remove the site.
         drop(self.child.stdin.take());
         let _ = self.child.wait();
     }
 }
 
-// ------------------------------------------------------------------ fetching and writing
-
-/// A response: status, lowercase header names to values, and the body.
 type Fetched = (u16, BTreeMap<String, String>, Vec<u8>);
 
 fn has_style_policy(headers: &BTreeMap<String, String>) -> bool {
@@ -333,26 +297,21 @@ struct Report {
     redirects: usize,
 }
 
-/// The exported file paths and optional queries used to fetch their contents.
 type Assets = BTreeMap<String, String>;
 type AssetRequests = BTreeSet<(String, String)>;
 
 struct Export<'a> {
     agent: ureq::Agent,
-    /// The rendering site: scheme, host and port, and its home path.
     origin: String,
     home: String,
     flags: &'a Flags,
     listing: &'a Value,
     name: String,
-    /// Public actions by name: a client component may call them on `--site`.
     public_actions: BTreeMap<String, bool>,
 }
 
 impl<'a> Export<'a> {
     fn new(site: &str, flags: &'a Flags, schema: &crate::schema::Schema, listing: &'a Value) -> Result<Self, String> {
-        // Every page and file is fetched from the site that was asked: a listing naming another
-        // origin as its home is refused, not followed.
         let asked = url::Url::parse(site).map_err(|e| format!("{site}: {e}"))?;
         let home = url::Url::parse(listing["home"].as_str().unwrap_or(site)).map_err(|e| e.to_string())?;
         let origin = home.origin().ascii_serialization();
@@ -381,7 +340,6 @@ impl<'a> Export<'a> {
         })
     }
 
-    /// GET a path below the site's origin, with a prerender token when given: (status, headers, body).
     fn get(&self, path: &str, token: Option<&str>) -> Result<Fetched, String> {
         let url = format!("{}{path}", self.origin);
         let mut request = self.agent.get(&url).header("X-SpacePress-Export", "1");
@@ -485,8 +443,6 @@ impl<'a> Export<'a> {
             .filter(|(from, _)| !exported.contains(from))
             .collect();
         let moved: BTreeSet<String> = redirects.iter().map(|(from, _)| from.clone()).collect();
-        // Write into a fresh directory beside the output, then swap it in: a failed export leaves
-        // the last good one.
         let parent = out.parent().ok_or("--out needs a parent directory")?;
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         let stage = tempfile::Builder::new()
@@ -497,7 +453,6 @@ impl<'a> Export<'a> {
         let mut refusals = Vec::new();
         for page in &pages {
             let mut html = self.rewrite(&page.html, &page.path, &exported, &moved, &mut assets, &mut refusals);
-            // With --site-url, a page names its own address: the one the export is served at.
             if self.flags.site_url.is_some() && !html.contains("rel=\"canonical\"") {
                 let link = format!(
                     "<link rel=\"canonical\" href=\"{}\">\n",
@@ -523,7 +478,6 @@ impl<'a> Export<'a> {
                 refusals.iter().map(|r| format!("  {r}")).collect::<Vec<_>>().join("\n")
             ));
         }
-        // Assets, and what they reference in turn (a stylesheet's fonts and images, a module's imports).
         let mut files = 0;
         let mut queue: Vec<_> = assets.into_iter().collect();
         let mut seen: AssetRequests = queue.iter().cloned().collect();
@@ -576,7 +530,6 @@ impl<'a> Export<'a> {
             }
             files += fonts::optimize(stage.path(), &self.flags.base, &written, &documents)?;
         }
-        // Redirects: a `_redirects` file, and a refresh page at each old URL for hosts without rules.
         let mut rules = String::new();
         for (from, to) in &redirects {
             rules.push_str(&format!("{}{from} {}{to} 301\n", self.flags.base, self.flags.base));
@@ -600,9 +553,6 @@ impl<'a> Export<'a> {
         }
         write(&stage.path().join("llms.txt"), self.llms(&pages).as_bytes())?;
         write(&stage.path().join("robots.txt"), robots.as_bytes())?;
-        // No written file may still point at the WordPress that rendered it. With --site, that
-        // WordPress is the hosted site the pages call on purpose (actions, sign-in, comments), so
-        // the check is for a local one, a throwaway site that is gone once the export is written.
         let mut leftovers = Vec::new();
         if self.flags.site.is_none() {
             leftover(stage.path(), stage.path(), &self.origin, &mut leftovers);
@@ -629,7 +579,6 @@ impl<'a> Export<'a> {
             let old = out.with_extension(format!("old-{}", std::process::id()));
             std::fs::rename(out, &old).map_err(|e| e.to_string())?;
             if let Err(e) = std::fs::rename(&stage, out) {
-                // The new export couldn't take its place: the previous one goes back.
                 let _ = std::fs::rename(&old, out);
                 let _ = std::fs::remove_dir_all(&stage);
                 return Err(format!("couldn't put the export at {}: {e}", out.display()));
@@ -646,7 +595,6 @@ impl<'a> Export<'a> {
         })
     }
 
-    /// The URL a path is served at: `--site-url` when given, else root-relative under `--base`.
     fn absolute(&self, path: &str) -> String {
         format!(
             "{}{}{path}",
@@ -655,9 +603,6 @@ impl<'a> Export<'a> {
         )
     }
 
-    /// A same-site URL as a path below the home path (with its query and fragment), or None for any
-    /// other URL. Same-site is the rendering site's origin exactly (scheme, host, port, no userinfo)
-    /// and a path at or below its home path, on a segment boundary.
     fn local_path(&self, url: &str) -> Option<String> {
         let full = if url.starts_with('/') && !url.starts_with("//") {
             format!("{}{url}", self.origin)
@@ -695,8 +640,6 @@ impl<'a> Export<'a> {
         Some(out)
     }
 
-    /// Rewrites a page: same-site URLs become root-relative under `--base`, files go on the asset
-    /// list, and a link to a same-site page the export doesn't contain is a refusal.
     fn rewrite(
         &self,
         html: &str,
@@ -724,8 +667,6 @@ impl<'a> Export<'a> {
                 continue;
             };
             let (path, suffix) = split_suffix(&local);
-            // A file has an extension; a `.php` URL is a WordPress endpoint (sign-in, comments), a
-            // page as far as the export is concerned.
             let file = path.rsplit('/').next().unwrap_or_default().contains('.')
                 && !path.ends_with(".md")
                 && !path.ends_with(".php");
@@ -749,8 +690,6 @@ impl<'a> Export<'a> {
                     } else {
                         "it links to"
                     };
-                    // With --site, WordPress's own sign-in and comment endpoints stay on the hosted
-                    // site, where the visitor finishes signing in or commenting.
                     if let Some(site) = &self.flags.site
                         && HOSTED
                             .iter()
@@ -778,7 +717,6 @@ impl<'a> Export<'a> {
         self.import_map(&out, assets)
     }
 
-    /// `srcset` and `imagesrcset`: each candidate's same-site URL is a file of the export.
     fn srcsets(&self, html: &str, assets: &mut Assets) -> String {
         SRCSET
             .replace_all(html, |c: &regex::Captures| {
@@ -806,9 +744,6 @@ impl<'a> Export<'a> {
             .into_owned()
     }
 
-    /// `<link rel="canonical">` and Open Graph and Twitter URLs name where the export is served:
-    /// `--site-url` and the page's path. Without `--site-url` they are left out (a relative one is
-    /// not a valid canonical), so no page names the WordPress that rendered it.
     fn meta_urls(&self, html: &str, page: &str) -> String {
         let (canonical, meta, content) = (&*CANONICAL, &*META_URL, &*CONTENT);
         let html = match &self.flags.site_url {
@@ -845,7 +780,6 @@ impl<'a> Export<'a> {
         .into_owned()
     }
 
-    /// `<style>` blocks (core's font faces, block styles): their `url(...)` files are exported too.
     fn inline_styles(&self, html: &str, assets: &mut Assets) -> String {
         STYLE
             .replace_all(html, |c: &regex::Captures| {
@@ -857,7 +791,6 @@ impl<'a> Export<'a> {
             .into_owned()
     }
 
-    /// The Interactivity API's import map: its module URLs are files of the export.
     fn import_map(&self, html: &str, assets: &mut Assets) -> String {
         IMPORT_MAP
             .replace_all(html, |c: &regex::Captures| {
@@ -878,22 +811,16 @@ impl<'a> Export<'a> {
             .into_owned()
     }
 
-    /// Client component configuration (`wp-script-module-data-*`): action endpoints stay on the
-    /// hosted site with `--site` (public actions only); without one, a component that calls an action
-    /// is refused.
     fn config(&self, html: &str, page: &str, refusals: &mut Vec<String>) -> String {
         MODULE_DATA.replace_all(html, |c: &regex::Captures| {
             if !c[1].contains(r#"type="application/json""#) {
                 return c[0].to_string();
             }
-            // The typed client's data (`Islands::clientData`) names the site's REST API. Without
-            // --site a static site has none (an action call is refused below), so it goes.
             if &c[2] == "@spacepress/client" && self.flags.site.is_none() {
                 return String::new();
             }
             let Ok(mut data) = serde_json::from_str::<Value>(&c[3]) else { return c[0].to_string() };
             let mut changed = false;
-            // core/router's server URL: the page's address where the export is served.
             if let Some(url) = data.pointer("/state/core~1router/url").and_then(Value::as_str)
                 && let Some(local) = self.local_path(url)
             {
@@ -902,7 +829,6 @@ impl<'a> Export<'a> {
                 data["state"]["core/router"]["url"] = Value::String(format!("{served}{path}{suffix}"));
                 changed = true;
             }
-            // With --site, the typed client's REST root is the hosted site, where the page's actions run.
             if &c[2] == "@spacepress/client"
                 && let (Some(site), Some(root)) = (&self.flags.site, data.get("root").and_then(Value::as_str))
                 && let Some(local) = self.local_path(root)
@@ -922,7 +848,6 @@ impl<'a> Export<'a> {
                                 "{page}: the client component {namespace} calls the action `{action}`, which isn't `access: \"anyone\"`; a visitor of the static site isn't signed in to the hosted one. Make the action public, or remove the call"
                             )),
                             Some(site) => {
-                                // Absolute on the hosted site, which answers it cross-origin (the API's CORS).
                                 if let Some(local) = url.as_str().and_then(|u| self.local_path(u)) {
                                     *url = Value::String(format!("{}{}", site.trim_end_matches('/'), local));
                                     changed = true;
@@ -953,7 +878,6 @@ impl<'a> Export<'a> {
         )
     }
 
-    /// URLs a stylesheet references with `url(...)` or `@import`.
     fn referenced_styles(&self, text: &str, from: &str) -> Vec<String> {
         let dir = from.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
         let mut out = Vec::new();
@@ -979,7 +903,6 @@ impl<'a> Export<'a> {
         out
     }
 
-    /// Discover actual module specifiers and rewrite the ones anchored to the rendering site.
     fn rewrite_module(&self, text: &str, from: &str) -> Result<(String, AssetRequests), String> {
         use oxc_ast::{AstKind, ast::Expression};
         use oxc_span::{GetSpan, SourceType};
@@ -1026,7 +949,6 @@ impl<'a> Export<'a> {
             }
         }
 
-        // Splice only the parsed literals; keep comments and the rest of the published module intact.
         edits.sort_unstable_by_key(|(span, _)| std::cmp::Reverse(span.start));
         let mut rewritten = text.to_owned();
         for (span, value) in edits {
@@ -1045,7 +967,7 @@ impl<'a> Export<'a> {
     ) {
         let relative = specifier.starts_with("./") || specifier.starts_with("../");
         if !relative && !specifier.starts_with('/') && url::Url::parse(specifier).is_err() {
-            return; // Bare specifiers are handled by the import map.
+            return;
         }
         let Some(local) = location
             .join(specifier)
@@ -1065,7 +987,6 @@ impl<'a> Export<'a> {
         }
     }
 
-    /// Absolute same-site URLs inside a file become root-relative under `--base`.
     fn relink(&self, text: &str) -> String {
         text.replace(
             &format!("{}{}/", self.origin, self.home),
@@ -1127,7 +1048,6 @@ fn xml(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
-/// `/a/b?x#y` → (`/a/b`, `?x#y`).
 fn split_suffix(path: &str) -> (&str, &str) {
     match path.find(['?', '#']) {
         Some(i) => (&path[..i], &path[i..]),
@@ -1135,7 +1055,6 @@ fn split_suffix(path: &str) -> (&str, &str) {
     }
 }
 
-/// Preserve WordPress versions and the full suffix of versioned public modules.
 fn version_suffix(suffix: &str) -> &str {
     if (suffix.starts_with("?ver=") && !suffix.contains('&')) || public_module_query(suffix).is_some() {
         suffix
@@ -1160,7 +1079,6 @@ fn record_asset(assets: &mut Assets, path: &str, suffix: &str) {
     }
 }
 
-/// `/a/./b/../c` → `/a/c`.
 fn normalize(path: &str) -> String {
     let mut parts: Vec<&str> = Vec::new();
     for part in path.split('/') {
@@ -1175,9 +1093,6 @@ fn normalize(path: &str) -> String {
     format!("/{}", parts.join("/"))
 }
 
-/// The file a page path is written to: `/` → `index.html`, `/a/b` → `a/b.html`. Each segment is the
-/// percent-decoded name a static server maps the URL to. A segment that would leave the export (`..`,
-/// `.`, empty, a decoded `/`, `\` or NUL, a drive or root) is refused: paths come from the site.
 fn file_of(path: &str, extension: &str) -> Result<PathBuf, String> {
     if path == "/" {
         return Ok(PathBuf::from(format!("index.{extension}")));
@@ -1194,7 +1109,6 @@ fn file_of(path: &str, extension: &str) -> Result<PathBuf, String> {
     Ok(file)
 }
 
-/// The file an asset path is written to: its decoded segments, refused as for a page.
 fn asset_file(path: &str) -> Result<PathBuf, String> {
     Ok(segments_of(path)?.iter().collect())
 }
@@ -1227,7 +1141,6 @@ fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     file.write_all(bytes).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Text files below `dir` that still contain `origin`, by path below `root`.
 fn leftover(root: &Path, dir: &Path, origin: &str, out: &mut Vec<String>) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
@@ -1244,12 +1157,8 @@ fn leftover(root: &Path, dir: &Path, origin: &str, out: &mut Vec<String>) {
     }
 }
 
-/// The marker an export folder carries: only a folder that has it is ever replaced.
 const MARKER: &str = ".spacepress-export";
 
-/// Where the export goes, refused when replacing it could lose anything else: it may not be the
-/// project or hold it, sit inside the project outside `sp/dist/`, or be a folder that isn't an
-/// earlier export.
 fn output_dir(project: &Path, layout: &crate::layout::Layout, out: Option<&Path>) -> Result<PathBuf, String> {
     let default_out = layout.static_out();
     let dist_rel = layout.dist();
@@ -1302,7 +1211,6 @@ fn output_dir(project: &Path, layout: &crate::layout::Layout, out: Option<&Path>
     Ok(out)
 }
 
-/// `a/./b/../c` without touching the disk (the folder may not exist yet).
 fn normalize_path(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for part in path.components() {
@@ -1342,7 +1250,6 @@ mod tests {
             file_of("/tags/lab%20notes", "md").unwrap(),
             PathBuf::from("tags/lab notes.md")
         );
-        // A path from the site that would leave the export is refused, however it is spelled.
         for bad in [
             "/a/../../x",
             "/a/%2e%2e/x",
@@ -1359,7 +1266,6 @@ mod tests {
             asset_file("/wp-content/a b.css").unwrap(),
             PathBuf::from("wp-content/a b.css")
         );
-        // A segment decodes as a URL path does: `&`, `=` and `+` are themselves.
         assert_eq!(
             asset_file("/wp-content/R%26D/a&b=c+d%2Be.css").unwrap(),
             PathBuf::from("wp-content/R&D/a&b=c+d+e.css")

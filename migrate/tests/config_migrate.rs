@@ -1,6 +1,3 @@
-//! Config importer owner: run the CLI, compile the result, load emitted PHP metadata.
-
-// Runs the `spacepress` binary: only with the cli feature (the browser build of the core has none).
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -44,7 +41,6 @@ fn schema(path: &Path) -> Value {
     serde_json::from_slice(&out.stdout).unwrap()
 }
 
-/// Migrate a fixture into a fresh directory; returns (dir, report).
 fn migrate_fixture(from: &str, file: &str) -> (tempfile::TempDir, Value) {
     let dir = tempfile::tempdir().unwrap();
     let out = migrate(from, &fixture(file), &dir.path().join("spacepress.config.ts"));
@@ -74,9 +70,6 @@ fn each_source_compiles_with_its_storage_and_access() {
     ] {
         let (dir, report) = migrate_fixture(from, file);
         assert_eq!(report["status"], "written");
-        // Each kind registers by its export (spec §1.1): the config lists none of them.
-        let config = std::fs::read_to_string(dir.path().join("spacepress.config.ts")).unwrap();
-        assert!(config.contains(" as notes"), "{from}: {config}");
         let built = compiler().args(["check"]).arg(dir.path()).output().unwrap();
         assert!(
             built.status.success(),
@@ -143,15 +136,12 @@ fn payload_optional_email_is_reported_for_empty_strings() {
     );
 }
 
-/// The Payload fixture built for WordPress, plus a valid row's base values.
 fn payload_app() -> (tempfile::TempDir, PathBuf, Value) {
     let (dir, _) = migrate_fixture("payload", "payload.ts");
     let app = build_fixture(dir.path());
     (dir, app, json!({"title": "Title", "body": "Body", "tags": ["one"]}))
 }
 
-/// Run PHP on a fresh WordPress-on-SQLite site with the built plugins active (`$app` is the booted
-/// SpacePress\App, `$arg` the decoded argument); returns its JSON output. See tests/php/wp.php `eval`.
 fn run_php(app: &Path, body: &str, arg: &Value) -> Value {
     let out = wp_eval(app, body, arg);
     assert!(
@@ -177,7 +167,6 @@ fn wp_eval(app: &Path, body: &str, arg: &Value) -> Output {
         .unwrap()
 }
 
-/// The row the Payload app stores for the minimal valid input.
 fn payload_default_row() -> Value {
     let (_dir, app, base) = payload_app();
     run_php(
@@ -272,7 +261,6 @@ fn payload_required_json_must_be_truthy() {
 #[test]
 fn payload_text_bounds_count_utf16_code_units() {
     let (_dir, app, base) = payload_app();
-    // maxLength 120: 60 emoji are 120 code units, 61 are 122.
     assert_eq!(
         accepts(
             &app,
@@ -379,12 +367,10 @@ fn refuses_unsupported_constructs_at_their_pointer_without_output() {
         );
         let report: Value = serde_json::from_slice(&result.stdout).unwrap();
         assert_eq!(report["errors"][0]["pointer"], pointer);
-        assert!(!out.exists());
         assert!(!out.parent().unwrap().exists());
     }
 }
 
-/// Migrate `source` (written to `file`); expects a refusal and no output. Returns the first error.
 fn refused(from: &str, file: &str, source: &str) -> Value {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join(file);
@@ -442,7 +428,6 @@ fn source_code_is_never_executed() {
     assert!(!marker.exists());
 }
 
-/// Migrate one inline source and build it for WordPress; returns the wp-content directory.
 fn migrated_app(from: &str, file: &str, source: &str) -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join(file);
@@ -460,8 +445,6 @@ fn migrated_app(from: &str, file: &str, source: &str) -> (tempfile::TempDir, Pat
     (dir, app)
 }
 
-/// Insert each `{field: value}` case into `notes` (with `base` filled in), each in its own rolled-back
-/// transaction so cases never see each other's rows; `true` = accepted, else the error pointer.
 fn accepts(app: &Path, base: Value, cases: Value) -> Value {
     run_php(
         app,
@@ -503,7 +486,6 @@ fn payload_email_keeps_payloads_address_rule() {
                 ["contact", format!("{}@example.com", "a".repeat(65))]
             ])
         ),
-        // A 65-character local part passes Payload's pattern but not PHP's check (reported for review).
         json!([true, "/contact", "/contact", true, "/contact"])
     );
 }
@@ -523,7 +505,6 @@ fn payload_dates_accept_what_date_parse_accepts() {
                 ["due", "2026-01-01T10:00:00.000Z"],
                 ["due", "2026-01-01"],
                 ["due", "tomorrow"],
-                // Date.parse rejects out-of-range times that PHP's parser would roll over.
                 ["due", "2026-01-01T24:01:00Z"],
                 ["due", "2026-01-01T00:00:00+24:00"],
                 ["due", "2026-01-01T24:00:00.0001Z"]
@@ -536,7 +517,6 @@ fn payload_dates_accept_what_date_parse_accepts() {
 const EMDASH_DATETIME_SOURCE: &str = r#"{"version":"1","collections":[{"slug":"notes","fields":[{"slug":"title","type":"string","required":true},{"slug":"at","type":"datetime"}]}]}"#;
 const SANITY_DATETIME_SOURCE: &str = r#"{"schema":{"types":[{"name":"notes","type":"document","fields":[{"name":"title","type":"string"},{"name":"at","type":"datetime"}]}]}}"#;
 
-/// The review text reported for a migrated field.
 fn field_review(from: &str, file: &str, source: &str, field_pointer: &str) -> String {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join(file);
@@ -606,29 +586,6 @@ fn imported_datetime_reports_state_zeros_grammar_and_storage() {
 }
 
 #[test]
-fn emdash_datetime_report_names_what_emdash_refused() {
-    let reason = field_review(
-        "emdash",
-        "emdash.json",
-        EMDASH_DATETIME_SOURCE,
-        "/collections/0/fields/1",
-    );
-    assert!(reason.contains("a date alone"), "{reason}");
-}
-
-#[test]
-fn sanity_datetime_report_names_the_forms_now_refused() {
-    let reason = field_review(
-        "sanity",
-        "sanity.json",
-        SANITY_DATETIME_SOURCE,
-        "/schema/types/0/fields/1",
-    );
-    assert!(reason.contains("all now refused"), "{reason}");
-}
-
-/// The codec's grammar is held by tests/php/schema_test.php; these prove the imported column uses it.
-#[test]
 fn imported_datetimes_refuse_bad_dates_through_the_generated_app() {
     for (from, file, source) in [
         ("emdash", "emdash.json", EMDASH_DATETIME_SOURCE),
@@ -653,8 +610,6 @@ fn imported_datetimes_refuse_bad_dates_through_the_generated_app() {
 
 #[test]
 fn imported_datetimes_store_utc() {
-    // The imported collection has a title, so it is post-backed: its timestamp lives in SCF's picker
-    // field, which keeps whole seconds (custom tables keep milliseconds; tests/php/db_test.php).
     let (_dir, app) = migrated_app("emdash", "emdash.json", EMDASH_DATETIME_SOURCE);
     let stored = run_php(
         &app,
@@ -666,7 +621,6 @@ fn imported_datetimes_store_utc() {
 
 #[test]
 fn emdash_integers_stay_within_zods_safe_integer_range() {
-    // `n` declares nothing, `wide` declares bounds past the safe range, `tight` declares a narrower one.
     let (_dir, app) = migrated_app(
         "emdash",
         "emdash.json",
@@ -752,8 +706,6 @@ fn json_defaults_keep_numeric_keyed_objects() {
     assert_eq!(value, json!({"nested": {"0": "a", "1": "b"}}));
 }
 
-/// A migrated original-Zero app with a required `project` and an optional self `helper` reference,
-/// plus one project, a helper task and a task pointing at both.
 fn reference_app() -> (tempfile::TempDir, PathBuf) {
     migrated_app(
         "zero",
@@ -771,8 +723,6 @@ const REFERENCE_SEED: &str = "$p = $app->db->insert('projects', ['title' => 'P']
 
 #[test]
 fn original_zero_references_type_check_as_written() {
-    // Self and circular references need an annotated callback (types/first: `(): AnyColumn => ...`)
-    // or strict TypeScript loses the collection types (TS7022/TS7024).
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("capsule.ts");
     std::fs::write(

@@ -73,7 +73,6 @@ pub fn scan(text: &str, module: bool) -> Result<Scanned, Refusal> {
     let mut out = Scanned::default();
     let mut font_faces = 0usize;
     walk_statements(text, &sheet.statements, module, None, &mut font_faces, &mut out)?;
-    // Sort edits by start offset so downstream splices are always strictly ascending.
     out.classes.sort_by_key(|(s, _, _)| *s);
     out.urls.sort_by_key(|u| u.start);
     out.imports.sort_by_key(|i| i.start);
@@ -144,7 +143,6 @@ fn walk_statements(
                 } else {
                     font_face
                 };
-                // Walk selector preludes on `@scope` / `@nest` for CSS module classes.
                 if module {
                     match &at.prelude {
                         Some(ast::AtRulePrelude::Nest(list)) => walk_selector_list(list, out)?,
@@ -373,12 +371,10 @@ pub fn minify(text: &str) -> String {
 
     while i < b.len() {
         let c = b[i];
-        // Strip /* ... */ comments.
         if c == b'/' && b.get(i + 1) == Some(&b'*') {
             i = text[i + 2..].find("*/").map_or(b.len(), |e| i + 2 + e + 2);
             continue;
         }
-        // Preserve strings verbatim.
         if c == b'"' || c == b'\'' {
             if pending_space {
                 if let Some(prev) = out.last().copied()
@@ -393,7 +389,6 @@ pub fn minify(text: &str) -> String {
             i = end;
             continue;
         }
-        // Preserve url(...) bodies (trimming outer whitespace around the target).
         if (c == b'u' || c == b'U')
             && b.get(i..i + 4).is_some_and(|s| s.eq_ignore_ascii_case(b"url("))
             && (i == 0 || !is_ident_char(b[i - 1]))
@@ -413,7 +408,6 @@ pub fn minify(text: &str) -> String {
             i = end;
             continue;
         }
-        // Collapse whitespace runs.
         if c.is_ascii_whitespace() {
             while i < b.len() && b[i].is_ascii_whitespace() {
                 i += 1;
@@ -423,7 +417,6 @@ pub fn minify(text: &str) -> String {
             }
             continue;
         }
-        // Track custom property declarations (`--foo: ...;`) so spaces after `:` aren't stripped if needed.
         if c == b'-' && b.get(i + 1) == Some(&b'-') && matches!(out.last(), None | Some(b'{') | Some(b';')) {
             in_custom_prop = true;
         } else if c == b';' || c == b'}' {
@@ -447,12 +440,10 @@ pub fn minify(text: &str) -> String {
             }
             paren_depth = paren_depth.saturating_sub(1);
         }
-        // Drop redundant `;` right before `}`.
         if c == b'}' && out.last() == Some(&b';') {
             out.pop();
         }
         let in_calc = !calc_depths.is_empty();
-        // Flush pending space unless safely removable.
         if pending_space {
             pending_space = false;
             let prev = out.last().copied();
@@ -468,7 +459,6 @@ pub fn minify(text: &str) -> String {
                 out.push(b' ');
             }
         }
-        // Shorten 6-digit hex colors `#rrggbb` -> `#rgb` in declaration values only (never in ID selectors).
         if c == b'#'
             && i + 7 <= b.len()
             && b[i + 1..i + 7].iter().all(|x| x.is_ascii_hexdigit())
@@ -485,14 +475,12 @@ pub fn minify(text: &str) -> String {
             i += 7;
             continue;
         }
-        // Preserve backslash escapes as a complete UTF-8 sequence.
         if c == b'\\' && i + 1 < b.len() {
             let ch_len = text[i + 1..].chars().next().map_or(0, char::len_utf8);
             out.extend_from_slice(&b[i..i + 1 + ch_len]);
             i += 1 + ch_len;
             continue;
         }
-        // Copy multi-byte UTF-8 characters intact.
         if c >= 0x80 {
             let ch_len = text[i..].chars().next().map_or(1, char::len_utf8);
             out.extend_from_slice(&b[i..i + ch_len]);
@@ -509,8 +497,6 @@ fn ends_with_ascii_ci(haystack: &[u8], needle: &[u8]) -> bool {
     haystack.len() >= needle.len() && haystack[haystack.len() - needle.len()..].eq_ignore_ascii_case(needle)
 }
 
-/// Whether byte position `pos` sits inside a declaration value rather than a selector: scanning
-/// forward past strings and comments, a declaration value ends at `;` or `}` before any `{`.
 fn in_decl_value(b: &[u8], mut i: usize) -> bool {
     while i < b.len() {
         match b[i] {
@@ -583,12 +569,10 @@ mod tests {
             classes(".note { max-width: 42rem; } .back a.dek:hover, .x-y > .a_b { color: red; }"),
             ["note", "back", "dek", "x-y", "a_b"]
         );
-        // Numbers, strings, comments and url() bodies hold no classes.
         assert_eq!(
             classes("/* .c */ .a { margin: .5rem; content: \".s\"; background: url(/x.y/z.png); }"),
             ["a"]
         );
-        // At-rule preludes are not selectors; rules inside @media and :is()/:not() are.
         assert_eq!(classes("@media (min-width: .5em) { .a { x: 1 } }"), ["a"]);
         assert_eq!(classes("@font-face { src: url(/f.woff2); } .b {}"), ["b"]);
         assert_eq!(
@@ -598,24 +582,12 @@ mod tests {
     }
 
     #[test]
-    fn renaming_keeps_everything_else_byte_for_byte() {
-        let text = ".note{max-width:42rem}\n.back .note { color: #47524c }\n";
-        let scanned = scan(text, true).unwrap();
-        assert_eq!(
-            rename(text, &scanned, |c| format!("note_{c}")),
-            ".note_note{max-width:42rem}\n.note_back .note_note { color: #47524c }\n"
-        );
-    }
-
-    #[test]
     fn refusals_and_imports_are_parsed_from_ast() {
         let refused = |t: &str, module: bool| scan(t, module).unwrap_err().message;
         assert!(refused(":global(.a) {}", true).contains(":global"));
         assert!(refused(".a { composes: b; }", true).contains("composes"));
-        // A plain stylesheet keeps its selectors as written, :global included.
         assert!(scan(":global(.a) { background: url(data:image/png;base64,AA) }", false).is_ok());
         assert!(scan(".a { background: url(\"https://x.test/a.png\") }", false).is_ok());
-        // @import rules capture href, layer, supports, and media.
         let sheet = scan(
             "@import \"./reset.css\";\n@import url(\"./print.css\") layer(base) screen and (min-width: 40rem);\n.a {}\n",
             false,

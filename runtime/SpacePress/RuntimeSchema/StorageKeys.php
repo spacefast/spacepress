@@ -26,7 +26,6 @@ namespace SpacePress\RuntimeSchema;
  */
 final class StorageKeys {
 
-	/** @return list<list<?string>> */
 	public static function of( string $name, array $definition ): array {
 		$out = array( array( $name ) );
 		if ( 'blocks' === $definition['type'] ) {
@@ -43,18 +42,10 @@ final class StorageKeys {
 		return array_map( self::joined( ... ), $out );
 	}
 
-	/**
-	 * The keys of a field known only by name and type: one a version removed, or one a build that
-	 * ran on the site declared. A group, repeater or blocks field's sub-fields aren't recorded, so
-	 * every key that starts with its name and `_` counts as its.
-	 *
-	 * @return list<list<?string|true>>
-	 */
 	public static function ofType( string $name, string $type ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return in_array( $type, array( 'group', 'repeater', 'blocks' ), true ) ? array( array( $name ), array( $name . '_', true ) ) : array( array( $name ) );
 	}
 
-	/** The sub-fields a field stores under its own key: a group's or repeater's fields, every layout's for blocks. */
 	private static function nested( array $definition ): array {
 		$out = $definition['fields'] ?? array();
 		foreach ( $definition['layouts'] ?? array() as $fields ) {
@@ -64,7 +55,6 @@ final class StorageKeys {
 		return $out;
 	}
 
-	/** Adjacent literal parts as one, so two patterns compare part by part. */
 	private static function joined( array $pattern ): array {
 		$out = array();
 		foreach ( $pattern as $part ) {
@@ -78,12 +68,6 @@ final class StorageKeys {
 		return $out;
 	}
 
-	/**
-	 * The first key two fields would both store under, as a readable example, or null when none.
-	 *
-	 * @param list<list<?string>> $a
-	 * @param list<list<?string>> $b
-	 */
 	public static function shared( array $a, array $b ): ?string {
 		foreach ( $a as $left ) {
 			foreach ( $b as $right ) {
@@ -97,12 +81,10 @@ final class StorageKeys {
 		return null;
 	}
 
-	/** One key both patterns match, or null. Row numbers stand for digits; an example uses 0. */
 	private static function overlap( array $left, array $right ): ?string {
 		return self::match( self::chars( $left ), self::chars( $right ), '' );
 	}
 
-	/** A pattern as single lower-case characters, with null for a row number and true for any text. */
 	private static function chars( array $pattern ): array {
 		$out = array();
 		foreach ( $pattern as $part ) {
@@ -116,7 +98,6 @@ final class StorageKeys {
 		return $out;
 	}
 
-	/** Both character patterns can produce one string: a row number matches one or more digits. */
 	private static function match( array $a, array $b, string $so ): ?string {
 		if ( array() === $a && array() === $b ) {
 			return $so;
@@ -126,14 +107,12 @@ final class StorageKeys {
 		}
 		[$x, $y] = array( $a[0], $b[0] );
 		if ( true === $x || true === $y ) {
-			// Any text: the other pattern's rest, with 0 for a row number.
 			return $so . implode( '', array_map( static fn ( mixed $c ): string => is_string( $c ) ? $c : '0', true === $x ? $b : $a ) );
 		}
 		if ( null === $x && null === $y ) {
 			return self::match( array_slice( $a, 1 ), array_slice( $b, 1 ), $so . '0' );
 		}
 		if ( null === $x || null === $y ) {
-			// A row number against literal text: it takes one or more of the text's digits.
 			[$number, $text, $number_first] = null === $x ? array( $a, $b, true ) : array( $b, $a, false );
 			for ( $i = 0; $i < count( $text ) && is_string( $text[ $i ] ) && ctype_digit( $text[ $i ] ); $i++ ) {
 				$rest  = array_slice( $text, $i + 1 );

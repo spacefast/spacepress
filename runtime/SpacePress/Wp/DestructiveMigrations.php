@@ -7,25 +7,10 @@ namespace SpacePress\Wp;
 use SpacePress\HttpError;
 use SpacePress\Js;
 
-/**
- * Opt-in CLI-only destructive migration provider (`spacepress/danger`, ADR 2026-11-21 §3).
- *
- * Core SpacePress migrations are strictly forward-only and never drop columns, drop tables, or purge
- * data. This provider plugs into {@see Migrator}'s provider registry only when the app opts in via
- * `use: [destructiveMigrations()]` in `spacepress.config.ts`, and enforces:
- *   1. CLI-only execution (refused on HTTP requests and plugin activation).
- *   2. Two-phase retirement prerequisite (columns/tables must already be retired in `ops.json`).
- *   3. Exact live row / non-null value count confirmation (`--confirm-rows=<N>`).
- *   4. Optional (or mandatory when `requireArchive: true`) JSONL archival via `--archive-to=<path>`.
- *   5. Immutable audit rows in `{prefix}sp__migrations` with `kind = 'destructive'`, `actor`, `reason`, `rows_affected`.
- */
 final class DestructiveMigrations implements MigrationProvider {
 
 	public const PROVIDER_ID = 'destructive-migrations';
 
-	/**
-	 * @param array{id?: string, cliOnly?: bool, requireArchive?: bool, allowRawSql?: bool} $config
-	 */
 	public function __construct( private readonly array $config = array() ) {
 	}
 
@@ -41,7 +26,6 @@ final class DestructiveMigrations implements MigrationProvider {
 		return 'CLI-only destructive cleanup escape hatch (drop retired columns/tables, purge soft-deleted rows, audited raw SQL)';
 	}
 
-	/** Register this provider with Migrator when the app's compiled schema opted into `spacepress/danger`. */
 	public static function registerFor( Plugin $plugin ): ?self {
 		$cfg = self::providerConfig( $plugin );
 		if ( null === $cfg ) {
@@ -53,7 +37,6 @@ final class DestructiveMigrations implements MigrationProvider {
 		return $provider;
 	}
 
-	/** @return ?array{id: string, cliOnly: bool, requireArchive: bool, allowRawSql: bool} */
 	public static function providerConfig( Plugin $plugin ): ?array {
 		$providers = $plugin->schema->raw()['migrationProviders'] ?? null;
 		if ( ! is_array( $providers ) || ! isset( $providers[ self::PROVIDER_ID ] ) || ! is_array( $providers[ self::PROVIDER_ID ] ) ) {
@@ -69,7 +52,6 @@ final class DestructiveMigrations implements MigrationProvider {
 		);
 	}
 
-	/** Refuse unless running under WP-CLI (or explicit CLI test harness under CLI SAPI). */
 	public static function requireCli( bool $cliContext = false ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$is_wp_cli   = defined( 'WP_CLI' ) && WP_CLI;
 		$is_cli_test = $cliContext && PHP_SAPI === 'cli'; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -82,7 +64,6 @@ final class DestructiveMigrations implements MigrationProvider {
 		}
 	}
 
-	/** @return array{id: string, cliOnly: bool, requireArchive: bool, allowRawSql: bool} */
 	public static function requireEnabled( Plugin $plugin ): array {
 		$cfg = self::providerConfig( $plugin );
 		if ( null === $cfg ) {
@@ -96,16 +77,6 @@ final class DestructiveMigrations implements MigrationProvider {
 		return $cfg;
 	}
 
-	/**
-	 * Fold all `<id>/ops.json` folders in sorted order to compute retired columns and retired tables
-	 * eligible for two-phase destructive cleanup.
-	 *
-	 * @return array{
-	 *   retiredColumns: array<string, array{table: string, column: string, retiredIn: string, def: array}>,
-	 *   retiredTables: array<string, array{table: string, retiredIn: string}>,
-	 *   tableStorageNames: array<string, string>,
-	 * }
-	 */
 	public static function retiredState( string $migrationsDir ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$files = glob( rtrim( $migrationsDir, '/' ) . '/*/ops.json' ) ?: array(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase, Universal.Operators.DisallowShortTernary.Found -- Preserve the existing PHP variable name. Keep the existing falsey fallback.
 		$by_id = array();
@@ -198,7 +169,6 @@ final class DestructiveMigrations implements MigrationProvider {
 		);
 	}
 
-	/** Inspect retired columns, retired tables, live counts, and destructive audit history. */
 	public static function status( Plugin $plugin, ?string $migrationsDir = null, bool $cliContext = false ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		self::requireCli( $cliContext ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$cfg   = self::requireEnabled( $plugin );
@@ -247,12 +217,6 @@ final class DestructiveMigrations implements MigrationProvider {
 		);
 	}
 
-	/**
-	 * Drop a previously retired column after verifying two-phase retirement, live non-null count,
-	 * optional/mandatory JSONL archival, and recording a destructive audit row in `sp__migrations`.
-	 *
-	 * @param array{confirmRows?: ?int, reason?: ?string, archiveTo?: ?string, actor?: ?string, dryRun?: bool} $opts
-	 */
 	public static function dropColumn(
 		Plugin $plugin,
 		string $table,
@@ -344,12 +308,6 @@ final class DestructiveMigrations implements MigrationProvider {
 		);
 	}
 
-	/**
-	 * Drop a previously retired SQL table after verifying two-phase retirement, live row count,
-	 * optional/mandatory JSONL archival, and recording a destructive audit row in `sp__migrations`.
-	 *
-	 * @param array{confirmRows?: ?int, reason?: ?string, archiveTo?: ?string, actor?: ?string, dryRun?: bool} $opts
-	 */
 	public static function dropTable(
 		Plugin $plugin,
 		string $table,
@@ -443,12 +401,6 @@ final class DestructiveMigrations implements MigrationProvider {
 		);
 	}
 
-	/**
-	 * Permanently purge soft-deleted rows of a kind (optionally filtered by `--older-than=<duration>`),
-	 * with live count confirmation, optional/mandatory archival, and an audit row in `sp__migrations`.
-	 *
-	 * @param array{olderThan?: ?string, confirmRows?: ?int, reason?: ?string, archiveTo?: ?string, actor?: ?string, dryRun?: bool} $opts
-	 */
 	public static function purgeDeleted(
 		Plugin $plugin,
 		string $kind,
@@ -539,11 +491,6 @@ final class DestructiveMigrations implements MigrationProvider {
 		);
 	}
 
-	/**
-	 * Execute an explicit raw SQL escape-hatch statement (only when `allowRawSql: true`), audited in `sp__migrations`.
-	 *
-	 * @param array{confirmRows?: ?int, reason?: ?string, actor?: ?string, dryRun?: bool} $opts
-	 */
 	public static function rawSql(
 		Plugin $plugin,
 		string $sql,
@@ -594,13 +541,6 @@ final class DestructiveMigrations implements MigrationProvider {
 		);
 	}
 
-	/**
-	 * WP-CLI entry point: `wp spacepress danger <status|plan|drop-column|drop-table|purge-deleted|raw-sql>`.
-	 *
-	 * @param list<string> $args
-	 * @param array<string, mixed> $flags
-	 * @return array{int, string}
-	 */
 	public static function wpCli( Plugin $plugin, array $args, array $flags, bool $cliContext = false ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		try {
 			$sub            = $args[0] ?? 'status';
@@ -652,8 +592,6 @@ final class DestructiveMigrations implements MigrationProvider {
 		}
 	}
 
-	// ================================================================ internals
-
 	private static function physicalTable( Plugin $plugin, string $table, array $physical_names ): string {
 		$prefix = $plugin->connection()->prefix();
 		if ( isset( $physical_names[ $table ] ) && is_string( $physical_names[ $table ] ) && '' !== $physical_names[ $table ] ) {
@@ -669,7 +607,6 @@ final class DestructiveMigrations implements MigrationProvider {
 			}
 		}
 
-		// Compiler always prepends `sp_` for managed tables (even when storageName starts with `sp_`).
 		return $prefix . 'sp_' . $table;
 	}
 
@@ -815,7 +752,6 @@ final class DestructiveMigrations implements MigrationProvider {
 		return $trimmed;
 	}
 
-	/** @param array{requireArchive: bool} $cfg */
 	private static function resolve_archive( array $cfg, ?string $archiveTo ): ?string { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$path = trim( (string) $archiveTo ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		if ( '' === $path ) {
@@ -882,7 +818,6 @@ final class DestructiveMigrations implements MigrationProvider {
 		return (int) $m[1] * $mult;
 	}
 
-	/** Record durable audit intent before executing destructive DDL/SQL. */
 	private static function begin_audit( Plugin $plugin, string $slug, string $sql, ?string $actor, string $reason, int $expected_rows ): string {
 		$conn       = $plugin->connection();
 		$ledger     = Migrator::ensureLedger( $conn, $plugin->schema );
@@ -903,7 +838,6 @@ final class DestructiveMigrations implements MigrationProvider {
 		return $id;
 	}
 
-	/** Finalize the audit row with `kind = 'destructive'` and the observed affected row count. */
 	private static function finish_audit( Plugin $plugin, string $id, int $rowsAffected ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$conn   = $plugin->connection();
 		$ledger = $conn->prefix() . 'sp__migrations';

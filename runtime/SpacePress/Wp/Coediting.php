@@ -7,7 +7,6 @@ namespace SpacePress\Wp;
 use SpacePress\Access;
 use SpacePress\Json;
 
-/** Authorization around Gutenberg's experimental, opaque collaboration documents. */
 final class Coediting {
 
 	public const VERSION  = '24.4.1';
@@ -34,7 +33,6 @@ final class Coediting {
 		add_action( 'sp_admin_init', array( self::class, 'editor' ) );
 	}
 
-	/** All participants must have the same field and HTML authority. */
 	public static function eligible( string $collection ): bool {
 		$plugin = Plugin::instance();
 		if ( null === $plugin || $plugin->unavailable() !== null || ! defined( 'GUTENBERG_VERSION' )
@@ -48,8 +46,6 @@ final class Coediting {
 		$type   = isset( $spec['wp']['postType'] ) ? get_post_type_object( $spec['wp']['postType'] ) : null;
 		$viewer = CoreAccess::viewer();
 
-		// Native posts retain core's role-specific publish/author capabilities. A peer's
-		// save must not lend that authority to another participant's opaque updates.
 		return ! ( $spec['native'] ?? false ) && null !== $type && ( $type->rest_namespace ?: 'wp/v2' ) === 'wp/v2' // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
 			&& ( $spec['content'] ?? null ) !== null
 			&& ! isset( $rules['read']['fn'] ) && ! isset( $rules['update']['fn'] ) && self::fields( $spec['columns'] )
@@ -103,7 +99,6 @@ final class Coediting {
 		return hash( 'sha256', Json::encode( array( $spec, Plugin::instance()->buildHash() ) ) );
 	}
 
-	/** A schema change starts another upstream storage namespace; old updates remain intact. */
 	public static function storageRoom( string $room ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( preg_match( '#^postType/([^/:]+):[1-9][0-9]*$#D', $room, $match )
 			&& ( $collection = CoreAccess::collection( $match[1] ) ) !== null ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
@@ -113,7 +108,6 @@ final class Coediting {
 		return $room;
 	}
 
-	/** Validate the complete batch before Gutenberg can store any opaque update. */
 	public static function request( mixed $result, mixed $server, mixed $request ): mixed {
 		if ( null !== $result || ! $request instanceof \WP_REST_Request ) {
 			return $result;
@@ -193,7 +187,6 @@ final class Coediting {
 		);
 	}
 
-	/** A revision or autosave belongs to its parent's collection. */
 	private static function owner( int $id ): ?array {
 		$post = get_post( $id );
 		if ( ! $post instanceof \WP_Post ) {
@@ -234,7 +227,6 @@ final class Coediting {
 		}
 	}
 
-	/** Bind an open editor to the schema it loaded, including in classic wp-admin. */
 	public static function editor(): void {
 		if ( ! defined( 'GUTENBERG_VERSION' ) || GUTENBERG_VERSION !== self::VERSION ) {
 			return;

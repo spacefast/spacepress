@@ -1,19 +1,9 @@
-//! Static JSX at build time: the markup `\SpacePress\Html::element` renders for an intrinsic element
-//! whose tag and attributes are all literal strings or booleans, so the compiler can emit it as one
-//! string (`Compiler::jsx_element`). This follows runtime/SpacePress/Html.php byte for byte; an element
-//! it can't reproduce exactly (`None`) stays on the runtime path. The tables are copies of
-//! Html.php's, and a test checks they still are.
-
-/// A literal attribute value: `name="text"`, a bare `name` or `name={true}`, `name={false}`.
 #[derive(Clone, Copy)]
 pub(super) enum Lit<'a> {
     Str(&'a str),
     Bool(bool),
 }
 
-/// Whether `Html::element` renders `tag` from its attributes and children alone. Form controls
-/// (value and checked handling, attribute order), `pre`/`listing` (a doubled leading newline that
-/// depends on the child) and custom elements (their own attribute rules) are left to it.
 pub(super) fn foldable_tag(tag: &str) -> bool {
     !matches!(
         tag,
@@ -21,13 +11,10 @@ pub(super) fn foldable_tag(tag: &str) -> bool {
     ) && !tag.contains('-')
 }
 
-/// HTML void elements, by the exact tag `Html::element` receives.
 pub(super) fn is_void(tag: &str) -> bool {
     VOID.contains(&tag)
 }
 
-/// `<tag` followed by its attributes, as `Html::element` writes them (without the closing `>` or
-/// `/>`); `None` when an attribute's rendering isn't reproduced here.
 pub(super) fn open_tag(tag: &str, attrs: &[(&str, Lit)]) -> Option<String> {
     // A PHP array literal: a repeated name keeps its first position and takes its last value.
     let mut merged: Vec<(&str, Lit)> = Vec::new();
@@ -38,7 +25,6 @@ pub(super) fn open_tag(tag: &str, attrs: &[(&str, Lit)]) -> Option<String> {
         }
     }
     let mut out = format!("<{tag}");
-    // Html::attributes.
     for (name, value) in merged {
         if matches!(
             name,
@@ -47,7 +33,6 @@ pub(super) fn open_tag(tag: &str, attrs: &[(&str, Lit)]) -> Option<String> {
             continue;
         }
         let written = alias(name).unwrap_or(if name == "xlinkHref" { "xlink:href" } else { name });
-        // Html::safeName's pattern admits these ASCII names; anything else is left to it.
         if !written.is_ascii() {
             return None;
         }
@@ -78,9 +63,7 @@ pub(super) fn open_tag(tag: &str, attrs: &[(&str, Lit)]) -> Option<String> {
     Some(out)
 }
 
-/// Html::attribute: one attribute of an HTML or SVG element.
 fn attribute(name: &str, value: Lit, tag: &str) -> Option<String> {
-    // Js::str and Js::truthy of the value.
     let text = match value {
         Lit::Str(s) => s,
         Lit::Bool(true) => "true",
@@ -320,7 +303,6 @@ const URL: &[&str] = &[
 mod tests {
     use super::*;
 
-    /// The tables are Html.php's, entry for entry and in order.
     #[test]
     fn tables_match_the_runtime() {
         let php = include_str!("../../runtime/SpacePress/Html.php");
@@ -352,8 +334,6 @@ mod tests {
         assert_eq!(keys("URL"), URL);
     }
 
-    /// Every tag, attribute name and literal value below, alone and in pairs, rendered here and by
-    /// `\\SpacePress\\Html::element` in PHP: the same bytes, or `None` here.
     #[test]
     fn open_tag_matches_html_element_in_php() {
         if std::process::Command::new("php").arg("-v").output().is_err() {
@@ -444,7 +424,6 @@ mod tests {
                 }
             }
         }
-        // Pairs, repeated names and orders.
         for (a, b) in [
             ("id", "className"),
             ("className", "id"),
@@ -518,7 +497,6 @@ mod tests {
             expected.len(),
             mismatches.join("\n")
         );
-        // Most cases fold; the rest (style, numeric attributes, non-ASCII names) stay at run time.
         assert!(
             expected.len() * 10 > cases.len() * 9,
             "{} of {} folded",

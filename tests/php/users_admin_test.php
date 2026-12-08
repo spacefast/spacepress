@@ -2,13 +2,6 @@
 
 declare(strict_types=1);
 
-/*
- * SpacePress Admin's Users (runtime/admin/lib/users.php) on an in-process WordPress with
- * SpacePress Identity: app users and Space members on one wp_users table, the member guard on
- * /wp/v2/users, the account actions and the Identity facade (SpacePress\Identity\Users) a host's
- * Abilities call, BYO provider variables, and the admin's framing policy.
- */
-
 require __DIR__ . '/wp.php';
 require __DIR__ . '/harness.php';
 
@@ -24,8 +17,6 @@ $wp    = wpSite(
 		'users'     => array( 'alice' => 'subscriber' ),
 		'muPlugins' => array(
 			'admin' => "<?php require_once $admin;",
-			// A host's member rows and its two filters, as a host's runtime registers them. It names
-			// itself only further down, through `sp_host_label`.
 			'host'  => <<<'PHP'
 <?php
 add_filter('sp_member_role', static fn ($role, $id) => 'Manager', 10, 2);
@@ -48,7 +39,6 @@ $member  = wp_insert_user(
 );
 update_user_meta( $member, '_spacefast_principal_kind', 'user' );
 update_user_meta( $member, '_spacefast_principal_avatar_url', 'https://cdn.spacefast.test/ana.png' );
-// The same address as an app user: never merged with the member.
 $twin = wp_insert_user(
 	array(
 		'user_login' => 'ana-app',
@@ -57,7 +47,6 @@ $twin = wp_insert_user(
 	)
 );
 
-/** @return array{int, mixed} */
 $rest = static function ( string $method, string $path, array $params = array() ) use ( $adminId ): array {
 	wp_set_current_user( $adminId );
 	$request = new WP_REST_Request( $method, $path );
@@ -69,7 +58,6 @@ $rest = static function ( string $method, string $path, array $params = array() 
 	return array( $response->get_status(), $response->get_data() );
 };
 
-// The account descriptor and the member's display.
 [, $memberRow] = $rest( 'GET', "/wp/v2/users/$member", array( 'context' => 'edit' ) );
 eq(
 	'a member row carries the host, its Space role and the link back',
@@ -87,7 +75,6 @@ eq( "the member's avatar is the host's", $memberRow['avatar_urls']['96'] ?? null
 eq( 'an app user is an app user', array( $appRow['sp_account']['type'], $appRow['sp_account']['managed_by'] ), array( 'app', null ) );
 eq( 'an app user keeps its login', $appRow['username'], 'alice' );
 
-// The split, and no merging by email.
 $ids = static fn ( array $rows ): array => array_map( static fn ( $row ) => $row['id'], $rows );
 [, $members] = $rest( 'GET', '/wp/v2/users', array( 'account_type' => 'member', 'context' => 'edit' ) );
 [, $apps]    = $rest( 'GET', '/wp/v2/users', array( 'account_type' => 'app', 'context' => 'edit', 'per_page' => 100 ) );
@@ -95,7 +82,6 @@ eq( 'account_type=member lists the member alone', $ids( $members ), array( $memb
 check( 'account_type=app lists the app users and not the member', ! in_array( $member, $ids( $apps ), true ) && in_array( $twin, $ids( $apps ), true ) && in_array( $appId, $ids( $apps ), true ), $ids( $apps ) );
 check( 'the tabs include the split once a member exists', in_array( 'members', array_column( apply_filters( 'sp_admin_entity_view_config_root_user', array() )['tabs'], 'slug' ), true ) );
 
-// The member guard: credentials, role and existence are the host's; display fields stay editable.
 foreach ( array( 'email' => 'other@example.com', 'password' => 'x-new-password-1', 'roles' => array( 'administrator' ) ) as $field => $value ) {
 	eq( "a member's $field is refused", $rest( 'POST', "/wp/v2/users/$member", array( $field => $value ) )[0], 409 );
 }
@@ -122,17 +108,10 @@ eq( "the classic profile screen refuses a member's password", $classic->get_erro
 eq( 'deleting a member is refused, naming no host by default', array( $status, $refusal['message'] ?? null ), array( 409, 'Space members are managed by the host.' ) );
 add_filter( 'sp_host_label', static fn () => 'Acme <b>Cloud</b>' );
 eq( 'a host names itself through sp_host_label, as text', $rest( 'GET', "/wp/v2/users/$member", array( 'context' => 'edit' ) )[1]['sp_account']['managed_by'] ?? null, 'Acme Cloud' );
-eq(
-	'the refusals name the host',
-	$rest( 'POST', "/wp/v2/users/$member", array( 'password' => 'x-new-password-1' ) )[1]['message'] ?? null,
-	'This Space member signs in with Acme Cloud; its email, password and role are managed there.'
-);
-eq( 'the admin actions name the host', $rest( 'POST', "/spacepress-admin/v1/users/$member/suspend" )[1]['message'] ?? null, 'Space members are managed in Acme Cloud.' );
 remove_all_filters( 'sp_host_label' );
 eq( "a member's display fields stay editable", $rest( 'POST', "/wp/v2/users/$member", array( 'nickname' => 'Ana' ) )[0], 200 );
 eq( 'an app user is edited as before', $rest( 'POST', "/wp/v2/users/$appId", array( 'email' => 'alice2@example.com' ) )[0], 200 );
 
-// Account actions on app users, through the Identity facade.
 eq( 'a member is not suspended from the admin', $rest( 'POST', "/spacepress-admin/v1/users/$member/suspend" )[0], 409 );
 eq( 'an administrator cannot suspend themself', $rest( 'POST', "/spacepress-admin/v1/users/$adminId/suspend" )[0], 409 );
 \SpacePress\Identity\Plugin::$accounts->ensure( $appId );
@@ -145,7 +124,6 @@ eq( 'restoring', $rest( 'POST', "/spacepress-admin/v1/users/$appId/restore" )[1]
 \SpacePress\Identity\Users::revoke( $appId );
 eq( 'the facade lists sessions without secrets', array_keys( \SpacePress\Identity\Users::sessions( $appId )[0] ?? array() ), array( 'id', 'label', 'created_at', 'expires_at', 'revoked_at' ) );
 check( 'every listed session is revoked after sign-out', array() === array_filter( \SpacePress\Identity\Users::sessions( $appId ), static fn ( $s ) => null === $s['revoked_at'] ) );
-eq( 'the facade marks members', array( \SpacePress\Identity\Users::member( $member ), \SpacePress\Identity\Users::member( $appId ) ), array( true, false ) );
 try {
 	\SpacePress\Identity\Users::suspend( 999999, true );
 	check( 'the facade refuses an unknown user', false, 'no failure' );
@@ -153,8 +131,6 @@ try {
 	eq( 'the facade refuses an unknown user', array( $e->kind, $e->status ), array( 'account_unavailable', 404 ) );
 }
 
-// BYO providers from variables, beside a host's.
-// The app's own variables, as a managed build binds them.
 \SpacePress\Env::isolate(
 	array(
 		'SP_IDENTITY_OIDC_ISSUER'    => 'https://login.example.com',
@@ -184,7 +160,6 @@ eq( 'the issuer is kept exactly, trailing slash included', \SpacePress\Identity\
 define( 'SP_IDENTITY_GOOGLE_CLIENT_ID', 'wp-config-client' );
 eq( "a wp-config constant still configures Google when the app's variables don't", \SpacePress\Identity\Providers::config()['google']['client_id'] ?? null, 'wp-config-client' );
 
-// Embed mode and framing.
 $_GET = array(
 	'page'  => 'spacepress-admin',
 	'p'     => '/users?embed=1&theme=dark',

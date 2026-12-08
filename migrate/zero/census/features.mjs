@@ -1,29 +1,10 @@
-// The Zero 0.8 surface as census features: one entry per row of the capability table in
-// docs/zero-08-parity.md, plus the 0.8 SDK exports and engine routes that table did not list
-// (marked `added`). Sources: `@spacefast/zero` 0.8.1 (spacefast/monorepo
-// legacy/zero-0.8/packages/zero/src) and its compiler (legacy/zero-0.8/packages/zero-compile).
-//
-// Each feature names the evidence that decides it:
-//   artifact  the finalize payload's artifact (schema, endpoints, pages, capabilities, auth)
-//   server    the server bundle (`bundles[0]`, esbuild output; identifiers kept, types erased)
-//   client    the uploaded client bundle (`client.js`; not minified, so SDK import names survive)
-//   none      nothing stored records it; the row is reported "not measured"
-//
-// `detect(f)` receives the facts `extract()` (usage.mjs) collected for one Space and returns
-// true, false, or null (not measurable for this Space, for example a client feature when the
-// Space's client bundle was not stored). Labels are fixed strings; nothing from a Space leaks
-// into them.
-
 const any = (xs, fn) => (xs ?? []).some(fn);
 const has = (set, ...names) => names.some((n) => set.has(n));
-// Client rows: null when the Space has a client and its bundle bytes were not stored.
 const client = (fn) => (f) => (f.client.measured ? fn(f.client) : f.client.present ? null : false);
 
 export const SECTIONS = ["Capsule and data", "Identity", "Context services", "HTTP", "Pages and client", "Engine routes"];
 
-/** [id, section, label, source, detect, added?] */
 export const FEATURES = [
-  // Capsule and data
   ["capsule", "Capsule and data", "`capsule({ name })`", "server", (f) => f.server.capsule],
   ["server-entry", "Capsule and data", "Server entry from `sf.jsonc` `runtime.server` (and its aliases)", "artifact", (f) => f.entries.server !== "server/index.ts"],
   ["table", "Capsule and data", "`table()` with `string`, `number`, `boolean`, `id`, `userId`, `.optional()`, `.default()`", "artifact", (f) => f.schema.tables > 0],
@@ -50,7 +31,6 @@ export const FEATURES = [
   ["build-globals", "Capsule and data", "`declare const NAME` build globals", "none", () => null],
   ["theme-json", "Capsule and data", "`theme.json` site theme", "artifact", (f) => f.files.themeJson, true],
   ["sockets", "Capsule and data", "`sockets` declarations", "artifact", (f) => f.sockets > 0, true],
-  // Identity
   ["auth-require-signin", "Identity", "`auth.requireSignIn`", "artifact", (f) => f.auth.requireSignIn],
   ["auth-guest-upgrade", "Identity", "`auth.onGuestUpgrade`", "server", (f) => f.server.authOptions.has("onGuestUpgrade")],
   ["auth-flags", "Identity", "`ctx.auth.isSignedIn`, `isAuthenticated`, `isGuest`, `displayName`", "server", (f) => has(f.server.auth, "isSignedIn", "isAuthenticated", "isGuest", "displayName")],
@@ -60,7 +40,6 @@ export const FEATURES = [
   ["auth-users-data", "Identity", "Users, passwords, sessions, Google bindings, Space Users subjects", "none", () => null],
   ["verify-user", "Identity", "`verifyUser()` (server SDK)", "server", (f) => has(f.server.imports, "verifyUser")],
   ["client-auth-signin", "Identity", "Client sign-in and identity (`signInWith*`, `signOut`, `getCurrentUser`, `getIdentity`)", "client", client((c) => has(c.zero, "signInWithGoogle", "signInWithGravatar", "signInWithSpacefast", "SignInWithGoogle", "SignInWithGravatar", "SignInWithSpacefast", "signOut", "getCurrentUser", "getIdentity", "retryAuth", "canAccessApp")), true],
-  // Context services
   ["ctx-env", "Context services", "`ctx.env.NAME`", "server", (f) => f.server.ctx.has("env")],
   ["ctx-log", "Context services", "`ctx.log.info/warn/error/debug`", "server", (f) => f.server.ctx.has("log")],
   ["ctx-invalidate", "Context services", "`ctx.invalidate(...)`", "server", (f) => f.server.ctx.has("invalidate")],
@@ -73,7 +52,6 @@ export const FEATURES = [
   ["ctx-connectors", "Context services", "`ctx.connectors.<role>.<tool>()`", "server", (f) => f.server.ctx.has("connectors")],
   ["fetch", "Context services", "`fetch()` in actions", "server", (f) => f.server.globals.has("fetch")],
   ["ctx-dynamic", "Context services", "`ctx` passed to helpers or read dynamically", "server", (f) => f.server.ctxDynamic, true],
-  // HTTP
   ["endpoint", "HTTP", "`endpoint({ method, path, readOnly })` for GET, POST, PUT, PATCH, DELETE", "artifact", (f) => any(f.endpoints, (e) => ["GET", "POST", "PUT", "PATCH", "DELETE"].includes(e.method))],
   ["endpoint-results", "HTTP", "`json()`, `text()`, `empty()`, `redirect()`, plain values, `undefined` → 204", "server", (f) => f.endpoints.length > 0],
   ["endpoint-redirect", "HTTP", "`redirect()` responses", "server", (f) => has(f.server.imports, "redirect"), true],
@@ -86,7 +64,6 @@ export const FEATURES = [
   ["endpoint-reserved", "HTTP", "Paths under `wp-*`, `feed`, `auth`, `__zero`, …", "artifact", (f) => any(f.endpoints, (e) => e.reserved)],
   ["image-response", "HTTP", "`ImageResponse`", "server", (f) => has(f.server.imports, "ImageResponse")],
   ["default-routes", "HTTP", "`/llms.txt`, `/api/ping` defaults", "none", () => null],
-  // Pages and client
   ["pages-static", "Pages and client", "Static `pages/*.tsx` (no hooks, event attributes, browser globals, clocks, client or kit imports)", "artifact", (f) => any(f.pages, (p) => p.render === "document" && p.file.endsWith(".tsx"))],
   ["client-layout", "Pages and client", "`client/index.tsx` static `Layout`", "artifact", (f) => f.pages.length > 0 && f.files.clientEntry],
   ["pages-client", "Pages and client", "`\"use client\"` pages", "artifact", (f) => any(f.pages, (p) => p.render === "client"), true],
@@ -106,8 +83,6 @@ export const FEATURES = [
   ["pages-system", "Pages and client", "`_pages/` system pages (404, access gate)", "artifact", (f) => f.files.systemPages],
   ["tailwind", "Pages and client", "Tailwind `zero.css`", "artifact", (f) => f.client.present],
   ["realtime", "Pages and client", "Live updates, realtime", "artifact", (f) => f.realtime],
-  // The compiler's generated mount imports `Router` and `Pages` for every client-page app, so
-  // they do not count; `Router` counts only in a client app without pages, which mounts itself.
   ["router", "Pages and client", "`Link`, `navigate`, `Router`", "client", (f) => client((c) => has(c.zero, "Link", "navigate", "Routes", "Route", "useNavigate", "useLocation", "useParams", "usePageParams") || (f.pages.length === 0 && has(c.zero, "Router")))(f)],
   ["client-storage", "Pages and client", "Client `storage` uploads", "client", client((c) => has(c.zero, "storage")), true],
   ["client-connector-state", "Pages and client", "`useConnectorState`, `useConnectorRoleState`", "client", client((c) => has(c.zero, "useConnectorState", "useConnectorRoleState", "retryConnectorQueries")), true],
@@ -115,8 +90,6 @@ export const FEATURES = [
   ["client-authenticated-fetch", "Pages and client", "`authenticatedFetch`", "client", client((c) => has(c.zero, "authenticatedFetch")), true],
   ["lucide", "Pages and client", "`lucide-react` icons", "client", client((c) => c.modules.has("lucide-react") || c.modules.has("lucide-preact")), true],
   ["lakebed", "Pages and client", "`lakebed/client` compatibility client", "client", client((c) => c.modules.has("lakebed/client") || c.modules.has("@spacefast/compat-lakebed/client")), true],
-  // Engine routes. Every client that calls a handler goes through /__zero/run, and every
-  // sign-in through /__zero/auth; the stored payload records which of those a Space can reach.
   ["route-run", "Engine routes", "`/__zero/run`", "artifact", (f) => f.handlers.queries + f.handlers.mutations + f.handlers.actions > 0],
   ["route-config", "Engine routes", "`/__zero/config`", "artifact", (f) => f.client.present],
   ["route-auth", "Engine routes", "`/__zero/auth/start`, `/sign-out`", "server", (f) => f.auth.requireSignIn || f.server.auth.size > 0],

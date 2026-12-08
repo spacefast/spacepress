@@ -1,7 +1,3 @@
-// React 19 adapter for `@spacepress/ui` / `spacepress/ui` primitives:
-// Tabs, Disclosure, Modal, CopyButton, ThemeToggle.
-// Matches the exact DOM structure, CSS classes, and ARIA semantics emitted by
-// `SpacePress\Render\Ui` in Server TSX.
 import { createElement as h, useEffect, useId, useRef, useState } from "react";
 
 const join = (base, extra) => (extra ? `${base} ${extra}` : base);
@@ -297,7 +293,6 @@ export function ThemeToggle({
         resolved = window.matchMedia?.("(prefers-color-scheme: dark)")?.matches ? "dark" : "light";
       }
     } catch {
-      // Ignore storage access failures.
     }
     setTheme(resolved);
     apply(resolved);
@@ -310,7 +305,6 @@ export function ThemeToggle({
     try {
       localStorage.setItem(storageKey, next);
     } catch {
-      // Ignore storage access failures.
     }
   };
 

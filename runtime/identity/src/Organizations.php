@@ -148,7 +148,6 @@ final class Organizations {
 							404,
 						);
 					}
-					// A locking read after the organization lock: a demotion that committed meanwhile counts.
 					$inviter = $this->member(
 						$p['organization_id'],
 						(int) $c['wp_user_id'],
@@ -262,8 +261,6 @@ final class Organizations {
 						"SELECT id FROM {$this->db->prefix}organizations WHERE id=%s FOR UPDATE",
 						$org,
 					);
-					// Locking reads after the organization lock: a plain read could reuse a snapshot
-					// taken before a concurrent demotion committed, and leave the organization ownerless.
 					$actor  = $this->member( $org, $uid, true );
 					$member = $this->member( $org, $target, true );
 					if ( 'owner' !== $actor['role'] ) {

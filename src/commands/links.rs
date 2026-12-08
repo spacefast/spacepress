@@ -1,34 +1,12 @@
-//! `spacepress doctor --links`: every link and `#anchor` a site's own pages make, followed.
-//!
-//! A SpacePress site's pages come from content (synced Markdown, edited in wp-admin), TSX and WordPress
-//! itself, so a broken link can come from any of them and only shows on the served site. The check
-//! reads the site as a visitor does:
-//!
-//! - It starts at the home page, the sitemap's pages and the pages `/llms.txt` lists. Each of those
-//!   is itself checked: a sitemap entry that is gone is reported against the sitemap.
-//! - It reads every HTML page on the site (`Content-Type: text/html`), breadth first, following
-//!   same-site redirects to the page they end at, and judges every link, image, stylesheet, script
-//!   and media source each page makes.
-//! - A link is broken when it doesn't end, through at most five same-site redirects, in a 2xx answer
-//!   or a redirect to another site; a `#fragment` is broken when the page it ends at has no element
-//!   with that id (or `<a name>`).
-//!
-//! Links to other sites and WordPress's own paths (`/wp-admin`, `/wp-json`, feeds) are never
-//! fetched. Text in comments, `<script>`, `<style>`, `<template>`, `<noscript>`, `<textarea>`,
-//! `<pre>` and `<code>` isn't markup a visitor follows and is left alone.
-
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::LazyLock;
 use std::time::Duration;
 use url::Url;
 
-/// Pages read per run, and distinct URLs judged: a larger site is reported as truncated.
 const LIMIT: usize = 5000;
 const TARGETS: usize = 50_000;
-/// Fetches in flight at once.
 const WORKERS: usize = 8;
 
-/// One broken link: the page it is on, the URL as written there, and what is wrong.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Broken {
     pub on: String,
@@ -40,30 +18,21 @@ pub struct Report {
     pub pages: usize,
     pub broken: Vec<Broken>,
     pub truncated: bool,
-    /// Why nothing could be checked (the home page isn't a page), when that is so.
     pub failed: Option<String>,
 }
 
-/// What a fetch answered.
 #[derive(Debug, Clone, Default)]
 pub struct Answer {
     pub status: u16,
-    /// `Location`, when the answer is a redirect.
     pub location: Option<String>,
-    /// The body, for an HTML answer to a GET (and for the sitemap and llms.txt).
     pub body: Option<String>,
-    /// Whether the answer is HTML.
     pub html: bool,
 }
 
-/// How a URL is read: over HTTP for a site, and a stub in tests.
 pub trait Fetch: Sync {
-    /// `body` asks for the body; without it a fetch may use HEAD.
     fn get(&self, url: &Url, body: bool) -> Result<Answer, String>;
 }
 
-/// The site over HTTP, one connection pool shared by every worker. Redirects are followed one hop
-/// at a time by the caller, so each hop stays on the site.
 pub struct Http(ureq::Agent);
 
 impl Http {
@@ -125,7 +94,6 @@ impl Fetch for Http {
         if body {
             return self.request(url, false);
         }
-        // An asset needs its status only. A server that refuses HEAD gets a GET.
         match self.request(url, true) {
             Ok(answer) if !matches!(answer.status, 405 | 501) => Ok(answer),
             _ => self.request(url, false),
@@ -134,7 +102,6 @@ impl Fetch for Http {
 }
 
 static TAG: LazyLock<regex::Regex> = LazyLock::new(|| {
-    // A start tag, its attributes read with quoted values whole (a `>` inside one doesn't end it).
     regex::Regex::new(r#"(?is)<([a-z][a-z0-9:-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>"#).expect("tag pattern")
 });
 static ATTR: LazyLock<regex::Regex> = LazyLock::new(|| {
@@ -143,7 +110,6 @@ static ATTR: LazyLock<regex::Regex> = LazyLock::new(|| {
 });
 static QUIET: LazyLock<Vec<regex::Regex>> = LazyLock::new(|| {
     let mut out = vec![regex::Regex::new(r"(?s)<!--.*?-->").expect("comment pattern")];
-    // Each element's name must end where the name does (`<code>`, not `<code-tabs>`).
     for element in ["script", "style", "template", "noscript", "textarea", "code", "pre"] {
         out.push(
             regex::Regex::new(&format!(r"(?is)<{element}(?:[\s/][^>]*)?>.*?</{element}\s*>")).expect("quiet pattern"),
@@ -156,7 +122,6 @@ static LOC: LazyLock<regex::Regex> =
 static MD_LINK: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"\]\((https?://[^)\s]+)\)").expect("llms link pattern"));
 
-/// A start tag: its name and its attributes, names lowercased, values decoded.
 struct Tag {
     name: String,
     attrs: Vec<(String, String)>,
@@ -168,9 +133,6 @@ impl Tag {
     }
 }
 
-/// The start tags of `html`, in order, outside comments and the elements whose text isn't markup.
-/// `keep` keeps the start tags of those elements (a `<script src>` is a link; a `<pre id>` an
-/// anchor) while dropping what they hold.
 fn tags(html: &str) -> Vec<Tag> {
     let mut text = html.to_string();
     for (i, quiet) in QUIET.iter().enumerate() {
@@ -179,7 +141,6 @@ fn tags(html: &str) -> Vec<Tag> {
                 if i == 0 {
                     return String::new();
                 }
-                // Keep the element's own start tag: its `src` or `id` counts.
                 let whole = &c[0];
                 let end = whole.find('>').map_or(whole.len(), |e| e + 1);
                 whole[..end].to_string()
@@ -205,18 +166,12 @@ fn tags(html: &str) -> Vec<Tag> {
         .collect()
 }
 
-/// The links a page makes: `(attribute value, read as a page)`. `<a href>` and `<area href>` are
-/// pages; `src`, `poster`, `data`, `srcset` candidates and the `<link>`s a reader or an agent uses
-/// are assets, checked but not read.
 fn links(tags: &[Tag]) -> Vec<(String, bool)> {
     let mut out = Vec::new();
     for tag in tags {
         match tag.name.as_str() {
             "a" | "area" => out.extend(tag.get("href").map(|h| (h.to_string(), true))),
             "link" => {
-                // A stylesheet, an icon, a preload, an alternate form (a Markdown twin, a feed)
-                // or the canonical URL. WordPress's API discovery, shortlink and pingback links
-                // are for its own clients.
                 let rel = tag.get("rel").unwrap_or_default().to_ascii_lowercase();
                 if rel.split_whitespace().any(|r| {
                     matches!(
@@ -255,7 +210,6 @@ fn links(tags: &[Tag]) -> Vec<(String, bool)> {
     out
 }
 
-/// The ids a page has for `#fragment` links: every element's `id`, and `name` on `<a>`.
 fn anchors(tags: &[Tag]) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for tag in tags {
@@ -271,7 +225,6 @@ fn anchors(tags: &[Tag]) -> BTreeSet<String> {
     out
 }
 
-/// The character references attribute values carry in practice.
 fn decode(value: &str) -> String {
     value
         .replace("&amp;", "&")
@@ -292,7 +245,6 @@ fn same_site(site: &Url, url: &Url) -> bool {
         && (base.is_empty() || url.path() == base || url.path().starts_with(&format!("{base}/")))
 }
 
-/// What WordPress serves for itself, not the site's pages: never followed.
 fn wordpress_own(site: &Url, url: &Url) -> bool {
     let path = &url.path()[site.path().trim_end_matches('/').len()..];
     [
@@ -313,25 +265,19 @@ fn wordpress_own(site: &Url, url: &Url) -> bool {
             .is_some_and(|q| q.contains("replytocom=") || q.contains("rest_route="))
 }
 
-/// Where a URL ends: through at most five same-site redirects, keyed by URL.
 struct Crawl<'a> {
     site: &'a Url,
     fetch: &'a dyn Fetch,
-    /// Every answer, by URL without fragment.
     answers: BTreeMap<String, Answer>,
 }
 
-/// Where a URL ended up.
 enum End {
-    /// A same-site answer that isn't a redirect: the final URL and its answer.
     Here(Url, Answer),
-    /// A redirect to another site: fine.
     Away,
     Broken(String),
 }
 
 impl Crawl<'_> {
-    /// Fetches every URL not yet answered, `WORKERS` at a time.
     fn prefetch(&mut self, urls: &[(Url, bool)]) {
         let todo: Vec<&(Url, bool)> = urls
             .iter()
@@ -368,7 +314,6 @@ impl Crawl<'_> {
         answer
     }
 
-    /// Follows `url`'s same-site redirects (reading a page's body when `body`).
     fn end(&mut self, url: &Url, body: bool) -> End {
         let mut current = url.clone();
         let mut seen = BTreeSet::new();
@@ -396,7 +341,6 @@ impl Crawl<'_> {
     }
 }
 
-/// Checks the site at `site`.
 pub fn check(site: &Url, fetch: &dyn Fetch) -> Report {
     let mut crawl = Crawl {
         site,
@@ -404,17 +348,14 @@ pub fn check(site: &Url, fetch: &dyn Fetch) -> Report {
         answers: BTreeMap::new(),
     };
     let mut broken = BTreeSet::new();
-    // (page it is on, the href as written, the absolute URL without fragment, the fragment, a page to read)
     let mut found: Vec<(String, String, Url, Option<String>, bool)> = Vec::new();
 
-    // The home page must be a page, or nothing is checked.
     let home = match crawl.end(site, true) {
         End::Here(url, answer) if answer.html => url,
         End::Here(_, _) => return failed("the home page isn't HTML"),
         End::Away => return failed("the home page redirects to another site; pass that site's URL"),
         End::Broken(problem) => return failed(&format!("the home page {problem}")),
     };
-    // The sitemap's pages and llms.txt's, each judged as a link of the file that lists it.
     for (file, pattern) in [
         ("wp-sitemap.xml", &*LOC),
         ("sitemap.xml", &*LOC),
@@ -448,7 +389,6 @@ pub fn check(site: &Url, fetch: &dyn Fetch) -> Report {
                     files.push(target);
                     continue;
                 }
-                // A Markdown twin listed in llms.txt also stands for its page.
                 if let Some(page) = target.path().strip_suffix(".md").map(str::to_string) {
                     let mut html = target.clone();
                     html.set_path(if page == "/index" { "/" } else { &page });
@@ -459,7 +399,6 @@ pub fn check(site: &Url, fetch: &dyn Fetch) -> Report {
         }
     }
 
-    // Read every page breadth first, keyed by where it ends.
     let mut read: BTreeSet<String> = BTreeSet::new();
     let mut queue: VecDeque<Url> = VecDeque::from([home]);
     for (.., url, _, page) in &found {
@@ -471,7 +410,6 @@ pub fn check(site: &Url, fetch: &dyn Fetch) -> Report {
     let mut truncated = false;
     let mut page_anchors: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     while !queue.is_empty() {
-        // Each URL once per batch; one already read or answered isn't fetched again.
         let batch: Vec<(Url, bool)> = queue
             .drain(..)
             .map(|u| (u.to_string(), (u, true)))
@@ -533,7 +471,6 @@ pub fn check(site: &Url, fetch: &dyn Fetch) -> Report {
                 found.push((on.clone(), href, target, fragment, is_page));
             }
         }
-        // The answers this batch's pages read are dropped once their anchors are kept.
         for key in &read {
             if let Some(answer) = crawl.answers.get_mut(key) {
                 answer.body = None;
@@ -541,7 +478,6 @@ pub fn check(site: &Url, fetch: &dyn Fetch) -> Report {
         }
     }
 
-    // Judge every link once per page: assets by status, pages by status and anchor.
     let targets: Vec<(Url, bool)> = found
         .iter()
         .map(|(.., t, _, p)| (t.to_string(), (t.clone(), *p)))
@@ -606,7 +542,6 @@ fn failed(why: &str) -> Report {
     }
 }
 
-/// A URL's path below the site, without a trailing slash: how the report names a page.
 fn local(site: &Url, url: &Url) -> String {
     let base = site.path().trim_end_matches('/');
     let path = url.path().strip_prefix(base).unwrap_or(url.path());
@@ -648,7 +583,6 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::Mutex;
 
-    /// A site in memory: path (and query) → (status, content type, body, location). Records what was fetched.
     struct Stub {
         pages: HashMap<String, (u16, &'static str, &'static str, Option<&'static str>)>,
         fetched: Mutex<Vec<String>>,
@@ -754,7 +688,6 @@ mod tests {
             ("/out", 301, HTML, "", Some("https://other.test/")),
         ]);
         let report = check_at("http://site.test/", &stub);
-        // The page behind the redirect is read, so its relative link resolves against it.
         assert_eq!(report.pages, 3);
         assert_eq!(
             report.broken,
@@ -820,7 +753,6 @@ mod tests {
         ]);
         let report = check_at("http://site.test/", &stub);
         assert_eq!(report.broken, vec![]);
-        // `/feedback` is a page, not WordPress's feed.
         assert_eq!(report.pages, 2);
     }
 
@@ -841,7 +773,6 @@ mod tests {
         ]);
         let report = check_at("http://site.test/", &stub);
         assert_eq!(report.pages, 4);
-        // `name` on a <meta> and an id inside a <template> are not anchors.
         assert_eq!(
             report.broken,
             vec![

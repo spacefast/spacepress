@@ -9,7 +9,6 @@ use SpacePress\HttpError;
 use SpacePress\Media\S3;
 use SpacePress\Response;
 
-/** Shared durable upload backend; WP paths exist only inside a request's scratch directory. */
 final class Uploads {
 
 	public const MANIFEST           = '_sp_uploads';
@@ -47,7 +46,6 @@ final class Uploads {
 		return self::prefix() . 'files/' . hash( 'sha256', $rel );
 	}
 
-	/** Failed compensation is retried by the DB-backed recurring reconciliation action. */
 	public static function discard( string $key ): void {
 		try {
 			self::delete_unreferenced( $key );
@@ -57,7 +55,6 @@ final class Uploads {
 	}
 
 	private static function delete_unreferenced( string $key ): void {
-		// A retired or compensated object no longer proves request-local reuse is safe.
 		foreach ( self::$written as $cache => $entry ) {
 			if ( $entry['key'] === $key ) {
 				unset( self::$written[ $cache ] );
@@ -65,7 +62,6 @@ final class Uploads {
 		}
 		$plugin = Runtime::plugin() ?? throw S3::unavailable();
 		$db     = $plugin->connection();
-		// Commit/rollback callbacks must consult final durable state, not WP's metadata cache.
 		if ( $db->run( 'SELECT id FROM `' . $db->prefix() . 'sp__files` WHERE app = ? AND path = ? LIMIT 1', array( $plugin->schema->name(), 's3:' . $key ) ) !== array() ) {
 			return;
 		}
@@ -82,7 +78,6 @@ final class Uploads {
 		self::store()->delete( $key );
 	}
 
-	/** With S3 active: the site's upload namespace and the hourly upload maintenance. */
 	public static function install(): void {
 		if ( self::active() ) {
 			self::prefix();
@@ -92,7 +87,6 @@ final class Uploads {
 		}
 	}
 
-	/** What {@see install()} leaves with S3 uploads: the site's namespace and the maintenance scheduled. */
 	public static function installed(): bool {
 		if ( ! self::active() ) {
 			return true;
@@ -109,9 +103,6 @@ final class Uploads {
 	}
 
 	public static function boot(): void {
-		// App registration happens after the runtime loads. Decide inside each hook.
-		// Install site identity before request transactions can begin; a managed build installs it
-		// from initialize ({@see install()}).
 		add_action( 'init', static fn () => Runtime::installs() ? self::install() : null, 2 );
 		add_filter(
 			'upload_dir',
@@ -134,7 +125,6 @@ final class Uploads {
 					return $upload;
 				}
 				try {
-					// Prove durability before core can report success (also covers non-image attachments).
 					self::object( (string) $upload['file'] );
 				} catch ( \Throwable ) {
 					@unlink( $upload['file'] );
@@ -296,7 +286,6 @@ final class Uploads {
 						if ( isset( self::manifest( $id )[ $path ] ) ) {
 							$source['url'] = self::url( $id, $path );
 						} else {
-							// Already rewritten full-size URLs, or an external filter, have no local basename.
 							unset( $sources[ $source['value'] ] );
 						}
 					}
@@ -358,7 +347,6 @@ final class Uploads {
 		return self::$scratch;
 	}
 
-	/** Reuse only identical bytes, never overwrite a committed object during an edit. */
 	private static array $written = array();
 	private static function object( string $path ): array {
 		if ( ! is_file( $path ) || ! str_starts_with( $path, self::scratch() . '/' ) ) {
@@ -421,10 +409,8 @@ final class Uploads {
 	}
 
 	private static bool $storage_failed = false;
-	/** The attachment core is deleting right now, whose path needs no bytes. */
 	private static ?int $deleting = null;
 
-	/** Whether this request's upload failed because the storage was unavailable; reading it resets it. */
 	public static function storageFailed(): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$failed               = self::$storage_failed;
 		self::$storage_failed = false;
@@ -476,12 +462,10 @@ final class Uploads {
 		throw HttpError::notFound( 'No such upload' );
 	}
 
-	/** Crash-safe orphan/deletion recovery: one provider page per hourly DB-backed action. */
 	public static function maintain(): void {
 		self::reconcile( time() - DAY_IN_SECONDS );
 	}
 
-	/** Trusted maintenance entry point, with an explicit cutoff for bounded operational recovery. */
 	public static function reconcile( int $olderThan ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$plugin = Runtime::plugin();
 		if ( ! self::active() || $plugin?->unavailable() !== null ) {
@@ -491,7 +475,6 @@ final class Uploads {
 		$cursor           = get_option( $option );
 		[$objects, $next] = self::store()->page( self::prefix(), is_string( $cursor ) && '' !== $cursor ? $cursor : null );
 		foreach ( $objects as $object ) {
-			// The grace period bounds request lifetime and avoids collecting in-flight transactions.
 			if ( null === $object['time'] || $object['time'] >= $olderThan ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				continue;
 			}

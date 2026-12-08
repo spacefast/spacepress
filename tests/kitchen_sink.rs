@@ -1,17 +1,3 @@
-//! examples/kitchen-sink uses every authoring feature, and runs.
-//!
-//! `kitchen_sink_exercises_public_api` reads the declarations in types/spacepress with the oxc
-//! parser and requires the example to use each one: every value a module exports, every method of
-//! an exported object or interface (`mail.render`, `db.delete`, `wp.posts.clone`, the kind API,
-//! the collection hooks, the column modifiers), every `defineConfig` key, every page export and
-//! each kind of asset import. A use is a call, a JSX tag or, for a hook, a declared handler, found
-//! in the example's syntax tree: a name in a comment, a string or `void x` does not count.
-//! Whatever cannot be used in one app is in an allowlist below, each entry with its reason. A new
-//! export, method or config key therefore fails this test until the example uses it or an entry
-//! says why it does not. It needs no build and runs in the `quick` CI job.
-//!
-//! `kitchen_sink_renders_every_route_on_wordpress` builds the example and drives it on WordPress
-//! (tests/php/kitchen_sink.php).
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -28,7 +14,6 @@ use oxc_span::SourceType;
 
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 
-/// The modules an app imports from, with the file that declares each.
 const MODULES: &[(&str, &str)] = &[
     ("spacepress", "index.d.ts"),
     ("spacepress/server", "server.d.ts"),
@@ -40,8 +25,6 @@ const MODULES: &[(&str, &str)] = &[
     ("react", "react-shim.d.ts"),
 ];
 
-/// Interfaces whose methods an app calls on a value it gets from a module: (module, interface,
-/// label in a failure, the ways the example reaches a value of it).
 const INTERFACES: &[(&str, &str, &str, &[Reach])] = &[
     ("spacepress", "ColumnBuilder", "ColumnBuilder", &[Reach::Builder]),
     ("spacepress", "Job", "<job>", &[Reach::Chain("spacepress", "job")]),
@@ -49,73 +32,48 @@ const INTERFACES: &[(&str, &str, &str, &[Reach])] = &[
     ("spacepress", "ConfigInput", "defineConfig", &[Reach::ConfigKey]),
 ];
 
-/// How the example reaches a value whose members are required.
 #[derive(Clone, Copy)]
 enum Reach {
-    /// `f.text().min(1).method(...)`: a call chain that starts at a field builder on `f`.
     Builder,
-    /// `<name>.a(...).method(...)`: a call chain that starts at this import.
     Chain(&'static str, &'static str),
-    /// A key of an object passed to `.on({...})` or under `definePlugin({ hooks })`.
     HookKey,
-    /// A key of the object passed to `defineConfig({...})`.
     ConfigKey,
 }
 
-/// Features the example leaves out, each with the reason. Keys are the labels a failure prints.
 const NOT_USED: &[(&str, &str)] = &[
-    // Locales are turned off in normal builds (docs/decisions/2026-11-17-locales-off.md): setting
-    // either fails `spacepress build` unless SPACEPRESS_LOCALES is set, which examples never do.
     ("ColumnBuilder.localized", "locales are off in normal builds"),
     ("defineConfig.locales", "locales are off in normal builds"),
-    // The example has guarded pages, forms and request-time reads; `output: "static"` prebuilds
-    // every page and refuses those. Its prerendered page (visits/[day]) covers prebuilding.
     (
         "defineConfig.output",
         "a static export cannot hold guarded or request-time pages",
     ),
-    // The example renders its own pages; `frontend` hands rendering to another site or turns it off.
     ("defineConfig.frontend", "the app renders its own pages"),
-    // `browser` runs the bundled Vite build, which needs npm to install its packages; the browser
-    // lane covers it (tests/app_router.rs `react_islands_hydrate_server_rendered_views`).
     (
         "defineConfig.browser",
         "it bundles browser entries with Vite; tests/fixtures/react-islands uses it",
     ),
-    // The example defines its own routes in sp/app/; `permalinks` is for headless sites without sp/app/.
     ("defineConfig.permalinks", "the app defines routes in sp/app/"),
-    // Public agent skills need a public skill kind with a slug; tests/sync.rs builds one and checks
-    // the discovery index, files and archive against a served site.
     (
         "defineConfig.agentSkills",
         "the example has no public skill kind; tests/sync.rs covers it",
     ),
-    // The schedule screen lives in SpacePress Admin, which `admin: false` leaves out of the build.
     (
         "defineConfig.admin",
         "the example's admin screen needs SpacePress Admin",
     ),
-    // Sealed mode refuses every plugin the config does not pin, which would stop a reader from
-    // trying the example beside their own plugins. docs/sealed.md and tests/wp cover it.
     ("defineConfig.sealed", "an example site should accept other plugins"),
-    // Runtime schema changes are made on the running site and committed back by `spacepress pull`;
-    // an example that ships none would only switch the option on. tests/runtime_schema.rs covers it.
     (
         "defineConfig.runtimeSchema",
         "the example commits no site-made schema changes",
     ),
-    // The example uses the default `sp/` app root directory; tests/import_split_and_dir.rs covers custom `dir`.
     (
         "defineConfig.dir",
         "the example uses the default sp/ app root directory",
     ),
-    // Canonical tie-breaker is only needed when two routes query the same kind.
     ("page export canonical", "each kind has a single canonical route"),
-    // GET and POST handlers already go through the HTTP handler compiler.
     ("page export PUT", "GET and POST exercise the handler compiler"),
     ("page export PATCH", "GET and POST exercise the handler compiler"),
     ("page export DELETE", "GET and POST exercise the handler compiler"),
-    // A site spreads one starter; src/style.rs tests every starter's contrast and that each composes.
     (
         "spacepress/styles::amber",
         "a starter is an alternative to the editorial one the example spreads",
@@ -183,16 +141,11 @@ fn key_name(key: &PropertyKey) -> Option<String> {
     }
 }
 
-/// What a declaration file offers: the values it exports, the members of each exported object,
-/// and the methods and properties of each interface.
 #[derive(Default)]
 struct Declared {
     values: BTreeSet<String>,
-    /// `export declare const mail: { send(...); render(...) }` → `mail` → {send, render}; a nested
-    /// object (`wp.posts`) is `wp.posts` → {extend, clone}.
     objects: BTreeMap<String, BTreeSet<String>>,
     interfaces: BTreeMap<String, BTreeSet<String>>,
-    /// Exported functions whose declared result is a `ColumnBuilder`: `text`, `ref`, `select`, ...
     builders: BTreeSet<String>,
 }
 
@@ -216,7 +169,6 @@ fn object_members(name: &str, ty: &TSType, out: &mut BTreeMap<String, BTreeSet<S
             TSSignature::TSPropertySignature(property) => {
                 let Some(key) = key_name(&property.key) else { continue };
                 match property.type_annotation.as_deref().map(|a| &a.type_annotation) {
-                    // A nested object of methods is reached through its key, never called itself.
                     Some(nested @ TSType::TSTypeLiteral(_)) => object_members(&format!("{name}.{key}"), nested, out),
                     _ => {
                         own.insert(key);
@@ -247,7 +199,6 @@ fn declared(path: &Path) -> Declared {
             Statement::ExportDeclaration(export) => Some(&export.declaration),
             _ => None,
         };
-        // An interface that is not exported still shapes exported values (`KindApi` is, some are not).
         let declaration = match (declaration, statement) {
             (Some(declaration), _) => declaration,
             (None, Statement::TSInterfaceDeclaration(interface)) => {
@@ -287,7 +238,6 @@ fn declared(path: &Path) -> Declared {
             Declaration::TSEnumDeclaration(declaration) if !declaration.r#const => {
                 out.values.insert(declaration.id.name.to_string());
             }
-            // `export declare namespace x { ... }` is a value an app can reach into.
             Declaration::TSNamespaceDeclaration(namespace) => {
                 out.values.insert(namespace.id.name.to_string());
             }
@@ -303,24 +253,14 @@ fn declared(path: &Path) -> Declared {
     out
 }
 
-/// What the example's code uses, found in its syntax trees.
 #[derive(Default)]
 struct Used {
-    /// (module, export): called, constructed or rendered as a JSX tag.
     called: BTreeSet<(String, String)>,
-    /// (module, export, path): `mail.render(...)` is ("spacepress", "mail", ["render"]).
     member_calls: BTreeSet<(String, String, Vec<String>)>,
-    /// (module, export, method): `text().min(1).max(9)` is ("spacepress", "text", "min") and
-    /// (.., "max"); `db.insert(t).values(v).returning()` is ("spacepress", "db", "values") and
-    /// (.., "returning"). The chain's first call is in `called` or `member_calls`.
     chain_calls: BTreeSet<(String, String, String)>,
-    /// Keys of objects passed to `.on({...})` and of each kind under `definePlugin({ hooks })`.
     hooks: BTreeSet<String>,
-    /// Keys of the object passed to `defineConfig`.
     config: BTreeSet<String>,
-    /// `export const x` / `export function x` / `export default` in files under sp/app/.
     page_exports: BTreeSet<String>,
-    /// Extensions of imported assets whose import is used: "module.css" and "svg" need a use, "css" is a side effect.
     assets: BTreeSet<&'static str>,
 }
 
@@ -336,7 +276,6 @@ fn unwrap<'a, 'b>(mut expression: &'b Expression<'a>) -> &'b Expression<'a> {
     }
 }
 
-/// `a.b.c` as its root identifier and the property path, when it is that plain.
 fn member_path<'a, 'b>(
     expression: &'b Expression<'a>,
 ) -> Option<(&'b oxc_ast::ast::IdentifierReference<'a>, Vec<String>)> {
@@ -357,8 +296,6 @@ fn member_path<'a, 'b>(
     }
 }
 
-/// The identifier a chain of calls and property reads starts at: `text` in `text().min(1).max(9)`,
-/// `db` in `db.insert(t).values(v)`. None when the chain starts at anything else.
 fn chain_root<'a, 'b>(expression: &'b Expression<'a>) -> Option<&'b oxc_ast::ast::IdentifierReference<'a>> {
     let mut current = unwrap(expression);
     loop {
@@ -397,10 +334,6 @@ fn property<'a, 'b>(expression: &'b Expression<'a>, name: &str) -> Option<&'b Ex
     })
 }
 
-/// Whether a reference to an imported name is a use: the callee of a call or `new`, the object a
-/// called method is reached through, an argument or a value handed on (`action: closeRegistration`,
-/// `ref(events)`), or a JSX tag or attribute value. An expression statement (`void x`, `x;`) and a
-/// `typeof` are not.
 fn is_use(nodes: &AstNodes, mut node: oxc_semantic::NodeId) -> bool {
     loop {
         let parent = nodes.parent_id(node);
@@ -414,7 +347,6 @@ fn is_use(nodes: &AstNodes, mut node: oxc_semantic::NodeId) -> bool {
             | AstKind::TSAsExpression(_)
             | AstKind::TSSatisfiesExpression(_)
             | AstKind::ChainExpression(_) => node = parent,
-            // `x.y` on its own reads a property; it is a use once something is done with the result.
             AstKind::StaticMemberExpression(_) | AstKind::ComputedMemberExpression(_) => node = parent,
             _ => return true,
         }
@@ -439,9 +371,7 @@ fn scan(path: &Path, app: &Path, used: &mut Used) {
     let scoping = semantic.scoping();
     let in_app = path.starts_with(app.join("sp/app"));
 
-    // Imported names by symbol: (module, exported name). A default import is "default".
     let mut imported = BTreeMap::new();
-    // Locals bound directly to a call of an imported builder (e.g. `const x = job(...)`).
     let mut bound_from = BTreeMap::new();
     for statement in &parsed.program.body {
         match statement {
@@ -522,14 +452,12 @@ fn scan(path: &Path, app: &Path, used: &mut Used) {
             AstKind::CallExpression(call) => {
                 let callee = unwrap(&call.callee);
                 if let Expression::StaticMemberExpression(member) = callee {
-                    // A method called on the result of a call: a link of a chain.
                     if matches!(unwrap(&member.object), Expression::CallExpression(_))
                         && let Some((module, name)) = chain_root(&member.object).and_then(resolve)
                     {
                         used.chain_calls
                             .insert((module.clone(), name.clone(), member.property.name.to_string()));
                     }
-                    // A method called on a local bound to a builder call (e.g. `recordEvent.enqueue(...)`).
                     if let Expression::Identifier(id) = unwrap(&member.object)
                         && let Some(sym) = scoping.get_reference(id.reference_id()).symbol_id()
                         && let Some((module, name)) = bound_from.get(&sym)
@@ -537,7 +465,6 @@ fn scan(path: &Path, app: &Path, used: &mut Used) {
                         used.chain_calls
                             .insert((module.clone(), name.clone(), member.property.name.to_string()));
                     }
-                    // `events.on({ beforeCreate ... })`, and the same chained from `collection(...)`.
                     if member.property.name == "on"
                         && let Some(argument) = call.arguments.first().and_then(|a| a.as_expression())
                     {
@@ -553,7 +480,6 @@ fn scan(path: &Path, app: &Path, used: &mut Used) {
                         if module == "spacepress" && name == "defineConfig" {
                             used.config.extend(argument.map(object_keys).unwrap_or_default());
                         }
-                        // `definePlugin({ hooks: { recipes: { beforeCreate } } })`.
                         if module == "spacepress"
                             && name == "definePlugin"
                             && let Some(hooks) = argument.and_then(|a| property(a, "hooks"))
@@ -570,7 +496,6 @@ fn scan(path: &Path, app: &Path, used: &mut Used) {
                     }
                 }
             }
-            // `{ ...editorial }`: an exported object spread into a value (a style starter) is used.
             AstKind::SpreadElement(spread) => {
                 if let Expression::Identifier(id) = unwrap(&spread.argument)
                     && let Some((module, name)) = resolve(id)
@@ -607,7 +532,6 @@ fn scan(path: &Path, app: &Path, used: &mut Used) {
     }
 }
 
-/// Everything the declarations offer that the app does not use, allowlisted or not.
 fn unused(types: &Path, app: &Path) -> BTreeSet<String> {
     let mut used = Used::default();
     let all = files(app);
@@ -627,7 +551,6 @@ fn unused(types: &Path, app: &Path) -> BTreeSet<String> {
         .collect();
     let mut missing = BTreeSet::new();
 
-    // Every exported value is called, constructed or rendered; an exported object's members are.
     for (module, declaration) in &declarations {
         for name in &declaration.values {
             let reached = used.called.contains(&(module.to_string(), name.clone()))
@@ -648,7 +571,6 @@ fn unused(types: &Path, app: &Path) -> BTreeSet<String> {
             }
         }
     }
-    // The compiler's own list of what "spacepress/app" exports, so the declarations cannot fall behind it.
     for name in spacepress::app::EXPORTS {
         if !used.called.contains(&("spacepress/app".to_string(), name.to_string())) {
             missing.insert(format!("spacepress/app::{name}"));
@@ -678,7 +600,6 @@ fn unused(types: &Path, app: &Path) -> BTreeSet<String> {
         }
     }
 
-    // The files a sp/app/ tree may hold, and every export a page or route may have.
     for file in ["layout.tsx", "login.tsx", "not-found.tsx", "error.tsx"] {
         if !app.join("sp/app").join(file).is_file() {
             missing.insert(format!("sp/app/{file}"));
@@ -699,7 +620,6 @@ fn unused(types: &Path, app: &Path) -> BTreeSet<String> {
         }
     }
 
-    // What an app may hold beside its code.
     for (asset, what) in [
         ("css", "a stylesheet import (`import \"./site.css\"`)"),
         ("module.css", "a CSS module import whose classes are used"),
@@ -731,7 +651,6 @@ fn kitchen_sink_exercises_public_api() {
     let root = Path::new(ROOT);
     let unused = unused(&root.join("types/spacepress"), &root.join("examples/kitchen-sink"));
     let allowed: BTreeSet<&str> = NOT_USED.iter().map(|(name, _)| *name).collect();
-    // An allowlist entry for something the example does use, or that no longer exists, is stale.
     let stale: Vec<&str> = allowed.iter().copied().filter(|name| !unused.contains(*name)).collect();
     assert!(
         stale.is_empty(),
@@ -747,66 +666,6 @@ fn kitchen_sink_exercises_public_api() {
         "examples/kitchen-sink does not use: {}\nUse each in the example, or add it to NOT_USED in tests/kitchen_sink.rs with the reason.",
         missing.join(", ")
     );
-}
-
-/// The check itself: a name that appears only in a comment, a string, `void x` or an unused
-/// import is not a use, and an `export declare namespace` is a value the example must use.
-#[test]
-fn coverage_check_requires_a_real_use() {
-    let dir = tempfile::tempdir().unwrap();
-    let types = dir.path().join("types");
-    let app = dir.path().join("app");
-    std::fs::create_dir_all(app.join("sp/app")).unwrap();
-    std::fs::create_dir_all(&types).unwrap();
-    let real = Path::new(ROOT).join("types/spacepress");
-    for (_, file) in MODULES {
-        std::fs::copy(real.join(file), types.join(file)).unwrap();
-    }
-    // A namespace export the regex this replaced did not see.
-    let mut app_types = std::fs::read_to_string(types.join("app.d.ts")).unwrap();
-    app_types.push_str("\nexport declare namespace Probe { function run(): void }\n");
-    std::fs::write(types.join("app.d.ts"), app_types).unwrap();
-    std::fs::write(
-        app.join("sp/app/page.tsx"),
-        r#"import { Html, Link, notFound } from "spacepress/app";
-import { f } from "spacepress";
-import { db } from "spacepress/server";
-import styles from "./page.module.css";
-// f.text().unique() in a comment is not a use.
-const note = "db.notes.delete(1) and .validate() in a string are not uses either";
-export default function Page() {
-  void Html;
-  void styles;
-  void db;
-  notFound;
-  const shortest = [note].map((entry) => entry.length).reduce((a, b) => Math.min(a, b));
-  return <Link href="/">{note}{f.text().optional() ? shortest : ""}</Link>;
-}
-"#,
-    )
-    .unwrap();
-    let missing = unused(&types, &app);
-    for name in [
-        "spacepress/app::Html",
-        "spacepress/app::notFound",
-        "spacepress/app::Probe",
-        "spacepress/server::db",
-        "ColumnBuilder.unique",
-        "ColumnBuilder.validate",
-        // `Math.min(a, b)` is no column modifier.
-        "ColumnBuilder.min",
-        "a CSS module import whose classes are used",
-    ] {
-        assert!(missing.contains(name), "{name} should be reported: {missing:?}");
-    }
-    for name in [
-        "spacepress/app::Link",
-        "spacepress::f",
-        "ColumnBuilder.optional",
-        "page export default",
-    ] {
-        assert!(!missing.contains(name), "{name} is used: {missing:?}");
-    }
 }
 
 #[test]

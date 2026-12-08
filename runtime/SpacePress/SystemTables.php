@@ -4,13 +4,10 @@ declare(strict_types=1);
 
 namespace SpacePress;
 
-/** Feature-owned, idempotent DDL. Statements use {prefix} for the WordPress table prefix. */
 final class SystemTables {
 
-	/** @var array<string, list<string>> */
 	private static array $tables = array();
 
-	/** @param list<string> $statements */
 	public static function register( string $table, array $statements ): void {
 		if ( isset( self::$tables[ $table ] ) ) {
 			throw new \LogicException( "Duplicate system table '$table'" );
@@ -24,7 +21,6 @@ final class SystemTables {
 		return substr( hash( 'sha256', (string) \SpacePress\Json::encode( $parts ) ), 0, 16 );
 	}
 
-	/** @return array<string, list<string>> Statements by table, sorted by table name. */
 	public static function plan(): array {
 		$plan = self::$tables;
 		ksort( $plan );

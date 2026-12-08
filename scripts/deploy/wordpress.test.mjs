@@ -40,7 +40,6 @@ async function sources(root) {
 function invoke(args, success = true, environment = {}) {
   const [mode, ...rest] = args;
   const binary = process.env.SP_DEPLOY_BIN;
-  // Through the binary, WP-CLI on a workspace is `spacepress wp --site <workspace> <args>`.
   const entry = mode === 'wp' ? ['wp', '--site', rest[1], ...rest.slice(3)] : ['deploy', mode, ...rest];
   const command = binary ? entry : [tool, ...args];
   const child = spawnSync(binary || php, command, { encoding: 'utf8', timeout: 180000, env: { ...process.env, ...environment } });
@@ -177,7 +176,6 @@ test('real offline WordPress backup restores code, native content, schema, media
     }
     throw error;
   } finally {
-    // All commands above are synchronous; this exact root owns every site and secret in this test.
     await rm(root, { recursive: true, force: true });
   }
   await assert.rejects(stat(root), { code: 'ENOENT' });

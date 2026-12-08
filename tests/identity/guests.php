@@ -1,6 +1,4 @@
 <?php
-// The identity half of guests (§3.5): issueForUser is the runtime's only, status() reports what
-// the runtime enforces, and verifying an email upgrades a guest in place or leaves it alone.
 declare(strict_types=1);
 require __DIR__ . '/bootstrap.php';
 use SpacePress\Identity\{Plugin, OAuth, Security};
@@ -98,7 +96,6 @@ $pending     = $oauth->handoff( $guestTokens['access_token'] );
 Plugin::$sessions->revoke( $handoffGuest );
 rejects( fn () => $oauth->redeemHandoff( $pending ), 'invalid_challenge', 'revoking the guest sessions first voids an outstanding handoff' );
 
-// Fixation: an attacker keeps a guest's tokens and lures another browser into upgrading it.
 $fixed    = wp_insert_user(
 	array(
 		'user_login' => 'zg4_' . $tag,
@@ -122,8 +119,6 @@ rejects(
 );
 rejects( fn () => $oauth->handoff( Plugin::$accounts->issueForUser( $guest, 'app_guests_' . $tag )['access_token'] ), 'not_guest', 'only guests can hand off' );
 
-// Durable credentials: whatever a former holder planted on the guest dies with the upgrade, and a
-// guest can't enroll such credentials in the first place.
 $planted = wp_insert_user(
 	array(
 		'user_login' => 'zg5_' . $tag,
@@ -153,7 +148,6 @@ Plugin::$db->insert(
 Plugin::$accounts->verifiedSignIn( 'planted-' . $tag . '@example.test', session_for( $planted )['session'] );
 check( ! Plugin::$db->row( 'SELECT id FROM ' . Plugin::$db->prefix . 'passkeys WHERE wp_user_id=%d', $planted ), 'an upgrade removes every credential planted before it' );
 
-// A disabled application voids its outstanding handoffs.
 $appGuest  = wp_insert_user(
 	array(
 		'user_login' => 'zg6_' . $tag,
@@ -167,7 +161,6 @@ Plugin::$db->run( 'UPDATE ' . Plugin::$db->prefix . 'applications SET enabled=0 
 rejects( fn () => $oauth->redeemHandoff( $pending ), 'invalid_challenge', 'disabling the application first voids an outstanding handoff' );
 Plugin::$db->run( 'UPDATE ' . Plugin::$db->prefix . 'applications SET enabled=1 WHERE id=%s', 'app_guests_' . $tag );
 
-// A password changed through WordPress itself (profile, reset) ends identity sign-ins too.
 $member       = Plugin::$accounts->emailLogin( 'reset-' . $tag . '@example.test' );
 $memberTokens = Plugin::$accounts->issueForUser( $member, 'app_guests_' . $tag );
 wp_set_password( Security::token(), $member );
@@ -184,7 +177,6 @@ rejects(
 	'and identity refresh tokens'
 );
 
-// A rolled-back upgrade leaves no cached trace in WordPress.
 $rolled  = wp_insert_user(
 	array(
 		'user_login' => 'zg7_' . $tag,
@@ -193,7 +185,7 @@ $rolled  = wp_insert_user(
 	)
 );
 $session = session_for( $rolled )['session'];
-get_userdata( $rolled ); // warm the cache
+get_userdata( $rolled );
 $boom = static function (): never {
 	throw new RuntimeException( 'hook failed' );
 };
@@ -206,7 +198,6 @@ remove_action( 'sp_identity_guest_upgraded', $boom );
 $after = get_userdata( $rolled );
 check( $after->roles === array( 'sp_guest' ) && '' === $after->user_email, 'a failed upgrade rolls back, cached user included' );
 
-// The upgrade also resets core WordPress credentials a former holder could have created.
 $core = wp_insert_user(
 	array(
 		'user_login' => 'zg8_' . $tag,
@@ -219,8 +210,6 @@ Plugin::$accounts->verifiedSignIn( 'core-' . $tag . '@example.test', session_for
 clean_user_cache( $core );
 check( ! wp_check_password( 'planted-password-123', get_userdata( $core )->user_pass, $core ) && WP_Application_Passwords::get_user_application_passwords( $core ) === array(), 'the upgrade resets the WordPress password and deletes application passwords' );
 
-// Deleting a WordPress user deletes its identity: credentials, emails, account. A new user with the
-// same email starts clean, and nothing of the old one signs anyone in.
 require_once ABSPATH . 'wp-admin/includes/user.php';
 $doomed       = Plugin::$accounts->emailLogin( "doomed-$tag@example.test" );
 $doomedTokens = Plugin::$accounts->issueForUser( $doomed, 'app_guests_' . $tag );

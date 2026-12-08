@@ -8,26 +8,8 @@ use SpacePress\HttpError;
 use SpacePress\Js;
 use SpacePress\Schema;
 
-/**
- * Secure Custom Fields wiring (§4.3, §4.5): one local field group per post-backed collection and per
- * global (options page), plus the validate/update/load filter trio that keeps wp-admin and core
- * REST saves on SpacePress's rules and storage forms.
- *
- * Keys are fixed by the compiler (schema.php `wp`): group `group_sp_<table>`, field
- * `field_sp_<table>_<col>`, sub-field `<field key>_<sub>`, blocks layout sub-field
- * `<field key>_<layout>_<sub>`. Every SpacePress field carries its column definition under `spacepress` so the
- * filters know what they are looking at; top-level fields also carry `sp_top`.
- *
- * Value forms: SpacePress's storage form (§3.4) ⇄ SCF's unformatted form (what update_field takes and
- * get_field(..., false) returns): booleans 1/0, dates `Ymd`, timestamps `Y-m-d H:i:s` UTC, lists as
- * arrays, group/repeater/blocks as arrays keyed by sub-field key (blocks rows carry acf_fc_layout).
- */
 final class Scf {
 
-	/**
-	 * > 0 while SpacePress itself reads or writes SCF values: the timestamp filters then pass values
-	 * through (SpacePress already speaks UTC); otherwise they convert for the site-timezone picker.
-	 */
 	public static int $io = 0;
 
 	private const SCF_TYPES = array(
@@ -50,15 +32,11 @@ final class Scf {
 		'flexible_content',
 	);
 
-	/** @var list<callable> */
 	private static array $field_filters = array();
 
-	/** @param callable(array $field, array $def, string $col, array $spec): array $fn */
 	public static function fieldFilter( callable $fn ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP method name. Preserve the existing PHP parameter name.
 		self::$field_filters[] = $fn;
 	}
-
-	// ================================================================ registration (acf/init, priority 5)
 
 	public static function register( Schema $schema ): void {
 		if ( ! function_exists( 'acf_add_local_field_group' ) ) {
@@ -91,7 +69,6 @@ final class Scf {
 				)
 			);
 		}
-		// A taxonomy's term fields (ruling 25): `group_sp_<name>` on its term screens.
 		foreach ( $schema->taxonomies() as $name => $spec ) {
 			if ( isset( $spec['commerce'] ) ) {
 				continue; }
@@ -170,15 +147,11 @@ final class Scf {
 		add_filter( 'acf/update_value', array( self::class, 'prepareValue' ), 5, 3 );
 		add_filter( 'acf/update_value', array( self::class, 'updateValue' ), 20, 3 );
 		add_filter( 'acf/load_value', array( self::class, 'loadValue' ), 20, 3 );
-		// A `ref().many()` field on a post reads and writes SpacePress's join table, never postmeta.
 		add_filter( 'acf/pre_load_value', array( self::class, 'loadLinks' ), 10, 3 );
 		add_filter( 'acf/pre_update_value', array( self::class, 'updateLinks' ), 10, 4 );
-		// SpacePress's validator is the one authority on core REST: drop the schema's own bounds so a too-long
-		// value reports SpacePress's message (the same one the API returns), not core's.
 		add_filter( 'acf/rest/get_field_schema', array( self::class, 'restSchema' ), 20, 2 );
 	}
 
-	/** One generated SCF field (rules, validation metadata, field filters), for other field groups (user forms, §6.2). */
 	public static function fieldFor( Schema $schema, string $key, string $name, string $col, array $def, array $spec ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return array( 'sp_top' => true ) + self::field( $schema, $key, $name, $col, $def, $spec );
 	}
@@ -393,19 +366,14 @@ final class Scf {
 		return ucfirst( strtolower( (string) preg_replace( '/(?<=[a-z0-9])([A-Z])/', ' $1', str_replace( '_', ' ', $col ) ) ) );
 	}
 
-	// ================================================================ filters
-
-	/** wp-admin form saves: run SpacePress's codec + rules; a string return is SCF's error message. */
 	public static function validateValue( mixed $valid, mixed $value, mixed $field, mixed $input ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( ! is_array( $field ) || empty( $field['sp_top'] ) || false === $valid ) {
 			return $valid;
 		}
 
-		// SpacePress's message wins over SCF's own wording for the same rule (e.g. maxlength).
 		return self::check( $field, $value ) ?? $valid;
 	}
 
-	/** Core REST saves (`acf` in /wp/v2/<type>): same check, reported as a WP_Error (400). */
 	public static function validateRestValue( mixed $valid, mixed $value, mixed $field ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( ! is_array( $field ) || ! isset( $field['spacepress'] ) ) {
 			return $valid;
@@ -429,7 +397,6 @@ final class Scf {
 		return null === $message ? true : new \WP_Error( 'rest_invalid_param', $message, array( 'status' => 400 ) );
 	}
 
-	/** SpacePress's message for an invalid editor value, or null when it is valid. */
 	private static function check( array $field, mixed $raw ): ?string {
 		$def  = $field['spacepress'];
 		$name = $def['name'];
@@ -516,7 +483,7 @@ final class Scf {
 			}
 		}
 		if ( 'timestamp' === $def['type'] && is_string( $value ) && 0 === self::$io ) {
-			return get_gmt_from_date( $value, 'Y-m-d H:i:s' ); // the picker posts site time; meta keeps UTC
+			return get_gmt_from_date( $value, 'Y-m-d H:i:s' );
 		}
 
 		return $value;
@@ -531,7 +498,6 @@ final class Scf {
 		return $value;
 	}
 
-	/** The post and many-ref column an SCF value is for, or null. @return ?array{string, int, array, string} */
 	private static function links_field( mixed $postId, mixed $field ): ?array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$def = is_array( $field ) ? ( $field['spacepress'] ?? null ) : null;
 		if ( ! is_array( $def ) || ( $def['type'] ?? null ) !== 'refList' || empty( $field['sp_top'] ) || ! is_numeric( $postId ) // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -542,7 +508,6 @@ final class Scf {
 		return array( $collection, (int) $postId, $def, (string) $def['name'] ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 	}
 
-	/** acf/pre_load_value: the editor shows the post's links, in position order. */
 	public static function loadLinks( mixed $value, mixed $postId, mixed $field ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
 		if ( null !== $value || ( $at = self::links_field( $postId, $field ) ) === null ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Keep the assignment and its test together. Preserve the existing PHP variable name.
 			return $value;
@@ -557,10 +522,6 @@ final class Scf {
 		return self::ref_list_scf( $def, $ids );
 	}
 
-	/**
-	 * acf/pre_update_value: an editor save of a many-ref replaces the post's links. The ids are checked
-	 * as every write checks them (existence, and visibility to a signed-in editor); SCF writes no meta.
-	 */
 	public static function updateLinks( mixed $check, mixed $value, mixed $postId, mixed $field ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
 		if ( null !== $check || self::$io > 0 || ( $at = self::links_field( $postId, $field ) ) === null ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Keep the assignment and its test together. Preserve the existing PHP variable name.
 			return $check;
@@ -598,19 +559,14 @@ final class Scf {
 		return $schema;
 	}
 
-	// ================================================================ value forms
-
-	/** Storage form (§3.4) → SCF unformatted form, for update_field. */
 	public static function toScf( array $def, int|float|string|null $stored, string $key ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return null === $stored ? null : self::scf_value( $def, Schema::decode( $def, $stored ), $key );
 	}
 
-	/** SCF unformatted value → storage form. */
 	public static function toStorage( array $def, mixed $raw, string $key ): int|float|string|null { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return Schema::store( $def, self::fromScf( $def, $raw, $key ) );
 	}
 
-	/** Storage form → the string SCF keeps in a scalar meta row (unique checks compare against it). */
 	public static function metaScalar( array $def, int|float|string $stored ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$v = self::scf_value( $def, Schema::decode( $def, $stored ), '' );
 
@@ -639,7 +595,6 @@ final class Scf {
 		};
 	}
 
-	/** A many-ref as its editor field shows it: a list for post_object, comma-separated text otherwise. */
 	private static function ref_list_scf( array $def, array $ids ): array|string {
 		$db     = \SpacePress\Db::instance();
 		$target = $db->schema()->collection( $def['references']['collection'] );
@@ -656,11 +611,6 @@ final class Scf {
 		return $out;
 	}
 
-	/**
-	 * SCF value (unformatted meta, or editor input) → SpacePress's JS form. Empty ('' / false / no row)
-	 * reads as null. Shapes SpacePress can't interpret are passed through so Schema::normalize reports them.
-	 * $strictJson: throw JsonException on an unparsable json field (validation) instead of passing it.
-	 */
 	public static function fromScf( array $def, mixed $v, string $key, bool $strictJson = false ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
 		$type = $def['type'];
 		if ( null === $v || '' === $v || ( false === $v && 'boolean' !== $type ) ) {
@@ -681,7 +631,6 @@ final class Scf {
 			'json' => is_string( $v ) ? self::json( $v, $strictJson ) : $v, // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			'select' => is_array( $v ) ? array_values( array_map( 'strval', $v ) ) : ( is_string( $v ) && is_serialized( $v ) ? array_values( (array) unserialize( $v, array( 'allowed_classes' => false ) ) ) : array( $v ) ),
 			'mediaList' => is_array( $v ) ? array_values( array_map( 'intval', $v ) ) : $v,
-			// post_object (multiple) posts a list of ids; the text field a comma-separated one.
 			'refList' => match ( true ) {
 				is_array( $v ) => array_values( array_map( static fn ( $id ) => is_numeric( $id ) ? (int) $id : $id, array_filter( $v, static fn ( $id ) => '' !== $id ) ) ),
 				is_string( $v ) && preg_match( '/^\s*\d+(\s*,\s*\d+)*\s*$/D', $v ) === 1 => array_map( 'intval', explode( ',', $v ) ),
@@ -711,10 +660,6 @@ final class Scf {
 		};
 	}
 
-	/**
-	 * Rows keyed by sub-field key (SCF), meta name (core REST input) or bare name → keyed by name.
-	 * Absent sub-fields stay absent so Schema::normalize applies their defaults.
-	 */
 	private static function js_fields( array $fields, array $row, string $prefix ): array {
 		$out = array();
 		foreach ( $fields as $name => $f ) {
@@ -734,7 +679,7 @@ final class Scf {
 				}
 			}
 			if ( null === $key ) {
-				continue;   // absent: Schema::normalize applies the default
+				continue;
 			}
 			// SCF keeps an unchecked true_false as ''. For a notNull boolean that can only mean false
 			// (a nullable one keeps '' as null, which is how a null is written).

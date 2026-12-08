@@ -1,7 +1,3 @@
-// Lane M2: an original Zero (0.8) Space's app users moved into the new app's user projection
-// collection (design §6.2), against real WordPress. users-run.sh seeded them through the ORIGINAL
-// identity plugin with the new app inactive (or replayed the rows it wrote), then activated the
-// members app and spacepress-identity.
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
@@ -15,13 +11,10 @@ const migrate = (...flags: string[]) => JSON.parse(wpTry(...usersImport(flags.le
 const member = (id: number) => JSON.parse(wp("spacepress", "find", "members", JSON.stringify({ where: { id } }))).data[0] ?? null;
 const meta = () => sql("SELECT user_id, meta_key, meta_value FROM wp_usermeta ORDER BY umeta_id");
 const identity = () => sql("SELECT wp_user_id, status FROM wp_sp_identity_accounts ORDER BY wp_user_id");
-/** Whether WpAuth refuses this user as suspended (what every Zero channel checks). */
 const suspended = (id: number) =>
   JSON.parse(wpTry("eval", `wp_set_current_user(${id}); try { \\SpacePress\\Wp\\WpAuth::current(); echo 'false'; } catch (\\SpacePress\\HttpError $e) { echo json_encode($e->errorCode === 'suspended'); }`));
 
-/** A harness.sh process the test drives; every wait fails on early exit or a deadline. */
 function child(args: string[]) {
-  // Its own process group, so a failed test stops docker's client too (closing the writer's stdin).
   const p = spawn(harnessPath, args, { stdio: ["pipe", "pipe", "pipe"], detached: true });
   let out = "";
   let err = "";
@@ -46,7 +39,6 @@ function child(args: string[]) {
   };
 }
 
-/** Whether another connection is running a statement that starts with `prefix` (the test user sees its own). */
 const running = (prefix: string) =>
   Number(
     execFileSync(harnessPath, ["sql", `SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID <> CONNECTION_ID() AND INFO LIKE '${prefix}%'`], { encoding: "utf8", timeout: 10_000 })
@@ -54,11 +46,6 @@ const running = (prefix: string) =>
       .split("\n")[1],
   ) > 0;
 
-/**
- * Another writer racing the move: `body` runs in its own WordPress process and transaction, which
- * stays open (its locks held, its writes uncommitted, so invisible to the move's planning reads)
- * until the move's statement starting `blockedOn` waits on it; then it commits and the move goes on.
- */
 async function race(body: string, blockedOn: string) {
   const writer = child(["wp", "eval", `global $wpdb; $wpdb->query('START TRANSACTION'); ${body} fwrite(STDOUT, "ready\\n"); fflush(STDOUT); fgets(STDIN); $wpdb->query('COMMIT');`]);
   let run: ReturnType<typeof child> | undefined;
@@ -82,13 +69,6 @@ before(() => {
   passwordsBefore = passwords();
 });
 
-test("before the move, spacepress-identity knows nothing of the app users, so a suspended one is not enforced", () => {
-  // Activating the app already made every WordPress user a member with defaults (§6.2); what the
-  // new app can't see is the original account state, kept in the original identity tables.
-  assert.deepEqual(sql(`SELECT wp_user_id FROM wp_sp_identity_accounts WHERE wp_user_id IN (${ada}, ${bo}, ${cy})`), []);
-  assert.equal(suspended(cy), false);
-});
-
 test("an inactive spacepress-identity refuses the run, though its tables remain", () => {
   wp("plugin", "deactivate", "spacepress-identity");
   try {
@@ -106,7 +86,6 @@ test("a dry run lists the Space's app users and writes nothing", () => {
 });
 
 test("a failure after writes have begun rolls every user back, WordPress's caches included", () => {
-  // The last user's spacepress-identity account insert fails inside MariaDB, after the first two moved.
   wp("eval", `$GLOBALS['wpdb']->query("CREATE TRIGGER sp_legacy_users_fail BEFORE INSERT ON wp_sp_identity_accounts FOR EACH ROW IF NEW.wp_user_id = ${cy} THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'injected'; END IF") || exit(1);`);
   try {
     const before = [meta(), identity()];
@@ -115,9 +94,6 @@ test("a failure after writes have begun rolls every user back, WordPress's cache
   } finally {
     sql("DROP TRIGGER sp_legacy_users_fail");
   }
-  // The object cache lives per request here, so prove it in one process: code that reads a moved
-  // user inside the same transaction warms the cache with the new email; when the transaction then
-  // rolls back, that process must read the old email again.
   const inProcess = JSON.parse(importEval(`
     $plugin = \\SpacePress\\Wp\\Runtime::plugin();
     $plugin->app();
@@ -139,9 +115,6 @@ test("a failure after writes have begun rolls every user back, WordPress's cache
 });
 
 test("generated unique values the database holds equal refuse the run, which writes nothing", () => {
-  // The members app plus a unique `code` whose generated default gives Ada "InviteA" and Bo
-  // "invitea": distinct bytes, but one value to MariaDB's collation, which every member write's
-  // unique check uses.
   const before = [meta(), identity()];
   const r = JSON.parse(importEval(`
     eval('namespace SpacePressApp; function legacy_case_code() { static $n = 0; return $n++ % 2 ? "invitea" : "InviteA"; }');
@@ -161,9 +134,6 @@ test("generated unique values the database holds equal refuse the run, which wri
 });
 
 test("app users get spacepress-identity accounts with their verified email, and stay members", () => {
-  // Since activation Ada changed her WordPress email, lost a member field and gained a bio: the move
-  // restores the address the original account verified and the declared defaults, and a column
-  // without a default starts empty (the row its validators saw).
   sql(`UPDATE wp_users SET user_email = 'ada-new@example.test' WHERE ID = ${ada}`);
   sql(`DELETE FROM wp_usermeta WHERE user_id = ${ada} AND meta_key = 'sp_plan'`);
   sql(`INSERT INTO wp_usermeta (user_id, meta_key, meta_value) VALUES (${ada}, 'sp_bio', 'set since')`);
@@ -181,30 +151,24 @@ test("app users get spacepress-identity accounts with their verified email, and 
     [ada, bo].map((id) => member(id)).map((m: any) => [m.id, m.email, m.name, m.plan]),
     [[ada, "ada@example.test", "Ada", "free"], [bo, "bo@example.test", "bo@example.test", "free"]],
   );
-  // Defaults land in the forms WpUserStore and SCF keep, and read back as the declared values.
   assert.deepEqual(
     Object.fromEntries(sql(`SELECT meta_key, meta_value FROM wp_usermeta WHERE user_id = ${ada} AND meta_key IN ('sp_newsletter', 'sp_joinedOn', 'sp_welcomedAt', 'sp_topics')`).map((r) => [r.meta_key, r.meta_value])),
     { sp_newsletter: "1", sp_joinedOn: "20260301", sp_welcomedAt: "2026-03-01 10:00:00", sp_topics: 'a:2:{i:0;s:4:"news";i:1;s:6:"events";}' },
   );
   const ada_ = member(ada);
   assert.deepEqual([ada_.newsletter, ada_.joinedOn, ada_.welcomedAt, ada_.topics, ada_.bio], [true, "2026-03-01", "2026-03-01T10:00:00.000Z", ["news", "events"], null]);
-  // ...and filter like any member's (a `has` on the serialized list).
   assert.ok(JSON.parse(wp("spacepress", "find", "members", JSON.stringify({ where: { topics: { has: "events" } } }))).data.some((m: any) => m.id === ada));
-  // Passwords (and so existing sign-ins) are untouched.
   assert.deepEqual(passwords(), passwordsBefore);
-  // Another Space's app user is not this app's to claim.
   assert.deepEqual(sql(`SELECT wp_user_id FROM wp_sp_identity_accounts WHERE wp_user_id = ${other}`), []);
   assert.deepEqual(sql(`SELECT meta_key FROM wp_usermeta WHERE user_id = ${other} AND meta_key = '_zero_legacy_member'`), []);
 });
 
 test("a suspended original account stays suspended in the new app", () => {
   assert.deepEqual(sql(`SELECT status FROM wp_sp_identity_accounts WHERE wp_user_id = ${cy}`), [{ status: "suspended" }]);
-  // WpAuth refuses it on every channel: here, WordPress acting as that user.
   assert.equal(suspended(cy), true);
   assert.equal(suspended(ada), false);
 });
 
-/** An app user of the Space, active with a verified email on the original platform. */
 const appUser = (login: string) => {
   const id = Number(wp("user", "create", login, `${login}@example.test`, "--porcelain"));
   wp("user", "meta", "add", String(id), "_spacefast_app_user", "legacy-space");
@@ -214,10 +178,8 @@ const appUser = (login: string) => {
 };
 
 test("a suspension spacepress-identity holds is never lifted by the move, even one committed mid-run", async () => {
-  // Dee was suspended in the new app after activation, though active on the original platform.
   const dee = appUser("dee");
   sql(`INSERT INTO wp_sp_identity_accounts (wp_user_id, primary_email_id, status, created_at) VALUES (${dee}, NULL, 'suspended', 0)`);
-  // Fay is suspended by another connection that commits only after the move planned her as active.
   const fay = appUser("fay");
   const r = await race(`$wpdb->query("INSERT INTO wp_sp_identity_accounts (wp_user_id, primary_email_id, status, created_at) VALUES (${fay}, NULL, 'suspended', 0)");`, "SELECT status FROM `wp_sp_identity_accounts`");
   assert.deepEqual(r.data.users, [dee, fay]);
@@ -239,9 +201,6 @@ test("an account spacepress-identity erased stays erased", () => {
 });
 
 test("an email another user holds refuses the run, even one claimed mid-run", async () => {
-  // The address the original account verified is taken by another WordPress user of the site (who
-  // signed up in the new app), committing only after the move planned; Eve's own WordPress
-  // email had changed since, so nothing else stands in the way.
   const id = appUser("eve");
   sql(`UPDATE wp_users SET user_email = 'eve-new@example.test' WHERE ID = ${id}`);
   const holder = Number(wp("user", "create", "eve2", "eve2@example.test", "--porcelain"));

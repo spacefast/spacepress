@@ -20,15 +20,8 @@ use SpacePress\JsObject;
  */
 final class LoginView {
 
-	/**
-	 * What the view shows on this request, set by the router while it renders `login.tsx`; null
-	 * when `<LoginForm />` renders on any other page.
-	 *
-	 * @var ?array{errors: string, messages: string, errorList: list<string>, messageList: list<string>, login: string, remember: bool, redirectTo: string}
-	 */
 	private static ?array $state = null;
 
-	/** Whether this render printed what plugins add to the form (`login_form`): see {@see private()}. */
 	private static bool $extra = false;
 
 	/**
@@ -62,12 +55,10 @@ final class LoginView {
 				}
 			}
 		}
-		// `login_message`: the notice plugins and themes put above the form, as login_header() shows it.
 		$notice = (string) apply_filters( 'login_message', '' );
 		if ( trim( wp_strip_all_tags( $notice ) ) !== '' ) {
 			array_unshift( $messageList, $notice ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		}
-		// As login_header() builds them.
 		$errors_html = '';
 		if ( array() !== $errorList ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			$errors_html = count( $errorList ) > 1 // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -100,7 +91,6 @@ final class LoginView {
 		);
 	}
 
-	/** `login.tsx`'s props (types/spacepress/app.d.ts `LoginProps`). */
 	public static function props(): JsObject {
 		$state = self::$state ?? self::fresh();
 		return new JsObject(
@@ -118,12 +108,6 @@ final class LoginView {
 		);
 	}
 
-	/**
-	 * `<LoginForm className? submitLabel? notices? links? />`: the fields wp-login.php reads (`log`,
-	 * `pwd`, `rememberme`, `redirect_to`, `testcookie`), what plugins add through `login_form`, and
-	 * wp-login.php's errors and messages above them. On any page other than `login.tsx` it is a
-	 * sign-in form that comes back to the page it is on.
-	 */
 	public static function form( mixed $class, mixed $submit, mixed $notices, mixed $links = null ): Html { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.classFound -- Preserve the existing PHP parameter name.
 		$state = self::$state ?? self::fresh();
 		$out   = '';
@@ -137,7 +121,6 @@ final class LoginView {
 		}
 		$described = '' !== $state['errors'] ? ' aria-describedby="login_error"' : '';
 		ob_start();
-		// Fields plugins add to the sign-in form (a captcha, a nonce), as wp-login.php prints them.
 		do_action( 'login_form' );
 		$extra = (string) ob_get_clean();
 		if ( has_action( 'login_form' ) ) {
@@ -170,12 +153,10 @@ final class LoginView {
 		return Html::raw( $out );
 	}
 
-	/** Where the form posts: wp-login.php, as WordPress's own form posts. */
 	private static function action(): string {
 		return site_url( 'wp-login.php', 'login_post' );
 	}
 
-	/** The view outside wp-login.php: nothing to report, and back to this page after signing in. */
 	private static function fresh(): array {
 		$uri = (string) ( $_SERVER['REQUEST_URI'] ?? '/' );
 		// REQUEST_URI already holds a subdirectory install's path; home_url() would add it again.
@@ -192,7 +173,6 @@ final class LoginView {
 		);
 	}
 
-	/** A message as plain text, for a page that prints it itself: tags dropped, entities read. */
 	private static function text( string $html ): string {
 		return trim( html_entity_decode( wp_strip_all_tags( $html ), ENT_QUOTES | ENT_HTML5, 'UTF-8' ) );
 	}

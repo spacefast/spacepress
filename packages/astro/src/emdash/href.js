@@ -41,9 +41,6 @@ export function sanitizeHref(url) {
 	return isSafeHref(url) ? url : "#";
 }
 
-/**
- * Returns true if the URL uses a safe scheme for rendering in href attributes.
- */
 export function isSafeHref(url) {
 	if (containsHrefControl(url)) return false;
 	if (SAFE_ABSOLUTE_URL_RE.test(url)) return URL.canParse(url);

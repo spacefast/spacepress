@@ -4,11 +4,6 @@ declare(strict_types=1);
 
 namespace SpacePress\Deployment;
 
-/**
- * Offline local WordPress workspaces, never a web host or a hot code updater.
- * Every supported process is synchronous under the workspace lock. An operation with
- * an uncertain outcome blocks mutation; no stale lease is treated as process drain.
- */
 final class Local {
 
 	private const ADAPTER      = 'spacepress-offline-wordpress-v1';
@@ -48,7 +43,6 @@ final class Local {
 			) . "\n";
 			return 1;
 		} catch ( \Throwable ) {
-			// Native errors can include SQL values, config contents or provider credentials.
 			echo "{\"error\":{\"code\":\"local_operation_failed\",\"message\":\"Local operation failed; inspect the private workspace and preserve any incomplete operation.\"}}\n";
 			return 1;
 		} finally {
@@ -184,7 +178,6 @@ final class Local {
 		Files::writeJson( $root . '/operation.json', $operation );
 	}
 
-	/** Native output stays in restricted files; never interpolate native errors into receipts. */
 	private static function native( string $root, array $owner, array $args ): string {
 		$log = $root . '/native-' . bin2hex( random_bytes( 10 ) ) . '.log';
 		// Isolate WP-CLI's user configuration, package loading and cache from other sites.
@@ -224,7 +217,6 @@ final class Local {
 				proc_terminate( $process );
 				throw new Failure( 'wp_cli_timeout', 'WP-CLI exceeded 120 seconds. Operation remains uncertain; no automatic replay.' );
 			}
-			// Wait for child state, not an arbitrary readiness delay.
 			time_nanosleep( 0, 20_000_000 );
 		} while ( true );
 		$code   = $status['exitcode'];
@@ -294,7 +286,6 @@ final class Local {
 				Files::require( ! file_exists( $root . '/site/wp-content/plugins/' . $slug ), 'plugin_collision', 'Artifact collides with the native SQLite integration.' );
 				Files::copy( $source . '/plugins/' . $slug, $root . '/site/wp-content/plugins/' . $slug );
 			}
-			// Native plugin dependencies remain authoritative; activate each in a fresh bootstrap.
 			$order = array(
 				...array_values( array_filter( $slugs, static fn ( $slug ) => ! str_starts_with( $slug, 'spacepress-' ) ) ),
 				...array_values( array_filter( array( 'spacepress-runtime', 'spacepress-identity', 'spacepress-admin', 'spacepress-app-' . $artifact['app'] ), static fn ( $slug ) => in_array( $slug, $slugs, true ) ) ),
@@ -380,7 +371,6 @@ final class Local {
 				}
 			}
 			if ( in_array( 'wp_sp__jobs', $tables, true ) ) {
-				// Report counts and redact arbitrary exception strings and payloads.
 				$data['failures']['jobsWithError'] = (int) $db->querySingle( "SELECT COUNT(*) FROM wp_sp__jobs WHERE lastError IS NOT NULL AND lastError <> ''" );
 			}
 			if ( in_array( 'wp_sp__files', $tables, true ) ) {
@@ -568,7 +558,6 @@ final class Local {
 			$zip->close();
 			$open = false;
 			Files::require( self::diagnostics( $scratch )['sqliteIntegrity'], 'database_corrupt', 'Restored database failed integrity verification.' );
-			// mkdir reserves the destination without overwriting a racing file/directory.
 			[$root, $owner] = self::create_workspace( $destination, $wpCli ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			$operation      = self::operation( $root, 'restore' );
 			rename( $scratch . '/site', $root . '/site' );
@@ -577,7 +566,6 @@ final class Local {
 			}
 			$owner['restoredFrom']         = hash_file( 'sha256', $archive );
 			$owner['originalSiteIdentity'] = $metadata['siteIdentity'] ?? null;
-			// Offline clones preserve WP identities but get a distinct workspace owner.
 			$owner['phase'] = 'ready';
 			Files::writeJson( $root . '/owner.json', $owner );
 			self::complete( $root, $operation );

@@ -2,12 +2,6 @@
 
 declare(strict_types=1);
 
-/*
- * Admin screen `data` (runtime/admin/lib/screens.php): a compiled `adminScreen()` declares it as a
- * string or a list of strings, and `GET spacepress-admin/v1/screens/<id>` returns those as they are.
- * Only a Closure, which only PHP code can register, is called per request.
- */
-
 require __DIR__ . '/wp.php';
 require __DIR__ . '/harness.php';
 
@@ -42,7 +36,6 @@ add_action(
 PHP;
 
 $view = array( 'ability' => 'core/get-site-info' );
-// The declarations as the compiler writes them into schema.php (src/admin_screen.rs).
 $screens = array(
 	'function'      => array( 'title' => 'Function', 'capability' => 'manage_options', 'view' => $view, 'data' => 'admin_screen_probe' ),
 	'static-string' => array( 'title' => 'Static string', 'capability' => 'manage_options', 'view' => $view, 'data' => 'AdminScreenProbe::leak' ),

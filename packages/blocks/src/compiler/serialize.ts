@@ -134,14 +134,10 @@ async function createDom(): Promise<Record<string, unknown>> {
 }
 
 function withDom<T>(use: () => Promise<T>): Promise<T> {
-  // DOM work: no authored module runs while the globals are installed (see exclusive.ts); every
-  // DOM caller, nested or not, shares the one installation through the depth count.
   return exclusive("dom", () => installDom(use));
 }
 
 async function installDom<T>(use: () => Promise<T>): Promise<T> {
-  // The window is created once, and the depth is read only after that await,
-  // so two nested cold calls cannot both believe they are first.
   dom ??= createDom();
   const win = await dom;
   if (domDepth === 0) {
@@ -220,7 +216,6 @@ export function withBlockApi<T>(use: (api: BlockApi) => T | Promise<T>): Promise
  */
 const PASSTHROUGH_INNER_ATTRIBUTE = "spacepress-blocks:inner-html";
 
-/** Blocks we registered ourselves, and the attribute names each has. */
 const passthroughBlocks = new Map<string, Set<string>>();
 
 /** The one attribute name no JavaScript object can carry as data: assigning it sets the prototype, in WordPress's code too. */
@@ -271,7 +266,6 @@ function splitInner(inner: readonly ContentNode[]) {
   return { richText, childBlocks };
 }
 
-/** The attribute a block keeps its own rich text in, if it has one named `content`. */
 function richTextAttribute(type: BlockType): string | null {
   const schema = type.attributes?.content;
   if (schema === undefined) return null;
@@ -289,7 +283,6 @@ const JSON_TYPE_CHECKS: Record<string, (value: unknown) => boolean> = {
   null: (v) => v === null,
 };
 
-/** A JSON object literal: what a block attribute of type `object` can hold. Dates, Maps and class instances are not. */
 export function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
   const proto: unknown = Object.getPrototypeOf(value);
@@ -310,7 +303,6 @@ export function fitsAttribute(schema: AttributeSchema, value: unknown): boolean 
   return types.some((type) => JSON_TYPE_CHECKS[type]?.(value) ?? true);
 }
 
-/** A short, never-throwing rendering of an authored value for a message. */
 function describeValue(value: unknown): string {
   if (typeof value === "bigint") return `${value}n`;
   if (typeof value === "function") return "a function";
@@ -319,12 +311,10 @@ function describeValue(value: unknown): string {
     const json = JSON.stringify(value);
     if (json !== undefined) return json.length > 80 ? `${json.slice(0, 77)}...` : json;
   } catch {
-    /* circular or otherwise unserializable */
   }
   try {
     return typeof value === "object" && value !== null ? `a ${Object.getPrototypeOf(value)?.constructor?.name ?? "object"}` : String(value);
   } catch {
-    // Even naming it threw (a getter on the prototype); the kind is all that is safe to say.
     return `a ${typeof value}`;
   }
 }
@@ -342,7 +332,6 @@ interface Prepared {
 
 class Serializer {
   readonly diagnostics: Diagnostic[] = [];
-  /** The authored node each built block came from, for the round-trip check's locations. */
   readonly origins = new WeakMap<WpBlock, BlockNode>();
   private readonly unverified = new Set<string>();
   private readonly api: BlockApi;
@@ -358,7 +347,6 @@ class Serializer {
     this.diagnostics.push(diagnostic);
   }
 
-  /** Validate one node against the registry; returns false when it cannot be built. */
   private check(node: BlockNode): boolean {
     const type = this.api.getBlockType(node.blockName);
     if (type === undefined && node.blockName.startsWith("core/")) {
@@ -385,7 +373,6 @@ class Serializer {
         this.error("unknown_attribute", `"${UNUSABLE_ATTRIBUTE}" cannot be an attribute name; WordPress would drop it.`, "Rename the attribute.", node.loc);
         return false;
       }
-      // Unchecked against a registry, but still written as JSON in the block comment.
       let writable = true;
       for (const [name, value] of Object.entries(node.attrs)) {
         const unwritable = jsonProblem(value);
@@ -443,18 +430,14 @@ class Serializer {
     if (childBlocks.length > 0) {
       const built = childBlocks.map((child) => this.build(child)).filter((child): child is WpBlock => child !== null);
       const html = this.api.serialize(built);
-      // These become raw HTML inside the passthrough, so the document-level read-back never sees them as
-      // blocks; read them back here, so a core block inside a third-party wrapper is checked like any other.
       if (built.length > 0) this.verify(built, quietParse(this.api, html), node);
       parts.push(html);
     }
     return parts.filter((part) => part !== "").join("\n\n");
   }
 
-  /** Convert one checked node to the block object `serialize()` understands. */
   build(node: BlockNode): WpBlock | null {
     if (!this.check(node)) {
-      // Still walk the children so every problem in the tree is reported once.
       for (const child of node.inner) if (child.kind === "block") this.build(child);
       return null;
     }
@@ -479,8 +462,6 @@ class Serializer {
       if (attribute !== null) {
         attrs[attribute] = renderRichTextHtml(richText);
       } else {
-        // No body of its own to hold loose text, so the text becomes the
-        // paragraph the author meant, as typing into a cover block does.
         innerBlocks.unshift(this.api.createBlock("core/paragraph", { content: renderRichTextHtml(richText) }, []));
       }
     }
@@ -542,19 +523,15 @@ class Serializer {
           }
         }
       }
-      // A passthrough block's children were written as raw HTML inside it, which the parser reads as
-      // inner blocks of its own; they were never built here, so there is nothing to compare them with.
       if (!passthroughBlocks.has(block.name)) this.verify(block.innerBlocks, parsed.innerBlocks, origin ?? parent);
     }
   }
 }
 
-/** `RichTextData` as the HTML string it stands for; everything else as is. */
 function normalizeRichText(value: unknown): unknown {
   return typeof value === "object" && value !== null && !Array.isArray(value) && !isPlainObject(value) ? String(value) : value;
 }
 
-/** One string per value, independent of key order, so two attribute values compare as the editor would see them. */
 function canonical(value: unknown): string {
   const normalized = normalizeRichText(value);
   return JSON.stringify(normalized, (_key, entry: unknown) => {
@@ -578,7 +555,6 @@ function jsonProblem(value: unknown, path = "", ancestors = new Set<object>()): 
   if (typeof value === "undefined") return `undefined${at}`;
   if (typeof value === "function" || typeof value === "symbol") return `a ${typeof value}${at}`;
   if (typeof value !== "object") return `a ${typeof value}${at}`;
-  // Only an object that contains itself is circular; the same object reached twice by different paths is fine.
   if (ancestors.has(value)) return `a circular reference${at}`;
   if (!Array.isArray(value) && !isPlainObject(value)) return `a ${Object.getPrototypeOf(value)?.constructor?.name ?? "non-plain object"}${at}`;
   ancestors.add(value);
@@ -595,7 +571,6 @@ function jsonProblem(value: unknown, path = "", ancestors = new Set<object>()): 
   }
 }
 
-/** Parse without the parser's console logging: an invalid block is a diagnostic here, not console noise. */
 function quietParse(api: BlockApi, markup: string): ParsedBlock[] {
   const { error, warn, groupCollapsed, groupEnd, info } = console;
   Object.assign(console, { error() {}, warn() {}, groupCollapsed() {}, groupEnd() {}, info() {} });

@@ -12,7 +12,6 @@ use SpacePress\Viewer;
 
 use function SpacePress\db;
 
-/** The media routes (phase-1 §4.6 + phase-2 §7.2 `PATCH /media/{id}`). */
 final class Module {
 
 	public static function register(): void {
@@ -25,7 +24,6 @@ final class Module {
 		}
 	}
 
-	/** @return array{int, mixed}|\SpacePress\Response */
 	public static function dispatch( string $method, array $segments, array $query, string $body, Viewer $viewer, array $files, array $form ): array|\SpacePress\Response {
 		$n = count( $segments );
 		if ( $n >= 5 && 'file' === $segments[2] ) {
@@ -34,7 +32,7 @@ final class Module {
 		if ( 1 === $n ) {
 			App::allow( $method, array( 'GET', 'POST' ) );
 			if ( 'GET' === $method ) {
-				$opts = \SpacePress\Seam::toPhp( App::listOptions( $query ) ); // media has no json() columns
+				$opts = \SpacePress\Seam::toPhp( App::listOptions( $query ) );
 				if ( isset( $opts['with'] ) ) {
 					throw HttpError::invalidQuery( 'media has no relations', '/with' );
 				}
@@ -73,7 +71,6 @@ final class Module {
 		};
 	}
 
-	/** `PATCH /media/{id}` `{ alt?, focal? }`. */
 	private static function update( int $id, string $body, Viewer $viewer ): ?array {
 		Access::require( Access::MEDIA['update'], $viewer, 'update', null, 'update media' );
 		try {

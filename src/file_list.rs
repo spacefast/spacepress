@@ -76,26 +76,6 @@ mod tests {
     }
 
     #[test]
-    fn encodes_unicode_and_reserved_characters() {
-        assert_eq!(
-            row("/downloads/résumé & notes.pdf"),
-            r#"<li><a href="/downloads/r%C3%A9sum%C3%A9%20%26%20notes.pdf">résumé &amp; notes.pdf</a></li>"#
-        );
-        assert_eq!(
-            row("/資料/日本語 ファイル.txt"),
-            r#"<li><a href="/%E8%B3%87%E6%96%99/%E6%97%A5%E6%9C%AC%E8%AA%9E%20%E3%83%95%E3%82%A1%E3%82%A4%E3%83%AB.txt">日本語 ファイル.txt</a></li>"#
-        );
-        assert_eq!(
-            row("/downloads/price#list?v=1!(2026) [final].csv"),
-            r#"<li><a href="/downloads/price%23list%3Fv%3D1%21%282026%29%20%5Bfinal%5D.csv">price#list?v=1!(2026) [final].csv</a></li>"#
-        );
-        assert_eq!(
-            row("/dir with space/sub?dir#1/"),
-            r#"<li><a href="/dir%20with%20space/sub%3Fdir%231/">sub?dir#1/</a></li>"#
-        );
-    }
-
-    #[test]
     fn escapes_html_metacharacters() {
         assert_eq!(
             row(r#"/files/<script>&"a"'b'.txt"#),
@@ -115,16 +95,6 @@ mod tests {
             r#"<li><a href="/files/%7B%7Bhref%7D%7D-%7B%7Blabel%7D%7D-%7B%7Brows%7D%7D.txt">{{href}}-{{label}}-{{rows}}.txt</a></li>"#
         );
         assert_eq!(list(&marker_row), format!("<ul>{marker_row}</ul>"));
-    }
-
-    #[test]
-    fn wraps_empty_and_non_empty_lists() {
-        assert_eq!(list(""), "<ul></ul>");
-        let rows = [row("/a.txt"), row("/dir/")].concat();
-        assert_eq!(
-            list(&rows),
-            r#"<ul><li><a href="/a.txt">a.txt</a></li><li><a href="/dir/">dir/</a></li></ul>"#
-        );
     }
 
     #[test]

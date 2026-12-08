@@ -13,7 +13,6 @@ fn host_capture_matches_native_bundle_bytes_and_compiles() {
     }
     let result = spacepress::host::compile_sources(&host, &work.path().join("compiled"), &host, None).unwrap();
     assert_eq!(result["format"], "spacepress.hosted.v1");
-    // What a host reads without opening SpacePress's generated files (docs/host-contract.md).
     assert_eq!(result["hostContract"], spacepress::host_contract::HOST_CONTRACT);
     assert_eq!(result["summary"]["name"], "pantry");
     assert_eq!(
@@ -57,8 +56,6 @@ fn host_capture_refuses_npm_before_resolution() {
     assert!(!work.path().join("source").exists());
 }
 
-/// A hosted publish compiles from the captured sources alone: a `page.md` travels in the bundle,
-/// and the compiled app plugin carries the page (its table entry and its Markdown).
 #[test]
 fn host_capture_carries_markdown_pages() {
     let work = tempfile::tempdir().unwrap();
@@ -81,7 +78,6 @@ fn host_capture_carries_markdown_pages() {
     .unwrap();
     let source = work.path().join("source");
     spacepress::host::sources(&project, &source).unwrap();
-    // The project is gone: only the bundle is left to compile from.
     fs::remove_dir_all(&project).unwrap();
     let compiled = work.path().join("compiled");
     spacepress::host::compile_sources(&source, &compiled, &source, None).unwrap();
@@ -222,8 +218,6 @@ fn tree(root: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
     out
 }
 
-/// examples/full-site's `sp/app/` pages, components, stylesheets and SVG travel in the app bundle as
-/// sources, and the host compiler renders them from the app plugin after the project is gone.
 #[test]
 fn host_capture_of_a_pages_site_matches_native_and_renders_from_the_app_plugin() {
     let work = tempfile::tempdir().unwrap();
@@ -261,8 +255,6 @@ fn host_capture_of_a_pages_site_matches_native_and_renders_from_the_app_plugin()
         None,
         "no pages plugin: the app plugin renders sp/app/"
     );
-    // The URLs outside /wp-json the app answers, so the host can hand them to WordPress: each
-    // route with its method, and each page (GET and HEAD) in the same path grammar.
     assert_eq!(
         manifest["routes"],
         serde_json::json!([
@@ -303,8 +295,6 @@ fn host_capture_of_a_pages_site_matches_native_and_renders_from_the_app_plugin()
     );
 }
 
-/// A capture taken before `sp/app/`, holding TSX pages for the old renderer (`pages/` and
-/// `sp/pages.json`), is refused on the host: compiling the rest would publish a site with no pages.
 #[test]
 fn a_capture_with_old_renderer_pages_is_refused_on_the_host() {
     let work = tempfile::tempdir().unwrap();
@@ -346,8 +336,6 @@ fn a_capture_with_old_renderer_pages_is_refused_on_the_host() {
     }
 }
 
-/// A `sp/app/` route captures from source with no page artifact, and the host compile lists it
-/// with its typed `req` (route shapes and refusals are tests/app_router.rs's).
 #[test]
 fn app_routes_capture_and_compile_on_the_host() {
     let work = tempfile::tempdir().unwrap();

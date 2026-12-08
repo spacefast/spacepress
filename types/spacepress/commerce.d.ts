@@ -1,4 +1,3 @@
-// "spacepress/commerce": native WooCommerce store, product, taxonomy, and order builders.
 import type { Collection, ColumnBuilder } from "./index.d.ts";
 
 declare const storeBrand: unique symbol;

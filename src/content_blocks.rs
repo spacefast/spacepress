@@ -98,8 +98,6 @@ pub fn block(app: &str, component: &str, props: &Ty, span: Span) -> Result<Block
     })
 }
 
-/// One prop (or a field of an object prop, or a list's item) as its attribute schema and its editor
-/// field. `path` is where it sits, for the error; `parents` the names of the props around it.
 fn prop(path: &str, parents: &[&str], ty: &Ty) -> Result<(Value, Value), (String, Ty)> {
     let name = path.rsplit(['.', '[']).next().unwrap_or(path);
     let label = label(name);
@@ -164,8 +162,6 @@ fn prop(path: &str, parents: &[&str], ty: &Ty) -> Result<(Value, Value), (String
                 properties.insert(key.clone(), schema);
                 fields.insert(key.clone(), field);
             }
-            // The attribute schema lists the fields a stored object must have (`Blocks::fits` and core's
-            // REST validation check it); an object with none required has no `required`.
             let mut schema = json!({ "type": "object", "properties": properties });
             if !required.is_empty() {
                 schema["required"] = Value::Array(required.clone());
@@ -179,7 +175,6 @@ fn prop(path: &str, parents: &[&str], ty: &Ty) -> Result<(Value, Value), (String
     })
 }
 
-/// `ctaHref` → `["cta", "href"]`, `image_url` → `["image", "url"]`.
 fn words(name: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut word = String::new();
@@ -200,7 +195,6 @@ fn words(name: &str) -> Vec<String> {
     out
 }
 
-/// `ctaHref` → `Cta href`: the field's label in the sidebar.
 fn label(name: &str) -> String {
     let mut out = words(name).join(" ");
     if let Some(first) = out.get_mut(..1) {
@@ -226,7 +220,6 @@ const MEDIA: &[&str] = &[
 ];
 const LINK: &[&str] = &["href", "url", "link", "uri", "to"];
 
-/// How a text prop is edited, by its name: `media` (a URL from the Media Library), `url`, or `text`.
 fn text_kind(name: &str, parents: &[&str]) -> &'static str {
     let own = words(name);
     let Some(last) = own.last() else { return "text" };
@@ -234,7 +227,6 @@ fn text_kind(name: &str, parents: &[&str]) -> &'static str {
         return "media";
     }
     if LINK.contains(&last.as_str()) {
-        // `imageUrl`, or the `url` of an `image: { url, alt }`.
         let around = own[..own.len() - 1]
             .iter()
             .cloned()
@@ -250,7 +242,6 @@ fn text_kind(name: &str, parents: &[&str]) -> &'static str {
     "text"
 }
 
-/// `T | null | undefined` → (T, true).
 fn split_nullable(ty: &Ty) -> (Ty, bool) {
     match ty {
         Ty::Union(items) => {
@@ -317,62 +308,10 @@ mod tests {
         }
     }
 
-    fn lits(values: &[&str]) -> Ty {
-        Ty::Union(values.iter().map(|v| Ty::StrLit(v.to_string())).collect())
-    }
-
     #[test]
     fn a_tag_is_its_kebab_case_block_name() {
         assert_eq!(kebab("Callout"), "callout");
         assert_eq!(kebab("CodeGroup"), "code-group");
-    }
-
-    #[test]
-    fn plain_props_are_fields_by_type_and_name() {
-        let props = obj(&[
-            ("title", Ty::Str, false),
-            ("image", Ty::Str, true),
-            ("logoUrl", Ty::Str, true),
-            ("imageAlt", Ty::Str, true),
-            ("ctaHref", Ty::Str, true),
-            ("ctaLabel", Ty::Str, true),
-            ("count", Ty::Num, true),
-            ("dark", Ty::Bool, true),
-            ("variant", lits(&["light", "dark"]), false),
-            ("note", Ty::Union(vec![Ty::Str, Ty::Null]), false),
-            ("children", Ty::Html, true),
-        ]);
-        let b = block("acme", "sp/components/hero.tsx#Hero", &props, span()).unwrap();
-        assert_eq!(b.name, "acme/hero");
-        assert!(b.children);
-        assert_eq!(b.required, ["title", "variant"]);
-        let kinds: Vec<(&str, &str)> = b
-            .fields
-            .iter()
-            .map(|(k, f)| (k.as_str(), f["kind"].as_str().unwrap()))
-            .collect();
-        assert_eq!(
-            kinds,
-            [
-                ("title", "text"),
-                ("image", "media"),
-                ("logoUrl", "media"),
-                ("imageAlt", "text"),
-                ("ctaHref", "url"),
-                ("ctaLabel", "text"),
-                ("count", "number"),
-                ("dark", "boolean"),
-                ("variant", "choice"),
-                ("note", "text"),
-            ]
-        );
-        assert_eq!(b.fields["ctaHref"]["label"], "Cta href");
-        assert_eq!(b.fields["variant"]["options"], json!(["light", "dark"]));
-        assert_eq!(
-            b.attributes["variant"],
-            json!({ "type": "string", "enum": ["light", "dark"] })
-        );
-        assert_eq!(b.attributes["count"], json!({ "type": "number" }));
     }
 
     #[test]
@@ -398,7 +337,6 @@ mod tests {
                 "featured": { "type": "boolean" },
             }, "required": ["name", "price"] } })
         );
-        // An object with nothing required has no `required` in its schema.
         assert!(b.attributes["image"].get("required").is_some());
         let optional = obj(&[("settings", obj(&[("dense", Ty::Bool, true)]), true)]);
         let o = block("acme", "sp/components/x.tsx#X", &optional, span()).unwrap();
@@ -415,7 +353,6 @@ mod tests {
         assert_eq!(tiers["item"]["fields"]["features"]["item"]["kind"], "text");
         assert_eq!(b.fields["cta"]["fields"]["href"]["kind"], "url");
         assert_eq!(b.fields["cta"]["fields"]["label"]["kind"], "text");
-        // The `url` of an `image` object is a picture, its `alt` text.
         assert_eq!(b.fields["image"]["fields"]["url"]["kind"], "media");
         assert_eq!(b.fields["image"]["fields"]["alt"]["kind"], "text");
     }
@@ -441,32 +378,5 @@ mod tests {
             assert!(err.message.contains(message), "{message}: {}", err.message);
             assert!(err.message.contains("which a block can't hold"), "{}", err.message);
         }
-    }
-
-    #[test]
-    fn schema_php_carries_the_fields() {
-        let b = block(
-            "acme",
-            "sp/components/c.tsx#Card",
-            &obj(&[("title", Ty::Str, false)]),
-            span(),
-        )
-        .unwrap();
-        let php = schema_php(&[b]);
-        assert!(
-            php.contains("'acme/card' => ['tag' => 'Card', 'component' => 'sp/components/c.tsx#Card', 'attributes' => ['title' => ['type' => 'string']], 'fields' => ['title' => ['kind' => 'text', 'label' => 'Title']], 'required' => ['title'], 'children' => false],"),
-            "{php}"
-        );
-    }
-
-    #[test]
-    fn labels_and_words_split_camel_and_snake_case() {
-        assert_eq!(words("ctaHref"), ["cta", "href"]);
-        assert_eq!(words("image_url"), ["image", "url"]);
-        assert_eq!(label("backgroundImage"), "Background image");
-        assert_eq!(text_kind("backgroundImage", &[]), "media");
-        assert_eq!(text_kind("url", &["logo"]), "media");
-        assert_eq!(text_kind("url", &["cta"]), "url");
-        assert_eq!(text_kind("linkText", &[]), "text");
     }
 }

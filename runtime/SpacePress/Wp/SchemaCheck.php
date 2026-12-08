@@ -4,46 +4,17 @@ declare(strict_types=1);
 
 namespace SpacePress\Wp;
 
-/**
- * The deploy-time schema check (spec §2.9): before a migration file runs, every statement the
- * compiler marked with `-- spacepress-check {json}` is measured against the live rows.
- *
- * - `drop` (a kind or a field): a table or column that holds rows is dropped only when the deploy
- *   names it with its exact live count, `--drop=likes=1204` or `--drop=likes.note=12`. A table SpacePress
- *   didn't create (`existingTable`) needs `--drop` even when empty.
- * - `required`: a field that becomes required refuses while rows have no value for it.
- * - `narrow`: a field whose stored type or length narrows refuses while values wouldn't fit
- *   (WordPress runs MySQL without strict mode, which would truncate or coerce them).
- * - `rename` and `alter` on a table SpacePress didn't create: refused without `--drop` naming the field.
- *
- * Every check names the table and column as they stand before its statement runs. All pending
- * statements are checked at once, so a `rename` earlier in the plan moves the name the later
- * checks count under; a table or column that can't be found is a refusal, never a zero count.
- * Every refusal is collected before anything runs, so one deploy reports them all. Additive
- * changes carry no check and apply without one.
- */
 final class SchemaCheck {
 
 	public const MARK = '-- spacepress-check ';
 
-	/** @var array<string, string> physical table => its name before any pending statement ran */
 	private array $tables = array();
-	/** @var array<string, array<string, string>> live table => [planned column => live column] */
 	private array $columns = array();
-	/** @var array<string, true> tables a pending statement creates */
 	private array $created = array();
 
-	/** @param array<string, int> $drops name => the row count the deploy confirmed */
 	public function __construct( private readonly Connection $db, private readonly array $drops = array() ) {
 	}
 
-	/**
-	 * `--drop` values: `name=N` (a kind, or `kind.field`), comma-separated or repeated. A host may
-	 * pass `['likes' => 1204]` instead; counts given as digit strings are accepted too.
-	 *
-	 * @param list<mixed>|array<string, mixed> $values
-	 * @return array<string, int>
-	 */
 	public static function drops( array $values ): array {
 		$drops = array();
 		if ( ! array_is_list( $values ) ) {
@@ -69,7 +40,6 @@ final class SchemaCheck {
 		return $drops;
 	}
 
-	/** The statement's check, or null when it carries none. */
 	public static function parse( string $statement ): ?array {
 		if ( ! str_starts_with( $statement, self::MARK ) ) {
 			return null;
@@ -78,22 +48,10 @@ final class SchemaCheck {
 		return json_decode( substr( explode( "\n", $statement, 2 )[0], strlen( self::MARK ) ), true, flags: JSON_THROW_ON_ERROR );
 	}
 
-	/** The statement without its check line: what the database runs. */
 	public static function sql( string $statement ): string {
 		return str_starts_with( $statement, self::MARK ) ? ( explode( "\n", $statement, 2 )[1] ?? '' ) : $statement;
 	}
 
-	/**
-	 * Refuses the pending statements when live rows don't allow them.
-	 *
-	 * `$applied` are the statements of partly applied files that already ran: they aren't measured,
-	 * but their renames are replayed, so a check written against the name a table had before the
-	 * plan finds the name it has now (a migration that failed after a rename resumes).
-	 *
-	 * @param array<string, list<string>> $pending migration id => its statements not yet applied
-	 * @param list<string> $applied statements already applied, in order
-	 * @throws SchemaRefused
-	 */
 	public function check( array $pending, array $applied = array() ): void {
 		foreach ( $applied as $statement ) {
 			$done = self::parse( $statement );
@@ -121,7 +79,6 @@ final class SchemaCheck {
 				if ( null !== $refusal ) {
 					$refusals[] = array( 'migration' => (string) $id ) + $refusal;
 				}
-				// Later checks see this statement's effect on names.
 				if ( 'rename' === $check['check'] ) {
 					$this->renamed( $check );
 				}
@@ -189,7 +146,6 @@ final class SchemaCheck {
 				return $narrow;
 			}
 		}
-		// A new column has no values yet: every row lacks it.
 		$rows = $this->count( $check, null === $column ? null : '{col} IS NULL' );
 		if ( null === $rows ) {
 			return $this->missing( $check );
@@ -200,7 +156,6 @@ final class SchemaCheck {
 		$field = substr( $name, strrpos( $name, '.' ) + 1 );
 		$keep  = "give $field a default with .default(value), which existing rows get, or keep it optional: "
 			. "delete the unapplied sp/_generated/migrations/$migration.sql, restore snapshot.json to the last deployed build, and build again.";
-		// The site keeps refusing until a migration runs again; filling the rows alone doesn't retry it.
 		$fix = null === $column ? ucfirst( $keep ) : "Fill those rows, then run `wp spacepress migrate` (or deploy again); or $keep";
 
 		return array(
@@ -213,7 +168,6 @@ final class SchemaCheck {
 		);
 	}
 
-	/** A table a pending statement creates: checks of it run against no rows. */
 	private function follow( string $statement ): void {
 		if ( preg_match( '/^CREATE TABLE (?:IF NOT EXISTS )?`((?:[^`]|``)+)`/', $statement, $m ) ) {
 			$this->created[ str_replace( '``', '`', $m[1] ) ] = true;
@@ -222,7 +176,6 @@ final class SchemaCheck {
 		}
 	}
 
-	/** A pending rename: later checks name the new table or column; it still holds the old one's rows. */
 	private function renamed( array $check ): void {
 		$to = (string) $check['to'];
 		if ( isset( $check['column'] ) ) {
@@ -240,10 +193,6 @@ final class SchemaCheck {
 		}
 	}
 
-	/**
-	 * A rename that already ran: the name a check uses (the one before the plan) now lives under
-	 * the new name. The opposite of renamed(), which keeps a pending rename's new name on the old.
-	 */
 	private function moved( array $check ): void {
 		$to = (string) $check['to'];
 		if ( isset( $check['column'] ) ) {
@@ -254,7 +203,6 @@ final class SchemaCheck {
 		}
 		$to   = str_replace( '{prefix}', $this->db->prefix(), $to );
 		$from = (string) $check['table'];
-		// Column renames recorded under the old table follow it.
 		if ( isset( $this->columns[ $from ] ) ) {
 			$this->columns[ $to ] = $this->columns[ $from ];
 			unset( $this->columns[ $from ] );
@@ -267,7 +215,6 @@ final class SchemaCheck {
 		$this->tables[ $from ] = $to;
 	}
 
-	/** The table as it is now, before any pending statement runs. */
 	private function live( string $table ): string {
 		return $this->tables[ $table ] ?? $table;
 	}
@@ -313,7 +260,6 @@ final class SchemaCheck {
 		);
 	}
 
-	/** A rename or retype of a column of a table SpacePress didn't create: only with --drop naming it. */
 	private function adopted_change( array $check ): ?array {
 		if ( ( $check['adopted'] ?? false ) !== true ) {
 			return null;
@@ -353,7 +299,6 @@ final class SchemaCheck {
 		);
 	}
 
-	/** The live column a check names, after pending renames; null when its table or column doesn't exist. */
 	private function column( array $check ): ?string {
 		$table  = $this->live( $check['table'] );
 		$column = (string) $check['column'];
@@ -371,10 +316,6 @@ final class SchemaCheck {
 			: $this->db->run( 'SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?', array( $table, $column ) ) !== array();
 	}
 
-	/**
-	 * Rows of the check's table, where `$where` holds for its column (`{col}` names it); 0 for a table
-	 * a pending statement creates; null when the table or column isn't there to count.
-	 */
 	private function count( array $check, ?string $where ): ?int {
 		$table = $this->live( $check['table'] );
 		if ( ! $this->exists( $table ) ) {
@@ -384,13 +325,10 @@ final class SchemaCheck {
 		if ( isset( $check['column'] ) && null !== $where ) {
 			$column = $this->column( $check );
 			if ( null === $column ) {
-				// A column a pending statement adds holds nothing yet.
 				return $this->added( $check ) ? 0 : null;
 			}
 			$sql .= ' WHERE ' . str_replace( '{col}', '`' . str_replace( '`', '``', $column ) . '`', $where );
 		}
-		// A count that can't be taken (the condition overflowed on some row, say) is never a zero:
-		// that would let the change through unmeasured.
 		try {
 			$n = $this->db->run( $sql )[0]['n'] ?? null;
 		} catch ( DbError $e ) {
@@ -425,7 +363,6 @@ final class SchemaCheck {
 		return (int) $n;
 	}
 
-	/** @var array<string, array<string, true>> table => columns pending statements add */
 	private array $adds = array();
 
 	private function added( array $check ): bool {

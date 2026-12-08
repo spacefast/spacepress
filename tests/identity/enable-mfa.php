@@ -1,5 +1,4 @@
 <?php
-// Enroll TOTP for the user whose email is on stdin; prints one recovery code (flow.test.ts).
 declare(strict_types=1);
 require __DIR__ . '/bootstrap.php';
 use SpacePress\Identity\{Plugin, Mfa};

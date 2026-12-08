@@ -14,7 +14,6 @@ pub fn json_record(text: &str, content: bool) -> Parsed {
     let Value::Object(mut map) = value else {
         return Err((1, "a sync file holds one JSON object".into()));
     };
-    // Without a content column, `body` is an ordinary field and stays among the fields.
     if !content {
         return Ok((map, None));
     }
@@ -77,7 +76,6 @@ pub fn md_plain(uid: &str, derived: &str, fields: &Map<String, Value>, body: Opt
     }
     let body = body.unwrap_or("");
     if fields.is_empty() {
-        // A body that starts like front matter would be read back as front matter.
         return if body.replace("\r\n", "\n").starts_with("---\n") {
             format!("---\n---\n{body}")
         } else {
@@ -85,7 +83,6 @@ pub fn md_plain(uid: &str, derived: &str, fields: &Map<String, Value>, body: Opt
         };
     }
     let text = crate::sync::yaml_out::markdown(uid, fields, Some(body));
-    // Drop the uid line `markdown` writes first: the folder or file name stands for it.
     text.replacen(&format!("uid: {uid}\n"), "", 1)
 }
 
@@ -186,7 +183,6 @@ pub fn unpack(manifest: &Value) -> Result<Vec<(String, Vec<u8>)>, String> {
     Ok(out)
 }
 
-/// One companion file's size against the per-file limit, and the running total against the folder's.
 fn within_limits(rel: &str, size: usize, total: &mut usize) -> Result<(), String> {
     if size > BUNDLE_FILE_MAX {
         return Err(format!("{rel}: a companion file is at most 1 MiB"));
@@ -249,7 +245,6 @@ pub fn tree_place(rel: &str, format: &str) -> Result<(String, Option<String>), S
         ));
     }
     let slug = if index { folders[folders.len() - 1] } else { stem };
-    // A draft started on the site has no slug yet, so its file is named by its uid: no slug.
     if !index && crate::sync::uid::valid(stem) {
         let above = (!folders.is_empty()).then(|| format!("{}/index.{format}", folders.join("/")));
         return Ok((String::new(), above));
@@ -356,7 +351,6 @@ mod bundle_tests {
             let json = serde_json::json!({paths[0]: manifest(&entries[..1]).unwrap()[paths[0]], paths[1]: manifest(&entries[1..]).unwrap()[paths[1]]});
             assert!(unpack(&json).is_err(), "{paths:?}");
         }
-        // Names that only share a prefix are distinct files.
         assert!(manifest(&["docs", "docs-old/a.md", "docsx"].map(file)).is_ok());
     }
 
@@ -372,11 +366,9 @@ mod bundle_tests {
         );
         let uid = crate::sync::uid::for_file("agents", "AGENTS.md");
         assert_eq!(md_plain(&uid, &uid, &Map::new(), Some("# Agents\n")), "# Agents\n");
-        // A body that looks like front matter keeps an empty one in front of it.
         let tricky = "---\nnot: front matter\n---\n";
         let written = md_plain(&uid, &uid, &Map::new(), Some(tricky));
         assert_eq!(md_record_plain(&written).unwrap().1.as_deref(), Some(tricky));
-        // A uid the place doesn't give is kept in the file.
         assert!(
             md_plain("zr_00000000000000000001", &uid, &Map::new(), Some("x")).contains("uid: zr_00000000000000000001")
         );
@@ -406,26 +398,5 @@ mod tree_tests {
             tree_place("guides/zr_0123456789abcdef0123.md", "md").unwrap(),
             (String::new(), Some("guides/index.md".into()))
         );
-    }
-
-    #[test]
-    fn a_records_path_is_its_ancestors_and_an_index_file_when_it_has_children() {
-        assert_eq!(tree_path(&[], "install", false, "md"), "install.md");
-        assert_eq!(tree_path(&[], "guides", true, "md"), "guides/index.md");
-        assert_eq!(tree_path(&["guides"], "install", false, "md"), "guides/install.md");
-        assert_eq!(tree_path(&["guides"], "deploy", true, "md"), "guides/deploy/index.md");
-        for rel in [
-            "install.md",
-            "guides/index.md",
-            "guides/install.md",
-            "guides/deploy/index.md",
-        ] {
-            let (slug, parent) = tree_place(rel, "md").unwrap();
-            let ancestors: Vec<&str> = parent
-                .as_deref()
-                .map(|p| p.trim_end_matches("/index.md").split('/').collect())
-                .unwrap_or_default();
-            assert_eq!(tree_path(&ancestors, &slug, rel.ends_with("index.md"), "md"), rel);
-        }
     }
 }

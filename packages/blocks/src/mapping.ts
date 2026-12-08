@@ -1,37 +1,18 @@
 import type { Diagnostic } from "./diagnostics.ts";
 import type { BlockAttributes, BlockNode, ContentNode, ElementNode, ElementProps, SourceLocation } from "./nodes.ts";
 
-/**
- * HTML tags in, blocks out.
- *
- * Native HTML is the authoring vocabulary, so this table is the whole contract
- * an author has to hold: `<p>` is a paragraph, `<h2>` is a level-2 heading,
- * `<section>` is a group that remembers its tag. Nothing is inferred beyond
- * the table: a flex-looking div is a group with those classes, never columns.
- *
- * Two things it refuses outright, with the node's location: a `style` prop
- * (classes and the block's own `style` attribute object are the styling
- * surface; inline styles do not survive the block editor) and a tag with no
- * block behind it. Both are reported rather than dropped, and mapping
- * continues past them so one bad tag does not hide the rest of a file's
- * problems.
- */
-
 export interface MappingResult {
   blocks: BlockNode[];
   diagnostics: Diagnostic[];
 }
 
-/** Tags that fold into the surrounding rich text instead of becoming blocks. */
 const PHRASING_TAGS = new Set([
   "a", "abbr", "b", "br", "cite", "code", "del", "em", "i", "ins", "kbd", "mark", "q", "s", "samp", "small",
   "span", "strong", "sub", "sup", "time", "u", "var",
 ]);
 
-/** Sectioning tags that become a group carrying their own tag name. */
 const GROUP_TAGS = new Set(["section", "article", "aside", "header", "footer", "main", "nav"]);
 
-/** `h1`–`h6`: the tag is the level the heading block stores. */
 const HEADING_TAG = /^h([1-6])$/;
 
 const HTML_ESCAPES = new Map([
@@ -41,14 +22,12 @@ const HTML_ESCAPES = new Map([
   ['"', "&quot;"],
 ]);
 
-/** Void elements, which close themselves rather than wrapping content. */
 const VOID_TAGS = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]);
 
 export function isInlineTag(tag: string): boolean {
   return PHRASING_TAGS.has(tag);
 }
 
-/** HTML's four attribute-and-text escapes. */
 export function escapeHtml(text: string): string {
   return text.replace(/[&<>"]/g, (character) => HTML_ESCAPES.get(character)!);
 }
@@ -64,7 +43,6 @@ const BOOLEAN_ATTRIBUTES = new Set(["hidden", "inert", "autofocus", "disabled", 
 function attributeString(props: ElementProps): string {
   return Object.entries(props)
     .flatMap(([name, value]) => {
-      // `class` is HTML's spelling and `className` is JSX's; both reach the markup as `class`.
       const attribute = name === "className" ? "class" : name;
       if (value === null || value === undefined) return [];
       if (typeof value === "boolean") {
@@ -88,7 +66,6 @@ export function renderRichTextHtml(nodes: readonly ContentNode[]): string {
     .map((node) => {
       if (node.kind === "text") return escapeHtml(node.text);
       if (node.kind === "block") {
-        // A block inside rich text has no inline spelling; its own text is the closest honest rendering.
         return renderRichTextHtml(node.inner);
       }
       const attributes = attributeString(node.props);
@@ -98,13 +75,11 @@ export function renderRichTextHtml(nodes: readonly ContentNode[]): string {
     .join("");
 }
 
-/** The props every mapped block-level tag accepts: the two that become block attributes, and `style`, refused separately. */
 const COMMON_PROPS = ["class", "className", "id", "style"] as const;
 
 /** HTML's `<ol type>` vocabulary, as the CSS `list-style-type` core/list stores. */
 const LIST_TYPES: Record<string, string> = { "1": "decimal", a: "lower-alpha", A: "upper-alpha", i: "lower-roman", I: "upper-roman" };
 
-/** A CSS length for an HTML dimension: a bare number is pixels, as it is on `<img width>`. */
 function cssLength(value: string | number): string {
   const text = String(value).trim();
   return /^\d+(\.\d+)?$/.test(text) ? `${text}px` : text;
@@ -124,21 +99,16 @@ function block(blockName: string, attrs: BlockAttributes, inner: ContentNode[], 
   return node;
 }
 
-/** One mapping pass. Diagnostics accumulate; the walk never stops on one. */
 class Mapper {
   readonly diagnostics: Diagnostic[] = [];
 
-  /** Map a run of nodes at block level. */
   blocks(nodes: readonly ContentNode[]): BlockNode[] {
     const out: BlockNode[] = [];
-    // Consecutive text and phrasing nodes are one paragraph's worth of rich
-    // text, so they accumulate until something block-level interrupts them.
     let run: ContentNode[] = [];
     const flush = () => {
       if (run.length === 0) return;
       const paragraph = run;
       run = [];
-      // Whitespace between elements is how JSX is indented, not content.
       if (paragraph.every((node) => node.kind === "text" && node.text.trim() === "")) return;
       const first = paragraph.find((node) => node.kind === "element");
       out.push(block("core/paragraph", {}, paragraph, first?.kind === "element" ? first.loc : undefined));
@@ -151,8 +121,6 @@ class Mapper {
       }
       if (node.kind === "block") {
         flush();
-        // An authored block still owns author JSX inside it, so its inner tree
-        // goes through the same mapping the file did.
         out.push(block(node.blockName, node.attrs, this.inner(node.inner), node.loc));
         continue;
       }
@@ -168,11 +136,6 @@ class Mapper {
     return out;
   }
 
-  /**
-   * Map the inside of an authored block. Rich text an author passed straight
-   * to a block component (`<Cover>caption</Cover>`) stays rich text; anything
-   * block-level maps as usual.
-   */
   private inner(nodes: readonly ContentNode[]): ContentNode[] {
     const hasBlockLevel = nodes.some((node) => node.kind === "block" || (isElement(node) && !isInlineTag(node.tag)));
     if (hasBlockLevel) return this.blocks(nodes);
@@ -205,7 +168,6 @@ class Mapper {
     });
   }
 
-  /** A prop that is text in HTML: a string or a number, nothing when absent, refused when anything else. */
   private text(node: ElementNode, name: string): string | null {
     const value = node.props[name];
     if (value === undefined || value === null || value === false) return null;
@@ -224,7 +186,6 @@ class Mapper {
     return false;
   }
 
-  /** A whole number, as HTML's `start` is. */
   private integer(node: ElementNode, name: string): number | null {
     const value = node.props[name];
     if (value === undefined || value === null || value === false) return null;
@@ -234,7 +195,6 @@ class Mapper {
     return null;
   }
 
-  /** Two spellings of one attribute; an element has one place for it, so the second is not merged or dropped. */
   private spelledTwice(node: ElementNode, html: string, jsx: string): void {
     if (node.props[html] === undefined || node.props[jsx] === undefined) return;
     this.diagnostics.push({ code: "unmappable_element", severity: "error", message: `<${node.tag}> has both "${html}" and "${jsx}"; they are one attribute.`, hint: "Keep one of them.", loc: node.loc });
@@ -244,7 +204,6 @@ class Mapper {
     this.spelledTwice(node, "class", "className");
   }
 
-  /** The block attributes every mapped tag carries when the author asked for them. */
   private common(node: ElementNode): BlockAttributes {
     const attrs: BlockAttributes = {};
     this.classSpelledTwice(node);
@@ -256,11 +215,6 @@ class Mapper {
     return attrs;
   }
 
-  /**
-   * Refuse every prop the tag's block has no attribute for. A `colspan` on a
-   * cell or a `start` on a list is mapped; a `data-track` on a paragraph has
-   * nowhere to go in block markup, and dropping it would be silent.
-   */
   private props(node: ElementNode, known: readonly string[]): void {
     for (const name of Object.keys(node.props)) {
       if (name === "style" || known.includes(name)) continue;
@@ -274,7 +228,6 @@ class Mapper {
     }
   }
 
-  /** Map one block-level element. Returns a run, because a div can dissolve. */
   private element(node: ElementNode): BlockNode[] {
     if (node.props.style !== undefined && node.tag !== "img") this.styleProp(node);
     const attrs = this.common(node);
@@ -291,7 +244,6 @@ class Mapper {
         return [block("core/paragraph", attrs, this.rich(node), node.loc)];
       case "div":
         this.props(node, COMMON_PROPS);
-        // A bare div dissolves; a classed one is the group the author meant. Never wrap for free.
         return Object.keys(attrs).length === 0 ? this.blocks(node.children) : [block("core/group", attrs, this.blocks(node.children), node.loc)];
       case "ul":
       case "ol":
@@ -332,7 +284,6 @@ class Mapper {
     return this.unmappable(node, `<${node.tag}> has no block.`, 'Use one of the mapped tags, or name a block directly with <Block name="…">.');
   }
 
-  /** `<ol>` numbering (`start`, `reversed`) and either list's `type` are core/list attributes. */
   private list(node: ElementNode): BlockAttributes {
     this.props(node, [...COMMON_PROPS, "start", "reversed", "type"]);
     const attrs: BlockAttributes = {};
@@ -349,11 +300,6 @@ class Mapper {
     return attrs;
   }
 
-  /**
-   * Children of a rich-text container, kept as inline nodes. Every element in
-   * there is still checked: a `style` prop three spans deep and a block-level
-   * tag inside a paragraph are both mistakes the author needs to hear about.
-   */
   private rich(node: ElementNode): ContentNode[] {
     this.checkInline(node.children);
     return [...node.children];
@@ -367,8 +313,6 @@ class Mapper {
       }
       if (!isElement(child)) continue;
       if (child.props.style !== undefined) this.styleProp(child);
-      // Phrasing tags are written as HTML text, so a value that is not text (a handler, an
-      // object) would be stringified into the markup. Refused here, where every phrasing element passes.
       this.classSpelledTwice(child);
       for (const [name, value] of Object.entries(child.props)) {
         if (name === "style" || value === null || value === undefined) continue;
@@ -380,7 +324,6 @@ class Mapper {
         continue;
       }
       if (VOID_TAGS.has(child.tag)) {
-        // A void tag renders without its children, so any it was given would vanish.
         this.onlyChildren(child, [], `a <${child.tag}> has no content`, "Remove the children.");
         continue;
       }
@@ -413,7 +356,6 @@ class Mapper {
     return [...text, ...nested];
   }
 
-  /** `<pre><code>` is the code block; a bare `<pre>` is still code. Anything beside the `<code>` is refused. */
   private code(node: ElementNode): ContentNode[] {
     const [code] = elementChildren(node, "code");
     if (code) {
@@ -443,10 +385,6 @@ class Mapper {
     return attrs;
   }
 
-  /**
-   * A structural child (figcaption, summary, thead, tr, td, …): checked for a
-   * style prop like any element, and for props the block has no place for.
-   */
   private structural(node: ElementNode, known: readonly string[] = [], hint?: string): ElementNode {
     if (node.props.style !== undefined) this.styleProp(node);
     const before = this.diagnostics.length;
@@ -455,7 +393,6 @@ class Mapper {
     return node;
   }
 
-  /** Refuse every child that is not one of the accepted ones, so nothing is dropped silently. */
   private onlyChildren(parent: ElementNode, accepted: readonly ContentNode[], what: string, hint: string): void {
     for (const child of parent.children) {
       if (accepted.includes(child)) continue;
@@ -472,7 +409,6 @@ class Mapper {
     }
     this.onlyChildren(image, [], "an image has no content", "Put a caption in a <figcaption> beside the <img>.");
     const own = this.common(image);
-    // One image block has one class and one anchor; a figure and its img both carrying one is a collision, not a merge.
     for (const key of Object.keys(own)) {
       if (!Object.hasOwn(attrs, key)) continue;
       const prop = key === "anchor" ? "id" : "class";
@@ -497,7 +433,6 @@ class Mapper {
     return attrs;
   }
 
-  /** The body is everything but the summaries: the first became the attribute, the rest were refused in details(). */
   private detailsBody(node: ElementNode): ContentNode[] {
     return this.blocks(node.children.filter((child) => !(isElement(child) && child.tag === "summary")));
   }
@@ -518,8 +453,6 @@ class Mapper {
       return rows;
     };
     const rowsIn = (section: "thead" | "tbody" | "tfoot") => {
-      // Every section of a kind contributes its rows, in document order; a row
-      // written straight into the table is a body row where it stands.
       const rows = node.children.flatMap((child) => {
         if (!isElement(child)) return [];
         if (child.tag === section) return rowsOf(child);
@@ -535,7 +468,6 @@ class Mapper {
     return { head: rowsIn("thead"), body: rowsIn("tbody"), foot: rowsIn("tfoot") };
   }
 
-  /** One cell as core/table stores it: content, tag, and the span and scope attributes HTML gives a cell. */
   private cell(node: ElementNode): Record<string, string> {
     this.structural(node, ["colSpan", "colspan", "rowSpan", "rowspan", "scope"]);
     this.spelledTwice(node, "colspan", "colSpan");

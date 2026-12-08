@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace SpacePress;
 
-/** The one ordered list of runtime feature modules, registered once per process. */
 final class Features {
 
 	private const MODULES           = array( Media\Module::class, Sync\Module::class, Abilities\Module::class, Jobs\Module::class, RateLimit::class, FieldAccess::class, Auth\Module::class, Locale\Module::class, Realtime\Module::class, Render\Cache::class, Render\Prebuilt::class, OpenApi::class, Search\Module::class, RuntimeSchema\Module::class, Live\Module::class );

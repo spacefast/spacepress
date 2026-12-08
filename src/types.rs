@@ -91,7 +91,6 @@ pub enum Ty {
     Error,
     /// Rendered, already escaped HTML from JSX (`\SpacePress\Html`).
     Html,
-    // SpacePress runtime values
     Collection(String),
     /// A database handle (`db` or `db.system`), carrying its compile-time read/write & trust capability.
     Db(DbCap),
@@ -208,7 +207,6 @@ impl Ty {
                 other => vec![other],
             };
             for p in parts {
-                // Merge `T[]` with `never[]` (from `[]` literals).
                 if let Ty::Array(el) = &p
                     && let Some(existing) = out.iter_mut().find(|x| matches!(x, Ty::Array(_)))
                 {
@@ -431,7 +429,6 @@ impl Ty {
             Ty::Instance(_, fields) => fields.field(name),
             Ty::Obj(fields) | Ty::ObjLiteral(fields) => fields.get(name).cloned(),
             Ty::Map(t) => Some(((**t).clone(), false)),
-            // A union of objects (blocks items): fields every member has.
             Ty::Union(items) if items.iter().all(|t| matches!(t, Ty::Obj(_) | Ty::ObjLiteral(_))) => {
                 let mut tys = Vec::new();
                 let mut optional = false;
@@ -488,7 +485,6 @@ pub fn col_base(c: &Column, json_ty: &dyn Fn(&Column) -> Ty, insert: bool) -> Ty
                     unreachable!()
                 };
                 f.shift_insert(0, "layout".into(), (Ty::StrLit(name.clone()), false));
-                // Not a real field: names the layout so `item.layout === "hero"` can narrow.
                 f.insert(layout_marker(name), (Ty::Never, true));
                 Ty::Obj(f)
             },
@@ -507,7 +503,6 @@ pub fn layout_of(t: &Ty) -> Option<&str> {
     f.keys().find_map(|k| k.strip_prefix("\u{0}layout:"))
 }
 
-/// Sub-fields as an object type: every key present on read; optional ones may be omitted on write.
 fn fields_obj(fields: &IndexMap<String, Column>, json_ty: &dyn Fn(&Column) -> Ty, insert: bool) -> Ty {
     Ty::Obj(
         fields
@@ -559,7 +554,6 @@ pub fn json_authored_ty(c: &Column) -> Ty {
     })
 }
 
-/// The type of a collection's primary key: row ids in `translations` and `translationOf` (§7.3).
 fn pk_ty(c: &Collection) -> Ty {
     c.primary_key().map(|p| col_base(p, &json_ty, false)).unwrap_or(Ty::Num)
 }
@@ -577,7 +571,6 @@ pub fn row_of_with(c: &Collection, json_ty: &dyn Fn(&Column) -> Ty) -> Ty {
         && let Ty::Obj(fields) = &mut row
         && let Some(t) = fields.get_mut("translations")
     {
-        // §7.3: derived locale → id of every row in the translation group.
         t.0 = Ty::Obj(
             c.columns["locale"]
                 .enum_values
@@ -630,18 +623,14 @@ pub fn insert_with(schema: &Schema, table: &str, json_ty: &dyn Fn(&Column) -> Ty
     let c = &schema.collections[table];
     let mut t = columns_insert(&c.columns, json_ty);
     if let Ty::Obj(fields) = &mut t {
-        // Storage computes these (a term's `count` and `url`).
         fields.retain(|name, _| !c.columns[name].read_only);
     }
     if c.localized
         && let Ty::Obj(fields) = &mut t
     {
-        // §7.3: system columns aren't written; `translationOf` joins another row's group on create.
         fields.shift_remove("translations");
         fields.shift_remove("translationGroup");
         fields.insert("translationOf".into(), (pk_ty(c).nullable(), true));
-        // A translation copies synced columns from its group, so hooks may omit them; a fresh row
-        // missing a required one is still refused by the pipeline (422 at the column).
         for col in c
             .columns
             .values()
@@ -740,8 +729,6 @@ fn authored_column(col: &Column, insert: bool) -> Ty {
     }
 }
 
-/// Declaration WriteStructured: nullable members may be omitted, including
-/// nested JSON members; NOT NULL members with defaults remain required.
 fn authored_structured_write(ty: Ty) -> Ty {
     match ty {
         Ty::Obj(fields) => Ty::Obj(

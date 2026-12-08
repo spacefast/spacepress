@@ -63,17 +63,14 @@ test('a build stopped before it cleaned up does not block the next one', async (
   await writeFile(path.join(root, 'browser/index.ts'), 'document.title = "after";');
   const generated = path.join(root, 'sp/_generated');
   await mkdir(generated);
-  // What Ctrl+C left: the lock directory 0.1.0 made, and its staging directories.
   const lock = path.join(generated, '.spacepress-assets-lock');
   await mkdir(lock);
   await mkdir(path.join(generated, '.frontend-abc123/assets'), { recursive: true });
   await mkdir(path.join(generated, '.spacepress-assets-build-def456/assets'), { recursive: true });
-  // A staging directory that holds the previous build it could not put back is kept.
   await mkdir(path.join(generated, '.spacepress-assets-build-ghi789/previous'), { recursive: true });
   assert.equal((await buildFrontend({ root })).main.scripts.length, 1);
   assert.deepEqual((await readdir(generated)).sort(), ['.spacepress-assets-build-ghi789', 'frontend.ts']);
 
-  // A lock naming a process that has exited, and the file such a process wrote before linking it.
   const exited = spawn(process.execPath, ['-e', '']);
   await once(exited, 'exit');
   await writeFile(lock, `${exited.pid}\n`);
@@ -83,14 +80,11 @@ test('a build stopped before it cleaned up does not block the next one', async (
   await assert.rejects(readFile(lock), { code: 'ENOENT' });
   assert.ok(!(await readdir(generated)).includes(scratch));
 
-  // A lock a running process holds still refuses a second build, and is left in place.
   await writeFile(lock, `${process.pid}\n`);
   await assert.rejects(buildFrontend({ root }), /Frontend build already running \(process \d+\)/);
   assert.equal(await readFile(lock, 'utf8'), `${process.pid}\n`);
   await rm(lock);
 
-  // Builds that start together over one stale lock: one runs at a time, and every build either
-  // finishes or is refused while another runs. None removes a lock another one holds.
   await writeFile(lock, `${exited.pid}\n`);
   const command = fileURLToPath(new URL('../bin/spacepress-frontend.mjs', import.meta.url));
   const results = await Promise.all(Array.from({ length: 4 }, async () => {
@@ -157,11 +151,9 @@ test('CLI and API infer configured app directory when dir is omitted, and honor 
   assert.match(await readFile(path.join(root, 'cms/_generated/frontend.ts'), 'utf8'), /\/spacepress-assets\/entrypoints\/main-/);
   await assert.rejects(readFile(path.join(root, 'sp/_generated/frontend.ts')), { code: 'ENOENT' });
 
-  // Explicit dir override takes precedence over spacepress.config.ts.
   await buildFrontend({ root, dir: 'custom/sp' });
   assert.match(await readFile(path.join(root, 'custom/sp/_generated/frontend.ts'), 'utf8'), /\/spacepress-assets\/entrypoints\/main-/);
 
-  // Invalid dir (explicit or from config) is rejected.
   for (const invalid of ['', ' . ', '../outside', './foo', 'foo/.', '.sp', 'public', 'emails', 'node_modules', 'a\\b']) {
     await assert.rejects(buildFrontend({ root, dir: invalid }), /Invalid app directory/, `expected rejection for ${JSON.stringify(invalid)}`);
   }

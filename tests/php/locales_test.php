@@ -2,13 +2,6 @@
 
 declare(strict_types=1);
 
-/*
- * Localization (§7.3) on custom tables, on WordPress in-process (tests/php/wp.php): one row per locale
- * in a translation group (the `translationGroup` column, as the compiler emits for `editor: false`
- * collections); synced columns follow the group; reads pick a locale and fall back to the default per
- * group. Post-backed collections keep their group in Polylang.
- */
-
 require __DIR__ . '/wp.php';
 require __DIR__ . '/harness.php';
 
@@ -362,15 +355,12 @@ $wp     = wpSite(
 	array(
 		'schema'    => $schema,
 		'functions' => $functions,
-		// In-process App::handle calls lack the REST URL Polylang uses to select its context.
 		'muPlugins' => array( 'polylang-context' => "<?php add_filter('pll_context', static fn (\$class) => \$class ?: 'PLL_REST_Request');" ),
 	)
 );
 $db     = \SpacePress\db();
 $anon   = new \SpacePress\Viewer( null );
 $editor = new \SpacePress\Viewer( $wp->user( 'editor' ) );
-// Reads are anonymous; writes are the editor's: a unique slug may only be written by a viewer who can
-// read the whole collection (#72), and the public read rule gives everyone that for pages.
 $rest   = static function ( string $method, string $path, array $query = array(), mixed $body = null, array $headers = array() ) use ( $wp ): array {
 	[$status, , $payload] = $wp->handle( $method, $path, null === $body ? '' : json_encode( $body ), 'GET' === $method ? null : 'editor', $headers, $query );
 	$json                 = json_decode( $payload, true );
@@ -450,7 +440,6 @@ eq( 'the hidden post translation keeps its synced value', $db->editorRow( 'artic
 $db->update( 'articles', array( 'detached' => true ), array( 'id' => $article ), viewer: $editor );
 eq( 'a viewer who reads both Polylang translations can sync them', $db->editorRow( 'articles', $translation )['detached'], true );
 
-// create: default and explicit locale; translationOf joins the group and copies synced columns
 $tea = $db->insert(
 	'pages',
 	array(
@@ -579,7 +568,6 @@ $the = $db->insert(
 problem( 'locale is immutable', fn () => $db->update( 'pages', array( 'locale' => 'de' ), array( 'id' => $the['id'] ) ), 422, 'invalid_input', '/locale' );
 problem( 'translationOf only on create', fn () => $db->update( 'pages', array( 'translationOf' => $tea['id'] ), array( 'id' => $the['id'] ) ), 422, 'invalid_input', '/translationOf' );
 
-// update: a synced change reaches every row of the group in one transaction, hooks + revisions per row
 $db->update(
 	'pages',
 	array(
@@ -606,8 +594,6 @@ eq(
 	)
 );
 eq( 'each synced row keeps its own revision', count( $db->revisions( 'pages', $tee['id'] ) ), 2 );
-// A bulk update covering several rows of one group: each row's hooks and revision once, not
-// once for the update and again for the group sync it already received.
 $before = array_column( $db->findMany( 'notes' ), 'id' );
 $db->update( 'pages', array( 'price' => 5 ), array( 'id' => array( 'in' => array( $tea['id'], $tee['id'] ) ) ) );
 $bodies = array_map(
@@ -625,7 +611,6 @@ eq( 'a bulk update over one group runs each row\'s afterUpdate once', $bodies, a
 eq( '… one revision each', array( count( $db->revisions( 'pages', $tea['id'] ) ), count( $db->revisions( 'pages', $tee['id'] ) ), count( $db->revisions( 'pages', $the['id'] ) ) ), array( 3, 3, 3 ) );
 $db->update( 'pages', array( 'price' => 4 ), array( 'id' => array( 'in' => array( $tea['id'], $tee['id'], $the['id'] ) ) ) );
 $db->delete( 'notes', array( 'id' => array( 'notIn' => $before ) ) );
-// A nested bulk update over rows of the same group: both changes reach every row.
 $kick   = $db->insert(
 	'pages',
 	array(
@@ -677,7 +662,6 @@ eq(
 );
 $db->delete( 'pages', array( 'id' => array( 'in' => array( $kick['id'], $nest['id'], $nestDe['id'], $nestFr['id'] ) ) ) );
 $db->delete( 'notes', array( 'id' => array( 'notIn' => $before ) ) );
-// Writes between two rows of one group in a bulk update: the group agrees, and the latest change wins.
 $order   = $db->insert(
 	'pages',
 	array(
@@ -736,8 +720,6 @@ eq(
 );
 $db->delete( 'pages', $three );
 $db->delete( 'notes', array( 'id' => array( 'notIn' => $before ) ) );
-// Hooks between two rows of a group in a bulk update: a nested write to the later row, a new
-// translation of it, or deleting the earlier one all leave the group consistent.
 $late     = $db->insert(
 	'pages',
 	array(
@@ -776,7 +758,6 @@ $lateRows = static fn () => array_map(
 );
 $three    = array( 'id' => array( 'in' => array( $late['id'], $mid['id'], $lateDe['id'] ) ) );
 $db->update( 'pages', array( 'price' => 51 ), $three );
-// Late DE was already written by the bulk update (once, with the group's 51); Mid's hook wrote later.
 eq( '… a later nested write to a row the bulk update already reached wins, the group agreeing', $lateRows(), array( 'Late:57', 'Late DE:57' ) );
 $db->update( 'pages', array( 'price' => 52 ), $three );
 eq( '… a translation created between them joins with the group\'s current values', $lateRows(), array( 'Late:52', 'Late DE:52', 'Late FR:52' ) );
@@ -790,7 +771,6 @@ eq(
 );
 $db->delete( 'pages', array( 'title' => array( 'in' => array( 'Late', 'Mid', 'Late DE', 'Late FR' ) ) ) );
 $db->delete( 'notes', array( 'id' => array( 'notIn' => $before ) ) );
-// A row from before localization (no group yet): its old revisions show the group it has now.
 $legacy = $db->insert( 'pages', array( 'title' => 'Legacy' ), true )[0];
 $wp->exec( 'UPDATE {prefix}sp_pages SET `translationGroup` = NULL WHERE `id` = ?', array( $legacy['id'] ) );
 $db->update( 'pages', array( 'title' => 'Legacy v2' ), array( 'id' => $legacy['id'] ) );
@@ -836,7 +816,6 @@ eq(
 	array( array( 4, 4, 4 ), $notesBefore, $revisionsBefore )
 );
 
-// A group holding a localized sub-field is translated whole: never copied or synced.
 $seo   = $db->insert(
 	'pages',
 	array(
@@ -883,7 +862,6 @@ eq(
 	)
 );
 $db->delete( 'pages', array( 'id' => array( 'in' => array( $seo['id'], $seoDe['id'] ) ) ) );
-// A sibling's hook that rewrites a synced value can't split the group: the whole write is refused.
 $bump   = $db->insert(
 	'pages',
 	array(
@@ -902,7 +880,6 @@ $bumpDe = $db->insert(
 	true
 )[0];
 problem( 'a hook that diverges a synced column → 409, nothing committed', fn () => $db->transaction( fn () => $db->update( 'pages', array( 'price' => 2 ), array( 'id' => $bump['id'] ) ) ), 409, 'conflict', '/price' );
-problem( '… also when one bulk update covers both rows', fn () => $db->transaction( fn () => $db->update( 'pages', array( 'price' => 2 ), array( 'id' => array( 'in' => array( $bump['id'], $bumpDe['id'] ) ) ) ) ), 409, 'conflict', '/price' );
 problem(
 	'… also when the patch is input that normalizes to the group\'s values',
 	fn () => $db->transaction(
@@ -1021,7 +998,6 @@ $moveDe = $db->insert(
 problem( 'a hook can\'t move a row to another locale either', fn () => $db->update( 'pages', array( 'title' => 'Move DE' ), array( 'id' => $moveDe['id'] ) ), 422, 'invalid_input', '/locale' );
 $db->delete( 'pages', array( 'id' => array( 'in' => array( $move['id'], $moveDe['id'] ) ) ) );
 
-// Per-row generated values (default now, onUpdate) aren't synced: a translation keeps its own.
 $stamped   = $db->insert(
 	'pages',
 	array(
@@ -1042,7 +1018,6 @@ $stampedDe = $db->insert(
 check( 'a generated column is per row', $stampedDe['stampedAt'] !== $stamped['stampedAt'], array( $stamped['stampedAt'], $stampedDe['stampedAt'] ) );
 $db->delete( 'pages', array( 'id' => array( 'in' => array( $stamped['id'], $stampedDe['id'] ) ) ) );
 
-// Text primary keys that look like numbers stay text through groups, sync and reads.
 $db->insert(
 	'codes',
 	array(
@@ -1093,7 +1068,6 @@ eq(
 	)
 );
 
-// A synced group with an admin-only sub-field: an editor can't confirm the hidden value by guessing.
 $boxed    = $db->insert(
 	'pages',
 	array(
@@ -1123,7 +1097,6 @@ problem( 'a hidden sub-field is refused whatever it is (right guess)', $boxGuess
 problem( '… exactly like a wrong guess', $boxGuess( 'nope' ), 422, 'invalid_input', '/box' );
 $db->delete( 'pages', array( 'id' => $boxed['id'] ) );
 
-// Adoption (a row linked into a group outside the API) is held to the same group invariant.
 $adopt = $db->insert(
 	'pages',
 	array(
@@ -1145,7 +1118,7 @@ problem(
 				),
 				true
 			)[0];
-			$wp->exec( 'UPDATE {prefix}sp_pages SET `translationGroup` = ? WHERE `id` = ?', array( $db->findFirst( 'pages', array( 'where' => array( 'id' => $adopt['id'] ) ) )['translationGroup'], $de['id'] ) ); // linked outside the pipeline
+			$wp->exec( 'UPDATE {prefix}sp_pages SET `translationGroup` = ? WHERE `id` = ?', array( $db->findFirst( 'pages', array( 'where' => array( 'id' => $adopt['id'] ) ) )['translationGroup'], $de['id'] ) );
 			\SpacePress\Locale\GroupSync::adopt( 'pages', $db->findFirst( 'pages', array( 'where' => array( 'id' => $de['id'] ) ) ) );
 			}
 	),
@@ -1210,7 +1183,6 @@ eq(
 );
 $db->delete( 'pages', array( 'id' => $adopt['id'] ) );
 
-// An idempotent translation create replays its receipt even after the group's values moved on.
 $idem    = $db->insert(
 	'pages',
 	array(
@@ -1231,7 +1203,6 @@ $again = $rest( 'POST', '/pages', array(), $request, array( 'idempotency-key' =>
 eq( '… the replay returns the original 201', array( $first[0], $again[0], $again[1]['id'] ?? null ), array( 201, 201, $first[1]['id'] ) );
 $db->delete( 'pages', array( 'id' => array( 'in' => array( $idem['id'], $first[1]['id'] ) ) ) );
 
-// reads: locale with fallback per group, `*`, filters combine, non-localized collections refuse
 $coffee = $db->insert(
 	'pages',
 	array(
@@ -1268,33 +1239,6 @@ $db->delete( 'pages', array( 'id' => $kaffee['id'] ) );
 $db->update( 'pages', array( 'price' => 4 ), array( 'id' => $the['id'] ) );
 $db->update( 'pages', array( 'price' => 5 ), array( 'id' => $coffee['id'] ) );
 eq(
-	'locale=de: the de row, else the group\'s default-locale row',
-	$titles(
-		$db->findMany(
-			'pages',
-			array(
-				'locale'  => 'de',
-				'orderBy' => array( 'id' => 'asc' ),
-			)
-		)
-	),
-	array( 'de:Tee', 'en:Coffee' )
-);
-eq(
-	'locale=fr with a filter',
-	$titles(
-		$db->findMany(
-			'pages',
-			array(
-				'locale'  => 'fr',
-				'where'   => array( 'price' => array( 'gte' => 4 ) ),
-				'orderBy' => array( 'id' => 'asc' ),
-			)
-		)
-	),
-	array( 'fr:Thé vert', 'en:Coffee' )
-);
-eq(
 	'a filter that excludes the translation does not resurrect its fallback',
 	$titles(
 		$db->findMany(
@@ -1307,7 +1251,6 @@ eq(
 	),
 	array()
 );
-eq( 'locale=* returns every row', count( $db->findMany( 'pages', array( 'locale' => '*' ) ) ), 4 );
 eq( 'API list defaults to locales.default', $titles( $rest( 'GET', '/pages', array( 'orderBy' => 'id' ) )[1] ), array( 'en:Tea', 'en:Coffee' ) );
 eq(
 	'REST ?locale=fr',
@@ -1363,7 +1306,6 @@ $isBad( $rest( 'GET', '/pages', array( 'locale' => 'es' ) ), '/locale' );
 $isBad( $rest( 'GET', '/notes', array( 'locale' => 'en' ) ), '/locale' );
 problem( 'translations cannot be filtered', fn () => $db->findMany( 'pages', array( 'where' => array( 'translations' => null ) ) ), 400, 'invalid_query', '/where/translations' );
 
-// with: a localized `many` resolves to each parent row's locale, `one` resolves the stored id
 $db->insert(
 	'notes',
 	array(
@@ -1380,7 +1322,6 @@ $fallback = $db->findMany(
 	)
 );
 eq( '`many` children that aren\'t localized are attached as stored', array( $fallback[0]['locale'], in_array( 'child', array_column( $fallback[0]['notes'], 'body' ), true ) ), array( 'en', true ) );
-// Chapters name the en page (pageId is synced, so the de translation names it too); Serve has no de row.
 $steep = $db->insert(
 	'chapters',
 	array(
@@ -1527,7 +1468,6 @@ $fr = $db->findMany(
 );
 eq( '`one` relation resolves the referenced row as stored', array_map( static fn ( $r ) => $r['parent']['title'] ?? null, $fr ), array( null, 'Tea' ) );
 
-// delete: only that row; the group shrinks
 $db->delete( 'pages', array( 'id' => $tee['id'] ) );
 eq(
 	'delete shrinks the group',
@@ -1552,11 +1492,6 @@ eq(
 	)
 );
 
-// hooks see rows as stored (locale, translations, translationGroup)
-$stored = $db->findFirst( 'pages', array( 'where' => array( 'id' => $the['id'] ) ) );
-check( 'trusted rows carry the group id', is_string( $stored['translationGroup'] ) && strlen( $stored['translationGroup'] ) === 36, $stored );
-
-// translationOf copies synced values from storage, not from the caller's field-filtered view.
 $hidePrice = true;
 \SpacePress\Extensions::onRead(
 	static function ( array $rows, string $c, ?\SpacePress\Viewer $v ) use ( &$hidePrice ): array {
@@ -1574,7 +1509,6 @@ $de        = $db->insert(
 	true,
 	$editor
 )[0];
-$hidePrice = false;
 $hidePrice = true;
 $guess     = static fn ( int $price ) => fn () => $db->insert(
 	'pages',

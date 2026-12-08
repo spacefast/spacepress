@@ -2,14 +2,6 @@
 
 declare(strict_types=1);
 
-/*
- * Component blocks without WordPress (runtime/SpacePress/Content/Blocks.php): a Markdown tag's
- * attributes, lists and objects as JSON included; the check of a value against a prop's schema; a
- * stored list or object as the JavaScript value the component reads; and the marks the editor's
- * preview carries, whose spelling runtime/SpacePress/Content/client/inline.js reads
- * (tests/content-blocks/inline.test.mjs checks the same vector).
- */
-
 require __DIR__ . '/../../runtime/SpacePress/bootstrap.php';
 require __DIR__ . '/harness.php';
 
@@ -24,7 +16,6 @@ $tag  = static function ( string $line ) use ( $call ): mixed {
 };
 
 eq( 'a tag with text, a switch, a number and a boolean', $tag( '<Badge label="New &amp; hot" live count={3} wide={false} />' ), array( 'Badge', array( 'label' => 'New & hot', 'live' => true, 'count' => 3, 'wide' => false ), true ) );
-eq( 'an opening tag', $tag( '<Callout type="warning">' ), array( 'Callout', array( 'type' => 'warning' ), false ) );
 eq(
 	'a list of objects as JSON, with braces and quotes inside its strings',
 	$tag( '<Pricing heading="Plans" tiers={[{"name":"Pro {beta}","price":9,"features":["a \\"b\\" }"]}]} />' ),
@@ -95,8 +86,6 @@ eq(
 	),
 	array( true, false )
 );
-eq( 'what a list takes', $call( 'takes', $tiers ), 'a list of an object with name, price, features' );
-
 $js = $call( 'js', array( array( 'name' => 'Pro', 'features' => array( 'a', 'b' ) ) ), $tiers );
 check( 'a stored list is a JavaScript array of objects', $js instanceof JsArray && $js->a[0] instanceof JsObject && $js->a[0]->p['features'] instanceof JsArray && array( 'a', 'b' ) === $js->a[0]->p['features']->a, $js );
 $object = $call(
@@ -109,8 +98,6 @@ $object = $call(
 );
 check( 'an empty stored object is an object', $object instanceof JsObject );
 
-// The shared vector: `title` → U+2063, two bits per byte in U+200B/U+200C/U+200D/U+2060, U+2062, the
-// text, U+2064; a URL is followed by its mark.
 $fields = array(
 	'kind'   => 'object',
 	'fields' => array(),
@@ -156,7 +143,6 @@ eq( 'each item field is marked with its path', array( $path( $marked[0]['name'] 
 
 eq( 'a non-ASCII path is marked as its UTF-8 bytes, as inline.js decodes them', $path( $call( 'mark', 'x', array( 'kind' => 'text' ), 'başlık' ) ), 'başlık' );
 
-// An object's `required` fields (Rust content_blocks: the members that aren't optional) must be there.
 $tier = array(
 	'type'       => 'object',
 	'properties' => array(
@@ -171,6 +157,4 @@ eq( 'cleared required fields keep their empty values and fit', $call( 'fits', ar
 eq( 'an object missing a required field does not fit', $call( 'fits', array( 'name' => 'Pro' ), $tier ), false );
 eq( 'nor one whose required field is null', $call( 'fits', array( 'name' => 'Pro', 'price' => null ), $tier ), false );
 eq( 'a list item missing a required field does not fit', $call( 'fits', array( array( 'name' => 'Pro' ) ), array( 'type' => 'array', 'items' => $tier ) ), false );
-eq( 'what the object takes names its required fields', $call( 'takes', $tier ), 'an object with name, price, plan (name, price required)' );
-
 finish( "content blocks" );

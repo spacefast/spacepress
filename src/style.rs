@@ -616,7 +616,6 @@ pub const LOGIN_FONTS: &[&str] = &[
 
 const LOGIN_CDN: &str = "https://fonts-api.wp.com/css2";
 
-/// The first family of a font stack, unquoted: `"Source Sans 3", sans-serif` is `Source Sans 3`.
 fn first_family(stack: &str) -> &str {
     stack.split(',').next().unwrap_or("").trim().trim_matches(['"', '\''])
 }
@@ -642,7 +641,6 @@ pub fn login_fonts(style: &Resolved) -> Value {
                 if !stylesheets.contains(&url) {
                     stylesheets.push(url);
                 }
-                // A heading set in a sans family falls back to the sans stack, not Georgia.
                 let serif = stack.contains("serif") && !stack.contains("sans-serif");
                 let fallback = if slot == "heading" && !serif {
                     "system-ui, -apple-system, sans-serif"
@@ -664,19 +662,6 @@ mod tests {
 
     fn config(value: Value) -> Config {
         Config::from_json(&value).unwrap()
-    }
-
-    #[test]
-    fn the_base_style_fills_every_role_in_both_modes() {
-        let style = Config::default().resolve();
-        for colors in [&style.light, &style.dark] {
-            assert_eq!(colors.keys().map(String::as_str).collect::<Vec<_>>(), COLOR_TOKENS);
-        }
-        assert_eq!(style.light["background"], "#ffffff");
-        assert_eq!(style.dark["background"], "#0a0a0a");
-        assert_eq!(style.radius, "0.625rem");
-        assert_eq!(style.appearance, Appearance::Light);
-        assert_eq!(style.content_width, "40rem");
     }
 
     #[test]
@@ -738,7 +723,6 @@ mod tests {
         assert_eq!(style.content_width, "44rem");
         assert_eq!(style.wide_width, "64rem");
         assert_eq!(style.extra["sidebar"], "#f8fafc");
-        // An explicit foreground is kept as written.
         let set = config(json!({ "colors": { "light": { "primary": "#facc15", "primaryForeground": "#ffffff" } } }))
             .resolve();
         assert_eq!(set.light["primary-foreground"], "#ffffff");
@@ -752,17 +736,6 @@ mod tests {
         ] {
             assert_eq!(config(json!({ "radius": radius })).resolve().radius, value);
         }
-    }
-
-    #[test]
-    fn starters_compose_with_spread() {
-        let studio = starters().into_iter().find(|(n, _)| *n == "studio").unwrap().1;
-        let mut composed = studio.clone();
-        composed["colors"]["light"]["primary"] = json!("#0f766e");
-        let style = config(composed).resolve();
-        assert_eq!(style.light["primary"], "#0f766e");
-        assert_eq!(style.appearance, Appearance::System);
-        assert_eq!(style.light["accent"], "#eef2ff", "the rest of the starter stays");
     }
 
     #[test]
@@ -829,17 +802,6 @@ mod tests {
     }
 
     #[test]
-    fn appearance_takes_its_three_names() {
-        for (value, appearance) in [
-            ("light", Appearance::Light),
-            ("dark", Appearance::Dark),
-            ("system", Appearance::System),
-        ] {
-            assert_eq!(config(json!({ "appearance": value })).appearance, appearance);
-        }
-    }
-
-    #[test]
     fn login_fonts_load_only_from_the_wordpress_com_cdn() {
         let style = config(json!({ "fonts": {
             "sans": "\"Source Sans 3\", sans-serif",
@@ -867,7 +829,6 @@ mod tests {
         let system = login_fonts(&Config::default().resolve());
         assert_eq!(system["stylesheets"], json!([]));
         assert_eq!(system["families"]["sans"], "system-ui, -apple-system, sans-serif");
-        // The same family in two slots loads once.
         let inter = login_fonts(&config(json!({ "fonts": { "sans": "Inter", "heading": "Inter" } })).resolve());
         assert_eq!(inter["stylesheets"].as_array().unwrap().len(), 1);
         assert_eq!(

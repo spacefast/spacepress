@@ -1,6 +1,3 @@
-//! Verifies SpacePress config, built-in module specifiers and their compatibility aliases,
-//! `spacepress.source-bundle.v1` capture/compile, and `ctx.connectors.call()` compilation.
-
 #[cfg(feature = "host")]
 #[test]
 fn spacepress_config_and_connectors_compile_to_store() {
@@ -108,8 +105,6 @@ export const countNotes = query(
     assert_eq!(stored.manifest.name, "notes-app");
 }
 
-/// Compiles one `spacepress.config.ts` through the host path: the app plugin's functions.php, or the
-/// build's refusal as `message (help)`.
 #[cfg(feature = "host")]
 fn compile_config(config: &str) -> Result<String, String> {
     let temp = tempfile::tempdir().unwrap();
@@ -148,7 +143,6 @@ export default defineConfig({ name: "outbox-app" });
 "#,
     )
     .unwrap();
-    // The PHP formatter pads calls; compare without whitespace.
     let flat: String = php.chars().filter(|c| !c.is_whitespace()).collect();
     for call in [
         "\\SpacePress\\Connectors::enqueue('fulfilment','create_shipment',(new\\SpacePress\\JsObject(array('order'=>$order))),(new\\SpacePress\\JsObject(array('key'=>",

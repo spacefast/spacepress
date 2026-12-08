@@ -1,6 +1,4 @@
 export function authorProfileExpansion(kind, kinds) {
-  // The blog and site examples use authorId: ref(authors). Project only public
-  // profile columns, so arbitrary account and contact fields never travel to Astro.
   const relation = kind?.relations?.authorId;
   if (relation?.kind !== "one" || relation.collection !== "authors") return {};
   const columns = kinds.authors?.columns;

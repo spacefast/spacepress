@@ -4,10 +4,6 @@ namespace SpacePress;
 
 use SpacePress\Vendor\Rowbot\URL\URLSearchParams as WhatwgParams;
 
-/**
- * WHATWG `URLSearchParams`, backed by the bundled rowbot/url. A URL's `searchParams` shares its
- * list with that URL, so writes update `url.search` exactly as the standard's update steps do.
- */
 final class JsUrlSearchParams implements \Stringable {
 
 	private function __construct( private readonly WhatwgParams $params ) {}
@@ -15,7 +11,6 @@ final class JsUrlSearchParams implements \Stringable {
 	public static function of( WhatwgParams $params ): self {
 		return new self( $params ); }
 
-	/** `new URLSearchParams(init?)`: a string, a sequence of [name, value] pairs, or a record. */
 	public static function construct( mixed $init = JsUndefined::Value ): self {
 		if ( JsUndefined::Value === $init ) {
 			return new self( new WhatwgParams() ); }

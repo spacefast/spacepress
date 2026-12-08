@@ -1,7 +1,3 @@
-//! Flow-insensitive mutation effects, computed before return/capture inference.
-//! Binding spans distinguish shadowed locals; call edges carry parameter paths
-//! back to arguments without treating scalar parameter assignment as a write.
-
 use super::*;
 use indexmap::{IndexMap, IndexSet};
 
@@ -9,15 +5,10 @@ use indexmap::{IndexMap, IndexSet};
 pub(super) enum Step {
     Field(String),
     Index,
-    /// Array mutators may remove every element, invalidating a lower bound.
     Resize,
-    /// A raw JavaScript write can replace the value's entire static domain.
     DynamicValue,
-    /// A bounded JavaScript write can replace any value below this prefix.
     DynamicDescendants,
-    /// Recursive calls can reach descendants beyond the program's explicit paths.
     Descendants,
-    /// A widened typed binding can change descendants, optionally with one terminal field name.
     TypedDescendants(Option<String>),
     Result,
     PrototypeOf,
@@ -43,15 +34,11 @@ impl Place {
     }
 }
 
-// Debug builds count path projections, the step every solver rule repeats per pair of places,
-// so a test can bound the solver's work by the size of its result (see `debug_dump`).
 #[cfg(debug_assertions)]
 thread_local! {
     static PROJECTIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// An indexed read can select a named object property as well as an array
-/// element. Keep the remainder so container operations preserve nested values.
 fn projected_suffix<'a>(path: &'a [Step], prefix: &[Step]) -> Option<&'a [Step]> {
     #[cfg(debug_assertions)]
     PROJECTIONS.with(|count| count.set(count.get() + 1));
@@ -79,13 +66,8 @@ fn callable_at(value: &Place, callee: &Place) -> bool {
     value.binding == callee.binding && projected_suffix(&value.path, &callee.path).is_some_and(<[Step]>::is_empty)
 }
 
-/// A place's number in the solver's table of places. Event sets and function summaries hold
-/// numbers, because they repeat the same few thousand places millions of times. See
-/// docs/decisions/2026-11-12-effects-event-scale.md.
 type Id = u32;
 
-/// An insertion-ordered set of place numbers: the order for the solver's read cursors, and one
-/// bit per place number for membership.
 #[derive(Clone, Default)]
 struct IdSet {
     order: Vec<Id>,
@@ -108,13 +90,11 @@ impl IdSet {
     fn len(&self) -> usize {
         self.order.len()
     }
-    /// The numbers from position `from` up to `to`, in insertion order.
     fn unread(&self, from: usize, to: usize) -> &[Id] {
         self.order.get(from..to).unwrap_or_default()
     }
 }
 
-/// Numbers a place, adding it to the table the first time.
 fn intern(places: &mut IndexSet<Place>, place: Place) -> Id {
     places.insert_full(place).0 as Id
 }
@@ -127,19 +107,16 @@ pub(super) struct Effects {
     numeric: IndexMap<Span, IndexSet<Vec<Step>>>,
     incoming: IndexMap<Span, IndexSet<Vec<Step>>>,
     incoming_writes: IndexMap<Span, IndexSet<Vec<Step>>>,
-    /// The places the sets below number.
     places: IndexSet<Place>,
     capture_writes: IndexMap<Span, Vec<Id>>,
     events: IndexMap<Span, Vec<Id>>,
     write_events: IndexMap<Span, Vec<Id>>,
     expression_writes: IndexMap<Span, Vec<Id>>,
     loop_writes: IndexMap<Span, Vec<Id>>,
-    /// Every reachable write, by the binding it starts from.
     binding_writes: IndexMap<Span, IndexSet<Vec<Step>>>,
 }
 
 impl Effects {
-    /// The places of one solved set, in the order the solver found them.
     fn places_in<'a>(
         &'a self,
         sets: &'a IndexMap<Span, Vec<Id>>,
@@ -149,10 +126,6 @@ impl Effects {
             .map(|ids| ids.iter().map(|id| &self.places[*id as usize]))
     }
 
-    /// Paths written below `binding` anywhere reachable. Calls carry a helper's writes back to
-    /// the argument it was given, and copies carry them across aliases, so this covers writes
-    /// through helpers, closures and other names for the same value. Every callee in compiled
-    /// code is itself compiled, so an argument passed to a call has no unseen writer.
     pub fn writes_below(&self, binding: Span) -> Vec<Vec<Step>> {
         self.binding_writes
             .get(&binding)
@@ -224,8 +197,6 @@ impl Effects {
         }
         #[cfg(debug_assertions)]
         PROJECTIONS.with(|count| count.set(0));
-        // A solve that finds a binding past its widening threshold stops; the next
-        // solve starts again from the initial graph with that binding widened. See `WIDEN_ABOVE`.
         let mut widened = IndexMap::new();
         let effects = loop {
             let mut attempt = graph.clone();
@@ -279,8 +250,6 @@ impl Effects {
         )
     }
 
-    /// Keep authored parameter constraints separate from numeric values and
-    /// tuple positions changed by the caller before invoking us.
     pub fn parameter_type(&self, binding: Span, ty: &Ty) -> Ty {
         let ty = self.incoming_writes.get(&binding).map_or_else(
             || ty.clone(),
@@ -296,8 +265,6 @@ impl Effects {
         )
     }
 
-    /// A write invalidates refinements of that location and its descendants.
-    /// Sibling refinements and the authored assignment constraint remain intact.
     pub fn invalidate(&self, event: Span, binding: Span, view: &[Step], ty: &Ty, constraint: &Ty) -> Ty {
         self.places_in(&self.write_events, event).map_or_else(
             || ty.clone(),
@@ -343,10 +310,6 @@ impl Effects {
     }
 }
 
-/// What a place changes below a read view: its steps after the view when it lies under it, or
-/// its descendant summary when it was cut above the end of the view and so
-/// covers all of it, as `projected_suffix` treats that step. Steps before the cut must equal
-/// the view's.
 fn below_view<'a>(path: &'a [Step], view: &[Step]) -> Option<(&'a [Step], bool)> {
     if let Some(rest) = path.strip_prefix(view) {
         return Some((rest, false));
@@ -367,9 +330,9 @@ fn invalidate_paths<'a>(
     ty: &Ty,
     constraint: &Ty,
 ) -> Ty {
-    paths.filter(|p| p.binding == binding).fold(ty.clone(), |ty, p| {
-        match projected_suffix(&p.path, view) {
-            // A summary above the view can replace the viewed value itself.
+    paths
+        .filter(|p| p.binding == binding)
+        .fold(ty.clone(), |ty, p| match projected_suffix(&p.path, view) {
             Some(path @ [Step::TypedDescendants(name), ..])
                 if summary_may_replace(name.as_deref(), view.get(p.path.len() - path.len()..)) =>
             {
@@ -383,8 +346,7 @@ fn invalidate_paths<'a>(
             Some(path) => restore(&ty, constraint, path),
             None if projected_suffix(view, &p.path).is_some() => restore_constraint(&ty, constraint),
             None => ty,
-        }
-    })
+        })
 }
 
 fn summary_may_replace(name: Option<&str>, rest: Option<&[Step]>) -> bool {
@@ -401,7 +363,6 @@ fn summary_may_replace(name: Option<&str>, rest: Option<&[Step]>) -> bool {
     })
 }
 
-// Dropping a narrowing must not undo a tuple/number view widened by a prior mutation.
 fn restore_constraint(ty: &Ty, constraint: &Ty) -> Ty {
     match (ty, constraint) {
         (Ty::Dynamic, _) => Ty::Dynamic,
@@ -456,7 +417,6 @@ fn without_array_bounds(ty: Ty) -> Ty {
 }
 
 fn descendant_constraint(ty: &Ty, constraint: &Ty) -> Ty {
-    // A member write can replace descendants while leaving a guarded receiver in place.
     let constraint = if ty.is_nullable() {
         constraint.clone()
     } else {
@@ -484,7 +444,6 @@ fn restore(ty: &Ty, constraint: &Ty, path: &[Step]) -> Ty {
     let Some((step, rest)) = path.split_first() else {
         return restore_constraint(ty, constraint);
     };
-    // A named summary can select a field at any depth. Keep it while descending containers.
     let rest = if matches!(step, Step::TypedDescendants(Some(_))) {
         path
     } else {
@@ -571,8 +530,6 @@ fn restore(ty: &Ty, constraint: &Ty, path: &[Step]) -> Ty {
                 _ => return ty.clone(),
             };
             if rest.is_empty() {
-                // Mutators can reorder, replace, grow or shrink a tuple. Its
-                // read view becomes an array; authored constraints stay fixed.
                 return Ty::Array(Box::new(Ty::union(ts.iter().chain(&original).cloned())));
             }
             let values = ts.iter().zip(&original).map(|(t, c)| restore(t, c, rest)).collect();
@@ -592,7 +549,6 @@ fn widen_view(ty: &Ty, path: &[Step], view: &[Step], above: bool) -> Ty {
         && let [Step::TypedDescendants(Some(name)), ..] = path
         && !matches!(view.last(), Some(Step::Field(field)) if field != name)
     {
-        // The cut may cover the viewed scalar as well as fields inside it.
         widen(&widened, &[])
     } else {
         widened
@@ -686,7 +642,6 @@ fn descendant_step(path: &[Step]) -> Step {
     }
 }
 
-/// Cuts a derived place at the solver's depth bound, keeping whether a dynamic write reached it.
 fn bounded(mut p: Place, max_depth: usize) -> Place {
     if p.path.len() > max_depth {
         let terminal = descendant_step(&p.path);
@@ -696,18 +651,10 @@ fn bounded(mut p: Place, max_depth: usize) -> Place {
     p
 }
 
-/// A group is the places of one set with two or more steps below one binding. When a group of a
-/// JavaScript-owned binding grows past this, the binding is widened: its places keep their first
-/// step and end in `DynamicDescendants`, which covers every place they replace. The largest such
-/// group in the repository's programs is 42 (`tests/differential/cases.ts`); picomatch's parser
-/// reaches thousands. See docs/decisions/2026-11-08-effects-widening.md.
 const WIDEN_ABOVE: usize = 64;
 
-/// Alias expansion can grow a group by thousands of places before the end-of-pass check.
-/// Widen bindings during that expansion. Typed bindings retain their declared types.
 const RUNAWAY_ABOVE: usize = 1024;
 
-/// Coarsens a place of a widened binding to its first step and everything below it.
 fn coarsened(mut p: Place, widened: &IndexMap<Span, Widening>) -> Place {
     if let Some(widening) = widened.get(&p.binding)
         && p.path.len() > 1
@@ -726,58 +673,41 @@ fn coarsened(mut p: Place, widened: &IndexMap<Span, Widening>) -> Place {
     p
 }
 
-/// A place a solver rule derives into an effect set. Coarsen before applying the depth bound so
-/// typed summaries can retain the last field of a long path.
 fn derived(p: Place, max_depth: usize, widened: &IndexMap<Span, Widening>) -> Place {
     bounded(coarsened(p, widened), max_depth)
 }
 
-/// The elements of an insertion-ordered set from position `from` up to `to`.
 fn unread<T>(set: &IndexSet<T>, from: usize, to: usize) -> impl Iterator<Item = &T> {
     set.get_range(from..to).into_iter().flat_map(|slice| slice.iter())
 }
 
-/// How far each solver rule has read the growing sets, so a pass only reads new facts.
 #[derive(Default)]
 struct Solved {
-    /// Call edges whose argument, `arguments` and result copies exist.
     linked: IndexSet<(usize, Span)>,
     viewed_incoming: usize,
     viewed_incoming_writes: usize,
     numeric_from: IndexMap<Span, usize>,
     writes_from: IndexMap<Span, usize>,
     numeric_incoming: usize,
-    /// Escaped places already turned into `Descendants` writes at unknown calls.
     invalidated: usize,
-    /// Write events that already received their owner's external `Descendants` places.
     external_added: IndexSet<Span>,
-    /// Places and escapes a write event was checked against without changing an external value.
     external_checked: IndexMap<Span, (usize, usize)>,
-    /// Reachable copies already in `aliases`, by position in `copies`.
     aliased: IndexSet<usize>,
     aliases: IndexMap<Span, Vec<(Place, Place)>>,
-    /// Places of each numbered set already closed under aliases, by `EffectSet` and key.
     expanded: [IndexMap<Span, usize>; 4],
     edges: IndexMap<(usize, Span), EdgeRead>,
-    /// `events` and `write_events`, each event's places by binding.
     event_bindings: [IndexMap<Span, ByBinding>; 2],
-    /// Each place's alias targets, for the aliases of the current pass, by place number.
     alias_targets: Vec<Option<Rc<[Id]>>>,
-    /// Group sizes of each numbered set (`events`, `write_events`, `function_numeric`,
-    /// `function_writes`, by position and key) and of `numeric`, `writes`, `incoming` and
-    /// `incoming_writes`.
     groups: IndexMap<(usize, Span), Groups>,
     plain_groups: [Groups; 4],
 }
 
-/// The size of each group in one set, counted up to position `read`.
 #[derive(Default)]
 struct Groups {
     read: usize,
     sizes: IndexMap<Span, usize>,
 }
 
-/// Positions in an insertion-ordered set of place numbers, by binding.
 #[derive(Default)]
 struct ByBinding {
     indexed: usize,
@@ -795,7 +725,6 @@ impl ByBinding {
         self.indexed = set.len();
     }
 
-    /// Positions of `binding`'s places from `from` on, in insertion order.
     fn unread(&self, binding: Span, from: usize) -> impl Iterator<Item = usize> + '_ {
         let positions = self.positions.get(&binding).map_or(&[][..], Vec::as_slice);
         positions[positions.partition_point(|&position| position < from)..]
@@ -804,7 +733,6 @@ impl ByBinding {
     }
 }
 
-/// What one call edge has read from each input of its views and summaries.
 #[derive(Default)]
 struct EdgeRead {
     incoming: usize,
@@ -930,23 +858,16 @@ struct Graph {
     max_depth: usize,
     bindings: IndexMap<Span, Span>,
     parameter_views: IndexMap<Span, Place>,
-    /// The places that `function_numeric`, `function_writes`, `events` and `write_events` number.
     places: IndexSet<Place>,
     function_numeric: IndexMap<Span, IdSet>,
     function_writes: IndexMap<Span, IdSet>,
     events: IndexMap<Span, IdSet>,
     write_events: IndexMap<Span, IdSet>,
-    /// Bindings whose effect places are coarsened. Fixed for one solve, except
-    /// that alias expansion adds a binding whose group runs away within a pass (`RUNAWAY_ABOVE`);
-    /// that solve then ends with the binding among those to widen.
     widened: IndexMap<Span, Widening>,
 }
 
-/// What a callee's summary place means to a caller.
 enum CallerEffects {
-    /// The place the callee wrote is visible to the caller as it is.
     Same,
-    /// The caller's places for it: arguments with the parameter's suffix, or none for the callee's locals.
     Mapped(Vec<Place>),
 }
 
@@ -961,7 +882,6 @@ enum EffectSet {
 type Names = Vec<IndexMap<String, Place>>;
 
 impl Graph {
-    /// Adds a place to one of the numbered effect sets.
     fn record(&mut self, set: EffectSet, key: Span, place: Place) {
         let id = intern(&mut self.places, place);
         let sets = match set {
@@ -1119,7 +1039,6 @@ impl Graph {
                     self.record(EffectSet::WriteEvents, event, p.clone());
                     self.record(EffectSet::FunctionWrites, owner, p.clone());
                     self.record(EffectSet::Events, event, p.clone());
-                    // As for `=`: a JavaScript function may store any value into a member.
                     if self.javascript_functions.contains(&owner) && !p.path.is_empty() {
                         let dynamic = p.at(Step::DynamicValue);
                         self.record(EffectSet::WriteEvents, event, dynamic.clone());
@@ -1153,8 +1072,6 @@ impl Graph {
                             self.expr(k, names, env, owner);
                             match &k.kind {
                                 ExprKind::Str(k) => Some(Step::Field(k.clone())),
-                                // A computed key reads an unknown field: the value is a copy of
-                                // some part of the source, which the target sees as its own.
                                 _ => None,
                             }
                         }
@@ -1289,9 +1206,6 @@ impl Graph {
         }
     }
 
-    /// The build-time value a static member chain (`ns.a.b`) reads, as the compiler resolves it:
-    /// the root is a captured binding and every step is an object holding code or a function
-    /// with own properties. Such namespaces never exist in PHP, so their members are constant.
     fn static_member(&self, e: &Expr, names: &Names, env: &Rc<Scope>) -> Option<Value> {
         fn walk(e: &Expr, names: &Names, env: &Rc<Scope>) -> Option<Value> {
             match &e.kind {
@@ -1385,8 +1299,6 @@ impl Graph {
             };
             self.copy(Some(function), Some(receiver.at(Step::Field(name.clone()))), Span::NONE);
         }
-        // Symbol-keyed methods are reached only through checked JavaScript dispatch
-        // (`obj[symbol](...)`), so their place holds the function under a name no source can spell.
         for (index, method) in class.class.symbol_methods.iter().enumerate() {
             self.methods.insert(method.func.span);
             let method_env = Scope::new(Some(env.clone()), env.module);
@@ -1574,14 +1486,12 @@ impl Graph {
                 self.history.entry(owner).or_default().insert(e.span);
                 return target;
             }
-            // A destructuring assignment writes each leaf target from part of the value.
             ExprKind::AssignPattern(pattern, value) => {
                 let src = self.expr(value, names, env, owner);
                 self.assign_pattern(pattern, (src.clone(), false), names, env, owner, e.span);
                 self.history.entry(owner).or_default().insert(e.span);
                 return src;
             }
-            // `delete` writes its target place: the property becomes absent.
             ExprKind::Delete(target) => {
                 if let Some(p) = self.expr(target, names, env, owner) {
                     self.record(EffectSet::WriteEvents, e.span, p.clone());
@@ -1654,8 +1564,6 @@ impl Graph {
                     self.history.entry(owner).or_default().insert(e.span);
                     return Some(value);
                 }
-                // Known scalar/container builtins do not retain their arguments or
-                // execute user code. Callback methods still form a call boundary.
                 let builtin = matches!(&callee.kind, ExprKind::Member { prop, .. } if matches!(prop.as_str(),
                     "indexOf" | "lastIndexOf" | "includes" | "join" | "slice" | "at" | "concat" | "flat"
                     | "push" | "pop" | "shift" | "unshift" | "splice" | "reverse" | "toReversed" | "fill"
@@ -1710,7 +1618,6 @@ impl Graph {
                         .push((method, receiver.clone(), value.clone(), owner));
                 }
                 if let ExprKind::Member { prop, .. } = &callee.kind {
-                    // The receiver has already been visited above. Resolve its place without replaying effects.
                     let recv = callee_value.as_ref().and_then(|p| {
                         let mut p = p.clone();
                         p.path.pop()?;
@@ -1894,7 +1801,6 @@ impl Graph {
                                 }
                             }
                             ("Object", "freeze") if env.lookup(global).is_none() => {
-                                // The first argument remains the same object after freezing.
                                 for (index, argument) in argv.iter().enumerate() {
                                     self.copy(argument.clone(), Some(value.clone()), owner);
                                     if !spreads.contains(&index) {
@@ -2251,8 +2157,6 @@ impl Graph {
                             return None;
                         }
                         let suffix = projected_suffix(&effect.path, &parameter.path)?;
-                        // Assigning a parameter or a fresh rest slot cannot replace
-                        // the caller's binding.
                         if suffix.is_empty() {
                             return None;
                         }
@@ -2284,8 +2188,6 @@ impl Graph {
         }
     }
 
-    /// The places one alias step reaches from `place`, numbered. Every place set closes under
-    /// the same step, so a pass computes it once per place and every set shares the result.
     fn alias_targets(&mut self, place: Id, solved: &mut Solved) -> Rc<[Id]> {
         let index = place as usize;
         if let Some(Some(targets)) = solved.alias_targets.get(index) {
@@ -2297,7 +2199,6 @@ impl Graph {
             let Some(suffix) = projected_suffix(&p.path, &source.path) else {
                 continue;
             };
-            // Copying a slot retains its value's aliases, not future replacements of that slot.
             if suffix.is_empty() || suffix == [Step::DynamicValue] {
                 continue;
             }
@@ -2313,10 +2214,6 @@ impl Graph {
         targets
     }
 
-    /// Closes one set under aliases, starting from `pending`. A binding whose group
-    /// in this set grows past `RUNAWAY_ABOVE` here is widened on the spot, so one pass can't run away
-    /// before the end-of-pass check sees it. The places it already added stay, and the solve ends
-    /// with the binding among those to widen, so the restart computes the result without them.
     fn expand_aliases(
         &mut self,
         set: &mut IdSet,
@@ -2344,7 +2241,6 @@ impl Graph {
                         };
                         self.widened.insert(binding, widening);
                         runaway.insert(binding, widening);
-                        // Targets computed before the binding was widened are still exact places.
                         solved.alias_targets.clear();
                     }
                 }
@@ -2352,7 +2248,6 @@ impl Graph {
         }
     }
 
-    /// A binding owned by imported JavaScript, or the span of such a function.
     fn javascript_owned(&self, binding: Span) -> bool {
         self.javascript_functions.contains(&binding)
             || self
@@ -2375,8 +2270,6 @@ impl Graph {
             })
     }
 
-    // Keep identities at their copied places. Resolve prototype and constructor paths when
-    // read, so a class and its prototype can refer to each other without generating paths.
     fn link_class_origins(&mut self) {
         if self.class_origins.is_empty() {
             return;
@@ -2396,7 +2289,6 @@ impl Graph {
             let shallow = copy_kind == Some(ClassCopyKind::Shallow);
             for (path, origin) in self.class_origins.get(&src.binding).into_iter().flatten() {
                 if let Some(suffix) = projected_suffix(path, &src.path) {
-                    // Inheritance copies members, with each subclass retaining its own identity.
                     if suffix.is_empty() && (inherits || shallow) {
                         continue;
                     }
@@ -2413,8 +2305,6 @@ impl Graph {
             if inherits {
                 continue;
             }
-            // A shared object sees writes to its properties through an alias. A shallow copy
-            // shares its nested objects, while its own properties are independent.
             let shared_depth = if shallow { 2 } else { 1 };
             for (path, origin) in self.class_origins.get(&dest.binding).into_iter().flatten() {
                 if let Some(suffix) = projected_suffix(path, &dest.path)
@@ -2454,7 +2344,6 @@ impl Graph {
         }
     }
 
-    /// Every (call, callee) pair: a call in reachable code and a function value at its callee.
     fn call_edges(&self) -> Vec<(usize, Span)> {
         let mut values: IndexMap<Span, Vec<&(Place, Span)>> = IndexMap::new();
         for value in &self.values {
@@ -2484,8 +2373,6 @@ impl Graph {
         edges
     }
 
-    /// Carries each callee's entry views and summaries across its call edges, reading only what
-    /// each edge hasn't read yet. Every output is a function of the edge and one input place.
     fn call_summaries(&mut self, solved: &mut Solved) {
         let max_depth = self.max_depth;
         let widened = &self.widened;
@@ -2494,8 +2381,6 @@ impl Graph {
             let call = &self.calls[index];
             let bindings = self.call_bindings(call, function);
             let read = solved.edges.entry(edge).or_default();
-            // Use writes that can precede this call, rather than later writes elsewhere in the
-            // caller. Captures keep their stable view because closures can run later.
             let arguments: Vec<_> = bindings
                 .iter()
                 .filter_map(|(arg, param)| {
@@ -2517,7 +2402,6 @@ impl Graph {
                     }
                 }
             };
-            // Entry views: [numeric, writes].
             let mut views = [Vec::new(), Vec::new()];
             if !arguments.is_empty() {
                 for (set, cursor, captured_only, view) in [
@@ -2529,8 +2413,6 @@ impl Graph {
                     project(&mut unread(set, *cursor, set.len()), captured_only, &mut views[view]);
                     *cursor = set.len();
                 }
-                // Prior events are large and shared by many calls; read only the places of
-                // this edge's argument bindings, through a per-event index by binding.
                 let [event_index, write_index] = &mut solved.event_bindings;
                 for event in &call.prior {
                     for (sets, indexes, cursors, view) in [
@@ -2556,8 +2438,6 @@ impl Graph {
                 }
             }
             let [incoming, incoming_writes] = views;
-            // A summary place below a parameter maps to the argument; a place the callee doesn't
-            // own passes through as the same place number.
             let mut numeric = Vec::new();
             let mut writes = Vec::new();
             for (summaries, cursor, out) in [
@@ -2615,9 +2495,6 @@ impl Graph {
         ]
     }
 
-    /// JavaScript-owned bindings, not yet widened, whose group in some effect set is larger
-    /// than `WIDEN_ABOVE`. Sets only grow within a solve, so each group is counted once per
-    /// place, from where the previous pass stopped.
     fn widening_candidates(&self, solved: &mut Solved) -> IndexMap<Span, Widening> {
         let mut over = IndexMap::new();
         let mut count = |groups: &mut Groups, places: &mut dyn Iterator<Item = &Place>| {
@@ -2663,12 +2540,6 @@ impl Graph {
         over
     }
 
-    /// Applies every rule until none adds a fact. Each rule only adds facts, and adds more when
-    /// its inputs grow, so the result is the least fixpoint whatever the order and grouping of
-    /// rule applications. That lets each pass skip work an earlier pass already did: places
-    /// sets are insertion-ordered, and `Solved` records how much of each set a rule has read.
-    /// See docs/decisions/2026-11-08-effects-solver-scale.md.
-    /// Solves with `self.widened` fixed, or returns the bindings that must be widened as well.
     fn solve(mut self) -> std::result::Result<Effects, IndexMap<Span, Widening>> {
         self.max_depth = self
             .copies
@@ -2710,8 +2581,6 @@ impl Graph {
                 coarsen(set);
             }
         }
-        // `numeric` is the reachable functions' numeric places plus the incoming views, rebuilt
-        // below. Construction also put every place it holds in its function's `function_numeric`.
         self.numeric.clear();
         let mut views: IndexMap<Span, Vec<(Span, Place)>> = IndexMap::new();
         for (binding, view) in &self.parameter_views {
@@ -2749,7 +2618,6 @@ impl Graph {
                 self.reachable.insert(function);
             }
             self.copies.extend(linked);
-            // Function values and slice methods flow along every reachable copy.
             let mut sources: IndexMap<Span, Vec<(&Place, &Place)>> = IndexMap::new();
             for (src, dest, owner) in &self.copies {
                 if self.reachable.contains(owner) {
@@ -2873,7 +2741,6 @@ impl Graph {
                 if solved.external_added.contains(event) {
                     continue;
                 }
-                // Earlier passes checked the places they saw against the escapes they saw.
                 let (places_seen, escapes_seen) = solved.external_checked.get(event).copied().unwrap_or_default();
                 let place = |id: &Id| &places[*id as usize];
                 let changes_external = paths
@@ -2914,7 +2781,6 @@ impl Graph {
                     aliased.extend([a.binding, b.binding]);
                 }
             }
-            // New alias edges change what a place aliases.
             if !aliased.is_empty() {
                 solved.alias_targets.clear();
             }
@@ -2933,7 +2799,6 @@ impl Graph {
                 };
                 let mut taken = std::mem::take(sets);
                 for (key, paths) in taken.iter_mut() {
-                    // Places seen before are closed under the aliases seen before.
                     let seen = solved.expanded[set as usize].get(key).copied().unwrap_or_default();
                     let pending = paths
                         .unread(seen, paths.len())
@@ -2956,9 +2821,6 @@ impl Graph {
                     EffectSet::WriteEvents => &mut self.write_events,
                 } = taken;
             }
-            // Entry views only flow from a caller's prior events into that
-            // invocation. Expanding them back through callback aliases would
-            // move writes performed inside a function before its own entry.
             let mut over = self.widening_candidates(&mut solved);
             over.extend(runaway);
             if !over.is_empty() {
@@ -2970,7 +2832,6 @@ impl Graph {
         }
         drop(solved);
         let mut entry_history: IndexMap<Span, IndexSet<Span>> = IndexMap::new();
-        // Call targets are fixed now. Both history passes use the same ordered targets.
         let mut callees: IndexMap<usize, Vec<Span>> = IndexMap::new();
         for (call, function) in self.call_edges() {
             callees.entry(call).or_default().push(function);
@@ -2989,10 +2850,6 @@ impl Graph {
                 break;
             }
         }
-        // Possible entry events invalidate reads. Only events preceding every
-        // entry may be discounted at creation: two calls can create different
-        // instances of the same lexical closure. Loop events may repeat after
-        // creation, so they are never creation predecessors.
         let repeating: IndexSet<_> = self.loop_events.values().flatten().copied().collect();
         let mut creation_entries = entry_history.clone();
         for events in creation_entries.values_mut() {
@@ -3019,8 +2876,6 @@ impl Graph {
             }
             creation_entries = next;
         }
-        // Event histories share most of their events; union them by place number, with one
-        // membership bitset reused (and cleared) across every result set.
         let mut seen = IdSet::default();
         let mut union = |start: &[Id], events: &mut dyn Iterator<Item = &Span>| -> Vec<Id> {
             let sets = events.filter_map(|event| self.write_events.get(event));
@@ -3102,10 +2957,6 @@ impl Graph {
     }
 }
 
-/// Debug builds only: `SP_DEBUG_EFFECTS=<file>` appends every solved [`Effects`] to `<file>`
-/// in a stable sorted text form, so a change to the solver can be checked against the old
-/// result program by program. `SP_DEBUG_EFFECTS_WORK=<file>` appends one
-/// `projections=<n> facts=<n>` line per solve instead. Release builds never read either.
 #[cfg(debug_assertions)]
 fn debug_dump(effects: &Effects, projections: u64, widened: &IndexMap<Span, Widening>) {
     use std::collections::BTreeSet;
@@ -3146,7 +2997,6 @@ fn debug_dump(effects: &Effects, projections: u64, widened: &IndexMap<Span, Wide
     for s in &effects.captured {
         lines.insert(format!("captured {}", span(s)));
     }
-    // Keyed by value identity (an address), so only the places are stable across runs.
     let captured_data: Vec<_> = effects
         .captured_data
         .values()
@@ -3230,15 +3080,12 @@ mod tests {
         let view = [field("a"), field("b"), field("x")];
         let literal = Ty::Obj(IndexMap::from([("y".into(), (Ty::NumLit(0.0), false))]));
         let number = Ty::Obj(IndexMap::from([("y".into(), (Ty::Num, false))]));
-        // The solver cuts `o.a.b.x.y++` to `o.a.b.Descendants` past its depth bound.
         let cut = numeric(binding, vec![field("a"), field("b"), Step::Descendants]);
         assert_eq!(cut.read_view_type(binding, &view, &literal), number);
         let dynamic = numeric(binding, vec![field("a"), Step::DynamicDescendants]);
         assert_eq!(dynamic.read_view_type(binding, &view, &literal), Ty::Dynamic);
-        // A place below the view keeps its own path, as before.
         let exact = numeric(binding, vec![field("a"), field("b"), field("x"), field("y")]);
         assert_eq!(exact.read_view_type(binding, &view, &literal), number);
-        // A cut place on a sibling path, or below the view, changes nothing outside it.
         let sibling = numeric(binding, vec![field("a"), field("c"), Step::Descendants]);
         assert_eq!(sibling.read_view_type(binding, &view, &literal), literal);
         let other = numeric(binding, vec![field("z"), Step::DynamicDescendants]);

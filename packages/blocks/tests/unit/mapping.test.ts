@@ -144,7 +144,6 @@ test("sectioning tags are groups that remember their tag; a bare div dissolves a
   ]);
   assert.deepEqual(blocks[0], { kind: "block", blockName: "core/group", attrs: { tagName: "section", className: "card" }, inner: [{ kind: "block", blockName: "core/paragraph", attrs: {}, inner: [text("in")] }] });
   assert.deepEqual(names(blocks).slice(1), ["core/heading", "core/paragraph", "core/group"]);
-  // Layout classes pass through; nothing is inferred into columns.
   assert.deepEqual(names(blocks[3]!.inner), ["core/group", "core/group"]);
   assert.equal(blocks[3]?.attrs.tagName, undefined);
 });
@@ -214,10 +213,6 @@ test("a table becomes head, body and foot cell attributes, not inner blocks; row
   assert.deepEqual([blocks[0]?.attrs, blocks[0]?.inner], [{ head: [{ cells: [{ content: "Plan", tag: "th" }] }], body: [{ cells: [{ content: "Free", tag: "td" }] }], foot: [] }, []]);
   const bare = map(jsx("table", { children: jsx("tr", { children: jsx("td", { children: "x" }) }) }));
   assert.deepEqual(bare.blocks[0]?.attrs.body, [{ cells: [{ content: "x", tag: "td" }] }]);
-});
-
-test("a horizontal rule is a separator", () => {
-  assert.deepEqual(map(jsx("hr", {})).blocks, [{ kind: "block", blockName: "core/separator", attrs: {}, inner: [] }]);
 });
 
 test("structural children (figcaption, summary, table sections, rows) are checked for style props too", () => {

@@ -4,19 +4,10 @@ declare(strict_types=1);
 
 namespace SpacePress;
 
-/**
- * Rewrites PHP stack frames from compiled `sp/app/functions.php` into original
- * TypeScript locations (`sp/.../*.ts:line`) using the sibling `functions.map.php`.
- *
- * Unmapped PHP runtime frames are omitted so internal host paths never leak into
- * JavaScript `error.stack` values.
- */
 final class SourceMap {
 
-	/** @var array<string, ?array{files: list<string>, keys: list<int>, lines: array<int, ?array{0: int, 1: int}>}> */
 	private static array $cache = array();
 
-	/** Format a `JsError` exception's `.stack` property with mapped TS frames. */
 	public static function format_error_stack( JsError $error ): string {
 		$header = Js::str( $error );
 		$trace  = $error->getTrace();
@@ -42,12 +33,6 @@ final class SourceMap {
 		return self::format_frames( $header, $frames );
 	}
 
-	/**
-	 * Format a captured `debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS)` stack for
-	 * `class MyError extends Error` instances and `Error.captureStackTrace(target)`.
-	 *
-	 * @param list<array<string, mixed>> $trace
-	 */
 	public static function format_trace_stack( string $header, array $trace ): string {
 		$frames = array();
 		$count  = count( $trace );
@@ -64,17 +49,11 @@ final class SourceMap {
 		return self::format_frames( $header, $frames );
 	}
 
-	/**
-	 * Resolve a compiled PHP `(file, line)` to `[ts_file, ts_line]`, or null if unmapped.
-	 *
-	 * @return ?array{0: string, 1: int}
-	 */
 	public static function lookup( string $php_file, int $php_line ): ?array {
 		$map = self::load( $php_file );
 		if ( null === $map || array() === $map['keys'] ) {
 			return null;
 		}
-		// Binary search for the largest mapped PHP line <= $php_line.
 		$keys = $map['keys'];
 		$lo   = 0;
 		$hi   = count( $keys ) - 1;
@@ -99,9 +78,6 @@ final class SourceMap {
 		return null === $ts_file ? null : array( $ts_file, $entry[1] );
 	}
 
-	/**
-	 * @param list<array{file: string, line: int, function: string}> $frames
-	 */
 	private static function format_frames( string $header, array $frames ): string {
 		$out  = array();
 		$prev = null;
@@ -127,9 +103,6 @@ final class SourceMap {
 		return $header . "\n" . implode( "\n", $out );
 	}
 
-	/**
-	 * @param list<array<string, mixed>> $trace
-	 */
 	private static function enclosing_function( array $trace, int $index ): string {
 		if ( ! isset( $trace[ $index ] ) ) {
 			return '';
@@ -148,16 +121,12 @@ final class SourceMap {
 		if ( str_starts_with( $name, 'SpacePressApp\\' ) ) {
 			$name = substr( $name, strlen( 'SpacePressApp\\' ) );
 		}
-		// Strip trailing `__body` / `__root` compiler wrapper suffixes when present.
 		if ( str_ends_with( $name, '__body' ) ) {
 			$name = substr( $name, 0, -6 );
 		}
 		return $name;
 	}
 
-	/**
-	 * @return ?array{files: list<string>, keys: list<int>, lines: array<int, ?array{0: int, 1: int}>}
-	 */
 	private static function load( string $php_file ): ?array {
 		if ( array_key_exists( $php_file, self::$cache ) ) {
 			return self::$cache[ $php_file ];

@@ -18,14 +18,11 @@ final class JsonSchema {
 	private const ANY     = array( 'object', 'array', 'string', 'number', 'integer', 'boolean', 'null' );
 	private const STRINGS = array( 'text', 'richText', 'email', 'url', 'slug', 'timestamp', 'date' );
 	private const NUMBERS = array( 'integer', 'real', 'media', 'file' );
-	/** A filter region whose values core leaves untyped in a query string. */
 	public const UNTYPED = array( 'type' => 'object' );
 
-	/** A value of one column. $output widens media references, which `with` may populate. */
 	public static function column( array $col, bool $output = false ): array {
 		$type = $col['type'];
 		$s    = match ( $type ) {
-			// A `ref()` column: `with` loads the related row in its place.
 			'integer' => $output && isset( $col['references'] ) ? array( 'type' => array( 'integer', 'string', 'object' ) ) : array( 'type' => 'integer' ),
 			'real' => array( 'type' => 'number' ),
 			'text', 'richText' => array( 'type' => 'string' ),
@@ -42,7 +39,6 @@ final class JsonSchema {
 				'maxLength' => 200,
 			),
 			'boolean' => array( 'type' => 'boolean' ),
-			// REST also accepts epoch milliseconds and any date string SpacePress parses.
 			'timestamp' => $output ? array(
 				'type'   => 'string',
 				'format' => 'date-time',
@@ -64,7 +60,6 @@ final class JsonSchema {
 				),
 				'uniqueItems' => true,
 			),
-			// A many-ref's ids; `with` loads the rows in their place.
 			'refList' => array(
 				'type'        => 'array',
 				'items'       => $output ? array( 'type' => array( 'integer', 'object' ) ) : array( 'type' => 'integer' ),
@@ -106,7 +101,6 @@ final class JsonSchema {
 		return ( $col['notNull'] ?? false ) ? $s : self::nullable( $s );
 	}
 
-	/** A collection row as responses return it (hidden columns never leave the runtime). */
 	public static function row( array $spec ): array {
 		$props = array();
 		foreach ( $spec['columns'] as $name => $col ) {
@@ -125,7 +119,6 @@ final class JsonSchema {
 		);
 	}
 
-	/** Create input: writable columns plus virtual inputs; required = what the pipeline requires before hooks. */
 	public static function insert( array $spec, array $virtual = array() ): array {
 		$props    = array();
 		$required = array();
@@ -140,7 +133,6 @@ final class JsonSchema {
 		return self::input( $props + $virtual, $required );
 	}
 
-	/** Update patch: every writable column, all optional; a users kind's also takes a new `password` (Auth\Module::password). */
 	public static function patch( array $spec ): array {
 		$props = array();
 		foreach ( self::writable( $spec, false ) as $name => $col ) {
@@ -156,7 +148,6 @@ final class JsonSchema {
 		);
 	}
 
-	/** Field objects: action input, global values, group/repeater sub-fields. */
 	public static function fields( array $fields, bool $output = false ): array {
 		return self::object( $fields, $output, ! $output );
 	}
@@ -188,7 +179,6 @@ final class JsonSchema {
 		return self::filter_object( $spec['columns'], 1, array_keys( $spec['relations'] ?? array() ) );
 	}
 
-	/** The media library's filterable columns (§4.6). */
 	public static function mediaWhere(): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return self::filter_object(
 			array(
@@ -209,8 +199,6 @@ final class JsonSchema {
 				$props[ (string) $name ] = $f;
 			}
 		}
-		// A `ref()` field is its column and its relation: the column's operators describe it, and an
-		// object of the target's fields still validates against them (no additionalProperties).
 		foreach ( $relations as $name ) {
 			$props[ (string) $name ] ??= self::UNTYPED;
 		}
@@ -231,7 +219,6 @@ final class JsonSchema {
 		);
 	}
 
-	/** `orderBy`: `{ column: "asc" | "desc" }` in priority order, or REST's `"title,-id"`. */
 	public static function orderBy( array $columns ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$props = array();
 		foreach ( $columns as $name ) {
@@ -247,7 +234,6 @@ final class JsonSchema {
 		);
 	}
 
-	/** `with`: relations (true, or nested query options) and media columns to include; may be a JSON string. */
 	public static function with( array $spec ): array {
 		$props = array();
 		foreach ( array_keys( $spec['relations'] ?? array() ) as $name ) {
@@ -268,7 +254,6 @@ final class JsonSchema {
 		);
 	}
 
-	/** The built-in media row (§4.6); feature lanes may add keys. */
 	public static function media(): array {
 		return array(
 			'type'       => 'object',
@@ -304,7 +289,6 @@ final class JsonSchema {
 		return $s;
 	}
 
-	/** @return array<string, array> */
 	private static function writable( array $spec, bool $create ): array {
 		$out = array();
 		foreach ( $spec['columns'] as $name => $col ) {
@@ -359,7 +343,6 @@ final class JsonSchema {
 		);
 	}
 
-	/** Column-level NOT/OR/AND (`{ id: { NOT: { in: [1] } } }`): untyped regions. */
 	private static function logic(): array {
 		return array(
 			'NOT' => self::UNTYPED,
@@ -374,12 +357,9 @@ final class JsonSchema {
 		);
 	}
 
-	/** Value-or-operators for one column; null for kinds that only compare whole values. */
 	private static function filter( array $col ): ?array {
 		$type = $col['type'];
 		if ( 'refList' === $type ) {
-			// `{ has: id }`, `[]` / `{ eq: [] }` for no links, true/false, or a filter on the linked
-			// rows (validated against the target's fields at query time).
 			return array(
 				'type'       => array( 'array', 'object', 'boolean' ),
 				'items'      => array( 'type' => 'integer' ),

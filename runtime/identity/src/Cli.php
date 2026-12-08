@@ -4,17 +4,12 @@ declare(strict_types=1);
 
 namespace SpacePress\Identity;
 
-/**
- * `wp spacepress identity …` (and `spacepress identity …`), registered with the runtime's `wp spacepress` dispatcher.
- * Prints `{"data": …}` or `{"error": {code, detail}}` like every other `wp spacepress` command.
- */
 final class Cli {
 
 	private const USAGE = 'Usage: identity account|suspend|restore|revoke|erase <user-id> | app add --name=<n> --redirect=<uri> --origin=<origin> [--id=<app_id>]'
 		. ' | agent add <user> --name=<n> [--write] [--personal] [--abilities=<a,b>] | agent list <user> | agent grant <user> <id> [--write] [--personal] [--abilities=<a,b>] | agent revoke <user> <id>'
 		. ' | webhook-add <url> | webhook-remove <id> | webhooks | maintenance | rotate-keys';
 
-	/** @param list<string> $args after `identity`; @param array<string, string|true> $flags */
 	public static function run( array $args, array $flags ): int {
 		try {
 			$data = self::command( $args, $flags );
@@ -71,10 +66,6 @@ final class Cli {
 		};
 	}
 
-	/**
-	 * Agent credentials: application passwords with a scope. The runtime owns scopes and an active app
-	 * enforces them, so without it no scoped credential is issued.
-	 */
 	private static function agent( array $args, array $flags ): array {
 		if ( ! class_exists( \SpacePress\Wp\AgentScope::class ) || \SpacePress\Wp\Runtime::plugin() === null ) {
 			throw new Failure( 'unavailable', 'Agent credentials need an active SpacePress app, which enforces their scope.', 503 );

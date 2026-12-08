@@ -1,6 +1,3 @@
-//! HTTP validators on what SpacePress serves as is: a prebuilt page and the OpenAPI document answer
-//! `If-None-Match` with an empty 304 (as public files do), and the facade's API reads stay
-//! `private, no-store` with no validator (tests/php/validators.php).
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -64,26 +61,20 @@ fn prebuilt_pages_and_the_openapi_document_answer_if_none_match() {
     assert_eq!(seen["prebuilt validators"], validated);
     assert_eq!(seen["prebuilt twin has its own"], true);
     assert_eq!(seen["prebuilt 304 keeps the cache policy"], true);
-    // Signed in: the page renders per request, whatever the client cached.
     assert_eq!(seen["prebuilt signed in"], json!([200, false]));
     assert_eq!(seen["prebuilt head"], true);
-    // One read: the tag names the body sent even when the file changes between opens; an unreadable
-    // file renders as usual for `*` and `""`, never a 304.
     assert_eq!(
         seen["prebuilt replaced between reads"],
         json!([200, true, "OLD-BODY", true])
     );
     assert_eq!(seen["prebuilt unreadable"], json!([[200, false], [200, false]]));
-    // Fewer bytes than the reported size, or empty reads that never end: rendered as usual.
     for mode in ["prebuilt short", "prebuilt empty-read"] {
         assert_eq!(seen[mode], json!([[200, false, null], [200, false, null]]), "{mode}");
     }
-    // 8 MiB with 2 MiB of memory left: streamed, not buffered.
     assert_eq!(
         seen["prebuilt larger than memory_limit"],
         json!([200, true, true, true, true])
     );
-    // Same size and modification time, other bytes: the old tag no longer matches.
     assert_eq!(
         seen["prebuilt same size and mtime"],
         json!([true, true, 200, true, true])
@@ -96,7 +87,6 @@ fn prebuilt_pages_and_the_openapi_document_answer_if_none_match() {
     assert_eq!(seen["openapi follows the site"], json!([true, "Renamed"]));
     assert_eq!(seen["openapi bytes"], true);
     assert_eq!(seen["openapi unreadable"], json!([404, 404]));
-    // A line break or a control byte makes the field no list of tags; 50,000 tags are still read.
     assert_eq!(
         seen["matcher"],
         json!({
@@ -105,8 +95,6 @@ fn prebuilt_pages_and_the_openapi_document_answer_if_none_match() {
             "long list": [true, true, false]
         })
     );
-    // Only the bytes decide the tag: a new mtime keeps it, an equal-length edit changes it.
     assert_eq!(seen["openapi tag follows the bytes"], json!([true, 200, "3.1.1", true]));
-    // The facade's reads depend on who asks: never shareable, never answered from a validator.
     assert_eq!(seen["facade"], json!([200, "private, no-store", null, 200]));
 }

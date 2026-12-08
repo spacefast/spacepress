@@ -1,6 +1,4 @@
 <?php
-/** Local showcase rebuild bridge. The host service owns compilation and activation. */
-
 defined( 'ABSPATH' ) || exit;
 
 function sp_showcase_build_control_permission() {

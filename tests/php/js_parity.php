@@ -2,16 +2,6 @@
 
 declare(strict_types=1);
 
-/*
- * Parity harness for SpacePress\Js: every case is a JS expression plus the PHP call the
- * compiler would emit for it. All JS runs in one `node` process (TZ=UTC); results
- * are compared with a typed comparison (NaN, ±Infinity and -0 are explicit).
- *
- * Strings: the runtime indexes by UTF-16 code unit, like JS, so astral cases are
- * plain native JS. A lone surrogate can't exist in PHP's UTF-8 strings (it becomes
- * U+FFFD); the one case that produces them maps the JS result through TextEncoder.
- */
-
 require __DIR__ . '/../../runtime/SpacePress/bootstrap.php';
 
 use SpacePress\Js;
@@ -22,7 +12,6 @@ use SpacePress\JsObject;
 function jsValue( mixed $value ): mixed {
 	return \SpacePress\Seam::toJs( $value, array( 'type' => 'json' ) ); }
 
-// Other WordPress plugins may change this setting; SpacePress strings remain UTF-8.
 mb_internal_encoding( 'ISO-8859-1' );
 
 $re = Js::re( ... );
@@ -49,7 +38,6 @@ $cases = array(
 			} catch ( JsError $e ) {
 				return $e->jsName; } },
 	),
-	// for-in over a subclass visits inherited static fields after its own; Object.keys doesn't.
 	array(
 		'(() => { class A { static x = 1; static z = 0; } class B extends A { static y = 2; static x = 3; } const k = []; for (const n in B) k.push(n); return [k, Object.keys(B)]; })()',
 		function () {
@@ -81,7 +69,6 @@ $cases = array(
 			);
 			return array( new JsArray( iterator_to_array( Js::dynamicForIn( $b ), false ) ), Js::dynamicKeys( $b ) ); },
 	),
-	// Object rest over a class collects its static fields; methods are non-enumerable.
 	array(
 		'(() => { class C { static theme = "dark"; static size = 3; static describe() { return 1; } } const { ...rest } = C; return [Object.keys(C), rest]; })()',
 		function () {
@@ -108,7 +95,6 @@ $cases = array(
 			$snapshot = Js::detach( $groups );
 			return array( Js::typeOf( Js::dynamicGet( $snapshot, 'toString' ) ), Js::typeOf( Js::dynamicGet( Js::clone( $groups ), 'toString' ) ), Js::jsonStringify( $snapshot ) ); },
 	),
-	// Imported JS values use checked dynamic operations, with undefined distinct from null.
 	array(
 		'(() => { const v = {present: null}; return [v.present === null, typeof v.missing, Boolean(v.missing), String(v.missing), Number.isNaN(Number(v.missing)), JSON.stringify({a: undefined, b: null, c: [undefined]})]; })()',
 		function () {
@@ -164,7 +150,6 @@ $cases = array(
 			Js::dynamicSet( $a, '5', null );
 			return array( $a instanceof JsArray, Js::dynamicGet( $a, 'length' ), Js::dynamicKeys( $a ), Js::jsonStringify( $a ), Js::dynamicGet( $a, 'caller' ) === Js::undefined(), Js::dynamicStaticCall( 'Object', 'hasOwn', new JsArray( array( $a, 'length' ) ) ), Js::dynamicStaticCall( 'Object', 'hasOwn', new JsArray( array( $a, 'callee' ) ) ) ); },
 	),
-	// An arguments object is an object, so it can be an entry record for Object.fromEntries and Map.
 	array(
 		'(function () { return [Object.fromEntries([arguments]), [...new Map([arguments])]]; })("k", "v")',
 		function () {
@@ -195,7 +180,6 @@ $cases = array(
 			$m = Js::dynamicConstruct( 'Map', new JsArray( array( new JsArray( array( new JsArray( array( 'a', 1 ) ), new JsArray( array( 'a', 2 ) ), new JsArray( array( null, 3 ) ) ) ) ) ) );
 			return array( Js::dynamicIterable( $s ), Js::dynamicIterable( $m ), Js::dynamicGet( $s, 'size' ), Js::dynamicCallMethod( $m, 'get', new JsArray( array( null ) ) ), Js::dynamicCallMethod( $m, 'has', new JsArray( array( 'x' ) ) ), Js::dynamicObjectTag( $s ), Js::dynamicObjectTag( $m ), Js::dynamicCallMethod( Js::dynamicConstruct( 'Date', new JsArray( array( 0 ) ) ), 'toISOString', new JsArray() ) ); },
 	),
-	// Live Map/Set iteration, delete/clear/forEach and iterator objects (docs/decisions/2026-11-07-stdlib-objects.md).
 	array(
 		'(() => { const m = new Map([["b", 1], ["a", 2]]); const seen = []; for (const [k, v] of m) { seen.push(k + v); if (k === "b") { m.set("c", 3); m.delete("a"); } } const it = m.keys(); const first = it.next(); const s = new Set([1, 2, 3]); const fe = []; s.forEach((v, k) => fe.push(v + k)); s.delete(2); const wasCleared = [s.size]; s.clear(); return [seen, first.value, first.done, [...it], m.size, fe, wasCleared, s.size, [...s.entries()], Object.prototype.toString.call(m.entries()), [...["x", "y"].entries()], [...["x"].keys()], Array.from(new Map([[1, 2]]).values())]; })()',
 		function () {
@@ -332,7 +316,6 @@ $cases = array(
 	),
 	array( 'null.x', fn () => Js::dynamicGet( null, 'x' ) ),
 	array( '"x".missing()', fn () => Js::dynamicCallMethod( 'x', 'missing', new JsArray() ) ),
-	// ---- numStr / str
 	array( 'String(0.1 + 0.2)', fn () => Js::numStr( 0.1 + 0.2 ) ),
 	array( 'String(1e21)', fn () => Js::numStr( 1e21 ) ),
 	array( 'String(1e21 - 65536)', fn () => Js::numStr( 1e21 - 65536 ) ),
@@ -344,9 +327,7 @@ $cases = array(
 	array( 'String(5e-324)', fn () => Js::numStr( 5e-324 ) ),
 	array( 'String(1.7976931348623157e308)', fn () => Js::numStr( 1.7976931348623157e308 ) ),
 	array( 'String(2 ** 53 + 2)', fn () => Js::numStr( 2 ** 53 + 2 ) ),
-	// n(): an integer result past ±2^53 rounds to a double; postStep() steps through it.
 	array( '[2 ** 53 + 1, -(2 ** 53) - 1, 2 ** 53 * 3 + 1, 2 ** 53 - 1, 1 + 2]', fn () => array( Js::n( 2 ** 53 + 1 ), Js::n( -( 2 ** 53 ) - 1 ), Js::n( 2 ** 53 * 3 + 1 ), Js::n( 2 ** 53 - 1 ), Js::n( 1 + 2 ) ) ),
-	// add/sub/mul/neg/pow: an exact int operand past ±2^53 (stored, or from input) is the double JS holds.
 	array(
 		'(() => { const n = 9007199254740993, m = -9007199254740995; let k = n; const old = k++; return [old - 1, n + 1, n - 1, n * 1, -n, m + 2, n - m, n ** 1, k]; })()',
 		function () {
@@ -370,7 +351,6 @@ $cases = array(
 	array( 'String({a: 1}) + String(null)', fn () => Js::str( jsValue( array( 'a' => 1 ) ) ) . Js::str( null ) ),
 	array( 'String(/a\/b/gi)', fn () => Js::str( $re( 'a\/b', 'ig' ) ) ),
 
-	// ---- toNumber / parseInt / parseFloat
 	array(
 		'["", "  12  ", " \n 4.5e1  ", ".5", "5.", "-0", "+.5e-2"].map(Number)',
 		fn () => array_map( Js::toNumber( ... ), array( '', '  12  ', "\u{a0}\n 4.5e1 \u{2028}", '.5', '5.', '-0', '+.5e-2' ) ),
@@ -407,7 +387,6 @@ $cases = array(
 		fn () => array_map( Js::parseFloat( ... ), array( '3.14abc', '.5', '-.5e-3x', 'Infinityx', '-Infinity', 'e5', '  1e400', '-0', '1.e2', '0x10' ) ),
 	),
 
-	// ---- truthy / typeof / equality / Number.*
 	array( '[null, 0, -0, NaN, "", "0", [], {}, 0.1].map(Boolean)', fn () => array_map( Js::truthy( ... ), array( null, 0, -0.0, NAN, '', '0', array(), array( 'a' => 1 ), 0.1 ) ) ),
 	array(
 		'[typeof null, typeof [], typeof 1.5, typeof "", typeof true, typeof (() => 1)]',
@@ -419,7 +398,6 @@ $cases = array(
 		fn () => array( Js::isInteger( 5.0 ), Js::isInteger( 5.5 ), Js::isInteger( '5' ), Js::isFinite( INF ), Js::isFinite( 1e308 ) ),
 	),
 
-	// ---- toFixed
 	array(
 		'[1.005.toFixed(2), 2.5.toFixed(0), (-1.5).toFixed(0), (-2.5).toFixed(0), 1.45.toFixed(1), 0.5.toFixed(0), 1.5.toFixed(0)]',
 		fn () => array( Js::toFixed( 1.005, 2 ), Js::toFixed( 2.5 ), Js::toFixed( -1.5 ), Js::toFixed( -2.5 ), Js::toFixed( 1.45, 1 ), Js::toFixed( 0.5 ), Js::toFixed( 1.5 ) ),
@@ -430,7 +408,6 @@ $cases = array(
 	),
 	array( '(1).toFixed(101)', fn () => Js::toFixed( 1, 101 ) ),
 
-	// ---- slice / substring / charAt / at / indexOf
 	array(
 		'["héllo".slice(1, -1), "héllo".slice(-3), "héllo".slice(2.9), "héllo".slice(-1.5), "héllo".slice(4, 2), "héllo".slice(NaN, 2)]',
 		fn () => array( Js::slice( 'héllo', 1, -1 ), Js::slice( 'héllo', -3 ), Js::slice( 'héllo', 2.9 ), Js::slice( 'héllo', -1.5 ), Js::slice( 'héllo', 4, 2 ), Js::slice( 'héllo', NAN, 2 ) ),
@@ -447,19 +424,15 @@ $cases = array(
 		'((s) => [s.indexOf("aé"), s.indexOf("aé", 3), s.indexOf("🙂", 1), s.indexOf("", 99), s.indexOf("a", -5), s.lastIndexOf("aé"), s.lastIndexOf("aé", 5), s.lastIndexOf("🙂", -3), s.lastIndexOf("x"), s.lastIndexOf(""), s.lastIndexOf("", NaN), "愀a愀".lastIndexOf("a"), "愀愀".lastIndexOf("a")])("🙂aé🙂aé")',
 		fn () => array( Js::indexOf( '🙂aé🙂aé', 'aé' ), Js::indexOf( '🙂aé🙂aé', 'aé', 3 ), Js::indexOf( '🙂aé🙂aé', '🙂', 1 ), Js::indexOf( '🙂aé🙂aé', '', 99 ), Js::indexOf( '🙂aé🙂aé', 'a', -5 ), Js::lastIndexOf( '🙂aé🙂aé', 'aé' ), Js::lastIndexOf( '🙂aé🙂aé', 'aé', 5 ), Js::lastIndexOf( '🙂aé🙂aé', '🙂', -3 ), Js::lastIndexOf( '🙂aé🙂aé', 'x' ), Js::lastIndexOf( '🙂aé🙂aé', '' ), Js::lastIndexOf( '🙂aé🙂aé', '', NAN ), Js::lastIndexOf( '愀a愀', 'a' ), Js::lastIndexOf( '愀愀', 'a' ) ),
 	),
-	// An explicit null position is ToNumber(null) = 0, not an omitted argument (compiled
-	// String.prototype.lastIndexOf gets `undefined` as omitted, decided at build time).
 	array(
 		'["ab".lastIndexOf("b", null), "ab".lastIndexOf("b"), [1, 2].lastIndexOf(2, null), [1, 2].includes(1, null), "ab".at(null), [1, 2].at(null), "ab".indexOf("b", null)]',
 		fn () => array( Js::lastIndexOf( 'ab', 'b', null ), Js::lastIndexOf( 'ab', 'b' ), Js::lastIndexOf( new JsArray( array( 1, 2 ) ), 2, null ), Js::includes( new JsArray( array( 1, 2 ) ), 1, null ), Js::strAt( 'ab', null ), Js::arrAt( new JsArray( array( 1, 2 ) ), null ), Js::indexOf( 'ab', 'b', null ) ),
 	),
-	// Whole characters round-trip through unit indexes.
 	array(
 		'["a🙂b".slice(1, 3), "a🙂".charAt(0), "🙂x".slice(2), "a".padEnd(3, "🙂"), "🙂".at(-3) ?? null]',
 		fn () => array( Js::slice( 'a🙂b', 1, 3 ), Js::charAt( 'a🙂', 0 ), Js::slice( '🙂x', 2 ), Js::padEnd( 'a', 3, '🙂' ), Js::strAt( '🙂', -3 ) ),
 	),
 
-	// ---- split
 	array(
 		'["a,b,,c".split(",", 2), "abc".split(""), "".split(""), "".split(","), "a,b".split(",", 0), "ab".split("", -1), "a,b".split(",", 2.7)]',
 		fn () => array( Js::split( 'a,b,,c', ',', 2 ), Js::split( 'abc', '' ), Js::split( '', '' ), Js::split( '', ',' ), Js::split( 'a,b', ',', 0 ), Js::split( 'ab', '', -1 ), Js::split( 'a,b', ',', 2.7 ) ),
@@ -469,7 +442,6 @@ $cases = array(
 		fn () => array( Js::split( 'a1b2c3', $re( '\d', '' ) ), Js::split( 'a1b2c3', $re( '(\d)', '' ), 4 ), Js::split( 'abc', $re( '(?:)', '' ) ), Js::split( '', $re( 'x', '' ) ), Js::split( '', $re( '(?:)', '' ) ), Js::split( 'a, b ,c', $re( '\s*,\s*', '' ) ), Js::split( 'ab', $re( '(x)?', '' ) ) ),
 	),
 
-	// ---- pad / trim / repeat
 	array(
 		'["5".padStart(3, "0"), "abc".padStart(10, "123"), "abc".padStart(2), "abc".padEnd(6.9, "xy"), "x".padStart(3, ""), "é".padEnd(3, "ü"), "🙂".padStart(4, "x"), "🙂".padStart(2, "x"), "a".padEnd(5, "🙂")]',
 		fn () => array( Js::padStart( '5', 3, '0' ), Js::padStart( 'abc', 10, '123' ), Js::padStart( 'abc', 2 ), Js::padEnd( 'abc', 6.9, 'xy' ), Js::padStart( 'x', 3, '' ), Js::padEnd( 'é', 3, 'ü' ), Js::padStart( '🙂', 4, 'x' ), Js::padStart( '🙂', 2, 'x' ), Js::padEnd( 'a', 5, '🙂' ) ),
@@ -481,7 +453,6 @@ $cases = array(
 	array( '["ab".repeat(2.9), "x".repeat(0)]', fn () => array( Js::repeat( 'ab', 2.9 ), Js::repeat( 'x', 0 ) ) ),
 	array( '"x".repeat(-1)', fn () => Js::repeat( 'x', -1 ) ),
 
-	// ---- replace / replaceAll
 	array(
 		'["aaa".replace("a", "b"), "abc".replace("b", "[$&|$`|$\'|$$|$1]"), "abc".replace("x", "y"), "abc".replace("", "_")]',
 		fn () => array( Js::replace( 'aaa', 'a', 'b' ), Js::replace( 'abc', 'b', '[$&|$`|$\'|$$|$1]' ), Js::replace( 'abc', 'x', 'y' ), Js::replace( 'abc', '', '_' ) ),
@@ -526,7 +497,6 @@ $cases = array(
 			$e = new \SpacePress\RegExp( 'a*', 'g' );
 			return array( $g->test( 'a' ), $g->lastIndex, $g->test( 'a' ), $g->lastIndex, $g->test( 'a' ), $y->test( 'ba' ), $y->lastIndex, $y->test( 'a' ), $y->lastIndex, Js::dynamicRegExpExec( $y, 'a' ), $y->lastIndex, $e->test( 'b' ), $e->lastIndex, Js::dynamicGet( Js::dynamicRegExpExec( $e, 'b' ), 'index' ), $e->lastIndex ); },
 	),
-	// ---- RegExp translation
 	array(
 		'[/HELLO/i.test("hello"), /a.b/s.test("a\nb"), /a.b/.test("a\nb"), /a.b/.test("a b"), /^.$/u.test("🙂"), /^\d$/.test("٣"), /^\w$/.test("é"), /^\s$/.test(" ")]',
 		fn () => array( $re( 'HELLO', 'i' )->test( 'hello' ), $re( 'a.b', 's' )->test( "a\nb" ), $re( 'a.b', '' )->test( "a\nb" ), $re( 'a.b', '' )->test( "a\u{2028}b" ), $re( '^.$', 'u' )->test( '🙂' ), $re( '^\d$', '' )->test( '٣' ), $re( '^\w$', '' )->test( 'é' ), $re( '^\s$', '' )->test( "\u{a0}" ) ),
@@ -552,7 +522,6 @@ $cases = array(
 
 	array( '[new RegExp("\\u2028").source, new RegExp("\\u2029").source]', fn () => array( $re( "\u{2028}", '' )->source, $re( "\u{2029}", '' )->source ) ),
 
-	// ---- sort / arrays
 	array(
 		'[10, 9, 1].sort()',
 		function () {
@@ -637,7 +606,6 @@ $cases = array(
 	),
 	array( 'Array.from({length: 3}, (_, i) => i * i)', fn () => Js::range( 3, fn ( $_, $i ) => $i * $i ) ),
 
-	// ---- objects
 	array(
 		'(() => { const o = {b: 1, 2: "two", a: [1], 1: "one"}; return [Object.keys(o), Object.values(o), Object.entries(o)]; })()',
 		function () {
@@ -672,7 +640,6 @@ $cases = array(
 		),
 	),
 
-	// ---- JSON
 	array(
 		'JSON.stringify({a: [1, {b: 2}], c: "x/é \"", d: 1.0, e: NaN, f: -0, g: [], h: 1e21, i: () => 1, j: [() => 1, Infinity]}, null, 2)',
 		fn () => Js::jsonStringify(
@@ -710,15 +677,12 @@ $cases = array(
 		),
 	),
 	array( 'JSON.parse("{\"a\": [1, 2.5, null, \"x\"], \"b\": {\"c\": true}}")', fn () => Js::jsonParse( '{"a": [1, 2.5, null, "x"], "b": {"c": true}}' ) ),
-	// {} stays an object through parse and stringify, also beside a key PHP objects can't hold ("\u0000k").
-	// sameJson: structural equality that tells {} from [] (two decoded {} are equal; {} is not []).
 	array(
 		'[JSON.stringify({a:{}}) === JSON.stringify({a:{}}), JSON.stringify({a:{}}) === JSON.stringify({a:[]}), JSON.stringify([1,{}]) === JSON.stringify([1,{}])]',
 		fn () => array( Js::sameJson( Js::decodeJson( '{"a":{}}' ), Js::decodeJson( '{"a":{}}' ) ), Js::sameJson( Js::decodeJson( '{"a":{}}' ), Js::decodeJson( '{"a":[]}' ) ), Js::sameJson( Js::decodeJson( '[1,{}]' ), Js::decodeJson( '[1,{}]' ) ) ),
 	),
 	array( 'JSON.stringify(JSON.parse(JSON.stringify({ a: {}, b: [], [String.fromCharCode(0) + "k"]: { e: {} } })))', fn () => Js::jsonStringify( Js::jsonParse( '{"a":{},"b":[],"\\u0000k":{"e":{}}}' ) ) ),
 	array( 'JSON.parse("{bad")', fn () => Js::jsonParse( '{bad' ) ),
-	// A long string literal next to -0: the sign survives, and the text is not limited by a regex.
 	array(
 		'(() => { const v = JSON.parse(JSON.stringify(["a\\"b".repeat(400000)]).slice(0, -1) + ", -0, \"-0\"]"); return [v[0].length, Object.is(v[1], -0), v[2]]; })()',
 		function () {
@@ -726,7 +690,6 @@ $cases = array(
 			return array( mb_strlen( Js::dynamicGet( $v, '0' ) ), ( static fn ( $z ) => is_float( $z ) && 0.0 === $z && fdiv( 1.0, $z ) < 0 )( Js::dynamicGet( $v, '1' ) ), Js::dynamicGet( $v, '2' ) ); },
 	),
 
-	// ---- dates
 	array(
 		'["2020-01-01", "2020-01-01T10:00", "2020-02", "2021-02-30", "2020-13-01", "2020-01-01T24:00:00Z", "2020-01-01T24:00:01Z", "2020-01-01T24:00:00.0000Z", "2020-01-01T24:00:00.0001Z", "+002020-01-01", "-000001-01-01T00:00:00Z", "2020-01-01T10:00:00.123456Z", "2020-01-01T10:00:00+05:30"].map(s => new Date(s).getTime())',
 		fn () => array_map( Js::date( ... ), array( '2020-01-01', '2020-01-01T10:00', '2020-02', '2021-02-30', '2020-13-01', '2020-01-01T24:00:00Z', '2020-01-01T24:00:01Z', '2020-01-01T24:00:00.0000Z', '2020-01-01T24:00:00.0001Z', '+002020-01-01', '-000001-01-01T00:00:00Z', '2020-01-01T10:00:00.123456Z', '2020-01-01T10:00:00+05:30' ) ),
@@ -798,8 +761,6 @@ $deviations = array(
 	array( 'non-ISO Date strings parse via DateTimeImmutable', fn () => Js::date( 'Mon, 25 Dec 1995 13:30:00 GMT' ), 819898200000 ),
 );
 
-// A JavaScript function is always a Closure. A PHP callable string or [class, method] array reaching
-// a callback parameter is refused before PHP can call the function it names.
 $phpCallables    = array(
 	'strrev'                => 'strrev',
 	'sprintf'               => 'sprintf',
@@ -826,14 +787,11 @@ $callbackHelpers = array(
 );
 foreach ( $callbackHelpers as $helper => $call ) {
 	foreach ( $phpCallables as $label => $callable ) {
-		// A string replacement is a template (below), never a function name.
 		if ( str_starts_with( $helper, 'replace' ) && is_string( $callable ) ) {
 			continue; }
 		$deviations[] = array(
 			"$helper refuses the PHP callable $label",
 			static function () use ( $call, $callable ) {
-				// The parameter type refuses it. An ArgumentCountError is a TypeError too, but it means
-				// PHP already called the function.
 				try {
 					$call( $callable );
 					return 'called';
@@ -844,15 +802,12 @@ foreach ( $callbackHelpers as $helper => $call ) {
 		);
 	}
 }
-// A replacement string stays a template: '$&' is not a callable, even when it names a function.
 $deviations[] = array( 'a replacement naming a PHP function is a template', fn () => array( Js::replace( 'a', 'a', 'strtoupper' ), Js::replaceAll( 'aa', 'a', 'sprintf' ), Js::replace( 'a', Js::re( 'a', 'g' ), 'strrev' ) ), array( 'strtoupper', 'sprintfsprintf', 'strrev' ) );
-// The check compiled code wraps around every function value it did not build itself.
 foreach ( $phpCallables as $label => $callable ) {
 	$deviations[] = array( "Js::callback refuses the PHP callable $label", fn () => Js::callback( $callable ), array( '$err' => 'TypeError' ) );
 }
 $deviations[] = array( 'Js::callback passes a closure through', fn () => Js::map( new JsArray( array( 'a' ) ), Js::callback( static fn ( $v ) => "$v!" ) )->a, array( 'a!' ) );
 
-// Each fixed-length helper owns a separate shrink/growth row because its walk can fail independently.
 $walks = array( 'map', 'filter', 'forEach', 'some', 'every', 'reduce', 'flatMap', 'find', 'findIndex', 'findLast', 'findLastIndex' );
 foreach ( $walks as $method ) {
 	$invoke       = static fn ( JsArray $a, callable $visit ) => 'reduce' === $method
@@ -1081,8 +1036,6 @@ $deviations[] = array(
 	array( true, 1, 2, true, true, true ),
 );
 
-// ---------------------------------------------------------------- run node once
-
 $node    = getenv( 'NODE' ) ?: 'node';
 $prelude = <<<'JS'
 const T = (v) => {
@@ -1109,9 +1062,6 @@ if ( ! is_array( $expected ) || count( $expected ) !== count( $cases ) ) {
 	exit( 2 );
 }
 
-// ---------------------------------------------------------------- compare
-
-/** Typed comparison of a PHP value against a tagged JS value. Returns null when equal, else a reason. */
 function mismatch( mixed $actual, mixed $exp, string $path = '' ): ?string {
 	if ( $actual === Js::undefined() ) {
 		$actual = null; }
@@ -1166,11 +1116,9 @@ function mismatch( mixed $actual, mixed $exp, string $path = '' ): ?string {
 	return $actual === $exp ? null : "$path: expected " . $show( $exp ) . ', got ' . $show( $actual );
 }
 
-// UTF-16 subset restrictions complement the dense-array restrictions above.
 $deviations = array_merge(
 	$deviations,
 	array(
-		// A lone surrogate can't live in a UTF-8 string; any stand-in would merge distinct JS values.
 		array( 'inserting inside a surrogate pair throws', fn () => array( Js::replaceAll( '🙂', '', '-' ), Js::replace( '🙂', Js::re( '(?:)', 'g' ), '-' ) ), array( '$err' => 'RangeError' ) ),
 		array( '$` inside a surrogate pair throws', fn () => Js::replaceAll( '🙂', '', '$`' ), array( '$err' => 'RangeError' ) ),
 		array( 'global dots cannot combine code-point matches with UTF-16 offsets', fn () => Js::replace( 'a🙂b', Js::re( '.?.', 'g' ), fn ( $m, $at ) => (string) $at ), array( '$err' => 'RangeError' ) ),

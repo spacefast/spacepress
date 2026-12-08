@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace SpacePress;
 
-/** An error that maps directly onto an RFC 9457 problem response. */
 class HttpError extends \Exception {
 
 	public function __construct(

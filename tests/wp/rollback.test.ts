@@ -1,5 +1,3 @@
-// One request = one transaction (§3.3): a hook that throws after wp_insert_post rolls the post, its
-// meta and its revision back, and the object cache doesn't keep a ghost of it.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { api, core, http, problem, run, sql, wp, first } from "./env.ts";
@@ -7,7 +5,6 @@ import { api, core, http, problem, run, sql, wp, first } from "./env.ts";
 test("a hook throwing after wp_insert_post leaves no post behind", async () => {
   const max = () => Number(sql("SELECT COALESCE(MAX(ID), 0) AS m FROM wp_posts")[0].m);
   const before = max();
-  // The test app's posts.afterCreate throws for this title, after the post and its meta are written.
   await problem("POST", "/posts", { as: "editor", body: { title: "Explode", excerpt: "doomed", tags: ["news"] } }, { status: 500, code: "boom", pointer: undefined });
   assert.deepEqual(sql(`SELECT ID FROM wp_posts WHERE ID > ${before}`), []);
   assert.deepEqual(sql(`SELECT meta_id FROM wp_postmeta WHERE post_id > ${before}`), []);
@@ -46,8 +43,6 @@ test("extension effects share WordPress transactions and commit callbacks", () =
   assert.deepEqual(result, [422, [], [], "absent", "absent", "committed", "committed"]);
 });
 
-// Editor saves (§1.7: throwing rolls back every write): the same holds when the save comes from
-// core /wp/v2 or wp-admin. Fixture: tests/wp/app/sp/lanes/rest.ts `fuses`, whose hooks log, then throw.
 const logged = (msg: string) => sql(`SELECT COUNT(*) AS n FROM wp_sp_fuse_log WHERE msg = '${msg}'`)[0].n;
 const titled = (title: string) => wp("post", "list", "--post_type=sp_fuses", "--post_status=any", `--title=${title}`, "--format=count");
 
@@ -68,7 +63,6 @@ test("a hook throwing on a core REST update leaves the post, its meta and its re
   assert.deepEqual([res.status, res.json.code], [422, "boom"]);
   assert.deepEqual([wp("post", "get", String(id), "--field=post_title"), wp("post", "meta", "get", String(id), "sp_note"), revisions(), logged(`updated Explode later ${run}`)],
     [`Steady ${run}`, "kept", before, "0"]);
-  // Within one request too: no cache keeps the rolled-back values.
   const same = JSON.parse(wp("eval", `
     wp_set_current_user(get_user_by('login', 'editor')->ID);
     $r = new WP_REST_Request('POST', '/wp/v2/sp_fuses/${id}');

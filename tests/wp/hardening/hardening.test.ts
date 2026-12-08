@@ -1,5 +1,3 @@
-// spec.md §6, "the opinionated WordPress": every hardening switch against real WordPress/MariaDB while the
-// SpacePress app is active, then the same checks with the app deactivated, where WordPress behaves as shipped.
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { test } from "node:test";
@@ -8,20 +6,17 @@ import { loginCookie } from "../login.ts";
 
 const site = harness.url;
 const call = (method: string, params = "") => `<?xml version="1.0"?><methodCall><methodName>${method}</methodName><params>${params}</params></methodCall>`;
-/** `system.multicall` wrapping one parameterless call. */
 const multicall = (method: string) =>
   call("system.multicall", `<param><value><array><data><value><struct><member><name>methodName</name><value><string>${method}</string></value></member><member><name>params</name><value><array><data></data></array></value></member></struct></value></data></array></value></param>`);
 const xmlrpc = (method: string, path = "/xmlrpc.php", body = call(method)) =>
   fetch(`${site}${path}`, { method: "POST", headers: { "content-type": "text/xml" }, body });
 const listedMethods = async (response: Response) => [...(await response.text()).matchAll(/<string>([^<]+)<\/string>/g)].map((m) => m[1]).sort();
 const SETUP_METHODS = ["jetpack.remoteAuthorize", "jetpack.remoteRegister", "jetpack.verifyRegistration", "system.getCapabilities", "system.listMethods", "system.multicall"];
-/** `current_user_can()` for the administrator, in a WP-CLI process that loads every active plugin. */
 const adminCan = (...caps: string[]) =>
   JSON.parse(wp("eval", `wp_set_current_user(${harness.users.admin.id}); echo wp_json_encode(array_map('current_user_can', json_decode('${JSON.stringify(caps)}')));`)) as boolean[];
 const evalJson = (php: string) => JSON.parse(wp("eval", php));
 const post = (type: string, title: string) => Number(wp("post", "create", `--post_type=${type}`, `--post_title=${title}`, "--post_status=publish", "--comment_status=open", "--ping_status=open", "--porcelain"));
 const page = (path: string, cookie?: string) => fetch(`${site}${path}`, { redirect: "manual", headers: cookie ? { cookie } : {} });
-/** A REST comment as the editor; `?rest_route=` works with plain permalinks too. */
 const comment = (id: number, endpoint = `${core}/comments`) =>
   fetch(endpoint, { method: "POST", headers: { "content-type": "application/json", ...auth("editor") }, body: JSON.stringify({ post: id, content: `on ${id}` }) });
 
@@ -45,31 +40,22 @@ test("xmlrpc: every call is refused, system methods included, and nothing advert
   assert.doesNotMatch(await home.text(), /EditURI|xmlrpc\.php\?rsd/);
 });
 
-// Jetpack 16.4 is active (run.sh); the site isn't connected to WordPress.com, so Jetpack offers only its
-// bootstrap methods to an unsigned request, the way WordPress.com first reaches a site to connect it.
 test("xmlrpc: Jetpack's connection still answers WordPress.com, on both of its endpoints, and nothing else does", async () => {
   for (const path of ["/xmlrpc.php?for=jetpack", "/?for=jetpack&jetpack=comms"]) {
-    // Only Jetpack's bootstrap methods, plus the system.* callbacks the XML-RPC server class adds itself
-    // (they reach only these same methods).
     const listed = await xmlrpc("system.listMethods", path);
     assert.equal(listed.status, 200, path);
     assert.deepEqual(await listedMethods(listed), SETUP_METHODS, path);
-    // Jetpack's own handler answers: the bootstrap method exists and rejects a request with no user.
-    // (Jetpack sends its faults with the fault's HTTP status, 400 here.)
     const register = await xmlrpc("jetpack.remoteRegister", path);
     const body = await register.text();
     assert.equal(register.status, 400, `${path}: ${body}`);
     assert.doesNotMatch(body, /-32601|XML-RPC is turned off/, `${path}: ${body}`);
     assert.match(body, /Jetpack: \[local_user_missing\]/, `${path}: ${body}`);
-    // Signed methods need WordPress.com's signature, which an unsigned request doesn't carry.
     assert.match(await (await xmlrpc("jetpack.testConnection", path)).text(), /-32601/, path);
-    // Core's methods aren't reachable through Jetpack's door, directly or inside a multicall.
     assert.match(await (await xmlrpc("wp.getUsersBlogs", path)).text(), /-32601/, path);
     assert.match(await (await xmlrpc("system.multicall", path, multicall("wp.getUsersBlogs"))).text(), /-32601/, path);
   }
   const plain = await xmlrpc("jetpack.remoteRegister");
   assert.equal(plain.status, 403, "without ?for=jetpack, XML-RPC stays off");
-  // The exception is Jetpack's connection, not the query string: without Jetpack, `?for=jetpack` is refused too.
   wp("plugin", "deactivate", "jetpack");
   try {
     const spoofed = await xmlrpc("system.listMethods", "/xmlrpc.php?for=jetpack");
@@ -80,12 +66,8 @@ test("xmlrpc: Jetpack's connection still answers WordPress.com, on both of its e
   }
 });
 
-// A connected site, without WordPress.com: a throwaway blog token in Jetpack's options, and requests signed
-// by Jetpack's own Jetpack_Signature, the code that verifies them. Jetpack checks the signature; SpacePress only
-// keeps core's methods out.
 test("xmlrpc: a Jetpack request signed with the blog token reaches Jetpack's signed methods; a forged one gets only setup", async () => {
   const blogToken = `zerotest.${randomBytes(16).toString("hex")}`;
-  /** `?for=jetpack` signed the way WordPress.com signs it, with `token`'s secret. */
   const signed = (method: string, token = blogToken) => {
     const body = call(method);
     const query = {
@@ -98,7 +80,6 @@ test("xmlrpc: a Jetpack request signed with the blog token reaches Jetpack's sig
     const uri = `${new URL(site).pathname.replace(/\/$/, "")}/xmlrpc.php?${new URLSearchParams(query)}`;
     const { host, port } = new URL(site);
     const args = Buffer.from(JSON.stringify({ query, uri, body, token, host, port: port || "80" })).toString("base64");
-    // The request as Apache sees it, signed by Jetpack. Apache takes SERVER_PORT from the Host header.
     const signature = wp("eval", `$a = json_decode(base64_decode('${args}'), true);
       $_GET = $a['query']; $_SERVER['REQUEST_METHOD'] = 'POST'; $_SERVER['HTTP_HOST'] = $a['host']; $_SERVER['REQUEST_URI'] = $a['uri']; $_SERVER['SERVER_PORT'] = $a['port'];
       echo (new Jetpack_Signature($a['token'], 0))->sign_current_request(['body' => $a['body']]);`);
@@ -114,8 +95,6 @@ test("xmlrpc: a Jetpack request signed with the blog token reaches Jetpack's sig
     const answer = await connection.text();
     assert.equal(connection.status, 200, answer);
     assert.match(answer, /<string>16\.4<\/string>/, answer);
-    // Signed or not, core's methods stay shut. Stock Jetpack answers the same: its signed method list
-    // replaces core's, so its own `wp.getOptions` override never reaches `?for=jetpack`.
     assert.match(await (await signed("wp.getOptions")).text(), /-32601/);
   } finally {
     wp("eval", "Jetpack_Options::delete_option(['id', 'blog_token']);");
@@ -127,7 +106,6 @@ test("pings: pingbacks and trackbacks are closed, and none go out", () => {
   assert.deepEqual(evalJson(`echo wp_json_encode([pings_open(${id}), get_option('default_ping_status'), get_option('default_pingback_flag'), get_default_comment_status('post', 'pingback'), has_action('do_pings', 'do_all_pings')]);`), [false, "closed", "0", "closed", false]);
 });
 
-/** This app's schema.php with `xmlrpc: true` and `pings` omitted (default true); restored after. */
 async function withWordPressDefaults(run: () => Promise<void>) {
   const schema = wp("eval", "echo SpacePress\\Wp\\Runtime::plugin()->dir . '/sp/app/schema.php';");
   const original = wp("eval", `echo base64_encode(file_get_contents('${schema}'));`);
@@ -143,7 +121,6 @@ test("xmlrpc explicitly enabled and pings left out of the config: WordPress's ow
   await withWordPressDefaults(async () => {
     const listing = (await (await fetch(`${site}/wp-json/spacepress/v1`, { headers: auth("admin") })).json()).data.runtime.wp.hardening;
     assert.deepEqual(listing, ["emoji", "adminBar", "fileEditors", "pluginAndThemeInstalls", "autoUpdates", "customizer", "comments", "authors", "schemaLock", "loginErrors", "permalinks", "timezone", "blockTheme"]);
-    // XML-RPC answers, signed-in methods included (an unscoped application password, as WordPress allows).
     const listed = await xmlrpc("system.listMethods");
     assert.equal(listed.status, 200);
     assert.ok((await listedMethods(listed)).includes("wp.getUsersBlogs"));
@@ -152,7 +129,6 @@ test("xmlrpc explicitly enabled and pings left out of the config: WordPress's ow
     assert.equal(blogs.status, 200, answer);
     assert.match(answer, /<name>isAdmin<\/name><value><boolean>1<\/boolean>/, answer);
     assert.match(await (await page("/")).text(), /EditURI|xmlrpc\.php\?rsd/);
-    // A scoped agent password still signs in only where its scope is enforced: never over XML-RPC.
     const agent = JSON.parse(wp("spacepress", "identity", "agent", "add", "admin", `--name=xmlrpc-${Date.now()}`, "--write")).data;
     try {
       const scoped = await (await xmlrpc("wp.getUsersBlogs", "/xmlrpc.php", call("wp.getUsersBlogs", `<param><value><string>admin</string></value></param><param><value><string>${agent.password}</string></value></param>`))).text();
@@ -161,14 +137,12 @@ test("xmlrpc explicitly enabled and pings left out of the config: WordPress's ow
     } finally {
       wp("spacepress", "identity", "agent", "revoke", "admin", agent.id);
     }
-    // Pings: what the site's own Discussion settings say, here as a new WordPress ships them (open, notify).
     assert.deepEqual(evalJson("echo wp_json_encode([get_option('default_ping_status'), get_option('default_pingback_flag'), has_action('do_pings', 'do_all_pings')]);"), ["open", "1", 10]);
     const open = post("post", "Pingable");
     assert.deepEqual(evalJson(`echo wp_json_encode([pings_open(${open}), get_default_comment_status('post', 'pingback'), get_default_comment_status('post')]);`), [true, "open", "closed"], "pings follow WordPress, comments stay SpacePress's");
     const single = await page(`/?p=${open}`);
     const permalink = single.headers.get("location") ?? `/?p=${open}`;
     assert.ok((await fetch(new URL(permalink, site))).headers.get("x-pingback")?.endsWith("/xmlrpc.php"));
-    // The owner changes the setting in Settings > Discussion: new posts follow it.
     wp("option", "update", "default_ping_status", "closed");
     try {
       const closed = Number(wp("post", "create", "--post_type=post", "--post_title=Unpingable", "--post_status=publish", "--porcelain"));
@@ -177,7 +151,6 @@ test("xmlrpc explicitly enabled and pings left out of the config: WordPress's ow
       wp("option", "update", "default_ping_status", "open");
     }
   });
-  // Back to this app's own `xmlrpc: false`.
   assert.equal((await xmlrpc("system.listMethods")).status, 403);
 });
 
@@ -205,9 +178,7 @@ test("fileEditors and pluginAndThemeInstalls: refused to the administrator in wp
   assert.deepEqual(adminCan(...FILE_CAPS, ...INSTALL_CAPS), [...FILE_CAPS, ...INSTALL_CAPS].map(() => false));
   assert.deepEqual(adminCan("activate_plugins", "switch_themes", "install_languages"), [true, true, true], "activation and translations stay");
   const cookie = await loginCookie(site, "admin", `${site}/wp-admin/`);
-  // update-core.php stays for translation updates; the update_core cap above covers core, plugins and themes.
   for (const screen of ["plugin-editor.php", "theme-editor.php", "plugin-install.php", "theme-install.php"]) {
-    // Core refuses each with wp_die(): 403 where it says so, its default 500 otherwise (theme-install.php).
     const response = await page(`/wp-admin/${screen}`, cookie);
     assert.ok([403, 500].includes(response.status), `${screen}: ${response.status}`);
     assert.match(await response.text(), /Sorry, you are not allowed/, screen);
@@ -243,8 +214,6 @@ test("comments: closed on core posts, pages and kinds without `comments`; open w
   assert.deepEqual([await comment(ids.post), await comment(ids.page), await comment(ids.memo)].map((r) => r.status), [403, 403, 403]);
   assert.equal((await comment(ids.note)).status, 201);
   assert.deepEqual(evalJson("echo wp_json_encode([get_default_comment_status('post'), get_default_comment_status('sp_memos'), get_default_comment_status('sp_notes')]);"), ["closed", "closed", "open"]);
-  // The facade's built-in `comments` kind (spec §2.1, this app declares none): core's route and rules,
-  // SpacePress's field names, and the same refusal on a closed item.
   const facade = `${site}/wp-json/spacepress/v1/comments`;
   const write = (on: number) => fetch(facade, { method: "POST", headers: { "content-type": "application/json", ...auth("editor") }, body: JSON.stringify({ on, content: `facade on ${on}` }) });
   const closed = await write(ids.memo);
@@ -256,7 +225,6 @@ test("comments: closed on core posts, pages and kinds without `comments`; open w
   assert.ok(listed.some((c: any) => c.id === row.id && /facade on/.test(c.content)), JSON.stringify(listed));
 });
 
-/** wp-login.php's form posted as a browser would, without the test cookie: [status, Location, page]. */
 const signIn = async (log: string, pwd: string) => {
   const response = await fetch(`${site}/wp-login.php`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ log, pwd }) });
   return [response.status, response.headers.get("location"), await response.text()] as const;
@@ -273,7 +241,6 @@ test("loginErrors: wp-login.php answers an unknown account and a wrong password 
     assert.equal(status, 200, log);
     assert.ok(body.includes(GENERIC_LOGIN_ERROR), `${log}: ${body.match(/id="login_error"[\s\S]{0,300}/)?.[0]}`);
     assert.doesNotMatch(body, /is not registered|Unknown email address|The password you entered for/, log);
-    // wp-login.php refills the username only after a wrong password: it is refilled for every account.
     assert.equal(body.match(/id="user_login"[^>]*value="([^"]*)"/)?.[1], log, `${log}: the typed username is kept`);
   }
 });
@@ -284,7 +251,6 @@ test("loginErrors: lost password says \"check your email\" whether or not the ac
     assert.equal(status, 302, login);
     assert.match(location ?? "", /wp-login\.php\?checkemail=confirm$/, login);
   }
-  // A field left empty is the visitor's mistake, not the account's: core's error stays.
   const empty = await fetch(`${site}/wp-login.php?action=lostpassword`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ user_login: "" }) });
   assert.equal(empty.status, 200);
   assert.match(await empty.text(), /Please enter a username or email address/);
@@ -319,8 +285,6 @@ test("timezone: the Space's timezone from SP_SITE_TIMEZONE; the owner's setting 
 
 test("blockTheme: SpacePress's minimal block theme renders when no installed theme is active", async () => {
   const stored = wp("option", "get", "stylesheet", "--skip-plugins");
-  // --skip-themes: between the two writes the template and stylesheet name different themes, and
-  // WordPress 7.2's default theme requires files from the template's directory when it loads.
   wp("option", "update", "template", "gone-theme", "--skip-plugins", "--skip-themes");
   wp("option", "update", "stylesheet", "gone-theme", "--skip-plugins", "--skip-themes");
   try {
@@ -335,11 +299,8 @@ test("blockTheme: SpacePress's minimal block theme renders when no installed the
   assert.equal(evalJson("echo wp_json_encode(get_stylesheet());"), stored, "an installed theme stays the owner's");
 });
 
-// Last: everything above must be the active app's doing. With the runtime still active but no app,
-// WordPress behaves as it ships.
 test("without an active SpacePress app, WordPress keeps XML-RPC, comments, the Customizer and the rest as shipped", async () => {
   const id = post("post", "Stock post");
-  // The stored structure is still the plain one the permalinks test left.
   wp("plugin", "deactivate", app);
   wp("rewrite", "flush");
   const active = JSON.parse(wp("plugin", "list", "--status=active", "--field=name", "--format=json")) as string[];

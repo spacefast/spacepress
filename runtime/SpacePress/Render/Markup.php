@@ -7,12 +7,6 @@ namespace SpacePress\Render;
 use SpacePress\Html;
 use SpacePress\JsUndefined;
 
-/**
- * The markup components of "spacepress/app" (docs/decisions/2026-11-08-tsx-to-php.md, "Raw HTML"):
- * `<Content>` runs a post body through `the_content`, `<Html>` places author literals as they are
- * and runs anything else through `wp_kses_post`, and `<Link>` is an `<a>` the router region can
- * take over (rendering.md §4.3).
- */
 final class Markup {
 
 	public static function content( mixed $value ): Html {
@@ -27,15 +21,6 @@ final class Markup {
 		return Html::raw( self::nullish( $value ) ? '' : wp_kses_post( (string) $value ) );
 	}
 
-	/**
-	 * `<Link href prefetch?>children</Link>`: an `<a>` with React's attribute rules. A same-site
-	 * URL gets `data-wp-on--click` for the router region's navigation once the router store is
-	 * on the page; without JavaScript it is an ordinary link. A path a `sp/app/` page serves is
-	 * written as that page's one address (`/docs/intro/` under `/%postname%/`, AppRouter::href),
-	 * so following it is never a redirect.
-	 *
-	 * @param array<string, mixed> $props
-	 */
 	public static function link( array $props, mixed $children ): Html {
 		$prefetch    = $props['prefetch'] ?? false;
 		$requireAuth = $props['requireAuth'] ?? null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -50,7 +35,6 @@ final class Markup {
 				$router = null;
 			}
 			if ( is_bool( $requireAuth ) ? $requireAuth : $router?->linkRequiresLogin( $path ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-				// Static HTML can be opened by anyone. An inferred guard will run at the destination.
 				if ( Prebuilt::prerendering() ) {
 					if ( true === $requireAuth ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 						Prebuilt::viewerCall( 'Link requireAuth' );
@@ -77,14 +61,6 @@ final class Markup {
 		return Html::element( 'a', $props, $children );
 	}
 
-	/**
-	 * `<Image src alt width? height? sizes? priority? loading? decoding? className? id? style? />`:
-	 * renders an `<img>` with intrinsic dimensions from imported asset metadata or WordPress media
-	 * objects, lazy loading and async decoding by default, responsive `srcset` from WordPress media
-	 * sizes, and automatic `<link rel="preload" as="image">` + `fetchpriority="high"` when `priority` is true.
-	 *
-	 * @param array<string, mixed> $props
-	 */
 	public static function image( array $props ): Html {
 		$priority = ( $props['priority'] ?? false ) === true;
 		unset( $props['priority'] );
@@ -102,7 +78,6 @@ final class Markup {
 			if ( null === $height && isset( $map['height'] ) && is_numeric( $map['height'] ) ) {
 				$height = (int) $map['height'];
 			}
-			// WordPress media objects carry responsive `sizes` variants ({ name => { url, width } }).
 			$variants = $map['sizes'] ?? null;
 			if ( $variants instanceof \SpacePress\JsObject ) {
 				$variants = $variants->p;
@@ -157,7 +132,6 @@ final class Markup {
 		return Html::element( 'img', $props );
 	}
 
-	/** A path below this site's home URL, including a same-site absolute URL's query and fragment. */
 	private static function local_href( string $href ): ?string {
 		if ( str_starts_with( $href, '/' ) && ! str_starts_with( $href, '//' ) ) {
 			return $href;

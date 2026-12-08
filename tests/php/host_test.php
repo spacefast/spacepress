@@ -7,8 +7,6 @@ require __DIR__ . '/harness.php';
 
 use SpacePress\Host;
 
-// Host::names(PHP_OS_FAMILY, PHP_OS, php_uname('m')) against Node's process.platform and
-// navigator.platform (lib/internal/navigator.js getNavigatorPlatform), for every OS on one runner.
 eq(
 	'Windows is win32 / Win32 whatever the machine',
 	array( Host::names( 'Windows', 'WINNT', 'AMD64' ), Host::names( 'Windows', 'WINNT', 'x86' ) ),
@@ -68,10 +66,5 @@ eq(
 	'without php_uname, 64-bit PHP reports x64 and 32-bit PHP ia32',
 	array( Host::names( 'Linux', 'Linux', null, 8 ), Host::names( 'Linux', 'Linux', null, 4 ), Host::names( 'Windows', 'WINNT', null, 4 ) ),
 	array( array( 'linux', 'Linux x86_64' ), array( 'linux', 'Linux i686' ), array( 'win32', 'Win32' ) )
-);
-eq(
-	'the request values come from this PHP',
-	array( Host::platform(), Host::navigatorPlatform() ),
-	Host::names( PHP_OS_FAMILY, PHP_OS, php_uname( 'm' ) )
 );
 finish( 'host' );

@@ -1,17 +1,3 @@
-//! `sp/app/` route files become compiled roots (docs/spec/rendering.md §2–§3).
-//!
-//! Each file's exports are checked against what its name allows ([`crate::app::allowed_exports`]):
-//! - `default`: the page, layout, not-found or error component, compiled like any component;
-//! - `metadata`: a literal object (title, description, robots, canonical) or a function of the
-//!   page's props returning one;
-//! - `guard`: page and layout read access, and the default authorization for HTTP handlers;
-//! - `search` (pages): an object of field builders, parsed from the query string and passed to the
-//!   page as `search`;
-//! - `GET`/`POST`/... (pages and `route.ts`): HTTP handlers, `(req, ctx) => { status, headers, body }`,
-//!   as `routes` handlers are.
-//!
-//! The route table itself goes into `schema.php` as `app`, which `SpacePress\Wp\AppRouter` reads.
-
 use crate::app::{self, RouteKind};
 use crate::diag::{Diag, Span};
 use crate::extract::{self, Root, Slot};
@@ -27,7 +13,6 @@ fn at(program: &loader::Program, module: usize) -> Span {
     }
 }
 
-/// Where a module exports `name` (`export const name = …`), for a diagnostic at the export.
 fn export_at(program: &loader::Program, module: usize, name: &str) -> Span {
     use crate::ir::{Pat, Stmt};
     for stmt in &program.modules[module].body {
@@ -43,7 +28,6 @@ fn export_at(program: &loader::Program, module: usize, name: &str) -> Span {
     at(program, module)
 }
 
-/// `export const route = { id: "notes.show" }` on a page: an ID that stays when the file moves.
 fn route_id(v: &Value, span: Span) -> Result<String, Diag> {
     let bad = || {
         Diag::new(span, "`route` must be `{ id: \"…\" }` with a literal id")
@@ -68,11 +52,6 @@ fn route_id(v: &Value, span: Span) -> Result<String, Diag> {
     }
 }
 
-/// `export const template` on a page or layout: the block template the page renders in
-/// (docs/pages.md "Block templates"). `"theme"` is SpacePress's template with the theme's header and
-/// footer parts, `"blank"` the one with none; any other slug names a template the theme, a plugin
-/// or the Site Editor provides. A layout that says nothing and places `<TemplatePart>` itself is
-/// `"blank"`: it lays out the theme's parts where it wants them.
 fn template(
     path: &str,
     value: Option<&Value>,
@@ -107,8 +86,6 @@ fn template(
     }
 }
 
-/// Whether `path` is the outermost layout of some route: `app/layout.tsx`, or a route group's
-/// (`app/(site)/layout.tsx`) when nothing above it wraps it.
 pub fn is_root_layout(path: &str, table: &app::Table) -> bool {
     table
         .routes
@@ -118,7 +95,6 @@ pub fn is_root_layout(path: &str, table: &app::Table) -> bool {
         .any(|r| r.layouts.first().is_some_and(|l| l == path))
 }
 
-/// Whether a layout component returns anything besides its `children` (or a fragment of only them).
 fn draws_chrome(func: &crate::ir::Func) -> bool {
     use crate::ir::{Expr, ExprKind, FnBody, JsxKind, Stmt};
     fn children_only(e: &Expr) -> bool {
@@ -154,7 +130,6 @@ fn draws_chrome(func: &crate::ir::Func) -> bool {
         .any(|e| matches!(e.kind, ExprKind::Jsx(_)) && !children_only(e))
 }
 
-/// Whether a module imports `TemplatePart` from `"spacepress/app"`.
 fn places_template_parts(program: &loader::Program, module: usize) -> bool {
     use crate::ir::{ImportName, Stmt};
     program.modules[module].body.iter().any(|stmt| match stmt {
@@ -165,7 +140,6 @@ fn places_template_parts(program: &loader::Program, module: usize) -> bool {
     })
 }
 
-/// The compiled-function name stem for a route file: `app/blog/[slug]/page.tsx` → `app__blog__slug__page`.
 fn stem(file: &str) -> String {
     let mut out = String::new();
     for c in file.trim_end_matches(".tsx").trim_end_matches(".ts").chars() {
@@ -260,7 +234,6 @@ fn register_guard(
         if handler {
             file.handler_guard = Some(rule);
         } else {
-            // A shared function fills its handler name along with its page name (see fill).
             if !file.methods.is_empty() && file.signature.is_none() && !matches!(rule, Access::Fn(_)) {
                 file.handler_guard = Some(rule.clone());
             }
@@ -270,8 +243,6 @@ fn register_guard(
     Ok(())
 }
 
-/// Scans all loaded modules for implicit references to built-in WordPress kinds (`posts`, `pages`,
-/// `users`) on `db` / `db.system` and materializes them in `ext.schema` if not already declared.
 pub fn materialize_builtins(program: &loader::Program, ext: &mut extract::Extracted) {
     use crate::ir::{ArrEl, Expr, ExprKind, FnBody, Pat, Prop, PropKey, Stmt};
 
@@ -467,7 +438,6 @@ pub fn materialize_builtins(program: &loader::Program, ext: &mut extract::Extrac
     }
 }
 
-/// Validates and applies `defineConfig({ permalinks })` to `ext.schema.collections`.
 pub fn apply_permalinks(ext: &mut extract::Extracted, span: Span) -> Result<(), Diag> {
     let permalinks: Vec<(String, String)> = ext
         .schema
@@ -553,8 +523,6 @@ fn check_kind_url(
     crate::kind_url::check(pattern, &kind).map_err(|e| Diag::new(span, e.message).help(e.help))
 }
 
-/// Scans a page module's AST for `db.<kind>.get(...)` calls using route `params`, returning
-/// `(kind_key, param_field_map)` pairs (e.g., `("posts", {"slug": "slug"})`).
 fn infer_route_kinds(
     module: &crate::ir::Module,
     param_names: &[String],
@@ -789,7 +757,6 @@ fn infer_route_kinds(
     out
 }
 
-/// Converts a dynamic `app::Route` into a `kind_url` pattern (e.g. `/blog/:slug` or `/docs/:path`).
 fn route_to_url_pattern(
     route: &app::Route,
     param_fields: &indexmap::IndexMap<String, String>,
@@ -821,7 +788,6 @@ fn route_to_url_pattern(
     out
 }
 
-/// Binds each kind's canonical URL from `sp/app/` dynamic pages (or explicit `export const canonical`).
 fn bind_canonical_routes(
     program: &loader::Program,
     files: &indexmap::IndexMap<String, AppFile>,
@@ -865,7 +831,7 @@ fn bind_canonical_routes(
             continue;
         }
         match &file.canonical {
-            Some(None) => continue, // `export const canonical = false`
+            Some(None) => continue,
             Some(Some(kind_key)) => {
                 let cspan = export_at(program, module_idx, "canonical");
                 ext.schema.ensure_builtin(kind_key);
@@ -892,7 +858,6 @@ fn bind_canonical_routes(
             }
             None => {
                 let inferred = infer_route_kinds(&program.modules[module_idx], &param_names);
-                // Only auto-bind when the page unambiguously loads a single kind by route param.
                 let matched: Vec<(String, indexmap::IndexMap<String, String>)> = inferred
                     .into_iter()
                     .filter(|(k, _)| {
@@ -906,7 +871,6 @@ fn bind_canonical_routes(
                     let (kind_key, fields) = &matched[0];
                     let table = ext.schema.by_key(kind_key).unwrap().table.clone();
                     let pattern = route_to_url_pattern(route, fields, &ext.schema.collections[&table]);
-                    // Auto-inference silently skips patterns that aren't valid canonical URLs (e.g. non-identifying params).
                     if check_kind_url(&ext.schema, &table, &pattern, span).is_ok() {
                         per_kind.entry(table).or_default().push(Candidate {
                             file: route.file.clone(),
@@ -922,7 +886,7 @@ fn bind_canonical_routes(
 
     for (table, candidates) in per_kind {
         if ext.schema.collections[&table].url.is_some() {
-            continue; // Already set via `permalinks`.
+            continue;
         }
         let explicit: Vec<&Candidate> = candidates.iter().filter(|c| c.explicit).collect();
         let chosen = if explicit.len() == 1 {
@@ -968,7 +932,6 @@ pub fn register(
         return;
     }
     let mut files = indexmap::IndexMap::new();
-    // Explicit route ids (`export const route = { id }`), by route file.
     let mut ids: indexmap::IndexMap<String, (String, Span)> = indexmap::IndexMap::new();
     for (path, module) in &program.app_files {
         let span = at(program, *module);
@@ -1105,8 +1068,6 @@ pub fn register(
             Ok(t) => file.template = t,
             Err(d) => diagnostics.push(d.phase(crate::diag::Code::Schema)),
         }
-        // A root layout that draws chrome of its own doesn't render under the theme's header and
-        // footer (docs/pages.md "Block templates"): say so, once, at build time.
         if file.template.is_none()
             && is_root_layout(path, &program.app)
             && let Some(Value::Closure(c)) = exports.get("default")
@@ -1186,7 +1147,6 @@ pub fn register(
                 );
             }
         }
-        // A signed webhook proves its sender with an HMAC over the raw body and runs as the system.
         if let Some(signature) = exports.get("signature") {
             let span = export_at(program, *module, "signature");
             if file.methods.is_empty() {
@@ -1237,10 +1197,7 @@ pub fn register(
         .iter()
         .filter_map(|(name, c)| c.url.clone().map(|u| (name.clone(), u)))
         .collect();
-    // A page's stylesheets: what its layouts (root first) and the page itself import, then the
-    // block components content may render on it.
     let module_of = |file: &str| program.app_files.iter().find(|(p, _)| p == file).map(|(_, m)| *m);
-    // Which pages serve a kind depends on every kind's `url`, unknown when binding failed.
     if let Err(d) = prebuilt(
         program,
         &files,
@@ -1303,8 +1260,6 @@ pub fn register(
 /// visitor, so a page that calls one (or imports a module that does) can't be prebuilt.
 const VIEWER_FUNCTIONS: &[&str] = &["is_user_logged_in", "current_user_can", "get_current_user_id"];
 
-/// Refuses a prebuilt page whose modules ask WordPress who the visitor is, at the call. Reads through
-/// `db` are bound to the visitor and need no check: the build renders as a signed-out visitor.
 pub fn viewer_calls(
     program: &loader::Program,
     app: &crate::schema::App,
@@ -1344,14 +1299,9 @@ pub fn viewer_calls(
     Ok(())
 }
 
-/// Which pages are prebuilt, checked against what a prebuilt page can be
-/// (docs/decisions/2026-11-13-static-output.md): an anonymous visitor's render with nothing from the
-/// request, at a URL the build can list. Each refusal names the page and the fix.
 fn prebuilt(
     program: &loader::Program,
     files: &indexmap::IndexMap<String, AppFile>,
-    // Each kind and its `url`; `None` when canonical binding failed, which skips the checks that
-    // ask whether a page serves a kind.
     kinds: Option<&[(String, String)]>,
     output: Output,
 ) -> Result<(), Diag> {
@@ -1367,7 +1317,6 @@ fn prebuilt(
             continue;
         }
         let path = &route.file;
-        // `page.md`: a WordPress Page the site owns, prebuilt with the rest in a static site.
         let Some(file) = files.get(path) else { continue };
         let at = span(path);
         if output == Output::Static && file.prerender == Some(false) {
@@ -1446,11 +1395,6 @@ fn prebuilt(
     Ok(())
 }
 
-/// A literal `metadata` object, checked: strings for `title`, `description`, `canonical`, and a
-/// layout's `title: { default, template }`; `robots: { index, follow }` booleans;
-/// `openGraph: { title, description, image, type }` and `twitter: { card }` strings; `links`, a
-/// list of `{ rel, href, type?, hreflang?, title?, sizes?, as?, crossorigin? }` for the head;
-/// `jsonLd`, JSON-LD documents; and `scripts`, script modules or classic scripts the page loads.
 const HELP: &str = "metadata takes title, description, canonical, robots: { index, follow, maxImagePreview }, openGraph, twitter, viewport, themeColor, links, jsonLd and scripts";
 const OPEN_GRAPH: &[&str] = &[
     "title",
@@ -1464,7 +1408,6 @@ const OPEN_GRAPH: &[&str] = &[
     "video",
     "videoType",
 ];
-/// Open Graph's pixel sizes: whole numbers.
 const OPEN_GRAPH_NUMBERS: &[&str] = &["imageWidth", "imageHeight", "videoWidth", "videoHeight"];
 const OPEN_GRAPH_SHAPE: &str = "{ title?, description?, image?, type?, siteName?, locale?, imageAlt?, imageType?, video?, videoType? } (strings) and { imageWidth?, imageHeight?, videoWidth?, videoHeight? } (whole numbers)";
 const TWITTER: &[&str] = &["card", "site", "title", "description", "image", "imageAlt"];
@@ -1478,7 +1421,6 @@ const SCRIPTS_SHAPE: &str = "a list of script module URLs (imported self-contain
 const JSON_LD_SHAPE: &str = "a JSON-LD object (`{ \"@context\": \"https://schema.org\", \"@graph\": [...] }`), or a list of them, holding only strings, numbers, booleans, null, arrays and objects";
 const STRATEGIES: &[&str] = &["blocking", "defer", "async"];
 
-/** A script a page loads: a path on this site, or an https:// URL. */
 fn script_src(src: &str) -> bool {
     (src.starts_with('/') && !src.starts_with("//")) || src.starts_with("https://")
 }
@@ -1487,9 +1429,7 @@ fn asset_ref(file: &str) -> serde_json::Value {
     serde_json::json!({ "$spAsset": file })
 }
 
-/// A JSON-LD document as its JSON text: plain data only, so the head prints what the source wrote.
 fn json_ld(v: &Value) -> Option<serde_json::Value> {
-    /// `path` holds the containers being walked: one that contains itself is no JSON.
     fn plain(v: &Value, path: &mut Vec<*const ()>) -> bool {
         let id = match v {
             Value::Null | Value::Bool(_) | Value::Str(_) => return true,
@@ -1517,8 +1457,6 @@ fn json_ld(v: &Value) -> Option<serde_json::Value> {
     }
 }
 
-/// A classic script entry: `{ inline }`, or `{ src, strategy? }` with the default strategy
-/// `"blocking"`, which runs in <head> before the page paints. An inline script always blocks.
 fn classic_script(o: &crate::value::Obj) -> Option<serde_json::Value> {
     let o = o.borrow();
     let mut out = serde_json::Map::new();
@@ -1632,7 +1570,6 @@ fn metadata_literal(v: &Value, span: Span) -> Result<serde_json::Value, Diag> {
                     })
                     .collect::<Result<_, _>>()?,
             ),
-            // Stored as JSON text, so the head prints exactly the document written (`{}` stays `{}`).
             ("jsonLd", Value::Object(_)) => {
                 serde_json::Value::Array(vec![json_ld(v).ok_or_else(|| bad(JSON_LD_SHAPE))?])
             }
@@ -1674,8 +1611,6 @@ fn metadata_literal(v: &Value, span: Span) -> Result<serde_json::Value, Diag> {
     Ok(serde_json::Value::Object(out))
 }
 
-/// `export const search = { page: integer().default(1), q: text().optional() }`: query-string
-/// fields, parsed and typed like action input (rendering.md §1, typed search params).
 fn search_fields(
     v: &Value,
     span: Span,
@@ -1718,7 +1653,6 @@ fn search_fields(
     Ok(AppSearch { fields: out })
 }
 
-/// Fills the compiled function names into the route table once the roots are compiled.
 pub fn fill(schema: &mut Schema, slot: &Slot, name: &str) -> bool {
     let Some(app) = schema.app.as_mut() else { return false };
     match slot {

@@ -2,12 +2,6 @@
 
 declare(strict_types=1);
 
-/*
- * BrandUpgrade::cron() on its own, against an in-memory cron array: an event already under the
- * current hook at the same time and arguments is the one moving only when it is the same event,
- * compared strictly (custom schedule names "01" and "001" are two schedules).
- */
-
 require __DIR__ . '/../../runtime/SpacePress/bootstrap.php';
 require __DIR__ . '/harness.php';
 
@@ -53,7 +47,6 @@ $single = ['tp_jobs_maintain' => [$key => $event(false)], 'sp_jobs_maintain' => 
 eq('a single event is not one on schedule "0"', $run($single)[0], 'refused');
 $args = ['tp_jobs_maintain' => [$key => ['schedule' => 'hourly', 'args' => [0], 'interval' => 3600]], 'sp_jobs_maintain' => [$key => ['args' => ['0'], 'schedule' => 'hourly', 'interval' => 3600]]];
 eq('arguments that only loosely equal another event\'s are another event', $run($args)[0], 'refused');
-// The same event, its keys in another order or its interval stored as a string, is the one moving.
 $same = ['tp_jobs_maintain' => [$key => $event('hourly', 3600)], 'sp_jobs_maintain' => [$key => $event('hourly', '3600', true)]];
 eq('the same event, keys in another order and its interval a numeric string, moves as one', $run($same), ['moved', [$at => ['sp_jobs_maintain' => [$key => $event('hourly', 3600)]]]]);
 eq('an event with nothing under the current hook moves', $run(['tp_jobs_maintain' => [$key => $event('01', 60)]]), ['moved', [$at => ['sp_jobs_maintain' => [$key => $event('01', 60)]]]]);

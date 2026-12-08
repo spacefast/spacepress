@@ -2,13 +2,6 @@
 
 declare(strict_types=1);
 
-/*
- * A store whose config names an external `frontend` (tests/commerce.rs): that origin may read the
- * Store API, without credentials, and nothing else on the site is opened to it.
- *
- *   SP_WP_THEMES=1 php tests/php/commerce_frontend_test.php <wp-content dir> <frontend origin>
- */
-
 require __DIR__ . '/wp.php';
 require __DIR__ . '/harness.php';
 
@@ -44,7 +37,6 @@ $request  = static function ( string $path, array $headers = array(), string $me
 $cors     = static fn ( array $headers ): array => array( $headers['access-control-allow-origin'] ?? null, $headers['access-control-allow-credentials'] ?? null );
 $cart     = '/wp-json/wc/store/v1/cart';
 
-// The storefront's first read holds no Cart-Token yet.
 [$status, $headers] = $request( $cart, array( "Origin: $frontend" ) );
 eq( 'the frontend origin reads the Store API, without credentials', array( $status, ...$cors( $headers ) ), array( 200, $frontend, null ) );
 check(
@@ -61,8 +53,6 @@ foreach ( array( 'https://evil.example.test', "$frontend.evil.example.test", str
 	eq( "another origin is not allowed: $origin", $cors( $request( $cart, array( "Origin: $origin" ) )[1] )[0], null );
 }
 
-// A visitor's cookie cart, their address and its Cart-Token stay out of a frontend script's reach:
-// a browser hands a credentialed answer to a script only with Allow-Credentials.
 $jar = curl_init();
 curl_setopt_array(
 	$jar,
@@ -78,17 +68,13 @@ $cookie             = implode( '; ', array_map( static fn ( string $line ): stri
 [$status, $headers] = $request( $cart, array( "Origin: $frontend", "Cookie: $cookie" ) );
 eq( 'a credentialed read from the frontend origin is not readable there', array( $status, ...$cors( $headers ) ), array( 200, $frontend, null ) );
 
-// An administrator's browser, driven by a script on the frontend origin. `rest_route` in the query
-// string makes WooCommerce call any address a Store API request (WC()->is_store_api_request()).
 $admin                     = 'Cookie: ' . LOGGED_IN_COOKIE . '=' . rawurlencode( wp_generate_auth_cookie( $site->userId( 'admin' ), time() + 3600, 'logged_in' ) );
 [$status, $headers, $body] = $request( '/wp-admin/admin-ajax.php?action=rest-nonce&rest_route=/wc/store/', array( $admin, "Origin: $frontend" ) );
 check( 'the probe is signed in: admin-ajax answers with a REST nonce', 200 === $status && preg_match( '/^[a-f0-9]{10}$/', $body ) === 1, array( $status, $body ) );
 eq( 'admin-ajax is not opened to the frontend origin', $cors( $headers ), array( null, null ) );
-eq( 'the frontend origin is not one of WordPress\'s allowed origins', in_array( $frontend, get_allowed_http_origins(), true ), false );
 [$status, $headers] = $request( '/wp-admin/admin-ajax.php?action=heartbeat&rest_route=/wc/store/v1/cart', array( $admin, "Origin: $frontend" ), 'POST' );
 eq( 'nor is any other admin-ajax action', $cors( $headers ), array( null, null ) );
 
-// WordPress's own pages go to the frontend, the addresses Woo sends a shopper back to included.
 [$status, $headers] = $request( '/checkout/order-received/7/?key=wc_order_abc' );
 eq( 'a payment return address goes to the frontend with its path and query', array( $status, $headers['location'] ?? null ), array( 308, "$frontend/checkout/order-received/7/?key=wc_order_abc" ) );
 

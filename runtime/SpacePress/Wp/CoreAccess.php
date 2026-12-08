@@ -10,24 +10,6 @@ use SpacePress\HttpError;
 use SpacePress\Schema;
 use SpacePress\Viewer;
 
-/**
- * Core `/wp/v2/sp_*` and wp-admin under SpacePress's access rules. Core REST stays enabled for the block
- * editor, but it is never a second API around SpacePress's rules:
- *
- * - capabilities: `map_meta_cap` answers every capability of a SpacePress post type from the collection's
- *   rules, for the user being asked about (role caps no longer decide). Per post: `read_post` = the
- *   read rule (+ draft visibility), `edit_post`/`publish_post` = update, `delete_post` = delete; an
- *   auto-draft (not a row yet) is its author's under the create rule; a trashed post (not a row)
- *   needs a rule that covers every row. Type-wide caps (menus, create buttons) ask whether the rule
- *   could allow anything. A function rule that depends on the incoming data counts as possibly
- *   allowing here: {@see EditorSave} decides each save on its data before it commits.
- * - reads ({@see PostsController}): lists hold only rows the read rule covers, a rule that denies is
- *   401/403, a filtered-out item is 404, and every response (revisions and autosaves against their
- *   own snapshot) drops the fields the viewer can't read, with their links; a search or slug query
- *   can't probe a hidden column.
- * - wp-admin: list screens hold only readable rows; the edit form doesn't render a field holding
- *   anything the viewer can't read.
- */
 final class CoreAccess {
 
 	private const META       = array( 'read_post', 'edit_post', 'publish_post', 'delete_post' );
@@ -47,17 +29,11 @@ final class CoreAccess {
 		'wp.getAuthors',
 	);
 
-	/** @var ?array<string, array{string, string}> primitive cap => [collection, kind] */
 	private static ?array $primitives = null;
-	/** @var array<string, ?list<int|string>|false> "collection op user" => materialized keys (only when keys() is explicitly called) */
 	private static array $keys = array();
-	/** @var array<string, array|null|false> "collection op user" => evaluated access scope (null = unrestricted, false = denied, array = Db::prepareAccess helpers) */
 	private static array $scope = array();
-	/** @var array<string, array<int, bool>> per-ID cached covers() answers so row-level checks never materialize the full table */
 	private static array $checked = array();
-	/** @var array<string, array<int, true>> membership when keys() was explicitly materialized */
 	private static array $members = array();
-	/** @var array<string, array<int, true>> rows a read as the viewer returned ({@see readable()}) */
 	private static array $readable = array();
 	private static int $generation = 0;
 
@@ -68,24 +44,16 @@ final class CoreAccess {
 		// Last: SCF adds its field links on the same filters at 10, registered later in the request.
 		add_filter( 'rest_prepare_revision', array( self::class, 'prepareChild' ), PHP_INT_MAX, 3 );
 		add_filter( 'rest_prepare_autosave', array( self::class, 'prepareChild' ), PHP_INT_MAX, 3 );
-		// Even when a site explicitly enables XML-RPC (`xmlrpc: true`), disable unfiltered legacy read
-		// methods, restrict XML-RPC post queries/searches to readable rows/columns, and strip hidden
-		// SpacePress fields from post, revision, and user payloads.
 		add_filter( 'xmlrpc_methods', array( self::class, 'xmlrpcMethods' ), 100 );
 		add_filter( 'xmlrpc_prepare_post', array( self::class, 'xmlrpcPost' ), PHP_INT_MAX, 3 );
 		add_filter( 'xmlrpc_prepare_user', array( self::class, 'xmlrpcUser' ), PHP_INT_MAX, 3 );
 		add_action( 'pre_get_posts', array( self::class, 'xmlrpcQuery' ) );
 		add_action( 'pre_get_posts', array( self::class, 'adminList' ) );
 		add_filter( 'acf/prepare_field', array( self::class, 'formField' ), 20 );
-		// SpacePress's columns are written through SpacePress, SCF or core REST's `acf`, never wp-admin's generic
-		// Custom Fields box or its AJAX: protected meta is refused on every one of those paths.
 		add_filter( 'is_protected_meta', array( self::class, 'protectedMeta' ), 10, 3 );
 		add_filter( 'edit_post_content', array( self::class, 'adminContent' ), 10, 2 );
 		add_filter( 'editable_slug', array( self::class, 'adminSlug' ), 10, 2 );
-		// wp-admin's revision screen and its AJAX diffs: each side is judged by its own snapshot.
 		add_filter( 'wp_get_revision_ui_diff', array( self::class, 'revisionDiff' ), PHP_INT_MAX, 3 );
-		// Anything that can change what a rule covers or who is asking drops the cached answers: a post
-		// or First row written, a user switched, a role or user meta changed.
 		foreach ( array(
 			'clean_post_cache',
 			'set_current_user',
@@ -120,14 +88,6 @@ final class CoreAccess {
 		Access::clearCache();
 	}
 
-	/**
-	 * Rows of a post kind that a read as $viewer just returned. The read pipeline applied the read
-	 * rule, draft visibility and the store's own guards to them, which is the question covers()
-	 * asks, so it answers for these rows without another statement: a page that read its item, or a
-	 * list that selected its rows, has already asked. Dropped with every other cached answer.
-	 *
-	 * @param list<int> $ids
-	 */
 	public static function readable( string $collection, array $ids, Viewer $viewer ): void {
 		$key = self::key( $collection, 'read', $viewer );
 		foreach ( $ids as $id ) {
@@ -143,9 +103,6 @@ final class CoreAccess {
 		return self::$generation;
 	}
 
-	// ================================================================ capabilities
-
-	/** @param list<string> $caps */
 	public static function mapMetaCap( array $caps, string $cap, int $userId, array $args ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
 		$plugin = Plugin::instance();
 		if ( null === $plugin ) {
@@ -155,7 +112,7 @@ final class CoreAccess {
 			$post = isset( $args[0] ) ? get_post( (int) $args[0] ) : null;
 			if ( $post instanceof \WP_Post && 'revision' === $post->post_type ) {
 				if ( 'delete_post' === $cap ) {
-					return $caps; // core never deletes a revision through delete_post
+					return $caps;
 				}
 				$post = get_post( $post->post_parent );
 			}
@@ -192,7 +149,6 @@ final class CoreAccess {
 		return self::grant( self::type_allowed( $collection, $kind, $userId ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 	}
 
-	/** One term: its taxonomy's update or delete rule covers it; assigning is a write to an item. */
 	private static function term_allowed( string $taxonomy, string $cap, \WP_Term $term, int $userId ): bool { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$viewer = self::viewer_for( $userId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		if ( null === $viewer || null === $viewer->user ) {
@@ -206,10 +162,6 @@ final class CoreAccess {
 		};
 	}
 
-	/**
-	 * pre_insert_term: a signed-in user creating a term of a SpacePress taxonomy outside SpacePress's pipeline
-	 * (wp-admin, core's terms route, a post save naming a new tag) needs the taxonomy's create rule.
-	 */
 	public static function termCreate( mixed $term, mixed $taxonomy ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$plugin = Plugin::instance();
 		if ( $term instanceof \WP_Error || ! is_string( $taxonomy ) || null === $plugin || $plugin->connection()->busy()
@@ -264,10 +216,7 @@ final class CoreAccess {
 			return false;
 		}
 
-		// `edit_`, `create_`, `delete_`: the rule may allow some row. The `others`/`published`/`private`
-		// variants speak for any row, so they need a rule that covers every row as stored.
 		return match ( $kind ) {
-			// A taxonomy's terms are assigned by writing an item of an attached kind (ruling 29).
 			'assign' => array_filter(
 				self::schema()->collection( $collection )['wp']['on'] ?? array(),
 				static fn ( string $kind ): bool => self::rule_may_allow( $kind, 'create', $viewer ) || self::rule_may_allow( $kind, 'update', $viewer )
@@ -281,13 +230,12 @@ final class CoreAccess {
 		};
 	}
 
-	/** @return array<string, array{string, string}> */
 	private static function primitives(): array {
 		if ( null === self::$primitives ) {
 			self::$primitives = array();
 			foreach ( self::post_backed() as $name => $spec ) {
 				if ( $spec['native'] ?? false ) {
-					continue; // core's posts keep core's type-wide capabilities (edit_posts, publish_posts)
+					continue;
 				}
 				$t                 = $spec['wp']['postType'];
 				self::$primitives += array(
@@ -318,22 +266,16 @@ final class CoreAccess {
 		return self::$primitives;
 	}
 
-	/** @param list<string> $caps */
 	private static function grant( bool $allowed ): array {
 		return array( $allowed ? 'exist' : 'do_not_allow' );
 	}
 
-	/**
-	 * True unless the rule denies this viewer outright. A filter may allow some rows, and a function
-	 * rule may allow given the save's data, which EditorSave checks before commit.
-	 */
 	private static function rule_may_allow( string $collection, string $op, Viewer $viewer ): bool {
 		$rule = Access::collectionRules( self::schema()->collection( $collection ) )[ $op ];
 
 		return isset( $rule['fn'] ) || Access::evaluate( $rule, $viewer, $op, null ) !== false;
 	}
 
-	/** Does the viewer's $op rule cover row $pk (as stored, without a write's data)? Never materializes the full table. */
 	public static function covers( string $collection, string $op, int|string $pk, Viewer $viewer ): bool {
 		$key = self::key( $collection, $op, $viewer );
 		$id  = (int) $pk;
@@ -373,12 +315,10 @@ final class CoreAccess {
 		}
 	}
 
-	/** True when the viewer's $op rule covers every row without SQL filtering. */
 	private static function unrestricted( string $collection, string $op, Viewer $viewer ): bool {
 		return null === self::scope( $collection, $op, $viewer );
 	}
 
-	/** True when the viewer's $op rule covers at least one row (uses LIMIT 1, never full-table materialization). */
 	public static function hasAny( string $collection, string $op, Viewer $viewer ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$scope = self::scope( $collection, $op, $viewer );
 		if ( null === $scope || false === $scope ) {
@@ -395,12 +335,6 @@ final class CoreAccess {
 		}
 	}
 
-	/**
-	 * SQL JOIN + WHERE clauses enforcing the viewer's $op rule on a post-backed collection against
-	 * `$wpdb->posts`: null = unrestricted (every row), false = denied, array = compiled clauses.
-	 *
-	 * @return array{joins: string, where: string, orderBy: list<string>, params: list<int|float|string|null>, joinPrefix: string}|null|false
-	 */
 	public static function postClauses( string $collection, string $op, Viewer $viewer, bool $includeBaseWhere = true ): array|null|false { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
 		$scope = self::scope( $collection, $op, $viewer );
 		if ( null === $scope || false === $scope ) {
@@ -418,12 +352,6 @@ final class CoreAccess {
 		}
 	}
 
-	/**
-	 * SQL JOIN + WHERE clauses enforcing the viewer's $op rule on a taxonomy collection against `tt`:
-	 * null = unrestricted (every row), false = denied, array = compiled clauses.
-	 *
-	 * @return array{joins: string, where: string, orderBy: list<string>, params: list<int|float|string|null>, joinPrefix: string}|null|false
-	 */
 	public static function termClauses( string $collection, string $op, Viewer $viewer, bool $includeBaseWhere = true ): array|null|false { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
 		$scope = self::scope( $collection, $op, $viewer );
 		if ( null === $scope || false === $scope ) {
@@ -440,12 +368,6 @@ final class CoreAccess {
 		}
 	}
 
-	/**
-	 * Pre-evaluated guards if this viewer's scope was already checked during this request (so a list
-	 * query reuses the readDenial() decision without calling a function rule a second time).
-	 *
-	 * @return ?list<array|\SpacePress\SqlPredicate>
-	 */
 	public static function evaluatedGuards( string $collection, string $op, Viewer $viewer ): ?array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$key = self::key( $collection, $op, $viewer );
 		if ( ! array_key_exists( $key, self::$scope ) ) {
@@ -456,13 +378,6 @@ final class CoreAccess {
 		return is_array( $scope ) ? $scope['guards'] : ( null === $scope ? array() : null );
 	}
 
-	/**
-	 * Rows the viewer's read, update or delete rule covers: null = every row, false = the rule denies,
-	 * else their primary keys. Prefer {@see postClauses()}, {@see covers()}, or {@see hasAny()};
-	 * only materializes primary keys when explicitly called.
-	 *
-	 * @return ?list<int|string>|false
-	 */
 	public static function keys( string $collection, string $op, Viewer $viewer ): array|null|false {
 		$key = self::key( $collection, $op, $viewer );
 		if ( array_key_exists( $key, self::$keys ) ) {
@@ -481,7 +396,6 @@ final class CoreAccess {
 		}
 	}
 
-	/** Check the target post's password cookie before a collection-wide scan can spend the hash budget. */
 	private static function prime_password_cookie( string $collection, ?int $post_id ): void {
 		if ( null === $post_id || $post_id <= 0 || ! WpPostStore::hasPostPassCookie() ) {
 			return;
@@ -492,7 +406,6 @@ final class CoreAccess {
 		}
 	}
 
-	/** Evaluate and cache the access scope once per (collection, op, viewer) without executing row queries. */
 	private static function scope( string $collection, string $op, Viewer $viewer, bool $validate = false ): array|null|false {
 		$key = self::key( $collection, $op, $viewer );
 		if ( array_key_exists( $key, self::$scope ) ) {
@@ -512,9 +425,6 @@ final class CoreAccess {
 		return self::$scope[ $key ];
 	}
 
-	// ================================================================ viewers
-
-	/** The viewer of this request (null when the account is suspended). */
 	public static function viewer(): ?Viewer {
 		return self::viewer_for( get_current_user_id() );
 	}
@@ -534,9 +444,6 @@ final class CoreAccess {
 		return new Viewer( WpAuth::map( $user ) );
 	}
 
-	// ================================================================ reads
-
-	/** The read rule's own refusal for this viewer (401/403), or null when it may allow rows. */
 	public static function readDenial( string $collection, ?Viewer $viewer, ?int $post_id = null ): ?\WP_Error { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( null === $viewer ) {
 			return self::error( new HttpError( 403, 'suspended', 'This account is suspended' ) );
@@ -549,11 +456,6 @@ final class CoreAccess {
 		return null;
 	}
 
-	/**
-	 * Drop from a core response every field the viewer can't read: judged on $stored (the row, or the
-	 * snapshot a revision holds). Without one (a trashed post) every field that could be hidden from
-	 * this viewer goes, decided by the rules alone.
-	 */
 	public static function strip( mixed $response, string $collection, ?array $stored, ?Viewer $viewer ): mixed {
 		if ( ! $response instanceof \WP_REST_Response || ! is_array( $data = $response->get_data() ) ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
 			return $response;
@@ -573,18 +475,16 @@ final class CoreAccess {
 		foreach ( $spec['columns'] as $col => $def ) {
 			$col = (string) $col;
 			if ( $col === $spec['primaryKey'] || ( $def['system'] ?? false ) || $col === ( $spec['title'] ?? null ) ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
-				continue; // the title is always readable (§4.4)
+				continue;
 			}
 			$hidden = null === $visible
 				? null === $viewer || FieldAccess::mayHide( $def, $viewer )
-				// A structured value with a hidden sub-field is dropped whole: core shows SCF's own shape.
 				: array_key_exists( $col, $stored ) && ( ! array_key_exists( $col, $visible ) || $visible[ $col ] !== $stored[ $col ] );
 			if ( ! $hidden ) {
 				continue;
 			}
 			$dropped = true;
 			if ( PostMeta::terms( $def ) ) {
-				// Core's own taxonomy field on the post.
 				unset( $data[ (string) ( self::schema()->collection( $def['references']['collection'] )['wp']['taxonomy'] ?? '' ) ] );
 			}
 			match ( $col ) {
@@ -610,7 +510,6 @@ final class CoreAccess {
 		return $response;
 	}
 
-	/** Revisions and autosaves of a SpacePress post are stripped against their own snapshot. */
 	public static function prepareChild( mixed $response, mixed $post, mixed $request ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( ! $post instanceof \WP_Post ) {
 			return $response;
@@ -652,11 +551,6 @@ final class CoreAccess {
 		return $methods;
 	}
 
-	/**
-	 * pre_get_posts: restrict XML-RPC queries (`wp.getPosts`, etc.) on SpacePress post types so
-	 * searches never match hidden post content/excerpts and unreadable rows are excluded before
-	 * pagination or preparation.
-	 */
 	public static function xmlrpcQuery( \WP_Query $query ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( ! defined( 'XMLRPC_REQUEST' ) || ! XMLRPC_REQUEST || null === Plugin::instance() ) {
 			return;
@@ -734,10 +628,6 @@ final class CoreAccess {
 		return false;
 	}
 
-	/**
-	 * xmlrpc_prepare_post: strip fields the viewer cannot read when a site explicitly enables XML-RPC,
-	 * including revisions evaluated against their own historical snapshot.
-	 */
 	public static function xmlrpcPost( mixed $prepared, mixed $post, mixed $fields ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( ! is_array( $prepared ) || ! is_array( $post ) ) {
 			return $prepared;
@@ -842,9 +732,6 @@ final class CoreAccess {
 		return $prepared;
 	}
 
-	/**
-	 * xmlrpc_prepare_user: strip fields the viewer cannot read from XML-RPC user responses.
-	 */
 	public static function xmlrpcUser( mixed $prepared, mixed $user, mixed $fields ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( ! is_array( $prepared ) || ! $user instanceof \WP_User ) {
 			return $prepared;
@@ -883,10 +770,6 @@ final class CoreAccess {
 		return $prepared;
 	}
 
-	/**
-	 * A list query naming a column the viewer may not read (slug) is refused. `search` isn't: it
-	 * matches only the fields the viewer may read ({@see \SpacePress\Search\Index::predicate()}).
-	 */
 	public static function queryDenial( string $collection, \WP_REST_Request $request, ?Viewer $viewer ): ?\WP_Error { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( null === $viewer ) {
 			return null;
@@ -917,11 +800,6 @@ final class CoreAccess {
 		}
 	}
 
-	/**
-	 * wp-admin lists of a SpacePress post type hold only the rows the viewer's read rule covers,
-	 * pushed directly into `WP_Query` via `posts_clauses` without materializing primary keys, and a
-	 * search there only reads the title when the content may be hidden from the viewer.
-	 */
 	public static function adminList( \WP_Query $query ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( ! is_admin() || wp_doing_ajax() || ! $query->is_main_query() || ! is_string( $type = $query->get( 'post_type' ) ) // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
 			|| ( $collection = self::collection( $type ) ) === null ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
@@ -966,11 +844,6 @@ final class CoreAccess {
 		}
 	}
 
-	/**
-	 * Drop from a revision diff every row that compares a field hidden from the viewer on either side
-	 * (SCF adds one per field; core adds content and the rest). A side's visibility comes from the
-	 * snapshot it shows; without one, from the rules alone.
-	 */
 	public static function revisionDiff( mixed $diff, mixed $from, mixed $to ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( ! is_array( $diff ) || ! $to instanceof \WP_Post ) {
 			return $diff;
@@ -1015,7 +888,7 @@ final class CoreAccess {
 				$ids[] = 'post_name';
 			}
 		}
-		$prefixes = array_map( static fn ( string $id ): string => $id . '_', $ids ); // nested SCF sub-field rows
+		$prefixes = array_map( static fn ( string $id ): string => $id . '_', $ids );
 
 		return array_values(
 			array_filter(
@@ -1034,24 +907,20 @@ final class CoreAccess {
 		);
 	}
 
-	/** WordPress fields always belong to the plugin, even inside a secondary Db operation. */
 	private static function visible_fields( array $row, string $collection, Viewer $viewer ): array {
 		return Plugin::instance()->db()->current( static fn () => FieldAccess::strip( array( $row ), $collection, $viewer )[0] ?? array() );
 	}
 
-	/** Is $col of $row readable in full (a structured value with a hidden sub-field is not)? */
 	private static function fully_visible( string $collection, string $col, array $row, Viewer $viewer ): bool {
 		$visible = self::visible_fields( $row, $collection, $viewer );
 
 		return ! array_key_exists( $col, $row ) || ( array_key_exists( $col, $visible ) && $visible[ $col ] === $row[ $col ] );
 	}
 
-	/** @param mixed $type the meta type (post, user, ...) */
 	public static function protectedMeta( mixed $protected, mixed $key, mixed $type ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.protectedFound -- Preserve the existing PHP method name. Preserve the existing PHP parameter name.
 		if ( $protected || 'post' !== $type || ! is_string( $key ) ) {
 			return $protected;
 		}
-		// Compared as the database matches keys: its collation ignores letter case and accents.
 		$key = strtolower( remove_accents( $key ) );
 		foreach ( self::post_backed() as $spec ) {
 			if ( str_starts_with( $key, $spec['wp']['metaPrefix'] ) || str_starts_with( $key, '_' . $spec['wp']['metaPrefix'] ) ) {
@@ -1062,22 +931,14 @@ final class CoreAccess {
 		return $protected;
 	}
 
-	/** The classic editor's textarea: empty when the designated content is hidden from the viewer. */
 	public static function adminContent( mixed $content, mixed $postId ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
 		return self::native_hidden( (int) $postId, 'content' ) ? '' : $content; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 	}
 
-	/** The slug box and quick edit: empty when the designated slug is hidden from the viewer. */
 	public static function adminSlug( mixed $slug, mixed $post ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return $post instanceof \WP_Post && self::native_hidden( $post->ID, 'slug' ) ? '' : $slug;
 	}
 
-	/** Is a core-column designation ('content', 'slug') of a SpacePress post hidden from this viewer? */
-	/**
-	 * A wp-admin save of a post whose content or slug is hidden from the viewer: the blank control the
-	 * form posted doesn't overwrite the stored value (a forged non-blank one still reaches EditorSave,
-	 * which refuses it as a write to a hidden column).
-	 */
 	public static function keepHidden( string $collection, array $stored, array $data ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( ! is_admin() || get_current_user_id() === 0 ) {
 			return $data;
@@ -1096,7 +957,6 @@ final class CoreAccess {
 		return $data;
 	}
 
-	/** Is column $col of a First row hidden from this viewer (judged on $stored, or the rules alone)? */
 	public static function nativeHiddenFor( string $collection, string $col, ?array $stored = null ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$viewer = self::viewer();
 		if ( null === $viewer || null === $stored ) {
@@ -1115,12 +975,6 @@ final class CoreAccess {
 		return self::nativeHiddenFor( $collection, $col, Plugin::instance()?->db()->editorRow( $collection, $postId ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 	}
 
-	// ================================================================ wp-admin form
-
-	/**
-	 * The edit screen doesn't render a top-level field holding anything the viewer can't read on this
-	 * post (a structured field with a hidden sub-field goes whole). Saves are EditorSave's to decide.
-	 */
 	public static function formField( mixed $field ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( ! is_array( $field ) || empty( $field['sp_top'] ) || ! is_admin() ) {
 			return $field;
@@ -1139,20 +993,14 @@ final class CoreAccess {
 		}
 		$stored = Plugin::instance()?->db()->editorRow( $collection, $post_id );
 		if ( null === $stored ) {
-			// A new post holds nothing to hide; a trashed one is judged by the rules alone.
 			return ! FieldAccess::mayHide( $def, $viewer ) ? $field : false;
 		}
 		$visible = self::visible_fields( $stored, $collection, $viewer );
-		// A structured field renders inputs for every sub-field, empty ones included: any sub-field
-		// that may be hidden from this viewer hides the whole field.
 		$nested = in_array( $def['type'], self::STRUCTURED, true ) && FieldAccess::mayHide( array( 'access' => array() ) + $def, $viewer );
 
 		return ! $nested && array_key_exists( $col, $visible ) && $visible[ $col ] === $stored[ $col ] ? $field : false;
 	}
 
-	// ================================================================ writes
-
-	/** Does the update rule, given $data, cover row $pk as it is now? (Admission only; EditorSave decides.) */
 	public static function mayUpdateWith( string $collection, int $pk, array $data, Viewer $viewer ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( ! isset( Access::collectionRules( self::schema()->collection( $collection ) )['update']['fn'] ) ) {
 			return false;
@@ -1188,7 +1036,6 @@ final class CoreAccess {
 				'future'  => 'scheduled',
 			)[ $status ] ?? 'draft';
 		}
-		// Core `meta` (PostMeta): each field under its own name, in SpacePress's value form.
 		$meta = PostMeta::input( $request );
 		if ( is_array( $meta ) ) {
 			foreach ( PostMeta::fields( $spec ) as $col => $def ) {
@@ -1196,11 +1043,6 @@ final class CoreAccess {
 					if ( $singleSelector && array_key_exists( $col, $data ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 						throw new HttpError( 403, 'forbidden', "Submit $col only once", HttpError::seg( (string) $col ) );
 					}
-					// The value as it will be saved (PostMeta::update_value normalizes the same way),
-					// so a data-dependent rule sees the same data before and after the save. A group
-					// declares only the sub-fields the request sent: the ones it leaves out are kept or
-					// defaulted by the save, not written by this request. A value that doesn't
-					// normalize is kept raw: the save refuses it with SpacePress's 422.
 					$raw = \SpacePress\Seam::toPhp( $meta[ $col ], $def );
 					try {
 						$data[ $col ] = self::sent( $def, \SpacePress\Schema::normalize( $def, $raw, (string) $col, HttpError::seg( (string) $col ) ), $raw );
@@ -1230,7 +1072,6 @@ final class CoreAccess {
 		return array( $data, array_map( 'strval', array_keys( $data ) ) );
 	}
 
-	/** A normalized group value narrowed to the sub-fields $raw (the request's value) names, at any depth. */
 	private static function sent( array $def, mixed $norm, mixed $raw ): mixed {
 		if ( 'group' !== $def['type'] || ! is_array( $norm ) || ! is_array( $raw ) || ( array() !== $raw && array_is_list( $raw ) ) ) {
 			return $norm;
@@ -1244,8 +1085,6 @@ final class CoreAccess {
 
 		return $out;
 	}
-
-	// ================================================================ helpers
 
 	public static function error( HttpError $e ): \WP_Error {
 		return new \WP_Error( $e->errorCode, $e->getMessage(), array( 'status' => $e->status ) + ( null === $e->pointer ? array() : array( 'pointer' => $e->pointer ) ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
@@ -1261,7 +1100,6 @@ final class CoreAccess {
 		return null;
 	}
 
-	/** The taxonomy kind a WordPress taxonomy (`sp_<name>`) is, or null when it isn't SpacePress's. */
 	public static function taxonomyKind( string $taxonomy ): ?string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		foreach ( Plugin::instance()?->schema->taxonomies() ?? array() as $name => $spec ) {
 			if ( $spec['wp']['taxonomy'] === $taxonomy ) {
@@ -1272,7 +1110,6 @@ final class CoreAccess {
 		return null;
 	}
 
-	/** @return array<string, array> */
 	private static function post_backed(): array {
 		$schema = Plugin::instance()?->schema;
 

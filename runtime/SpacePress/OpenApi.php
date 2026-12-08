@@ -4,16 +4,8 @@ declare(strict_types=1);
 
 namespace SpacePress;
 
-/**
- * `GET /wp-json/spacepress/v1/openapi.json`: the app's API as an OpenAPI 3.1 document. `spacepress build` writes
- * the document from the app's schema (the same data as schema.php and the typed client) into the
- * app plugin; this serves that file, with the site's own address as its server. Like
- * `GET /wp-json/spacepress/v1` it describes the app's kinds, fields, globals and actions (signed webhook
- * actions left out, as there), never rows, so it is public and the same for everyone.
- */
 final class OpenApi {
 
-	/** The document's path segment below the API prefix. */
 	public const ROUTE = 'openapi.json';
 
 	public static function register(): void {
@@ -27,8 +19,6 @@ final class OpenApi {
 			throw HttpError::notFound( 'No such route' );
 		}
 		App::allow( $method, array( 'GET', 'HEAD' ) );
-		// The representation is built once, from one read of the built file and one server, encoded
-		// once: the ETag is that string's digest and the body is that string.
 		$document = self::document() ?? throw HttpError::notFound( 'This build has no OpenAPI document; build the app again with this SpacePress version' );
 		$body     = (string) json_encode( $document, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR );
 		$etag     = \SpacePress\Validator::bytes( $body );
@@ -44,12 +34,10 @@ final class OpenApi {
 		return Response::raw( 'HEAD' === $method ? '' : $body, 200, $headers );
 	}
 
-	/** @return array{string, string} the document's server: the API's address and the site's name */
 	private static function server(): array {
 		return array( Wp\Facade::url(), (string) get_bloginfo( 'name' ) );
 	}
 
-	/** The built document with this site as its server, or null when the build carries none. */
 	public static function document(): ?\stdClass {
 		$plugin = Wp\Plugin::instance();
 		$file   = null === $plugin ? null : $plugin->dir . '/sp/app/openapi.json';

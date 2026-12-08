@@ -10,7 +10,6 @@ foreach ( array( 'SpacePress', 'identity' ) as $name ) {
 	eq( $name . ' vendor lock is current', $manifest['lock'], hash_file( 'sha256', $root . '/composer.lock' ) );
 	eq( $name . ' vendor toolchain is pinned', array( $manifest['strauss'], $manifest['php'] ), array( '0.31.1', '8.2' ) );
 }
-// The identity screens' committed bundles must come from the committed sources (apps/build.mjs).
 $apps = __DIR__ . '/../../runtime/identity/apps';
 if ( is_dir( $apps ) ) {
 	$lines = array();
@@ -28,12 +27,9 @@ if ( is_dir( $apps ) ) {
 	$built  = json_decode( file_get_contents( __DIR__ . '/../../runtime/identity/build/.manifest.json' ), true, 512, JSON_THROW_ON_ERROR );
 	eq( 'identity screens are built from the committed sources (cd runtime/identity/apps && node build.mjs)', $built['sources'], $digest );
 }
-// The admin screens' committed bundle must come from the committed sources (apps/build.mjs), and
-// its licence bundle must name every notice that lives in the workspace itself.
 $adminApps = __DIR__ . '/../../runtime/admin/apps';
 if ( is_dir( $adminApps ) ) {
 	$lines = array();
-	// Skips what the workspace's .gitignore skips (generated trees and files), as build.mjs does.
 	$generated = static fn ( string $name ) => in_array( $name, array( 'node_modules', '.tsout', 'build', '.build-meta.json' ), true ) || str_ends_with( $name, '.tsbuildinfo' );
 	$files     = new RecursiveIteratorIterator(
 		new RecursiveCallbackFilterIterator(
@@ -75,9 +71,6 @@ if ( is_dir( $adminApps ) ) {
 	sort( $notices );
 	eq( 'admin licence bundle names every workspace notice', array_values( array_filter( $notices, static fn ( $n ) => ! str_contains( $bundle, "\n$n\n" ) && ! str_starts_with( $bundle, "$n\n" ) ) ), array() );
 }
-// Another plugin can own the bundled libraries' original names before SpacePress loads.
-// The bundled Markdown, YAML and merger must still run through their private names,
-// on WordPress core's own HTML API, which the bundle no longer copies.
 eval( 'namespace Symfony\Component\Yaml; final class Yaml {}' );
 eval( 'namespace League\CommonMark; final class CommonMarkConverter {}' );
 eval( 'namespace WordPress\Merge; final class MergeStrategy {}' );
@@ -91,7 +84,6 @@ eq( 'the bundled toolkit loaded no HTML API of its own', array_values( array_fil
 $merge  = new \SpacePress\Vendor\WordPress\Merge\MergeStrategy( new \SpacePress\Vendor\WordPress\Merge\Diff\LineDiffer(), new \SpacePress\Vendor\WordPress\Merge\Merge\LineMerger() );
 $result = $merge->merge( "a\nb\nc\n", "A\nb\nc\n", "a\nb\nC\n" );
 eq( 'bundled merge combines independent edits', array( $result->has_conflicts(), $result->get_merged_content() ), array( false, "A\nb\nC\n\n" ) );
-// The identity bundle runs its own JWT and TOTP copies while the original names are occupied.
 eval( 'namespace Firebase\JWT; final class JWT {}' );
 eval( 'namespace OTPHP; final class TOTP {}' );
 $identity = __DIR__ . '/../../runtime/identity';

@@ -11,28 +11,15 @@ use SpacePress\Viewer;
 use SpacePress\Wp\Runtime;
 use SpacePress\Wp\WpAuth;
 
-/**
- * The runtime half of an ability (§7.1): the permission pre-check and the call into the app.
- * Execution goes through App::invoke with the WordPress user as the Viewer, so an agent runs the
- * same pipeline, access rules and hooks as REST; the permission callback is only the early answer.
- */
 final class Invoke {
 
 	public static function viewer(): Viewer {
 		return new Viewer( WpAuth::current() );
 	}
 
-	/**
-	 * The permission callback gives REST's answer early only where REST checks access before it
-	 * reads the input: update/delete/revisions, actions and globals. A filter rule is allowed here
-	 * and narrows rows in execute. Reads and creates validate input first over REST (`defer`), and
-	 * input REST would refuse defers too, so the pipeline in execute gives REST's exact answer.
-	 */
 	public static function allowed( array $op, mixed $input ): bool|\WP_Error {
 		[$rule, $rule_op, $what] = $op['rule'];
 		$plugin                  = Runtime::plugin();
-		// While storage is behind, every ability answers the same 503 before any access check
-		// boots the app (call() repeats this for abilities whose check is deferred).
 		if ( null !== $plugin && $plugin->unavailable() !== null ) {
 			return new \WP_Error( 'sp_unavailable', \SpacePress\Wp\Plugin::UNAVAILABLE, array( 'status' => 503 ) );
 		}
@@ -40,11 +27,11 @@ final class Invoke {
 		if ( ( $op['defer'] ?? false ) || null === $plugin || self::object( $input ) === null ) {
 			return true;
 		}
-		$plugin->app(); // rule functions live in the app's functions.php
+		$plugin->app();
 		try {
 			$viewer = self::viewer();
 		} catch ( HttpError $e ) {
-			return self::error( $e ); // a suspended account (§6.2)
+			return self::error( $e );
 		}
 		try {
 			$input   = \SpacePress\Seam::toPhp( $input, $op['shape'] );
@@ -57,7 +44,6 @@ final class Invoke {
 		return $allowed ? true : self::error( Access::deny( $viewer->user, $what ) );
 	}
 
-	/** Run one operation descriptor; SpacePress errors come back as WP_Error with their HTTP status. */
 	public static function call( array $op, mixed $input ): mixed {
 		$plugin = Runtime::plugin();
 		if ( null === $plugin || $plugin->unavailable() !== null ) {
@@ -76,7 +62,6 @@ final class Invoke {
 			$rev        = null;
 			$takeover   = false;
 			if ( ( $op['guard'] ?? false ) && in_array( $op['op'], array( 'update', 'delete' ), true ) ) {
-				// `_rev` and `takeover` are the write's conditions, not fields ({@see \SpacePress\Wp\Rev}).
 				[$input, $rev, $takeover] = \SpacePress\Wp\Rev::split( $input );
 			}
 			[$method, $path, $query, $body] = ( $op['call'] )( $input );
@@ -101,7 +86,6 @@ final class Invoke {
 			}
 			$data = $response->data;
 			if ( $op['guard'] ?? false ) {
-				// Each row an agent reads or writes carries its `_rev`, as on the API.
 				$data = 'list' === $op['op'] && is_array( $data )
 					? \SpacePress\Wp\Rev::attachAll( $collection, $data )
 					: ( 'delete' === $op['op'] ? $data : \SpacePress\Wp\Rev::attach( $collection, $data ) );
@@ -151,7 +135,6 @@ final class Invoke {
 		return false;
 	}
 
-	/** Refuse GET input that core couldn't type; `where` and `with` accept JSON strings instead, as REST's query does. */
 	private static function require_typed( array $op, array $input ): void {
 		if ( ( $reason = Register::untypedReason() ) !== null ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
 			// Core typed none of it, so every value is still a string; a filter would read "false" as true.
@@ -166,7 +149,6 @@ final class Invoke {
 		}
 	}
 
-	/** An omitted input is `{}`; anything but an object is not an operation input. */
 	public static function object( mixed $input ): ?array {
 		if ( $input instanceof \SpacePress\JsArray ) {
 			return null; }
@@ -175,7 +157,6 @@ final class Invoke {
 		return null === $input || is_array( $input ) && ( array() === $input || ! array_is_list( $input ) ) ? ( $input ?? array() ) : null;
 	}
 
-	/** RFC 9457 problem → WP_Error('sp_<code>', detail, { status, pointer? }). */
 	public static function error( \Throwable $e ): \WP_Error {
 		$problem = App::problem( $e );
 		$data    = array(
@@ -189,7 +170,6 @@ final class Invoke {
 		return new \WP_Error( 'sp_' . $problem['code'], $problem['detail'], $data );
 	}
 
-	/** The reverse, for `wp spacepress run`: a WP_Error from core or the adapter as a SpacePress error. */
 	public static function throw( \WP_Error $error ): never {
 		$code   = (string) $error->get_error_code();
 		$data   = $error->get_error_data();
@@ -208,11 +188,6 @@ final class Invoke {
 		throw new HttpError( $status, $first, $error->get_error_message(), is_array( $data ) ? ( $data['pointer'] ?? null ) : null );
 	}
 
-	/**
-	 * `{ where, orderBy, limit, offset, with, ... }` → REST's query values. Other keys (`locale`,
-	 * `status`, unknown ones) pass through as REST would receive them, so SpacePress accepts or rejects
-	 * them exactly as it does there.
-	 */
 	public static function listQuery( array $input ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$q = array();
 		foreach ( $input as $k => $v ) {
@@ -238,7 +213,6 @@ final class Invoke {
 		return $q;
 	}
 
-	/** The row id as a path segment; core no longer pre-validates, so a missing id is SpacePress's 422. */
 	public static function id( array $input ): string {
 		$id = $input['id'] ?? null;
 		if ( ! is_int( $id ) && ! ( is_string( $id ) && '' !== $id ) ) {

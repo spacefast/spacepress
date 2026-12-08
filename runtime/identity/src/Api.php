@@ -8,7 +8,6 @@ final class Api {
 
 	public const DEFAULT_NAMESPACE = 'spacepress-identity/v1';
 
-	/** Active REST namespace for Identity API (hosts may override via SP_IDENTITY_API_NAMESPACE or `sp_identity_api_namespace`). */
 	public static function apiNamespace(): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$ns =
 			defined( 'SP_IDENTITY_API_NAMESPACE' ) &&
@@ -50,7 +49,6 @@ final class Api {
 		try {
 			$method = $request->get_method();
 			$op     = $request['operation'];
-			// Administration never accepts application origins, only the site's own.
 			self::checkOrigin(
 				(string) $request->get_header( 'origin' ),
 				'GET' !== $method,
@@ -115,11 +113,6 @@ final class Api {
 		}
 		return $value;
 	}
-	/**
-	 * The second step of every sign-in: an MFA challenge or a new session. Cookies are written
-	 * only after the transaction commits, so a rollback never leaves a cookie for a row that
-	 * does not exist.
-	 */
 	private function login( int $uid, ?callable $recheck = null ): array {
 		[$result, $cookie] = $this->db->transaction(
 			function () use ( $uid, $recheck ) {
@@ -186,8 +179,6 @@ final class Api {
 			$this->security->limit( 'password-account:' . strtolower( $login ) );
 			$password = $this->field( $r, 'password', 1024 );
 			$uid      = $this->accounts->password( $login, $password );
-			// Check the password again under the account lock that session issuance holds: a reset
-			// committed in between (which revokes sessions) must not be outlived by this sign-in.
 			return $this->login(
 				$uid,
 				function () use ( $uid, $password ): void {
@@ -233,9 +224,6 @@ final class Api {
 		if ( 'sign-in/mfa' === $op && 'POST' === $method ) {
 			$this->security->limit( 'mfa:' . Security::clientIp() );
 			$code = $this->field( $r, 'code', 100 );
-			// The challenge is consumed in its own transaction (failed attempts must count), then
-			// factor and session run under the account lock with the challenge rechecked: a password
-			// reset expires pending challenges, so one that committed in between ends this sign-in.
 			$c                 = $this->security->consume(
 				$this->field( $r, 'challenge_id' ),
 				'mfa',
@@ -345,9 +333,6 @@ final class Api {
 			return array( 'revoked' => true );
 		}
 		if ( 'sign-out' === $op && 'POST' === $method ) {
-			// One sign-in: the browser's WordPress session for the same account ends too, or the
-			// next page would open a new identity session from it. Read before revoking, which
-			// ends a WordPress session this one was opened from.
 			$wordpress = (int) wp_validate_auth_cookie( '', 'logged_in' ) === $uid;
 			$cookie    = wp_parse_auth_cookie( '', 'logged_in' );
 			$this->sessions->revoke( $uid, $s['id'] );
@@ -431,8 +416,6 @@ final class Api {
 		}
 		$this->sessions->recent( $s );
 		if ( Accounts::isGuest( $uid ) ) {
-			// A guest saves its account through the email upgrade only: no passkeys, factors,
-			// providers or passwords that a former holder of the guest could keep using.
 			throw new Failure( 'guest_account', 'Add your email first to save this account.', 403 );
 		}
 		if ( 'emails/verify' === $op && 'POST' === $method ) {
@@ -588,8 +571,6 @@ final class Api {
 				$uid,
 				$s['id'],
 			);
-			// Every other WordPress session ends; this browser's stays, or the identity session it
-			// came from would end with it and sign the user out mid-setup.
 			$cookie  = wp_parse_auth_cookie( '', 'logged_in' );
 			$current = (int) wp_validate_auth_cookie( '', 'logged_in' ) === $uid && is_array( $cookie ) ? (string) ( $cookie['token'] ?? '' ) : '';
 			'' !== $current
@@ -712,7 +693,6 @@ final class Api {
 				$providers = array_keys( Providers::config() );
 				return array(
 					'providers' => $providers,
-					// The redirect URI to register with each provider: on this site's own domain.
 					'callbacks' => array_combine( $providers, array_map( array( Providers::class, 'callbackUrl' ), $providers ) ),
 					'keys'      => Keys::jwks(),
 					'email'     => array(

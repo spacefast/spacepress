@@ -4,12 +4,6 @@ declare(strict_types=1);
 
 namespace SpacePress;
 
-/**
- * Boots a generated app and serves its REST API (§4.8) and CLI. The WordPress plugin passes its
- * Store/Auth/Media and calls handle() with the path after the API prefix (`/wp-json/spacepress/v1`): the
- * WordPress facade for SpacePress's own routes with no core route (sign-in, sync, files), and
- * the abilities (invoke).
- */
 final class App {
 
 	private const LIST_LIMIT     = 50;
@@ -41,7 +35,6 @@ final class App {
 	) {
 	}
 
-	/** Boot an app root (`sp/app/{schema.php,functions.php}`) on the services the plugin provides. */
 	public static function boot( string $appRoot, Schema $schema, Store $store, Auth $auth, Media $media ): self { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$functions = $appRoot . '/sp/app/functions.php'; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		if ( is_file( $functions ) ) {
@@ -53,13 +46,10 @@ final class App {
 		return new self( $appRoot, $schema, $db, $store, $auth ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 	}
 
-	/** Validate input against an action's schema, check its access, run its handler. */
 	private function action( string $name, string $rawBody, array $headers = array(), ?Viewer $viewer = null ): Response { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$input  = self::parse_body( $rawBody ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$action = $this->schema->action( $name );
 		if ( null !== $viewer && ( $action['signature'] ?? null ) !== null ) {
-			// A `signature` action authenticates by HMAC in the beforeAction seam instead of an access
-			// rule (§6.1): whoever is logged in, the verified caller is anonymous for everything after.
 			Extensions::action( $action, $name, $rawBody, array_change_key_case( $headers, CASE_LOWER ), $viewer ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			$viewer = new Viewer( null );
 			$this->db->setActor( null );
@@ -82,7 +72,6 @@ final class App {
 			$ctx   = Seam::ctx( $ctx );
 		}
 
-		// The kind API runs as the caller; a signed action's caller is the system (§6.1).
 		$visitor = ( $action['signature'] ?? null ) !== null ? null : $viewer;
 
 		return Extensions::execute(
@@ -95,13 +84,6 @@ final class App {
 		);
 	}
 
-	/**
-	 * Run a matched route in one transaction. `$user` is the resolved caller (null: anonymous);
-	 * a `signature` route verifies the raw body instead and always runs anonymously. A GET or HEAD
-	 * route's transaction starts at its first write (Db::reading()): most only read.
-	 *
-	 * @return array{int, array<string, string>, string}
-	 */
 	public function serveRoute( array $match, string $method, string $path, string $query, string $body, array $headers, ?array $user, string $url ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.matchFound -- Preserve the existing PHP method name. Preserve the existing PHP parameter name.
 		$headers = array_change_key_case( $headers, CASE_LOWER );
 		try {
@@ -133,7 +115,6 @@ final class App {
 							)
 						);
 						$fn      = '\\SpacePressApp\\' . $route['handler'];
-						// `once()` in a handler is keyed to this exact request body, as in actions.
 						$visitor = ( $route['signature'] ?? null ) !== null ? null : $viewer;
 						return Jobs\Receipts::withFingerprint(
 							hash( 'sha256', $body ),
@@ -165,7 +146,6 @@ final class App {
 		}
 	}
 
-	/** @return array{int, array<string, string>, string} */
 	private static function route_response( string $name, mixed $result ): array {
 		$result = $result instanceof FetchResponse ? $result->to_route_array() : Seam::container( $result );
 		$result = is_array( $result ) ? $result : array();
@@ -197,19 +177,16 @@ final class App {
 		return array( (int) $status, $headers, (string) ( $result['body'] ?? '' ) );
 	}
 
-	/** Invoke any API operation with explicit authority. No authentication, JSON envelope or error conversion. */
 	public function invoke( string $method, string $path, array $query, mixed $body, Viewer $viewer, array $headers = array() ): mixed {
 		return $this->invokeResponse( $method, $path, $query, $body, $viewer, $headers )->data;
 	}
 
-	/** invoke(), with the operation's status and headers (`Idempotent-Replayed`) for a transport to pass on. */
 	public function invokeResponse( string $method, string $path, array $query, mixed $body, Viewer $viewer, array $headers = array() ): Response { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$raw = is_string( $body ) ? $body : ( null === $body ? '' : ( Js::jsonStringify( $body ) ?? '' ) );
 
 		return $this->dispatch( $method, $path, $query, $raw, $viewer, $headers );
 	}
 
-	/** The shared operation dispatcher; errors throw, and response emission belongs to the transport. */
 	public function dispatch( string $method, string $path, array $query, string $body, Viewer $viewer, array $headers = array(), array $files = array(), array $form = array() ): Response {
 		$run = in_array( strtoupper( $method ), array( 'GET', 'HEAD' ), true ) ? $this->db->reading( ... ) : $this->db->transaction( ... );
 
@@ -228,16 +205,6 @@ final class App {
 		);
 	}
 
-	// ================================================================ HTTP
-
-	/**
-	 * One API request. $path is relative to the API prefix ('/posts/1'). $files/$form are the
-	 * multipart parts (PHP's $_FILES/$_POST shape) for POST /media.
-	 *
-	 * @param array<string, mixed> $query
-	 * @param array<string, string> $headers lower-cased names
-	 * @return array{int, array<string, string>, string|\Closure}
-	 */
 	public function handle( string $method, string $path, array $query, string $body, array $headers = array(), array $files = array(), array $form = array() ): array {
 		try {
 			$run                      = in_array( strtoupper( $method ), array( 'GET', 'HEAD' ), true ) ? $this->db->reading( ... ) : $this->db->transaction( ... );
@@ -256,14 +223,12 @@ final class App {
 		}
 	}
 
-	/** @return array{int, array<string, string>, string} */
 	private static function respond( \Throwable $e ): array {
 		$problem = self::problem( $e );
 
 		return array( $problem['status'], array( 'Content-Type' => 'application/problem+json' ), Js::jsonStringify( $problem ) ?? '{}' );
 	}
 
-	/** @return array{int, mixed}|Response */
 	private function route( string $method, string $path, array $query, string $body, Viewer $viewer, array $headers, array $files, array $form ): array|Response {
 		$segments = array_map( 'rawurldecode', array_values( array_filter( explode( '/', $path ), static fn ( $s ) => '' !== $s ) ) );
 		$n        = count( $segments );
@@ -504,7 +469,6 @@ final class App {
 		return ( isset( $query['with'] ) ? array( 'with' => self::with_option( $query['with'] ) ) : array() ) + array_diff_key( $query, array( 'with' => true ) );
 	}
 
-	/** `with=author,comments` or JSON `with={"author":true}`. */
 	private static function with_option( mixed $value ): array {
 		$s = trim( self::query_string( $value, '/with' ) );
 		if ( str_starts_with( $s, '{' ) ) {
@@ -539,7 +503,6 @@ final class App {
 
 	private static function query_json( mixed $value, string $ptr ): mixed {
 		try {
-			// `{}` stays an object here; Db flattens query options by schema, keeping json() operands.
 			return Js::decodeJson( self::query_string( $value, $ptr ) );
 		} catch ( \JsonException $e ) {
 			throw HttpError::invalidQuery( 'Invalid JSON: ' . $e->getMessage(), $ptr );
@@ -551,7 +514,6 @@ final class App {
 			return array();
 		}
 		try {
-			// `{}` inside a json() column value stays an object; Db/Schema flatten it everywhere else.
 			return Js::decodeJson( $body );
 		} catch ( \JsonException $e ) {
 			throw new HttpError( 400, 'invalid_json', 'Request body is not valid JSON: ' . $e->getMessage() );
@@ -567,7 +529,6 @@ final class App {
 		return $v;
 	}
 
-	/** RFC 9457 problem document for any throwable. */
 	public static function problem( \Throwable $e ): array {
 		[$status, $code, $detail, $pointer] = match ( true ) {
 			$e instanceof HttpError => array( $e->status, $e->errorCode, $e->getMessage(), $e->pointer ), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
@@ -587,11 +548,9 @@ final class App {
 		);
 
 		if ( $e instanceof Wp\StaleRevision || $e instanceof Wp\Locked ) {
-			$problem += $e->details(); // the current _rev and what changed; or who holds the lock
+			$problem += $e->details();
 		}
 		if ( $e instanceof Wp\SchemaRefused ) {
-			// Each refusal has its own stable code, the live count, and the fix; `drop` lists the
-			// `--drop` arguments that accept today's counts, for a publisher to offer.
 			$problem += array(
 				'refusals' => $e->refusals,
 				'drop'     => $e->drops(),
@@ -609,14 +568,6 @@ final class App {
 		};
 	}
 
-	// ================================================================ CLI
-
-	/**
-	 * Run a `wp spacepress` command (trusted: no access checks). Returns [exit code, stdout JSON].
-	 *
-	 * @param list<string> $args arguments after the script name
-	 * @return array{int, string}
-	 */
 	public function cli( array $args ): array {
 		try {
 			$data = $this->cli_command( $args );
@@ -666,12 +617,6 @@ final class App {
 		);
 	}
 
-	/**
-	 * Split argv into positionals and --flags. `--flag value`, `--flag=value`; a flag followed by
-	 * nothing or another flag is `true`.
-	 *
-	 * @return array{list<string>, array<string, string|true>}
-	 */
 	private static function cli_args( array $args ): array {
 		$pos   = array();
 		$flags = array();
@@ -694,9 +639,8 @@ final class App {
 		return array( $pos, $flags );
 	}
 
-	/** The row or rows of an insert argument as a list, a top-level `{}` meaning an empty row. */
 	private static function rows( mixed $v ): array {
-		$v = Seam::container( $v ); // a top-level `{}` row; nested json() values keep theirs
+		$v = Seam::container( $v );
 
 		return is_array( $v ) ? $v : throw HttpError::invalidInput( 'Expected a JSON object or array of objects' );
 	}

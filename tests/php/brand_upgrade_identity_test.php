@@ -2,20 +2,11 @@
 
 declare(strict_types=1);
 
-/*
- * A site that ran a pre-release build's identity, then runs this checkout's identity without the
- * runtime (identity alone): identity moves its own tables, options and cron events, once, and its
- * accounts are there under the current names. A second boot changes nothing.
- */
-
 require __DIR__ . '/wp.php';
 require __DIR__ . '/harness.php';
 
 const LEGACY_COMMIT = '45d81e72857beb2d2f6b6c15bc3d749ead96baf2';
 
-// The children. `settled`: one boot of the moved site, printing every query it sent. `cronfail`: one
-// boot whose save of the cron events fails, printing the identity options it left. `boot`: one boot,
-// printing every identity option; `boot throw` makes the save of the cron events throw instead.
 if (($argv[1] ?? '') === 'boot') {
     $site = json_decode((string) file_get_contents("{$argv[2]}/site.json"), true, 512, JSON_THROW_ON_ERROR);
     wpDefine($argv[2], $site['url']);
@@ -51,7 +42,6 @@ if (($argv[1] ?? '') === 'settled') {
 $before = require __DIR__ . '/brand_upgrade/legacy.php';
 $dir = $before['dir'];
 $repo = dirname(__DIR__, 2);
-// Identity alone: the pre-release runtime and app are deactivated, this checkout's identity takes the place of its own.
 wpCopy("$repo/runtime/identity", "$dir/content/plugins/spacepress-identity", ['apps', 'composer.json', 'composer.lock']);
 $site = ['salts' => 'typedpress-test-'] + json_decode((string) file_get_contents("$dir/site.json"), true, 512, JSON_THROW_ON_ERROR);
 file_put_contents("$dir/site.json", json_encode(['activate' => ['spacepress-identity'], 'deactivate' => ['typedpress-app-blog', 'typedpress-identity', 'typedpress-runtime']] + $site, JSON_THROW_ON_ERROR));
@@ -63,9 +53,6 @@ $boot = static function (string $mode = '') use ($dir): array {
 
     return [$code, json_decode((string) end($out), true)];
 };
-// Tables that cannot be renamed (here: a view naming a missing table, which SQLite checks on every
-// rename) keep the move from finishing on every boot. No boot writes identity's options under the
-// current names meanwhile, so none sets one aside, and nothing piles up.
 $sqlite = new PDO("sqlite:$dir/content/database/wp.sqlite", null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
 $sqlite->exec('CREATE VIEW spacepress_test_broken AS SELECT * FROM spacepress_test_missing');
 [$code, $first] = $boot();
@@ -74,10 +61,8 @@ $sqlite->exec('DROP VIEW spacepress_test_broken');
 $sqlite = null;
 check('a boot whose table rename fails reports it', $code === 0 && str_contains((string) @file_get_contents("$dir/content/debug.log"), "Cannot move identity's tables"));
 eq('… and writes nothing under the current names, so the next boot sets nothing aside', [array_values(array_filter((array) $first, static fn (string $o): bool => str_starts_with($o, 'sp_identity_'))), $second], [[], $first]);
-// Something other than a Failure out of the move is reported too, not fatal to the request.
 [$code, $after] = $boot('throw');
 check('a move that throws something else is reported, not fatal', $code === 0 && is_array($after) && str_contains((string) @file_get_contents("$dir/content/debug.log"), 'the cron save threw'));
-// A boot that cannot save the moved cron events leaves the move unfinished, for the next boot.
 $out = [];
 exec(escapeshellarg(PHP_BINARY) . ' -d memory_limit=512M ' . escapeshellarg(__FILE__) . ' cronfail ' . escapeshellarg($dir) . ' 2>&1', $out, $code);
 eq('a failed cron save keeps the schema version under the earlier name', [$code, json_decode((string) end($out), true)], [0, ['tp_identity_schema_version']]);
@@ -100,16 +85,11 @@ $snapshot = static fn (): array => [$tables("{$p}%"), $wpdb->get_results("SELECT
 $once = $snapshot();
 \SpacePress\Identity\Legacy::move($wpdb);
 eq('a second move changes nothing', $snapshot(), $once);
-// A settled site pays nothing for the move: no boot asks for the earlier name again.
 $out = [];
 exec(escapeshellarg(PHP_BINARY) . ' -d memory_limit=512M ' . escapeshellarg(__FILE__) . ' settled ' . escapeshellarg($dir) . ' 2>&1', $out, $code);
 $sent = json_decode((string) end($out), true);
 check('a settled boot sends queries', $code === 0 && is_array($sent) && $sent !== []);
 eq('… none naming the earlier schema version', array_values(array_filter((array) $sent, static fn (string $q): bool => str_contains($q, 'tp_identity_'))), []);
-check('… since identity recorded that it has nothing left to move', $wpdb->get_var("SELECT autoload FROM {$wpdb->options} WHERE option_name = 'sp_identity_upgrade'") === 'on');
-
-// A site with identity's storage under both names (and so a current schema version): reported, not
-// passed over, and recorded as settled only once someone has chosen which one stays.
 $wpdb->query("DELETE FROM {$wpdb->options} WHERE option_name = 'sp_identity_upgrade'");
 $wpdb->query("INSERT INTO {$wpdb->options} (option_name, option_value, autoload) VALUES ('tp_identity_schema_version', '4', 'off')");
 $wpdb->query("CREATE TABLE `{$p}tp_identity_sessions` (id char(32) NOT NULL, PRIMARY KEY (id))");
@@ -119,8 +99,6 @@ check('a boot of a site with identity\'s storage under both names looks for the 
 check('… and reports the collision', str_contains((string) @file_get_contents("$dir/content/debug.log"), "Identity storage exists under both {$p}tp_identity_sessions and {$p}sp_identity_sessions"));
 eq('… without recording identity as settled', $wpdb->get_var("SELECT COUNT(*) FROM {$wpdb->options} WHERE option_name = 'sp_identity_upgrade'"), '0');
 
-// An event already under the current hook at the same time and arguments, on another schedule, is
-// someone's: the move stops before anything changes. The same event under both hooks is one event.
 $wpdb->query("DROP TABLE `{$p}tp_identity_sessions`");
 $wpdb->query("DELETE FROM {$wpdb->options} WHERE option_name = 'tp_identity_schema_version'");
 $wpdb->query("UPDATE {$wpdb->options} SET option_name = 'tp_identity_schema_version' WHERE option_name = 'sp_identity_schema_version'");

@@ -6,7 +6,6 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 const metadata = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
 const help = `Create SpacePress ${metadata.version}\n\nUsage: npm create spacepress@${metadata.version} <directory> [-- --no-install] [-- --dir <app-dir>]\n\nCreates a starter site with pages and sample content, served by WordPress. Installs npm dependencies\nunless --no-install is supplied, then writes AGENTS.md, .mcp.json and skills for coding\nagents (spacepress init). Existing destinations are never overwritten.\n\nOptions:\n  --dir <folder>   App directory inside the project (default: sp)\n  --no-install     Skip npm install\n\nNext: cd <directory> && npm run dev\nRequires Node.js 22+ and npm. No Rust toolchain or Docker required.\n`;
 
-// Generate the agent files from the app's config with its installed compiler, or SP_BIN.
 async function agentFiles(destination, installed) {
   const first = installed ? join(destination, 'node_modules/.bin', process.platform === 'win32' ? 'spacepress.cmd' : 'spacepress')
     : isAbsolute(process.env.SP_BIN ?? '') ? process.env.SP_BIN : null;
@@ -17,14 +16,11 @@ async function agentFiles(destination, installed) {
   });
 }
 
-// The package manager that ran this scaffolder (npm create, pnpm create, yarn create, bun create)
-// installs the app too, so a machine with only one of them works.
 function packageManager() {
   const agent = process.env.npm_config_user_agent ?? '';
   return ['pnpm', 'yarn', 'bun'].find((name) => agent.startsWith(`${name}/`)) ?? 'npm';
 }
 
-// Letters with accents or strokes keep their base letter in the package name (Ząb Ółty → zab-olty).
 function packageName(directory) {
   const ascii = basename(directory).normalize('NFKD').replace(/\p{Mn}/gu, '')
     .replace(/[łŁ]/g, 'l').replace(/[đĐ]/g, 'd').replace(/[øØ]/g, 'o').replace(/ß/g, 'ss').replace(/[æÆ]/g, 'ae').replace(/[œŒ]/g, 'oe');
@@ -115,7 +111,6 @@ async function main() {
       }
       await writeFile(path, text);
     }
-    // init preserves an existing server entry, including when it runs later after --no-install.
     if (pm !== 'npm') {
       const [command, ...args] = runner;
       // pnpm and Yarn Classic print status lines to stdout, which MCP reserves for JSON-RPC.

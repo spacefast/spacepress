@@ -62,7 +62,6 @@ impl Lowerer {
         Err(d)
     }
 
-    /// A source annotation, or nothing when this module's types are erased.
     fn annotation(&self, t: Option<&oxc_allocator::Box<'_, a::TSTypeAnnotation<'_>>>) -> Result<Option<TyAnn>> {
         if self.erase_types {
             return Ok(None);
@@ -94,13 +93,10 @@ impl Lowerer {
         }
     }
 
-    /// A property key's name, or `None` for a computed key.
     fn static_name(&self, key: &a::PropertyKey<'_>) -> Option<Result<String>> {
         key.static_name().map(|name| self.utf8(name.as_str(), key.span()))
     }
 
-    /// Class member names; private names keep their `#` so they can never collide with public
-    /// keys. `None` for a computed key.
     fn class_member_name(&self, key: &a::PropertyKey<'_>) -> Option<Result<String>> {
         match key {
             a::PropertyKey::PrivateIdentifier(p) => Some(Ok(format!("#{}", p.name))),
@@ -260,7 +256,6 @@ impl Lowerer {
                     other => {
                         if let Some(expr) = other.as_expression() {
                             if let a::Expression::Identifier(id) = expr {
-                                // `function Foo(props: ...) {} export default Foo;`
                                 if let Some(func) = self.find_local_react_island_stub(
                                     p,
                                     id.name.as_str(),
@@ -402,7 +397,6 @@ impl Lowerer {
                 Some(func)
             }
             a::Expression::CallExpression(call) => {
-                // `memo((props) => ...)` / `memo(CounterImpl)` / `forwardRef((props, ref) => ...)`
                 if let Some(first) = call.arguments.first().and_then(|a| a.as_expression()) {
                     self.react_island_expr_stub(p, name, first, visited)
                 } else {
@@ -628,7 +622,7 @@ impl Lowerer {
             a::Declaration::VariableDeclaration(v) => self.var_decl(v, out),
             a::Declaration::FunctionDeclaration(f) => {
                 if f.body.is_none() {
-                    return Ok(()); // overload signature
+                    return Ok(());
                 }
                 out.push(Stmt::Func(self.function(f)?));
                 Ok(())
@@ -1025,13 +1019,9 @@ impl Lowerer {
         let reads_this = self.reads_this.replace(false);
         let this_reads = self.this_reads.replace(Vec::new());
         let result = self.function_inner(f).map(|func| {
-            // A `this` annotation alone (`this: void`, a common idiom) types nothing the body
-            // reads, so only a body that reads `this` takes the hidden receiver.
             if !self.reads_this.get() {
                 return func;
             }
-            // A function that reads `this` takes its receiver as a hidden first parameter, as
-            // class methods do; calls supply it (see Js::receiverFunction).
             let mut func = Rc::try_unwrap(func).expect("new function");
             func.receives_this = true;
             func.this_reads = self.this_reads.take();
@@ -1095,8 +1085,6 @@ impl Lowerer {
             let mut symbol_methods = Vec::new();
             for element in &c.body.body {
                 match element {
-                    // Erased members have no runtime form: abstract members,
-                    // ambient fields, overload signatures and index signatures.
                     a::ClassElement::PropertyDefinition(p)
                         if self.erase_types
                             && (p.declare || p.r#type == a::PropertyDefinitionType::TSAbstractPropertyDefinition) => {}
@@ -1168,7 +1156,6 @@ impl Lowerer {
                     a::ClassElement::MethodDefinition(m)
                         if m.key.is_computed() && self.class_member_name(&m.key).is_none() =>
                     {
-                        // `[key](...) {}`: the evaluator requires the key to be a symbol.
                         if m.kind != a::MethodDefinitionKind::Method
                             || !m.decorators.is_empty()
                             || type_only(m.accessibility.is_some_and(|a| a != a::TSAccessibility::Public))
@@ -1445,7 +1432,6 @@ impl Lowerer {
     }
 
     fn function_inner(&self, f: &a::Function<'_>) -> Result<Rc<Func>> {
-        // `arguments` in this function's parameters and body, and in its arrows, is its own.
         let outer = self.uses_arguments.replace(false);
         let result = self.function_body(f).map(|mut func| {
             Rc::get_mut(&mut func).expect("new function").uses_arguments = self.uses_arguments.get();
@@ -1645,8 +1631,6 @@ impl Lowerer {
         Expr { kind, span: self.sp(s) }
     }
 
-    // ---- JSX (docs/decisions/2026-11-08-tsx-to-php.md) ---------------------------------------
-
     fn jsx_element(&self, j: &a::JSXElement<'_>) -> Result<Expr> {
         use a::JSXElementName as N;
         let opening = &j.opening_element;
@@ -1715,12 +1699,6 @@ impl Lowerer {
                         Some(a::JSXAttributeValue::Element(e)) => self.jsx_element(e)?,
                         Some(a::JSXAttributeValue::Fragment(f)) => self.jsx_fragment(f)?,
                     };
-                    // `key` identifies list items for React's reconciler. It stays in the IR so its
-                    // expression evaluates in source order, as in React; it never reaches the HTML
-                    // (`\SpacePress\Html` skips it) or a component's props (below).
-                    // On an element, the compiler decides: a "use client" component attaches the
-                    // ref, a server component refuses it (compile.rs). A component has no element
-                    // to hand its caller.
                     if name == "ref" && !matches!(kind, JsxKind::Intrinsic(_)) {
                         return self.unsupported(
                             attr.span,
@@ -1743,8 +1721,6 @@ impl Lowerer {
         let JsxKind::Component(callee) = kind else {
             return Ok(self.mk(j.span, ExprKind::Jsx(Box::new(Jsx { kind, attrs, children }))));
         };
-        // A component is a call with one props object, in source order; `children` is the
-        // rendered fragment, as React passes it.
         let mut props: Vec<Prop> = Vec::new();
         let mut key = None;
         for attr in attrs {
@@ -1840,7 +1816,6 @@ impl Lowerer {
                 a::JSXChild::Element(e) => out.push(self.jsx_element(e)?),
                 a::JSXChild::Fragment(f) => out.push(self.jsx_fragment(f)?),
                 a::JSXChild::ExpressionContainer(c) => match &c.expression {
-                    // `{/* comment */}` renders nothing.
                     a::JSXExpression::EmptyExpression(_) => {}
                     e => out.push(self.expr(e.to_expression())?),
                 },
@@ -2854,7 +2829,6 @@ fn check_parameter_pattern(pattern: &Pat, uninitialized: &[(&str, Span)], allow_
     Ok(())
 }
 
-/// Removes a visited pattern element's bindings from the not-yet-initialized set.
 fn initialized(pattern: &Pat, pending: &mut Vec<(&str, Span)>) {
     let mut bound = Vec::new();
     pattern.bindings(&mut bound);
@@ -3111,7 +3085,6 @@ fn func_assigns_own_name(func: &Func, name: &str) -> bool {
     if params.iter().any(|(n, _)| *n == name) {
         return false;
     }
-    // Parameter defaults run in the function's scope, where the name is still the function.
     let mut defaults = Vec::new();
     for p in &func.params {
         if let Some(d) = &p.default {
@@ -3124,13 +3097,10 @@ fn func_assigns_own_name(func: &Func, name: &str) -> bool {
     }
     match &func.body {
         FnBody::Expr(e) => expr_assigns(e, name),
-        // A `var` anywhere in the body (not inside a nested function) is hoisted to the
-        // function and shadows the name everywhere in it.
         FnBody::Block(body) => !declares(body, name) && !hoists_var(body, name) && stmts_assign(body, name),
     }
 }
 
-/// The default expressions inside a binding pattern.
 fn pattern_defaults<'a>(pattern: &'a Pat, out: &mut Vec<&'a Expr>) {
     match pattern {
         Pat::Id(..) => {}
@@ -3143,7 +3113,6 @@ fn pattern_defaults<'a>(pattern: &'a Pat, out: &mut Vec<&'a Expr>) {
     }
 }
 
-/// Whether `name` is a `var` declared anywhere in a function body, outside nested functions.
 fn hoists_var(body: &[Stmt], name: &str) -> bool {
     body.iter().any(|s| match s {
         Stmt::Decl {
@@ -3198,7 +3167,6 @@ fn hoists_var(body: &[Stmt], name: &str) -> bool {
     })
 }
 
-/// Whether a block declares `name` itself (a `var`, `let`, `const` or function), which shadows it.
 fn declares(body: &[Stmt], name: &str) -> bool {
     body.iter().any(|s| match s {
         Stmt::Decl { pat, .. } => {
@@ -3276,7 +3244,6 @@ fn expr_assigns(x: &Expr, name: &str) -> bool {
     }
 }
 
-/// The direct sub-expressions of an expression (not inside nested functions).
 fn expr_children<'a>(x: &'a Expr, out: &mut Vec<&'a Expr>) {
     let item = |a: &'a ArrEl| match a {
         ArrEl::Item(v) | ArrEl::Spread(v) => v,
@@ -3411,10 +3378,6 @@ mod tests {
         crate::loader::load(&entry).unwrap();
     }
 
-    /// A JavaScript string can hold a lone UTF-16 surrogate and UTF-8 can't, so every place the
-    /// source spells one is refused at that string, never replaced with U+FFFD. Tagged templates
-    /// are refused when compiled, so `String.raw` can still read their raw text
-    /// (tests/compiler_contracts.rs).
     #[test]
     fn lone_surrogates_are_refused_wherever_a_string_is_spelled() {
         let tmp = tempfile::tempdir().unwrap();
@@ -3445,7 +3408,6 @@ mod tests {
                 "{source}: refused at {at:?}"
             );
         }
-        // A surrogate pair is one character.
         std::fs::write(&entry, r"export default { '🙂': `🙂` };").unwrap();
         crate::loader::load(&entry).unwrap();
     }

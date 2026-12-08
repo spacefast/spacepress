@@ -11,18 +11,10 @@ use SpacePress\Wp\Jobs\ActionSchedulerQueue;
 
 use function SpacePress\db;
 
-/**
- * `jobs.<name>.enqueue(input, opts)` (§6.1): validated, then the job row and its Action Scheduler action
- * are written in the caller's transaction, on one connection, so they commit or roll back together.
- */
 final class Jobs {
 
 	public const MAX_KEY = 191;
 
-	/**
-	 * @param array{delay?: int|float, key?: string}|null $opts
-	 * @return array{id: string}
-	 */
 	public static function enqueue( string $name, mixed $input, array|\SpacePress\JsObject|null $opts = null ): array {
 		$opts   = null === $opts ? null : \SpacePress\Seam::toPhp( $opts );
 		$db     = db();
@@ -44,8 +36,6 @@ final class Jobs {
 				$id  = self::uuid();
 				$now = Js::now();
 				$row = array( $id, $name, Js::jsonStringify( \SpacePress\Seam::toJs( $input, $spec['input'] ?? array() ) ), $key, Js::iso( $now + (int) round( $delay * 1000 ) ), Js::iso( $now ) );
-				// The job row claims UNIQUE(job, dedupe) inside this transaction. A concurrent same-key insert
-				// waits for it, then is ignored and returns this job; a rollback removes the row and its claim.
 				$bytes = null === $key ? null : Storage::bytes( $key );
 				Storage::run( Storage::insertIgnore() . ' INTO {jobs} ("id", "job", "input", "key", "runAt", "createdAt", "dedupe", "state", "attempts") VALUES (?, ?, ?, ?, ?, ?, ?, \'pending\', 0)', array( $id, $name, $row[2], $bytes, $row[4], $row[5], $bytes ) );
 				if ( Storage::changes() === 0 ) {
@@ -69,7 +59,6 @@ final class Jobs {
 		return null === $row ? null : (string) $row['id'];
 	}
 
-	/** App-defined jobs take precedence over the runtime's built-in jobs. */
 	public static function spec( string $name ): array {
 		return db()->schema()->jobs()[ $name ]
 			?? match ( $name ) {

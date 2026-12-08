@@ -90,7 +90,6 @@ fn block_body(out: &mut String, indent: usize, s: &str) {
         if line.is_empty() {
             out.push('\n');
         } else {
-            // Whitespace-only lines are written indented too, so their spaces survive.
             out.push_str(&format!("{pad}{line}\n"));
         }
     }
@@ -134,7 +133,6 @@ fn scalar(value: &Value) -> String {
     match value {
         Value::Null => "null".into(),
         Value::Bool(b) => b.to_string(),
-        // Integers the reader keeps exact (i64) as digits; anything larger in the float spelling it reads back.
         Value::Number(n) if n.as_i64().is_some() => canon::json(value),
         Value::Number(n) => {
             let f = n.as_f64().unwrap_or(0.0);
@@ -164,7 +162,6 @@ fn quote(s: &str) -> String {
     Value::String(s.into()).to_string()
 }
 
-/// A string reads back as itself when written plain.
 fn plain_safe(s: &str) -> bool {
     !s.is_empty()
         && s.trim() == s

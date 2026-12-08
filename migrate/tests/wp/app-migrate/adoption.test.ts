@@ -28,7 +28,6 @@ function row(value: unknown): Row {
   assert.ok("category" in value && typeof value.category === "string");
   assert.ok(!("note" in value) || typeof value.note === "string");
   assert.ok(!("parent" in value) || typeof value.parent === "string");
-  // All Row properties are checked above; keep the actual response to catch extra or null fields.
   return value as Row;
 }
 
@@ -95,7 +94,6 @@ test("adopts original rows and keeps legacy action results and mutation atomicit
   const rollback = await fetch(`${api}/actions/rollback`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
   assert.equal(rollback.status, 422);
   assert.equal(await action("count"), 3);
-  // Every read, update, and delete above still targeted the original table.
   assert.deepEqual(sql(`SELECT id FROM ${table} ORDER BY id`), [{ id: "41" }, { id: "42" }, { id: "9007199254740900" }]);
   const schemaOption = `sp_${harness.plugin.slice("spacepress-app-".length)}_schema`;
   const schemaBefore = sql(`SELECT option_value FROM wp_options WHERE option_name = '${schemaOption}'`);
@@ -103,16 +101,12 @@ test("adopts original rows and keeps legacy action results and mutation atomicit
   const markerBefore = installMarker();
   assert.equal(markerBefore.length, 1);
   const ledgerBefore = sql("SELECT app, id FROM wp_sp__migrations ORDER BY app, id");
-  // What a release that cached passing storage checks left behind: its exact "storage OK" record
-  // for this build. The runtime must check the engine anyway.
   const storageOk = `sp_${harness.plugin.slice("spacepress-app-".length)}_storage_ok`;
-  // The old release's key: the loaded build's hash, the prefix, the recorded hash (equal when the build is current).
   assert.equal(wp("eval", "echo \\SpacePress\\Wp\\Runtime::plugin()->buildIsCurrent() ? 'current' : 'stale';").trim(), "current");
   wp("eval", `$p = \\SpacePress\\Wp\\Runtime::plugin(); $h = get_option('${schemaOption}'); update_option('${storageOk}', $h . ':' . $p->connection()->prefix() . ':' . $h, false);`);
   const seeded = sql(`SELECT option_value FROM wp_options WHERE option_name = '${storageOk}'`);
   assert.equal(seeded.length, 1);
   assert.match(String(Object.values(seeded[0]!)[0]), /^[^:]+:[^:]+:[^:]+$/);
-  // Legacy prefix indexes exceed MyISAM's key limit; restore them after the engine probe.
   sql(`ALTER TABLE ${table} DROP INDEX by_owner, DROP INDEX by_done, ENGINE=MyISAM`);
   try {
     const write = await fetch(`${api}/actions/setDone`, {
@@ -134,7 +128,6 @@ test("adopts original rows and keeps legacy action results and mutation atomicit
   assert.equal(row(await action("setDone", { id: "41", done: false })).done, false);
   assert.deepEqual(installMarker(), markerBefore);
 
-  // When the schema option is stale too, the install path must refuse the incompatible table.
   sql(`ALTER TABLE ${table} DROP INDEX by_owner, DROP INDEX by_done, ENGINE=MyISAM`);
   try {
     wp("option", "update", schemaOption, "pending-storage-upgrade");
@@ -156,7 +149,6 @@ test("adopts original rows and keeps legacy action results and mutation atomicit
   }
   assert.equal(await action("count"), 3);
   assert.deepEqual(sql(`SELECT option_value FROM wp_options WHERE option_name = '${schemaOption}'`), schemaBefore);
-  // The stack runs SpacePress's WordPress floor (tests/fixtures/platform.json).
   const floor: string = JSON.parse(readFileSync(new URL("../../../../tests/fixtures/platform.json", import.meta.url), "utf8")).wordpress;
   assert.equal(harness.wp.startsWith(floor), true, `${harness.wp} is the floor, ${floor}`);
 });

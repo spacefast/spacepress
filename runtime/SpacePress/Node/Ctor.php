@@ -5,14 +5,8 @@ namespace SpacePress\Node;
 use SpacePress\JsError;
 use SpacePress\JsUndefined;
 
-/** A class a Node built-in module exports (`Buffer`): its static members, `new` and `instanceof`. */
 final class Ctor implements Dispatch {
 
-	/**
-	 * @param array<string, mixed> $statics static methods (\Closure) and values
-	 * @param \Closure(mixed): bool $instance `value instanceof` this class
-	 * @param ?\Closure(array): mixed $construct `new` with its arguments; null when `new` is refused
-	 */
 	public function __construct(
 		public readonly string $name,
 		private readonly array $statics,

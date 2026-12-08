@@ -6,15 +6,6 @@ namespace SpacePress\Content;
 
 use SpacePress\Vendor\Highlight\Highlighter;
 
-/**
- * Code blocks (docs/decisions/2026-11-13-code-blocks.md): core's `core/code`, with a title,
- * highlighted lines and a tab group, highlighted when the page renders, in PHP, with no JavaScript.
- *
- * In Markdown the fence carries the options: ```` ```ts title="spacepress.config.ts" {2,4-5} group="setup" ````.
- * They are stored as attributes on core's block (`title`, `highlight`, `group`) and written back to
- * the fence by `spacepress sync`. At render, `render_block_core/code` replaces the block's code with
- * highlighted HTML; consecutive blocks sharing a `group` render as one set of tabs.
- */
 final class Code {
 
 	/** Fence spellings for a language highlight.php names differently, or reads badly (JSX). */
@@ -37,12 +28,6 @@ final class Code {
 
 	private static ?Highlighter $highlighter = null;
 
-	/**
-	 * The options of every fence in a Markdown document, in order: a list with one entry per
-	 * code fence, each the attributes its info string sets beyond the language.
-	 *
-	 * @return list<array{title?: string, highlight?: string, group?: string}>
-	 */
 	public static function fences( string $markdown ): array {
 		$out  = array();
 		$open = null;
@@ -70,7 +55,6 @@ final class Code {
 		return 1 === preg_match( '/^ {0,3}(`{3,}|~{3,})\s*$/', $line, $m ) && $m[1][0] === $open[0] && strlen( $m[1] ) >= strlen( $open ) ? null : $open;
 	}
 
-	/** `ts title="a.ts" {1,3-4} group="install"` → the attributes after the language. */
 	private static function options( string $info ): array {
 		$rest = trim( (string) preg_replace( '/^\S+/', '', $info, 1 ) );
 		$out  = array();
@@ -89,7 +73,6 @@ final class Code {
 			}
 			$rest = str_replace( $m[0], '', $rest );
 		}
-		// Any other words are the title, as other docs tools read them: ```ts spacepress.config.ts
 		if ( ! isset( $out['title'] ) && trim( $rest ) !== '' ) {
 			$out['title'] = trim( $rest );
 		}
@@ -97,7 +80,6 @@ final class Code {
 		return $out;
 	}
 
-	/** `1, 3-4` → `1,3-4`, ignoring anything that isn't a line number or range. */
 	private static function ranges( string $spec ): string {
 		$parts = array();
 		foreach ( preg_split( '/\s*,\s*/', trim( $spec ) ) ?: array() as $part ) { // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
@@ -109,7 +91,6 @@ final class Code {
 		return implode( ',', $parts );
 	}
 
-	/** The attributes back as a fence's info string after its language (`title="…" {1,3} group="…"`). */
 	public static function info( array $attrs ): string {
 		$out = array();
 		if ( is_string( $attrs['title'] ?? null ) && '' !== $attrs['title'] ) {
@@ -149,9 +130,6 @@ final class Code {
 		return $blocks;
 	}
 
-	// ------------------------------------------------------------------ rendering
-
-	/** `render_block_core/code`: the block's code, highlighted, with its title and marked lines. */
 	public static function render( string $html, array $block ): string {
 		$attrs    = $block['attrs'] ?? array();
 		$class    = (string) ( $attrs['className'] ?? '' );
@@ -175,7 +153,6 @@ final class Code {
 		return '<figure class="wp-block-code spacepress-code-block"' . ( is_string( $attrs['group'] ?? null ) && '' !== $attrs['group'] ? ' data-sp-group="' . esc_attr( $attrs['group'] ) . '" data-sp-tab="' . esc_attr( $title ?? $language ?? 'code' ) . '"' : '' ) . '>' . $label . $pre . '</figure>';
 	}
 
-	/** highlight.php's HTML for the code, or the code escaped when the language is plain or unknown. */
 	private static function highlight( string $source, ?string $language ): string {
 		self::$highlighter ??= new Highlighter();
 		try {
@@ -186,12 +163,6 @@ final class Code {
 		}
 	}
 
-	/**
-	 * Highlighted HTML split into lines, each with its spans closed at the line's end and reopened
-	 * on the next, so a line can carry its own class.
-	 *
-	 * @return list<string>
-	 */
 	private static function lines( string $html ): array {
 		$out  = array();
 		$open = array();
@@ -215,7 +186,6 @@ final class Code {
 		return $out;
 	}
 
-	/** @return array<int, true> line numbers from `1,3-4` */
 	private static function marked( string $ranges ): array {
 		$out = array();
 		foreach ( explode( ',', $ranges ) as $range ) {
@@ -229,10 +199,6 @@ final class Code {
 		return $out;
 	}
 
-	/**
-	 * `render_block` for the whole content: consecutive code blocks with one `group` become one set
-	 * of tabs, switched by radio inputs and CSS, so it reads without JavaScript.
-	 */
 	public static function groups( string $html ): string {
 		if ( ! str_contains( $html, 'data-sp-group="' ) ) {
 			return $html;
@@ -261,7 +227,6 @@ final class Code {
 		);
 	}
 
-	/** The stylesheet: Atom One Light and Atom One Dark by colour scheme, tabs and marked lines. */
 	private static function style(): void {
 		static $done = false;
 		if ( $done || ! function_exists( 'wp_register_style' ) ) {

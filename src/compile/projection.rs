@@ -1,6 +1,3 @@
-//! A list whose only use is one inline map can project the fields read by its callback.
-//! Other shapes keep the author's query and row type, including escapes to opaque code.
-
 use crate::diag::Span;
 use crate::ir::*;
 use std::collections::BTreeSet;
@@ -32,7 +29,6 @@ pub(super) fn list_fields(f: &Func) -> Option<(Span, BTreeSet<String>)> {
     if !matches!(prop.as_str(), "list" | "findMany") {
         return None;
     }
-    // In particular, no closure created before the query may capture the array.
     for stmt in before {
         let Stmt::Decl {
             kind: DeclKind::Const,

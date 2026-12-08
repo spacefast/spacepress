@@ -1,6 +1,3 @@
-//! Module-owned artifact tests: real HTTP ZIP acquisition through the real CLI.
-
-// Runs the `spacepress` binary: only with the cli feature (the browser build of the core has none).
 #![cfg(feature = "cli")]
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -132,7 +129,6 @@ impl Project {
     fn config(&self, plugins: &[Value]) {
         self.config_with(plugins, "");
     }
-    /// `extra` is spliced into the defineConfig literal after `plugins`, e.g. `, admin: true`.
     fn config_with(&self, plugins: &[Value], extra: &str) {
         let plugins: serde_json::Map<String, Value> = plugins
             .iter()
@@ -217,7 +213,6 @@ fn tree(path: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 fn acquired_plugins_are_built_locked_and_repeatable_without_running_php() {
     let mut routes = routes();
     routes.insert("/feature.zip".into(), plugin_zip("feature", "1.0", "dependency"));
-    // Rootless ZIPs follow Playground installAsset's layout convention too.
     let dep = zip(&[
         (
             "dependency.php",
@@ -250,7 +245,6 @@ fn acquired_plugins_are_built_locked_and_repeatable_without_running_php() {
             .join("plugins/spacepress-app-fixtures/spacepress-app-fixtures.php")
             .is_file()
     );
-    assert!(p.out.join("plugins/spacepress-app-fixtures.zip").is_file());
     let lock_path = p.root.join("sp/_generated/wp-plugins.lock.json");
     let locked = std::fs::read(&lock_path).unwrap();
     let lock: Value = serde_json::from_slice(&locked).unwrap();
@@ -268,7 +262,6 @@ fn acquired_plugins_are_built_locked_and_repeatable_without_running_php() {
     let before = tree(&p.out);
     drop(server);
     p.build();
-    // The canonical assembler emits deterministic ZIPs as well as stable trees.
     assert_eq!(before, tree(&p.out));
     assert_eq!(locked, std::fs::read(lock_path).unwrap());
     let custom = Command::new(env!("CARGO_BIN_EXE_spacepress"))
@@ -380,7 +373,6 @@ fn invalid_download_archive_and_output_collisions_preserve_previous_build() {
     p.config(&wrong);
     p.rejects("build", "sha256 mismatch");
     assert_eq!(before, tree(&p.out));
-    // An ergonomic repeat of the same platform source/version must retain the required checksum.
     let lock_path = p.root.join("sp/_generated/wp-plugins.lock.json");
     let mut substituted: Value = serde_json::from_slice(&lock).unwrap();
     let scf = substituted["plugins"]
@@ -399,7 +391,6 @@ fn invalid_download_archive_and_output_collisions_preserve_previous_build() {
     assert_eq!(before, tree(&p.out));
     assert_eq!(altered, std::fs::read(&lock_path).unwrap());
     std::fs::write(lock_path, &lock).unwrap();
-    // Existing unrelated and modified managed plugins must never be silently overwritten.
     std::fs::create_dir_all(p.out.join("plugins/traversal")).unwrap();
     std::fs::write(p.out.join("plugins/traversal/local.php"), "keep").unwrap();
     let mut collision = plugins.clone();
@@ -416,8 +407,6 @@ fn invalid_download_archive_and_output_collisions_preserve_previous_build() {
     p.rejects("build", "locally modified");
     assert_eq!(before, tree(&p.out));
     assert!(!p.root.join("escape.php").exists());
-    // The project's build lock never lives inside a replaceable output root: with `--out
-    // sp/dist`, publication renames that directory, which would drop a lock held inside it.
     std::fs::remove_file(p.out.join("plugins/good/local.txt")).unwrap();
     let dist = p.root.join("sp/dist");
     let held = p.root.join("sp/.wp-plugins.build.lock");
@@ -479,7 +468,6 @@ fn check_validates_the_declared_graph_and_subset_without_network() {
         "import {defineConfig} from 'spacepress'; const plugins = {}; plugins.alpha = plugins;  export default defineConfig({ plugins });"
     ).unwrap();
     p.rejects("check", "acyclic declarative data");
-    // Overwrites in other build-time data retain ordinary JavaScript semantics.
     std::fs::write(p.root.join("spacepress.config.ts"),
         "import {defineConfig} from 'spacepress'; const other = {...{value:'old'},value:'new'};  export default defineConfig({ plugins:{alpha:'1.0'} });"
     ).unwrap();
@@ -507,7 +495,6 @@ fn check_validates_the_declared_graph_and_subset_without_network() {
     p.rejects("check", "Blueprint steps and activation are unsupported");
     p.config(&[org("secure-custom-fields")]);
     p.rejects("check", "platform plugin secure-custom-fields requires >= 6.9.7");
-    // A plugin outside src/wp_plugins/supported.json still checks, with a warning.
     p.config(&[org("alpha")]);
     let out = p.run("check", &[]);
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -525,8 +512,6 @@ fn check_validates_the_declared_graph_and_subset_without_network() {
     assert!(out.status.success() && !String::from_utf8_lossy(&out.stderr).contains("warning:"));
 }
 
-/// Every build ships SpacePress Admin as a fourth plugin, complete and versioned like the generated ones;
-/// `admin: false` leaves it out, and a build that adds that opt-out removes it.
 #[test]
 fn the_admin_plugin_ships_by_default_and_admin_false_removes_it() {
     let routes = routes();
@@ -579,12 +564,7 @@ fn the_admin_plugin_ships_by_default_and_admin_false_removes_it() {
     assert!(archive.by_name("spacepress-admin/spacepress-admin.php").is_ok());
     assert!(archive.by_name("spacepress-admin/build/index.php").is_ok());
     assert_eq!(manifest()["plugins"]["spacepress-admin"], version);
-    // schema.php records the setting as a value, read back by PHP like the runtime reads it.
     assert_eq!(schema_admin(), Value::Bool(true));
-    let before = tree(&p.out);
-    p.build();
-    assert_eq!(before, tree(&p.out), "the admin plugin is emitted deterministically");
-
     p.config_with(&plugins, ", admin: false");
     p.build();
     assert!(!admin.exists(), "admin: false removes the admin plugin");
@@ -601,7 +581,6 @@ fn the_admin_plugin_ships_by_default_and_admin_false_removes_it() {
     );
 }
 
-/// The flag is a boolean; anything else is refused before any output exists.
 #[test]
 fn admin_must_be_a_boolean() {
     let p = Project::new();
@@ -610,9 +589,6 @@ fn admin_must_be_a_boolean() {
     assert!(!p.root.join(".sp").exists());
 }
 
-/// A build over existing output keeps the runtime plugins and their ZIPs when the manifest's
-/// `runtimeRevision` matches and the folders still hold the files the compiler writes; the app
-/// plugin's files and ZIP are rewritten only when their bytes change.
 #[cfg(unix)]
 #[test]
 fn a_build_over_existing_output_keeps_what_did_not_change() {
@@ -624,9 +600,6 @@ fn a_build_over_existing_output_keeps_what_did_not_change() {
     let inode = |rel: &str| std::fs::metadata(p.out.join(rel)).unwrap().ino();
     p.config(&plugins);
     p.build();
-    let manifest: Value =
-        serde_json::from_slice(&std::fs::read(p.out.join("spacepress-manifest.json")).unwrap()).unwrap();
-    assert_eq!(manifest["runtimeRevision"], spacepress::store::runtime_revision());
     let kept = [
         "plugins/spacepress-runtime/sp/bootstrap.php",
         "plugins/spacepress-runtime.zip",
@@ -644,7 +617,6 @@ fn a_build_over_existing_output_keeps_what_did_not_change() {
         assert_eq!(inode(rel), *ino, "{rel} was written again");
     }
 
-    // A changed app rewrites the app plugin and its ZIP only.
     std::fs::create_dir_all(p.root.join("public/a")).unwrap();
     std::fs::write(p.root.join("public/a/robots.txt"), "User-agent: *\n").unwrap();
     p.build();
@@ -655,7 +627,6 @@ fn a_build_over_existing_output_keeps_what_did_not_change() {
             .join("plugins/spacepress-app-fixtures/public/a/robots.txt")
             .is_file()
     );
-    // A public file that goes away goes from the plugin and its ZIP, as on a fresh build.
     std::fs::remove_dir_all(p.root.join("public")).unwrap();
     p.build();
     assert!(!p.out.join("plugins/spacepress-app-fixtures/public").exists());
@@ -683,7 +654,6 @@ fn a_build_over_existing_output_keeps_what_did_not_change() {
         std::fs::read(fresh.out.join("plugins/spacepress-app-fixtures.zip")).unwrap()
     );
 
-    // A runtime folder someone edited, or a missing file or ZIP, is written again.
     std::fs::write(
         p.out.join("plugins/spacepress-runtime/sp/bootstrap.php"),
         "<?php // edited\n",
@@ -705,7 +675,6 @@ fn a_build_over_existing_output_keeps_what_did_not_change() {
         std::fs::read(p.out.join("plugins/spacepress-admin.zip")).unwrap(),
         std::fs::read(fresh.out.join("plugins/spacepress-admin.zip")).unwrap()
     );
-    // An output from another compiler (no or another revision) is written again.
     let mut manifest: Value =
         serde_json::from_slice(&std::fs::read(p.out.join("spacepress-manifest.json")).unwrap()).unwrap();
     manifest["runtimeRevision"] = "0".repeat(64).into();

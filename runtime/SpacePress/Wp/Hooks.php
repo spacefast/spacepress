@@ -7,12 +7,6 @@ namespace SpacePress\Wp;
 use SpacePress\JsArray;
 use SpacePress\JsObject;
 
-/**
- * `wp.action() / wp.filter()` handlers (docs/config-api.md "WordPress hooks"): each compiled handler is registered
- * with add_filter/add_action at its priority. Handlers run in WordPress's own request, outside any
- * SpacePress transaction. A handler that throws is logged; a filter then returns the value it was given,
- * so one broken handler never blanks the page or its content.
- */
 final class Hooks {
 
 	public static function register( Plugin $plugin ): void {
@@ -21,7 +15,7 @@ final class Hooks {
 			$run = static function ( mixed ...$args ) use ( $plugin, $hook, $views ): mixed {
 				$given = $args[0] ?? null;
 				try {
-					$app     = $plugin->app(); // the handler lives in the app's functions.php
+					$app     = $plugin->app();
 					$ctx     = \SpacePress\Seam::ctx( $app->db->hookCtx() );
 					$js_args = array_map( static fn ( $a ) => self::toJs( $a, $views ), array_slice( $args, 0, $hook['args'] ) );
 					$result  = ( 'SpacePressApp\\' . $hook['handler'] )( $ctx, ...$js_args );
@@ -39,12 +33,6 @@ final class Hooks {
 		}
 	}
 
-	/**
-	 * A hook argument as the handler's typed view: WP_Post and WP_User as read-only copies of the
-	 * catalog's properties, WP_Query as its get/set/is_main_query methods, arrays as JS values.
-	 *
-	 * @param array<string, list<string>> $views
-	 */
 	public static function toJs( mixed $value, array $views ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$class = is_object( $value ) ? $value::class : null;
 		return match ( true ) {
@@ -65,7 +53,6 @@ final class Hooks {
 		};
 	}
 
-	/** `pre_get_posts`: read and change query vars of the very object WordPress will run. */
 	private static function query( \WP_Query $query, array $views ): JsObject {
 		return new JsObject(
 			array(
@@ -78,7 +65,6 @@ final class Hooks {
 		);
 	}
 
-	/** A filter's result back in the shape WordPress handed over (a list stays a PHP list). */
 	private static function toPhp( mixed $result, mixed $given ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$plain = \SpacePress\Seam::toPhp( $result );
 

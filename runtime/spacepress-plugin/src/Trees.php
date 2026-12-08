@@ -3,22 +3,12 @@ declare(strict_types=1);
 
 namespace SpacePressPlugin;
 
-/**
- * Writes uploaded trees into the build store. A tree is named by the hash of its paths and bytes (the
- * compiler's digest), so an upload is unpacked beside the store, hashed, and published by one rename
- * only when the hash is the name it was uploaded under. Nothing in the store is edited afterwards.
- */
 final class Trees {
 
 	private const DIRS = array( 'runtime', 'app', 'build', 'ready', '.tmp' );
-	/**
-	 * What one tree may unpack to. SpacePress's runtime tree is about 4,700 files and 60 MB; these bounds
-	 * are there so an archive that expands far past that fills no disk before its hash is checked.
-	 */
 	private const FILES = 20000;
 	private const BYTES = 512 * 1048576;
 
-	/** What a browser may fetch from a stored tree outside the app's `public/` folder. */
 	private const PUBLIC = array(
 		'js',
 		'mjs',
@@ -62,7 +52,6 @@ final class Trees {
 		'zip',
 		'vtt',
 	);
-	/** Never mirrored into `spacepress-assets`, even inside `public/`: PHP and server config. */
 	private const REFUSED = array( 'php', 'phtml', 'phar', 'php3', 'php4', 'php5', 'php7', 'php8', 'phps', 'htaccess', 'htpasswd', 'ini', 'user.ini' );
 
 	/** Create the store's directories. Where `.htaccess` is read, nothing in the store is served at all. */
@@ -83,11 +72,6 @@ final class Trees {
 		}
 	}
 
-	/**
-	 * Copy a stored tree's browser files to the public directory, at the same relative paths, so the
-	 * URLs the build's plugins make (`plugins_url`) resolve there. Only the plugins inside the tree are
-	 * copied, and only {@see PUBLIC} file types: never PHP, a manifest, a migration or seed content.
-	 */
 	public static function mirror( string $root, string $public, string $kind, string $id ): void { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.publicFound -- Preserve the existing PHP parameter name.
 		$target = "$public/$kind/$id";
 		if ( is_dir( $target ) ) {
@@ -101,9 +85,6 @@ final class Trees {
 		if ( ! wp_mkdir_p( "$public/.tmp" ) ) {
 			throw new \RuntimeException( "Cannot create $public" );
 		}
-		// Every file here sits under the hash of the tree it came from, so its URL never changes
-		// meaning: browsers may keep it. (The build's own rule for this is not copied: no file an
-		// upload supplies configures the public directory.)
 		$rules = "# SpacePress: each path here carries the hash of its tree.\n"
 			. "<IfModule mod_headers.c>\n"
 			. "  Header set Cache-Control \"public, max-age=31536000, immutable\"\n"
@@ -137,12 +118,6 @@ final class Trees {
 		}
 	}
 
-	/**
-	 * Outside `spacepress-app-<name>/public/`, only {@see PUBLIC} asset extensions are mirrored
-	 * (never PHP, SQL, manifests or app metadata JSON). Inside `public/`, every non-dotfile static
-	 * file except {@see REFUSED} code/config extensions is mirrored so public files (including JSON,
-	 * ZIPs, text, PDFs, HTML) serve directly from `wp-content/spacepress-assets/`.
-	 */
 	private static function mirrorable( string $kind, string $relative ): bool {
 		$ext = strtolower( pathinfo( $relative, PATHINFO_EXTENSION ) );
 		if ( 'app' === $kind && preg_match( '#\Aspacepress-app-[a-z0-9-]+/public/(.+)\z#', $relative, $m ) === 1 ) {
@@ -172,7 +147,6 @@ final class Trees {
 		return $root . '/.tmp/' . $purpose . '-' . bin2hex( random_bytes( 8 ) );
 	}
 
-	/** Write a small file by rename, so a reader sees the old bytes or the new ones. */
 	public static function write( string $root, string $relative, string $bytes ): void {
 		$staged = self::staging( $root, 'file' );
 		if ( file_put_contents( $staged, $bytes ) === false || ! rename( $staged, $root . '/' . $relative ) ) {
@@ -181,10 +155,6 @@ final class Trees {
 		}
 	}
 
-	/**
-	 * The compiler's tree digest (`src/store.rs`): for each file in path order, its path, a zero byte,
-	 * its length as 8 big-endian bytes, then its bytes. A link or special file has no digest.
-	 */
 	public static function digest( string $dir ): string {
 		$files = array();
 		self::walk( $dir, '', $files );
@@ -199,7 +169,6 @@ final class Trees {
 		return hash_final( $hash );
 	}
 
-	/** @param list<string> $out */
 	private static function walk( string $dir, string $prefix, array &$out ): void {
 		foreach ( scandir( $dir ) ?: array() as $name ) { // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
 			if ( '.' === $name || '..' === $name ) {
@@ -219,10 +188,6 @@ final class Trees {
 		}
 	}
 
-	/**
-	 * Unpack an uploaded ZIP and publish it as `<kind>/<id>` when its digest is `<id>`. A tree that is
-	 * already in the store is left as it is. Every entry name is checked before anything is written.
-	 */
 	public static function publish( string $root, string $kind, string $id, string $zip ): void {
 		$target = $root . '/' . $kind . '/' . $id;
 		if ( is_dir( $target ) ) {
@@ -307,7 +272,6 @@ final class Trees {
 			if ( ! hash_equals( $id, $digest ) ) {
 				throw new \RuntimeException( "The uploaded $kind tree is not the one the build names (its contents hash to $digest)" );
 			}
-			// Another upload of the same tree may have finished first; the trees are identical.
 			if ( ! is_dir( $target ) && ! rename( $staged, $target ) ) {
 				throw new \RuntimeException( "Cannot publish the $kind tree" );
 			}

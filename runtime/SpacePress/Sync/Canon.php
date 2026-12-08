@@ -6,12 +6,6 @@ namespace SpacePress\Sync;
 
 use SpacePress\Js;
 
-/**
- * Canonical JSON, the one spelling both sides digest (§5.3): object keys sorted by byte order at every
- * depth, no whitespace, slashes/Unicode/line terminators unescaped, numbers as JavaScript prints them
- * (integral floats without `.0`). src/sync/canon.rs implements the same bytes; the shared golden in
- * tests/fixtures/canon pins both.
- */
 final class Canon {
 
 	private const FLAGS = JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_LINE_TERMINATORS | JSON_THROW_ON_ERROR;

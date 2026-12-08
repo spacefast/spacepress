@@ -1,6 +1,4 @@
 <?php
-// A sign-in that verified the old password, then waited on the account lock while a reset
-// committed, must not leave a live session behind (two connections).
 declare(strict_types=1);
 require __DIR__ . '/bootstrap.php';
 use SpacePress\Identity\{Plugin, Security};
@@ -11,7 +9,7 @@ $uid   = Plugin::$accounts->emailLogin( $email );
 wp_set_password( 'old-password-123', $uid );
 $db = Plugin::$db;
 $db->run( 'START TRANSACTION' );
-$db->lock( $uid ); // the reset holds the account while it changes the password
+$db->lock( $uid );
 $worker   = worker(
 	'password-worker.php',
 	array(

@@ -1,6 +1,3 @@
-//! A folder of Markdown files and nothing else builds as a SpacePress site (src/markdown_site.rs):
-//! no `spacepress.config.ts`, no `package.json`, no `sp/`, and nothing in the folder runs as code.
-
 use std::path::Path;
 use std::process::Command;
 
@@ -36,7 +33,6 @@ fn a_folder_of_markdown_builds_as_a_site_of_wordpress_pages() {
 
     let out = first().arg("build").arg(&project).output().unwrap();
     assert!(out.status.success(), "{}", text(&out.stderr));
-    // Nothing is written into the folder but SpacePress's generated and build folders.
     assert!(!project.join("spacepress.config.ts").exists());
     assert!(!project.join("sp/app").exists());
     let plugin = project.join("sp/dist/wp-content/plugins/spacepress-app-field-notes");
@@ -56,7 +52,6 @@ fn a_folder_of_markdown_builds_as_a_site_of_wordpress_pages() {
         "an unlinked file never ships"
     );
 
-    // A second build of the unchanged folder plans no new migration.
     let again = first().arg("build").arg(&project).output().unwrap();
     assert!(again.status.success(), "{}", text(&again.stderr));
     assert!(
@@ -82,8 +77,6 @@ fn a_folder_with_nothing_to_build_says_what_to_add() {
     );
 }
 
-/// A link through a symlinked folder (`img/` pointing outside the project) never ships the file it
-/// reaches: the build resolves the folder and the project before it copies anything public.
 #[cfg(unix)]
 #[test]
 fn a_symlinked_folder_never_ships_a_file_from_outside_the_project() {
@@ -110,8 +103,6 @@ fn a_symlinked_folder_never_ships_a_file_from_outside_the_project() {
     );
 }
 
-/// An `emails/` symlink cycle can't hang detection, and a template only a symlink reaches (which the
-/// loader never loads) doesn't stop the folder building as Markdown.
 #[cfg(unix)]
 #[test]
 fn a_symlink_under_emails_neither_loops_nor_counts_as_code() {

@@ -6,16 +6,10 @@ namespace SpacePress\Jobs;
 
 use function SpacePress\db;
 
-/**
- * Raw SQL on the jobs system tables, on the active store's connection (so it shares the request
- * transaction). Statements are written with "double-quoted" identifiers and `{jobs}` and
- * `{receipts}` placeholders, rendered with backticks and the WordPress table prefix.
- */
 final class Storage {
 
 	public const TABLES = array( 'jobs', 'receipts' );
 
-	/** @param list<int|float|string|null> $params @return list<array<string, mixed>> */
 	public static function run( string $sql, array $params = array() ): array {
 		$store = db()->store();
 		if ( $store instanceof \SpacePress\Wp\CompositeStore ) {
@@ -25,7 +19,6 @@ final class Storage {
 		throw new \LogicException( 'SpacePress jobs need the WordPress store' );
 	}
 
-	/** A dedupe key, receipt scope or key as a parameter: a `VARBINARY` column's value, compared byte for byte. */
 	public static function bytes( string $value ): \SpacePress\Wp\Bytes {
 		return new \SpacePress\Wp\Bytes( $value );
 	}
@@ -39,7 +32,6 @@ final class Storage {
 		return ' LOCK IN SHARE MODE';
 	}
 
-	/** Rows changed by the previous statement on this connection (0 for an ignored insert). */
 	public static function changes(): int {
 		$store = db()->store();
 		if ( $store instanceof \SpacePress\Wp\CompositeStore ) {
@@ -58,7 +50,6 @@ final class Storage {
 		return 'INSERT IGNORE';
 	}
 
-	/** The statement with `{jobs}`/`{receipts}` and "double-quoted" identifiers made MySQL's. */
 	public static function sql( string $sql, string $prefix ): string {
 		foreach ( self::TABLES as $t ) {
 			$sql = str_replace( '{' . $t . '}', "\"{$prefix}sp__$t\"", $sql );
@@ -67,7 +58,6 @@ final class Storage {
 		return str_replace( '"', '`', $sql );
 	}
 
-	/** Idempotent DDL for SystemTables. */
 	public static function register(): void {
 		$text = 'COLLATE utf8mb4_bin';
 		// Keys compare byte for byte: a PAD SPACE collation would make "k" and "k " collide.

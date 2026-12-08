@@ -20,17 +20,11 @@ final class JsSort {
 
 	private const MIN_GALLOP = 7;
 
-	/** @var list<array{int, int}> pending runs as [base, length] */
 	private array $runs    = array();
 	private int $minGallop = self::MIN_GALLOP; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 
-	/** @param list<mixed> $work */
 	private function __construct( private array $work, private readonly \Closure $less ) {}
 
-	/**
-	 * @param list<mixed> $items
-	 * @return list<mixed>
-	 */
 	public static function sort( array $items, \Closure $less ): array {
 		$sort = new self( $items, $less );
 		$sort->run();
@@ -149,7 +143,6 @@ final class JsSort {
 			$this->merge_high( $base_a, $length_a, $base_b, $length_b ); }
 	}
 
-	/** @param list<mixed> $items where `$key` belongs: before the leftmost equal element */
 	private function gallop_left( array $items, mixed $key, int $base, int $length, int $hint ): int {
 		$less   = $this->less;
 		$last   = 0;
@@ -187,7 +180,6 @@ final class JsSort {
 		return $offset;
 	}
 
-	/** @param list<mixed> $items where `$key` belongs: after the rightmost equal element */
 	private function gallop_right( array $items, mixed $key, int $base, int $length, int $hint ): int {
 		$less   = $this->less;
 		$last   = 0;
@@ -225,7 +217,6 @@ final class JsSort {
 		return $offset;
 	}
 
-	/** Copies `$length` elements within the work array, from the back when ranges overlap that way. */
 	private function move( int $src, int $dst, int $length ): void {
 		if ( $src < $dst ) {
 			for ( $o = $length - 1; $o >= 0; $o-- ) {
@@ -236,13 +227,11 @@ final class JsSort {
 		}
 	}
 
-	/** @param list<mixed> $temp */
 	private function copy_in( array $temp, int $src, int $dst, int $length ): void {
 		for ( $o = 0; $o < $length; $o++ ) {
 			$this->work[ $dst + $o ] = $temp[ $src + $o ]; }
 	}
 
-	/** Merges adjacent runs, `a` (the shorter) before `b`, copying `a` out first. */
 	private function merge_low( int $base_a, int $length_a, int $base_b, int $length_b ): void {
 		$less                  = $this->less;
 		$temp                  = array_slice( $this->work, $base_a, $length_a );
@@ -326,7 +315,6 @@ final class JsSort {
 		}
 	}
 
-	/** Merges adjacent runs, `a` before `b` (the shorter), copying `b` out and merging from the end. */
 	private function merge_high( int $base_a, int $length_a, int $base_b, int $length_b ): void {
 		$less                  = $this->less;
 		$temp                  = array_slice( $this->work, $base_b, $length_b );

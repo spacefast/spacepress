@@ -2,16 +2,6 @@
 
 declare(strict_types=1);
 
-/*
- * `sp/app/` on a WordPress that lives in a subdirectory (tests/app_router.rs
- * `app_router_serves_item_pages_under_a_subdirectory`): examples/full-site, built by `spacepress build`,
- * served under `/blog` as WordPress Playground serves every site under `/scope:<id>/`. A note's
- * page (`url: "/notes/:slug"`) must answer at its own URL there too. Prints one JSON object:
- * label => [status, <h1>].
- *
- *   SP_WP_THEMES=1 php tests/php/app_router_subdirectory.php <wp-content dir>
- */
-
 require __DIR__ . '/wp.php';
 
 $site = wpSite(
@@ -129,7 +119,6 @@ echo json_encode(
 		'link'             => $link,
 		'notes'            => $get( '/notes/' ),
 		'note'             => $get( '/notes/dawn-on-the-ridge/' ),
-		// The bare spelling redirects to the one address, under the subdirectory too (#462).
 		'note bare'        => $get( '/notes/dawn-on-the-ridge' ),
 		'draft'            => $get( '/notes/notes-for-next-week/' ),
 		'missing'          => $get( '/notes/nope/' ),

@@ -35,8 +35,6 @@ const ACTION_KEYS: &[&str] = &["id", "label", "action", "input", "destructive", 
 const FIELD_KEYS: &[&str] = &["label", "type", "elements", "description"];
 const FIELD_TYPES: &[&str] = &["text", "integer", "number", "boolean", "datetime", "array"];
 const LAYOUT_TYPES: &[&str] = &["table", "grid", "list"];
-/// `access` as SpacePress's roles, read as the WordPress capability each one stands for (the ladder
-/// SpacePress\Wp\WpAuth::map reads back).
 const ROLES: &[(&str, &str)] = &[
     ("admin", "manage_options"),
     ("editor", "edit_others_posts"),
@@ -44,8 +42,6 @@ const ROLES: &[(&str, &str)] = &[
     ("subscriber", "read"),
     ("authenticated", "read"),
 ];
-/// Screen ids SpacePress Admin and the runtime register themselves (runtime/admin/lib/screens.php,
-/// SpacePress\RuntimeSchema\Surfaces).
 const RESERVED: &[&str] = &["schema-versions"];
 
 /// Every exported `adminScreen()` (in `cfg.screens`), into
@@ -92,7 +88,6 @@ struct Screen<'a, 'b, 'c> {
     app: &'c str,
 }
 
-/// One object option, with the span of its key (or the object's) for errors.
 fn options(v: &Value, span: Span, what: &str, allowed: &[&str], ev: &Evaluator<'_>) -> Result<IndexMap<String, Value>> {
     let Value::Object(o) = v else {
         return Err(Diag::new(span, format!("{what} must be an object")));
@@ -218,7 +213,6 @@ impl Screen<'_, '_, '_> {
                     .help("add `view: { action: listOrders, fields: { ... } }`, where listOrders is a query that returns the rows"));
             }
         };
-        // `{item.x}` names a field the screen declares, or the list's item key.
         let item_keys: Vec<String> = match view.and_then(|v| match v {
             Value::Object(o) => o.borrow().get("id").cloned(),
             _ => None,
@@ -270,7 +264,6 @@ impl Screen<'_, '_, '_> {
         Ok(Json::Object(decl))
     }
 
-    /// `access` (a SpacePress role) or `capability` (a WordPress capability); default administrators.
     fn capability(&self, cfg: &Value, o: &IndexMap<String, Value>, span: Span) -> Result<String> {
         match (o.get("access"), o.get("capability")) {
             (Some(_), Some(_)) => Err(Diag::new(self.at(cfg, "capability", span), "a screen has `access` or `capability`, not both")
@@ -297,7 +290,6 @@ impl Screen<'_, '_, '_> {
         }
     }
 
-    /// The registered action a value refers to.
     fn action_ref(&self, v: Option<&Value>, span: Span, what: &str) -> Result<(&Action, String)> {
         let name = match v {
             Some(Value::Action(a)) => self.out.action_values.get(&(Rc::as_ptr(a) as usize)),
@@ -339,9 +331,6 @@ impl Screen<'_, '_, '_> {
         Ok((action, format!("{}/{}", self.app, kebab(name))))
     }
 
-    /// An action's `input`: plain data whose keys are the action's input fields, with every required
-    /// field given. `{item.x}` placeholders (`item("x")`) must name an item key when `item_keys` has
-    /// any; a view's own input has no item.
     fn input(
         &self,
         parent: &Value,
@@ -442,7 +431,6 @@ impl Screen<'_, '_, '_> {
         }
     }
 
-    /// `view` or `form`: the query that supplies the data, its fields and layout.
     fn source(&self, v: &Value, span: Span, what: &str, keys: &[&str]) -> Result<(Json, Vec<String>)> {
         let o = options(v, span, &format!("`{what}`"), keys, self.ev)?;
         let aspan = self.at(v, "action", span);
@@ -558,7 +546,6 @@ impl Screen<'_, '_, '_> {
         Ok((Json::Object(body), ids))
     }
 
-    /// A DataViews view or DataForm form: every field it names is declared in `fields`.
     fn layout(&self, v: &Value, span: Span, what: &str, ids: &[String]) -> Result<Json> {
         let json = to_json(v).filter(Json::is_object).ok_or_else(|| {
             Diag::new(span, "`layout` is an object").help("write `layout: { type: \"table\", fields: [\"total\"] }`")
@@ -604,7 +591,6 @@ impl Screen<'_, '_, '_> {
                 );
             };
             for f in list {
-                // A DataForm layout may group fields: `{ id, children }` names its own fields.
                 match f {
                     Json::String(name) => check(name, "fields")?,
                     Json::Object(group) if what == "form" => {
@@ -630,7 +616,6 @@ impl Screen<'_, '_, '_> {
         Ok(json)
     }
 
-    /// An item action, or a form's `submit`: one action run as its Ability.
     fn action(&self, v: &Value, span: Span, item_keys: &[String]) -> Result<Json> {
         let o = options(v, span, "a screen action", ACTION_KEYS, self.ev)?;
         let mut decl = Map::new();

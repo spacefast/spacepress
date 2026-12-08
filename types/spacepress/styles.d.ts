@@ -1,7 +1,3 @@
-// `"spacepress/styles"`: starters for `defineConfig({ style })`. Each is a plain `StyleConfig` object;
-// spread one and override what you change:
-//   style: { ...studio, colors: { ...studio.colors, light: { ...studio.colors?.light, primary: "#0f766e" } } }
-// The values are in src/style.rs (`starters`); tests/style_starters.rs checks this file lists the same names.
 import type { StyleConfig, StyleColors } from "./index";
 
 export type { StyleConfig, StyleColors };

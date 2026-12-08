@@ -1,7 +1,3 @@
-// Editor parity (§1.7, §4.3, §4.9): saves through core /wp/v2/sp_posts with `acf` fields, the way the
-// block editor saves, show up in /wp-json/spacepress/v1 in the same request with SpacePress's decoded values; SpacePress's rules
-// block bad values with SpacePress's message; afterCreate/afterUpdate run with the editing user. The test
-// app's posts hooks (tests/wp/app) record each run as a comment.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { core, http, ok, problem, run, sql, wp, first } from "./env.ts";
@@ -13,7 +9,6 @@ test("a core REST save with acf fields reads back identically through /wp-json/s
       title: `Audit ${run}`,
       status: "publish",
       content: "<p>From the editor</p>",
-      // The block editor sends every sub-field; an unchecked toggle inside a group is `false`.
       acf: { sp_excerpt: "Core excerpt", sp_tags: ["guide", "news"], sp_seo: { metaTitle: "SEO", noindex: false } },
     },
   });
@@ -29,7 +24,6 @@ test("a core REST save with acf fields reads back identically through /wp-json/s
   assert.match(row.createdAt, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.000Z$/, "defaults SpacePress generates are filled on editor saves");
   assert.equal(row.updatedAt, row.createdAt, "every `now` default of one editor save is the same instant");
   assert.deepEqual(row.comments.map((c: any) => [c.name, c.body]), [["afterCreate", "by Editor"]]);
-  // Every declared default is filled, booleans and lists included; SCF's '' for an unchecked toggle is false.
   const event = await http("POST", core + "/sp_events", { as: "editor", body: { title: `Defaults ${run}`, status: "publish" } });
   assert.equal(event.status, 201, JSON.stringify(event.json));
   const defaults = await ok("GET", `/events/${event.json.id}`, { as: "editor" });
@@ -48,24 +42,20 @@ test("a core REST save with acf fields reads back identically through /wp-json/s
     ["afterUpdate", `Audit ${run} -> Audit ${run} v2`],
   ]);
 
-  // Core's own revision of an editor save carries the whole row, so it reads back and restores like a SpacePress one.
   const [rev] = await ok("GET", `/posts/${id}/revisions`, { as: "editor" });
   const fields = (r: any) => ({ title: r.title, slug: r.slug, excerpt: r.excerpt, tags: r.tags, seo: r.seo, createdAt: r.createdAt, status: r.status });
   const v2 = fields(after);
   assert.deepEqual(fields(await ok("GET", `/posts/${id}/revisions/${rev.id}`, { as: "editor" })), v2);
-  // A fields-only save is a change too, though core compares only title/content/excerpt.
   await http("POST", `${core}/sp_posts/${id}`, { as: "editor", body: { acf: { sp_excerpt: "Third", sp_tags: ["release"] } } });
   const [third] = await ok("GET", `/posts/${id}/revisions`, { as: "editor" });
   assert.notEqual(third.id, rev.id);
   assert.deepEqual(fields(await ok("GET", `/posts/${id}/revisions/${third.id}`, { as: "editor" })), { ...v2, excerpt: "Third", tags: ["release"] });
-  // Each revision keeps the slug it had (a revision post's own post_name is `<id>-revision-v1`).
   await http("POST", `${core}/sp_posts/${id}`, { as: "editor", body: { slug: `moved-${run}` } });
   const [moved] = await ok("GET", `/posts/${id}/revisions`, { as: "editor" });
   assert.equal((await ok("GET", `/posts/${id}/revisions/${moved.id}`, { as: "editor" })).slug, `moved-${run}`);
   assert.deepEqual(fields(await ok("GET", `/posts/${id}/revisions/${rev.id}`, { as: "editor" })), v2);
   assert.deepEqual(fields(await ok("POST", `/posts/${id}/revisions/${rev.id}/restore`, { as: "editor" })), v2);
 
-  // A core-side status change needs no sync: the next read sees it.
   wp("post", "update", String(id), "--post_status=draft");
   assert.equal((await ok("GET", `/posts/${id}`, { as: "editor" })).status, "draft");
   const extensionRows = JSON.parse(wp("eval", `
@@ -109,7 +99,6 @@ test("SpacePress's rules block an editor save with SpacePress's message", async 
   const tooLong = await http("POST", core + "/sp_posts", { as: "editor", body: { title: `Long ${run}`, status: "publish", acf: { sp_excerpt: "x".repeat(301) } } });
   assert.equal(tooLong.status, 400);
   assert.equal(tooLong.json.data.params.acf, "excerpt must be at most 300 characters");
-  // The same message /wp-json/spacepress/v1 gives for the same value.
   const viaZero = await problem("POST", "/posts", { as: "editor", body: { title: `Long ${run}`, excerpt: "x".repeat(301) } }, { status: 422, code: "invalid_input", pointer: "/excerpt" });
   assert.equal(viaZero.detail, tooLong.json.data.params.acf);
   const nested = await http("POST", core + "/sp_posts", {
@@ -119,14 +108,10 @@ test("SpacePress's rules block an editor save with SpacePress's message", async 
   assert.equal(nested.status, 400);
   assert.equal(nested.json.data.params.acf, "heading must be at most 80 characters");
   assert.equal(sql("SELECT COUNT(*) AS n FROM wp_posts WHERE post_type = 'sp_posts'")[0].n, before, "nothing was saved");
-  // wp-admin's form save validates through acf_validate_value: same message.
   const form = JSON.parse(wp("eval", `acf_validate_value(str_repeat('x', 301), acf_get_field('field_sp_posts_excerpt'), 'acf[field_sp_posts_excerpt]'); echo wp_json_encode(acf_get_validation_errors());`));
   assert.deepEqual(form, [{ input: "acf[field_sp_posts_excerpt]", message: "excerpt must be at most 300 characters" }]);
 });
 
-// Phase 2 §4.3 (lane B): `.showIf` lands in SCF's registered field group as conditional_logic, read
-// back through SCF's own API. A rule on a sibling SCF can't watch (the core `status`) is settled when
-// the edit form prepares the field for the post being edited.
 test("showIf becomes SCF conditional_logic, including rules on core post columns", () => {
   const logic = JSON.parse(wp("eval", `echo wp_json_encode(array_map(fn ($k) => acf_get_field($k)['conditional_logic'], [
     'plan' => 'field_sp_field_staff_plan', 'discount' => 'field_sp_field_staff_discount',
@@ -145,11 +130,9 @@ test("showIf becomes SCF conditional_logic, including rules on core post columns
     postNote: [[{ field: "field_sp_field_staff_postId", operator: "!==", value: "1" }]],
     always: 0,
   });
-  // SCF's own registry of condition types: each emitted operator has one for its trigger field type.
   const types = JSON.parse(wp("eval", `echo wp_json_encode(array_map(fn ($k) => acf_get_field($k)['type'], ['kind' => 'field_sp_field_staff_kind', 'active' => 'field_sp_field_staff_active', 'public' => 'field_sp_field_staff_notes_public', 'postId' => 'field_sp_field_staff_postId']));`));
   assert.deepEqual(types, { kind: "select", active: "true_false", public: "text", postId: "post_object" });
 
-  // headline: showIf({ status: "published", kind: "pro" }) on a published and on a draft post.
   const published = first("insert", "field_staff", JSON.stringify({ name: `Shown ${run}`, kind: "pro" }))[0].id;
   const draft = first("insert", "field_staff", JSON.stringify({ name: `Hidden ${run}`, kind: "pro", status: "draft" }))[0].id;
   const prepared = (id: number) => JSON.parse(wp("eval", `acf_set_form_data('post_id', ${id}); echo wp_json_encode(acf_prepare_field(acf_get_field('field_sp_field_staff_headline')));`));
@@ -157,7 +140,6 @@ test("showIf becomes SCF conditional_logic, including rules on core post columns
   assert.equal(prepared(draft), false, "draft: the field is not rendered");
 });
 
-// Core /wp/v2 is SpacePress's rules too: the field rules /wp-json/spacepress/v1 enforces refuse the same core save.
 test("core /wp/v2 saves follow the field access /wp-json/spacepress/v1 enforces", async () => {
   const id = first("insert", "field_staff", JSON.stringify({ name: `Paid ${run}`, salary: 10 }))[0].id;
   await problem("PATCH", `/field_staff/${id}`, { as: "editor", body: { salary: 42 } }, { status: 403, code: "forbidden", pointer: "/salary" });
@@ -208,9 +190,6 @@ test("editor password writes invalidate visibility and keep relations private", 
   assert.equal((await comments())[0].postId.id, id);
 });
 
-// The block editor saves title, content and slug as core post fields, not as `acf`/`meta`: SpacePress's
-// rules on those columns (min, max) hold on its saves too, and a refused save stores nothing. A save
-// within the rules, an autosave included, goes through; a typed slug is core's to sanitize.
 test("the block editor's title, content and slug saves follow SpacePress's rules on those columns", async () => {
   const before = sql("SELECT COUNT(*) AS n FROM wp_posts WHERE post_type = 'sp_posts'")[0].n;
   const longTitle = await http("POST", `${core}/sp_posts`, { as: "editor", body: { title: "x".repeat(121), content: "<!-- wp:paragraph --><p>Hi</p><!-- /wp:paragraph -->", status: "draft" } });
@@ -218,18 +197,15 @@ test("the block editor's title, content and slug saves follow SpacePress's rules
   const emptyTitle = await http("POST", `${core}/sp_posts`, { as: "editor", body: { title: "", status: "draft" } });
   assert.equal(emptyTitle.status, 422, JSON.stringify(emptyTitle.json));
   assert.equal(sql("SELECT COUNT(*) AS n FROM wp_posts WHERE post_type = 'sp_posts'")[0].n, before, "nothing was saved");
-  // A slug the editor types is sanitized by core into one SpacePress's slug rule accepts, as for any post.
   const typed = await http("POST", `${core}/sp_posts`, { as: "editor", body: { title: `Slug ${run}`, slug: `Typed Slug ${run}!`, status: "draft" } });
   assert.equal(typed.status, 201, JSON.stringify(typed.json));
   assert.equal(first("find", "posts", JSON.stringify({ where: { id: typed.json.id } }))[0].slug, `typed-slug-${run}`);
-  // Within the rules: the editor creates the post, edits its title, and autosaves.
   const made = await http("POST", `${core}/sp_posts`, { as: "editor", body: { title: `Editor ${run}`, content: "<!-- wp:paragraph --><p>Hi</p><!-- /wp:paragraph -->", status: "draft" } });
   assert.equal(made.status, 201, JSON.stringify(made.json));
   const renamed = await http("POST", `${core}/sp_posts/${made.json.id}`, { as: "editor", body: { title: `Editor ${run} renamed` } });
   assert.equal(renamed.status, 200, JSON.stringify(renamed.json));
   const autosave = await http("POST", `${core}/sp_posts/${made.json.id}/autosaves`, { as: "editor", body: { title: `Editor ${run} autosaved`, content: "<p>more</p>" } });
   assert.equal(autosave.status, 200, JSON.stringify(autosave.json));
-  // (The author's autosave of their own draft writes the draft itself, as WordPress does.)
   const saved = first("find", "posts", JSON.stringify({ where: { id: made.json.id } }))[0].title;
   assert.equal(saved, `Editor ${run} autosaved`);
   const tooLongEdit = await http("POST", `${core}/sp_posts/${made.json.id}`, { as: "editor", body: { title: "y".repeat(121) } });

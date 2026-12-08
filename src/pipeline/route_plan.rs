@@ -1,5 +1,3 @@
-//! Collect render dependencies from the emitted function graph, after app exports have names.
-
 use crate::compile::RouteEffects;
 use crate::schema::{Access, AppRoute, CacheClass, RouteDependency, RoutePlan, Schema};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -116,9 +114,6 @@ pub(super) fn build(schema: &mut Schema, effects: &RouteEffects, calls: &HashMap
         } else {
             CacheClass::AnonymousPublic
         };
-        // Keep the default shared window for data and unknown routes while runtime WordPress hooks
-        // can still contribute to the response. Literal markup can skip component rendering on a
-        // canonical redirect even when the active theme prevents an early file hit.
         let window = if private { 0 } else { 300 };
         let dependencies = dependencies.into_iter().collect::<Vec<_>>();
         let fixed_purge = literal(route)

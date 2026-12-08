@@ -36,7 +36,6 @@ final class Authors {
 	public static function apply( Schema $schema ): void {
 		add_filter( 'rest_pre_dispatch', static fn ( mixed $result, mixed $server, mixed $request ): mixed => self::route( $schema, $result, $request ), 5, 3 );
 		add_filter( 'request', static fn ( array $vars ): array => self::archive( $schema, $vars ), PHP_INT_MAX );
-		// With a users kind the sitemap stays and lists only the users a visitor may read ({@see Sitemap}).
 		add_filter( 'wp_sitemaps_add_provider', static fn ( mixed $provider, string $name ): mixed => 'users' === $name && ! self::public( $schema ) && self::kind( $schema ) === null ? false : $provider, 10, 2 );
 		add_filter(
 			'oembed_response_data',
@@ -63,7 +62,6 @@ final class Authors {
 			PHP_INT_MAX
 		);
 		add_filter( 'author_link', static fn ( mixed $link, mixed $author = 0 ): mixed => self::$archive_url || is_admin() || self::visible( $schema, (int) $author ) ? $link : home_url( '/' ), PHP_INT_MAX, 2 );
-		// Whether a user's archive answers depends on their row: a write to it purges the archive.
 		\SpacePress\Extensions::onWritten(
 			static function ( string $op, string $collection, array $row, ?array $previous = null ) use ( $schema ): void {
 				$id = (int) ( $row['id'] ?? $previous['id'] ?? 0 );
@@ -76,11 +74,6 @@ final class Authors {
 		);
 	}
 
-	/**
-	 * A user's real archive URL, whoever may see it: what a purge names. A page shows a hidden
-	 * user's link as the home page ({@see apply()}), but a cache may still hold the archive itself
-	 * from when the user was visible, or holds its 404.
-	 */
 	public static function archiveUrl( int $user ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		self::$archive_url = true;
 		try {
@@ -90,19 +83,15 @@ final class Authors {
 		}
 	}
 
-	/** True while {@see archiveUrl()} asks for the real URL. */
 	private static bool $archive_url = false;
-	/** @var array<int, bool> {@see visible()} by user id, for this request */
 	private static array $seen = array();
 
-	/** The app's users kind, or null when it has none. */
 	private static function kind( Schema $schema ): ?string {
 		$users = $schema->auth()['collection'] ?? null;
 
 		return is_string( $users ) ? $users : null;
 	}
 
-	/** Whether the app makes its authors public: the config's flag, or a users kind anyone may read. */
 	public static function public( Schema $schema ): bool {
 		if ( null === self::$public ) {
 			$users        = self::kind( $schema );
@@ -114,11 +103,6 @@ final class Authors {
 		return self::$public;
 	}
 
-	/**
-	 * Whether a signed-out visitor may see this user as an author: the app's authors are public, or
-	 * its users kind's read rule gives a visitor that user's row. While storage is behind the build
-	 * the rule can't be asked, so nobody is.
-	 */
 	public static function visible( Schema $schema, int $user ): bool {
 		if ( self::public( $schema ) ) {
 			return true;
@@ -132,8 +116,6 @@ final class Authors {
 			try {
 				self::$seen[ $user ] = $plugin->db()->findFirst( $users, array( 'where' => array( 'id' => $user ) ), new Viewer( null ) ) !== null;
 			} catch ( \Throwable ) {
-				// The rule refuses signed-out visitors, or fails for one (a coded rule that reads a
-				// user who isn't there): nobody is shown.
 				self::$seen[ $user ] = false;
 			}
 		}
@@ -141,10 +123,6 @@ final class Authors {
 		return self::$seen[ $user ];
 	}
 
-	/**
-	 * Whether the caller is a visitor for this purpose: not signed in, or in a guest session, which
-	 * any visitor can start without credentials.
-	 */
 	private static function visitor(): bool {
 		return ! is_user_logged_in() || in_array( 'sp_guest', (array) wp_get_current_user()->roles, true );
 	}
@@ -167,19 +145,10 @@ final class Authors {
 		return rest_convert_error_to_response( new \WP_Error( 'rest_user_cannot_view', __( 'Sorry, you are not allowed to list users.' ), array( 'status' => rest_authorization_required_code() ) ) );
 	}
 
-	/**
-	 * Whether this is SpacePress's API reading users on a visitor's behalf, where SpacePress's own rules decide.
-	 *
-	 * A guest keeps its own record (`/users/me`, on core's route too), and with a users kind the
-	 * kind's rules decide for it on SpacePress's API as for any viewer. For a signed-out visitor, only reads of a users kind pass: a list SpacePress selected
-	 * by the kind's read rule (its own 401 when the rule needs a signed-in user, else the rows it gives
-	 * a signed-out viewer), and one user only when the rule gives that row to a signed-out viewer;
-	 * every other id, real or not, gets the same 401, so the answer doesn't say which ids exist.
-	 */
 	private static function ruled( Schema $schema, \WP_REST_Request $request ): bool {
 		$route = strtolower( untrailingslashit( $request->get_route() ) );
 		if ( is_user_logged_in() && '/wp/v2/users/me' === $route ) {
-			return true; // a guest's own record, on core's route as on SpacePress's
+			return true;
 		}
 		if ( ! Facade::dispatching() ) {
 			return false;
@@ -191,7 +160,6 @@ final class Authors {
 			return false;
 		}
 		if ( '/wp/v2/users' === $route ) {
-			// The API's own list always carries `where`, which is what makes SpacePress select the rows.
 			return $request->get_param( 'where' ) !== null;
 		}
 
@@ -222,7 +190,6 @@ final class Authors {
 			$named[] = ctype_digit( $id ) ? (int) $id : 0;
 		}
 		if ( isset( $vars['author_name'] ) && '' !== $vars['author_name'] ) {
-			// As core reads it: the last segment of the path, as a user's nicename.
 			$parts   = is_string( $vars['author_name'] ) ? array_values( array_filter( explode( '/', $vars['author_name'] ), static fn ( string $p ): bool => '' !== $p ) ) : array();
 			$user    = array() === $parts ? false : get_user_by( 'slug', sanitize_title_for_query( $parts[ count( $parts ) - 1 ] ) );
 			$named[] = $user instanceof \WP_User ? (int) $user->ID : 0;

@@ -1,6 +1,3 @@
-// "spacepress/ui" (and "@spacepress/ui"): dual-target interactive UI primitives.
-// In Server TSX these compile to PHP SSR + `@wordpress/interactivity` (0 KB React);
-// in React 19 `"use client"` islands and Gutenberg `edit()` they resolve to the React adapter.
 import type { JSX } from "./jsx-runtime.d.ts";
 
 export type ReactNode =

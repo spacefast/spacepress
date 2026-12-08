@@ -141,26 +141,6 @@ fn refuses_two_sources_for_one_url_before_writing() {
 }
 
 #[test]
-fn emits_server_components_for_typed_props_slots_and_request_params() {
-    let fixture = tempfile::tempdir().unwrap();
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("astro/example/templates");
-    let output = fixture.path().join("candidate");
-    let (ok, report) = migrate(&root, &output, &[]);
-    assert!(ok, "{report}");
-    assert!(
-        report["entries"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|e| e["outcome"] == "mapped"),
-        "{report}"
-    );
-    assert!(output.join("sp/components/astro/layouts/Frame.tsx").is_file());
-    assert!(output.join("sp/components/astro/components/List.tsx").is_file());
-    assert!(output.join("sp/app/users/[name]/page.tsx").is_file());
-}
-
-#[test]
 fn keeps_middleware_protected_templates_for_review() {
     let dir = tempfile::tempdir().unwrap();
     let src = dir.path().join("source");

@@ -8,17 +8,6 @@ use SpacePress\HttpError;
 use SpacePress\Js;
 use SpacePress\Schema;
 
-/**
- * 1:1 shadow index tables (`{prefix}sp__meta_<kind>`) for post-backed `collection()` meta fields.
- *
- * Keeps `wp_postmeta` writes intact for full WordPress/SCF/Gutenberg compatibility while mirroring
- * declared custom fields into a single typed InnoDB table keyed by `post_id BIGINT UNSIGNED PRIMARY KEY`
- * (plus `_live TINYINT(1) DEFAULT 1` so SQL `UNIQUE` indexes scope cleanly to active posts).
- *
- * Existing sites migrating from `wp_postmeta` backfill small tables inline during migration and
- * schedule batched Action Scheduler (or WP-Cron fallback) jobs for large tables, falling back to
- * `wp_postmeta` reads until backfill completes.
- */
 final class PostMetaShadow {
 
 	public const BACKFILL_HOOK         = 'sp_backfill_meta_shadow';
@@ -26,10 +15,8 @@ final class PostMetaShadow {
 	public const INLINE_BACKFILL_LIMIT = 500;
 	private const INACTIVE_STATUSES    = array( 'trash', 'auto-draft', 'inherit' );
 
-	/** @var array<string, bool> `prefix:table` => exists */
 	private static array $table_exists = array();
 
-	/** @var array<string, array<string, array>> `prefix:option` => per-collection state */
 	private static array $state_cache = array();
 
 	public function __construct(
@@ -38,20 +25,17 @@ final class PostMetaShadow {
 	) {
 	}
 
-	/** Clear process-local table-existence and readiness caches (after migrations or in tests). */
 	public static function forget_cache(): void {
 		self::$table_exists = array();
 		self::$state_cache  = array();
 	}
 
-	/** Full prefixed physical shadow table name for `$collection`, or null when it has none. */
 	public function table( string $collection ): ?string {
 		$name = $this->schema->meta_table( $collection );
 
 		return null === $name ? null : $this->db->prefix() . $name;
 	}
 
-	/** True when `{prefix}sp__meta_<kind>` physically exists in the database. */
 	public function has_table( string $collection, bool $primary = false ): bool {
 		$table = $this->table( $collection );
 		if ( null === $table ) {
@@ -70,12 +54,6 @@ final class PostMetaShadow {
 		return self::$table_exists[ $key ];
 	}
 
-	/**
-	 * True when `{prefix}sp__meta_<kind>` has completed backfill for the collection's current
-	 * declared shadow columns. Reads switch to the single shadow join without running a per-request
-	 * `information_schema.TABLES` probe because `after_migrate()` and `run_batch()` verify physical
-	 * table existence on primary before recording `'ready'` with this signature.
-	 */
 	public function is_ready( string $collection ): bool {
 		if ( null === $this->table( $collection ) ) {
 			return false;
@@ -88,12 +66,10 @@ final class PostMetaShadow {
 			&& ( $entry['signature'] ?? null ) === $this->signature( $collection );
 	}
 
-	/** True when the shadow table is already marked ready or physically exists (e.g. while pending backfill). */
 	private function table_available( string $collection ): bool {
 		return $this->is_ready( $collection ) || $this->has_table( $collection );
 	}
 
-	/** Deterministic fingerprint of `$collection`'s compiled shadow columns. */
 	public function signature( string $collection ): string {
 		$spec  = $this->schema->collection( $collection );
 		$parts = array();
@@ -106,19 +82,14 @@ final class PostMetaShadow {
 		return hash( 'sha256', $collection . "\0" . implode( ',', $parts ) );
 	}
 
-	/** Physical column name in `{prefix}sp__meta_<kind>` for logical column `$col`. */
 	public static function physical_column( array $spec, string $col ): string {
 		return (string) ( $spec['columns'][ $col ]['column'] ?? $col );
 	}
 
-	/** `_live` marker: 1 for active posts, null for trashed/auto-draft/inherit posts. */
 	public static function live_flag( string $post_status ): ?int {
 		return in_array( $post_status, self::INACTIVE_STATUSES, true ) ? null : 1;
 	}
 
-	/**
-	 * Convert a raw `wp_postmeta` value into SpacePress storage form for `{prefix}sp__meta_<kind>`.
-	 */
 	public static function meta_to_shadow_value( array $def, mixed $raw ): int|float|string|null {
 		$type = (string) ( $def['type'] ?? 'text' );
 		if ( null === $raw ) {
@@ -154,12 +125,6 @@ final class PostMetaShadow {
 		};
 	}
 
-	/**
-	 * Normalize a SpacePress storage value for `{prefix}sp__meta_<kind>`.
-	 * Matches `meta_to_shadow_value()`, `Scf::toScf()`, and `WpPostStore`'s `NULLIF(meta_value, '')`
-	 * contract so write-through inserts/updates and postmeta backfills store identical representations
-	 * (including whole UTC seconds `.000Z` for post-backed `timestamp` fields).
-	 */
 	public static function storage_to_shadow_value( array $def, mixed $stored ): int|float|string|null {
 		if ( null === $stored ) {
 			return null;
@@ -202,7 +167,6 @@ final class PostMetaShadow {
 		return $value;
 	}
 
-	/** Normalize structured (`group`/`repeater`/`blocks`) storage JSON, truncating nested timestamps to whole UTC seconds. */
 	private static function normalize_structured_storage( array $def, mixed $stored ): string {
 		$json = is_string( $stored ) ? $stored : Js::jsonStringify( $stored );
 		if ( ! self::has_nested_timestamp( $def ) ) {
@@ -300,7 +264,6 @@ final class PostMetaShadow {
 		return $val;
 	}
 
-	/** Read one declared shadow column's canonical storage value for `$post_id` from `wp_postmeta` / SCF. */
 	public function read_column_from_meta( array $spec, int $post_id, string $col, array $def ): int|float|string|null {
 		$meta_key = (string) $spec['wp']['metaPrefix'] . $col;
 		$type     = (string) ( $def['type'] ?? 'text' );
@@ -332,8 +295,6 @@ final class PostMetaShadow {
 		return self::meta_to_shadow_value( $def, get_post_meta( $post_id, $meta_key, true ) );
 	}
 
-	// ================================================================ write-through sync
-
 	/**
 	 * Insert a new shadow row for a newly inserted post.
 	 * Uses a plain `INSERT` (never `ON DUPLICATE KEY UPDATE`) so secondary `UNIQUE` key collisions
@@ -364,13 +325,6 @@ final class PostMetaShadow {
 		}
 	}
 
-	/**
-	 * Upsert a subset of columns (and `_live`) for an existing post in `{prefix}sp__meta_<kind>`.
-	 * If the post has no shadow row yet, hydrates all shadow columns from `wp_postmeta` overlaid with
-	 * `$values` before inserting so existing fields are preserved.
-	 *
-	 * @param array<string, mixed> $values Storage-form values keyed by logical column name.
-	 */
 	public function upsert_columns( string $collection, int $post_id, array $values, ?string $post_status = null ): void {
 		$table = $this->table( $collection );
 		if ( null === $table || ! $this->table_available( $collection ) ) {
@@ -413,7 +367,6 @@ final class PostMetaShadow {
 		}
 	}
 
-	/** Fully synchronize one post's row from `wp_posts` + `wp_postmeta` into `{prefix}sp__meta_<kind>`. */
 	public function sync_post( string $collection, int $post_id, ?bool $live_override = null ): void {
 		$table = $this->table( $collection );
 		if ( null === $table || ! $this->table_available( $collection ) ) {
@@ -451,7 +404,6 @@ final class PostMetaShadow {
 		}
 	}
 
-	/** True when `$meta_key` belongs to a declared shadow column of `$collection` and its shadow table exists. */
 	public function owns_meta_key( string $collection, string $meta_key ): bool {
 		if ( ! $this->table_available( $collection ) ) {
 			return false;
@@ -460,7 +412,6 @@ final class PostMetaShadow {
 		return array() !== self::matching_columns_for_meta_key( $this->schema->collection( $collection ), $meta_key );
 	}
 
-	/** True when `$meta_key` belongs to any collection's declared shadow column (for bulk-delete filtering). */
 	public function has_any_shadow_owner( string $meta_key ): bool {
 		foreach ( $this->schema->collections() as $collection => $spec ) {
 			if ( null !== $this->table( (string) $collection )
@@ -472,10 +423,6 @@ final class PostMetaShadow {
 		return false;
 	}
 
-	/**
-	 * Synchronize a single postmeta mutation (`added_post_meta` / `updated_post_meta` / `deleted_post_meta`)
-	 * if `$meta_key` belongs to a declared shadow column of `$collection`.
-	 */
 	public function sync_meta_key( string $collection, int $post_id, string $meta_key ): void {
 		if ( ! $this->table_available( $collection ) ) {
 			return;
@@ -493,13 +440,6 @@ final class PostMetaShadow {
 		$this->upsert_columns( $collection, $post_id, $updates );
 	}
 
-	/**
-	 * Resolve every declared shadow column in `$spec` that owns `$meta_key`.
-	 * For nested SCF columns (`group`, `repeater`, `blocks`), validates declared subfield names so
-	 * overlapping prefixes such as `seo` and `seo_meta` refresh the true owner column.
-	 *
-	 * @return list<string>
-	 */
 	private static function matching_columns_for_meta_key( array $spec, string $meta_key ): array {
 		$prefix = (string) ( $spec['wp']['metaPrefix'] ?? 'sp_' );
 		if ( ! str_starts_with( $meta_key, $prefix ) ) {
@@ -524,7 +464,6 @@ final class PostMetaShadow {
 		return $structured;
 	}
 
-	/** True when `$suffix` (after `<col>_`) matches a declared subfield path of a `group`, `repeater`, or `blocks` column. */
 	private static function structured_subkey_matches( array $def, string $suffix ): bool {
 		if ( '' === $suffix ) {
 			return false;
@@ -587,7 +526,6 @@ final class PostMetaShadow {
 		return false;
 	}
 
-	/** Toggle `_live` on `{prefix}sp__meta_<kind>` (trash sets NULL; restore sets 1 and enforces SQL UNIQUE). */
 	public function set_live( string $collection, int $post_id, bool $live ): void {
 		$table = $this->table( $collection );
 		if ( null === $table || ! $this->table_available( $collection ) ) {
@@ -605,7 +543,6 @@ final class PostMetaShadow {
 		$this->sync_post( $collection, $post_id, $live );
 	}
 
-	/** Delete the shadow row for `$post_id` (called on permanent post delete). */
 	public function delete_row( string $collection, int $post_id ): void {
 		$table = $this->table( $collection );
 		if ( null === $table || ! $this->table_available( $collection ) ) {
@@ -615,7 +552,6 @@ final class PostMetaShadow {
 		$this->db->run( "DELETE FROM $quoted WHERE `post_id` = ?", array( $post_id ) );
 	}
 
-	/** Map a SQL `1062` duplicate-key error on `{prefix}sp__meta_<kind>` to `HttpError(409, 'unique_violation')`. */
 	public function map_error( string $collection, \Throwable $e ): \Throwable {
 		if ( ! $e instanceof DbError || 1062 !== $e->getCode() ) {
 			return $e;
@@ -631,15 +567,6 @@ final class PostMetaShadow {
 		);
 	}
 
-	// ================================================================ migration & backfill
-
-	/**
-	 * Called after schema migrations apply: for every post-backed collection whose `{prefix}sp__meta_<kind>`
-	 * table exists, mark empty tables ready immediately, backfill small tables (`<= $inline_limit`)
-	 * synchronously, and schedule batched Action Scheduler (or WP-Cron) jobs for large tables.
-	 *
-	 * @return array<string, array<string, mixed>>
-	 */
 	public function after_migrate( int $inline_limit = self::INLINE_BACKFILL_LIMIT ): array {
 		self::forget_cache();
 		$results = array();
@@ -712,15 +639,6 @@ final class PostMetaShadow {
 		return $results;
 	}
 
-	/**
-	 * Backfill one cursor batch (`ID > $after_id LIMIT $batch_size`) for `$collection`.
-	 * When `$schedule_next` is true and more rows remain, enqueues the next Action Scheduler / WP-Cron batch.
-	 * Binds batches to `$expected_signature` (when supplied) and rejects stale generations or mismatched
-	 * cursors before writing or advancing readiness state. Each post is backfilled inside a locked
-	 * transaction so concurrent writes cannot be overwritten by an older postmeta snapshot.
-	 *
-	 * @return array{done: bool, status: string, processed: int, lastId: int, conflicts: list<int>}
-	 */
 	public function run_batch(
 		string $collection,
 		int $after_id = 0,
@@ -811,7 +729,6 @@ final class PostMetaShadow {
 			}
 		}
 
-		// Re-check generation before advancing persisted state so a concurrent reset/deploy is never clobbered.
 		$latest_state = $this->state( true )[ $collection ] ?? array();
 		if ( null !== $expected_signature
 			&& is_array( $latest_state )
@@ -881,11 +798,6 @@ final class PostMetaShadow {
 		);
 	}
 
-	/**
-	 * Backfill a single post inside a transaction while locking `wp_posts`, `wp_postmeta`, and the
-	 * shadow row in canonical write order so a concurrent live write can never be overwritten by a
-	 * pre-lock postmeta snapshot.
-	 */
 	private function backfill_post( string $collection, int $post_id, string $post_type ): bool {
 		$table = $this->table( $collection );
 		if ( null === $table || ! $this->has_table( $collection, true ) ) {
@@ -944,7 +856,6 @@ final class PostMetaShadow {
 		);
 	}
 
-	/** Synchronously backfill all posts for `$collection` in cursor batches (for CLI and small tables). */
 	public function backfill_all( string $collection, int $batch_size = self::DEFAULT_BATCH_SIZE ): array {
 		$cursor    = 0;
 		$total     = 0;
@@ -968,7 +879,6 @@ final class PostMetaShadow {
 		);
 	}
 
-	/** Synchronously backfill every post-backed collection that has a shadow table (for WP-CLI). */
 	public function backfill_all_collections( int $batch_size = self::DEFAULT_BATCH_SIZE ): array {
 		$out = array();
 		foreach ( array_keys( $this->schema->collections() ) as $collection ) {
@@ -981,10 +891,6 @@ final class PostMetaShadow {
 		return $out;
 	}
 
-	/**
-	 * Schedule one backfill batch via Action Scheduler (preferred) or stock WP-Cron fallback.
-	 * Returns true when an equivalent batch is already scheduled or enqueued successfully, false on failure.
-	 */
 	public static function schedule_batch(
 		string $app,
 		string $collection,
@@ -1041,19 +947,10 @@ final class PostMetaShadow {
 		return false !== $scheduled && ! ( $scheduled instanceof \WP_Error );
 	}
 
-	/** @return array<string, array<string, mixed>> */
 	public function status(): array {
 		return $this->state();
 	}
 
-	// ================================================================ internals
-
-	/**
-	 * Hydrate every declared shadow column for `$post_id` from `wp_postmeta`, overlaid with `$overrides`.
-	 *
-	 * @param array<string, mixed> $overrides Storage-form overrides keyed by logical column name.
-	 * @return array<string, int|float|string|null> Keyed by physical column name.
-	 */
 	private function hydrate_row( array $spec, int $post_id, ?int $live, array $overrides ): array {
 		$row = array(
 			'post_id' => $post_id,
@@ -1078,7 +975,6 @@ final class PostMetaShadow {
 		return $this->db->run( "SELECT 1 FROM $quoted WHERE `post_id` = ? LIMIT 1$lock", array( $post_id ) ) !== array();
 	}
 
-	/** @param array<string, int|float|string|null> $row */
 	private function execute_insert( string $table, array $row ): void {
 		$quoted = self::quote( $table );
 		$cols   = implode( ', ', array_map( self::quote( ... ), array_keys( $row ) ) );
@@ -1086,7 +982,6 @@ final class PostMetaShadow {
 		$this->db->run( "INSERT INTO $quoted ($cols) VALUES ($marks)", array_values( $row ) );
 	}
 
-	/** @param array<string, int|float|string|null> $changes */
 	private function execute_update( string $table, int $post_id, array $changes ): void {
 		if ( array() === $changes ) {
 			return;
@@ -1136,7 +1031,6 @@ final class PostMetaShadow {
 		return 'sp_' . $this->schema->name() . '_meta_shadow';
 	}
 
-	/** @return array<string, array<string, mixed>> */
 	private function state( bool $fresh = false ): array {
 		$opt = $this->option_name();
 		$key = $this->db->prefix() . ':' . $opt;
@@ -1153,7 +1047,6 @@ final class PostMetaShadow {
 		return self::$state_cache[ $key ];
 	}
 
-	/** @param array<string, mixed> $entry */
 	private function save_collection_state( string $collection, array $entry ): void {
 		$opt                  = $this->option_name();
 		$key                  = $this->db->prefix() . ':' . $opt;

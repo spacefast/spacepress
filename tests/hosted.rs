@@ -67,7 +67,6 @@ fn captured_installed_sources_compile_after_the_checkout_is_gone_and_keep_versio
         fs::read_to_string(compiled_first.join("source-migrations/snapshot.json")).unwrap(),
         r#"{"version":2,"tables":{}}"#
     );
-    // Refuse a capture with a ledger outside the current path.
     let older = work.path().join("older");
     fs::create_dir(&older).unwrap();
     fs::copy(
@@ -207,7 +206,6 @@ fn hosted_sources_refuse_php_and_external_symlinks() {
     }
 }
 
-/// Hosted compiles enforce the same import fence as checkouts.
 #[test]
 fn hosted_bundles_enforce_the_import_fence() {
     let work = tempfile::tempdir().unwrap();
@@ -220,7 +218,6 @@ fn hosted_bundles_enforce_the_import_fence() {
     write(&project, "sp/message.ts", "export const message = 'kept';");
     let bundle = work.path().join("bundle");
     spacepress::bundle::sources(&project, &bundle).unwrap();
-    // Rewrite the capture so the helper sits at the project root, outside sp/.
     let app = bundle.join(spacepress::bundle::APP_FILE);
     let mut captured: serde_json::Value = serde_json::from_slice(&fs::read(&app).unwrap()).unwrap();
     let old = |s: &str| {
@@ -254,8 +251,6 @@ fn hosted_bundles_enforce_the_import_fence() {
     assert!(!compiled.exists());
 }
 
-/// A hosted compile types `abilities.call` from the captured `sp/_generated/abilities.json`: the bundle's
-/// file system is rooted at its own module directory, not at the app's name.
 #[test]
 fn captured_ability_lock_types_hosted_calls() {
     let work = tempfile::tempdir().unwrap();
@@ -267,12 +262,10 @@ fn captured_ability_lock_types_hosted_calls() {
     let bundle = work.path().join("bundle");
     spacepress::bundle::sources(&project, &bundle).unwrap();
     fs::remove_dir_all(&project).unwrap();
-    // Without the lock the call is `unknown ability \`acme/site-info\``, so compiling is the proof.
     let compiled = work.path().join("compiled");
     if let Err(e) = spacepress::bundle::compile(&bundle, &compiled, &bundle, None) {
         panic!("{}", e.message);
     }
-    // A captured lock must be at the current path.
     let app = bundle.join(spacepress::bundle::APP_FILE);
     let mut captured: serde_json::Value = serde_json::from_slice(&fs::read(&app).unwrap()).unwrap();
     for map in ["files", "canonical"] {

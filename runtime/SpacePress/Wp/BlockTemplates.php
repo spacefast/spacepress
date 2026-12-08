@@ -6,27 +6,6 @@ namespace SpacePress\Wp;
 
 use SpacePress\Html;
 
-/**
- * `sp/app/` pages inside the active block theme's templates
- * (docs/decisions/2026-11-16-pages-in-block-templates.md, docs/pages.md "Block templates").
- *
- * A page's HTML is the content of a WordPress block template. WordPress renders the template as it
- * renders any front-end template: the theme's header and footer parts, global styles, the
- * owner's Site Editor changes. The page itself is one dynamic block, `sp/page`, which prints
- * what the router rendered for the address.
- *
- * SpacePress registers three templates (`register_block_template()`), each editable in the Site Editor:
- *
- * - `sp-page`: the theme's header part, the page, the theme's footer part. The default.
- * - `sp-blank`: the page alone, for a layout that draws its own chrome (`template = "blank"`,
- *   or a layout that places `<TemplatePart>` itself).
- * - `sp-login`: wp-login.php's sign-in view. `login.tsx` is its default content, or the
- *   `sp/login-form` block when the app has none.
- *
- * The 404 is the theme's own `404` template. When the app has `not-found.tsx`, the theme file's
- * content is replaced by SpacePress's default (header, page, footer), so the editor shows and resets to
- * the page the app renders; an owner's saved 404 template wins over both.
- */
 final class BlockTemplates {
 
 	public const NAMESPACE   = 'sp';
@@ -37,7 +16,6 @@ final class BlockTemplates {
 	public const PAGE_BLOCK  = 'sp/page';
 	public const LOGIN_BLOCK = 'sp/login-form';
 
-	/** While a page renders: the marker `sp/page` prints, replaced by the page after the template rendered. */
 	private static ?string $token = null;
 	private static bool $placed   = false;
 
@@ -67,7 +45,6 @@ final class BlockTemplates {
 		}
 	}
 
-	/** The two blocks: the page, and the sign-in form an owner can place without code. */
 	public static function blocks(): void {
 		$registry = \WP_Block_Type_Registry::get_instance();
 		if ( ! $registry->is_registered( self::PAGE_BLOCK ) ) {
@@ -123,7 +100,6 @@ final class BlockTemplates {
 		}
 	}
 
-	/** SpacePress's templates, for the active theme. */
 	public static function templates(): void {
 		if ( ! function_exists( 'register_block_template' ) || null === self::$plugin ) {
 			return;
@@ -141,7 +117,6 @@ final class BlockTemplates {
 				),
 			),
 		);
-		// A theme without a 404 template gets SpacePress's; one with a file has it replaced (notFoundFile).
 		if ( is_array( $app['notFound'] ?? null ) ) {
 			$templates[ self::NOT_FOUND ] = array( __( 'Page: 404' ), __( 'The page for an address nothing is published at.' ), self::markup( self::chrome( $app['notFound'] ), self::block( self::PAGE_BLOCK ) ) );
 		}
@@ -160,11 +135,6 @@ final class BlockTemplates {
 		}
 	}
 
-	/**
-	 * The theme's own 404 template file, with SpacePress's default content when the app has
-	 * `not-found.tsx`: the Site Editor shows and resets to that. A 404 template the owner saved is
-	 * a post (`source` "custom"), never touched.
-	 */
 	private static function not_found_file( mixed $template ): mixed {
 		if ( ! $template instanceof \WP_Block_Template || self::NOT_FOUND !== $template->slug || 'theme' !== $template->source || 'wp_template' !== $template->type ) {
 			return $template;
@@ -178,7 +148,6 @@ final class BlockTemplates {
 		return "<!-- wp:$name /-->";
 	}
 
-	/** Template markup: the content, between the theme's header and footer parts when `$parts`. */
 	public static function markup( bool $parts, string $inner ): string {
 		if ( ! $parts ) {
 			return $inner . "\n";
@@ -188,17 +157,10 @@ final class BlockTemplates {
 			. "<!-- wp:template-part {\"slug\":\"footer\",\"tagName\":\"footer\"} /-->\n";
 	}
 
-	/**
-	 * Whether a route's default template has the theme's header and footer: its layouts' choice,
-	 * innermost first. A layout that picks `"blank"` draws its own.
-	 *
-	 * @param ?array<string, mixed> $route
-	 */
 	private static function chrome( ?array $route ): bool {
 		return ( $route['template'] ?? 'theme' ) !== 'blank';
 	}
 
-	/** A choice as a template slug: `"theme"` and `"blank"` are SpacePress's own. */
 	public static function slug( string $choice ): string {
 		return match ( $choice ) {
 			'theme' => self::PAGE,
@@ -207,14 +169,8 @@ final class BlockTemplates {
 		};
 	}
 
-	/**
-	 * The template to render: the active theme's (or the owner's saved) template for `$slug`. A
-	 * template that has no place for the page falls back to `sp-page`, except the 404 and the
-	 * sign-in templates, which the owner may make whatever they like as long as sign-in still works.
-	 */
 	public static function resolve( string $slug ): ?\WP_Block_Template {
 		$template = self::published( $slug );
-		// A custom 404 needs no slot. Login can use the page slot only if the app supplies login.tsx.
 		$login = self::LOGIN === $slug && is_array( self::$plugin?->schema->app()['login'] ?? null );
 		if ( $template instanceof \WP_Block_Template ) {
 			$slots = self::LOGIN === $slug
@@ -240,7 +196,6 @@ final class BlockTemplates {
 		return self::PAGE === $slug ? null : self::resolve( self::PAGE );
 	}
 
-	/** Whether the owner saved (and published) a sign-in template in the Site Editor. */
 	public static function loginCustomized(): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( ! function_exists( 'wp_is_block_theme' ) || ! wp_is_block_theme() ) {
 			return false;
@@ -262,7 +217,6 @@ final class BlockTemplates {
 		return $template instanceof \WP_Block_Template ? $template : null;
 	}
 
-	/** Look inside template parts only when the template itself has no slot. @param list<string> $slots */
 	private static function contains_slot( string $content, array $slots, int $depth = 0 ): bool {
 		foreach ( $slots as $slot ) {
 			if ( has_block( $slot, $content ) ) {
@@ -283,7 +237,6 @@ final class BlockTemplates {
 		return false;
 	}
 
-	/** @return list<string> the slugs of the template parts a parsed block places, nested ones too */
 	private static function parts( array $block ): array {
 		$out = ( $block['blockName'] ?? null ) === 'core/template-part' && is_string( $block['attrs']['slug'] ?? null ) ? array( $block['attrs']['slug'] ) : array();
 		foreach ( $block['innerBlocks'] ?? array() as $inner ) {
@@ -310,21 +263,16 @@ final class BlockTemplates {
 			self::$token = null;
 		}
 		$at = strpos( $html, $token );
-		// The 404 and sign-in templates are the owner's to fill: one without the page (the Login
-		// form block alone, a 404 of their own words) renders as they made it.
 		if ( false === $at && ( self::LOGIN === $template->slug || self::NOT_FOUND === $template->slug ) ) {
 			return $html;
 		}
 		if ( false === $at ) {
-			// The page block didn't render where the template placed it (a filter removed it, a
-			// pattern hid it): the caller renders elsewhere rather than drop the page.
 			error_log( 'SpacePress: the block template "' . $template->slug . '" rendered no Page content block; the page renders without it' );
 			return null;
 		}
 		return substr_replace( $html, $page, $at, strlen( $token ) );
 	}
 
-	/** `sp/page`: the page while one renders; in the editor, a placeholder. */
 	private static function page(): string {
 		if ( null !== self::$token ) {
 			if ( self::$placed ) {
@@ -336,7 +284,6 @@ final class BlockTemplates {
 		return '<div class="spacepress-page-placeholder"><p>' . esc_html__( 'The page the app renders for each address appears here.' ) . '</p></div>';
 	}
 
-	/** `<TemplatePart slug tagName? className? />`: one of the theme's template parts, as `core/template-part` renders it. */
 	public static function part( mixed $slug, mixed $tag, mixed $class ): Html { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.classFound -- Preserve the existing PHP parameter name.
 		$attrs = array( 'slug' => (string) $slug );
 		if ( is_string( $tag ) && '' !== $tag ) {

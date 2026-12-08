@@ -4,18 +4,8 @@ declare(strict_types=1);
 
 namespace SpacePress\RuntimeSchema;
 
-/**
- * Collections and globals added at runtime (spec §2.10): the compiler's rules for a `collection()`
- * or `global()` whose options are data, and the array `schema.php` would hold for one.
- *
- * A stored kind is `{ label?, access?, fields }`. {@see collection()} and {@see global()} check one
- * and return it in stored form; {@see expandCollection()} and {@see expandGlobal()} give what the
- * compiler emits for it. `tests/runtime-schema/kinds.schema.php` is the compiler's output for the
- * same kinds, and the suites compare the two.
- */
 final class Kinds {
 
-	/** `RESERVED_COLLECTIONS` in src/extract.rs: names SpacePress serves a route under. */
 	private const RESERVED_ROUTES = array( 'media', 'files', 'globals', 'actions', 'me', '_schema', 'auth', 'services', 'cache' );
 	/** WordPress limits post types to 20 characters; SpacePress prefixes `sp_`. */
 	private const MAX_COLLECTION_NAME = 17;
@@ -23,7 +13,6 @@ final class Kinds {
 	private const COLLECTION_OPS      = array( 'read', 'create', 'update', 'delete' );
 	private const GLOBAL_OPS          = array( 'read', 'update' );
 
-	/** @return array the stored kind */
 	public static function collection( string $name, mixed $def ): array {
 		if ( preg_match( '/\A[a-z][a-z0-9_]*\z/', $name ) !== 1 ) {
 			throw Refused::rule( 'F3001', $name, 'a collection added at runtime has a lower-case name of letters, digits and underscores' );
@@ -60,7 +49,6 @@ final class Kinds {
 		return self::ordered( $stored );
 	}
 
-	/** @return array the stored kind */
 	public static function global( string $name, mixed $def ): array {
 		if ( preg_match( '/\A[A-Za-z][A-Za-z0-9_]*\z/', $name ) !== 1 ) {
 			throw Refused::rule( 'F3001', $name, "\"$name\" isn't a valid global name; use letters, digits, and underscores, starting with a letter" );
@@ -77,7 +65,6 @@ final class Kinds {
 		return self::ordered( $stored );
 	}
 
-	/** `{ label?, access?, fields }`: the label checked, the fields still as given. */
 	private static function shape( string $name, mixed $def ): array {
 		if ( ! is_array( $def ) || array_is_list( $def ) ) {
 			throw Refused::rule( 'F3001', $name, 'a kind is `{ "label", "access", "fields" }`' );
@@ -102,7 +89,6 @@ final class Kinds {
 		return array( $stored, $fields );
 	}
 
-	/** `access`: operations to a role, "anyone", "authenticated" or a boolean; functions are source. */
 	private static function access( string $name, array $def, array $ops ): array {
 		if ( ! array_key_exists( 'access', $def ) ) {
 			return array();
@@ -144,12 +130,10 @@ final class Kinds {
 		return is_bool( $rule ) ? array( 'allow' => $rule ) : array( 'role' => $rule );
 	}
 
-	/** "press_notes" → "Press Notes" (`title_case` in src/schema.rs). */
 	private static function label( string $name ): string {
 		return implode( ' ', array_map( 'ucfirst', array_filter( preg_split( '/[_-]/', $name ), static fn ( string $w ): bool => '' !== $w ) ) );
 	}
 
-	/** What `schema.php` holds for a stored collection. */
 	public static function expandCollection( string $name, array $stored ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$access         = array_fill_keys( self::COLLECTION_OPS, array( 'role' => 'editor' ) );
 		$access['read'] = array( 'role' => 'anyone' );
@@ -252,7 +236,6 @@ final class Kinds {
 		);
 	}
 
-	/** What `schema.php` holds for a stored global. */
 	public static function expandGlobal( string $name, array $stored ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$access = array(
 			'read'   => array( 'role' => 'anyone' ),

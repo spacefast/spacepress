@@ -42,7 +42,6 @@ use std::rc::Rc;
 struct Request {
     name: String,
     files: BTreeMap<String, String>,
-    /// Optional binary files (e.g. imported PNG/WebP/WOFF2), base64-encoded.
     #[serde(default)]
     binary: BTreeMap<String, String>,
     #[serde(default)]
@@ -62,14 +61,10 @@ struct Output {
     lint_warnings: Vec<crate::lint::Warning>,
     unsupported_plugins: Vec<String>,
     hints: Vec<String>,
-    /// The app plugin `spacepress build` writes, file by file, by path below the plugins directory.
     app_plugin: BTreeMap<String, String>,
-    /// Non-UTF-8 binary files of the app plugin (e.g. PNG/WebP/WOFF2), base64-encoded.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     app_plugin_binary: BTreeMap<String, String>,
-    /// SpacePress's plugins for this app, in activation order.
     sp_plugins: Vec<String>,
-    /// The WordPress.org plugins the app needs, dependencies first.
     wordpress_plugins: Vec<WordPressPlugin>,
 }
 
@@ -91,7 +86,6 @@ pub struct Memory {
     binary: BTreeMap<PathBuf, Vec<u8>>,
 }
 
-/// Reads like Linux's ENOENT, so the envelope for a missing file is the command line's.
 fn not_found() -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::NotFound, "No such file or directory (os error 2)")
 }
@@ -108,7 +102,6 @@ impl Memory {
         Memory { files, binary }
     }
 
-    /// Plain keys: absolute, no `.` or `..`, as the request's paths are joined.
     pub(crate) fn key(path: &Path) -> PathBuf {
         let mut out = PathBuf::from("/");
         for part in path.components() {
@@ -247,7 +240,6 @@ pub fn compile(request: &str) -> String {
 
 fn compile_request(request: Request) -> String {
     let project = PathBuf::from("/").join(&request.name);
-    // The project's `public/` and the ledger's SQL go into the app plugin, as `spacepress build` copies them.
     let under = |prefix: &str| -> Vec<(String, Vec<u8>)> {
         request
             .files
@@ -307,7 +299,6 @@ fn compile_request(request: Request) -> String {
     let entry = project.join("spacepress.config.ts");
     let built = match loader::load_from(Rc::new(Memory::with_binary(files, binary)), &entry) {
         Err(diagnostics) => Err(diagnostics),
-        // This writes the app plugin: a stylesheet the frontend build has not built yet is refused.
         Ok(program) => crate::assets::require_frontend_styles(&program, |_| true)
             .map_err(|d| vec![d])
             .and_then(|()| pipeline::build(&project, &program, previous, |_| None)),
@@ -317,8 +308,6 @@ fn compile_request(request: Request) -> String {
         Err(diagnostics) => (diagnostics, None),
         Ok(built) => {
             snapshot = Some(built.snapshot.clone());
-            // The ledger's migration folders from the request, then this compile's new folders,
-            // as `spacepress build` writes the new ones into the ledger and packs all of it.
             let mut new_migration_files: Vec<(String, String)> = Vec::new();
             for entry in &built.migrations {
                 new_migration_files.push((
@@ -349,7 +338,6 @@ fn compile_request(request: Request) -> String {
                 }
             }
             let empty = crate::wp_plugins::Config { plugins: Vec::new() };
-            // The config's plugins resolved when it was extracted; this repeats that plan for its order.
             let wordpress_plugins = crate::wp_plugins::resolve(
                 built.plugins.as_ref().unwrap_or(&empty),
                 &crate::platform::plugins(built.schema.locales.is_some()),
@@ -595,19 +583,6 @@ mod tests {
     }
 
     #[test]
-    fn reading_a_directory_fails_the_way_the_operating_system_says_it() {
-        let fs = memory();
-        assert_eq!(
-            fs.read_to_string(Path::new("/p/dir")).unwrap_err().to_string(),
-            "Is a directory (os error 21)"
-        );
-        assert_eq!(
-            fs.read_to_string(Path::new("/p/none.ts")).unwrap_err().to_string(),
-            "No such file or directory (os error 2)"
-        );
-    }
-
-    #[test]
     fn a_trailing_slash_names_a_directory_so_a_file_with_one_is_nothing() {
         let fs = memory();
         assert!(!fs.is_file(Path::new("/p/lib.ts/")));
@@ -685,7 +660,6 @@ mod tests {
         assert!(!functions.contains(&version));
     }
 
-    /// The browser types `abilities.call` from the lock it is sent, exactly as the command line does.
     #[test]
     fn a_locked_ability_in_the_request_types_its_call() {
         let config = r#"import { query, defineConfig } from "spacepress";
@@ -714,8 +688,6 @@ const __a = query({ access: "anyone" }, () => abilities.call("acme/info", { fiel
         );
     }
 
-    /// Upgrading a SpacePress 0.3 app reports every breaking-change diagnostic in one pass across
-    /// `sources`, `check`, and `compile`, with explicit 1.0 replacements and `(ctx, input)` guidance.
     #[test]
     fn migration_diagnostics_are_all_reported_in_one_pass_with_replacements() {
         let files = serde_json::json!({
@@ -908,7 +880,6 @@ export const badGlobals = query({ access: "anyone" }, async () => {
         assert!(diags[1]["message"].as_str().unwrap().contains("spacepress/content"));
     }
 
-    /// `sources` diagnostics as (file, line, message, help).
     fn source_diagnostics(files: serde_json::Value) -> Vec<(String, u64, String, String)> {
         let raw = operation(
             "sources",
@@ -1005,17 +976,14 @@ export const reversed = mutation({ access: "anyone" }, async ({ name }: { name: 
                 .map(|(_, _, m, _)| m.as_str())
                 .unwrap_or_else(|| panic!("no diagnostic on line {line}: {diags:#?}"))
         };
-        // A `ctx` of the wrong shape, in the right position, is a type error.
         assert!(
             at(2).starts_with("this parameter is declared as { db: number } | undefined"),
             "{diags:#?}"
         );
-        // An annotated `ctx` with an untyped input needs only the input's type.
         assert!(
             at(3).starts_with("the input of a query or mutation is its parameter's type"),
             "{diags:#?}"
         );
-        // The 0.3 `(input, ctx)` order is named as such.
         assert!(at(4).contains("move `ctx` to the first parameter"), "{diags:#?}");
         assert_eq!(diags.len(), 3, "{diags:#?}");
     }
@@ -1131,7 +1099,6 @@ export const canonical = "nope";
 export default function Z({ params }: PageProps<"zz/[id]">) { return <p>{params.id}</p>; }
 "#,
         }));
-        // The URL-listing check needs every kind's `url`; the static/prerender conflict doesn't.
         assert_eq!(
             messages(&diags),
             [

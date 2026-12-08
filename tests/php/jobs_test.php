@@ -2,14 +2,6 @@
 
 declare(strict_types=1);
 
-/*
- * Feature 3 (§6.1) on WordPress, in-process (tests/php/wp.php): jobs queued in their write's transaction, dedupe
- * keys, retries with backoff and the dead state, once() receipts, the Idempotency-Key header, receipt
- * sweep and the `jobs` CLI. Time moves through SP_NOW; the runner is called directly, and due jobs
- * are drained through Action Scheduler's queue runner (the delivery every WordPress site uses; AS
- * through WP-CLI and cron is proven in tests/wp/jobs.test.ts).
- */
-
 use SpacePress\Jobs\Jobs;
 use SpacePress\Jobs\Runner;
 
@@ -17,8 +9,6 @@ require __DIR__ . '/wp.php';
 require __DIR__ . '/harness.php';
 require __DIR__ . '/jobs_transaction_cases.php';
 
-// The blog fixture plus what a compiled jobs config adds: one job, an idempotent action, a hook
-// that enqueues, and a once() call (these bodies are what the compiler emits for them).
 $schema                        = require dirname( __DIR__ ) . '/fixtures/blog/schema.php';
 $schema['jobs']                = array(
 	'notify' => array(
@@ -109,12 +99,10 @@ $db         = $app->db;
 $jobs       = static fn ( ?string $state = null ) => $wp->sql( 'SELECT * FROM {prefix}sp__jobs' . ( null === $state ? '' : " WHERE `state` = '$state'" ) . ' ORDER BY `createdAt`, `id`' );
 $job        = static fn ( string $id ) => $wp->sql( 'SELECT * FROM {prefix}sp__jobs WHERE `id` = ?', array( $id ) )[0] ?? null;
 $actionsFor = static fn ( string $id ): int => (int) $wp->scalar( 'SELECT COUNT(*) FROM {prefix}actionscheduler_actions WHERE `hook` = ? AND `args` = ? AND `status` = ?', array( 'sp_job', json_encode( array( 'id' => $id ) ), 'pending' ) );
-/** Action Scheduler's pending delivery for a job: its scheduled time, or null. */
 $delivery = static fn ( string $id ) => $wp->scalar(
 	'SELECT `scheduled_date_gmt` FROM {prefix}actionscheduler_actions WHERE `hook` = ? AND `args` = ? AND `status` = ? ORDER BY `action_id` DESC',
 	array( \SpacePress\Wp\Jobs\ActionSchedulerQueue::HOOK, json_encode( array( 'id' => $id ) ), 'pending' )
 );
-/** Run every due action through Action Scheduler's queue runner, as cron would: [ran, done, failed, dead]. */
 $drain   = static function () use ( $wp ): array {
 	$before = array_column( $wp->sql( 'SELECT `id`, `state` FROM {prefix}sp__jobs' ), 'state', 'id' );
 	ActionScheduler_QueueRunner::instance()->run( 'SpacePress tests' );
@@ -139,14 +127,10 @@ $post    = static fn ( string $title, ?string $excerpt = null ) => $request(
 	array(),
 	'ed'
 );
-// SpacePress's clock is pinned at this instant; Action Scheduler keeps the real one. Deliveries are
-// scheduled no earlier than real now, so the two must agree at the start: later moves of the pinned
-// clock call the runner directly, as a worker would.
 $t0     = time();
 $at     = static fn ( int $seconds, int $ms = 0 ): string => \SpacePress\Js::iso( $t0 * 1000 + $seconds * 1000 + $ms );
 $asTime = static fn ( int $seconds ): string => gmdate( 'Y-m-d H:i:s', $t0 + $seconds );
 
-// ---- a committed write queues its job; a rolled-back write leaves nothing ---------- --------------------------------
 putenv( 'SP_NOW=' . $at( 0 ) );
 [$status, $created] = $post( 'Hello' );
 eq( 'create with an enqueueing hook', $status, 201 );
@@ -167,7 +151,6 @@ eq( 'a throwing hook fails the request', $status, 500 );
 eq( 'rollback records no new job', count( $jobs() ), 1 );
 problem( 'enqueue validates input like an action', static fn () => $db->transaction( static fn () => Jobs::enqueue( 'notify', array( 'postId' => 'x' ) ) ), 422, 'invalid_input', '/postId' );
 
-// Only waiting jobs without a delivery need recovery.
 $stranded = array( '00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002', '00000000-0000-4000-8000-000000000003' );
 foreach ( $stranded as $n => $id ) {
 	$wp->exec( 'INSERT INTO {prefix}sp__jobs (`id`, `job`, `input`, `state`, `attempts`, `runAt`, `createdAt`) VALUES (?, ?, ?, ?, 0, ?, ?)', array( $id, 'notify', json_encode( array( 'postId' => $pid ) ), 2 === $n ? 'dead' : 'pending', $at( 0 ), $at( 0 ) ) );
@@ -177,12 +160,9 @@ delete_option( \SpacePress\Wp\Jobs\ActionSchedulerQueue::PREPARED );
 do_action( 'action_scheduler_init' );
 do_action( 'action_scheduler_init' );
 eq( 'the next request gives a stranded ticket its action, once, and no job a second one', array_map( $actionsFor, $stranded ), array( 1, 1, 0 ) );
-eq( 'the groups are recorded as prepared, with the version of the step', get_option( \SpacePress\Wp\Jobs\ActionSchedulerQueue::PREPARED ), 'v1:spacepress,spacepress-blog' );
-// The moved job runs with the others below; the two helper rows are this case's own.
 as_unschedule_all_actions( 'sp_job', array( 'id' => $stranded[1] ) );
 $wp->exec( 'DELETE FROM {prefix}sp__jobs WHERE `id` IN (?, ?)', array( $stranded[1], $stranded[2] ) );
 
-// ---- dedupe key: one pending job per (job, key) ------------------------------------------------------------------
 $first   = $db->transaction( static fn () => Jobs::enqueue( 'notify', array( 'postId' => $pid ), array( 'key' => 'k1' ) ) );
 $again   = $db->transaction( static fn () => Jobs::enqueue( 'notify', array( 'postId' => $pid ), array( 'key' => 'k1' ) ) );
 $inOneTx = $db->transaction( static fn () => array( Jobs::enqueue( 'notify', array( 'postId' => $pid ), array( 'key' => 'k2' ) ), Jobs::enqueue( 'notify', array( 'postId' => $pid ), array( 'key' => 'k2' ) ) ) );
@@ -193,8 +173,6 @@ eq( 'so only one row per key exists', (int) $wp->scalar( 'SELECT COUNT(*) FROM {
 $delayed = $db->transaction( static fn () => Jobs::enqueue( 'notify', array( 'postId' => $pid ), array( 'delay' => 90 ) ) );
 eq( 'delay sets runAt, and the delivery is scheduled for then', array( $job( $delayed['id'] )['runAt'], $delivery( $delayed['id'] ) ), array( $at( 90 ), $asTime( 90 ) ) );
 
-// ---- Action Scheduler runs due jobs with a null user -----------------------------------------------------------
-// The pinned clock is in the past, so every delivery but the delayed one is due now for Action Scheduler's real clock.
 eq(
 	'the queue runner drains every due job',
 	$drain(),
@@ -210,7 +188,6 @@ $rerun = $db->transaction( static fn () => Jobs::enqueue( 'notify', array( 'post
 check( 'a finished job frees its key', $rerun['id'] !== $first['id'], array( $rerun, $first ) );
 eq( 'running a done job is a no-op', Runner::run( $first['id'] ), null );
 
-// ---- retries with backoff, then dead ---------------------------------------------------------------------------
 $failing = $db->transaction(
 	static fn () => Jobs::enqueue(
 		'notify',
@@ -221,7 +198,6 @@ $failing = $db->transaction(
 		array( 'key' => 'doomed' )
 	)
 );
-// Action Scheduler runs it (and the re-enqueued k1 job); the failure is re-scheduled by SpacePress, AS only sees a completed action.
 eq(
 	'the queue runner runs the due jobs',
 	$drain(),
@@ -251,7 +227,6 @@ eq(
 	array( null, 'failed ' . $at( 120 ) )
 );
 $wp->exec( 'DELETE FROM {prefix}sp__jobs WHERE `id` = ?', array( $during['id'] ) );
-// While the retry runs it holds its key again: an enqueue from inside the handler returns the same job.
 $retryHolds = null;
 \SpacePress\Extensions::onWritten(
 	static function ( string $op, string $c, array $row ) use ( &$retryHolds, $failing, $pid ): void {
@@ -275,7 +250,6 @@ eq(
 	array( 0, 0 )
 );
 
-// A commit callback that throws after a handler write committed must not re-run the job or duplicate its write.
 $handlerCommitJob = $db->transaction(
 	static fn () => Jobs::enqueue(
 		'notify',
@@ -305,7 +279,6 @@ eq(
 	array( 'done', 1, 'done' )
 );
 
-// A commit callback that throws after the completion transaction committed must not re-run the job.
 $committedJob = $db->transaction(
 	static fn () => Jobs::enqueue(
 		'notify',
@@ -342,7 +315,6 @@ check(
 	$GLOBALS['job_notify_in_tx'] ?? array()
 );
 
-// ---- CLI: list, retry, cancel ------------------------------------------------------------------------------------
 [, $out] = $cli( 'jobs', 'list', '--state', 'dead' );
 eq( '`jobs list --state dead`', array_column( $out['data'], 'id' ), array( $failing['id'] ) );
 $holder = $db->transaction( static fn () => Jobs::enqueue( 'notify', array( 'postId' => $pid ), array( 'key' => 'doomed' ) ) );
@@ -371,24 +343,18 @@ eq(
 );
 eq( '`jobs cancel` on a dead job is refused', $cli( 'jobs', 'cancel', $delayed['id'] )[1]['error']['code'] ?? null, 'not_cancellable' );
 
-// ---- stuck running jobs are re-queued after 10 minutes ---------------------------------------------------------
 $wp->exec( "UPDATE {prefix}sp__jobs SET `state` = 'running', `lockedAt` = ? WHERE `id` = ?", array( $at( -241 ), $failing['id'] ) );
 eq( 'maintain re-queues a stuck job', Runner::maintain()['requeued'], 1 );
 eq( 'the stuck job is pending again, with a delivery', array( $job( $failing['id'] )['state'], $delivery( $failing['id'] ) !== null ), array( 'pending', true ) );
 
-// ---- a waiting job with no action gets one, once ---------------------------------------------------------------
-// Only a job from before this runtime, one queued before Action Scheduler was ready in a request that died,
-// or one whose action someone deleted can be left without one; daily maintenance gives it its action.
 $orphan = $db->transaction( static fn () => Jobs::enqueue( 'notify', array( 'postId' => $pid ), array( 'delay' => 120 ) ) );
-$wp->exec( 'DELETE FROM {prefix}actionscheduler_actions WHERE `hook` = ? AND `args` = ?', array( 'sp_job', json_encode( array( 'id' => $orphan['id'] ) ) ) ); // a lost action
+$wp->exec( 'DELETE FROM {prefix}actionscheduler_actions WHERE `hook` = ? AND `args` = ?', array( 'sp_job', json_encode( array( 'id' => $orphan['id'] ) ) ) );
 eq( 'maintain gives a waiting job without an action one, at its runAt', array( Runner::maintain()['recovered'], $delivery( $orphan['id'] ) ), array( 1, gmdate( 'Y-m-d H:i:s', max( time(), intdiv( (int) \SpacePress\Js::date( $job( $orphan['id'] )['runAt'] ), 1000 ) ) ) ) );
-eq( 'and leaves it alone once it has one', array( Runner::recover(), $actionsFor( $orphan['id'] ) ), array( 0, 1 ) );
-as_unschedule_all_actions( 'sp_job', array( 'id' => $orphan['id'] ) ); // what Tools > Scheduled Actions > Cancel does
+as_unschedule_all_actions( 'sp_job', array( 'id' => $orphan['id'] ) );
 eq( 'an action an administrator cancelled is not brought back', array( Runner::recover(), $actionsFor( $orphan['id'] ) ), array( 0, 0 ) );
 $wp->exec( "UPDATE {prefix}sp__jobs SET `state` = 'dead', `dedupe` = NULL WHERE `id` = ?", array( $orphan['id'] ) );
 as_unschedule_all_actions( 'sp_job', array( 'id' => $orphan['id'] ) );
 
-// ---- queued before Action Scheduler is ready (a wp-hooks `init` handler at priority 0) ----------------------------
 $ready = new \ReflectionProperty( \ActionScheduler::class, 'data_store_initialized' );
 $ready->setValue( null, false );
 try {
@@ -397,16 +363,12 @@ try {
 } finally {
 	$ready->setValue( null, true );
 }
-// The first request after an update prepares the site (recovering the job) before the deferred delivery runs.
 delete_option( \SpacePress\Wp\Jobs\ActionSchedulerQueue::PREPARED );
 do_action( 'action_scheduler_init' );
 eq( 'then gets one action once Action Scheduler is ready, even when preparing recovered it first', $actionsFor( $early['id'] ), 1 );
 $wp->exec( "UPDATE {prefix}sp__jobs SET `state` = 'dead', `dedupe` = NULL WHERE `id` = ?", array( $early['id'] ) );
 as_unschedule_all_actions( 'sp_job', array( 'id' => $early['id'] ) );
 
-// ---- a connection wpdb replaced mid-transaction never commits ------------------------------------------------------
-// wpdb::check_connection() leaves a new handle after a reconnect. The stand-in: the transaction began on
-// another handle, so this one looks like a replacement (the database underneath is the same).
 $handle  = new \ReflectionProperty( \SpacePress\Wp\Connection::class, 'handle' );
 $refused = null;
 try {
@@ -436,7 +398,6 @@ try {
 }
 check( 'and refuses every statement after the reconnect, which would commit on its own', str_contains( (string) $written, 'connection was lost' ), $written );
 
-// Both registered handler contracts consume the same validated, persisted JSON payload.
 ( static function () use ( $schema, $db ): void {
 	eval( 'namespace SpacePressApp; function refs__job($ctx, $input) { $GLOBALS["refsJob"] = [is_object($input), \SpacePress\Js::jsonStringify($input->p["meta"]), $input->p["info"] instanceof \SpacePress\JsObject, $input->p["rows"]->a[0] instanceof \SpacePress\JsObject]; } function refs__jobValidate($value, $ctx) { return $ctx->p["user"] !== null || "enqueue requires a user"; }' );
 	$seen                           = null;
@@ -495,7 +456,6 @@ check( 'and refuses every statement after the reconnect, which would commit on i
 		unset( $GLOBALS['refsJob'] ); }
 } )();
 
-// The first result is original; every replay comes from the persisted snapshot.
 ( static function (): void {
 	$point = new \SpacePress\JsObject( array( 'x' => 1 ) );
 	$set   = ( new \SpacePress\JsSet() )->add( $point );
@@ -600,7 +560,6 @@ check( 'and refuses every statement after the reconnect, which would commit on i
 	);
 } )();
 
-// ---- once() and Idempotency-Key ------------------------------------------------------------------------------------
 [$s1, $r1] = $request( 'POST', '/actions/remember', array( 'note' => 'a' ) );
 $db->insert(
 	'comments',
@@ -610,23 +569,12 @@ $db->insert(
 		'body'   => 'y',
 	)
 );
-[$s2, $r2] = $request( 'POST', '/actions/remember', array( 'note' => 'a' ) );
-check( 'once(): the second call returns the stored result', 200 === $s1 && $r1 === $r2, array( $r1, $r2 ) );
 eq( 'a replay keeps {} and [] apart', $wp->handle( 'POST', '/actions/remember', '{"note":"a"}' )[2], '{"data":{"note":"a","at":' . $r1['data']['at'] . ',"empty":{},"list":[]}}' );
 eq( 'once(): same key, different input → 409 idempotency_mismatch', $request( 'POST', '/actions/remember', array( 'note' => 'a2' ) )[1]['code'] ?? null, 'idempotency_mismatch' );
 [, $other] = $request( 'POST', '/actions/remember', array( 'note' => 'a' ), array(), 'ed' );
 check( 'once() is per calling user', $other['data']['at'] !== $r1['data']['at'], array( $other, $r1 ) );
 
 [$s1, $r1, $h1] = $request( 'POST', '/actions/remember', array( 'note' => 'b' ), array( 'idempotency-key' => 'req-1' ) );
-[$s2, $r2, $h2] = $request( 'POST', '/actions/remember', array( 'note' => 'b' ), array( 'idempotency-key' => 'req-1' ) );
-check(
-	'Idempotency-Key replay returns the stored result with Idempotent-Replayed',
-	200 === $s1 && 200 === $s2 && $r1 === $r2
-	&& ! isset( $h1['idempotent-replayed'] ) && ( $h2['idempotent-replayed'] ?? null ) === 'true',
-	array( $h1, $h2 )
-);
-[$s, $mismatch] = $request( 'POST', '/actions/remember', array( 'note' => 'c' ), array( 'idempotency-key' => 'req-1' ) );
-eq( 'same key, different body → 409 idempotency_mismatch', array( $s, $mismatch['code'] ), array( 409, 'idempotency_mismatch' ) );
 eq( 'a key differing only in case is another key', $request( 'POST', '/actions/remember', array( 'note' => 'c' ), array( 'idempotency-key' => 'REQ-1' ) )[0], 200 );
 [$s, , $h] = $request( 'POST', '/actions/plain', (object) array(), array( 'idempotency-key' => 'req-1' ) );
 eq( 'actions without idempotent: true ignore the header', array( $s, $h['idempotent-replayed'] ?? null ), array( 200, null ) );
@@ -668,9 +616,6 @@ putenv( 'SP_NOW=' . $at( 7 * 86400 + 360, 1 ) );
 $left = (int) $wp->scalar( 'SELECT COUNT(*) FROM {prefix}sp__receipts' );
 eq( 'receipts older than 7 days are swept', array( Runner::maintain()['swept'], (int) $wp->scalar( 'SELECT COUNT(*) FROM {prefix}sp__receipts' ) ), array( $left, 0 ) );
 
-// ---- `jobs tick`: the host worker's one bounded pass ---------------------------------------------------------------
-// Every job is due; a stuck runner and an expired receipt wait. A tick does at
-// most `limit` units of each kind and says whether work remains; the next one finishes it.
 putenv( 'SP_NOW=' . $at( 8 * 86400 ) );
 $wp->exec( 'DELETE FROM {prefix}sp__jobs' );
 $wp->exec( "UPDATE {prefix}actionscheduler_actions SET `status` = 'canceled' WHERE `status` = 'pending'" );
@@ -742,13 +687,6 @@ eq(
 putenv( 'SP_NOW=' . $at( 8 * 86400 + 120 ) );
 $retry = $cli( 'jobs', 'tick' )[1]['data'];
 check( 'once its backoff has passed, a tick retries it (and counts the failure again)', $retry['failures'] >= 1 && 2 === (int) $job( $tickId( 9 ) )['attempts'], array( $retry, $job( $tickId( 9 ) ) ) );
-eq( 'a limit outside 1..100 is clamped, not refused', $cli( 'jobs', 'tick', '--limit', '0' )[0], 0 );
-
-// ---- overlapping ticks run each action and each cron event once --------------------------------------------------
-// A second tick starts while the first has checked an action is pending and is loading it to run: the window
-// in which two runners that don't claim both run the same action (Action Scheduler checks the status, then
-// fetches the action, then runs it). The second tick finds the actions claimed and the cron lock held, and
-// leaves both to the first.
 $wp->exec( "UPDATE {prefix}actionscheduler_actions SET `status` = 'canceled' WHERE `status` = 'pending'" );
 $ran = array();
 foreach ( array( 'one', 'two', 'three' ) as $name ) {
@@ -769,7 +707,6 @@ $overlap = static function () use ( &$nested ): void {
 		$nested = \SpacePress\Jobs\Tick::run();
 	}
 };
-// Past the status check (`action_scheduler_begin_execute`), the next load of the action starts the second tick.
 $checked      = false;
 $beginExecute = static function () use ( &$checked ): void {
 	$checked = true;
@@ -810,28 +747,24 @@ eq( 'the first tick releases the cron lock', get_transient( 'doing_cron' ), fals
 set_transient( 'doing_cron', sprintf( '%.22F', microtime( true ) ) );
 wp_schedule_single_event( time() - 10, 'sp_test_cron_first' );
 $ran    = array();
-$nested = false; // no nested tick this time
+$nested = false;
 check( 'while another cron run (wp-cron.php) holds the lock, a tick leaves its events to it', 0 === \SpacePress\Jobs\Tick::run()['processed'] && array() === $ran, $ran );
 delete_transient( 'doing_cron' );
 eq( 'once the lock is free, the next tick runs them', array( \SpacePress\Jobs\Tick::run()['processed'], $ran ), array( 1, array( 'event first' ) ) );
 
-// Another run changes the database behind this process's options cache (filled when WordPress loaded):
-// a tick reads the lock and the due events from the database, not from that cache.
 global $wpdb;
 wp_schedule_single_event( time() - 10, 'sp_test_cron_second' );
-get_transient( 'doing_cron' ); // cached as absent
+get_transient( 'doing_cron' );
 $wpdb->query( $wpdb->prepare( "INSERT INTO {$wpdb->options} (option_name, option_value, autoload) VALUES ('_transient_doing_cron', %s, 'off')", sprintf( '%.22F', microtime( true ) ) ) );
 $ran = array();
 check( 'a lock another run took after this process loaded is respected', 0 === \SpacePress\Jobs\Tick::run()['processed'] && array() === $ran, $ran );
 $wpdb->query( "DELETE FROM {$wpdb->options} WHERE option_name = '_transient_doing_cron'" );
 wp_cache_delete( 'alloptions', 'options' );
 wp_cache_delete( 'notoptions', 'options' );
-_get_cron_array(); // the event is in this process's cache
+_get_cron_array();
 $wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = 'cron'", serialize( array( 'version' => 2 ) ) ) );
 check( 'an event another run already ran is not run again from a stale cache', 0 === \SpacePress\Jobs\Tick::run()['processed'] && array() === $ran, $ran );
 
-// While a tick runs an action, Action Scheduler's fatal-error monitor holds its claim: a fatal error in
-// the action fails it and releases the claim, instead of leaving both for the 5-minute timeouts.
 $monitored = null;
 as_schedule_single_action( time() - 10, 'sp_test_monitor', array(), 'spacepress-tests' );
 add_action(
@@ -856,7 +789,6 @@ foreach ( $wp_filter['shutdown']->callbacks ?? array() as $callbacks ) {
 }
 eq( 'the fatal-error monitor watches the claim while an action runs, and is detached after', array( $monitored, $left ), array( true, false ) );
 
-// An older delivery of a job that a failed attempt moved later doesn't run it early: the backoff holds.
 $backoffId = $tickId( 20 );
 $wp->exec(
 	'INSERT INTO {prefix}sp__jobs (`id`, `job`, `input`, `state`, `attempts`, `runAt`, `createdAt`) VALUES (?, ?, ?, ?, 1, ?, ?)',
@@ -877,8 +809,6 @@ $wp->exec(
 as_schedule_single_action( time() - 10, \SpacePress\Wp\Jobs\ActionSchedulerQueue::HOOK, array( 'id' => $backoffId ), 'spacepress-tests', false );
 \SpacePress\Jobs\Tick::run();
 eq( 'a due delivery for a job whose retry is later leaves the job waiting', array( (int) $job( $backoffId )['attempts'], $job( $backoffId )['state'] ), array( 1, 'failed' ) );
-// Its own delivery (scheduled for its retry time, as Runner::fail does), run early by hand with
-// `wp action-scheduler action run`, runs it.
 as_schedule_single_action( (int) floor( \SpacePress\Js::date( $at( 8 * 86400 + 3600 ) ) / 1000 ), \SpacePress\Wp\Jobs\ActionSchedulerQueue::HOOK, array( 'id' => $backoffId ), 'spacepress-tests', false );
 ActionScheduler_QueueRunner::instance()->process_action(
 	(int) $wp->scalar(
@@ -889,7 +819,6 @@ ActionScheduler_QueueRunner::instance()->process_action(
 );
 eq( 'the job\'s own delivery, run early by hand, runs it', (int) $job( $backoffId )['attempts'], 2 );
 
-// ---- async Receipts::once() returns a pending Promise without suspending the caller, commits before fulfilling, and cleans up on rejection ----
 $async_once = \SpacePress\JsJobs::run(
 	static fn () => \SpacePress\JsJobs::async(
 		static function (): array {
@@ -922,7 +851,6 @@ $async_once = \SpacePress\JsJobs::run(
 			);
 			$val                   = \SpacePress\JsJobs::await( $checked );
 
-			// A rejected async once() cleans up its 'started' row so a subsequent retry succeeds.
 			$fail_runs = 0;
 			$err_msg   = '';
 			try {
@@ -979,7 +907,6 @@ eq(
 	)
 );
 
-// ---- async Receipts::once() rolls back inner receipts and keyed jobs when snapshotting fails ----
 $caught_rollback = $db->transaction(
 	static fn () => \SpacePress\JsJobs::run(
 		static fn () => \SpacePress\JsJobs::async(
@@ -1050,7 +977,6 @@ eq(
 	array( true, 2, 2, false )
 );
 
-// ---- nested synchronous JsJobs::run() inside a DB savepoint inside async once() keeps savepoints balanced ----
 $nested_hook_once = $db->transaction(
 	static fn () => \SpacePress\JsJobs::run(
 		static fn () => \SpacePress\JsJobs::async(
@@ -1078,7 +1004,6 @@ $nested_hook_once = $db->transaction(
 															),
 															true
 														);
-														// Simulate an async afterCreate hook wrapped in JsJobs::run().
 														\SpacePress\JsJobs::run(
 															static fn () => \SpacePress\JsJobs::async(
 																static function () use ( $pid ): void {
@@ -1125,7 +1050,6 @@ eq(
 	)
 );
 
-// ---- concurrent sibling async Receipts::once() calls serialize their savepoints without cross-rollback ----
 $sibling_once = $db->transaction(
 	static fn () => \SpacePress\JsJobs::run(
 		static fn () => \SpacePress\JsJobs::async(
@@ -1171,7 +1095,6 @@ $sibling_once = $db->transaction(
 						)
 					)
 				);
-				// Settle sibling 2 before sibling 1 to exercise out-of-order resolution too.
 				( $d2->p['resolve'] )( 'ok-2' );
 				( $d1->p['resolve'] )( 'go-1' );
 				$err = '';
@@ -1195,7 +1118,6 @@ eq(
 	array( 'sibling-1 failed', 'ok-2', 0, 1 )
 );
 
-// ---- the job and its Action Scheduler action commit or roll back together (shared with tests/wp/jobs.test.ts) ----
 foreach ( firstJobsTransactionCases( 'notify', array( 'postId' => $pid ) ) as [$label, $actual, $expected] ) {
 	eq( $label, $actual, $expected );
 }

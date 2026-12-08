@@ -1,30 +1,3 @@
-/**
- * Type declarations for the `"spacepress"` module.
- *
- * `spacepress build` evaluates `spacepress.config.ts` with its own Rust evaluator and
- * compiles hooks/actions to PHP; nothing here exists at runtime in a JS
- * engine. These types exist so editors autocomplete and `tsc --noEmit`
- * catches mistakes. Shapes mirror Drizzle ORM 1.0 (beta.22).
- *
- * Layout:
- *   1. Utilities
- *   2. Columns (builders, modifiers, references)
- *   3. Collections and model inference
- *   4. Relations
- *   5. Filters, ordering, column selection
- *   6. Relational query results
- *   7. Registry (how `db` learns your schema)
- *   8. Database API
- *   9. Identity and access
- *  10. Hooks, actions, globals, config
- *  11. Errors
- */
-
-// ---------------------------------------------------------------------------
-// 1. Utilities
-// ---------------------------------------------------------------------------
-
-/** Flattens intersections so hovers show a plain object. */
 type Simplify<T> = { [K in keyof T]: T[K] } & {};
 
 /** Branded primary-key / reference ID for a kind (e.g. `Id<"posts">`). Assignable to `number`, prevents cross-kind ID mixups. */
@@ -122,7 +95,6 @@ declare global {
   }
 }
 
-/** Phantom keys: carry type information without showing up in autocomplete. */
 declare const columnBrand: unique symbol;
 declare const collectionBrand: unique symbol;
 declare const relationsBrand: unique symbol;
@@ -133,10 +105,6 @@ declare const globalBrand: unique symbol;
 declare const jobBrand: unique symbol;
 declare const fileBucketBrand: unique symbol;
 declare const envBrand: unique symbol;
-
-// ---------------------------------------------------------------------------
-// 2. Columns
-// ---------------------------------------------------------------------------
 
 export type ColumnKind =
   | "id"
@@ -160,22 +128,14 @@ export type ColumnKind =
   | "repeater"
   | "blocks";
 
-/** Values a `$onUpdate`/`$default` function may return: `Date` is accepted on time columns. */
 type GeneratedValue<TKind extends ColumnKind, TData> =
   | TData
   | (TKind extends "timestamp" | "date" ? Date : never);
 
-// Which modifiers each kind allows (design §1.2). Enforced here through `this` parameters, and by
-// the compiler regardless ("`.max()` isn't valid on a boolean column").
-/** `.min/.max`: numeric bounds, string length in code points, or item count. */
 type BoundedKind = "integer" | "number" | "text" | "email" | "url" | "slug" | "richText" | "mediaList" | "select" | "refList" | "repeater" | "blocks";
-/** `.pattern`: strings only. */
 type PatternKind = "text" | "email" | "url" | "slug";
-/** `.unique()`. */
 type UniqueKind = "id" | "integer" | "number" | "text" | "email" | "url" | "slug" | "boolean" | "date" | "timestamp";
-/** `.searchable()`: text kinds (a `select()` is refused by the compiler). */
 type SearchableKind = "text" | "richText" | "email" | "url" | "slug";
-/** `.default()` and friends: every kind but media. */
 type DefaultKind = Exclude<ColumnKind, "media" | "refList">;
 
 /** What `.validate` sees besides the value. */
@@ -398,14 +358,12 @@ export type BlockValue<L extends Record<string, FieldsConfig>> = {
   [K in keyof L & string]: Simplify<{ layout: K } & SelectShape<L[K]>>;
 }[keyof L & string];
 
-/** Select type of one column: nullable unless NOT NULL. */
 type SelectValue<C> = C extends { readonly [columnBrand]: { data: infer D; notNull: infer N } }
   ? N extends true
     ? D
     : D | null
   : never;
 
-/** Keys whose value must be provided on insert. */
 type RequiredInsertKeys<TCols> = {
   [K in keyof TCols]: TCols[K] extends {
     readonly [columnBrand]: { notNull: true; hasDefault: false };
@@ -414,11 +372,6 @@ type RequiredInsertKeys<TCols> = {
     : never;
 }[keyof TCols];
 
-/**
- * Write form of a structured value (group/repeater/blocks): sub-fields that read as nullable may be
- * omitted (they are stored as null, or their default). NOT NULL sub-fields with a default stay
- * required here; the runtime would accept them absent.
- */
 type WriteStructured<D> = D extends readonly (infer I)[]
   ? WriteStructured<I>[]
   : D extends object
@@ -429,7 +382,6 @@ type WriteStructured<D> = D extends readonly (infer I)[]
       >
     : D;
 
-/** Insert/patch type of one column. */
 type InsertValue<C> = C extends { readonly [columnBrand]: { kind: "group" | "repeater" | "blocks" } }
   ? WriteStructured<SelectValue<C>>
   : SelectValue<C>;
@@ -441,10 +393,6 @@ type InsertShape<TCols> = Simplify<
 >;
 
 type SelectShape<TCols> = Simplify<{ [K in keyof TCols]: SelectValue<TCols[K]> }>;
-
-// ---------------------------------------------------------------------------
-// 3. Collections
-// ---------------------------------------------------------------------------
 
 export type ColumnsConfig = Record<string, AnyColumnBuilder>;
 
@@ -462,7 +410,6 @@ export type DraftColumns = {
 
 type ColumnKindOf<C> = C extends { readonly [columnBrand]: { kind: infer K } } ? K : never;
 type ColumnNotNull<C> = C extends { readonly [columnBrand]: { notNull: infer N } } ? N : never;
-/** Column names of `TCols` whose builder is `kind` (and NOT NULL when `notNull`). */
 type ColumnsOfKind<TCols, TKind extends ColumnKind, TNotNull extends boolean = boolean> = {
   [K in keyof TCols]: [ColumnKindOf<TCols[K]>] extends [TKind]
     ? [ColumnNotNull<TCols[K]>] extends [TNotNull]
@@ -617,15 +564,12 @@ type HasLocalized<TCols> = true extends (TCols extends unknown ? {
   [K in keyof TCols]: TCols[K] extends { readonly [columnBrand]: { localized: infer L } } ? L : false;
 }[keyof TCols] : never) ? true : false;
 
-/** Keys of columns translated per locale (`.localized()`); every other column is synced across a group. */
 type LocalizedKeys<TCols> = {
   [K in keyof TCols]: TCols[K] extends { readonly [columnBrand]: { localized: true } } ? K : never;
 }[keyof TCols];
-/** Per-row columns a translation doesn't copy: slugs and the primary key. */
 type PerRowKeys<TCols> = {
   [K in keyof TCols]: TCols[K] extends { readonly [columnBrand]: { kind: "slug" } | { primaryKey: true } } ? K : never;
 }[keyof TCols];
-/** A localized insert: a new row, or a translation (`translationOf`) that copies every synced column, so those may be omitted. */
 type TranslationInsert<TCols> =
   | (InsertShape<Omit<TCols, "translations">> & { translationOf?: undefined })
   | Simplify<
@@ -633,15 +577,9 @@ type TranslationInsert<TCols> =
         InsertShape<Pick<TCols, PerRowKeys<TCols>>> &
         Partial<InsertShape<Omit<TCols, LocalizedKeys<TCols> | PerRowKeys<TCols> | "locale" | "translations">>> & { translationOf: RowId<TCols> }
     >;
-/** The primary key column of `TCols`: the implicit `id`. */
 type PrimaryKeyOf<TCols> = {
   [K in keyof TCols]: TCols[K] extends { readonly [columnBrand]: { primaryKey: true } } ? K : never;
 }[keyof TCols];
-/**
- * The row id type of a collection: its primary key's (a number for the implicit `id`). A builder annotated without
- * the primary-key flag hides which column it is, so then an `id` column's type, else number; `unknown`
- * for an unknown collection.
- */
 type RowId<TCols> = string extends keyof TCols
   ? unknown
   : [PrimaryKeyOf<TCols>] extends [never]
@@ -671,7 +609,6 @@ export type SoftDeleteColumns = {
   deletedBy: ColumnBuilder<"integer", number, false, true>;
 };
 
-/** The implicit integer `id` every kind has. */
 type WithId<TCols extends ColumnsConfig> = [PrimaryKeyOf<TCols>] extends [never]
   ? "id" extends keyof TCols ? TCols : TCols & { id: ColumnBuilder<"id", number, true, true, false, true> }
   : TCols;
@@ -715,7 +652,6 @@ export declare function table<
   options?: NoInfer<CollectionOptions<Collection<string, StoredColumns<TCols, TUid, TSync, TExisting>, false, "table">>> & { drafts?: false; existingTable?: TExisting } & IdentityOptions<TUid, TSync>,
 ): Collection<string, StoredColumns<TCols, TUid, TSync, TExisting>, false, "table">;
 
-/** The fields built into WordPress native `posts` and `pages`. */
 type PostColumns = {
   title: ColumnBuilder<"text", string, true, false>;
   slug: ColumnBuilder<"slug", string, true, true>;
@@ -730,7 +666,6 @@ type PostKind<TCols extends ColumnsConfig, TUid extends boolean, TSync extends s
   Collection<string, StoredColumns<PostColumns & TCols, TUid, TSync> & DraftColumns & (THierarchical extends true ? HierarchicalColumns : {}), false, "collection", THierarchical>;
 type UserKind<TCols extends ColumnsConfig, TUid extends boolean> =
   Collection<string, WithId<Omit<UserBaseColumns, keyof TCols> & TCols> & AuthColumns & IdentityColumns<TUid, undefined>, true, "userProjection">;
-/** Options for `extend("posts" | "pages", options?)`. */
 type PostOptions<T extends AnyCollection> = Pick<CollectionOptions<T>, "comments" | "access" | "label" | "ui" | "sync" | "uid" | "agents" | "api" | "staged" | "softDelete" | "retention">;
 
 /**
@@ -750,7 +685,6 @@ export declare function extend<TCols extends ColumnsConfig = {}, TUid extends bo
   options?: NoInfer<CollectionOptions<UserKind<TCols, TUid>>> & { fields?: TCols; drafts?: false; revisions?: false; uid?: TUid },
 ): UserKind<TCols, TUid>;
 
-/** A term's own fields (docs/decisions/2026-11-11-authoring-surface.md, ruling 27). */
 type TermColumns<THierarchical extends boolean> = {
   name: ColumnBuilder<"text", string, true, false>;
   slug: ColumnBuilder<"slug", string, true, true>;
@@ -759,7 +693,6 @@ type TermColumns<THierarchical extends boolean> = {
   url: ColumnBuilder<"text", string, false, true>;
 } & (THierarchical extends true ? { parent: ColumnBuilder<"integer", number, false, false> } : {});
 
-/** Field builders a term field takes in this release: no containers, rich text, files or lists of refs. */
 type TermFieldKind = Exclude<ColumnKind, "richText" | "file" | "group" | "repeater" | "blocks" | "slug" | "mediaList" | "refList">;
 type TermFields = Record<string, ColumnBuilder<TermFieldKind, any, boolean, boolean, false, boolean>>;
 
@@ -796,10 +729,6 @@ export type InferInsertModel<T extends AnyCollection> = T["$inferInsert"];
 /** A flat relation graph assembled from the explicit registries. */
 export type Schema = Record<string, AnyCollection>;
 
-// ---------------------------------------------------------------------------
-// 4. Relations
-// ---------------------------------------------------------------------------
-
 
 export interface One<TTarget extends string = string, TOptional extends boolean = boolean> {
   readonly [relationBrand]: { kind: "one"; target: TTarget; optional: TOptional };
@@ -826,7 +755,6 @@ export interface Relations<
 }
 
 
-/** Relations declared for collection `K` (empty when none). */
 type RelationsOf<TRels, K> = K extends keyof TRels
   ? NonNullable<TRels[K]> extends infer R extends Record<string, AnyRelation>
     ? R
@@ -834,10 +762,6 @@ type RelationsOf<TRels, K> = K extends keyof TRels
   : {};
 
 type TargetOf<R> = R extends { readonly [relationBrand]: { target: infer T } } ? T : never;
-
-// ---------------------------------------------------------------------------
-// 5. Filters, ordering, column selection (Drizzle 1.0 object filters)
-// ---------------------------------------------------------------------------
 
 /** Operators for one field. A bare value means `eq`. */
 export interface FieldOperators<T> {
@@ -860,7 +784,6 @@ export interface FieldOperators<T> {
   AND?: FieldFilter<T>[];
 }
 
-/** Unwrap branded Id<Kind> in filters so plain numbers (e.g. `Number(params.id)`) match. */
 type FilterValue<T> = T extends Id<any> ? number : T;
 
 /** A field condition: a bare (non-object) value or an operator object. */
@@ -884,7 +807,6 @@ export interface JsonOperators<T> {
   isNotNull?: true;
 }
 
-/** The filter one column accepts, by kind (design §3.5). */
 type ColumnFilter<C> = C extends { readonly [columnBrand]: { kind: infer K; data: infer D } }
   ? K extends "mediaList" | "select" | "refList"
     ? ListOperators<D extends readonly (infer I)[] ? I : never>
@@ -910,7 +832,6 @@ export type RelationsFilter<
   TRels,
   K extends keyof TSchema,
 > = Omit<ColumnFilters<ColumnsOf<TSchema[K]>>, keyof RelationsOf<TRels, K>> & {
-  // A `ref()` field filters its id, or the row it refers to.
   [R in keyof RelationsOf<TRels, K>]?:
     | boolean
     | (R extends keyof ColumnFilters<ColumnsOf<TSchema[K]>> ? ColumnFilters<ColumnsOf<TSchema[K]>>[R] : never)
@@ -921,7 +842,6 @@ export type RelationsFilter<
   NOT?: RelationsFilter<TSchema, TRels, K>;
 };
 
-/** Columns that can be ordered: everything but list and JSON-valued columns. */
 type OrderableKeys<TCols> = {
   [K in keyof TCols]: ColumnKindOf<TCols[K]> extends "mediaList" | "select" | "refList" | "json" | "group" | "repeater" | "blocks" ? never : K;
 }[keyof TCols];
@@ -934,10 +854,6 @@ export type OrderBy<T extends AnyCollection> = {
 export type ColumnsSelection<T extends AnyCollection> = {
   [K in keyof ColumnsOf<T>]?: boolean;
 };
-
-// ---------------------------------------------------------------------------
-// 6. Relational query config and results
-// ---------------------------------------------------------------------------
 
 /** Config for a nested `with` entry. */
 export interface NestedQueryConfig<
@@ -957,7 +873,6 @@ export interface NestedQueryConfig<
 
 type RelationKind<R> = R extends { readonly [relationBrand]: { kind: infer K } } ? K : never;
 
-/** The `media()` and `file()` columns of kind `K`: `with` puts each one's row in place of its id. */
 type LoadableColumns<TSchema extends Schema, K extends keyof TSchema> = ColumnsOfKind<ColumnsOf<TSchema[K]>, "media" | "mediaList" | "file">;
 
 export type WithConfig<TSchema extends Schema, TRels, K extends keyof TSchema> = {
@@ -1000,7 +915,6 @@ export interface FileRow {
   url: string;
 }
 
-/** What `with` puts in place of a media or file column. A file stays its id for a visitor the bucket's read rule refuses. */
 type LoadedColumn<C> = ColumnKindOf<C> extends "mediaList"
   ? MediaRow[]
   : ColumnKindOf<C> extends "media"
@@ -1012,7 +926,6 @@ type LoadedColumn<C> = ColumnKindOf<C> extends "mediaList"
 type TrueKeys<T> = { [K in keyof T]-?: T[K] extends true ? K : never }[keyof T];
 type FalseKeys<T> = { [K in keyof T]-?: T[K] extends false ? K : never }[keyof T];
 
-/** Applies a `columns` selection to a row (Drizzle semantics). */
 type PickColumns<TRow, TCols> = [TrueKeys<TCols>] extends [never]
   ? Omit<TRow, FalseKeys<TCols>>
   : Pick<TRow, TrueKeys<TCols> & keyof TRow>;
@@ -1046,10 +959,6 @@ export type QueryRow<TSchema extends Schema, TRels, K extends keyof TSchema, TCo
   Omit<PickColumns<TSchema[K]["$inferSelect"], TCols>, keyof WithResult<TSchema, TRels, K, TWith>> &
     WithResult<TSchema, TRels, K, TWith>
 >;
-
-// ---------------------------------------------------------------------------
-// 7. Registry
-// ---------------------------------------------------------------------------
 
 /**
  * `db` is imported, not constructed, so it learns your schema through this
@@ -1190,13 +1099,8 @@ type FullGlobalsMap = {
   readonly [K in keyof RegisteredGlobals]: GlobalApi<RegisteredGlobals[K] & AnyGlobal>;
 };
 
-// ---------------------------------------------------------------------------
-// 8. Unified Database & Context Capabilities
-// ---------------------------------------------------------------------------
-
 type Row<T extends AnyCollection> = T["$inferSelect"];
 type Insert<T extends AnyCollection> = T["$inferInsert"];
-/** Update patches: any subset of insertable fields. */
 type Patch<T extends AnyCollection> = Partial<Omit<Insert<T>, "locale" | "translationOf">>;
 
 /** System-scoped read-only database (`access` rules, `staticParams`, `readOnlyDb.system`). */
@@ -1275,7 +1179,6 @@ type ConnectorToolNode<Tool, Children> =
   Tool extends ConnectorToolSpec
     ? Children & ConnectorTool<Tool> & { readonly [K in Exclude<keyof Function, keyof Children>]: never }
     : Children;
-/** Dotted tool names (`"deals.list"`) as nested members (`deals.list`). */
 type ConnectorToolTree<Tools> = {
   readonly [H in ConnectorHead<ConnectorToolKeys<Tools>>]: ConnectorToolNode<
     H extends keyof Tools ? Tools[H] : unknown,
@@ -1283,26 +1186,6 @@ type ConnectorToolTree<Tools> = {
   >;
 };
 
-/**
- * Connector roles and their tools, declared by the host (for example in
- * `sp/_generated/connectors.d.ts`):
- *
- * ```ts
- * import "spacepress";
- *
- * declare module "spacepress" {
- *   interface Register {
- *     connectors: {
- *       crm: { "deals.list": { input: { stage?: string }; output: { id: string }[] } };
- *       slack: { post_message: { input: { channel: string; text: string } } };
- *     };
- *   }
- * }
- * ```
- *
- * With none declared, `connectors.<role>.<tool>` paths are untyped. Use `call` for tool names
- * that end in `enqueue`, which is reserved for queueing in a dot path.
- */
 type RegisteredConnectors = Register extends { connectors: infer C } ? C : never;
 
 /**
@@ -1322,10 +1205,6 @@ export type Once = <T>(key: string, fn: () => Awaitable<T>) => Promise<T>;
 
 /** Private file buckets keyed by export name (passed on `ctx.files`). */
 export type Files = RegisteredFiles;
-
-// ---------------------------------------------------------------------------
-// 9. Identity and access
-// ---------------------------------------------------------------------------
 
 /** The role ladder, lowest first. A role rule admits that role and every role above it. */
 export type Role = "guest" | "subscriber" | "author" | "editor" | "admin";
@@ -1424,10 +1303,6 @@ export interface AccessConfig<T extends AnyCollection = AnyCollection> {
 /** Actions and globals have no rows to filter: a shorthand or a boolean function. */
 export type GateRule<TData = Record<string, unknown>> = AccessShorthand | ((ctx: AccessCtx<TData>) => Awaitable<boolean>);
 
-// ---------------------------------------------------------------------------
-// 10. Hooks, actions, globals, config
-// ---------------------------------------------------------------------------
-
 /**
  * Throwing from any hook aborts the request and rolls back its writes. Hooks are trusted: `db` calls
  * inside them skip access rules and see every status. The kind API (`posts.create`) runs as the caller
@@ -1462,7 +1337,6 @@ export type Hooks<TSchema extends Schema> = {
   [K in keyof TSchema]?: CollectionHooks<TSchema[K]>;
 };
 
-/** A query's, mutation's, or job's input: its handler's second parameter type (after `ctx`), `{}` when omitted. */
 type HandlerInput<F> = F extends (ctx: any, input: infer I, ...rest: any[]) => any ? (unknown extends I ? {} : I) : {};
 
 /** A `query()` or `mutation()`: called from the browser by its export name, and from server code. */
@@ -1473,7 +1347,6 @@ export interface Action<TInput = any, TResult = unknown> {
 
 export type AnyAction = Action<any, unknown>;
 
-/** What `query()` and `mutation()` share. */
 interface FunctionOptions<TInput> {
   /** Who may call it. Default `"editor"`. */
   access?: GateRule<TInput>;
@@ -1689,10 +1562,6 @@ export declare function definePlugin<TSchema extends Schema = Schema>(definition
   /** Optional CLI-only migration provider (e.g. `spacepress/danger`). */
   migrationProvider?: MigrationProviderConfig;
 }): Plugin;
-
-// ---------------------------------------------------------------------------
-// 11. Shared runtime-adjacent types (runtime values live in "spacepress/server")
-// ---------------------------------------------------------------------------
 
 /** A `job()` or `cron()`: queued with `enqueue`, run off the request by Action Scheduler. */
 export interface Job<TInput = any> {

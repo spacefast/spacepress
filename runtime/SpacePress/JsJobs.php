@@ -4,18 +4,10 @@ declare(strict_types=1);
 
 namespace SpacePress;
 
-/**
- * The request's microtask queue (ECMA-262 HostEnqueuePromiseJob) and async-function bodies
- * on PHP Fibers. There is no event loop: the queue drains when the root awaits and at
- * handler end. See docs/decisions/2026-11-07-promises-generators-streams.md.
- */
 final class JsJobs {
 
-	/** @var \SplQueue<\Closure> */
 	private static ?\SplQueue $queue = null;
-	/** Rejected promises without a handler, in rejection order (HostPromiseRejectionTracker). */
 	private static ?\SplObjectStorage $unhandled = null;
-	/** Source site of the most recent suspending `await` in this request, for deadlock diagnostics. */
 	private static string $last_site = '';
 
 	public static function enqueue( \Closure $job ): void {
@@ -30,7 +22,6 @@ final class JsJobs {
 		self::$unhandled?->offsetUnset( $promise );
 	}
 
-	/** Runs queued jobs, including jobs they queue, until the queue is empty. */
 	public static function drain(): void {
 		$queue = self::$queue ??= new \SplQueue();
 		while ( ! $queue->isEmpty() ) {
@@ -53,8 +44,6 @@ final class JsJobs {
 				}
 			}
 		);
-		// The body keeps its viewer and once() scope across every await: the ones it started under,
-		// or the ones bound when it suspended, whoever resumes it.
 		$viewer     = new \ArrayObject( array( Seam::viewer() ) );
 		$once_scope = new \ArrayObject( array( class_exists( Jobs\Receipts::class, false ) ? Jobs\Receipts::scope() : 0 ) );
 		self::step( $fiber, static fn () => $fiber->start(), $viewer, $once_scope );
@@ -63,11 +52,6 @@ final class JsJobs {
 
 	private static int $depth = 0;
 
-	/**
-	 * A handler root. The outermost root starts on an empty queue and finishes it; a root
-	 * called from another (a hook during an action) shares the caller's queue and settles in place
-	 * without suspending the caller's fiber (so open SQL savepoints stay balanced).
-	 */
 	public static function run( \Closure $root, array $args ): mixed {
 		if ( self::$depth > 0 ) {
 			++self::$depth;
@@ -103,18 +87,11 @@ final class JsJobs {
 		}
 	}
 
-	/** An async function value: each call starts a new body. */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the method name used by compiled PHP.
 	public static function asyncFunction( \Closure $body ): \Closure {
 		return static fn ( mixed ...$args ): JsPromise => self::async( $body, $args );
 	}
 
-	/**
-	 * Resumes a fiber and lets the value it suspended with (a promise) schedule the next resume.
-	 *
-	 * @param \ArrayObject<int, ?Viewer> $viewer     the body's viewer, updated at each suspension
-	 * @param \ArrayObject<int, int>     $once_scope the body's once() scope, updated at each suspension
-	 */
 	private static function step( \Fiber $fiber, \Closure $resume, \ArrayObject $viewer, \ArrayObject $once_scope ): void {
 		$run     = static function () use ( $resume, $viewer, $once_scope ): mixed {
 			$awaited       = $resume();
@@ -228,7 +205,6 @@ final class JsJobs {
 		return $promise->result;
 	}
 
-	/** One macrotask from the timer seam (agent 6's Timers), if it exists and has one due. */
 	private static function run_timer(): bool {
 		return class_exists( Timers::class ) && Timers::runNext();
 	}

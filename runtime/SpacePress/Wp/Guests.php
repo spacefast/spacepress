@@ -8,20 +8,6 @@ use SpacePress\Env;
 
 use function SpacePress\db;
 
-/**
- * Guest pruning (§6.2, `spacepress.prune-guests`): an Action Scheduler recurring action (daily, group
- * `spacepress`) deletes guests (`sp_guest` users, never upgraded) whose last sign-in activity is older
- * than `SP_GUEST_TTL_DAYS` (a wp-config constant or environment variable; default 30, 0 turns
- * pruning off). Last activity is the newest refresh token spacepress-identity minted for the guest (each
- * refresh mints one), else its registration.
- *
- * What a guest owns: rows whose reference column points at its auth-collection row, and the posts
- * it authored. A guest with an auth row is deleted through the pipeline like any member delete, so
- * each reference's onDelete applies (cascade deletes, set null clears) with hooks and webhooks; its
- * posts stay, without an author (WpUserStore). A reference that still requires it (no onDelete) or
- * a hook that throws keeps the guest, logged. Each guest is pruned in its own transaction: a kept
- * guest leaves nothing half-deleted and doesn't stop the rest.
- */
 final class Guests {
 
 	public const HOOK             = 'spacepress.prune-guests';
@@ -32,29 +18,24 @@ final class Guests {
 			self::HOOK,
 			static function (): void {
 				$plugin = Runtime::plugin();
-				// Pruning deletes rows: skip it while storage is behind or no app runs; it recurs.
 				if ( null !== $plugin && $plugin->unavailable() === null && $plugin->app() !== null ) {
 					self::prune();
 				}
 			}
 		);
-		// Installing, not serving: a managed build schedules it from initialize.
 		add_action( 'action_scheduler_init', static fn () => Runtime::installs() ? self::install() : null );
 	}
 
-	/** The daily guest pruning. */
 	public static function install(): void {
 		if ( Runtime::plugin() !== null && ! as_has_scheduled_action( self::HOOK, array(), 'spacepress' ) ) {
 			as_schedule_recurring_action( time() + 3600, DAY_IN_SECONDS, self::HOOK, array(), 'spacepress' );
 		}
 	}
 
-	/** What {@see install()} leaves: the pruning scheduled. */
 	public static function installed(): bool {
 		return Runtime::plugin() === null || as_has_scheduled_action( self::HOOK, array(), 'spacepress' );
 	}
 
-	/** @return array{pruned: list<int>, kept: list<array{id: int, reason: string}>} */
 	public static function prune(): array {
 		$out  = array(
 			'pruned' => array(),
@@ -62,7 +43,7 @@ final class Guests {
 		);
 		$days = self::ttlDays();
 		if ( null === $days || ! IdentityBridge::available() ) {
-			return $out; // guests exist only with spacepress-identity
+			return $out;
 		}
 		$db     = Runtime::plugin()?->connection() ?? throw new \LogicException( 'No SpacePress app is active' );
 		$cutoff = time() - $days * 86_400;
@@ -84,7 +65,6 @@ final class Guests {
 		return $out;
 	}
 
-	/** Days a guest may stay inactive, or null when pruning is off. */
 	public static function ttlDays(): ?int { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$raw = trim( (string) Env::get( 'SP_GUEST_TTL_DAYS' ) );
 		if ( '' === $raw ) {
@@ -99,10 +79,6 @@ final class Guests {
 		return 0 === (int) $raw ? null : (int) $raw;
 	}
 
-	/**
-	 * Lock what a guest upgrade locks and changes (identity's account row, then the user's roles),
-	 * recheck with a locking read, delete. False when an upgrade or sign-in committed first.
-	 */
 	private static function prune_one( Connection $db, int $id, int $cutoff ): bool {
 		$db->run( 'SELECT wp_user_id FROM `' . $db->wpdb()->prefix . 'sp_identity_accounts` WHERE wp_user_id = ? FOR UPDATE', array( $id ) );
 		if ( $db->run( self::stale_sql( $db, true ), array( $cutoff, $id ) ) === array() ) {
@@ -116,7 +92,7 @@ final class Guests {
 		);
 		$collection = db()->schema()->auth()['collection'] ?? null;
 		if ( null !== $collection && db()->findFirst( $collection, array( 'where' => array( 'id' => $id ) ) ) !== null ) {
-			db()->delete( $collection, array( 'id' => $id ) ); // onDelete, hooks, webhooks; then the user
+			db()->delete( $collection, array( 'id' => $id ) );
 		} else {
 			WpUserStore::deleteUser( $db, $id );
 		}
@@ -124,7 +100,6 @@ final class Guests {
 		return true;
 	}
 
-	/** Guests last active before ? (unix seconds); with $one, just user ?, locked. */
 	private static function stale_sql( Connection $db, bool $one ): string {
 		$wpdb = $db->wpdb();
 		$caps = $wpdb->get_blog_prefix() . 'capabilities';

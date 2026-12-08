@@ -12,16 +12,8 @@ use SpacePress\Schema;
 use SpacePress\Source;
 use SpacePress\Store;
 
-/**
- * Post-backed collections (§4.2, §3.5.1): the row is the `wp_posts` row plus its SCF postmeta.
- * Reads run the compiled SQL over wp_posts/wp_postmeta directly (one LEFT JOIN per used meta
- * column); serialized lists are normalised to JSON and group/repeater/blocks are filled from SCF
- * after the query. Writes go through wp_insert_post/wp_update_post + update_field inside the
- * request transaction, with editor hooks muted (Connection::core).
- */
 final class WpPostStore implements Store {
 
-	/** The sync uid (§5.3): hidden meta, not an SCF field. */
 	public const UID_META           = '_sp_uid';
 	public const CREATED_AT_META    = '_sp_created_at';
 	public const UPDATED_AT_META    = '_sp_updated_at';
@@ -29,34 +21,22 @@ final class WpPostStore implements Store {
 	public const DELETED_BY_META    = '_sp_deleted_by';
 	public const DELETED_GROUP_META = '_sp_deleted_group';
 
-	/** @var array<string, Source> */
 	private array $sources = array();
-	/** Trashed posts are read too ({@see withTrash()}). */
 	private bool $trashVisible = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
-	/** While set, password visibility is decided in SQL only ({@see withSqlVisibility()}). */
 	private bool $sqlVisibility = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
-	/** @var array<string, array{sql: string, params: list<mixed>}> the posts a SQL-only check is about */
 	private array $sqlScope = array(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
-	/** @var array<string, array> Request-local SQL visibility guards. */
 	private array $visibility         = array();
 	private int $visibilityGeneration = -1; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 
-	/** Maximum distinct post passwords hashed against a `wp-postpass_*` cookie per request. */
 	public const MAX_PASSWORD_HASH_CHECKS = 16;
-	/** Count of phpass CheckPassword() calls executed (for tests and telemetry). */
 	public static int $passwordHashChecks = 0; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 
-	/** @var ?array{collection: string, viewer: \SpacePress\Viewer, password: string} */
 	private ?array $readPassword = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
-	/** Optional single post ID narrowing cookie verification on item reads. */
 	private ?int $passwordPostId   = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 	private ?\PasswordHash $hasher = null;
-	/** @var array<string, string> cookie phpass hash => matched uppercase hex password */
 	private array $cookieMatch = array(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
-	/** @var array<string, array<string, bool>> cookie phpass hash => [uppercase hex password => matched] */
 	private array $cookieChecked = array(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 
-	/** What follows the item's id in the name of its staged revision ({@see stagedName()}). */
 	public const STAGED_SUFFIX = '-autosave-staged-v1';
 
 	/**
@@ -99,8 +79,6 @@ final class WpPostStore implements Store {
 		return $this->dialect;
 	}
 
-	// ================================================================ reads
-
 	public function source( string $collection ): Source {
 		$use_shadow = $this->shadow->is_ready( $collection );
 		$key        = $this->db->prefix() . ':' . $collection . ( $this->trashVisible ? ':trash' : '' ) . ( $use_shadow ? ':shadow' : ':meta' ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
@@ -112,10 +90,6 @@ final class WpPostStore implements Store {
 		return new Source( $source->table, str_replace( "NOT IN ('trash', ", 'NOT IN (', $source->baseWhere ), $source->columns ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 	}
 
-	/**
-	 * Run $fn with trashed posts readable: what wp-admin's own trash, untrash and permanent delete
-	 * need to know of the row (its status reads as `draft`). Every other read leaves the trash out.
-	 */
 	public function withTrash( callable $fn ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP parameter name.
 		$previous           = $this->trashVisible; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		$this->trashVisible = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
@@ -130,16 +104,6 @@ final class WpPostStore implements Store {
 		return false;
 	}
 
-	/**
-	 * Run $fn with password visibility decided in SQL only ({@see passwordGuard()}), loading no post:
-	 * for a delete's check about the posts that reference a row. It fails closed: a protected post the
-	 * viewer's password proof doesn't open counts as hidden, even for an editor. Nothing is cached.
-	 * $scope is a query for the ids of the posts in question, per collection: a post-password cookie
-	 * is checked only against the passwords those posts hold. A collection outside it opens no
-	 * protected post by cookie.
-	 *
-	 * @param array<string, array{sql: string, params: list<mixed>}> $scope
-	 */
 	public function withSqlVisibility( callable $fn, array $scope = array() ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP parameter name.
 		$previous            = array( $this->sqlVisibility, $this->sqlScope ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		$this->sqlVisibility = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
@@ -151,7 +115,6 @@ final class WpPostStore implements Store {
 		}
 	}
 
-	/** Narrow `wp-postpass_*` cookie verification to a single post ID when reading one item. */
 	public function withPasswordPostId( ?int $postId, callable $fn ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase, Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP method name. Preserve the existing PHP variable name. Preserve the existing PHP parameter name.
 		$previous             = $this->passwordPostId; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		$this->passwordPostId = null !== $postId && $postId > 0 ? $postId : null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP property name. Preserve the existing PHP variable name.
@@ -179,8 +142,6 @@ final class WpPostStore implements Store {
 			return $this->visibility[ $key ];
 		}
 		$spec = $this->schema->collection( $collection );
-		// WordPress's own posts: an unpublished post is read only by whom core lets read it (its author,
-		// editors), whatever the app's rule says; the rule can only narrow that.
 		if ( $spec['native'] ?? false ) {
 			$native = NativePosts::readGuard( $this->db, $viewer );
 			if ( null !== $native ) {
@@ -190,7 +151,6 @@ final class WpPostStore implements Store {
 		return $this->visibility[ $key ] = $this->password_guards( $collection, $viewer, $spec, $forSelect ); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Keep the assignment and its test together. Preserve the existing PHP variable name.
 	}
 
-	/** @return list<array|\SpacePress\SqlPredicate> the password-protection guards of a post kind for $viewer */
 	private function password_guards( string $collection, \SpacePress\Viewer $viewer, array $spec, bool $forSelect ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$statusFilter = $this->trashVisible // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase, WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP variable name. Preserve the existing PHP property name.
 			? "post_status NOT IN ('auto-draft', 'inherit')"
@@ -201,7 +161,6 @@ final class WpPostStore implements Store {
 			if ( $forSelect ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				return array( $guard );
 			}
-			// An empty scope certifies that even consumers which run their own query can see every row.
 			$hidden = $this->db->run(
 				'SELECT 1 FROM `' . $this->db->wpdb()->posts . '` p WHERE p.post_type = ? AND p.' . $statusFilter . ' AND NOT (' // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				. str_replace( '{a}', 'p', $guard->sql ) . ') LIMIT 1',
@@ -217,8 +176,6 @@ final class WpPostStore implements Store {
 			$cached = wp_cache_get_multiple( array( 'last_changed', $key ), 'posts' );
 			$stamp  = ( $cached['last_changed'] ?? false ) ?: wp_cache_get_last_changed( 'posts' ); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
 			if ( ( $cached[ $key ] ?? false ) === $stamp ) {
-				// A concurrent write can invalidate this hint after it is read. The row query still
-				// tests the actual password. A cached absence cannot make a protected row readable.
 				return array( $public );
 			}
 		}
@@ -234,7 +191,6 @@ final class WpPostStore implements Store {
 		}
 		_prime_post_caches( array_map( 'intval', array_column( $posts, 'ID' ) ), false, false );
 		if ( null !== $this->passwordPostId && array() !== $posts ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-			// Prioritize the targeted item's password before unrelated posts can spend the hash budget.
 			foreach ( $posts as $idx => $candidate ) {
 				if ( (int) $candidate['ID'] === $this->passwordPostId ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 					if ( 0 !== $idx ) {
@@ -265,8 +221,6 @@ final class WpPostStore implements Store {
 		if ( ! $forSelect ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			return array() === $hidden ? array() : array( array( $spec['primaryKey'] => array( 'notIn' => $hidden ) ) );
 		}
-		// A password proof still has to match the row when SQL reads it. Editors may read the
-		// rows they can edit independently of which password those rows hold.
 		$passwords = self::password_predicate( array( ...$public->params, ...array_map( 'strval', array_keys( array_filter( $acceptedPasswords ) ) ) ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		if ( array() === $editable ) {
 			return array( $passwords );
@@ -276,10 +230,6 @@ final class WpPostStore implements Store {
 		return array( new \SpacePress\SqlPredicate( "({$passwords->sql} OR {a}.ID IN ($placeholders))", array( ...$passwords->params, ...$editable ) ) );
 	}
 
-	/**
-	 * @param array{sql: string, params: list<mixed>}|false|null $scope the ids of the posts a cookie is
-	 *   checked against: null for every post of the kind, false for none
-	 */
 	private function password_guard( string $collection, \SpacePress\Viewer $viewer, array $spec, array|false|null $scope = null ): \SpacePress\SqlPredicate {
 		// HEX preserves byte equality, including case and trailing spaces, on both MySQL
 		// and the SQLite translator. The site's text collation must not unlock a password.
@@ -310,7 +260,7 @@ final class WpPostStore implements Store {
 					$hex = strtoupper( (string) $row['password'] );
 					if ( $this->check_cookie_hex( $hex, $hash ) ) {
 						$accepted[] = $hex;
-						break; // One cookie hash matches at most one distinct plaintext password.
+						break;
 					}
 				}
 			}
@@ -318,10 +268,6 @@ final class WpPostStore implements Store {
 		return self::password_predicate( array_values( array_unique( $accepted ) ) );
 	}
 
-	/**
-	 * Verify a `wp-postpass_*` cookie against one known post ID first so an item route or single-post
-	 * capability check never exhausts the collection-wide hash budget on unrelated posts first.
-	 */
 	public function primeCookieForPost( string $collection, int $post_id ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( $post_id <= 0 ) {
 			return;
@@ -340,7 +286,6 @@ final class WpPostStore implements Store {
 		}
 	}
 
-	/** True when a structurally valid WordPress `wp-postpass_*` cookie is present on this request. */
 	public static function hasPostPassCookie(): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return null !== self::postpass_cookie();
 	}
@@ -370,7 +315,6 @@ final class WpPostStore implements Store {
 		return $this->hasher;
 	}
 
-	/** Bounded, memoized phpass verification for one uppercase hex password against $hash. */
 	private function check_cookie_hex( string $hex, string $hash ): bool {
 		if ( isset( $this->cookieMatch[ $hash ] ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			return $this->cookieMatch[ $hash ] === $hex; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
@@ -395,12 +339,10 @@ final class WpPostStore implements Store {
 		return $matched;
 	}
 
-	/** @param list<string> $accepted */
 	private static function password_predicate( array $accepted ): \SpacePress\SqlPredicate {
 		return new \SpacePress\SqlPredicate( 'HEX({a}.post_password) IN (' . implode( ', ', array_fill( 0, count( $accepted ), '?' ) ) . ')', $accepted );
 	}
 
-	/** Native REST's password proof belongs only to its collection and explicit viewer, including nested dispatches. */
 	public function withReadPassword( string $collection, \SpacePress\Viewer $viewer, ?string $password, callable $read ): mixed {
 		$previous           = $this->readPassword; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		$this->readPassword = null === $password ? null : array( // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
@@ -423,7 +365,6 @@ final class WpPostStore implements Store {
 			&& hash_equals( $password, $proof['password'] ) ) {
 			return true;
 		}
-		// Match WordPress's post-password cookie, without its REST filter borrowing the ambient user's edit authority.
 		$hash = self::postpass_cookie();
 		if ( null === $hash ) {
 			return false;
@@ -533,14 +474,14 @@ final class WpPostStore implements Store {
 				'date' === $type => new ColumnRef( $this->dialect->isoDate( $v ), $m( $col ), $v, 'scalar' ),
 				'json' === $type => new ColumnRef( $v, $m( $col ), '', 'json' ),
 				'select' === $type, 'mediaList' === $type => new ColumnRef( $v, $m( $col ), '{j}.meta_value', 'serialized-list' ),
-				'refList' === $type => new ColumnRef( 'NULL', '', '', 'serialized-list' ), // read from the join table
+				'refList' === $type => new ColumnRef( 'NULL', '', '', 'serialized-list' ),
 				in_array( $type, array( 'group', 'repeater', 'blocks' ), true ) => new ColumnRef( 'NULL', $m( $col ), "NULLIF(NULLIF({j}.meta_value, ''), '0')", 'json' ),
 				default => new ColumnRef( $v, $m( $col ), $v, 'scalar' ),
 			};
 		}
 
 		if ( $spec['localized'] ?? false ) {
-			$refs['translationGroup'] = Polylang::ref( 'translationGroup', $this->db->prefix(), array() ); // the group lives in Polylang
+			$refs['translationGroup'] = Polylang::ref( 'translationGroup', $this->db->prefix(), array() );
 		}
 
 		return new Source(
@@ -557,13 +498,6 @@ final class WpPostStore implements Store {
 		return $this->finish( $collection, $rows );
 	}
 
-	/**
-	 * Post-process raw SQL rows into the §3.4 storage form: serialized arrays → JSON lists;
-	 * group/repeater/blocks read through SCF (meta cache primed once for the page).
-	 *
-	 * @param list<array<string, mixed>> $rows
-	 * @return list<array<string, mixed>>
-	 */
 	private function finish( string $collection, array $rows, bool $from_shadow = true, bool $meta_hydrated = false ): array {
 		if ( array() === $rows ) {
 			return array();
@@ -578,7 +512,6 @@ final class WpPostStore implements Store {
 		if ( ! $meta_hydrated ) {
 			foreach ( $spec['columns'] as $col => $def ) {
 				$col = (string) $col;
-				// A read that selected some columns (`columns`) finishes only those.
 				if ( isset( $shadow_cols[ $col ] ) ) {
 					continue;
 				}
@@ -696,12 +629,6 @@ final class WpPostStore implements Store {
 		return Js::jsonStringify( $ints ? array_map( 'intval', $list ) : array_map( 'strval', $list ) );
 	}
 
-	/**
-	 * Rows for arbitrary posts (revisions) read through the same mapping as live rows, with
-	 * $where (aliases: r = the post) replacing the collection's baseWhere.
-	 *
-	 * @return list<array<string, mixed>>
-	 */
 	private function rows_where( string $collection, string $where, array $params ): array {
 		$is_revision = str_contains( $where, "'revision'" );
 		$src         = $is_revision ? $this->build_source( $collection, false, false ) : $this->source( $collection );
@@ -760,8 +687,6 @@ final class WpPostStore implements Store {
 		return $this->finish( $collection, $rows, ! $is_revision );
 	}
 
-	// ================================================================ writes
-
 	public function insert( string $collection, array $values ): int|string {
 		$spec = $this->schema->collection( $collection );
 		$this->check_unique( $collection, $values, 0 );
@@ -798,8 +723,6 @@ final class WpPostStore implements Store {
 				&& in_array( $post['post_status'] ?? null, array( 'publish', 'future', 'private' ), true );
 			$preserveSlug = isset( $spec['slug'] ) && ! array_key_exists( 'post_name', $post ) && ! $publishing; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			if ( $preserveSlug ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-				// An omitted/unchanged slug is not input. Native title edits must not repair it
-				// against competitors that the caller may not be allowed to read.
 				$post['post_name'] = (string) get_post_field( 'post_name', $id, 'raw' );
 			}
 			$post['ID'] = $id;
@@ -934,7 +857,6 @@ final class WpPostStore implements Store {
 		clean_post_cache( $id );
 	}
 
-	/** Core wp_posts fields for the columns present in $values (§4.4). */
 	private function core_post( array $spec, array $values ): array {
 		$post = array();
 		$map  = array();
@@ -1024,7 +946,6 @@ final class WpPostStore implements Store {
 		}
 	}
 
-	/** Pass the slug through verbatim (SpacePress already checked it is unique in this post type). */
 	private function with_slug( array $post, callable $fn, bool $preserveEmpty = false ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP parameter name. Preserve the existing PHP variable name.
 		if ( ! isset( $post['post_name'] ) || ( '' === $post['post_name'] && ! $preserveEmpty ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			return $fn();
@@ -1075,13 +996,11 @@ final class WpPostStore implements Store {
 		}
 	}
 
-	/** True when the column lives in postmeta (an SCF field), not in a wp_posts column. */
 	public function isMeta( array $spec, string $col ): bool {
 		if ( $col === $spec['primaryKey'] || $col === ( $spec['title'] ?? null ) || $col === ( $spec['content'] ?? null ) || $col === ( $spec['slug'] ?? null ) || $col === ( $spec['excerpt'] ?? null ) ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
 			return false;
 		}
 
-		// A many-ref's links live in SpacePress's join table, not in postmeta.
 		return ! ( $spec['columns'][ $col ]['system'] ?? false ) && ( $spec['columns'][ $col ]['type'] ?? null ) !== 'refList';
 	}
 
@@ -1099,12 +1018,6 @@ final class WpPostStore implements Store {
 		return false;
 	}
 
-	/**
-	 * unique() on a post-backed column (§3.5.1): core wp_posts columns (slug, title), system `_sp_uid`,
-	 * and un-backfilled legacy meta columns check inside the request transaction. Declared custom meta
-	 * columns backed by an active `{prefix}sp__meta_<kind>` shadow table are enforced natively by the
-	 * SQL `UNIQUE` index on `{prefix}sp__meta_<kind>`, avoiding unindexed `wp_postmeta` `FOR UPDATE` scans.
-	 */
 	private function check_unique( string $collection, array $values, int $self ): void { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.selfFound -- Preserve the existing PHP parameter name.
 		$spec        = $this->schema->collection( $collection );
 		$wpdb        = $this->db->wpdb();
@@ -1117,13 +1030,11 @@ final class WpPostStore implements Store {
 				continue;
 			}
 			if ( isset( $shadow_cols[ $col ] ) ) {
-				// Enforced atomically by the real SQL UNIQUE index on `{prefix}sp__meta_<kind>`.
 				continue;
 			}
 			$hit = match ( true ) {
 				$col === ( $spec['slug'] ?? null ) => $this->db->run( "SELECT p.ID FROM `{$wpdb->posts}` p WHERE p.post_name = ? AND $live LIMIT 1 FOR UPDATE", array( (string) $v, $spec['wp']['postType'], $self ) ), // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
 				$col === ( $spec['title'] ?? null ) => $this->db->run( "SELECT p.ID FROM `{$wpdb->posts}` p WHERE p.post_title = ? AND $live LIMIT 1 FOR UPDATE", array( (string) $v, $spec['wp']['postType'], $self ) ), // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
-				// A trashed post keeps its uid and can be restored, so it still owns it.
 				'uid' === $col && ( $def['system'] ?? false ) => $this->db->run(
 					"SELECT m.post_id FROM `{$wpdb->postmeta}` m JOIN `{$wpdb->posts}` p ON p.ID = m.post_id WHERE m.meta_key = ? AND m.meta_value = ? AND p.post_type = ? AND p.post_status NOT IN ('auto-draft', 'inherit') AND p.ID <> ? LIMIT 1 FOR UPDATE",
 					array( self::UID_META, (string) $v, $spec['wp']['postType'], $self ),
@@ -1139,8 +1050,6 @@ final class WpPostStore implements Store {
 		}
 	}
 
-	// ================================================================ globals: handled by WpTableStore (options)
-
 	public function globalRead( string $name ): ?array {
 		throw new \LogicException( 'globals live in options; CompositeStore routes them to WpTableStore' );
 	}
@@ -1149,15 +1058,12 @@ final class WpPostStore implements Store {
 		throw new \LogicException( 'globals live in options; CompositeStore routes them to WpTableStore' );
 	}
 
-	// ================================================================ revisions (§4.7): WP revisions + SCF meta
-
 	private const REV_META     = '_sp_rev_meta';
 	private const REV_SEQ_META = '_sp_rev_seq';
 
 	public function revisions( string $collection, int|string $pk ): array {
 		$rows    = $this->rows_where( $collection, "r.post_type = 'revision' AND r.post_parent = ? AND r.post_name NOT LIKE '%autosave%'", array( (int) $pk ) );
 		$entries = array_map( fn ( array $row ) => $this->revision_entry( $collection, (int) $pk, $row ), $rows );
-		// Backfill monotonic 1-based version numbers oldest-to-newest for any WP-core-created revision lacking `_sp_rev_meta`.
 		$total = count( $entries );
 		for ( $i = 0; $i < $total; $i++ ) {
 			if ( 0 === $entries[ $i ]['version'] ) {
@@ -1226,7 +1132,7 @@ final class WpPostStore implements Store {
 				}
 			}
 		}
-		if ( $spec['localized'] ?? false ) { // a revision post has no language: its group is the parent's
+		if ( $spec['localized'] ?? false ) {
 			$row['translations'] = Js::jsonStringify( Polylang::group( $pk, $this->schema->locales()['all'] ?? array() ) ?: new \stdClass() ); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
 		}
 		$row[ $spec['primaryKey'] ] = $pk;
@@ -1244,7 +1150,6 @@ final class WpPostStore implements Store {
 		);
 	}
 
-	/** True when the post's row differs from the revision's, ignoring `onUpdate` columns. */
 	public function revisionDiffers( string $collection, int $pk, int $revisionId ): bool { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$spec = $this->schema->collection( $collection );
 		$live = $this->rows_where( $collection, 'r.ID = ?', array( $pk ) )[0] ?? null;
@@ -1261,7 +1166,6 @@ final class WpPostStore implements Store {
 		return false;
 	}
 
-	/** @return array<string, true> the row columns a revision post doesn't carry itself */
 	private function snapshot_keys( array $spec ): array {
 		$keys = array();
 		foreach ( array( 'status', 'publishedAt', 'author', 'createdAt', 'updatedAt', 'deletedAt', 'deletedBy', 'deletedGroup' ) as $col ) {
@@ -1273,13 +1177,12 @@ final class WpPostStore implements Store {
 			$keys[ $spec['slug'] ] = true;
 		}
 		if ( $spec['localized'] ?? false ) {
-			$keys['locale'] = true; // immutable per row, so a revision's locale is its parent's
+			$keys['locale'] = true;
 		}
 
 		return $keys;
 	}
 
-	/** A WP revision of the post as it is now (snapshotRevision fills in its fields, keep-all, §4.7). */
 	public function revisionWrite( string $collection, int|string $pk, array $encodedRow, ?int $userId, array $meta = array() ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$id  = (int) $pk;
 		$seq = (int) get_metadata( 'post', $id, self::REV_SEQ_META, true );
@@ -1337,8 +1240,6 @@ final class WpPostStore implements Store {
 		update_metadata( 'post', $revisionId, '_sp_system', wp_slash( Js::jsonStringify( $parent ) ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 	}
 
-	// ================================================================ staged versions ({@see Staged})
-
 	/**
 	 * The status of an item's staged revision. Every revision core reads, it reads with status
 	 * `inherit`: revision lists, the autosaves route the block editor picks the user's autosave from,
@@ -1358,17 +1259,10 @@ final class WpPostStore implements Store {
 		return $pk . self::STAGED_SUFFIX;
 	}
 
-	/** The id of the item's staged revision, or null when nothing is staged. */
 	public function stagedId( int $pk ): ?int {
 		return $this->stagedIds( array( $pk ) )[ $pk ] ?? null;
 	}
 
-	/**
-	 * Staged revisions by item: of $pks, or of every item of $collection.
-	 *
-	 * @param ?list<int> $pks
-	 * @return array<int, int> item id => staged revision id
-	 */
 	public function stagedIds( ?array $pks, ?string $collection = null ): array {
 		$posts = $this->db->wpdb()->posts;
 		if ( null === $pks ) {
@@ -1396,20 +1290,12 @@ final class WpPostStore implements Store {
 		return $out;
 	}
 
-	/**
-	 * Take the item's row lock for the rest of the transaction and return its staged revision id as
-	 * committed now. Stagers, promoters and discarders of one item therefore run one at a time, and
-	 * an item never has two staged revisions. A request whose own snapshot is older than what the
-	 * lock shows (another request changed the item's post or its staged version first) is a 409 to
-	 * retry, never a write on top of what it has not read.
-	 */
 	public function stagedLock( int $pk ): ?int {
 		$read = function ( string $lock ) use ( $pk ): array {
 			$posts      = $this->db->wpdb()->posts;
 			$postmeta   = $this->db->wpdb()->postmeta;
 			$item       = $this->db->run( "SELECT * FROM `$posts` WHERE ID = ?$lock", array( $pk ) );
 			$collection = CoreAccess::collection( (string) get_post_type( $pk ) );
-			// The item's SpacePress fields live in its meta (and shadow index table when ready): a write of only those leaves the post row as it was.
 			$prefix       = $this->db->wpdb()->esc_like( null !== $collection ? ( $this->schema->collection( $collection )['wp']['metaPrefix'] ?? 'sp_' ) : 'sp_' );
 			$itemMeta     = $this->db->run( // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				"SELECT meta_id, meta_key, meta_value FROM `$postmeta` WHERE post_id = ? AND (meta_key LIKE ? OR meta_key LIKE ?) ORDER BY meta_id$lock",
@@ -1440,14 +1326,6 @@ final class WpPostStore implements Store {
 		return false === $last ? null : (int) $last['ID'];
 	}
 
-	/**
-	 * Write the item's staged revision ($rid, or a new one): the item's row as it is now with
-	 * $values, the storage form of every staged field, over it. So the revision always reads back as
-	 * the whole row the item would have once promoted, and wp-admin's revision screen compares it
-	 * with the live post field by field. Returns the revision id.
-	 *
-	 * @param array<string, int|float|string|null> $values
-	 */
 	public function stagedWrite( string $collection, int $pk, ?int $rid, array $values, ?int $userId ): int { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$spec   = $this->schema->collection( $collection );
 		$live   = $this->rows_where( $collection, 'r.ID = ?', array( $pk ) )[0] ?? null;
@@ -1489,17 +1367,12 @@ final class WpPostStore implements Store {
 		return $id;
 	}
 
-	/**
-	 * A staged revision that was promoted or discarded becomes an ordinary revision of the item, with
-	 * core's name and status: it stays in the item's history and no longer answers as its staged version.
-	 */
 	public function stagedRetire( int $pk, int $rid ): void {
 		$this->db->touchPost( $rid );
 		$this->db->run( 'UPDATE `' . $this->db->wpdb()->posts . "` SET post_name = ?, post_status = 'inherit' WHERE ID = ? AND post_parent = ?", array( $pk . '-revision-v1', $rid, $pk ) );
 		clean_post_cache( $rid );
 	}
 
-	/** WP cron publishes `future` posts (§6.3); reads see the new status through the CASE mapping. */
 	public function promoteDue( string $collection, string $nowIso ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		return array();
 	}

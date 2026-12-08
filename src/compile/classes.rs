@@ -1,4 +1,3 @@
-//! Class dispatch uses the existing object handles; PHP's object model is not JavaScript's.
 use super::*;
 
 #[derive(Clone)]
@@ -12,13 +11,9 @@ pub(super) struct CompiledClass {
     methods: HashMap<(bool, String), (String, Ty)>,
     fields: String,
     _static_data: Value,
-    /// Kept alive with the class: captured-data helpers are cached by allocation address.
     _private_static_data: Option<Value>,
-    /// Private field types by (static, `#name`); private state never joins the instance shape.
     privates: HashMap<(bool, String), Ty>,
-    /// Classes from imported JavaScript use checked dynamic receivers, arguments and fields.
     pub(super) javascript: bool,
-    /// Prototype accessors by (static, name), including inherited ones, with their value type.
     accessors: HashMap<(bool, String), Accessor>,
 }
 
@@ -143,27 +138,19 @@ impl<'a, 'p> Compiler<'a, 'p> {
     }
 
     pub(super) fn ensure_class(&mut self, class: &Rc<ClassValue>) -> Result<usize> {
-        // Classes carry static state, so each plugin compiles its own copy: the id is interned
-        // per (owner, class), never derived from the pointer's bits.
         let next = self.class_ids.len();
         let id = *self
             .class_ids
             .entry((self.owner(), Rc::as_ptr(class) as usize))
             .or_insert(next);
         if !self.classes.contains_key(&id) {
-            // A refused class registers nothing, so the next reference compiles it again and reports
-            // the refusal (`instanceof` narrowing compiles the class speculatively; see `attempt`).
             let caller = std::mem::replace(&mut self.current, format!("%class{id}"));
-            // Helper signatures can depend on the provisional class shape. Keep their failures
-            // local to this build, just as receiver typing keeps its own failure cache.
             let outer_failures = std::mem::take(&mut self.failed_helpers);
             let compiled = self.attempt(|this| this.compile_class(id, class));
             self.failed_helpers = outer_failures;
             self.current = caller;
             compiled?;
         }
-        // A function that uses a class may run any of its code (constructor, field initializers,
-        // methods, accessors): the call graph says so, for the check that a query never writes.
         let caller = self.current.clone();
         self.calls.entry(caller).or_default().insert(format!("%class{id}"));
         Ok(id)
@@ -186,8 +173,6 @@ impl<'a, 'p> Compiler<'a, 'p> {
             Some(Ty::Obj(f)) => f,
             _ => IndexMap::new(),
         };
-        // Insert the identity before resolving annotations, including references to this class.
-        // Private statics live on the descriptor, never in the public statics object.
         let (private_static_data, public_static_data): (IndexMap<_, _>, IndexMap<_, _>) = class
             .statics
             .iter()
@@ -241,8 +226,6 @@ impl<'a, 'p> Compiler<'a, 'p> {
                             "this field needs a type annotation; only plain data initializers infer a field type",
                         )
                     };
-                    // Static initializers already ran exactly once during module evaluation.
-                    // Instance initializers must never run effects merely to infer a type.
                     let value = if field.is_static {
                         class.statics[name].clone()
                     } else {
@@ -359,7 +342,6 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 (Some(a), _) => self.resolve_runtime_ann(a, class.env.module)?,
                 (None, Some(inherited)) => inherited.ty.clone(),
                 (None, None) if javascript => Ty::Dynamic,
-                // Inferred from the getter body when it compiles, before any method reads it.
                 (None, None) if getter.is_some() => Ty::Unknown,
                 (None, None) => {
                     return err_help(
@@ -381,7 +363,6 @@ impl<'a, 'p> Compiler<'a, 'p> {
         }
         self.classes.get_mut(&id).unwrap().accessors = accessors;
         let env = self.class_environment(class);
-        // Helpers are shared across callers; class_access_guard rejects execution in access rules.
         let db_mode = super::DbMode::Full;
         let constructing_env = Scope::new(Some(env.clone()), env.module);
         constructing_env.vars.borrow_mut().insert(
@@ -394,7 +375,6 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 ann: None,
             },
         );
-        // Access rules may encounter a class compiled earlier by an action. Validate each use below too.
         let mut field_body = String::new();
         if c.fields
             .iter()
@@ -593,7 +573,6 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 (false, true) => private_methods.push(entry),
             }
         }
-        // `[symbol](...) {}` methods: the evaluator resolved each key when the class was defined.
         let mut symbol_entries = [Vec::new(), Vec::new()];
         for (method, key) in c.symbol_methods.iter().zip(&class.symbol_keys) {
             if !javascript {
@@ -603,8 +582,6 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     "name the method",
                 );
             }
-            // Other well-known symbols change built-in protocols (iteration, string tags) that
-            // SpacePress's runtime doesn't route through class members.
             if let SymbolVal::WellKnown(name) = &**key
                 && !(*name == "hasInstance" && method.is_static)
             {
@@ -705,8 +682,6 @@ impl<'a, 'p> Compiler<'a, 'p> {
             let ArrEl::Item(expression) = syntax else {
                 unreachable!("plain_args rejects spreads")
             };
-            // Match ordinary calls: mutation effects can broaden a read view
-            // without changing the binding's authored argument contract.
             if !assignable(&arg.ty, &want)
                 && (arg.ty.is_nullable() && !want.is_nullable()
                     || !self
@@ -815,7 +790,6 @@ impl<'a, 'p> Compiler<'a, 'p> {
 
     pub(super) fn class_access_guard(&self, span: Span) -> Result<()> {
         if self.fx.as_ref().is_some_and(|f| f.db_mode.is_restricted()) {
-            // Until method effects participate in access-rule authority, refuse the seam entirely.
             return err_help(
                 span,
                 "class construction and method calls are unsupported in access rules",
@@ -950,7 +924,6 @@ impl<'a, 'p> Compiler<'a, 'p> {
         ))
     }
 
-    /// The innermost lexical class declaring `#name`, as its descriptor expression and value type.
     pub(super) fn private_member(&mut self, name: &str, span: Span) -> Result<(String, Ty)> {
         self.private_owner(name, span).map(|(class, ty, _)| (class, ty))
     }
@@ -1011,7 +984,6 @@ impl<'a, 'p> Compiler<'a, 'p> {
         Ok(Out::atom(read(&receiver.php), if is_method { Ty::Dynamic } else { ty }))
     }
 
-    /// Class values are valid private receivers (static private members).
     pub(super) fn private_receiver(&mut self, obj: &Expr) -> Result<Out> {
         let receiver = self.expr(obj)?;
         if matches!(receiver.ty, Ty::Class(_)) {
@@ -1087,7 +1059,6 @@ impl<'a, 'p> Compiler<'a, 'p> {
         Ok(Out::atom(call(&receiver.php), ret))
     }
 
-    /// `super.name` reads: the parent's accessor runs with the current receiver; methods become values.
     pub(super) fn super_member(&mut self, member: &str, span: Span) -> Result<Out> {
         let Some(Value::Class(class)) = self.fx().env.lookup(":class").map(|b| b.value) else {
             return err(span, "super requires a class method");
@@ -1134,7 +1105,6 @@ impl<'a, 'p> Compiler<'a, 'p> {
         ))
     }
 
-    /// Error members inherited from the built-in root: read and written through JavaScript lookup.
     pub(super) fn error_member(&self, ty: &Ty, prop: &str) -> Option<Ty> {
         if !self.error_instance(ty) || ty.non_null().field(prop).is_some() {
             return None;
@@ -1146,7 +1116,6 @@ impl<'a, 'p> Compiler<'a, 'p> {
         }
     }
 
-    /// Instances of classes whose chain reaches `extends Error` (or another `ERROR_CONSTRUCTORS` entry).
     pub(super) fn error_instance(&self, ty: &Ty) -> bool {
         let Ty::Instance(identity, _) = ty.non_null() else {
             return false;
@@ -1161,7 +1130,6 @@ impl<'a, 'p> Compiler<'a, 'p> {
             })
     }
 
-    /// An accessor write target: `Some(value type)` for a setter, an error for a getter-only accessor.
     pub(super) fn class_accessor_write(&self, receiver: &Ty, prop: &str, span: Span) -> Result<Option<Ty>> {
         if let Some(ty) = self.error_member(receiver, prop) {
             return Ok(Some(ty));
@@ -1191,7 +1159,6 @@ impl<'a, 'p> Compiler<'a, 'p> {
 }
 
 impl Compiler<'_, '_> {
-    /// Generated clients describe instances by their own fields; toJSON or getters would change that shape.
     pub(super) fn check_class_wire_type(&self, ty: &Ty, span: Span) -> Result<()> {
         fn custom(classes: &HashMap<usize, CompiledClass>, ty: &Ty) -> bool {
             match ty {

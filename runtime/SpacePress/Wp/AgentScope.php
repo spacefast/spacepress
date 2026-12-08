@@ -7,63 +7,24 @@ namespace SpacePress\Wp;
 use SpacePress\HttpError;
 use SpacePress\Viewer;
 
-/**
- * Scopes on application passwords (docs/agents.md): what one agent credential may do, narrower than
- * the WordPress user it signs in as. A scope is kept on the application password's own entry, under
- * `sp_scope`:
- *
- *   write     false: the credential reads and never writes
- *   personal  false: the credential neither reads nor writes personal data: email fields, fields the
- *             config restricts with a read rule, and a WordPress account's own details
- *   abilities a list of ability names (`blog/posts-list`, `blog/*`): the only abilities it may run,
- *             and it reaches no route outside them; null means every ability and route the user has
- *
- * An application password with no `sp_scope` is unscoped and works as WordPress ships it: nothing
- * is added to existing passwords and none is narrowed. A password created through SpacePress's flows
- * (`spacepress identity agent add`, the Application Passwords form in wp-admin) starts as
- * `{write: false, personal: false}`; writes and personal data are each granted explicitly.
- *
- * A scope only ever narrows. The user's role, the kind's access rules and its field rules decide
- * first. And whatever its grants, a scoped credential can't do what would remove its own limits:
- * change application passwords, change the sign-in of the account it uses, or administer the site
- * (plugins, themes, settings, other users' roles).
- */
 final class AgentScope {
 
 	public const KEY = 'sp_scope';
-	/** The scope of a password created through SpacePress's flows. */
 	public const DEFAULT = array(
 		'write'     => false,
 		'personal'  => false,
 		'abilities' => null,
 	);
-	/** What a credential without `personal` sees of a WordPress user: what core shows anyone. */
 	private const USER_PUBLIC = array( 'id', 'name', 'url', 'description', 'link', 'slug', 'avatar_urls', 'meta', '_links', Kinds::ROW );
 	private const USERS       = '#^/wp/v2/users(/|$)#i';
 	private const PASSWORDS   = '#^/wp/v2/users/[^/]+/application-passwords(/|$)#i';
-	/**
-	 * Routes that read and change an account itself, whatever plugin serves them: SpacePress Identity
-	 * (emails, sessions, passkeys) and Two Factor (methods, recovery codes).
-	 */
 	private const ACCOUNT = '#^/(spacepress-identity/v1|two-factor/[^/]+)(/|$)#i';
-	/**
-	 * Site administration no scoped credential reaches, whatever its grants and its user's role: the
-	 * code the site runs (plugins, themes: deactivating SpacePress would remove the scope itself) and the
-	 * site's settings (which hold the administrator's email). An agent that needs these uses an
-	 * unscoped credential, which is a decision its owner makes on purpose.
-	 */
 	private const ADMINISTRATION = '#^/wp/v2/(plugins|themes|settings|plugin-status|block-directory)(/|$)|^/wp-site-health/#i';
-	/** Core abilities that return the site's or the user's account details. */
 	private const ACCOUNT_ABILITIES = array(
 		'core/get-site-info'        => true,
 		'core/get-user-info'        => true,
 		'core/get-environment-info' => true,
 	);
-	/**
-	 * Capabilities behind that administration, refused to a scoped credential on every route. Not
-	 * `manage_options`: SpacePress reads it to tell an administrator from an editor, and a scope doesn't
-	 * change which of SpacePress's access rules the user passes.
-	 */
 	private const ADMIN_CAPS = array(
 		'activate_plugins',
 		'activate_plugin',
@@ -84,13 +45,10 @@ final class AgentScope {
 		'delete_users',
 		'remove_users',
 	);
-	/** Where an ability decides for itself whether it writes: core's run route and the MCP transports. */
 	private const RUNS  = '#^/(wp-abilities/v1/abilities/.+/run/?$|mcp(/|$))#i';
 	private const READS = array( 'GET', 'HEAD', 'OPTIONS' );
 
-	/** @var array<string, ?array{write: bool, personal: bool, abilities: ?list<string>}> by "user id:password uuid" */
 	private static array $scopes = array();
-	/** The scope this request signed in with, once known. */
 	private static ?array $request = null;
 
 	public static function register(): void {
@@ -102,14 +60,10 @@ final class AgentScope {
 		add_filter( 'rest_prepare_user', array( self::class, 'user' ), PHP_INT_MAX );
 		add_filter( 'rest_prepare_comment', array( self::class, 'comment' ), PHP_INT_MAX );
 		add_filter( 'rest_user_query', array( self::class, 'userQuery' ), PHP_INT_MAX );
-		// Personal fields are hidden from a credential without `personal` wherever a field rule hides one:
-		// rows, filters, sorts, searches, relations, uniqueness checks, core's routes and wp-admin.
 		\SpacePress\FieldAccess::withhold(
 			static fn ( array $def ): bool => self::restricted( $def ) && ! self::may( 'personal' ),
 			static fn (): HttpError => self::refusal( 'personal' ),
 		);
-		// A create has no stored row for the field rules to compare with: a credential without
-		// `personal` sets no personal field on a new row either.
 		\SpacePress\Extensions::onWrite(
 			static function ( string $op, string $collection, array &$data, ?array $existing, ?Viewer $viewer, array $provided ): void {
 				$schema = Plugin::instance()?->schema;
@@ -119,8 +73,6 @@ final class AgentScope {
 				}
 			}
 		);
-		// The users kind is the same accounts as core's users route, reached through SpacePress's own API
-		// and its abilities: a scoped credential creates no user and sets no sign-in field there.
 		\SpacePress\Extensions::onWrite(
 			static function ( string $op, string $collection, array &$data, ?array $existing, ?Viewer $viewer, array $provided ): void {
 				$schema = Plugin::instance()?->schema;
@@ -171,41 +123,27 @@ final class AgentScope {
 		if ( ! array_key_exists( $key, self::$scopes ) ) {
 			self::$scopes[ $key ] = self::stored( \WP_Application_Passwords::get_user_application_password( $user->ID, $uuid ) );
 		}
-		// A request that began as a scoped credential keeps that scope whoever it then acts as.
 		self::$request ??= self::$scopes[ $key ];
 
 		return self::$scopes[ $key ] ?? self::$request;
 	}
 
-	/**
-	 * The scope on one stored application password entry, or null when it has none. Until the site has
-	 * moved its stored names ({@see BrandUpgrade}), a password scoped by a pre-release build still
-	 * carries its scope under the earlier key: it is read from there, so the move never widens it.
-	 */
 	private static function stored( mixed $item ): ?array {
 		if ( ! is_array( $item ) ) {
 			return null;
 		}
 		$earlier = BrandUpgrade::earlierScope( $item );
 		if ( array_key_exists( self::KEY, $item ) ) {
-			// Both keys on one entry (a network part way through its move): the narrower of the two.
 			return null === $earlier ? self::normalize( $item[ self::KEY ] ) : BrandUpgrade::narrower( self::normalize( $item[ self::KEY ] ), self::normalize( $earlier ) );
 		}
 
 		return null === $earlier ? null : self::normalize( $earlier );
 	}
 
-	/** Whether this request's credential grants `write` or `personal`. An unscoped request has both. */
 	public static function may( string $grant ): bool {
 		return ( self::current()[ $grant ] ?? true ) === true;
 	}
 
-	/**
-	 * A stored scope in its full form. A value that isn't a scope (edited by hand, written by other
-	 * code) is the narrowest one: a credential is never widened by a value nobody can read.
-	 *
-	 * @return array{write: bool, personal: bool, abilities: ?list<string>}
-	 */
 	public static function normalize( mixed $stored ): array {
 		if ( ! is_array( $stored ) ) {
 			return array(
@@ -238,7 +176,6 @@ final class AgentScope {
 		);
 	}
 
-	/** Core's shape of the same refusal (`sp_scope`; SpacePress's API answers `scope`). */
 	private static function error( string $grant ): \WP_Error {
 		return new \WP_Error( 'sp_scope', self::refusal( $grant )->getMessage(), array( 'status' => 403 ) );
 	}
@@ -251,12 +188,6 @@ final class AgentScope {
 		return rest_convert_error_to_response( self::error( $grant ) );
 	}
 
-	/**
-	 * wp_authenticate_application_password_errors, from the runtime: a scoped password signs in only
-	 * where its scope is enforced. That is a REST or API request while a SpacePress app is active; with no
-	 * app active (deactivated, or it failed to start), and over XML-RPC, it is refused, so a credential
-	 * is never wider than its scope because the app is away.
-	 */
 	public static function authenticating( mixed $error, mixed $user, mixed $item ): void {
 		if ( $error instanceof \WP_Error && is_array( $item ) && self::stored( $item ) !== null
 			&& ( Runtime::plugin() === null || ( defined( 'XMLRPC_REQUEST' ) && XMLRPC_REQUEST ) ) ) {
@@ -302,18 +233,9 @@ final class AgentScope {
 
 	private static ?\WP_Error $unenforced = null;
 
-	// ================================================================ routes
-
-	/**
-	 * SpacePress's API, as core dispatches to it: its own features with no core route (sign-in,
-	 * sync, files) never reach another route, so the API's method and path are judged
-	 * here. Kinds are judged again on the core route each one dispatches to.
-	 */
 	private static function facade( array $scope, string $path, bool $read ): ?string {
-		// The route is already decoded (Facade::decoded()): decoding again would read a different path than the API does.
 		$segments = array_values( array_filter( explode( '/', $path ), static fn ( string $s ): bool => '' !== $s ) );
 		$name     = $segments[0] ?? '';
-		// An action or a global is an ability: its own annotations say whether it writes.
 		$ability = ( 'actions' === $name && count( $segments ) === 2 ) || ( count( $segments ) === 1 && isset( Plugin::instance()?->schema->globals()[ $name ] ) );
 
 		return match ( true ) {
@@ -344,7 +266,6 @@ final class AgentScope {
 			return self::refused( 'administration' ); }
 		if ( preg_match( '#^/wp-abilities/v1/abilities/woocommerce/#i', $route ) ) {
 			return self::refused( 'administration' ); }
-		// One ability's description: answered as its place in the lists is, with the grant it needs.
 		if ( preg_match( '#^/wp-abilities/v1/abilities/(.+?)/?$#i', $route, $m ) && wp_has_ability( $m[1] )
 			&& ( $grant = self::withheld( $scope, wp_get_ability( $m[1] ) ) ) !== null ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
 			return self::refused( $grant );
@@ -369,7 +290,6 @@ final class AgentScope {
 			return self::refused( 'write' );
 		}
 		if ( preg_match( self::USERS, $route ) && ! $read ) {
-			// The credential's own sign-in: a new password or email would be a way out of the scope.
 			foreach ( array( 'password', 'email', 'username', 'roles', 'capabilities' ) as $field ) {
 				if ( $request->has_param( $field ) ) {
 					return self::refused( 'account' );
@@ -389,7 +309,6 @@ final class AgentScope {
 		return $result;
 	}
 
-	/** What an ability-limited credential still reads: the abilities it may run, and the app's schema. */
 	private static function describes( string $route ): bool {
 		if ( preg_match( '#^/wp-abilities/v1/abilities/(.+?)/?$#i', $route, $m ) ) {
 			return self::listed( $m[1], self::current()['abilities'] ?? array() );
@@ -398,13 +317,11 @@ final class AgentScope {
 		return preg_match( '#/application-passwords/introspect/?$#i', $route ) === 1 || ( Facade::dispatching() && Facade::path() === '' );
 	}
 
-	/** A list query that would answer "which rows hold this personal value" without showing it. */
 	private static function probes( \WP_REST_Request $request ): bool {
 		$route = strtolower( rtrim( $request->get_route(), '/' ) );
 		$given = static fn ( mixed $v ): bool => is_array( $v ) ? array() !== $v : null !== $v && '' !== $v && false !== $v;
 
 		return match ( $route ) {
-			// Sorting by, or filtering on, what a user row no longer shows would still tell it apart.
 			'/wp/v2/users' => in_array( $request['orderby'], array( 'email', 'registered_date' ), true )
 				|| $given( $request['roles'] ) || $given( $request['capabilities'] ) || $given( $request['who'] ),
 			// Core's comment search reads the commenter's email, URL and address.
@@ -413,13 +330,6 @@ final class AgentScope {
 		};
 	}
 
-	// ================================================================ abilities
-
-	/**
-	 * wp_pre_execute_ability: where every ability is invoked (core's run route, the MCP adapter, the
-	 * facade's actions and globals, PHP called for the request). A write is an ability that doesn't
-	 * declare itself `readonly`. The trusted CLI has no application password, and so no scope.
-	 */
 	public static function ability( mixed $pre, mixed $name, mixed $input, mixed $ability ): mixed {
 		$scope = self::current();
 		if ( null === $scope || ! is_string( $name ) || ! $ability instanceof \WP_Ability ) {
@@ -440,7 +350,6 @@ final class AgentScope {
 			return null !== $scope['abilities'] && 'mcp-adapter/execute-ability' !== $name ? self::error( 'abilities' ) : $pre;
 		}
 		if ( null !== $scope['abilities'] && ! self::listed( $name, $scope['abilities'] ) ) {
-			// An action's abilities.call() is judged here too, so the refusal names what to add.
 			return new \WP_Error( 'sp_scope', "This application password is limited to a set of abilities, and `$name` isn't one of them.", array( 'status' => 403 ) );
 		}
 		if ( ! $scope['write'] && empty( ( (array) $ability->get_meta_item( 'annotations', array() ) )['readonly'] ) ) {
@@ -453,7 +362,6 @@ final class AgentScope {
 		return $pre;
 	}
 
-	/** Whether $ability is an operation of an `order()` kind: orders are personal data as a whole. */
 	private static function orders( \WP_Ability $ability ): bool {
 		$kind   = ( (array) $ability->get_meta_item( 'spacepress', array() ) )['collection'] ?? null;
 		$schema = Plugin::instance()?->schema;
@@ -461,23 +369,6 @@ final class AgentScope {
 		return is_string( $kind ) && null !== $schema && $schema->hasCollection( $kind ) && ( $schema->collection( $kind )['commerce'] ?? '' ) === 'order';
 	}
 
-	/**
-	 * The grant a scoped credential lacks to be shown $ability, or null when it is shown. The one
-	 * rule behind every place abilities are listed or described: core's list and single-ability
-	 * routes, the MCP adapter's `discover-abilities` and `get-ability-info`, and each server's
-	 * `tools/list`.
-	 *
-	 * WooCommerce's own abilities and the abilities of an order kind are refused when called
-	 * ({@see ability()}), so for them the listing and the call agree exactly.
-	 *
-	 * An action marked `personal` is different. The compiler marks it from the action's code, not
-	 * from what one call does: the handler, or a helper or action it calls, reads an order kind or
-	 * calls an ability that needs the grant, on any branch. The action is left out of the lists as a
-	 * whole, but a call to it is not refused as a whole: it runs until it reaches that read or that
-	 * ability, which is refused there. A call that takes a branch with neither still succeeds.
-	 *
-	 * @param array{write: bool, personal: bool, abilities: ?list<string>} $scope
-	 */
 	private static function withheld( array $scope, \WP_Ability $ability ): ?string {
 		if ( str_starts_with( $ability->get_name(), 'woocommerce/' ) ) {
 			return 'administration';
@@ -487,11 +378,6 @@ final class AgentScope {
 		return ! $scope['personal'] && ( true === $marked || self::orders( $ability ) ) ? 'personal' : null;
 	}
 
-	/**
-	 * wp_get_abilities_item_include: every list core and the MCP adapter build from the registry
-	 * (`GET /wp-abilities/v1/abilities`, `discover-abilities`) leaves out what {@see withheld()} names,
-	 * before core pages the list.
-	 */
 	public static function included( mixed $include, mixed $ability ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.includeFound -- Preserve the existing PHP parameter name.
 		$scope = $include && $ability instanceof \WP_Ability ? self::current() : null;
 
@@ -521,10 +407,8 @@ final class AgentScope {
 				static function ( mixed $tool ) use ( $scope, $abilities ): bool {
 					$name = is_object( $tool ) && method_exists( $tool, 'getName' ) ? (string) $tool->getName() : ( is_array( $tool ) ? (string) ( $tool['name'] ?? '' ) : '' );
 					if ( ! isset( $abilities[ $name ] ) ) {
-						// No ability behind it: nothing to judge it by, so a limited credential isn't shown it.
 						return null === $scope['abilities'] && ! str_starts_with( $name, 'woocommerce-' );
 					}
-					// Two ability names can spell one tool name: the tool is shown when every one of them is.
 					foreach ( $abilities[ $name ] as $ability ) {
 						if ( self::withheld( $scope, $ability ) !== null || ( null !== $scope['abilities'] && ! self::listed( $ability->get_name(), $scope['abilities'] ) ) ) {
 							return false;
@@ -537,10 +421,6 @@ final class AgentScope {
 		);
 	}
 
-	/**
-	 * map_meta_cap: the capabilities behind site administration are refused to a scoped credential on
-	 * every route that asks them, core's and any plugin's, not only the routes named above.
-	 */
 	public static function capability( mixed $caps, mixed $cap ): mixed {
 		return is_string( $cap ) && in_array( $cap, self::ADMIN_CAPS, true ) && self::signedIn() !== null ? array( 'do_not_allow' ) : $caps;
 	}
@@ -562,7 +442,6 @@ final class AgentScope {
 		return self::$request = self::stored( \WP_Application_Passwords::get_user_application_password( $user->ID, $uuid ) ); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
 	}
 
-	/** @param list<string> $allowed exact names, or `<namespace>/*` */
 	private static function listed( string $name, array $allowed ): bool {
 		foreach ( $allowed as $pattern ) {
 			if ( $pattern === $name || ( str_ends_with( $pattern, '/*' ) && strlen( $pattern ) > 2 && str_starts_with( $name, substr( $pattern, 0, -1 ) ) ) ) {
@@ -573,16 +452,12 @@ final class AgentScope {
 		return false;
 	}
 
-	// ================================================================ personal data
-
-	/** rest_prepare_user: a credential without `personal` sees of any user what core shows anyone. */
 	public static function user( mixed $response ): mixed {
 		if ( self::may( 'personal' ) || ! $response instanceof \WP_REST_Response || ! is_array( $data = $response->get_data() ) ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
 			return $response;
 		}
 		$data = array_intersect_key( $data, array_flip( self::USER_PUBLIC ) );
 		if ( isset( $data['meta'] ) ) {
-			// Of registered user meta, only the users kind's fields that aren't personal.
 			$users        = Plugin::instance()?->schema->auth()['collection'] ?? null;
 			$spec         = null === $users ? null : Plugin::instance()->schema->collection( $users );
 			$data['meta'] = null === $spec ? array() : array_intersect_key( (array) $data['meta'], array_diff_key( $spec['columns'], self::personal( $spec ) ) );
@@ -592,7 +467,6 @@ final class AgentScope {
 		return $response;
 	}
 
-	/** rest_prepare_comment: a commenter's email and address are personal data. */
 	public static function comment( mixed $response ): mixed {
 		if ( ! self::may( 'personal' ) && $response instanceof \WP_REST_Response && is_array( $data = $response->get_data() ) ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
 			$response->set_data(
@@ -619,12 +493,6 @@ final class AgentScope {
 		return $args;
 	}
 
-	/**
-	 * The personal fields of a kind: every email field, and every field the config restricts with a
-	 * read rule. (A restricted sub-field is withheld on its own; the field around it is not personal.)
-	 *
-	 * @return array<string, true>
-	 */
 	public static function personal( array $spec ): array {
 		return array_map( static fn (): bool => true, array_filter( $spec['columns'], self::restricted( ... ) ) );
 	}
@@ -633,12 +501,8 @@ final class AgentScope {
 		return ( $def['type'] ?? '' ) === 'email' || isset( $def['access']['read'] );
 	}
 
-	// ================================================================ creating and changing credentials
-
-	/** Whether this request's logged-in cookie was valid (`auth_cookie_valid`, as core's REST cookie check reads it). */
 	private static bool $cookie = false;
 
-	/** Registered as the runtime loads, before any user is resolved. */
 	public static function trackCookie(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		add_action(
 			'auth_cookie_valid',
@@ -648,10 +512,7 @@ final class AgentScope {
 		);
 	}
 
-	/** The Application Passwords forms in wp-admin, and core's REST route behind them. */
 	private static function credentials(): void {
-		// A password created from wp-admin (the browser's cookie) is scoped: as its form asked, else the
-		// default. Any other client's create keeps core's behaviour unless it sends a scope.
 		add_action(
 			'wp_create_application_password',
 			static function ( mixed $userId, mixed $item, mixed $password, mixed $args ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -695,7 +556,7 @@ final class AgentScope {
 						},
 						'update_callback' => static function ( mixed $value, mixed $item, string $field, \WP_REST_Request $request ): bool|\WP_Error {
 							if ( ! isset( $request['uuid'] ) ) {
-								return true; // a new password's scope was stored as it was created
+								return true;
 							}
 							$user = (int) ( 'me' === $request['user_id'] ? get_current_user_id() : $request['user_id'] );
 
@@ -742,12 +603,10 @@ final class AgentScope {
 		);
 	}
 
-	/** Record a scope on one application password entry (null removes it); core's own fields stay as they are. */
 	public static function store( int $userId, string $uuid, ?array $scope ): bool|\WP_Error { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$passwords = \WP_Application_Passwords::get_user_application_passwords( $userId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		foreach ( $passwords as $i => $item ) {
 			if ( ( $item['uuid'] ?? null ) === $uuid ) {
-				// A new scope (or none) replaces the one a pre-release build stored there too.
 				$passwords[ $i ] = BrandUpgrade::withEarlierScope( $passwords[ $i ], $scope );
 				unset( $passwords[ $i ][ self::KEY ] );
 				if ( null !== $scope ) {
@@ -762,13 +621,6 @@ final class AgentScope {
 		return new \WP_Error( 'application_password_not_found', __( 'Could not find an application password with that id.' ), array( 'status' => 404 ) );
 	}
 
-	/**
-	 * `wp spacepress identity agent …` (docs/agents.md): create, list, re-scope and revoke agent credentials.
-	 * A new one is read-only with no personal data unless the flags say otherwise.
-	 *
-	 * @param list<string> $args after `agent`
-	 * @param array<string, string|true> $flags
-	 */
 	public static function cli( array $args, array $flags ): array {
 		$fail = static fn ( string $detail ): \InvalidArgumentException => new \InvalidArgumentException( $detail );
 		$who  = (string) ( $args[1] ?? '' );
@@ -812,7 +664,6 @@ final class AgentScope {
 				}
 				self::store( $user->ID, $created[1]['uuid'], $scope );
 
-				// The password is shown this once, as WordPress shows it.
 				return array( 'password' => \WP_Application_Passwords::chunk_password( $created[0] ) ) + $public( array( self::KEY => $scope ) + $created[1] );
 			case 'list':
 				return array_map( $public, \WP_Application_Passwords::get_user_application_passwords( $user->ID ) );
@@ -843,7 +694,6 @@ final class AgentScope {
 		return implode( '; ', $parts );
 	}
 
-	/** The explicit steps that grant writes and personal data, added to core's form; $filter is the form script's own hook. */
 	private static function form( string $filter ): void {
 		?>
 		<div class="form-field spacepress-scope">

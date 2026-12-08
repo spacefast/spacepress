@@ -1,4 +1,3 @@
-//! A one-time source transformation. No legacy runtime is installed in the target.
 mod client;
 pub(crate) mod codes;
 mod endpoints;
@@ -17,20 +16,14 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
 
-/// What a capsule's 0.8 tables become.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tables<'a> {
-    /// `--space <id>`: bind the published Space's existing `sf_<space>_<table>_<hash>` tables.
     Adopt { space: &'a str, prefix: &'a str },
-    /// `--fresh`: plain v2 tables, created empty by the candidate's first migration.
     Fresh,
-    /// Neither: a capsule with a schema is refused (`Z08_SPACE_REQUIRED`).
     Unset,
 }
 
 impl<'a> Tables<'a> {
-    /// The mode from `--space` and `--fresh` (wasm: `space`, `fresh`). `fresh` wins over a Space
-    /// name, so a new Space can pass its id without adopting tables it doesn't have.
     pub fn from(space: Option<&'a str>, fresh: bool, prefix: &'a str) -> Tables<'a> {
         match space.filter(|s| !s.is_empty()) {
             _ if fresh => Tables::Fresh,
@@ -49,9 +42,7 @@ pub struct Report {
     status: &'static str,
     entries: Vec<Entry>,
     errors: Vec<Failure>,
-    /// `adopt` binds a published Space's 0.8 tables (`--space`); `fresh` creates new v2 tables.
     tables: &'static str,
-    /// The candidate's first migration: adopting the 0.8 tables, or creating fresh ones.
     adoption_sql: Option<String>,
     connector_roles: serde_json::Value,
 }
@@ -195,13 +186,9 @@ pub(crate) fn cli(raw: &[String]) -> ExitCode {
     }
 }
 
-/// What the caller knows about the published 0.8 app beyond its source tree.
 #[derive(Default)]
 pub struct Inputs {
-    /// The Space used Space Users: `ctx.auth.userId` maps to each member's copied subject.
     pub users: bool,
-    /// The `zero.css` 0.8 compiled for this source (its Tailwind utilities, theme and baseline).
-    /// A converted client app links it as 0.8's shell did; without it the app is refused.
     pub zero_css: Option<String>,
 }
 
@@ -212,7 +199,6 @@ pub struct Candidate {
 }
 
 impl Candidate {
-    /// Gives every refusal the diagnostic contract (`codes`); call once, before reporting.
     pub fn finish(&mut self) {
         codes::finish(
             &mut self.report.errors,
@@ -246,10 +232,6 @@ impl Report {
     }
 }
 
-/// Converts from a stored 0.8 finalize manifest (`{ artifact, endpointSources }`). With `source`,
-/// the original files must match the manifest's hashes and then convert as a source run does.
-/// Without it, the manifest's own refusals are reported, and the app is refused at `/source`:
-/// bundled endpoint JavaScript has no types, so it cannot become authored TypeScript.
 pub fn migrate_manifest(
     fs: Rc<dyn Fs>,
     text: &str,
@@ -271,7 +253,6 @@ pub fn migrate_manifest(
         ));
         let report = &mut candidate.report;
         manifest.check(&mut report.entries, &mut report.errors);
-        // The source refusal stays last, so an app's own blockers rank first.
         report.errors.rotate_left(1);
         return candidate;
     };
@@ -287,8 +268,6 @@ pub fn migrate_manifest(
             return candidate;
         }
     };
-    // Convert from the verified files alone: a page, config or import the publish did not record
-    // is simply absent, so nothing added after the publish can reach the candidate.
     let published = PathBuf::from("/published");
     let memory: Rc<dyn Fs> = Rc::new(spacepress::wasm::Memory::new(
         verified
@@ -296,7 +275,6 @@ pub fn migrate_manifest(
             .map(|(path, text)| (published.join(path), text.clone()))
             .collect(),
     ));
-    // The source must also declare the entry the publish compiled.
     if let Some(expected) = manifest.server_entry()
         && let Ok(entry) = server_entry(memory.as_ref(), &published, &mut Report::new())
         && entry != Path::new(expected.trim_start_matches("./"))
@@ -309,12 +287,10 @@ pub fn migrate_manifest(
             ),
         ));
     }
-    // The published version's own zero.css, when the payload kept its bytes.
     if inputs.zero_css.is_none() {
         inputs.zero_css = manifest.zero_css();
     }
     let mut candidate = migrate(memory, &published, tables, inputs);
-    // The manifest records the capsule's source, not the static files served beside it.
     let recorded = verified.keys().cloned().collect();
     let mut unverified = vec![];
     if let Ok(root) = fs.canonicalize(root) {
@@ -377,7 +353,6 @@ fn convert(
         }
     }
     let converted = convert_pages(&*fs, &root, report, &mut sources)?;
-    // 0.8 served `client/` as a single-page app when the capsule had no pages.
     let client_app = if converted.is_empty() && !has_pages(&*fs, &root) {
         client_entry(&*fs, &root)?
     } else {
@@ -456,9 +431,6 @@ fn convert(
     if let Some(content) = transformed.content_config {
         sources.insert(PathBuf::from("server/__z08-content.ts"), content);
     }
-    // The candidate's app code lives under the SpacePress root (docs/spec/spec.md §1), and what 0.8 kept
-    // under `pages/` (the pages and the data modules beside them) under `sp/app/`. Both move
-    // down by the same one folder, so every relative import between them still resolves.
     let mut sources: BTreeMap<PathBuf, String> = sources
         .into_iter()
         .map(|(path, text)| match path.strip_prefix("pages") {
@@ -476,9 +448,6 @@ fn convert(
         page_origins.insert(path.clone(), page.origin);
         sources.insert(path, page.source);
     }
-    // Fail closed: whatever 0.8 served that the candidate does not reproduce is an error, so a
-    // candidate without errors can replace the published version. Static files v2 serves
-    // unchanged travel in public/.
     let config = CONFIG_FILES
         .iter()
         .find(|f| fs.is_file(&root.join(f)))
@@ -487,14 +456,12 @@ fn convert(
             let value = serde_json::from_str::<serde_json::Value>(&strip_jsonc(&text)).ok()?;
             Some((*name, value, text))
         });
-    // A page or client file already refused with its own reason isn't reported twice.
     let reported: BTreeSet<String> = report.errors.iter().map(|e| e.pointer_file()).collect();
     let mut handled: Vec<String> = page_origins
         .values()
         .map(|path| path.to_string_lossy().replace('\\', "/"))
         .collect();
     handled.extend(reported.iter().cloned());
-    // The 0.8 client entry wherever `runtime.client` puts it, pages or not.
     let resolved_client = client_entry(&*fs, &root)?;
     let mut static_files = omitted::sweep(
         &*fs,
@@ -502,7 +469,6 @@ fn convert(
         config.as_ref().map(|(name, value, text)| (*name, value, text.as_str())),
         &handled,
         resolved_client.as_deref(),
-        // The client is reproduced as the pages layout, or converted to public/ by `client`.
         has_layout || client_app.is_some(),
         client_app.is_some(),
         declares_posts,
@@ -510,7 +476,6 @@ fn convert(
         &transformed.get_paths,
         &mut report.errors,
     );
-    // A static file never replaces a generated client file; that would be a silent drop.
     for path in client_files.keys() {
         if static_files.files.remove(path).is_some() {
             let name = path.trim_start_matches("public/").to_string();
@@ -524,8 +489,6 @@ fn convert(
             );
         }
     }
-    // The platform keys travel in the candidate's own sf.jsonc, unchanged and in their order;
-    // every other key was refused above, or changes nothing the candidate serves.
     let mut kept = std::mem::take(&mut static_files.kept);
     if let Some((name, _, _)) = &config {
         for key in kept.keys() {
@@ -536,8 +499,6 @@ fn convert(
             ));
         }
     }
-    // The capsule's connector roles join them, unless the config already declares its own roles,
-    // which 0.8 served instead of the capsule's.
     let roles = report.connector_roles.as_object().cloned().unwrap_or_default();
     if kept.contains_key("connectors") {
         for role in roles.keys() {
@@ -566,7 +527,6 @@ fn convert(
             format!("static file carried over as public/{name}, served at the same URL"),
         ));
     }
-    // Both dry runs and writes compile the same candidate, before creating a destination.
     if !report.errors.is_empty() {
         return Ok(());
     }
@@ -756,7 +716,6 @@ fn collect_sources(
     Ok(())
 }
 
-/// 0.8 config files in the finalizer's precedence order (`SPACE_CONFIG_PRECEDENCE`).
 const CONFIG_FILES: &[&str] = &[
     "sf.jsonc",
     "spacefast.jsonc",
@@ -767,8 +726,6 @@ const CONFIG_FILES: &[&str] = &[
     ".sf/config.json",
 ];
 
-/// The capsule's server module: `runtime.server` of the selected 0.8 config, else
-/// `server/index.ts`. It is renamed to `server/index.ts` in the candidate.
 fn server_entry(fs: &dyn Fs, root: &Path, report: &mut Report) -> Result<PathBuf, Failure> {
     if fs.is_file(&root.join("spacefast.config.ts")) {
         return Err(fail(
@@ -793,7 +750,6 @@ fn server_entry(fs: &dyn Fs, root: &Path, report: &mut Report) -> Result<PathBuf
             format!("server entry {server} becomes server/index.ts"),
         ));
     }
-    // Renaming keeps relative imports valid only for a module directly under server/.
     let direct = server.strip_prefix("server/").is_some_and(|rest| !rest.contains('/'));
     if !direct || !(server.ends_with(".ts") || server.ends_with(".tsx")) {
         return Err(fail(
@@ -804,7 +760,6 @@ fn server_entry(fs: &dyn Fs, root: &Path, report: &mut Report) -> Result<PathBuf
     Ok(PathBuf::from(server))
 }
 
-/// The 0.8 config's `runtime.client`, else `client/index.tsx`, when that file exists.
 fn client_entry(fs: &dyn Fs, root: &Path) -> Result<Option<PathBuf>, Failure> {
     let mut client = "client/index.tsx".to_string();
     if let Some(name) = CONFIG_FILES.iter().find(|f| fs.is_file(&root.join(f))) {
@@ -820,7 +775,6 @@ fn client_entry(fs: &dyn Fs, root: &Path) -> Result<Option<PathBuf>, Failure> {
     Ok((inside && fs.is_file(&root.join(&path)) && !fs.is_symlink(&root.join(&path))).then_some(path))
 }
 
-/// Whether `pages/` holds anything 0.8 routed as a page.
 fn has_pages(fs: &dyn Fs, root: &Path) -> bool {
     let mut stack = vec![root.join("pages")];
     while let Some(dir) = stack.pop() {
@@ -835,7 +789,6 @@ fn has_pages(fs: &dyn Fs, root: &Path) -> bool {
     false
 }
 
-/// JSONC → JSON: comments and trailing commas outside strings.
 fn strip_jsonc(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
@@ -876,7 +829,6 @@ fn strip_jsonc(text: &str) -> String {
             _ => out.push(c),
         }
     }
-    // Trailing commas: a comma followed only by whitespace before } or ].
     let re = regex::Regex::new(r",(\s*[}\]])").expect("regex");
     re.replace_all(&out, "$1").into_owned()
 }
@@ -886,7 +838,6 @@ struct ConvertedPage {
     source: String,
 }
 
-/// Static 0.8 pages and the client `Layout` become v2 TSX pages. Interactive ones are refused.
 fn convert_pages(
     fs: &dyn Fs,
     root: &Path,
@@ -926,7 +877,6 @@ fn convert_pages(
             report.errors.push(fail(&at, "symlinked pages need a manual port"));
             continue;
         }
-        // 0.8 routed only .tsx, .md and .html under pages/; other files are modules pages import.
         if !relative
             .extension()
             .is_some_and(|e| e == "tsx" || e == "md" || e == "html")
@@ -940,11 +890,8 @@ fn convert_pages(
         }
         match pages::page(&relative, &text, &at) {
             Ok(page) => {
-                // Data modules a page imports are copied like the server's helpers. A component
-                // module (.tsx) has no data-module counterpart: it is the page's to port.
                 let mut component = None;
                 for import in &page.imports {
-                    // Root-relative, with `.ts` appended (`shared/Widget.ts`, `shared/Widget.tsx.ts`).
                     let stem = import.strip_suffix(".ts").unwrap_or(import);
                     let explicit = stem.ends_with(".tsx");
                     let only_tsx = !fs.is_file(&root.join(import)) && fs.is_file(&root.join(format!("{stem}.tsx")));

@@ -4,40 +4,14 @@ declare(strict_types=1);
 
 namespace SpacePress\Wp;
 
-/**
- * Hidden, code-owned WordPress Pages for static `sp/app/` routes (docs/spec/rendering.md §7).
- *
- * Each `page.tsx` route without parameters has one Page. The router renders the route; the Page is
- * the identity the rest of WordPress uses for it, so menus, SEO plugins and `get_permalink()` see a
- * normal published Page:
- *
- * - its permalink and canonical URL are the route's URL, and `/` is the front page (`page_on_front`);
- * - it keeps one ID per route across builds (the route ID is its `_sp_route` meta and the key of
- *   the option below), so a menu item that points at it keeps working;
- * - a route with a page or layout guard stores its Page private, so search, feeds, the REST API and the
- *   sitemap never list it;
- * - it is absent from the wp-admin Pages list, its counts and REST `context=edit` lists, and
- *   `edit_post`/`delete_post` are denied on it; a write that bypasses capabilities keeps the
- *   stored fields;
- * - another URI for it (its slug, `?page_id=`) redirects to the route.
- *
- * A Page whose route is gone is moved to the trash, never deleted. A URL another published Page
- * already owns, or a front page the site chose itself, is never taken over: the route still
- * renders, without a Page, and the log says why.
- *
- * `page.md` routes own real Pages of their own ({@see ContentPages}); they are not handled here.
- */
 final class RoutePages {
 
-	/** Who owns a Page this class wrote: the route ID, so a lost option never duplicates Pages. */
 	public const META = ContentPages::META;
-	/** Marks a Page as code-owned, beside `_sp_route` (which `page.md` Pages carry too). */
 	public const OWNER = '_sp_code_page';
 
 	private static ?self $instance = null;
 	private static bool $writing   = false;
 
-	/** @param array<string, array{pattern: string, title: string, status: string}> $routes route ID => route */
 	private function __construct( private readonly Plugin $plugin, private readonly array $routes ) {
 	}
 
@@ -67,13 +41,9 @@ final class RoutePages {
 			return;
 		}
 		$self = self::$instance = new self( $plugin, $routes ); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
-		// After the app's post types (0) and its migrations (1), beside ContentPages (2). A managed
-		// build reconciles from initialize ({@see install()}); its edit protection below is registered
-		// on every request either way.
 		if ( Runtime::installs() ) {
 			add_action( 'init', array( $self, 'reconcile' ), 2 );
 		}
-		// A route's Page trashed, restored or deleted by hand: the next request checks the Pages again.
 		if ( ! Runtime::managed() ) {
 			$changed = static fn ( int $id ) => $self->routeOf( $id ) !== null && InstallMarker::forget();
 			add_action( 'transition_post_status', static fn ( string $new, string $old, \WP_Post $post ) => $new !== $old && $changed( $post->ID ), 10, 3 ); // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.newFound -- Preserve the existing PHP parameter name.
@@ -86,14 +56,11 @@ final class RoutePages {
 		add_action( 'pre_get_posts', array( $self, 'hideFromAdmin' ) );
 		add_filter( 'rest_page_query', array( $self, 'hideFromRest' ), 10, 2 );
 		add_filter( 'wp_count_posts', array( $self, 'count' ), 10, 2 );
-		// Before the app router (1) serves the route: WordPress's own address for the Page goes there.
 		add_action( 'template_redirect', array( $self, 'canonical' ), 0 );
-		// The app's sitemap and llms.txt list the route already (with its robots); the Page is not listed twice.
 		add_filter( 'wp_sitemaps_posts_query_args', array( $self, 'unlisted' ), 10, 2 );
 		add_filter( 'sp_markdown_twin', fn ( bool $has, \WP_Post $post ): bool => $has && $self->routeOf( $post->ID ) === null, 10, 2 );
 	}
 
-	/** The page's own literal `metadata.title`, else its last path segment; the root is "Home". */
 	private static function title( array $file, string $pattern ): string {
 		$title = $file['metadata']['title'] ?? null;
 		if ( is_string( $title ) && '' !== $title ) {
@@ -110,8 +77,6 @@ final class RoutePages {
 		return ucfirst( str_replace( array( '-', '_' ), ' ', $last ) );
 	}
 
-	// ------------------------------------------------------------------ state
-
 	private function option(): string {
 		return 'sp_' . $this->plugin->schema->name() . '_route_pages';
 	}
@@ -120,7 +85,6 @@ final class RoutePages {
 		return substr( hash( 'sha256', (string) wp_json_encode( $this->routes ) ), 0, 16 );
 	}
 
-	/** @return array{digest: string, pages: array<string, int>} */
 	private function state( bool $fresh = false ): array {
 		if ( $fresh ) {
 			wp_cache_delete( $this->option(), 'options' );
@@ -135,7 +99,6 @@ final class RoutePages {
 		);
 	}
 
-	/** @return array<string, int> route ID => Page ID */
 	public function pages(): array {
 		return $this->state()['pages'];
 	}
@@ -146,21 +109,10 @@ final class RoutePages {
 		return is_string( $route ) && isset( $this->routes[ $route ] ) ? $route : null;
 	}
 
-	// ------------------------------------------------------------------ reconciling
-
-	/** Reconciles now, for a managed build's initialize; nothing without route Pages. */
 	public static function install(): void {
 		self::$instance?->reconcile();
 	}
 
-	/**
-	 * What {@see install()} would write, read without writing: one step per Page {@see apply()} would
-	 * create, change, restore from the trash or trash, and one for the front-page options when they
-	 * would change. Empty when the Pages match this build. A Page apply() would leave alone (another
-	 * Page holds the address) is no step.
-	 *
-	 * @return list<array{kind: string, id: string, state: string}>
-	 */
 	public static function plan(): array {
 		$self = self::$instance;
 		if ( null === $self || $self->current( true ) ) {
@@ -208,7 +160,6 @@ final class RoutePages {
 		return $steps;
 	}
 
-	/** init: the Pages match this build's routes, once per build (or after something removed one). */
 	public function reconcile(): void {
 		if ( $this->plugin->unavailable() !== null || $this->current() ) {
 			return;
@@ -294,7 +245,6 @@ final class RoutePages {
 			update_post_meta( (int) $result, self::OWNER, '1' );
 			$wanted[ $id ] = (int) $result;
 		}
-		// A route that is gone: its Page goes to the trash, never deleted.
 		foreach ( $mapped as $id => $post ) {
 			if ( ! isset( $this->routes[ $id ] ) && get_post( $post ) instanceof \WP_Post && get_post_status( $post ) !== 'trash' ) {
 				EditorSave::asSystem( static fn () => wp_trash_post( $post ), 'page', (int) $post );
@@ -320,7 +270,6 @@ final class RoutePages {
 		}
 	}
 
-	/** A Page this app wrote for the route before the site lost its record of it. */
 	private function adopt( string $id ): ?\WP_Post {
 		$found = get_posts(
 			array(
@@ -346,7 +295,6 @@ final class RoutePages {
 		return $found[0] ?? null;
 	}
 
-	/** Another published Page at this path, or a front page the site chose that isn't this app's. */
 	private function foreignOwner( string $pattern, ?int $mine ): ?int { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$ours = array_values( $this->state()['pages'] );
 		if ( null !== $mine ) {
@@ -367,9 +315,6 @@ final class RoutePages {
 		return null;
 	}
 
-	// ------------------------------------------------------------------ code ownership
-
-	/** @param list<string> $caps */
 	public function lock( array $caps, string $cap, int $user, array $args ): array {
 		if ( self::$writing || ! in_array( $cap, array( 'edit_post', 'delete_post', 'edit_page', 'delete_page', 'publish_post' ), true ) ) {
 			return $caps;
@@ -378,7 +323,6 @@ final class RoutePages {
 		return $this->routeOf( (int) ( $args[0] ?? 0 ) ) !== null ? array( 'do_not_allow' ) : $caps;
 	}
 
-	/** A write that bypassed capability checks keeps the Page as this class stored it. */
 	public function preserve( array $data, array $postarr ): array {
 		$id = (int) ( $postarr['ID'] ?? 0 );
 		if ( self::$writing || 0 === $id || $this->routeOf( $id ) === null ) {
@@ -401,7 +345,6 @@ final class RoutePages {
 		$query->set( 'post__not_in', array( ...(array) $query->get( 'post__not_in' ), ...array_values( $this->pages() ) ) );
 	}
 
-	/** @param array<string, mixed> $args */
 	public function hideFromRest( array $args, \WP_REST_Request $request ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( $request->get_param( 'context' ) === 'edit' && $this->pages() !== array() ) {
 			$args['post__not_in'] = array( ...( $args['post__not_in'] ?? array() ), ...array_values( $this->pages() ) );
@@ -425,10 +368,6 @@ final class RoutePages {
 		return $counts;
 	}
 
-	/**
-	 * @param array<string, mixed> $args
-	 * @return array<string, mixed>
-	 */
 	public function unlisted( array $args, string $type ): array {
 		if ( 'page' === $type && $this->pages() !== array() ) {
 			$args['post__not_in'] = array( ...( $args['post__not_in'] ?? array() ), ...array_values( $this->pages() ) );
@@ -436,8 +375,6 @@ final class RoutePages {
 
 		return $args;
 	}
-
-	// ------------------------------------------------------------------ URLs
 
 	public function link( string $link, int $post ): string {
 		$route = $this->routeOf( $post );
@@ -451,7 +388,6 @@ final class RoutePages {
 		return null === $route ? $url : home_url( AppRouter::address( $this->routes[ $route ]['pattern'] ) );
 	}
 
-	/** template_redirect: WordPress's own address for a code Page (its slug, `?page_id=`) goes to the route. */
 	public function canonical(): void {
 		$route = ( is_page() || is_front_page() ) ? $this->routeOf( (int) get_queried_object_id() ) : null;
 		if ( null === $route ) {

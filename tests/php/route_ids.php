@@ -2,14 +2,6 @@
 
 declare(strict_types=1);
 
-/*
- * Stable route ids (tests/app_router.rs `route_ids_keep_pages_when_files_move`): the fixture
- * tests/fixtures/route-ids built twice, the second time with its page.tsx and page.md moved to new
- * folders, installed over the first on one WordPress site. Prints the Pages each build stored.
- *
- *   SP_WP_THEMES=1 php tests/php/route_ids.php <first wp-content> <second wp-content>
- */
-
 require __DIR__ . '/wp.php';
 
 $site = wpSite( 'route-ids', array( 'wpContent' => $argv[1] ) );
@@ -48,7 +40,6 @@ curl_setopt_array( $ch, array( CURLOPT_RETURNTRANSFER => true ) );
 curl_exec( $ch );
 return curl_getinfo( $ch, CURLINFO_RESPONSE_CODE );
 } )();
-// A request stores the build's Pages: code Pages and page.md Pages alike.
 $out          = array( 'first served' => array( $get( '/about/' ), $get( '/colophon/' ) ) );
 $out['first'] = $pages();
 $app          = glob( $site->dir . '/content/plugins/spacepress-app-*' )[0];
@@ -58,7 +49,6 @@ wpCopy( $argv[2] . '/plugins/' . basename( $app ), $app );
 $site->startServer();
 $url                  = $site->url();
 $out['second served'] = array( $get( '/company/about/' ), $get( '/company/colophon/' ), $get( '/about/' ), $get( '/colophon/' ) );
-// The links as the second build gives them: read by the server, which loaded that build.
 $out['second'] = $pages();
 foreach ( $out['second'] as $title => $page ) {
 	$ch = curl_init( $url . '/?page_id=' . $page['id'] );

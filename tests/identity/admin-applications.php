@@ -56,7 +56,6 @@ foreach ( array(
 		throw new RuntimeException( 'Unsafe callback registered' );}
 }
 echo "PASS application creation retry returns same ID; changed payload, wildcard, fragment and origin mismatch rejected\n";
-// Registered application origins may call account routes, never administration.
 Plugin::$db->insert(
 	'applications',
 	array(

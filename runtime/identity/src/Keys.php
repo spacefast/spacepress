@@ -8,7 +8,6 @@ use SpacePress\Identity\Vendor\Firebase\JWT\ExpiredException;
 use SpacePress\Identity\Vendor\Firebase\JWT\JWT;
 use SpacePress\Identity\Vendor\Firebase\JWT\Key;
 
-/** RS256 signing keys: sealed private keys in an option, ten-minute overlap after rotation. */
 final class Keys {
 
 	private const OPTION = 'sp_identity_signing_keys';
@@ -63,7 +62,6 @@ final class Keys {
 		return $keys[0];
 	}
 
-	/** Sign claims with the current key; the header carries its kid. Lazily re-seals legacy/rotated keys. */
 	public static function sign( array $claims ): string {
 		$key     = self::current();
 		$reseal  = false;
@@ -83,11 +81,6 @@ final class Keys {
 		);
 	}
 
-	/**
-	 * Re-seal any stored signing keys still wrapped with a legacy salt or retired master key under
-	 * the current active master key. Returns the number of keys re-sealed, or throws {@see Failure}
-	 * if persistence fails so callers never confuse a write failure with zero keys needing reseal.
-	 */
 	public static function resealAll(): int { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP naming conventions.
 		return (int) self::mutate(
 			static function ( array $keys ): array {
@@ -125,7 +118,6 @@ final class Keys {
 						continue;
 					}
 					if ( ( $entry['kid'] ?? null ) === $kid ) {
-						// Re-check under the lock so a concurrent reseal isn't overwritten redundantly.
 						$still_needs = false;
 						try {
 							Security::open( $entry['private'], $still_needs );
@@ -156,14 +148,6 @@ final class Keys {
 		);
 	}
 
-	/**
-	 * Atomically read, transform, and persist the signing-key option under a row lock so concurrent
-	 * rotations and reseals never overwrite each other's writes. Writes go straight to `$wpdb->options`
-	 * without publishing uncommitted state into WordPress's shared option cache; cache invalidation is
-	 * deferred until the outermost transaction commits (and dropped on rollback).
-	 *
-	 * @param callable(array): array{0: array, 1: mixed, 2: bool} $fn
-	 */
 	private static function mutate( callable $fn, bool $create ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve naming style.
 		if ( ! isset( Plugin::$db ) ) {
 			$existing                = get_option( self::OPTION, array() );
@@ -275,7 +259,6 @@ final class Keys {
 		);
 	}
 
-	/** @return list<array> */
 	private static function read( bool $direct = false ): array {
 		if ( isset( Plugin::$db ) && ( $direct || Plugin::$db->inTransaction() ) ) {
 			$wpdb = Plugin::$db->wp;
@@ -290,7 +273,6 @@ final class Keys {
 		return is_array( $keys ) ? array_values( $keys ) : array();
 	}
 
-	/** @return list<array> */
 	private static function live(): array {
 		return array_values(
 			array_filter(

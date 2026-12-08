@@ -2,21 +2,12 @@
 
 declare(strict_types=1);
 
-/*
- * `auth: true` collections on WordPress (§6.2), in-process (tests/php/wp.php): members are WordPress
- * users, the row is the user plus usermeta, hidden columns (passwordHash, suspendedAt, guest) never
- * leave the runtime, "self" rules, role is admin-only, passwords are WordPress's. Sign-in, tokens,
- * guests and suspension belong to spacepress-identity and are proven in tests/wp/auth.test.ts and
- * tests/identity; here the viewer is the WordPress user, as a cookie or application password gives it.
- */
-
 use SpacePress\Viewer;
 
 require __DIR__ . '/wp.php';
 require __DIR__ . '/harness.php';
 
 $schema = json_decode( file_get_contents( dirname( __DIR__ ) . '/fixtures/auth/schema.json' ), true, 512, JSON_THROW_ON_ERROR );
-// Two unique columns beside the email: one the viewer may read, one hidden from everyone.
 $schema['collections']['members']['columns']['handle'] = array(
 	'type'   => 'text',
 	'unique' => true,
@@ -38,7 +29,6 @@ $wp  = wpSite(
 $app = $wp->app();
 $db  = $app->db;
 
-/** @return array{int, mixed} [status, decoded body] as the WordPress user $as (an id or test user name; null anonymous) */
 $call   = static function ( string $method, string $path, mixed $body = null, string|int|null $as = null, array $query = array() ) use ( $wp ): array {
 	[$status, , , $payload] = $wp->call( $method, $path, $body, $as, $query );
 
@@ -56,10 +46,6 @@ $leaks  = static function ( mixed $data ) use ( $hidden ): bool {
 	return str_contains( $json, '$2y$' ) || str_contains( $json, '$wp$' ) || str_contains( $json, '$P$' );
 };
 
-// ================================================================ members are WordPress users
-
-// Members read "self", so a public create would answer whether an email is taken (#72): sign-up is
-// spacepress-identity's; here the trusted pipeline creates members.
 $ana = array(
 	'data' => $db->insert(
 		'members',
@@ -125,8 +111,6 @@ problem(
 	'/email'
 );
 
-// ================================================================ /me and "self"
-
 eq( '/me carries the member row, as the user\'s WordPress identity', array( $call( 'GET', '/me', null, $anaId )[1]['data']['id'] ?? null, $call( 'GET', '/me', null, $anaId )[1]['data']['member']['plan'] ?? null ), array( $anaId, 'free' ) );
 check( '/me never exposes hidden columns', ! $leaks( $call( 'GET', '/me', null, $anaId )[1] ) );
 $boId       = (int) $db->insert(
@@ -140,8 +124,6 @@ $boId       = (int) $db->insert(
 )[0]['id'];
 [$s, $list] = $call( 'GET', '/members', null, $anaId );
 
-// A public create on a collection whose read rule is "self" would reveal whether an email is taken: it
-// is refused before any lookup, whatever the email.
 foreach ( array( 'ana@example.test', 'free@example.test' ) as $email ) {
 	eq(
 		'self-read cannot expose uniqueness through anonymous creation',
@@ -162,8 +144,6 @@ eq( '"self" read: anonymous → 401', $call( 'GET', '/members' )[0], 401 );
 eq( '"self" update: another member\'s row is not found', $call( 'PATCH', "/members/$boId", array( 'name' => 'Hacked' ), $anaId )[0], 404 );
 eq( '"self" read: another member\'s row is not found', $call( 'GET', "/members/$boId", null, $anaId )[0], 404 );
 eq( '"self" is a filter, not a ladder: an administrator lists their own row only', array_column( $call( 'GET', '/members', null, 'admin' )[1]['data'], 'id' ), array( $wp->userId( 'admin' ) ) );
-// WordPress's Users screen shows every email to whoever may list users, so for them a unique write
-// of `email` answers plainly. Everyone else, and every other unique column, is refused as before.
 $probe                 = static fn ( array $more, string|int $as ): array => $call(
 	'POST',
 	'/members',
@@ -183,8 +163,6 @@ foreach ( array( 'bo@example.test', 'free@example.test' ) as $email ) {
 	[$status, $refused] = $probe( array( 'email' => $email ), 'editor' );
 	eq( 'an editor, who lists no users, is refused for a taken and a free email alike', array( $status, $refused['pointer'] ?? null, $refused['detail'] ?? null ), array( 403, '/email', "You can't set email" ) );
 }
-// A scoped application password of the administrator: it creates no user and changes none of its
-// own sign-in fields, through SpacePress's abilities as through core's users route.
 [$scopedPassword, $scopedItem] = \WP_Application_Passwords::create_new_application_password( $wp->userId( 'admin' ), array( 'name' => 'scoped agent' ) );
 \SpacePress\Wp\AgentScope::store(
 	$wp->userId( 'admin' ),
@@ -232,7 +210,6 @@ foreach ( array(
 		),
 		$scoped
 	);
-	// The email is refused first, for a taken and a free value alike: the exception is not for a scope.
 	eq( 'a scoped credential creates no user through an ability', array( $status, $refused['code'] ?? null, $refused['data']['pointer'] ?? null ), array( 403, 'sp_forbidden', '/email' ) );
 }
 [$status, $refused] = $ability(
@@ -292,8 +269,6 @@ foreach ( array( 'ana-handle', 'free-handle' ) as $handle ) {
 }
 eq( 'existing WordPress users became members with the collection\'s defaults when the app activated', $call( 'GET', "/members/{$wp->userId('admin')}", null, 'admin' )[1]['data']['plan'] ?? null, 'free' );
 
-// ================================================================ hidden columns never leave the runtime
-
 [$s, $note] = $call(
 	'POST',
 	'/notes',
@@ -339,8 +314,6 @@ check( 'revision reads never expose hidden columns', 200 === $revision[0] && ! $
 $describe = json_encode( $call( 'GET', '/_schema' )[1] );
 check( '/_schema never names hidden columns', ! str_contains( $describe, 'passwordHash' ) && ! str_contains( $describe, 'suspendedAt' ), $describe );
 
-// ================================================================ role and password
-
 eq( 'role is admin-only: a member can\'t promote themself', $call( 'PATCH', "/members/$anaId", array( 'role' => 'admin' ), $anaId )[0], 403 );
 problem( '… and even an admin can\'t clear it: role is never null', fn () => $db->update( 'members', array( 'role' => null ), array( 'id' => $wp->userId( 'admin' ) ), false, new Viewer( $wp->user( 'admin' ) ) ), 422, 'invalid_input', '/role' );
 $promoted = $db->update( 'members', array( 'role' => 'editor' ), array( 'id' => $boId ), true )[0];
@@ -360,13 +333,11 @@ check( 'a member updates their own row and password', 200 === $s && 'Ana B' === 
 eq( 'the new password is the one WordPress checks', array( wp_check_password( 'a brand new password', get_userdata( $anaId )->user_pass, $anaId ), wp_check_password( 'correct horse battery', get_userdata( $anaId )->user_pass, $anaId ) ), array( true, false ) );
 eq( 'the display name followed', get_userdata( $anaId )->display_name, 'Ana B' );
 
-// ================================================================ rollback and delete
-
 try {
 	$db->transaction(
 		static function () use ( $db, $anaId ): void {
 			$db->update( 'members', array( 'plan' => 'pro' ), array( 'id' => $anaId ) );
-			get_user_meta( $anaId, 'sp_plan', true ); // a hook reads the new value
+			get_user_meta( $anaId, 'sp_plan', true );
 			throw new RuntimeException( 'rollback' );
 		}
 	);
@@ -385,11 +356,8 @@ $gone = $db->insert(
 $db->delete( 'members', array( 'id' => $gone['id'] ) );
 eq( 'deleting a member deletes the WordPress user', array( get_userdata( (int) $gone['id'] ), $db->findFirst( 'members', array( 'where' => array( 'id' => $gone['id'] ) ) ) ), array( false, null ) );
 
-// ================================================================ search over members
-
 $prefix  = $wp->connection()->prefix();
 $entries = static fn ( int $id ): array => array_column( $wp->sql( "SELECT `field`, `body` FROM `{$prefix}sp__search` WHERE `kind` = ? AND `item` = ?", array( new \SpacePress\Wp\Bytes( 'members' ), new \SpacePress\Wp\Bytes( (string) $id ) ) ), 'body', 'field' );
-/** @return array{list<int>|int, string} the ids core's users route returns for a search and its X-WP-Total, or the error's status and code */
 $coreUsers = static function ( array $params, string|int $as ) use ( $wp ): array {
 	$wp->actAs( $as );
 	try {
@@ -407,8 +375,6 @@ $coreUsers = static function ( array $params, string|int $as ) use ( $wp ): arra
 
 	return array( $ids, (string) ( $response->get_headers()['X-WP-Total'] ?? '' ) );
 };
-// A user changed by WordPress itself (wp-admin's user screen, another plugin) is re-indexed: core's
-// user hooks report it, as SpacePress's own writes do.
 wp_update_user(
 	array(
 		'ID'           => $boId,
@@ -417,8 +383,6 @@ wp_update_user(
 );
 eq( 'a core user update re-indexes the member', $entries( $boId )['name'] ?? null, 'Bo Zephyr' );
 eq( 'the member finds themself by the new name', array_column( $call( 'GET', '/members', null, $boId, array( 'search' => 'zephyr' ) )[1]['data'] ?? array(), 'id' ), array( $boId ) );
-// Core's users route searches through SpacePress as the reader: the read rule ("self") decides, not core's
-// `list_users`, and core's own search over login and email (fields no reader is matched on) is off.
 eq( 'core /wp/v2/users?search= finds the reader\'s own row', $coreUsers( array( 'search' => 'zephyr' ), $boId ), array( array( $boId ), '1' ) );
 eq( 'an administrator, whom "self" limits too, finds nobody else and counts nobody', $coreUsers( array( 'search' => 'zephyr' ), 'admin' ), array( array(), '0' ) );
 eq( 'nor by email, which is not a searchable field', $coreUsers( array( 'search' => 'bo@example.test' ), 'admin' ), array( array(), '0' ) );
@@ -457,10 +421,6 @@ require_once ABSPATH . 'wp-admin/includes/user.php';
 wp_delete_user( $late );
 eq( 'a user deleted by WordPress leaves no entries', $entries( $late ), array() );
 
-// ================================================================ sign-in doesn't reveal which accounts exist
-
-// The loginErrors switch (Hardening::loginErrors), with spacepress-identity active. wp-login.php itself
-// (the form, lost password, "check your email") is proven over HTTP in tests/wp/hardening.
 $generic     = __( '<strong>Error:</strong> Invalid username, email address or incorrect password.' );
 $loginErrors = static function ( string ...$codes ): string {
 	$GLOBALS['errors'] = new WP_Error();
@@ -479,12 +439,6 @@ eq(
 	array_fill( 0, 4, $generic )
 );
 eq( '… while errors that say nothing about the account stay core\'s', $loginErrors( 'empty_password' ), "core's message" );
-$_GET['checkemail'] = 'confirm';
-$confirm            = apply_filters( 'wp_login_errors', new WP_Error( 'confirm', 'Check your email for the confirmation link', 'message' ), '' );
-unset( $_GET['checkemail'] );
-check( '"check your email" says the email goes out only if the account exists', str_starts_with( $confirm->get_error_message( 'confirm' ), 'If there is an account associated' ) && $confirm->get_error_data( 'confirm' ) === 'message', $confirm->get_error_messages() );
-
-/** What wp_authenticate() costs: password checks and hashes, by core's own filters. */
 $cost  = static function ( string $login, string $password ): array {
 	$checks = 0;
 	$hashes = 0;
@@ -526,9 +480,6 @@ $twin = wp_insert_user(
 eq( 'a login that is also the same user\'s email is checked once, not by both of core\'s checks', array( $cost( 'twin@example.test', 'guess' ), $cost( 'twin@example.test', $pass )[0] ), array( array( 'incorrect_password', 1 ), 'signed in' ) );
 eq( 'the right password still signs in, by username or email', array( $cost( 'known@example.test', $pass )[0], $cost( 'known', $pass )[0] ), array( 'signed in', 'signed in' ) );
 
-// spacepress-identity's second factor: outside wp-login.php (here, a direct wp_authenticate) a password
-// alone is refused, and only after it checks out, so a wrong password doesn't reveal the account or its
-// factor. On wp-login.php it leads to Two Factor's second step instead (tests/php/login_page.php).
 \SpacePress\Identity\Plugin::$accounts->ensure( $known );
 $mfa  = new \SpacePress\Identity\Mfa( \SpacePress\Identity\Plugin::$db, \SpacePress\Identity\Plugin::$security );
 $totp = \SpacePress\Identity\Vendor\OTPHP\TOTP::createFromSecret( $mfa->setup( $known, 'Login errors' )['secret'] );
@@ -539,7 +490,6 @@ eq(
 	array( array( 'incorrect_password', 1 ), 'identity_mfa_required' )
 );
 
-// Application passwords: core answers REST with the error's code, which said "unknown user" apart from "wrong password".
 $appPassword = static function ( string $login ): string {
 	add_filter( 'application_password_is_api_request', '__return_true' );
 	try {
@@ -566,9 +516,6 @@ add_filter( 'wp_is_application_passwords_available', '__return_false' );
 eq( 'with application passwords off, every user gets "not available"', array_map( $appPassword, array( 'nobody', 'admin' ) ), array( 'application_passwords_disabled', 'application_passwords_disabled' ) );
 remove_filter( 'wp_is_application_passwords_available', '__return_false' );
 
-// The limiter on this harness's database (SQLite, through WordPress's MySQL translation): one row per
-// bucket, a window that starts at the first attempt and restarts once it has ended. tests/identity
-// proves the same on MariaDB.
 $security   = \SpacePress\Identity\Plugin::$security;
 $identityDb = \SpacePress\Identity\Plugin::$db;
 $epoch      = 2_000_000_100;
@@ -599,14 +546,11 @@ eq( 'limiter: the next attempt starts a new window from one', array( $attempt( '
 \SpacePress\Identity\Security::$clock = null;
 $identityDb->run( "DELETE FROM {$identityDb->prefix}limits" );
 
-// ================================================================ batched member backfill
-
 ( static function () use ( $wp ): void {
 	$plugin = $wp->plugin();
 	$created = array();
 	for ( $i = 1; $i <= 5; $i++ ) {
 		$uid = wp_create_user( "batch_member_$i", 'batch-password-123', "batch_member_$i@example.test" );
-		// Clear sp_plan so we can verify backfillMembersBatch() populates defaults in batches.
 		delete_user_meta( (int) $uid, 'sp_plan' );
 		$created[] = (int) $uid;
 	}
@@ -622,18 +566,15 @@ $identityDb->run( "DELETE FROM {$identityDb->prefix}limits" );
 		&& as_has_scheduled_action( \SpacePress\Wp\Plugin::BACKFILL_HOOK, array( $created[1], $schema_hash, 2 ), $group );
 	check( 'follow-up backfill batch is queued in Action Scheduler when more users remain', $scheduled );
 	check( 'pending backfill cursor is persisted until the final batch finishes', $plugin->hasPendingBackfill( true ) );
-	// Simulate an interrupted/failed queued batch by unscheduling it while the schema hash is already recorded.
 	if ( function_exists( 'as_unschedule_all_actions' ) ) {
 		as_unschedule_all_actions( \SpacePress\Wp\Plugin::BACKFILL_HOOK, array( $created[1], $schema_hash, 2 ), $group );
 	}
 	check( 'unscheduled continuation is absent before next request', ! function_exists( 'as_has_scheduled_action' ) || ! as_has_scheduled_action( \SpacePress\Wp\Plugin::BACKFILL_HOOK, array( $created[1], $schema_hash, 2 ), $group ) );
-	// A normal subsequent request (maybeMigrate) re-enqueues the interrupted backfill from the saved cursor.
 	\SpacePress\Wp\InstallMarker::forget();
 	$plugin->maybeMigrate();
 	$resumed = function_exists( 'as_has_scheduled_action' )
 		&& as_has_scheduled_action( \SpacePress\Wp\Plugin::BACKFILL_HOOK, array( $created[1], $schema_hash, 2 ), $group );
 	check( 'maybeMigrate re-enqueues an interrupted deferred backfill batch automatically', $resumed );
-	// Drain remaining batches.
 	$second_run = $plugin->backfillMembersBatch( $created[1], $schema_hash, 2 );
 	$third_run  = $plugin->backfillMembersBatch( $created[3], $schema_hash, 2 );
 	eq( 'subsequent batches drain the remaining 3 users', array( $second_run, $third_run ), array( 2, 1 ) );

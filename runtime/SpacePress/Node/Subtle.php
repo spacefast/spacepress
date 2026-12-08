@@ -49,7 +49,6 @@ final class Subtle implements Dispatch {
 		'P-384' => 'secp384r1',
 	);
 
-	/** The global crypto object and node:crypto's webcrypto member share these values. */
 	public static function exports(): array {
 		return array(
 			'subtle'          => new self(),
@@ -86,8 +85,6 @@ final class Subtle implements Dispatch {
 		try {
 			return JsPromise::from( self::$method( ...$args ) );
 		} catch ( JsError $error ) {
-			// Input conversion and permissions use Web Crypto's errors. Lower-level Node
-			// operations carry a Node code and become a rejected OperationError.
 			return JsPromise::rejected( null === $error->node_code ? $error : new JsError( $error->getMessage(), 'OperationError' ) );
 		} catch ( \ArgumentCountError | \ValueError $error ) {
 			return JsPromise::rejected( new JsError( 'Invalid arguments to SubtleCrypto.' . $name, 'TypeError' ) );

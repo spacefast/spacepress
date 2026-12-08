@@ -6,7 +6,6 @@ import { join } from 'node:path';
 import { seedPortfolio } from './seed.mjs';
 import { startStudio } from './studio.mjs';
 
-// This is the cross-surface owner: a real native Studio WordPress, not a substitute API.
 test('official portfolio runs on native Studio: uploads, native editing, public routes, filtering and RSS', { timeout: 900000 }, async (t) => {
   const studio = await startStudio();
   const { api, request, wp, base, evidence, site } = studio;
@@ -27,8 +26,6 @@ test('official portfolio runs on native Studio: uploads, native editing, public 
   const uploaded = await studio.uploadBytes({ bytes: nativeImage, filename: 'portfolio-native.png', alt: 'A native portfolio acceptance image' });
   await writeFile(join(evidence, 'uploaded.png'), nativeImage);
   await writeFile(join(evidence, 'media.json'), JSON.stringify({ id: uploaded.id, url: uploaded.source_url, bytes: nativeImage.length, sha256: createHash('sha256').update(nativeImage).digest('hex') }, null, 2));
-  // The complete sample content is persisted in WP. Only the acceptance image is generated;
-  // dev.mjs imports the original remote photographs into the same native media library.
   const seeded = await seedPortfolio({ api, upload: async () => uploaded });
   await writeFile(join(evidence, 'seeded.json'), JSON.stringify(seeded, null, 2));
   const get = async (path, status = 200) => {
@@ -88,7 +85,6 @@ test('official portfolio runs on native Studio: uploads, native editing, public 
   assert.notEqual(hotel, undefined);
   const replacementBytes = Buffer.from(await wp('eval', '$i=imagecreatetruecolor(12,8); imagefill($i,0,0,imagecolorallocate($i,200,120,40)); ob_start(); imagepng($i); echo base64_encode(ob_get_clean());'), 'base64');
   const replacement = await studio.uploadBytes({ bytes: replacementBytes, filename: 'portfolio-native-replacement.png', alt: 'Replacement selected through native SCF' });
-  // Native core REST + SCF update, not a SpacePress API write: stored values and public effects must agree.
   await request(`/wp-json/wp/v2/sp_projects/${hotel.id}`, { method: 'POST', body: {
     title: 'Hotel Wilde & Friends',
     content: '<!-- wp:paragraph --><p>Saved through the native WordPress editor.</p><!-- /wp:paragraph -->',
@@ -121,7 +117,6 @@ test('official portfolio runs on native Studio: uploads, native editing, public 
   assert.match((await get('/rss.xml')).text, /<title>Hotel Wilde &amp; Friends<\/title>/);
   const revisions = await request(`/wp-json/wp/v2/sp_projects/${hotel.id}/revisions`);
   assert.ok(revisions.length >= 1, 'Native project edits must retain WordPress revisions');
-  // Native SCF flexible-content save changes the home heading, keeps a single h1, and persists in SpacePress.
   const homepage = seeded.pages.find((p) => p.slug === 'home');
   await request(`/wp-json/wp/v2/sp_pages/${homepage.id}`, { method: 'POST', body: { acf: { sp_layout: [
     { acf_fc_layout: 'statement', text: 'Edited in the native layout editor.', label: 'Studio acceptance' },
@@ -134,14 +129,12 @@ test('official portfolio runs on native Studio: uploads, native editing, public 
   assert.match(changedHome.text, /Native selected work/);
   assert.match(changedHome.text, /Native clients/);
   assert.equal((changedHome.text.match(/<h1\b/g) ?? []).length, 1);
-  // The native SCF options API updates the same globals read by SpacePress and the public shell.
   const settingsWP = JSON.parse(await wp('eval', 'echo wp_json_encode(\\SpacePress\\Wp\\Plugin::instance()->schema->globals()["settings"]["wp"]);'));
   assert.notEqual(settingsWP, undefined);
   await wp('eval', `wp_set_current_user(1); update_field(${JSON.stringify(settingsWP.fieldKeyPrefix + 'title')}, 'Native Norma', ${JSON.stringify(settingsWP.postId)});`);
   assert.equal((await api('/settings')).title, 'Native Norma');
   assert.match((await get('/')).text, /Native Norma/);
   assert.match((await get('/rss.xml')).text, /<title>Native Norma<\/title>/);
-  // Drafts stay private through every public route even when the requester is otherwise an editor.
   const draft = await api('/projects', { method: 'POST', body: { title: 'Private acceptance draft', slug: 'private-acceptance-draft', status: 'draft', cover: uploaded.id, tags: ['digital'] } });
   await get('/work/private-acceptance-draft', 404);
   assert.doesNotMatch((await get('/work')).text, /Private acceptance draft/);
@@ -163,13 +156,11 @@ test('official portfolio runs on native Studio: uploads, native editing, public 
     const adminPage = await fetch(`${base}${path}`, { headers: { cookie }, redirect: 'manual' });
     assert.equal(adminPage.status, 200, `${path} must remain available to the native editor`);
   }
-  // One agent mutation proves that the registered Ability writes the same data and public page.
   const ability = await request('/wp-json/wp-abilities/v1/abilities/portfolio/projects-update/run', { method: 'POST', body: { input: { id: hotel.id, patch: { client: 'Ability studio client' } } } });
   assert.equal(ability.client, 'Ability studio client');
   assert.equal((await api(`/projects/${hotel.id}`)).client, 'Ability studio client');
   assert.match((await get('/work/hotel-wilde')).text, /Ability studio client/);
   await writeFile(join(evidence, 'ability.json'), JSON.stringify(ability, null, 2));
-  // Seven additional real records cross the 12-row boundary and exercise the six-newest fallback.
   for (const p of seeded.projects) await request(`/wp-json/wp/v2/sp_projects/${p.id}`, { method: 'POST', body: { acf: { sp_featured: false } } });
   for (let i = 0; i < 7; i++) await api('/projects', { method: 'POST', body: { title: `Archive project ${i + 1}`, slug: `archive-${i + 1}`, status: 'published', publishedAt: `2026-07-${String(i + 1).padStart(2, '0')}T12:00:00Z`, cover: uploaded.id, tags: ['digital'] } });
   const fallback = await page('/', 'home-fallback.html');
@@ -178,7 +169,6 @@ test('official portfolio runs on native Studio: uploads, native editing, public 
   assert.doesNotMatch(fallback.text, /data-project="archive-1"/);
   const first = await page('/work?tag=digital', 'pagination-first.html');
   const second = await page('/work?tag=digital&offset=12', 'pagination-second.html');
-  // The digital filter now has nine projects: no extra page. The full archive has thirteen.
   assert.equal((first.text.match(/data-project=/g) ?? []).length, 9);
   assert.equal((second.text.match(/data-project=/g) ?? []).length, 0);
   const archive = await get('/work');

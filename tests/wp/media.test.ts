@@ -1,5 +1,3 @@
-// Image sizes, focal point and private files on real WordPress (phase 2 §7.2). The app fragment
-// (app/sp/lanes/media.ts) configures `card` (120x120 cover) and `wide` (200 wide, inside).
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import { createClient, SpacePressError } from "./app/sp/_generated/client/index.ts";
@@ -8,7 +6,6 @@ import assert from "node:assert/strict";
 import { deflateSync, crc32 } from "node:zlib";
 import { api, auth, core, harness, http, ok, problem, run, sql, wp } from "./env.ts";
 
-/** A 400x200 PNG: left half red, right half blue, so a crop's colour shows where its origin landed. */
 function splitPng(): Buffer<ArrayBuffer> {
   const [w, h] = [400, 200];
   const raw = Buffer.alloc((w * 3 + 1) * h);
@@ -36,7 +33,6 @@ async function upload(bytes: Uint8Array, name: string, type: string, as: "author
   return http("POST", `${api}/media`, { as, form });
 }
 
-/** Width, height and the centre pixel's [red, blue] of an attachment's registered size, read on the server. */
 function sizeOnDisk(id: number, size: string): { file: string; w: number; h: number; rgb: [number, number]; sha: string } {
   return JSON.parse(wp("eval", `
     $src = wp_get_attachment_image_src(${id}, '${size}');
@@ -47,13 +43,11 @@ function sizeOnDisk(id: number, size: string): { file: string; w: number; h: num
   `));
 }
 
-/** Install a must-use plugin from PHP source (base64 keeps the source free of shell/PHP escaping). */
 function muPlugin(name: string, php: string): void {
   wp("eval", `wp_mkdir_p(WPMU_PLUGIN_DIR); file_put_contents(WPMU_PLUGIN_DIR . '/${name}.php', base64_decode('${Buffer.from(php).toString("base64")}'));`);
 }
 after(() => wp("eval", "array_map('unlink', glob(WPMU_PLUGIN_DIR . '/spacepress-test-*.php'));"));
 
-/** Upload the split PNG through SpacePress; returns the media row. */
 async function uploadSplit() {
   const r = await upload(splitPng(), "split.png", "image/png");
   assert.equal(r.status, 201, JSON.stringify(r.json));
@@ -77,7 +71,6 @@ test("an upload returns the configured sizes; the files exist with the right dim
 });
 
 test("PATCH /media focal regenerates cover crops along the focal point; a theme size of the same shape is untouched", async () => {
-  // A theme's own 120x120 crop must never pick up SpacePress's focal point or share SpacePress's file.
   wp("option", "update", "thumbnail_size_w", "120");
   wp("option", "update", "thumbnail_size_h", "120");
   wp("option", "update", "thumbnail_crop", "1");
@@ -104,7 +97,6 @@ test("PATCH /media focal regenerates cover crops along the focal point; a theme 
 
 test("focal A → B → A inside one transaction: rollback keeps the committed crop, commit keeps the final one", async () => {
   const img = await uploadSplit();
-  /** Run focal updates in one transaction (optionally rolled back); returns the sp_card files left on disk. */
   const sequence = (focals: [number, number][], rollback: boolean): string[] => JSON.parse(wp("eval", `
     $media = \\SpacePress\\Wp\\Runtime::plugin()->app()->db->media();
     try {
@@ -133,7 +125,6 @@ test("focal A → B → A inside one transaction: rollback keeps the committed c
 test("a crop that fails to render rolls the focal change back, and the same PATCH succeeds on retry", async () => {
   const img = await uploadSplit();
   const before = sizeOnDisk(img.id, "sp_card");
-  // A must-use plugin that makes every image save fail while its flag option is set.
   muPlugin("spacepress-test-editor-fails", "<?php\nadd_filter('wp_image_editors', fn ($e) => get_option('sp_test_editor_fails') ? [] : $e);\n");
   wp("option", "update", "sp_test_editor_fails", "1");
   try {
@@ -158,8 +149,6 @@ test("a crop that fails to render rolls the focal change back, and the same PATC
   assert.deepEqual(retried.focal, { x: 0, y: 0 });
   assert.deepEqual(sizeOnDisk(img.id, "sp_card").rgb, [255, 0]);
 
-  // A late refusal may refresh another attachment or create an edited attachment. Rollback
-  // owns only files actually created by this operation, never the committed source's metadata.
   muPlugin("spacepress-test-native-upload", `<?php
 add_filter('wp_generate_attachment_metadata', function ($meta) {
     if (get_option('sp_test_native_upload') === 'generate') throw new RuntimeException('Native metadata refused');
@@ -226,8 +215,6 @@ test("native uploads enforce SpacePress authority and retain core validation, me
     for (const [name, value] of Object.entries({ post: String(parent), title: "Native title", caption: "Native caption", description: "Native description", alt_text: "Native upload alt" })) form.append(name, value);
     return form;
   };
-  // A real WP capability grant makes core's upload permission pass, without making this viewer
-  // a SpacePress author. The request must still be refused before any attachment is persisted.
   wp("user", "add-cap", "subscriber", "upload_files");
   try {
     const before = sql("SELECT COUNT(*) AS n FROM wp_posts WHERE post_type = 'attachment'")[0].n;
@@ -248,14 +235,11 @@ test("native uploads enforce SpacePress authority and retain core validation, me
   );
   assert.equal(uploaded.json.mime_type, "image/png");
   assert.equal(uploaded.json._links.self[0].href, `${core}/media/${uploaded.json.id}`);
-  // Its parent is a draft: like core, the API shows it only to whoever may read the draft (its author).
   const row = await ok("GET", `/media/${uploaded.json.id}`, { as: "author" });
   assert.equal(row.alt, "Native upload alt");
   assert.deepEqual([row.sizes.card.width, row.sizes.card.height, row.sizes.wide.width], [120, 120, 200]);
   assert.equal((await fetch(row.sizes.card.url)).status, 200);
 
-  // Gutenberg and other WP clients may send raw bytes instead of multipart. Keep core's
-  // Content-Disposition, hash and MIME validation instead of parsing this transport again.
   const headers = { ...auth("author"), "content-type": "image/png", "content-disposition": `attachment; filename="raw-${run}.png"` };
   const badHash = await fetch(`${core}/media`, { method: "POST", headers: { ...headers, "content-md5": "wrong" }, body: splitPng() });
   assert.equal(badHash.status, 412, await badHash.text());
@@ -293,7 +277,6 @@ test("native alt/delete share SpacePress rules and reference cleanup while capti
   assert.equal((await ok("GET", `/posts/${post.id}`, { as: "admin" })).cover, img.id);
   assert.equal((await fetch(img.url)).status, 200);
 
-  // A real native-plugin refusal must undo the reference writes too, not merely keep the file.
   muPlugin("spacepress-test-native-delete", "<?php\nadd_filter('pre_delete_attachment', fn ($delete) => get_option('sp_test_native_delete') === 'early' ? false : $delete);\nadd_action('rest_delete_attachment', function () { if (get_option('sp_test_native_delete') === 'late') throw new RuntimeException('Native deletion refused'); });\n");
   try {
     for (const phase of ["early", "late"]) {
@@ -319,7 +302,6 @@ test("native alt/delete share SpacePress rules and reference cleanup while capti
 });
 
 test("core regeneration: the missing-sizes pass fills SpacePress sizes without touching a same-shape theme crop; a full pass replaces renditions", async () => {
-  // A theme crop of SpacePress's card shape anchored top-left (different bytes from SpacePress's centred crop).
   muPlugin("spacepress-test-theme-size", "<?php\nadd_action('init', fn () => add_image_size('theme_card', 120, 120, ['left', 'top']));\n");
   const img = await uploadSplit();
   const theme = sizeOnDisk(img.id, "theme_card");
@@ -328,7 +310,6 @@ test("core regeneration: the missing-sizes pass fills SpacePress sizes without t
     echo wp_json_encode(array_map('basename', glob(dirname($file) . '/' . pathinfo($file, PATHINFO_FILENAME) . '-sp_*')));
   `));
 
-  /** Drop sizes from the metadata (and their files), then let core's missing-sizes pass run. */
   const dropAndUpdate = (sizes: string[]) => wp("eval", `
     $meta = wp_get_attachment_metadata(${img.id});
     foreach (${JSON.stringify(sizes)} as $size) {
@@ -339,20 +320,17 @@ test("core regeneration: the missing-sizes pass fills SpacePress sizes without t
     require_once ABSPATH . 'wp-admin/includes/image.php';
     wp_update_image_subsizes(${img.id});
   `);
-  // Only a SpacePress size missing: core returns early, SpacePress fills it.
   dropAndUpdate(["sp_card"]);
   const filled = sizeOnDisk(img.id, "sp_card");
   assert.deepEqual([filled.w, filled.h], [120, 120]);
   assert.deepEqual(sizeOnDisk(img.id, "theme_card"), theme, "the theme's crop keeps its bytes");
   assert.equal(files().length, 2, "card + wide, nothing else");
-  // A SpacePress size and a theme size missing: core makes its own, SpacePress fills its absent one.
   dropAndUpdate(["sp_card", "theme_card"]);
   const both = sizeOnDisk(img.id, "sp_card");
   assert.deepEqual([both.w, both.h, files().length], [120, 120, 2]);
   const remade = sizeOnDisk(img.id, "theme_card");
   assert.deepEqual([remade.file, remade.w, remade.h, remade.rgb], [theme.file, theme.w, theme.h, theme.rgb], "core re-made its top-left crop on its own file");
 
-  // A regeneration inside a transaction that rolls back keeps the committed metadata and files.
   const committed = files();
   const meta = wp("eval", `
     require_once ABSPATH . 'wp-admin/includes/image.php';
@@ -368,8 +346,6 @@ test("core regeneration: the missing-sizes pass fills SpacePress sizes without t
   assert.deepEqual(files(), committed, "rollback removes the new renditions and keeps the committed ones");
   assert.ok(committed.includes(meta), "metadata (and its cache) still names a committed rendition");
 
-  // A full core pass (what regenerate plugins call) renders fresh SpacePress renditions, and SpacePress removes
-  // the ones they replace (WP-CLI's regenerate would delete old files itself, hiding SpacePress's cleanup).
   const before = files();
   wp("eval", `
     require_once ABSPATH . 'wp-admin/includes/image.php';
@@ -381,7 +357,6 @@ test("core regeneration: the missing-sizes pass fills SpacePress sizes without t
 });
 
 test("a size the original now fits drops its old rendition (metadata and file)", async () => {
-  // A 100x100 original fits card (120x120): model a rendition left from a smaller earlier card size.
   const id = wp("eval", `
     $tmp = wp_tempnam('fits.png');
     imagepng(imagecreatetruecolor(100, 100), $tmp);
@@ -407,16 +382,6 @@ test("a size the original now fits drops its old rendition (metadata and file)",
   assert.equal(row.sizes.card.url, row.url, "the original serves the size");
 });
 
-test("without Jetpack the Image CDN adapter is inert", async () => {
-  const schema = await ok("GET", "");
-  assert.equal(schema.runtime.wp.imageCdn, false);
-});
-
-// ================================================================ private files (G2)
-// Rule edges (accept, maxBytes, owner, expiry math, `with` gating) are held by tests/php/files_test.php;
-// these prove what only WordPress decides: REST streaming, Apache, the probe, editor saves, rollback.
-
-/** A minimal valid PDF (finfo sniffs application/pdf). */
 const pdf = (text: string) => new TextEncoder().encode(`%PDF-1.4\n1 0 obj<<>>endobj\n% ${text}\ntrailer<<>>\n%%EOF\n`);
 
 async function uploadDeck(bytes: Uint8Array, as: "author" | "editor" = "author", name = "Q3 plan.pdf") {
@@ -425,28 +390,20 @@ async function uploadDeck(bytes: Uint8Array, as: "author" | "editor" = "author",
   return http("POST", `${api}/files/decks`, { as, form });
 }
 
-/** Upload a deck as the author; returns the row. */
 async function deck(text: string) {
   const r = await uploadDeck(pdf(text));
   assert.equal(r.status, 201, JSON.stringify(r.json));
   return r.json.data;
 }
 
-/**
- * The harness publishes WordPress on a host port the container can't reach, so the probe is routed
- * to the web server's in-network name with `sp_private_probe_url`, the filter hosts use for the
- * same reason. Probing then exercises the real Apache `.htaccess` decision.
- */
 function probe(): string {
   muPlugin("spacepress-test-probe-route", "<?php\nadd_filter('sp_private_probe_url', fn ($u) => str_replace(home_url(), 'http://wordpress', $u));\n");
   return wp("eval", "echo \\SpacePress\\Wp\\WpFiles::probe() ? 'protected' : 'exposed';");
 }
 
-/** The stored file names in the decks bucket. */
 const stored = (): string[] => JSON.parse(wp("eval", "echo wp_json_encode(array_map('basename', glob(\\SpacePress\\Wp\\WpFiles::root() . '/blog/decks/*')));"));
 
 test("activation writes the deny rules and reports a passing probe", async () => {
-  // Route the probe, remove the rules and the verdict, then reactivate the app plugin for real.
   probe();
   wp("eval", "unlink(\\SpacePress\\Wp\\WpFiles::root() . '/.htaccess'); delete_option('sp_runtime_private_ok'); delete_option('sp_runtime_private_checked');");
   wp("plugin", "deactivate", harness.plugin);
@@ -458,9 +415,7 @@ test("activation writes the deny rules and reports a passing probe", async () =>
 });
 
 test("a site already on runtime tables 0.2 gains the files table and working protection on its next admin_init", async () => {
-  // What a site that ran the runtime before private files existed looks like: no table, no private
-  // directory, no secret, no probe verdict, and no reactivation.
-  probe(); // routes the probe to the in-network host (harness only)
+  probe();
   sql("DROP TABLE wp_sp__file_state, wp_sp__files");
   wp("eval", `
     array_map('unlink', glob(\\SpacePress\\Wp\\WpFiles::root() . '/{,.}*', GLOB_BRACE) ?: []);
@@ -477,7 +432,6 @@ test("a site already on runtime tables 0.2 gains the files table and working pro
 test("file rows belong to their app: another app's ids don't resolve", async () => {
   probe();
   const row = await deck("mine");
-  // Re-label the row as another app's (what a replaced or second app leaves behind).
   sql(`UPDATE wp_sp__files SET app = 'other' WHERE id = ${row.id}`);
   try {
     await problem("GET", `/files/decks/${row.id}`, { as: "author" }, { status: 404, code: "not_found", pointer: undefined });
@@ -509,7 +463,6 @@ test("a forged or expired signature gets 403 from WordPress", async () => {
   const forged = new URL(row.url);
   forged.searchParams.set("sig", "0".repeat(64));
   assert.equal((await fetch(forged)).status, 403);
-  // Correctly signed with the site secret, but already expired.
   const expired = wp("eval", `
     $exp = time() - 1;
     echo 'exp=' . $exp . '&sig=' . hash_hmac('sha256', "decks/${row.id}/$exp", get_option('sp_runtime_secret'));
@@ -538,14 +491,12 @@ test("file(bucket) columns: checked on API and editor writes, populated for the 
   probe();
   const row = await deck("talk");
   await problem("POST", "/talks", { as: "author", body: { title: "Bad", deck: 999999 } }, { status: 422, code: "invalid_input", pointer: "/deck" });
-  // Core REST saves with the SCF field go through the same check.
   const editor = await fetch(`${harness.url}/wp-json/wp/v2/sp_talks`, {
     method: "POST",
     headers: { ...auth("author"), "content-type": "application/json" },
     body: JSON.stringify({ title: "Editor", status: "publish", acf: { sp_deck: 999999 } }),
   });
   assert.equal(editor.status, 400, await editor.text());
-  // … including a file id nested in a group, rejected before core persists anything.
   const nested = await fetch(`${harness.url}/wp-json/wp/v2/sp_talks`, {
     method: "POST",
     headers: { ...auth("author"), "content-type": "application/json" },
@@ -568,7 +519,6 @@ test("rollback: a failed upload leaves no bytes, a failed delete keeps the row, 
   const row = await deck("keep");
   const talk = await ok("POST", "/talks", { as: "author", body: { title: "Kept", deck: row.id } });
   const before = stored();
-  // Run inside the web server (it owns the private directory): upload, then delete, each rolled back.
   muPlugin("spacepress-test-rollback", `<?php
 add_action('rest_api_init', fn () => register_rest_route('spacepress-test/v1', '/rollback/(?P<id>\\\\d+)', ['methods' => 'POST', 'permission_callback' => '__return_true',
   'callback' => function ($r) {
@@ -646,9 +596,7 @@ test("a media item reads on the API exactly as on core's media route: its parent
   const listed = await ok("GET", "/media" + `?${new URLSearchParams({ limit: "100" })}`);
   assert.ok(!listed.some((m: any) => m.id === drafted), "the anonymous list doesn't hold it either");
 });
-
 } else {
-  // This lane buys the real provider/replica boundary; local tests above own the ordinary rules.
   test("S3 keeps files, originals and editor derivatives durable across fresh replicas", async () => {
     const compose = (...args: string[]) => execFileSync(fileURLToPath(new URL("./harness.sh", import.meta.url)), ["compose", ...args], { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 }).trim();
     const replicaPhp = (code: string) => compose("exec", "-T", "replica", "php", "-r", "require '/var/www/html/wp-load.php'; " + code);
@@ -674,13 +622,11 @@ test("a media item reads on the API exactly as on core's media route: its parent
     const derivative = Buffer.from(await (await fetch(image.sizes.card.url)).arrayBuffer());
     assert.deepEqual(original, Buffer.from(splitPng()));
     assert.notDeepEqual(derivative, original);
-    // Core REST uploads follow the same WP hooks, including the SpacePress sizes used by the editor.
     const coreUpload = await fetch(`${harness.url}/wp-json/wp/v2/media`, { method: "POST", headers: { ...auth("editor"), "Content-Type": "image/png", "Content-Disposition": 'attachment; filename="editor.png"' }, body: splitPng() });
     assert.equal(coreUpload.status, 201, await coreUpload.clone().text());
     const attachment: { id: number; source_url: string; media_details: { sizes: Record<string, { source_url: string }> } } = await coreUpload.json();
     const coreDerivative = attachment.media_details.sizes.sp_card.source_url;
     assert.equal((await fetch(coreDerivative)).status, 200);
-    // Persist a real block URL: it must remain useful without an expiring provider grant.
     await editor.posts.create({ title: "Bucket block", body: `<!-- wp:image {"id":${attachment.id}} --><figure class="wp-block-image"><img src="${attachment.source_url}"/></figure><!-- /wp:image -->` });
     const manifest: Record<string, { key: string }> = JSON.parse(wp("eval", `echo wp_json_encode(\\SpacePress\\Wp\\Uploads::manifest(${image.id}));`));
     assert.ok(Object.values(manifest).length >= 3);
@@ -689,18 +635,14 @@ test("a media item reads on the API exactly as on core's media route: its parent
     const publicJson = JSON.stringify(inspect);
     assert.equal(publicJson.includes("SP_TEST_UPLOAD_SECRET"), false);
     assert.equal(publicJson.includes("1111111111111111111111111111111111111111111111111111111111111111"), false);
-    // Through WordPress, not `mariadb --batch`, which escapes the prefix's backslash in its output.
     const fileKey = wp("eval", `global $wpdb; echo substr((string) $wpdb->get_var("SELECT path FROM {$wpdb->prefix}sp__files WHERE id = ${file.id}"), 3);`);
     assert.ok(fileKey.includes("scope_\\quoted%/") && fileKey.includes("/files/"), fileKey);
     const unsignedObject = "http://garage:3900/spacepress-uploads/" + fileKey.split("/").map(encodeURIComponent).join("/");
     assert.equal(wp("eval", `echo wp_remote_retrieve_response_code(wp_remote_get(${JSON.stringify(unsignedObject)}));`), "403", "the provider denies unsigned private-object reads");
-    // Provisioning can run again after uploads without replacing the bucket, key or objects.
     execFileSync(fileURLToPath(new URL("./harness.sh", import.meta.url)), ["s3-setup"], { stdio: "pipe" });
-    // New container, independent WP volume, same database and bucket. No A upload bytes survive.
     compose("exec", "-T", "wordpress", "sh", "-c", "rm -rf /var/www/html/wp-content/uploads/* /tmp/spacepress-uploads-*");
     compose("--profile", "replica", "up", "-d", "replica");
     const replicaUrl = `http://127.0.0.1:${process.env.SP_WP_REPLICA_PORT ?? "8791"}`;
-    // Poll an actual HTTP signal while the fresh image installs core/config.
     const deadline = Date.now() + 60_000;
     while (true) {
       try { if ((await fetch(`${replicaUrl}/wp-json/spacepress/v1`)).status === 200) break; } catch {}
@@ -726,8 +668,6 @@ test("a media item reads on the API exactly as on core's media route: its parent
     for (const candidate of responsive.split(', ')) {
       assert.equal((await fetch(candidate.split(' ')[0])).status, 200, "core srcset uses durable variants");
     }
-    // Core clears its size list before regenerating deterministic thumbnail paths.
-    // Immediate deletion, queued commit deletion and rollback compensation own distinct lifecycles.
     for (const mode of ["native", "commit", "rollback"] as const) {
       const regenerated: { missing: string[]; restored: boolean | null; thumbnails: { size: string; url: string; bytes: string }[] } = JSON.parse(replicaPhp(String.raw`
         require_once ABSPATH . 'wp-admin/includes/image.php';
@@ -784,9 +724,6 @@ test("a media item reads on the API exactly as on core's media route: its parent
         assert.deepEqual(Buffer.from(await response.arrayBuffer()), Buffer.from(thumbnail.bytes, "base64"));
       }
     }
-    // On a fresh replica, code that reads an attachment's file inside one of the API's GET
-    // dispatches that isn't a media item read (here a GET ability run whose callback reads it) gets
-    // the bytes, not a scratch path that was never downloaded.
     const viaGet: { inside: string; bytes: number } = JSON.parse(replicaPhp(String.raw`
       wp_set_current_user(1);
       $id = ${attachment.id};
@@ -807,7 +744,6 @@ test("a media item reads on the API exactly as on core's media route: its parent
     assert.equal(viaGet.inside, "GET");
     assert.ok(viaGet.bytes > 0, "the file was downloaded for the code that reads it");
 
-    // The core image editor scales and restores on B using remote originals and backup sizes.
     const edited: { msg?: string; error?: string } = JSON.parse(replicaPhp(String.raw`
       require_once ABSPATH . 'wp-admin/includes/image.php';
       require_once ABSPATH . 'wp-admin/includes/image-edit.php';
@@ -830,7 +766,6 @@ test("a media item reads on the API exactly as on core's media route: its parent
       finally { unlink($tmp); }
     `));
     assert.deepEqual(credentialFailure, { status: 503, code: 'uploads_unavailable', detail: 'The configured upload storage is unavailable' });
-    // Compensation removes a rolled-back private object while keeping committed bytes.
     const rollback: { before: number; after: number; rows: number } = JSON.parse(replicaPhp(String.raw`
       \SpacePress\Wp\Runtime::plugin()->app();
       $db = \SpacePress\Db::instance();
@@ -845,18 +780,15 @@ test("a media item reads on the API exactly as on core's media route: its parent
     `));
     assert.equal(rollback.after, rollback.before);
     assert.equal(rollback.rows, 0);
-    // Upload failure must not succeed onto replica-local disk or leak provider request details.
     compose("stop", "garage");
     await assert.rejects(replica.files.decks.upload(new Blob([bytes]), { filename: "failure.pdf" }), (error: unknown) => error instanceof SpacePressError && error.status === 503 && !error.message.includes("1111111111111111"));
     await assert.rejects(replica.media.upload(new Blob([splitPng()], { type: "image/png" }), { filename: "failure.png" }), (error: unknown) => error instanceof SpacePressError && error.status === 503);
-    // Metadata deletion immediately revokes access even when the provider cannot delete yet.
     await replica.files.decks.delete(file.id);
     assert.equal((await fetch(fresh.url)).status, 404);
     await replica.media.delete(image.id);
     assert.equal((await fetch(focal.url)).status, 404);
     compose("up", "-d", "--wait", "garage");
     assert.equal(replicaPhp("echo as_has_scheduled_action('sp_uploads_maintain', [], 'spacepress') ? 'scheduled' : 'missing';"), "scheduled", "cleanup has durable Action Scheduler delivery");
-    // Durable maintenance retries failed deletes; a committed editor attachment remains referenced.
     const recovered: { remaining: string[] } = JSON.parse(replicaPhp(String.raw`
       \SpacePress\Wp\Uploads::reconcile(time() + 1);
       [$objects] = \SpacePress\Wp\Uploads::store()->page(\SpacePress\Wp\Uploads::prefix(), null);

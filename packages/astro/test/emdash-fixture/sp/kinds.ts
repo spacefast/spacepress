@@ -1,12 +1,9 @@
 import { collection, f, global } from "spacepress";
 
-// Public author profiles can link to a private WordPress account.
 export const authors = collection({
   name: f.text(), userId: f.integer().optional(), email: f.email().access({ read: "editor" }).optional(),
 }, { title: "name", access: { read: "anyone", create: "editor", update: "editor", delete: "editor" } });
 
-// What EmDash's templates read: posts and pages, and the widget areas as a global. (Taxonomies,
-// for categories, tags and bylines, are optional: without them those read as empty.)
 export const posts = collection({
   title: f.text(),
   slug: f.slug({ source: "title" }),

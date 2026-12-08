@@ -11,14 +11,6 @@ use SpacePress\Schema;
 use SpacePress\Source;
 use SpacePress\Store;
 
-/**
- * The `auth: true` collection on WordPress (§6.2): its rows ARE WordPress users, so every other
- * plugin sees members as normal users. `id` ↔ `wp_users.ID`, `email` ↔ `user_email`, `name` ↔
- * `display_name` (when the collection has a `name` column), `role` ↔ the WP role
- * (`admin` = administrator, `guest` = sp_guest), `suspendedAt` from spacepress-identity's account
- * status; every other column is usermeta `sp_<col>`. The password never touches this store: it
- * goes through `wp_set_password` (PendingPassword).
- */
 final class WpUserStore implements Store {
 
 	public function readGuards( string $collection, \SpacePress\Viewer $viewer, bool $forSelect = false ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -48,7 +40,6 @@ final class WpUserStore implements Store {
 		'editor'     => 'editor',
 		'admin'      => 'administrator',
 	);
-	/** @var array<string, Source> */
 	private array $sources = array();
 
 	public function __construct(
@@ -59,10 +50,6 @@ final class WpUserStore implements Store {
 	) {
 	}
 
-	/**
-	 * wp-admin's profile screens edit the usermeta columns through one SCF field group located on
-	 * every user form (§6.2). Field names are the usermeta keys, so SCF and SpacePress share the values.
-	 */
 	public static function registerFields( Schema $schema ): void {
 		$collection = $schema->auth()['collection'] ?? null;
 		if ( null === $collection || ! function_exists( 'acf_add_local_field_group' ) ) {
@@ -72,14 +59,9 @@ final class WpUserStore implements Store {
 		$fields = array();
 		foreach ( $spec['columns'] as $col => $def ) {
 			$col = (string) $col;
-			// Scalar columns, whose SCF form this store reads and writes, and group/repeater/blocks
-			// columns, which ProfileForm reads and writes through SpacePress (json and media lists stay
-			// API-only on user forms).
 			if ( ! self::onProfile( $col, $def ) ) {
 				continue;
 			}
-			// showIf (§4.3) works as on posts: rules on watched fields live, rules on core user
-			// columns or unwatched types settled against the saved member when the profile renders.
 			$fields[] = array( 'sp_member' => true ) + Scf::fieldFor( $schema, 'field_sp_member_' . $col, self::META . $col, $col, $def, $spec );
 		}
 		acf_add_local_field_group(
@@ -101,10 +83,6 @@ final class WpUserStore implements Store {
 		);
 	}
 
-	/**
-	 * WordPress users created outside SpacePress (hosted sign-up, wp-admin, other plugins) get the member
-	 * columns' declared defaults, as a SpacePress create would give them (§6.2: rows are users).
-	 */
 	public static function fillDefaults( Schema $schema, int $userId ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		\SpacePress\Js::atInstant( static fn () => self::fill_defaults_at( $schema, $userId ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 	}
@@ -129,10 +107,9 @@ final class WpUserStore implements Store {
 		}
 	}
 
-	/** Storage form (§3.4) → the usermeta value SCF's own field would keep. */
 	public static function metaForm( array $def, int|float|string $stored ): mixed {
 		return match ( $def['type'] ?? '' ) {
-			'select' => json_decode( (string) $stored, true ),   // an array; WordPress serializes it
+			'select' => json_decode( (string) $stored, true ),
 			'boolean' => $stored ? '1' : '0',
 			'timestamp' => substr( (string) $stored, 0, 10 ) . ' ' . substr( (string) $stored, 11, 8 ),
 			'date' => str_replace( '-', '', (string) $stored ),
@@ -142,17 +119,8 @@ final class WpUserStore implements Store {
 
 	public const ROLE_META           = 'sp_role';
 	public const ROLE_VERSION_OPTION = 'sp_role_mapping_version';
-	/** Bumped whenever WpAuth::map() changes so runtime-only upgrades recompute stored `sp_role` once. */
 	public const ROLE_VERSION = 2;
 
-	/**
-	 * The ladder role every member row, filter and access rule reads: kept in `sp_role` usermeta
-	 * and recomputed from WP_User::has_cap (WordPress's own ordered role/capability merge, exactly
-	 * what authentication uses) whenever a user's roles or capabilities change.
-	 *
-	 * Returns true once the stored `sp_role` matches the mapped role (or the user no longer exists),
-	 * and false if persistence failed so bulk backfills never mark stale roles current.
-	 */
 	public static function syncRole( int $userId ): bool { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$user = get_userdata( $userId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		if ( ! $user instanceof \WP_User ) {
@@ -170,7 +138,6 @@ final class WpUserStore implements Store {
 		return get_user_meta( $userId, self::ROLE_META, true ) === $expected; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 	}
 
-	/** Whether every user's stored `sp_role` reflects the current `WpAuth::map()` version. */
 	public static function rolesCurrent( bool $fresh = false ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( $fresh ) {
 			wp_cache_delete( self::ROLE_VERSION_OPTION, 'options' );
@@ -179,12 +146,10 @@ final class WpUserStore implements Store {
 		return (int) get_option( self::ROLE_VERSION_OPTION, 0 ) >= self::ROLE_VERSION;
 	}
 
-	/** Record that stored `sp_role` values match the current `WpAuth::map()` version. */
 	public static function markRolesCurrent(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		update_option( self::ROLE_VERSION_OPTION, self::ROLE_VERSION, true );
 	}
 
-	/** Recompute stored `sp_role` for all existing users and record the current mapping version. */
 	public static function syncAllRoles(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		foreach ( get_users(
 			array(
@@ -199,7 +164,6 @@ final class WpUserStore implements Store {
 		self::markRolesCurrent();
 	}
 
-	/** Keep `sp_role` current: role changes, capability edits, new users; backfill on activation. */
 	public static function trackRoles(): void {
 		$sync = static fn ( $userId ) => self::syncRole( (int) $userId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		add_action( 'set_user_role', $sync );
@@ -207,7 +171,6 @@ final class WpUserStore implements Store {
 		add_action( 'remove_user_role', $sync );
 		add_action( 'user_register', $sync, 20 );
 		add_action( 'profile_update', $sync );
-		// Direct capability edits write wp_capabilities; follow that meta key on any write path.
 		$onMeta = static function ( $metaId, $userId, $key ) use ( $sync ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			if ( str_ends_with( (string) $key, 'capabilities' ) ) {
 				$sync( $userId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -219,14 +182,12 @@ final class WpUserStore implements Store {
 			'deleted_user_meta',
 			static function ( $metaIds, $userId, $key ) use ( $sync ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				if ( str_ends_with( (string) $key, 'capabilities' ) ) {
-					/* phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name. */ $sync( $userId ); // remove_all_caps()
+					/* phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name. */ $sync( $userId );
 				}
 			},
 			10,
 			3
 		);
-		// A role definition changed (add_cap/remove_cap on a role, add_role/remove_role): every user's
-		// ladder role may have moved.
 		$roles    = wp_roles()->role_key;
 		$everyone = static function () use ( $sync ): void {
 			foreach ( get_users(
@@ -241,12 +202,6 @@ final class WpUserStore implements Store {
 		add_action( "update_option_$roles", $everyone );
 	}
 
-	/**
-	 * Whether a member column is an SCF field on profile forms: scalar usermeta columns this store
-	 * reads and writes in SCF's form, and group/repeater/blocks columns (ProfileForm, through SpacePress).
-	 * Core user columns, system columns, references, json and media lists stay API-only there
-	 * (ConditionalLogic settles rules on them against the saved member).
-	 */
 	public static function onProfile( string $col, array $def ): bool {
 		return ! in_array( $col, array( 'id', 'email', 'name' ), true ) && ! ( $def['system'] ?? false ) && ! isset( $def['references'] )
 			&& in_array( $def['type'], array( 'text', 'integer', 'real', 'boolean', 'select', 'email', 'url', 'date', 'timestamp', 'richText', 'group', 'repeater', 'blocks' ), true );
@@ -256,12 +211,10 @@ final class WpUserStore implements Store {
 		return self::ROLES[ $role ] ?? 'subscriber';
 	}
 
-	/** The SpacePress role a WordPress role maps to, or null for any other role (including contributor). */
 	public static function firstRole( string $wpRole ): ?string { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		return array_search( $wpRole, self::ROLES, true ) ?: null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase, Universal.Operators.DisallowShortTernary.Found -- Preserve the existing PHP variable name. Keep the existing falsey fallback.
 	}
 
-	/** A member's login, as core's `username` asks (SpacePress generates one otherwise). Validated as core does. */
 	public static function setLogin( Connection $db, int $id, string $login ): void {
 		$login = sanitize_user( $login, true );
 		if ( '' === $login || ! validate_username( $login ) || mb_strlen( $login ) > 60 ) {
@@ -272,7 +225,6 @@ final class WpUserStore implements Store {
 			throw new \SpacePress\HttpError( 409, 'unique_violation', 'Sorry, that username already exists!', '/username' );
 		}
 		$wpdb = $db->wpdb();
-		// An author slug unique among users, with core's own `-2` suffixes (wp_insert_user's rule).
 		$base     = mb_substr( sanitize_title( $login ), 0, 50 );
 		$nicename = $base;
 		for ( $n = 2; $db->run( "SELECT ID FROM `{$wpdb->users}` WHERE user_nicename = ? AND ID <> ? LIMIT 1", array( $nicename, $id ) ) !== array(); $n++ ) {
@@ -282,7 +234,6 @@ final class WpUserStore implements Store {
 		clean_user_cache( $id );
 	}
 
-	/** Before a member's delete: their posts go to $to (core's `reassign`), not to no one. */
 	public static function reassignPosts( Connection $db, int $from, int $to ): void {
 		$wpdb  = $db->wpdb();
 		$posts = array_map( 'intval', array_column( $db->run( "SELECT ID FROM `{$wpdb->posts}` WHERE post_author = ?", array( $from ) ), 'ID' ) );
@@ -306,7 +257,6 @@ final class WpUserStore implements Store {
 		$meta         = static fn ( string $key ) => "LEFT JOIN `{$wpdb->usermeta}` {j} ON {j}.user_id = {a}.ID AND {j}.meta_key = '" . addslashes( $key ) . "'";
 		$v            = "NULLIF({j}.meta_value, '')";
 		$capabilities = $wpdb->get_blog_prefix() . 'capabilities';
-		// A user without sp_role yet (created before tracking) reads as subscriber until backfilled.
 		$role   = "COALESCE({j}.meta_value, 'subscriber')";
 		$status = $wpdb->prefix . 'sp_identity_accounts';
 		$refs   = array();
@@ -333,7 +283,6 @@ final class WpUserStore implements Store {
 				// SCF's date/time pickers keep 'Y-m-d H:i:s' (UTC) and 'Ymd', as on posts (§3.5.1).
 				'timestamp' === $def['type'] => new ColumnRef( "CONCAT(REPLACE($v, ' ', 'T'), '.000Z')", $meta( self::META . $col ), $v, 'scalar' ),
 				'date' === $def['type'] => new ColumnRef( $this->dialect->isoDate( $v ), $meta( self::META . $col ), $v, 'scalar' ),
-				// Structured columns keep their storage form (§3.4), as custom tables do; no SCF field edits them.
 				default => new ColumnRef( $v, $meta( self::META . $col ), ColumnRef::kindFor( $def['type'] ) === 'scalar' ? $v : '', ColumnRef::kindFor( $def['type'] ) ),
 			};
 		}
@@ -376,7 +325,6 @@ final class WpUserStore implements Store {
 		$guest = ( $values['role'] ?? null ) === 'guest';
 		$user  = array(
 			'user_login'   => ( $guest ? 'zg_' : 'zm_' ) . bin2hex( random_bytes( 10 ) ),
-			// Guests have no email yet: the generated placeholder is only the row's unique key.
 			'user_email'   => $guest ? '' : $email,
 			'user_pass'    => wp_generate_password( 32, true, true ),
 			'display_name' => (string) ( $values['name'] ?? $email ),
@@ -443,11 +391,6 @@ final class WpUserStore implements Store {
 		$db->core( static fn () => wp_delete_user( $id ) );
 	}
 
-	/**
-	 * A write-only password (PendingPassword) goes through wp_set_password, so
-	 * WordPress hashes it and its `wp_set_password` hook runs for every plugin; on rollback the
-	 * user's cache is cleared with the rest.
-	 */
 	private function write_password( int $id, array $values ): void {
 		$password = PendingPassword::take( $values['passwordHash'] ?? null );
 		if ( null === $password ) {
@@ -457,7 +400,6 @@ final class WpUserStore implements Store {
 		clean_user_cache( $id );
 	}
 
-	/** Columns stored as `sp_<col>` usermeta. */
 	private function write_meta( array $spec, int $id, array $values ): void {
 		foreach ( $values as $col => $stored ) {
 			$col = (string) $col;
@@ -483,7 +425,6 @@ final class WpUserStore implements Store {
 		);
 	}
 
-	/** Declared unique usermeta columns hold no duplicate (email is wp_users' own, checked apart). */
 	private function check_unique( array $spec, array $values, int $self ): void { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.selfFound -- Preserve the existing PHP parameter name.
 		foreach ( $values as $col => $stored ) {
 			$col = (string) $col;
@@ -508,8 +449,6 @@ final class WpUserStore implements Store {
 			throw new HttpError( 409, 'unique_violation', 'A row with this email already exists', '/email' );
 		}
 	}
-
-	// ================================================================ the rest is shared with the custom-table store
 
 	public function transaction( callable $fn ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP parameter name.
 		return $this->db->transaction( $fn );

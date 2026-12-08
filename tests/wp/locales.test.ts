@@ -1,14 +1,8 @@
-// Localization on WordPress (§7.3): Polylang owns each post's language and its translation group,
-// SpacePress writes them through Polylang's API and keeps synced columns equal across the group. Group and
-// language assertions read Polylang's own functions through WP-CLI, not SpacePress's view of them.
-// Pipeline semantics (validation, 409s, fallback edge cases) are proven in tests/php; this file
-// proves what Polylang and MySQL add. `phrases` (table()) uses SpacePress's own group column.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { api, core, harness, http, ok, problem, qs, run, wp } from "./env.ts";
 
-/** Polylang's view of a post: [language slug, translations]. */
 function polylang(id: number): [string, Record<string, number>] {
   return JSON.parse(wp("eval", `echo wp_json_encode([pll_get_post_language(${id}), pll_get_post_translations(${id})]);`));
 }
@@ -67,7 +61,6 @@ test("locale reads: the locale's row, else the group's default-locale row, combi
   assert.deepEqual(titles(await ok("GET", "/tours" + qs({ where: mine, orderBy: "id" }))), [`en:Read ${run}`, `en:Solo ${run}`]);
   assert.deepEqual(titles(await ok("GET", "/tours" + qs({ locale: "fr", where: { AND: [mine, { title: { like: "Read%" } }] } }))), [`fr:Read FR ${run}`]);
   assert.equal((await ok("GET", `/tours/${en.id}` + qs({ locale: "fr" }))).title, `Read FR ${run}`);
-  // A draft translation is its own row: anonymous readers fall back past it, editors see it.
   const de = await ok("POST", "/tours", { as: "editor", body: { title: `Read DE ${run}`, locale: "de", translationOf: en.id, status: "draft" } });
   assert.deepEqual(titles(await ok("GET", "/tours" + qs({ locale: "de", where: mine, orderBy: "id" }))), [`en:Read ${run}`, `en:Solo ${run}`]);
   assert.deepEqual(titles(await ok("GET", "/tours" + qs({ locale: "de", where: { id: { in: [en.id, de.id] } } }), { as: "editor" })), [`de:Read DE ${run}`]);
@@ -92,7 +85,6 @@ test("a translation linked outside the API (Polylang's +) adopts the group's syn
     echo $id;`));
   const row = await ok("GET", `/tours/${de}`, { as: "editor" });
   assert.deepEqual([row.locale, row.price, row.tags, row.translations], ["de", 7, ["coffee"], { en: en.id, de }]);
-  // Adoption runs as the user who made the link, like an editor save: hooks and revisions see them.
   assert.deepEqual(await log([de]), [`${de}=de:7 by Editor`]);
   const revisions = await ok("GET", `/tours/${de}/revisions`, { as: "editor" });
   assert.equal(revisions[0].user?.name, "Editor");
@@ -109,8 +101,6 @@ test("a link made outside the API: adoption a hook would split is rolled back; t
       $result = $e->status . ' ' . $e->errorCode;
     }
     echo wp_json_encode([$result, $de]);`));
-  // The adoption that would leave en=7, de=8 is refused and rolled back (no adopted price, no hook
-  // effects); like an editor save (design-wp-parity §1.7), the link Polylang already wrote stands.
   assert.deepEqual([out[0], wp("eval", `echo get_post_meta(${out[1]}, 'sp_price', true);`)], ["409 conflict", ""]);
   assert.deepEqual(await log([out[1]]), []);
   assert.deepEqual(polylang(en.id)[1], { en: en.id, de: out[1] });
@@ -138,7 +128,6 @@ test("tables keep their own translation group", async () => {
   const mine = { id: { in: [en.id, fr.id] } };
   assert.deepEqual((await ok("GET", "/phrases" + qs({ locale: "*", where: mine, orderBy: "id" }))).map((r: any) => r.weight), [2, 2]);
   assert.deepEqual((await ok("GET", "/phrases" + qs({ locale: "de", where: mine }))).map((r: any) => r.text), [`Hello ${run}`]);
-  // The (translationGroup, locale) unique key on MySQL backs one row per locale.
   await problem("POST", "/phrases", { as: "editor", body: { text: "Salut", locale: "fr", translationOf: en.id } }, { status: 409, code: "unique_violation", pointer: "/locale" });
 });
 
@@ -156,8 +145,6 @@ test("posts that predate localization become default-locale rows; Polylang's def
 
 test("a write based on a group another connection changed first is refused, not committed divergent", async () => {
   const { en, fr } = await pair("Race");
-  // Inside one SpacePress transaction: read the group (the snapshot), let a second MySQL connection commit
-  // a synced change, then write. Both a stale update and a stale join must fail with 409 conflict.
   const out = JSON.parse(wp("eval", `
     $db = \\SpacePress\\Wp\\Plugin::instance()->db();
     $other = new mysqli(DB_HOST, DB_USER, DB_PASSWORD, DB_NAME);
@@ -185,7 +172,7 @@ test("a write based on a group another connection changed first is refused, not 
 
 test("a trashed translation leaves the group usable; its locale can be translated again", async () => {
   const { en, fr } = await pair("Trash");
-  wp("eval", `wp_trash_post(${fr.id});`); // to the trash: Polylang keeps the relationship
+  wp("eval", `wp_trash_post(${fr.id});`);
   await ok("PATCH", `/tours/${en.id}`, { as: "editor", body: { price: 8 } });
   const again = await ok("POST", "/tours", { as: "editor", body: { title: `Trash FR2 ${run}`, locale: "fr", translationOf: en.id } });
   assert.deepEqual([again.price, polylang(en.id)[1]], [8, { en: en.id, fr: again.id }]);
@@ -193,7 +180,6 @@ test("a trashed translation leaves the group usable; its locale can be translate
 
 test("sync pulls a localized collection as one record per locale, and a pushed translation joins the Polylang group", async () => {
   const { en, fr } = await pair("Synced");
-  // Pull: every locale is its own record; `translations` travels as locale → uid.
   const records = new Map<string, any>();
   for (let after = 0; ; ) {
     const page = await ok("GET", "/sync/tours" + qs({ after: String(after), first: "100" }), { as: "editor" });
@@ -205,7 +191,6 @@ test("sync pulls a localized collection as one record per locale, and a pushed t
   const frRecord = records.get(fr.uid);
   assert.deepEqual([enRecord.fields.locale, enRecord.fields.title, frRecord.fields.locale, frRecord.fields.title], ["en", `Synced ${run}`, "fr", `Synced FR ${run}`]);
   assert.deepEqual([enRecord.fields.translations, frRecord.fields.translations], [{ en: en.uid, fr: fr.uid }, { en: en.uid, fr: fr.uid }]);
-  // Push: a new German file naming its group joins it through translationOf, copying synced columns.
   const deUid = "zr_" + createHash("sha256").update(`${run}:tour-de`).digest("hex").slice(0, 20);
   const pushed = await http("POST", `${api}/sync/tours`, {
     as: "editor",
@@ -215,7 +200,6 @@ test("sync pulls a localized collection as one record per locale, and a pushed t
   const [de] = await ok("GET", "/tours" + qs({ locale: "de", where: { uid: deUid } }), { as: "editor" });
   assert.deepEqual([de.locale, de.price, de.tags], ["de", 3, ["tea"]]);
   assert.deepEqual(polylang(en.id)[1], { en: en.id, fr: fr.id, de: de.id });
-  // A file with no group yet (`translations: {}`) creates a translation of its own.
   const soloUid = "zr_" + createHash("sha256").update(`${run}:tour-solo`).digest("hex").slice(0, 20);
   const solo = await http("POST", `${api}/sync/tours`, {
     as: "editor",

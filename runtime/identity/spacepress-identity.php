@@ -14,7 +14,6 @@ require __DIR__ . '/src/autoload.php';
 register_activation_hook(
 	__FILE__,
 	static function (): void {
-		// On a site still under the pre-release name the runtime moves identity's tables first, then installs.
 		if ( ! \SpacePress\Identity\Plugin::storageCurrent() ) {
 			return;
 		}

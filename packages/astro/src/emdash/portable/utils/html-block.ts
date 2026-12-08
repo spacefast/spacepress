@@ -1,13 +1,5 @@
-/**
- * HTML block fields and the document an isolated HTML block renders in.
- *
- * Server-safe: the site renderer, the core converters and the admin editor
- * all import this module, so isolated blocks look the same everywhere.
- */
-
 export const HTML_BLOCK_FRAME_MESSAGE = "emdash:html-block-frame";
 
-/** Frames sized to the viewport grow with every height report; past this they scroll. */
 export const HTML_BLOCK_FRAME_MAX_HEIGHT = 20_000;
 
 /** Never add `allow-same-origin`: it would give author scripts the site's origin. */
@@ -21,11 +13,6 @@ export interface HtmlBlockFields {
 	isolated?: boolean;
 }
 
-/**
- * Read an HTML block's fields, keeping `css` and `js` only when non-empty and
- * `isolated` only when true, so blocks saved before these fields existed
- * round-trip to identical JSON.
- */
 export function htmlBlockFields(source: object): HtmlBlockFields {
 	const {
 		html,
@@ -40,12 +27,6 @@ export function htmlBlockFields(source: object): HtmlBlockFields {
 	return fields;
 }
 
-/**
- * What the site's sanitizer keeps in inline HTML blocks: sanitize-html's
- * default tags plus `img`, `span` and `iframe`. Changing it changes how
- * existing inline blocks render. The admin's inline preview removes the same
- * things, so it shows what the site renders.
- */
 export const SITE_HTML_ALLOWED_TAGS: readonly string[] = [
 	"address",
 	"article",
@@ -128,7 +109,6 @@ export const SITE_HTML_ALLOWED_ATTRIBUTES: Readonly<Record<string, readonly stri
 	iframe: ["src", "width", "height", "frameborder", "allow", "allowfullscreen"],
 };
 
-/** URL schemes allowed in `href`, `src` and `cite`. Relative URLs are always allowed. */
 export const SITE_HTML_ALLOWED_SCHEMES: readonly string[] = [
 	"http",
 	"https",
@@ -137,7 +117,6 @@ export const SITE_HTML_ALLOWED_SCHEMES: readonly string[] = [
 	"tel",
 ];
 
-/** Hosts whose iframes keep their `src`; other iframes lose it. */
 export const SITE_HTML_IFRAME_HOSTS: readonly string[] = ["www.youtube.com", "player.vimeo.com"];
 
 const BASE_STYLE = "body{margin:0;font-family:system-ui,sans-serif;line-height:1.5}";
@@ -151,7 +130,6 @@ const baseTag = (href: string) =>
 	`<base href="${href.replace(/[&"<>]/g, (c) => `&#${c.charCodeAt(0)};`)}" target="_top">`;
 
 // Runs before the author's markup so an unclosed comment or tag can't swallow it.
-// The parent can ask for a height report by posting the message type to the frame.
 // A root pinned to the viewport (`html { height: 100% }`) only shows its real height
 // as overflow, and a horizontal scrollbar takes its height from the viewport.
 const FRAME_SCRIPT = `(() => {
@@ -181,7 +159,6 @@ const STYLE_END_RE = /<\/(style)/gi;
 // such as `i<scripts.length` is left alone.
 const SCRIPT_TAG_RE = /<(?=\/?script[\t\n\f\r />])/gi;
 
-/** The `src` that loads a frame document without exposing the embedding page's URL. */
 export function htmlBlockFrameSrc(document: string): string {
 	return `data:text/html;charset=utf-8,${encodeURIComponent(document)}`;
 }

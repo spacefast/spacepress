@@ -1,5 +1,3 @@
-// Components a Markdown page writes as tags. Each one takes only text, number and boolean props,
-// which is what a Markdown tag can hold; what sits between the tags is Markdown.
 import type { ReactNode } from "spacepress/app";
 import { Icon } from "./Icon";
 
@@ -12,7 +10,6 @@ const CALLOUT_ICONS = {
   check: "circle-check",
 };
 
-/** A highlighted aside: a note, tip, warning, danger, or check. */
 export function Callout({
   type = "note",
   title,
@@ -50,7 +47,6 @@ export function Danger({ title, children }: { title?: string; children?: ReactNo
   return <Callout type="danger" title={title}>{children}</Callout>;
 }
 
-/** A link card with an icon, a title, and a short blurb. Without `href` it doesn't link. */
 export function Card({
   title,
   href,
@@ -95,7 +91,6 @@ export function Card({
   );
 }
 
-/** A responsive grid of cards. */
 export function CardGroup({ cols = 2, children }: { cols?: number; children?: ReactNode }) {
   return (
     <div className="sd-grid" style={{ "--sd-cols": `${cols}` }}>
@@ -104,7 +99,6 @@ export function CardGroup({ cols = 2, children }: { cols?: number; children?: Re
   );
 }
 
-/** A responsive grid of any blocks; each cell is a `Column`. */
 export function Columns({ cols = 2, children }: { cols?: number; children?: ReactNode }) {
   return (
     <div className="sd-grid" style={{ "--sd-cols": `${cols}` }}>
@@ -116,7 +110,6 @@ export function Column({ children }: { children?: ReactNode }) {
   return <div className="sd-column">{children}</div>;
 }
 
-/** A numbered sequence of steps; each child is a `Step`. */
 export function Steps({ children }: { children?: ReactNode }) {
   return <div className="sd-steps">{children}</div>;
 }
@@ -129,7 +122,6 @@ export function Step({ title, children }: { title: string; children?: ReactNode 
   );
 }
 
-/** Collapsible sections in one bordered box; each child is an `AccordionItem`. */
 export function Accordion({ children }: { children?: ReactNode }) {
   return <div className="sd-accordion">{children}</div>;
 }
@@ -163,7 +155,6 @@ export function AccordionItem({
   );
 }
 
-/** One inline disclosure, for optional detail. */
 export function Expandable({
   title = "Show more",
   defaultOpen = false,
@@ -186,7 +177,6 @@ export function Expandable({
   );
 }
 
-/** A small label: a version, a status, a stability level. */
 export function Badge({
   variant = "default",
   children,
@@ -197,7 +187,6 @@ export function Badge({
   return <span className={`sd-badge sd-badge-${variant}`}>{children}</span>;
 }
 
-/** A titled box for set-aside content. */
 export function Panel({ title, children }: { title?: string; children?: ReactNode }) {
   return (
     <section className="sd-panel">
@@ -207,7 +196,6 @@ export function Panel({ title, children }: { title?: string; children?: ReactNod
   );
 }
 
-/** A centered, bordered frame around an image or any visual, with an optional caption. */
 export function Frame({ caption, hint, children }: { caption?: string; hint?: string; children?: ReactNode }) {
   return (
     <figure className="sd-frame">
@@ -218,7 +206,6 @@ export function Frame({ caption, hint, children }: { caption?: string; hint?: st
   );
 }
 
-/** A clickable tile that leads with a visual (its children), then a title and description. */
 export function Tile({
   title,
   description,
@@ -239,7 +226,6 @@ export function Tile({
   );
 }
 
-/** A hint on hover or focus for an inline term. */
 export function Tooltip({ tip, headline, children }: { tip: string; headline?: string; children?: ReactNode }) {
   return (
     <span className="sd-tooltip" tabIndex={0}>
@@ -252,12 +238,10 @@ export function Tooltip({ tip, headline, children }: { tip: string; headline?: s
   );
 }
 
-/** A keyboard key. */
 export function Kbd({ children }: { children?: ReactNode }) {
   return <kbd className="sd-kbd">{children}</kbd>;
 }
 
-/** A YouTube video in a 16:9 frame from youtube-nocookie.com. */
 export function YouTube({ id, title = "YouTube video", start }: { id: string; title?: string; start?: number }) {
   const src = `https://www.youtube-nocookie.com/embed/${encodeURIComponent(id)}${start ? `?start=${start}` : ""}`;
   return (
@@ -273,7 +257,6 @@ export function YouTube({ id, title = "YouTube video", start }: { id: string; ti
   );
 }
 
-/** A file and folder tree; children are `Folder` and `File`. */
 export function FileTree({ children }: { children?: ReactNode }) {
   return <div className="sd-tree" role="tree">{children}</div>;
 }
@@ -297,7 +280,6 @@ export function File({ name, highlight = false }: { name: string; highlight?: bo
   );
 }
 
-/** One documented prop or field: its name, type, default, and whether it is required. */
 export function Field({
   name,
   type,

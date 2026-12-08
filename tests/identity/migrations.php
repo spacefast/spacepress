@@ -1,6 +1,4 @@
 <?php
-// Schema v3 on a fresh prefix: a concurrent migrator waits for the schema lock, the 16 tables are
-// InnoDB, a rerun is a no-op that keeps data, and the live-session lookup honours expiry/suspension.
 declare(strict_types=1);
 require __DIR__ . '/bootstrap.php';
 use SpacePress\Identity\{DB, Schema, Sessions, Security};
@@ -70,7 +68,6 @@ try {
 	check( ( $sessionColumns['previous_secret_hash'] ?? null ) === 'char(64)' && isset( $sessionColumns['previous_until'] ), 'v4 sessions keep a reopened secret for a short grace (previous_secret_hash, previous_until)' );
 	check( $connection->get_var( "SELECT option_value FROM {$connection->options} WHERE option_name='sp_identity_schema_version'" ) === '4', 'schema version 4 recorded on the migrated prefix' );
 	check( ( $sessions->find( $token )['id'] ?? null ) === $session['id'], 'a rerun keeps existing sessions live' );
-	// Storage another schema version wrote is refused untouched, and the refusal says what to do.
 	$connection->update( $connection->options, array( 'option_value' => '3' ), array( 'option_name' => 'sp_identity_schema_version' ) );
 	$refusal = null;
 	try {

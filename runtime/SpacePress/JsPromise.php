@@ -4,11 +4,6 @@ declare(strict_types=1);
 
 namespace SpacePress;
 
-/**
- * A JavaScript promise (ECMA-262 §27.2). Reactions run as jobs on JsJobs' FIFO queue,
- * structured like QuickJS's `perform_promise_then` and Boa's `PromiseCapability`/`job.rs`.
- * See docs/decisions/2026-11-07-promises-generators-streams.md.
- */
 final class JsPromise {
 
 	public const PENDING   = 0;
@@ -17,13 +12,10 @@ final class JsPromise {
 
 	public int $state    = self::PENDING;
 	public mixed $result = JsUndefined::Value;
-	/** @var list<array{?\Closure, ?\Closure, ?self, ?Viewer, int}> fulfil handler, reject handler, derived promise, viewer, once scope */
 	private array $reactions = array();
-	/** @var list<\Closure> internal settlement observers that do not mark rejections handled */
 	private array $observers = array();
 	public bool $handled     = false;
 
-	/** `new Promise(executor)`: the executor runs synchronously with fresh resolving functions. */
 	public static function construct( mixed $executor ): self {
 		if ( ! $executor instanceof \Closure ) {
 			throw new JsError( 'Promise resolver is not a function', 'TypeError' );
@@ -38,7 +30,6 @@ final class JsPromise {
 		return $promise;
 	}
 
-	/** CreateResolvingFunctions: the first call wins; later calls are ignored. */
 	public function resolvingFunctions(): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$done    = false;
 		$resolve = function ( mixed $value = JsUndefined::Value ) use ( &$done ): JsUndefined {
@@ -58,7 +49,6 @@ final class JsPromise {
 		return array( $resolve, $reject );
 	}
 
-	/** Promise Resolve Functions step 7-16: self-resolution, thenable adoption, or fulfilment. */
 	public function resolve( mixed $value ): void {
 		if ( self::PENDING !== $this->state ) {
 			return; }
@@ -126,7 +116,6 @@ final class JsPromise {
 		}
 	}
 
-	/** Internal hook invoked on settlement without marking a rejection as handled. */
 	public function observe( \Closure $on_settled ): void {
 		if ( self::PENDING === $this->state ) {
 			$this->observers[] = $on_settled;
@@ -149,7 +138,6 @@ final class JsPromise {
 					return;
 				}
 				try {
-					// A reaction reads as the viewer and once() scope bound where it was registered.
 					$run    = static fn () => Seam::asViewer( $viewer, static fn () => $handler( $value ) );
 					$result = class_exists( Jobs\Receipts::class, false )
 						? Jobs\Receipts::inScope( $once_scope, $run )
@@ -163,7 +151,6 @@ final class JsPromise {
 		);
 	}
 
-	/** PerformPromiseThen. A null derived promise is an internal reaction (await, combinators). */
 	public function then( ?\Closure $onFulfilled = null, ?\Closure $onRejected = null, bool $derive = true ): ?self { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$derived    = $derive ? new self() : null;
 		$once_scope = class_exists( Jobs\Receipts::class, false ) ? Jobs\Receipts::scope() : 0;
@@ -180,7 +167,6 @@ final class JsPromise {
 		return $derived;
 	}
 
-	/** PromiseResolve(%Promise%, x): a native promise is returned as is. */
 	public static function from( mixed $value ): self {
 		if ( $value instanceof self ) {
 			return $value; }
@@ -195,7 +181,6 @@ final class JsPromise {
 		return $promise;
 	}
 
-	/** `promise.then/catch/finally` from JavaScript, with non-callable handlers ignored. */
 	public function call( string $method, array $args ): mixed {
 		$callable = static fn ( mixed $value ): ?\Closure => $value instanceof \Closure ? $value : null;
 		return match ( $method ) {
@@ -209,7 +194,6 @@ final class JsPromise {
 		};
 	}
 
-	/** Promise.prototype.finally: the callback's result is awaited, then the original settlement passes through. */
 	private function finally( ?\Closure $on_finally ): self {
 		if ( null === $on_finally ) {
 			return $this->then(); }
@@ -221,8 +205,6 @@ final class JsPromise {
 			),
 		);
 	}
-
-	// ---------------------------------------------------------------- statics
 
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the method name used by compiled PHP.
 	public static function staticCall( string $method, array $args ): mixed {
@@ -249,7 +231,6 @@ final class JsPromise {
 		);
 	}
 
-	/** PerformPromiseAll / AllSettled / Any. Each element goes through Promise.resolve, then `then`. */
 	private static function combine( string $method, mixed $iterable ): self { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.iterableFound -- Preserve the existing PHP parameter name.
 		$result = new self();
 		try {

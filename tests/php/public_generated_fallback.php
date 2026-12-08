@@ -2,16 +2,6 @@
 
 declare(strict_types=1);
 
-/*
- * Generated frontend asset directories in `public/` (`spacepress-assets/`, `spacepress-styles/`,
- * `typedpress-styles/`) are kept out of document-root symlinks, cleaned up on a runtime-only
- * upgrade via the symlink policy fingerprint, and still answered at their legacy root URLs by
- * `PublicFiles::serve_fallback()` (tests/app_router.rs
- * `generated_public_asset_dirs_skip_symlinks_and_fallback_cleanly`).
- *
- *   SP_WP_THEMES=1 php tests/php/public_generated_fallback.php <wp-content dir>
- */
-
 require __DIR__ . '/wp.php';
 
 $site = wpSite( 'public-generated-fallback', array( 'wpContent' => $argv[1] ) );
@@ -81,9 +71,6 @@ $out = array(
 	),
 );
 
-// Simulate a runtime-only upgrade from an older runtime: manifest hash, routes, source, and root
-// are unchanged, `pending` is false, there is no `policy` field, and the document root still holds
-// previously managed symlinks for generated asset directories.
 foreach ( array( 'spacepress-styles/assets', 'spacepress-assets/assets', 'typedpress-styles/assets' ) as $dir ) {
 	mkdir( $public_root . '/' . $dir, 0755, true );
 }
@@ -110,8 +97,6 @@ $out['plantedBeforeUpgrade'] = array(
 	'typedStylesSymlinked' => is_link( $public_root . '/' . $typed_style_rel ),
 );
 
-// A normal WordPress request triggers `init` -> `PublicFiles::maybe_sync_symlinks()`, which sees
-// the missing policy marker and removes the stale symlinks without any manifest or route change.
 $home = fetch( "$url/" );
 
 clearstatcache( true );
@@ -132,7 +117,6 @@ $out['afterRuntimeUpgrade'] = array(
 	'recordedLinks'         => is_array( $upgraded_option ) && is_array( $upgraded_option['links'] ?? null ) ? $upgraded_option['links'] : null,
 );
 
-// Legacy root URLs still resolve cleanly via `PublicFiles::serve_fallback()` even without symlinks.
 $style_resp          = fetch( "$url/$style_rel" );
 $unhashed_style_resp = fetch( "$url/$unhashed_style_rel" );
 $default2_style_resp = fetch( "$url/$default2_style_rel" );
@@ -149,7 +133,6 @@ $etag                = $style_resp['headers']['etag'] ?? '';
 $style_304           = fetch( "$url/$style_rel", 'GET', array( "If-None-Match: $etag" ) );
 $missing_resp        = fetch( "$url/spacepress-styles/assets/missing.css/" );
 
-// Verify the emitted directory-scoped Apache <If> regexes via PCRE match ONLY direct recorded files.
 $styles_htaccess  = (string) file_get_contents( $plugin_public . '/spacepress-styles/assets/.htaccess' );
 $htaccess_matches = array();
 if ( preg_match( '/<If "%\{REQUEST_FILENAME\} =~ m#([^#]+)# && !\(%\{REQUEST_FILENAME\} =~ m#([^#]+)#\)">/', $styles_htaccess, $m ) === 1 ) {

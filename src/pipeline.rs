@@ -133,8 +133,6 @@ pub fn build(
     previous: impl FnOnce() -> Result<Previous, Diag>,
     runtime: impl Fn(&str) -> Option<&'static [u8]>,
 ) -> Result<Built, Vec<Diag>> {
-    // A checkout from before `sp/_generated/` would have its locks ignored (and replaced) and an old
-    // client loaded as app code.
     let root = program.modules[program.entry]
         .path
         .parent()
@@ -189,8 +187,6 @@ pub fn build(
             return Err(diagnostics);
         }
     };
-    // Hosts adapting an old capture record the original root as an alias. Resolve sync
-    // directories after evaluation, including patterns supplied through constants or helpers.
     if loader::legacy_capture(&*program.fs, root) {
         for collection in ext.schema.collections.values_mut() {
             if let Some(sync) = &mut collection.sync
@@ -210,7 +206,6 @@ pub fn build(
             .into_iter()
             .map(|d| d.phase(diag::Code::Evaluation)),
     );
-    // Content renders block components on any page, so every route links their stylesheets.
     let block_modules: Vec<usize> = program
         .components
         .iter()
@@ -235,21 +230,14 @@ pub fn build(
     if let Err(d) = crate::runtime_schema::apply(runtime_lock.as_ref(), &mut ev, &mut ext) {
         diagnostics.push(d);
     }
-    // A query's, mutation's or job's input is its handler's parameter type: read before anything
-    // reads inputs (admin screens, the compiled handlers, the client).
-    // The thread can already have cached column addresses from an earlier build.
     crate::types::JSON_TYPES.with(|types| types.borrow_mut().clear());
     let (inputs, input_errors) = {
         let mut c = compile::Compiler::new(&ext.schema, &mut ev, &ext, program);
         c.infer_inputs(&ext.roots)
     };
-    // Inference may cache JSON types by column address. Input application can move columns,
-    // and the ability catalog is built before the main compiler resolves JSON types.
     crate::types::JSON_TYPES.with(|types| types.borrow_mut().clear());
     compile::apply_inputs(&mut ext.schema, inputs);
     diagnostics.extend(input_errors);
-    // A typed input that couldn't be read has its error; checking its handler against an empty
-    // input would only add a false one.
     let schema = &ext.schema;
     ext.roots.retain(|root| match &root.slot {
         Slot::ActionHandler { action } => {
@@ -293,7 +281,6 @@ pub fn build(
     if let Err(d) = resolve_meta(program, root, &mut ext) {
         diagnostics.push(d);
     }
-    // Each collection hook kind: its compiled functions, by owning plugin (None: the app).
     let mut hooks: HookFunctions = indexmap::IndexMap::new();
     let plugin_lock_rel = program.layout.plugins_lock();
     let plugin_lock = match read_plugin_lock(program, &project.join(&plugin_lock_rel), &plugin_lock_rel) {
@@ -335,7 +322,6 @@ pub fn build(
                     .push((root.plugin, name.clone()));
             }
         }
-        // Plugins first, in `use` order, then the app's own hook.
         for ((table, kind), list) in &mut hooks {
             list.sort_by_key(|(plugin, _)| plugin.unwrap_or(usize::MAX));
             if list.len() > 1 {
@@ -344,7 +330,6 @@ pub fn build(
                 *list = vec![(None, chain)];
             }
         }
-        // The lock settles before anything is emitted, so a refused plugin generates nothing.
         let reach = |name: &String| {
             let mut reached = std::collections::BTreeSet::from([name.clone()]);
             let mut stack = vec![name.clone()];
@@ -358,7 +343,6 @@ pub fn build(
             reached
         };
         let mut handlers = Vec::new();
-        // Each action: its ability's name, and every function its handler reaches.
         let app = crate::wordpress::abilities::kebab(&ext.schema.name);
         let mut actions = Vec::new();
         for ((slot, name), root) in slots.iter().zip(&roots) {
@@ -370,9 +354,6 @@ pub fn build(
                 actions.push((action.clone(), ability, reach(name)));
             }
         }
-        // An action is personal when its code reads orders or calls an ability that needs the grant,
-        // or calls an action that is. Repeated until nothing changes, so a chain of actions calling
-        // actions is followed to its end.
         let mut personal_abilities = std::collections::BTreeSet::new();
         loop {
             let found: Vec<_> = actions
@@ -480,7 +461,6 @@ pub fn build(
             }
         }
     }
-    // Generator B: each `"use client"` component's store module, content-hashed.
     for analysis in islands {
         let source = match analysis.store() {
             Ok(source) => source,
@@ -489,7 +469,6 @@ pub fn build(
                 continue;
             }
         };
-        // Named by the bytes the app plugin serves, which are immutable under that name.
         let shipped = crate::minify::module(&source);
         let digest = |bytes: &str| {
             use sha2::{Digest, Sha256};
@@ -526,7 +505,6 @@ pub fn build(
             },
         );
     }
-    // Tier 3 React 19 islands: merge compiled namespaces with the manifest built by `@spacepress/frontend`.
     let mut react_island_by_component: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     for (component, namespace, loading) in react_islands {
         react_island_by_component.insert(component, namespace.clone());
@@ -540,7 +518,6 @@ pub fn build(
         }
         schema.react_islands.insert(namespace, entry);
     }
-    // Components content may use as blocks, with their props as the block's attributes.
     for (component, span) in blocks {
         let props = component_props
             .get(&component)
@@ -567,7 +544,6 @@ pub fn build(
     drop(route_calls);
     schema.wp_views =
         !wordpress_uses.is_empty() && wordpress_uses.iter().any(|u| u.kind != compile::WordPressKind::Ability);
-    // Hooks run in a fixed order per collection; sort for stable output.
     for c in schema.collections.values_mut() {
         c.hooks
             .sort_by_key(|k, _| schema::HookKind::ALL.iter().position(|h| h == k));
@@ -634,7 +610,6 @@ pub fn build(
         warnings.extend(notes);
     }
     drop(previous);
-    // Each action's Ability publishes its result type as an output schema (spec §3a).
     for (name, ty) in &action_results {
         if let Some(action) = schema.actions.get_mut(name) {
             action.output = crate::wordpress::abilities::ty_schema(ty);
@@ -645,7 +620,6 @@ pub fn build(
     let api_d_ts = client::api_d_ts(&schema);
     let openapi = crate::openapi::document(&schema);
     let unsupported_plugins = ext.plugins.as_ref().map(wp_plugins::unsupported).unwrap_or_default();
-    // Only a project that imports "php/wordpress" maps it in tsconfig, so only then is it augmented.
     let uses_wordpress = program.modules.iter().any(|m| {
         m.body
             .iter()
@@ -704,15 +678,6 @@ pub fn build(
     })
 }
 
-/// Every function exported from a `sp/components/` file under a capitalized name becomes a
-/// compiled component, called with one props object (docs/decisions/2026-11-08-tsx-to-php.md).
-/// The capital is React's own rule for what a JSX tag can name; other exports are helpers and are
-/// ignored, as in any module.
-///
-/// A file may also say which of its components content can use as blocks:
-/// `export const blocks = ["Callout"]` (`crate::content_blocks`).
-/// Registers component and email template roots and returns the content blocks. A file that
-/// fails is reported in `diagnostics` and skipped; the other files' roots are still registered.
 fn components(
     program: &loader::Program,
     ev: &mut eval::Evaluator,
@@ -733,8 +698,6 @@ fn components(
         }
     };
     let mut blocks = Vec::new();
-    // `"use client"` components compile first: a server component that renders one, in a file
-    // that sorts before it, then calls its compiled body instead of compiling it as a plain helper.
     let mut client_roots = Vec::new();
     let mut server_roots = Vec::new();
     for (path, module) in &program.components {
@@ -804,8 +767,6 @@ fn components(
             });
         }
     }
-    // A `"use client"` component an installed package exports compiles too, though no file in
-    // sp/components/ re-exports it: a page may import it from the package directly.
     let listed: std::collections::HashSet<usize> = program.components.iter().map(|(_, m)| *m).collect();
     let span_key = |f: &crate::ir::Func| (f.span.file, f.span.start, f.span.end);
     let mut compiled: std::collections::HashSet<_> = client_roots
@@ -813,7 +774,6 @@ fn components(
         .chain(&server_roots)
         .map(|r| span_key(&r.closure.func))
         .collect();
-    // Only installed packages: a `"use client"` route file in sp/app/ is a page, not an island.
     let app = crate::plugins::package_root(program, &program.modules[program.entry].path);
     for module in program.modules.iter().filter(|m| {
         m.is_browser_component()
@@ -823,7 +783,6 @@ fn components(
         let Some(exports) = run(ev, module.id, diagnostics) else {
             continue;
         };
-        // Named by package, not by where it's installed: a hoisted package sits outside the project.
         let path = crate::plugins::package_path(program, &module.path).unwrap_or_else(|| {
             module
                 .path
@@ -834,8 +793,6 @@ fn components(
         });
         for (export, value) in &exports {
             let Value::Closure(closure) = value else { continue };
-            // A default export is a component when its function has a component's name. A barrel
-            // and the module it re-exports hold the same closure: it compiles once.
             let component = export.starts_with(|c: char| c.is_ascii_uppercase())
                 || (export == "default"
                     && closure
@@ -857,7 +814,6 @@ fn components(
             });
         }
     }
-    // Templates compile before the handlers that render them, so `mail.render()` finds their props.
     let mut email_roots = Vec::new();
     for (path, module) in &program.emails {
         let Some(exports) = run(ev, *module, diagnostics) else {
@@ -900,7 +856,6 @@ fn components(
     blocks
 }
 
-/// The committed plugin grant, read like the other compiler inputs; absent until the first build.
 fn read_plugin_lock(program: &loader::Program, path: &Path, lock_rel: &str) -> Result<Option<serde_json::Value>, Diag> {
     if !program.fs.exists(path) {
         return Ok(None);
@@ -913,9 +868,6 @@ fn read_plugin_lock(program: &loader::Program, path: &Path, lock_rel: &str) -> R
     serde_json::from_str(&text).map(Some).map_err(|e| bad(e.to_string()))
 }
 
-/// `<dir>/_generated/abilities.json` beside the program's `spacepress.config.ts`, through the program's file system,
-/// so a hosted source bundle (rooted at its own module directory, whatever `project` names) and the
-/// browser read the same lock the command line does. Absent means no locked abilities.
 fn read_lock(program: &loader::Program) -> Result<Vec<crate::wordpress::abilities::Locked>, Diag> {
     let lock_rel = program.layout.abilities_lock();
     let path = program.root.join(&lock_rel);
@@ -930,9 +882,6 @@ fn read_lock(program: &loader::Program) -> Result<Vec<crate::wordpress::abilitie
     crate::wordpress::abilities::parse_lock(&text).map_err(|m| Diag::new(Span::NONE, m).phase(diag::Code::Import))
 }
 
-/// `defineConfig({ meta })`'s images, read beside `spacepress.config.ts` through the program's files
-/// (so the CLI, the browser and a host see the same ones), and the conventional favicon and Open
-/// Graph files when it leaves those out. Project images outside `public/` become app assets.
 fn resolve_meta(program: &loader::Program, root: &Path, ext: &mut extract::Extracted) -> Result<(), Diag> {
     let (config, span) = ext.meta.take().unwrap_or((crate::meta::Config::default(), Span::NONE));
     let dir = program.layout.rel("");
@@ -948,7 +897,6 @@ fn resolve_meta(program: &loader::Program, root: &Path, ext: &mut extract::Extra
     let mut meta = config
         .resolve(&dir, read)
         .map_err(|e| Diag::new(span, e).phase(diag::Code::Schema))?;
-    // The site's card: its `opengraph-image.tsx`, else one drawn from `meta.title` when it has no image.
     #[cfg(feature = "og")]
     {
         let style = ext
@@ -979,9 +927,6 @@ fn resolve_meta(program: &loader::Program, root: &Path, ext: &mut extract::Extra
     Ok(())
 }
 
-/// `<dir>/theme.json` beside the program's `spacepress.config.ts`, read like the abilities lock so the
-/// command line, the browser and a hosted source bundle see the same file. Absent means no styles of
-/// the project's own.
 fn read_theme(program: &loader::Program) -> Result<Option<serde_json::Value>, Diag> {
     let theme_rel = program.layout.theme_file();
     let path = program.root.join(&theme_rel);
@@ -1072,7 +1017,6 @@ mod tests {
                 }]
             }),
         );
-        // Out-of-order input still folds chronologically by sortable ID.
         let prev = Previous::from_entries(vec![m2, m1]).unwrap();
         assert_eq!(
             prev.ids,

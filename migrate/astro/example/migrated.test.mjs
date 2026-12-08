@@ -1,9 +1,3 @@
-// The migrated journal (after/) on WordPress-on-SQLite, read in Chromium: the pages the Astro site
-// had (home, blog, a post, about), the collection seeded from its Markdown files, and the island,
-// which hydrates and counts clicks. Needs the `spacepress` binary (SP_BIN, default target/debug/spacepress),
-// PHP 8.2+ with pdo_sqlite, and `npm ci` plus Chromium's headless shell in tests/differential/client.
-//
-//   node --test migrate/astro/example/migrated.test.mjs
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
@@ -72,7 +66,6 @@ test("the migrated journal serves the Astro site's pages, and its island counts 
   await page.goto(`${url}/blog/first-light`, { waitUntil: "networkidle" });
   assert.equal(await page.title(), "First light · Journal");
   assert.equal(await page.textContent("article b, article strong"), "crocuses");
-  // The hero image moved to public/, which the host serves as files (this harness serves WordPress only).
   assert.equal(await page.$eval("article img", (img) => img.getAttribute("src")), "/images/first-light.svg");
   assert.equal(await page.textContent("article button"), "♥ 0");
   await page.click("article button");

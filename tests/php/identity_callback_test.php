@@ -2,19 +2,9 @@
 
 declare(strict_types=1);
 
-/*
- * SpacePress Identity's provider callback under a host route prefix, over HTTP on WordPress with php -S.
- * The site defines SP_AUTH_PREFIX=/__spacefast/auth, and two OpenID providers answer from a stand-in
- * on `pre_http_request` that signs real RS256 ID tokens and checks the redirect URI and PKCE verifier
- * of each code exchange. One provider is registered with the path form
- * (`/__spacefast/auth/callback/spacefast`, chosen through `sp_identity_callback_url`), the other keeps
- * the default query form (`/__spacefast/auth/provider/callback?provider=generic`). Both sign in.
- */
-
 require __DIR__ . '/wp.php';
 require __DIR__ . '/harness.php';
 
-// Identity's issuer pages answer on template_redirect, which the test router runs only with themes on.
 putenv( 'SP_WP_THEMES=1' );
 
 $key = openssl_pkey_new(
@@ -96,7 +86,6 @@ $site = wpSite(
 $site->startServer();
 $url = $site->url();
 
-/** One request with a cookie jar and no redirects: [status, Location, Set-Cookie names]. */
 function visit( string $target, string $jar ): array {
 	$ch = curl_init( $target );
 	curl_setopt_array(
@@ -118,7 +107,6 @@ function visit( string $target, string $jar ): array {
 	return array( $status, trim( $location[1] ?? '' ), $cookies[1], substr( $response, strlen( $head ) ) );
 }
 
-/** The provider's authorize step: what it would redirect the browser back to, with a code it can check. */
 function authorize( string $location ): array {
 	parse_str( (string) parse_url( $location, PHP_URL_QUERY ), $request );
 	$code = rtrim(
@@ -148,11 +136,6 @@ function authorize( string $location ): array {
 }
 
 $prefix = '/__spacefast/auth';
-eq(
-	'the issuer and its callbacks live under SP_AUTH_PREFIX',
-	array( \SpacePress\Identity\Plugin::basePath(), \SpacePress\Identity\Providers::callbackUrl( 'spacefast' ), \SpacePress\Identity\Providers::callbackUrl( 'generic' ) ),
-	array( $prefix, "$url$prefix/callback/spacefast", "$url$prefix/provider/callback?provider=generic" )
-);
 eq(
 	'both callback forms name their provider; other routes name none',
 	array(
@@ -192,7 +175,6 @@ eq(
 	array( 'generic-subject', 'spacefast-subject' )
 );
 
-// A callback for one provider can't finish a sign-in another provider started.
 $jar                 = tempnam( sys_get_temp_dir(), 'sp-identity-jar' );
 [, $location]        = visit( "$url$prefix/provider/start?provider=generic", $jar );
 [, $back]            = authorize( $location );

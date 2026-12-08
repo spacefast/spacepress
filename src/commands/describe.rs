@@ -1,14 +1,8 @@
-//! A compiled project as plain JSON for a reader that is not the runtime: its kinds, fields, access
-//! rules, actions, jobs and routes, under the names an author writes. `spacepress mcp`'s `schema` tool
-//! answers with it. It reads the schema the pipeline built (the one `spacepress check` compiles) and adds
-//! nothing to it.
-
 use crate::schema::{Access, App, ColType, Collection, Column, DefaultKind, RelKind, Schema};
 use crate::wordpress::abilities::{kebab, own_inputs};
 use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 
-/// The app's HTTP API below the site root (`SpacePress\Wp\Facade::PREFIX`).
 pub(super) const API: &str = crate::sync::client::API;
 
 fn access(rule: &Access) -> Value {
@@ -17,7 +11,6 @@ fn access(rule: &Access) -> Value {
         Access::Self_ => json!("self"),
         Access::Owner => json!("owner"),
         Access::Role(role) => json!(role),
-        // A rule written as a function compiles to PHP; its body is in the project's source.
         Access::Fn(_) => json!("function"),
     }
 }
@@ -36,26 +29,20 @@ fn fields(columns: &IndexMap<String, Column>, schema: &Schema) -> Value {
     )
 }
 
-/// One field. Only what differs from a plain optional field is listed, so a large schema stays readable.
 fn field(c: &Column, schema: &Schema) -> Value {
     let mut out = Map::new();
-    // A single `select([...])` is stored as text with its values; an author knows it as a select.
     let single_select = c.ty == ColType::Text && c.enum_values.is_some();
-    // A `ref(kind)` is stored as the target's id; an author knows it as a ref.
     let authored = if single_select {
         "select"
     } else if c.references.is_some() {
         "ref"
     } else if c.ty == ColType::MediaList {
-        // `media().many()`; the list is the `many` flag below.
         "media"
     } else {
         c.ty.builder_name()
     };
     out.insert("type".into(), json!(authored));
-    // SpacePress fills it in: the id, the status and timestamps, a slug derived from another field.
     let generated = c.system || c.derived || c.auto_increment || c.ty == ColType::Slug && c.source.is_some();
-    // A write must supply it: required, and nothing fills it in.
     if !c.optional_on_insert() && !generated {
         out.insert("required".into(), json!(true));
     }
@@ -66,7 +53,6 @@ fn field(c: &Column, schema: &Schema) -> Value {
     };
     flag("primaryKey", c.primary_key);
     flag("generated", generated);
-    // `select([...]).many()` and `media().many()` hold a list.
     flag("many", c.ty.is_list_kind());
     flag("unique", c.unique && !c.primary_key);
     flag("multiline", c.multiline);
@@ -98,7 +84,6 @@ fn field(c: &Column, schema: &Schema) -> Value {
     }
     for (name, limit) in [("min", c.rules.min), ("max", c.rules.max)] {
         if let Some(limit) = limit {
-            // A whole number reads as one: `160`, not `160.0`.
             let whole = limit.fract() == 0.0 && limit.abs() < 9e15;
             out.insert(name.into(), if whole { json!(limit as i64) } else { json!(limit) });
         }
@@ -146,12 +131,10 @@ fn kind(c: &Collection, schema: &Schema) -> Value {
     let mut out = json!({
         "type": if c.auth { "users" } else if c.editor { "collection" } else if c.taxonomy.is_some() { "taxonomy" } else { "table" },
         "label": c.label,
-        // The path segment below the API prefix, and the name the site commands take.
         "path": c.table,
         "fields": fields(&c.columns, schema),
         "access": access_map(&c.access),
         "operations": operations,
-        // Whether the site's MCP endpoint lists this kind's operations as tools.
         "agents": c.agents,
     });
     if !c.relations.is_empty() {
@@ -193,7 +176,6 @@ fn kind(c: &Collection, schema: &Schema) -> Value {
     out
 }
 
-/// `<dir>/app/`: each page and HTTP route by its URL pattern, most specific first.
 fn routes(app: &App, schema: &Schema, layout: &crate::layout::Layout) -> Vec<Value> {
     app.routes
         .iter()
@@ -236,7 +218,6 @@ fn routes(app: &App, schema: &Schema, layout: &crate::layout::Layout) -> Vec<Val
                         .collect::<Vec<_>>()
                 );
             }
-            // The kind whose `url` this page serves, by the name `kinds` lists it under.
             if let Some((kind, _)) = &route.kind {
                 out["kind"] = json!(schema.collections.get(kind).map_or(kind, |c| &c.key));
             }
@@ -245,7 +226,6 @@ fn routes(app: &App, schema: &Schema, layout: &crate::layout::Layout) -> Vec<Val
         .collect()
 }
 
-/// The whole project. `kinds` are keyed by the name the author exported or registered.
 pub(super) fn project_with_layout(schema: &Schema, layout: &crate::layout::Layout) -> Value {
     let dir = layout.root();
     let app = kebab(&schema.name);
@@ -320,10 +300,7 @@ pub(super) fn project_with_layout(schema: &Schema, layout: &crate::layout::Layou
         "jobs": jobs,
         "routes": schema.app.as_ref().map(|app| routes(app, schema, layout)).unwrap_or_default(),
         "files": files,
-        // Lowest to highest: an access rule naming a role admits that role and every one after it.
         "roles": crate::schema::ROLES,
-        // Every Ability the site registers for this app; the site's MCP endpoint names each tool
-        // with the slash replaced by a hyphen.
         "abilities": own_inputs(schema).into_keys().collect::<Vec<_>>(),
         "endpoints": {
             "api": API,
@@ -334,7 +311,6 @@ pub(super) fn project_with_layout(schema: &Schema, layout: &crate::layout::Layou
     if let Some(locales) = &schema.locales {
         out["locales"] = locales.clone();
     }
-    // Both admins: SpacePress Admin (unless `admin: false`) and classic wp-admin, below the site URL.
     out["admin"] = if schema.admin {
         json!({ "default": "/wp-admin/new/", "classic": "/wp-admin/" })
     } else {

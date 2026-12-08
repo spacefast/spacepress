@@ -11,7 +11,6 @@ $site       = wpSite(
 		'schema' => array(
 			'name'        => 'theme-styles',
 			'collections' => array(),
-			// `defineConfig({ meta, style })` as the build writes them into schema.php.
 			'meta'        => array(
 				'title'       => 'Kitchen',
 				'description' => 'Recipes and more',
@@ -127,7 +126,6 @@ foreach ( array( 'rgba(10,20,30,expression(alert(1)))', 'rgba(10,20,30,0.8);colo
 $theme_data['styles']['color']['background'] = 'var:preset|color|paper';
 eq( 'color function allowance does not leak outside alias serialization', safecss_filter_attr( '--sp--color--background:rgba(10,20,30,0.8)' ), '' );
 
-// A Site Editor save changes the aliases without building the app again.
 wp_set_current_user( 1 );
 $post = WP_Theme_JSON_Resolver::get_user_data_from_wp_global_styles( wp_get_theme(), true );
 wp_update_post(
@@ -193,9 +191,6 @@ foreach ( array( '--sp--color--background:Canvas;', '--sp--color--foreground:Can
 }
 check( 'theme values cannot close the style or inject declarations', ! str_contains( $empty, '<' ) && ! str_contains( $empty, 'injected' ), $empty );
 
-// `defineConfig({ style })`: the build's generated layer is merged into the theme origin in place of
-// sp/app/theme.json, and its token sheet is inlined wherever block assets load (the site and the
-// editor canvas).
 $plugin = \SpacePress\Wp\Runtime::plugin();
 @mkdir( $plugin->dir . '/sp/app', 0777, true );
 file_put_contents(
@@ -243,8 +238,6 @@ eq( 'the token sheet is the build\'s file', implode( '', wp_styles()->get_data( 
 unlink( $plugin->dir . '/' . \SpacePress\Wp\ThemeStyles::LAYER );
 unlink( $plugin->dir . '/' . \SpacePress\Wp\ThemeStyles::TOKENS );
 
-// `defineConfig({ meta })`: page heads start from the site's title, description and card, and a
-// page's own metadata overrides them; a layout's title template doesn't wrap the site title.
 update_option( 'blogname', '' );
 $head = \SpacePress\Wp\AppRouter::head( array() );
 eq( 'the site title is the default title', $head['title'], 'Kitchen' );
@@ -274,7 +267,6 @@ ob_start();
 \SpacePress\Wp\SiteMeta::favicon();
 eq( 'the favicon link', ob_get_clean(), "<link rel=\"icon\" href=\"https://cdn.example.test/icon.svg\">\n" );
 
-// `style`'s sign-in fonts: only WordPress.com's font CDN, and only single CSS values.
 \SpacePress\Wp\ThemeStyles::login( \SpacePress\Wp\Runtime::plugin()->schema->login_fonts() );
 check( 'the CDN font loads', wp_style_is( 'spacepress-login-font-0', 'enqueued' ) );
 check( 'another host does not', ! wp_style_is( 'spacepress-login-font-1', 'registered' ) );

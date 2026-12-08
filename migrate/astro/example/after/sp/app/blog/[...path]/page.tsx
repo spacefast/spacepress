@@ -1,5 +1,3 @@
-// Was src/pages/blog/[...slug].astro: the post at /blog/<path> is loaded by its path, so there is
-// no getStaticPaths(). The <Likes client:load> island is a "use client" component.
 import { Content, notFound, type PageProps } from "spacepress/app";
 import { Likes } from "../../../components/Likes";
 

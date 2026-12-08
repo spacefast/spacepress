@@ -18,10 +18,8 @@ import { isContentNode, type ContentNode, type ElementNode, type ElementProps, t
 
 export const Fragment: unique symbol = Symbol.for("@spacepress/blocks#Fragment");
 
-/** The tag a fragment parks its children under until something splices them. */
 const FRAGMENT_TAG = "";
 
-// A plain boolean on purpose: a type predicate's false branch would exclude every ElementNode.
 function isFragmentNode(node: ContentNode): boolean {
   return node.kind === "element" && node.tag === FRAGMENT_TAG;
 }
@@ -32,7 +30,6 @@ function isFragmentNode(node: ContentNode): boolean {
  */
 function nearest(node: ContentNode, loc: SourceLocation | undefined): ContentNode {
   if (node.kind === "text" || loc === undefined) return node;
-  // A located node stops the inheritance: its own children already took its position.
   if (node.loc !== undefined) return node;
   return node.kind === "element"
     ? { ...node, loc, children: node.children.map((child) => nearest(child, loc)) }
@@ -40,8 +37,6 @@ function nearest(node: ContentNode, loc: SourceLocation | undefined): ContentNod
 }
 
 function appendChild(into: ContentNode[], child: unknown, loc: SourceLocation | undefined): void {
-  // Nullish and booleans are how JSX spells "nothing here". Numbers are
-  // content and stringify; `0` is a real character, not a falsy hole.
   if (child === null || child === undefined || typeof child === "boolean") return;
   if (typeof child === "string") {
     into.push({ kind: "text", text: child });
@@ -68,37 +63,23 @@ function appendChild(into: ContentNode[], child: unknown, loc: SourceLocation | 
   );
 }
 
-/**
- * Normalize anything a component returned into a flat list of content nodes:
- * fragments splice, arrays flatten, text and numbers become text nodes, and
- * the JSX-nothing values drop.
- */
 export function toContentNodes(value: unknown, loc?: SourceLocation): ContentNode[] {
   const nodes: ContentNode[] = [];
   appendChild(nodes, value, loc);
   return nodes;
 }
 
-/** Wrap a normalized list back into a single node, fragmenting when needed. */
 function collapse(nodes: ContentNode[]): ContentNode {
   if (nodes.length === 1) return nodes[0]!;
   return { kind: "element", tag: FRAGMENT_TAG, props: {}, children: nodes };
 }
 
-/**
- * Record the call site on everything a component returned: as the location
- * of nodes that have none, and as `usedAt` on nodes that already have their
- * own (the JSX inside the component), so a diagnostic can name both.
- */
 function locate(node: ContentNode, loc: SourceLocation | undefined): ContentNode {
   if (loc === undefined || node.kind === "text") return node;
   if (node.kind === "element" && isFragmentNode(node)) {
     return { ...node, children: node.children.map((child) => locate(child, loc)) };
   }
   if (node.loc?.usedAt !== undefined) return node;
-  // A root the component built without JSX (`Block({...})`) has the call site as its own location
-  // (none, or the nearest one); the JSX under it still has positions of its own, which get the
-  // call site as `usedAt`.
   const at = node.loc === undefined || sameLocation(node.loc, loc) ? loc : { ...node.loc, usedAt: loc };
   return node.kind === "element"
     ? { ...node, loc: at, children: node.children.map((child) => locate(child, loc)) }
@@ -109,18 +90,9 @@ function sameLocation(a: SourceLocation, b: SourceLocation): boolean {
   return a.file === b.file && a.line === b.line && a.column === b.column;
 }
 
-/**
- * A ContentError thrown while a component's own JSX was being built never
- * reached `locate`, so it carries the component's position but not the call
- * site. Give it the same two places a diagnostic from the returned tree has.
- */
 function usedAt(error: unknown, loc: SourceLocation | undefined): unknown {
   if (loc === undefined || !(error instanceof ContentError)) return error;
   if (error.loc === undefined) {
-    // No position of its own (the classic transform's createElement gets none): the call site must
-    // not stand in for it, or the authored line would be lost. The compiler reads that line from
-    // the stack; the innermost call site waits on a copy to be joined to it. A copy, because the
-    // same error object may be thrown again from another call site.
     if (error.calledFrom !== undefined) return error;
     const kept = new ContentError(error.code, error.message);
     kept.calledFrom = loc;
@@ -154,8 +126,6 @@ function toLocation(source: JsxSource | undefined): SourceLocation | undefined {
 }
 
 function create(type: unknown, props: ElementProps | null | undefined, loc: SourceLocation | undefined): ContentNode {
-  // `key` is React's reconciliation hint and never content; the transform usually lifts it out of
-  // props, but a key after a spread stays in them, and it is ignored either way.
   const { children, key: _key, ...rest } = props ?? {};
 
   if (type === Fragment) {

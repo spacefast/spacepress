@@ -7,10 +7,8 @@ import type { SourceLocation } from "./nodes.ts";
  * reads `--json` output can switch on it.
  */
 export type DiagnosticCode =
-  // mapper
   | "style_prop_unsupported"
   | "unmappable_element"
-  // serializer
   | "unknown_block"
   | "unknown_attribute"
   | "attribute_type"
@@ -19,7 +17,6 @@ export type DiagnosticCode =
   | "attribute_dropped"
   | "save_failed"
   | "unverified_block"
-  // module execution
   | "module_failed"
   | "default_export_missing"
   | "not_content";
@@ -59,19 +56,9 @@ export function hasErrors(diagnostics: readonly Diagnostic[]): boolean {
   return diagnostics.some((d) => d.severity === "error");
 }
 
-/**
- * Thrown by the JSX runtime at the author's call site when a value that is not
- * content reaches it. The module executor turns it into a `not_content`
- * diagnostic; the location comes from the enclosing element when there is one.
- */
 export class ContentError extends Error {
   readonly code: DiagnosticCode;
   readonly loc: SourceLocation | undefined;
-  /**
-   * The component call site, kept aside when the error has no position of its
-   * own to carry it as `usedAt`: the compiler finds the authored position from
-   * the stack and joins the two.
-   */
   calledFrom: SourceLocation | undefined;
   constructor(code: DiagnosticCode, message: string, loc?: SourceLocation) {
     super(message);
@@ -81,7 +68,6 @@ export class ContentError extends Error {
   }
 }
 
-/** The closest registered name to what the author typed, for hints. */
 export function nearest(name: string, candidates: Iterable<string>): string | null {
   let best: string | null = null;
   let bestDistance = Infinity;

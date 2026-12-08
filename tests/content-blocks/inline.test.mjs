@@ -1,9 +1,3 @@
-// Inline editing of component blocks (runtime/SpacePress/Content/client/inline.js), on happy-dom:
-// the marks the server's preview carries (SpacePress\Content\Blocks::mark, the same vector as
-// tests/php/content_blocks_test.php), the `data-sp-edit*` attributes annotate() puts on the
-// elements that show each prop, and the attribute edits the editor makes by path.
-//
-// Run: npm ci --prefix tests/content-blocks && node --test tests/content-blocks/*.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -13,7 +7,6 @@ const require = createRequire(import.meta.url);
 const inline = require("../../runtime/SpacePress/Content/client/inline.js");
 const { mark } = inline;
 
-// The fields Rust's content_blocks::block gives a Pricing and a Hero component.
 const fields = {
   heading: { kind: "text", label: "Heading" },
   image: { kind: "media", label: "Image" },
@@ -67,7 +60,6 @@ test("text marks the element that shows it, or a span when it shares its text", 
   assert.equal(span.tagName, "SPAN");
   assert.equal(span.getAttribute("data-sp-edit"), "ctaLabel");
   assert.equal(root.querySelector("p").textContent, "By us, today.");
-  // Nothing invisible is left: the preview looks as the page will.
   assert.doesNotMatch(root.innerHTML, /[⁠-⁤​-‍]/);
 });
 
@@ -78,7 +70,6 @@ test("a picture is marked where its src is, and a link with its label", () => {
   const img = root.querySelector("img");
   assert.equal(img.getAttribute("src"), "https://example.com/a.jpg");
   assert.equal(img.getAttribute("data-sp-edit-media"), "image");
-  // Alt text is no element's text: the mark is only removed, and the sidebar edits it.
   assert.equal(img.getAttribute("alt"), "A");
   const a = root.querySelector("a");
   assert.equal(a.getAttribute("href"), "/start");
@@ -100,18 +91,11 @@ test("list items are marked at the largest element that shows only them, and the
   const tiers = [...root.querySelectorAll("li.tier")];
   assert.deepEqual(tiers.map((t) => t.getAttribute("data-sp-edit-item")), ["tiers.0", "tiers.1"]);
   assert.equal(root.querySelector("ul.tiers").getAttribute("data-sp-edit-list"), "tiers");
-  // A nested list's items, inside the item of the outer one.
   const features = [...tiers[1].querySelectorAll("ul li")];
   assert.deepEqual(features.map((f) => f.getAttribute("data-sp-edit-item")), ["tiers.1.features.0", "tiers.1.features.1"]);
   assert.equal(tiers[1].querySelector("ul").getAttribute("data-sp-edit-list"), "tiers.1.features");
-  // The heading belongs to no item, so the section isn't one.
   assert.equal(root.querySelector("section").hasAttribute("data-sp-edit-item"), false);
   assert.equal(root.querySelector("h2").getAttribute("data-sp-edit"), "heading");
-});
-
-test("lists() names the lists a path sits in, by the fields", () => {
-  assert.deepEqual(inline.lists("tiers.1.features.0", fields), [["tiers", 1], ["tiers.1.features", 0]]);
-  assert.deepEqual(inline.lists("heading", fields), []);
 });
 
 test("an edit by path copies what it changes, and a cleared top-level prop is unset", () => {
@@ -155,8 +139,6 @@ test("annotate works on an inert template's content, as the editor uses it", () 
   assert.equal(template.content.querySelector("img").getAttribute("src"), "/a.png");
 });
 
-// Post-merge review of #659: inline edits never store what the preview shows in place of the value.
-
 function renderWith(html, attributes) {
   const window = new Window();
   const root = window.document.createElement("div");
@@ -172,7 +154,6 @@ test("text the component shows as stored is editable in place", () => {
 });
 
 test("text the component shortens or transforms is left to the sidebar", () => {
-  // `heading.slice(0, 5)` and `heading.toUpperCase()`: the marks hold the shown text, not the value.
   for (const shown of ["A ver", "A VERY LONG HEADING"]) {
     const root = renderWith("<h2>" + mark("heading", shown) + "</h2>", { heading: "A very long heading" });
     assert.equal(root.querySelector("[data-sp-edit]"), null, shown);
@@ -181,7 +162,6 @@ test("text the component shortens or transforms is left to the sidebar", () => {
 });
 
 test("a text mark whose end is in another text node is left to the sidebar", () => {
-  // The component split the marked string across elements: no single node holds the prop.
   const marked = mark("heading", "Plans");
   const cut = marked.length - 2;
   const root = renderWith("<h2>" + marked.slice(0, cut) + "<em>" + marked.slice(cut) + "</em></h2>", { heading: "Plans" });

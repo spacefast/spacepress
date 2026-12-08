@@ -7,12 +7,6 @@ namespace SpacePress\Wp;
 use SpacePress\Auth\Issuer;
 use SpacePress\HttpError;
 
-/**
- * Feature 4 on WordPress (§6.2) when spacepress-identity is active: guests are `sp_guest` WordPress
- * users signed in through `Accounts::issueForUser` for the auto-registered `app_spacepress_guest`
- * client; sign-in, refresh and upgrade belong to the issuer at `/identity`. Without spacepress-identity
- * the `/auth` routes answer 404 (WordPress cookies and application passwords still work).
- */
 final class IdentityBridge implements Issuer {
 
 	public const GUEST_CLIENT   = 'app_spacepress_guest';
@@ -25,14 +19,11 @@ final class IdentityBridge implements Issuer {
 		return Runtime::identity() && did_action( 'sp_runtime_loaded' ) > 0;
 	}
 
-	/** spacepress-identity hooks: shared transactions on $wpdb, the guest role, `wp spacepress identity` suspension. */
 	public static function hook( Plugin $plugin ): void {
 		if ( self::$hooked ) {
 			return;
 		}
 		self::$hooked = true;
-		// Identity joins a SpacePress transaction on the shared $wpdb by itself; users it changes there
-		// must leave the object cache if the SpacePress transaction later rolls back.
 		add_action(
 			'sp_identity_touched_user',
 			static function ( int $uid ) use ( $plugin ): void {
@@ -44,8 +35,6 @@ final class IdentityBridge implements Issuer {
 				);
 			}
 		);
-		// Options identity wrote directly in SQL inside a joined transaction are invalidated only
-		// after the SpacePress transaction commits, never on rollback.
 		add_action(
 			'sp_identity_touched_option',
 			static function ( string $option ) use ( $plugin ): void {
@@ -57,7 +46,6 @@ final class IdentityBridge implements Issuer {
 				);
 			}
 		);
-		// On SpacePress's API a failed Bearer is answered by WpAuth as a problem document; elsewhere identity's error stands.
 		add_filter( 'sp_identity_bearer_error', static fn ( $error ) => Facade::path() !== null ? null : $error );
 	}
 
@@ -65,7 +53,6 @@ final class IdentityBridge implements Issuer {
 		return self::available() && in_array( \SpacePress\Identity\Plugin::$accounts->status( $userId ), array( 'suspended', 'deletion_requested', 'deleted' ), true ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 	}
 
-	/** The `sp_guest` role and the guest client exist (idempotent; activation and first use). */
 	public static function provision(): void {
 		if ( get_role( 'sp_guest' ) === null ) {
 			add_role( 'sp_guest', 'Guest', array( 'read' => true ) );
@@ -102,7 +89,6 @@ final class IdentityBridge implements Issuer {
 		self::provision();
 		$collection = \SpacePress\db()->schema()->auth()['collection'] ?? null;
 		if ( null !== $collection ) {
-			// Through the pipeline, so the member row gets its defaults like any other create.
 			$values = array(
 				'email' => 'guest-' . bin2hex( random_bytes( 8 ) ) . '@guest.invalid',
 				'role'  => 'guest',

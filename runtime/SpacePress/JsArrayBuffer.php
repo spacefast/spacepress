@@ -2,11 +2,6 @@
 declare(strict_types=1);
 namespace SpacePress;
 
-/**
- * A JavaScript ArrayBuffer: one PHP binary string. Views (JsTypedArray, JsDataView) hold this
- * object, so a write through one view is visible through every view of the same buffer.
- * Fixed length; resizable buffers, transfer and SharedArrayBuffer are refused.
- */
 final class JsArrayBuffer {
 
 	/** Bytes beyond this are refused: PHP strings are bounded by memory_limit, not 2^53. */
@@ -18,7 +13,6 @@ final class JsArrayBuffer {
 		return new self( str_repeat( "\0", self::byteCount( $length ) ) );
 	}
 
-	/** ToIndex for lengths and offsets, refusing what PHP cannot allocate. */
 	public static function byteCount( mixed $value ): int { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( JsUndefined::Value === $value ) {
 			return 0; }

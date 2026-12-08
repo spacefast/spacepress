@@ -23,21 +23,17 @@ final class RegExp implements \Stringable {
 	public readonly bool $global;
 	public readonly bool $sticky;
 	public mixed $lastIndex = 0; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
-	/** The compiled PCRE pattern, including delimiters and modifiers. */
 	public readonly string $pattern;
 	private readonly string $anchoredPattern; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
-	/** @var list<string> named groups, in declaration order */
 	private array $names    = array();
 	private int $groupCount = 0; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 
-	// translation state
 	private string $src;
 	private int $pos;
 	private bool $dotAll; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 	private bool $multiline;
 	private bool $unicode;
 	private bool $ignore_case;
-	/** These atoms can consume a surrogate half or distinguish it from a UTF-8 stand-in. */
 	private bool $requiresUnicodeOnAstral = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 	private bool $requiresUnitMatching    = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 
@@ -90,7 +86,6 @@ final class RegExp implements \Stringable {
 		}
 	}
 
-	/** Persist source and observable state; regenerate translation caches when restoring. */
 	public function __serialize(): array {
 		return array(
 			'source'    => $this->src,
@@ -141,7 +136,6 @@ final class RegExp implements \Stringable {
 		return $this->execMatch( $s ) !== null;
 	}
 
-	/** Stateful RegExpBuiltinExec, shared by test and exec. Empty matches keep lastIndex. */
 	public function execMatch( string $s ): ?array {
 		$stateful = $this->global || $this->sticky;
 		$index    = max( 0, Js::toInteger( Js::toNumber( $this->lastIndex ) ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
@@ -163,11 +157,6 @@ final class RegExp implements \Stringable {
 		return array() !== $this->names;
 	}
 
-	/**
-	 * SpacePress match at or after byte offset $offset.
-	 *
-	 * @return ?array{int, int, list<?string>, array<string, ?string>} [start, end, groups, named groups]
-	 */
 	public function matchAt( string $s, int $offset, bool $anchored = false ): ?array {
 		$r = preg_match( $anchored ? $this->anchoredPattern : $this->pattern, $s, $m, PREG_OFFSET_CAPTURE | PREG_UNMATCHED_AS_NULL, $offset ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		if ( false === $r ) {
@@ -205,8 +194,6 @@ final class RegExp implements \Stringable {
 			&& preg_match( '/[\x{10000}-\x{10FFFF}]/u', $s ) === 1 ) {
 			throw new JsError( 'Dots, complemented shorthands, character classes, lookarounds and surrogate or astral literals on text outside the Basic Multilingual Plane (an emoji, say) require Unicode mode; add the u flag', 'RangeError' );
 		}
-		// Expand once; every probe then runs anchored against this shared buffer. Mapping the
-		// original byte positions keeps callback offsets and ordinary matches on the real string.
 		$inside_offsets = array();
 		$shadow         = $this->unicode ? $s : preg_replace_callback(
 			'/[\x{10000}-\x{10FFFF}]/u',
@@ -282,8 +269,6 @@ final class RegExp implements \Stringable {
 
 		return array( $pos, $pos, $m[2], $m[3], true );
 	}
-
-	// ---------------------------------------------------------------- translation
 
 	private function check_capture_contract( string $source ): void {
 		$stack    = array();
@@ -431,7 +416,6 @@ final class RegExp implements \Stringable {
 		return '(';
 	}
 
-	/** Escape sequence after a backslash. Inside a class, returns a class-body fragment. */
 	private function escape( bool $in_class ): string {
 		if ( $this->pos >= strlen( $this->src ) ) {
 			throw new JsError( 'Trailing regular expression escape', 'SyntaxError' ); }
@@ -524,9 +508,8 @@ final class RegExp implements \Stringable {
 				throw new JsError( "Invalid escape '\\$c'", 'SyntaxError' );
 			}
 			if ( $c >= '8' ) {
-				return $c; // legacy identity escape
+				return $c;
 			}
-			// Legacy octal escape: up to three octal digits, value <= 0377.
 			preg_match( '/\G[0-7]{0,2}/A', $this->src, $o, 0, $this->pos );
 			$oct = $c . $o[0];
 			if ( octdec( $oct ) > 0377 ) {
@@ -541,14 +524,13 @@ final class RegExp implements \Stringable {
 				throw new JsError( "Invalid escape '\\$c'", 'SyntaxError' );
 			}
 
-			return $c; // legacy identity escape
+			return $c;
 		}
 
 		if ( $this->unicode && ! str_contains( '^$\\.*+?()[]{}|/', $c ) && ! ( $in_class && '-' === $c ) ) {
 			throw new JsError( 'Invalid Unicode identity escape', 'SyntaxError' );
 		}
 
-		// Punctuation (and any UTF-8 lead byte): keep it literal.
 		if ( ord( $c ) >= 0x80 ) {
 			--$this->pos;
 			$len        = Js::charLenAt( $this->src, $this->pos );
@@ -925,7 +907,7 @@ final class RegExp implements \Stringable {
 		if ( $this->pos >= $len ) {
 			throw new JsError( "Invalid regular expression: /{$this->src}/: Unterminated character class", 'SyntaxError' );
 		}
-		++$this->pos; // ']'
+		++$this->pos;
 
 		if ( array() === $complements ) {
 			if ( '' === $body ) {

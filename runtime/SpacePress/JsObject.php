@@ -6,16 +6,7 @@ final class JsObject {
 	private bool $frozen = false;
 
 	public bool $nullPrototype = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
-	/**
-	 * Non-enumerable own string-keyed properties (an Error's message, cause and stack).
-	 * Enumeration, JSON, spread and cloning read only $p, so these stay invisible to them.
-	 */
 	public array $hidden = array();
-	/**
-	 * Symbol-keyed own properties, apart from the string keys in $p so that
-	 * string enumeration (keys, for…in, JSON) never sees them.
-	 * spl_object_id(symbol) => [symbol, value, enumerable, writable, configurable]
-	 */
 	public array $symbols = array();
 
 	public function __construct( public array $p = array(), public readonly ?JsClass $class = null, bool $nullPrototype = false ) { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.classFound, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP parameter name. Preserve the existing PHP variable name.
@@ -50,7 +41,6 @@ final class JsObject {
 		return null === $slot ? JsUndefined::Value : $slot[1];
 	}
 
-	/** CreateDataProperty for a symbol key. */
 	public function define_symbol( JsSymbol $key, mixed $value ): void {
 		$this->require_writable();
 		$this->symbols[ spl_object_id( $key ) ] = array( $key, $value, true, true, true );

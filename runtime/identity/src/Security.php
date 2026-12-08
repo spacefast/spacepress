@@ -18,12 +18,6 @@ final class Security {
 	}
 	private const WRAP_PREFIX = 'v1:';
 
-	/**
-	 * Encrypt a secret. Pass `$versioned = true` for signing keys wrapped under the rotatable
-	 * `SP_IDENTITY_MASTER_KEY` ring (migrated via `Keys::resealAll()`); other secrets (MFA TOTP
-	 * seeds, webhook secrets) stay on the WordPress salt so retiring a master key never invalidates
-	 * enrolled authenticators or webhooks.
-	 */
 	public static function seal( string $value, bool $versioned = false ): string {
 		$nonce = random_bytes( SODIUM_CRYPTO_SECRETBOX_NONCEBYTES );
 		$ring  = $versioned ? self::masterKeys() : array();
@@ -92,18 +86,10 @@ final class Security {
 		if ( false === $plain ) {
 			throw new Failure( 'invalid_secret', 'Secret unavailable.', 500 );
 		}
-		// Legacy salt-wrapped secret: mark for lazy re-seal whenever a dedicated master key is configured.
 		$needsReseal = null !== $activeKid; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve readable variable name.
 		return $plain;
 	}
 
-	/**
-	 * Dedicated versioned wrapping key ring (`SP_IDENTITY_MASTER_KEY`, optionally extended with
-	 * `SP_IDENTITY_MASTER_KEYS`). The first key is active for sealing; all entries are tried for
-	 * decryption. Returns an empty array when no dedicated master key is configured.
-	 *
-	 * @return array<string, string> key id => 32-byte raw secretbox key
-	 */
 	public static function masterKeys(): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP naming conventions.
 		$raw = self::env( 'SP_IDENTITY_MASTER_KEY' );
 		if ( function_exists( 'apply_filters' ) ) {
@@ -121,7 +107,6 @@ final class Security {
 		return $ring;
 	}
 
-	/** @return array<string, string> */
 	private static function parse_key_ring( mixed $raw ): array {
 		$items = array();
 		if ( is_array( $raw ) ) {
@@ -176,14 +161,6 @@ final class Security {
 		return $ring;
 	}
 
-	/**
-	 * Client IP for rate limiting: uses `REMOTE_ADDR` directly unless it matches `SP_TRUSTED_PROXIES`,
-	 * in which case ONLY the single authoritative proxy header configured via
-	 * `SP_TRUSTED_PROXY_HEADER` (default `X-Forwarded-For`, walked right-to-left skipping trusted
-	 * hops) is consulted. Non-authoritative headers (`CF-Connecting-IP`, `True-Client-IP`, `X-Real-IP`)
-	 * are never accepted unless explicitly selected as `SP_TRUSTED_PROXY_HEADER`, preventing header
-	 * confusion spoofing behind proxies that pass unrelated headers through unchanged.
-	 */
 	public static function clientIp(): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP naming conventions.
 		$remote = trim( (string) ( $_SERVER['REMOTE_ADDR'] ?? '' ) );
 		if ( '' === $remote ) {
@@ -201,7 +178,6 @@ final class Security {
 				foreach ( $hops as $hop ) {
 					$bin = '' !== $hop ? @inet_pton( $hop ) : false; // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- inet_pton warns on malformed IPs.
 					if ( false === $bin ) {
-						// Stop at malformed entries instead of walking left into untrusted client input.
 						break;
 					}
 					$canonical = inet_ntop( $bin );
@@ -238,7 +214,6 @@ final class Security {
 		};
 	}
 
-	/** @return list<string> */
 	private static function trusted_proxies(): array {
 		$raw = self::env( 'SP_TRUSTED_PROXIES' );
 		if ( function_exists( 'apply_filters' ) ) {
@@ -254,7 +229,6 @@ final class Security {
 		return array_values( array_filter( array_map( static fn ( mixed $v ): string => is_string( $v ) ? trim( $v ) : '', $parts ), static fn ( string $s ): bool => '' !== $s ) );
 	}
 
-	/** @param list<string> $entries */
 	private static function ip_in_list( string $ip, array $entries ): bool {
 		foreach ( $entries as $entry ) {
 			if ( self::ip_matches( $ip, $entry ) ) {
@@ -333,7 +307,6 @@ final class Security {
 		}
 		do_action( 'sp_identity_session_event', $type, $uid, $id );
 	}
-	/** @var (\Closure(): int)|null the limiter's clock, for tests; null is `time()` */
 	public static ?\Closure $clock = null;
 	private static function now(): int {
 		return null === self::$clock ? time() : ( self::$clock )();
@@ -390,10 +363,6 @@ final class Security {
 			);
 		}
 	}
-	/**
-	 * Whether a bucket has reached $max in its current window. Counts nothing ({@see limit()} and
-	 * {@see reserve()} do); a window that has ended holds nothing.
-	 */
 	public function limited( string $bucket, int $max = 10 ): bool {
 		$row = $this->db->row(
 			"SELECT hits FROM {$this->db->prefix}limits WHERE id=%s AND expires_at>=%d",
@@ -402,14 +371,6 @@ final class Security {
 		);
 		return null !== $row && (int) $row['hits'] >= $max;
 	}
-	/**
-	 * Atomically reserve one attempt slot in a bucket up to $max for $window seconds.
-	 * Prevents concurrent login bursts from racing past $max before password verification finishes.
-	 * Callers that only want failed attempts counted call {@see release()} on success, passing the
-	 * returned `expires_at` window identifier so a late release cannot decrement a newer window.
-	 *
-	 * @return array{allowed: bool, created: bool, prev_expires_at: ?int, expires_at: ?int}
-	 */
 	public function reserve( string $bucket, int $max = 10, int $window = 300 ): array {
 		$id  = self::hash( $bucket );
 		$now = self::now();
@@ -454,7 +415,6 @@ final class Security {
 						'expires_at'      => $expires,
 					);
 				}
-				// Row did not exist: upsert handles a concurrent first inserter atomically.
 				$this->db->run(
 					"INSERT INTO {$this->db->prefix}limits (id,hits,expires_at) VALUES (%s,1,%d) ON DUPLICATE KEY UPDATE hits=IF(expires_at<%d,1,hits+1), expires_at=IF(expires_at<%d,%d,expires_at)",
 					$id,
@@ -491,11 +451,6 @@ final class Security {
 			}
 		);
 	}
-	/**
-	 * Release a previously reserved slot (e.g. when authentication succeeded or failed for a
-	 * non-password reason). Restores the row state cleanly only if the row still belongs to the
-	 * same active window (`$expires_at`), so a late release never erases failures in a newer window.
-	 */
 	public function release( string $bucket, bool $created = false, ?int $prev_expires_at = null, ?int $expires_at = null ): void {
 		$id  = self::hash( $bucket );
 		$now = self::now();

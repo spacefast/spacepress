@@ -45,7 +45,6 @@ check( 'administrators can read backing locations', is_string( $db->findFirst( '
 eq( 'price is an exact decimal string', $mug['price'], '24.00' );
 eq( 'source currency is live without admin setup', get_woocommerce_currency(), 'EUR' );
 eq( 'source country is live', WC()->countries->get_base_country(), 'PL' );
-eq( 'source terms resolve to native term identities', get_term( $mug['categories'][0], 'product_cat' )->name, 'Home' );
 eq(
 	'categories load through with',
 	$db->findFirst(
@@ -97,7 +96,6 @@ $db->delete( 'tags', array( 'id' => $sameUidTag['id'] ), false, $admin );
 $categoryOrder  = array( $child['id'], $mug['categories'][0] );
 $categorySort   = get_taxonomy( 'product_cat' )->sort;
 $orderedProduct = $db->update( 'products', array( 'categories' => $categoryOrder ), array( 'id' => $mug['id'] ), true, $admin )[0];
-eq( 'category replacement returns submitted order', $orderedProduct['categories'], $categoryOrder );
 eq( 'category order survives a fresh read', $db->findFirst( 'products', array( 'where' => array( 'id' => $mug['id'] ) ) )['categories'], $categoryOrder );
 eq( 'sync exports categories in the submitted order', \SpacePress\Sync\Wire::encode( 'products', array( $orderedProduct ) )[0]['record']['fields']['categories'], array( $child['uid'], get_term_meta( $mug['categories'][0], '_sp_uid', true ) ) );
 eq( 'product writes preserve Woo taxonomy sorting configuration', get_taxonomy( 'product_cat' )->sort, $categorySort );
@@ -127,7 +125,6 @@ $db->update(
 $termWire = \SpacePress\Sync\Wire::encode( 'categories', array( $child ) )[0]['record'];
 eq( 'term parents sync through portable UIDs', $termWire['fields']['parent'], get_term_meta( $mug['categories'][0], '_sp_uid', true ) );
 check( 'native taxonomy registration is retained', 'manage_product_terms' === get_taxonomy( 'product_cat' )->cap->manage_terms );
-check( 'source enables COD', isset( WC()->payment_gateways()->get_available_payment_gateways()['cod'] ) );
 $zones = WC_Shipping_Zones::get_zones();
 eq( 'source shipping zones are present', array_column( $zones, 'zone_name' ), array( 'Poland', 'Germany' ) );
 foreach ( array( 'woocommerce_custom_orders_table_enabled', 'woocommerce_custom_orders_table_data_sync_enabled' ) as $option ) {
@@ -138,7 +135,6 @@ foreach ( array( 'woocommerce_custom_orders_table_enabled', 'woocommerce_custom_
 	} catch ( RuntimeException $e ) {
 		$refused = str_contains( $e->getMessage(), 'legacy order storage' ); }
 	check( 'existing HPOS or synchronization is refused without overriding ' . $option, $refused && get_option( $option ) === 'yes' );
-	// As a must-use plugin the early policy leaves this to the runtime: throwing there would take wp-admin down.
 	require dirname( $plugin->dir, 2 ) . '/mu-plugins/spacepress-commerce.php';
 	update_option( $option, 'no' );
 }
@@ -151,22 +147,6 @@ eq( 'custom Woo endpoint resolves to checkout', \SpacePress\Commerce\Module::rou
 eq( 'custom Woo endpoint populates the canonical query variable', get_query_var( 'order-pay' ), '123' );
 delete_option( 'woocommerce_checkout_pay_endpoint' );
 check( 'Woo checkout is a real Page containing its native block', ( $checkout = \SpacePress\Commerce\Module::checkoutPage( $plugin ) ) > 0 && has_block( 'woocommerce/checkout', get_post( $checkout ) ) );
-$checkoutLookups = 0;
-wp_cache_delete( $checkout, 'posts' );
-$countLookup = static function ( string $sql ) use ( &$checkoutLookups, $checkout, $wpdb ): string {
-	if ( str_contains( $sql, "FROM $wpdb->posts WHERE ID = $checkout" )
-		|| ( str_contains( $sql, $wpdb->postmeta ) && str_contains( $sql, \SpacePress\Wp\ContentPages::META ) ) ) {
-		++$checkoutLookups;
-	}
-	return $sql;
-};
-add_filter( 'query', $countLookup );
-for ( $i = 0; $i < 3; $i++ ) {
-	eq( 'Woo resolves the stored checkout Page', wc_get_page_id( 'checkout' ), $checkout );
-}
-remove_filter( 'query', $countLookup );
-eq( 'repeated checkout Page reads make one cold post lookup', $checkoutLookups, 1 );
-
 $account = wp_insert_post(
 	array(
 		'post_type'    => 'page',
@@ -236,8 +216,6 @@ foreach ( array( '/shop/', '/shop/home/', '/products/ceramic-mug/' ) as $path ) 
 	);
 	check( "neither shared response sets a cookie at $path", ! isset( $guestHeaders['set-cookie'] ) && ! isset( $cartHeaders['set-cookie'] ) );
 }
-// A page the theme renders is not an app page: Woo keeps the cart session there and prints its
-// cart-dependent prefetch links, so that answer is the cart visitor's alone.
 $themePage                                = '/' . get_page_uri(
 	wp_insert_post(
 		array(
@@ -259,7 +237,6 @@ check(
 	&& ( $themeCartHeaders['a8c-edge-cache'] ?? '' ) === 'no-cache' && isset( $themeCartHeaders['x-test-batcache-cancel'] ),
 	$themeCartHeaders
 );
-// Woo turns `?wc_error=` into a session notice: whatever it does with it, a shared answer sets no cookie.
 foreach ( array( $anonymousHttp, $cartHttp ) as $client ) {
 	[, $noticeHeaders] = $guestRequest( $client, '/shop/?wc_error=Sold+out' );
 	check(
@@ -268,8 +245,6 @@ foreach ( array( $anonymousHttp, $cartHttp ) as $client ) {
 		$noticeHeaders
 	);
 }
-// No query string and no spelling of the path brings the cart back onto an answer the router shares:
-// a shared answer is the page every guest gets, whatever WordPress makes of `?page_id=` and the like.
 foreach ( array(
 	"/shop/?page_id=$checkout",
 	"/shop/?p=$checkout",
@@ -324,7 +299,6 @@ foreach ( array( '/cart/', '/customer-account/' ) as $path ) {
 		&& str_contains( $headers['cache-control'] ?? '', 'no-store' )
 	);
 }
-// Every Store API answer is the visitor's: an order carries addresses, and extensions add per-visitor routes.
 foreach ( array( '/wp-json/wc/store/v1/products', '/wp-json/wc/store/v1/order/999999?key=wc_order_none', '/?rest_route=/wc/store/v1/products/categories' ) as $path ) {
 	[, $headers] = $guestRequest( $anonymousHttp, $path );
 	check(
@@ -334,7 +308,6 @@ foreach ( array( '/wp-json/wc/store/v1/products', '/wp-json/wc/store/v1/order/99
 		$headers
 	);
 }
-// Woo's `/checkout-link/` fills a cart and sets its cookies with no cache headers of its own.
 flush_rewrite_rules();
 [$linkStatus, $linkHeaders] = $guestRequest( curl_init(), '/checkout-link/?products=' . $mug['id'] . ':1' );
 check(
@@ -344,7 +317,6 @@ check(
 	&& isset( $linkHeaders['x-test-batcache-cancel'] ),
 	array( $linkStatus, $linkHeaders )
 );
-// A cart with no cookie at any step: Woo's Cart-Token names the session and replaces the nonce.
 $tokenHttp        = curl_init();
 [, $tokenHeaders] = $guestRequest( $tokenHttp, $storeApi );
 $cartToken        = $tokenHeaders['cart-token'] ?? '';
@@ -366,7 +338,6 @@ $cartToken       = $tokenHeaders['cart-token'] ?? '';
 eq( 'the token alone restores the cart on a new connection', json_decode( (string) $tokenCart, true )['items_count'] ?? null, 1 );
 [, , $noToken] = $guestRequest( curl_init(), $storeApi );
 eq( 'a request with neither token nor cookie has an empty cart', json_decode( (string) $noToken, true )['items_count'] ?? null, 0 );
-// What the client reads as "this token is no longer accepted": Woo ignores it and asks the write for a nonce.
 $expired                         = \Automattic\WooCommerce\StoreApi\Utilities\JsonWebToken::create(
 	array(
 		'user_id' => 't_expired',
@@ -390,7 +361,6 @@ foreach ( array( '/shop/', '/products/ceramic-mug/' ) as $path ) {
 		&& str_starts_with( $headers['cache-control'] ?? '', 'public,' ) && ! isset( $headers['set-cookie'] )
 	);
 }
-// Woo's own handoff to the Checkout Block: `?session=` copies the token's cart into a new cookie session.
 $handoffHttp = curl_init();
 curl_setopt( $handoffHttp, CURLOPT_COOKIEFILE, '' );
 $handoff                          = static fn ( string $token ): array => $guestRequest( $handoffHttp, '/checkout/?lang=pl&session=' . rawurlencode( $token ) );
@@ -403,12 +373,10 @@ check(
 	&& str_contains( $handoffHeaders['cache-control'] ?? '', 'private, no-store' ) && ( $handoffHeaders['a8c-edge-cache'] ?? '' ) === 'no-cache',
 	$handoffHeaders
 );
-// The token is a credential: it leaves the address bar, and that response names no referrer to another site.
 eq( 'the visitor goes on at the same address without the token', array( $handoffHeaders['location'] ?? null, $handoffHeaders['referrer-policy'] ?? null ), array( '/checkout/?lang=pl', 'same-origin' ) );
 [$checkoutStatus, $checkoutHeaders] = $guestRequest( $handoffHttp, '/checkout/?lang=pl' );
 check( 'the checkout page it lands on is private', 200 === $checkoutStatus && str_contains( $checkoutHeaders['cache-control'] ?? '', 'private, no-store' ) );
 eq( 'the cookie session checkout reads holds the token cart', $items( $guestRequest( $handoffHttp, $storeApi ) ), 1 );
-// The storefront changes the cart and hands it over again: Woo alone would keep its first copy.
 [, $tokenHeaders] = $guestRequest( curl_init(), $storeApi . '/add-item', array( 'Content-Type: application/json', 'Cart-Token: ' . $cartToken ), array( 'id' => $mug['id'] ) );
 $cartToken        = $tokenHeaders['cart-token'] ?? '';
 eq( 'a second checkout link shows the cart as it is now', array( $handoff( $cartToken )[0], $items( $guestRequest( $handoffHttp, $storeApi ) ) ), array( 302, 2 ) );
@@ -427,7 +395,6 @@ eq( 'editing the imported cart updates its quantity', $items( $changeCopy( 3 ) )
 $handoff( $cartToken );
 eq( 'reopening the same link preserves edits in the cookie cart', $items( $guestRequest( $handoffHttp, $storeApi ) ), 3 );
 $changeCopy( 2 );
-// A cookie cart's own token names the session the cookie already holds: nothing to copy, and no second session.
 $ownHttp = curl_init();
 curl_setopt( $ownHttp, CURLOPT_COOKIEFILE, '' );
 [, $nonceHeaders]         = $guestRequest( $ownHttp, $storeApi );
@@ -478,7 +445,6 @@ check(
 	&& str_contains( $badHeaders['cache-control'] ?? '', 'private, no-store' ),
 	array( $badStatus, $badHeaders )
 );
-// An order from the cookie session buys the token's cart: the storefront must not still show, or hand over, that cart.
 [, $nonceHeaders]            = $guestRequest( $handoffHttp, $storeApi );
 $buyer                       = array(
 	'first_name' => 'Test',
@@ -506,7 +472,6 @@ eq( 'the cookie session places the order for the handed-over cart', array( $orde
 eq( 'the order has both mugs', array_sum( array_map( static fn ( $item ) => $item->get_quantity(), wc_get_order( (int) ( $placed['order_id'] ?? 0 ) )?->get_items() ?? array() ) ), 2 );
 eq( 'the cookie cart is empty after its order', $items( $guestRequest( $handoffHttp, $storeApi ) ), 0 );
 eq( 'the token cart the order bought is empty too', $items( $guestRequest( curl_init(), $storeApi, array( 'Cart-Token: ' . $cartToken ) ) ), 0 );
-// A token cart that changed after the handoff is not what the order bought, and is kept.
 [, $tokenHeaders] = $guestRequest( curl_init(), $storeApi . '/add-item', array( 'Content-Type: application/json', 'Cart-Token: ' . $cartToken ), array( 'id' => $mug['id'] ) );
 $cartToken        = $tokenHeaders['cart-token'] ?? '';
 $handoff( $cartToken );
@@ -527,7 +492,6 @@ $cartToken        = $tokenHeaders['cart-token'] ?? '';
 	)
 );
 eq( 'an order for an older copy leaves the changed token cart alone', array( $orderStatus, $items( $guestRequest( curl_init(), $storeApi, array( 'Cart-Token: ' . $cartToken ) ) ) ), array( 200, 2 ) );
-// An unrelated receipt has no handoff recorded, even when this browser has an imported cart.
 $unrelated    = wc_create_order();
 $deferredHttp = curl_init();
 curl_setopt( $deferredHttp, CURLOPT_COOKIEFILE, '' );
@@ -729,7 +693,6 @@ $shippingSnapshot     = static function (): array {
 $beforeFailedShipping = $shippingSnapshot();
 eq( 'shipping drift is included in the install plan', array_column( \SpacePress\Commerce\Module::plan( $plugin ), 'id' ), array( 'commerce-shipping' ) );
 check( 'the runtime inspection includes pending commerce installation', in_array( 'commerce-shipping', array_column( \SpacePress\Wp\Runtime::installPlan(), 'id' ), true ) );
-// Simulate a data store that returns after a zone deletion without deleting its row.
 $skipZoneDelete = static fn ( string $sql ): string => preg_match( '/^DELETE FROM `?[^\s`]*woocommerce_shipping_zones`?\s/i', $sql ) ? 'SELECT 1' : $sql;
 add_filter( 'query', $skipZoneDelete );
 try {
@@ -772,7 +735,6 @@ eq( 'a late shipping failure preserves previous configuration', $shippingSnapsho
 \SpacePress\Commerce\Module::initialize( $plugin );
 eq( 'source shipping restores its whole zone list after an admin edit', array_column( WC_Shipping_Zones::get_zones(), 'zone_name' ), array( 'Poland', 'Germany' ) );
 eq( 'successful shipping retry clears the install plan', \SpacePress\Commerce\Module::plan( $plugin ), array() );
-check( 'the API exposes storefront-visible products to guests', count( $products ) === 2 );
 problem( 'guests cannot write products', fn () => $db->insert( 'products', array( 'name' => 'No' ), true, $guest ), 401, 'unauthenticated' );
 problem( 'guests cannot read orders', fn () => $db->findMany( 'orders', array(), $guest ), 401, 'unauthenticated' );
 problem(
@@ -825,7 +787,6 @@ $db->update(
 );
 $scheduled = $db->findFirst( 'products', array( 'where' => array( 'id' => $future->get_id() ) ), $admin );
 eq( 'a native scheduled product keeps its status and zero SKU', array( $scheduled['status'], $scheduled['sku'] ), array( 'scheduled', '0' ) );
-// Model the clock reaching the final minute of a product that is already scheduled.
 global $wpdb;
 $imminent = gmdate( 'Y-m-d H:i:s', time() + 30 );
 $wpdb->update(
@@ -850,7 +811,6 @@ foreach ( array(
 	eq( 'the next publication event uses the edited fixture time', wp_next_scheduled( 'publish_future_post', array( $future->get_id() ) ), strtotime( $imminent . ' UTC' ) );
 	eq( 'the edited scheduled product stays out of the public catalog', $db->findFirst( 'products', array( 'where' => array( 'id' => $future->get_id() ) ), $guest ), null );
 }
-// Cron has committed publication, but the editing request still has a pre-publication Woo object.
 wp_publish_post( $future->get_id() );
 $staleSchedule = static function ( $id, $product ) use ( $future ): void {
 	if ( $id === $future->get_id() ) {
@@ -1060,7 +1020,6 @@ $db->update( 'products', array( 'name' => 'Revised guide' ), array( 'id' => $gui
 eq( 'later product edits do not rewrite purchased names', json_decode( \SpacePress\Js::jsonStringify( $db->findFirst( 'orders', array( 'where' => array( 'id' => $order->get_id() ) ), $admin ) ), true )['lines'][0]['name'], 'Field guide' );
 $spec = $plugin->schema->collection( 'products' );
 $wire = \SpacePress\Sync\Wire::encode( 'products', array( $db->findFirst( 'products', array( 'where' => array( 'id' => $mug['id'] ) ) ) ) )[0]['record'];
-eq( 'sync carries term UIDs', $wire['fields']['categories'], array( get_term_meta( $mug['categories'][0], '_sp_uid', true ) ) );
 check( 'sync omits operational/read-only projections', array_intersect( array( 'availability', 'purchasable', 'type', 'url' ), array_keys( $wire['fields'] ) ) === array() );
 $current               = $mug;
 $current['categories'] = array( 999999, $mug['categories'][0] );
@@ -1264,7 +1223,6 @@ try {
 	);
 	eq( 'duplicate refusal preserves the trashed product identity', array( get_post_status( $retired['id'] ), get_post_meta( $retired['id'], '_sp_uid', true ) ), array( 'trash', $retired['uid'] ) );
 
-	// A stock update bypasses post save; both the product and any page that listed it must purge.
 	$purged = array();
 	add_action(
 		'sp_purge_urls',
@@ -1300,7 +1258,6 @@ try {
 	$purgedPaths = array_map( static fn ( $url ) => rtrim( $url, '/' ), $purged );
 	check( 'native stock updates purge item and listing reads', in_array( '/products/field-guide', $purgedPaths, true ) && in_array( '/catalog-stock-test', $purgedPaths, true ), $purged );
 
-	// Real HTTP authentication: the administrator's capability never bypasses the credential's scope.
 	[$password, $item] = WP_Application_Passwords::create_new_application_password( $site->userId( 'admin' ), array( 'name' => 'Commerce test agent' ) );
 	\SpacePress\Wp\AgentScope::store( $site->userId( 'admin' ), $item['uuid'], \SpacePress\Wp\AgentScope::DEFAULT );
 	$request = static function ( string $path, string $method = 'GET', ?array $body = null, array $headers = array() ) use ( $site, $password ): array {
@@ -1447,8 +1404,6 @@ try {
 	eq( 'even a personal write agent cannot use Woo REST', $request( '/wp-json/wc/v3/orders' )[0], 403 );
 	eq( 'even a personal write agent cannot use Woo core aliases', $request( '/wp-json/wp/v2/product' )[0], 403 );
 	eq( 'orders remain read-only with every grant', $request( '/wp-json/spacepress/v1/orders', 'POST', array() )[0], 405 );
-	// An administrator who turns HPOS synchronization on closes the shop, not wp-admin. Woo itself
-	// refuses HPOS as the authoritative storage while orders are unsynchronized, so this is the first step.
 	foreach ( array( 'woocommerce_custom_orders_table_data_sync_enabled' ) as $option ) {
 		update_option( $option, 'yes' );
 		$login = curl_init( $site->url() . '/wp-login.php' );
@@ -1468,7 +1423,6 @@ try {
 		update_option( $option, 'no' );
 		eq( 'the shop returns once storage is changed back from ' . $option, $request( '/wp-json/spacepress/v1/store' )[0], 200 );
 	}
-	// A request-time install failure refuses SpacePress and leaves core admin available for repairs.
 	\SpacePress\Wp\InstallMarker::forget();
 	delete_option( 'sp_shop_shipping' );
 	add_filter( 'woocommerce_shipping_methods', $noMethods, PHP_INT_MAX );

@@ -1,28 +1,4 @@
 #!/usr/bin/env node
-// Usage catalog: for every Zero 0.8 feature (features.mjs), how many live Spaces use it, from how
-// many distinct teams, and whether those Spaces had traffic in the last 30 days.
-//
-//   node migrate/zero/census/usage.mjs --data <dir> [--json <summary.json>] [--markdown <table.md>]
-//
-// <dir> is the scratch export (keep it outside any repository):
-//   ver_*.json         the stored finalize payload of each live version (`staticFiles[].contentBase64`
-//                      kept where stored); a payload under out/ is read too
-//   meta.tsv           version_id, space_id, team_id, team_slug, team_name, system_key,
-//                      parent_team_id, personal_owner_user_id, space_slug (header row optional)
-//   traffic-30d.tsv    space_id, served_requests over the last 30 days (optional)
-//   parent-teams.tsv   team_id, team_slug, team_name of each parent team (optional)
-//   internal-teams.tsv team_slug, label: further teams to count as internal, such as staff's
-//                      personal teams (optional; it names people, so it stays with the data)
-//
-// Formulas (one Space = one live version):
-//   spaces(f)         Spaces whose detector returns true
-//   teams(f)          distinct billing teams (parent team, else the team) among spaces(f)
-//   external(f)       teams(f) minus internal teams (INTERNAL below)
-//   active(f)         spaces(f) with served_requests > 0 in traffic-30d.tsv
-//   unmeasured(f)     Spaces whose detector returns null (no evidence stored for them)
-//   decision(f)       "Support" when external(f) >= SUPPORT_THRESHOLD, else "Rewrite on v2";
-//                     "Not measured" when no Space could be measured
-// The summary has counts and fixed labels only. Team names are read to classify and discarded.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { createRequire } from "node:module";
@@ -30,13 +6,8 @@ import path from "node:path";
 import { extract } from "./extract.mjs";
 import { FEATURES, SECTIONS } from "./features.mjs";
 
-/** Distinct non-internal teams a feature needs for v2 to support it. */
 export const SUPPORT_THRESHOLD = 3;
 
-/**
- * Internal teams, matched on the billing team (parent team, else the team) and on the team itself.
- * Each rule has a fixed label; the census reports how many teams each rule matched.
- */
 export const INTERNAL = [
   ["system team (system_key set)", (t) => Boolean(t.systemKey)],
   ["Spacefast or Automattic staff team", (t) => /\b(spacefast|automattic|a8c|stattic)\b/i.test(`${t.slug} ${t.name}`)],
@@ -60,7 +31,6 @@ function tsv(file, columns) {
   return rows.map((r) => Object.fromEntries(columns.map((c, i) => [c, r[i] === undefined || r[i] === "\\N" || r[i] === "NULL" ? "" : r[i]])));
 }
 
-/** `{ team, internal: label|null }` per version id, from meta.tsv and parent-teams.tsv. */
 export function teams(dir) {
   const meta = tsv(path.join(dir, "meta.tsv"), ["version_id", "space_id", "team_id", "team_slug", "team_name", "system_key", "parent_team_id", "personal_owner_user_id", "space_slug"]);
   const parents = new Map(tsv(path.join(dir, "parent-teams.tsv"), ["team_id", "team_slug", "team_name", "system_key"]).map((p) => [p.team_id, p]));
@@ -91,7 +61,6 @@ function payloadFiles(dir) {
   return [...byName.values()].sort();
 }
 
-/** One row per feature with its counts; `spaces` lists `{ version, teams, traffic }` per Space. */
 export function catalog(spaces, threshold = SUPPORT_THRESHOLD) {
   return FEATURES.map((feature) => {
     let using = 0;

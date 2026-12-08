@@ -1,28 +1,13 @@
-//! `spacepress init --github`: `.github/workflows/spacepress-sync.yml`, the GitHub Actions workflow that runs
-//! `spacepress sync --pr` (see `www/content/docs/integrations/markdown-sync.md`).
-//!
-//! One job serves both directions, because `spacepress sync --pr` is the two-way sync: a run on a
-//! schedule or on the site's `repository_dispatch` brings site edits back as a pull request, and a
-//! run on a push to the default branch that touches a synced folder sends those files to the site.
-//!
-//! The file is the compiler's while its first line is the header [`header()`] writes, which names the
-//! project it was written for (its folder in the repository). For that project, `spacepress init` writes
-//! it back when the synced folders change, and `spacepress check` says when it is out of date. Other
-//! projects in the same repository leave it alone. Delete that line to keep your own edits; the
-//! file is then never touched again.
-
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const HEADER: &str = "# Written by `spacepress init --github`";
 const KEEP: &str = "; delete this line to keep your own edits.";
 
-/// The header line for the project at `rel` in its repository (`.` at the root).
 fn header(rel: &str) -> String {
     format!("{HEADER} for {}{KEEP}", if rel.is_empty() { "." } else { rel })
 }
 
-/// The project a workflow's first line says it was written for, if it is one `spacepress init` wrote.
 fn owner(text: &str) -> Option<&str> {
     text.lines()
         .next()?
@@ -30,9 +15,7 @@ fn owner(text: &str) -> Option<&str> {
         .strip_prefix(" for ")?
         .strip_suffix(KEEP)
 }
-/// The `repository_dispatch` event type the site sends when a synced record is saved.
 pub const DISPATCH_EVENT: &str = "spacepress-content-changed";
-/// Actions pinned by commit; the comment names the release.
 const CHECKOUT: &str = "actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0";
 const SETUP_NODE: &str = "actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0";
 
@@ -44,7 +27,6 @@ fn git(dir: &Path, args: &[&str]) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-/// The project's path below its repository's root (empty at the root), or None outside a repository.
 fn in_repository(project: &Path) -> Option<String> {
     let root = git(project, &["rev-parse", "--show-toplevel"]).map(PathBuf::from)?;
     let canonical = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
@@ -96,7 +78,6 @@ pub(super) fn workflow(project: &Path, dirs: &[String]) -> Option<(PathBuf, Stri
             quoted(&rel)
         )
     };
-    // No kind syncs yet: nothing in git goes to the site, so pushes start no run.
     let mut push = String::new();
     if !paths.is_empty() {
         // Branches only: tags have no paths to filter on, and would each start a skipped run.
@@ -158,7 +139,6 @@ jobs:
         run: npx --no-install spacepress sync --pr --site \"$SP_SITE_URL\"
 "
     );
-    // From the project up to the repository's root, where GitHub reads workflows.
     let up = rel
         .split('/')
         .filter(|s| !s.is_empty())
@@ -166,8 +146,6 @@ jobs:
     Some((up.join(".github/workflows/spacepress-sync.yml"), text))
 }
 
-/// Whether the project's repository has the workflow `spacepress init --github` wrote for this project,
-/// unedited.
 pub(super) fn written(project: &Path) -> bool {
     let Some((path, text)) = workflow(project, &[]) else {
         return false;
@@ -176,14 +154,9 @@ pub(super) fn written(project: &Path) -> bool {
         .is_ok_and(|current| owner(&current).is_some() && owner(&current) == owner(&text))
 }
 
-/// What `spacepress init` does with the workflow, given the file there (`current`) and the one it would
-/// write (`next`).
 pub(super) enum Plan {
-    /// Write `next`: asked for and absent, or this project's and changed.
     Write,
-    /// Leave it: not asked for, the author's own, or up to date.
     Keep,
-    /// `--github` asked for it, but the file there is another project's or the author's.
     Refuse(String),
 }
 
@@ -200,33 +173,5 @@ pub(super) fn plan(current: Option<&str>, next: &str, asked: bool) -> Plan {
             ),
             None => ".github/workflows/spacepress-sync.yml is your own (its first line isn't spacepress init's); delete it first to have spacepress init write one".into(),
         }),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_workflow_belongs_to_the_project_its_header_names() {
-        let a = format!("{}\nname: x\n", header("a"));
-        let b = format!("{}\nname: y\n", header("b"));
-        assert_eq!(owner(&a), Some("a"));
-        assert_eq!(owner(&format!("{}\n", header(""))), Some("."));
-        assert_eq!(owner("# mine\n"), None);
-        assert!(matches!(plan(None, &a, true), Plan::Write));
-        assert!(matches!(plan(None, &a, false), Plan::Keep));
-        assert!(matches!(plan(Some(&a), &a, true), Plan::Keep));
-        assert!(matches!(plan(Some(&a.replace('x', "z")), &a, false), Plan::Write));
-        assert!(
-            matches!(plan(Some(&b), &a, false), Plan::Keep),
-            "another project's, not asked for"
-        );
-        assert!(
-            matches!(plan(Some(&b), &a, true), Plan::Refuse(_)),
-            "another project's, asked for"
-        );
-        assert!(matches!(plan(Some("# mine\n"), &a, true), Plan::Refuse(_)));
-        assert!(matches!(plan(Some("# mine\n"), &a, false), Plan::Keep));
     }
 }

@@ -13,18 +13,15 @@ namespace SpacePress\Identity;
  */
 abstract class WordPressSessions extends \WP_Session_Tokens {
 
-	/** The verifier WordPress stores for a session token. */
 	public static function verifier( string $token ): string {
 		return hash( 'sha256', $token );
 	}
 
-	/** The WordPress session, or null when it has ended (signed out, destroyed, expired). */
 	public static function find( int $uid, string $verifier ): ?array {
 		$session = \WP_Session_Tokens::get_instance( $uid )->get_session( $verifier );
 		return is_array( $session ) && (int) ( $session['expiration'] ?? 0 ) >= time() ? $session : null;
 	}
 
-	/** Ends the WordPress session; nothing when it already ended. */
 	public static function end( int $uid, string $verifier ): void {
 		\WP_Session_Tokens::get_instance( $uid )->update_session( $verifier, null );
 	}

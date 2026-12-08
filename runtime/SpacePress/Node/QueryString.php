@@ -74,8 +74,6 @@ final class QueryString {
 				}
 				continue;
 			}
-			// Pair separators take precedence. A failed partial match discards progress instead of
-			// reconsidering the preceding character as the start of another separator.
 			$sep_match = 0;
 			$field     = (int) ( $eq_match === $eq_length );
 			if ( 0 === $field ) {

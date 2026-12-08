@@ -8,9 +8,7 @@ final class DB {
 
 	public readonly string $prefix;
 	private int $depth = 0;
-	/** @var array<int, true> users whose WordPress rows changed in the open transaction */
 	private array $touched = array();
-	/** @var array<int, array<string, true>> options written directly in SQL per transaction depth, invalidated on outer commit */
 	private array $touched_options = array();
 	public function __construct( public readonly \wpdb $wp ) {
 		$this->prefix = $wp->prefix . 'sp_identity_';
@@ -100,7 +98,6 @@ final class DB {
 				$this->touched_options = array();
 			}
 			// SQL rolled back; WordPress's object cache didn't. Forget what it learned meanwhile.
-			// The list stays until the outermost exit: an enclosing transaction may still roll back.
 			$this->clean();
 			throw $e;
 		} finally {
@@ -116,7 +113,6 @@ final class DB {
 			wp_cache_delete( $uid, 'user_meta' );
 		}
 	}
-	/** @return list<string> */
 	private function drain_touched_options(): array {
 		$names = array();
 		foreach ( $this->touched_options as $group ) {
@@ -126,7 +122,6 @@ final class DB {
 		}
 		return array_keys( $names );
 	}
-	/** @param list<string> $options */
 	private static function flush_options( array $options ): void {
 		if ( array() === $options ) {
 			return;
@@ -150,11 +145,6 @@ final class DB {
 		}
 		$this->touched_options[ $this->depth ][ $name ] = true;
 	}
-	/**
-	 * Record a user whose wp_users/usermeta rows change here, so a rollback clears their cache.
-	 * Inside a host's transaction the host's rollback must clear it too: `sp_identity_touched_user`
-	 * tells it which users (the SpacePress runtime registers the cleanup with its own rollback handler).
-	 */
 	public function touch( int $uid ): void {
 		$this->touched[ $uid ] = true;
 		do_action( 'sp_identity_touched_user', $uid );

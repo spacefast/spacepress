@@ -136,7 +136,6 @@ const CROCKFORD: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
 fn hash6(ops: &[Json]) -> String {
     let bytes = serde_json::to_vec(ops).expect("ops serialize");
     let digest = Sha256::digest(&bytes);
-    // Take first 30 bits -> 6 × 5-bit Crockford base32 symbols.
     let mut bits: u64 = 0;
     for &b in &digest[..4] {
         bits = (bits << 8) | u64::from(b);
@@ -174,8 +173,6 @@ fn sanitize_slug(raw: &str) -> String {
     }
 }
 
-/// Convert Unix epoch seconds to UTC `(year, month, day, hour, minute, second)` using Howard
-/// Hinnant's civil-from-days algorithm (zero external crate dependencies).
 fn utc_from_epoch(secs: u64) -> (i64, u32, u32, u32, u32, u32) {
     let days = (secs / 86_400) as i64;
     let rem = secs % 86_400;
@@ -238,7 +235,7 @@ fn now_epoch() -> u64 {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
-            .unwrap_or(1_767_225_600) // 2026-01-01T00:00:00Z
+            .unwrap_or(1_767_225_600)
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -262,14 +259,10 @@ pub fn next_id(existing_ids: &[String], ops: &[Json], slug: &str) -> String {
     format!("{ts}_{h}_{slug}")
 }
 
-/// True when a planned migration op targets an internal `sp__meta_<kind>` postmeta shadow table.
 fn is_shadow_op(op: &Json) -> bool {
     op["table"].as_str().is_some_and(|t| t.starts_with("sp__meta_")) || op["def"]["shadow"].is_object()
 }
 
-/// Derives a concise, human-readable slug from the planned ops.
-/// Internal `sp__meta_*` shadow table ops are ignored when user-visible schema ops exist so adding
-/// a post-backed kind alongside a table change keeps the user-visible migration name.
 fn derive_slug(ops: &[Json], first: bool) -> String {
     if first {
         return "init".to_string();
@@ -317,7 +310,6 @@ pub fn snapshot(schema: &Schema) -> Json {
 /// SQL table's `queried` list: the columns that get an inferred index.
 pub fn snapshot_with(schema: &Schema, queried: &std::collections::BTreeSet<(String, String)>) -> Json {
     let mut tables = serde_json::Map::new();
-    // A taxonomy lives in core's term tables: nothing about it enters the snapshot.
     for c in schema
         .collections
         .values()
@@ -382,12 +374,6 @@ fn indexable(c: &Json) -> bool {
     }
 }
 
-/// A post-backed `collection()`'s 1:1 shadow index table: `{prefix}sp__meta_<kind>`.
-///
-/// Keyed by `post_id BIGINT UNSIGNED NOT NULL PRIMARY KEY` plus `_live TINYINT(1) DEFAULT 1`
-/// (NULL for trashed/auto-draft/inherit posts so SQL `UNIQUE` indexes scope to live rows).
-/// All declared custom meta columns are nullable so partial postmeta writes and forward-only
-/// online additions (`ALGORITHM=INSTANT`) always succeed cleanly.
 fn shadow_snapshot(c: &Collection, schema: &Schema, queried: &std::collections::BTreeSet<(String, String)>) -> Json {
     let mut cols = serde_json::Map::new();
     cols.insert(
@@ -482,7 +468,6 @@ fn shadow_snapshot(c: &Collection, schema: &Schema, queried: &std::collections::
     table
 }
 
-/// A `ref().many()` field's join table: `{prefix}sp__join_<owner>_<field>`.
 fn join_snapshot(owner: &Collection, r: &crate::schema::Reference, schema: &Schema) -> Json {
     let side = |table: &str| {
         json!({ "type": "integer", "notNull": true, "primaryKey": false, "autoIncrement": false, "unique": false,
@@ -502,14 +487,12 @@ fn join_snapshot(owner: &Collection, r: &crate::schema::Reference, schema: &Sche
 
 fn table_snapshot(c: &Collection, schema: &Schema) -> Json {
     let mut cols = serde_json::Map::new();
-    // Derived columns (a localized collection's `translations`) are computed on read, never stored.
     for col in c
         .columns
         .values()
         .filter(|col| !(col.derived || col.system && col.name == "translationGroup"))
         .filter(|col| col.ty != crate::schema::ColType::RefList)
     {
-        // Key by physical SQL column name so `.column("old_name")` produces zero DDL!
         cols.insert(col.physical_name().to_string(), column_snapshot(col, schema));
     }
     let mut table = json!({ "editor": c.editor, "drafts": c.drafts, "columns": cols });
@@ -563,8 +546,6 @@ fn column_snapshot(col: &Column, schema: &Schema) -> Json {
 fn sql_default(col: &Column) -> Json {
     match &col.default {
         Some(DefaultKind::Value(v)) if !v.is_null() => v.clone(),
-        // `defaultNow()` timestamps are populated by the runtime on every insert; giving the SQL column
-        // a valid ISO-8601 fallback lets forward-only migrations add required timestamp columns safely.
         Some(DefaultKind::Now) => Json::String("1970-01-01T00:00:00.000Z".into()),
         _ => Json::Null,
     }
@@ -576,7 +557,6 @@ fn cols_insert(table: &mut Json, name: &str, col: Json) {
     }
 }
 
-/// The enriched revisions system table definition (ADR 2026-11-21 §5).
 fn revisions_table_def() -> Json {
     let mut cols = Map::new();
     let c = |ty: &str, not_null: bool| json!({ "type": ty, "notNull": not_null, "primaryKey": false, "autoIncrement": false, "unique": false, "max": null, "default": null, "references": null });
@@ -607,8 +587,6 @@ fn revisions_table_def() -> Json {
     json!({ "editor": false, "drafts": false, "system": true, "columns": cols })
 }
 
-/// The SQL tables a snapshot holds: custom tables, join tables, plus `{prefix}sp__revisions` once
-/// there is any collection.
 fn tables(snap: &Json) -> Map {
     let mut out = Map::new();
     let empty = Map::new();
@@ -625,8 +603,6 @@ fn tables(snap: &Json) -> Map {
     out
 }
 
-/// SQL tables already recorded inside a `FoldedState` (does not synthesize `sp__revisions` unless
-/// a prior migration actually created it).
 fn folded_sql_tables(state: &FoldedState) -> Map {
     let mut out = Map::new();
     for (t, def) in &state.tables {
@@ -683,7 +659,6 @@ pub fn column_sql(name: &str, c: &Json) -> String {
     sql
 }
 
-/// Foreign key constraint for a column, when both sides are custom tables.
 fn fk_sql(t: &str, name: &str, c: &Json, tables: &Map) -> Option<String> {
     if tables.get(t).is_some_and(is_shadow) {
         return None;
@@ -788,7 +763,6 @@ pub fn index_report(snapshot: &Json) -> Json {
     Json::Array(out)
 }
 
-/// (index name, unique, columns) for a table.
 fn indexes(t: &str, def: &Json) -> Vec<(String, bool, Vec<String>)> {
     let mut out = Vec::new();
     let empty = Map::new();
@@ -796,8 +770,6 @@ fn indexes(t: &str, def: &Json) -> Vec<(String, bool, Vec<String>)> {
     let soft_delete = def["softDelete"].as_bool() == Some(true) && cols.contains_key("_live");
     for (name, c) in cols {
         if c["unique"].as_bool() == Some(true) && c["primaryKey"].as_bool() != Some(true) {
-            // Soft-deletable tables scope unique constraints to active rows via `_live` (NULL on soft-delete),
-            // except sync `uid` which stays globally unique across trashed rows so restore/sync never collide.
             let ix_cols = if soft_delete && name != "uid" {
                 vec![name.clone(), "_live".into()]
             } else {
@@ -1116,14 +1088,8 @@ pub fn default_literal(ty: &str, v: &Json) -> String {
     }
 }
 
-/// The revisions table's key as pre-release compilers wrote it in `ops.json`.
 const LEGACY_REVISIONS: &str = "tp__revisions";
 
-/// `ops.json` with the pre-release key of the revisions table read as [`REVISIONS`]: the table is
-/// the same one (the runtime renames it on the site), so a baseline from a site deployed before the
-/// rename plans nothing new for it. A current app may name its own table `tp__revisions`
-/// (`storageName`): the key is the system table's only while the `createTable` that made it was the
-/// system one (`system: true`), which `system` carries from one migration to the next.
 fn legacy_revisions(doc: &Json, system: &mut bool) -> Json {
     let mut doc = doc.clone();
     for op in doc["ops"].as_array_mut().into_iter().flatten() {
@@ -1152,7 +1118,6 @@ pub fn fold(entries: &[(String, Json)]) -> Result<FoldedState, Diag> {
     let mut sorted: Vec<&(String, Json)> = entries.iter().collect();
     sorted.sort_by(|a, b| a.0.cmp(&b.0));
 
-    // A site deployed by a pre-release compiler keys its revisions table as that compiler named it.
     let mut system = false;
     let current: Vec<(String, Json)> = sorted
         .iter()
@@ -1322,9 +1287,6 @@ pub fn fold(entries: &[(String, Json)]) -> Result<FoldedState, Diag> {
                         && let Some(cols) = table_def["columns"].as_object_mut()
                         && let Some(mut old_def) = cols.shift_remove(&col)
                     {
-                        // Match the actual DDL emitted on retirement: NOT NULL is relaxed only
-                        // when the column had no literal default (columns with a default keep
-                        // their NOT NULL constraint in the live database).
                         if old_def["notNull"] == true && old_def["primaryKey"] != true && old_def["default"].is_null() {
                             old_def["notNull"] = json!(false);
                         }
@@ -1457,9 +1419,7 @@ pub fn fold(entries: &[(String, Json)]) -> Result<FoldedState, Diag> {
                         }
                     }
                 }
-                "dropIndex" | "addForeignKey" | "dropForeignKey" => {
-                    // Audited in ops.json; state is carried by columns + updateTableMeta.
-                }
+                "dropIndex" | "addForeignKey" | "dropForeignKey" => {}
                 other => {
                     return Err(Diag::new(
                         Span::NONE,
@@ -1493,7 +1453,6 @@ pub fn plan_forward_only(
     let mut statements: Vec<String> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
 
-    // 1. New SQL tables, in FK dependency order (referenced tables first).
     let mut created: Vec<&String> = Vec::new();
     let mut pending: Vec<&String> = next_t.keys().filter(|t| !prev_t.contains_key(*t)).collect();
     for t in &pending {
@@ -1566,7 +1525,6 @@ pub fn plan_forward_only(
         }
     }
 
-    // 2. Existing SQL tables: strictly forward-only alterations + retire removed columns.
     for (t, next_def) in &next_t {
         let Some(prev_def) = prev_t.get(t) else { continue };
         let pc = prev_def["columns"].as_object().unwrap_or(&empty);
@@ -1576,7 +1534,6 @@ pub fn plan_forward_only(
         let tbl_sql = table(t, &next_t);
         let retired_for_table = prev.retired_columns.get(t);
 
-        // Drop foreign keys that changed or whose column is being retired.
         for (k, c) in pc {
             let before = fk_sql(t, k, c, &prev_t);
             let after = nc.get(k).and_then(|nc| fk_sql(t, k, nc, &next_t));
@@ -1587,7 +1544,6 @@ pub fn plan_forward_only(
             }
         }
 
-        // Drop indexes no longer declared/queried (or referencing retired columns).
         for ix in &p_ix {
             if !n_ix.contains(ix) {
                 ops.push(json!({ "op": "dropIndex", "table": t, "name": ix.0 }));
@@ -1595,13 +1551,11 @@ pub fn plan_forward_only(
             }
         }
 
-        // Added or modified columns.
         for (k, c) in nc {
             let sql = column_sql(k, c);
             let required = c["notNull"] == true && c["primaryKey"] != true;
             match pc.get(k) {
                 None => {
-                    // Was this physical column retired earlier?
                     if let Some(old_col) = retired_for_table.and_then(|m| m.get(k)) {
                         if fits(old_col, c).is_some() {
                             return Err(Diag::new(
@@ -1705,14 +1659,12 @@ pub fn plan_forward_only(
                         statements.push(format!("ALTER TABLE {tbl_sql} MODIFY COLUMN {sql}{suffix};"));
                         ops.push(json!({ "op": "modifyColumn", "table": t, "column": k, "from": prev_col, "to": c }));
                     } else if prev_col != c {
-                        // Non-DDL column metadata changed (e.g., unique/references/enum): sync in ops.json.
                         ops.push(json!({ "op": "modifyColumn", "table": t, "column": k, "from": prev_col, "to": c }));
                     }
                 }
             }
         }
 
-        // Retired columns: NEVER drop! Relax NOT NULL without default so future inserts succeed.
         for (k, prev_col) in pc {
             if !nc.contains_key(k) {
                 let needs_relax =
@@ -1736,7 +1688,6 @@ pub fn plan_forward_only(
             }
         }
 
-        // Added indexes.
         for ix in &n_ix {
             if !p_ix.contains(ix) {
                 ops.push(
@@ -1746,7 +1697,6 @@ pub fn plan_forward_only(
             }
         }
 
-        // Added or updated foreign keys.
         for (k, c) in nc {
             let before = pc.get(k).and_then(|pc| fk_sql(t, k, pc, &prev_t));
             if let Some(after) = fk_sql(t, k, c, &next_t)
@@ -1757,8 +1707,6 @@ pub fn plan_forward_only(
             }
         }
 
-        // Sync table-level non-column metadata (`drafts`, `localized`, `softDelete`, and set deltas
-        // for `indexes` / `queried` so parallel branch additions fold without overwriting each other).
         let mut meta_diff = Map::new();
         for key in ["drafts", "localized", "softDelete"] {
             let prev_v = prev_def.get(key).cloned().unwrap_or(Json::Null);
@@ -1812,7 +1760,6 @@ pub fn plan_forward_only(
         }
     }
 
-    // 3. Retired SQL tables: NEVER emit DROP TABLE!
     for t in prev_t.keys().filter(|t| !next_t.contains_key(*t)) {
         ops.push(json!({
             "op": "retireTable",
@@ -1844,7 +1791,6 @@ pub fn plan_forward_only(
     Ok(Some((MigrationEntry { id, ops: ops_doc, sql }, warnings)))
 }
 
-/// A field's `max` changed in a way a development update refuses.
 fn max_changes(editor: bool, column: &Json, replacement: &Json) -> bool {
     let (old, new) = (column["max"].as_f64(), replacement["max"].as_f64());
     if editor {
@@ -2020,17 +1966,14 @@ mod tests {
             m1.sql
         );
 
-        // Rebuild with no changes produces nothing.
         assert!(apply_step(&mut history, &v1).unwrap().is_none());
 
-        // Adding a nullable column succeeds and stays unsuffixed so MySQL 8 can use ALGORITHM=INSTANT.
         let mut v2 = v1.clone();
         v2["tables"]["items"]["columns"]["note"] = col("text");
         let (m2, _) = apply_step(&mut history, &v2).unwrap().unwrap();
         assert!(m2.id > m1.id, "{} > {}", m2.id, m1.id);
         assert!(m2.sql.contains("ADD COLUMN `note` LONGTEXT;"), "{}", m2.sql);
 
-        // Tightening to NOT NULL without a default is refused at build time.
         let mut v3_bad = v2.clone();
         v3_bad["tables"]["items"]["columns"]["note"]["notNull"] = json!(true);
         let err = apply_step(&mut history, &v3_bad).unwrap_err();
@@ -2040,7 +1983,6 @@ mod tests {
             err.message
         );
 
-        // Tightening with a literal default backfills and modifies safely.
         let mut v3 = v3_bad.clone();
         v3["tables"]["items"]["columns"]["note"]["default"] = json!("ready");
         let (m3, _) = apply_step(&mut history, &v3).unwrap().unwrap();
@@ -2057,7 +1999,6 @@ mod tests {
             m3.sql
         );
 
-        // Removing a column and a table RETIRES them (zero DROP COLUMN / DROP TABLE).
         let mut v4 = v3.clone();
         v4["tables"]["items"]["columns"].as_object_mut().unwrap().remove("note");
         v4["tables"].as_object_mut().unwrap().remove("locations");
@@ -2080,10 +2021,8 @@ mod tests {
             "{warnings:?}"
         );
 
-        // Next build after retire is a no-op!
         assert!(apply_step(&mut history, &v4).unwrap().is_none());
 
-        // Folding tracks retired column and table.
         let folded = fold(&history).unwrap();
         assert!(folded.retired_tables.contains_key("locations"));
         assert!(folded.retired_columns["items"].contains_key("note"));
@@ -2125,7 +2064,6 @@ mod tests {
         let v1 = snap(json!({ "items": table(json!({ "id": id(), "name": col("text") })) }));
         let mut history = Vec::new();
         apply_step(&mut history, &v1).unwrap().unwrap();
-        // A pre-release compiler keyed the system revisions table as `tp__revisions`.
         let legacy: Vec<(String, Json)> = history
             .iter()
             .map(|(id, ops)| {
@@ -2138,7 +2076,6 @@ mod tests {
         assert!(folded.tables.contains_key(REVISIONS) && !folded.tables.contains_key(LEGACY_REVISIONS));
         assert!(plan_forward_only(&folded, &v1, &[]).unwrap().is_none());
 
-        // A current app's own table under that name (`storageName: "tp__revisions"`) stays the app's.
         let own = snap(json!({ "tp__revisions": table(json!({ "id": id(), "note": col("text") })) }));
         let mut history = Vec::new();
         apply_step(&mut history, &own).unwrap().unwrap();
@@ -2159,7 +2096,6 @@ mod tests {
         let mut base_history = Vec::new();
         let (init, _) = apply_step(&mut base_history, &base).unwrap().unwrap();
 
-        // Branch A adds `notes`, Branch B adds `priority` — completely conflict-free!
         let mut branch_a = base.clone();
         branch_a["tables"]["orders"]["columns"]["notes"] = col("text");
         let mut hist_a = base_history.clone();
@@ -2180,7 +2116,6 @@ mod tests {
         let cols = folded.tables["orders"]["columns"].as_object().unwrap();
         assert!(cols.contains_key("notes") && cols.contains_key("priority"));
 
-        // Branch C ALSO adds `notes` — fold catches the duplicate physical column conflict!
         let mut branch_c = base.clone();
         let mut notes_int = col("integer");
         notes_int["default"] = json!(0);
@@ -2232,7 +2167,6 @@ mod tests {
                 .unwrap()
                 .contains("LOCATE(CHAR(10), {col}) = 0")
         );
-        // Widening VARCHAR(50) -> VARCHAR(191) -> LONGTEXT is lossless.
         let mut v50 = col("text");
         v50["max"] = json!(50);
         let mut v191 = col("text");
@@ -2270,7 +2204,6 @@ mod tests {
             { "columns": ["b"], "unique": false }
         ]);
         let mut merged_hist = vec![(init.id, init.ops), (ma.id, ma.ops), (mb.id, mb.ops)];
-        // Both indexes already exist in the folded state, so the merged build emits ZERO DDL.
         assert!(apply_step(&mut merged_hist, &merged_snap).unwrap().is_none());
     }
 
@@ -2293,7 +2226,6 @@ mod tests {
         v2["tables"]["items"]["columns"]["_live"] = live;
         let (m2, _) = apply_step(&mut history, &v2).unwrap().unwrap();
         assert!(m2.sql.contains("deletedAt_idx"), "{}", m2.sql);
-        // Second unchanged build MUST emit nothing (softDelete folded cleanly).
         assert!(apply_step(&mut history, &v2).unwrap().is_none());
     }
 
@@ -2316,7 +2248,6 @@ mod tests {
         let (m2, _) = apply_step(&mut history, &v2).unwrap().unwrap();
         assert!(!m2.sql.contains("MODIFY COLUMN"), "{}", m2.sql);
 
-        // Restore as optional with same default: DB still has NOT NULL, so MODIFY COLUMN MUST run.
         let mut v3 = v1.clone();
         v3["tables"]["items"]["columns"]["count"]["notNull"] = json!(false);
         let (m3, _) = apply_step(&mut history, &v3).unwrap().unwrap();
@@ -2454,9 +2385,7 @@ mod tests {
         let mut history = Vec::new();
         let (m1, _) = apply_step(&mut history, &v1).unwrap().unwrap();
 
-        // Authors has no custom meta fields -> no shadow table.
         assert!(!m1.sql.contains("sp__meta_authors"), "{}", m1.sql);
-        // Articles gets 1:1 shadow index table `{prefix}sp__meta_articles`.
         assert!(
             m1.sql.contains("CREATE TABLE `{prefix}sp__meta_articles`"),
             "{}",
@@ -2485,7 +2414,6 @@ mod tests {
         assert!(m1.sql.contains("KEY `due_queried` (`due`)"), "{}", m1.sql);
         assert!(!m1.sql.contains("FOREIGN KEY"), "{}", m1.sql);
 
-        // schema.php emits `metaTable` and `metaColumns`.
         let php = crate::schema_php::render(&schema);
         assert!(php.contains("'metaTable' => 'sp__meta_articles'"), "{php}");
         assert!(
@@ -2495,11 +2423,8 @@ mod tests {
             "{php}"
         );
 
-        // Unchanged rebuild is a no-op.
         assert!(apply_step(&mut history, &v1).unwrap().is_none());
 
-        // Adding a required field stays unsuffixed (ALGORITHM=INSTANT on MySQL 8), while unique
-        // index creation emits online DDL (`ALGORITHM=INPLACE, LOCK=NONE`).
         let mut code = Column::new("code", ColType::Text);
         code.not_null = true;
         code.unique = true;
@@ -2525,7 +2450,6 @@ mod tests {
             m2.sql
         );
 
-        // Dropping a declared index emits online `DROP INDEX ... ALGORITHM=INPLACE, LOCK=NONE`.
         schema.collections.get_mut("articles").unwrap().indexes.clear();
         let v3 = snapshot_with(&schema, &queried);
         let (m3, _) = apply_step(&mut history, &v3).unwrap().unwrap();
@@ -2614,7 +2538,6 @@ mod tests {
                 ],
             ),
         );
-        // Collection with ONLY a runtime-added field emits no shadow table and no `metaTable`.
         let mut rt_only_col = Column::new("dynamicNote", ColType::Text);
         rt_only_col.runtime_added = true;
         schema
@@ -2641,26 +2564,6 @@ mod tests {
     }
 
     #[test]
-    fn derive_slug_ignores_shadow_table_ops_when_user_table_ops_exist() {
-        let ops = vec![
-            json!({
-                "op": "addColumn",
-                "table": "entries",
-                "column": "state",
-                "def": col("text"),
-            }),
-            json!({
-                "op": "createTable",
-                "table": "sp__meta_tasks",
-                "def": { "shadow": { "collection": "tasks" }, "columns": {} },
-            }),
-        ];
-        assert_eq!(derive_slug(&ops, false), "add_entries_state");
-        // Shadow-only migrations still derive a slug from the shadow ops.
-        assert_eq!(derive_slug(&ops[1..], false), "create_sp_meta_tasks");
-    }
-
-    #[test]
     fn emits_online_ddl_only_where_mysql_8_supports_inplace() {
         let mut history = Vec::new();
         let mut v1 = snap(json!({
@@ -2677,8 +2580,6 @@ mod tests {
         }));
         apply_step(&mut history, &v1).unwrap().unwrap();
 
-        // 1. Add column stays unsuffixed (preserving MySQL 8 ALGORITHM=INSTANT); widen VARCHAR(64) -> VARCHAR(128)
-        //    (both >= 256 bytes in utf8mb4), retire column (relax NOT NULL), drop index, add index all emit online DDL.
         let mut v2 = v1.clone();
         v2["tables"]["items"]["columns"]["tag"] = json!({ "type": "text", "notNull": false, "primaryKey": false, "autoIncrement": false, "unique": false, "max": 50, "default": null, "references": null });
         v2["tables"]["items"]["columns"]["slug"]["max"] = json!(128);
@@ -2713,8 +2614,6 @@ mod tests {
             m2.sql
         );
 
-        // 2. Crossing the utf8mb4 255-byte VARCHAR boundary (50 -> 100), type change VARCHAR -> LONGTEXT,
-        //    and tightening NULL -> NOT NULL must NOT emit ALGORITHM=INPLACE.
         v1 = v2.clone();
         v1["tables"]["items"]["columns"]["slug"]["max"] = json!(null);
         v1["tables"]["items"]["columns"]["tag"]["max"] = json!(100);

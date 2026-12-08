@@ -12,26 +12,8 @@ use SpacePress\Schema;
 use SpacePress\Source;
 use SpacePress\Store;
 
-/**
- * `taxonomy()` kinds (docs/decisions/2026-11-11-authoring-surface.md, rulings 25-34): a term row is
- * core's term (`wp_terms` + `wp_term_taxonomy`) plus its term meta, read with the same compiled SQL as
- * every other kind and written through core's term API (`wp_insert_term`, `wp_update_term`,
- * `wp_delete_term`) with the editor hooks muted, inside the request transaction.
- *
- * - `id` is the `term_id`; `name`, `slug`, `description`, `parent` and `count` are core's columns;
- *   `url` is the term's link (KindUrls builds it from the taxonomy's `url`), null without one.
- * - Authored fields are term meta `sp_<field>` in SCF's storage forms, written with `update_field`
- *   on `term_<id>`, so the term screen's SCF fields and SpacePress read the same values.
- * - The item side (Links, keys `term:<taxonomy>`): an item's terms are its `wp_term_relationships`
- *   rows for the taxonomy, in `term_order` (the taxonomy registers with `sort`), written with
- *   `wp_set_object_terms`, which also keeps core's counts.
- *
- * Nothing here stores a serialized core object: terms, term meta and term relationships are core's
- * own rows, and a select list in term meta is SCF's serialized array of option strings, as in post meta.
- */
 final class WpTermStore implements Store, Links {
 
-	/** @var array<string, Source> */
 	private array $sources = array();
 
 	public function __construct(
@@ -57,12 +39,9 @@ final class WpTermStore implements Store, Links {
 		return $this->dialect;
 	}
 
-	/** The taxonomy's WordPress name (`sp_<name>`). */
 	public function taxonomy( string $collection ): string {
 		return (string) $this->schema->collection( $collection )['wp']['taxonomy'];
 	}
-
-	// ================================================================ reads
 
 	public function source( string $collection ): Source {
 		return $this->sources[ $collection ] ??= $this->buildSource( $collection );
@@ -86,7 +65,7 @@ final class WpTermStore implements Store, Links {
 				'description' === $col => new ColumnRef( '{a}.description', '', '', 'scalar' ),
 				'parent' === $col => new ColumnRef( 'NULLIF({a}.parent, 0)', '', 'NULLIF({a}.parent, 0)', 'scalar' ),
 				'count' === $col => new ColumnRef( '{a}.count', '', '', 'scalar' ),
-				'url' === $col => new ColumnRef( 'NULL', '', '', 'scalar' ), // filled after the query
+				'url' === $col => new ColumnRef( 'NULL', '', '', 'scalar' ),
 				'integer' === $type, 'media' === $type => new ColumnRef( $v, $meta( $col ), "CAST($v AS SIGNED)", 'scalar' ),
 				'real' === $type => new ColumnRef( $v, $meta( $col ), "CAST($v AS DECIMAL(30,10))", 'scalar' ),
 				'timestamp' === $type => new ColumnRef( "CONCAT(REPLACE($v, ' ', 'T'), '.000Z')", $meta( $col ), $v, 'scalar' ),
@@ -112,7 +91,6 @@ final class WpTermStore implements Store, Links {
 		$spec = $this->schema->collection( $collection );
 		$pk   = $spec['primaryKey'];
 		\SpacePress\Extensions::lookup( $collection, array_column( $rows, $pk ) );
-		// A read that selected some columns (`columns`) finishes only those.
 		$lists  = array_keys( array_filter( $spec['columns'], static fn ( array $d, string|int $c ) => 'select' === $d['type'] && array_key_exists( $c, $rows[0] ), ARRAY_FILTER_USE_BOTH ) );
 		$linked = is_string( $spec['url'] ?? null );
 		if ( $linked && array_key_exists( 'url', $rows[0] ) && count( $rows ) > 1 ) {
@@ -161,9 +139,6 @@ final class WpTermStore implements Store, Links {
 		return array();
 	}
 
-	// ================================================================ writes
-
-	/** Core's term columns among $values: name, slug, description, parent. */
 	private static function core( array $values ): array {
 		$args = array();
 		foreach ( array( 'slug', 'description' ) as $col ) {
@@ -227,7 +202,6 @@ final class WpTermStore implements Store, Links {
 		clean_term_cache( array( (int) $pk ), $taxonomy );
 	}
 
-	/** Core deletes the term, its meta and its links, and moves its children to its parent. */
 	public function delete( string $collection, int|string $pk ): void {
 		$taxonomy = $this->taxonomy( $collection );
 		$this->db->touchTerm( (int) $pk, $taxonomy );
@@ -237,7 +211,6 @@ final class WpTermStore implements Store, Links {
 		}
 	}
 
-	/** Managed term UIDs have the same transaction-scoped ownership check as post-backed UIDs. */
 	private function checkUid( array $spec, array $values, int $self ): void { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.selfFound -- Preserve the existing PHP parameter name.
 		if ( ! isset( $values['uid'] ) || ! ( $spec['columns']['uid']['system'] ?? false ) ) {
 			return;
@@ -277,12 +250,10 @@ final class WpTermStore implements Store, Links {
 		}
 	}
 
-	/** True when the column is an authored field (term meta), not one of the term's own. */
 	public static function isMeta( array $spec, string $col ): bool {
 		return isset( $spec['columns'][ $col ] ) && ! in_array( $col, array( $spec['primaryKey'], 'name', 'slug', 'description', 'parent', 'count', 'url' ), true );
 	}
 
-	/** Core's refusals as SpacePress's: a taken name or slug is a 409 at its field, a missing parent a 409 at `parent`. */
 	private static function error( \WP_Error $e ): HttpError {
 		return match ( $e->get_error_code() ) {
 			'term_exists' => new HttpError( 409, 'unique_violation', $e->get_error_message(), '/name' ),
@@ -293,14 +264,10 @@ final class WpTermStore implements Store, Links {
 		};
 	}
 
-	// ================================================================ an item's terms (Links, `term:<taxonomy>`)
-
-	/** The taxonomy a link key names: `term:topics` → `sp_topics`. */
 	private function linkTaxonomy( string $join ): string {
 		return $this->taxonomy( substr( $join, strlen( 'term:' ) ) );
 	}
 
-	/** The term relationships of one taxonomy as (owner_id, target_id, position), for SQL that reads links. */
 	public function linkTable( string $join ): string {
 		$wpdb     = $this->db->wpdb();
 		$taxonomy = addslashes( $this->linkTaxonomy( $join ) );
@@ -331,7 +298,6 @@ final class WpTermStore implements Store, Links {
 		);
 	}
 
-	/** An item's whole term set, in this order (core keeps it as `term_order`) and its counts. */
 	public function setLinks( string $join, int|string $owner, array $targets ): void {
 		$taxonomy  = $this->linkTaxonomy( $join );
 		$targets   = array_values( array_map( 'intval', $targets ) );
@@ -375,7 +341,6 @@ final class WpTermStore implements Store, Links {
 			return;
 		}
 		$this->db->touchTerm( (int) $id, $taxonomy );
-		// A term going away: core's own delete removes its links; this is for a term removed otherwise.
 		foreach ( array_unique( array_column( $this->links( $join, 'target_id', array( $id ) ), 'owner_id' ) ) as $object ) {
 			$object_id = (int) $object;
 			$post_type = get_post_type( $object_id );
@@ -384,8 +349,6 @@ final class WpTermStore implements Store, Links {
 			$this->db->core( static fn () => wp_remove_object_terms( $object_id, array( (int) $id ), $taxonomy ) );
 		}
 	}
-
-	// ================================================================ not kept for terms
 
 	public function globalRead( string $name ): ?array {
 		throw new \LogicException( 'globals live in options; CompositeStore routes them to WpTableStore' );
@@ -396,7 +359,7 @@ final class WpTermStore implements Store, Links {
 	}
 
 	public function revisions( string $collection, int|string $pk ): array {
-		return array(); // taxonomies keep no revisions
+		return array();
 	}
 
 	public function revisionWrite( string $collection, int|string $pk, array $encodedRow, ?int $userId, array $meta = array() ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -407,7 +370,7 @@ final class WpTermStore implements Store, Links {
 	}
 
 	public function promoteDue( string $collection, string $nowIso ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		return array(); // terms have no drafts
+		return array();
 	}
 
 	public function mapError( \Throwable $e ): \Throwable {

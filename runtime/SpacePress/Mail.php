@@ -6,25 +6,9 @@ namespace SpacePress;
 
 use SpacePress\Jobs\Jobs;
 
-/**
- * `mail.send(message)` from "spacepress": queue one email inside the caller's transaction and hand it to
- * WordPress after commit. A rollback sends nothing; a failed hand-off is retried by the job runner.
- *
- * The message has `from`, `to`, `subject`, `text`/`html`, `cc`, `bcc`,
- * `replyTo`, `headers`. It is normalized and checked here, before queueing, so a bad address fails
- * the request instead of a background attempt.
- *
- * Delivery first offers the message to the optional `sp_mail_transport` filter, so a host can send
- * it itself (Spacefast routes it to the Space's own sender, with its domain check and recipient
- * allowance). A transport answers `true` when it sent the message, and `false` or a throw to refuse
- * it for a retry. When no transport takes it (the filter answers `null`), the message goes through
- * `wp_mail` and whatever mail plugin or host mail service the site runs, managed builds included.
- * Nothing here opens an SMTP connection.
- */
 final class Mail {
 
 	public const JOB = 'spacepress.mail';
-	/** The default sender of a local site whose host is no mail domain. `.localhost` never leaves the machine. */
 	public const LOCAL_SENDER      = 'noreply@spacepress.localhost';
 	private const RETRIES          = 5;
 	private const MAX_BODY         = 262144;
@@ -45,10 +29,6 @@ final class Mail {
 		);
 	}
 
-	/**
-	 * @return JsObject `{ id }` of the queued delivery; `''` while a preview seeds, which checks the
-	 * message and queues nothing ({@see Preview::quiet()})
-	 */
 	public static function send( mixed $message ): JsObject {
 		$payload = self::payload( Seam::toPhp( $message ) );
 		if ( Preview::quiet() ) {
@@ -59,17 +39,10 @@ final class Mail {
 		return new JsObject( array( 'id' => $job['id'] ) );
 	}
 
-	/**
-	 * Validate message fields, recipients, and headers before enqueueing a send.
-	 *
-	 * @return array<string, mixed>
-	 */
 	public static function payload( mixed $message ): array {
 		if ( ! is_array( $message ) ) {
 			throw HttpError::invalidInput( 'A message object is required.', '' );
 		}
-		// `replyTo?: MailAddress` invites `replyTo: settings.replyTo ?? undefined`: a field holding
-		// JavaScript's undefined is a field left out, here and inside an address.
 		$message = self::without_undefined( $message );
 		foreach ( array_keys( $message ) as $key ) {
 			if ( ! in_array( $key, array( 'from', 'to', 'subject', 'text', 'html', 'cc', 'bcc', 'replyTo', 'headers' ), true ) ) {
@@ -134,15 +107,11 @@ final class Mail {
 		return $payload;
 	}
 
-	/** The job handler: one hand-off; a refusal throws so the runner backs off and retries. */
 	public static function deliver( array $input, array $ctx ): void {
-		// json() job input arrives with JavaScript object semantics; delivery reads plain arrays.
 		$payload = json_decode( (string) Js::jsonStringify( $input['message'] ?? null ), true );
 		if ( ! is_array( $payload ) || ! isset( $payload['to'], $payload['subject'], $payload['from'] ) ) {
 			throw new \RuntimeException( 'Queued message is missing' );
 		}
-		// A host transport that answers takes the message: true is sent, anything else but null is a
-		// refusal the runner retries. null means no transport took it, so WordPress sends it.
 		$accepted = apply_filters( 'sp_mail_transport', null, $payload );
 		if ( true === $accepted ) {
 			return;
@@ -207,7 +176,6 @@ final class Mail {
 		);
 	}
 
-	/** @return array{email: string, name?: string} */
 	private static function address( mixed $value, string $pointer ): array {
 		if ( is_string( $value ) ) {
 			$value = array( 'email' => $value );
@@ -231,7 +199,6 @@ final class Mail {
 		return $out;
 	}
 
-	/** @return list<array{email: string, name?: string}> */
 	private static function addresses( mixed $value, string $pointer, bool $allow_empty ): array {
 		$list = is_array( $value ) && array_is_list( $value ) ? $value : ( null === $value ? null : array( $value ) );
 		if ( null === $list || ( ! $allow_empty && array() === $list ) ) {
@@ -241,7 +208,6 @@ final class Mail {
 		return array_map( fn ( mixed $a, int $i ): array => self::address( $a, $pointer . '/' . $i ), $list, array_keys( $list ) );
 	}
 
-	/** A value with every field that holds JavaScript's undefined removed, at any depth. */
 	private static function without_undefined( array $value ): array {
 		$out = array();
 		foreach ( $value as $key => $item ) {
@@ -254,7 +220,6 @@ final class Mail {
 		return array_is_list( $value ) ? array_values( $out ) : $out;
 	}
 
-	/** `noreply@` the site's own host, the original runtime's default sender. */
 	private static function default_sender(): array {
 		$configured = Env::get( 'SP_MAIL_SENDER_DOMAIN' );
 		$host       = function_exists( 'home_url' ) ? (string) parse_url( home_url( '/' ), PHP_URL_HOST ) : '';
@@ -263,14 +228,6 @@ final class Mail {
 		return self::sender( is_string( $configured ) ? $configured : '', $host, $local );
 	}
 
-	/**
-	 * The default sender for a site on `$host`: `noreply@` the configured domain, else the host.
-	 * A host that is no mail domain (`127.0.0.1`, `localhost`) has no sender. On a local or
-	 * development site the reserved `.localhost` name stands in, so `mail.send` works in
-	 * `spacepress dev` without configuration; anywhere else the refusal names what to set.
-	 *
-	 * @return array{email: string}
-	 */
 	public static function sender( string $configured, string $host, bool $local ): array {
 		$domain = strtolower( '' !== $configured ? $configured : $host );
 		$email  = 'noreply@' . $domain;

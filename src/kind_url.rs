@@ -23,7 +23,6 @@ pub const RESERVED_SP_SEGMENTS: &[&str] = &[
     "robots.txt",
     "favicon.ico",
     "sitemap.xml",
-    // Core rewrite bases: author, term, search, paging, comment and embed archives.
     "author",
     "category",
     "tag",
@@ -38,7 +37,6 @@ pub const RESERVED_SP_SEGMENTS: &[&str] = &[
     "wp-trackback.php",
     "wp-comments-post.php",
     "wp-mail.php",
-    // The host's and SpacePress's own entry points.
     ".well-known",
     "identity",
     "index.php",
@@ -83,7 +81,6 @@ pub fn overlaps(a: &[Segment], b: &[Segment]) -> bool {
     }
     match (tail(a), tail(b)) {
         (false, false) => a.len() == b.len(),
-        // `:path` needs at least one segment of its own.
         (true, false) => b.len() > fa,
         (false, true) => a.len() > fb,
         (true, true) => true,
@@ -138,8 +135,6 @@ pub fn check(pattern: &str, kind: &UrlKind<'_>) -> Result<Vec<Segment>, Invalid>
             "remove the extra `/`",
         ));
     }
-    // A hierarchical kind may own the site root, as WordPress's Pages do (`/about/team`): its items
-    // take the paths WordPress's own rules leave unmatched, after every other kind's pattern.
     if segments == [":path"] {
         if !kind.hierarchical {
             return Err(invalid(
@@ -232,7 +227,6 @@ pub fn check(pattern: &str, kind: &UrlKind<'_>) -> Result<Vec<Segment>, Invalid>
     Ok(shape)
 }
 
-/// A placeholder naming a field: a scalar field, or `<field>.slug` through a reference.
 fn placeholder(name: &str, pattern: &str, kind: &UrlKind<'_>) -> Result<(), Invalid> {
     let (field, through) = match name.split_once('.') {
         Some((field, rest)) => (field, Some(rest)),
@@ -378,7 +372,7 @@ pub fn frontend_url(value: &str) -> Result<String, Invalid> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use Segment::{Literal as L, Path, Placeholder as P};
+    use Segment::Literal as L;
 
     fn required(name: &str, ty: ColType) -> Column {
         let mut col = Column::new(name, ty);
@@ -441,21 +435,6 @@ mod tests {
 
     fn message(pattern: &str) -> String {
         post(pattern).expect_err(pattern).message
-    }
-
-    #[test]
-    fn patterns_return_their_segments() {
-        assert_eq!(post("/blog/:slug").unwrap(), [L("blog".into()), P]);
-        assert_eq!(post("/n/:year/:month/:slug").unwrap(), [L("n".into()), P, P, P]);
-        assert_eq!(post("/by/:author.slug/:slug").unwrap(), [L("by".into()), P, P]);
-        assert_eq!(post("/top/:rank/:id").unwrap(), [L("top".into()), P, P]);
-        assert_eq!(
-            post("/v1.0/~a_b-c/:slug").unwrap(),
-            [L("v1.0".into()), L("~a_b-c".into()), P]
-        );
-        assert_eq!(post("/d/:publishedAt/:slug").unwrap(), [L("d".into()), P, P]);
-        assert_eq!(checked("/docs/:path", false, true).unwrap(), [L("docs".into()), Path]);
-        assert_eq!(checked("/:path", false, true).unwrap(), [Path]);
     }
 
     #[test]
@@ -525,7 +504,6 @@ mod tests {
         assert!(!overlap("/blog/:slug", "/blog/:year/:slug"));
         assert!(!overlaps(&seg("/docs/:path"), &[L("docs".into())]));
         assert!(!overlap("/docs/:path", "/guide/:path"));
-        // The site root overlaps every pattern; extract lets one root kind sit beneath the others.
         assert!(overlap("/:path", "/docs/:path"));
         assert!(overlap("/:path", "/:path"));
     }

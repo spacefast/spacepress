@@ -12,13 +12,10 @@ use SpacePress\JsPromise;
 use SpacePress\JsSymbol;
 use SpacePress\JsUndefined;
 
-/** The listener state attached to EventEmitter instances, including JavaScript subclasses. */
 final class Events {
-	/** @var \WeakMap<JsObject, self>|null */
 	private static ?\WeakMap $instances             = null;
 	private static int|float $default_max_listeners = 10;
 	private JsMap $listeners;
-	/** @var array<string, true> */
 	private array $warned                 = array();
 	private int|float|null $max_listeners = null;
 
@@ -121,7 +118,6 @@ final class Events {
 		return new JsArray( array_merge( array_map( 'strval', Js::ownKeys( $strings ) ), $symbols ) );
 	}
 
-	/** @return list<array{id: object, listener: \Closure, once: bool}> */
 	private function for_event( string|JsSymbol $name ): array {
 		$list = $this->listeners->get( $name );
 		return is_array( $list ) ? $list : array();
@@ -244,7 +240,6 @@ final class Events {
 		}
 		foreach ( $list as $entry ) {
 			if ( $entry['once'] ) {
-				// More than one emit can have this snapshot. A once entry fires only once, even reentrantly.
 				if ( isset( $entry['id']->fired ) ) {
 					continue;
 				}

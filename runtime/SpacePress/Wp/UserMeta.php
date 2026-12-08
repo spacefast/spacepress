@@ -10,23 +10,11 @@ use SpacePress\Viewer;
 use SpacePress\Wp\Abilities\JsonSchema;
 use SpacePress\Wp\Media\Rest;
 
-/**
- * Core `/wp/v2/users` for the users kind (spec §2.2, §3a): every member field is registered user meta
- * (`show_in_rest` under its own name, with its JSON Schema), read and written as SpacePress does.
- *
- * - Reads: `meta` holds the member row as SpacePress's read pipeline gives it to this viewer, so the read
- *   rule and field masks decide; a member the viewer can't read shows no member fields.
- * - Writes: member fields in `meta` are taken out of core's generic meta path and applied with
- *   `Db::update` as the viewer, in one transaction with core's own user save: the update rule, field
- *   rules, validation and hooks run, and a refusal rolls the whole request back.
- * - Lists: `where` and `orderBy` run through SpacePress as the viewer and narrow core's `include`.
- */
 final class UserMeta {
 
 	private const CORE  = array( 'email', 'name', 'role' );
 	private const ROUTE = '#^/wp/v2/users(?:/(me|\d+))?$#i';
 
-	/** @var ?array{request: \WP_REST_Request, fields: array<string, mixed>, error: ?HttpError, began: bool} */
 	private static ?array $open = null;
 
 	public static function register(): void {
@@ -38,13 +26,6 @@ final class UserMeta {
 		add_filter( 'rest_request_before_callbacks', array( self::class, 'readable' ), 10, 3 );
 	}
 
-	/**
-	 * rest_request_before_callbacks: reading a user runs core's check first (one's own row,
-	 * `list_users`, or an author of published posts), then SpacePress's read rule, which only narrows. On
-	 * the API's own dispatches a refusal is a 404, so a member's existence never leaks (§1.6); core's
-	 * own clients keep core's answers. Core runs its own check again after this one allows: both read
-	 * the same state, so the answer doesn't change.
-	 */
 	public static function readable( mixed $response, mixed $handler, mixed $request ): mixed {
 		if ( null !== $response || ! $request instanceof \WP_REST_Request || ! Rest::reads( $handler )
 			|| preg_match( '#^/wp/v2/users/(\d+)$#i', $request->get_route() ) !== 1
@@ -54,9 +35,6 @@ final class UserMeta {
 		$allowed = call_user_func( $handler['permission_callback'], $request );
 		$missing = new \WP_Error( 'rest_user_invalid_id', __( 'Invalid user ID.' ), array( 'status' => 404 ) );
 		if ( true !== $allowed ) {
-			// Signed out, the caller is asked to sign in (401), as SpacePress's read rule answers an
-			// anonymous viewer; signed in, a user it may not read is a missing one. Core's own check
-			// gives its answer when this returns nothing.
 			if ( get_current_user_id() === 0 || ( is_wp_error( $allowed ) && $allowed->get_error_code() === 'rest_forbidden_context' ) ) {
 				return is_wp_error( $allowed ) ? $allowed : null;
 			}
@@ -88,14 +66,12 @@ final class UserMeta {
 						'schema'           => $schema,
 						'prepare_callback' => static fn () => null,
 					),
-					// Never written through core's generic meta path (before() takes these out).
 					'auth_callback' => '__return_false',
 				)
 			);
 		}
 	}
 
-	/** @return array<string, array> member fields kept in usermeta, by name */
 	public static function fields(): array {
 		$collection = self::collection();
 		if ( null === $collection ) {
@@ -111,8 +87,6 @@ final class UserMeta {
 		);
 	}
 
-	// ================================================================ reads
-
 	public static function prepare( mixed $response, mixed $user, mixed $request ): mixed {
 		$collection = self::collection();
 		if ( null === $collection || ! $response instanceof \WP_REST_Response || ! $user instanceof \WP_User
@@ -126,7 +100,7 @@ final class UserMeta {
 			try {
 				$row = self::plugin()->db()->findFirst( $collection, array( 'where' => array( 'id' => (int) $user->ID ) ), $viewer );
 			} catch ( HttpError ) {
-				$row = null; // the read rule denies this viewer: no member fields
+				$row = null;
 			}
 		}
 		$data['meta'] = array_diff_key( $data['meta'], $fields );
@@ -134,8 +108,6 @@ final class UserMeta {
 			$data['meta'] = PostMeta::values( $collection, $row, array_keys( array_intersect_key( $fields, $row ) ) ) + $data['meta'];
 		}
 		if ( Facade::dispatching() ) {
-			// The facade's row is SpacePress's: the member as this viewer may read it (email and role
-			// included, for one's own row too), or nothing when the read rule doesn't cover it.
 			$data[ Kinds::ROW ] = null === $row ? null : (object) PostMeta::values( $collection, $row, array_map( 'strval', array_keys( $row ) ) );
 		}
 		$response->set_data( $data );
@@ -143,10 +115,8 @@ final class UserMeta {
 		return $response;
 	}
 
-	/** @var array{\WP_REST_Request, array, bool, bool}|null compiled SpacePress clauses (or key list when constraintReadsSafe() is false) for a users list */
 	private static ?array $selected = null;
 
-	/** `where`/`orderBy` on the users list: SpacePress pushes SQL clauses into WP_User_Query; core keeps its pagination. */
 	public static function query( mixed $args, mixed $request ): mixed {
 		if ( ! is_array( $args ) || null === self::$selected || self::$selected[0] !== $request ) {
 			return $args;
@@ -193,7 +163,6 @@ final class UserMeta {
 		return $args;
 	}
 
-	/** A users list with `where`/`orderBy`/`search`: compile SpacePress SQL clauses before core's query. */
 	private static function select( \WP_REST_Request $request ): ?\WP_Error {
 		$collection = self::collection() ?? throw new \LogicException( 'No users kind' );
 		$viewer     = CoreAccess::viewer() ?? new Viewer( null );
@@ -218,9 +187,6 @@ final class UserMeta {
 		return null;
 	}
 
-	// ================================================================ writes
-
-	/** A users list with `where`/`orderBy`: SpacePress selects the ids before core's query. */
 	public static function before( mixed $response, mixed $handler, mixed $request ): mixed {
 		if ( null === $response && $request instanceof \WP_REST_Request && $request->get_method() === 'GET'
 			&& strtolower( $request->get_route() ) === '/wp/v2/users' && self::collection() !== null ) {
@@ -230,12 +196,6 @@ final class UserMeta {
 		return $response;
 	}
 
-	/**
-	 * rest_dispatch_request: a user create or update that carries member fields runs core's callback
-	 * inside SpacePress's transaction. Here, after core's permission check, nothing is open until the save
-	 * starts, and the callback runs under try/catch so a throw (core, another plugin's hook) can't
-	 * leave the transaction or this save open.
-	 */
 	public static function dispatch( mixed $result, mixed $request, mixed $route, mixed $handler ): mixed {
 		if ( null !== $result || ! $request instanceof \WP_REST_Request || null !== self::$open || ! is_array( $handler )
 			|| ! in_array( $request->get_method(), array( 'POST', 'PUT', 'PATCH', 'DELETE' ), true )
@@ -244,8 +204,6 @@ final class UserMeta {
 		}
 		$id         = isset( $m[1] ) ? ( strtolower( $m[1] ) === 'me' ? get_current_user_id() : (int) $m[1] ) : 0;
 		$controller = is_array( $handler['callback'] ?? null ) ? ( $handler['callback'][0] ?? null ) : null;
-		// A member is created and deleted by SpacePress's pipeline (create/delete rules, validation, hooks,
-		// referential actions), after core's own permission check, in core's response shape.
 		// Multisite users belong to the network (wpmu signup, add_user_to_blog, remove from blog): core's.
 		if ( is_multisite() ) {
 			$controller = null;
@@ -270,8 +228,6 @@ final class UserMeta {
 				$core[ $param ] = $request->get_param( $param );
 			}
 		}
-		// A role SpacePress knows is the member's `role`; another plugin's role stays core's (promote_user),
-		// and the member's ladder role follows its capabilities (WpUserStore::syncRole).
 		$roles = $request->get_param( 'roles' );
 		if ( is_array( $roles ) && count( $roles ) === 1 && ( $role = WpUserStore::firstRole( (string) reset( $roles ) ) ) !== null ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
 			if ( is_wp_error( $denied = self::check_roles( $id, $roles ) ) ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
@@ -305,7 +261,6 @@ final class UserMeta {
 			'began'   => $began,
 		);
 		try {
-			// SpacePress decides before core writes anything.
 			self::apply( $id );
 			if ( null !== self::$open['error'] ) {
 				return self::finish( null );
@@ -316,18 +271,12 @@ final class UserMeta {
 			if ( $began ) {
 				$connection->rollback();
 			}
-			throw $e; // inside an enclosing transaction, the throw is what rolls it back
+			throw $e;
 		}
 
 		return self::finish( $response );
 	}
 
-	/**
-	 * `POST /wp/v2/users`: Db::insert as the viewer creates the member (create rule, field rules,
-	 * validation, hooks) from email, name, the role (`roles`), the password and member `meta`; core's
-	 * `username` becomes the login. Core's own update then applies the rest of the request (other
-	 * plugins' meta, description, ...) to the new user, in the same transaction.
-	 */
 	private static function create( \WP_REST_Request $request, \WP_REST_Users_Controller $controller ): mixed {
 		$collection = self::collection() ?? throw new \LogicException( 'No users kind' );
 		$plugin     = self::plugin();
@@ -365,8 +314,6 @@ final class UserMeta {
 					if ( is_string( $login ) && '' !== $login ) {
 						WpUserStore::setLogin( $plugin->connection(), $id, $login );
 					}
-					// The rest of core's create_item, as it runs after wp_insert_user: its hooks (creating),
-					// other plugins' registered meta, additional fields.
 					$user = get_user_by( 'id', $id ) ?: throw new \LogicException( "User $id vanished" ); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
 					do_action( 'rest_insert_user', $user, $request, true );
 					$others = is_array( $meta ) ? array_diff_key( $meta, self::fields() ) : array();
@@ -382,7 +329,7 @@ final class UserMeta {
 					// (docs/wordpress-internals.md).
 					$done = ( fn ( $u, $r ) => $this->update_additional_fields_for_object( $u, $r ) )->call( $controller, $user, $request );
 					if ( is_wp_error( $done ) ) {
-						throw self::failure( $done ); // the member SpacePress created rolls back with it
+						throw self::failure( $done );
 					}
 					do_action( 'rest_after_insert_user', $user, $request, true );
 
@@ -400,11 +347,6 @@ final class UserMeta {
 		return $response;
 	}
 
-	/**
-	 * Core's role check for `roles` on a user (WP_REST_Users_Controller::check_role_update), with
-	 * public functions: the role exists, an admin can't give themselves a role without `edit_users`
-	 * (a multisite super admin can), and the caller may give it (`get_editable_roles()`).
-	 */
 	private static function check_roles( int $id, array $roles ): true|\WP_Error {
 		foreach ( $roles as $role ) {
 			$potential = wp_roles()->get_role( (string) $role );
@@ -452,7 +394,6 @@ final class UserMeta {
 						WpUserStore::reassignPosts( $plugin->connection(), $id, $reassign );
 					}
 
-					// An empty result: the delete rule doesn't cover this member.
 					return $plugin->db()->delete( $collection, array( 'id' => $id ), true, $viewer )[0] ?? throw HttpError::notFound( "No $collection row with id $id" );
 				}
 			);
@@ -468,7 +409,7 @@ final class UserMeta {
 				'previous' => $previous,
 			)
 		);
-		do_action( 'rest_delete_user', $user, $response, $request ); // core's own notice, as its delete fires it
+		do_action( 'rest_delete_user', $user, $response, $request );
 
 		return $response;
 	}
@@ -486,7 +427,6 @@ final class UserMeta {
 			$db      = self::plugin()->db();
 			$updated = $db->update( $collection, self::$open['fields'], array( 'id' => $id ), true, $viewer );
 			if ( array() === $updated ) {
-				// The update rule doesn't cover this member: the facade's answer to the same write.
 				throw HttpError::notFound( "No $collection row with id $id" );
 			}
 		} catch ( HttpError | \SpacePress\JsError $e ) {
@@ -504,8 +444,6 @@ final class UserMeta {
 			if ( $began ) {
 				$connection->rollback();
 			} else {
-				// Core or a plugin may fail after the user or member fields were written: the enclosing
-				// transaction is the only rollback point, so its work is abandoned, not half-committed.
 				throw $error ?? self::failure( $response );
 			}
 		} elseif ( $began ) {
@@ -515,7 +453,6 @@ final class UserMeta {
 		return null === $error ? $response : CoreAccess::error( $error );
 	}
 
-	/** A failed core response as SpacePress's error, to abort the enclosing transaction with. */
 	private static function failure( mixed $response ): HttpError {
 		$error  = $response instanceof \WP_Error ? $response : ( $response instanceof \WP_REST_Response ? $response->as_error() : null );
 		$data   = $error?->get_error_data();

@@ -17,7 +17,6 @@ const mailJobs = () => JSON.parse(wp("eval", `global $wpdb; echo wp_json_encode(
 
 test("migrated ctx.email.send queues with the write, sends after commit, and never after a rollback", async () => {
   const rolled = await call("join", { email: "rolled@example.test", fail: true });
-  // A thrown Error is v2's 422 rejected; the write and its queued mail roll back together.
   assert.equal(rolled.status, 422, JSON.stringify(rolled.body));
   assert.equal(mailJobs().length, 0, "a rolled-back mutation queued nothing");
   runQueue();
@@ -34,7 +33,6 @@ test("migrated ctx.email.send queues with the write, sends after commit, and nev
   assert.equal(captured("joined@example.test"), "<p>Thanks for joining.</p>");
   assert.equal(captured("pinged@example.test"), "pong");
   assert.deepEqual(mailJobs().map((j) => j.state).sort(), ["done", "done"]);
-  // The signup row committed with its mail.
   const rows = JSON.parse(wp("eval", `global $wpdb; echo wp_json_encode($wpdb->get_col("SELECT email FROM wp_import_${process.env.SP_SIGNUPS_HASH} ORDER BY id"));`));
   assert.deepEqual(rows, ["joined@example.test"]);
 });

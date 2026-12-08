@@ -15,71 +15,38 @@ use SpacePress\Wp\Plugin;
 use SpacePress\Wp\PublicFiles;
 use SpacePress\Wp\WpFiles;
 
-/**
- * Prebuilt `sp/app/` pages (docs/decisions/2026-11-13-static-output.md).
- *
- * A prebuilt page is an anonymous visitor's render through the router, fetched over HTTP with the
- * `X-SpacePress-Prerender` header (an HMAC of the path, keyed by the site's runtime secret). The router
- * answers such a request as a signed-out visitor, past Batcache and the file lane, records what it
- * read, and says which viewer function it called.
- *
- * - `urls()`: what to build, as the site sees it now (literal routes, a kind route's published items,
- *   `staticParams`), with the old URLs of those items that should redirect.
- * - In `output: "server"`, the `sp_prebuild` Action Scheduler action renders URLs into
- *   `wp-content/cache/spacepress-prebuilt/<build>/` and `serve()` answers from there before the request
- *   is parsed. A write that would purge a prebuilt URL deletes its files and schedules the action
- *   for it (on-demand regeneration); until it has run, the URL renders per request. A file is never
- *   served past MAX_AGE, and the action rebuilds every file that often, so what no write announces
- *   (an option, a menu, the time) is never older than that. Site-wide settings drop every file.
- * - The `<build>` directory is named by the app's compiled files, the runtime's content hash, and
- *   the WordPress, theme and plugin versions that write the page's head and assets.
- * - `GET /wp-json/spacepress/v1/prerender` lists the URLs for `spacepress export`, to an editor.
- */
 final class Prebuilt {
 
 	public const HEADER  = 'X-SpacePress-Prerender';
 	public const REFUSED = 'X-SpacePress-Prerender-Refused';
-	/** REFUSED's value for a prerender the page cache's read index couldn't record ({@see unrecorded()}). */
 	public const UNRECORDED = 'unrecorded';
 	public const ACTION     = 'sp_prebuild';
 	public const ROUTE      = 'prerender';
-	/** URLs one action renders; the rest go to a following action. */
 	public const BATCH = 50;
-	/**
-	 * A file older than this is not served; the next full build replaces it. What a page shows that
-	 * no write announces (an option, a menu, another plugin's data, the time) is never older.
-	 */
 	public const MAX_AGE = 3600;
-	/** How long a prerender token is valid, in seconds: one build, not forever. */
 	public const TOKEN_TTL = 3600;
 	/**
 	 * The cookie the loopback sends: Batcache and edge caches skip any request with a `wordpress_`
 	 * cookie, so a prerender always reaches PHP and is never answered from a stored copy.
 	 */
 	public const COOKIE = 'wordpress_sp_prerender';
-	/** The option holding when a write last named each prebuilt path (`stale()`). */
 	private const MARKS = 'sp_prebuilt_stale';
-	/** The option holding when `forget()` last dropped every file. */
 	private const FORGOTTEN = 'sp_prebuilt_forgotten';
 
 	private static ?Plugin $plugin = null;
-	/** @var ?string the viewer function this prerender request called, reported in REFUSED */
 	private static ?string $refused = null;
 
 	public static function register(): void {
 		\SpacePress\Extensions::route( self::ROUTE, self::route( ... ) );
 	}
 
-	/** Called by the app plugin as it boots: the file lane, the regeneration action and its triggers. */
 	public static function boot( Plugin $plugin ): void {
 		$app = $plugin->schema->app();
-		// A build mounted to inspect serves no page and schedules no build of them.
 		if ( ! is_array( $app ) || ! $app['hasPrebuilt'] || \SpacePress\Wp\Runtime::inspecting() ) {
 			return;
 		}
 		self::$plugin = $plugin;
 		if ( self::prerendering() ) {
-			// The render as any signed-out visitor sees it, whatever cookies came with the request.
 			add_filter( 'determine_current_user', static fn (): int => 0, PHP_INT_MAX );
 			if ( function_exists( 'batcache_cancel' ) ) {
 				batcache_cancel();
@@ -94,8 +61,6 @@ final class Prebuilt {
 		}
 		add_action( 'plugins_loaded', self::serve( ... ), PHP_INT_MAX );
 		add_action( self::ACTION, self::build( ... ), 10, 1 );
-		// After a build is initialized (first request, migrate, activation) the files are made, and
-		// made again every MAX_AGE by the same stock Action Scheduler action.
 		add_action(
 			'init',
 			static function (): void {
@@ -103,10 +68,8 @@ final class Prebuilt {
 					return;
 				}
 				$state = get_option( self::option() );
-				// Rebuilt at three quarters of MAX_AGE, so a file is replaced before it stops being served.
 				$due = ! is_array( $state ) || ( 'built' === $state['state'] && $state['at'] + (int) ( self::MAX_AGE * 3 / 4 ) <= time() )
 				|| ( 'failed' === $state['state'] && $state['at'] + $state['retry'] <= time() )
-				// A build that never finished (its action was killed) is tried again after MAX_AGE.
 				|| ( 'scheduled' === $state['state'] && $state['at'] + self::MAX_AGE <= time() );
 				if ( $due && ! as_has_scheduled_action( self::ACTION, array( array() ), 'spacepress' ) ) {
 					update_option(
@@ -129,13 +92,10 @@ final class Prebuilt {
 		add_action( 'deactivated_plugin', self::forget( ... ), 10, 0 );
 	}
 
-	/** Every prebuilt file goes, and the next request schedules a full build. */
 	public static function forget(): void {
 		if ( null === self::$plugin ) {
 			return;
 		}
-		// Marked before the files go: a render already running in another process writes nothing,
-		// and a full build that began before now records nothing (write(), build()).
 		update_option( self::FORGOTTEN, microtime( true ), false );
 		if ( is_dir( self::dir() ) ) {
 			self::remove( self::dir() );
@@ -143,16 +103,10 @@ final class Prebuilt {
 		delete_option( self::option() );
 	}
 
-	/** Prebuilt files are served here and kept current: the build is `output: "server"` with a prebuilt page. */
 	public static function active(): bool {
 		return null !== self::$plugin && ! self::prerendering() && ( ( self::$plugin->schema->app()['output'] ?? 'server' ) === 'server' );
 	}
 
-	/**
-	 * `spacepress export`: WordPress's head links to what a static site doesn't serve (feeds, the REST
-	 * API, RSD, oEmbed, the shortlink, the generator, a DNS prefetch of the site's own host) are
-	 * left out of the page.
-	 */
 	private static function for_export(): void {
 		add_action(
 			'wp_head',
@@ -171,26 +125,17 @@ final class Prebuilt {
 		add_filter( 'wp_speculation_rules_configuration', '__return_null' );
 	}
 
-	/** The option that says this build's files have been scheduled. */
 	private static function option(): string {
 		return 'sp_prebuilt_' . substr( self::build_id(), 0, 16 );
 	}
 
 	private const COMPILED_FILES = array( 'schema.php', 'functions.php', 'content.php' );
 
-	/**
-	 * What a prebuilt file was rendered from: the app's compiled schema, page functions and content
-	 * pages, and the runtime that rendered them. A deploy that changes any of them starts an empty
-	 * directory, so no file from another build is ever served.
-	 */
 	private static function build_id(): string {
 		static $id = null;
 		if ( null !== $id || null === self::$plugin ) {
 			return (string) $id;
 		}
-		// The store has already hashed managed app and runtime trees. A loose app must inspect its
-		// files. Hash the small script map even on a cache hit: an asset-only rebuild can replace
-		// it with another map of the same size in the same second.
 		$manifest = self::$plugin->mountedManifest();
 		$trees    = null === $manifest ? null : array(
 			'app'     => $manifest['app'],
@@ -230,7 +175,6 @@ final class Prebuilt {
 		return $id;
 	}
 
-	/** @param ?array{app: string, runtime: string} $trees */
 	private static function compute_id( ?array $trees, string $map_hash ): string {
 		$hash = hash_init( 'sha256' );
 		if ( null !== $trees ) {
@@ -243,9 +187,7 @@ final class Prebuilt {
 			hash_update( $hash, 'public-files:' . $map_hash . "\n" );
 			hash_update( $hash, 'runtime:' . ( defined( 'SP_RUNTIME_HASH' ) ? SP_RUNTIME_HASH : \SpacePress\Wp\Runtime::VERSION ) . "\n" );
 		}
-		// WordPress, the theme and the active plugins write the document's head and assets.
 		hash_update( $hash, 'wp:' . get_bloginfo( 'version' ) . ':' . get_option( 'stylesheet' ) . ':' . (string) wp_get_theme()->get( 'Version' ) . "\n" );
-		// Network-activated plugins, must-use plugins and drop-ins write page heads too.
 		$plugins = array( ...(array) get_option( 'active_plugins', array() ), ...array_keys( (array) get_site_option( 'active_sitewide_plugins', array() ) ) );
 		$plugins = array_values( array_unique( $plugins ) );
 		sort( $plugins );
@@ -265,18 +207,11 @@ final class Prebuilt {
 		return hash_final( $hash );
 	}
 
-	// ------------------------------------------------------------------ the prerender request
-
-	/**
-	 * The header value that proves a request comes from this site's own prebuild or `spacepress export`:
-	 * `<expiry>.<HMAC of path and expiry>`, valid for TOKEN_TTL.
-	 */
 	public static function token( string $path, ?int $expires = null ): string {
 		$expires ??= time() + self::TOKEN_TTL;
 		return $expires . '.' . hash_hmac( 'sha256', 'spacepress-prerender:' . $expires . ':' . $path, WpFiles::ensureSecret() );
 	}
 
-	/** This request carries a valid, unexpired prerender header for its own path. */
 	public static function prerendering(): bool {
 		static $answer = null;
 		if ( null !== $answer ) {
@@ -294,18 +229,12 @@ final class Prebuilt {
 		return $answer = hash_equals( self::token( $path, $expires ), $given ); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
 	}
 
-	/** A viewer function ran while prerendering: the page can't be one file for everyone. */
 	public static function viewerCall( string $function ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.functionFound -- Preserve the existing PHP method name. Preserve the existing PHP parameter name.
 		if ( self::prerendering() ) {
 			self::refuse( $function );
 		}
 	}
 
-	/**
-	 * The read index couldn't record this prerender (Cache::record said no, as for an address longer
-	 * than the index holds), so no write would mark its file stale. In `output: "server"` no file is
-	 * written and the URL renders per request; a static export keeps no index, so it is not refused.
-	 */
 	public static function unrecorded(): void {
 		if ( self::prerendering() && ( ( self::$plugin?->schema->app()['output'] ?? 'server' ) === 'server' ) ) {
 			self::refuse( self::UNRECORDED );
@@ -321,14 +250,6 @@ final class Prebuilt {
 		}
 	}
 
-	// ------------------------------------------------------------------ what to build
-
-	/**
-	 * Every URL to prebuild, as root-relative paths below the home URL, with the route that serves it;
-	 * and old URLs of listed kind items that redirect to them.
-	 *
-	 * @return array{urls: list<array{path: string, route: string}>, redirects: list<array{from: string, to: string}>, build: string}
-	 */
 	public static function urls( Plugin $plugin ): array {
 		$app = $plugin->schema->app() ?? array(
 			'routes' => array(),
@@ -398,18 +319,11 @@ final class Prebuilt {
 		);
 	}
 
-	/**
-	 * The app plugin's compiled code as `spacepress export --site` compares it with the checkout's: the
-	 * SHA-256 of each file below `sp/app/` but its migrations (its path, a NUL, its bytes, a NUL),
-	 * in path order.
-	 * Any change to a page, a component, an action or the schema changes it.
-	 */
 	public static function appHash( Plugin $plugin ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$root  = $plugin->dir . '/sp/app';
 		$files = array();
 		foreach ( new \RecursiveIteratorIterator( new \RecursiveDirectoryIterator( $root, \FilesystemIterator::SKIP_DOTS ) ) as $f ) {
 			$file = substr( $f->getPathname(), strlen( $root ) + 1 );
-			// Migrations are the site's ledger, not code a page renders with.
 			if ( $f->isFile() && ! str_starts_with( $file, 'migrations/' ) ) {
 				$files[] = $file;
 			}
@@ -422,12 +336,6 @@ final class Prebuilt {
 		return hash_final( $hash );
 	}
 
-	/**
-	 * A kind's items a signed-out visitor may read, as (path, old paths): the path its `url` gives
-	 * it, and the paths it had before a slug change (core's `_wp_old_slug`).
-	 *
-	 * @return list<array{string, list<string>}>
-	 */
 	private static function items( Plugin $plugin, string $kind, Viewer $viewer ): array {
 		$spec     = $plugin->schema->collection( $kind );
 		$urls     = KindUrls::instance();
@@ -452,7 +360,6 @@ final class Prebuilt {
 					$viewer
 				)
 			);
-			// The batch's posts and their meta (`_wp_old_slug`, a field in the URL) in two reads, not two per item.
 			_prime_post_caches( array_map( static fn ( array $row ): int => (int) $row[ $pk ], $rows ), false, true );
 			foreach ( $rows as $row ) {
 				$after = $row[ $pk ];
@@ -482,7 +389,6 @@ final class Prebuilt {
 		return $out;
 	}
 
-	/** A route pattern with one `staticParams` entry's values: `/tags/:tag` + `{tag: "a b"}` → `/tags/a%20b`. */
 	private static function fill( string $pattern, array $params, string $file, int $index ): string {
 		$out = array();
 		foreach ( explode( '/', trim( $pattern, '/' ) ) as $part ) {
@@ -503,7 +409,6 @@ final class Prebuilt {
 		return '/' . implode( '/', $out );
 	}
 
-	/** `GET /wp-json/spacepress/v1/prerender`: the URLs to build, to someone who may edit the site. */
 	public static function route( string $method, array $parts, array $query, string $body, Viewer $viewer ): array {
 		\SpacePress\App::allow( $method, array( 'GET' ) );
 		$plugin = class_exists( \SpacePress\Wp\Runtime::class, false ) ? \SpacePress\Wp\Runtime::plugin() : null;
@@ -518,7 +423,6 @@ final class Prebuilt {
 		}
 		$answer           = self::urls( $plugin );
 		$answer['output'] = $plugin->schema->app()['output'] ?? 'server';
-		// The header each render needs: the export fetches with it, and the site checks it.
 		foreach ( $answer['urls'] as &$url ) {
 			$url['token'] = self::token( self::full( $url['path'] ) );
 			$twin         = (string) ( wp_parse_url( MarkdownTwins::twin( home_url( $url['path'] ) ), PHP_URL_PATH ) ?? '' );
@@ -534,50 +438,30 @@ final class Prebuilt {
 			'path'  => self::full( '/__sp-not-found' ),
 			'token' => self::token( self::full( '/__sp-not-found' ) ),
 		);
-		// Actions a page's client components may call from another origin: the public ones.
 		$answer['actions'] = array_map( static fn ( array $a ): bool => ( $a['access'] ?? null ) === array( 'role' => 'anyone' ), $plugin->schema->actions() );
 		return array( 200, $answer );
 	}
 
-	/** A path below the home URL as the request will carry it (with the home path in front). */
 	private static function full( string $path ): string {
 		$base = rtrim( (string) ( wp_parse_url( home_url( '/' ), PHP_URL_PATH ) ?? '/' ), '/' );
 		return $base . ( '/' === $path ? '/' : $path );
 	}
 
-	// ------------------------------------------------------------------ files (output: "server")
-
-	/** This build's directory of prebuilt files; `sp_prebuilt_dir` moves it. */
 	public static function dir(): string {
 		$root = (string) apply_filters( 'sp_prebuilt_dir', WP_CONTENT_DIR . '/cache/spacepress-prebuilt' );
 		return $root . ( is_multisite() ? '/sites/' . get_current_blog_id() : '' ) . '/' . substr( self::build_id(), 0, 16 );
 	}
 
-	/**
-	 * The two files of a path: `/` → index.html, `/a/b` → a/b.html (and .md). Each segment is named by
-	 * its percent-encoded form, so `/tags/lab notes` and `/tags/lab%20notes` are one file.
-	 */
 	private static function files( string $path ): array {
 		$stem = '/' === $path ? 'index' : implode( '/', array_map( static fn ( string $s ): string => rawurlencode( rawurldecode( $s ) ), explode( '/', trim( $path, '/' ) ) ) );
 		return array( self::dir() . '/' . $stem . '.html', self::dir() . '/' . $stem . '.md' );
 	}
 
-	/**
-	 * plugins_loaded: answer a GET or HEAD for a prebuilt path from its file, before WordPress parses
-	 * the request. Anything that could make the answer differ falls through to the router: a query
-	 * string other than tracking tags, a signed-in, preview or comment-author cookie, `Accept: text/markdown` (the Markdown
-	 * negotiation's, rendering.md §5), another spelling of the path (`/about` for `/about/`), a missing file or one past
-	 * MAX_AGE, and a site that hides itself from the public.
-	 */
 	public static function serve(): void {
-		// A prebuilt page declares no parameters: a query string of tracking tags alone
-		// (Cache::untracked) is the untagged page.
 		$request = Cache::untracked( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ), array() );
 		if ( ! in_array( $_SERVER['REQUEST_METHOD'] ?? 'GET', array( 'GET', 'HEAD' ), true ) || str_contains( $request, '?' ) || is_admin() ) {
 			return;
 		}
-		// `Accept: text/markdown` on an HTML URL is the Markdown negotiation's (MarkdownTwins::negotiate,
-		// rendering.md §5): an HTML file would answer it with the wrong representation.
 		if ( str_contains( strtolower( (string) ( $_SERVER['HTTP_ACCEPT'] ?? '' ) ), 'text/markdown' ) ) {
 			return;
 		}
@@ -590,11 +474,9 @@ final class Prebuilt {
 			return;
 		}
 		$path = substr( $uri, strlen( $base ) ) ?: '/'; // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
-		// `/index` is not the home page's URL; only its twin `/index.md` is.
 		if ( '/index' === $path || '/index/' === $path ) {
 			return;
 		}
-		// `/.md` is not the home page twin's URL; `/index.md` is.
 		if ( '/.md' === $path ) {
 			return;
 		}
@@ -603,8 +485,6 @@ final class Prebuilt {
 		if ( null !== self::$plugin && \SpacePress\Commerce\Module::privatePath( self::$plugin, $html ) ) {
 			return;
 		}
-		// A page only at its one address (`/about/`, AppRouter::address): the other spelling reaches
-		// the router, which redirects it. A twin is `/about.md` only, so `/about/.md` is rejected below.
 		if ( ! $markdown ) {
 			if ( $html !== AppRouter::address( $html ) ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
 				return;
@@ -614,8 +494,6 @@ final class Prebuilt {
 		if ( '/' !== $html && ( str_ends_with( $html, '/' ) || str_contains( rawurldecode( $html ), '..' ) || str_contains( rawurldecode( $html ), "\0" ) || str_contains( rawurldecode( $html ), '\\' ) ) ) {
 			return;
 		}
-		// Only the spelling the file was written under: `/%61bout` is not `/about`'s URL, and neither
-		// are `/a//b` or `/./about`.
 		if ( '/' !== $html ) {
 			foreach ( explode( '/', substr( $html, 1 ) ) as $segment ) {
 				if ( '' === $segment || '.' === $segment || rawurlencode( rawurldecode( $segment ) ) !== $segment ) {
@@ -628,16 +506,9 @@ final class Prebuilt {
 		if ( false === $mtime || $mtime + self::MAX_AGE < time() ) {
 			return;
 		}
-		// A plugin that gates the site (a private site, coming soon, a membership wall) says no here,
-		// and the request reaches WordPress, where its gate runs as before.
-		// Not served at all while the site hides itself from the public (a private or coming-soon
-		// site), whatever plugin does the hiding later in the request.
 		if ( ! RoutePlan::publicRequest() || ! apply_filters( 'sp_prebuilt_serve', true, $html ) ) {
 			return;
 		}
-		// One open: the handle's content is tagged, measured and sent, so the ETag names exactly the
-		// body even when a rebuild renames a new file into place meanwhile, and the page is streamed,
-		// never held whole in memory. Any failure here renders as usual, before a prebuilt header.
 		$handle = @fopen( $file, 'rb' );
 		if ( false === $handle ) {
 			return;
@@ -664,8 +535,6 @@ final class Prebuilt {
 		if ( '' !== $signal ) {
 			header( 'Content-Signal: ' . $signal );
 		}
-		// The content's own validator: a client (or edge) that holds it gets an empty 304. The gates
-		// above already decided the file is what this request would get.
 		header( 'ETag: ' . $etag );
 		if ( \SpacePress\Validator::matches( $etag ) ) {
 			fclose( $handle );
@@ -683,12 +552,6 @@ final class Prebuilt {
 		exit;
 	}
 
-	/**
-	 * The `sp_prebuild` action: render paths (all of this build's when `$paths` is empty) and
-	 * write their files. More than BATCH paths continue in another action.
-	 *
-	 * @param list<string> $paths
-	 */
 	public static function build( array $paths = array() ): void {
 		$plugin = self::$plugin;
 		if ( null === $plugin || $plugin->unavailable() !== null ) {
@@ -702,8 +565,6 @@ final class Prebuilt {
 			self::prune( $listed );
 			$paths = $listed;
 		} else {
-			// A path no longer listed (an unpublished item, a value staticParams dropped) loses
-			// its files and is not built again.
 			foreach ( array_diff( $paths, $listed ) as $gone ) {
 				foreach ( self::files( (string) $gone ) as $file ) {
 					@unlink( $file );
@@ -717,7 +578,6 @@ final class Prebuilt {
 		}
 		foreach ( array_slice( $paths, 0, self::BATCH ) as $path ) {
 			if ( ! self::render( (string) $path ) ) {
-				// The site can't reach itself: stop, and back off before the whole build runs again.
 				$state = get_option( self::option() );
 				$retry = min( self::MAX_AGE, 2 * (int) ( is_array( $state ) ? ( $state['retry'] ?? 30 ) : 30 ) );
 				update_option(
@@ -732,8 +592,6 @@ final class Prebuilt {
 				return;
 			}
 		}
-		// A forget() since this build began dropped its files and state: the next request schedules
-		// a full build again, so nothing is recorded.
 		if ( $all && self::forgotten() < $began ) {
 			update_option(
 				self::option(),
@@ -747,12 +605,6 @@ final class Prebuilt {
 		}
 	}
 
-	/**
-	 * One path, rendered by loopback and written, or its files removed when it no longer renders.
-	 * False when the site couldn't be reached: nothing changed, and the build is tried again.
-	 * `sp_prebuild_url` routes the loopback (a container's own address), as `sp_private_probe_url`
-	 * does for the private-files probe.
-	 */
 	private static function render( string $path ): bool {
 		[$html, $md] = self::files( $path );
 		$started     = microtime( true );
@@ -790,19 +642,15 @@ final class Prebuilt {
 			}
 			return true;
 		}
-		// Only a response the router rendered for this prerender becomes a file: a shared cache's
-		// stored copy carries no echo.
 		if ( wp_remote_retrieve_header( $page, 'x-spacepress-prerendered' ) !== '1' ) {
 			error_log( "SpacePress: prebuilding $path got an answer the site didn't render for it (a cache in front of the loopback?); route it with sp_prebuild_url" );
 			return false;
 		}
-		// A write that named this path after the render started makes this render old.
 		if ( self::stale_since( $path ) >= $started ) {
 			return true;
 		}
 		$twin     = MarkdownTwins::twin( home_url( $path ) );
 		$markdown = $fetch( $twin, (string) ( wp_parse_url( $twin, PHP_URL_PATH ) ?? '' ) );
-		// The twin is written only from an answer rendered for this prerender, as the page is.
 		$twin_ok = ! is_wp_error( $markdown ) && 200 === (int) wp_remote_retrieve_response_code( $markdown )
 			&& wp_remote_retrieve_header( $markdown, 'x-spacepress-prerendered' ) === '1'
 			&& wp_remote_retrieve_header( $markdown, strtolower( self::REFUSED ) ) === ''
@@ -816,11 +664,6 @@ final class Prebuilt {
 		return true;
 	}
 
-	/**
-	 * Write by rename, so a reader sees the old file or the new one, never part of one. Nothing is
-	 * written when a write named the path, or `forget()` ran, after the render started: that render
-	 * is older than it.
-	 */
 	private static function write( string $file, string $bytes, string $path, float $started ): bool {
 		$dir = dirname( $file );
 		if ( ! is_dir( $dir ) && ! wp_mkdir_p( $dir ) ) {
@@ -834,7 +677,6 @@ final class Prebuilt {
 		return rename( $tmp, $file );
 	}
 
-	/** Removes the files of paths the build no longer lists. */
 	private static function prune( array $listed ): void {
 		$dir = self::dir();
 		if ( ! is_dir( $dir ) ) {
@@ -853,11 +695,6 @@ final class Prebuilt {
 		}
 	}
 
-	/** When a write last named this path (`stale()`), as a Unix time; 0 for never. */
-	/**
-	 * When a write last named this path (`stale()`), as a Unix time; 0 for never. Read from the
-	 * database each time, past the object cache, so a long batch sees a write made during it.
-	 */
 	private static function stale_since( string $path ): float {
 		global $wpdb;
 		$raw   = $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", self::MARKS ) );
@@ -865,13 +702,11 @@ final class Prebuilt {
 		return is_array( $marks ) ? (float) ( $marks[ $path ] ?? 0 ) : 0.0;
 	}
 
-	/** When `forget()` last ran, as a Unix time; 0 for never. Read from the database, as `staleSince()`. */
 	private static function forgotten(): float {
 		global $wpdb;
 		return (float) $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", self::FORGOTTEN ) );
 	}
 
-	/** Removes other builds' directories: files from another build are never served, and are a cache. */
 	private static function sweep(): void {
 		$root = dirname( self::dir() );
 		foreach ( is_dir( $root ) ? (array) scandir( $root ) : array() as $entry ) {
@@ -888,12 +723,6 @@ final class Prebuilt {
 		@rmdir( $dir );
 	}
 
-	/**
-	 * After a committed write: the prebuilt paths among the URLs it changed lose their files now (so
-	 * they render per request at once) and are rebuilt by a `sp_prebuild` action.
-	 *
-	 * @param list<string> $paths root-relative paths with their query, as purges name them
-	 */
 	public static function stale( array $paths ): void {
 		$plugin = self::$plugin;
 		$app    = $plugin?->schema->app();

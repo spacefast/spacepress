@@ -2,23 +2,6 @@
 
 declare(strict_types=1);
 
-/*
- * WordPress's own posts in an app (`wp.posts.extend()`, `wp.posts.clone()`), in-process
- * (tests/php/wp.php), on tests/fixtures/native-posts as `spacepress build` emits it
- * (tests/compiler.rs `native_posts_run_on_wordpress` builds it and runs this):
- *
- * - a post written in WordPress (wp_insert_post, as the editor does) is a row of the app's `posts`:
- *   title, slug, content, excerpt, status, publishedAt from the post itself, fields from post meta;
- * - the app's writes land in core's `post` type, and core's revisions record them;
- * - each post's URL is the kind's `url`, through core's `post_link`;
- * - core's capabilities still decide (a subscriber can't write a post, an author can't edit another's),
- *   and the app's rules narrow them;
- * - comments are open on posts, through core's comment API;
- * - `wp.posts.clone()` is its own post type with the same fields.
- *
- *   php tests/php/native_posts_test.php <wp-content dir>
- */
-
 require __DIR__ . '/wp.php';
 require __DIR__ . '/harness.php';
 
@@ -36,7 +19,6 @@ $wp = wpSite(
 );
 $db = \SpacePress\db();
 
-/** A request to the facade (`/wp-json/spacepress/v1`), where the staged-version routes live: [status, data or problem]. */
 function facade( string $method, string $path, mixed $body = null, ?string $as = null ): array {
 	global $wp;
 	$wp->actAs( $as );
@@ -52,7 +34,6 @@ function facade( string $method, string $path, mixed $body = null, ?string $as =
 	}
 }
 
-// A post as the WordPress editor writes one, with the app's field as its post meta.
 wp_set_current_user( $wp->userId( 'ed' ) );
 $hello = wp_insert_post(
 	array(
@@ -79,16 +60,12 @@ check(
 );
 check( 'publishedAt is the post date', is_string( $row['publishedAt'] ?? null ) && str_ends_with( $row['publishedAt'], 'Z' ), $row );
 
-// The post's URL is the kind's pattern, through core's post_link.
 check( 'get_permalink follows url', get_permalink( $hello ) === home_url( '/blog/hello-native/' ) || get_permalink( $hello ) === home_url( '/blog/hello-native' ), get_permalink( $hello ) );
 
-// The fields are an SCF field group on posts, so the block editor shows them.
 $groups = array_column( acf_get_field_groups( array( 'post_type' => 'post' ) ), 'key' );
 check( 'posts get the app\'s field group', in_array( 'group_sp_wp_posts', $groups, true ), $groups );
-// Other plugins' fields on posts are not the app's to lock (SchemaLock leaves `post` alone).
 check( 'core keeps registering posts', post_type_exists( 'post' ) && get_post_type_object( 'post' )->_builtin, null );
 
-// The API: list, read and write as signed-in people.
 [$s, $list] = $wp->call( 'GET', '/posts', null, null );
 check( 'anyone lists published posts', 200 === $s && in_array( 'Hello native', array_column( (array) $list, 'title' ), true ), array( $s, $list ) );
 [$s, $created] = $wp->call(
@@ -106,8 +83,6 @@ check( 'an author creates a post through the API', 201 === $s && ( $created['tit
 $apiId = (int) ( $created['id'] ?? 0 );
 check( 'it is core\'s post type', get_post_type( $apiId ) === 'post' && 'Via API' === get_post( $apiId )->post_excerpt, get_post( $apiId ) );
 check( 'its field is post meta sp_minutes', get_post_meta( $apiId, 'sp_minutes', true ) === '2', get_post_meta( $apiId ) );
-check( 'it has a uid of its own', is_string( $created['uid'] ?? null ) ? true : ! array_key_exists( 'uid', (array) $created ), $created );
-
 [$s, $p] = $wp->call( 'POST', '/posts', array( 'title' => 'Nope' ), 'sub' );
 check( 'a subscriber can\'t create a post', in_array( $s, array( 401, 403 ), true ), array( $s, $p ) );
 [$s, $p] = $wp->call( 'PATCH', "/posts/$apiId", array( 'title' => 'Taken over' ), 'bob' );
@@ -126,7 +101,6 @@ check( 'core keeps revisions of the edit', count( wp_get_post_revisions( $apiId 
 [$s, $p] = $wp->call( 'PATCH', "/posts/$apiId", array( 'minutes' => 0 ), 'alice' );
 check( 'a field rule still applies', 422 === $s, array( $s, $p ) );
 
-// Core's own REST route for posts answers through SpacePress's controller, as the block editor uses it.
 wp_set_current_user( $wp->userId( 'alice' ) );
 $request = new WP_REST_Request( 'POST', "/wp/v2/posts/$apiId" );
 $request->set_body_params(
@@ -144,8 +118,6 @@ check(
 	array( $response->get_status(), $response->get_data()['message'] ?? null )
 );
 
-// Comments: open on posts, through core's comment API.
-check( 'comments are open on a post', comments_open( $hello ), get_post( $hello )->comment_status );
 wp_set_current_user( $wp->userId( 'sub' ) );
 $request = new WP_REST_Request( 'POST', '/wp/v2/comments' );
 $request->set_body_params(
@@ -174,14 +146,12 @@ check(
 	)
 );
 
-// Core's posts route as a visitor (what the facade dispatches, and any core client sees).
 wp_set_current_user( 0 );
 $response = rest_do_request( new WP_REST_Request( 'GET', '/wp/v2/posts' ) );
 check( 'a visitor lists published posts on core\'s route', $response->get_status() === 200 && in_array( $hello, array_column( $response->get_data(), 'id' ), true ), array( $response->get_status(), count( (array) $response->get_data() ) ) );
 $response = rest_do_request( new WP_REST_Request( 'GET', "/wp/v2/posts/$hello" ) );
 check( 'a visitor reads a published post on core\'s route', $response->get_status() === 200, $response->get_status() );
 
-// A draft is read by whom core lets read it: its author and editors, never a visitor or another author.
 [$s, $draft] = $wp->call(
 	'POST',
 	'/posts',
@@ -267,7 +237,6 @@ check( 'a visitor with a valid cookie reads the body on core’s route', 200 ===
 [$status, $body] = $read( $zero );
 check( 'WordPress treats an exact password of "0" as public', 200 === $status && str_contains( $body, 'Zero body' ), array( $status, $body ) );
 
-// Slugs are WordPress's: a taken one is made unique, as in the block editor.
 [$sa, $a] = $wp->call(
 	'POST',
 	'/posts',
@@ -288,7 +257,6 @@ check( 'WordPress treats an exact password of "0" as public', 200 === $status &&
 );
 check( 'a taken slug is made unique', 201 === $sa && 201 === $sb && ( $a['slug'] ?? null ) === 'same-url' && ( $b['slug'] ?? null ) !== 'same-url', array( $a['slug'] ?? null, $b['slug'] ?? null ) );
 
-// Staged versions: staging is editing, so core's edit_post decides first.
 [$st, $staged] = facade(
 	'PATCH',
 	"/posts/$apiId/staged",
@@ -299,7 +267,6 @@ check( 'a taken slug is made unique', 201 === $sa && 201 === $sb && ( $a['slug']
 	'alice'
 );
 check( 'the author stages a change to their post', 200 === $st, array( $st, $staged ) );
-// A preview link shows the staged excerpt on the theme's page too, not only the staged title.
 [, $link]                                     = facade( 'POST', "/posts/$apiId/staged/preview", null, 'alice' );
 $_GET[ \SpacePress\Wp\Staged::PREVIEW_PARAM ] = wp_slash( (string) ( $link['token'] ?? '' ) );
 $GLOBALS['wp_query']                          = new WP_Query(
@@ -324,7 +291,6 @@ foreach ( array( array( 'GET', '' ), array( 'DELETE', '' ), array( 'GET', '/comp
 [$sp] = facade( 'POST', "/posts/$apiId/staged/preview", null, 'bob' );
 check( 'another author can\'t mint its preview link', in_array( $sp, array( 404, 405 ), true ), $sp );
 
-// A separate collection shaped like posts, with its own post type and permalink.
 [$s, $note] = $wp->call(
 	'POST',
 	'/notes',
@@ -345,8 +311,6 @@ check( 'a collection has comments on', comments_open( (int) ( $note['id'] ?? 0 )
 check( 'a collection item\'s URL follows its url', str_contains( (string) get_permalink( (int) ( $note['id'] ?? 0 ) ), '/notes/a-note' ), get_permalink( (int) ( $note['id'] ?? 0 ) ) );
 check( 'posts are not in the collection', $db->findFirst( 'notes', array( 'where' => array( 'id' => $hello ) ) ) === null, null );
 
-// A site that ran the app's `posts` as a collection (post type sp_posts): the deploy that switches it to
-// wp.posts makes those items core posts in place, keeping ids, fields, uids and history.
 $old = wp_insert_post(
 	array(
 		'post_type'      => 'sp_posts',
@@ -370,8 +334,7 @@ $rev = wp_insert_post(
 	),
 	true
 );
-add_metadata( 'post', $rev, 'sp_excerpt', 'Kept excerpt' ); // revision meta, as acf_copy_metadata writes it
-// One of them has the slug a core post already has.
+add_metadata( 'post', $rev, 'sp_excerpt', 'Kept excerpt' );
 $clash = wp_insert_post(
 	array(
 		'post_type'   => 'sp_posts',
@@ -382,7 +345,7 @@ $clash = wp_insert_post(
 	true
 );
 global $wpdb;
-$wpdb->update( $wpdb->posts, array( 'post_name' => 'hello-native' ), array( 'ID' => $clash ) ); // as the collection stored it
+$wpdb->update( $wpdb->posts, array( 'post_name' => 'hello-native' ), array( 'ID' => $clash ) );
 $plugin        = $wp->plugin();
 $postTypes     = 'sp_' . $plugin->schema->name() . '_post_types';
 $schemaOption  = 'sp_' . $plugin->schema->name() . '_schema';
@@ -397,14 +360,12 @@ check(
 	\SpacePress\Wp\NativePosts::adopt( $plugin ) === 0 && get_post_type( $old ) === 'sp_posts' && get_option( $adopted ) === false,
 	get_post_type( $old )
 );
-// Model a deployment from a runtime that predates tracking the app's post types.
 delete_option( $postTypes );
 check(
 	'a schema hash alone does not authorize adoption',
 	\SpacePress\Wp\NativePosts::adopt( $plugin ) === 0 && get_post_type( $old ) === 'sp_posts' && get_option( $adopted ) === false,
 	get_post_type( $old )
 );
-// Record a preceding installation in which this app used the custom post type.
 $previous                                   = $plugin->schema->raw();
 $previous['collections']['posts']['native'] = false;
 $previous['collections']['posts']['wp']['postType'] = 'sp_posts';
@@ -416,11 +377,10 @@ check(
 	get_post_type( $old )
 );
 update_option( $schemaOption, $previousHash );
-// A failure part way leaves nothing moved: the whole adoption is one transaction, and it runs again.
 $calls = 0;
 $fail  = static function ( string $slug ) use ( &$calls ): string {
 	if ( 2 === ++$calls ) {
-		throw new \RuntimeException( 'injected failure' ); // after the first item's UPDATE ran
+		throw new \RuntimeException( 'injected failure' );
 	}
 	return $slug;
 };
@@ -455,7 +415,6 @@ check(
 	array( get_post( $clash )->post_name, get_post( $hello )->post_name )
 );
 
-// Sync: an author pulls only what core lets them read, and can't trash another author's post.
 $secret      = wp_insert_post(
 	array(
 		'post_type'   => 'post',

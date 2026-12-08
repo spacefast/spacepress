@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { assetName, releaseTargets } from '../../packages/cli/lib/release.mjs';
 import { writeCompilerAssets } from './compiler-assets.mjs';
 import { runtimeAssetName } from './runtime-archive.mjs';
-import { includeSourcePath, packageSourceZip, stripCargoWorkspace } from './source-zip.mjs';
+import { includeSourcePath, packageSourceZip } from './source-zip.mjs';
 import { releaseVersion, root } from './version.mjs';
 
 const repoRoot = fileURLToPath(root);
@@ -61,15 +61,6 @@ test('includeSourcePath keeps compiler/runtime inputs and drops site, docs, and 
   }
 });
 
-test('stripCargoWorkspace removes only the [workspace] table', () => {
-  const before =
-    '[package]\nname = "spacepress"\nversion = "0.3.2"\n\n[workspace]\nmembers = [".", "migrate"]\nresolver = "2"\n\n[dependencies]\nserde = "1"\n';
-  assert.equal(
-    stripCargoWorkspace(before),
-    '[package]\nname = "spacepress"\nversion = "0.3.2"\n\n[dependencies]\nserde = "1"\n',
-  );
-});
-
 test('packageSourceZip emits a deterministic, unzippable trimmed archive with SOURCE.json', async () => {
   const revision = execFileSync('git', ['-C', repoRoot, 'rev-parse', 'HEAD'], {
     encoding: 'utf8',
@@ -94,7 +85,6 @@ test('packageSourceZip emits a deterministic, unzippable trimmed archive with SO
     assert.equal(first.fileCount, second.fileCount);
     assert.ok(first.fileCount > 100, `expected >100 files, got ${first.fileCount}`);
 
-    // Verify with the system unzip tool that headers, CRCs, and extraction are valid.
     execFileSync('unzip', ['-t', '-q', first.archivePath]);
     const zipInfo = execFileSync('unzip', ['-Z', first.archivePath, 'SOURCE.json'], {
       encoding: 'utf8',

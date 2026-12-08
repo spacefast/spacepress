@@ -2,14 +2,12 @@
 declare(strict_types=1);
 namespace SpacePress;
 
-/** A built-in iterator (Map/Set `keys()`, `values()`, `entries()`), backed by a live PHP Generator. */
 final class JsIterator {
 
 	private bool $started = false;
 
 	public function __construct( private readonly \Generator $source, public readonly string $tag ) {}
 
-	/** Remaining values; the iterator is consumed, as in JavaScript. */
 	public function rest(): \Generator {
 		while ( true ) {
 			$step = $this->step();
@@ -19,7 +17,6 @@ final class JsIterator {
 		}
 	}
 
-	/** @return array{0: mixed}|null */
 	private function step(): ?array {
 		if ( $this->started ) {
 			$this->source->next();

@@ -13,11 +13,9 @@ export const metadata = JSON.parse(await readFile(new URL('../package.json', imp
 export const targets = Object.freeze({
   'darwin-arm64': 'aarch64-apple-darwin',
   'darwin-x64': 'x86_64-apple-darwin',
-  // Statically linked, so one build runs on any Linux: glibc of any age, musl/Alpine, emulators.
   'linux-arm64': 'aarch64-unknown-linux-musl',
   'linux-x64': 'x86_64-unknown-linux-musl',
 });
-/** Every archive the release workflow builds: the downloadable targets plus glibc Linux and Windows, for SP_BIN. */
 export const releaseTargets = Object.freeze([...Object.values(targets), 'aarch64-unknown-linux-gnu', 'x86_64-unknown-linux-gnu', 'x86_64-pc-windows-msvc']);
 export const releasePage = (version) => `https://github.com/spacefast/spacepress/releases/tag/v${version}`;
 /**
@@ -116,7 +114,6 @@ async function cached(directory, { version, target }) {
   }
 }
 
-/** The compiler from the platform package npm installed for this machine, or undefined. */
 export async function packaged({ platform = process.platform, arch = process.arch } = {}) {
   const entry = platformPackages[targets[`${platform}-${arch}`]];
   if (!entry) return undefined;
@@ -161,7 +158,6 @@ export async function compiler({ env = process.env } = {}) {
     await mkdir(dirname(directory), { recursive: true });
     stage = `${directory}.${randomUUID()}.tmp`;
     await mkdir(stage, { mode: 0o700 });
-    // Stream only the named regular payload; never extract archive paths or symlinks.
     const { stdout } = await exec('tar', ['-xOzf', archive, 'spacepress'], { encoding: 'buffer', maxBuffer: 256 * 1024 * 1024 });
     if (!stdout.length) throw new Error('Release archive contains an empty compiler.');
     const binary = join(stage, 'spacepress');

@@ -2,16 +2,8 @@
 
 declare(strict_types=1);
 
-/*
- * `app_router_serves_pages_on_wordpress` in tests/app_router.rs builds the app-router fixture
- * with the page-access routes and serves it through WordPress with the theme active.
- *
- *   SP_WP_THEMES=1 php tests/php/app_router.php <wp-content dir>
- */
-
 require __DIR__ . '/wp.php';
 
-// The webhook secret, as a wp-config constant would set it (env() reads constants first).
 $site = wpSite(
 	'app',
 	array(
@@ -22,8 +14,6 @@ $site = wpSite(
 		),
 		'muPlugins' => array(
 			'secret'    => "<?php define('APPROUTER_HOOK_SECRET', 'hook-secret');",
-			// A CSP plugin that sets up its nonce while scripts are enqueued, and one that prints on
-			// the `wp_print_scripts` action (it must run once a page, not once a script).
 			'head-hook' => <<<'PHP'
 <?php
 add_action( 'wp_enqueue_scripts', static function (): void {
@@ -55,8 +45,6 @@ wp_set_current_user( 1 );
 		'status' => 'draft',
 	)
 );
-// What a site owner sets in WordPress: a Global Styles color (the Styles screen, the Site Editor),
-// Additional CSS, and a site icon. SpacePress's pages must print each, as the theme's own templates do.
 $styles = WP_Theme_JSON_Resolver::get_user_data_from_wp_global_styles( wp_get_theme(), true );
 wp_update_post(
 	array(
@@ -125,7 +113,6 @@ function fetch( string $url, string $method = 'GET', array $headers = array(), ?
 	);
 }
 
-/** The router region's contents and the document title. */
 function page( array $r ): array {
 	preg_match( '#<title>(.*?)</title>#s', $r['body'], $t );
 	preg_match( '#data-wp-router-region="sp/main">(.*)</div><!-- /sp/main -->#s', $r['body'], $m );
@@ -136,8 +123,6 @@ function page( array $r ): array {
 	);
 }
 
-// One session per user: the logged-in cookie and a REST nonce minted for the same session token,
-// as a browser holds them after signing in.
 $sessions = array();
 $session  = static function ( string $user ) use ( $site, &$sessions ): array {
 	if ( isset( $sessions[ $user ] ) ) {
@@ -259,9 +244,6 @@ foreach ( array(
 $access['checkout without nonce'] = fetch( "$url/checkout/", 'POST', array( $cookie( 'admin' ) ), '' )['status'];
 $access['private twin']           = fetch( "$url/office.md", headers: array( $cookie( 'admin' ) ) )['status'];
 
-// The head as a browser parses it: every link's attributes, the meta tags, the scripts in document
-// order before the first stylesheet (with their nonces), each JSON-LD document's parsed value, and
-// how often a `wp_print_scripts` hook printed.
 $head_of = static function ( string $body ): array {
 	$doc = new DOMDocument();
 	$doc->loadHTML( $body, LIBXML_NOERROR | LIBXML_NOWARNING );
@@ -329,7 +311,6 @@ $out  = array(
 	'router module'       => str_contains( $home['body'], 'sp/Render/client/router.js' ),
 	'note'                => page( fetch( "$url/notes/hello/" ) ),
 	'note canonical'      => (bool) preg_match( '#<link rel="canonical" href="' . preg_quote( $url, '#' ) . '/notes/hello/">#', fetch( "$url/notes/hello/" )['body'] ),
-	// The layout's Open Graph type, card and link, with the page's image and link added.
 	'note social'         => ( static function ( string $body ): array {
 		preg_match_all( '#<meta (?:property|name)="((?:og|twitter):[a-z]+)" content="([^"]*)">#', $body, $meta, PREG_SET_ORDER );
 		preg_match_all( '#<link rel="(describedby|alternate)" href="([^"]*)" type="([^"]*)">#', $body, $links, PREG_SET_ORDER );
@@ -337,7 +318,6 @@ $out  = array(
 		$doc->loadHTML( $body, LIBXML_NOERROR | LIBXML_NOWARNING );
 		$modules = array();
 		foreach ( ( new DOMXPath( $doc ) )->query( '//script[starts-with(@id, "spacepress-app-script-")][@type="module"]' ) as $script ) {
-			// The router loads a module on client navigation only when core marks it so.
 			$options   = json_decode( $script->getAttribute( 'data-wp-router-options' ), true );
 			$modules[] = array( $script->getAttribute( 'src' ), ( $options['loadOnClientNavigation'] ?? false ) === true );
 		}
@@ -348,9 +328,7 @@ $out  = array(
 		);
 	} )( fetch( "$url/notes/hello/" )['body'] ),
 	'note head'           => $head_of( fetch( "$url/notes/hello/" )['body'] ),
-	// The same page in SpacePress's own document, which prints its early tags itself.
 	'note plain head'     => $head_of( fetch( "$url/notes/hello/?plain=1" )['body'] ),
-	// Computed metadata a literal would refuse: the page fails (500) and prints none of it.
 	'computed head'       => ( static function () use ( $url ): array {
 		$out = array();
 		foreach ( array( 'ok', 'comment', 'close', 'both', 'deferInline', 'badSrc', 'badStrategy', 'jsonFn', 'jsonNested', 'robots', 'graph' ) as $case ) {
@@ -360,7 +338,6 @@ $out  = array(
 				str_contains( $response['body'], 'void "<!--"' ) || str_contains( $response['body'], "void '</SCRIPT>'" ) || str_contains( $response['body'], 'javascript:alert' ),
 			);
 		}
-		// The section's layout returned undefined scripts: the root layout's still load.
 		$out['inherited'] = str_contains( fetch( "$url/head/ok/" )['body'], 'dataset.hint' );
 		return $out;
 	} )(),
@@ -370,7 +347,6 @@ $out  = array(
 	'unrouted'            => page( fetch( "$url/no/such/page/" ) ),
 	'search'              => page( fetch( "$url/notes/?page=3&q=tea" ) ),
 	'search defaults'     => page( fetch( "$url/notes/?page=abc" ) ),
-	// `<Pagination>` on page 6 of 12, reached from a URL with another argument and a flash marker.
 	'pagination'          => ( static function () use ( $url ): array {
 		$doc = new DOMDocument();
 		$doc->loadHTML( (string) fetch( "$url/notes/?q=tea&page=6&_flash=abcdefabcdef" )['body'], LIBXML_NOERROR | LIBXML_NOWARNING );
@@ -402,13 +378,11 @@ $out  = array(
 	'broken'              => page( fetch( "$url/broken/" ) ),
 	'api'                 => array( fetch( "$url/api/notes" )['status'], fetch( "$url/api/notes" )['body'] ),
 	'api method'          => fetch( "$url/api/notes", 'DELETE' )['status'],
-	// The page's handler guard restricts POST to subscribers, with the REST nonce as every cookie write needs.
 	'page POST anonymous' => fetch( "$url/notes/hello/", 'POST', array( 'Content-Type: application/x-www-form-urlencoded' ), 'x=1' )['status'],
 	'page POST'           => ( function () use ( $url, $session ): array {
 		$r = fetch( "$url/notes/hello/", 'POST', array( $session( 'reader' )['cookie'], $session( 'reader' )['nonce'] ), 'x=1' );
 		return array( $r['status'], $r['headers']['location'][0] ?? null );
 	} )(),
-	// A signed webhook: a wrong signature is refused, the right one runs as the system (it counts the draft).
 	'webhook unsigned'    => fetch( "$url/webhooks/notify", 'POST', array(), 'ping' )['status'],
 	'webhook bad'         => fetch( "$url/webhooks/notify", 'POST', array( 'X-Hook-Signature: ' . str_repeat( '0', 64 ) ), 'ping' )['status'],
 	'webhook'             => ( function () use ( $url ): array {
@@ -416,9 +390,6 @@ $out  = array(
 		return array( $r['status'], $r['body'] );
 	} )(),
 	'HEAD'                => array( fetch( "$url/", 'HEAD' )['status'], fetch( "$url/", 'HEAD' )['body'] ),
-	// The app router must leave REST, feeds and reserved paths to WordPress.
-	// Markdown twins of app pages (rendering.md §5): the page's own output, never its layout's
-	// navigation, rendered as an anonymous visitor; advertised by the HTML page.
 	'twin home'           => array( fetch( "$url/index.md" )['status'], fetch( "$url/index.md" )['body'], fetch( "$url/index.md" )['headers']['content-type'][0] ?? null ),
 	'twin note'           => array( fetch( "$url/notes/hello.md" )['status'], fetch( "$url/notes/hello.md" )['body'] ),
 	'twin note as editor' => fetch( "$url/notes/hello.md", headers: array( $cookie( 'chief' ) ) )['body'],
@@ -429,22 +400,17 @@ $out  = array(
 	'rest'                => fetch( "$url/wp-json/" )['status'],
 	'feed'                => fetch( "$url/feed/" )['status'],
 	'reserved'            => str_contains( fetch( "$url/wp-content/nothing-here" )['body'], 'No such page' ),
-	// The theme's presets as CSS variables, the owner's Global Styles and Additional CSS, the site icon.
 	'styles'              => ( static function ( string $head ): array {
 		return array(
 			'theme preset'   => str_contains( $head, '--wp--preset--font-family--system:' ),
 			'core preset'    => str_contains( $head, '--wp--preset--color--black:' ),
-			// The project's sp/theme.json, over the theme's...
 			'project preset' => str_contains( $head, '--wp--preset--color--code: #0000aa' ),
-			// ...and the owner's Global Styles over the project's, for the slug both name.
 			'global styles'  => str_contains( $head, '--wp--preset--color--brand: #123456' ) && ! str_contains( $head, '#000001' ),
 			'additional css' => str_contains( $head, '.owner-css { color: #654321; }' ),
 			'site icon'      => (bool) preg_match( '#<link rel="icon" href="[^"]*icon\.png"#', $head ),
 		);
 	} )( explode( '</head>', fetch( "$url/notes/hello/" )['body'] )[0] ),
 );
-// `wp spacepress styles export`, which `spacepress styles pull` writes to sp/theme.json: the project's file
-// with the owner's Global Styles merged over it, settings and styles only.
 $export               = \SpacePress\Wp\ThemeStyles::export();
 $out['styles export'] = array( array_keys( $export ), array_map( static fn ( array $c ): string => $c['slug'] . ' ' . $c['color'], $export['settings']['color']['palette'] ?? array() ) );
 echo json_encode( $out, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT ), "\n";

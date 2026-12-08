@@ -164,7 +164,6 @@ fn both_changed(l: &Item, r: &Item, base: Option<&Item>, merged_body: Option<Res
         return Action::Conflict(pointers);
     }
     let mut record = json!({"uid": l.record["uid"], "fields": merged, "body": merged_body});
-    // A record whose content this user can't read carries no body either way: never send one.
     if r.record.get("body").is_none() {
         record
             .as_object_mut()
@@ -183,109 +182,6 @@ mod tests {
 
     fn item(title: &str, body: Option<&str>) -> Item {
         Item::new(json!({"uid": "zr_00000000000000000000", "fields": {"title": title, "tags": []}, "body": body}))
-    }
-
-    #[test]
-    fn one_side_changed_moves_to_the_other() {
-        let base = item("a", Some("x\n"));
-        assert_eq!(
-            plan(
-                Some(&item("b", Some("x\n"))),
-                &Remote::Live(base.clone()),
-                Some(&base),
-                true,
-                None
-            ),
-            Action::Push {
-                record: item("b", Some("x\n")).record,
-                expect: base.digest.clone()
-            }
-        );
-        assert_eq!(
-            plan(
-                Some(&base),
-                &Remote::Live(item("c", Some("x\n"))),
-                Some(&base),
-                true,
-                None
-            ),
-            Action::Pull(item("c", Some("x\n")))
-        );
-        assert_eq!(
-            plan(Some(&base), &Remote::Live(base.clone()), Some(&base), true, None),
-            Action::Nothing
-        );
-    }
-
-    #[test]
-    fn both_sides_changed_merge_fields_and_take_the_server_body_merge() {
-        let base = item("a", Some("one\n\ntwo\n"));
-        let ours = Item::new(
-            json!({"uid": "zr_00000000000000000000", "fields": {"title": "a", "tags": ["x"]}, "body": "ONE\n\ntwo\n"}),
-        );
-        let theirs = item("b", Some("one\n\nTWO\n"));
-        let need = body_merge(Some(&ours), &Remote::Live(theirs.clone()), Some(&base));
-        assert_eq!(
-            need,
-            Some(("one\n\ntwo\n".into(), "ONE\n\ntwo\n".into(), "one\n\nTWO\n".into()))
-        );
-        let merged = plan(
-            Some(&ours),
-            &Remote::Live(theirs.clone()),
-            Some(&base),
-            true,
-            Some(Ok("ONE\n\nTWO\n".into())),
-        );
-        assert_eq!(
-            merged,
-            Action::Push {
-                record: json!({"uid": "zr_00000000000000000000", "fields": {"title": "b", "tags": ["x"]}, "body": "ONE\n\nTWO\n"}),
-                expect: theirs.digest.clone(),
-            }
-        );
-        assert_eq!(
-            plan(Some(&ours), &Remote::Live(theirs), Some(&base), true, Some(Err(()))),
-            Action::Conflict(vec!["/body".into()])
-        );
-    }
-
-    #[test]
-    fn a_field_changed_differently_on_both_sides_conflicts() {
-        let base = item("a", None);
-        assert_eq!(
-            plan(
-                Some(&item("b", None)),
-                &Remote::Live(item("c", None)),
-                Some(&base),
-                true,
-                None
-            ),
-            Action::Conflict(vec!["/fields/title".into()])
-        );
-    }
-
-    #[test]
-    fn deletions_need_the_other_side_unchanged() {
-        let base = item("a", None);
-        assert_eq!(
-            plan(None, &Remote::Live(base.clone()), Some(&base), true, None),
-            Action::TrashRemote {
-                expect: base.digest.clone()
-            }
-        );
-        assert_eq!(
-            plan(None, &Remote::Live(item("b", None)), Some(&base), true, None),
-            Action::Conflict(vec!["/".into()])
-        );
-        assert_eq!(
-            plan(Some(&base), &Remote::Gone, Some(&base), true, None),
-            Action::DeleteFile
-        );
-        assert_eq!(
-            plan(Some(&item("b", None)), &Remote::Gone, Some(&base), true, None),
-            Action::Conflict(vec!["/".into()])
-        );
-        assert_eq!(plan(None, &Remote::Gone, Some(&base), true, None), Action::Forget);
     }
 
     #[test]

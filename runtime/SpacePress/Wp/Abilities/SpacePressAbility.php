@@ -18,7 +18,7 @@ final class SpacePressAbility extends \WP_Ability {
 
 	public function get_meta_item( string $key, $default_value = null ) {
 		if ( 'show_in_rest' === $key && in_array( $this->get_name(), array( Facade::running(), Register::running() ), true ) ) {
-			return true; // the one named elevation: the app's own client runs its own ability
+			return true;
 		}
 
 		return parent::get_meta_item( $key, $default_value );
@@ -33,7 +33,6 @@ final class SpacePressAbility extends \WP_Ability {
 	 * Invoke::requireTyped.
 	 */
 	protected function sanitize_input( $input ) {
-		// No input at all has nothing to type: SpacePress's own validation names what is missing.
 		if ( ! Register::queryString() || null === $input || array() === $input ) {
 			return $input;
 		}

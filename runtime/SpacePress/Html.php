@@ -4,21 +4,8 @@ declare(strict_types=1);
 
 namespace SpacePress;
 
-/**
- * Rendered HTML from a compiled TSX component (docs/decisions/2026-11-08-tsx-to-php.md).
- *
- * A value of this class is markup the renderer has already escaped. Everything else that reaches
- * an element (strings, numbers, request data) goes through child() or attributes(), which follow
- * react-dom/server 19's rules byte for byte, so a page renders the same HTML here as React renders
- * under Node.
- *
- * Rendering is deferred, as in React: building `<Card note={n} />` evaluates its props, but Card
- * runs only when the element is placed in output that is itself rendered. Children a component
- * never places never run, and an element placed twice renders twice.
- */
 final class Html {
 
-	/** HTML void elements: no children and no closing tag. */
 	private const VOID = array(
 		'area'     => true,
 		'base'     => true,
@@ -38,7 +25,6 @@ final class Html {
 		'menuitem' => true,
 	);
 
-	/** React's prop → attribute renames (react-dom-server `aliases`, plus its own cases). */
 	private const ALIASES = array(
 		'className'                  => 'class',
 		'htmlFor'                    => 'for',
@@ -131,7 +117,6 @@ final class Html {
 		'xmlSpace'                   => 'xml:space',
 	);
 
-	/** Present (`name=""`) when truthy, absent otherwise. */
 	private const BOOLEAN = array(
 		'allowFullScreen'         => true,
 		'async'                   => true,
@@ -158,7 +143,6 @@ final class Html {
 		'itemScope'               => true,
 	);
 
-	/** Booleans React prints as the string `true`/`false`. */
 	private const BOOLEANISH = array(
 		'contentEditable'           => true,
 		'spellCheck'                => true,
@@ -170,10 +154,6 @@ final class Html {
 		'preserveAlpha'             => true,
 	);
 
-	/**
-	 * Attributes a browser loads or navigates to, by lowercased name with any `xlink:` prefix
-	 * removed: SpacePress's URL policy decides whether a value survives.
-	 */
 	private const URL = array(
 		'href'        => true,
 		'src'         => true,
@@ -199,7 +179,6 @@ final class Html {
 		'classid'     => true,
 	);
 
-	/** Attributes whose value is HTML or script: never written from request data. */
 	private const DANGEROUS = array( 'srcdoc' => true );
 
 	/** CSS properties whose numbers take no `px` (react-dom-server `unitlessNumbers`). */
@@ -277,23 +256,18 @@ final class Html {
 		'WebkitLineClamp'               => true,
 	);
 
-	/** Active `<select>` value/defaultValue while rendering its descendant `<option>` elements. */
 	private static mixed $select_value = null;
 
-	/** @param string|\Closure(): string $body */
 	private function __construct( private readonly string|\Closure $body ) {}
 
-	/** The markup, rendering everything below it now. */
 	public function html(): string {
 		return is_string( $this->body ) ? $this->body : ( $this->body )();
 	}
 
-	/** Markup the compiler produced from literal JSX, escaped at build time. */
 	public static function raw( string $html ): self {
 		return new self( $html );
 	}
 
-	/** `<Component {...props} />`: the props are already evaluated; the component runs when placed. */
 	public static function component( \Closure $component, mixed $props ): self {
 		return new self(
 			static fn (): string => JsJobs::run(
@@ -309,7 +283,6 @@ final class Html {
 		);
 	}
 
-	/** `&`, `<`, `>`, `"` and `'`, spelled as react-dom/server spells them. */
 	public static function escape( string $text ): string {
 		return strtr(
 			$text,
@@ -323,11 +296,6 @@ final class Html {
 		);
 	}
 
-	/**
-	 * One child, rendered as React renders it: null, undefined and booleans render nothing, numbers
-	 * print as JavaScript prints them, strings are escaped, arrays concatenate, and rendered HTML
-	 * (or the lazy children Closure) is placed as it is.
-	 */
 	public static function child( mixed $value ): string {
 		return match ( true ) {
 			null === $value, JsUndefined::Value === $value, is_bool( $value ) => '',
@@ -342,7 +310,6 @@ final class Html {
 		};
 	}
 
-	/** Children, concatenated when placed. */
 	public static function children( mixed ...$values ): self {
 		return new self(
 			static function () use ( $values ): string {
@@ -355,12 +322,6 @@ final class Html {
 		);
 	}
 
-	/**
-	 * Compiler-escaped literal markup around each child, with one more literal than children.
-	 * As with children(), only placement renders the evaluated child values.
-	 *
-	 * @param list<string> $literals
-	 */
 	public static function template( array $literals, mixed ...$children ): self {
 		return new self(
 			static function () use ( $literals, $children ): string {
@@ -374,14 +335,6 @@ final class Html {
 		);
 	}
 
-	/**
-	 * An intrinsic element: `$attributes` are the props in source order (spreads already applied
-	 * by the caller), `$children` the rendered children. Tags with React's own rules (input,
-	 * textarea, select, option, pre) are handled here; anything React would hoist or preload
-	 * (`<title>`, `<link>`, `<meta>` outside `<head>`, image preloads) is refused at build time.
-	 *
-	 * @param array<string, mixed> $attributes
-	 */
 	public static function element( string $tag, array $attributes, mixed ...$children ): self {
 		$custom = str_contains( $tag, '-' ) && ! in_array( $tag, array( 'annotation-xml', 'color-profile', 'font-face', 'font-face-src', 'font-face-uri', 'font-face-format', 'font-face-name', 'missing-glyph' ), true );
 		$open   = '<' . $tag;
@@ -509,7 +462,6 @@ final class Html {
 		);
 	}
 
-	/** @param array<string, mixed> $attributes */
 	private static function attributes( array $attributes, bool $custom, string $tag ): string {
 		$out = '';
 		foreach ( $attributes as $name => $value ) {
@@ -517,14 +469,12 @@ final class Html {
 			if ( 'children' === $name || 'key' === $name || 'ref' === $name || 'suppressContentEditableWarning' === $name || 'suppressHydrationWarning' === $name ) {
 				continue;
 			}
-			// SpacePress's own checks run first, on the name the browser will see, whatever React does.
 			$written = $custom ? ( 'className' === $name ? 'class' : $name ) : ( self::ALIASES[ $name ] ?? ( 'xlinkHref' === $name ? 'xlink:href' : $name ) );
 			if ( ! self::safe_name( $written ) ) {
 				continue;
 			}
 			$folded = strtolower( $written );
 			$folded = str_starts_with( $folded, 'xlink:' ) ? 'xlink' . substr( $folded, 6 ) : $folded;
-			// Event handlers never reach server HTML.
 			if ( strlen( $folded ) > 2 && str_starts_with( $folded, 'on' ) ) {
 				continue;
 			}
@@ -543,7 +493,6 @@ final class Html {
 		return $out;
 	}
 
-	/** React's `flattenOptionChildren`: text from primitive and literal-text children only. */
 	private static function option_text( array $children ): string {
 		$out = '';
 		foreach ( $children as $child ) {
@@ -565,7 +514,6 @@ final class Html {
 		return $out;
 	}
 
-	/** Inverse of escape(): recovers an `<option>`'s text value from its rendered children. */
 	private static function unescape( string $html ): string {
 		return strtr(
 			$html,
@@ -579,7 +527,6 @@ final class Html {
 		);
 	}
 
-	/** Whether an `<option>`'s value matches the enclosing `<select>`'s value/defaultValue. */
 	private static function select_matches( mixed $selected_value, string $option_value ): bool {
 		$items = $selected_value instanceof JsArray ? $selected_value->a : ( is_array( $selected_value ) ? $selected_value : null );
 		if ( null !== $items ) {
@@ -597,13 +544,11 @@ final class Html {
 		return null === $value || JsUndefined::Value === $value;
 	}
 
-	/** The first of two attributes that isn't null or undefined, as React picks `value` over `defaultValue`. */
 	private static function first( array $attributes, string $name, string $fallback ): mixed {
 		$value = $attributes[ $name ] ?? null;
 		return self::nullish( $value ) ? ( $attributes[ $fallback ] ?? null ) : $value;
 	}
 
-	/** One attribute of an HTML or SVG element, by react-dom-server's `pushAttribute`. */
 	private static function attribute( string $name, mixed $value, string $tag ): string {
 		if ( self::nullish( $value ) || $value instanceof \Closure ) {
 			return '';
@@ -649,7 +594,6 @@ final class Html {
 		if ( 'rowSpan' === $name || 'start' === $name ) {
 			return is_nan( (float) Js::toNumber( $value ) ) ? '' : ' ' . $name . '="' . self::escape( Js::str( $value ) ) . '"';
 		}
-		// React drops other props starting with `on`.
 		if ( strlen( $name ) > 2 && strtolower( substr( $name, 0, 2 ) ) === 'on' ) {
 			return '';
 		}
@@ -663,7 +607,6 @@ final class Html {
 		return ' ' . $name . '="' . self::escape( Js::str( $value ) ) . '"';
 	}
 
-	/** An attribute of a custom element (a tag with a dash): props pass through by name. */
 	private static function custom_attribute( string $name, mixed $value ): string {
 		if ( self::nullish( $value ) || false === $value || $value instanceof \Closure ) {
 			return '';
@@ -677,22 +620,14 @@ final class Html {
 		return ' ' . ( 'className' === $name ? 'class' : $name ) . '="' . ( true === $value ? '' : self::escape( Js::str( $value ) ) ) . '"';
 	}
 
-	/**
-	 * `style={{ … }}` limited to the property names the compiler saw in the style's type, so data
-	 * that carries extra keys (decoded JSON, a row) can't add properties.
-	 *
-	 * @param list<string> $names
-	 */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the method name used by compiled PHP.
 	public static function styleOf( mixed $style, array $names ): mixed {
-		// The compiler admits only objects; anything else (a string from data) renders nothing.
 		if ( ! $style instanceof JsObject ) {
 			return JsUndefined::Value;
 		}
 		return new JsObject( array_intersect_key( $style->p, array_flip( $names ) ) );
 	}
 
-	/** `style={{ … }}`, by react-dom-server's `pushStyleAttribute`. */
 	private static function style( mixed $style ): string {
 		if ( ! $style instanceof JsObject ) {
 			throw new JsError( 'The `style` prop expects a mapping from style properties to values, not a string.', 'Error' );
@@ -703,8 +638,6 @@ final class Html {
 			if ( self::nullish( $value ) || is_bool( $value ) || '' === $value ) {
 				continue;
 			}
-			// A property name is an identifier or a custom property; anything else could close the
-			// declaration or the attribute.
 			if ( preg_match( '/^(--)?[a-zA-Z][a-zA-Z0-9-]*\z/', $name ) !== 1 ) {
 				continue;
 			}
@@ -722,8 +655,6 @@ final class Html {
 				$text = ( 0.0 === (float) $value || isset( self::UNITLESS[ $name ] ) ) ? Js::str( $value ) : Js::str( $value ) . 'px';
 			} else {
 				$raw = trim( Js::str( $value ) );
-				// A value can't add declarations or leave the attribute: the compiler fixes the
-				// property names, so a `;` (React warns about it) or `url(` from data is dropped.
 				if ( str_contains( $raw, ';' ) || stripos( $raw, 'url(' ) !== false || stripos( $raw, 'expression(' ) !== false || str_contains( $raw, '\\' ) ) {
 					continue;
 				}
@@ -734,23 +665,16 @@ final class Html {
 		return array() === $parts ? '' : ' style="' . implode( ';', $parts ) . '"';
 	}
 
-	/** React's VALID_ATTRIBUTE_NAME_REGEX. */
 	private static function safe_name( string $name ): bool {
 		return preg_match( '/^[:A-Z_a-z\x{00C0}-\x{00D6}\x{00D8}-\x{00F6}\x{00F8}-\x{02FF}\x{0370}-\x{037D}\x{037F}-\x{1FFF}\x{200C}-\x{200D}\x{2070}-\x{218F}\x{2C00}-\x{2FEF}\x{3001}-\x{D7FF}\x{F900}-\x{FDCF}\x{FDF0}-\x{FFFD}][:A-Z_a-z\x{00C0}-\x{00D6}\x{00D8}-\x{00F6}\x{00F8}-\x{02FF}\x{0370}-\x{037D}\x{037F}-\x{1FFF}\x{200C}-\x{200D}\x{2070}-\x{218F}\x{2C00}-\x{2FEF}\x{3001}-\x{D7FF}\x{F900}-\x{FDCF}\x{FDF0}-\x{FFFD}\-.0-9\x{00B7}\x{0300}-\x{036F}\x{203F}-\x{2040}]*\z/u', $name ) === 1;
 	}
 
-	/**
-	 * SpacePress's URL policy: http(s) and mailto URLs, and URLs without a scheme (`/a`, `?page=2`,
-	 * `posts/1`, `#top`). Any other scheme, and a protocol-relative `//host`, drops the attribute.
-	 * The compiler refuses a literal that fails this check.
-	 */
 	public static function safeUrl( string $url ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		// Browsers ignore leading and trailing C0 controls and spaces, and tabs and newlines anywhere.
 		$url = (string) preg_replace( '/[\t\n\r]/', '', trim( $url, "\x00..\x20" ) );
 		if ( str_starts_with( $url, '//' ) || str_starts_with( $url, '/\\' ) || str_starts_with( $url, '\\' ) ) {
 			return false;
 		}
-		// A scheme is what comes before the first `:`, if no `/`, `?` or `#` comes first.
 		$colon = strpos( $url, ':' );
 		if ( false === $colon || strcspn( $url, '/?#' ) < $colon ) {
 			return true;
@@ -758,10 +682,6 @@ final class Html {
 		return in_array( strtolower( substr( $url, 0, $colon ) ), array( 'http', 'https', 'mailto' ), true );
 	}
 
-	/**
-	 * Strictly base64-encoded media `data:` URIs (from `?inline` asset imports) on `src` of media
-	 * elements only. Never allowed on navigation/frame/script attributes or with non-media MIME types.
-	 */
 	private static function safe_data_media_url( string $tag, string $attr, string $url ): bool {
 		if ( 'src' !== $attr ) {
 			return false;

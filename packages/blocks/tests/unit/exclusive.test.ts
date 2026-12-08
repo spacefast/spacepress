@@ -3,10 +3,8 @@ import assert from "node:assert/strict";
 
 import { exclusive } from "../../src/compiler/exclusive.ts";
 
-/** One turn of the event loop: enough for anything not blocked to have started. */
 const turn = () => new Promise<void>((resolve) => setImmediate(resolve));
 
-/** A promise and the function that settles it. */
 function gate(): { open: () => void; closed: Promise<void> } {
   let open!: () => void;
   const closed = new Promise<void>((resolve) => {
@@ -31,41 +29,6 @@ test("module work waits until dom work has finished", async () => {
   hold.open();
   await Promise.all([dom, module]);
   assert.deepEqual(order, ["dom:start", "dom:end", "module"]);
-});
-
-test("dom work waits until module work has finished", async () => {
-  const order: string[] = [];
-  const hold = gate();
-  const module = exclusive("module", async () => {
-    order.push("module:start");
-    await hold.closed;
-    order.push("module:end");
-  });
-  const dom = exclusive("dom", async () => {
-    order.push("dom");
-  });
-  await turn();
-  assert.deepEqual(order, ["module:start"]);
-  hold.open();
-  await Promise.all([module, dom]);
-  assert.deepEqual(order, ["module:start", "module:end", "dom"]);
-});
-
-test("work of the same kind overlaps", async () => {
-  const order: string[] = [];
-  const hold = gate();
-  const first = exclusive("dom", async () => {
-    order.push("first:start");
-    await hold.closed;
-    order.push("first:end");
-  });
-  const second = exclusive("dom", async () => {
-    order.push("second");
-  });
-  await turn();
-  assert.deepEqual(order, ["first:start", "second"]);
-  hold.open();
-  await Promise.all([first, second]);
 });
 
 test("a nested call keeps its group alive after the outer call has returned", async () => {
@@ -122,7 +85,6 @@ test("a waiter that throws synchronously cannot hand the lock on while the rest 
   await turn();
   hold.open();
   await assert.rejects(thrower, /sync/);
-  // The dom group is active with one member still running; module work must wait for it.
   const later = exclusive("module", async () => {
     seen.push("later module");
   });

@@ -13,7 +13,6 @@ const command = fileURLToPath(new URL('../bin/create-spacepress.mjs', import.met
 test('scaffolder explains usage and creates a portable app without touching occupied destinations', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'spacepress-scaffold-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  // No compiler in reach: SP_BIN is the only one a --no-install scaffold can use.
   const { SP_BIN: _, ...env } = process.env;
   const run = (args) => exec(process.execPath, [command, ...args], { cwd: root, env });
   assert.match((await run(['--help'])).stdout, /npm run dev/);
@@ -22,7 +21,6 @@ test('scaffolder explains usage and creates a portable app without touching occu
   const created = (await run([app, '--no-install'])).stdout;
   assert.match(created, /Created my-app/);
   assert.match(created, /Open the Website URL[\s\S]+sp\/app\/page\.tsx/);
-  // Without a compiler the agent files are one command away, and the output says which.
   assert.match(created, /npm install\n  npx spacepress init /);
   assert.deepEqual((await readdir(app)).filter((name) => /AGENTS|mcp|agents|claude/i.test(name)), []);
   const manifest = JSON.parse(await readFile(join(app, 'package.json'), 'utf8'));
@@ -46,7 +44,6 @@ test('a new project includes the starter sources and the README names an existin
   const root = await mkdtemp(join(tmpdir(), 'spacepress-scaffold-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const app = join(root, 'shop');
-  // No compiler in reach, so nothing but the template is written.
   const { SP_BIN: _, ...env } = process.env;
   await exec(process.execPath, [command, app, '--no-install'], { cwd: root, env });
   const files = (await readdir(app, { recursive: true, withFileTypes: true }))
@@ -60,9 +57,7 @@ test('a new project includes the starter sources and the README names an existin
     'sp/app/notes/[slug]/page.tsx', 'sp/app/notes/page.tsx', 'sp/app/page.tsx', 'sp/app/site.css',
     'sp/server.ts', 'spacepress.config.ts', 'tsconfig.json',
   ]);
-  // The app's name reaches every file that carries it.
   for (const file of files) assert.doesNotMatch(await readFile(join(app, file), 'utf8'), /__SP_APP_NAME__/, file);
-  // Every `spacepress add <module>` command the README shows is a module in the compiler's command table.
   const readme = await readFile(join(app, 'README.md'), 'utf8');
   const shown = [...readme.matchAll(/^npx spacepress add ([\w-]+)$|`(?:npx )?spacepress add ([\w-]+)`/gm)].map((match) => match[1] ?? match[2]);
   assert.deepEqual([...new Set(shown)], ['shop', 'db', 'api-reference']);
@@ -157,7 +152,6 @@ test('--dir rewrites every starter mention of sp/', async (t) => {
     assert.doesNotMatch(text, /(^|[^/\w])sp\/(app|server)/m, file);
     assert.match(text, /apps\/cms\/(app|server)/, file);
   }
-  // The folder is written into TSX, JSON and Markdown, so it takes only plain name characters.
   for (const dir of ['cms{', 'my app', 'a/"b']) {
     await assert.rejects(exec(process.execPath, [command, join(root, 'bad'), '--dir', dir, '--no-install'], { cwd: root, env }), /Invalid --dir/, dir);
   }

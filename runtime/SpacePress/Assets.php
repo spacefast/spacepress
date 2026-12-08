@@ -4,34 +4,21 @@ declare(strict_types=1);
 
 namespace SpacePress;
 
-/**
- * Stylesheets and static assets that components and pages import (`src/assets.rs`): copied into
- * the app plugin's `sp/app/assets/`, each named by a hash of its bytes.
- *
- * Small stylesheets (<= {@see INLINE_LIMIT} bytes) are inlined into `<head>` with relative sibling
- * `url(./...)` references resolved to full `wp-content/` asset URLs; larger stylesheets link
- * externally with 1-year immutable caching. `@font-face` fonts and priority images emit
- * `<link rel="preload">` tags in `<head>`.
- */
 final class Assets {
 
 	public const DIR = 'sp/app/assets/';
 
-	/** Stylesheets at or below this byte size are inlined (Astro's `inlineStylesheets: "auto"` threshold). */
 	public const INLINE_LIMIT = 4096;
 
-	/** @var list<array{href: string, as: string, type?: string, crossorigin?: bool, fetchpriority?: string, imagesrcset?: string, imagesizes?: string}> */
 	private static array $preloads = array();
 
 	private static bool $preload_hooked = false;
 
-	/** An imported file's URL: `import logo from "./compass.svg"` reads this. */
 	public static function url( string $file ): string {
 		$plugin = Wp\Runtime::plugin();
 		return null === $plugin ? '' : $plugin->url( self::DIR . $file );
 	}
 
-	/** Whether `$url` points inside the active app plugin's `wp-content/` URL prefix. */
 	public static function is_plugin_url( string $url ): bool {
 		$plugin = Wp\Runtime::plugin();
 		if ( null === $plugin ) {
@@ -41,12 +28,6 @@ final class Assets {
 		return str_starts_with( $url, $base );
 	}
 
-	/**
-	 * Intrinsic dimensions (`{width, height, format}`) for an imported asset URL, or null when
-	 * `$url` does not name a known image asset under `sp/app/assets/`.
-	 *
-	 * @return ?array{width: int, height: int, format: string, variants?: array<int, string>}
-	 */
 	public static function metaForUrl( string $url ): ?array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$plugin = Wp\Runtime::plugin();
 		if ( null === $plugin ) {
@@ -66,7 +47,6 @@ final class Assets {
 		return $meta[ $file ] ?? null;
 	}
 
-	/** Record a high-priority image to emit `<link rel="preload" as="image">` in `<head>`. */
 	public static function preloadImage( string $href, ?string $srcSet = null, ?string $sizes = null ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
 		if ( '' === $href || str_starts_with( $href, 'data:' ) ) {
 			return;
@@ -91,13 +71,6 @@ final class Assets {
 		self::hook_preloads();
 	}
 
-	/**
-	 * Links (or inlines when <= {@see INLINE_LIMIT} bytes) a page's stylesheets in import order,
-	 * and registers `<link rel="preload">` hints for any `@font-face` fonts they reference.
-	 *
-	 * @param list<string> $files
-	 * @param list<array{file: string, type: string}> $preloads
-	 */
 	public static function enqueue( array $files, array $preloads = array() ): void {
 		foreach ( $preloads as $font ) {
 			$file = $font['file'] ?? '';
@@ -135,7 +108,6 @@ final class Assets {
 		}
 		Wp\ThemeStyles::enqueue();
 		$plugin = Wp\Runtime::plugin();
-		/** Upper size in bytes of a stylesheet embedded in HTML. Zero always uses a link. */
 		$limit = apply_filters( 'sp_inline_stylesheet_limit', self::INLINE_LIMIT );
 		$limit = is_int( $limit ) ? max( 0, $limit ) : self::INLINE_LIMIT;
 		foreach ( $files as $file ) {
@@ -160,7 +132,6 @@ final class Assets {
 		}
 	}
 
-	/** Rewrite sibling `url(./<file>)` references inside inlined CSS to full `wp-content/` asset URLs. */
 	private static function resolve_inline_urls( string $css ): string {
 		if ( ! str_contains( $css, './' ) ) {
 			return $css;

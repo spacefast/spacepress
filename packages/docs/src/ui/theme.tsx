@@ -29,9 +29,5 @@ export function ThemeToggle() {
   );
 }
 
-/**
- * The remembered theme, applied before the page paints so it doesn't flash. Serve it as a file
- * (`sp/public/`) and list its URL in the layout's `metadata.scripts`.
- */
 export const themeScript =
   'try{var t=localStorage.getItem("sd-theme");if(t==="light"||t==="dark")document.documentElement.setAttribute("data-theme",t)}catch(e){}';

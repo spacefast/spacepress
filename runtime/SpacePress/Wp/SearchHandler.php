@@ -33,9 +33,7 @@ use SpacePress\Viewer;
  */
 final class SearchHandler extends \WP_REST_Search_Handler {
 
-	/** @var array<string, string> post type => kind, for the kinds this handler searches */
 	private array $kinds = array();
-	/** @var array<int, bool> First items of the last search => whether the reader may read the title */
 	private array $found = array();
 	private \WP_REST_Post_Search_Handler $posts;
 
@@ -68,10 +66,8 @@ final class SearchHandler extends \WP_REST_Search_Handler {
 	private function __construct( private readonly Plugin $plugin, private readonly ?\WP_REST_Search_Handler $core ) {
 		$this->type  = 'post';
 		$this->posts = new \WP_REST_Post_Search_Handler();
-		// A backend-only site (`frontend: false`) has no public pages to link to.
 		if ( $plugin->schema->frontend() !== false ) {
 			foreach ( $plugin->schema->collections() as $name => $spec ) {
-				// As the site-wide search: a kind with a searchable field and an API list.
 				if ( is_string( $spec['url'] ?? null ) && isset( $spec['wp']['postType'] ) && Index::fields( $spec ) !== array() && ( $spec['api']['list'] ?? true ) ) {
 					$this->kinds[ (string) $spec['wp']['postType'] ] = (string) $name;
 				}
@@ -89,7 +85,6 @@ final class SearchHandler extends \WP_REST_Search_Handler {
 
 		$ids   = array();
 		$total = 0;
-		// `any` always reaches the previous handler: one may declare no subtypes and still answer it.
 		$core_types = null === $this->core ? array() : array_values( array_intersect( $asked, $this->core->get_subtypes() ) );
 		if ( null !== $this->core && ( $any || array() !== $core_types ) ) {
 			$sub = clone $request;
@@ -106,7 +101,6 @@ final class SearchHandler extends \WP_REST_Search_Handler {
 			}
 		}
 
-		// The rest of the page comes from SpacePress's kinds, after core's results.
 		$skip   = max( 0, ( $page - 1 ) * $per_page - $total );
 		$want   = $per_page - count( $ids );
 		$viewer = CoreAccess::viewer();
@@ -121,7 +115,7 @@ final class SearchHandler extends \WP_REST_Search_Handler {
 		foreach ( $kinds as $kind ) {
 			$spec = $this->plugin->schema->collection( $kind );
 			if ( ! KindUrls::patternReadable( $spec, $viewer ) ) {
-				continue; // its addresses would carry a value the reader may not read
+				continue;
 			}
 			$pk    = $spec['primaryKey'];
 			$where = self::where( $spec, $request );
@@ -150,13 +144,10 @@ final class SearchHandler extends \WP_REST_Search_Handler {
 				if ( $e->status >= 500 ) {
 					throw $e;
 				}
-				// The reader may not read this kind (401/403), or the text is longer than SpacePress
-				// searches (400): the kind is left out, without saying which.
 				continue;
 			}
 			foreach ( $rows as $row ) {
 				$ids[] = (int) $row[ $pk ];
-				// A title the field rules strip from this row is not shown either.
 				$this->found[ (int) $row[ $pk ] ] = $titled && array_key_exists( $title, $row );
 			}
 			$want -= count( $rows );
@@ -169,7 +160,6 @@ final class SearchHandler extends \WP_REST_Search_Handler {
 		);
 	}
 
-	/** Published items, narrowed by core's `include` and `exclude`. */
 	private static function where( array $spec, \WP_REST_Request $request ): array {
 		$and = ( $spec['drafts'] ?? false ) ? array( array( 'status' => 'published' ) ) : array();
 		foreach ( array(

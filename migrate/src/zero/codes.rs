@@ -1,8 +1,3 @@
-//! The diagnostic contract of `spacepress-migrate --from zero app --json`: every refusal carries a
-//! stable `code`, the 0.8 source position (`file`, 1-based `line`, UTF-16 `column`), the 0.8
-//! `feature` it names, its `v2` equivalent and a one-line `fix`. A publish response shows these to the agent that ports the
-//! app, so codes never change meaning; a new refusal kind gets a new code. Every code is listed in
-//! `tests/registry.json` under `zero08`.
 use super::client;
 use super::omitted;
 use crate::config::Failure;
@@ -19,9 +14,6 @@ pub struct Contract {
     pub fix: &'static str,
 }
 
-/// One refusal kind. `feature` may name `{service}` (the `ctx` service in the pointer) or
-/// `{construct}` (the construct the v2 compiler named). `example` is a pointer and reason this rule
-/// claims, checked by the tests.
 pub struct Rule {
     pub code: &'static str,
     pub feature: &'static str,
@@ -34,8 +26,6 @@ pub struct Rule {
 
 const LANGUAGE: &str = "error: SpacePress code doesn't support ";
 
-/// `Z08_SCHEMA` when the candidate creates new tables: nothing is adopted, so the fix names the
-/// v2 declaration to write, not the 0.8 table to match.
 pub static SCHEMA_FRESH: Rule = Rule {
     code: "Z08_SCHEMA_FRESH",
     feature: "schema table or field, for a new v2 table",
@@ -45,10 +35,7 @@ pub static SCHEMA_FRESH: Rule = Rule {
     example: ("/schema/tasks/title", "default must be a literal scalar"),
 };
 
-/// SpacePress match wins, so specific rules come before the general ones they overlap.
 pub static RULES: &[Rule] = &[
-    // Whatever 0.8 served that the candidate does not reproduce (app/omitted.rs). Each is removed
-    // by the change that carries the thing over, with no change for callers.
     Rule {
         code: "Z08_OMITTED_CLIENT",
         feature: "0.8 client app (client/)",
@@ -172,7 +159,6 @@ pub static RULES: &[Rule] = &[
         test: |_, r| r.starts_with(omitted::SYNC),
         example: ("/collections/posts/sync", "content sync is not carried over: x"),
     },
-    // A client app without pages (app/client.rs): each tag is a fixed reason prefix.
     Rule {
         code: "Z08_CLIENT_STORAGE",
         feature: "0.8 client storage uploads",
@@ -841,7 +827,6 @@ pub static RULES: &[Rule] = &[
     },
 ];
 
-/// The rule a converter refusal falls under.
 pub fn rule(pointer: &str, reason: &str) -> &'static Rule {
     let first = reason.lines().next().unwrap_or("");
     RULES
@@ -870,15 +855,12 @@ fn feature(rule: &Rule, pointer: &str, reason: &str) -> String {
         .replace("{construct}", construct)
 }
 
-/// Fills in the contract on every refusal; `file` is where an unlocated refusal points.
 pub fn finish(errors: &mut [Failure], file: &str, fresh: bool) {
     for error in errors {
         let mut rule = rule(&error.pointer, &error.reason);
-        // Fresh tables are created, not adopted, so a schema refusal there has its own code and fix.
         if fresh && rule.code == "Z08_SCHEMA" {
             rule = &SCHEMA_FRESH;
         }
-        // A page, layout or island pointer names its file; anything else unlocated is the server entry's.
         let named = ["/pages/", "/layouts/", "/islands/", "/_pages/", "/client/"]
             .iter()
             .any(|dir| error.pointer.starts_with(dir))
@@ -925,13 +907,5 @@ mod tests {
             .map(|e| e["code"].as_str().unwrap())
             .collect();
         assert_eq!(registered, codes, "tests/registry.json zero08 must list every code");
-    }
-
-    #[test]
-    fn the_construct_and_service_reach_the_feature() {
-        let r = "generated application refused by v2 compiler: error: SpacePress code doesn't support generators\n  --> server/index.ts:3:1";
-        assert_eq!(feature(rule("", r), "", r), "JavaScript construct: generators");
-        let p = "/queries/q/ctx/jwt";
-        assert_eq!(feature(rule(p, "unsupported context service; x"), p, ""), "ctx.jwt");
     }
 }

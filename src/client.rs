@@ -56,7 +56,6 @@ fn lit(s: &str) -> String {
     serde_json::to_string(s).expect("string")
 }
 
-/// A safe TS property key.
 fn key(k: &str) -> String {
     let ident = k
         .chars()
@@ -66,8 +65,6 @@ fn key(k: &str) -> String {
     if ident { k.to_string() } else { lit(k) }
 }
 
-/// Which shape a type describes: a row as read, an insert, or a patch (§4.3: in a patched group,
-/// sub-fields the viewer can't read or can't set keep their stored values, so they may be omitted).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Read,
@@ -81,7 +78,6 @@ impl From<bool> for Mode {
     }
 }
 
-/// The value type, before nullability. Sub-field objects follow the mode's optionality.
 fn value_ts(c: &Column, mode: impl Into<Mode>) -> String {
     value_ts_with(c, mode, &crate::types::json_ty)
 }
@@ -143,16 +139,12 @@ fn col_ts_with(c: &Column, mode: impl Into<Mode>, json_type: &dyn Fn(&Column) ->
     if c.not_null { v } else { format!("{v} | null") }
 }
 
-/// A read rule other than "anyone" can hide the column from a viewer, and hidden keys are removed
-/// from rows (phase 2 §4.3), so read types make it optional.
 fn may_hide(c: &Column) -> bool {
     c.access
         .get("read")
         .is_some_and(|r| !matches!(r, Access::Allow(true)) && !matches!(r, Access::Role(role) if role == "anyone"))
 }
 
-/// An update rule (or a read rule) can make the viewer's patch leave a sub-field out; so can one
-/// anywhere below it, since the runtime then keeps the whole structured value (§4.3).
 fn may_keep(c: &Column) -> bool {
     may_hide(c)
         || c.access.contains_key("update")
@@ -190,15 +182,12 @@ fn fields_ts_with(
     format!("{{ {} }}", parts.join("; "))
 }
 
-/// Which rows a filter value can compare against: the operators per column kind (§3.5).
 fn filter_ts(c: &Column) -> String {
     let v = value_ts(c, false);
     if c.ty.is_json_kind() {
         return format!("{v} | null | {{ eq?: {v} | null; ne?: {v} | null; isNull?: true; isNotNull?: true }}");
     }
     if c.ty == ColType::RefList {
-        // Never null: a row with no links holds `[]`. `true`/`false` (some link or none) and a filter
-        // on the linked rows come from the relation (`collection_types`).
         return "[] | { has?: number; eq?: []; NOT?: { has?: number } }".into();
     }
     if c.ty.is_list_kind() {
@@ -308,8 +297,6 @@ pub(crate) fn reserved_type_name(name: &str) -> bool {
     RESERVED_TYPE_NAMES.contains(&upper_first(name).as_str())
 }
 
-/// The interface name of each kind, global and action. The OpenAPI document names its components
-/// with them (`openapi.rs`).
 pub(crate) struct ClientNames {
     pub(crate) collections: IndexMap<String, String>,
     pub(crate) globals: IndexMap<String, String>,
@@ -372,12 +359,10 @@ pub(crate) fn names(schema: &Schema) -> ClientNames {
     out
 }
 
-/// A compiler type as TypeScript, without row names (generated ability types).
 pub(crate) fn ty_ts_plain(t: &Ty) -> String {
     ty_ts(t, &[])
 }
 
-/// A compiler type as TypeScript, for action results. Row-shaped results are named when they match.
 fn ty_ts(t: &Ty, rows: &[(String, Ty)]) -> String {
     if let Some((name, _)) = rows.iter().find(|(_, r)| r == t) {
         return name.clone();
@@ -516,14 +501,12 @@ pub fn types_ts(schema: &Schema, results: &HashMap<String, Ty>) -> String {
     s
 }
 
-/// The TS type of a collection's primary key (row ids in `translations` and `translationOf`).
 fn pk_ts(c: &Collection) -> String {
     c.primary_key()
         .map(|p| value_ts(p, false))
         .unwrap_or_else(|| "number".into())
 }
 
-/// The configured locales as a TS union (`never` without `locales`).
 fn locale_ts(schema: &Schema) -> String {
     let all: Vec<String> = schema
         .locales
@@ -552,7 +535,6 @@ fn action_type(name: &str) -> String {
 
 fn collection_types(s: &mut String, c: &Collection, names: &IndexMap<String, String>, schema: &Schema) {
     let n = &names[&c.table];
-    // Hidden columns (auth's passwordHash, ...) never cross the API, so no client type names them.
     let columns = || c.columns.values().filter(|col| !col.hidden);
     let branded_col_ts = |col: &Column, mode: Mode| -> String {
         if col.primary_key && col.ty == ColType::Integer {
@@ -573,7 +555,6 @@ fn collection_types(s: &mut String, c: &Collection, names: &IndexMap<String, Str
     };
     let row: Vec<String> = columns()
         .map(|col| match col.name.as_str() {
-            // §7.3: locale → id of every row in the translation group.
             "translations" if c.localized && col.system => {
                 format!("translations: Partial<Record<{}, {}>>", locale_ts(schema), pk_ts(c))
             }
@@ -589,7 +570,6 @@ fn collection_types(s: &mut String, c: &Collection, names: &IndexMap<String, Str
     let mut insert: Vec<String> = columns()
         .filter(|col| !col.auto_increment && !col.derived && !col.read_only)
         .map(|col| {
-            // Slugs derive from their source when omitted.
             let opt = col.optional_on_insert() || col.ty == ColType::Slug && col.source.is_some();
             format!(
                 "{}{}: {}",
@@ -600,14 +580,11 @@ fn collection_types(s: &mut String, c: &Collection, names: &IndexMap<String, Str
         })
         .collect();
     if c.auth {
-        // Write-only: accepted on create/update, never returned.
         insert.push("password?: string".into());
     }
     if c.commerce.as_deref() == Some("order") {
         let _ = writeln!(s, "export type {n}Insert = never;");
     } else if c.localized {
-        // §7.3: a new row, or a translation joining another row's group. A translation copies every
-        // synced (non-localized) column from its group, so those may be omitted there.
         insert.push("translationOf?: undefined".into());
         let _ = writeln!(s, "export interface {n}Fields {{ {} }}", insert.join("; "));
         let synced: Vec<String> = columns()
@@ -627,7 +604,6 @@ fn collection_types(s: &mut String, c: &Collection, names: &IndexMap<String, Str
     } else {
         let _ = writeln!(s, "export interface {n}Insert {{ {} }}", insert.join("; "));
     }
-    // `locale` is fixed per row and `translationOf` only applies on create, so neither is patchable.
     let mut patch: Vec<String> = columns()
         .filter(|col| {
             !(col.auto_increment || col.derived || col.read_only || c.localized && col.system && col.name == "locale")
@@ -643,7 +619,6 @@ fn collection_types(s: &mut String, c: &Collection, names: &IndexMap<String, Str
         let _ = writeln!(s, "export interface {n}Patch {{ {} }}", patch.join("; "));
     }
 
-    // With: relations (true or nested options) and media columns (true).
     let mut with = Vec::new();
     for r in c.relations.values() {
         let t = &names[&r.collection];
@@ -661,7 +636,6 @@ fn collection_types(s: &mut String, c: &Collection, names: &IndexMap<String, Str
     }
     let _ = writeln!(s, "export interface {n}With {{ {} }}", with.join("; "));
 
-    // A `ref()` field is both: its id's filter, or a filter on the row it refers to.
     let mut filter: Vec<String> = columns()
         .filter(|col| !col.derived)
         .map(|col| match c.relations.get(&col.name) {
@@ -705,7 +679,6 @@ fn collection_types(s: &mut String, c: &Collection, names: &IndexMap<String, Str
     s.push('\n');
 }
 
-/// Column → its `showIf` filter; sub-field conditions nest under `fields` (and `layouts`).
 fn show_if(columns: &IndexMap<String, Column>) -> serde_json::Value {
     let mut out = serde_json::Map::new();
     for c in columns.values() {
@@ -783,12 +756,9 @@ pub fn schema_ts(schema: &Schema) -> String {
             "mediaList": media_multiple,
             "files": files,
         });
-        // The kind's abilities, `<app>/<ability>-list`, `-get`, `-create`, … (runtime
-        // `Abilities\Register::collection`). A taxonomy has none: the client uses its REST route.
         if c.taxonomy.is_none() {
             entry["ability"] = serde_json::json!(crate::wordpress::abilities::kebab(&c.table));
         }
-        // Editor conditions (§4.3), so a frontend form can mirror the editor; only when present.
         let conditions = show_if(&c.columns);
         if conditions.as_object().is_some_and(|o| !o.is_empty()) {
             entry["showIf"] = conditions;
@@ -824,7 +794,6 @@ pub fn schema_ts(schema: &Schema) -> String {
         .collect();
     let descriptor = serde_json::json!({
         "name": schema.name,
-        // The abilities' namespace: `<app>/<name>`.
         "app": kebab(&schema.name),
         "abilities": { "actions": action_abilities, "globals": global_abilities },
         "collections": collections,
@@ -973,13 +942,10 @@ pub fn files(
     out
 }
 
-/// The value type used by the backend registry, independently of config exports.
 pub(crate) fn registry_value(c: &Column) -> String {
     value_ts_with(c, false, &crate::types::json_authored_ty)
 }
 
-/// The runtime half of the typed client (pure MIT under `runtime/client/`), compiled in so the
-/// browser compiler and offline CLI checks write the exact same client without needing the PHP runtime.
 const CLIENT_RUNTIME: &str = include_str!("../runtime/client/index.ts");
 const CLIENT_REACT: &[u8] = include_bytes!("../runtime/client/react.ts");
 const CLIENT_README: &[u8] = include_bytes!("../runtime/client/README.md");
@@ -1000,8 +966,6 @@ pub fn embedded_file(rel: &str) -> Option<&'static [u8]> {
     }
 }
 
-/// The canonical client as one TypeScript module: the app's types and schema, then the runtime
-/// half without its imports (`runtime/client/index.ts`).
 fn browser_source(schema: &Schema, results: &HashMap<String, Ty>) -> String {
     let body = CLIENT_RUNTIME
         .lines()
@@ -1020,7 +984,6 @@ fn browser_source(schema: &Schema, results: &HashMap<String, Ty>) -> String {
     source
 }
 
-/// The declarations matching [`browser_javascript`], for TypeScript projects that import `client.js`.
 #[cfg(feature = "host")]
 fn browser_declarations(source: &str) -> String {
     use oxc_allocator::Allocator;
@@ -1045,9 +1008,6 @@ fn browser_declarations(source: &str) -> String {
     Codegen::new().build(&declarations.program).code
 }
 
-/// A dependency-free browser module from the canonical client: its TypeScript stripped, nothing
-/// else changed. The app plugin serves it as the script module `@spacepress/client`, so pages that keep
-/// data live use the same client, protocol and polling as every other caller.
 fn browser_javascript(source: &str) -> String {
     use oxc_allocator::Allocator;
     use oxc_codegen::Codegen;

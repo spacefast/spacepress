@@ -4,10 +4,6 @@ declare(strict_types=1);
 
 namespace SpacePress;
 
-/**
- * WHATWG TransformStream: a writable side whose writes run `transform(chunk, controller)` and a
- * readable side that receives what the controller enqueues. `flush` runs on close.
- */
 final class JsTransformStream {
 
 	public JsReadableStream $readable;

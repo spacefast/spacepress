@@ -36,7 +36,6 @@ final class ConditionalLogic {
 			return $field;
 		}
 		$prefix = substr( $field['key'], 0, -strlen( $col ) );
-		// Only top-level fields can be settled from the saved row; sub-field items are dynamic.
 		$top           = isset( $spec['columns'] );
 		$siblings      = $top ? $spec['columns'] : ( $spec['fields'] ?? array() );
 		$editor_fields = $top ? self::editor_fields( $spec ) : array();
@@ -83,7 +82,7 @@ final class ConditionalLogic {
 				$field['conditional_logic'] = 0;
 				unset( $field['sp_logic'] );
 
-				return $field; // a group holds outright: always shown
+				return $field;
 			}
 			$kept[] = $live;
 		}
@@ -96,7 +95,6 @@ final class ConditionalLogic {
 		return $field;
 	}
 
-	/** The decoded saved row of the post (or member, `user_<id>`) whose form is rendering, or [] for a new one. */
 	private static function edited_row(): array {
 		$form_id = function_exists( 'acf_get_form_data' ) ? acf_get_form_data( 'post_id' ) : null;
 		if ( is_string( $form_id ) && preg_match( '/^user_(\d+)$/D', $form_id, $m ) ) {
@@ -129,7 +127,6 @@ final class ConditionalLogic {
 		return Js::strictEq( $value, $rule['arg'] ) === $rule['eq'];
 	}
 
-	/** Scf renders a reference to an editor collection as a post_object field. */
 	private static function is_post_object( array $def ): bool {
 		$ref    = $def['references']['collection'] ?? null;
 		$plugin = null === $ref ? null : Plugin::instance();
@@ -141,7 +138,6 @@ final class ConditionalLogic {
 		return ( $target['editor'] ?? true ) && ( $target['wp'] ?? null ) !== null;
 	}
 
-	/** Columns rendered as SCF fields (Scf::register skips the core post columns; user forms skip the core user columns). */
 	private static function editor_fields( array $spec ): array {
 		if ( $spec['auth'] ?? false ) {
 			return array_keys( array_filter( $spec['columns'], static fn ( array $def, string|int $col ) => \SpacePress\Wp\WpUserStore::onProfile( (string) $col, $def ), ARRAY_FILTER_USE_BOTH ) );
@@ -181,7 +177,6 @@ final class ConditionalLogic {
 		);
 	}
 
-	/** @return list<list<array{col: string, eq: bool, arg: mixed}>> disjunctive normal form; arg null = emptiness test */
 	private static function groups( array $filter ): array {
 		$groups = array( array() );
 		foreach ( $filter as $key => $test ) {
@@ -200,7 +195,6 @@ final class ConditionalLogic {
 		return $groups;
 	}
 
-	/** One column's test as alternatives (each a list of rules that must all hold). */
 	private static function column( string $col, mixed $test ): array {
 		$rule = static fn ( bool $eq, mixed $arg ) => array(
 			'col' => $col,
@@ -227,7 +221,6 @@ final class ConditionalLogic {
 		return $groups;
 	}
 
-	/** Distribute: (a ∨ b) ∧ (c ∨ d) = ac ∨ ad ∨ bc ∨ bd. */
 	private static function and( array $left, array $right ): array {
 		$out = array();
 		foreach ( $left as $l ) {

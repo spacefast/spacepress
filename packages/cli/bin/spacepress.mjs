@@ -3,7 +3,6 @@ import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { compiler, metadata } from '../lib/release.mjs';
 
-// The compiler's command table (runtime/SpacePress/Cli/commands.json), so help works before a download.
 function help() {
   const packaged = new URL('../lib/commands.json', import.meta.url);
   const checkout = new URL('../../../runtime/SpacePress/Cli/commands.json', import.meta.url);

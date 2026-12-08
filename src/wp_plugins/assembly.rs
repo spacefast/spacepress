@@ -21,9 +21,6 @@ struct Lock {
     plugins: Vec<Dependency>,
 }
 
-/// Lock version 2 guarantees every `treeSha256` reflects the unpatched upstream archive.
-/// Version 1 locks may carry tree digests written under removed build-time archive patches,
-/// so they are accepted on read and re-extracted once on upgrade.
 const LOCK_VERSION: u32 = 2;
 
 /// Owns temporary plugin trees. Keep alive until the canonical assembler finishes.
@@ -44,7 +41,6 @@ pub struct StagedPlugin {
     plugin: Plugin,
 }
 
-/// Extracts `zip` into `directory` and returns the tree's digest.
 fn unpack(plugin: &Plugin, zip: &Path, directory: &Path) -> Result<String> {
     archive::extract(zip, directory, plugin)?;
     archive::tree_digest(directory)
@@ -56,7 +52,6 @@ impl Prepared {
         Self::acquire_using(plan, lock_path, cache, Resource::url)
     }
 
-    // Separate resource naming from transport so local HTTP fixtures exercise the same locking path.
     fn acquire_using(
         plan: &Plan,
         lock_path: &Path,
@@ -72,7 +67,6 @@ impl Prepared {
                 }
                 let mut previous = BTreeMap::new();
                 for p in lock.plugins {
-                    // Lockfiles are input too; validate identities, versions, hashes and dependency edges.
                     let spec = Plugin {
                         slug: p.slug.clone(),
                         version: p.version.clone(),
@@ -109,9 +103,6 @@ impl Prepared {
             }
             let pin = plugin.sha256.as_deref().or_else(|| locked.map(|p| p.sha256.as_str()));
             let (zip, sha256) = acquire(plugin, pin, cache, &resource_url(&plugin.resource()))?;
-            // When a current-version lock already names this archive, its tree is the locked tree,
-            // so extraction waits until `install_into` finds no output folder holding it. Legacy
-            // version 1 locks may hold a patched tree digest, so always extract and verify.
             let (directory, tree_sha256) = match locked {
                 Some(locked) if lock_version == Some(LOCK_VERSION) && locked.sha256 == sha256 => {
                     (None, locked.tree_sha256.clone())
@@ -173,7 +164,6 @@ impl Prepared {
                 return Err(invalid("staged plugin archive is missing"));
             }
             let dest = staged_plugins.join(&tree.dependency.slug);
-            // Include case collisions even on a case-sensitive build host.
             for entry in std::fs::read_dir(staged_plugins)? {
                 let entry = entry?;
                 let name = entry.file_name();
@@ -198,7 +188,6 @@ impl Prepared {
                         tree.dependency.slug
                     )));
                 }
-                // The folder holds the locked tree, and the new tree is that same tree.
                 if previous
                     .is_some_and(|p| p.sha256 == tree.dependency.sha256 && p.tree_sha256 == tree.dependency.tree_sha256)
                 {
@@ -281,7 +270,6 @@ mod tests {
         assert!(extracted.join("example.php").is_file());
         let bytes = first.lock_bytes().unwrap();
         std::fs::write(&lock, &bytes).unwrap();
-        // Locked: nothing is extracted until an output folder is missing.
         let mut second = Prepared::acquire_using(&plan, &lock, &cache, |_| url.clone()).unwrap();
         assert!(second.trees()[0].directory.is_none());
         assert_eq!(second.lock_bytes().unwrap(), bytes);
@@ -292,7 +280,6 @@ mod tests {
             std::fs::read(output.join("example/example.php")).unwrap()
         );
         assert_eq!(second.lock_bytes().unwrap(), bytes);
-        // An output folder holding the locked tree is kept; one with a local change is refused.
         let mut third = Prepared::acquire_using(&plan, &lock, &cache, |_| url.clone()).unwrap();
         third.install_into(&output).unwrap();
         assert!(
@@ -324,8 +311,6 @@ mod tests {
         std::fs::create_dir_all(&cache).unwrap();
         std::fs::write(cache.join(format!("{archive_sha}.zip")), &zip_bytes).unwrap();
 
-        // Simulate an existing output directory holding a previously patched mcp-adapter tree
-        // alongside a legacy version 1 lock recording that patched tree digest.
         let output = temp.path().join("plugins");
         let existing = output.join("mcp-adapter");
         std::fs::create_dir_all(&existing).unwrap();
@@ -365,7 +350,6 @@ mod tests {
         let unpatched_tree_sha = upgraded.trees()[0].dependency.tree_sha256.clone();
         assert_ne!(unpatched_tree_sha, patched_tree_sha);
 
-        // Local edits on top of the legacy patched output must still be refused.
         let local_edit = existing.join("local.txt");
         std::fs::write(&local_edit, "user change").unwrap();
         let refused = upgraded.install_into(&output).unwrap_err();
@@ -386,7 +370,6 @@ mod tests {
         assert_eq!(v2_lock.plugins[0].tree_sha256, unpatched_tree_sha);
         std::fs::write(&lock, &v2_bytes).unwrap();
 
-        // Once upgraded to version 2, subsequent builds keep the unpatched tree without extracting.
         let mut next = Prepared::acquire_using(&plan, &lock, &cache, unreachable_url).unwrap();
         assert!(next.trees()[0].directory.is_none());
         next.install_into(&output).unwrap();

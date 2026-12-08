@@ -1,4 +1,3 @@
-//! Read declarations without loading a CMS package or executing JavaScript.
 use oxc_allocator::Allocator;
 use oxc_parser::Parser;
 use oxc_span::SourceType;
@@ -105,8 +104,6 @@ pub(crate) fn parse(path: &Path, text: &str, source: Source) -> Result<Value, Fa
                 init: Some(expr),
                 ..
             } => {
-                // A declaration can be referenced at several export paths. Keep
-                // failures relative to its value until the use supplies a path.
                 let value = reader.value(expr, "", 0);
                 if reader.wrappers.contains_key(name) || reader.values.insert(name.clone(), value).is_some() {
                     return Err(fail("", format!("duplicate binding {name}")));
@@ -123,8 +120,6 @@ pub(crate) fn parse(path: &Path, text: &str, source: Source) -> Result<Value, Fa
         }
     }
     let result = result.ok_or_else(|| fail("", "expected a default export (or supply a JSON schema export)"))?;
-    // Unused declarations must still satisfy the declarative-only boundary.
-    // They have no path in the export, so point at its root and name the binding.
     for (name, value) in &reader.values {
         if let Err(e) = value {
             return Err(fail("", format!("in const {name} at {:?}: {}", e.pointer, e.reason)));
@@ -133,7 +128,6 @@ pub(crate) fn parse(path: &Path, text: &str, source: Source) -> Result<Value, Fa
     Ok(result)
 }
 
-// JSON exports must not silently overwrite declarations with duplicate keys.
 struct UniqueJson(Value);
 impl<'de> Deserialize<'de> for UniqueJson {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {

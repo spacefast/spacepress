@@ -10,24 +10,6 @@ use SpacePress\Wp\Abilities\JsonSchema;
 use SpacePress\Wp\Runtime;
 use SpacePress\Wp\SchemaVersions;
 
-/**
- * The ways in to runtime schema changes (spec §2.10), all over {@see SchemaVersions}:
- *
- * - Abilities `<app>/schema-read`, `<app>/schema-propose` and `<app>/schema-apply`, served by core's
- *   run route and the MCP Adapter like every other ability of the app. Reading and proposing need
- *   `manage_options`. Applying needs `sp_apply_schema`, a capability of its own, which this
- *   module gives the administrator role once ({@see grant()}); from then on it is an ordinary
- *   capability that a role or a user can be refused. A credential can be denied applying on its
- *   own through the `sp_<app>_schema_apply_denied` option ({@see mayApply()}).
- * - `wp spacepress schema list | diff <version> | apply <file> | rollback <version>`: the trusted CLI,
- *   which needs no capability (`spacepress schema …` forwards to it).
- * - A screen, "Schema versions", declared once for both admins (runtime/admin/lib/screens.php):
- *   under Tools in classic wp-admin and in SpacePress Admin's sidebar. It lists the versions through
- *   `<app>/schema-read`, so it shows exactly what an agent reads.
- *
- * Every apply records who made it: the user, and the application password's UUID and name when one
- * signed the request (never the secret), or `wp-cli`.
- */
 final class Surfaces {
 
 	public const APPLY = 'sp_apply_schema';
@@ -35,14 +17,12 @@ final class Surfaces {
 
 	public static function register(): void {
 		if ( ! function_exists( 'add_action' ) ) {
-			return; // the runtime loaded outside WordPress (the pure PHP suites): nothing to serve
+			return;
 		}
 		add_filter( 'sp_ability_operations', array( self::class, 'operations' ), 10, 2 );
-		// Installing, not serving: a managed build grants it from initialize (Runtime::initialize).
 		add_action( 'init', static fn () => Runtime::installs() ? self::grant() : null );
 		add_action( 'wp_create_application_password', array( self::class, 'inheritDeny' ), 10, 2 );
 		add_action( 'sp_admin_screens', array( self::class, 'screen' ) );
-		// Outside the app's command transaction: applying takes the schema lock and commits its own.
 		$command = static fn () => Runtime::command( 'schema', self::wpCli( ... ) );
 		did_action( 'sp_runtime_loaded' ) ? $command() : add_action( 'sp_runtime_loaded', $command );
 	}
@@ -54,36 +34,26 @@ final class Surfaces {
 			?? throw HttpError::notFound( 'This app does not use runtime schema changes (runtimeSchema: true in spacepress.config.ts)' );
 	}
 
-	/** Records that the administrator role was given `sp_apply_schema` once, so it is never given again. */
 	private const GRANTED = 'sp_schema_apply_granted';
 
-	/** Whether {@see grant()} has nothing left to do. */
 	public static function granted(): bool {
 		$plugin = Runtime::plugin();
 
 		return null === $plugin || SchemaVersions::of( $plugin ) === null || get_option( self::GRANTED ) !== false;
 	}
 
-	/**
-	 * Gives the administrator role `sp_apply_schema` the first time an app with runtime schema
-	 * changes runs on the site, and never again: from then on it is an ordinary capability, and
-	 * `wp cap remove administrator sp_apply_schema` (or `wp user remove-cap`) takes it away for good.
-	 */
 	public static function grant(): void {
 		$plugin = Runtime::plugin();
 		if ( null === $plugin || SchemaVersions::of( $plugin ) === null || get_option( self::GRANTED ) !== false ) {
 			return;
 		}
 		$role = get_role( 'administrator' );
-		// A role that already says something about the capability (an explicit false, from before
-		// the grant was recorded) keeps what it says.
 		if ( null !== $role && ! array_key_exists( self::APPLY, $role->capabilities ) ) {
 			$role->add_cap( self::APPLY );
 		}
 		update_option( self::GRANTED, gmdate( 'c' ), false );
 	}
 
-	/** The application password that signed this request, or null. */
 	private static function credential(): ?array {
 		$uuid = function_exists( 'rest_get_authenticated_app_password' ) ? rest_get_authenticated_app_password() : null;
 		if ( ! is_string( $uuid ) || '' === $uuid ) {
@@ -97,7 +67,6 @@ final class Surfaces {
 		);
 	}
 
-	/** Who is applying: the signed-in user and the credential, as a version records them. */
 	private static function actor( string $via ): array {
 		$user       = wp_get_current_user();
 		$actor      = array(
@@ -114,11 +83,6 @@ final class Surfaces {
 		return 'sp_' . ( Runtime::plugin()?->schema->name() ?? 'app' ) . '_schema_apply_denied';
 	}
 
-	/**
-	 * What signed this request, for the deny list: `['kind' => 'application-password', 'uuid' => …]`,
-	 * `['kind' => 'bearer']` for a SpacePress Identity access token, or `['kind' => 'session']` (a
-	 * wp-admin cookie, or WP-CLI, which never reaches the ability).
-	 */
 	private static function signed_with(): array {
 		$credential = self::credential();
 		if ( null !== $credential ) {
@@ -132,12 +96,6 @@ final class Surfaces {
 		return null !== $bearer ? array( 'kind' => 'bearer' ) : array( 'kind' => 'session' );
 	}
 
-	/**
-	 * The deny list. An entry that is a password UUID on its own (the form the first release
-	 * documented) denies that password, whoever it belongs to.
-	 *
-	 * @return list<array{user?: int, credential?: string, password?: string}>
-	 */
 	private static function denied(): array {
 		$denied = get_option( self::denied_option(), array() );
 		$out    = array();
@@ -152,7 +110,6 @@ final class Surfaces {
 		return $out;
 	}
 
-	/** Whether a deny entry covers this user signing in this way. */
 	private static function covers( array $entry, int $user, array $signed ): bool {
 		if ( isset( $entry['user'] ) && $entry['user'] !== $user ) {
 			return false;
@@ -164,14 +121,6 @@ final class Surfaces {
 		return ( $entry['credential'] ?? null ) === $signed['kind'];
 	}
 
-	/**
-	 * Whether the current request may apply: the capability, and a credential the deny list
-	 * (`sp_<app>_schema_apply_denied`) doesn't cover. An entry names a user and either one
-	 * application password (`password`: its UUID) or a kind of credential (`credential`:
-	 * `application-password` for all of that user's passwords, present and future; `bearer` for
-	 * every SpacePress Identity access token they are issued). A wp-admin session is never denied this
-	 * way: take the capability from the user instead.
-	 */
 	private static function may_apply(): bool {
 		if ( ! current_user_can( self::APPLY ) ) {
 			return false;
@@ -215,10 +164,6 @@ final class Surfaces {
 		}
 	}
 
-	/**
-	 * A version as the surfaces show it: without the app name, which every row shares, and with
-	 * `by` and `summary`, who made it and each change in a sentence.
-	 */
 	private static function version( array $row ): array {
 		return array_diff_key( $row, array( 'app' => true ) )
 			+ array(
@@ -227,12 +172,6 @@ final class Surfaces {
 			);
 	}
 
-	/**
-	 * The three abilities, added to the app's operation list.
-	 *
-	 * @param list<array> $ops
-	 * @return list<array>
-	 */
 	public static function operations( array $ops, string $app ): array {
 		$plugin = Runtime::plugin();
 		if ( null === $plugin || SchemaVersions::of( $plugin ) === null ) {
@@ -245,8 +184,6 @@ final class Surfaces {
 					'type'        => 'integer',
 					'description' => 'The version this change was made against: the `version` schema-read returned.',
 				),
-				// A read-only ability runs over GET, where a query string can't carry typed JSON, so the
-				// changes may also come as one JSON string (as `where` does on list abilities).
 				'changes' => array(
 					'type'        => array( 'array', 'string' ),
 					'items'       => array( 'type' => 'object' ),
@@ -292,14 +229,11 @@ final class Surfaces {
 				$guard( current_user_can( self::READ ), 'read the schema versions' );
 				$versions = self::versions();
 
-				// Who made each version (a login, an application password's name) is personal data: a
-				// credential scoped without it reads the versions without them.
 				$personal = \SpacePress\Wp\AgentScope::may( 'personal' );
 				$shown    = static function ( array $row ) use ( $personal ): array {
 					if ( $personal ) {
 						return self::version( $row );
 					}
-					// `by` is built from the same actor, so it goes with it.
 					$row['actor'] = array_intersect_key(
 						$row['actor'],
 						array(
@@ -374,8 +308,6 @@ final class Surfaces {
 					self::actor( 'ability' )
 				);
 
-				// As schema-read shows it: without the login and password name for a credential
-				// scoped without personal data.
 				return \SpacePress\Wp\AgentScope::may( 'personal' ) ? self::version( $row )
 					: array(
 						'actor' => array_intersect_key(
@@ -392,7 +324,6 @@ final class Surfaces {
 		return $ops;
 	}
 
-	/** `wp spacepress schema …` as WP-CLI runs it: one JSON document, `{data}` or `{error}`, and the exit code. */
 	public static function wpCli( array $args, array $flags ): int { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		try {
 			[$code, $out] = array( 0, array( 'data' => self::cli( $args, $flags ) ) );
@@ -404,12 +335,6 @@ final class Surfaces {
 		return $code;
 	}
 
-	/**
-	 * `wp spacepress schema list | diff <version> | apply <file|-> [--parent=<n>] | rollback <version> [--parent=<n>]`.
-	 *
-	 * @param list<string> $args
-	 * @param array<string, string|true> $flags
-	 */
 	public static function cli( array $args, array $flags ): mixed {
 		$versions = self::versions();
 		$number   = static function ( ?string $raw, string $what ): int {
@@ -419,7 +344,6 @@ final class Surfaces {
 
 			return (int) $raw;
 		};
-		// The newest stored version, not the one this process loaded: another may have been applied since.
 		$newest = static function () use ( $versions ): int {
 			$rows = $versions->list();
 
@@ -453,7 +377,6 @@ final class Surfaces {
 				} catch ( \JsonException $e ) {
 					throw HttpError::invalidInput( "$file is not JSON: " . $e->getMessage() );
 				}
-				// A bare list of changes is the common case; a whole change set is accepted too.
 				$change_set = is_array( $change_set ) && array_is_list( $change_set ) ? array(
 					'format'  => Loader::FORMAT,
 					'changes' => $change_set,
@@ -466,8 +389,6 @@ final class Surfaces {
 		};
 	}
 
-	/** Tools → Schema versions, for administrators, when the app uses runtime schema changes. */
-	/** The versions screen, for both admins (SpacePress Admin's screen API; absent with `admin: false`). */
 	public static function screen(): void {
 		$plugin = Runtime::plugin();
 		if ( null === $plugin || SchemaVersions::of( $plugin ) === null || ! function_exists( 'sp_admin_register_screen' ) ) {
@@ -522,13 +443,11 @@ final class Surfaces {
 		);
 	}
 
-	/** The lines above the versions on the screen: the active version, and what a deploy would keep. */
 	public static function summary(): array {
 		$versions = self::versions();
 		try {
 			$deploy = $versions->deployCheck();
 		} catch ( Refused $broken ) {
-			// A broken chain: the screen says so instead of failing.
 			return array( ucfirst( $broken->getMessage() ) . '.' );
 		}
 		$lines = array( sprintf( 'Active version: %d. The build this site runs contains version %d.', $versions->active()['version'], $deploy['build']['version'] ) );
@@ -539,7 +458,6 @@ final class Surfaces {
 		return $lines;
 	}
 
-	/** Who made a version, in words. */
 	private static function by( array $row ): string {
 		if ( ! isset( $row['actor']['login'] ) && isset( $row['actor']['user'] ) ) {
 			return 'user ' . $row['actor']['user'] . ( ( $row['actor']['via'] ?? null ) === 'wp-cli' ? ' (WP-CLI)' : '' );
@@ -552,7 +470,6 @@ final class Surfaces {
 		return ( $row['actor']['via'] ?? null ) === 'wp-cli' ? $who . ' (WP-CLI)' : $who;
 	}
 
-	/** One change in a sentence. */
 	public static function describe( array $change ): string {
 		$kind  = $change['kind'] ?? $change['global'] ?? '';
 		$field = isset( $change['field'] ) ? "$kind.{$change['field']}" : $kind;

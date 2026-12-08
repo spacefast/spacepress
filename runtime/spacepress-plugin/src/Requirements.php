@@ -3,11 +3,6 @@ declare(strict_types=1);
 
 namespace SpacePressPlugin;
 
-/**
- * What SpacePress needs from this site, and installing the plugins among it. The setup screen uses the
- * versions and checksums of the compiler that wrote this plugin (`requirements.json`); `spacepress push`
- * sends the ones of the compiler that made the build it deploys.
- */
 final class Requirements {
 
 	private const LABELS = array(
@@ -18,9 +13,7 @@ final class Requirements {
 		'polylang'             => 'Polylang',
 		'woocommerce'          => 'WooCommerce',
 	);
-	/** Needed only by an app that declares `locales`. */
 	private const OPTIONAL = array( 'polylang' );
-	/** Optional commerce plugins that `spacepress push` may install on demand without affecting base checks. */
 	private const OPTIONAL_INSTALLABLE = array( 'woocommerce' );
 
 	private static function pins(): array {
@@ -30,17 +23,10 @@ final class Requirements {
 		return $pins;
 	}
 
-	/** @return array<string, array{version: string, sha256: string}> the plugins this plugin's compiler pins */
 	public static function pinned(): array {
 		return self::pins()['plugins'];
 	}
 
-	/**
-	 * Every installed plugin by directory, with its version and whether it is active. `spacepress push`
-	 * compares this with what the build it deploys needs.
-	 *
-	 * @return array<string, array{version: string, active: bool}>
-	 */
 	public static function installed(): array {
 		require_once ABSPATH . 'wp-admin/includes/plugin.php';
 		$installed = array();
@@ -56,12 +42,6 @@ final class Requirements {
 		return $installed;
 	}
 
-	/**
-	 * Every requirement of this plugin's compiler with what the site has. `ok` for a plugin means
-	 * installed at the pinned version or newer and active.
-	 *
-	 * @return list<array{id: string, label: string, required: string, found: ?string, ok: bool, optional: bool, plugin: bool}>
-	 */
 	public static function checks(): array {
 		$pins      = self::pins();
 		$wordpress = (string) get_bloginfo( 'version' );
@@ -115,17 +95,14 @@ final class Requirements {
 		return self::LABELS[ $slug ] ?? $slug;
 	}
 
-	/** True when the server and the plugins every app needs are there. */
 	public static function ready(): bool {
 		return array_filter( self::checks(), static fn ( array $check ): bool => ! $check['ok'] && ! $check['optional'] ) === array();
 	}
 
-	/** What the server itself lacks (WordPress, PHP, zip): nothing a deployment can install. */
 	public static function server(): array {
 		return array_values( array_filter( self::checks(), static fn ( array $check ): bool => ! $check['plugin'] && ! $check['ok'] ) );
 	}
 
-	/** The installed plugin's main file (`slug/file.php`) for a directory slug, or null. */
 	private static function file( string $slug ): ?string {
 		wp_cache_delete( 'plugins', 'plugins' );
 		foreach ( array_keys( get_plugins() ) as $file ) {
@@ -137,18 +114,7 @@ final class Requirements {
 		return null;
 	}
 
-	/**
-	 * Install and activate each of `$pins` the site lacks: the ZIP comes from wordpress.org at the
-	 * pinned version and is installed only when its SHA-256 is the pinned one. A plugin already there at
-	 * that version or newer is only activated. Returns what it touched; throws on the first failure.
-	 *
-	 * `$network` activates them for every site of a network; left out, they follow SpacePress itself.
-	 *
-	 * @param array<string, array{version: string, sha256: string}> $pins
-	 * @return list<string>
-	 */
 	public static function install( array $pins, ?bool $network = null ): array {
-		// On a network where SpacePress is active for every site, so is what it depends on.
 		$network ??= is_multisite() && is_plugin_active_for_network( plugin_basename( SP_PLUGIN_FILE ) );
 		require_once ABSPATH . 'wp-admin/includes/file.php';
 		require_once ABSPATH . 'wp-admin/includes/misc.php';
@@ -160,8 +126,6 @@ final class Requirements {
 				|| ! is_string( $pin['version'] ?? null ) || preg_match( '/\A[0-9A-Za-z][0-9A-Za-z.+-]*\z/D', $pin['version'] ) !== 1 || ! Site::validId( $pin['sha256'] ?? null ) ) {
 				throw new \RuntimeException( 'A plugin to install needs a slug, a version and a SHA-256' );
 			}
-			// Only the plugins SpacePress itself depends on (plus optional commerce), whatever version a build asks for.
-			// `spacepress push` brings this plugin up to its own version first, so the two lists are the same.
 			if ( ! isset( self::pins()['plugins'][ $slug ] ) && ! in_array( $slug, self::OPTIONAL_INSTALLABLE, true ) ) {
 				throw new \RuntimeException( "$slug is not a plugin SpacePress installs" );
 			}

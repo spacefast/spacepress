@@ -1,9 +1,4 @@
 <?php
-// Runs with the ORIGINAL identity plugin (spacefast-identity, from the original runtime) active and
-// the new app's plugin inactive (so nothing of the new app touches these users before migration): signs app users in the way the original Space did (an email-code login
-// creates the account and verifies its email; joining the Space stamps _spacefast_app_user), then
-// prints the rows that produced as JSON (users.json; replay-users.php loads it where the original
-// plugin isn't available).
 declare(strict_types=1);
 
 global $wpdb;
@@ -23,11 +18,9 @@ wp_update_user(
 $join( $ada );
 $bo = Spacefast\Identity\Plugin::$accounts->emailLogin( 'bo@example.test' );
 $join( $bo );
-// Suspended by the Space's owner on the original platform.
 $cy = Spacefast\Identity\Plugin::$accounts->emailLogin( 'cy@example.test' );
 $join( $cy );
 $wpdb->update( "{$wpdb->prefix}sfi_accounts", array( 'status' => 'suspended' ), array( 'wp_user_id' => $cy ) );
-// An app user of another Space on the same installation stays where it is.
 $other = Spacefast\Identity\Plugin::$accounts->emailLogin( 'other@example.test' );
 update_user_meta( $other, '_spacefast_app_user', 'other-space' );
 

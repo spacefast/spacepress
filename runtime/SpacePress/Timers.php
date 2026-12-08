@@ -2,33 +2,20 @@
 declare(strict_types=1);
 namespace SpacePress;
 
-/**
- * Request-scoped timers. There is no event loop: a timer callback runs only when the request waits
- * (the promise job loop calls runNext() once microtasks are empty and its promise is still pending).
- * See docs/decisions/2026-11-07-stdlib-objects.md.
- *
- * - Ordering is (due time, creation order), as in Node and the HTML timer task source.
- * - The clock is Js::now(). With SP_NOW pinned, waiting advances a virtual clock instead of sleeping.
- * - Total waiting is capped by the request budget; exceeding it is a RangeError at the wait.
- */
 final class Timers {
 
-	/** @var array<int, array{due: int|float, seq: int, callback: \Closure, args: list<mixed>, site: string, internal: bool}> */
 	private static array $pending          = array();
 	private static int $next               = 1;
 	private static int|float $waited       = 0;
 	private static int|float|null $virtual = null;
 
 	public static function set( \Closure $callback, mixed $delay, array $args = array(), string $site = '', bool $internal = false ): int {
-		// HTML timer initialization: ToNumber, NaN and negatives are 0, and Node clamps
-		// delays outside the signed 32-bit range to 1ms.
 		$ms = Js::toNumber( $delay );
 		$ms = is_nan( (float) $ms ) || $ms < 0 ? 0 : $ms;
 		if ( $ms > 2147483647 ) {
 			$ms = 1; }
 		$ms = max( 1, (int) floor( $ms ) );
 		$id = self::$next++;
-		// The callback reads as the viewer bound when the timer was set, whenever it fires.
 		$viewer               = Seam::viewer();
 		$bound                = static fn ( mixed ...$args ): mixed => Seam::asViewer( $viewer, static fn () => $callback( ...$args ) );
 		self::$pending[ $id ] = array(
@@ -50,14 +37,12 @@ final class Timers {
 		return JsUndefined::Value;
 	}
 
-	/** Node's setTimeout returns a Timeout object; checked JavaScript gets an opaque handle like it. */
 	public static function handle( int $id ): JsTimeout {
 		return new JsTimeout( $id ); }
 
 	public static function pending(): int {
 		return count( self::$pending ); }
 
-	/** Milliseconds until the earliest pending timer is due, or null when none are pending. */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match existing Timers camelCase methods.
 	public static function nextWaitMs(): ?float {
 		if ( array() === self::$pending ) {
@@ -72,16 +57,11 @@ final class Timers {
 		return max( 0.0, (float) ( $due - self::clock() ) );
 	}
 
-	/** Milliseconds remaining in this request's timer wait budget. */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match existing Timers camelCase methods.
 	public static function remainingBudgetMs(): float {
 		return max( 0.0, (float) ( self::budget() - self::$waited ) );
 	}
 
-	/**
-	 * Charge elapsed wait time spent while at least one timer is pending (for example inside
-	 * `Fetch::step()`), enforcing the same request budget as `runNext()`.
-	 */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match existing Timers camelCase methods.
 	public static function chargeWait( float $ms ): void {
 		if ( $ms <= 0.0 ) {
@@ -94,7 +74,6 @@ final class Timers {
 		self::$waited += $ms;
 	}
 
-	/** Runs the earliest timer if it is already due without sleeping, reporting whether one ran. */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match existing Timers camelCase methods.
 	public static function runDue(): bool {
 		if ( array() === self::$pending ) {
@@ -115,7 +94,6 @@ final class Timers {
 		return true;
 	}
 
-	/** Waits for the earliest timer, runs exactly that callback, and reports whether one ran. */
 	public static function runNext(): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( array() === self::$pending ) {
 			return false; }
@@ -152,14 +130,6 @@ final class Timers {
 		self::reset();
 	}
 
-	/**
-	 * Runs one handler with request-scoped timers. Handlers nest (a hook running inside an action), so
-	 * only the outermost call owns the timer list and performs the handler-end check.
-	 *
-	 * @template T
-	 * @param \Closure(): T $handler
-	 * @return T
-	 */
 	public static function run( \Closure $handler ): mixed {
 		if ( self::$depth++ > 0 ) {
 			try {

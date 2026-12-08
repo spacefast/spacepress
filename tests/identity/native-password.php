@@ -24,7 +24,6 @@ echo "PASS native WordPress password sign-in accepts any verified email, preserv
 
 require __DIR__ . '/native-auth-storage.php';
 
-// Real process death rolls back only the interrupted page; concurrent workers share a row lock.
 $inventory = 'sp_identity_password_inventory';
 update_option(
 	$inventory,

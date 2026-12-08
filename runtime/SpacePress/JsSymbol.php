@@ -2,10 +2,6 @@
 declare(strict_types=1);
 namespace SpacePress;
 
-/**
- * A JavaScript symbol. PHP object identity is symbol identity. The registry
- * behind Symbol.for lives for one request, like every module-level value.
- */
 final class JsSymbol {
 
 	private const WELL_KNOWN         = array( 'asyncIterator', 'hasInstance', 'iterator', 'toStringTag' );
@@ -14,13 +10,11 @@ final class JsSymbol {
 
 	private function __construct( public readonly string|JsUndefined $description, public readonly ?string $registryKey = null, public readonly bool $isWellKnown = false ) {} // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 
-	/** `Symbol(description)`: a fresh symbol each call. */
 	public static function create( JsArray $args ): self {
 		$description = array_key_exists( 0, $args->a ) ? $args->a[0] : JsUndefined::Value;
 		return new self( JsUndefined::Value === $description ? JsUndefined::Value : Js::str( $description ) );
 	}
 
-	/** `Symbol.for(key)`: one symbol per key string for the request. */
 	public static function for( mixed $key ): self {
 		$key                             = Js::str( $key );
 		return self::$registry[ $key ] ??= new self( $key, $key );

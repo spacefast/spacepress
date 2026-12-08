@@ -1,5 +1,3 @@
-// Was src/layouts/Base.astro: the page's <html>, <head> and <body> are WordPress's now, so the
-// layout keeps the header, main and footer; `title` and `description` became `metadata`.
 import { Link, type LayoutProps } from "spacepress/app";
 
 // Draws its own header and footer: the blank block template, so the theme's parts don't double them

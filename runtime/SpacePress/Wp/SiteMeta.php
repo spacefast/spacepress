@@ -4,16 +4,8 @@ declare(strict_types=1);
 
 namespace SpacePress\Wp;
 
-/**
- * `defineConfig({ meta })`: the site's public identity. It is what anyone may see, even on a private
- * Space, so it renders on the sign-in screen as well as on pages. The title and description are the
- * defaults a page's own `metadata` overrides (`AppRouter::head`); the favicon replaces WordPress's site
- * icon tags unless the owner set a Site Icon; the Open Graph image is the default card for pages
- * that set none.
- */
 final class SiteMeta {
 
-	/** @var array<string, mixed> */
 	private static array $meta = array();
 
 	public static function register( Plugin $plugin ): void {
@@ -21,7 +13,6 @@ final class SiteMeta {
 		if ( array() === self::$meta ) {
 			return;
 		}
-		// The owner's Site Title and Tagline win; the config fills them while they are empty.
 		if ( is_string( self::$meta['title'] ?? null ) ) {
 			add_filter( 'option_blogname', static fn ( $value ) => '' === $value || false === $value ? self::$meta['title'] : $value );
 		}
@@ -35,15 +26,8 @@ final class SiteMeta {
 		}
 	}
 
-	/**
-	 * The site metadata defaults merged below every route's own (`AppRouter::head` takes them first).
-	 *
-	 * @return array<string, mixed>
-	 */
 	public static function defaults(): array {
 		$out = array();
-		// The site title is a default title (`{ default }`): a layout's `title.template` doesn't wrap it.
-		// It is the Site Title WordPress holds, so an owner's rename in Settings reaches page heads.
 		if ( is_string( self::$meta['title'] ?? null ) && '' !== self::$meta['title'] ) {
 			$out['title'] = array( 'default' => get_bloginfo( 'name' ) );
 		}
@@ -58,10 +42,6 @@ final class SiteMeta {
 		return $out;
 	}
 
-	/**
-	 * A resolved image's URL: an `https://` URL as written, a `public/` file by its site path, or an
-	 * app asset's URL in the app plugin. Null when the image isn't set.
-	 */
 	public static function url( string $key ): ?string {
 		$image = self::$meta[ $key ] ?? null;
 		if ( ! is_array( $image ) || ! is_string( $image['url'] ?? null ) ) {
@@ -75,7 +55,6 @@ final class SiteMeta {
 		};
 	}
 
-	/** The favicon `<link>`, unless the owner chose a Site Icon in WordPress, which then prints its own. */
 	public static function favicon(): void {
 		if ( has_site_icon() ) {
 			return;

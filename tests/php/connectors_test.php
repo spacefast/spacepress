@@ -2,14 +2,6 @@
 
 declare(strict_types=1);
 
-/*
- * Host connectors (`connectors.call` / `connectors.enqueue` from "spacepress") on an in-process
- * WordPress (tests/php/wp.php). `call` asks the `sp_connectors_call` filter now and returns its answer.
- * `enqueue` queues the built-in `spacepress.connector` job in the action's transaction: a rollback
- * queues nothing, the host is asked only after commit and outside any transaction, a `key` keeps one
- * queued call, and a failing call is retried with the runner's backoff until it gives up.
- */
-
 use SpacePress\Connectors;
 use SpacePress\HttpError;
 use SpacePress\Jobs\Runner;
@@ -59,8 +51,6 @@ $schema['actions']['deals']  = array(
 	'idempotent' => false,
 	'signature'  => null,
 );
-// What `spacepress build` writes for connectors.enqueue(...), connectors.call(...) and the tool
-// paths connectors.crm.deals.list(...) / connectors.crm.deals.archive.enqueue(...) (tests/spacepress_cutover.rs).
 $functions = file_get_contents( dirname( __DIR__ ) . '/fixtures/blog/functions.php' ) . <<<'PHP'
 
 function action__ship($ctx, \SpacePress\JsObject $input)
@@ -97,13 +87,11 @@ $job        = static fn ( string $id ) => $wp->sql( 'SELECT `state`, `attempts`,
 $due        = static fn ( string $id ) => $wp->sql( "UPDATE {prefix}sp__jobs SET `runAt` = '2000-01-01T00:00:00.000Z' WHERE `id` = ?", array( $id ) );
 $connection = \SpacePress\Wp\Runtime::plugin()->connection();
 
-// ---- without a host transport, both refuse before doing anything
 [$status, $problem] = $wp->call( 'POST', '/actions/ship', array( 'order' => 'A-1' ) );
 eq( 'enqueue without sp_connectors_call is a 503 and queues nothing', array( $status, $problem['code'] ?? null, count( $jobs() ) ), array( 503, 'connectors_unavailable', 0 ) );
 [$status, $problem] = $wp->call( 'POST', '/actions/lookup', array( 'q' => 'ada' ) );
 eq( 'call without sp_connectors_call is a 503', array( $status, $problem['code'] ?? null ), array( 503, 'connectors_unavailable' ) );
 
-// ---- the host transport: records each call and whether a transaction was open
 $calls  = array();
 $answer = true;
 add_filter(
@@ -134,7 +122,6 @@ add_filter(
 	5
 );
 
-// ---- call(): synchronous, inside the request, its answer returned as JSON
 $calls            = array();
 [$status, $found] = $wp->call( 'POST', '/actions/lookup', array( 'q' => 'ada' ) );
 eq(
@@ -159,7 +146,6 @@ add_filter( 'sp_connectors_call', static fn ( mixed $result, string $role ) => '
 eq( 'a WP_Error from the host is the call\'s HTTP problem', array( $status, $problem['code'] ?? null, $problem['detail'] ?? null ), array( 504, 'crm_down', 'CRM is down' ) );
 remove_all_filters( 'sp_connectors_call', 20 );
 
-// ---- tool paths: connectors.crm.deals.list(...) reaches the host as role "crm", tool "deals.list"
 $calls            = array();
 [$status, $deals] = $wp->call( 'POST', '/actions/deals', array( 'stage' => 'won' ) );
 $archive          = array_values( array_filter( $jobs(), static fn ( array $row ): bool => $row['id'] === ( $deals['queued'] ?? null ) ) );
@@ -189,7 +175,6 @@ eq(
 );
 $wp->sql( "DELETE FROM {prefix}sp__jobs WHERE `job` = 'spacepress.connector'" );
 
-// ---- enqueue(): a rollback queues nothing
 $calls    = array();
 [$status] = $wp->call(
 	'POST',
@@ -201,7 +186,6 @@ $calls    = array();
 );
 eq( 'a handler that throws after enqueue queues nothing and asks no host', array( $status, count( $jobs() ), $calls ), array( 409, 0, array() ) );
 
-// ---- enqueue(): the job commits with the request; the host is asked only when it runs
 [$status, $id] = $wp->call( 'POST', '/actions/ship', array( 'order' => 'A-2' ) );
 $queued        = $jobs();
 eq(
@@ -230,7 +214,6 @@ eq(
 	array( 'done', 1, array( 'order' => 'A-2' ), 'queued', $id, 1, false )
 );
 
-// ---- a failing call is retried with the runner's backoff, then gives up
 $calls       = array();
 $answer      = new \WP_Error( 'fulfilment_down', 'Fulfilment API answered 503' );
 [, $failing] = $wp->call( 'POST', '/actions/ship', array( 'order' => 'B-1' ) );
@@ -278,14 +261,12 @@ eq(
 );
 remove_all_filters( 'sp_connectors_call', 30 );
 
-// ---- a queued call no connector answers (the filter passes null through) is retried, not done
 add_filter( 'sp_connectors_call', static fn ( mixed $result, string $role ): mixed => 'fulfilment' === $role ? null : $result, 40, 2 );
 [, $unanswered] = $wp->call( 'POST', '/actions/ship', array( 'order' => 'E-1' ) );
 $result         = Runner::run( $unanswered );
 eq( 'a null answer fails the attempt for a retry', array( $result['state'] ?? null, str_contains( (string) $job( $unanswered )['lastError'], 'No connector answered fulfilment:create_shipment' ) ), array( 'failed', true ) );
 remove_all_filters( 'sp_connectors_call', 40 );
 
-// ---- undefined fields are left out of the arguments, now and queued alike
 $calls = array();
 Connectors::call(
 	'crm',
@@ -325,7 +306,6 @@ eq(
 	)
 );
 
-// ---- enqueue checks its input before queueing
 $refusal = static function ( callable $fn ): string {
 	try {
 		$fn();

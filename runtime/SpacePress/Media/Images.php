@@ -6,14 +6,8 @@ namespace SpacePress\Media;
 
 use SpacePress\HttpError;
 
-/**
- * Named image sizes (phase 2 §7.2): WpMedia's renditions use core's image_resize_dimensions() (its
- * rounding, no upscaling and resize filters), with the crop origin moved to the focal point when
- * one is set.
- */
 final class Images {
 
-	/** Formats GD and WordPress both resize. SVG, AVIF and animated GIFs get no sizes. */
 	public const RESIZABLE = array( 'image/jpeg', 'image/png', 'image/gif', 'image/webp' );
 
 	/**
@@ -38,17 +32,14 @@ final class Images {
 		return $dims;
 	}
 
-	/** x0 = clamp(focal * W - w/2, 0, W - w). */
 	private static function origin( float $focal, int $full, int $crop ): int {
 		return (int) max( 0, min( $full - $crop, round( $focal * $full - $crop / 2 ) ) );
 	}
 
-	/** True when $path is a still image in a format WpMedia resizes. */
 	public static function resizable( string $path, string $mime ): bool {
 		return in_array( $mime, self::RESIZABLE, true ) && ! ( 'image/gif' === $mime && self::animated( $path ) );
 	}
 
-	/** More than one image descriptor, walking the GIF block structure. */
 	private static function animated( string $path ): bool {
 		$b = (string) @file_get_contents( $path );
 		$n = strlen( $b );
@@ -84,7 +75,6 @@ final class Images {
 		return false;
 	}
 
-	/** Validate a focal point from request input: {x, y} in 0..1, or null. */
 	public static function focal( mixed $v ): ?array {
 		if ( null === $v ) {
 			return null;

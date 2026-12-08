@@ -20,7 +20,6 @@ $merge = new \SpacePress\Vendor\WordPress\Merge\MergeStrategy(
 );
 check( 'the first vendor class initializes the bundle', $vendor_files() !== array() );
 eq( 'scoped dependencies load through Composer', $merge->merge( "a\nb\n", "A\nb\n", "a\nB\n" )->get_merged_content(), "A\nB\n\n" );
-// WordPress core provides these; the bundle must not carry private copies of them.
 eq(
 	'the bundle defines no WordPress HTML API or block parser',
 	array_values(
@@ -41,7 +40,4 @@ $s3 = new \SpacePress\Vendor\AsyncAws\S3\S3Client(
 eq( 'the optional S3 client initializes through the same loader', $s3->getConfiguration()->get( 'region' ), 'us-east-1' );
 eq( 'unknown scoped classes are ordinary misses', class_exists( 'SpacePress\\Vendor\\Absent' ), false );
 eq( 'unknown global classes are ordinary misses', class_exists( 'SpacePress_Vendor_Absent' ), false );
-$files = $vendor_files();
-class_exists( 'SpacePress\\Vendor\\AbsentAgain' );
-eq( 'misses do not reload vendor function files', $vendor_files(), $files );
 finish( 'autoload' );

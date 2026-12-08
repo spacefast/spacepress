@@ -65,11 +65,6 @@ final class JsIter {
 		return $iterator;
 	}
 
-	/**
-	 * The `[Symbol.iterator]` / `[Symbol.asyncIterator]` method of a value, if it has one.
-	 * Native values (promises, generators, streams) answer here; symbol-keyed properties on
-	 * plain objects are read through the Symbol runtime once it is available.
-	 */
 	public static function wellKnownMethod( mixed $value, string $name ): ?\Closure { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( $value instanceof JsReadableStream && 'asyncIterator' === $name ) {
 			return static fn () => $value->values();
@@ -134,7 +129,6 @@ final class JsIter {
 		}
 	}
 
-	/** The loop threw: close the iterator, and let the loop's own error win over return()'s. */
 	public function abrupt(): void {
 		if ( $this->done ) {
 			return; }
@@ -145,7 +139,6 @@ final class JsIter {
 		}
 	}
 
-	/** The loop finished, broke or returned: an unfinished iterator gets return(), whose errors propagate. */
 	public function close(): void {
 		if ( $this->done ) {
 			return; }
@@ -177,12 +170,10 @@ final class JsIter {
 		return Js::invokeWithReceiver( Js::dynamicGet( $iterator, $method ), $iterator, $args );
 	}
 
-	/** `yield* iterable` in a generator: forwards next/throw/return to the inner iterator. */
 	public static function delegate( mixed $iterable ): \Generator { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.iterableFound -- Preserve the existing PHP parameter name.
 		return self::delegation( $iterable, false );
 	}
 
-	/** `yield* iterable` in an async generator. */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.iterableFound -- Preserve the method name used by compiled PHP.
 	public static function asyncDelegate( mixed $iterable ): \Generator {
 		return self::delegation( $iterable, true );

@@ -4,10 +4,8 @@ declare(strict_types=1);
 
 namespace SpacePress;
 
-/** Runtime variables, isolated to the host's explicit values for managed apps. */
 final class Env {
 
-	/** @var array<string, string>|null Null retains standalone environment lookup. */
 	private static ?array $variables = null;
 
 	/**
@@ -109,7 +107,6 @@ final class Env {
 		return false;
 	}
 
-	/** Bind a managed app before loading its schema or booting its runtime. */
 	public static function isolate( array $variables ): void {
 		self::$variables = array();
 		foreach ( $variables as $name => $value ) {
@@ -140,7 +137,6 @@ final class Env {
 		return null;
 	}
 
-	/** A schema.php value that is either a literal string or `['env' => NAME]`. */
 	public static function resolve( mixed $value ): ?string {
 		if ( is_array( $value ) && isset( $value['env'] ) ) {
 			return self::get( (string) $value['env'] );

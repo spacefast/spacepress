@@ -17,21 +17,15 @@ pub struct Args {
     pub(crate) site: Option<String>,
     pub(crate) json: bool,
     pub(crate) no_watch: bool,
-    /// `spacepress dev`: run in the background, or stay attached whatever is driving the command.
     pub(crate) detach: bool,
     pub(crate) foreground: bool,
     pub(crate) allow_destructive: bool,
-    /// `spacepress dev --url` / `--host`: the address WordPress writes into its pages, and the
-    /// address of this machine the dev process listens on. Checked by scripts/dev/studio.mjs.
     pub(crate) dev_url: Option<String>,
     pub(crate) dev_host: Option<String>,
     pub(crate) preserve_data: Option<PathBuf>,
     pub(crate) diagnostics_file: Option<PathBuf>,
-    /// Refuse plugin grants the committed lock doesn't hold (also on whenever `CI` is set).
     pub(crate) frozen: bool,
-    /// `spacepress check --fix`: apply auto-fixes for compile-time lint warnings.
     pub(crate) fix: bool,
-    /// `spacepress doctor --links`: follow every link and anchor the site's pages make.
     pub(crate) links: bool,
 }
 
@@ -83,7 +77,6 @@ pub fn help() -> String {
     out
 }
 
-/// `usage: first <name> <args>` for every table row whose name starts with `name`.
 fn usage(name: &str) -> Option<String> {
     let lines: Vec<String> = table()
         .into_iter()
@@ -151,9 +144,6 @@ fn parse_args(command: String, mut it: impl Iterator<Item = String>) -> Result<A
                         .ok_or_else(|| fail("--preserve-data needs a snapshot path".into()))?,
                 ));
             }
-            // Internal to `spacepress dev` (scripts/dev/studio.mjs), so it is in no usage line and no
-            // reference page: the build writes the compile's `spacepress-diagnostics` envelope to this
-            // path, `ok` with none when it compiled, for the browser overlay and `dev status`.
             "--diagnostics-file" if command == "build" => {
                 args.diagnostics_file = Some(PathBuf::from(
                     it.next()
@@ -189,7 +179,6 @@ fn parse_args(command: String, mut it: impl Iterator<Item = String>) -> Result<A
     Ok(args)
 }
 
-/// The first argument of `spacepress migrate` that is not a flag or `--site`'s value.
 fn migrate_positional(rest: &[String]) -> Option<&str> {
     let mut args = rest.iter();
     while let Some(arg) = args.next() {
@@ -231,7 +220,6 @@ pub fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        // The hosted pipeline's internal steps; not author commands, so not in the table.
         "sources" => crate::bundle::sources_cli(&rest),
         "compile-sources" => crate::bundle::compile_cli(&rest),
         "compile-to-store" => crate::bundle::compile_to_store_cli(&rest),
@@ -264,8 +252,6 @@ pub fn main() -> ExitCode {
             );
             ExitCode::from(2)
         }
-        // `migrate` applies the app's own database migrations and takes flags only. A word after it
-        // is an import request, which the separate importer answers.
         "migrate" if migrate_positional(&rest).is_some() => {
             eprintln!(
                 "{}",

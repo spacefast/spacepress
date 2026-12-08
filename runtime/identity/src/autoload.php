@@ -18,7 +18,6 @@ spl_autoload_register(
 		}
 	}
 );
-// Keep Composer's function and PHP polyfills available to every WordPress plugin.
 ( static function (): void {
 	require dirname( __DIR__ ) . '/vendor-prefixed/composer/platform_check.php';
 	foreach ( require dirname( __DIR__ ) . '/vendor-prefixed/composer/autoload_files.php' as $id => $file ) {

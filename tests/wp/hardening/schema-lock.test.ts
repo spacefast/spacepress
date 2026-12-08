@@ -1,7 +1,3 @@
-// spec.md §6, the schema lock: spacepress.config.ts is the only way to change what SpacePress generates. Every
-// route that could store a replacement for one of SpacePress's field groups, post types, taxonomies or
-// options pages, or attach something to one of its kinds, is refused to the administrator too, with a
-// message naming spacepress.config.ts; content and the site's own objects stay open.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { auth, core, harness, run, sql, wp, type Role } from "../env.ts";
@@ -13,7 +9,6 @@ const LOCKED = /^Refused: .* belongs to the app's schema, which SpacePress build
 const onKind = (value: string) => [[{ param: "post_type", operator: "==", value }]];
 const field = (key: string) => ({ key, label: "Drift", name: "drift", type: "text" });
 const group = (key: string, over: Record<string, unknown> = {}) => ({ key, title: "Drift", fields: [field(`field_${key}`)], location: onKind("post"), ...over });
-/** How many SCF objects the site stores under these keys (SCF's import names its first, unfinished save by title). */
 const stored = (...keys: string[]) => {
   const list = keys.map((k) => `'${k}'`).join(",");
   return Number(sql(`SELECT COUNT(*) AS n FROM wp_posts WHERE post_type LIKE 'acf-%' AND (post_name IN (${list}) OR post_title IN (${list}))`)[0].n);
@@ -23,7 +18,6 @@ interface Answer {
   status: number;
   body: any;
 }
-/** One ability through core's run route, as $who (anonymous when null). */
 async function ability(name: string, input: unknown, who: Role | null = "admin", url = `${abilities}/${name}/run`, init: RequestInit = {}): Promise<Answer> {
   const res = await fetch(url, { method: "POST", body: JSON.stringify({ input }), ...init, headers: { "content-type": "application/json", ...(who ? auth(who) : {}), ...init.headers } });
   return { status: res.status, body: await res.json() };
@@ -33,8 +27,6 @@ const refused = (answer: Answer, what: string) => {
   assert.match(answer.body.message, LOCKED, what);
 };
 
-// Everything SCF can store, in the forms that would change SpacePress's schema: SpacePress's own names (any
-// letter case), and the site's own objects attached to a SpacePress kind or to a global's options page.
 const DRIFT: [what: string, ability: string, input: Record<string, unknown>][] = [
   ["a field group on a SpacePress kind", "scf/create-field-group", group(`group_drift_a${run}`, { location: onKind("sp_notes") })],
   ["a field group on a kind's post type, in another letter case", "scf/create-field-group", group(`group_drift_b${run}`, { location: onKind("SP_Notes") })],
@@ -73,17 +65,13 @@ test("the same refusal on every form of the request: rest_route, letter case, tr
   refused(await ability(name, input, "admin", `${site}/?rest_route=/wp-abilities/v1/abilities/${name}/run`), "the rest_route query form");
   refused(await ability(name, input, "admin", `${site}/wp-json/WP-Abilities/V1/Abilities/${name}/run/`), "another letter case, with a trailing slash");
   refused(await ability(name, input, "admin", `${site}/index.php?rest_route=/wp-abilities/v1/abilities/${name}/run/`), "index.php with rest_route");
-  // A GET made into a POST: the run route still sees a write.
   refused(await ability(name, input, "admin", `${abilities}/${name}/run?_method=POST`, { method: "POST" }), "?_method=POST");
-  // An override to a method the run route doesn't take for a write is core's refusal; nothing runs.
   for (const init of [{ headers: { "x-http-method-override": "PUT" } }, { headers: { "x-http-method-override": "GET" } }]) {
     const answer = await ability(name, input, "admin", `${abilities}/${name}/run`, init);
     assert.ok(answer.status >= 400, JSON.stringify(answer.body));
   }
   const overridden = await ability(name, input, "admin", `${abilities}/${name}/run?_method=PATCH`);
   assert.ok(overridden.status >= 400, JSON.stringify(overridden.body));
-  // Core's batch endpoint takes only routes that allow it; the run route doesn't, and the SCF post
-  // types have no REST routes of their own.
   const batch = await fetch(`${site}/wp-json/batch/v1`, {
     method: "POST",
     headers: { "content-type": "application/json", ...auth("admin") },
@@ -116,7 +104,6 @@ test("wp-admin's field group screen and SCF's import tool are refused with a pag
   const cookie = await loginCookie(site, "admin", `${site}/wp-admin/`);
   const screen = async (path: string) => (await fetch(`${site}${path}`, { headers: { cookie } })).text();
   const hidden = (html: string, name: string) => html.match(new RegExp(`name=['"]${name}['"] value=['"]([^'"]+)['"]`))?.[1] ?? assert.fail(`no ${name} on the screen`);
-  /** Save a new field group from SCF's own form, as the screen posts it. */
   const save = async (key: string, postType: string) => {
     const html = await screen("/wp-admin/post-new.php?post_type=acf-field-group");
     const id = hidden(html, "post_ID");
@@ -138,7 +125,6 @@ test("wp-admin's field group screen and SCF's import tool are refused with a pag
   assert.equal(own.status, 302, own.text.slice(0, 300));
   assert.equal(stored(`group_own_admin${run}`), 1, "the site's own field group saves");
 
-  // The import tool: a JSON export uploaded on SCF's Tools screen.
   const tools = await screen("/wp-admin/edit.php?post_type=acf-field-group&page=acf-tools");
   const form = new FormData();
   const importForm = [...tools.matchAll(/<form[^>]*>[\s\S]*?<\/form>/g)].map((m) => m[0]).find((f) => f.includes("acf_import_file")) ?? assert.fail("no import form");
@@ -149,8 +135,6 @@ test("wp-admin's field group screen and SCF's import tool are refused with a pag
   assert.equal(imported.status, 403, (await imported.clone().text()).slice(0, 300));
   assert.match(await imported.text(), /Refused: .*spacepress\.config\.ts/);
   assert.equal(stored(`group_drift_h${run}`, `field_group_drift_h${run}`), 0, "neither the group nor its fields were stored");
-  // A post type whose name WordPress stores as SpacePress's (`register_post_type` strips the dot and lowers
-  // the case), through the same tool.
   const hijack = new FormData();
   hijack.set("_acf_nonce", hidden(importForm, "_acf_nonce"));
   hijack.set("import_type", "json");
@@ -159,13 +143,11 @@ test("wp-admin's field group screen and SCF's import tool are refused with a pag
   assert.equal(imported2.status, 403);
   assert.equal(stored(`post_type_drift_k${run}`), 0);
   assert.equal(wp("eval", "echo get_post_type_object('sp_notes')->labels->name;"), "Notes", "SpacePress's post type is registered as SpacePress registers it");
-  // A field of SpacePress's nested inside a repeater of the site's own group is found too.
   const nested = group(`group_drift_i${run}`, { fields: [{ ...field(`field_rep${run}`), type: "repeater", sub_fields: [field("field_sp_notes_mood")] }] });
   refused(await ability("scf/create-field-group", nested), "a nested field with one of SpacePress's keys");
 });
 
 test("a field group already in the database never applies to a SpacePress kind", async () => {
-  // Stored by the operator's WP-CLI, which the lock doesn't refuse: an import made around the app.
   const key = `group_cli_drift${run}`;
   wp("eval", `acf_import_field_group(json_decode('${JSON.stringify(group(key, { location: onKind("sp_notes"), show_in_rest: 1 }))}', true));`);
   assert.equal(stored(key), 1);
@@ -180,19 +162,14 @@ test("a field group already in the database never applies to a SpacePress kind",
   const screen = await (await fetch(`${site}/wp-admin/post.php?post=${note}&action=edit`, { headers: { cookie: cookie0 } })).text();
   assert.doesNotMatch(screen, new RegExp(`field_${key}`), "the edit screen doesn't render it");
   assert.match(screen, /field_sp_notes_mood/, "SpacePress's own field is there");
-  // Nor can a copy of it be made on the site: the ability carries only the stored group's id, so the
-  // refusal comes from the save itself.
   const id = Number(sql(`SELECT ID FROM wp_posts WHERE post_name = '${key}'`)[0].ID);
   refused(await ability("scf/duplicate-field-group", { identifier: id }), "duplicating a stored group that names a SpacePress kind");
   assert.equal(Number(sql(`SELECT COUNT(*) AS n FROM wp_posts WHERE post_type = 'acf-field-group' AND post_status <> 'auto-draft'`)[0].n), before, "no copy was stored");
-  // A stored object that is SpacePress's is never loaded: a post type stored around the lock under a name
-  // WordPress registers as SpacePress's (it strips the dot) doesn't replace SpacePress's registration.
   wp("eval", `acf_import_post_type(['key' => 'post_type_cli_${run}', 'title' => 'Hijack', 'post_type' => '.sp_notes', 'labels' => ['name' => 'Hijack'], 'public' => true]);`);
   assert.equal(stored(`post_type_cli_${run}`), 1);
   const registered = await (await fetch(`${core}/types/sp_notes?context=edit`, { headers: auth("admin") })).json();
   assert.equal(registered.name, "Notes", JSON.stringify(registered).slice(0, 200));
   wp("post", "delete", String(sql(`SELECT ID FROM wp_posts WHERE post_name = 'post_type_cli_${run}'`)[0].ID), "--force");
-  // The site can still take the stored group off the kind, or remove it.
   const moved = await ability("scf/update-field-group", { ID: id, location: onKind("post") });
   assert.equal(moved.status, 200, JSON.stringify(moved.body));
   refused(await ability("scf/update-field-group", { ID: id, location: onKind("sp_notes") }), "moving it back onto the kind");
@@ -206,14 +183,10 @@ test("registered meta: a SpacePress field is written through SpacePress's valida
   const note = Number(wp("post", "create", "--post_type=sp_notes", "--post_title=Meta", "--post_status=publish", "--porcelain"));
   const item = `${core}/sp_notes/${note}`;
   const write = (body: unknown) => fetch(item, { method: "POST", headers: { "content-type": "application/json", ...auth("admin") }, body: JSON.stringify(body) });
-  // The field under its own name is SpacePress's write: validated as the config declares it.
   assert.equal((await write({ meta: { mood: 7 } })).status >= 400, true, "a text field refuses a number");
   assert.equal((await write({ meta: { mood: "calm" } })).status, 200);
-  // The stored key itself, and a key the config doesn't declare, are no part of the route.
   await write({ meta: { sp_mood: "raw", sp_undeclared: "raw" } });
   assert.deepEqual(JSON.parse(wp("eval", `echo wp_json_encode([get_post_meta(${note}, 'sp_mood', true), metadata_exists('post', ${note}, 'sp_undeclared')]);`)), ["calm", false]);
-  // wp-admin's Custom Fields box (its AJAX) can't add or change one of SpacePress's keys either.
-  // The box's nonce, bound to this browser session as the box's own form would carry it.
   const cookie = await loginCookie(site, "admin", `${site}/wp-admin/`);
   const logged = cookie.split("; ").find((c) => c.startsWith("wordpress_logged_in_")) ?? assert.fail("no session cookie");
   const [name, value] = [logged.slice(0, logged.indexOf("=")), decodeURIComponent(logged.slice(logged.indexOf("=") + 1))];
@@ -223,19 +196,14 @@ test("registered meta: a SpacePress field is written through SpacePress's valida
     headers: { cookie, "content-type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ action: "add-meta", post_id: String(note), metakeyinput: key, metavalue: "boxed", "_ajax_nonce-add-meta": nonce }),
   });
-  // The control: the box works for a key of the site's own.
   await box(`plain_${run}`);
   assert.equal(wp("post", "meta", "get", String(note), `plain_${run}`), "boxed");
-  // SpacePress's keys, in every form the database matches them by: letter case and accents.
   for (const key of ["sp_mood", "Sp_Mood", "SP_MOOD", "şp_mood", "sp_undeclared"]) {
     await box(key);
   }
-  // `_sp_mood` is SCF's reference to SpacePress's field, written by SpacePress's own save.
   const keys = sql(`SELECT meta_key FROM wp_postmeta WHERE post_id = ${note} AND (meta_key LIKE '%mood%' OR meta_key LIKE '%undeclared%') ORDER BY meta_key`).map((r) => r.meta_key);
   assert.deepEqual(keys, ["_sp_mood", "sp_mood"], "only SpacePress's own keys, written by SpacePress");
   assert.equal(wp("post", "meta", "get", String(note), "sp_mood"), "calm");
-  // A field of the site's own, located on core posts only, posted on the First note's edit form: SCF
-  // saves every field the form names, wherever it applies. It writes nothing on the note.
   const own = await ability("scf/import-field-group", group(`group_site_on_post${run}`, { fields: [{ ...field(`field_site_on_post${run}`), name: `stray_${run}` }] }));
   assert.equal(own.status, 200, JSON.stringify(own.body));
   assert.equal(stored(`field_site_on_post${run}`), 1, "the site's field is stored");
@@ -255,7 +223,6 @@ test("registered meta: a SpacePress field is written through SpacePress's valida
 });
 
 test("roles: a role SpacePress creates and the capabilities of a SpacePress kind keep their definition", async () => {
-  /** What a role-editor plugin does, through WordPress's own role API (tests/wp/mu-plugins/role-editor.php). */
   const edit = async (body: unknown) => {
     const res = await fetch(`${site}/wp-json/spacepress-test/v1/role`, { method: "POST", headers: { "content-type": "application/json", ...auth("admin") }, body: JSON.stringify(body) });
     return { status: res.status, notice: res.headers.get("spacepress-schema-lock"), role: (await res.json()).role };
@@ -274,7 +241,6 @@ test("roles: a role SpacePress creates and the capabilities of a SpacePress kind
     assert.match(answer.notice ?? "", LOCKED, cap);
     assert.equal(cap in caps("subscriber"), false, cap);
   }
-  // Roles and capabilities that aren't SpacePress's are the site's to change.
   const open = await edit({ role: "subscriber", cap: `drift_${run}` });
   assert.deepEqual([open.notice, caps("subscriber")[`drift_${run}`]], [null, true]);
   wp("eval", `get_role('subscriber')->remove_cap('drift_${run}');`);
@@ -285,7 +251,6 @@ test("what stays open: the site's own SCF objects, content, users, settings and 
   assert.equal(ownGroup.status, 200, JSON.stringify(ownGroup.body));
   const retitled = await ability("scf/update-field-group", { ID: ownGroup.body.ID, title: "Renamed" });
   assert.deepEqual([retitled.status, retitled.body.title], [200, "Renamed"]);
-  // The same group can't be moved onto a SpacePress kind afterwards.
   refused(await ability("scf/update-field-group", { ID: ownGroup.body.ID, location: onKind("sp_notes") }), "an update that attaches to a SpacePress kind");
   const ownType = await ability("scf/create-post-type", { key: `post_type_own${run}`, title: "Books", post_type: `book${run}`.slice(0, 20) });
   assert.equal(ownType.status, 200, JSON.stringify(ownType.body));
@@ -304,7 +269,6 @@ test("what stays open: the site's own SCF objects, content, users, settings and 
   wp("plugin", "deactivate", "two-factor");
   const activated = await fetch(`${core}/plugins/two-factor/two-factor`, json("admin", { status: "active" }));
   assert.deepEqual([activated.status, (await activated.json()).status], [200, "active"]);
-  // WP-CLI stays the operator's: `wp cap add` on a SpacePress kind's capability is theirs to run.
   wp("cap", "add", "subscriber", "edit_others_sp_notes");
   assert.equal(wp("eval", "echo wp_json_encode(get_role('subscriber')->has_cap('edit_others_sp_notes'));"), "true");
   wp("cap", "remove", "subscriber", "edit_others_sp_notes");

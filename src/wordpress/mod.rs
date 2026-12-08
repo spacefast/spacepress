@@ -8,7 +8,6 @@ use indexmap::IndexMap;
 use serde_json::Value;
 use std::sync::OnceLock;
 
-/// The pinned, generated catalog (scripts/wordpress-catalog.py).
 const CATALOG: &str = include_str!("catalog.json");
 
 /// One catalog hook: an action passes its arguments, a filter must return its first one's type.
@@ -94,8 +93,6 @@ pub fn function(name: &str) -> Option<Function> {
     })
 }
 
-/// What app and plugin code may not do through "php/wordpress": the list `SpacePress\Wp\Guard` enforces
-/// at runtime, read here so a literal option name is refused at build time with the same reason.
 const GUARD: &str = include_str!("../../runtime/SpacePress/Wp/guard.json");
 
 fn guard() -> &'static Value {
@@ -136,7 +133,6 @@ pub fn protected_option(name: &str) -> Option<(&'static str, bool)> {
             }
         })
         .collect();
-    // The first rule gives the reason; any secret rule among them makes the option unreadable.
     let first = hits.first()?;
     let secret = hits.iter().find(|rule| rule["read"] != true);
     Some(match secret {
@@ -188,8 +184,6 @@ pub fn class(name: &str) -> Ty {
     )
 }
 
-/// The catalog's TypeScript type strings (a closed grammar the generator writes) as compiler types:
-/// primitives, `T[]`, unions, `Record<string, unknown>`, flat object literals and catalog classes.
 fn ts(text: &str) -> Ty {
     let text = text.trim();
     if let Some(body) = text.strip_prefix('{').and_then(|t| t.strip_suffix('}')) {
@@ -232,7 +226,6 @@ fn ts(text: &str) -> Ty {
     }
 }
 
-/// Split on `sep` outside braces.
 fn split(text: &str, sep: char) -> Vec<&str> {
     let (mut depth, mut start, mut out) = (0, 0, Vec::new());
     for (i, c) in text.char_indices() {
@@ -272,7 +265,6 @@ mod tests {
 
     #[test]
     fn spacepress_own_hooks_are_catalog_entries() {
-        // In the catalog, so a misspelt file name is offered it ("did you mean").
         let names: Vec<&str> = hook_names().collect();
         assert_eq!(
             crate::diag::suggest("spacepress_woo_order_stok", names.iter().copied()).as_deref(),
@@ -287,7 +279,6 @@ mod tests {
                 Ty::union([Ty::StrLit("sale".into()), Ty::StrLit("return".into())])
             )
         );
-        // WordPress calls its own hooks synchronously, so none of core's admits an async handler.
         assert!(
             names
                 .iter()

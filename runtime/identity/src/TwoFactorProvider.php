@@ -33,7 +33,6 @@ final class TwoFactorProvider extends \Two_Factor_Provider {
 		try {
 			return $user instanceof \WP_User && ( new Mfa( Plugin::$db, Plugin::$security ) )->enabled( (int) $user->ID );
 		} catch ( Failure ) {
-			// Storage can't say: count the factor as there, so Two Factor keeps asking for it.
 			return $user instanceof \WP_User;
 		}
 	}

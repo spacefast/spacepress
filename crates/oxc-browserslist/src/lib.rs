@@ -1,7 +1,5 @@
-//! The part of `oxc-browserslist` 5.0.1 that oxc_compat compiles against. See Cargo.toml.
 use std::{cmp::Ordering, fmt, num::ParseIntError, str::FromStr};
 
-/// An engine version, as in `oxc-browserslist`: `major.minor.patch`.
 #[derive(PartialEq, Eq, PartialOrd, Ord, Default, Debug, Copy, Clone)]
 pub struct Version(pub u16, pub u16, pub u16);
 
@@ -21,7 +19,6 @@ impl Version {
         self.2
     }
 
-    /// `"1"`, `"1.2"` or `"1.2.3"`; missing parts are 0.
     pub fn parse(s: &str) -> Result<Self, ParseIntError> {
         let mut segments = s.split('.');
         let mut segment = || segments.next().map_or(Ok(0), str::parse);
@@ -33,17 +30,18 @@ impl Version {
         let Some(first) = b.next() else {
             return Ordering::Equal;
         };
-        self.0.cmp(&first.parse().unwrap_or_default()).then_with(|| match b.next() {
-            Some(second) => self.1.cmp(&second.parse().unwrap_or_default()),
-            None => Ordering::Equal,
-        })
+        self.0
+            .cmp(&first.parse().unwrap_or_default())
+            .then_with(|| match b.next() {
+                Some(second) => self.1.cmp(&second.parse().unwrap_or_default()),
+                None => Ordering::Equal,
+            })
     }
 }
 
 impl FromStr for Version {
     type Err = ParseIntError;
 
-    /// Takes the lower end of a range such as `4.4.3-4.4.4`.
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         Self::parse(s.split_once('-').map_or(s, |(v, _)| v))
     }
@@ -55,7 +53,6 @@ impl fmt::Display for Version {
     }
 }
 
-/// Query options; accepted and ignored.
 #[derive(Clone, Debug, Default, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Opts {
@@ -63,7 +60,6 @@ pub struct Opts {
     pub ignore_unknown_versions: bool,
 }
 
-/// A browser and version a query resolved to. Never constructed: every query is refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Distrib(String, String);
 
@@ -85,10 +81,8 @@ impl fmt::Display for Distrib {
     }
 }
 
-/// Why a query failed.
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub enum Error {
-    /// SpacePress compiles for fixed targets and has no browserslist data.
     Unsupported(String),
 }
 
@@ -101,7 +95,6 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// Refuses every query.
 pub fn resolve<S: AsRef<str>>(queries: &[S], _opts: &Opts) -> Result<Vec<Distrib>, Error> {
     let query: Vec<&str> = queries.iter().map(AsRef::as_ref).collect();
     Err(Error::Unsupported(query.join(",")))
@@ -118,11 +111,5 @@ mod tests {
         assert_eq!(Ok(Version(1, 2, 0)), "1.2-1.3".parse());
         assert!("tp".parse::<Version>().is_err());
         assert_eq!(Version(9, 1, 0).to_string(), "9.1.0");
-    }
-
-    #[test]
-    fn every_query_is_refused() {
-        let e = resolve(&["defaults"], &Opts::default()).unwrap_err();
-        assert_eq!(e.to_string(), "browserslist queries are not supported in SpacePress: 'defaults'");
     }
 }

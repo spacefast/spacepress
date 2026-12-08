@@ -174,9 +174,6 @@ impl Config {
     }
 }
 
-/// A project-relative path with no `..`, no root, and no empty or `.` segments: `./public/a.svg` is
-/// `public/a.svg`. A backslash is refused outright: on Unix it is part of a name, so `..\\x` would
-/// pass as one component and then read as `../x`.
 fn project_path(spec: &str) -> Option<String> {
     if spec.contains('\\') {
         return None;
@@ -308,7 +305,6 @@ mod tests {
 
     #[test]
     fn a_public_file_the_site_root_does_not_serve_is_copied() {
-        // WordPress answers /favicon.ico itself, so public/favicon.ico isn't linked at the root.
         let meta = config(json!({ "favicon": "public/favicon.ico" }))
             .resolve("sp", files(&[("public/favicon.ico", b"i")]))
             .unwrap();

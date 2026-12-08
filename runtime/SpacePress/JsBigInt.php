@@ -4,28 +4,18 @@ declare(strict_types=1);
 
 namespace SpacePress;
 
-/**
- * A JavaScript BigInt: an immutable arbitrary-precision integer. Pure PHP (neither GMP nor bcmath
- * is part of the platform contract): sign plus magnitude, stored as little-endian base-10^7 limbs,
- * so every limb product fits a 64-bit int. Operations follow ECMAScript 6.1.6.2: division
- * truncates toward zero, the remainder takes the dividend's sign, and bitwise operators act on
- * the infinite two's-complement representation.
- */
 final class JsBigInt implements \Stringable {
 
 	private const BASE   = 10_000_000;
 	private const DIGITS = 7;
 
-	/** @param list<int> $limbs little-endian, no trailing zero limbs; empty means zero */
 	private function __construct( public readonly bool $negative, private readonly array $limbs ) {}
 
-	/** A compiled literal: decimal digits, cached so a literal is one value per request. */
 	public static function literal( string $digits ): self {
 		static $cache              = array();
 		return $cache[ $digits ] ??= self::fromDecimal( $digits );
 	}
 
-	/** `BigInt(value)` (ECMAScript 21.2.1.1): numbers must be integral, strings parse, objects use their primitive. */
 	public static function of( mixed $value ): self {
 		$value = Js::primitive( $value, 'number' );
 		return match ( true ) {
@@ -38,7 +28,6 @@ final class JsBigInt implements \Stringable {
 		};
 	}
 
-	/** `BigInt.asIntN(bits, value)` / `BigInt.asUintN(bits, value)`: bits through ToIndex, value must be a BigInt. */
 	public static function asIntN( mixed $bits, mixed $value, bool $signed ): self {
 		$n = Js::toInteger( Js::toNumber( $bits ) );
 		if ( $n < 0 || $n > 9007199254740991 ) {
@@ -59,7 +48,6 @@ final class JsBigInt implements \Stringable {
 		return new self( false, array() );
 	}
 
-	/** @param list<int> $limbs */
 	private static function make( bool $negative, array $limbs ): self {
 		while ( array() !== $limbs && 0 === $limbs[ count( $limbs ) - 1 ] ) {
 			array_pop( $limbs ); }
@@ -78,7 +66,6 @@ final class JsBigInt implements \Stringable {
 		return self::make( $negative, $limbs );
 	}
 
-	/** An optional sign and decimal digits, no other characters. */
 	public static function fromDecimal( string $digits ): self {
 		$negative = '' !== $digits && '-' === $digits[0];
 		$digits   = ltrim( $digits, '+-' );
@@ -90,7 +77,6 @@ final class JsBigInt implements \Stringable {
 		return self::make( $negative, $limbs );
 	}
 
-	/** A literal's digits in base 2, 8, 10 or 16, without its prefix or `n` suffix. */
 	public static function fromRadix( string $digits, int $radix ): self {
 		$digits = str_replace( '_', '', $digits );
 		if ( 10 === $radix ) {
@@ -103,7 +89,6 @@ final class JsBigInt implements \Stringable {
 		return $value;
 	}
 
-	/** ECMAScript StringToBigInt: trimmed decimal or 0x/0o/0b integer text; null when invalid. */
 	public static function parse( string $text ): ?self {
 		$text = Js::trim( $text );
 		if ( '' === $text ) {
@@ -124,7 +109,6 @@ final class JsBigInt implements \Stringable {
 		return preg_match( '/^[+-]?[0-9]+$/D', $text ) ? self::fromDecimal( $text ) : null;
 	}
 
-	/** NumberToBigInt: integral finite numbers only. */
 	public static function fromNumber( int|float $n ): self {
 		if ( is_int( $n ) ) {
 			return self::fromInt( $n ); }
@@ -133,7 +117,6 @@ final class JsBigInt implements \Stringable {
 		}
 		if ( abs( $n ) < 9.2e18 ) {
 			return self::fromInt( (int) $n ); }
-		// Exact: a double's integer part is its mantissa times a power of two.
 		$exponent = (int) floor( log( abs( $n ), 2 ) ) - 52;
 		$mantissa = (int) round( abs( $n ) / ( 2 ** $exponent ) );
 		$value    = self::fromInt( $mantissa )->mul( self::fromInt( 2 )->pow( self::fromInt( $exponent ) ) );
@@ -154,7 +137,6 @@ final class JsBigInt implements \Stringable {
 		return ( $this->negative ? '-' : '' ) . $out;
 	}
 
-	/** `b.toString(radix)`: an undefined radix is 10; others go through ToIntegerOrInfinity. */
 	public function toRadixArg( mixed $radix ): string {
 		if ( JsUndefined::Value === $radix ) {
 			return (string) $this; }
@@ -164,7 +146,6 @@ final class JsBigInt implements \Stringable {
 		return $this->toRadix( (int) $n );
 	}
 
-	/** `toString(radix)` for radix 2..36. */
 	public function toRadix( int $radix ): string {
 		if ( $radix < 2 || $radix > 36 ) {
 			throw new JsError( 'toString() radix must be between 2 and 36', 'RangeError' ); }
@@ -182,14 +163,12 @@ final class JsBigInt implements \Stringable {
 		return ( $this->negative ? '-' : '' ) . $digits;
 	}
 
-	/** The nearest double, ties to even, as Number(bigint). */
 	public function toNumber(): int|float {
 		$text  = (string) $this;
 		$float = (float) $text;
 		return abs( $float ) <= 9007199254740992 ? (int) $float : $float;
 	}
 
-	/** Only for values known to fit a PHP int. */
 	private function toInt(): int {
 		$n = 0;
 		for ( $i = count( $this->limbs ) - 1; $i >= 0; $i-- ) {
@@ -208,7 +187,6 @@ final class JsBigInt implements \Stringable {
 		return $this->negative ? -$c : $c;
 	}
 
-	/** @param list<int> $a @param list<int> $b */
 	private static function compare_magnitude( array $a, array $b ): int {
 		if ( count( $a ) !== count( $b ) ) {
 			return count( $a ) <=> count( $b ); }
@@ -231,7 +209,6 @@ final class JsBigInt implements \Stringable {
 		return new self( false, $this->limbs );
 	}
 
-	/** @param list<int> $a @param list<int> $b @return list<int> */
 	private static function add_magnitude( array $a, array $b ): array {
 		$out   = array();
 		$carry = 0;
@@ -245,7 +222,6 @@ final class JsBigInt implements \Stringable {
 		return $out;
 	}
 
-	/** |a| >= |b| @param list<int> $a @param list<int> $b @return list<int> */
 	private static function sub_magnitude( array $a, array $b ): array {
 		$out    = array();
 		$borrow = 0;
@@ -293,7 +269,6 @@ final class JsBigInt implements \Stringable {
 		return self::make( $this->negative !== $other->negative, $out );
 	}
 
-	/** Truncated division and remainder (ECMAScript BigInt::divide / ::remainder). @return array{self, self} */
 	public function divRem( self $other ): array {
 		if ( array() === $other->limbs ) {
 			throw new JsError( 'Division by zero', 'RangeError' ); }
@@ -314,7 +289,6 @@ final class JsBigInt implements \Stringable {
 				self::make( $this->negative, 0 === $rem ? array() : array( $rem ) ),
 			);
 		}
-		// Schoolbook long division, one base-10^7 digit at a time, with a binary search per digit.
 		$divisor   = $other->abs();
 		$remainder = self::first();
 		$quotient  = array();
@@ -358,14 +332,12 @@ final class JsBigInt implements \Stringable {
 		return $result;
 	}
 
-	/** The low `$bits` bits of the two's-complement value, as a non-negative BigInt. */
 	private function mod_pow2( int $bits ): self {
 		$modulus = self::fromInt( 2 )->pow( self::fromInt( $bits ) );
 		[, $r]   = $this->divRem( $modulus );
 		return $r->negative ? $r->add( $modulus ) : $r;
 	}
 
-	/** Bytes of the two's-complement value, little-endian, wide enough for both operands. @return list<int> */
 	private function twosBytes( int $count ): array {
 		$value = $this->mod_pow2( $count * 8 );
 		$bytes = array();
@@ -377,7 +349,6 @@ final class JsBigInt implements \Stringable {
 		return $bytes;
 	}
 
-	/** @param list<int> $bytes */
 	private static function from_twos_bytes( array $bytes ): self {
 		$negative = ( $bytes[ count( $bytes ) - 1 ] & 0x80 ) !== 0;
 		$value    = self::first();
@@ -388,7 +359,6 @@ final class JsBigInt implements \Stringable {
 	}
 
 	private function byteWidth(): int {
-		// Enough bytes for the magnitude plus a sign bit.
 		return intdiv( strlen( (string) $this->abs() ) * 10, 24 ) + 2;
 	}
 
@@ -424,7 +394,6 @@ final class JsBigInt implements \Stringable {
 		return $this->negative && ! $r->isZero() ? $q->sub( self::fromInt( 1 ) ) : $q;
 	}
 
-	/** BigInt.asIntN / BigInt.asUintN. */
 	public function asN( int $bits, bool $signed ): self {
 		if ( 0 === $bits ) {
 			return self::first(); }

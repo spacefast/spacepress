@@ -1,9 +1,3 @@
-// The build-time loader's paging against an in-memory stand-in for `POST /wp-json/spacepress/v1/_live`
-// (same answers: a sealed token per read, "not modified" when the read's rows are the same, and
-// "pending" now and then): random inserts with high and low keys, deletes, edits and rows leaving
-// and joining the filter. After every build the entries must be exactly the rows, none stale, and
-// the pages must not grow with every row ever written. loader.test.mjs runs the same loader on a
-// real site.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { spLoader } from "../src/index.js";

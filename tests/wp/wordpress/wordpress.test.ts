@@ -26,7 +26,6 @@ test("wp-hooks/the_content filters change the rendered post, in file-name order"
   const response = await fetch(`${harness.url}/?p=${process.env.SP_HOOKS_POST}`);
   const html = await response.text();
   assert.equal(response.status, 200);
-  // a-note appends inside the content, then b-frame wraps both.
   assert.match(html, /<div class="spacepress-frame"><p>Lane body<\/p>\n<p class="spacepress-lane">first<\/p><\/div>/);
 });
 
@@ -36,8 +35,6 @@ test("core functions run as the signed-in user and return typed views", async ()
   });
   const body = (await response.json()) as { data: { id: number; title: string; status: string } };
   assert.equal(response.status, 200, JSON.stringify(body));
-  // An author has no unfiltered_html, so WordPress's kses drops the tag before saving; esc_html then
-  // escapes the ampersand on the way out.
   assert.deepEqual([body.data.title, body.data.status], ["Tea &amp; ", "draft"]);
   assert.equal(wp("post", "get", String(body.data.id), "--field=post_author"), String(harness.users.author.id));
 });

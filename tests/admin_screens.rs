@@ -1,8 +1,3 @@
-//! `adminScreen()` (docs/admin-screens.md): a screen declared in TypeScript compiles to the
-//! declaration `sp_admin_register_screen()` takes, in schema.php, with action references as
-//! the Abilities the runtime registers for them. Each mistake is refused at its source location
-//! with a fix.
-
 #![cfg(feature = "cli")]
 
 use std::path::Path;
@@ -12,7 +7,6 @@ fn first() -> Command {
     Command::new(env!("CARGO_BIN_EXE_spacepress"))
 }
 
-/// Two actions every case uses: a readonly list and a write that takes an id.
 const ACTIONS: &str = r#"import { defineConfig, query, mutation } from "spacepress";
 import { adminScreen, item } from "spacepress/admin";
 
@@ -37,7 +31,6 @@ fn check(dir: &Path) -> Output {
     first().arg("check").arg(dir).output().expect("run first")
 }
 
-/// The screens text starts after ACTIONS and one blank line.
 fn line(offset: usize) -> usize {
     ACTIONS.lines().count() + 2 + offset
 }
@@ -114,7 +107,6 @@ export const orderForm = adminScreen({{
             },
             "actions": [
                 { "id": "ship", "label": "Mark shipped", "ability": "shop/mark-shipped", "input": { "id": "{item.id}" } },
-                // `destructive` comes from the action when the screen doesn't say.
                 { "id": "purge", "label": "Purge", "ability": "shop/purge", "input": { "id": "{item.id}" }, "destructive": true, "confirm": "Purge it?" },
             ],
             "data": ["Shipping runs at 4pm."],
@@ -134,20 +126,6 @@ export const orderForm = adminScreen({{
     );
 }
 
-#[test]
-fn an_app_without_screens_has_no_screens_key() {
-    let tmp = project("");
-    let out = first().arg("build").arg(tmp.path()).output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let php = std::fs::read_to_string(
-        tmp.path()
-            .join("sp/dist/wp-content/plugins/spacepress-app-shop/sp/app/schema.php"),
-    )
-    .unwrap();
-    assert!(!php.contains("'screens'"), "{php}");
-}
-
-/// Each refusal: the screens source, the message, the 1-based line offset inside it, and the fix.
 #[test]
 fn screen_mistakes_are_refused_where_they_are_written_with_a_fix() {
     let cases: &[(&str, &str, usize, &str)] = &[

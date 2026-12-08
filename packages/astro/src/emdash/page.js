@@ -1,4 +1,3 @@
-// The public context is serializable. Astro's request, cookies and locals stay in Astro.
 export function createPublicPageContext(input) {
   const url = new URL(input.Astro?.url ?? input.url);
   const { kind, content, seo, articleMeta, breadcrumbs, siteName, siteUrl } = input;

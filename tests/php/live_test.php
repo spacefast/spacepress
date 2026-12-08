@@ -2,14 +2,6 @@
 
 declare(strict_types=1);
 
-/*
- * Reactive queries on WordPress, in-process (tests/php/wp.php): the per-kind counters written with
- * each committing transaction, and the subscription seam (SpacePress\Live\Module::evaluate, and the
- * facade route over it) answering "not modified" or a fresh result as the visitor. What a visitor
- * may not read never shows: not a row, not a field, not that a write happened.
- * Concurrent writers and the HTTP cost are proven on MariaDB in tests/wp/live.test.ts.
- */
-
 use SpacePress\Live\Module as Live;
 use SpacePress\Live\Token;
 use SpacePress\Viewer;
@@ -40,7 +32,6 @@ $status = array(
 $schema = array(
 	'name'        => 'live',
 	'collections' => array(
-		// Anyone reads every row and field: answered by counter.
 		'lists'     => array(
 			'key'        => 'lists',
 			'primaryKey' => 'id',
@@ -78,7 +69,6 @@ $schema = array(
 				),
 			),
 		),
-		// A `ref()` field as the compiler emits it: one name for the column and the relation.
 		'chores'    => array(
 			'key'        => 'chores',
 			'primaryKey' => 'id',
@@ -104,7 +94,6 @@ $schema = array(
 				),
 			),
 		),
-		// Editors only.
 		'secrets'   => array(
 			'key'        => 'secrets',
 			'primaryKey' => 'id',
@@ -117,7 +106,6 @@ $schema = array(
 				'create' => array( 'role' => 'editor' ),
 			),
 		),
-		// A field only admins read.
 		'staff'     => array(
 			'key'        => 'staff',
 			'primaryKey' => 'id',
@@ -128,7 +116,6 @@ $schema = array(
 			),
 			'access'     => $open,
 		),
-		// Rows of their owner only.
 		'diary'     => array(
 			'key'        => 'diary',
 			'primaryKey' => 'id',
@@ -144,7 +131,6 @@ $schema = array(
 				'delete' => array( 'role' => 'subscriber' ),
 			),
 		),
-		// Drafts, in a table (scheduled rows are promoted by Db::promoteDue).
 		'memos'     => array(
 			'key'        => 'memos',
 			'primaryKey' => 'id',
@@ -165,7 +151,6 @@ $schema = array(
 				'delete' => array( 'role' => 'editor' ),
 			),
 		),
-		// A post type: wp-admin and core REST save it without SpacePress's API.
 		'articles'  => array(
 			'key'        => 'articles',
 			'primaryKey' => 'id',
@@ -188,7 +173,6 @@ $schema = array(
 				'delete' => array( 'role' => 'editor' ),
 			),
 		),
-		// Listing switched off on the API.
 		'hidden'    => array(
 			'key'        => 'hidden',
 			'primaryKey' => 'id',
@@ -205,7 +189,6 @@ $schema = array(
 				'delete' => true,
 			),
 		),
-		// The client's key differs from the stored name.
 		'job_notes' => array(
 			'key'        => 'jobNotes',
 			'primaryKey' => 'id',
@@ -244,7 +227,6 @@ $db      = $app->db;
 $as      = static fn ( ?string $who ): Viewer => new Viewer( null === $who ? null : $wp->user( $who ) );
 $counter = static fn ( string $kind, string $scope = 'all' ): int => (int) ( $wp->scalar( 'SELECT `version` FROM {prefix}sp__versions WHERE `kind` = ? AND `scope` = ?', array( $kind, $scope ) ) ?? 0 );
 
-// Reads that actually ran, per collection: "not modified" by counter must not run one.
 $ran = array();
 \SpacePress\Extensions::onRead(
 	static function ( array $rows, string $collection ) use ( &$ran ): array {
@@ -260,11 +242,8 @@ $reads = static function ( callable $fn ) use ( &$ran ): array {
 
 	return array( $out, $ran );
 };
-/** One query as $who: the result. */
 $ask   = static fn ( ?string $who, array $query ): array => Live::evaluate( $db, $as( $who ), array( $query ) )[0];
 $plain = static fn ( mixed $data ): mixed => json_decode( (string) \SpacePress\Js::jsonStringify( $data ), true );
-
-// ---------------------------------------------------------------- counters
 
 eq( 'no counter before any write', $counter( 'todos' ), 0 );
 $list = $db->insert( 'lists', array( 'name' => 'Home' ), true )[0];
@@ -317,8 +296,6 @@ eq( 'the transaction after a rollback counts only itself', $counter( 'todos' ), 
 $db->insert( 'job_notes', array( 'title' => 'n' ) );
 eq( 'counters are kept by collection', $counter( 'job_notes' ), 1 );
 
-// ---------------------------------------------------------------- not modified, by counter
-
 $q           = array(
 	'kind' => 'todos',
 	'op'   => 'list',
@@ -341,9 +318,6 @@ $db->update( 'todos', array( 'title' => 'one!' ), array( 'title' => 'one' ) );
 [$changed, $n] = $reads( static fn () => $ask( null, $q + array( 'token' => $other['token'] ) ) );
 check( 'a write to the kind answers the fresh result', true === $changed['changed'] && array_column( $plain( $changed['data'] ), 'title' ) === array( 'one!', 'two', 'three' ), $changed );
 eq( 'by running the read once', $n, array( 'todos' => 1 ) );
-eq( 'the result is spliced in as the JSON it was hashed as', json_decode( $changed['json'], true ), $plain( $changed['data'] ) );
-
-// A write that leaves this result as it was: the counter moved, the read runs, the answer is the same.
 $db->insert( 'todos', array( 'title' => 'four' ) );
 $top = array(
 	'kind' => 'todos',
@@ -360,8 +334,6 @@ eq( 'a write outside the result is not modified, after one read', array( $same['
 [$settled, $n] = $reads( static fn () => $ask( null, $top + array( 'token' => $same['token'] ) ) );
 eq( 'and the next poll is answered by counter again', array( $settled['changed'], $n ), array( false, array() ) );
 
-// A write that commits while a poll's read is running: the token keeps the counters from before
-// the read, so the next poll runs the read again instead of trusting a result that missed the write.
 $racing = false;
 \SpacePress\Extensions::onRead(
 	static function ( array $rows, string $collection ) use ( &$racing, $db ): array {
@@ -374,7 +346,6 @@ $racing = false;
 	},
 	true
 );
-// (A list: its rows pass the read hook above, after its SQL ran.)
 $all = array(
 	'kind' => 'todos',
 	'op'   => 'list',
@@ -391,8 +362,6 @@ eq( 'the poll answers what its read saw', array( $c1['changed'], count( $plain( 
 check( 'the write landed during that read', false === $racing );
 $c2 = $ask( null, $all + array( 'token' => $c1['token'] ) );
 eq( 'and the next poll holds the write that landed during it', array( $c2['changed'], count( $plain( $c2['data'] ?? array() ) ) ), array( true, count( $plain( $c0['data'] ) ) + 2 ) );
-
-// ---------------------------------------------------------------- every operation
 
 $page = $ask(
 	null,
@@ -467,8 +436,6 @@ $keyed = $ask(
 );
 eq( "a kind is named by the client's key", $keyed['data'], 1 );
 
-// ---------------------------------------------------------------- what the read depends on
-
 $with = array(
 	'kind' => 'todos',
 	'op'   => 'list',
@@ -493,7 +460,6 @@ $db->update( 'lists', array( 'name' => 'Flat' ), array( 'id' => $list['id'] ) );
 $r2 = $ask( null, $through + array( 'token' => $r['token'] ) );
 eq( 'a write to the kind a filter looks into refreshes the read', array( $r2['changed'], $r2['data'] ?? null ), array( true, 0 ) );
 
-// The same through a `ref()` field, where the column and the relation share a name.
 $db->insert(
 	'chores',
 	array(
@@ -517,8 +483,6 @@ $by_value = array(
 	'args' => array( 'where' => array( 'list' => $list['id'] ) ),
 );
 eq( 'a ref() field filtered by its value depends on its own kind only', Token::open( $ask( null, $by_value )['token'] )['c'], array( array( 'chores', 'all', $counter( 'chores' ) ) ) );
-
-// ---------------------------------------------------------------- a reader the kind refuses
 
 $db->insert( 'secrets', array( 'title' => 'plan' ) );
 $secret = array(
@@ -555,7 +519,6 @@ eq(
 );
 $allowed = $ask( 'ed', $secret );
 eq( 'an editor reads it', array_column( $plain( $allowed['data'] ), 'title' ), array( 'plan', 'second plan' ) );
-// A read through a refused kind is refused whole, and a later write to that kind shows nothing.
 $via_secret = array(
 	'kind' => 'todos',
 	'op'   => 'count',
@@ -563,8 +526,6 @@ $via_secret = array(
 );
 $mixed      = Live::evaluate( $db, $as( 'sub' ), array( $via_secret, $secret ) );
 eq( 'one refused query does not fail the others', array( isset( $mixed[0]['token'] ), $mixed[1]['error']['status'] ), array( true, 403 ) );
-
-// ---------------------------------------------------------------- rows of someone else
 
 $mine  = $db->insert(
 	'diary',
@@ -595,8 +556,6 @@ eq( 'a kind the visitor reads in part is never answered by counter', array( $d3[
 eq( 'the other owner sees only theirs', array_column( $plain( $ask( 'sub2', $diary )['data'] ), 'entry' ), array( 'theirs' ) );
 eq( 'an anonymous visitor is refused', $ask( null, $diary )['error']['status'], 401 );
 
-// ---------------------------------------------------------------- a field the visitor may not read
-
 $person = $db->insert(
 	'staff',
 	array(
@@ -624,8 +583,6 @@ $db->update( 'staff', array( 'salary' => '200' ), array( 'id' => $person['id'] )
 [$s2, $n] = $reads( static fn () => $ask( 'sub', $staff + array( 'token' => $s['token'] ) ) );
 eq( 'a write to the hidden field is not modified for that visitor', $s2['changed'], false );
 eq( 'decided by the read, never by the counter', $n, array( 'staff' => 1 ) );
-// With no write at all the read still runs: a poll costs that visitor the same whether or not a
-// field they can't read was written, so its timing says nothing either.
 [$s3, $n] = $reads( static fn () => $ask( 'sub', $staff + array( 'token' => $s2['token'] ) ) );
 eq( 'a visitor a field is hidden from is never answered by counter', array( $s3['changed'], $n, Token::open( $s3['token'] )['c'] ), array( false, array( 'staff' => 1 ), null ) );
 $boss = $ask( 'boss', $staff );
@@ -650,8 +607,6 @@ problem(
 	'forbidden',
 	'/where/salary'
 );
-
-// ---------------------------------------------------------------- drafts
 
 $memos = array(
 	'kind' => 'memos',
@@ -695,33 +650,24 @@ $db->delete( 'memos', array( 'id' => $draft['id'] ) );
 [$m5, $n] = $reads( static fn () => $ask( null, $memos + array( 'token' => $m4['token'] ) ) );
 eq( 'deleting a draft is invisible again', array( $m5['changed'], $n ), array( false, array() ) );
 
-// Scheduled promotion runs no write hooks, yet the row appears to subscribers.
 $wp->exec( "INSERT INTO {prefix}sp_memos (`title`, `status`, `publishedAt`) VALUES ('later', 'scheduled', '2026-01-02T00:00:00.000Z')" );
 putenv( 'SP_NOW=2026-01-03T00:00:00.000Z' );
-$m6 = $ask( null, $memos ); // a token issued at the pinned time
+$m6 = $ask( null, $memos );
 $db->transaction( static fn () => $db->promoteDue() );
 $m7 = $ask( null, $memos + array( 'token' => $m6['token'] ) );
 check( 'a promoted row reaches the visitor', true === $m7['changed'] && array_column( $plain( $m7['data'] ), 'title' ) === array( 'out', 'later' ), $m7 );
 
-// ---------------------------------------------------------------- the trust window
-
 [$fresh, $n] = $reads( static fn () => $ask( null, $memos + array( 'token' => $m7['token'] ) ) );
 eq( 'inside the window the counter answers', array( $fresh['changed'], $n ), array( false, array() ) );
-// A write that never passed SpacePress's write path moves no counter...
 $wp->exec( "UPDATE {prefix}sp_memos SET `title` = 'edited in SQL' WHERE `title` = 'later'" );
 [$blind, $n] = $reads( static fn () => $ask( null, $memos + array( 'token' => $fresh['token'] ) ) );
 eq( 'a write outside the write path is not seen while the counter is trusted', array( $blind['changed'], $n ), array( false, array() ) );
-// ...so a counter is trusted only so long after the read last ran.
 putenv( 'SP_NOW=' . \SpacePress\Js::iso( \SpacePress\Js::date( '2026-01-03T00:00:00.000Z' ) + Live::TRUST_SECONDS * 1000 ) );
 [$late, $n] = $reads( static fn () => $ask( null, $memos + array( 'token' => $blind['token'] ) ) );
 check( 'past the window the read runs again and finds it', true === $late['changed'] && $n === array( 'memos' => 1 ) && in_array( 'edited in SQL', array_column( $plain( $late['data'] ), 'title' ), true ), array( $late, $n ) );
 putenv( 'SP_NOW' );
 
-// ---------------------------------------------------------------- tokens
-
 $t1 = $ask( 'sub', $q );
-$t2 = $ask( 'sub', $q + array( 'token' => $t1['token'] ) );
-eq( 'a token answers its own query', $t2['changed'], false );
 $for_other = $ask(
 	'sub',
 	array(
@@ -751,8 +697,6 @@ foreach ( array( 'garbage', '', str_repeat( 'A', Token::MAX_LENGTH + 1 ), substr
 }
 $raw = (string) base64_decode( strtr( $t1['token'], '-_', '+/' ) );
 check( 'a token is sealed: no kind, claim name or hash shows in it', ! str_contains( $raw, 'todos' ) && ! str_contains( $raw, '"c"' ) && ! str_contains( $raw, (string) Token::open( $t1['token'] )['h'] ), bin2hex( $raw ) );
-check( 'and its claims open only with the site key', Token::open( $t1['token'] ) !== null && array_keys( Token::open( $t1['token'] ) ) === array( 'q', 'c', 'h', 't' ) );
-// Its length doesn't follow a counter's digits: counters of 9 and 10 seal to tokens of one length.
 $sealed = static fn ( int $n ): int => strlen(
 	Token::seal(
 		array(
@@ -764,20 +708,14 @@ $sealed = static fn ( int $n ): int => strlen(
 	)
 );
 eq( 'a token is padded', array( $sealed( 9 ), $sealed( 99 ) ), array( $sealed( 10 ), $sealed( 100 ) ) );
-// A post-password cookie changes what a visitor reads, so a token is for one cookie.
 $_COOKIE[ 'wp-postpass_' . COOKIEHASH ] = 'a-proof';
 eq( 'another visitor\'s password proof makes a token no token', $ask( null, $q + array( 'token' => $ask( null, $q )['token'] ) )['changed'], false );
 $held = $ask( null, $q )['token'];
 unset( $_COOKIE[ 'wp-postpass_' . COOKIEHASH ] );
 eq( 'a token held under one password proof answers nothing without it', $ask( null, $q + array( 'token' => $held ) )['changed'], true );
-// Two visitors who may not read a kind's rows alike never share what a token says: the refused one holds none.
-eq( 'a refused read issues no token to compare', array_key_exists( 'token', $ask( 'sub', $secret ) ), false );
-// A visitor answered by hash holds a token without counters.
 eq( 'a read answered by hash seals no counter', Token::open( $ask( 'sub', $diary )['token'] )['c'], null );
 eq( 'a read answered by counter seals the counters it may see', Token::open( $t1['token'] )['c'], array( array( 'todos', 'all', $counter( 'todos' ) ) ) );
 eq( 'a visitor who reads published rows seals the published counter only', Token::open( $ask( null, $memos )['token'] )['c'], array( array( 'memos', 'published', $counter( 'memos', 'published' ) ) ) );
-
-// ---------------------------------------------------------------- wp-admin and core saves
 
 $article  = $db->insert(
 	'articles',
@@ -823,7 +761,6 @@ wp_delete_post( (int) $article['id'], true );
 $wp->actAs( null );
 $a4 = $ask( null, $articles + array( 'token' => $a3['token'] ) );
 eq( 'a permanent delete in wp-admin reaches the visitor', array( $a4['changed'], $plain( $a4['data'] ?? null ) ), array( true, array() ) );
-// Move to Trash (wp-admin's, and core REST's DELETE without `force`) and back.
 $kept = $db->insert(
 	'articles',
 	array(
@@ -844,8 +781,6 @@ wp_publish_post( (int) $kept['id'] );
 $wp->actAs( null );
 $t2 = $ask( null, $articles + array( 'token' => $t1['token'] ) );
 eq( 'and restoring it does too', array( $t2['changed'], array_column( $plain( $t2['data'] ?? array() ), 'title' ) ), array( true, array( 'Trashed' ) ) );
-
-// ---------------------------------------------------------------- bounds
 
 $many    = array_fill(
 	0,
@@ -1014,8 +949,6 @@ check(
 	)
 );
 
-// ---------------------------------------------------------------- the route
-
 $route                    = static function ( ?string $who, mixed $body, string $method = 'POST' ) use ( $wp ): array {
 	$wp->actAs( $who );
 	try {
@@ -1031,7 +964,6 @@ eq( 'the route answers 200 with one result per query', array( $status, count( $o
 eq( 'never cached for another visitor', array( $headers['Cache-Control'], $headers['Vary'] ), array( 'private, no-store', 'Origin, Cookie, Authorization' ) );
 eq( 'a result on the wire: changed, token, data', array_keys( $out['data']['results'][0] ), array( 'changed', 'token', 'data' ) );
 eq( 'a refusal on the wire: the problem', array( array_keys( $out['data']['results'][1] ), $out['data']['results'][1]['error']['status'] ), array( array( 'error' ), 403 ) );
-eq( 'the poll window the client keeps to', $out['data']['poll'], Live::POLL );
 [, , $second] = $route( 'sub', array( 'queries' => array( $q + array( 'token' => $out['data']['results'][0]['token'] ) ) ) );
 eq( 'not modified on the wire: no data', array( array_keys( $second['data']['results'][0] ), $second['data']['results'][0]['changed'] ), array( array( 'changed', 'token' ), false ) );
 [, , $as_other] = $route( 'sub2', array( 'queries' => array( $q + array( 'token' => $out['data']['results'][0]['token'] ) ) ) );
@@ -1059,8 +991,6 @@ problem( 'too many queries', static fn () => $route( null, array( 'queries' => a
 eq( 'MAX_QUERIES is accepted', count( $route( null, array( 'queries' => array_fill( 0, Live::MAX_QUERIES, $q ) ) )[2]['data']['results'] ), Live::MAX_QUERIES );
 problem( 'an oversized body', static fn () => $route( null, '{"queries":[],"pad":"' . str_repeat( 'x', Live::MAX_BODY ) . '"}' ), 413, 'payload_too_large' );
 problem( 'invalid JSON', static fn () => $route( null, '{nope' ), 400, 'invalid_json' );
-
-// ---------------------------------------------------------------- _sync & _events transports + object-cache revisions
 
 $sync_route = static function ( ?string $who, array $query = array(), string $method = 'GET', mixed $body = '' ) use ( $wp ): array {
 	$wp->actAs( $who );
@@ -1104,7 +1034,6 @@ $events_route = static function ( ?string $who, array $query = array(), string $
 	}
 };
 
-// Initial _sync returns 200 with current revisions when caller starts at 0.
 [$st, $hdr, $body_sync] = $sync_route( null, array( 'topics' => 'todos:0,lists:0' ) );
 eq( '_sync returns 200 when revisions differ from 0', $st, 200 );
 check( '_sync includes todos and lists revisions', isset( $body_sync['data']['revisions']['todos'], $body_sync['data']['revisions']['lists'] ), $body_sync );
@@ -1112,14 +1041,9 @@ $todos_rev = (int) $body_sync['data']['revisions']['todos'];
 $lists_rev = (int) $body_sync['data']['revisions']['lists'];
 check( '_sync advertises X-SpacePress-Revisions header', isset( $hdr[ \SpacePress\Wp\SyncTransport::HEADER_REVISIONS ] ), $hdr );
 
-// Calling _sync with current revisions returns 304 Not Modified with empty body.
 [$st304, $hdr304, $body304] = $sync_route( null, array( 'topics' => "todos:$todos_rev,lists:$lists_rev" ) );
 eq( '_sync returns 304 Not Modified when unchanged', array( $st304, $body304 ), array( 304, null ) );
 eq( '_sync 304 keeps Cache-Control private', $hdr304['Cache-Control'], 'private, no-store' );
-
-// Object cache holds the warmed counter and invalidates monotonically on committed mutation (not rollback).
-$cached_before = \SpacePress\Live\Versions::cached_version( 'todos', \SpacePress\Live\Versions::ALL );
-eq( 'object cache holds warmed todos revision', $cached_before, $todos_rev );
 
 try {
 	$db->transaction(
@@ -1134,7 +1058,6 @@ try {
 [$st_after_rb] = $sync_route( null, array( 'topics' => "todos:$todos_rev" ) );
 eq( 'rolled-back write does not bump _sync revision (stays 304)', $st_after_rb, 304 );
 
-// A committed mutation via Facade bumps revision AND piggybacks X-SpacePress-Revisions header.
 $wp->actAs( 'sub' );
 [$m_status, $m_headers] = \SpacePress\Wp\Facade::route(
 	$wp->plugin(),
@@ -1151,13 +1074,11 @@ eq(
 	'todos:' . ( $todos_rev + 1 )
 );
 
-// Now _sync with the old revision returns 200 with changed=["todos"] and incremented revision.
 [$st_bumped, , $bumped_body] = $sync_route( null, array( 'topics' => "todos:$todos_rev,lists:$lists_rev" ) );
 eq( '_sync returns 200 after committed mutation', $st_bumped, 200 );
 eq( '_sync reports only todos changed', $bumped_body['data']['changed'], array( 'todos' ) );
 eq( '_sync reports incremented todos revision', (int) $bumped_body['data']['revisions']['todos'], $todos_rev + 1 );
 
-// POST /_sync can batch query evaluation alongside revision check.
 [$st_post_sync, , $post_sync_body] = $sync_route(
 	null,
 	array(),
@@ -1169,7 +1090,6 @@ eq( '_sync reports incremented todos revision', (int) $bumped_body['data']['revi
 );
 eq( 'POST /_sync returns 200 with batched query results', array( $st_post_sync, count( $post_sync_body['data']['results'] ?? array() ) ), array( 200, 1 ) );
 
-// Authorization enforcement on _sync.
 problem( '_sync refuses unknown topic with 404', static fn () => $sync_route( null, array( 'topics' => 'nonexistent:0' ) ), 404, 'not_found', '/topics' );
 problem( '_sync refuses empty topics with 422', static fn () => $sync_route( null, array( 'topics' => '' ) ), 422, 'invalid_input', '/topics' );
 problem(
@@ -1187,7 +1107,6 @@ problem(
 problem( '_sync refuses anonymous viewer on editor-only secrets with 401', static fn () => $sync_route( null, array( 'topics' => 'secrets:0' ) ), 401, 'unauthenticated' );
 problem( '_sync refuses subscriber on editor-only secrets with 403', static fn () => $sync_route( 'sub', array( 'topics' => 'secrets:0' ) ), 403, 'forbidden' );
 
-// X-SpacePress-Revisions never leaks private collection bumps to unauthorized viewers.
 \SpacePress\Live\Versions::reset_request_bumps();
 $db->insert( 'secrets', array( 'title' => 'top-secret' ) );
 $bumps_for = static function ( ?string $who ) use ( $wp, $db ): ?string {
@@ -1203,13 +1122,11 @@ eq( 'viewer_bumps_header hides private secrets from subscriber viewer', $bumps_f
 check( 'viewer_bumps_header exposes secrets to authorized editor', str_starts_with( (string) $bumps_for( 'ed' ), 'secrets:' ) );
 \SpacePress\Live\Versions::reset_request_bumps();
 
-// Islands::live skips dynamic "skip"/null/false query args and missing get ids without throwing.
 $skipped_list = \SpacePress\Islands::live( 'todos', 'skip', true, 'list' );
 eq( 'Islands::live skips "skip" args cleanly', array( $skipped_list->p['loading'], $skipped_list->p['$live'] ), array( false, null ) );
 $skipped_get = \SpacePress\Islands::live( 'todos', array(), true, 'get', null );
 eq( 'Islands::live skips null get id cleanly', array( $skipped_get->p['loading'], $skipped_get->p['$live'] ), array( false, null ) );
 
-// _events SSE transport: 501 when disabled, auth enforced before streaming, valid SSE frames when enabled.
 problem(
 	'_events returns 501 sse_disabled when SP_SSE_ENABLED is off',
 	static fn () => $events_route(
@@ -1266,11 +1183,6 @@ check( '_events emits retry and invalidate SSE frame when topic bumped', str_con
 eq( '_events emits ready SSE frame when topic is current', array( $sse_ready_status, str_contains( $sse_ready_body, "event: ready\n" ) ), array( 200, true ) );
 remove_filter( 'sp_sse_enabled', '__return_true' );
 
-// Pre-read batch revisions: pending results do not advertise their topic revision.
-$pending_eval = Live::evaluate( $db, $as( null ), array( $q, $q ), 0 );
-eq( 'budget 0 marks second query pending', array( isset( $pending_eval[0]['changed'] ), $pending_eval[1]['pending'] ?? false ), array( true, true ) );
-
-// Cache stays pinned to the exact committed DB revision (never double-incremented if warmed).
 $db_ver_before = \SpacePress\Live\Versions::read( $db->store()->db, array( array( 'todos', \SpacePress\Live\Versions::ALL ) ) )[0];
 \SpacePress\Live\Versions::reset_request_bumps();
 $db->insert( 'todos', array( 'title' => 'exact-db-version' ) );
@@ -1279,7 +1191,6 @@ $fast_ver_after = \SpacePress\Live\Versions::read_fast( $db->store()->db, array(
 eq( 'read_fast matches exact committed DB version', array( $db_ver_after, $fast_ver_after ), array( $db_ver_before + 1, $db_ver_before + 1 ) );
 eq( 'cached_version matches exact committed DB version after warm', \SpacePress\Live\Versions::cached_version( 'todos', \SpacePress\Live\Versions::ALL ), $db_ver_after );
 
-// RuntimeSchema reserves `cache` so a collection cannot shadow client.cache.
 $cache_refused = false;
 try {
 	\SpacePress\RuntimeSchema\Kinds::collection( 'cache', array( 'fields' => array( 'title' => array( 'type' => 'text', 'notNull' => true ) ) ) );

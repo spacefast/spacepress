@@ -2,7 +2,6 @@
 declare(strict_types=1);
 namespace SpacePress;
 
-/** WeakMap on PHP's native WeakMap: object and unregistered-symbol keys only. */
 final class JsWeakMap {
 
 	private \WeakMap $entries;

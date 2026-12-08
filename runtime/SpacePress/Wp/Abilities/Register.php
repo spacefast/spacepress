@@ -11,35 +11,15 @@ use SpacePress\HttpError;
 use SpacePress\Schema;
 use SpacePress\Wp\Runtime;
 
-/**
- * Every API operation of the active app as a core WordPress Ability `<app>/<kebab-name>` (§7.1),
- * plus the app's named MCP server. Descriptors are built once per request from schema.php:
- *   name, op, label, description, input, output, annotations, agents, first (meta),
- *   rule [rule, op, what], data? (input → rule data), defer? (rule needs the pipeline),
- *   call (input → [method, path, query, body]) and result? (data → output), or run (input → output).
- * A post kind with revisions also gets one ability per staged-version step ({@see staged()}).
- * `agents: false` keeps the ability registered (PHP, `wp spacepress run`) but out of core REST
- * discovery and MCP; core's run route still serves an operation of the app's own schema to its typed
- * client ({@see running()}).
- */
 final class Register {
 
-	/** @var ?list<array> */
 	private static ?array $operations = null;
-	/** @var array<string, true> */
 	private static array $names        = array();
 	private static ?string $sanitizing = null;
 	private static ?string $method     = null;
 	private static ?string $untyped    = null;
-	/** The REST run endpoint's JSON `input`, decoded with `{}` kept: [ability name, input]. */
 	private static ?array $raw = null;
-	/**
-	 * @var array{string, array<string, string>}|null the run request's ability and its headers an
-	 * operation reads (Idempotency-Key, SpacePress-Signature): they belong to that one run, not to abilities
-	 * its code calls in turn.
-	 */
 	private static ?array $headers = null;
-	/** @var array<string, string> headers the operation answered with, for the run response */
 	private static array $responded = array();
 
 	public static function categories(): void {
@@ -61,10 +41,8 @@ final class Register {
 		}
 	}
 
-	/** mcp_adapter_init: the app's own server, every agent-visible ability as a named tool. */
 	public static function mcp( object $adapter ): void {
 		$schema = self::schema();
-		// Not on SpacePress's API, which never serves `/mcp` (see Module::register).
 		if ( null === $schema || \SpacePress\Wp\Facade::path() !== null ) {
 			return;
 		}
@@ -88,7 +66,6 @@ final class Register {
 		);
 	}
 
-	/** @return list<array> the descriptors of the active app */
 	public static function operations(): array {
 		$schema = self::schema();
 		if ( null === $schema ) {
@@ -127,26 +104,14 @@ final class Register {
 		};
 	}
 
-	/** Records why this request's query-string input was left untyped (null: it was typed). */
 	public static function untyped( ?string $reason ): void {
 		self::$untyped = $reason;
 	}
 
-	/** Why core left this request's query-string input untyped, or null when it typed it. */
 	public static function untypedReason(): ?string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return self::$untyped;
 	}
 
-	/**
-	 * rest_pre_dispatch (before {@see startSanitizing()}): a GET or DELETE run of one of the app's
-	 * abilities may carry its input as JSON, `?input={"limit":5,"where":{…}}` (what the typed client
-	 * sends), as well as in core's bracketed form (`input[limit]=5`, what `wp.url` builds).
-	 *
-	 * A kind's read (`-list`, `-get`) is decoded into the bracketed form's shape, with `where`, `with`
-	 * and `orderBy` as the strings the list query takes, so core and the pipeline read both forms the
-	 * same way. Any other ability (a readonly action, a revision read) takes its JSON as sent, as a
-	 * POSTed run does: its values keep their types and `{}` stays an object ({@see sentInput()}).
-	 */
 	public static function jsonInput( mixed $result, mixed $server, \WP_REST_Request $request ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( ! empty( $result ) || ( $name = self::run_name_for_dispatch( $request ) ) === null ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
 			return $result;
@@ -189,8 +154,6 @@ final class Register {
 
 			return $result;
 		}
-		// `where` and `with` as the JSON strings the list query takes, from the input as sent, so an
-		// empty object operand (`{ meta: { eq: {} } }`) stays `{}` and doesn't become `[]`.
 		try {
 			$sent = \SpacePress\Js::decodeJson( $query['input'] );
 		} catch ( \JsonException ) {
@@ -217,7 +180,6 @@ final class Register {
 		return $result;
 	}
 
-	/** The ability name of a request to core's run route (`/wp-abilities/v1/abilities/<name>/run`), or null. */
 	private static function runRoute( \WP_REST_Request $request ): ?string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return self::run_name( $request->get_route() );
 	}
@@ -234,7 +196,6 @@ final class Register {
 			? self::runRoute( $request ) : null;
 	}
 
-	/** rest_pre_dispatch starts the run before WordPress sanitizes its input. */
 	public static function startSanitizing( mixed $passthrough, mixed $server, \WP_REST_Request $request ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( ! empty( $passthrough ) || ( $name = self::run_name_for_dispatch( $request ) ) === null ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
 			return $passthrough;
@@ -292,7 +253,6 @@ final class Register {
 		}
 	}
 
-	/** The executing ability's input as sent: the facade's own ({@see withSentInput()}), else the run request's. */
 	public static function sentInput( string $name, mixed $input ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		foreach ( array( self::$given, self::$raw ) as $sent ) {
 			if ( null !== $sent && $sent[0] === $name ) {
@@ -303,12 +263,9 @@ final class Register {
 		return $input;
 	}
 
-	/** @var array{string, mixed}|null the facade's input as sent for one ability it runs ({@see withSentInput()}) */
 	private static ?array $given = null;
-	/** @var array{string, mixed}|null a GET/DELETE run's JSON query input, for the request {@see startSanitizing()} starts next */
 	private static ?array $queried = null;
 
-	/** rest_post_dispatch: the request that carried the input is over; its operation's headers go out with it. */
 	public static function dispatched( mixed $response, mixed $server = null, mixed $request = null ): mixed {
 		if ( $response instanceof \WP_REST_Response ) {
 			foreach ( self::$responded as $name => $value ) {
@@ -329,21 +286,12 @@ final class Register {
 		return $response;
 	}
 
-	/**
-	 * @var list<array{\WP_REST_Request, array}> the requests being dispatched, innermost last, each with
-	 * the state of the request it interrupted
-	 */
 	private static array $stack = array();
 
-	/** @return array this request's state, as {@see restore()} puts it back */
 	private static function state(): array {
 		return array( self::$sanitizing, self::$method, self::$untyped, self::$raw, self::$headers, self::$responded, self::$run_route, self::$typed_query, self::$queried );
 	}
 
-	/**
-	 * An ordinary REST request gets its own state once its route matches. A route miss leaves
-	 * the enclosing Ability run's state in place.
-	 */
 	public static function beginCallbacks( mixed $response, mixed $handler, \WP_REST_Request $request ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( self::runRoute( $request ) === null && array() !== self::$stack ) {
 			self::$stack[]     = array( $request, self::state() );
@@ -383,13 +331,11 @@ final class Register {
 		return new \WP_Error( 'rest_ability_not_found', 'Ability not found.', array( 'status' => 404 ) );
 	}
 
-	/** Drop frames left by a nested dispatch that returned before its callbacks ran. */
 	private static function resume( \WP_REST_Request $request ): void {
 		$count = count( self::$stack );
 		for ( $i = $count - 1; $i >= 0; $i-- ) {
 			if ( self::$stack[ $i ][0] === $request ) {
 				if ( $i < $count - 1 ) {
-					// The frame above holds this request's state as the first abandoned request saved it.
 					[self::$sanitizing, self::$method, self::$untyped, self::$raw, self::$headers, self::$responded, self::$run_route, self::$typed_query, self::$queried] = self::$stack[ $i + 1 ][1];
 					array_splice( self::$stack, $i + 1 );
 				}
@@ -399,7 +345,6 @@ final class Register {
 		}
 	}
 
-	/** Restore the enclosing request's state when the current request finishes. */
 	private static function restore( mixed $request ): void {
 		for ( $i = count( self::$stack ) - 1; $i >= 0; $i-- ) {
 			if ( self::$stack[ $i ][0] === $request ) {
@@ -442,13 +387,6 @@ final class Register {
 		return $response;
 	}
 
-	/**
-	 * The run request's headers, lower-cased, for ability $name's own run, once: an ability that code
-	 * inside it executes (`wp_get_ability()->execute()`) sees none, so an Idempotency-Key sent for the
-	 * outer run never keys an inner one.
-	 *
-	 * @return array<string, string>
-	 */
 	public static function headers( string $name ): array {
 		if ( null === self::$headers || self::$headers[0] !== $name ) {
 			return array();
@@ -459,28 +397,16 @@ final class Register {
 		return $headers;
 	}
 
-	/** The operation's own response headers (`Idempotent-Replayed`), for the run response. */
 	public static function responded( array $headers ): void {
 		self::$responded = array_filter( $headers, static fn ( $v, $k ): bool => is_string( $v ) && strcasecmp( (string) $k, 'Content-Type' ) !== 0, ARRAY_FILTER_USE_BOTH );
 	}
 
-	/**
-	 * Whether the executing ability's input arrived as a query string (core's GET/DELETE run), whose
-	 * values core types. JSON input in the query of a non-query ability is read as sent instead.
-	 */
 	public static function queryString(): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return in_array( self::$method, array( 'GET', 'DELETE' ), true ) && ! self::$typed_query;
 	}
 
-	/** This run's query carries an ability's JSON input as sent ({@see jsonInput()}). */
 	private static bool $typed_query = false;
 
-	/**
-	 * One of the app's abilities core's run route is serving in this request, as {@see startSanitizing()}
-	 * recorded it: an operation of the app's own schema, which its typed client calls even when it is
-	 * `agents: false`. One a feature or plugin adds (`sp_ability_operations`: WooCommerce's stock and
-	 * order steps) is not: hidden from agents, it has no HTTP route either.
-	 */
 	public static function running(): ?string {
 		return self::$run_route;
 	}
@@ -491,7 +417,6 @@ final class Register {
 		return isset( self::$client[ $name ] );
 	}
 
-	/** sp_identity_rest_cookie_route: core's run route of an operation the app's schema declares. */
 	public static function cookieRoute( mixed $allowed, mixed $route ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( $allowed || ! is_string( $route ) || ( $name = self::run_name( $route ) ) === null ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
 			return (bool) $allowed;
@@ -500,12 +425,10 @@ final class Register {
 		return self::client_operation( $name );
 	}
 
-	/** @var array<string, true> the operations the app's schema declares, by ability name */
 	private static array $client = array();
 
 	private static ?string $run_route = null;
 
-	/** Public view of one descriptor: what core receives, minus callbacks. */
 	public static function describe( array $op ): array {
 		$args = self::args( $op );
 		unset( $args['execute_callback'], $args['permission_callback'], $args['ability_class'] );
@@ -513,7 +436,6 @@ final class Register {
 		return array( 'name' => $op['name'] ) + $args;
 	}
 
-	/** The Rust compiler's kebab-case (`shopping_list` → `shopping-list`, `approveComment` → `approve-comment`). */
 	public static function kebab( string $name ): string {
 		$chars = preg_split( '//u', $name, -1, PREG_SPLIT_NO_EMPTY ) ?: array(); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
 		$out   = '';
@@ -536,8 +458,6 @@ final class Register {
 		return $out;
 	}
 
-	// ================================================================ descriptors
-
 	private static function build( Schema $schema ): array {
 		$app   = self::kebab( $schema->name() );
 		$label = self::app_label( $schema );
@@ -552,9 +472,7 @@ final class Register {
 			array_push( $ops, ...self::global( $app, $label, (string) $name, $global ) );
 		}
 		array_push( $ops, ...self::media( $app, $label ) );
-		// What the app's schema declares: the operations its typed client runs ({@see running()}).
 		self::$client = array_fill_keys( array_column( $ops, 'name' ), true );
-		// Features add their own operations here (runtime schema changes: SpacePress\RuntimeSchema\Surfaces).
 		$ops = apply_filters( 'sp_ability_operations', $ops, $app );
 		if ( ( $enqueue = Module::enqueuer() ) !== null ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
 			foreach ( $schema->jobs() as $name => $job ) {
@@ -600,8 +518,6 @@ final class Register {
 		return $ops;
 	}
 
-	/** @return list<array> */
-	/** @param list<string> $locales */
 	private static function collection( string $app, string $app_label, string $name, array $spec, array $locales ): array {
 		$k         = self::kebab( $name );
 		$agents    = (bool) ( $spec['agents'] ?? true );
@@ -609,14 +525,12 @@ final class Register {
 		$row       = JsonSchema::row( $spec );
 		$pk        = 'integer' === $spec['columns'][ $spec['primaryKey'] ]['type'] ? array( 'type' => 'integer' ) : array( 'type' => 'string' );
 		$localized = (bool) ( $spec['localized'] ?? false );
-		// A read's `locale`: one of the app's, or `*` for every row.
 		$locale = $localized ? array(
 			'locale' => array(
 				'type' => 'string',
 				'enum' => array( ...$locales, '*' ),
 			),
 		) : array();
-		// Virtual create inputs other features consume before column validation (§6.2, §7.3).
 		$virtual = ( $localized ? array( 'translationOf' => $pk ) : array() ) + ( ( $spec['auth'] ?? false ) ? array( 'password' => array( 'type' => 'string' ) ) : array() );
 		$with    = ( $spec['relations'] ?? array() ) !== array() || self::has_media( $spec ) ? array( 'with' => JsonSchema::with( $spec ) ) : array();
 		$item    = static fn ( string $suffix = '' ): \Closure => static fn ( array $in ): string => "/$name/" . Invoke::id( $in ) . $suffix;
@@ -628,7 +542,6 @@ final class Register {
 		$ops     = array();
 		$columns = array_values( array_map( 'strval', array_keys( array_filter( $spec['columns'], static fn ( array $c ): bool => ! ( $c['hidden'] ?? false ) ) ) ) );
 
-		// Post kinds with staged versions take `_rev` and `takeover`; SQL tables with revisions take `_rev`.
 		$guard = \SpacePress\Wp\Staged::enabled( $spec )
 			? array(
 				\SpacePress\Wp\Rev::FIELD    => array( 'type' => 'string' ),
@@ -707,7 +620,6 @@ final class Register {
 				'rule'        => array( $rules['create'], 'create', "create $name rows" ),
 				'defer'       => true,
 				'call'        => static fn ( array $in ): array => array( 'POST', "/$name", array(), $in ),
-				// The new row carries its `_rev`, as the API's create answers.
 			) + ( array() === $guard ? array() : array( 'guard' => true ) );
 		}
 		if ( $api['update'] ?? true ) {
@@ -797,9 +709,7 @@ final class Register {
 		if ( \SpacePress\Wp\Staged::enabled( $spec ) && ( $api['update'] ?? true ) ) {
 			array_push( $ops, ...self::staged( $app, $app_label, $name, $base, $rules['update'], $row, $pk, $spec ) );
 		}
-		// Content sync (§5.3) rides its `/sync` routes: these exist exactly when the sync feature does.
 		if ( ( $spec['sync'] ?? null ) !== null && Extensions::routeHandler( 'sync' ) !== null ) {
-			// Apply is a create or an update depending on `expect`; only the sync route can tell, so it decides.
 			$sync  = static fn ( string $op, string $label, string $description, array $input, array $annotations, \Closure $call, bool $defer = false ): array => $base + array(
 				'name'        => "$app/$k-sync-$op",
 				'op'          => "sync-$op",
@@ -880,14 +790,6 @@ final class Register {
 		return $ops;
 	}
 
-	/**
-	 * A post kind's staged version ({@see \SpacePress\Wp\Staged}), one ability per step, so that a
-	 * credential can be given `-stage` without `-staged-promote`. Each needs the item's update rule;
-	 * the operation itself decides it (`defer`), so a caller it doesn't cover gets the 404 a missing
-	 * item gets and never learns whether anything is staged.
-	 *
-	 * @return list<array>
-	 */
 	private static function staged( string $app, string $app_label, string $name, array $base, array $rule, array $row, array $pk, array $spec ): array {
 		$k                                   = self::kebab( $name );
 		$when                                = array(
@@ -939,7 +841,6 @@ final class Register {
 			'readonly'   => true,
 			'idempotent' => true,
 		);
-		// Writes take the staged version's `_rev` and `takeover` ({@see \SpacePress\Wp\Rev}).
 		$guard      = array(
 			\SpacePress\Wp\Rev::FIELD    => array( 'type' => 'string' ),
 			\SpacePress\Wp\Rev::TAKEOVER => array( 'type' => 'boolean' ),
@@ -1078,7 +979,6 @@ final class Register {
 			'agents'      => (bool) ( $action['agents'] ?? true ),
 			'label'       => "Run $name",
 			'description' => "Run the $name action of the $app_label app.",
-			// The result type, as the compiler inferred it from the handler (none when it has no JSON shape).
 			'input'       => JsonSchema::input( $props, $required ),
 			'output'      => is_array( $action['output'] ?? null ) ? $action['output'] : array(),
 			// The action's own options (spec §3a). Core's run route picks the method from them: GET for
@@ -1091,16 +991,12 @@ final class Register {
 				)
 			),
 			'rule'        => array( $action['access'] ?? Access::DEFAULT_WRITE, 'create', "run $name" ),
-			// A signature replaces the access check (§6.1); the action path verifies it, so nothing is judged early.
 			'defer'       => ( $action['signature'] ?? null ) !== null,
 			'call'        => static fn ( array $in ): array => array( 'POST', '/actions/' . rawurlencode( $name ), array(), $in ),
-			// `personal`: the handler's code reads orders or calls an ability that needs the grant (the
-			// compiler's Action::personal); AgentScope::withheld leaves it out of a credential's lists.
 			'spacepress'  => array( 'action' => $name ) + ( ( $action['personal'] ?? false ) ? array( 'personal' => true ) : array() ),
 		);
 	}
 
-	/** @return list<array> */
 	private static function global( string $app, string $app_label, string $name, array $global ): array { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.globalFound -- Preserve the existing PHP parameter name.
 		$k      = self::kebab( $name );
 		$rules  = Access::globalRules( $global );
@@ -1143,7 +1039,6 @@ final class Register {
 		);
 	}
 
-	/** @return list<array> media list/get/delete; uploads stay HTTP (abilities carry no files). */
 	private static function media( string $app, string $app_label ): array {
 		$row  = JsonSchema::media();
 		$base = array(
@@ -1256,8 +1151,6 @@ final class Register {
 			},
 		);
 	}
-
-	// ================================================================ core args
 
 	private static function args( array $op ): array {
 		return array(

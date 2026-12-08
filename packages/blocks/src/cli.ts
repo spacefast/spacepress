@@ -34,7 +34,6 @@ function parse(argv: readonly string[]): Options {
   return options;
 }
 
-/** Returns the process exit code. */
 export async function main(argv: readonly string[], io: { stdout: (s: string) => void; stderr: (s: string) => void } = { stdout: (s) => process.stdout.write(s), stderr: (s) => process.stderr.write(s) }): Promise<number> {
   let options: Options;
   try {

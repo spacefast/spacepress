@@ -1,6 +1,3 @@
-// Content sync on real WordPress (design §5.3): uid meta on posts, the /sync routes over
-// /wp-json/spacepress/v1 with application passwords, Markdown bodies stored as Gutenberg blocks, reference
-// uids, WordPress trash and restore, and a post created in the editor gaining a uid.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -12,7 +9,6 @@ import { fileURLToPath } from "node:url";
 import { api, core, harness, http, ok, problem, qs, run, sql, wp, wpTry, first } from "./env.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
-/** The binary run.sh built; honours CARGO_TARGET_DIR. */
 const spBinary = () => `${process.env.CARGO_TARGET_DIR ?? join(here, "../../target")}/debug/spacepress`;
 
 const canon = (v: unknown): string => {
@@ -35,7 +31,6 @@ async function pull(collection: string): Promise<Map<string, any>> {
   }
 }
 
-/** The stored guide, trusted (WP-CLI `wp spacepress find`). */
 const row = (id: number) => first("find", "guides", JSON.stringify({ where: { id } }))[0];
 
 const push = (record: unknown, expect: string) => http("POST", `${api}/sync/guides`, { as: "editor", body: { record, expect } });
@@ -115,8 +110,6 @@ test("sync on WordPress", async (t) => {
   });
 
   await t.test("a post created in wp-admin gains a uid before any write observer sees it", async () => {
-    // A post created the way wp-admin does, in one PHP process with an onWritten observer (webhooks
-    // and other features use this seam) recording the uid it receives.
     const seen = JSON.parse(wp("eval", `
       $seen = 'not called';
       \\SpacePress\\Wp\\Plugin::instance()->app();
@@ -149,15 +142,12 @@ test("sync on WordPress", async (t) => {
   });
 
   await t.test("trash is reversible: no delete hook, dependent rows kept, a restore brings back what was there", async () => {
-    // `summary: "keep"` makes beforeDelete refuse: a trash never asks it.
     const kept = { uid: uidOf(4), fields: { ...record.fields, title: `Kept ${run}`, slug: `kept-${run}`, summary: "keep", status: "published" }, body: null };
     await push(kept, "absent");
-    // Publishing stamps publishedAt: the stored record is what a pull shows.
     const stored = (await pull("guides")).get(kept.uid);
     const keptDigest = stored.digest;
     const [{ ID }] = sql(`SELECT post_id AS ID FROM wp_postmeta WHERE meta_key = '_sp_uid' AND meta_value = '${kept.uid}'`);
     const id = Number(ID);
-    // Rows that depend on it (onDelete: cascade), a revision, and a published row's update hook.
     first("insert", "guide_notes", JSON.stringify({ guideId: id, note: `depends on ${run}` }));
     const notes = () => first("find", "guide_notes", JSON.stringify({ where: { guideId: id } })).map((n: any) => n.note);
     const revisions = () => sql(`SELECT ID FROM wp_posts WHERE post_parent = ${id} AND post_type = 'revision'`).map((r: any) => r.ID);
@@ -170,14 +160,12 @@ test("sync on WordPress", async (t) => {
     assert.deepEqual(notes(), [`depends on ${run}`], "the cascade did not run: the dependent row is still there");
     assert.deepEqual(revisions().filter((r: string) => before.includes(r)), before, "every revision it had is kept");
 
-    // Pushing the file back restores it in place, published, with everything that pointed at it.
     const restored = await push(stored.record, "absent");
     assert.equal(restored.status, 200, JSON.stringify(restored.json));
     assert.equal(sql(`SELECT post_status FROM wp_posts WHERE ID = ${id}`)[0].post_status, "publish", "restored as it was");
     assert.deepEqual(notes(), [`depends on ${run}`], "the dependent row is still there after the restore");
     assert.deepEqual((await pull("guides")).get(kept.uid), stored, "the restored record is the one that was trashed");
 
-    // Only a person deleting it from the trash for good runs the delete lifecycle: here its veto.
     await ok("POST", "/sync/guides/trash", { as: "editor", body: { uid: kept.uid, expect: keptDigest } });
     wpTry("eval", `wp_set_current_user(get_user_by('login', 'admin')->ID); wp_delete_post(${id}, true);`);
     assert.equal(sql(`SELECT post_status FROM wp_posts WHERE ID = ${id}`)[0]?.post_status, "trash", "the permanent delete asked beforeDelete, which refused it");
@@ -193,13 +181,11 @@ test("sync on WordPress", async (t) => {
     wp("eval", `wp_set_current_user(get_user_by('login', 'editor')->ID); wp_trash_post(${gone.id});`);
     const seen = (await pull("guides")).get(citing.uid);
     assert.equal(seen.record.fields.writerId, null, "a pull can't name a row in the trash");
-    // The file is edited and pushed back with the null it was pulled with.
     const edited = { ...seen.record, fields: { ...seen.record.fields, summary: "edited while the writer is in the trash" } };
     assert.equal((await ok("POST", "/sync/guides", { as: "editor", body: { record: edited, expect: seen.digest } })).status, "applied");
     assert.equal(stored(), gone.id, "the stored reference is untouched");
     wp("eval", `wp_untrash_post(${gone.id});`);
     assert.equal((await pull("guides")).get(citing.uid).record.fields.writerId, gone.uid, "restoring the writer brings the reference back into view");
-    // Clearing a reference the pull can name still clears it.
     const named = (await pull("guides")).get(citing.uid);
     await ok("POST", "/sync/guides", { as: "editor", body: { record: { ...named.record, fields: { ...named.record.fields, writerId: null } }, expect: named.digest } });
     assert.equal(stored(), null, "a visible reference set to null is cleared");
@@ -217,7 +203,6 @@ test("sync on WordPress", async (t) => {
       await ok("POST", "/sync/guides/trash", { as: "editor", body: { uid: logged.uid, expect: seen.digest } });
       assert.deepEqual(hooks(title), [`afterUpdate:${title}:draft`], `${label}: the trash is one unpublish`);
       first("delete", "guide_hooks", JSON.stringify({ title: { in: [title, `${title} edited`] } }));
-      // The file comes back, edited, and published or as a draft.
       const back = { ...seen.record, fields: { ...seen.record.fields, title: edited ? `${title} edited` : title, status } };
       assert.equal((await push(back, "absent")).status, 200);
       const final = edited ? `${title} edited` : title;
@@ -230,7 +215,6 @@ test("sync on WordPress", async (t) => {
   await t.test("a failure after the post is trashed rolls the trash back", async () => {
     const regret = { uid: uidOf(6), fields: { ...record.fields, title: `Regret ${run}`, slug: `regret-${run}`, summary: "regret", status: "published" }, body: null };
     await push(regret, "absent");
-    // Publishing stamps publishedAt: the record as stored is what a pull shows.
     const published = (await pull("guides")).get(regret.uid);
     await problem("POST", "/sync/guides/trash", { as: "editor", body: { uid: regret.uid, expect: published.digest } }, { status: 409, code: "regretted", pointer: undefined });
     const [post] = sql(`SELECT p.post_status FROM wp_posts p JOIN wp_postmeta u ON u.post_id = p.ID AND u.meta_key = '_sp_uid' AND u.meta_value = '${regret.uid}'`);
@@ -247,8 +231,6 @@ test("sync on WordPress", async (t) => {
   });
 
   await t.test("concurrent writers: a change committed after this request's snapshot is stale, and a uid is never replaced", () => {
-    // Two connections, interleaved deterministically: the request reads (its REPEATABLE READ snapshot),
-    // then another connection commits, then the request writes.
     const result = JSON.parse(wp("eval", `
       $app = \\SpacePress\\Wp\\Plugin::instance()->app();
       $db = $app->db;
@@ -314,7 +296,6 @@ test("sync on WordPress", async (t) => {
   await t.test("conversion and merge run on the server", async () => {
     const md = (await ok("POST", "/sync/guides/convert", { as: "editor", body: { direction: "toMarkdown", text: "<!-- wp:paragraph -->\n<p>Hi <b>there</b></p>\n<!-- /wp:paragraph -->" } })).text;
     assert.equal(md, "Hi **there**\n");
-    // WordPress's block registry decides what is static: core/archives renders on the server even with saved fallback HTML.
     const group = "<!-- wp:group -->\n<div class=\"wp-block-group\"><!-- wp:paragraph -->\n<p>In</p>\n<!-- /wp:paragraph --></div>\n<!-- /wp:group -->";
     assert.equal((await ok("POST", "/sync/guides/convert", { as: "editor", body: { direction: "toHtml", text: group } })).text, "<div class=\"wp-block-group\">\n<p>In</p>\n</div>");
     const dynamic = await problem("POST", "/sync/guides/convert", { as: "editor", body: { direction: "toHtml", text: "<!-- wp:archives -->\n<ul class=\"wp-block-archives\"><li>Fallback</li></ul>\n<!-- /wp:archives -->" } },
@@ -345,16 +326,13 @@ test("sync on WordPress", async (t) => {
     assert.equal(asAdmin.record.fields.internal, "admins only");
     assert.notEqual(asAdmin.digest, item.digest, "each viewer's digest is of the record it sees");
 
-    // Pushing back what the editor pulled, with an edit, leaves the hidden field alone.
     const pushed = await ok("POST", "/sync/guides", { as: "editor", body: { record: { ...item.record, fields: { ...item.record.fields, summary: "edited" } }, expect: item.digest } });
     assert.equal(pushed.status, "applied");
     assert.deepEqual([row(guarded.id).summary, row(guarded.id).internal], ["edited", "admins only"]);
 
-    // Changing a field the editor may read but not set is refused at its pointer, and nothing is written.
     const current = (await ok("GET", "/sync/guides" + qs({ after: String(ID - 1), first: "1" }), { as: "editor" })).records[0];
     await problem("POST", "/sync/guides", { as: "editor", body: { record: { ...current.record, fields: { ...current.record.fields, review: "rejected", summary: "again" } }, expect: current.digest } },
       { status: 403, code: "forbidden", pointer: "/review" });
-    // Naming a field the editor can't read is refused the same way.
     await problem("POST", "/sync/guides", { as: "editor", body: { record: { ...current.record, fields: { ...current.record.fields, internal: "leaked?" } }, expect: current.digest } },
       { status: 403, code: "forbidden", pointer: "/internal" });
     assert.deepEqual([row(guarded.id).review, row(guarded.id).internal, row(guarded.id).summary], ["approved", "admins only", "edited"]);
@@ -375,7 +353,6 @@ test("sync on WordPress", async (t) => {
       const stored = first("find", collection, JSON.stringify({ where: { id: made.id } }))[0];
       assert.deepEqual([stored.title, stored.body], [`${label} renamed ${run}`, blocks], `${label}: the body is untouched`);
     }
-    // Restoring a trashed memo as the editor pulled it keeps its read-only body as stored.
     const memo = first("insert", "memos", JSON.stringify({ title: `Restore ${run}`, body: blocks }))[0];
     const seen = (await ok("GET", "/sync/memos" + qs({ after: String(memo.id - 1), first: "1" }), { as: "editor" })).records[0];
     wp("eval", `wp_trash_post(${memo.id});`);
@@ -391,13 +368,8 @@ test("sync on WordPress", async (t) => {
   });
 });
 
-// The `spacepress sync` CLI against this WordPress (design §5.8): pull posts into Markdown files, push a local
-// edit, let an editor edit in WordPress, then merge a non-conflicting edit and write a conflict file for
-// a conflicting one. A wp-admin trash removes the file on the next run.
-// Only `guides` is synced into this project: other lanes' fragments may add synced collections too.
 test("spacepress sync against WordPress", async (t) => {
   const project = mkdtempSync(join(tmpdir(), "spacepress-wp-sync-"));
-  // The sync directories come from the site's /_schema; the project is just a directory of files.
   const writer = first("insert", "writers", JSON.stringify({ name: `CLI writer ${run}` }))[0];
   const slug = `cli-${run}`;
   const created = first("insert", "guides", JSON.stringify({ title: `CLI ${run}`, slug, summary: "From WordPress", level: "intro", writerId: writer.id,
@@ -423,7 +395,6 @@ test("spacepress sync against WordPress", async (t) => {
   });
 
   await t.test("3 + 4. an editor edits the post: other fields merge, the same field conflicts", async () => {
-    // The editor changes the summary in WordPress; the file changes the level. Different fields merge.
     const saved = await http("POST", `${core}/sp_guides/${created.id}`, { as: "editor", body: { acf: { sp_summary: "Edited in WordPress" } } });
     assert.equal(saved.status, 200, JSON.stringify(saved.json));
     writeFileSync(file, readFileSync(file, "utf8").replace("level: intro", "level: advanced"));
@@ -432,7 +403,6 @@ test("spacepress sync against WordPress", async (t) => {
     assert.deepEqual([row().summary, row().level], ["Edited in WordPress", "advanced"]);
     assert.match(readFileSync(file, "utf8"), /summary: Edited in WordPress\nlevel: advanced\n/);
 
-    // Both edit the body, in different paragraphs: the site merges the lines and both edits survive.
     const blocks = row().body.replace("First paragraph.", "First paragraph, edited in WordPress.");
     const edited = await http("POST", `${core}/sp_guides/${created.id}`, { as: "editor", body: { content: blocks } });
     assert.equal(edited.status, 200, JSON.stringify(edited.json));
@@ -442,7 +412,6 @@ test("spacepress sync against WordPress", async (t) => {
     assert.match(row().body, /First paragraph, edited in WordPress\.[\s\S]*A new heading, from the file/);
     assert.match(readFileSync(file, "utf8"), /First paragraph, edited in WordPress\.[\s\S]*## A new heading, from the file/);
 
-    // Both change the title: a conflict file, and neither side is touched.
     const titled = await http("POST", `${core}/sp_guides/${created.id}`, { as: "editor", body: { title: "Title from WordPress" } });
     assert.equal(titled.status, 200);
     writeFileSync(file, readFileSync(file, "utf8").replace(`title: CLI ${run}`, "title: Title from the file"));
@@ -487,7 +456,6 @@ test("spacepress sync against WordPress", async (t) => {
     const other = first("insert", "guides", JSON.stringify({ title: `Doomed ${run}`, slug: `doomed-${run}` }))[0];
     assert.equal(sync().status, 0);
     assert.ok(existsSync(join(project, `content/guides/doomed-${run}.md`)));
-    // What wp-admin's "Move to Trash" calls (WP-CLI's `post delete` won't trash a non-public type).
     wp("eval", `wp_set_current_user(get_user_by('login', 'editor')->ID); echo wp_trash_post(${other.id}) ? 'ok' : 'no';`);
     assert.equal(sql(`SELECT post_status FROM wp_posts WHERE ID = ${other.id}`)[0].post_status, "trash");
     assert.equal(sync().status, 0);

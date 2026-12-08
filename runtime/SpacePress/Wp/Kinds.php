@@ -4,34 +4,10 @@ declare(strict_types=1);
 
 namespace SpacePress\Wp;
 
-/**
- * The facade's kind registry and the mapping between First rows and core shapes (spec §2.1, §3a).
- * Each kind names the core route that serves it; the mapping is data only.
- *
- * App kinds come from the schema:
- * - post kinds (`/wp/v2/<post type>`) and users (`/wp/v2/users`): core runs the route and decides the
- *   request; each item then carries SpacePress's row as this viewer reads it ({@see ROW}), so field masks,
- *   `{}` in json() values and system fields come out exactly as SpacePress's pipeline gives them. Input
- *   maps the other way: title/content/slug to core's fields, `status`/`publishedAt` to core's, the
- *   rest to `meta`;
- * - tables (`/wp/v2/<table>`): already First rows.
- *
- * WordPress kinds every site has (`builtin`): comments, posts, pages, media, categories, tags,
- * menus and settings, mapped to the field names of spec §2.1. A schema entry with `builtin` (an
- * `.extend()`) or an app kind of the same name replaces the plain built-in. Core decides access for
- * the built-ins, as it does for every other client of these routes.
- *
- * Relations `with` attached sit under `with` on core responses and are flattened onto the row.
- */
 final class Kinds {
 
-	/**
-	 * Where a post-kind or users response carries SpacePress's row for this viewer during the facade's own
-	 * dispatches (PostsController, UserMeta::prepare): null when SpacePress's read rule doesn't cover it.
-	 */
 	public const ROW = '__sp_row';
 
-	/** The built-in kinds a site has without declaring them (spec §2.1), by name. */
 	private const BUILTINS = array(
 		'comments'   => array( 'type' => 'comments' ),
 		'posts'      => array(
@@ -54,7 +30,6 @@ final class Kinds {
 		'menus'      => array( 'type' => 'menus' ),
 	);
 
-	/** @return array<string, array{name: string, type: string, route: string, spec: array, ...}> */
 	public static function all( Plugin $plugin ): array {
 		$out  = array();
 		$auth = $plugin->schema->auth()['collection'] ?? null;
@@ -91,7 +66,6 @@ final class Kinds {
 				);
 			}
 		}
-		// A `taxonomy()` kind: its core term route, answered through SpacePress's pipeline (TermsController).
 		foreach ( $plugin->schema->taxonomies() as $name => $spec ) {
 			$out[ (string) $name ] = array(
 				'name'  => (string) $name,
@@ -101,11 +75,11 @@ final class Kinds {
 			);
 		}
 		if ( null !== $auth ) {
-			$out['users'] ??= $out[ $auth ]; // the spec's name for the users kind
+			$out['users'] ??= $out[ $auth ];
 		}
 		foreach ( self::BUILTINS as $name => $builtin ) {
 			if ( isset( $out[ $name ] ) ) {
-				continue; // the app's own kind of that name answers
+				continue;
 			}
 			$route = match ( $builtin['type'] ) {
 				'comments' => '/wp/v2/comments',
@@ -147,17 +121,14 @@ final class Kinds {
 		return '/' . ( $object->rest_namespace ?: 'wp/v2' ) . '/' . ( $object->rest_base ?: $taxonomy ); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
 	}
 
-	/** Whether the kind is one SpacePress's own pipeline answers (its rules, `where`, `with`), not core alone. */
 	public static function first( array $kind ): bool {
 		return in_array( $kind['type'], array( 'post', 'users', 'table', 'taxonomy' ), true );
 	}
 
-	/** A core response item as the First row (fields flat, SpacePress's status, relations flattened). */
 	public static function row( array $kind, mixed $item ): mixed {
 		if ( ! is_array( $item ) ) {
 			return $item;
 		}
-		// Relations attached by SpacePressQuery::attach, an object so that `{}` stays one on core's wire.
 		$with = $item['with'] ?? array();
 		$with = is_object( $with ) ? get_object_vars( $with ) : ( is_array( $with ) ? $with : array() );
 		return match ( $kind['type'] ) {
@@ -166,8 +137,6 @@ final class Kinds {
 
 				return array_replace( $item, $with );
 			} )(),
-			// SpacePress's row for this viewer, or null: core may list a user SpacePress's read rule hides.
-			// `with` wins: a media column loaded with `with` replaces its id with the media row.
 			'users', 'post', 'taxonomy' => ( $first = $item[ self::ROW ] ?? null ) === null ? null : array_replace( is_object( $first ) ? get_object_vars( $first ) : (array) $first, $with ), // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
 			'wp-post' => self::wp_post_row( $kind, $item ),
 			'wp-users' => self::user_row( $item ),
@@ -178,7 +147,6 @@ final class Kinds {
 		};
 	}
 
-	/** A core post or page (spec §2.1): the collection fields plus the type's own. */
 	private static function wp_post_row( array $kind, array $item ): array {
 		$row = array(
 			'id'          => $item['id'] ?? null,
@@ -210,7 +178,6 @@ final class Kinds {
 		};
 	}
 
-	/** A WordPress user without a SpacePress users kind: what core shows this viewer. */
 	private static function user_row( array $item ): array {
 		return array_filter(
 			array(
@@ -248,16 +215,8 @@ final class Kinds {
 		);
 	}
 
-	/** @var array<int, array> SpacePress's media rows read ahead for the page being shaped ({@see rows()}) */
 	private static array $media = array();
 
-	/**
-	 * A page of core items as SpacePress's rows. For media, SpacePress's own rows are read in one query for the
-	 * whole page, not one per item.
-	 *
-	 * @param list<array> $items
-	 * @return list<mixed>
-	 */
 	public static function rows( array $kind, array $items ): array {
 		if ( 'media' !== $kind['type'] || array() === $items ) {
 			return array_map( static fn ( array $item ) => self::row( $kind, $item ), $items );
@@ -284,8 +243,6 @@ final class Kinds {
 			}
 		}
 
-		// SpacePress's own media row (its named sizes, focal point, file name and size) when SpacePress runs the
-		// site; core's fields fill the rest (spec §2.1).
 		$first = isset( $item['id'] ) ? ( self::$media[ (int) $item['id'] ] ?? Plugin::instance()?->db()->mediaGet( (int) $item['id'] ) ) : null;
 
 		return ( is_array( $first ) ? $first : array() ) + array(
@@ -315,12 +272,10 @@ final class Kinds {
 		);
 	}
 
-	/** SpacePress input → core input: core's own fields for title/content/slug/status, `meta` for the rest. */
 	public static function input( array $kind, array $data, bool $create = false ): array {
 		return match ( $kind['type'] ) {
 			'table' => $data,
 			'post', 'users' => self::sp_input( $kind, $data, $create ),
-			// A term: its name as core's, everything else SpacePress's (TermsController reads `spacepress`).
 			'taxonomy' => array_intersect_key( $data, array( 'name' => true ) ) + ( array_diff_key( $data, array( 'name' => true ) ) === array() ? array() : array( 'spacepress' => (object) array_diff_key( $data, array( 'name' => true ) ) ) ),
 			'wp-post' => self::rename(
 				$data,
@@ -391,12 +346,11 @@ final class Kinds {
 		return ( $create ? array( 'status' => 'publish' ) : array() ) + ( isset( $data['publishedAt'] ) ? array( 'date_gmt' => substr( (string) $data['publishedAt'], 0, 19 ) ) : array() );
 	}
 
-	/** @param array<string, string> $names SpacePress field → core field; any other field is refused */
 	private static function rename( array $data, array $names, array $out = array() ): array {
 		foreach ( $data as $field => $value ) {
 			$field = (string) $field;
 			if ( 'status' === $field || 'publishedAt' === $field ) {
-				continue; // mapped by the caller
+				continue;
 			}
 			$core         = $names[ $field ] ?? throw \SpacePress\HttpError::invalidInput( "Unknown field '$field'", \SpacePress\HttpError::seg( $field ) );
 			$out[ $core ] = $value;
@@ -405,7 +359,6 @@ final class Kinds {
 		return $out;
 	}
 
-	/** A field another plugin registered on $postType's REST route with register_rest_field, writable. */
 	private static function rest_field( string $postType, string $field ): bool { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		rest_get_server(); // fires rest_api_init once, where plugins register their fields
 
@@ -420,7 +373,6 @@ final class Kinds {
 		foreach ( $data as $col => $value ) {
 			$col = (string) $col;
 			if ( 'users' === $kind['type'] ) {
-				// Core's own user fields; UserMeta applies them (and `meta`) through SpacePress's pipeline.
 				match ( $col ) {
 					'email', 'name', 'password' => $out[ $col ] = $value,
 					// A role is one of SpacePress's role names; anything else (null included) is refused as
@@ -451,13 +403,10 @@ final class Kinds {
 			} elseif ( 'publishedAt' === $col && ( $spec['columns']['publishedAt']['system'] ?? false ) ) {
 				$out['date_gmt'] = is_string( $value ) ? substr( $value, 0, 19 ) : $value;
 			} elseif ( in_array( $col, array( 'locale', 'translationOf' ), true ) && ( $spec['localized'] ?? false ) ) {
-				$out[ $col ] = $value; // a translation's language and group (PostsController::spWrite)
+				$out[ $col ] = $value;
 			} elseif ( 'post' === $kind['type'] && self::rest_field( $spec['wp']['postType'], $col ) ) {
-				// A field another plugin registered on this post type's REST route (register_rest_field):
-				// core's own update of it runs, as for any core client.
 				$out[ $col ] = $value;
 			} elseif ( isset( PostMeta::fields( $spec )[ $col ] ) ) {
-				// A field: core's `meta`, which core's permission check and SpacePress's rules on it read.
 				$meta[ $col ] = $value;
 			} else {
 				// Anything else (`uid`, a typo): SpacePress's pipeline decides it (PostsController::spWrite
@@ -466,7 +415,7 @@ final class Kinds {
 			}
 		}
 		if ( 'post' === $kind['type'] && ! isset( $out['status'] ) && $create ) {
-			$out['status'] = 'publish'; // SpacePress's default: a row without a status is published
+			$out['status'] = 'publish';
 		}
 		if ( 'users' === $kind['type'] && $create ) {
 			// Core requires a login and a password; SpacePress generates the login and, without one, a password.
@@ -483,13 +432,6 @@ final class Kinds {
 		return $out;
 	}
 
-	/**
-	 * `menus` (spec §2.1): each registered location with its menu's items as a tree, read through
-	 * core's own menu routes as the viewer (public locations open to anyone, {@see Facade}).
-	 *
-	 * @param array<string, array> $locations core's `/wp/v2/menu-locations` answer
-	 * @param callable(int): list<array> $items a menu's items from `/wp/v2/menu-items?menus=<id>`
-	 */
 	public static function menus( array $locations, callable $items, bool $details = false ): array {
 		$out = array();
 		foreach ( $locations as $location ) {
@@ -515,7 +457,6 @@ final class Kinds {
 		return $out;
 	}
 
-	/** @param array<int, list<array>> $children Core menu items by parent ID, in display order. */
 	private static function tree( array $children, int $parent_id, bool $details ): array {
 		$out = array();
 		foreach ( $children[ $parent_id ] ?? array() as $item ) {
@@ -538,7 +479,6 @@ final class Kinds {
 		return $out;
 	}
 
-	/** `settings` (spec §2.1) from core's `/wp/v2/settings` and the index's public site fields. */
 	public static function settings( array $index, ?array $settings ): array {
 		return array(
 			'title'     => $settings['title'] ?? $index['name'] ?? '',
@@ -552,7 +492,6 @@ final class Kinds {
 		);
 	}
 
-	/** `settings` input → core's `/wp/v2/settings` body (admins only, by core's rules). */
 	public static function settingsInput( array $data ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return self::rename(
 			$data,
@@ -568,10 +507,6 @@ final class Kinds {
 		);
 	}
 
-	/**
-	 * `?format=md` on an item: the post exactly as its Markdown twin renders it ({@see MarkdownTwins::post()}),
-	 * the same producer as core's `?format=md`. Tables and other non-post kinds have no Markdown form.
-	 */
 	public static function markdown( array $kind, mixed $item ): ?string {
 		if ( ! in_array( $kind['type'], array( 'post', 'wp-post' ), true ) || ! is_array( $item ) ) {
 			return null;
@@ -581,13 +516,6 @@ final class Kinds {
 		return $post instanceof \WP_Post ? MarkdownTwins::post( $post ) : null;
 	}
 
-	/**
-	 * Lightweight in-memory schema metadata (`name`, `kinds`, `globals`) for SpacePress Admin boot.
-	 *
-	 * Skips diagnostic `Extensions::schemaDescribe` hooks (`pendingMigrations` / `information_schema`,
-	 * `Sync\Module::siteId` `INSERT IGNORE`, `storageProblems`, etc.) while keeping hidden-column
-	 * stripping and field-access summaries intact.
-	 */
 	public static function describe_admin( Plugin $plugin ): array {
 		$model = $plugin->schema->describe_model();
 		$model = \SpacePress\Auth\Module::describe( $model );
@@ -600,7 +528,6 @@ final class Kinds {
 		);
 	}
 
-	/** `GET /wp-json/spacepress/v1`: the app's kinds (with their routes), fields, globals and actions. */
 	public static function describe( Plugin $plugin ): array {
 		$described = \SpacePress\Extensions::describe( $plugin->schema->describe() );
 		$kinds     = self::describe_kinds( $plugin, $described['collections'] ?? array() );
@@ -635,12 +562,6 @@ final class Kinds {
 			);
 	}
 
-	/**
-	 * Build the facade `kinds` map from already-described collection specs.
-	 *
-	 * @param array<string, array> $collections
-	 * @return array<string, array>
-	 */
 	private static function describe_kinds( Plugin $plugin, array $collections ): array {
 		$kinds = array();
 		foreach ( self::all( $plugin ) as $name => $kind ) {

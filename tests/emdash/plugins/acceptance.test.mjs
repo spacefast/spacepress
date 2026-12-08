@@ -90,7 +90,6 @@ test('official plugin counterparts persist in real native Studio WordPress and c
   const diagnostic = await api('/api/diagnostics', { method: 'POST', body: {} });
   assert.equal((await wp('term', 'get', 'zpl_topic', String(diagnostic.termId), '--field=term_id')), String(diagnostic.termId));
   proofs.push('API storage JSON/unique table/action + options CRUD + real taxonomy and scheduled diagnostic');
-  // Core Abilities and the real MCP Adapter share this compiled action.
   const abilities = await request('/wp-json/wp-abilities/v1/abilities?per_page=100');
   const echo = abilities.find((ability) => ability.name.includes('echo'));
   assert.equal(echo.name, 'official-plugins/echo');
@@ -217,7 +216,6 @@ test('official plugin counterparts persist in real native Studio WordPress and c
   await writeFile(join(extra, 'coexistence-proof.php'), '<?php /* Plugin Name: Coexistence proof */ add_filter("the_title", function($title) { return $title; });');
   await wp('plugin', 'activate', 'coexistence-proof');
   await wp('action-scheduler', 'run', '--hooks=sp_plugins_deliver,sp_plugins_diagnostic');
-  // Run retry through the real Action Scheduler action runner, irrespective of its future due time.
   const pending = JSON.parse(await wp('eval', 'echo wp_json_encode(as_get_scheduled_actions(["hook"=>"sp_plugins_deliver","status"=>"pending"], "ids"));'));
   for (const id of pending) await wp('action-scheduler', 'action', 'run', String(id));
   const deliveries = await api('/deliveries');
@@ -234,7 +232,6 @@ test('official plugin counterparts persist in real native Studio WordPress and c
   await wp('plugin', 'activate', 'spacepress-official-plugins');
   assert.equal((await api('/events')).some((row) => row.event === 'lifecycle.deactivate'), true);
   await command(['dev', 'stop', owned.directory]);
-  // Unchanged bounded fields must preserve data without destructive approval.
   await cp(join(owned.directory, 'sp/_generated/migrations/snapshot.json'), join(evidence, 'snapshot-before-restart.json'));
   await command(['dev', owned.directory, '--no-watch']);
   assert.equal((await first(`/entries/${entry.id}`)).title, 'Native saffron edit');

@@ -11,17 +11,6 @@ use SpacePress\Response;
 use SpacePress\Viewer;
 use SpacePress\Wp\Abilities\JsonSchema;
 
-/**
- * Core-shaped `/wp/v2/<table>` for a `table()` kind (spec §3a): the one new core route. Post kinds,
- * users and media already have core routes; a custom SQL table has none, so this controller gives
- * it one in core's shape (`WP_REST_Controller`: collection and item routes, `per_page`/`page`,
- * `X-WP-Total`/`X-WP-TotalPages`, `_fields`, a JSON Schema on OPTIONS, `WP_Error` refusals).
- *
- * It owns no query or write path: every call is SpacePress's pipeline as the viewer (`Db::findMany`,
- * `insert`, `update`, `delete`), so access rules, field masks, validation, hooks and referential
- * actions decide exactly as they do everywhere else. Rows are First rows: fields flat, as stored.
- * The route is the kind's storage name (`sp_<table>`), which core and plugins see as its REST base.
- */
 final class TableController extends \WP_REST_Controller {
 
 	public function __construct( private readonly string $collection, string $base ) {
@@ -29,12 +18,11 @@ final class TableController extends \WP_REST_Controller {
 		$this->rest_base = $base;
 	}
 
-	/** Register `/wp/v2/<table>` for every table kind the API serves (rest_api_init). */
 	public static function registerAll( Plugin $plugin ): void {
 		$auth = $plugin->schema->auth()['collection'] ?? null;
 		foreach ( $plugin->schema->collections() as $name => $spec ) {
 			if ( ( $spec['editor'] ?? true ) && ( $spec['wp'] ?? null ) !== null || $name === $auth || ! isset( $spec['table'] ) ) {
-				continue; // post kinds and the users kind have their own core routes
+				continue;
 			}
 			( new self( (string) $name, (string) $spec['table'] ) )->register_routes();
 		}
@@ -176,9 +164,6 @@ final class TableController extends \WP_REST_Controller {
 		);
 	}
 
-	// Access is SpacePress's rules, decided inside each callback by the pipeline (one decision, one place):
-	// core's permission callbacks would be a second, weaker check.
-
 	public function get_items( $request ) {
 		return $this->run(
 			'list',
@@ -189,7 +174,6 @@ final class TableController extends \WP_REST_Controller {
 				$per_page = (int) $request['per_page'];
 				$page     = (int) $request['page'];
 				$db       = $this->db();
-				// The total over the same pipeline (read rule, query checks), counted in SQL.
 				$count = $db->countQuery(
 					$this->collection,
 					$opts['where'] ?? null,
@@ -204,7 +188,6 @@ final class TableController extends \WP_REST_Controller {
 					)
 				);
 				$total = (int) ( Plugin::instance()?->connection()->run( $count['sql'], $count['params'] )[0]['n'] ?? 0 );
-				// `offset` (core's own list argument) wins over `page`, as on core's posts and users routes.
 				$offset = null !== $request['offset'] ? (int) $request['offset'] : ( $page - 1 ) * $per_page;
 				$rows   = $db->findMany(
 					$this->collection,
@@ -465,7 +448,6 @@ final class TableController extends \WP_REST_Controller {
 
 	public function get_collection_params() {
 		$params = parent::get_collection_params();
-		// A table's text fields are searchable too (Search\Index): core's own `search` param, as SpacePress reads it.
 		$params['search']              = array(
 			'description' => 'Words to find, each at the start of a word, in the text fields the caller may read.',
 			'type'        => 'string',
@@ -504,8 +486,6 @@ final class TableController extends \WP_REST_Controller {
 			)
 			: array() );
 	}
-
-	// ================================================================ helpers
 
 	/**
 	 * `_fields` as core reads it (`a`, `a.b`; a parent named whole wins over its sub-paths), as a tree.
@@ -550,11 +530,6 @@ final class TableController extends \WP_REST_Controller {
 		return $out;
 	}
 
-	/**
-	 * One API operation: the kind must enable it, the account must not be suspended, and the
-	 * pipeline runs in one transaction; SpacePress's refusals become core's `WP_Error` with SpacePress's code,
-	 * status and pointer.
-	 */
 	private function run( string $op, \WP_REST_Request $request, callable $fn ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP parameter name.
 		$plugin = Plugin::instance() ?? throw new \LogicException( 'No SpacePress app' );
 		if ( $plugin->unavailable() !== null ) {
@@ -586,16 +561,11 @@ final class TableController extends \WP_REST_Controller {
 		}
 	}
 
-	/**
-	 * The request body: JSON as SpacePress reads it (`{}` stays an object inside json() values); a form
-	 * (urlencoded or multipart) as WordPress parsed it.
-	 */
 	private function input( \WP_REST_Request $request ): array {
 		$body = (string) $request->get_body();
 		if ( ! $request->is_json_content_type() && ( $request->get_content_type() !== null || trim( $body ) === '' ) ) {
 			$params = $request->get_body_params();
 
-			// WordPress's own request controls (the cookie nonce, method override) are not row fields.
 			return is_array( $params ) ? array_diff_key(
 				$params,
 				array(
@@ -629,7 +599,6 @@ final class TableController extends \WP_REST_Controller {
 		return HttpError::notFound( "No {$this->collection} row with {$this->pk()} {$request['id']}" );
 	}
 
-	/** @return array<string, string> lower-cased request headers */
 	private static function headers( \WP_REST_Request $request ): array {
 		$out = array();
 		foreach ( $request->get_headers() as $name => $values ) {

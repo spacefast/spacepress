@@ -1,5 +1,3 @@
-//! Untyped JavaScript uses the same value model with checked runtime dispatch.
-//! This domain is distinct from authored TypeScript `unknown`.
 use super::*;
 
 impl Compiler<'_, '_> {
@@ -34,9 +32,6 @@ impl Compiler<'_, '_> {
         }
         Ok(())
     }
-    /// Byte globals compile through checked JavaScript dispatch. Typed code may use the ones Node
-    /// code needs for bytes (`TYPED_BINARY_GLOBALS`), as JavaScript values; SharedArrayBuffer and
-    /// the BigInt arrays are refused everywhere.
     pub(super) fn binary_global(&self, name: &str, span: Span) -> Result<()> {
         if name == "SharedArrayBuffer" {
             return err_help(
@@ -86,7 +81,6 @@ impl Compiler<'_, '_> {
             BinOp::LooseNe => ("!=", Ty::Bool),
             bitwise => (bitwise.bitwise_symbol().expect("bitwise operator"), Ty::Num),
         };
-        // A numeric result may be a BigInt when either operand is unchecked JavaScript.
         let ty = if ty == Ty::Num && (a.ty == Ty::Dynamic || b.ty == Ty::Dynamic) {
             Ty::Dynamic
         } else {
@@ -131,8 +125,6 @@ impl Compiler<'_, '_> {
         }
     }
 
-    /// Object literals in imported JavaScript with computed keys or spreads. Keys may be
-    /// symbols and spread sources may be any value, so both are resolved at run time.
     pub(super) fn javascript_object(&mut self, props: &[Prop]) -> Result<Out> {
         let mut parts = Vec::new();
         for p in props {
@@ -258,8 +250,6 @@ impl Compiler<'_, '_> {
 }
 
 impl Compiler<'_, '_> {
-    /// `async` functions (in both authored TypeScript and imported JavaScript) and imported
-    /// JavaScript `function*` bodies run behind the promise/iterator runtime.
     pub(super) fn suspends(&self, f: &Func) -> bool {
         f.is_async || (f.is_generator && self.javascript_module(f.module))
     }
@@ -290,7 +280,6 @@ impl Compiler<'_, '_> {
         }
     }
 
-    /// The call of a module-level async/generator function's `__body` helper.
     pub(super) fn suspending_wrapper(&mut self, f: &Func, body: &str) -> String {
         let callee = format!("\\Closure::fromCallable({})", php_str(body));
         match self.suspending_kind(f) {
@@ -299,7 +288,6 @@ impl Compiler<'_, '_> {
         }
     }
 
-    /// An async/generator closure value: each call starts a new body.
     pub(super) fn suspending_closure(&mut self, f: &Func, closure: String) -> String {
         match self.suspending_kind(f) {
             "\\SpacePress\\JsJobs" => format!("\\SpacePress\\JsJobs::asyncFunction({closure})"),
@@ -322,8 +310,6 @@ impl Compiler<'_, '_> {
         let php = match (delegate, is_async) {
             (true, false) => format!("(yield from \\SpacePress\\JsIter::delegate({value}))"),
             (true, true) => format!("(yield from \\SpacePress\\JsIter::asyncDelegate({value}))"),
-            // An async generator awaits the operand before yielding it, and a received value is undefined
-            // until the next call supplies one.
             (false, true) => format!("(yield \\SpacePress\\JsJobs::await({value}))"),
             (false, false) => format!("(yield {value})"),
         };
@@ -346,15 +332,11 @@ impl Compiler<'_, '_> {
         false
     }
 
-    /// Every root reaching code that queues or awaits jobs runs inside `JsJobs::run`, starting on
-    /// an empty queue and finishing it before returning.
     pub(super) fn wrap_roots_with_job_queue(&mut self, roots: &[(Slot, String)]) {
         for (_, name) in roots {
             if !self.reaches_jobs(name) {
                 continue;
             }
-            // Source paths in PHPDoc can contain declaration-like text. Only match
-            // an emitted declaration at the start of a line.
             let header = format!("\nfunction {name}(");
             let Some(start) = self.output.find(&header) else {
                 continue;
@@ -457,7 +439,6 @@ pub(super) fn collect_var_declarations<'a>(stmts: &'a [Stmt], out: &mut Vec<VarB
     }
 }
 
-/// An implicit local has no source token; keep it distinct from the function value.
 pub(super) fn arguments_binding(f: &Func) -> Span {
     Span {
         start: f.span.end,

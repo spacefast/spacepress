@@ -15,11 +15,6 @@ use SpacePress\Viewer;
 
 use function SpacePress\db;
 
-/**
- * Private file buckets (phase 2 §7.2): `files("decks", {...})` rows owned by their uploader, bytes
- * outside any public directory, read only through a signed 5-minute download URL that PHP streams.
- * FileStorage (WpFiles) owns the persistence.
- */
 final class Files {
 
 	public const TTL    = 300;
@@ -46,8 +41,6 @@ final class Files {
 				'CREATE TABLE IF NOT EXISTS `{prefix}sp__file_state` (`id` BIGINT UNSIGNED NOT NULL, `sha256` CHAR(64) NULL, `retired` TINYINT NOT NULL DEFAULT 0, PRIMARY KEY (`id`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4',
 			)
 		);
-		// `file({ bucket })` columns: existence + bucket on write, populate with `with`, null on delete.
-		// After before-hooks and persistence, still inside the transaction: hooks can't slip an unchecked id in.
 		Extensions::onWritten( self::check_columns( ... ) );
 		Extensions::beforeRead( self::take_with( ... ), constraintSafe: true );
 		Extensions::onRead( self::populate( ... ), constraintSafe: true, reads: static fn ( string $collection ): array => self::$wanted[ $collection ] ?? array() );
@@ -66,7 +59,6 @@ final class Files {
 		);
 	}
 
-	/** The active app's private-file storage. */
 	public static function storage(): FileStorage {
 		if ( null === self::$storage || self::$storage_for !== db() ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
 			self::$storage     = new \SpacePress\Wp\WpFiles( \SpacePress\Wp\Runtime::plugin()?->connection() ?? throw new \LogicException( 'No SpacePress app is active' ), db()->schema()->name() );
@@ -76,7 +68,6 @@ final class Files {
 		return self::$storage;
 	}
 
-	/** @return array<string, array{accept: list<string>, maxBytes: int, access: array}> */
 	public static function buckets(): array {
 		return db()->schema()->files();
 	}
@@ -85,10 +76,6 @@ final class Files {
 		return self::buckets()[ $name ] ?? throw HttpError::notFound( "Unknown file bucket '$name'" );
 	}
 
-	/**
-	 * One bucket rule for one row (or none, for create). "owner" compares ownerId to the viewer;
-	 * a null viewer is trusted.
-	 */
 	public static function allowed( array $bucket, string $op, ?Viewer $viewer, ?array $row ): bool {
 		if ( null === $viewer ) {
 			return true;
@@ -110,8 +97,6 @@ final class Files {
 			throw Access::deny( $viewer?->user, "$op files in $name" );
 		}
 	}
-
-	// ================================================================ rows
 
 	public static function upload( string $name, string $tmpPath, string $filename, ?Viewer $viewer ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$bucket = self::bucket( $name );
@@ -152,7 +137,6 @@ final class Files {
 		return self::present( array( 'id' => $id ) + $row );
 	}
 
-	/** Readable row with a fresh signed url, or a 404 for a missing row / wrong bucket. */
 	public static function get( string $name, int $id, ?Viewer $viewer ): array {
 		$bucket = self::bucket( $name );
 		$row    = self::find( $name, $id );
@@ -161,10 +145,8 @@ final class Files {
 		return self::present( $row );
 	}
 
-	/** Maximum file size read into memory by trusted server handlers (`readText` / `readBase64`). */
 	public const MAX_READ_BYTES = 16_777_216;
 
-	/** Trusted server metadata read (+ signed url) as a JsObject, or null when missing / wrong bucket. */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the method name used by compiled PHP.
 	public static function getOrNull( string $name, int $id ): ?\SpacePress\JsObject {
 		self::bucket( $name );
@@ -176,7 +158,6 @@ final class Files {
 		return new \SpacePress\JsObject( self::present( $row ) );
 	}
 
-	/** Trusted server read of raw file bytes from the configured local or S3 storage backend. */
 	public static function readBytes( string $name, int $id, int $maxBytes = self::MAX_READ_BYTES ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
 		self::bucket( $name );
 		$row = self::find( $name, $id );
@@ -198,7 +179,6 @@ final class Files {
 		return $bytes;
 	}
 
-	/** Trusted server read of a private file as validated UTF-8 text. */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the method name used by compiled PHP.
 	public static function readText( string $name, int $id ): string {
 		$bytes = self::readBytes( $name, $id );
@@ -209,13 +189,11 @@ final class Files {
 		return $bytes;
 	}
 
-	/** Trusted server read of a private file as standard base64. */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the method name used by compiled PHP.
 	public static function readBase64( string $name, int $id ): string {
 		return base64_encode( self::readBytes( $name, $id ) );
 	}
 
-	/** Delete a file: null every `file` column holding it (hooks + revisions apply), then retire it from live reads. */
 	public static function delete( string $name, int $id, ?Viewer $viewer ): array {
 		$bucket = self::bucket( $name );
 		$row    = self::find( $name, $id );
@@ -228,7 +206,6 @@ final class Files {
 				}
 			}
 		}
-		// Only once every column is nulled: a hook on a later update may have put an id back.
 		foreach ( $db->schema()->collections() as $c => $spec ) {
 			foreach ( $spec['columns'] as $col => $def ) {
 				if ( 'file' === $def['type'] && ( $def['bucket'] ?? null ) === $name && $db->findFirst( (string) $c, array( 'where' => array( $col => $id ) ) ) !== null ) {
@@ -242,7 +219,6 @@ final class Files {
 		return self::present( $row );
 	}
 
-	/** Verify every file in the stored revision before making any retired file visible again. */
 	public static function restore_references( array $columns, array $row, ?Viewer $viewer ): void {
 		$refs = array();
 		foreach ( $columns as $name => $column ) {
@@ -286,7 +262,6 @@ final class Files {
 		return $row;
 	}
 
-	/** The public row: no storage path, a signed url valid for TTL seconds. */
 	public static function present( array $row ): array {
 		$exp   = intdiv( Js::now(), 1000 ) + self::TTL;
 		$route = "/files/{$row['bucket']}/{$row['id']}/download";
@@ -310,7 +285,6 @@ final class Files {
 		);
 	}
 
-	/** Stream a file for a valid signature: no session, no access rule; the signature is the grant. */
 	public static function download( string $name, int $id, array $query ): Response {
 		self::bucket( $name );
 		$exp   = $query['exp'] ?? null;
@@ -347,7 +321,6 @@ final class Files {
 		return "$bucket/$id/$exp";
 	}
 
-	/** @param list<string> $accept `type/subtype` or `type/*` */
 	private static function accepts( array $accept, string $mime ): bool {
 		foreach ( $accept as $a ) {
 			if ( $a === $mime || ( str_ends_with( $a, '/*' ) && str_starts_with( $mime, substr( $a, 0, -1 ) ) ) ) {
@@ -365,7 +338,6 @@ final class Files {
 		return '' === $name ? 'file' : mb_substr( $name, 0, 200, 'UTF-8' );
 	}
 
-	/** Rows as stored → typed. */
 	public static function normalizeRow( array $r ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return array(
 			'id'        => (int) $r['id'],
@@ -380,9 +352,6 @@ final class Files {
 		);
 	}
 
-	// ================================================================ file({ bucket }) columns
-
-	/** @return array<string, string> column => bucket */
 	private static function file_columns( string $collection ): array {
 		$out = array();
 		foreach ( db()->schema()->collection( $collection )['columns'] as $col => $def ) {
@@ -394,7 +363,6 @@ final class Files {
 		return $out;
 	}
 
-	/** Newly written ids must exist in the column's bucket (422 with the column pointer; the write rolls back). */
 	private static function check_columns( string $op, string $collection, array $row, ?array $previous ): void {
 		if ( 'delete' === $op ) {
 			return;
@@ -416,10 +384,6 @@ final class Files {
 		}
 	}
 
-	/**
-	 * Top-level file columns are nulled on delete; nested ones (group/repeater/blocks) are not, so
-	 * a delete is refused while one still holds the id. (file() is rejected in globals at build time.)
-	 */
 	private static function refuse_nested( string $bucket, int $id ): void {
 		$db    = db();
 		$holds = static function ( array $defs, array $row ) use ( $bucket, $id ): bool {
@@ -443,11 +407,6 @@ final class Files {
 		}
 	}
 
-	/**
-	 * File ids in a decoded value, at any group/repeater/blocks depth.
-	 *
-	 * @return list<array{int, string, string}> [id, bucket, pointer]
-	 */
 	public static function refs( array $def, mixed $v, string $ptr ): array {
 		if ( null === $v ) {
 			return array();
@@ -470,15 +429,12 @@ final class Files {
 		};
 	}
 
-	/** Null when file $id is in $bucket, else the message editor validation shows. */
 	public static function missing( int $id, string $bucket ): ?string {
 		return ( self::storage()->getMany( array( $id ) )[ $id ]['bucket'] ?? null ) === $bucket ? null : "No file $id in $bucket";
 	}
 
-	/** @var array<string, list<string>> collection => file columns `with` asked to populate (this read) */
 	private static array $wanted = array();
 
-	/** Consume `with: { <fileColumn>: true }` before Db validates relations. */
 	private static function take_with( string $collection, array &$opts, ?Viewer $viewer, string $pointer ): void {
 		self::$wanted[ $collection ] = array();
 		if ( ! isset( $opts['with'] ) || ! is_array( $opts['with'] ) ) {
@@ -492,8 +448,6 @@ final class Files {
 			unset( $opts['with'][ $col ] );
 			if ( true === $v ) {
 				self::$wanted[ $collection ][] = $col;
-				// `with` asked for the column, as it does for a relation or a media column: a
-				// `columns` selection that leaves it out still returns it.
 				if ( is_array( $opts['columns'] ?? null ) ) {
 					if ( in_array( true, $opts['columns'], true ) ) {
 						$opts['columns'][ $col ] = true;
@@ -510,7 +464,6 @@ final class Files {
 		}
 	}
 
-	/** Replace requested file ids by rows with a fresh url, for viewers the bucket's read rule admits. */
 	private static function populate( array $rows, string $collection, ?Viewer $viewer ): array {
 		$cols                        = self::$wanted[ $collection ] ?? array();
 		self::$wanted[ $collection ] = array();

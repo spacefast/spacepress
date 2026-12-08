@@ -14,16 +14,11 @@ use SpacePress\Viewer;
 
 use function SpacePress\db;
 
-/**
- * `/sync/{collection}` (§5.3): paged reads of every record, guarded writes keyed by uid with an expected
- * digest, trash, and the two pure helpers the CLI delegates to (body conversion and three-way merge).
- */
 final class Routes {
 
 	private const PAGE  = 100;
 	private const BATCH = 100;
 
-	/** @return array{int, mixed}|Response */
 	public static function dispatch( string $method, array $segments, array $query, string $body, Viewer $viewer, array $files, array $form ): array|Response {
 		$n = count( $segments );
 		if ( $n < 2 || $n > 3 ) {
@@ -55,8 +50,6 @@ final class Routes {
 			default => throw HttpError::notFound( 'No such sync route' ),
 		};
 	}
-
-	// ================================================================ read
 
 	private static function page( string $collection, array $spec, array $query, Viewer $viewer ): array {
 		$after = self::int_param( $query, 'after', 0, PHP_INT_MAX ) ?? 0;
@@ -105,9 +98,7 @@ final class Routes {
 		);
 	}
 
-	/** Sync reads every status the viewer may export. */
 	private static function rows( string $collection, array $opts, ?Viewer $viewer ): array {
-		// Apply the native post visibility and collection read rule before the page limit.
 		if ( null !== $viewer && ( db()->schema()->collection( $collection )['native'] ?? false ) ) {
 			return Module::ensureUids( $collection, Module::find( $collection, $opts, $viewer ) );
 		}
@@ -116,7 +107,6 @@ final class Routes {
 		return Extensions::read( $rows, $collection, $viewer );
 	}
 
-	/** @return ?array{record?: array, digest?: string, refused?: string, message?: string, row: array} */
 	private static function current( string $collection, string $uid, ?Viewer $viewer ): ?array {
 		$row = self::rows(
 			$collection,
@@ -130,7 +120,6 @@ final class Routes {
 		return null === $row ? null : Wire::encode( $collection, array( $row ) )[0] + array( 'row' => $row );
 	}
 
-	/** Trusted spacepress-sync apply used by the publish seed; HTTP dispatch always supplies a viewer. */
 	public static function seedRecord( string $collection, array $spec, mixed $record ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$record = \SpacePress\Seam::container( $record );
 		if ( ! is_array( $record ) || ! Uid::valid( $record['uid'] ?? null ) ) {
@@ -166,9 +155,6 @@ final class Routes {
 		return null === $current ? 'created' : 'updated';
 	}
 
-	// ================================================================ write
-
-	/** One instant for the whole apply: the create rule previews the same `now` defaults the write stores. */
 	private static function apply( string $collection, array $spec, array $in, mixed $decoded, ?Viewer $viewer ): array|Response {
 		return Js::atInstant( static fn () => self::apply_at( $collection, $spec, $in, $decoded, $viewer ) );
 	}
@@ -200,17 +186,12 @@ final class Routes {
 			)[ $pk ] ?? null )
 			: null;
 		$op           = null === $current && null === $trashed && null === $soft_deleted ? 'create' : 'update';
-		// A rule that refuses this viewer whatever the values refuses before anything is looked up.
 		if ( null !== $viewer && Access::isShorthand( Access::collectionRules( $spec )[ $op ] ) && Access::evaluate( Access::collectionRules( $spec )[ $op ], $viewer, $op ) === false ) {
 			throw Access::deny( $viewer->user, "$op $collection rows" );
 		}
-		// Reference lookups answer only after authorization, so they can't probe for uids either.
 		$missing = array();
 		$data    = Wire::decode( $collection, $record, null === $current, $missing, $current['row'] ?? null, $viewer );
-		// Authorize with the values the pipeline will see, before answering anything about the row.
-		// Every stale answer comes before the first write: a returned 409 still commits the request.
 		if ( null !== $trashed ) {
-			// A trashed post is outside every filter, so restoring it needs an update rule that allows every row.
 			if ( null !== $viewer && Access::evaluate( Access::collectionRules( $spec )['update'], $viewer, 'update', $data, $spec['columns'], $collection ) !== true ) {
 				throw Access::deny( $viewer->user, "restore $collection rows" );
 			}
@@ -220,8 +201,6 @@ final class Routes {
 			}
 			Trash::restore( $trashed );
 			$current = self::current( $collection, $uid, $viewer );
-			// Decode again against the restored row, so a body it already holds isn't rewritten (and a
-			// read-only one doesn't refuse the restore).
 			$data = Wire::decode( $collection, $record, false, $missing, $current['row'] ?? null, $viewer );
 		} elseif ( null !== $soft_deleted ) {
 			if ( null !== $viewer && Access::evaluate( Access::collectionRules( $spec )['update'], $viewer, 'update', $data, $spec['columns'], $collection ) !== true ) {
@@ -259,11 +238,9 @@ final class Routes {
 			}
 			self::raise_missing( $missing );
 		}
-		// The pipeline authorizes the write itself again.
 		null === $current
 			? db()->insert( $collection, array( 'uid' => $uid ) + $data, false, $viewer )
 			: ( db()->update( $collection, $data, array( $pk => $current['row'][ $pk ] ), true, $viewer )[0] ?? throw HttpError::notFound( "No such $collection row" ) );
-		// The answer is what a pull by this viewer returns: same read transforms, same digest.
 		$stored = self::current( $collection, $uid, $viewer ) ?? throw new \RuntimeException( "$collection $uid vanished after write" );
 		if ( ! isset( $stored['record'] ) ) {
 			throw new HttpError( 422, 'not_representable', $stored['message'] ?? 'The stored record cannot be written back' );
@@ -322,9 +299,6 @@ final class Routes {
 		);
 	}
 
-	// ================================================================ pure helpers
-
-	/** One item or `{ records: [...] }` (≤ 100), answered item by item. */
 	private static function batch( array $spec, array $in, Viewer $viewer, string $collection, callable $one ): array {
 		self::require_sync_read( $spec, $viewer, $collection );
 		if ( ! array_key_exists( 'records', $in ) ) {
@@ -373,12 +347,6 @@ final class Routes {
 		return Merge::bodies( self::text( $in, 'base', $ptr ), self::text( $in, 'ours', $ptr ), self::text( $in, 'theirs', $ptr ) );
 	}
 
-	// ================================================================ helpers
-
-	/**
-	 * Reading a collection as sync records (pull, conversions, the `current` record of a conflict) needs
-	 * its update rule to allow every row: true, not a filter. Writes are authorized row by row instead.
-	 */
 	private static function may_sync_read( string $collection, array $spec, ?Viewer $viewer ): bool {
 		return null === $viewer || Access::evaluate( Access::collectionRules( $spec )['update'], $viewer, 'update', null, $spec['columns'], $collection ) === true;
 	}
@@ -389,10 +357,6 @@ final class Routes {
 		}
 	}
 
-	/**
-	 * The viewer may $op this existing row: its rule allows every row, or is a filter the row matches.
-	 * A row outside the filter is masked as 404, as phase-1 item routes do.
-	 */
 	private static function authorize_row( string $collection, array $spec, string $op, ?Viewer $viewer, int|string $id, ?array $data ): void {
 		if ( null === $viewer ) {
 			return; }
@@ -415,11 +379,9 @@ final class Routes {
 		}
 	}
 
-	/** A create's values as the pipeline's create rule sees them: column defaults and the default status filled. */
 	private static function create_data( string $collection, array $spec, array $data, Viewer $viewer ): array {
 		$data = db()->withDefaults( $collection, $data, $viewer );
 		if ( $spec['drafts'] ?? false ) {
-			// Db::draftRules: an absent status is published, and a published row without a date gets now.
 			$data['status'] ??= 'published';
 			if ( 'published' === $data['status'] && ( $data['publishedAt'] ?? null ) === null ) {
 				$data['publishedAt'] = Js::iso( Js::now() );
@@ -429,7 +391,6 @@ final class Routes {
 		return $data;
 	}
 
-	/** @param list<HttpError> $missing */
 	private static function raise_missing( array $missing ): void {
 		if ( array() !== $missing ) {
 			throw $missing[0];
@@ -449,10 +410,6 @@ final class Routes {
 		return $expect;
 	}
 
-	/**
-	 * 409 sync_stale with `current` (the record stored now, or null when absent) for callers who may
-	 * pull. $current false = changed after this request's snapshot: unknown here, so it is left out.
-	 */
 	private static function stale( string $collection, array $spec, ?Viewer $viewer, array|false|null $current, string $detail ): Response {
 		$problem = App::problem( new HttpError( 409, 'sync_stale', $detail ) );
 		if ( false !== $current && self::may_sync_read( $collection, $spec, $viewer ) ) {

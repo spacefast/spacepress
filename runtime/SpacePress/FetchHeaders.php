@@ -10,7 +10,6 @@ namespace SpacePress;
  */
 final class FetchHeaders implements \JsonSerializable, \Stringable {
 
-	/** @var array<string, string> lowercase name => combined value */
 	private array $values = array();
 
 	public function __construct( mixed $init = null, private readonly bool $immutable = false ) {
@@ -39,7 +38,6 @@ final class FetchHeaders implements \JsonSerializable, \Stringable {
 		}
 	}
 
-	/** @param array<string, string> $values lowercase names, already validated */
 	public static function received( array $values ): self {
 		$headers         = new self( null, true );
 		$headers->values = $values;
@@ -72,14 +70,12 @@ final class FetchHeaders implements \JsonSerializable, \Stringable {
 		unset( $this->values[ self::name( $name ) ] );
 	}
 
-	/** `forEach((value, name, headers) => ...)`, sorted by name. */
 	public function forEach( \Closure $f ): void {
 		foreach ( $this->sorted() as $name => $value ) {
 			$f( $value, $name, $this );
 		}
 	}
 
-	/** @return array<string, string> lowercase names in sorted order */
 	public function sorted(): array {
 		$values = $this->values;
 		ksort( $values, SORT_STRING );
@@ -110,7 +106,6 @@ final class FetchHeaders implements \JsonSerializable, \Stringable {
 		return strtolower( $name );
 	}
 
-	/** Leading and trailing HTTP whitespace is removed; CR, LF and NUL are refused. */
 	private static function value( mixed $value ): string {
 		$value = trim( Js::str( $value ), " \t\n\r" );
 		if ( strpbrk( $value, "\r\n\0" ) !== false ) {

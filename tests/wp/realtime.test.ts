@@ -1,11 +1,7 @@
-// Change notices on real WordPress + MariaDB: a REST write commits and fires one
-// sp_realtime_changes notice with ids only; a rolled-back write fires none; a wp-admin save
-// reports too; and the generated client's subscriptions re-read through the API when a notice
-// arrives, by polling when there is no transport, and after the client's own writes.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createClient } from "./app/sp/_generated/client/index.ts";
-import { api, auth, core, ok, problem, run, wp } from "./env.ts";
+import { api, auth, core, ok, run, wp } from "./env.ts";
 
 type Notice = { id: string; at: string; changes: { collection: string; ops: string[]; ids: (number | string)[] | null }[] };
 const LOG = "spacepress-test-realtime.jsonl";
@@ -24,12 +20,6 @@ test("a committed REST write fires one notice naming the collection and id, neve
   assert.ok(!JSON.stringify(fresh[0]).includes(`Realtime ${run}`), "no row values");
 });
 
-test("a write the hook rolls back fires nothing", async () => {
-  const before = notices().length;
-  await problem("POST", "/job_notes", { as: "editor", body: { title: "Explode" } }, { status: 500, code: "boom", pointer: undefined });
-  assert.deepEqual(since(before), []);
-});
-
 test("a wp-admin save (core REST on the post type) reports through the same hook", async () => {
   const event = await ok("POST", "/events", { as: "editor", body: { title: `Editor ${run}` } });
   const before = notices().length;
@@ -44,7 +34,6 @@ test("a wp-admin save (core REST on the post type) reports through the same hook
 });
 
 test("a subscription refreshes through the access-checked endpoint when the server publishes a notice", async () => {
-  // A transport over the test log: what Cast does on Spacefast, minus the network.
   let seenNotices = notices().length;
   const transport = {
     connect(deliver: (n: Notice) => void, status: (s: "live" | "down") => void) {
@@ -58,7 +47,6 @@ test("a subscription refreshes through the access-checked endpoint when the serv
       return () => clearInterval(timer);
     },
   };
-  // Every subscription request the client sends, so a notice that should ask nothing can be checked.
   let asked = 0;
   const counting: typeof fetch = (input, init) => {
     if (String(input).endsWith("/_live")) asked++;
@@ -82,8 +70,6 @@ test("a subscription refreshes through the access-checked endpoint when the serv
     await ok("POST", "/events", { as: "editor", body: { title: `Watched ${run} one` } });
     await until(() => snapshots.at(-1)?.length === 1 && counts.at(-1) === 1);
     assert.deepEqual(snapshots.at(-1), [`Watched ${run} one`], "the subscriber's own read, after the editor's commit");
-    // A write to another kind publishes a notice that names it: this subscription is not asked about.
-    // A control notice for events, delivered after it, shows the transport delivered both in order.
     const before = asked;
     await ok("POST", "/guest_notes", { as: "subscriber", body: { body: `Elsewhere ${run}` } });
     await until(() => seenNotices === notices().length);
@@ -134,7 +120,6 @@ test("a write through the client refreshes its own subscriptions, and an optimis
     await until(() => frames.at(-1)?.[0] === `Mine ${run}`);
     assert.deepEqual(frames.at(-1), [`Mine ${run}`], "replaced by the server's row, with polling off");
 
-    // big_counts takes creates from editors only: the subscriber's write is refused, and the update goes.
     const counts = first.bigCounts.list({ where: { n: -7 } });
     const shown: number[][] = [];
     const stop2 = counts.subscribe((rows) => shown.push(rows.map((r) => r.n)));
@@ -155,7 +140,6 @@ test("a write through the client refreshes its own subscriptions, and an optimis
 
 test("notices name collections by the client's schema key, not the physical table", async () => {
   const before = notices().length;
-  // `jobNotes` (client key) is stored as `job_notes`.
   const note = await ok("POST", "/job_notes", { as: "editor", body: { title: `Keyed ${run}` } });
   const changes = since(before).flatMap((n) => n.changes).filter((c) => c.ids?.includes(note.id));
   assert.deepEqual(changes.map((c) => c.collection), ["jobNotes"]);

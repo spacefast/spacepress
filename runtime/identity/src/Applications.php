@@ -4,15 +4,8 @@ declare(strict_types=1);
 
 namespace SpacePress\Identity;
 
-/** Registered OIDC applications: public clients with one exact callback and its origin. */
 final class Applications {
 
-	/**
-	 * Validate and store an application. An existing id with identical values is returned
-	 * unchanged; different values under the same id are an idempotency conflict.
-	 *
-	 * @return array{id: string}
-	 */
 	public static function add( string $name, string $redirect, string $origin, ?string $id = null ): array {
 		$db = Plugin::$db;
 		if ( null === $id || ! preg_match( '/^app_[A-Za-z0-9_]{1,60}$/D', $id ) ) {

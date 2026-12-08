@@ -1,9 +1,3 @@
-// SpacePress Admin as `spacepress build` ships it to every app (docs/admin.md): the artifact carries
-// `spacepress-admin` and the harness activates it after the app. What this proves: the plugin is active,
-// serves its page at the upstream mount /wp-admin/new/ to signed-in users only, loads the committed
-// build rather than an empty shell, lands users there after login, frames classic wp-admin pages
-// unless the user turned developer mode on.
-// addresses.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -22,7 +16,6 @@ test("the built artifact ships spacepress-admin and the harness activated it aft
   const status = JSON.parse(wp("plugin", "list", "--format=json", "--fields=name,status,version"));
   const admin = status.find((p: any) => p.name === "spacepress-admin");
   assert.deepEqual([admin?.status, admin?.version], ["active", manifest.spacepress]);
-  // Plugins may enqueue an admin asset before REST has registered its handle.
   const assets = JSON.parse(wp("eval", `
     wp_set_current_user(${harness.users.admin.id});
     wp_deregister_script('wp-color-picker');
@@ -51,7 +44,6 @@ test("the built artifact ships spacepress-admin and the harness activated it aft
 });
 
 test("/wp-admin/new/ asks anonymous visitors to sign in and serves the committed build to users", async () => {
-  // Normal web requests must never mutate .htaccess or flush rewrite rules.
   assert.equal((await fetch(`${site}/`)).status, 200);
   assert.doesNotMatch(wp("eval", "echo file_get_contents(ABSPATH . '.htaccess');"), /wp-admin\/new/);
   const anon = await fetch(`${site}/wp-admin/new/`, { redirect: "manual" });
@@ -70,22 +62,15 @@ test("/wp-admin/new/ asks anonymous visitors to sign in and serves the committed
       assert.match(page.headers.get('cache-control') ?? '', /no-cache|no-store/);
       const html = await page.text();
       assert.ok(html.includes('id="spacepress-admin-app"'), `${role} gets the app shell`);
-      // The import map names the built boot module from the plugin's own build directory: the page
-      // runs the committed bundle, not the pre-build shell.
       const importMap = html.match(/<script[^>]*type="importmap"[^>]*>(.*?)<\/script>/s);
       assert.ok(importMap, `${role}: the page carries an import map`);
       const imports = JSON.parse(importMap[1]).imports as Record<string, string>;
       assert.match(imports["@spacepress-admin/boot"], /\/plugins\/spacepress-admin\/build\/packages\/boot\/index\.js(\?|$)/);
     }
-    // wp-admin's menu entry without a route goes to the mount.
     const menu = await fetch(`${site}/wp-admin/admin.php?page=spacepress-admin`, { headers: { cookie }, redirect: "manual" });
     assert.equal(menu.status, 302);
     assert.equal(menu.headers.get("location"), `${site}/wp-admin/new/`);
-    // Classic wp-admin is unchanged. (Polylang sends the first wp-admin load after its activation
-    // to its setup wizard; this asks for a page, so take that one-time redirect out of the way.)
     wp("transient", "delete", "pll_activation_redirect");
-    // Classic wp-admin still serves its pages (to the frame, to scripts); a browser opening one as a
-    // page without developer mode is sent to it framed in SpacePress Admin (the test below).
     const classic = await fetch(`${site}/wp-admin/profile.php`, { headers: { cookie }, redirect: "manual" });
     assert.equal(classic.status, 200, `${role} keeps classic wp-admin`);
     assert.match(await classic.text(), /id="adminmenu"/);
@@ -98,9 +83,6 @@ test("signing in lands on SpacePress Admin unless the visitor asked for another 
     headers: { "content-type": "application/x-www-form-urlencoded", cookie: "wordpress_test_cookie=WP%20Cookie%20check" },
     body: new URLSearchParams({ log: "subscriber", pwd: "spacepress-test-subscriber", testcookie: "1", ...(redirect === undefined ? {} : { redirect_to: redirect }) }),
   });
-  // WordPress's login form posts its default, `/wp-admin/`, as redirect_to even when nothing was
-  // asked for: both that and no redirect_to land on SpacePress Admin (for a subscriber too, whom core
-  // would send to profile.php).
   const form = await (await fetch(`${site}/wp-login.php`)).text();
   assert.match(form, new RegExp(`name="redirect_to" value="${site}/wp-admin/"`));
   for (const redirect of [undefined, `${site}/wp-admin/`]) {
@@ -120,8 +102,6 @@ test("/wp-admin/new/ redirects signed-in users to the query form and preserves r
   assert.equal(response.status, 302);
   const to = new URL(response.headers.get("location")!);
   assert.equal(to.pathname, new URL(`${site}/wp-admin/admin.php`).pathname);
-  // The route's query rides inside `p` (the router parses `p` as a path with its query): beside
-  // it, the route's `page` would replace wp-admin's `page=spacepress-admin`.
   assert.deepEqual([to.searchParams.getAll("page"), to.searchParams.get("p")], [["spacepress-admin"], "/collections/posts?search=Draft&page=2"]);
   const served = await fetch(to, { headers: { cookie }, redirect: "manual" });
   assert.equal(served.status, 200, "the query form is SpacePress Admin's page");
@@ -129,7 +109,6 @@ test("/wp-admin/new/ redirects signed-in users to the query form and preserves r
 });
 
 test("activating SpacePress Admin from the Plugins screen registers WordPress rewrite rules without mutating .htaccess", async () => {
-  // A web request, like the Plugins screen: plugins_loaded has run, so only the activation hook runs.
   wp("plugin", "deactivate", "spacepress-admin");
   try {
     const cookie = await loginCookie(site, "admin", `${site}/wp-admin/plugins.php`);
@@ -141,7 +120,6 @@ test("activating SpacePress Admin from the Plugins screen registers WordPress re
     assert.equal(wp("plugin", "get", "spacepress-admin", "--field=status"), "active");
     assert.equal(wp("option", "get", "sp_admin_rewrite"), JSON.parse(readFileSync(`${content}spacepress-manifest.json`, "utf8")).spacepress);
     assert.doesNotMatch(wp("eval", "echo file_get_contents(ABSPATH . '.htaccess');"), /wp-admin\/new/);
-    // A paginated deep link keeps SpacePress Admin's page argument out of its own `page`.
     const deep = await fetch(`${site}/wp-admin/new/collections/posts?page=2`, { headers: { cookie: await loginCookie(site, "editor", `${site}/wp-admin/new/`) } });
     assert.equal(deep.status, 200);
     assert.ok((await deep.text()).includes('id="spacepress-admin-app"'));
@@ -159,12 +137,8 @@ test("a declared screen: its declaration is served to users who may open it, wit
   const screen = await response.json();
   assert.equal(screen.title, "Comment review");
   assert.deepEqual(screen.view.fields.map((f: { id: string }) => f.id), ["name", "body", "approved"]);
-  // The method comes from the ability's annotations: an update runs over POST.
   assert.deepEqual(screen.actions.map((a: { id: string; method: string }) => [a.id, a.method]), [["approve", "POST"]]);
   assert.deepEqual(screen.data, ["Approving a comment publishes it."]);
-  // WordPress 7.2 keeps fields and actions per entity in its own registries: when the running
-  // WordPress has them, the screen's are registered there (entity spAdminScreen/<id>) and read
-  // back from there; on 7.1 the declaration is the registry. Either way the screen is the same.
   const core = JSON.parse(wp("eval", "echo wp_json_encode(['fields' => function_exists('wp_register_entity_fields'), 'actions' => function_exists('wp_register_entity_actions')]);"));
   assert.deepEqual(screen.registry, { fields: core.fields ? "core" : "spacepress-admin", actions: core.actions ? "core" : "spacepress-admin" });
   if (core.fields) {
@@ -175,18 +149,14 @@ test("a declared screen: its declaration is served to users who may open it, wit
     const registered = await (await fetch(`${site}/wp-json/wp/v2/entity-actions?kind=spAdminScreen&name=test-comments`, { headers: auth("editor") })).json();
     assert.deepEqual(registered.actions.map((a: { id: string; ability: string }) => [a.id, a.ability]), [["approve", "blog/comments-update"]]);
   }
-  // Each table kind is a screen too, with delete bound to the kind's delete ability; the method is
-  // whatever that ability's annotations make core's run route require.
   const table = await (await fetch(`${site}/wp-json/spacepress-admin/v1/screens/table-comments`, { headers: auth("admin") })).json();
   assert.equal(table.view.ability, "blog/comments-list");
   assert.deepEqual(table.actions.map((a: { ability: string }) => a.ability), ["blog/comments-delete"]);
-  // Core's run route takes the declared method: with any other one it answers 405 before running.
   const [del] = table.actions as { method: string }[];
   const probe = await fetch(`${site}/wp-json/wp-abilities/v1/abilities/blog/comments-delete/run${del.method === "POST" ? "" : "?input[id]=0"}`, {
     method: del.method, headers: { ...auth("admin"), "content-type": "application/json" }, body: del.method === "POST" ? JSON.stringify({ input: { id: 0 } }) : undefined,
   });
   assert.notEqual(probe.status, 405, `${del.method}: ${await probe.text()}`);
-  // Classic wp-admin registered a page for each, under the declared parent.
   const pages = JSON.parse(wp("eval", `
     wp_set_current_user(${harness.users.admin.id});
     require_once ABSPATH . 'wp-admin/includes/admin.php';
@@ -201,7 +171,6 @@ test("a declared screen: its declaration is served to users who may open it, wit
 });
 
 test("a screen declared with adminScreen() in TypeScript is registered and served like a PHP one", async () => {
-  // tests/wp/app/sp/lanes/abilities.ts: `export const refsReview = adminScreen({ access: "editor", ... })`.
   assert.equal((await fetch(`${site}/wp-json/spacepress-admin/v1/screens/refs-review`)).status, 401);
   assert.equal((await fetch(`${site}/wp-json/spacepress-admin/v1/screens/refs-review`, { headers: auth("subscriber") })).status, 403);
   const response = await fetch(`${site}/wp-json/spacepress-admin/v1/screens/refs-review`, { headers: auth("editor") });
@@ -212,17 +181,14 @@ test("a screen declared with adminScreen() in TypeScript is registered and serve
   assert.equal(screen.view.items, "rows");
   assert.deepEqual(screen.view.fields.map((f: { id: string }) => f.id), ["id", "body"]);
   assert.deepEqual(screen.view.layout, { type: "table", titleField: "body", fields: ["id"] });
-  // The action is the Ability the runtime registered for `refsPurge`, destructive and idempotent: DELETE.
   assert.deepEqual(
     screen.actions.map((a: Record<string, unknown>) => [a.id, a.ability, a.input, a.destructive, a.method]),
     [["purge", "blog/refs-purge", { body: "{item.body}" }, true, "DELETE"]],
   );
   assert.deepEqual(screen.data, ["Purging deletes every comment with the same body."]);
-  // The list ability runs through core's run route over GET, as the screen calls it.
   const rows = await fetch(`${site}/wp-json/wp-abilities/v1/abilities/blog/refs-rows/run`, { headers: auth("editor") });
   assert.equal(rows.status, 200, await rows.clone().text());
   assert.ok(Array.isArray((await rows.json()).rows));
-  // wp-admin lists it under Tools for editors.
   const pages = JSON.parse(wp("eval", `
     wp_set_current_user(${harness.users.editor.id});
     require_once ABSPATH . 'wp-admin/includes/admin.php';
@@ -235,33 +201,26 @@ test("a screen declared with adminScreen() in TypeScript is registered and serve
   assert.ok(pages.includes("spacepress-screen-refs-review"), JSON.stringify(pages));
 });
 
-// The schema lock (config-api.md, "Schema lock") refuses edits to what SpacePress generates. SpacePress's admin
-// is SpacePress's own: what it reads from its REST controllers and what its screens save are content and
-// settings, never the schema, so none of it is refused.
 test("with the schema lock on, the admin's controllers answer and its saves go through", async () => {
   const lock = (await (await fetch(`${site}/wp-json/spacepress/v1`, { headers: auth("admin") })).json()).data.runtime.wp.hardening;
   assert.ok(lock.includes("schemaLock"));
   const json = (method: string, path: string, body?: unknown) =>
     fetch(`${site}${path}`, { method, headers: { ...auth("admin"), ...(body ? { "content-type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined });
-  // The admin's own controllers.
   for (const path of ["/wp-json/spacepress-admin/v1/view-config?kind=postType&name=sp_posts", "/wp-json/wp/v2/field-collections?kind=postType&name=sp_posts", "/wp-json/wp/v2/editor/settings", "/wp-json/wp/v2/plugins"]) {
     const res = await json("GET", path);
     assert.equal(res.status, 200, `${path}: ${(await res.text()).slice(0, 200)}`);
   }
-  // A collection row saved as the admin's editor saves it: core's route for the kind, fields in `meta`.
   const created = await json("POST", "/wp-json/wp/v2/sp_posts", { title: "From the admin", status: "draft", meta: { tags: ["news"] } });
   assert.equal(created.status, 201, await created.clone().text());
   const id = (await created.json()).id;
   const edited = await json("POST", `/wp-json/wp/v2/sp_posts/${id}`, { title: "Edited in the admin", meta: { tags: ["guide"] } });
   assert.equal(edited.status, 200, await edited.clone().text());
   assert.deepEqual((await edited.json()).meta.tags, ["guide"]);
-  // A global, and core's settings, as the admin's settings screens save them.
   const global = await json("PATCH", "/wp-json/spacepress/v1/settings", { siteTitle: "Admin saved" });
   assert.equal(global.status, 200, await global.clone().text());
   const tagline = `Admin ${Date.now().toString(36)}`;
   const settings = await json("POST", "/wp-json/wp/v2/settings", { description: tagline });
   assert.equal((await settings.json()).description, tagline);
-  // Deactivating and reactivating a plugin from the admin's plugins screen.
   const off = await json("POST", "/wp-json/wp/v2/plugins/two-factor/two-factor", { status: "inactive" });
   const on = await json("POST", "/wp-json/wp/v2/plugins/two-factor/two-factor", { status: "active" });
   assert.deepEqual([off.status, on.status], [200, 200]);
@@ -269,15 +228,12 @@ test("with the schema lock on, the admin's controllers answer and its saves go t
 });
 
 test("WordPress's /wp/v2/view-config is core's, and core's filter reaches SpacePress Admin's view config", async () => {
-  // Core's route answers in core's shape (it was shadowed by SpacePress Admin's controller before).
   const core = await (await fetch(`${site}/wp-json/wp/v2/view-config?kind=root&name=user`, { headers: auth("admin") })).json();
   assert.deepEqual(Object.keys(core).sort(), ["default_layouts", "default_view", "form", "kind", "name", "version", "view_list"]);
   assert.equal(core.default_view.perPage, 37, "the harness plugin's patch through core's filter");
-  // SpacePress Admin reads its own route, which runs the same filter over its configuration.
   const first = await (await fetch(`${site}/wp-json/spacepress-admin/v1/view-config?kind=root&name=user`, { headers: auth("admin") })).json();
   assert.equal(first.default_view.perPage, 37);
   assert.ok(first.tabs.some((t: { slug: string; label: string }) => t.slug === "harness" && t.label === "Harness tab"), JSON.stringify(first.tabs));
-  // SpacePress Admin's own entries are still there.
   assert.ok(first.tabs.some((t: { slug: string }) => t.slug === "administrator"));
   assert.ok(Array.isArray(first.edit_form?.fields), "the user edit form survives the round trip");
 });
@@ -295,7 +251,6 @@ test("a screen's capability gates its declaration, its classic page and its side
     const page = await (await fetch(`${site}/wp-admin/new/`, { headers: { cookie } })).text();
     assert.doesNotMatch(page, /screen-test-admin-only/, `${role}: no sidebar entry`);
   }
-  // Its `data` ran for nobody so far: it is evaluated only for users the capability lets in.
   assert.equal(wp("eval", "echo (int) get_option('sp_harness_admin_only_data', 0);"), "0");
   const admin = await (await fetch(`${site}/wp-json/spacepress-admin/v1/screens/test-admin-only`, { headers: auth("admin") })).json();
   assert.deepEqual(admin.data, ["Administrators only."]);
@@ -324,7 +279,6 @@ test("the app's own wp-admin menu entry opens its collections in SpacePress Admi
   assert.match(await table.text(), /id="spacepress-admin-screen" data-screen-id="table-comments"/);
 });
 
-/** The JSON the page hands `init()`: the sidebar's menu items. */
 async function sidebar(cookie: string): Promise<{ id: string; to: string; label: string; parent?: string }[]> {
   const html = await (await fetch(`${site}/wp-admin/new/`, { headers: { cookie } })).text();
   const m = html.match(/mod\.init\( (\[.*?\]), (\[.*?\]), (\[.*?\]), (\[.*?\]), (\{.*?\}) \)/s);
@@ -351,13 +305,11 @@ test("without developer mode, a classic page opened as a page is framed in Space
     assert.equal(response.status, 302, path);
     assert.equal(response.headers.get("location"), `${site}${to}`, path);
   }
-  // The frame's own request, a request that names no destination, and the pages that edit or upload are served.
   for (const [path, dest] of [["options-permalink.php", "iframe"], ["options-permalink.php", null], ["post-new.php", "document"], ["media-new.php", "document"], ["admin.php?page=spacepress-admin&p=%2F", "document"]] as const) {
     const response = await open(path, dest);
     assert.equal(response.status, 200, `${path} (${dest ?? "no Sec-Fetch-Dest"}): ${response.headers.get("location")}`);
   }
   assert.notEqual((await open("admin-ajax.php?action=heartbeat", "document", "POST")).status, 302, "admin-ajax.php is never redirected");
-  // On, classic wp-admin opens as it is.
   mode(true);
   try {
     const response = await open("options-permalink.php", "document");
@@ -383,7 +335,6 @@ test("developer mode is a user setting on core's user route, and decides whether
     assert.equal((await set(false)).status, 200);
   }
   assert.equal((await me()).sp_admin_developer_mode, false);
-  // Another user's setting is theirs: an editor may not turn it on for the administrator.
   const other = await fetch(`${site}/wp-json/wp/v2/users/${harness.users.admin.id}`, { method: "POST", headers: { ...auth("editor"), "content-type": "application/json" }, body: JSON.stringify({ sp_admin_developer_mode: true }) });
   assert.notEqual(other.status, 200);
   assert.equal(wp("eval", `echo get_user_meta(${harness.users.admin.id}, 'sp_admin_developer_mode', true);`), "");
@@ -392,19 +343,15 @@ test("developer mode is a user setting on core's user route, and decides whether
 test("the sidebar reaches classic-only screens through /classic/ and leaves out what the app turned off", async () => {
   const items = await sidebar(await loginCookie(site, "admin", `${site}/wp-admin/new/`));
   const to = (id: string) => items.find((i) => i.id === id)?.to;
-  // Settings pages SpacePress Admin has no screen for, and Tools, framed. Tools has no entry of its
-  // own for someone who may manage options: its pages are under Settings.
   for (const page of ["options-writing.php", "options-discussion.php", "options-media.php", "options-permalink.php", "options-privacy.php"]) {
     assert.equal(to(`settings-${page.replace(/[^a-z0-9_-]/g, "")}`), `/classic/${page}`, page);
   }
   assert.equal(items.some((i) => i.parent === "settings" && i.to === "/classic/options-general.php"), false, "General has its own screen");
   assert.equal(to("settings-site-healthphp"), "/classic/site-health.php");
   assert.equal(items.some((i) => i.id === "tools" || i.parent === "tools"), false, "Tools is under Settings");
-  // The hardening switches refuse installs, file editors and the Customizer: none of them is offered.
   for (const item of items) {
     assert.doesNotMatch(item.to, /plugin-install\.php|theme-install\.php|theme-editor\.php|plugin-editor\.php|customize\.php|\/plugins\/install/, `${item.id} -> ${item.to}`);
   }
-  // Comments: offered while the app takes them or the site has some, else left out.
   const relevant = JSON.parse(wp("eval", "echo wp_json_encode(sp_admin_comments_relevant());"));
   assert.equal(items.some((i) => i.id === "comments"), relevant);
 });

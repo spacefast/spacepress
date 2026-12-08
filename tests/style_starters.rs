@@ -1,6 +1,3 @@
-//! `"spacepress/styles"`: the declarations in types/spacepress/styles.d.ts name exactly the starters the
-//! compiler exports (src/style.rs `starters`), and each starter is a valid style.
-
 #[test]
 fn styles_d_ts_declares_every_starter() {
     let declarations =

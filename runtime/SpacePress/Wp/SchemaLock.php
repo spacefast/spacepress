@@ -6,63 +6,28 @@ namespace SpacePress\Wp;
 
 use SpacePress\Schema;
 
-/**
- * The schema lock (spec.md §6): `spacepress.config.ts` is the only way to change what SpacePress generates from
- * it. SpacePress registers its post types, meta, field groups and options pages in code on every request,
- * so the database holds nothing of theirs to edit. What a site could still do is store something that
- * takes their place, attaches to them or writes their values around SpacePress, and that is refused to
- * every user, administrators included:
- *
- * - Saving a Secure Custom Fields object (field group, field, post type, taxonomy, options page) under
- *   one of SpacePress's names, or attached to one of SpacePress's kinds or global options pages. SCF keeps these
- *   as posts, so the refusal sits where WordPress saves a post ({@see saving()}), and judges what is
- *   stored and every SCF form the request carries. SCF's abilities are refused before they run.
- * - Writing a value through a field SpacePress didn't register: onto a SpacePress kind's post, a global's
- *   options page, or the user meta and options SpacePress's own fields write ({@see value()}).
- * - Changing a role SpacePress creates, or a capability of a SpacePress kind on any role ({@see roles()}), or
- *   one of SpacePress's own options from wp-admin's all-options screen ({@see option()}).
- *
- * Objects already in the database (stored by WP-CLI, or while the app was inactive) are left as they
- * are and do nothing: SCF never loads one that is SpacePress's ({@see load()}), and a stored field group
- * never applies to a SpacePress kind ({@see matchRule()}).
- *
- * Names are compared the way WordPress stores them and MariaDB matches them: without accents, letter
- * case or the characters WordPress strips. Content, media, users, other plugins' settings and SCF
- * objects of the site's own stay open. WP-CLI is the operator's trusted channel, as it is for
- * `wp spacepress insert`, and is not refused. Like every other switch, these are hooks that exist while the
- * app is active; nothing is written.
- */
 final class SchemaLock {
 
-	/** WordPress object names SpacePress generates (post types, meta, options, roles) start with this. */
 	private const PREFIX       = 'sp_';
 	private const GROUP_PREFIX = 'group_sp_';
 	private const FIELD_PREFIX = 'field_sp_';
-	/** Roles SpacePress creates, as it creates them ({@see IdentityBridge::provision}). */
 	private const ROLES = array(
 		'sp_guest' => array(
 			'name'         => 'Guest',
 			'capabilities' => array( 'read' => true ),
 		),
 	);
-	/** SCF's own forms, each holding the object its edit screen saves. */
 	private const FORMS = array( 'acf_field_group', 'acf_post_type', 'acf_taxonomy', 'acf_ui_options_page' );
 
-	/** @var array<string, true> */
 	private static array $post_types = array();
-	/** @var array<string, true> SCF options pages SpacePress registers: menu slugs and post ids */
 	private static array $options_pages = array();
-	/** @var array<string, true> the user meta and option names SpacePress's fields write */
 	private static array $user_meta = array();
-	/** @var array<string, true> */
 	private static array $options = array();
-	/** Set while an SCF ability runs: a refusal from its save becomes the ability's own error. */
 	private static ?string $ability_refused = null;
 	private static int $abilities           = 0;
 
 	public static function apply( Schema $schema ): void {
 		foreach ( $schema->collections() as $spec ) {
-			// WordPress's own posts aren't the app's to lock: other plugins' fields on posts keep working.
 			if ( isset( $spec['wp']['postType'] ) && ! ( $spec['native'] ?? false ) ) {
 				self::$post_types[ self::norm( $spec['wp']['postType'] ) ] = true;
 			}
@@ -102,8 +67,6 @@ final class SchemaLock {
 		return "Refused: $what belongs to the app's schema, which SpacePress builds from spacepress.config.ts. Change it there and deploy the app; it can't be changed on the site.";
 	}
 
-	// ================================================================ Secure Custom Fields objects
-
 	/**
 	 * wp_insert_post_empty_content: every save of an SCF object, before WordPress writes it. Judged:
 	 * the object as it will be stored (SCF keeps the key as the post name and its settings serialized
@@ -128,7 +91,6 @@ final class SchemaLock {
 			return $empty;
 		}
 		if ( self::$abilities > 0 ) {
-			// Inside an SCF ability: the save fails, and the ability answers with the refusal.
 			self::$ability_refused ??= $problem;
 
 			return true;
@@ -136,7 +98,6 @@ final class SchemaLock {
 		self::refuse( $problem );
 	}
 
-	/** The first problem in any SCF form of this request (wp-admin's edit screens post them). */
 	private static function forms(): ?string {
 		foreach ( self::FORMS as $form ) {
 			if ( is_array( $_POST[ $form ] ?? null ) && ( $problem = self::problem( wp_unslash( $_POST[ $form ] ) ) ) !== null ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
@@ -187,12 +148,6 @@ final class SchemaLock {
 		}
 	}
 
-	/**
-	 * wp_pre_execute_ability: an SCF ability that would store something of SpacePress's gets the refusal as
-	 * its own error, before SCF writes anything. Judged: the input, and the stored object the input
-	 * names by id or key (an update merges into it, a duplicate copies it). Reading, exporting, removing
-	 * and turning off a stored object stay open.
-	 */
 	public static function ability( mixed $pre, mixed $name, mixed $input ): mixed {
 		if ( ! is_string( $name ) || ! preg_match( '#^scf/(?!get-|list-|export-|delete-|trash-)#', $name ) || ! is_array( $input ) || self::trusted() ) {
 			return $pre;
@@ -210,7 +165,6 @@ final class SchemaLock {
 				)
 			)[0] ?? null );
 			if ( $post instanceof \WP_Post && in_array( $post->post_type, $types, true ) ) {
-				// An update replaces the settings it sends: only the ones it leaves are the stored ones.
 				$problem = self::problem( array_diff_key( self::object( $post->post_name, $post->post_content, (int) $post->post_parent ), $input ) );
 			}
 		}
@@ -218,7 +172,6 @@ final class SchemaLock {
 		return null === $problem ? $pre : self::error( $problem );
 	}
 
-	/** wp_ability_execute_result: an SCF ability whose save was refused answers with the refusal. */
 	public static function abilityResult( mixed $result, mixed $name ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( ! is_string( $name ) || ! str_starts_with( $name, 'scf/' ) ) {
 			return $result;
@@ -234,13 +187,6 @@ final class SchemaLock {
 		return new \WP_Error( 'sp_schema_locked', self::message( $problem ), array( 'status' => 403 ) );
 	}
 
-	/**
-	 * What makes an SCF object SpacePress's: its key or its parent's, the post type or taxonomy it declares,
-	 * the SpacePress kind or options page it attaches to; the same for every object nested in it (a group's
-	 * fields, their sub-fields and layouts). Null for an object of the site's own.
-	 *
-	 * @param array<string, mixed> $object an SCF field group, field, post type, taxonomy or options page
-	 */
 	private static function problem( array $object ): ?string { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.objectFound -- Preserve the existing PHP parameter name.
 		foreach ( array( 'key', 'parent' ) as $key ) {
 			$name = self::norm( $object[ $key ] ?? null );
@@ -286,23 +232,12 @@ final class SchemaLock {
 		return null;
 	}
 
-	/**
-	 * acf/load_<plural>, before SCF adds the objects registered in code: a stored object that is
-	 * SpacePress's (stored by WP-CLI, or before the app was active) is never loaded, so it can't register a
-	 * post type or taxonomy over SpacePress's, change one of SpacePress's field groups or show on an options page.
-	 *
-	 * @param list<array> $posts
-	 */
 	public static function load( mixed $posts ): mixed {
 		return is_array( $posts )
 			? array_values( array_filter( $posts, static fn ( mixed $post ): bool => ! is_array( $post ) || empty( $post['ID'] ) || self::problem( $post ) === null ) )
 			: $posts;
 	}
 
-	/**
-	 * A field group kept in the database never applies to one of SpacePress's kinds or options pages,
-	 * whatever its rules say (`!=`, a post id, a status). Groups registered in code are not this rule's.
-	 */
 	public static function matchRule( mixed $match, mixed $rule, mixed $screen, mixed $group ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.matchFound -- Preserve the existing PHP method name. Preserve the existing PHP parameter name.
 		if ( ! $match || ! is_array( $group ) || empty( $group['ID'] ) || ! is_array( $screen ) ) {
 			return $match;
@@ -339,14 +274,6 @@ final class SchemaLock {
 		return isset( self::$user_meta[ $name ] ) || $name === self::norm( WpUserStore::ROLE_META ); // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
 	}
 
-	// ================================================================ options and roles
-
-	/**
-	 * pre_update_option: one of SpacePress's own options written from wp-admin's all-options screen keeps
-	 * its value; and a write to the role definitions, from any screen, plugin or option form, is saved
-	 * without its changes to a role SpacePress creates and without a capability of a SpacePress kind added to or
-	 * taken from any role ({@see CoreAccess::mapMetaCap} answers those from the kind's rules).
-	 */
 	public static function option( mixed $value, mixed $option, mixed $old ): mixed {
 		if ( ! is_string( $option ) || self::trusted() ) {
 			return $value;
@@ -368,7 +295,6 @@ final class SchemaLock {
 			return $roles;
 		}
 		if ( ! is_array( $roles ) ) {
-			// Not a set of roles at all (an emptied option): the roles stay as they are.
 			self::notify( self::message( 'the roles of this site' ) );
 
 			return $old;
@@ -397,7 +323,6 @@ final class SchemaLock {
 		self::notify( self::message( 'the role ' . preg_replace( '/[^A-Za-z0-9_ ,-]/', '', implode( ', ', array_keys( $corrected ) ) ) ) );
 		$wp = wp_roles();
 		foreach ( $corrected as $name => $role ) {
-			// What is saved, and what WordPress holds in memory for the rest of this request, in place.
 			if ( null === $role ) {
 				unset( $roles[ $name ], $wp->roles[ $name ], $wp->role_names[ $name ], $wp->role_objects[ $name ] );
 				continue;
@@ -410,7 +335,6 @@ final class SchemaLock {
 		return $roles;
 	}
 
-	/** A capability of one of SpacePress's post types (`edit_others_sp_notes`, `edit_sp_notes_item`). */
 	private static function sp_capability( string $cap ): bool {
 		$cap = self::norm( $cap );
 		foreach ( self::$post_types as $type => $_ ) {
@@ -422,7 +346,6 @@ final class SchemaLock {
 		return false;
 	}
 
-	/** A kept write is told where it still can be: a response header, and a settings notice in wp-admin. */
 	private static function notify( string $message ): void {
 		if ( ! headers_sent() ) {
 			header( 'SpacePress-Schema-Lock: ' . $message );
@@ -432,14 +355,10 @@ final class SchemaLock {
 		}
 	}
 
-	// ================================================================ helpers
-
-	/** WP-CLI is the operator's channel, as it is for SpacePress's own trusted commands. */
 	private static function trusted(): bool {
 		return defined( 'WP_CLI' ) && WP_CLI;
 	}
 
-	/** A REST or MCP request gets the refusal as JSON, in core's error shape; a screen gets a page. */
 	private static function refuse( ?string $problem ): void {
 		if ( null === $problem ) {
 			return;

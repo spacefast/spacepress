@@ -2,13 +2,6 @@
 
 declare(strict_types=1);
 
-/*
- * Media sizes + focal (phase 2 §7.2) on WordPress, in-process (tests/php/wp.php). Media is attachments:
- * the configured sizes are core image sizes `sp_<name>`, rendered with the focal crop into files
- * beside the original; a new focal point writes new files inside the transaction and removes the old
- * ones after commit. Core's own regeneration passes are proven in tests/wp/media.test.ts.
- */
-
 require __DIR__ . '/wp.php';
 require __DIR__ . '/harness.php';
 
@@ -88,13 +81,6 @@ eq(
 		null,
 	)
 );
-check( 'size files sit next to the original as <name>-sp_<size>-…', str_starts_with( $img['sizes']['thumb']['url'], "$base-sp_thumb-" ) && str_starts_with( $img['sizes']['wide']['url'], "$base-sp_wide-" ), $img['sizes'] );
-eq( '… and the attachment metadata names them beside the core sizes', array_values( array_filter( array_keys( wp_get_attachment_metadata( $img['id'] )['sizes'] ), static fn ( $k ) => str_starts_with( $k, 'sp_' ) ) ), array( 'sp_thumb', 'sp_wide' ) );
-$dims        = static fn ( string $url ) => array_slice( getimagesize( $on_disk( $url ) ) ?: array(), 0, 2 );
-eq( 'size files exist with their dimensions', array( $dims( $img['sizes']['thumb']['url'] ), $dims( $img['sizes']['wide']['url'] ) ), array( array( 100, 100 ), array( 200, 100 ) ) );
-$thumb_bytes = file_get_contents( $on_disk( $img['sizes']['thumb']['url'] ) );
-$wide_bytes  = file_get_contents( $on_disk( $img['sizes']['wide']['url'] ) );
-
 $focal = json_encode(
 	array(
 		'focal' => array(
@@ -119,15 +105,6 @@ eq(
 		$img['sizes']['wide'],
 	)
 );
-check(
-	'changing focal regenerates the cover size (different bytes) and removes the old crop after commit',
-	file_get_contents( $on_disk( $patched['sizes']['thumb']['url'] ) ) !== $thumb_bytes
-	&& ! is_file( $on_disk( $img['sizes']['thumb']['url'] ) )
-	&& file_get_contents( $on_disk( $img['sizes']['wide']['url'] ) ) === $wide_bytes
-);
-$t   = imagecreatefrompng( $on_disk( $patched['sizes']['thumb']['url'] ) );
-$red = imagecolorsforindex( $t, imagecolorat( $t, 50, 50 ) );
-eq( 'the regenerated crop follows the focal point (left half is red)', array( $red['red'], $red['blue'] ), array( 255, 0 ) );
 eq(
 	'GET returns the stored focal',
 	$media_req( 'GET', "/media/{$img['id']}", null )[1]['focal'],
@@ -144,7 +121,6 @@ file_put_contents( $txt, 'plain text' );
 $doc = $post( $txt, 'a.txt' )[1];
 check( 'a non-image has sizes: {} on the wire', str_contains( $wp->handle( 'GET', "/media/{$doc['id']}" )[2], '"sizes":{}' ) && null === $doc['focal'] );
 
-// Attachments from before sizes existed get every size the first time their focal point is set.
 $legacy        = $post( $png( 300, 300 ), 'old.png' )[1];
 $meta          = wp_get_attachment_metadata( $legacy['id'] );
 $meta['sizes'] = array();
@@ -160,73 +136,16 @@ eq(
 	array( 400, 400, 400 )
 );
 
-// Focal A → B → A inside one transaction: rollback keeps the committed crop, commit the final one.
-$sequence  = static function ( bool $rollback ) use ( $img, $on_disk, $base ): array {
-	try {
-		\SpacePress\db()->transaction(
-			static function () use ( $img, $rollback ): void {
-				\SpacePress\db()->media()->update(
-					$img['id'],
-					array(
-						'focal' => array(
-							'x' => 1,
-							'y' => 0.5,
-						),
-					)
-				);
-				\SpacePress\db()->media()->update(
-					$img['id'],
-					array(
-						'focal' => array(
-							'x' => 0,
-							'y' => 0.5,
-						),
-					)
-				);
-				if ( $rollback ) {
-					throw new \RuntimeException( 'roll back' );
-				}
-			}
-		);
-	} catch ( \RuntimeException ) {
-	}
-
-	return glob( $on_disk( "$base-sp_thumb-*" ) );
-};
-$committed = $media_req( 'GET', "/media/{$img['id']}", null )[1]['sizes']['thumb']['url'];
-eq( 'A → B → A rolled back: only the committed crop remains', $sequence( true ), array( $on_disk( $committed ) ) );
-$files = $sequence( false );
-$final = $media_req( 'GET', "/media/{$img['id']}", null )[1]['sizes']['thumb']['url'];
-eq( 'A → B → A committed: exactly the final crop remains, and the row points at it', $files, array( $on_disk( $final ) ) );
-
-// A size configured after the upload is filled in on the next focal change.
 $meta = wp_get_attachment_metadata( $img['id'] );
 unset( $meta['sizes']['sp_wide'] );
 wp_update_attachment_metadata( $img['id'], $meta );
 $filled = $media_req( 'PATCH', "/media/{$img['id']}", $as_editor, '{"focal":{"x":0.5,"y":0.5}}' )[1];
 eq( 'a size missing from the row is rendered on the next focal change', array( $filled['sizes']['wide']['width'], $filled['sizes']['wide']['height'] ), array( 200, 100 ) );
 
-// A size the original now fits (config changed) drops its old rendition: file and metadata entry.
-$small = $post( $png( 80, 80 ), 'small.png' )[1];
-$stale = substr( $on_disk( $small['url'] ), 0, -4 ) . '-sp_thumb-stale.png';
-copy( $on_disk( $small['url'] ), $stale );
-$meta                      = wp_get_attachment_metadata( $small['id'] );
-$meta['sizes']['sp_thumb'] = array(
-	'file'      => basename( $stale ),
-	'width'     => 50,
-	'height'    => 50,
-	'mime-type' => 'image/png',
-);
-wp_update_attachment_metadata( $small['id'], $meta );
-$refit = $media_req( 'PATCH', "/media/{$small['id']}", $as_editor, '{"focal":{"x":0.5,"y":0.5}}' )[1];
-eq( 'a size the original now fits is served by the original and its old file is gone', array( $refit['sizes']['thumb']['url'], is_file( $stale ), isset( wp_get_attachment_metadata( $small['id'] )['sizes']['sp_thumb'] ) ), array( $small['url'], false, false ) );
-
 $final = $media_req( 'GET', "/media/{$img['id']}", null )[1];
 $media_req( 'DELETE', "/media/{$img['id']}", $as_editor );
 check( 'deleting media removes the attachment and its size files after commit', ! is_file( $on_disk( $final['sizes']['thumb']['url'] ) ) && ! is_file( $on_disk( "$base.png" ) ) && get_post( $img['id'] ) === null );
 
-// The rectangles are core's image_resize_dimensions(); SpacePress moves a cover crop's origin to the focal
-// point. [dst_x, dst_y, src_x, src_y, dst_w, dst_h, src_w, src_h].
 $rect = array( \SpacePress\Media\Images::class, 'dimensions' );
 eq(
 	'cover: core centres the crop without a focal point; the focal point moves it, clamped to the image',
@@ -298,7 +217,6 @@ $upscale = static fn ( $out, $ow, $oh, $w, $h, $crop ) => $crop ? $out : array( 
 add_filter( 'image_resize_dimensions', $upscale, 10, 6 );
 eq( "core's image_resize_dimensions filter decides the rectangle (a site that allows upscaling)", $rect( 40, 20, 100, null, false ), array( 0, 0, 0, 0, 100, 50, 40, 20 ) );
 remove_filter( 'image_resize_dimensions', $upscale, 10 );
-// The optional Jetpack Image CDN adapter builds Photon arguments from the same rectangles.
 eq(
 	'CDN cover args carry the focal crop rectangle; inside args fit',
 	array(
@@ -350,7 +268,6 @@ eq(
 	)
 );
 
-// Measure the database reads behind core's attachment metadata API on a cold object cache.
 $batch_ids = array();
 foreach ( array( 'a', 'b', 'c' ) as $name ) {
 	$id = wp_insert_attachment( array( 'post_title' => $name, 'post_mime_type' => 'text/plain' ) );

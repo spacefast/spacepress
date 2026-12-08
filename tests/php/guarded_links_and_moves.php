@@ -85,8 +85,6 @@ if ( false === $response || curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ) !== 301
 	|| ( $headers['x-test-batcache-cancel'] ?? array() ) !== array( 'yes' ) ) {
 	throw new RuntimeException( 'Unexpected guarded redirect: ' . json_encode( $headers ) );
 }
-// A whole batch of newer posts may have no eligible twin. The older public post and its
-// archive must still be discoverable. Use the site's guarded kind route for those permalinks.
 curl_setopt_array(
 	$ch,
 	array(
@@ -139,7 +137,6 @@ $llms  = \SpacePress\Wp\MarkdownTwins::llms();
 if ( ! str_contains( $plain, '?p=' . $public ) || ! str_contains( $llms, "[Public directory record]($plain)" ) || str_contains( $llms, 'the home page is' ) ) {
 	throw new RuntimeException( 'Plain-permalink posts must remain discoverable while the actual home stays guarded.' );
 }
-// Even when guards reject every candidate, discovery bounds the work per post type.
 for ( $i = 100; $i < 301; ++$i ) {
 	wp_insert_post(
 		array(

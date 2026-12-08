@@ -15,7 +15,6 @@ const here = dirname(fileURLToPath(import.meta.url));
 const binary = resolve(process.env.SP_BIN ?? join(here, '../../../target/debug/spacepress'));
 
 async function freePort() {
-  // SP_EXAMPLE_PORT pins the WordPress port (a shared machine's assigned lane); otherwise any free one.
   if (process.env.SP_EXAMPLE_PORT) return Number(process.env.SP_EXAMPLE_PORT);
   const server = createServer();
   await new Promise((done) => server.listen(0, '127.0.0.1', done));
@@ -34,7 +33,6 @@ test('native WordPress agent workflow: authenticated MCP, core Abilities, REST a
   await mkdir(project); await mkdir(tools);
   await cp(join(here, 'spacepress.config.ts'), join(project, 'spacepress.config.ts'));
   await cp(join(here, 'public'), join(project, 'public'), { recursive: true });
-  // Enforce the public native lifecycle: no Docker or host PHP on the dev process's PATH.
   for (const name of ['node', 'npx', 'npm', 'sh', 'bash', 'uname', 'tar', 'unzip', 'chmod']) {
     for (const directory of process.env.PATH.split(delimiter)) {
       try { await symlink(await realpath(join(directory, name)), join(tools, name)); break; }
@@ -51,8 +49,6 @@ test('native WordPress agent workflow: authenticated MCP, core Abilities, REST a
   };
   t.after(async () => {
     try {
-      // A start command can fail after Studio registered the site. Recover from
-      // the ownership receipt rather than relying on the command's exit status.
       let owner;
       try { owner = JSON.parse(await readFile(join(project, '.sp/dev/owner.json'), 'utf8')); }
       catch (error) { if (error.code !== 'ENOENT') throw error; }
@@ -81,7 +77,6 @@ test('native WordPress agent workflow: authenticated MCP, core Abilities, REST a
   assert.equal(status.isOnline, true);
   const base = status.siteUrl.replace(/\/$/, '');
   evidence.base = base;
-  // Receipts identify this run's project and registration; credentials never enter evidence.
   const receipt = JSON.parse(await readFile(join(project, '.sp/dev/owner.json'), 'utf8'));
   assert.equal(receipt.project, project);
   assert.equal(receipt.site, site);
@@ -126,7 +121,6 @@ test('native WordPress agent workflow: authenticated MCP, core Abilities, REST a
   assert.equal(plugins.some((plugin) => plugin.name === 'secure-custom-fields'), true);
   await record('native Studio, SQLite, real MCP Adapter and SCF active', { wordpress: await wp('core', 'version'), plugins: plugins.map(({ name, version }) => ({ name, version })) });
 
-  // Streamable HTTP: initialize, negotiated protocol/session, initialized notification, tools/list/call.
   let rpcId = 0;
   const mcpPath = '/wp-json/mcp/spacepress-agents';
   const initialize = (who) => request(mcpPath, { who, method: 'POST', headers: { accept: 'application/json, text/event-stream' }, body: {
@@ -178,7 +172,6 @@ test('native WordPress agent workflow: authenticated MCP, core Abilities, REST a
   assert.deepEqual(core.json.map((entry) => entry.name).sort(), descriptors.filter((entry) => entry.meta.show_in_rest).map((entry) => entry.name).sort());
   const echoAbility = await ability('echo', { message: 'core' }, 'editor', 'GET');
   assert.deepEqual([echoAbility.status, echoAbility.json], [200, { message: 'core', length: 4 }]);
-  // Agent opt-out changes discoverability, not canonical API authorization or availability.
   assert.deepEqual(ok(await api('/actions/operatorNote', { who: 'admin', method: 'POST', body: { note: 'API only' } })), { note: 'API only' });
   await record('core Abilities discovery and execution; collection/action/global opt-out; jobs default off', { abilities: core.json.map((entry) => entry.name) });
 
@@ -261,14 +254,11 @@ test('native WordPress agent workflow: authenticated MCP, core Abilities, REST a
     assert.deepEqual(errors, []);
     await page.goto(base + '/wp-admin/');
     await Promise.all([page.waitForURL('**/wp-admin/**'), submitSignIn(page, 'admin', 'spacepress-test-admin')]);
-    // Default admin mode: a classic page opened as a page is framed in SpacePress Admin at /classic/<page>.
     for (const [file, heading] of [['plugins.php', 'Plugins'], ['options-general.php', 'General Settings']]) {
       await page.goto(base + '/wp-admin/' + file);
-      // `/wp-admin/new/<route>` with pretty permalinks, `admin.php?page=spacepress-admin&p=<route>` without.
       await page.waitForURL((url) => (url.pathname.startsWith('/wp-admin/new/') ? url.pathname.slice('/wp-admin/new'.length) : url.searchParams.get('p')) === '/classic/' + file);
       await page.frameLocator('iframe').getByRole('heading', { name: heading, exact: true }).waitFor();
     }
-    // Developer mode (the user's own setting): classic wp-admin opens as itself.
     await wp('user', 'meta', 'update', 'admin', 'sp_admin_developer_mode', '1');
     for (const [file, heading] of [['plugins.php', 'Plugins'], ['options-general.php', 'General Settings']]) {
       await page.goto(base + '/wp-admin/' + file);

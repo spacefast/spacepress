@@ -2,14 +2,6 @@
 
 declare(strict_types=1);
 
-/*
- * The script modules a page loads, and the cache header of a content-hashed client file, over HTTP
- * (tests/app_router.rs `fixed_script_modules_carry_a_build_version`). Prints one JSON object: every
- * module script and import map URL under the SpacePress plugins, by file name, with its `ver`.
- *
- *   SP_WP_THEMES=1 php tests/php/script_versions.php <wp-content dir>
- */
-
 require __DIR__ . '/wp.php';
 
 $site = wpSite( 'script-versions', array( 'wpContent' => $argv[1] ) );

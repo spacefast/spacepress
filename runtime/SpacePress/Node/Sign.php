@@ -10,7 +10,6 @@ use SpacePress\JsObject;
 use SpacePress\JsTypedArray;
 use SpacePress\JsUndefined;
 
-/** Node's streaming and one-shot signatures, and its four RSA encryption operations. */
 final class Sign implements Dispatch {
 
 	public const PKCS1_PADDING      = 1;
@@ -24,7 +23,6 @@ final class Sign implements Dispatch {
 
 	private function __construct( private readonly string $digest, private readonly bool $signing ) {}
 
-	/** @return array<string, mixed> */
 	public static function exports(): array {
 		return array(
 			'createSign'     => static fn ( mixed $algorithm = JsUndefined::Value ): self => new self( self::digest( $algorithm ), true ),
@@ -220,7 +218,6 @@ final class Sign implements Dispatch {
 		}
 	}
 
-	/** @return array{?int, ?int, bool} */
 	private static function signatureOptions( mixed $input ): array {
 		if ( ! $input instanceof JsObject ) {
 			return array( null, null, false );
@@ -246,7 +243,6 @@ final class Sign implements Dispatch {
 		return (int) $value;
 	}
 
-	/** @return array{\OpenSSLAsymmetricKey, ?int} */
 	private static function rsaSignatureOptions( KeyObject $key, string $digest, ?int $padding, ?int $salt_length ): array {
 		if ( 'rsa' !== $key->algorithm || null === $padding || self::PKCS1_PADDING === $padding ) {
 			return array( $key->nativeKey(), null );

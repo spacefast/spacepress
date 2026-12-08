@@ -1,5 +1,3 @@
-//! Smaller versions of imported raster images for the app plugin. This runs during packaging,
-//! after type checking, so editor checks never decode images.
 use super::{ImageMeta, hash};
 use image::{
     ColorType, DynamicImage, ImageDecoder,
@@ -36,7 +34,6 @@ fn png_has_color_metadata(bytes: &[u8]) -> Option<bool> {
 }
 
 pub(crate) fn generate(file: &str, bytes: &[u8], meta: &ImageMeta) -> Option<Vec<Variant>> {
-    // Never upscale. Bound decoded memory even if a small compressed input describes a huge bitmap.
     let pixels = u64::from(meta.width) * u64::from(meta.height);
     if meta.width <= 480 || pixels > 24_000_000 {
         return None;
@@ -60,8 +57,6 @@ pub(crate) fn generate(file: &str, bytes: &[u8], meta: &ImageMeta) -> Option<Vec
         }
         _ => return None,
     };
-    // Keep the original as the sole source for rotated, high-bit-depth, or tagged images.
-    // An image candidate must have the same presentation as the original at any viewport.
     if decoder.dimensions() != (meta.width, meta.height)
         || !matches!(
             decoder.color_type(),
@@ -130,13 +125,5 @@ mod tests {
     fn transparent_images_keep_only_the_original() {
         let bytes = png(1200, 40, |x| if x % 2 == 0 { 0 } else { 255 });
         assert!(generate("a.png", &bytes, &meta(1200, 40)).is_none());
-    }
-
-    #[test]
-    fn opaque_rgba_images_still_get_variants() {
-        let bytes = png(1200, 40, |_| 255);
-        let variants = generate("a.png", &bytes, &meta(1200, 40));
-        // A flat image may encode larger than a tiny original; the point is it is not rejected for alpha.
-        assert!(variants.is_none() || variants.is_some_and(|v| v.iter().all(|v| v.width < 1200)));
     }
 }

@@ -13,7 +13,6 @@ import { command, wp, setup } from "./setup.mjs";
 const exec = promisify(execFile);
 const here = dirname(fileURLToPath(import.meta.url));
 async function freePort() {
-  // SP_EXAMPLE_PORT pins the WordPress port (a shared machine's assigned lane); otherwise any free one.
   if (process.env.SP_EXAMPLE_PORT) return Number(process.env.SP_EXAMPLE_PORT);
   const server = createServer();
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
@@ -29,7 +28,6 @@ const acfSections = (sections) =>
 const layouts = (html) =>
   [...html.matchAll(/data-layout="([^"]+)"/g)].map((match) => match[1]);
 
-// Submit the actual SCF options form, including its rendered nonces and repeater controls.
 const decode = (value) =>
   value
     .replace(/&#(\d+);/g, (_, code) => String.fromCodePoint(Number(code)))
@@ -221,7 +219,6 @@ test(
       assert.doesNotMatch(html, /(?:Warning|Fatal error):/);
       return html;
     };
-    // Each layout has different rendering logic; these checks hold the actual eleven public renderers.
     const allLayouts = new Set();
     for (const page of client.pages) {
       const html = await publicHtml(
@@ -269,7 +266,6 @@ test(
       "This answer came from an SCF repeater.";
     edited.find((s) => s.layout === "cta").primary_cta_label =
       "Book an edited demo";
-    // Move logos before the hero. Stored order, including repeat layouts, drives the next public reload.
     const logosIndex = edited.findIndex((s) => s.layout === "logos");
     edited.unshift(...edited.splice(logosIndex, 1));
     await request(`/wp-json/wp/v2/sp_pages/${home.id}`, {
@@ -372,7 +368,6 @@ test(
       body: { navigation: nav.navigation },
     });
     assert.ok((await publicHtml("/")).includes("Native navigation"));
-    // Representative invalid nested input is refused before changing persisted/public content.
     const invalid = structuredClone(edited);
     invalid.find((s) => s.layout === "features").features = [];
     await request(`/wp-json/wp/v2/sp_pages/${home.id}`, {

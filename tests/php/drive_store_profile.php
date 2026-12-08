@@ -2,7 +2,6 @@
 
 declare(strict_types=1);
 
-/** Opt-in measurements for the disposable shop used by drive_store.php. */
 final class DriveStoreProfile {
 
 	public const PLUGIN = <<<'PLUGIN'
@@ -35,7 +34,6 @@ PLUGIN;
 
 	public function __construct( private readonly string $output ) {}
 
-	/** A warm-up followed by five GETs. Mutations still run only once in the surrounding functional test. */
 	public function measure( WpSite $site, string $state, string $path, int $status = 200, string $session = '' ): void {
 		$headers = array();
 		if ( '' !== $session ) {

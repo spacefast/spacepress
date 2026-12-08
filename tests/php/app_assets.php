@@ -2,15 +2,6 @@
 
 declare(strict_types=1);
 
-/*
- * Imported stylesheets and images on WordPress over HTTP (tests/app_router.rs
- * `imported_stylesheets_and_images_serve_from_the_app_plugin`): the fixture tests/fixtures/app-assets,
- * built by `spacepress build` and served by php -S. Prints one JSON object of what each page linked and
- * what each linked file holds.
- *
- *   SP_WP_THEMES=1 php tests/php/app_assets.php <wp-content dir>
- */
-
 require __DIR__ . '/wp.php';
 
 $site = wpSite(
@@ -79,7 +70,6 @@ foreach ( array( 'about', 'plain', 'colophon' ) as $path ) {
 			);
 		} else {
 			$id = (string) $node->getAttribute( 'id' );
-			// spacepress-app-<stem>-<hash>-css-inline-css -> <stem>-<hash>.css
 			$stem    = preg_replace( '/^spacepress-app-|-css-inline-css$/', '', $id );
 			$css     = (string) preg_replace( '/\s*\/\*#\s*sourceURL=[^*]+\*\/\s*$/', '', trim( $node->textContent ) );
 			$links[] = array(

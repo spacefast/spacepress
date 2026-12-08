@@ -4,13 +4,6 @@ declare(strict_types=1);
 
 namespace SpacePress;
 
-/**
- * WHATWG ReadableStream (default controller and reader) as a pull-driven chunk queue. There is
- * no event loop: `start` runs at construction, `pull` runs when a read finds the queue below the
- * high-water mark, and every promise settles through JsJobs. A PHP stream resource can back the
- * stream so large bodies are read in chunks, never buffered whole.
- * See docs/decisions/2026-11-07-promises-generators-streams.md.
- */
 final class JsReadableStream {
 
 	private const READABLE = 0;
@@ -19,9 +12,7 @@ final class JsReadableStream {
 
 	private int $state         = self::READABLE;
 	private mixed $storedError = JsUndefined::Value; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
-	/** @var list<mixed> */
 	private array $queue = array();
-	/** @var list<JsPromise> pending read requests */
 	private array $reads         = array();
 	private bool $closeRequested = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 	private bool $started        = false;
@@ -67,7 +58,6 @@ final class JsReadableStream {
 		);
 	}
 
-	/** A stream over a PHP stream resource (`fopen`, `php://temp`, upload temp files). */
 	public static function fromResource( mixed $handle, int $chunkSize = 65536 ): self { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
 		if ( ! is_resource( $handle ) ) {
 			throw new \InvalidArgumentException( 'fromResource needs an open stream resource' ); }
@@ -97,12 +87,10 @@ final class JsReadableStream {
 		);
 	}
 
-	/** A chunk read from a resource is a Uint8Array, as in Node's web streams. */
 	private static function chunk( string $bytes ): JsTypedArray {
 		return JsTypedArray::fromBytes( $bytes );
 	}
 
-	/** Reads the whole stream into a PHP resource (php://temp), chunk by chunk, driving the job queue. */
 	public function toResource(): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$out    = fopen( 'php://temp', 'w+b' );
 		$reader = $this->getReader();
@@ -198,7 +186,6 @@ final class JsReadableStream {
 		return JsUndefined::Value;
 	}
 
-	/** ReadableStreamDefaultControllerCallPullIfNeeded. */
 	private function pull_if_needed(): void {
 		if ( ! $this->started || $this->closeRequested || self::READABLE !== $this->state ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			return; }
@@ -266,7 +253,6 @@ final class JsReadableStream {
 		return null !== $this->reader;
 	}
 
-	/** A default reader. Locking is enforced, as in JavaScript. */
 	public function getReader( mixed $options = JsUndefined::Value ): JsObject { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( ! Js::isNullish( $options ) && ! Js::isNullish( Js::dynamicGet( $options, 'mode' ) ) ) {
 			throw new JsError( 'BYOB readers are not supported', 'TypeError' );
@@ -314,7 +300,6 @@ final class JsReadableStream {
 		return $reader;
 	}
 
-	/** Async iteration (`for await`, `values()`): reads until done; an early exit cancels the stream. */
 	public function values( mixed $options = JsUndefined::Value ): JsObject {
 		$preventCancel = ! Js::isNullish( $options ) && Js::truthy( Js::dynamicGet( $options, 'preventCancel' ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$reader        = $this->getReader();
@@ -342,7 +327,6 @@ final class JsReadableStream {
 		);
 	}
 
-	/** ReadableStreamDefaultTee: both branches see every chunk; each cancels independently. */
 	public function tee(): JsArray {
 		$reader      = $this->getReader();
 		$branches    = array();
@@ -390,7 +374,6 @@ final class JsReadableStream {
 		return new JsArray( $branches );
 	}
 
-	/** ReadableStreamPipeTo with the default options (and preventClose/preventAbort/preventCancel). */
 	public function pipeTo( mixed $destination, mixed $options = JsUndefined::Value ): JsPromise { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( ! $destination instanceof JsWritableStream ) {
 			return JsPromise::rejected( new JsError( 'pipeTo needs a WritableStream', 'TypeError' ) );
@@ -440,7 +423,6 @@ final class JsReadableStream {
 		return $readable;
 	}
 
-	/** `stream.method(...)` from checked JavaScript. */
 	public function call( string $method, array $args ): mixed {
 		$arg = static fn ( int $i ) => array_key_exists( $i, $args ) ? $args[ $i ] : JsUndefined::Value;
 		return match ( $method ) {

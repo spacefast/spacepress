@@ -1,8 +1,3 @@
-//! `spacepress abilities pull [dir] --site <url> [--only vendor/*]...`: list a site's abilities over
-//! `wp-abilities/v1` and write the committed lock `sp/_generated/abilities.json`. It signs in as every
-//! remote command does (`remote::sign_in`), never with a flag that lands in shell history; signed out it
-//! lists what the site shows anyone.
-
 use crate::sync::client::Credential;
 use crate::wordpress::abilities;
 use serde_json::{Value, json};
@@ -55,7 +50,6 @@ fn run(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// `vendor/*` matches every ability of `vendor`; anything else is an exact name.
 fn matches(pattern: &str, name: &str) -> bool {
     match pattern.strip_suffix('*') {
         Some(prefix) => name.starts_with(prefix),
@@ -63,7 +57,6 @@ fn matches(pattern: &str, name: &str) -> bool {
     }
 }
 
-/// The lock document: sorted by name, each ability with a hash over its canonical schemas.
 fn lock(site: &str, fetched_at: &str, listed: &[Value], warnings: &mut Vec<String>) -> Value {
     let mut items: Vec<Value> = listed
         .iter()
@@ -84,7 +77,6 @@ fn lock(site: &str, fetched_at: &str, listed: &[Value], warnings: &mut Vec<Strin
                 "category": a["category"],
                 "input_schema": a["input_schema"],
                 "output_schema": a["output_schema"],
-                // A `query()` may call only abilities the site marks read-only.
                 "readonly": a["meta"]["annotations"]["readonly"] == Value::Bool(true),
                 "schemaHash": schema_hash(a),
             })
@@ -94,7 +86,6 @@ fn lock(site: &str, fetched_at: &str, listed: &[Value], warnings: &mut Vec<Strin
     json!({ "version": 1, "site": site, "fetchedAt": fetched_at, "abilities": items })
 }
 
-/// SHA-256 over the canonical (key-sorted) input and output schemas.
 pub(crate) fn schema_hash(ability: &Value) -> String {
     use sha2::{Digest, Sha256};
     let canonical = canonical(&json!([ability["input_schema"], ability["output_schema"]]));
@@ -117,7 +108,6 @@ fn canonical(v: &Value) -> String {
     }
 }
 
-/// Every ability the site lists to this caller, through all pages.
 pub(crate) fn list(site: &str, credential: Option<&Credential>) -> Result<Vec<Value>, String> {
     let base = endpoint(site)?;
     let agent: ureq::Agent = ureq::Agent::config_builder()
@@ -192,7 +182,6 @@ fn endpoint(site: &str) -> Result<url::Url, String> {
     Ok(url)
 }
 
-/// The lock's abilities a site no longer has or has changed: one line each.
 pub(crate) fn drift(project: &Path, listed: &[Value]) -> Result<Vec<String>, String> {
     let layout = crate::layout::Layout::from_project(project).map_err(|d| d.message)?;
     let lock_rel = layout.abilities_lock();
@@ -215,14 +204,12 @@ pub(crate) fn drift(project: &Path, listed: &[Value]) -> Result<Vec<String>, Str
     Ok(out)
 }
 
-/// The current UTC time as `YYYY-MM-DDTHH:MM:SSZ`.
 fn now() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0) as i64;
     let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
-    // Howard Hinnant's civil_from_days.
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;
@@ -257,7 +244,6 @@ mod tests {
             warnings,
             ["b/two input_schema/: `allOf` is not represented; typed as unknown"]
         );
-        // Key order does not change the hash; content does.
         let reordered = json!({"name": "a/one", "output_schema": {}, "input_schema": {"properties": {"x": {"type": "string"}}, "type": "object"}});
         assert_eq!(schema_hash(&reordered), lock["abilities"][0]["schemaHash"]);
         assert!(matches("woocommerce/*", "woocommerce/create-order") && !matches("woocommerce/*", "jetpack/x"));

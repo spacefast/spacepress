@@ -1,16 +1,3 @@
-// Assigns each converter error on a rebuilt 0.8 capsule to a census reason.
-//
-// Reasons fall in two kinds:
-// - "refusal": the stored payload alone shows a blocker that the original source would hit too
-//   (an endpoint the manifest declares, a context service the bundle calls, a construct outside
-//   the v2 subset). A Space with one is refused whatever its source says.
-// - "source": the error comes from what the stored payload lacks (erased parameter types, page
-//   bodies) or from the bundling itself (esbuild hoisted or inlined something the converter reads
-//   differently). Only the original source can settle these, so they count as
-//   "source not recoverable", never as accepted and never as a refusal.
-//
-// Labels are fixed strings, never text taken from the error, so census output carries no
-// customer identifiers. The first matching rule wins.
 export const SOURCE_NOT_RECOVERABLE = "source not recoverable";
 
 const first = (r) => r.split("\n")[0];
@@ -29,8 +16,6 @@ const LANGUAGE = [
   ["`do ... while`", "do-while"],
 ];
 
-// A client app without pages (migrate/src/zero/client.rs): each reason starts with a fixed
-// tag the converter's Z08_CLIENT_* rule matches. Same tags, same labels as census.mjs CLIENT_RULES.
 const CLIENT = [
   ["0.8 client storage uploads", "client: storage uploads"],
   ["0.8 authenticatedFetch", "client: authenticatedFetch"],
@@ -50,19 +35,13 @@ const CLIENT = [
   ["client app without its 0.8 zero.css", "client: no zero.css supplied"],
 ];
 
-// [label, kind, test(pointer, reason)]
 const RULES = [
   ...CLIENT.map(([tag, label]) => [label, "refusal", (p, r) => r.startsWith(`${tag}: `)]),
-  // What the rebuild cannot know.
-  // Only the first line is the message; the rest quotes source, which contains the placeholder.
   ["erased parameter types", "source", (p, r) => /refused by v2 compiler: error: .*(\bunknown\b|__Census08Erased)/.test(first(r))],
   ["erased parameter types", "source", (p, r) => /handler parameters (need supported concrete|require explicit) TypeScript types|missing parameter type/.test(r)],
   ["page body", "source", (p, r) => /^\/pages\/.+\.tsx$/.test(p) && !/needs an explicit port/.test(r)],
-  // Pages the converter cannot take at all, or whose kind has no v2 counterpart.
   ["pages: no page conversion", "refusal", (p, r) => /^\/(pages|layouts|islands|_pages)(\/|$)/.test(p) && /needs an explicit port/.test(r)],
   ["pages: Markdown or HTML document", "refusal", (p) => /^\/pages\/.+\.(md|html)$/.test(p)],
-  // Endpoints, decided by the manifest's method, path and mode. Before #130 the converter refused
-  // every endpoint as an unsupported capsule feature.
   ["endpoint: no endpoint conversion", "refusal", (p, r) => /^\/endpoints(\/|$)/.test(p) && /unsupported capsule feature/.test(r)],
   ["endpoint: writing GET", "refusal", (p, r) => /^\/endpoints\//.test(p) && /writing GET/.test(r)],
   ["endpoint: path owned by WordPress or SpacePress", "refusal", (p, r) => /^\/endpoints\//.test(p) && /belongs to WordPress or SpacePress/.test(r)],
@@ -70,10 +49,8 @@ const RULES = [
   ["endpoint: catch-all segment", "refusal", (p, r) => /^\/endpoints\//.test(p) && /catch-all|\*[a-z]|:splat|splat/.test(r)],
   ["endpoint: request API (url, bytes, headers.entries)", "refusal", (p, r) => /request API has no v2 route equivalent/.test(r)],
   ["endpoint: name shared with a handler", "refusal", (p, r) => /endpoint name collides/.test(r)],
-  // Context services, by name.
   ["ctx.auth: profile fields without Space Users", "refusal", (p, r) => /\/ctx\/auth\//.test(p) && /^ctx\.auth profile fields map only for Space Users/.test(r)],
   ["ctx.auth: profile fields or methods", "refusal", (p, r) => /\/ctx\/auth\//.test(p) && /legacy profiles and auth methods/.test(r)],
-  // Before #130 every `ctx.auth` principal read was refused, `userId` included.
   ["ctx.auth: principal id or profile", "refusal", (p, r) => /\/ctx\/auth\//.test(p) && /legacy principal IDs/.test(r)],
   ["ctx.auth.userId without Space Users", "refusal", (p, r) => /ctx\.auth\.userId maps only for Space Users/.test(r)],
   ["ctx.auth: whole object passed on", "refusal", (p, r) => /\/ctx\/auth$/.test(p) && /unsupported context service/.test(r)],
@@ -85,13 +62,11 @@ const RULES = [
   ["ctx.db: database handle use", "refusal", (p, r) => /\/ctx\/db(\/|$)/.test(p) && /unsupported context service/.test(r)],
   ["ctx passed on or read dynamically", "refusal", (p, r) => /unsupported context service, alias or dynamic use/.test(r)],
   ["ctx: other service", "refusal", (p, r) => /\/ctx\//.test(p) && /unsupported context service/.test(r)],
-  // Database calls.
   ["db: paginate, filter or other operation", "refusal", (p, r) => /unsupported database operation/.test(r)],
   ["db: write outside a mutation", "refusal", (p, r) => /writes are only allowed in legacy mutations/.test(r)],
   ["db: range on an optional field", "refusal", (p, r) => /optional-field range/.test(r)],
   ["db: spread arguments", "refusal", (p, r) => /spread database arguments/.test(r)],
   ["db: handle escapes a handler", "refusal", (p, r) => /database handles cannot escape/.test(r)],
-  // Capsule options and handler shapes the converter refuses.
   ["favicon", "refusal", (p) => p === "/favicon"],
   ["auth callbacks (onGuestUpgrade)", "refusal", (p) => /^\/auth\//.test(p)],
   ["sockets", "refusal", (p) => /^\/sockets(\/|$)/.test(p)],
@@ -107,14 +82,11 @@ const RULES = [
     (p, r) => !p && r.startsWith("error: SpacePress code doesn't support") && first(r).includes(needle),
   ]),
   ["language: other construct", "refusal", (p, r) => !p && r.startsWith("error: SpacePress code doesn't support")],
-  // A global the handler calls that v2 does not provide; `fetch` is mapped from #131 on.
   ["global: fetch", "refusal", (p, r) => /`fetch` isn't available in SpacePress code/.test(r)],
   ["global: other host API", "refusal", (p, r) => /`[\w$.]+` isn't available in SpacePress code/.test(r)],
-  // Shapes esbuild may have produced: settled only by the source.
   ["bundle shape", "source", () => true],
 ];
 
-/** `{ label, kind }` for one converter error. */
 export function classify(error) {
   const pointer = String(error?.pointer ?? "");
   const reason = String(error?.reason ?? "");

@@ -9,7 +9,6 @@ namespace SpacePress;
  */
 final class JsTypedArray {
 
-	/** name => [bytes per element, pack format, kind] */
 	public const KINDS = array(
 		'Int8Array'         => array( 1, 'c', 'int' ),
 		'Uint8Array'        => array( 1, 'C', 'int' ),
@@ -24,14 +23,12 @@ final class JsTypedArray {
 
 	public readonly int $size;
 
-	/** A Node Buffer is a Uint8Array with Buffer-specific methods. */
 	public bool $node_buffer = false;
 
 	public function __construct( public readonly string $kind, public readonly JsArrayBuffer $buffer, public readonly int $offset, public readonly int $length ) {
 		$this->size = self::KINDS[ $kind ][0];
 	}
 
-	/** A Uint8Array over its own copy of these bytes. */
 	public static function fromBytes( string $bytes ): self { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return new self( 'Uint8Array', new JsArrayBuffer( $bytes ), 0, strlen( $bytes ) );
 	}
@@ -46,7 +43,6 @@ final class JsTypedArray {
 		return new self( $kind, new JsArrayBuffer( str_repeat( "\0", $length * $size ) ), 0, $length );
 	}
 
-	/** `new XArray(...)`: length, typed array, ArrayBuffer (+offset, length), or iterable/array-like. */
 	public static function construct( string $kind, array $a ): self {
 		$first = array_key_exists( 0, $a ) ? $a[0] : JsUndefined::Value;
 		$size  = self::KINDS[ $kind ][0];
@@ -89,7 +85,6 @@ final class JsTypedArray {
 		return $out;
 	}
 
-	/** Values of an iterable or array-like object, read before any conversion (§23.2.5.1). */
 	private static function list_of( mixed $source ): array {
 		if ( $source instanceof JsArray || $source instanceof JsSet || $source instanceof JsMap || $source instanceof JsArguments || is_string( $source ) ) {
 			return Js::dynamicIterable( $source )->a;
@@ -133,7 +128,6 @@ final class JsTypedArray {
 		return self::decode( $this->kind, substr( $this->buffer->bytes, $this->offset + $index * $this->size, $this->size ) );
 	}
 
-	/** Store an already ToNumber-converted value (IntegerIndexedElementSet). */
 	public function put( int $index, int|float $value ): void {
 		$bytes = self::encode( $this->kind, $value );
 		$at    = $this->offset + $index * $this->size;
@@ -185,7 +179,6 @@ final class JsTypedArray {
 			1 => chr( $value ), 2 => pack( 'v', $value ), default => pack( 'V', $value ) };
 	}
 
-	/** @return list<int|float> */
 	public function values(): array {
 		if ( 0 === $this->length ) {
 			return array(); }
@@ -197,7 +190,6 @@ final class JsTypedArray {
 		return $out;
 	}
 
-	/** Relative start/end against a length, as for slice/subarray/fill. */
 	public static function range( mixed $start, mixed $end, int $length ): array {
 		$rel = static function ( mixed $value, int $default ) use ( $length ): int { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.defaultFound -- Preserve the existing PHP parameter name.
 			if ( JsUndefined::Value === $value ) {
@@ -208,7 +200,6 @@ final class JsTypedArray {
 		return array( $rel( $start, 0 ), $rel( $end, $length ) );
 	}
 
-	/** A canonical numeric index string (CanonicalNumericIndexString), or null for an ordinary key. */
 	public static function numericIndex( string $key ): int|float|null { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( '-0' === $key ) {
 			return -0.0; }
@@ -294,7 +285,6 @@ final class JsTypedArray {
 		return $this;
 	}
 
-	/** indexOf/lastIndexOf/includes with a numeric search value (strict equality, NaN only for includes). */
 	public function search( string $method, mixed $value, mixed $from ): int|bool {
 		$length = $this->length;
 		if ( 'lastIndexOf' === $method ) {

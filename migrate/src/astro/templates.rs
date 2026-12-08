@@ -1,5 +1,3 @@
-//! Lower the shared Astro/TSX server template language. Imports remain components so a layout
-//! used by several pages is compiled once. Unknown host or template behavior stays in the report.
 mod slots;
 
 use crate::{
@@ -22,8 +20,6 @@ pub(super) struct Converted {
     pub inputs: BTreeSet<PathBuf>,
 }
 
-/// Check the complete application once on the normal path. When that fails, isolate
-/// unsupported source routes and still deliver the rest of the checked application.
 pub(super) fn check(
     source: &mut BTreeMap<PathBuf, String>,
     pages: Vec<(usize, PathBuf, Converted)>,
@@ -408,8 +404,6 @@ fn rewrite(module: &str, page: bool, on_demand: bool, infer_props: bool) -> Resu
                 let opening = &element.opening_element;
                 let JSXElementName::Identifier(tag) = &opening.name else {
                     if matches!(&opening.name, JSXElementName::IdentifierReference(_)) {
-                        // An explicitly supplied slot exists even if its expression is null.
-                        // Preserve that distinction from a missing slot with an HTML fragment.
                         if element
                             .children
                             .iter()

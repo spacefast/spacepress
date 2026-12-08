@@ -1,26 +1,9 @@
-// @spacepress/astro: a SpacePress site as the content source of an Astro site.
-//
-// - spLoader(kind): a build-time content collection. Each build asks the site whether each page
-//   of the collection changed since the last one, with the tokens `POST /wp-json/spacepress/v1/_live`
-//   issued; a page that didn't change costs no rows, and Astro's digest skips the unchanged
-//   entries of a page that did.
-// - spLiveLoader(kind?): a live collection, read at request time, with cache hints tagged
-//   `<kind>` and `<kind>:<id>`.
-// - spWebhook(): an Astro endpoint that verifies SpacePress's signed webhook and invalidates those tags.
-//
-// It speaks the same HTTP API as the typed client `spacepress build` generates (`/wp-json/spacepress/v1`), so the
-// Astro project needs only the site's URL, in this repository or another one.
-
 import { z } from "astro/zod";
 
 const API = "/wp-json/spacepress/v1";
-/** The API's largest page (Facade::MAX_LIMIT, Live\Module::MAX_LIST_LIMIT). */
 const PAGE = 100;
-/** Reads one `_live` request may carry (Live\Module::MAX_QUERIES). */
 const BATCH = 20;
-/** The meta key a build-time collection keeps its page tokens under. */
 const STATE = "spacepress:pages";
-/** How old a webhook's timestamp may be, in seconds (the runtime's own tolerance). */
 const TOLERANCE_S = 300;
 
 /** Thrown for every answer that is not a 2xx; the fields are the problem document's. */
@@ -48,7 +31,6 @@ function base64(text) {
   return btoa(binary);
 }
 
-/** The site's origin and path, without the API prefix or a trailing slash. */
 function siteUrl(site) {
   const url = site ?? env("SP_URL");
   if (!url) throw new Error("@spacepress/astro: set SP_URL to the SpacePress site's URL, or pass { site }");
@@ -64,8 +46,6 @@ const connections = new Map();
 export function connect(options = {}) {
   const site = siteUrl(options.site);
   const headers = { accept: "application/json", ...options.headers };
-  // `anonymous: true` never reads credentials from the environment: a server that renders pages
-  // for visitors must read as a visitor, whatever SP_APP_PASSWORD the build uses.
   const password = options.anonymous ? undefined : options.appPassword ?? env("SP_APP_PASSWORD");
   const token = options.anonymous ? undefined : options.token ?? env("SP_TOKEN");
   if (!Object.keys(headers).some((h) => h.toLowerCase() === "authorization")) {
@@ -74,10 +54,8 @@ export function connect(options = {}) {
   }
   const doFetch = options.fetch ?? globalThis.fetch.bind(globalThis);
   const key = JSON.stringify([site, headers]);
-  // The description is shared by every collection of one build; a custom fetch gets its own.
   if (!options.fetch && connections.has(key)) return connections.get(key);
 
-  /** `extra`: headers for this request only (an Astro endpoint forwarding the visitor's cookie). */
   async function request(method, path, body, extra) {
     const init = { method, headers: { ...headers, ...extra } };
     if (body !== undefined) {
@@ -95,7 +73,6 @@ export function connect(options = {}) {
     try {
       parsed = text === "" ? null : JSON.parse(text);
     } catch {
-      // not JSON: reported below with the status
     }
     if (!response.ok) {
       throw new SpacePressError(response.status, parsed?.code ?? "http_error", parsed?.detail ?? (text.slice(0, 200) || response.statusText), parsed?.pointer);
@@ -108,7 +85,6 @@ export function connect(options = {}) {
   const connection = {
     site,
     request,
-    /** `GET /wp-json/spacepress/v1`: the app's kinds, fields and actions. */
     describe() {
       described ??= request("GET", API).then((r) => r.data).catch((e) => {
         described = undefined;
@@ -116,11 +92,9 @@ export function connect(options = {}) {
       });
       return described;
     },
-    /** What the loaders need to know about one kind. */
     async kind(name) {
       const app = await this.describe();
       const kinds = app.kinds ?? {};
-      // By the name the typed client uses (`fieldNotes`), or the storage name (`field_notes`).
       const found = Object.entries(kinds).find(([storage, k]) => k.type !== "builtin" && (k.key ?? storage) === name)
         ?? (kinds[name] ? [name, kinds[name]] : undefined);
       if (!found) {
@@ -134,15 +108,12 @@ export function connect(options = {}) {
   return connection;
 }
 
-/** A kind as the loaders use it. Built-in WordPress kinds have no field list in the description. */
 function kindInfo(name, kind) {
   const sp = kind.type !== "builtin";
   const columns = sp ? kind.columns ?? {} : {};
   const media = Object.entries(columns).filter(([, c]) => c.type === "media" || c.type === "mediaList").map(([n]) => n);
   return {
-    /** The storage name: the facade path, and the name in cache tags and webhook events. */
     name,
-    /** The client key: what `_live` and the typed client name the kind by. */
     key: sp ? kind.key ?? name : name,
     sp,
     route: kind.route,
@@ -157,7 +128,6 @@ function kindInfo(name, kind) {
   };
 }
 
-/** The entry id of a row: the `id` option, else the kind's slug, else its primary key. */
 function entryId(info, options, row) {
   if (typeof options.id === "function") return String(options.id(row));
   const field = options.id ?? info.slug ?? info.primaryKey;
@@ -165,7 +135,6 @@ function entryId(info, options, row) {
   return String(value);
 }
 
-/** `with`: what the options ask for, plus every media field, so entries carry media URLs. */
 function withOf(info, options) {
   const out = {};
   if (info.sp && options.media !== false) for (const m of info.media) out[m] = true;
@@ -174,13 +143,11 @@ function withOf(info, options) {
 
 const nonEmpty = (o) => o && Object.keys(o).length > 0;
 
-/** Every filter given, ANDed: the loader's own `where` holds for every read. */
 function and(...filters) {
   const parts = filters.filter(nonEmpty);
   return parts.length === 0 ? {} : parts.length === 1 ? parts[0] : { AND: parts };
 }
 
-/** The `where` every read of the collection starts from: the options' own, published rows only by default. */
 function whereOf(info, options, extra) {
   if (!info.sp && (nonEmpty(options.where) || nonEmpty(extra))) throw builtinFilter(info);
   return and(options.where, extra, info.drafts && !options.drafts && info.sp ? { status: "published" } : null);
@@ -192,7 +159,6 @@ function builtinFilter(info) {
     + "Filter it by id or slug (getLiveEntry), or with the `query` option (core's parameters, e.g. { categories: 3 })");
 }
 
-/** Facade list parameters (the generated client's `listParams`). */
 function listQuery(q) {
   const p = new URLSearchParams();
   if (nonEmpty(q.where)) p.set("where", JSON.stringify(q.where));
@@ -232,7 +198,6 @@ async function renderedHtml(connection, info, ids) {
   return out;
 }
 
-/** The cache tags of a row: `<kind>:<id>`, and the same for each row and media item loaded through `with`. */
 function rowTags(info, row) {
   const tags = [`${info.name}:${row[info.primaryKey]}`];
   for (const [field, rel] of Object.entries(info.relations)) {
@@ -251,10 +216,6 @@ function rowTags(info, row) {
   }
   return tags;
 }
-
-// ---------------------------------------------------------------------------------------------
-// Build-time collections
-// ---------------------------------------------------------------------------------------------
 
 /**
  * A build-time content collection of one SpacePress kind.
@@ -290,9 +251,8 @@ export function spLoader(kind, options = {}) {
         ? await syncPages(connection, info, query, saved?.key === key ? saved.pages : null, context.store, options)
         : { rows: await readAll(connection, info, options), pages: null, unchanged: 0, total: 0 };
       const keep = new Set(result.kept);
-      // What changed: rows whose digest differs from the stored entry's.
       const writes = [];
-      const owner = new Map(); // entry id → primary key, to catch two rows with one id
+      const owner = new Map();
       for (const row of result.rows) {
         const id = entryId(info, options, row);
         const pk = row[info.primaryKey];
@@ -327,7 +287,6 @@ export function spLoader(kind, options = {}) {
   };
 }
 
-/** Rows per request: the `pageSize` option, 1 to 100. */
 function pageSize(options) {
   const n = options.pageSize ?? PAGE;
   if (!Number.isInteger(n) || n < 1 || n > PAGE) throw new Error(`@spacepress/astro: pageSize is a whole number from 1 to ${PAGE}`);
@@ -345,26 +304,12 @@ async function readAll(connection, info, options) {
   }
 }
 
-/**
- * The collection as pages: key ranges `lo < pk <= hi` (no `lo` for the first page, no `hi` for the
- * last), each with the token of its last answer. A write changes only the answer of the range that
- * holds the row, wherever its key is, and a delete never moves rows between pages. Pages answered
- * "not modified" keep their entries; changed pages return their rows.
- *
- * A page that comes back full may hold more rows than one answer carries: it is split at its last
- * row, and both halves are read, so each has a token of its own range. Two neighbours that together fill at most three quarters of a page are merged
- * and read again. So every row is in exactly one page, and the number of pages follows the number
- * of rows, not every row ever written.
- *
- * @returns {Promise<{ rows: object[], kept: string[], pages: object[], unchanged: number }>}
- */
 async function syncPages(connection, info, query, saved, store, options) {
   const pk = info.primaryKey;
   const size = pageSize(options);
   const range = (lo, hi) => ({ lo, hi, token: null, ids: [] });
   const valid = Array.isArray(saved) && saved.length > 0 && saved.every((p) => "lo" in p && "hi" in p) && saved[0].lo === null && saved.at(-1).hi === null;
   let pages = valid ? saved.map((p) => ({ ...p })) : [range(null, null)];
-  // A saved page whose entries are no longer stored (a cleared cache) is read again.
   for (const p of pages) if (p.token && !p.ids.every((id) => store.has(id))) p.token = null;
   const args = (p) => ({
     where: and(query.where, p.lo === null ? null : { [pk]: { gt: p.lo } }, p.hi === null ? null : { [pk]: { lte: p.hi } }),
@@ -372,7 +317,6 @@ async function syncPages(connection, info, query, saved, store, options) {
     limit: size,
     ...(nonEmpty(query.with) ? { with: query.with } : {}),
   });
-  /** @type {Map<object, object[]>} the rows of each page read in this build */
   const rows = new Map();
   const answered = new Set();
   let requests = 0;
@@ -402,14 +346,11 @@ async function syncPages(connection, info, query, saved, store, options) {
         page.ids = data.map((row) => entryId(info, options, row));
       }
     }
-    // Split full pages, merge small neighbours; the new pages are read in the next round.
     const next = [];
     for (const page of pages) {
       const data = rows.get(page);
       const last = data && data.length >= size ? data[data.length - 1][pk] : undefined;
       if (last !== undefined && last !== page.hi) {
-        // Both halves are read: each gets a token of its own range, so the next build can be told
-        // "not modified" for each.
         rows.delete(page);
         next.push(range(page.lo, last), range(last, page.hi));
         continue;
@@ -428,10 +369,6 @@ async function syncPages(connection, info, query, saved, store, options) {
   const kept = pages.filter((p) => !rows.has(p)).flatMap((p) => p.ids);
   return { rows: pages.filter((p) => rows.has(p)).flatMap((p) => rows.get(p)), kept, pages, unchanged: pages.filter((p) => !rows.has(p)).length };
 }
-
-// ---------------------------------------------------------------------------------------------
-// Schemas from the site's description
-// ---------------------------------------------------------------------------------------------
 
 const media = () => z.looseObject({ id: z.number(), url: z.string() });
 
@@ -471,12 +408,10 @@ function zodColumn(col) {
       s = Array.isArray(col.enum) && col.enum.length > 0 && col.enum.every((v) => typeof v === "string") ? z.enum(col.enum) : z.string();
   }
   if (!col.notNull) s = s.nullable();
-  if (col.access) s = s.optional(); // a field the reader may not see is left out
+  if (col.access) s = s.optional();
   return s;
 }
 
-/** Apply the same include/exclude column projection as Db::project. Requested expansions
- * survive projection. Each child gets only the media and relations requested at its own level. */
 function rowFields(info, kinds, expansions, projection = {}) {
   if (!info.sp) return [{ name: "id", col: { type: "integer", notNull: true } }];
   const include = Object.values(projection).some((value) => value === true);
@@ -488,7 +423,6 @@ function rowFields(info, kinds, expansions, projection = {}) {
     const rel = Object.hasOwn(info.relations, name) ? info.relations[name] : undefined;
     if (request && rel) {
       const target = kinds[rel.collection];
-      // Older sites can describe a relation without publishing the target kind's columns.
       const children = target ? rowFields(kindInfo(rel.collection, target), kinds, request.with ?? {}, request.columns ?? {}) : undefined;
       fields.push({ name, col, relation: rel.kind, children });
     } else if (col) {
@@ -571,10 +505,6 @@ function tsRow(fields) {
 export function tsTypes(info, options = {}, kinds = {}) {
   return `export type Entry = ${tsRow(rowFields(info, kinds, withOf(info, options)))};\n`;
 }
-
-// ---------------------------------------------------------------------------------------------
-// Live collections
-// ---------------------------------------------------------------------------------------------
 
 /**
  * A live collection: read at request time, never stored. With a kind, the collection is that kind:
@@ -660,10 +590,6 @@ export function spLiveLoader(kindOrOptions, maybeOptions) {
   };
 }
 
-// ---------------------------------------------------------------------------------------------
-// Webhooks
-// ---------------------------------------------------------------------------------------------
-
 const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
 
 /**
@@ -682,7 +608,6 @@ export async function verifySignature(secret, header, body, now = Date.now()) {
   if (t === null || Math.abs(Math.floor(now / 1000) - t) > TOLERANCE_S) return false;
   const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const expected = hex(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`${t}.${body}`)));
-  // Compared in full, whatever the first difference.
   return candidates.some((c) => c.length === expected.length && [...c].reduce((d, ch, i) => d | (ch.charCodeAt(0) ^ expected.charCodeAt(i)), 0) === 0);
 }
 

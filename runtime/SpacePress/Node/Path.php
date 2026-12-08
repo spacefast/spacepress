@@ -8,7 +8,6 @@ use SpacePress\JsError;
 use SpacePress\JsObject;
 use SpacePress\JsUndefined;
 
-/** POSIX path manipulation with a virtual working directory of "/". */
 final class Path {
 	public static function exports(): array {
 		return array(
@@ -36,7 +35,6 @@ final class Path {
 		return $path;
 	}
 
-	/** @return list<string> */
 	private static function components( string $path, bool $absolute ): array {
 		$segments = array();
 		foreach ( explode( '/', $path ) as $part ) {

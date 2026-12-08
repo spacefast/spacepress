@@ -2,31 +2,6 @@
 
 declare(strict_types=1);
 
-/*
- * What a request reads, counted on a built example served by WordPress-on-SQLite with a warm
- * persistent object cache (tests/read_budget.rs builds drive-store, www and the shop, runs this once
- * for each and holds every route to a budget).
- *
- *   SP_WP_THEMES=1 php tests/php/read_budget.php <app> <wp-content dir> [seed records dir]
- *
- * <app> is `drive-store`, `www`, `shop`, or `shop-24`: the shop with 22 more products, so its
- * catalog shows a full page of 24.
- *
- * Prints one JSON object: for each route and visitor (anonymous, and a signed-in subscriber)
- *   sql    $wpdb->num_queries + the statements SpacePress sent through Wp\Connection::run, which
- *          never reach $wpdb. Counted from the first hook of the request to its last shutdown function.
- *   files  count(get_included_files()) at the same point (about 35 of them are this harness's).
- *   trips  object-cache round trips: single-key gets of a key the request did not hold yet, plus
- *          multi-key gets (tests/php/fixtures/object-cache.php).
- *   rows   for an API list, the rows it answered with.
- *   body   SHA-256 of the response body.
- * Counts are the median of five requests after two warmups. All five bodies must be identical.
- * The `cold` count uses WordPress's request-local object cache. The response body must match
- * across both cache modes. SP_READ_BUDGET_TRACE=1 adds the SQL and cache reads.
- * SP_READ_BUDGET_BASELINE can point to an extracted runtime/ directory. The probe runs those PHP
- * sources against the same built app and database and compares every response body byte for byte.
- */
-
 require __DIR__ . '/wp.php';
 
 const BUDGET_PLUGIN = <<<'PLUGIN'
@@ -87,9 +62,6 @@ wp_set_current_user( 1 );
 if ( isset( $argv[3] ) ) {
 	\SpacePress\Sync\Seed::run( \SpacePress\Wp\Runtime::plugin(), $argv[3] );
 }
-// Action Scheduler runs a hybrid store until its one-off migration action has run, which costs
-// every request extra statements. The harness has no cron to run it, so mark it done, as the action
-// does on a site with nothing to migrate.
 if ( class_exists( ActionScheduler_DataController::class ) ) {
 	ActionScheduler_DataController::mark_migration_complete();
 }
@@ -111,7 +83,6 @@ $routes = match ( $app ) {
 	),
 };
 if ( 'shop-24' === $app ) {
-	// The shop seeds itself on its first request (two products).
 	$site->startServer();
 	file_get_contents( $site->url() . '/shop/' );
 	for ( $n = 3; $n <= 24; $n++ ) {
@@ -122,7 +93,6 @@ if ( 'shop-24' === $app ) {
 		$product->save();
 	}
 }
-// The browser's sign-in: the logged-in cookie, and for the API the REST nonce that goes with it.
 $ann                         = $site->userId( 'ann' );
 $expires                     = time() + DAY_IN_SECONDS;
 $cookie                      = wp_generate_auth_cookie( $ann, $expires, 'logged_in', WP_Session_Tokens::get_instance( $ann )->create( $expires ) );
@@ -152,7 +122,6 @@ function fetch( string $url, array $headers ): array {
 	return array( (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ), $body );
 }
 
-/** @return array{sql: int, wpdb: int, direct: int, files: int, trips: ?array, user: int, body: string, bytes: int, rows: ?int, statements: ?list<string>} */
 $sample  = static function ( string $name, string $path, array $headers, bool $trace = false ) use ( $site, $app ): array {
 	[$status, $body] = fetch( $site->url() . $path, array( ...$headers, "X-SP-Read-Budget: $name", ...( $trace ? array( 'X-SP-Read-Budget-Trace: 1' ) : array() ) ) );
 	if ( 200 !== $status ) {

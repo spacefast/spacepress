@@ -1,6 +1,3 @@
-// The request handling EmDash's templates rely on, for a template served by Astro in front of a
-// SpacePress site: `/_emdash/admin` opens wp-admin, a comment form posts through to WordPress, and a
-// `?preview=` token reads a draft. Prerendered pages pass straight through.
 import { backendUrl } from "./client.js";
 import { requestContext } from "./context.js";
 
@@ -32,7 +29,6 @@ export async function onRequest(context, next) {
     const out = new Response(await response.arrayBuffer(), { status: response.status, statusText: response.statusText, headers: response.headers });
     out.headers.set("Cache-Control", "private, no-store");
     out.headers.set("X-Robots-Tag", "noindex");
-    // The token is in the URL: don't send it on to other sites.
     out.headers.set("Referrer-Policy", "no-referrer");
     return out;
   });

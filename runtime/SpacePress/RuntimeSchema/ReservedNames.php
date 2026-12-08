@@ -4,10 +4,6 @@ declare(strict_types=1);
 
 namespace SpacePress\RuntimeSchema;
 
-/**
- * Names the generated client declares as types (`RESERVED_TYPE_NAMES` in src/client.rs): a global may
- * not take one. A test in src/runtime_schema.rs fails when the two lists differ.
- */
 final class ReservedNames {
 
 	public const CLIENT_TYPES = array(

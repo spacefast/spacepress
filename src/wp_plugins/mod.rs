@@ -275,7 +275,6 @@ pub fn resolve(config: &Config, required: &[Plugin]) -> Result<Plan> {
     Ok(plan)
 }
 
-/// `supported.json`: the plugins and version ranges the SpacePress team tests.
 #[derive(Deserialize)]
 struct Supported {
     plugins: BTreeMap<String, Range>,
@@ -400,7 +399,6 @@ mod tests {
         assert!(warnings.iter().all(|w| w.ends_with(ISSUES)));
     }
 
-    /// SpacePress installs its platform pins itself, so they must sit inside the ranges it claims to support.
     #[test]
     fn platform_pins_are_supported() {
         let plugins = crate::platform::plugins(true);

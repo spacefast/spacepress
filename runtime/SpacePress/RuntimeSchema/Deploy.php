@@ -4,26 +4,8 @@ declare(strict_types=1);
 
 namespace SpacePress\RuntimeSchema;
 
-/**
- * What a build about to run on a site does to the site's runtime changes (spec §2.10): a pure
- * comparison of the build's `schema.php` with the state of the site's newest version, so the deploy
- * check ({@see \SpacePress\Wp\SchemaVersions::deployCheck()}) and the suites read the same answer.
- *
- * Nothing is ever dropped. A runtime change the build doesn't contain is `kept`, and so is a field
- * of a kind the site added that the build declares without it. A field both declare with the same
- * stored shape and other rules (a length, a default, presentation) is `changed`: the build's
- * declaration is used and its values read the same. Everything that reads or writes stored values
- * another way is a refusal: another type, another set of options, a list against a single value,
- * other sub-fields or layouts (`runtime_type_differs`); a build field stored under a key a runtime
- * field uses (`runtime_key_shared`); a build that names something other than a collection like a
- * runtime collection (`runtime_kind_differs`); and one that declares a runtime collection without
- * the body the site stored for it (`runtime_body_dropped`).
- */
 final class Deploy {
 
-	/**
-	 * @return array{kept: list<string>, changed: list<string>, refusals: list<array{code: string, name: string, message: string, fix: string}>}
-	 */
 	public static function check( array $compiled, array $state ): array {
 		$kept    = $changed = $refusals = array(); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
 		$compare = static function ( string $name, array $site, array $built ) use ( &$changed, &$refusals ): void {
@@ -39,7 +21,6 @@ final class Deploy {
 				$changed[] = $name;
 			}
 		};
-		// Every runtime field the site serves after this deploy, by storage: [kind, field, definition].
 		$runtime = array(
 			'collections' => array(),
 			'globals'     => array(),
@@ -82,7 +63,7 @@ final class Deploy {
 				}
 				foreach ( $stored['fields'] as $field => $definition ) {
 					if ( 'collections' === $section && ( 'title' === $field || 'content' === $field ) ) {
-						continue; // the post's own columns, which the build names as it chooses
+						continue;
 					}
 					if ( isset( $built[ $inner ][ $field ] ) ) {
 						$compare( "$kind.$field", $definition, $built[ $inner ][ $field ] );
@@ -92,7 +73,6 @@ final class Deploy {
 					}
 				}
 			}
-			// A removed name keeps its values; a build that declares it again must read them as they were stored.
 			foreach ( $state['removed'][ $section ] ?? array() as $kind => $removed ) {
 				foreach ( $removed['fields'] ?? array() as $field => $type ) {
 					$built = $compiled[ $section ][ $kind ][ $inner ][ $field ] ?? null;
@@ -118,7 +98,6 @@ final class Deploy {
 		);
 	}
 
-	/** What else the build declares under a runtime kind's name: a table(), a global, an action or a job. */
 	private static function other_thing( array $compiled, string $section, string $kind ): ?string {
 		if ( 'collections' === $section && isset( $compiled['collections'][ $kind ] ) && ! isset( $compiled['collections'][ $kind ]['wp']['postType'] ) ) {
 			return 'a table()';
@@ -139,13 +118,6 @@ final class Deploy {
 		return null;
 	}
 
-	/**
-	 * Build fields stored under a key a runtime field the build doesn't declare also uses:
-	 * `[build field, key, runtime field]`. A collection's fields share its posts' meta and every
-	 * global's options share one name space, as for a runtime change ({@see StorageKeys}).
-	 *
-	 * @param array{collections: list<array{string, string, array}>, globals: list<array{string, string, array}>} $runtime
-	 */
 	private static function shared_keys( array $compiled, array $runtime ): array {
 		$out = array();
 		foreach ( $runtime['collections'] as [$kind, $field, $definition] ) {
@@ -180,12 +152,10 @@ final class Deploy {
 		return $out;
 	}
 
-	/** @param list<list<?string>> $keys */
 	private static function prefixed( string $prefix, array $keys ): array {
 		return array_map( static fn ( array $key ): array => is_string( $key[0] ) ? array( $prefix . $key[0], ...array_slice( $key, 1 ) ) : array( $prefix, ...$key ), $keys );
 	}
 
-	/** Why two definitions read stored values differently, or null when they read them the same. */
 	private static function stored( array $site, array $built ): ?string {
 		if ( $site['type'] !== $built['type'] ) {
 			return 'another type';
@@ -237,7 +207,6 @@ final class Deploy {
 		return null;
 	}
 
-	/** A list in one order, so two that hold the same values compare equal: order changes no stored value. */
 	private static function sorted( ?array $list ): ?array { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.listFound -- Preserve the existing PHP parameter name.
 		if ( null !== $list ) {
 			sort( $list );
@@ -246,7 +215,6 @@ final class Deploy {
 		return $list;
 	}
 
-	/** What, beside the stored shape, a definition says: rules, a default, whether it is required, presentation. */
 	private static function rules( array $definition ): array {
 		$out = array_intersect_key(
 			$definition,

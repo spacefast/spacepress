@@ -21,12 +21,9 @@ use SpacePress\HttpError;
  */
 final class Guard {
 
-	/** @var ?array{options: list<array{match: string, name: string, read: bool}>, functions: array<string, string>} */
 	private static ?array $rules = null;
-	/** @var array<string, true> existingTable names already checked against this request's prefix */
 	private static array $tables = array();
 
-	/** Core table names under a site's prefix (wpdb::$tables, $global_tables, $ms_global_tables and the old ones). */
 	private const CORE_TABLES = array(
 		'posts',
 		'comments',
@@ -52,12 +49,6 @@ final class Guard {
 		'link2cat',
 	);
 
-	/**
-	 * Refuses a catalog call the guard covers, before WordPress sees it. `$args` are the PHP values
-	 * the call will pass.
-	 *
-	 * @param list<mixed> $args
-	 */
 	public static function call( string $function, array $args ): void { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.functionFound -- Preserve the existing PHP parameter name.
 		$kind = self::rules()['functions'][ $function ] ?? null;
 		if ( 'read' === $kind || 'write' === $kind ) {
@@ -69,7 +60,6 @@ final class Guard {
 			if ( ! is_array( $post ) ) {
 				throw new HttpError( 403, 'protected_post_field', 'App code passes wp_insert_post an object of post fields, not ' . get_debug_type( $post ) );
 			}
-			// Only the fields the catalog declares, whatever the value's type said at build time.
 			$rules = self::rules()['postTypes'];
 			foreach ( array_keys( $post ) as $field ) {
 				if ( ! in_array( $field, $rules['fields'], true ) ) {
@@ -80,7 +70,6 @@ final class Guard {
 		}
 	}
 
-	/** The rule that protects an option name, or null: what both halves of the guard compare. */
 	public static function protects( string $name ): ?array {
 		// WordPress trims the name; MySQL compares option_name case-insensitively, ignoring trailing
 		// spaces, and its unicode collations fold some non-ASCII letters onto ASCII ones. So anything
@@ -96,8 +85,6 @@ final class Guard {
 			);
 		}
 		$name = strtolower( $name );
-		// The first matching rule gives the reason; any matching secret rule makes it unreadable
-		// (jetpack_private_options is both a jetpack_ option and a private one).
 		$found = null;
 		foreach ( self::rules()['options'] as $rule ) {
 			$hit = match ( $rule['match'] ) {
@@ -139,10 +126,6 @@ final class Guard {
 		}
 	}
 
-	/**
-	 * Refuses an `existingTable` binding that isn't this site's to bind. `$prefix` is `$wpdb->prefix`,
-	 * which the host sets before WordPress loads.
-	 */
 	public static function table( string $name, string $prefix ): void {
 		$key = $prefix . "\0" . $name;
 		if ( isset( self::$tables[ $key ] ) ) {
@@ -196,14 +179,6 @@ final class Guard {
 		return "it is outside this site's table prefix `$prefix`; other prefixes belong to other sites sharing the database";
 	}
 
-	/**
-	 * The other sites' table prefixes in this database that start with `$prefix`, lowercased: the
-	 * leading part of each `<prefix>…options` table with WordPress's options columns, found with one
-	 * query. A prefix is any run of `[A-Za-z0-9_]`, so it need not end in `_`; a plugin's own
-	 * `wp_myplugin_options` without those columns is not another site.
-	 *
-	 * @return list<string>
-	 */
 	private static function other_prefixes( string $prefix ): array {
 		global $wpdb;
 		if ( ! isset( $wpdb ) || ! ( $wpdb instanceof \wpdb ) ) {
@@ -240,7 +215,6 @@ final class Guard {
 		return array_map( 'strtolower', array_filter( $tables, 'is_string' ) );
 	}
 
-	/** A name as an error message shows it: printable, bounded. */
 	private static function shown( string $name ): string {
 		$shown = (string) preg_replace( '/[^\x20-\x7e]/', '?', $name );
 

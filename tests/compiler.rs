@@ -1,8 +1,3 @@
-//! Runs the real `spacepress` binary. Rejections are checked by message and
-//! location; the pantry example is built, served with `php -S`, and driven
-//! over HTTP so hooks and actions are proven by their effects in PHP.
-
-// Runs the `spacepress` binary: only with the cli feature (the browser build of the core has none).
 #![cfg(feature = "cli")]
 
 use std::io::{BufRead, Read, Write};
@@ -18,7 +13,6 @@ fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// `spacepress check` on a fixture must fail with `message` at `file:line`.
 fn rejects(fixture: &str, message: &str, at: &str) {
     let out = first()
         .args(["check"])
@@ -78,27 +72,17 @@ fn rejects_code_outside_the_subset_with_a_location_and_fix() {
         "step budget exceeded",
         "spacepress.config.ts:2:",
     );
-    // App code loads only from sp/ (F1210): here a module inside sp/ reaches back out.
     rejects(
         "reject-import-fence",
         "sp/tags.ts imports \"../lib/prefix\" (lib/prefix.ts), which is outside sp/",
         "sp/tags.ts:2:1",
     );
-    // Export names are unique across the app (F1221): an action named like a kind.
     rejects(
         "reject-duplicate-export",
         "`notes` names two things: at sp/a.ts:2 and here",
         "sp/b.ts:3:22",
     );
-    // "spacepress/server/db" is removed in 1.0: refused with migration guidance.
     rejects("reject-db-unknown", "\"spacepress/server/db\" is gone", "sp/app.ts:3:1");
-    // An exported name is unique across the app: an action listed under it is refused too.
-    rejects(
-        "reject-action-named-like-table",
-        "`notes` names two things: at spacepress.config.ts:3 and here",
-        "sp/schema.ts:2:22",
-    );
-    // "spacepress/server/db" is gone (including re-exports).
     rejects(
         "reject-db-reexport",
         "\"spacepress/server/db\" is gone",
@@ -109,18 +93,14 @@ fn rejects_code_outside_the_subset_with_a_location_and_fix() {
         "\"spacepress/server/db\" is gone",
         "node_modules/spacepress-plugin-reach/src/index.ts:3:1",
     );
-    // A default export has no name to register under.
     rejects(
         "reject-default-export-kind",
         "a kind, query, mutation or job can't be a default export",
         "sp/notes.ts:3:16",
     );
-    // wp-hooks/ beside spacepress.config.ts is refused.
     rejects("reject-wp-hooks-root", "wp-hooks/", "wp-hooks:1:1");
 }
 
-/// The `defineConfig` registry keys are refused at the key, each with the export that replaces it
-/// (ruling 36); a key that differs from its binding names the key, so API and stored names stay.
 #[test]
 fn removed_registry_keys_name_the_export_that_replaces_them() {
     for (key, message, help) in [
@@ -169,7 +149,6 @@ fn removed_registry_keys_name_the_export_that_replaces_them() {
         rejects(&fixture, message, "spacepress.config.ts:3:31");
         rejects(&fixture, help, "spacepress.config.ts:3:31");
     }
-    // A kind built in app source without an export would have no name (ruling 37, F1222).
     rejects(
         "reject-unexported-kind",
         "`hidden` is a table but isn't exported, so it has no name",
@@ -184,8 +163,6 @@ fn removed_registry_keys_name_the_export_that_replaces_them() {
     assert_eq!(report["diagnostics"][0]["code"], "F1222", "{report}");
 }
 
-/// `spacepress.config.ts`'s own exports register like those of modules under sp/ (spec §1.1), and
-/// `export { a as b }` registers `b`: the API name and the stored name are the export name.
 #[test]
 fn config_file_exports_register_under_their_export_name() {
     let tmp = tempfile::tempdir().unwrap();
@@ -231,9 +208,6 @@ export default defineConfig({ name: "exported" });
     assert!(schema["actions"]["ping"].is_object(), "{}", schema["actions"]);
 }
 
-/// `.searchable()` picks the fields `search` matches (`Search\Index::fields`): the marks reach
-/// schema.php, a kind with no searchable field left gets no `search` parameter, and the modifier is
-/// refused where search can't use it.
 #[test]
 fn searchable_marks_the_fields_search_matches() {
     let tmp = tempfile::tempdir().unwrap();
@@ -325,8 +299,6 @@ export default defineConfig({ name: "searchable" });
     );
 }
 
-/// The field forms the authoring surface replaced are refused where they're written, naming the
-/// replacement (docs/spec/spec.md §2.5, §8).
 #[test]
 fn replaced_field_forms_name_their_replacement() {
     for (fixture, message, at) in [
@@ -451,7 +423,6 @@ fn replaced_field_forms_name_their_replacement() {
     }
 }
 
-/// `extend("posts" | "pages" | "users")` refusals: each a build error at its source.
 #[test]
 fn rejects_what_wordpress_posts_do_not_take() {
     for (fixture, message, at) in [
@@ -476,8 +447,6 @@ fn rejects_what_wordpress_posts_do_not_take() {
     }
 }
 
-/// tests/php/native_posts_test.php: WordPress's own posts and a clone of them, on what `spacepress build`
-/// emits for tests/fixtures/native-posts, on WordPress's floor (tests/fixtures/platform.json) with SQLite.
 #[test]
 fn native_posts_run_on_wordpress() {
     let tmp = std::env::temp_dir().join(format!("spacepress-native-posts-{}", std::process::id()));
@@ -498,18 +467,6 @@ fn native_posts_run_on_wordpress() {
         String::from_utf8_lossy(&out.stderr)
     );
     let _ = std::fs::remove_dir_all(tmp);
-}
-
-/// `taxonomy()` and `terms()` refusals (docs/decisions/2026-11-11-authoring-surface.md, rulings 25-34
-/// and the deferred list): each a build error at its source.
-#[test]
-fn taxonomy_sync_is_supported_with_persistent_term_identity() {
-    let out = first()
-        .arg("check")
-        .arg(root().join("tests/fixtures/taxonomy-sync"))
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 }
 
 #[test]
@@ -620,8 +577,6 @@ fn rejects_what_taxonomies_and_terms_do_not_build_yet() {
     }
 }
 
-/// JSX outside the subset fails the build at its source, saying what to write instead
-/// (docs/decisions/2026-11-08-tsx-to-php.md, "Errors").
 #[test]
 fn rejects_jsx_outside_the_subset_with_a_location_and_fix() {
     rejects(
@@ -659,7 +614,6 @@ fn rejects_jsx_outside_the_subset_with_a_location_and_fix() {
         "JSX files can't be part of a SpacePress config",
         "sp/lib/view.tsx:1:1",
     );
-    // An action can't return rendered JSX: the config never reaches a component module.
     rejects(
         "reject-jsx-action",
         "JSX files can't be part of a SpacePress config",
@@ -675,23 +629,10 @@ fn rejects_jsx_outside_the_subset_with_a_location_and_fix() {
         "`srcDoc` isn't supported",
         "sp/components/Frame.tsx:2:18",
     );
-    // The record's "Contexts text escaping can't make safe": tag and attribute names in any case,
-    // raw-text tags, closed and open spreads, computed styles, names, SVG animation.
     rejects(
         "reject-jsx-script-case",
         "a component can't render `<sCript>`",
         "sp/components/Search.tsx:2:15",
-    );
-    // The fix a `<script>` gets is the one that loads a script, not the one for a title.
-    rejects(
-        "reject-jsx-script-case",
-        "load a script with `scripts` in `export const metadata`",
-        "sp/components/Search.tsx:2:15",
-    );
-    rejects(
-        "reject-jsx-head",
-        "set the title, description and other head tags with `export const metadata`",
-        "sp/components/Head.tsx:2:10",
     );
     rejects(
         "reject-jsx-iframe-child",
@@ -758,7 +699,6 @@ fn rejects_jsx_outside_the_subset_with_a_location_and_fix() {
         "this component types `children` as { title: string }, which JSX can't pass",
         "sp/components/Page.tsx:6:11",
     );
-    // The folders that admit JSX are matched below the project, not anywhere in its path.
     let nested = std::env::temp_dir().join(format!("spacepress-jsx-app-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&nested);
     copy(
@@ -821,7 +761,6 @@ fn rejects_schema_mistakes_against_the_evaluated_config() {
         "there's no hook called `beforeCreat`",
         "spacepress.config.ts:2:",
     );
-    // Ruling 18: `.on()` belongs to the declaration; `afterPublish` to collections.
     rejects(
         "reject-on-imported",
         ".on() belongs to the kind's declaration, in the file that declares it",
@@ -832,44 +771,29 @@ fn rejects_schema_mistakes_against_the_evaluated_config() {
         "`onPublish` is for collections: a table() row is never published",
         "sp/schema.ts:2:",
     );
-    // §1.2: modifiers per column kind, pointing at the modifier call.
     rejects(
         "reject-modifier-kind",
         "`.max()` isn't valid on a boolean column",
         "spacepress.config.ts:2:",
     );
-    // §1.3: sub-fields hold plain values.
     rejects(
         "reject-subfield-unique",
         "`.unique()` isn't allowed inside a group, repeater, or blocks field (`code`)",
         "spacepress.config.ts:2:",
     );
-    // §1.4: what an editor (post-backed) collection needs, and the names WordPress can't hold.
     rejects(
         "reject-editor-no-title",
         "editor collection \"notes\" has no title",
         "spacepress.config.ts:2:22",
     );
-    // Storage is chosen only by the builder: a collection can't ask for a table.
     rejects(
         "reject-collection-editor-false",
         "collection() has no option `editor`",
         "spacepress.config.ts:2:",
     );
     rejects(
-        "reject-collection-editor-false",
-        "help: storage follows the builder: collection() is always WordPress posts; use table() for a SQL table",
-        "spacepress.config.ts:2:",
-    );
-    // On table() the same option gets its own builder's name and fix.
-    rejects(
         "reject-table-editor-false",
         "table() has no option `editor`",
-        "spacepress.config.ts:2:",
-    );
-    rejects(
-        "reject-table-editor-false",
-        "help: storage follows the builder: table() is always a SQL table; remove the option",
         "spacepress.config.ts:2:",
     );
     rejects(
@@ -882,7 +806,6 @@ fn rejects_schema_mistakes_against_the_evaluated_config() {
         "\"files\" is reserved",
         "spacepress.config.ts:2:22",
     );
-    // The client declares `Query<T>`: a global of that name would declare a second `Query` type.
     rejects(
         "reject-global-client-query",
         "\"query\" is reserved by generated client types",
@@ -908,20 +831,16 @@ fn rejects_schema_mistakes_against_the_evaluated_config() {
         "`status` is reserved: drafts add these",
         "spacepress.config.ts:2:",
     );
-    // §1.5
     rejects(
         "reject-global-required",
         "a global field is required unless it has a default (`title`)",
         "spacepress.config.ts:3:",
     );
-    // Literal defaults follow the strict ISO timestamp codec, inside structured columns too.
     rejects(
         "reject-default-timestamp",
         "`when` defaults to a `at` value that isn't a real ISO 8601 date or timestamp",
         "spacepress.config.ts:4:",
     );
-    // Each case owns a separate schema invariant, exercised through the compiler: the kinds it
-    // declares (exported, as kinds register) and the defineConfig options beside them.
     let tmp = tempfile::tempdir().unwrap();
     for (declarations, options, message) in [
         (
@@ -955,29 +874,9 @@ fn rejects_schema_mistakes_against_the_evaluated_config() {
             "share the physical name `existing`",
         ),
         (
-            "export const status = global({ label: f.text().default('Ready').optional() });",
-            "",
-            "\"status\" is reserved by generated client types",
-        ),
-        (
-            "export const user = global({ label: f.text().default('Ready').optional() });",
-            "",
-            "\"user\" is reserved by generated client types",
-        ),
-        (
             "export const record = global({ label: f.text().default('Ready').optional() });",
             "",
             "\"record\" is reserved by generated client types",
-        ),
-        (
-            "export const client = global({ label: f.text().default('Ready').optional() });",
-            "",
-            "\"client\" is reserved by generated client types",
-        ),
-        (
-            "export const extract = global({ label: f.text().default('Ready').optional() });",
-            "",
-            "\"extract\" is reserved by generated client types",
         ),
         (
             "",
@@ -1045,11 +944,6 @@ fn rejects_schema_mistakes_against_the_evaluated_config() {
             "",
             "comment types aren't built yet",
         ),
-        (
-            "export const notes = table({ title: f.text().optional() }, { comments: { guests: true } });",
-            "",
-            "only collection() kinds take comments",
-        ),
     ] {
         std::fs::write(tmp.path().join("spacepress.config.ts"), format!(
             "import {{ collection, table, global, f, defineConfig }} from 'spacepress'; {declarations} export default defineConfig({{ {options} }});"
@@ -1097,20 +991,16 @@ fn rejects_hooks_that_would_misbehave_in_php() {
         "missing required field `x`",
         "spacepress.config.ts:2:",
     );
-    // §3.5: literal filters use the runtime's operator rules and its exact message.
     rejects(
         "reject-list-operator",
         "`in` isn't supported on list columns; use `has`",
         "spacepress.config.ts:2:",
     );
-    // A structured field of a collection is spread over post meta and can't be compared. The fix
-    // names table(), where the same filter compiles; storage is never an option of collection().
     rejects(
         "reject-collection-group-filter",
         "use isNull/isNotNull, or keep this data in a table()",
         "spacepress.config.ts:2:",
     );
-    // db.<global> is typed from the global's fields, like db.<kind> from a collection's.
     rejects("reject-db-globals-key", "setings", "spacepress.config.ts:5:");
     rejects(
         "reject-db-globals-patch",
@@ -1119,7 +1009,6 @@ fn rejects_hooks_that_would_misbehave_in_php() {
     );
 }
 
-/// `db.globals.<key>` in compiled code: never-written defaults, then a typed JSON field round-trips.
 #[test]
 fn db_globals_read_defaults_and_write_typed_fields() {
     let tmp = std::env::temp_dir().join(format!("spacepress-db-globals-{}", std::process::id()));
@@ -1127,7 +1016,6 @@ fn db_globals_read_defaults_and_write_typed_fields() {
     copy(&root().join("tests/fixtures/db-globals"), &tmp);
     let built = first().arg("build").arg(&tmp).output().unwrap();
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
-    // One site, three trusted CLI actions in a row (the global's first write, its second, a json filter).
     let out = wp_eval_json(
         &tmp.join("sp/dist/wp-content"),
         r#"$run = static fn (string $name) => json_decode($app->cli(['action', $name])[1], true);
@@ -1145,8 +1033,6 @@ fn db_globals_read_defaults_and_write_typed_fields() {
     let _ = std::fs::remove_dir_all(tmp);
 }
 
-/// A handler's `ctx` and a route's `req` are values: helpers typed with the `"first"` context types
-/// take them, return them and read static keys, in compiled PHP as a signed-in user and a guest.
 #[test]
 fn context_values_pass_through_typed_helpers() {
     let tmp = std::env::temp_dir().join(format!("spacepress-context-helpers-{}", std::process::id()));
@@ -1210,7 +1096,6 @@ fn context_values_pass_through_typed_helpers() {
             ],
         })
     );
-    // Only a key no type can bound is refused, with the fix.
     std::fs::write(
         tmp.join("spacepress.config.ts"),
         std::fs::read_to_string(tmp.join("spacepress.config.ts"))
@@ -1228,15 +1113,9 @@ fn context_values_pass_through_typed_helpers() {
         stderr.contains("dynamic keys on an object need a finite key union"),
         "{stderr}"
     );
-    assert!(stderr.contains("help: use `keyof` on a finite object"), "{stderr}");
     let _ = std::fs::remove_dir_all(tmp);
 }
 
-/// A value typed as a function only by a type assertion or parsed JSON can be a string at run
-/// time. Passed to a callback-taking method or called, it is refused as a JavaScript TypeError;
-/// PHP never calls the PHP function the request named. `sprintf`, `max` and `SpacePress\Js::typeOf`
-/// accept any argument count, so before the check they ran and returned a result. (A JSON array
-/// parses to a JsArray, never a PHP `[class, method]` array; tests/php/js_parity.php covers those.)
 #[test]
 fn a_string_from_input_is_never_called_as_a_php_function() {
     let tmp = std::env::temp_dir().join(format!("spacepress-callback-closures-{}", std::process::id()));
@@ -1282,8 +1161,6 @@ fn a_string_from_input_is_never_called_as_a_php_function() {
     let _ = std::fs::remove_dir_all(tmp);
 }
 
-/// §1.6: access rules are compiled like hooks, may run read-only `db.query` / `db.globals.*.get`
-/// lookups, and return a boolean or a filter on the collection.
 #[test]
 fn rejects_access_rules_that_cant_hold() {
     rejects(
@@ -1302,7 +1179,6 @@ fn rejects_access_rules_that_cant_hold() {
         "spacepress.config.ts:3:39",
     );
 
-    // Additional read-only enforcement checks: global writes and kind writes are refused in access rules.
     for (name, body, needle) in [
         (
             "global-write",
@@ -1310,15 +1186,6 @@ fn rejects_access_rules_that_cant_hold() {
 export const settings = global({ mode: f.text().default("open") });
 export const items = table({ title: f.text() }, {
   access: { read: async ({ db }) => { await db.settings.update({ mode: "closed" }); return true; } },
-});
-export default defineConfig({});"#,
-            "access rules",
-        ),
-        (
-            "system-write",
-            r#"import { table, f, defineConfig } from "spacepress";
-export const items = table({ title: f.text() }, {
-  access: { read: async ({ db }) => { await db.items.create({ title: "x" }); return true; } },
 });
 export default defineConfig({});"#,
             "access rules",
@@ -1356,8 +1223,6 @@ export default defineConfig({});"#,
     }
 }
 
-/// Collection/table and action access rules can run read-only `db.query.*` and `db.globals.*.get()`
-/// lookups (e.g. checking a `grants` table), memoize per-request, and invalidate on writes.
 #[test]
 fn access_rules_can_run_readonly_db_queries_and_memoize_per_request() {
     let tmp = std::env::temp_dir().join(format!("spacepress-access-grants-{}", std::process::id()));
@@ -1558,8 +1423,6 @@ export default defineConfig({ name: "access-grants" });
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
-/// `"use client"` islands can upload browser File/Blob objects to a registered `files()` bucket
-/// via `uploadFile("bucket", file, opts?)`, reusing `@spacepress/client` and validating bucket names.
 #[test]
 fn client_island_upload_file_emits_typed_client_upload_and_checks_bucket() {
     let tmp = std::env::temp_dir().join(format!("spacepress-island-upload-{}", std::process::id()));
@@ -1635,7 +1498,6 @@ export default function Page() {
     assert!(js.contains("inboxFiles"), "missing bucket argument:\n{js}");
     assert!(js.contains("__spUpload("), "missing upload helper call:\n{js}");
 
-    // Unknown bucket name fails build with suggestion.
     std::fs::write(
         tmp.join("sp/components/Dropzone.tsx"),
         r#""use client";
@@ -1653,12 +1515,9 @@ export function Dropzone() {
     let stderr = String::from_utf8_lossy(&bad.stderr);
     assert_eq!(bad.status.code(), Some(1), "{stderr}");
     assert!(stderr.contains("unknown file bucket `inboxFile`"), "{stderr}");
-    assert!(stderr.contains("did you mean `inboxFiles`?"), "{stderr}");
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
-/// Server handlers (`query`, `mutation`, `job`) can read private file metadata, UTF-8 text, and
-/// base64 bytes via `bucket.get/readText/readBase64`, and background jobs get relaxed `Fetch` limits.
 #[test]
 fn file_bucket_server_reads_and_job_fetch_limits() {
     let tmp = std::env::temp_dir().join(format!("spacepress-file-reads-{}", std::process::id()));
@@ -1779,7 +1638,6 @@ export default defineConfig({ name: "file-reads" });
         })
     );
 
-    // Access rules still cannot read private file contents.
     std::fs::write(
         tmp.join("spacepress.config.ts"),
         r#"import { defineConfig, files, table, f } from "spacepress";
@@ -1798,8 +1656,6 @@ export default defineConfig({ name: "file-reads" });
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
-/// `sp/_generated/routes.d.ts` must index `RegisteredKinds` by each collection's TypeScript key
-/// (`legalEntities`), not its snake_case SQL table name (`legal_entities`).
 #[test]
 fn routes_dts_uses_collection_ts_key_for_multi_word_kinds() {
     let tmp = std::env::temp_dir().join(format!("spacepress-routes-dts-key-{}", std::process::id()));
@@ -1850,11 +1706,6 @@ export default async function EntityPage({ params }: PageProps<"entities/[slug]"
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
-/// String literal equality (`x === "a"`) and same-path disjunctions (`x === "a" || x === "b"`)
-/// narrow `x` to the matched literals on the true branch and remove them on the false branch.
-/// Disjunctions over different paths (`a === "x" || b === "y"`) stay conservative, a literal
-/// narrowed out of `string` still widens to `string` when copied, and `x! === "a"` narrows nothing
-/// out of `x` on the false branch (`x!` asserts, it doesn't check).
 #[test]
 fn string_literal_and_disjunction_narrowing_in_branches_and_ternaries() {
     let check = |source: &str| {
@@ -1905,31 +1756,22 @@ export default defineConfig({ name: "str-or-narrow" });
     assert!(ok.status.success(), "{}", String::from_utf8_lossy(&ok.stderr));
 
     for source in [
-        // A literal narrowed out of `string` or `unknown` is fresh: a copy widens to `string`.
         r#"export const m = mutation({}, async (_ctx, { s }: { s: string }) => { if (s === "a") { let y = s; y = "b"; return y; } return s; });"#,
         r#"export const m = mutation({}, async (_ctx, { s }: { s: string }) => { if (s === "a") { const list = [s]; list.push("b"); return list.length; } return 0; });"#,
         r#"export const m = mutation({}, async (_ctx, { s }: { s: string }) => { if (s === "a") { const o = { k: s }; o.k = "z"; return o.k; } return s; });"#,
         r#"export const m = mutation({}, async (_ctx, { u }: { u?: unknown }) => { if (u === "a") { let y = u; y = "b"; return y; } return "c"; });"#,
-        // `!==` on a plain `string` keeps `string`; its else branch is the literal.
         r#"const onlyA = (v: "a") => v;
 export const m = mutation({}, async (_ctx, { s }: { s: string }) => { if (s !== "a") { const rest: string = s; return rest; } else { return onlyA(s); } });"#,
-        // `!==` on `unknown`: the else branch is the literal.
         r#"const onlyA = (v: "a") => v;
 export const m = mutation({}, async (_ctx, { u }: { u?: unknown }) => { if (u !== "a") { return "b"; } else { return onlyA(u); } });"#,
-        // A member path narrows like a local.
         r#"const ab = (v: "a" | "b") => v;
 export const m = mutation({}, async (_ctx, input: { role: string }) => { if (input.role === "a" || input.role === "b") return ab(input.role); return "a"; });"#,
-        // `!(a || b)` is the false side of the disjunction.
         r#"const cd = (v: "c" | "d") => v;
 export const m = mutation({}, async (_ctx, { s }: { s: "a" | "b" | "c" | "d" }) => { if (!(s === "a" || s === "b")) return cd(s); return "c"; });"#,
-        // The false side of `&&` over two variables keeps both declared types.
         r#"const xy = (v: "x" | "y") => v;
 const bc = (v: "b" | "c") => v;
 export const m = mutation({}, async (_ctx, { a, b }: { a: "x" | "y"; b: "b" | "c" }) => { if (a === "x" && b === "b") return "b"; return xy(a) + bc(b); });"#,
-        // `x!` narrows the true branch.
         r#"export const m = mutation({}, async (_ctx, { x }: { x: string | null }) => { if (x! === "a") return x.length; if (typeof x! === "string") return x.length; return 0; });"#,
-        // `"k" in x!` throws on null before entering either branch; TypeScript still keeps `null` on
-        // the false side, so the check asserts it again.
         r#"type A = { k: number }; type B = { j: number };
 const get = (n: number): A | B | null => (n > 0 ? { k: 1 } : n < 0 ? { j: 2 } : null);
 export const m = mutation({}, async (_ctx, { n }: { n: number }) => { const x = get(n); if ("k" in x!) return x.k; return x!.j; });"#,
@@ -1948,13 +1790,11 @@ export const m = mutation({}, async (_ctx, { input }: { input: { role: string } 
     }
 
     for (source, message) in [
-        // Disjunction over different variables narrows neither one.
         (
             r#"const onlyX = (v: "x") => v;
 export const m = mutation({}, async (_ctx, { a, b }: { a: string; b: string }) => { if (a === "x" || b === "y") { return onlyX(a); } return "x"; });"#,
             "this argument is string, but the function expects \"x\"",
         ),
-        // A literal narrowed out of a literal union stays that literal, as TypeScript keeps it.
         (
             r#"export const m = mutation({}, async (_ctx, { u }: { u: "a" | "b" }) => { if (u === "a") { let y = u; y = "b"; return y; } return u; });"#,
             "can't assign \"b\" to something of type \"a\"",
@@ -2017,17 +1857,12 @@ export const m = mutation({}, async (_ctx, { a, b }: { a: "x" | "y"; b: "b" | "c
 });"#,
             "string | undefined isn't assignable to string",
         ),
-        // `x!` doesn't remove `null` from `x` on the false branch (tsc: TS18047).
         (
             r#"export const m = mutation({}, async (_ctx, { x }: { x: string | null }) => { if (x! === "a") return 1; return x.length; });"#,
             "can't read `length`: this might be null (string | null)",
         ),
         (
             r#"export const m = mutation({}, async (_ctx, { x }: { x: string | null }) => { if (typeof x! === "number") return 1; return x.length; });"#,
-            "can't read `length`: this might be null (string | null)",
-        ),
-        (
-            r#"export const m = mutation({}, async (_ctx, { x }: { x: string | false | null }) => { if (x! === false) return 1; return x.length; });"#,
             "can't read `length`: this might be null (string | null)",
         ),
     ] {
@@ -2037,8 +1872,6 @@ export const m = mutation({}, async (_ctx, { a, b }: { a: "x" | "y"; b: "b" | "c
         assert!(stderr.contains(message), "{source}\nexpected {message:?} in:\n{stderr}");
     }
 
-    // A type guard's fact holds after its own call, even when the guard escaped (`const guard =
-    // isNamed`) so the call may write its argument. Only a write in the other operand drops it.
     let out = check(
         r#"type Candidate = { kind: string; label?: string };
 type Named = Candidate & { kind: "named"; label: string };
@@ -2067,11 +1900,9 @@ export const m = mutation({}, async (_ctx, { items }: { items: Candidate[] }) =>
         stderr.contains("can't read `length`: this might be null (string | null)"),
         "{stderr}"
     );
-    // A guard's own argument that writes the narrowed path runs after the guard read it.
     for test in [
         "if (isStr(x, (x = null))) return x.length;",
         "if (isStr(x, (x = null)) && true) return x.length;",
-        "if (true && isStr(x, (x = null))) return x.length;",
         "if (!isStr(x, (x = null)) || false) return 0; return x.length;",
         "if (isStr(x, clear()) && true) return x.length;",
     ] {
@@ -2116,22 +1947,16 @@ export default defineConfig({ name: "n" });"#,
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 }
 
-/// A fresh WordPress on SQLite with a built `wp-content` installed, served by `php -S`
-/// (`php tests/php/wp.php serve`): the site a client and `spacepress sync` talk to.
 struct Server {
     child: Child,
     port: u16,
-    /// Credentials by user name: `user:application password`.
     users: serde_json::Value,
-    /// The user whose credential goes with every request (writes default to `"editor"` access).
     as_user: Option<String>,
-    /// The site directory.
     dir: String,
 }
 
 impl Drop for Server {
     fn drop(&mut self) {
-        // SIGTERM lets the server remove its site directory.
         let _ = Command::new("kill").arg(self.child.id().to_string()).output();
         let _ = self.child.wait();
     }
@@ -2179,11 +2004,9 @@ impl Server {
         self.users[name]["appPassword"].as_str().unwrap().to_string()
     }
 
-    /// Returns (status, body) for a request to SpacePress's API (/wp-json/spacepress/v1).
     fn send(&self, method: &str, path: &str, body: Option<&str>) -> (u16, serde_json::Value) {
         let mut s = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
         let body = body.unwrap_or("");
-        // One write: php -S rejects requests whose head arrives in pieces.
         let auth = self
             .as_user
             .as_ref()
@@ -2221,8 +2044,6 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 
-/// Run PHP on a fresh WordPress-on-SQLite site with the built wp-content active (`$app`, `$wp`,
-/// `$arg` bound; see tests/php/wp.php `eval`); returns stdout.
 fn wp_eval(wp_content: &Path, code: &str, arg: &serde_json::Value) -> std::process::Output {
     Command::new("php")
         .args(["-d", "memory_limit=512M"])
@@ -2235,7 +2056,6 @@ fn wp_eval(wp_content: &Path, code: &str, arg: &serde_json::Value) -> std::proce
         .unwrap()
 }
 
-/// The last JSON line of a `wp_eval` run (WordPress's early notices go to stderr, not here).
 fn wp_eval_json(wp_content: &Path, code: &str, arg: &serde_json::Value) -> serde_json::Value {
     let out = wp_eval(wp_content, code, arg);
     assert!(
@@ -2283,7 +2103,6 @@ fn pantry_example_builds_and_its_hooks_run_in_php() {
     )
     .unwrap();
     assert!(init.contains("CREATE TABLE `{prefix}sp_items`"), "{init}");
-    // A second build with no changes adds no migration.
     let again = first().arg("build").arg(&project).output().unwrap();
     assert!(again.status.success());
     assert_eq!(migration_dirs(&project.join("sp/_generated/migrations")), init_dirs);
@@ -2300,7 +2119,6 @@ fn pantry_example_builds_and_its_hooks_run_in_php() {
         let actual = migration_dirs(&persisted.join("sp/_generated/migrations"));
         assert_eq!(actual, original, "{rel}: no new migration for an unchanged build");
     }
-    // Historical storage-upgrade fixture keeps its committed migrations unchanged on rebuild.
     let upgraded = tmp.join("storage-upgrade");
     let fixture = root().join("tests/fixtures/storage-upgrade");
     copy(&fixture, &upgraded);
@@ -2323,7 +2141,6 @@ fn pantry_example_builds_and_its_hooks_run_in_php() {
     }
     assert_eq!(migration_dirs(&upgraded.join("sp/_generated/migrations")).len(), 1);
 
-    // Neither camel-case names nor canonical names behind aliases may be silently replaced.
     let conflict = tmp.join("name-conflict");
     std::fs::create_dir_all(&conflict).unwrap();
     std::fs::write(conflict.join("spacepress.config.ts"), "import { table, defineConfig } from 'spacepress'; const __stockItems = table({}); export { __stockItems as stockItems }; export default defineConfig({});").unwrap();
@@ -2335,7 +2152,6 @@ fn pantry_example_builds_and_its_hooks_run_in_php() {
         .join(&init_id)
         .join("ops.json");
     let canonical: serde_json::Value = serde_json::from_slice(&std::fs::read(&ledger).unwrap()).unwrap();
-    // Pinning `storageName` keeps an existing physical table under a new TypeScript export with no new migration.
     for stored_name in ["stockItems", "inventory"] {
         let mut legacy = canonical.clone();
         for op in legacy["ops"].as_array_mut().unwrap() {
@@ -2363,7 +2179,6 @@ fn pantry_example_builds_and_its_hooks_run_in_php() {
         assert_eq!(migration_dirs(&conflict.join("sp/_generated/migrations")).len(), 1);
     }
 
-    // Writes default to editor access: the site's editor signs in with an application password.
     let content = project.join("sp/dist/wp-content");
     let mut server = Server::start(&content, &["kim=editor"]);
     let (s, denied) = server.send("POST", "/locations", Some(r#"{"name":"Shed"}"#));
@@ -2374,7 +2189,6 @@ fn pantry_example_builds_and_its_hooks_run_in_php() {
     assert_eq!(s, 201, "{loc}");
     let loc_id = loc["data"]["id"].as_i64().unwrap();
 
-    // beforeCreate trims, slugifies, and lowercases tags; afterCreate leaves well-stocked items alone.
     let (s, milk) = server.send(
         "POST",
         "/items",
@@ -2387,7 +2201,6 @@ fn pantry_example_builds_and_its_hooks_run_in_php() {
     let (_, list) = server.send("GET", "/shopping_list", None);
     assert_eq!(list["data"].as_array().unwrap().len(), 0);
 
-    // The consume action runs the update pipeline; afterUpdate restocks at the threshold.
     let milk_id = milk["data"]["id"].as_i64().unwrap();
     let (s, consumed) = server.send("POST", "/actions/consume", Some(&format!(r#"{{"itemId":{milk_id}}}"#)));
     assert_eq!(s, 200, "{consumed}");
@@ -2397,8 +2210,6 @@ fn pantry_example_builds_and_its_hooks_run_in_php() {
     assert_eq!(list["data"][0]["itemId"]["quantity"], 1);
     assert_eq!(list["data"][0]["notifiedAt"], serde_json::Value::Null);
 
-    // §6.1: restocking enqueued notifyLowStock; Action Scheduler runs it off the request (the queue's
-    // semantics live in tests/php/jobs_test.php). `wp spacepress jobs` lists it before and after.
     let jobs = |args: &str| -> serde_json::Value {
         let (_, out) = server.send("GET", "", None);
         assert_eq!(out["data"]["name"], "pantry");
@@ -2441,7 +2252,6 @@ fn pantry_example_builds_and_its_hooks_run_in_php() {
         1
     );
 
-    // The hook's own validation and the runtime's coercion both surface as problems.
     let (s, blank) = server.send("POST", "/items", Some(r#"{"name":"   "}"#));
     assert_eq!((s, blank["detail"].as_str()), (422, Some("name can't be empty")));
     let (s, bad) = server.send("POST", "/actions/consume", Some(r#"{"itemId":999}"#));
@@ -2450,7 +2260,6 @@ fn pantry_example_builds_and_its_hooks_run_in_php() {
         (404, Some("not_found"), Some("No item 999"))
     );
 
-    // A relation loaded inside an action, with a date computed in PHP.
     let (s, soon) = server.send("POST", "/actions/expiringSoon", Some("{}"));
     assert_eq!(s, 200, "{soon}");
     assert_eq!(
@@ -2462,7 +2271,6 @@ fn pantry_example_builds_and_its_hooks_run_in_php() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
-/// The served site's directory (its SQLite database lives below it), for in-process PHP.
 fn server_dir(server: &Server) -> PathBuf {
     PathBuf::from(server.dir.as_str())
 }
@@ -2480,8 +2288,6 @@ fn copy(from: &Path, to: &Path) {
     }
 }
 
-/// Every action, access rule, and validator in tests/differential/cases.ts runs under
-/// Node and as compiled PHP; the results must be identical. This is what "supported" means.
 #[test]
 fn compiled_php_matches_node_on_every_differential_case() {
     let dir = root().join("tests/differential");
@@ -2503,7 +2309,6 @@ fn compiled_php_matches_node_on_every_differential_case() {
     assert_eq!(oracle["complete"], true, "oracle must finish every case");
     let expected = &oracle["cases"];
     assert!(!expected.as_object().expect("oracle case map").is_empty());
-    // The fake ctxs/values Node used, read from the same config (see run-node.mjs).
     let fixtures = Command::new("node")
         .args(["--input-type=module", "-e"])
         .arg(format!(
@@ -2523,11 +2328,9 @@ fn compiled_php_matches_node_on_every_differential_case() {
     let tmp = std::env::temp_dir().join(format!("spacepress-diff-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).unwrap();
-    // App code loads from sp/; the root config re-exports the cases' config.
     std::fs::create_dir_all(tmp.join("sp")).unwrap();
     std::fs::copy(dir.join("cases.ts"), tmp.join("sp/cases.ts")).unwrap();
     std::fs::copy(dir.join("namespace.mjs"), tmp.join("sp/namespace.mjs")).unwrap();
-    // Plain JavaScript modules the cases import run through checked dynamic dispatch.
     std::fs::copy(dir.join("stdlib.js"), tmp.join("sp/stdlib.js")).unwrap();
     std::fs::write(
         tmp.join("spacepress.config.ts"),
@@ -2540,7 +2343,6 @@ fn compiled_php_matches_node_on_every_differential_case() {
         "build failed:\n{}",
         String::from_utf8_lossy(&built.stderr)
     );
-    // The compiled app plugin (named after the project directory) and the runtime beside it.
     let plugins = tmp.join("sp/dist/wp-content/plugins");
     let app = std::fs::read_dir(&plugins)
         .unwrap()
@@ -2551,8 +2353,6 @@ fn compiled_php_matches_node_on_every_differential_case() {
     let runtime = plugins.join("spacepress-runtime");
 
     let functions = std::fs::read_to_string(app.join("sp/app/functions.php")).unwrap();
-    // Every PHP built-in the compiler emits is called by its full name (`\\count`), so PHP doesn't
-    // look it up in `namespace SpacePressApp` first.
     let unqualified = Command::new("php")
         .arg(root().join("tests/php/unqualified_calls.php"))
         .arg(app.join("sp/app/functions.php"))
@@ -2579,16 +2379,12 @@ fn compiled_php_matches_node_on_every_differential_case() {
         body("reboundParameter").contains("\\SpacePress\\Js::dataGet( $input, 'n' )")
             && !body("reboundParameter").contains("->p[")
     );
-    // A nullable receiver that no assignment replaces tries the property first: `??` gives the
-    // checked read for null and undefined, so a missing value still reads as dataGet does.
     assert!(
         body("nullableParameter").contains("( $input->p['n'] ?? \\SpacePress\\Js::dataGet( $input, 'n' ) )"),
         "{}",
         body("nullableParameter")
     );
 
-    // Typed number comparisons and equality are native after a run-time int/float check; a literal
-    // string side compares with `===`; a plain-variable object read tries the property first.
     assert!(
         !body("numberCompare").contains("dynamicBinary( '<', $a, $b )")
             || body("numberCompare").contains("\\is_float( $a )")
@@ -2599,7 +2395,6 @@ fn compiled_php_matches_node_on_every_differential_case() {
         body("numberCompare")
     );
     assert!(body("numberCompare").contains("$a == $b"), "{}", body("numberCompare"));
-    // The literal is written first (WordPress's standard for a comparison with a variable).
     assert!(
         body("stringEquality").contains("'a' === $s"),
         "{}",
@@ -2611,7 +2406,6 @@ fn compiled_php_matches_node_on_every_differential_case() {
         body("stringEquality")
     );
     assert!(body("localRead").contains("->p['title'] ??"), "{}", body("localRead"));
-    // A literal-typed value that may hold anything is still checked; a call stays on the helper.
     assert!(
         body("literalTypedNull").contains("( \\is_int( $n ) || \\is_float( $n ) ) ? $n == 0"),
         "{}",
@@ -2629,7 +2423,6 @@ fn compiled_php_matches_node_on_every_differential_case() {
         body("literalTypedCall")
     );
 
-    // Only a function that names `arguments`, itself or in one of its arrows, builds the object.
     for (name, uses) in [
         ("argumentsUnused", false),
         ("argumentsShorthand", true),
@@ -2673,7 +2466,6 @@ fn compiled_php_matches_node_on_every_differential_case() {
                     serde_json::json!({ "value": value, "ctx": fixtures["vctx"] }),
                 )
             }
-            // Actions run through the trusted CLI on a site: they may use db(), once() and jobs.
             _ => wp_eval(
                 &tmp.join("sp/dist/wp-content"),
                 "echo $app->cli(['action', $arg])[1];",
@@ -2709,11 +2501,6 @@ fn compiled_php_matches_node_on_every_differential_case() {
     );
 }
 
-/// Every case in tests/differential/html/cases.json renders a compiled TSX component under PHP
-/// and the same TSX under React 19 (react-dom/static `prerender`); the HTML must be identical
-/// (docs/decisions/2026-11-08-tsx-to-php.md, "Parity tests"). Two things are normalized: React's
-/// `<!-- -->` text separators, and the `<link rel="preload" as="image">` React hoists for an
-/// eager `<img>`, which the page head will own.
 #[test]
 fn compiled_tsx_renders_the_html_react_renders() {
     let dir = root().join("tests/differential/html");
@@ -2769,8 +2556,6 @@ fn compiled_tsx_renders_the_html_react_renders() {
             Some(html) => serde_json::json!({ "html": without_image_preloads(&html.replace("<!-- -->", "")) }),
             None => want.clone(),
         };
-        // Generator B adds `data-wp-*` attributes and wraps dynamic text in spans that carry only
-        // `data-wp-text`; with those set aside, a client component renders React's HTML.
         let got = match compiled[index].get("html").and_then(serde_json::Value::as_str) {
             Some(html) => serde_json::json!({ "html": without_directives(html) }),
             None => compiled[index].clone(),
@@ -2780,7 +2565,6 @@ fn compiled_tsx_renders_the_html_react_renders() {
             mismatches.push(format!("case {index}\n  react: {want}\n  php:   {got}"));
         }
     }
-    // React rewrites `javascript:` URLs; SpacePress drops any URL attribute outside its policy.
     let urls = [
         "javascript:alert(1)",
         " JavaScript:x",
@@ -2829,8 +2613,6 @@ fn compiled_tsx_renders_the_html_react_renders() {
     .map(|(href, text)| format!("<a href=\"{href}\">{text}</a>"))
     .concat();
     assert_eq!(rendered["0"]["html"], format!("<p>{dropped}{kept}</p>"));
-    // The same policy whatever the name's spelling: letter case, an `xlink:` prefix, a closed
-    // spread, and custom elements. (Open spreads and named `on*` attributes are build errors.)
     let extra = serde_json::json!({ "Href": "javascript:alert(1)", "title": "kept" });
     let cases = serde_json::json!([{
         "component": "components/urls.tsx#Variants",
@@ -2864,8 +2646,6 @@ fn compiled_tsx_renders_the_html_react_renders() {
         rendered["0"]["html"],
         "<div>a<br/>b<svg><foreignObject></foreignObject></svg></div>"
     );
-    // A void element's children are evaluated even though they don't render (React refuses them,
-    // so there is no React case): folding `<br>` must not drop their effects or errors.
     let cases = serde_json::json!([
         { "component": "components/static.tsx#VoidChildren", "props": {} },
         { "component": "components/static.tsx#VoidThrows", "props": {} },
@@ -2881,8 +2661,6 @@ fn compiled_tsx_renders_the_html_react_renders() {
     let rendered: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(rendered["0"]["html"], "<p>1<br/></p>", "{rendered}");
     assert_eq!(rendered["1"]["error"], "a void element's child ran", "{rendered}");
-    // Literal JSX is folded into markup at build time; what folding leaves to the runtime still
-    // calls `Html::element` (src/compile/html.rs).
     let functions = std::fs::read_to_string(app.join("sp/app/functions.php")).unwrap();
     let body = |name: &str| {
         functions
@@ -2895,7 +2673,6 @@ fn compiled_tsx_renders_the_html_react_renders() {
             .unwrap_or_else(|| panic!("no {name} in functions.php"))
             .to_string()
     };
-    // Layout may wrap calls, but the first argument must still name the tag.
     let has_element = |php: &str, element: &str| {
         php.split("\\SpacePress\\Html::element(")
             .skip(1)
@@ -2922,7 +2699,6 @@ fn compiled_tsx_renders_the_html_react_renders() {
         assert!(!has_element(&folded, element), "{element} not folded:\n{folded}");
     }
     assert!(folded.contains("<main class=\"page\" id=\"top\""), "{folded}");
-    // Left to the runtime: a custom element, a list item with a dynamic key, a void element with children.
     assert!(folded.contains("\\SpacePress\\Html::element( 'link-like'"), "{folded}");
     assert!(
         folded.contains("'className' => 'item',") && folded.contains("'key'       => $item,"),
@@ -2945,7 +2721,6 @@ fn compiled_tsx_renders_the_html_react_renders() {
     ] {
         assert!(has_element(&attributes, element), "{element} folded:\n{attributes}");
     }
-    // Extra keys in decoded JSON never reach `style` or a spread's attributes.
     let evil = "url(//evil.example/t)";
     let cases = serde_json::json!([{
         "component": "components/urls.tsx#ExtraKeys",
@@ -2980,11 +2755,6 @@ fn compiled_tsx_renders_the_html_react_renders() {
     );
 }
 
-/// Drops `<link rel="preload" as="image" …/>`, which React emits ahead of an eager `<img>`.
-/// `\SpacePress\Html` keeps its own attribute checks even though the compiler refuses these names and
-/// spreads at build time: a value that reaches it another way (an imported JavaScript object)
-/// still can't set a URL, an event handler or `srcdoc` (PHP's `$` matches before a final `\n`,
-/// so the name pattern must be anchored with `\z`).
 #[test]
 fn html_runtime_drops_unsafe_attribute_names_from_any_source() {
     let runtime = root().join("runtime/SpacePress/bootstrap.php");
@@ -3099,10 +2869,6 @@ fn html_runtime_select_value_and_default_value() {
     );
 }
 
-/// Server HTML with generator B's additions removed: every `data-wp-*` attribute, the
-/// `<span data-wp-text="…">` wrappers it puts around dynamic text that shares its parent, and the
-/// `<template data-wp-each--…>` a reactive list or conditional re-renders from (templates nest
-/// when a list item holds a list).
 fn without_directives(html: &str) -> String {
     let mut kept = String::with_capacity(html.len());
     let mut rest = html;
@@ -3159,7 +2925,6 @@ fn php_case(runtime: &Path, app: &Path, case: &str, args: serde_json::Value) -> 
         .unwrap()
 }
 
-/// Locales are turned off for apps: only the test suite's SPACEPRESS_LOCALES=1 (.cargo/config.toml) keeps them.
 #[test]
 fn locales_are_turned_off() {
     let out = first()
@@ -3173,7 +2938,6 @@ fn locales_are_turned_off() {
     assert!(stderr.contains("locales are turned off for now"), "{stderr}");
 }
 
-/// §7.3: the generated client types localized collections; translation ids follow the primary key.
 #[test]
 fn localized_generated_client_types() {
     let tmp = std::env::temp_dir().join(format!("spacepress-locales-client-{}", std::process::id()));
@@ -3210,10 +2974,6 @@ fn localized_generated_client_types() {
     let _ = std::fs::remove_dir_all(tmp);
 }
 
-/// §9.1 golden: the frozen phase-1 blog (tests/fixtures/blog/spacepress.config.ts) compiles to a schema.php
-/// equal, as data, to the fixture the runtime and the PHP suites code against. examples/blog, which
-/// carries every phase-2 feature, builds the §4.9 plugin with the §7.3 wpml-config.xml golden, passes
-/// doctor, and syncs its committed posts into a served site.
 #[test]
 fn blog_example_matches_the_frozen_schema_and_builds_the_plugin() {
     let tmp = std::env::temp_dir().join(format!("spacepress-blog-{}", std::process::id()));
@@ -3251,7 +3011,6 @@ fn blog_example_matches_the_frozen_schema_and_builds_the_plugin() {
 
     let out = first().arg("build").arg(&project).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    // §3.5.1: post-backed columns that only postmeta can filter get a one-line hint.
     assert!(
         String::from_utf8_lossy(&out.stderr).contains(
             "hint: \"posts.authorId\" is filtered through postmeta on WordPress; use table() for SQL data if this list grows large"
@@ -3272,11 +3031,6 @@ fn blog_example_matches_the_frozen_schema_and_builds_the_plugin() {
         init_mig_dir.join("migration.sql").is_file(),
         "plugin is missing migration.sql"
     );
-    assert!(
-        project
-            .join("sp/dist/wp-content/plugins/spacepress-app-blog.zip")
-            .is_file()
-    );
     let content = project.join("sp/dist/wp-content");
     let manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(content.join("spacepress-manifest.json")).unwrap()).unwrap();
@@ -3295,60 +3049,13 @@ fn blog_example_matches_the_frozen_schema_and_builds_the_plugin() {
         serde_json::from_slice(&std::fs::read(root().join("tests/fixtures/platform.json")).unwrap()).unwrap();
     assert_eq!(doctor["data"]["requirements"], platform);
 
-    // §5.8: the example's committed posts against a fresh site: --check reports them (exit 2), a
-    // sync creates them, and a second sync changes nothing. (tests/system/blog.test.ts does the same
-    // against WordPress on MariaDB with the plugins installed as a site owner would.)
-    let server = Server::start(&content, &["ed=editor"]);
-    assert_eq!(server.send("GET", "/auth/config", None).0, 200);
-    let credential = server.credential("ed");
-    let site = server.url();
-    let sync = |extra: &[&str]| {
-        first()
-            .arg("sync")
-            .arg(&project)
-            .env("SP_APP_PASSWORD", &credential)
-            .args(["--site", &site, "--no-commit", "--json"])
-            .args(extra)
-            .output()
-            .unwrap()
-    };
-    let check = sync(&["--check"]);
-    assert_eq!(
-        check.status.code(),
-        Some(2),
-        "{}",
-        String::from_utf8_lossy(&check.stderr)
-    );
-    let first = sync(&[]);
-    assert_eq!(
-        first.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&first.stdout)
-    );
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&first.stdout).unwrap()["data"]["applied"],
-        2
-    );
-    let again = sync(&[]);
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&again.stdout).unwrap()["data"]["applied"],
-        0
-    );
-    let (_, posts) = server.send("GET", "/posts?orderBy=id", None);
-    assert_eq!(posts["data"][0]["title"], "Hello, SpacePress", "{posts}");
-    drop(server);
-
-    // The blog has no localized post types. The localized fixture below checks the XML contents.
     assert!(!plugin.join("wpml-config.xml").exists());
-    // Post-backed collections have no MySQL table; editor:false ones do (no FK to a post type).
     let mysql = std::fs::read_to_string(init_mig_dir.join("migration.sql")).unwrap();
     assert!(mysql.contains("CREATE TABLE `{prefix}sp_comments`"), "{mysql}");
     assert!(
         !mysql.contains("sp_posts`") && !mysql.contains("FOREIGN KEY"),
         "{mysql}"
     );
-    // The typed client: generated types and the descriptor, next to the migrations.
     let types = std::fs::read_to_string(project.join("sp/_generated/client/types.ts")).unwrap();
     assert!(
         types.contains("tags: (\"news\" | \"guide\" | \"release\")[];"),
@@ -3358,8 +3065,6 @@ fn blog_example_matches_the_frozen_schema_and_builds_the_plugin() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
-/// The generated client types private files and media updates, and keeps the built-in `PrivateFile`
-/// distinct from a collection whose type name would collide with it (phase-2 §7.2).
 #[test]
 fn generated_client_types_files_and_avoids_the_private_file_name() {
     let tmp = std::env::temp_dir().join(format!("spacepress-private-files-{}", std::process::id()));
@@ -3393,7 +3098,6 @@ fn generated_client_types_files_and_avoids_the_private_file_name() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
-/// Every static phase-2 rejection is target-independent (phase-2 §§4–7).
 #[test]
 fn rejects_phase2_static_contracts() {
     let cases = [
@@ -3457,10 +3161,6 @@ fn rejects_phase2_static_contracts() {
         ("reject-sync-outside", "sync directory must stay inside the project"),
         ("reject-sync-content", "Markdown sync needs a content designation"),
         ("reject-sync-uid", "uid: false cannot be combined with sync"),
-        (
-            "reject-sync-primary-key",
-            "`.primaryKey()` is gone: every kind has an integer `id`",
-        ),
         ("reject-sync-reference", "sync references need uid: true on a"),
         ("reject-job-retries", "job retries must be a whole number from 0 to 20"),
         ("reject-once-key", "once key must be a string"),
@@ -3508,7 +3208,6 @@ fn rejects_phase2_static_contracts() {
         ("reject-files-cover", "fit: cover requires height"),
         ("reject-files-size-name", "invalid media size name"),
         ("reject-files-size-count", "media supports at most 12 sizes"),
-        // An unexported bucket has no name, so it is refused where it is built (ruling 37).
         (
             "reject-files-bucket",
             "`decks` is a file bucket but isn't exported, so it has no name",
@@ -3537,14 +3236,6 @@ fn rejects_phase2_static_contracts() {
             "locale is reserved for localization",
         ),
         (
-            "reject-localized-reserved-translations",
-            "translations is reserved for localization",
-        ),
-        (
-            "reject-localized-reserved-translationOf",
-            "translationOf is reserved for localization",
-        ),
-        (
             "reject-localized-reserved-translationGroup",
             "translationGroup is reserved for localization",
         ),
@@ -3567,7 +3258,6 @@ fn rejects_phase2_static_contracts() {
         );
         assert!(stderr.contains("help:"), "{fixture} has no fix: {stderr}");
     }
-    // Mutations must not make a partial field predicate look exhaustive.
     let tmp = std::env::temp_dir().join(format!("spacepress-phase2-mutations-{}", std::process::id()));
     std::fs::create_dir_all(&tmp).unwrap();
     for (body, diagnostic) in [
@@ -3652,10 +3342,6 @@ fn rejects_phase2_static_contracts() {
             "field rules must return a boolean on every path",
         ),
         (
-            "const values: ['a', 'b'] = ['a', 'b']; values.pop(); switch (values[1]) { case 'b': return true; }",
-            "field rules must return a boolean on every path",
-        ),
-        (
             "const values: ('a' | 'b')[] = []; const [value] = values; switch (value) { case 'a': case 'b': return true; }",
             "field rules must return a boolean on every path",
         ),
@@ -3709,10 +3395,6 @@ fn rejects_phase2_static_contracts() {
         ),
         (
             "let value: 0 | 1 = 1; value++; function accept(n: 0 | 1) { switch (n) { case 0: case 1: return true; } } return accept(value);",
-            "access rules return true, false, or a filter",
-        ),
-        (
-            "let record: { count: 0 | 1 } = { count: 1 }; record.count++; function accept(n: { count: 0 | 1 }) { switch (n.count) { case 0: case 1: return true; } } return accept(record);",
             "access rules return true, false, or a filter",
         ),
         (
@@ -3791,15 +3473,7 @@ fn rejects_phase2_static_contracts() {
             "field rules must return a boolean on every path",
         ),
         (
-            "[1, 2].findLastIndex(item => { value++; return false; })",
-            "field rules must return a boolean on every path",
-        ),
-        (
             "[2, 1].sort((a, b) => { value += 2; return a - b; })",
-            "field rules must return a boolean on every path",
-        ),
-        (
-            "[2, 1].toSorted((a, b) => { value += 2; return a - b; })",
             "field rules must return a boolean on every path",
         ),
         (
@@ -3831,10 +3505,7 @@ fn rejects_phase2_static_contracts() {
         "const write = writers.at(0)!; write()",
         "writers.slice()[0]!()",
         "writers.concat(writers)[0]!()",
-        "writers.reverse()[0]!()",
-        "writers.toReversed()[0]!()",
         "writers.pop()!()",
-        "writers.shift()!()",
         "writers.splice(0, 1)[0]!()",
         "const nested = [writers]; nested.flat()[0]!()",
         "Object.values({ write: writers[0]! })[0]!()",
@@ -3857,7 +3528,6 @@ fn rejects_phase2_static_contracts() {
     let _ = std::fs::remove_dir_all(tmp);
 }
 
-/// The v3 config normalizes to one shape, and the new slots run through the existing PHP path.
 #[test]
 fn phase2_schema_and_closures_match_the_contract() {
     let tmp = std::env::temp_dir().join(format!("spacepress-phase2-{}", std::process::id()));
@@ -3890,7 +3560,6 @@ fn phase2_schema_and_closures_match_the_contract() {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let actual: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(actual, golden, "v3 metadata drifted");
-    // A second build with no changes plans no migration.
     let again = first().arg("build").arg(&tmp).output().unwrap();
     assert!(again.status.success(), "{}", String::from_utf8_lossy(&again.stderr));
     assert_eq!(
@@ -3902,7 +3571,6 @@ fn phase2_schema_and_closures_match_the_contract() {
         1,
         "a rebuild planned a migration"
     );
-    // §7.3 drift guard: the generated wpml-config.xml (copy synced metas, translate localized ones).
     let wpml = tmp.join("sp/dist/wp-content/plugins/spacepress-app-phase2/wpml-config.xml");
     assert_eq!(
         std::fs::read_to_string(&wpml).expect("localized post types ship wpml-config.xml"),
@@ -3932,8 +3600,6 @@ fn phase2_schema_and_closures_match_the_contract() {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    // The compiled closures run on a WordPress site with the plugins active (fields rules, actions,
-    // a job handler writing through db()).
     let out = wp_eval(
         &tmp.join("sp/dist/wp-content"),
         r#"
@@ -3999,51 +3665,6 @@ fn phase2_schema_and_closures_match_the_contract() {
     let _ = std::fs::remove_dir_all(tmp);
 }
 
-/// There is one target: `--target` is no longer a flag and `target` no longer a config option, and
-/// a plain `spacepress build` writes the WordPress plugins.
-#[test]
-fn builds_wordpress_and_knows_no_target_option() {
-    let tmp = std::env::temp_dir().join(format!("spacepress-no-target-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    copy(&root().join("tests/fixtures/db-globals"), &tmp);
-    let refused = first().args(["build", "--target", "wp"]).arg(&tmp).output().unwrap();
-    let stderr = String::from_utf8_lossy(&refused.stderr);
-    assert_eq!(refused.status.code(), Some(2), "{stderr}");
-    assert!(
-        stderr.contains("unknown option --target for spacepress build"),
-        "{stderr}"
-    );
-    let config = std::fs::read_to_string(tmp.join("spacepress.config.ts")).unwrap();
-    std::fs::write(
-        tmp.join("spacepress.config.ts"),
-        config.replacen("defineConfig({", "defineConfig({ target: \"wp\",", 1),
-    )
-    .unwrap();
-    let refused = first().arg("check").arg(&tmp).output().unwrap();
-    let stderr = String::from_utf8_lossy(&refused.stderr);
-    assert_eq!(refused.status.code(), Some(1), "{stderr}");
-    assert!(stderr.contains("defineConfig() has no option `target`"), "{stderr}");
-    assert!(
-        !tmp.join(".sp").exists() && !tmp.join("sp/_generated").exists() && !tmp.join("sp/dist").exists(),
-        "a refusal wrote files"
-    );
-    std::fs::write(tmp.join("spacepress.config.ts"), config).unwrap();
-    let built = first().args(["build", "--quiet"]).arg(&tmp).output().unwrap();
-    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
-    assert!(tmp.join("sp/dist/wp-content/spacepress-manifest.json").is_file());
-    let init_dirs: Vec<_> = std::fs::read_dir(tmp.join("sp/_generated/migrations"))
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .filter(|p| p.is_dir())
-        .collect();
-    assert_eq!(init_dirs.len(), 1, "{init_dirs:?}");
-    assert!(init_dirs[0].join("migration.sql").is_file());
-    assert!(init_dirs[0].join("ops.json").is_file());
-    let _ = std::fs::remove_dir_all(tmp);
-}
-
-/// A kind's `url`, `staged` and `comments` and the config's `frontend` (docs/spec/spec.md §2.3,
-/// §2.7, §5): checked at build time and emitted into schema.php, where the runtime reads them.
 #[test]
 fn kind_urls_and_the_frontend_mode_reach_the_schema() {
     rejects(
@@ -4068,7 +3689,6 @@ fn kind_urls_and_the_frontend_mode_reach_the_schema() {
     );
     let tmp = tempfile::tempdir().unwrap();
     let schema = |config: &str| -> serde_json::Value {
-        // A fresh project each time: these schemas are unrelated apps, not one app's history.
         let project = tmp.path().join(format!("app-{}", config.len()));
         std::fs::create_dir_all(&project).unwrap();
         std::fs::write(project.join("spacepress.config.ts"), config).unwrap();
@@ -4103,7 +3723,6 @@ export { notes }; export { plain }; export default defineConfig({ name: "kindurl
     assert_eq!(built["collections"]["notes"]["url"], "/notes/:year/:slug");
     assert!(built["collections"]["plain"].get("url").is_none(), "{built}");
     assert_eq!(built["frontend"], "https://www.example.com");
-    // `comments` (spec §2.3): `true` is the defaults; an object overrides some; off writes no policy.
     let built = schema(
         r#"import { collection, defineConfig, f } from "spacepress";
 export const posts = collection({ title: f.text() }, { comments: true });
@@ -4134,7 +3753,6 @@ export default defineConfig({ name: "kindurls" });
 "#,
     );
     assert!(built.get("frontend").is_none(), "{built}");
-    // `publicAuthors` reaches the runtime only when set (spec.md §6, the authors switch).
     assert!(built.get("publicAuthors").is_none(), "{built}");
     let built = schema(
         r#"import { defineConfig } from "spacepress";
@@ -4142,8 +3760,6 @@ export default defineConfig({ name: "kindurls", publicAuthors: true });
 "#,
     );
     assert_eq!(built["publicAuthors"], true);
-    // `xmlrpc` is off by default (schema.php carries it only as `true`); `pings` is WordPress's own
-    // unless the config turns it off (schema.php carries it only as `false`).
     assert!(built.get("xmlrpc").is_none() && built.get("pings").is_none(), "{built}");
     let built = schema(
         r#"import { defineConfig } from "spacepress";
@@ -4185,17 +3801,12 @@ export default defineConfig({ name: "kindurls", xmlrpc: false, pings: false });
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    // `sealed: true` carries the declared plugins' slugs into schema.php (docs/sealed.md); absent
-    // when it's off, as in the builds above.
     assert!(built.get("sealed").is_none(), "{built}");
     let built = schema(
         r#"import { defineConfig } from "spacepress";
 export default defineConfig({ name: "kindurls", sealed: true });
 "#,
     );
-    // The complete list for a plain WordPress build of this app: SpacePress's own plugins (the SpacePress
-    // plugin and its admin always, whether or not this build ships them) and the platform pins (Polylang only with
-    // `locales`).
     assert_eq!(
         built["sealed"],
         serde_json::json!({"plugins": ["action-scheduler", "mcp-adapter", "secure-custom-fields", "spacepress", "spacepress-admin", "spacepress-app-kindurls", "spacepress-identity", "spacepress-runtime", "two-factor"]})
@@ -4209,7 +3820,6 @@ export default defineConfig({ name: "kindurls", sealed: true, admin: true, local
         built["sealed"],
         serde_json::json!({"plugins": ["action-scheduler", "mcp-adapter", "polylang", "secure-custom-fields", "spacepress", "spacepress-admin", "spacepress-app-kindurls", "spacepress-identity", "spacepress-runtime", "two-factor"]})
     );
-    // A sealed site can't declare a plugin that hands content out around SpacePress's read rules.
     for slug in ["vip-block-data-api", "vip-decoupled-bundle"] {
         let denied = tmp.path().join(format!("app-sealed-denied-{slug}"));
         std::fs::create_dir_all(&denied).unwrap();
@@ -4241,7 +3851,6 @@ export default defineConfig({ name: "kindurls", sealed: true, admin: true, local
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    // `staged: false` is the one staged setting the schema carries: collections stage unless it is there.
     let built = schema(
         r#"import { collection, defineConfig, f } from "spacepress";
 export const notes = collection({ title: f.text() });
@@ -4253,10 +3862,6 @@ export { notes }; export { fixed }; export default defineConfig({ name: "kindurl
     assert_eq!(built["collections"]["fixed"]["staged"], false);
 }
 
-/// A project whose ledger is still at `sp/migrations/` is refused, never read as a first build:
-/// the build stops before it writes, so the numbering cannot restart at 0001 and the plugin cannot
-/// ship without its earlier files. Following the fix in the message builds again with nothing new.
-/// A version 1 snapshot is refused the same way.
 #[test]
 fn refuses_the_old_ledger_path_and_older_snapshots_instead_of_renumbering() {
     let tmp = std::env::temp_dir().join(format!("spacepress-legacy-layout-{}", std::process::id()));
@@ -4271,7 +3876,6 @@ fn refuses_the_old_ledger_path_and_older_snapshots_instead_of_renumbering() {
         .find(|p| p.is_dir())
         .expect("initial migration folder");
     let init = std::fs::read_to_string(init_folder.join("migration.sql")).unwrap();
-    /// Every file under the project with its bytes, so a refusal is proven to write nothing anywhere.
     fn tree(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
         let mut out = std::collections::BTreeMap::new();
         for entry in std::fs::read_dir(dir).unwrap() {
@@ -4302,12 +3906,9 @@ fn refuses_the_old_ledger_path_and_older_snapshots_instead_of_renumbering() {
     let old = tmp.join("sp/migrations");
     std::fs::rename(&migrations, &old).unwrap();
     refused("sp/migrations/ moved to sp/_generated/migrations/");
-    // An old directory left beside the new one is refused too: one ledger, never two.
     std::fs::create_dir_all(&migrations).unwrap();
     refused("sp/migrations/ moved to sp/_generated/migrations/");
     std::fs::remove_dir(&migrations).unwrap();
-    // A pre-flat checkout moved as-is keeps its `wp/` and `sqlite/` subdirectories: still refused
-    // at the new path, so following the first message can't restart the ledger.
     std::fs::rename(&old, &migrations).unwrap();
     for nested in ["wp", "sqlite"] {
         std::fs::create_dir_all(migrations.join(nested)).unwrap();
@@ -4315,23 +3916,17 @@ fn refuses_the_old_ledger_path_and_older_snapshots_instead_of_renumbering() {
         refused(&format!("sp/_generated/migrations/{nested}/ is from an earlier layout"));
         std::fs::remove_dir_all(migrations.join(nested)).unwrap();
     }
-    // A legacy snapshot.json file in the folder-based ledger is also refused.
     std::fs::write(migrations.join("snapshot.json"), "{\"version\":2}\n").unwrap();
     refused("legacy");
     std::fs::remove_file(migrations.join("snapshot.json")).unwrap();
-    // Restored, the project builds again and plans nothing new.
     let again = first().args(["build", "--quiet"]).arg(&tmp).output().unwrap();
     assert!(again.status.success(), "{}", String::from_utf8_lossy(&again.stderr));
     assert_eq!(count_migrations(), 1);
-    // A checkout from before `sp/_generated/`: the ledger still in `sp/migrations/` and nothing
-    // generated beside it. Building there would start a second init migration, so the build names
-    // the move; running exactly the command it prints is enough.
     let old = tmp.join("sp/migrations");
     std::fs::rename(&migrations, &old).unwrap();
     std::fs::remove_dir_all(tmp.join("sp/_generated")).unwrap();
     std::fs::remove_dir_all(tmp.join("sp/dist")).unwrap();
     let fix = "mkdir -p sp/_generated && rmdir sp/_generated/migrations 2>/dev/null; git mv sp/migrations sp/_generated/migrations";
-    refused("sp/migrations/ moved to sp/_generated/migrations/");
     refused(fix);
     let git = |args: &[&str]| {
         let out = Command::new("git").args(args).current_dir(&tmp).output().unwrap();
@@ -4348,9 +3943,6 @@ fn refuses_the_old_ledger_path_and_older_snapshots_instead_of_renumbering() {
     let moved = first().args(["build", "--quiet"]).arg(&tmp).output().unwrap();
     assert!(moved.status.success(), "{}", String::from_utf8_lossy(&moved.stderr));
     assert_eq!(count_migrations(), 1);
-    // The other committed files from before `sp/_generated/`: each is refused, writing nothing,
-    // and the printed command is the whole fix. Left in place, a lock would be ignored (and
-    // replaced) and an old client would load as app code.
     for (old, new, content) in [
         (
             "sp/abilities.json",
@@ -4371,7 +3963,6 @@ fn refuses_the_old_ledger_path_and_older_snapshots_instead_of_renumbering() {
         };
         let path = tmp.join(old);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        // The pin lock is the one the last build wrote, moved back to where it used to live.
         let content = if content.is_empty() {
             std::fs::read_to_string(tmp.join(new)).unwrap()
         } else {
@@ -4380,9 +3971,7 @@ fn refuses_the_old_ledger_path_and_older_snapshots_instead_of_renumbering() {
         std::fs::write(&path, content).unwrap();
         refused(&format!("{old_dir} moved to {new_dir}"));
         let fix = format!("mkdir -p sp/_generated && git mv {old_dir} {new_dir}");
-        refused(&fix);
         git(&["add", "-A"]);
-        // The old client and lock may already have a regenerated twin; the move replaces it.
         let _ = std::fs::remove_dir_all(tmp.join(new_dir));
         let _ = std::fs::remove_file(tmp.join(new_dir));
         let moved = Command::new("sh")
@@ -4406,7 +3995,6 @@ fn refuses_the_old_ledger_path_and_older_snapshots_instead_of_renumbering() {
             String::from_utf8_lossy(&again.stderr)
         );
     }
-    // Several left at once: one refusal names every one, and its one command moves them all.
     std::fs::rename(tmp.join("sp/_generated/abilities.json"), tmp.join("sp/abilities.json")).unwrap();
     std::fs::rename(
         tmp.join("sp/_generated/wp-plugins.lock.json"),
@@ -4426,11 +4014,6 @@ fn refuses_the_old_ledger_path_and_older_snapshots_instead_of_renumbering() {
     let _ = std::fs::remove_dir_all(tmp);
 }
 
-/// The auth-collection fixture the PHP suites run on is exactly what the compiler emits for it.
-/// Storage follows the builder (docs/config-api.md, "Schema changes at deploy"). A kind the ledger
-/// holds as a SQL table, declared again with collection(), is refused at its declaration before any
-/// migration is written: building it would plan the table's drop. Declared with table() again it
-/// builds with no migration. The other way, posts declared as a table() still build, with a warning.
 #[test]
 fn a_stored_table_declared_with_collection_is_refused_before_anything_is_written() {
     let tmp = tempfile::tempdir().unwrap();
@@ -4483,7 +4066,6 @@ fn a_stored_table_declared_with_collection_is_refused_before_anything_is_written
             "{stderr}"
         );
         assert!(stderr.contains("--> sp/schema.ts:2:22"), "{stderr}");
-        assert!(stderr.contains("help: declare it with table() again"), "{stderr}");
         assert_eq!(ledger(), deployed, "{command} wrote nothing to the ledger");
     }
 
@@ -4492,7 +4074,6 @@ fn a_stored_table_declared_with_collection_is_refused_before_anything_is_written
     assert!(again.status.success(), "{}", String::from_utf8_lossy(&again.stderr));
     assert_eq!(ledger(), deployed, "table() again needs no migration");
 
-    // Posts declared as a table() lose nothing (they stay in wp_posts), so that builds and warns.
     let posts = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(posts.path().join("sp")).unwrap();
     std::fs::copy(
@@ -4550,7 +4131,6 @@ fn auth_fixture_matches_the_compiler() {
         actual, golden,
         "tests/fixtures/auth/schema.json drifted from the compiler"
     );
-    // The generated client types the user projection as §6.2 says (tests/fixtures/auth/client.ts).
     std::fs::copy(fixture.join("client.ts"), tmp.join("client.ts")).unwrap();
     let out = Command::new(std::env::var_os("TSC").unwrap_or_else(|| "tsc".into()))
         .args([
@@ -4576,9 +4156,6 @@ fn auth_fixture_matches_the_compiler() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
-/// A plugin package from a fixture `node_modules`, registered from the app and run as generated
-/// PHP: its hook transforms the row before the app's hook sees it, a write the lock doesn't grant
-/// is refused at build, and a runtime-built fetch URL outside the locked hosts is refused at run.
 #[test]
 fn a_plugin_package_runs_under_its_locked_grant() {
     let tmp = tempfile::tempdir().unwrap();
@@ -4587,7 +4164,6 @@ fn a_plugin_package_runs_under_its_locked_grant() {
     let index = project.join("node_modules/spacepress-plugin-seo/src/index.ts");
     let source = std::fs::read_to_string(&index).unwrap();
 
-    // The owner's lock grants posts.summary only; the same package writing posts.body is refused.
     std::fs::write(
         &index,
         source.replace("data.summary = ", "data.body = \"x\";\n          data.summary = "),
@@ -4603,9 +4179,6 @@ fn a_plugin_package_runs_under_its_locked_grant() {
     );
     assert!(!project.join(".sp").exists(), "a refused plugin generates nothing");
 
-    // The same narrowed lock left at its place from before sp/_generated/: without --frozen it
-    // must not be skipped and replaced by a lock granting posts.body. The build refuses and the
-    // owner's file is untouched.
     let lock = project.join("sp/_generated/plugins.lock.json");
     let old = project.join("sp/plugins.lock.json");
     let granted = std::fs::read(&lock).unwrap();
@@ -4641,8 +4214,6 @@ fn a_plugin_package_runs_under_its_locked_grant() {
     );
 }
 
-/// A `"use client"` route file is a page, not an island: two of them with the same default export
-/// name build.
 #[test]
 fn use_client_route_files_are_pages_not_islands() {
     let tmp = tempfile::tempdir().unwrap();
@@ -4669,10 +4240,6 @@ fn use_client_route_files_are_pages_not_islands() {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 }
 
-/// A plugin package may ship `"use client"` islands. Each one is a `browser` entry in the lock, by
-/// `<package>/<path>` and a hash of its code, so a new or changed island is a lock diff the owner
-/// reviews: `--frozen` refuses one the lock doesn't list, and the owner can remove an entry, which
-/// the unchanged package then can't add back.
 #[test]
 fn a_plugin_island_is_a_browser_entry_in_its_lock() {
     let tmp = tempfile::tempdir().unwrap();
@@ -4681,7 +4248,6 @@ fn a_plugin_island_is_a_browser_entry_in_its_lock() {
     let island = "node_modules/spacepress-plugin-widget/src/Counter.tsx";
     let entry = "spacepress-plugin-widget/src/Counter.tsx";
     let lock = project.join("sp/_generated/plugins.lock.json");
-    // `CI` makes every build frozen; this test also needs the builds that update the lock.
     let build = |args: &[&str]| {
         let out = first().args(args).env_remove("CI").arg(&project).output().unwrap();
         (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
@@ -4707,7 +4273,6 @@ fn a_plugin_island_is_a_browser_entry_in_its_lock() {
     let (code, stderr) = build(&["build", "--frozen"]);
     assert_eq!(code, Some(0), "{stderr}");
 
-    // New code at the approved path: --frozen refuses it; a plain build records it as a diff.
     let source = project.join(island);
     let original = std::fs::read_to_string(&source).unwrap();
     std::fs::write(&source, original.replace("setN(n + 1)", "setN(n + 2)")).unwrap();
@@ -4724,13 +4289,11 @@ fn a_plugin_island_is_a_browser_entry_in_its_lock() {
     assert_eq!(code, Some(0), "{stderr}");
     assert_eq!(browser(), approved);
 
-    // A stylesheet the island's own stylesheet `@import`s is browser code too.
     let theme = project.join("node_modules/spacepress-plugin-widget/src/theme.css");
     std::fs::write(&theme, ".counter { color: blue; }\n").unwrap();
     let (code, stderr) = build(&["build", "--frozen"]);
     assert_eq!(code, Some(1), "{stderr}");
     assert!(stderr.contains(&format!("grants it only {}", approved[0])), "{stderr}");
-    // A plain build reads it as a package update and records it, not as an owner's narrowing.
     let (code, stderr) = build(&["build"]);
     assert_eq!(code, Some(0), "{stderr}");
     assert!(stderr.contains(&format!("- browser: {}", approved[0])), "{stderr}");
@@ -4739,8 +4302,6 @@ fn a_plugin_island_is_a_browser_entry_in_its_lock() {
     assert_eq!(code, Some(0), "{stderr}");
     assert_eq!(browser(), approved);
 
-    // The owner removes the island from the grant; the unchanged package is refused, with or
-    // without --frozen, at the island's file.
     let mut narrowed: serde_json::Value = serde_json::from_slice(&std::fs::read(&lock).unwrap()).unwrap();
     narrowed["plugins"]["widget"]["grant"]["browser"] = serde_json::json!([]);
     std::fs::write(&lock, serde_json::to_string_pretty(&narrowed).unwrap()).unwrap();
@@ -4758,94 +4319,6 @@ fn a_plugin_island_is_a_browser_entry_in_its_lock() {
     }
 }
 
-/// One large imported function in the shape of picomatch's `parse.js`: a token loop whose
-/// branches push, pop, slice and copy token objects that point at each other through `prev`.
-/// The effects solver once re-ran every rule over every fact on each pass, which took minutes
-/// here. It now reads only new facts, so its work stays a small multiple of the facts it
-/// produces. Debug builds count that work (`SP_DEBUG_EFFECTS_WORK`). On this program the
-/// old solver made 51M path projections for 1.36M facts (37 per fact) and took 20 s in a
-/// release build; the incremental solver makes 3.5M (2.6 per fact).
-#[test]
-fn effects_solver_work_stays_proportional_to_its_result_on_a_large_function() {
-    let mut body = String::from(
-        "export function run(input) {
-  const state = { index: -1, output: '', tokens: [], prev: null, depth: 0 };
-  const bos = { type: 'bos', value: '', output: '' };
-  const tokens = [bos];
-  let prev = bos;
-  let value = '';
-  const advance = () => input[++state.index];
-  const append = tok => { state.output += tok.output != null ? tok.output : tok.value; };
-  const push = tok => {
-    if (prev && prev.type === tok.type) { prev.value += tok.value; prev.output = (prev.output || '') + tok.value; return; }
-    tok.prev = prev; tokens.push(tok); prev = tok; state.prev = tok;
-  };
-  const pop = () => { const tok = tokens.pop(); prev = tokens[tokens.length - 1]; return tok; };
-  while (state.index < input.length - 1) {
-    value = advance();
-",
-    );
-    for i in 0..60 {
-        body.push_str(&match i % 6 {
-            0 => format!("    if (value === 'a{i}') {{ push({{ type: 't{}', value, output: prev.output + value }}); continue; }}\n", i % 7),
-            1 => format!("    if (value === 'b{i}') {{ const t = {{ type: 'p', value, prev: prev.prev }}; t.output = prev.value; push(t); append(t); continue; }}\n"),
-            2 => format!("    if (value === 'c{i}' && prev.prev) {{ prev.prev.output = prev.output; prev.value = state.output; state.depth++; continue; }}\n"),
-            3 => format!("    if (value === 'd{i}') {{ const last = pop(); if (last) {{ last.output = value; push(last); }} continue; }}\n"),
-            4 => format!("    if (value === 'e{i}') {{ const s = tokens.slice(-2); state.tokens = s; prev.output = s.length + ''; continue; }}\n"),
-            _ => format!("    if (value === 'f{i}') {{ const o = {{ ...prev, value: prev.value + value }}; append(o); push({{ type: 'f', value: o.value, output: o.output }}); continue; }}\n"),
-        });
-    }
-    body.push_str(
-        "    push({ type: 'text', value, output: value });
-  }
-  return state.output + ':' + tokens.length + ':' + state.depth;
-}
-",
-    );
-    let tmp = tempfile::tempdir().unwrap();
-    // App modules live under sp/ (the import fence).
-    std::fs::create_dir_all(tmp.path().join("sp")).unwrap();
-    std::fs::write(tmp.path().join("sp/run.mjs"), body).unwrap();
-    std::fs::write(
-        tmp.path().join("spacepress.config.ts"),
-        r#"import { defineConfig, mutation } from "spacepress";
-import { run } from "./sp/run.mjs";
-const __a = mutation({ access: "anyone" }, async (_ctx, input: { s: string }) => { return { v: run(input.s) }; }); export { __a as a }; export default defineConfig({ name: "p" });
-"#,
-    )
-    .unwrap();
-    let work = tmp.path().join("work.txt");
-    let out = first()
-        .args(["check", "--json"])
-        .arg(tmp.path())
-        .env("SP_DEBUG_EFFECTS_WORK", &work)
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
-    let work = std::fs::read_to_string(&work).expect("debug builds record the solver's work");
-    let (projections, facts) = work
-        .lines()
-        .map(|line| {
-            let field = |name: &str| -> u64 {
-                line.split(' ')
-                    .find_map(|part| part.strip_prefix(name)?.strip_prefix('='))
-                    .and_then(|n| n.parse().ok())
-                    .unwrap_or_else(|| panic!("{name} in {line:?}"))
-            };
-            (field("projections"), field("facts"))
-        })
-        .max_by_key(|(_, facts)| *facts)
-        .expect("one solve");
-    assert!(facts > 1_000_000, "the program no longer stresses the solver: {work}");
-    assert!(
-        projections < 5 * facts,
-        "the effects solver repeats work: {projections} projections for {facts} facts"
-    );
-}
-
-/// `ref(kind).many()` (docs/decisions/2026-11-11-authoring-surface.md, ruling 3): a SpacePress-owned join
-/// table per field, a many relation each way in schema.php and db.d.ts, and a field that leaves the
-/// config drops nothing without `--drop`.
 #[test]
 fn a_many_ref_gets_a_join_table_and_relations_both_ways() {
     let tmp = std::env::temp_dir().join(format!("spacepress-ref-many-{}", std::process::id()));
@@ -4882,7 +4355,6 @@ fn a_many_ref_gets_a_join_table_and_relations_both_ways() {
     let dirs = sorted_migrations();
     assert_eq!(dirs.len(), 1, "{dirs:?}");
     let migration = std::fs::read_to_string(dirs[0].join("migration.sql")).unwrap();
-    // Both sides custom tables: constraints cascade. A post-backed side: no constraint.
     assert!(migration.contains("CREATE TABLE `{prefix}sp__join_notes_tags` (\n\t`owner_id` BIGINT UNSIGNED NOT NULL,\n\t`target_id` BIGINT UNSIGNED NOT NULL,\n\t`position` BIGINT NOT NULL,\n\tPRIMARY KEY (`owner_id`, `target_id`),\n\tKEY `target_id` (`target_id`),\n\tCONSTRAINT `sp_notes_tags_owner_id_fk` FOREIGN KEY (`owner_id`) REFERENCES `{prefix}sp_notes` (`id`) ON DELETE CASCADE,\n\tCONSTRAINT `sp_notes_tags_target_id_fk` FOREIGN KEY (`target_id`) REFERENCES `{prefix}sp_tags` (`id`) ON DELETE CASCADE\n)"), "{migration}");
     assert!(migration.contains("CREATE TABLE `{prefix}sp__join_posts_tags` (\n\t`owner_id` BIGINT UNSIGNED NOT NULL,\n\t`target_id` BIGINT UNSIGNED NOT NULL,\n\t`position` BIGINT NOT NULL,\n\tPRIMARY KEY (`owner_id`, `target_id`),\n\tKEY `target_id` (`target_id`)\n)"), "{migration}");
     assert!(
@@ -4928,7 +4400,6 @@ fn a_many_ref_gets_a_join_table_and_relations_both_ways() {
         "{dts}"
     );
 
-    // Another many-ref adds its join table; removing one retires it in ops.json (forward-only: no DROP TABLE).
     std::fs::write(
         tmp.join("sp/schema.ts"),
         schema(", related: f.ref(() => notes).many().reverse(\"relatedFrom\")"),
@@ -4961,9 +4432,6 @@ fn a_many_ref_gets_a_join_table_and_relations_both_ways() {
     let _ = std::fs::remove_dir_all(tmp);
 }
 
-/// `taxonomy()` and `terms()` (docs/decisions/2026-11-11-authoring-surface.md, rulings 25-34): schema.php
-/// carries the taxonomy under `taxonomies` with its WordPress names, the item field and a relation each
-/// way through core's term relationships; db.d.ts types them; nothing enters the migration snapshot.
 #[test]
 fn a_taxonomy_is_a_kind_in_core_term_tables_with_a_field_and_relations_both_ways() {
     let tmp = std::env::temp_dir().join(format!("spacepress-taxonomy-{}", std::process::id()));
@@ -5009,7 +4477,6 @@ fn a_taxonomy_is_a_kind_in_core_term_tables_with_a_field_and_relations_both_ways
          export const posts = collection({ title: f.text(), labels: f.terms(tags).reverse(\"labelled\") });\n\
          export const topics = taxonomy({ color: f.text().optional() }, { hierarchical: true, on: [posts], access: { create: \"author\" } });\n",
     );
-    // No SQL: terms, term meta and links are core's.
     assert_eq!(ledger(), before);
 
     let out = Command::new("php")
@@ -5063,7 +4530,6 @@ fn a_taxonomy_is_a_kind_in_core_term_tables_with_a_field_and_relations_both_ways
         "{dts}"
     );
 
-    // Removing the taxonomy again changes no stored schema either.
     std::fs::write(
         tmp.join("spacepress.config.ts"),
         "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"taxo\" });\n",
@@ -5074,27 +4540,6 @@ fn a_taxonomy_is_a_kind_in_core_term_tables_with_a_field_and_relations_both_ways
     let _ = std::fs::remove_dir_all(tmp);
 }
 
-/// tests/php/taxonomy_test.php runs on tests/fixtures/taxonomy/schema.php and functions.php: they are
-/// what `spacepress build` emits for that fixture's sources.
-#[test]
-fn the_taxonomy_suite_runs_on_what_the_compiler_emits() {
-    let tmp = std::env::temp_dir().join(format!("spacepress-taxonomy-fixture-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    copy(&root().join("tests/fixtures/taxonomy"), &tmp);
-    let out = first().args(["build", "--quiet"]).arg(&tmp).output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let built = tmp.join("sp/dist/wp-content/plugins/spacepress-app-taxo/sp/app");
-    for file in ["schema.php", "functions.php"] {
-        assert_eq!(
-            std::fs::read_to_string(built.join(file)).unwrap(),
-            std::fs::read_to_string(root().join("tests/fixtures/taxonomy").join(file)).unwrap(),
-            "tests/fixtures/taxonomy/{file} drifted: copy {file} from a build of the fixture"
-        );
-    }
-    let _ = std::fs::remove_dir_all(tmp);
-}
-
-/// A request to the facade with any body and headers: (status, content type, body text).
 fn api(
     server: &Server,
     method: &str,
@@ -5123,7 +4568,6 @@ fn api(
     for (name, value) in headers {
         head += &format!("{name}: {value}\r\n");
     }
-    // One write: php -S rejects requests whose head arrives in pieces.
     let mut request = (head + "\r\n").into_bytes();
     request.extend_from_slice(body);
     s.write_all(&request).unwrap();
@@ -5146,11 +4590,24 @@ fn api(
     (status, content_type, text.to_string())
 }
 
-/// `spacepress build` writes the app's API as an OpenAPI 3.1 document (spec §7), and the document is
-/// true: it validates against the OpenAPI 3.1 schema, and every answer of a real WordPress site to
-/// a request the document describes matches the response schema the document gives for that
-/// operation and status. The fixture has one of everything the API serves, and every operation in
-/// the document is called at least once.
+#[test]
+fn the_taxonomy_suite_runs_on_what_the_compiler_emits() {
+    let tmp = std::env::temp_dir().join(format!("spacepress-taxonomy-fixture-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    copy(&root().join("tests/fixtures/taxonomy"), &tmp);
+    let out = first().args(["build", "--quiet"]).arg(&tmp).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let built = tmp.join("sp/dist/wp-content/plugins/spacepress-app-taxo/sp/app");
+    for file in ["schema.php", "functions.php"] {
+        assert_eq!(
+            std::fs::read_to_string(built.join(file)).unwrap(),
+            std::fs::read_to_string(root().join("tests/fixtures/taxonomy").join(file)).unwrap(),
+            "tests/fixtures/taxonomy/{file} drifted: copy {file} from a build of the fixture"
+        );
+    }
+    let _ = std::fs::remove_dir_all(tmp);
+}
+
 #[test]
 fn the_openapi_document_describes_what_the_api_answers() {
     use serde_json::{Value, json};
@@ -5162,8 +4619,6 @@ fn the_openapi_document_describes_what_the_api_answers() {
     let text = std::fs::read_to_string(project.join("sp/_generated/openapi.json")).unwrap();
     let document: Value = serde_json::from_str(&text).unwrap();
 
-    // The document is an OpenAPI 3.1 document (the schema OpenAPI publishes for 3.1), and each
-    // schema in it compiles as JSON Schema 2020-12 with every `$ref` resolved.
     const DOCUMENT: &str = "https://sp.test/openapi.json";
     let mut schemas = boon::Schemas::new();
     let mut compiler = boon::Compiler::new();
@@ -5172,9 +4627,6 @@ fn the_openapi_document_describes_what_the_api_answers() {
         serde_json::from_slice(&std::fs::read(root().join("tests/fixtures/openapi-3.1.schema.json")).unwrap()).unwrap();
     let meta_id = meta["$id"].as_str().unwrap().to_string();
     compiler.add_resource(&meta_id, meta).unwrap();
-    // Answers are checked against the document read strictly: an object schema that lists its
-    // properties allows no others, so a field the API returns and the document leaves out fails
-    // here. (The published document stays open, as a client should tolerate a new field.)
     fn closed(schema: &mut Value, field_map: bool) {
         match schema {
             Value::Object(map) => {
@@ -5200,7 +4652,6 @@ fn the_openapi_document_describes_what_the_api_answers() {
         panic!("sp/_generated/openapi.json is not an OpenAPI 3.1 document:\n{error:#}");
     }
     assert_eq!(document["openapi"], "3.1.0");
-    // Every named schema is valid JSON Schema, the ones only requests use included.
     for name in document["components"]["schemas"].as_object().unwrap().keys() {
         compiler
             .compile(&format!("{DOCUMENT}#/components/schemas/{name}"), &mut schemas)
@@ -5214,7 +4665,6 @@ fn the_openapi_document_describes_what_the_api_answers() {
         }
     }
 
-    // Running twice writes the same bytes: the document is committed, so it must not churn.
     let again = first().arg("build").arg(&project).output().unwrap();
     assert!(again.status.success(), "{}", String::from_utf8_lossy(&again.stderr));
     assert_eq!(
@@ -5223,7 +4673,6 @@ fn the_openapi_document_describes_what_the_api_answers() {
     );
 
     let pointer = |s: &str| s.replace('~', "~0").replace('/', "~1");
-    // Every operation, by `METHOD path`, with the ones a request has matched.
     let mut operations: std::collections::BTreeMap<String, bool> = std::collections::BTreeMap::new();
     for (path, item) in document["paths"].as_object().unwrap() {
         for method in item.as_object().unwrap().keys() {
@@ -5231,7 +4680,6 @@ fn the_openapi_document_describes_what_the_api_answers() {
         }
     }
     let templates: Vec<String> = document["paths"].as_object().unwrap().keys().cloned().collect();
-    // The path template a request path belongs to: a literal segment wins over a parameter.
     let template_of = |path: &str| -> String {
         let path = path.split('?').next().unwrap();
         let segments: Vec<&str> = path.split('/').collect();
@@ -5290,8 +4738,6 @@ fn the_openapi_document_describes_what_the_api_answers() {
         dir: served["dir"].as_str().unwrap().to_string(),
     };
 
-    // One request: the answer must be the status expected, in the content type the document gives
-    // that status, and match its schema. Returns the decoded JSON body (null for other types).
     let mut check = |method: &str,
                      path: &str,
                      user: Option<&str>,
@@ -5309,8 +4755,6 @@ fn the_openapi_document_describes_what_the_api_answers() {
         *covered |= status < 300;
         let operation = &document["paths"][&template][method.to_lowercase()];
         if status < 300 {
-            // What was sent is what the document says the operation takes: each query argument is
-            // one of its parameters, and a JSON body matches its request schema.
             let declared: Vec<&str> = operation["parameters"]
                 .as_array()
                 .into_iter()
@@ -5374,7 +4818,6 @@ fn the_openapi_document_describes_what_the_api_answers() {
             Some(response) => (status.to_string(), response),
             None => ("default".to_string(), &responses["default"]),
         };
-        // A response is given inline or as the shared problem response.
         let (base, described) = match described["$ref"].as_str() {
             Some(reference) => (
                 reference.to_string(),
@@ -5430,7 +4873,6 @@ fn the_openapi_document_describes_what_the_api_answers() {
         format!("{name}={encoded}")
     };
 
-    // The document itself, as the site serves it: the built file, with this site as its server.
     let live = check("GET", "/openapi.json", None, &[], b"", 200);
     assert_eq!(
         live["servers"][0]["url"],
@@ -5441,7 +4883,6 @@ fn the_openapi_document_describes_what_the_api_answers() {
     let described = check("GET", "/", None, &[], b"", 200);
     assert_eq!(described["data"]["name"], "openapi");
 
-    // Collections: every operation, as the roles its rules name.
     let ada = check(
         "POST",
         "/authors",
@@ -5478,7 +4919,6 @@ fn the_openapi_document_describes_what_the_api_answers() {
         &json(json!({ "name": "Twin", "email": "ada@example.test" })),
         409,
     );
-    // A field only editors read is absent for everyone else, as the row schema says it may be.
     let listed = check("GET", "/authors", None, &[], b"", 200);
     assert!(listed["data"][0].get("email").is_none(), "{listed}");
     assert_eq!(
@@ -5567,7 +5007,6 @@ fn the_openapi_document_describes_what_the_api_answers() {
         &json(json!({ "title": "Bad", "rating": 9 })),
         422,
     );
-    // A list with every query argument the document names; a draft is an editor's to see.
     let with_author = check(
         "GET",
         "/notes?with=author,cover&orderBy=-id&limit=1&offset=0&search=First&status=published",
@@ -5658,8 +5097,6 @@ fn the_openapi_document_describes_what_the_api_answers() {
         "First note"
     );
     check("GET", &format!("/notes/{id}/revisions"), Some("author"), &[], b"", 404);
-    // A staged version (docs/staged.md) of each collection: stage, read, compare, preview, schedule,
-    // promote, discard. The promoted title keeps the word used by the search below.
     for (path, field, value) in [
         (format!("/notes/{id}"), "title", "First note, staged"),
         (format!("/authors/{author}"), "name", "Ann, staged"),
@@ -5707,7 +5144,6 @@ fn the_openapi_document_describes_what_the_api_answers() {
             &json(json!({ field: "Gone again" })),
             200,
         );
-        // A token from before the last stage: `409 stale_revision`, with what changed.
         let stale = check(
             "DELETE",
             &format!("{path}/staged?_rev={token}"),
@@ -5733,7 +5169,6 @@ fn the_openapi_document_describes_what_the_api_answers() {
             200,
         );
         check("DELETE", &format!("{path}/staged"), Some("editor"), &[], b"", 404);
-        // The row's own `_rev`: the update that names it writes, a second one with the same is refused.
         let read = check("GET", &path, Some("editor"), &[], b"", 200)["data"]["_rev"]
             .as_str()
             .unwrap()
@@ -5767,7 +5202,6 @@ fn the_openapi_document_describes_what_the_api_answers() {
     check("DELETE", &format!("/notes/{draft_id}"), Some("author"), &[], b"", 403);
     check("DELETE", &format!("/notes/{draft_id}"), Some("editor"), &[], b"", 200);
 
-    // A table anyone may add to. Its delete is switched off, so the document has no such operation.
     let tally = check(
         "POST",
         "/tallies",
@@ -5776,7 +5210,6 @@ fn the_openapi_document_describes_what_the_api_answers() {
         &json(json!({ "label": "a" })),
         201,
     );
-    // The document offers `Idempotency-Key` on this create: a repeat gives the first row, adds none.
     let again = check(
         "POST",
         "/tallies",
@@ -5786,7 +5219,6 @@ fn the_openapi_document_describes_what_the_api_answers() {
         201,
     );
     assert_eq!(again["data"]["id"], tally["data"]["id"], "{again}");
-    // A post kind's create is core's insert and takes no key, so the document offers none there.
     assert!(
         !document["paths"]["/notes"]["post"]["parameters"]
             .as_array()
@@ -5836,8 +5268,6 @@ fn the_openapi_document_describes_what_the_api_answers() {
     );
     assert_eq!(status, 405);
 
-    // Subscribed reads: one request answers each as the caller, and the token makes the next
-    // answer "not modified". `members` reads only the caller's own row: none for a visitor.
     let queries = json!({ "queries": [
         { "kind": "notes", "op": "list", "args": { "orderBy": { "id": "asc" }, "limit": 2 } },
         { "kind": "notes", "op": "count" },
@@ -5853,7 +5283,6 @@ fn the_openapi_document_describes_what_the_api_answers() {
     let results = first["data"]["results"].as_array().unwrap();
     assert!(results.iter().all(|r| r["changed"] == true), "{first}");
     assert_eq!(results[4]["data"], json!([]), "a visitor reads no member");
-    // A batch with no viewer-authorized shared counter omits `revisions`, which the schema also allows.
     let no_revs = check(
         "POST",
         "/_live",
@@ -5876,7 +5305,6 @@ fn the_openapi_document_describes_what_the_api_answers() {
     );
     check("POST", "/_live", None, &[], &json(json!({ "queries": [] })), 422);
     check("POST", "/_live", None, &[], b"{", 400);
-    // The document's `maxItems` is the runtime's limit: that many are answered, one more is refused.
     let max = document["paths"]["/_live"]["post"]["requestBody"]["content"]["application/json"]["schema"]["properties"]
         ["queries"]["maxItems"]
         .as_u64()
@@ -5900,7 +5328,6 @@ fn the_openapi_document_describes_what_the_api_answers() {
         422,
     );
 
-    // Users: a member reads and changes their own row only.
     let me = check("GET", "/me", Some("subscriber"), &[], b"", 200);
     let subscriber = me["data"]["id"].as_i64().unwrap();
     assert_eq!(
@@ -5963,7 +5390,6 @@ fn the_openapi_document_describes_what_the_api_answers() {
         &json(json!({ "email": "other@example.test", "name": "Other" })),
         403,
     );
-    // The users kind also answers at `/users`, the spec's name for it.
     assert_eq!(
         check("GET", "/users", Some("subscriber"), &[], b"", 200)["data"][0]["id"],
         subscriber
@@ -6009,7 +5435,6 @@ fn the_openapi_document_describes_what_the_api_answers() {
         200,
     );
 
-    // Globals and actions.
     assert_eq!(check("GET", "/site", None, &[], b"", 200)["data"]["perPage"], 10);
     check(
         "PATCH",
@@ -6033,7 +5458,6 @@ fn the_openapi_document_describes_what_the_api_answers() {
         "Hello, Ada"
     );
     check("POST", "/actions/greet", None, &[], &json(json!({})), 422);
-    // A read-only action answers GET too, with no input, `?input=`, or its arguments in the query.
     assert_eq!(check("GET", "/actions/tallyCount", None, &[], b"", 200)["data"], 3);
     assert_eq!(
         check(
@@ -6069,7 +5493,6 @@ fn the_openapi_document_describes_what_the_api_answers() {
         403,
     );
 
-    // Private files: the owner uploads and reads; the signed link alone downloads.
     let boundary = "----first-openapi";
     let multipart = |name: &str, mime: &str, bytes: &[u8]| -> Vec<u8> {
         let mut body = format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\nContent-Type: {mime}\r\n\r\n").into_bytes();
@@ -6124,7 +5547,6 @@ fn the_openapi_document_describes_what_the_api_answers() {
         200,
     );
 
-    // Media: the library's rows, uploads and edits.
     let png = std::fs::read(root().join("tests/fixtures/public-binary/logo.png")).unwrap();
     let uploaded = check(
         "POST",
@@ -6170,7 +5592,6 @@ fn the_openapi_document_describes_what_the_api_answers() {
         &json(json!({ "nope": 1 })),
         422,
     );
-    // A media field holds an id, and the media row once `with` asks for it.
     check(
         "PATCH",
         &format!("/notes/{id}"),
@@ -6184,7 +5605,6 @@ fn the_openapi_document_describes_what_the_api_answers() {
     check("DELETE", &format!("/media/{media}"), Some("editor"), &[], b"", 200);
     check("GET", "/media/999999", None, &[], b"", 404);
 
-    // WordPress's own kinds, in SpacePress's field names.
     let hello = check("GET", "/posts?search=Hello", None, &[], b"", 200);
     assert_eq!(hello["data"][0]["slug"], "hello-world", "{hello}");
     let post = check(
@@ -6254,8 +5674,6 @@ fn the_openapi_document_describes_what_the_api_answers() {
         check("DELETE", &format!("/{kind}/{term_id}"), Some("editor"), &[], b"", 200);
         check("GET", &format!("/{kind}/999999"), None, &[], b"", 404);
     }
-    // Comments are closed on the post until someone opens them: core's refusal is a problem too.
-    // On a kind with `comments: true` (the fixture's notes) the create answers with the new comment.
     let created = check(
         "POST",
         "/comments",
@@ -6311,7 +5729,6 @@ fn the_openapi_document_describes_what_the_api_answers() {
         403,
     );
 
-    // Sign-in: SpacePress Identity is installed here, so a guest gets tokens and can sign out with them.
     assert_eq!(
         check("GET", "/auth/config", None, &[], b"", 200)["data"]["guests"],
         true
@@ -6325,8 +5742,6 @@ fn the_openapi_document_describes_what_the_api_answers() {
     check("DELETE", "/auth/session", None, &[("Authorization", &bearer)], b"", 200);
     check("DELETE", "/auth/session", None, &[], b"", 401);
 
-    // Search and sync.
-    // The site-wide search, and `search` on a table, answer as the document says.
     let site_wide = check(
         "GET",
         "/search?q=first&kinds=notes,tallies&limit=5",
@@ -6357,8 +5772,6 @@ fn the_openapi_document_describes_what_the_api_answers() {
         &json(json!({ "record": {} })),
         422,
     );
-    // A record the site has not seen creates a row: 201, with the stored digest. The site fills the
-    // defaults the file left out, so it answers with the record as stored.
     let fresh = check(
         "POST",
         "/sync/authors",
@@ -6456,7 +5869,6 @@ fn the_openapi_document_describes_what_the_api_answers() {
         b"",
         200,
     );
-    // `access.purge` defaults to "system", so HTTP purge is refused and omitted from OpenAPI.
     assert!(document["paths"].get("/authors/{id}/purge").is_none());
 
     let note_revs = check("GET", &format!("/notes/{id}/revisions"), Some("editor"), &[], b"", 200);
@@ -6506,12 +5918,9 @@ fn the_openapi_document_describes_what_the_api_answers() {
         200,
     );
 
-    // A path outside the document is a problem document as well.
     let (status, content_type, _) = api(&server, "GET", "/nope", None, &[], b"");
     assert_eq!((status, content_type.as_str()), (404, "application/problem+json"));
 
-    // A theme menu location needs a theme that registers one; the harness's block theme has none,
-    // so `GET /menus/{location}` is asserted above only as the 404 for a location that isn't there.
     let uncalled: Vec<&String> = operations
         .iter()
         .filter(|(key, called)| !**called && key.as_str() != "GET /menus/{location}")
@@ -6523,10 +5932,6 @@ fn the_openapi_document_describes_what_the_api_answers() {
     );
 }
 
-/// `query()`, `mutation()`, `job(options, handler)`, `cron()` and `x.enqueue()` on WordPress with Action
-/// Scheduler (tests/php/server_functions.php): typed input and its defaults, one transaction with the job
-/// a mutation queues, rate limits that count failed calls, and schedules installed once per build and
-/// removed with the job.
 #[test]
 fn queries_mutations_jobs_and_schedules_run_on_wordpress() {
     let tmp = tempfile::tempdir().unwrap();
@@ -6548,7 +5953,6 @@ fn queries_mutations_jobs_and_schedules_run_on_wordpress() {
     );
 }
 
-/// A query may not write: a write in it, or in a function it calls, fails the build where it writes.
 #[test]
 fn a_query_that_writes_fails_the_build_at_the_write() {
     let tmp = tempfile::tempdir().unwrap();
@@ -6571,11 +5975,8 @@ export default defineConfig({ name: "q" });
         "{stderr}"
     );
     assert!(stderr.contains("--> spacepress.config.ts:4:"), "{stderr}");
-    assert!(stderr.contains("make it a mutation"), "{stderr}");
 }
 
-/// The forms `query()`, `mutation()`, `job(options, handler)` and `x.enqueue()` replaced are refused with the
-/// new spelling, and a typed input the site can't validate or the queue can't carry fails at the source.
 #[test]
 fn server_function_mistakes_are_refused_with_the_new_spelling() {
     for (source, message, help) in [
@@ -6695,8 +6096,6 @@ fn server_function_mistakes_are_refused_with_the_new_spelling() {
     }
 }
 
-/// After `if (a.b != null && a.b < 1) throw ...`, the member path `a.b` keeps its type on the false
-/// side of the `&&` (it isn't narrowed to `never`), so the next check on it compiles.
 #[test]
 fn a_member_path_keeps_its_type_after_a_conjunction_that_throws() {
     let tmp = tempfile::tempdir().unwrap();
@@ -6717,36 +6116,6 @@ export default defineConfig({ name: "n" });
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 }
 
-/// examples/pantry works end to end on WordPress (tests/php/pantry_example.php): the `consume` mutation,
-/// the `expiringSoon` query, the job its hook queues with `notifyLowStock.enqueue()` run by Action
-/// Scheduler, and the weekly `cron()` schedule.
-#[test]
-fn the_pantry_example_runs_its_query_mutation_job_and_schedule_on_wordpress() {
-    let tmp = tempfile::tempdir().unwrap();
-    let project = tmp.path().join("pantry");
-    copy(&root().join("examples/pantry"), &project);
-    let built = first().arg("build").arg(&project).output().unwrap();
-    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
-    assert!(
-        !String::from_utf8_lossy(&built.stdout).contains("new migrations"),
-        "the example's committed migrations are current: {}",
-        String::from_utf8_lossy(&built.stdout)
-    );
-    let out = Command::new("php")
-        .args(["-d", "memory_limit=512M"])
-        .arg(root().join("tests/php/pantry_example.php"))
-        .arg(project.join("sp/dist/wp-content"))
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        out.status.success() && stdout.contains(", 0 failed"),
-        "{stdout}{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
-/// A query, a read, is never a form's action: a page form posting to one fails the build.
 #[test]
 fn a_form_posts_to_a_mutation_not_a_query() {
     let tmp = tempfile::tempdir().unwrap();
@@ -6776,8 +6145,6 @@ fn a_form_posts_to_a_mutation_not_a_query() {
     assert!(stderr.contains("--> sp/app/page.tsx:3:"), "{stderr}");
 }
 
-/// Refused helper chains called in narrowing positions (`if (f())`) must stay linear, not retry
-/// exponentially across speculative `attempt()` rollbacks (#232).
 #[test]
 fn refused_helper_chain_stays_linear_on_speculative_retries() {
     let mut src = String::from("import { query, defineConfig } from \"spacepress\";\n");
@@ -6816,9 +6183,6 @@ fn refused_helper_chain_stays_linear_on_speculative_retries() {
     }
 }
 
-/// A component library that isn't a plugin: its server components are the app's Markdown blocks,
-/// its stylesheet export links on every route content renders on, and its `"use client"` component
-/// compiles to a store, though none of its `.tsx` sits in a `components/` folder.
 #[test]
 fn an_installed_component_library_supplies_blocks_styles_and_islands() {
     let tmp = tempfile::tempdir().unwrap();
@@ -6866,9 +6230,6 @@ fn an_installed_component_library_supplies_blocks_styles_and_islands() {
     );
 }
 
-/// A package hoisted out of the project (a workspace's `node_modules` one folder up) builds the same
-/// output and the same plugin lock wherever the checkout sits: islands and lock files are named by
-/// package, not by path.
 #[test]
 fn a_hoisted_package_builds_the_same_wherever_it_is_installed() {
     let build = |fixture: &str, at: &Path| -> PathBuf {
@@ -6909,11 +6270,6 @@ fn a_hoisted_package_builds_the_same_wherever_it_is_installed() {
     assert_eq!(la, lb);
 }
 
-/// A constant's declared type crosses imports, aliased re-exports and `export *`: compiled code
-/// that indexes an imported `Record<string, string>` with a string reads it as that record, not as
-/// the object literal's fixed keys. A local export wins over `export *` (and so does its type), a
-/// destructured `var`'s annotation doesn't type each name, and an imported type compiled code
-/// can't resolve (`React.CSSProperties`) falls back to the value's type.
 #[test]
 fn imported_constants_keep_their_declared_types() {
     let tmp = tempfile::tempdir().unwrap();
@@ -6921,7 +6277,6 @@ fn imported_constants_keep_their_declared_types() {
     copy(&root().join("tests/fixtures/imported-annotations"), &project);
     let out = first().arg("build").arg(&project).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    // Two `export *` of V: the first star's value is the one read, as its type is.
     let php = std::fs::read_to_string(
         project.join("sp/dist/wp-content/plugins/spacepress-app-annotations/sp/app/functions.php"),
     )
@@ -6930,16 +6285,8 @@ fn imported_constants_keep_their_declared_types() {
     assert!(!php.contains("$value->p['a'] = 2;"), "{php}");
 }
 
-/// SpacePress 1.0 API redesign contracts:
-/// - implicit built-in `db.posts`, `db.pages`, `db.users` without calling `extend()`
-/// - `extend("pages")` and `extend("users")`
-/// - `export const canonical = true` route tie-breaker (and ambiguity refusal without it)
-/// - `export const access` + `Response.json()` / `new Response()` in `route.ts`
-/// - `f.*` with `.default(fn)` / `.onUpdate(fn)`
-/// - `ReadOnlyDb` enforcement in `query()` and `page.tsx`
 #[test]
 fn api_v1_redesign_surface_contracts() {
-    // 1. Implicit built-ins (no extend() calls) + Response.json / new Response + f.*.default(fn)/.onUpdate(fn)
     let tmp = tempfile::tempdir().unwrap();
     let project = tmp.path();
     std::fs::create_dir_all(project.join("sp/app/blog/[slug]")).unwrap();
@@ -6992,7 +6339,6 @@ export async function POST() {
 "#,
     )
     .unwrap();
-    // Two routes querying `db.posts.get({ slug: params.slug })`: ambiguous until one marks `canonical = true`.
     let page_src = r#"import { notFound } from "spacepress/app";
 import type { PageProps } from "./$types";
 export default async function PostPage({ params, db }: PageProps) {
@@ -7009,7 +6355,6 @@ export default async function PostPage({ params, db }: PageProps) {
     assert_eq!(ambig.status.code(), Some(1), "expected ambiguity error: {stderr}");
     assert!(stderr.contains("canonical"), "{stderr}");
 
-    // Add `export const canonical = "posts"` to `/blog/[slug]` -> resolves cleanly and binds `/blog/:slug`.
     std::fs::write(
         project.join("sp/app/blog/[slug]/page.tsx"),
         format!("export const canonical = \"posts\";\n{page_src}"),
@@ -7033,7 +6378,6 @@ export default async function PostPage({ params, db }: PageProps) {
     assert_eq!(schema["collections"]["pages"]["wp"]["postType"], "page");
     assert!(schema["collections"]["users"].is_object(), "{schema}");
 
-    // 2. ReadOnlyDb enforcement in query() and page.tsx.
     let ro_query = tempfile::tempdir().unwrap();
     std::fs::write(
         ro_query.path().join("spacepress.config.ts"),

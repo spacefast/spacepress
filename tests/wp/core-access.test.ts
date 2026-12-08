@@ -1,6 +1,3 @@
-// Core /wp/v2/sp_* under SpacePress's access rules (lane R): the block editor keeps its REST routes, but
-// they answer exactly what /wp-json/spacepress/v1 would. Fixtures: tests/wp/app/sp/lanes/rest.ts (vault: admin-only;
-// ledger: owners read and edit their own rows; payroll: anyone reads, salary admin-only).
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { api, core, harness, http, ok, run, sql, wp, first } from "./env.ts";
@@ -27,7 +24,6 @@ test("reads answer the read rule: denied, filtered, or whole", async () => {
   const admin = await http("GET", `${core}/sp_vault/${vaultId}`, { as: "admin" });
   assert.deepEqual([admin.status, admin.json.acf.sp_code], [200, "1234"]);
 
-  // A filtering rule: the author's list holds her row only, and the other row is 404 as on /wp-json/spacepress/v1.
   const listed = await http("GET", `${core}/sp_ledger?per_page=100&search=${run}`, { as: "author" });
   assert.deepEqual([ids(listed), listed.type.startsWith("application/json")], [[mine], true]);
   assert.equal(Number((await fetch(`${core}/sp_ledger?search=${run}`, { headers: { Authorization: "Basic " + btoa(`author:${harness.users.author.appPassword}`) } })).headers.get("x-wp-total")), 1, "the total counts only her rows");
@@ -57,7 +53,6 @@ test("writes need SpacePress's create/update rules, not role capabilities", asyn
   const adminCreate = await http("POST", `${core}/sp_vault`, { as: "admin", body: { title: `Admin ${run}`, status: "publish" } });
   assert.equal(adminCreate.status, 201, JSON.stringify(adminCreate.json));
 
-  // An owner-filtered update rule: her row yes, another's no; a subscriber may not create at all.
   const own = await http("POST", `${core}/sp_ledger/${mine}`, { as: "author", body: { title: `Mine ${run} edited` } });
   assert.equal(own.status, 200, JSON.stringify(own.json));
   assert.equal((await http("POST", `${core}/sp_ledger/${theirs}`, { as: "author", body: { title: "stolen" } })).status, 403);
@@ -96,8 +91,6 @@ test("hidden fields need an explicit update rule, including nested fields", asyn
   const stored = await ok("GET", `/payroll/${id}`, { as: "admin" });
   assert.deepEqual([stored.managerId, stored.notes, stored.writeOnly], [mine, { open: "edited in core", sealed: "secret" }, "new"]);
 
-  // A second Db shares WordPress storage but owns different field policy. Both its read and write
-  // must use that schema, then restore the booted app's Db even when the operation throws.
   const scoped = JSON.parse(wp("eval", `
     $app = \\SpacePress\\Wp\\Plugin::instance()->db();
     \\SpacePress\\Db::setInstance($app);
@@ -248,13 +241,7 @@ test("hidden fields need an explicit update rule, including nested fields", asyn
 
 });
 
-// ---- wp-admin and data-dependent rules (review of #38): every save is authorized on its own data
-// before it commits, whichever path made it. `gated` (lanes/rest.ts): only an admin may set level
-// "locked"; `notes.sealed` is admin-only.
-
-/** A wp-admin session for $role: cookies, as the browser holds them after signing in. */
 async function adminSession(role: "editor" | "author" | "admin") {
-  // post_type defaults to gated; callers may name another.
   const res = await fetch(`${harness.url}/wp-login.php`, {
     method: "POST", redirect: "manual",
     headers: { "content-type": "application/x-www-form-urlencoded", cookie: "wordpress_test_cookie=WP%20Cookie%20check" },
@@ -265,7 +252,6 @@ async function adminSession(role: "editor" | "author" | "admin") {
   const post = (path: string, fields: Record<string, string>) => fetch(`${harness.url}/wp-admin/${path}`, {
     method: "POST", headers: { cookie, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(fields), redirect: "manual",
   });
-  /** Submit post.php's classic edit form for $id with these fields, as the browser posts it. */
   const save = async (id: number, fields: Record<string, string>) => {
     const html = await (await get(`post.php?post=${id}&action=edit&classic-editor`)).text();
     const hidden = (name: string) => html.match(new RegExp(`name=["']${name.replace(/[[\]]/g, "\\$&")}["'][^>]*value=["']([^"']*)`))?.[1] ?? "";
@@ -333,8 +319,6 @@ test("Add New works for a user the create rule allows: the auto-draft opens and 
 });
 
 test("a revision is stripped by its own snapshot, not by the live row", async () => {
-  // The bonus is visible to the row's owner. Owned by someone else when revision 1 was taken, by the
-  // author now: she may read today's bonus, not the one the earlier snapshot held.
   const id = first("insert", "ledger", JSON.stringify({ title: `Bonus ${run}`, ownerId: author + 1, bonus: "then" }))[0].id;
   first("update", "ledger", JSON.stringify({ id }), JSON.stringify({ ownerId: author, bonus: "now" }));
   const revs = await http("GET", `${core}/sp_ledger/${id}/revisions`, { as: "author" });
@@ -365,8 +349,6 @@ test("a hidden reference leaves no link to embed, on the row and on its revision
 
 test("search and slug can't probe a column hidden from the viewer", async () => {
   const id = first("insert", "dossier", JSON.stringify({ title: `Dossier ${run}`, body: `<p>codeword-${run}</p>` }))[0].id;
-  // A search runs over the fields the reader may read (the search index, on MariaDB's FULLTEXT): a
-  // word only in the hidden content finds nothing, and is answered, not refused.
   const total = async (query: string) => (await fetch(`${core}/sp_dossier?${query}`)).headers.get("x-wp-total");
   const search = await http("GET", `${core}/sp_dossier?search=codeword-${run}`);
   assert.deepEqual([search.status, search.json, await total(`search=codeword-${run}`)], [200, [], "0"], "the hidden content can't be found or counted by a visitor");
@@ -430,7 +412,6 @@ test("the classic editor neither shows nor erases content hidden from the editor
   assert.equal(saved.status, 302);
   const row = first("find", "dossier", JSON.stringify({ where: { id } }))[0];
   assert.deepEqual([row.title, row.body], [`Native ${run} retitled`, `<p>classified-${run} C:\\notes</p>`], "the blank control left the stored content alone, byte for byte");
-  // A non-blank value for the hidden content is a write: refused the same, right guess or wrong.
   const right = await editor.save(id, { post_title: `Native ${run} retitled`, post_type: "sp_dossier", content: `<p>classified-${run} C:\\notes</p>` });
   const wrong = await editor.save(id, { post_title: `Native ${run} retitled`, post_type: "sp_dossier", content: "<p>guess</p>" });
   assert.deepEqual([right.status, wrong.status], [403, 403]);
@@ -461,7 +442,6 @@ test("wp-admin's revision diffs leave out fields hidden from the viewer", async 
   const id = first("insert", "payroll", JSON.stringify({ title: `Diff ${run}`, salary: "1k" }))[0].id;
   first("update", "payroll", JSON.stringify({ id }), JSON.stringify({ salary: "2k", title: `Diff ${run} v2` }));
   const [older, newer] = JSON.parse(wp("eval", `echo wp_json_encode(array_keys(wp_get_post_revisions(${id}, ['order' => 'ASC'])));`));
-  // The revisions screen loads its diffs through admin-ajax, the request SCF adds its field rows to.
   const diffs = async (role: "editor" | "admin") => {
     const session = await adminSession(role);
     const res = await session.post("admin-ajax.php", { action: "get-revision-diffs", post_id: String(id), "compare[]": `${older}:${newer}` });
@@ -517,7 +497,6 @@ test("a REST save inside an open transaction that fails after writing aborts the
 });
 
 test("a save interrupted before SpacePress's after hooks run commits nothing", () => {
-  // A wp_after_insert_post callback before SpacePress's (priority 20) throws and its caller catches it.
   const out = wp("eval", `
     wp_set_current_user(get_user_by('login', 'editor')->ID);
     add_action('wp_after_insert_post', static function () { throw new RuntimeException('interrupted'); }, 10);
@@ -609,44 +588,34 @@ test("protected visibility is batched and cached before core pagination", () => 
 
 test("core meta and SpacePress's query args keep every denial: masks, hidden filters, drafts, read rules", async () => {
   const id = first("insert", "payroll", JSON.stringify({ title: `Masked ${run}`, salary: "70k", notes: { open: "o", sealed: "s" } }))[0].id;
-  // Field masks: `meta` drops what `acf` drops.
   const anon = (await http("GET", `${core}/sp_payroll/${id}`)).json;
   assert.deepEqual(["salary" in anon.meta, "notes" in anon.meta, "title" in anon.meta], [false, false, false]);
   assert.equal((await http("GET", `${core}/sp_payroll/${id}`, { as: "admin" })).json.meta.salary, "70k");
-  // A filter, sort or relation through a hidden field is the facade's 403, never a probe.
   for (const params of [{ where: JSON.stringify({ salary: "70k" }) }, { orderBy: "salary" }, { where: JSON.stringify({ notes: { isNull: false } }) }]) {
     const r = await http("GET", `${core}/sp_payroll?` + new URLSearchParams(params), { as: "editor" });
     assert.deepEqual([r.status, r.json.code], [403, "forbidden"], JSON.stringify(params));
   }
   assert.deepEqual(ids(await http("GET", `${core}/sp_payroll?` + new URLSearchParams({ where: JSON.stringify({ salary: "70k", title: `Masked ${run}` }) }), { as: "admin" })), [id]);
-  // A search leaves out fields hidden from the viewer: the salary can't be found by its value.
   assert.deepEqual((await http("GET", `${core}/sp_payroll?search=70k`, { as: "editor" })).json, []);
-  // The read rule still filters: `where` can't widen what the author may read.
   const listed = await http("GET", `${core}/sp_ledger?` + new URLSearchParams({ where: JSON.stringify({ id: { in: [mine, theirs] } }) }), { as: "author" });
   assert.deepEqual(ids(listed), [mine]);
   assert.equal((await http("GET", `${core}/sp_vault?` + new URLSearchParams({ where: "{}" }))).status, 401);
-  // Draft visibility: an anonymous `where` on status can't reveal a draft.
   const draft = first("insert", "posts", JSON.stringify({ title: `Draft ${run}`, status: "draft" }))[0].id;
   const anonDraft = await http("GET", `${core}/sp_posts?` + new URLSearchParams({ where: JSON.stringify({ id: draft, status: "draft" }), status: "draft" }));
   assert.ok(anonDraft.status >= 400 || anonDraft.json.length === 0, JSON.stringify(anonDraft.json));
   assert.deepEqual((await http("GET", `${core}/sp_posts?` + new URLSearchParams({ where: JSON.stringify({ id: draft }) }))).json, []);
-  // Meta writes are authorized like `acf` ones: a hidden field can't be written, even unchanged.
   const write = await http("POST", `${core}/sp_payroll/${id}`, { as: "editor", body: { meta: { salary: "70k" } } });
   assert.deepEqual([write.status, write.json.data?.pointer], [403, "/salary"]);
-  // A data-dependent update rule sees each meta value as it will be saved, so the check before
-  // the save and the one after agree (events: a non-editor may only reset `extra` to {}).
   const event = first("insert", "events", JSON.stringify({ title: `Rule ${run}`, extra: { k: 1 } }))[0].id;
   const reset = await http("POST", `${core}/sp_events/${event}`, { as: "author", body: { meta: { extra: {}, startsAt: "2026-01-01T10:00:00+02:00" } } });
   assert.deepEqual([reset.status, reset.json.meta?.extra, reset.json.meta?.startsAt], [200, {}, "2026-01-01T08:00:00.000Z"], JSON.stringify(reset.json));
   const refused = await http("POST", `${core}/sp_events/${event}`, { as: "author", body: { meta: { extra: { k: 2 } } } });
   assert.equal(refused.status, 403);
-  // A partial group through `meta` keeps the sub-field the editor can't read, as /wp-json/spacepress/v1 and acf do.
   const partial = await http("POST", `${core}/sp_payroll/${id}`, { as: "editor", body: { meta: { notes: { open: "edited" } } } });
   assert.deepEqual([partial.status, "notes" in partial.json.meta], [200, false], "the group stays masked in the editor's answer");
   assert.deepEqual(first("find", "payroll", JSON.stringify({ where: { id } }))[0].notes, { open: "edited", sealed: "s" });
   const sealed = await http("POST", `${core}/sp_payroll/${id}`, { as: "editor", body: { meta: { notes: { open: "x", sealed: "forged" } } } });
   assert.deepEqual([sealed.status, sealed.json.data?.pointer], [403, "/notes/sealed"]);
-  // For an admin nothing in the group is hidden: `meta` replaces it whole, as /wp-json/spacepress/v1 does.
   const viaZero = await http("PATCH", `${api}/payroll/${id}`, { as: "admin", body: { notes: { open: "by admin" } } });
   const admin = await http("POST", `${core}/sp_payroll/${id}`, { as: "admin", body: { meta: { notes: { open: "by admin" } } } });
   assert.deepEqual([admin.status, admin.json.meta?.notes], [200, viaZero.json.data.notes], JSON.stringify(viaZero.json));
@@ -665,7 +634,6 @@ test("a many-ref writes and reads its join table over /sp/v1 and through a core 
   const missing = await http("PATCH", `${api}/oracle_kids/${id}`, { as: "editor", body: { mentors: [a, 999999999] } });
   assert.deepEqual([missing.status, missing.json.code, missing.json.pointer], [409, "reference_violation", "/mentors/1"]);
 
-  // The editor field is a post_object (multiple); saving it replaces the links, and writes no postmeta.
   const saved = await http("POST", `${core}/sp_oracle_kids/${id}`, { as: "editor", body: { acf: { sp_mentors: [c, b] } } });
   assert.equal(saved.status, 200, JSON.stringify(saved.json));
   assert.deepEqual(saved.json.acf.sp_mentors.map(Number), [c, b], "the editor reads the links back");
@@ -674,7 +642,6 @@ test("a many-ref writes and reads its join table over /sp/v1 and through a core 
   const reverse = first("find", "oracle_parents", JSON.stringify({ where: { id: c }, with: { mentees: true } }))[0];
   assert.deepEqual(reverse.mentees.map((k: any) => k.id), [id]);
 
-  // Trash hides the linked row from relation reads and saves the links for restore.
   const mentors = async () => (await ok("GET", `/oracle_kids/${id}?with=mentors`, { as: "editor" })).mentors.map((m: { id: number }) => m.id);
   first("delete", "oracle_parents", JSON.stringify({ id: c }));
   assert.deepEqual(await mentors(), [b]);
@@ -686,7 +653,6 @@ test("a many-ref writes and reads its join table over /sp/v1 and through a core 
 });
 
 test("a core update of a SpacePress post sets its featured image and its terms, as core's update does", async () => {
-  // A taxonomy and thumbnails on a SpacePress post type, as a theme or plugin adds them.
   wp("eval", `wp_mkdir_p(WPMU_PLUGIN_DIR); file_put_contents(WPMU_PLUGIN_DIR . '/spacepress-test-jot-terms.php', base64_decode('${Buffer.from("<?php\nadd_action('init', function () { register_taxonomy('sp_test_mood', 'sp_jottings', ['show_in_rest' => true, 'rest_base' => 'moods']); add_post_type_support('sp_jottings', 'thumbnail'); }, 20);\n").toString("base64")}'));`);
   try {
     const id = first("insert", "jottings", JSON.stringify({ title: `Termed ${run}`, status: "published" }))[0].id;
@@ -704,7 +670,6 @@ test("a core update of a SpacePress post sets its featured image and its terms, 
 });
 
 test("a taxonomy's terms over /sp/v1 and core's term route, assigned by an editor save, with a URL in the sitemap", async () => {
-  // Terms through the API: implicit fields, term meta, the hierarchy, the URL.
   const parent = await http("POST", `${api}/oracle_topics`, { as: "editor", body: { name: `Topic ${run}`, color: "red" } });
   assert.equal(parent.status, 201, JSON.stringify(parent.json));
   const p = parent.json.data;
@@ -716,7 +681,6 @@ test("a taxonomy's terms over /sp/v1 and core's term route, assigned by an edito
   const counted = await http("PATCH", `${api}/oracle_topics/${c.id}`, { as: "editor", body: { count: 3 } });
   assert.deepEqual([counted.status, counted.json.pointer], [422, "/count"], "count is read-only");
 
-  // Core's term route answers the same rows, its writes through SpacePress's pipeline.
   const coreList = await http("GET", `${core}/sp_oracle_topics?per_page=100&search=${run}`);
   assert.deepEqual(coreList.json.map((t: any) => t.name).sort(), [`Child ${run}`, `Topic ${run}`]);
   assert.equal(coreList.json.find((t: any) => t.id === p.id).meta.color, "red");
@@ -725,7 +689,6 @@ test("a taxonomy's terms over /sp/v1 and core's term route, assigned by an edito
   assert.deepEqual([coreWrite.json.description, coreWrite.json.meta.color], ["Kids", "blue"]);
   assert.equal((await http("POST", `${core}/sp_oracle_topics`, { as: "author", body: { name: `Core nope ${run}` } })).status, 403);
 
-  // Assigning: the item's field, in write order, as core's term relationships.
   const kid = await http("POST", `${api}/oracle_kids`, { as: "editor", body: { title: `Classified ${run}`, oracleTopics: [c.id, p.id] } });
   assert.equal(kid.status, 201, JSON.stringify(kid.json));
   const id = kid.json.data.id;
@@ -735,13 +698,11 @@ test("a taxonomy's terms over /sp/v1 and core's term route, assigned by an edito
   const reverse = await http("GET", `${api}/oracle_topics/${p.id}?with=oracleKids`);
   assert.deepEqual(reverse.json.data.oracleKids.map((k: any) => k.id), [id]);
 
-  // A core editor save sets the term set with core's own taxonomy field on the post.
   const saved = await http("POST", `${core}/sp_oracle_kids/${id}`, { as: "editor", body: { sp_oracle_topics: [p.id] } });
   assert.equal(saved.status, 200, JSON.stringify(saved.json));
   assert.deepEqual(saved.json.sp_oracle_topics, [p.id]);
   assert.deepEqual(first("find", "oracle_kids", JSON.stringify({ where: { id } }))[0].oracleTopics, [p.id]);
 
-  // The term URL renders its archive, and core's sitemap lists the taxonomy's terms.
   const page = await fetch(`${harness.url}/oracle-topics/${p.slug}/`, { redirect: "manual" });
   assert.equal(page.status, 200);
   const index = await (await fetch(`${harness.url}/wp-sitemap.xml`)).text();
@@ -749,7 +710,6 @@ test("a taxonomy's terms over /sp/v1 and core's term route, assigned by an edito
   const terms = await (await fetch(`${harness.url}/wp-sitemap-taxonomies-sp_oracle_topics-1.xml`)).text();
   assert.ok(terms.includes(`/oracle-topics/${p.slug}/`), terms);
 
-  // Deleting the parent moves the child up and removes its links.
   assert.equal((await http("DELETE", `${api}/oracle_topics/${p.id}`, { as: "editor" })).status, 200);
   assert.equal(first("find", "oracle_topics", JSON.stringify({ where: { id: c.id } }))[0].parent, null);
   assert.deepEqual(first("find", "oracle_kids", JSON.stringify({ where: { id } }))[0].oracleTopics, []);

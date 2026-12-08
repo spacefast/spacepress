@@ -49,13 +49,6 @@ final class Lock {
 		}
 	}
 
-	/**
-	 * Every member of $row's group as currently committed (locked), as locale => pk. Throws when a
-	 * member exists that this request's snapshot can't see.
-	 *
-	 * @param array<string, int|string> $seen locale => pk as this request sees the group
-	 * @return array<string, int|string>
-	 */
 	public static function members( string $collection, array $row, array $seen ): array {
 		$store = db()->store();
 		if ( ! $store instanceof CompositeStore ) {

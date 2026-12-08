@@ -11,7 +11,6 @@ use SpacePress\JsObject;
 use SpacePress\JsTypedArray;
 use SpacePress\JsUndefined;
 
-/** AES ciphers over OpenSSL. GCM data is released in final() after the tag is verified. */
 final class Cipher implements Dispatch {
 
 	private const BLOCK_SIZE  = 16;
@@ -153,7 +152,6 @@ final class Cipher implements Dispatch {
 		$result         = '';
 		if ( ! $this->gcm && '' !== $bytes ) {
 			$length = \strlen( $this->pending );
-			// When decrypting with padding, hold the last complete block until final can check it.
 			$hold  = ! $this->encrypt && $this->padding ? 1 : 0;
 			$ready = \intdiv( $length - $hold, self::BLOCK_SIZE ) * self::BLOCK_SIZE;
 			if ( $ready > 0 ) {

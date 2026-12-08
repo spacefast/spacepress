@@ -4,19 +4,12 @@ declare(strict_types=1);
 
 namespace SpacePress;
 
-/**
- * A JavaScript Date value backed by epoch milliseconds and PHP's DateTimeImmutable.
- *
- * Keeps `$milliseconds` as the single serialized property so receipts and snapshots
- * stay compact and deterministic.
- */
 final class JsDate {
 
 	private const MAX_TIME = 8640000000000000.0;
 
 	public function __construct( public int|float $milliseconds ) {}
 
-	/** Clip a timestamp to the ECMAScript ±8.64e15 ms range, truncating toward zero. */
 	public static function time_clip( float $t ): int|float {
 		if ( ! is_finite( $t ) || abs( $t ) > self::MAX_TIME ) {
 			return NAN;
@@ -25,11 +18,6 @@ final class JsDate {
 		return 0 === $clipped ? 0 : $clipped;
 	}
 
-	/**
-	 * `Date.UTC(year, month = 0, day = 1, hours = 0, minutes = 0, seconds = 0, ms = 0)`.
-	 *
-	 * @param mixed ...$args
-	 */
 	public static function utc( mixed ...$args ): int|float {
 		if ( array() === $args ) {
 			return NAN;
@@ -55,12 +43,6 @@ final class JsDate {
 		return self::make_utc_ms( $y, $mo, $d, $h, $mi, $s, $ms );
 	}
 
-	/**
-	 * Multi-argument `new Date(year, month, day = 1, hours = 0, minutes = 0, seconds = 0, ms = 0)`
-	 * in the local PHP timezone via `DateTimeImmutable`.
-	 *
-	 * @param mixed ...$args
-	 */
 	public static function from_components( mixed ...$args ): self {
 		$n = array();
 		for ( $i = 0, $count = min( count( $args ), 7 ); $i < $count; $i++ ) {
@@ -138,7 +120,6 @@ final class JsDate {
 			|| preg_match( '/^[+-]\s*\d+\s+[a-z]/i', $trimmed ) === 1 ) {
 			return NAN;
 		}
-		// Reject ISO-like strings with invalid hour 24+ or non-zero minute/second at 24:00, or malformed `YYYYT...`.
 		if ( preg_match( '/^\d{4}T/i', $trimmed ) === 1 ) {
 			return NAN;
 		}
@@ -156,8 +137,6 @@ final class JsDate {
 		$ms  = (int) floor( (int) $dt->format( 'u' ) / 1000 );
 		return self::time_clip( (float) ( $sec * 1000 + $ms ) );
 	}
-
-	// ---------------------------------------------------------------- getters
 
 	public function getTime(): int|float { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- JS Date API name.
 		return $this->milliseconds;
@@ -264,8 +243,6 @@ final class JsDate {
 		return 0 === $offset ? 0 : -$offset;
 	}
 
-	// ---------------------------------------------------------------- setters
-
 	public function setTime( mixed $time = JsUndefined::Value ): int|float { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- JS Date API name.
 		$this->milliseconds = self::time_clip( (float) Js::toNumber( $time ) );
 		return $this->milliseconds;
@@ -339,8 +316,6 @@ final class JsDate {
 		}
 		return $this->setFullYear( $yi );
 	}
-
-	// ---------------------------------------------------------------- formatting
 
 	public function toISOString(): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- JS Date API name.
 		return Js::iso( $this->milliseconds );
@@ -424,8 +399,6 @@ final class JsDate {
 		return JsIntl::format_date_locale( $this->milliseconds, $locales, $options, 'time' );
 	}
 
-	// ---------------------------------------------------------------- internals
-
 	private static function format_year( int $year ): string {
 		if ( $year < 0 ) {
 			return '-' . sprintf( '%04d', abs( $year ) );
@@ -451,21 +424,15 @@ final class JsDate {
 		return ( new \DateTimeImmutable( '@' . $sec ) )->setTimezone( $tz );
 	}
 
-	/**
-	 * Shared component setter for both UTC and local setters.
-	 * Slot order: [0: year, 1: month (0..11), 2: day, 3: hour, 4: min, 5: sec, 6: ms].
-	 *
-	 * @param list<mixed> $args
-	 */
 	private function set_components( bool $utc, bool $allow_from_nan, int $start_slot, array $args ): int|float {
 		$max_slots = match ( $start_slot ) {
-			0 => 3, // year, month?, day?
-			1 => 2, // month, day?
-			2 => 1, // day
-			3 => 4, // hour, min?, sec?, ms?
-			4 => 3, // min, sec?, ms?
-			5 => 2, // sec, ms?
-			default => 1, // ms
+			0 => 3,
+			1 => 2,
+			2 => 1,
+			3 => 4,
+			4 => 3,
+			5 => 2,
+			default => 1,
 		};
 		$given     = array();
 		$arg_count = min( count( $args ), $max_slots );
@@ -562,7 +529,6 @@ final class JsDate {
 		return $era * 146097 + $doe - 719468;
 	}
 
-	/** @return array{int, int, int} */
 	private static function civil_from_days( int $z ): array {
 		$z  += 719468;
 		$era = intdiv( $z >= 0 ? $z : $z - 146096, 146097 );

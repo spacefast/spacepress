@@ -6,32 +6,14 @@ namespace SpacePress\Wp;
 
 use SpacePress\Validator;
 
-/**
- * The project's `public/` folder, stored under `wp-content/` and symlinked into the document root
- * (`sp_public_root`, default `ABSPATH`, skipped on multisite or read-only roots) so the web server
- * serves direct root requests (e.g. `/favicon.ico`, `/logo.svg`, `/files/blog.json`) straight off
- * disk without booting PHP:
- * - Static assets imported from TSX/TS or referenced by relative CSS `url(...)` live under
- *   `wp-content/.../sp/app/assets/<stem>-<hash>.<ext>` (immutable, 1-year cache).
- * - `public/` holds untouched root-URL files symlinked into the document root pointing into
- *   `wp-content/`. `metadata.scripts` appends `?spv=<hash>` from `sp/app/public-files.json`.
- * - PHP answers on `do_parse_request` for what is not linked: `/.well-known/*` (so it works even on
- *   hosts with a read-only document root), a child whose parent directory shadows a literal app
- *   route, the top-level `index.html` at `/index.html` (never linked, so `/` stays WordPress's
- *   home page under the web server's DirectoryIndex), and shipped files under generated frontend
- *   asset directories (`spacepress-assets/`, `spacepress-styles/`, `typedpress-styles/`) kept out
- *   of document-root symlinks so cached HTML or saved links to older root URLs still resolve.
- */
 final class PublicFiles {
 
 	public const MANIFEST        = 'sp/app/public-files.json';
 	public const IMMUTABLE_MAP   = 'sp/app/public-immutable.php';
 	public const SYMLINKS_OPTION = 'sp_public_symlinks';
 
-	/** `public/` directories holding generated frontend bundles (served from `wp-content/`, kept out of root symlinks). */
 	private const GENERATED_ASSET_DIRS = array( 'spacepress-assets/', 'spacepress-styles/', 'spacepress-islands/', 'typedpress-styles/' );
 
-	/** By extension; anything else is `application/octet-stream`. */
 	private const TYPES = array(
 		'html'        => 'text/html; charset=utf-8',
 		'htm'         => 'text/html; charset=utf-8',
@@ -63,17 +45,12 @@ final class PublicFiles {
 		'gz'          => 'application/gzip',
 	);
 
-	/** `/.well-known/` names WordPress plugins and hosts answer: SpacePress Identity's discovery, the host's. */
 	private const WELL_KNOWN = array( 'openid-configuration', 'oauth-authorization-server', 'jwks.json', 'spacefast-runtime', 'stattic-runtime' );
 
-	/** Never served or linked, whatever their place in `public/`: code WordPress would run, and server config. */
 	private const REFUSED = array( 'php', 'phtml', 'phar', 'php3', 'php4', 'php5', 'php7', 'php8', 'phps', 'htaccess', 'htpasswd', 'ini', 'user.ini' );
 
 	public static function register( Plugin $plugin ): void {
 		if ( is_dir( $plugin->dir . '/public/.well-known' ) || self::manifest( $plugin ) !== array() ) {
-			// After the facade (0) and the app router's handlers (0), before the Markdown twins (1):
-			// serves `/.well-known/*`, `/index.html`, legacy root generated asset URLs, and any
-			// `public/` child whose parent directory would shadow a literal app route.
 			add_filter(
 				'do_parse_request',
 				static function ( bool $parse ) use ( $plugin ): bool {
@@ -86,8 +63,6 @@ final class PublicFiles {
 				0
 			);
 		}
-		// Sync root symlinks whenever the public manifest, source, root, literal routes, or policy change.
-		// Only live builds (never unactivated managed candidates or inspect runs) sync on `init`.
 		if ( ! Runtime::inspecting() ) {
 			add_action(
 				'init',
@@ -101,7 +76,6 @@ final class PublicFiles {
 		}
 	}
 
-	/** Whether the currently loaded build is live (not an inspect run or an unactivated managed candidate). */
 	private static function is_live_build(): bool {
 		if ( Runtime::inspecting() ) {
 			return false;
@@ -123,12 +97,10 @@ final class PublicFiles {
 		return false;
 	}
 
-	/** @return array<string, string> relative path below `public/` => 12-hex content version */
 	public static function manifest( Plugin $plugin ): array {
 		return self::manifest_for_dir( $plugin->dir );
 	}
 
-	/** @return array<string, string> */
 	private static function manifest_for_dir( string $dir ): array {
 		static $parsed = array();
 		if ( ! isset( $parsed[ $dir ] ) ) {
@@ -149,7 +121,6 @@ final class PublicFiles {
 	private static function manifest_raw( string $dir ): string {
 		static $maps = array();
 		if ( ! isset( $maps[ $dir ] ) ) {
-			// Read as data: a loose deploy that preserves mtime must not leave old opcodes in use.
 			$file         = $dir . '/' . self::MANIFEST;
 			$maps[ $dir ] = is_file( $file ) ? (string) @file_get_contents( $file ) : '';
 		}
@@ -157,7 +128,6 @@ final class PublicFiles {
 		return $maps[ $dir ];
 	}
 
-	/** Content version (12-hex SHA-256) of a JavaScript file in `public/`, or null. */
 	public static function scriptVersion( Plugin $plugin, string $relative ): ?string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$ext = strtolower( pathinfo( $relative, PATHINFO_EXTENSION ) );
 		if ( 'js' !== $ext && 'mjs' !== $ext ) {
@@ -168,10 +138,6 @@ final class PublicFiles {
 		return $manifest[ $relative ] ?? null;
 	}
 
-	/**
-	 * Direct `wp-content/` URL for a file in `public/` (preserving any query string or
-	 * fragment), or null when `$src` does not name a shipped `public/` file.
-	 */
 	public static function url( Plugin $plugin, string $src ): ?string {
 		if ( ! str_starts_with( $src, '/' ) || str_starts_with( $src, '//' ) ) {
 			return null;
@@ -188,10 +154,6 @@ final class PublicFiles {
 		return $plugin->url( 'public/' . $encoded ) . $suffix;
 	}
 
-	/**
-	 * Direct `wp-content/` URL for a JavaScript module in `public/`, with its `?spv=<hash>`
-	 * content version appended before any fragment, or null when `$src` is not in `public/`.
-	 */
 	public static function script_url( Plugin $plugin, string $src ): ?string {
 		if ( ! str_starts_with( $src, '/' ) || str_starts_with( $src, '//' ) ) {
 			return null;
@@ -214,7 +176,6 @@ final class PublicFiles {
 		return $plugin->url( 'public/' . $encoded ) . $suffix;
 	}
 
-	/** Whether the app's `public/` folder serves a file at `$path` (below the home URL). */
 	public static function serves( Plugin $plugin, string $path ): bool {
 		$rel = self::relative_path( $path, $plugin->schema->reserved() );
 		if ( null !== $rel && isset( self::manifest( $plugin )[ $rel ] ) ) {
@@ -225,10 +186,6 @@ final class PublicFiles {
 			&& self::well_known_file( $plugin->dir . '/public', $path ) !== null;
 	}
 
-	/**
-	 * The `wp-content/` directory holding `$plugin`'s public files on disk, or null when a managed
-	 * build has no public assets mirror configured (never expose a private build store via symlinks).
-	 */
 	public static function publicDir( Plugin $plugin ): ?string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( Runtime::managed() ) {
 			$loaded    = class_exists( \SpacePress\Loader\Loader::class, false ) ? \SpacePress\Loader\Loader::loaded() : null;
@@ -246,7 +203,6 @@ final class PublicFiles {
 		return $plugin->dir . '/public';
 	}
 
-	/** Sync root symlinks when the manifest, source, root, literal routes, or policy changed (or removals are pending). */
 	private static function maybe_sync_symlinks( Plugin $plugin ): void {
 		// No public files and no option recorded: nothing to link or clean up. The option is always
 		// written autoloaded, so its absence is known from the autoloaded options without a query
@@ -277,12 +233,10 @@ final class PublicFiles {
 		self::syncSymlinks( $plugin );
 	}
 
-	/** Fingerprint of document-root symlink eligibility rules so runtime-only upgrades resync. */
 	private static function symlinks_policy(): string {
 		return 'v2:' . implode( ',', self::GENERATED_ASSET_DIRS );
 	}
 
-	/** Whether `$rel` lives under a generated frontend asset directory kept out of document-root symlinks. */
 	private static function is_generated_asset_path( string $rel ): bool {
 		$lower = strtolower( $rel );
 		foreach ( self::GENERATED_ASSET_DIRS as $prefix ) {
@@ -294,11 +248,6 @@ final class PublicFiles {
 		return false;
 	}
 
-	/**
-	 * Build-recorded content-hashed `public/` paths safe for 1-year immutable caching.
-	 *
-	 * @return array<string, true>
-	 */
 	private static function immutable_map( Plugin $plugin ): array {
 		static $maps = array();
 		$dir         = $plugin->dir;
@@ -319,7 +268,6 @@ final class PublicFiles {
 		return $maps[ $dir ];
 	}
 
-	/** Fingerprint of reserved paths and literal app routes that affect symlink eligibility. */
 	private static function routes_fingerprint( \SpacePress\Schema $schema ): string {
 		$reserved = $schema->reserved();
 		sort( $reserved );
@@ -347,14 +295,6 @@ final class PublicFiles {
 		);
 	}
 
-	/**
-	 * Sync symlinks in the document root (`sp_public_root`, default `ABSPATH`) pointing to the app's
-	 * `public/` files under `wp-content/`, so direct requests like `/logo.svg` or `/files/blog.json`
-	 * are served directly by the web server without booting PHP. Skipped on multisite or when the
-	 * document root is not writable. Never overwrites existing non-symlink files, never links
-	 * top-level `index.html`, never creates directories that shadow literal app routes, and cleans
-	 * up stale symlinks from previous builds.
-	 */
 	public static function syncSymlinks( Plugin $plugin ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$public_dir = self::publicDir( $plugin );
 		if ( null === $public_dir ) {
@@ -390,7 +330,6 @@ final class PublicFiles {
 				if ( 'index.html' === $lower || 'index.htm' === $lower ) {
 					continue;
 				}
-				// Generated frontend asset bundles are served directly from `wp-content/`.
 				if ( self::is_generated_asset_path( $rel ) ) {
 					continue;
 				}
@@ -421,11 +360,8 @@ final class PublicFiles {
 			}
 		}
 
-		// Retry any previously failed removals from earlier roots first.
 		$stale = self::retry_stale( $prev_stale );
 
-		// Remove symlinks from previous builds that are no longer desired (or moved root).
-		// Keep any link whose removal fails (with its original root) so later syncs or deactivation retry it.
 		$pending_links = array();
 		foreach ( $prev_links as $old ) {
 			if ( $prev_root !== $root || ! isset( $desired[ $old ] ) ) {
@@ -490,7 +426,6 @@ final class PublicFiles {
 				continue;
 			}
 			if ( file_exists( $dest ) ) {
-				// Never overwrite a real file or directory already in the document root.
 				continue;
 			}
 			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- The false result triggers the file-copy fallback on hosts without symlinks.
@@ -499,13 +434,11 @@ final class PublicFiles {
 			}
 		}
 
-		// Retain ownership of any failed removals under the current root so they are retried.
 		$recorded_links = $created_links;
 		if ( $prev_root === $root && array() !== $pending_links ) {
 			$recorded_links = array_values( array_unique( array_merge( $recorded_links, $pending_links ) ) );
 		}
 
-		// Prune empty directories SpacePress previously created that no remaining symlink uses.
 		$needed_dirs = array();
 		foreach ( $recorded_links as $rel ) {
 			$dir = dirname( $rel );
@@ -538,8 +471,6 @@ final class PublicFiles {
 		$kept_dirs   = array_values( array_keys( $owned_dirs ) );
 		$has_pending = array() !== $pending_links || $pending_dirs || array() !== $stale;
 
-		// An app with no public files and nothing linked, owned or pending records nothing (its `{}`
-		// manifest still has a hash), so activation leaves what initialize leaves: no option.
 		if ( array() === $recorded_links && array() === $kept_dirs && array() === $manifest && ! $has_pending ) {
 			delete_option( self::SYMLINKS_OPTION );
 		} else {
@@ -561,7 +492,6 @@ final class PublicFiles {
 		}
 	}
 
-	/** Remove every symlink and empty directory SpacePress created in the document root. */
 	public static function removeSymlinks(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$stored = get_option( self::SYMLINKS_OPTION );
 		if ( ! is_array( $stored ) || ! is_string( $stored['root'] ?? null ) || '' === $stored['root'] ) {
@@ -616,12 +546,6 @@ final class PublicFiles {
 		}
 	}
 
-	/**
-	 * Retry removals that previously failed under an earlier document root, returning any still present.
-	 *
-	 * @param list<mixed> $entries
-	 * @return list<array{root: string, path: string, dir: bool}>
-	 */
 	private static function retry_stale( array $entries ): array {
 		$links = array();
 		$dirs  = array();
@@ -660,7 +584,6 @@ final class PublicFiles {
 		return $remaining;
 	}
 
-	/** Writable document root for root symlinks, or null on multisite / read-only hosts. */
 	private static function document_root(): ?string {
 		if ( function_exists( 'is_multisite' ) && is_multisite() ) {
 			return null;
@@ -678,23 +601,12 @@ final class PublicFiles {
 		return is_dir( $root ) && is_writable( $root ) ? $root : null;
 	}
 
-	/**
-	 * The `public/` file PHP answers this request with (one the document root has no link for:
-	 * `/.well-known/*`, a route-shadowed child, the top-level `index.html`, or a generated
-	 * frontend asset path), or null.
-	 */
 	public static function fallbackFile( Plugin $plugin ): ?string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$target = self::fallback_target( $plugin );
 
 		return null === $target ? null : $target['file'];
 	}
 
-	/**
-	 * Resolves the fallback file together with whether it sits under a content-hashed generated
-	 * frontend asset directory (safe for 1-year immutable caching).
-	 *
-	 * @return ?array{file: string, immutable: bool}
-	 */
 	private static function fallback_target( Plugin $plugin ): ?array {
 		$method = strtoupper( (string) ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) );
 		if ( 'GET' !== $method && 'HEAD' !== $method || MarkdownTwins::negotiating() ) {
@@ -715,7 +627,6 @@ final class PublicFiles {
 		return self::unlinked_public_target( $plugin, $req_path );
 	}
 
-	/** Serve `/.well-known/*`, route-shadowed `public/` children, `/index.html`, and legacy root generated asset URLs via PHP. */
 	private static function serve_fallback( Plugin $plugin ): void {
 		$target = self::fallback_target( $plugin );
 		if ( null === $target ) {
@@ -743,20 +654,11 @@ final class PublicFiles {
 		self::emit( 200, $headers, 'HEAD' === $method ? null : $file );
 	}
 
-	/**
-	 * Resolves a `public/` file the document root has no link for: the top-level `index.html` (or
-	 * `index.htm`), asked for by name, a shipped generated frontend asset path (for cached HTML or
-	 * saved links to older root URLs), or a file whose parent directory shadows a literal app route.
-	 *
-	 * @return ?array{file: string, immutable: bool}
-	 */
 	private static function unlinked_public_target( Plugin $plugin, string $path ): ?array {
 		$rel = self::relative_path( $path, $plugin->schema->reserved() );
 		if ( null === $rel || ! isset( self::manifest( $plugin )[ $rel ] ) ) {
 			return null;
 		}
-		// `/` stays WordPress's home page: relativePath() gives no name for it, so only a request
-		// that names the file (`/index.html`) reaches it.
 		$root_index = in_array( strtolower( $rel ), array( 'index.html', 'index.htm' ), true ) && ! str_ends_with( $path, '/' );
 		$generated  = self::is_generated_asset_path( $rel );
 		if ( ! $root_index && ! $generated && ! self::parent_shadows_literal_page( $plugin->schema, $rel ) ) {
@@ -783,7 +685,6 @@ final class PublicFiles {
 		);
 	}
 
-	/** Whether any parent directory prefix of `$rel` (e.g. `docs` for `docs/guide.pdf`) matches a literal app route. */
 	private static function parent_shadows_literal_page( \SpacePress\Schema $schema, string $rel ): bool {
 		$segments = explode( '/', $rel );
 		array_pop( $segments );
@@ -798,7 +699,6 @@ final class PublicFiles {
 		return false;
 	}
 
-	/** Whether any dot-separated part (or full basename) of `$name` is a refused executable/config extension. */
 	private static function is_refused_name( string $name ): bool {
 		$lower = strtolower( $name );
 		if ( in_array( $lower, self::REFUSED, true ) ) {
@@ -813,11 +713,6 @@ final class PublicFiles {
 		return false;
 	}
 
-	/**
-	 * Resolves a `/.well-known/*` path to a regular file strictly inside `$root/.well-known`, or
-	 * null for any other path, reserved `.well-known` name, dotfile, refused extension, or symlink
-	 * escaping `$root/.well-known`.
-	 */
 	private static function well_known_file( string $root, ?string $relative = null ): ?string {
 		$path = $relative ?? self::request_path();
 		if ( null === $path || ! str_starts_with( $path, '/.well-known/' ) ) {
@@ -855,7 +750,6 @@ final class PublicFiles {
 		return $real;
 	}
 
-	/** Request path below `home_url('/')`, or null if outside the site's base path. */
 	private static function request_path(): ?string {
 		$path = (string) ( wp_parse_url( wp_unslash( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ) ), PHP_URL_PATH ) ?? '/' );
 		$base = rtrim( (string) ( wp_parse_url( home_url( '/' ), PHP_URL_PATH ) ?? '/' ), '/' );
@@ -869,12 +763,6 @@ final class PublicFiles {
 		return $path;
 	}
 
-	/**
-	 * Normalized relative path below `public/` for a non-well-known URL path, or null when invalid,
-	 * reserved, dotfile, or refused.
-	 *
-	 * @param list<string> $reserved
-	 */
 	private static function relative_path( string $path, array $reserved ): ?string {
 		$index    = str_ends_with( $path, '/' );
 		$segments = self::decode_segments( $path, allow_well_known: false );
@@ -896,7 +784,6 @@ final class PublicFiles {
 		return implode( '/', $segments );
 	}
 
-	/** @return ?list<string> */
 	private static function decode_segments( string $path, bool $allow_well_known ): ?array {
 		$segments = array();
 		foreach ( explode( '/', trim( $path, '/' ) ) as $raw ) {
@@ -918,7 +805,6 @@ final class PublicFiles {
 		return $segments;
 	}
 
-	/** Whether a literal `sp/app/` page or route matches `$path`: the app's code wins over a file. */
 	private static function literal_page( \SpacePress\Schema $schema, ?string $path ): bool {
 		$app = $schema->app();
 		if ( ! is_array( $app ) || null === $path ) {
@@ -932,7 +818,6 @@ final class PublicFiles {
 		return AppRouter::match( $app['routes'], $path, $literal_only ) !== null;
 	}
 
-	/** @param array<string, string> $headers */
 	private static function emit( int $status, array $headers, ?string $file ): never {
 		if ( function_exists( 'batcache_cancel' ) ) {
 			batcache_cancel();

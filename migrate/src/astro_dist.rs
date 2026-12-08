@@ -82,8 +82,6 @@ fn migrate(root: &Path, out: &Path, dry_run: bool, entries: &mut Vec<Entry>) -> 
             ));
         }
     }
-    // The compiler reads a virtual filesystem. A route named "route.ts" under another route
-    // would need to be both a file and a directory when the candidate is written to disk.
     for path in candidate.sources.keys() {
         if let Some(parent) = path.ancestors().skip(1).find(|p| candidate.sources.contains_key(*p)) {
             return Err(fail(
@@ -196,7 +194,6 @@ impl Candidate {
             "500" => 500,
             _ => 200,
         };
-        // Keep one editable document. Both its original filename and clean URL import it as data.
         self.sources.insert(Path::new("sp/astro-dist").join(path), html);
         for route in [clean, path] {
             if !route.is_empty() {

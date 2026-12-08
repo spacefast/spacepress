@@ -1,5 +1,3 @@
-// Read the column descriptions rather than guessing from names in JSON fields. Media in a nested
-// block/repeater can't be expanded by a top-level "with"; batch those attachment IDs across rows.
 export async function shapeContentRows(rows, columns, fetchMedia, mediaValue) {
   const missing = new Map();
   function mapMedia(value, assign) {

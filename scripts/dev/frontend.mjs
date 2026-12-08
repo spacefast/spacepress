@@ -3,8 +3,6 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-// Loads a browser entry from Vite in place of its built launcher. A launcher the state file does
-// not name (a later build renamed it, or dev is not serving) loads as built.
 export const FRONTEND_PLUGIN = `<?php
 // Written by spacepress dev. Local development only.
 add_filter('script_module_loader_src', static function ($src, $id) {
@@ -41,7 +39,6 @@ export async function viteAddress({ site, local, host, listen, port, ping, token
       const answer = await fetcher(`${announced.origin}${ping}`, { signal: AbortSignal.timeout(3000) });
       if (answer.ok && (await answer.text()).trim() === token) return '';
     } catch {
-      // Not reachable from here, or the path is not passed on: decided below.
     }
   }
   if (announced.protocol !== 'http:') return null;
@@ -50,7 +47,6 @@ export async function viteAddress({ site, local, host, listen, port, ping, token
   return LOOPBACK.has(announced.hostname) ? direct : null;
 }
 
-// The built launchers of the recorded entries, each with the address that takes its place.
 export const launcherMap = (entries, paths) => Object.fromEntries(Object.entries(entries)
   .flatMap(([name, entry]) => name in paths ? entry.scripts.map((launcher) => [launcher, paths[name]]) : []));
 
@@ -60,8 +56,6 @@ export async function startFrontend(project, managed, { site, local, host, liste
   if (managed.owner.frontendMu) await write(state, null);
   if (!watch) return;
 
-  // The compiler ships the frontend build and names where it installed it. Without it (an older
-  // compiler), a project that installs the package itself still gets Fast Refresh.
   let module = process.env.SP_FRONTEND_MODULE;
   if (!module) {
     try { module = pathToFileURL(createRequire(join(project, 'package.json')).resolve('@spacepress/frontend')).href; }
@@ -93,9 +87,7 @@ export async function startFrontend(project, managed, { site, local, host, liste
   process.env.NODE_ENV = 'development';
   const { serveFrontend } = await import(module);
   const server = await serveFrontend({
-    // The app directory as the compiler resolved it (src/commands/dev.rs).
     root: project, dir: process.env.SP_FRONTEND_DIR, host, site, frameworks: settings.frameworks, entries: Object.fromEntries(entries),
-    // The port of the last start, so a proxy pointed at it stays right; another when it is taken.
     port: managed.owner.frontendPort ?? 0,
     reach: (vite) => viteAddress({ site, local, host, listen, ...vite }),
   });
@@ -116,10 +108,7 @@ export async function startFrontend(project, managed, { site, local, host, liste
   try {
     await publish();
     return {
-      // Every recorded entry is served from its source, so the compiler need not rebuild the
-      // bundle on each save. An entry with no launcher (a stylesheet entry) still loads as built.
       serving: Object.values(settings.entries).every((entry) => entry.scripts.length > 0),
-      // After a build: a rebuilt bundle names its launchers by content, so the map follows it.
       refresh: publish,
       async close() {
         try { await write(state, null); }

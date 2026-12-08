@@ -1,8 +1,3 @@
-//! The site a command runs against, and WP-CLI on it.
-//!
-//! `--site` absent is the dev site of the project in the current directory; a directory is that
-//! project's dev site, or an offline deployment workspace; `@name` is a WP-CLI alias run with the
-//! `wp` on `PATH`; an `http(s)://` URL is for the commands that speak HTTP (`sync`, `doctor`).
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
@@ -14,7 +9,6 @@ pub(crate) enum Site {
 }
 
 impl Site {
-    /// `project` is the default directory: the current one, or a command's own project argument.
     pub(crate) fn resolve(site: Option<&str>, project: &Path) -> Site {
         match site {
             None => Site::Dev(project.to_path_buf()),
@@ -25,8 +19,6 @@ impl Site {
         }
     }
 
-    /// Run WP-CLI on this site with `args` and the caller's stdio; the exit status is WP-CLI's.
-    /// A workspace answers with the deploy adapter's receipt (native output stays in a private file).
     pub(crate) fn wp(&self, args: &[String]) -> Result<ExitCode, String> {
         let mut command = match self {
             Site::Dev(project) => {
@@ -67,9 +59,6 @@ impl Site {
 }
 
 impl Site {
-    /// Run WP-CLI on this site with `args` and capture its output, for a build command that reads a
-    /// site command's answer (`spacepress styles pull`). A dev site or an `@alias` only: a workspace
-    /// answers with the deploy adapter's receipt, not the command's output.
     pub(crate) fn wp_output(&self, args: &[String]) -> Result<std::process::Output, String> {
         let mut command = match self {
             Site::Dev(project) => {
@@ -101,7 +90,6 @@ impl Site {
     }
 }
 
-/// An offline deployment workspace (`spacepress deploy init`) carries its adapter's owner record.
 fn is_workspace(dir: &Path) -> bool {
     std::fs::read(dir.join("owner.json"))
         .ok()
@@ -109,7 +97,6 @@ fn is_workspace(dir: &Path) -> bool {
         .is_some_and(|owner| owner["adapter"] == "spacepress-offline-wordpress-v1")
 }
 
-/// Run WP-CLI on the site and exit with its status; stdin, stdout and stderr are the caller's.
 pub(crate) fn forward(site: Option<&str>, args: &[String]) -> ExitCode {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     Site::resolve(site, &cwd).wp(args).unwrap_or_else(|error| {
@@ -118,7 +105,6 @@ pub(crate) fn forward(site: Option<&str>, args: &[String]) -> ExitCode {
     })
 }
 
-/// Take `--site <value>` or `--site=<value>` out of `args`.
 pub(crate) fn take_site(args: &mut Vec<String>) -> Result<Option<String>, String> {
     let Some(at) = args.iter().position(|a| a == "--site" || a.starts_with("--site=")) else {
         return Ok(None);

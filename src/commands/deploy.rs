@@ -1,8 +1,6 @@
-//! Local lifecycle adapter. The PHP tool is also runnable without CLI registration.
 use std::io::Write;
 use std::process::{Command, ExitCode};
 
-/// Build calls this in its private stage before publishing the artifact directory.
 pub(crate) fn write_metadata(stage: &std::path::Path, built: &crate::pipeline::Built) -> std::io::Result<()> {
     let value = serde_json::json!({
         "version": 1,
@@ -16,7 +14,6 @@ pub(crate) fn write_metadata(stage: &std::path::Path, built: &crate::pipeline::B
     Ok(())
 }
 
-/// `spacepress deploy <mode> …`: the offline adapter (runtime/SpacePress/Deployment/Local.php) on its own PHP.
 pub(crate) fn adapter(args: &[String]) -> ExitCode {
     let result = (|| -> std::io::Result<ExitCode> {
         let directory = tempfile::tempdir()?;

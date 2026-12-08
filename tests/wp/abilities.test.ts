@@ -1,7 +1,3 @@
-// Feature 5 (design §7.1) against real WordPress: every SpacePress operation is a core Ability, listed by
-// core's /wp-abilities/v1 with schema.php-derived JSON Schemas, executed with the same answers REST
-// gives each user, hidden from REST and MCP by `agents: false`, and reachable as named tools on the
-// app's own MCP Adapter server through plain JSON-RPC over HTTP.
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -14,7 +10,6 @@ const here = dirname(fileURLToPath(import.meta.url));
 const abilities = `${harness.url}/wp-json/wp-abilities/v1`;
 const as = (who: Who) => (who === "anonymous" ? {} : { as: who });
 
-/** Core's run endpoint: readonly abilities take GET with `input` as bracketed query params, others POST JSON. */
 async function runAbility(name: string, input: unknown, who: Who, method: "GET" | "POST" | "DELETE" = "POST") {
   if (method === "POST") return http("POST", `${abilities}/abilities/${name}/run`, { ...as(who), body: { input } });
   const params = new URLSearchParams();
@@ -26,20 +21,16 @@ async function runAbility(name: string, input: unknown, who: Who, method: "GET" 
   return http(method, `${abilities}/abilities/${name}/run?${params}`, as(who));
 }
 
-/** The 2xx/4xx outcome a caller sees: SpacePress's problem code over REST, the ability's WP_Error code. */
 const outcome = (r: { status: number; json: any }) => ({ status: r.status, code: r.status < 300 ? null : String(r.json.code).replace(/^sp_/, "") });
 
 let postId = 0;
 let eventId = 0;
 before(() => {
-  // A post the author doesn't own (authors.userId is someone else), so author update is filtered out.
   const [row] = first("insert", "posts", JSON.stringify({ title: `Ability post ${run}`, status: "published" }));
   postId = row.id;
   eventId = first("insert", "events", JSON.stringify({ title: `Ability event ${run}`, extra: { k: 1 } }))[0].id;
 });
 
-// The golden pins this lane's slice of the shared WP test app (the blog's entities plus
-// lanes/abilities.ts), so other lanes' fragments add abilities without invalidating it.
 const pinned = {
   collection: ["authors", "posts", "comments", "signups", "events", "media"],
   action: ["approveComment", "publishedCount", "agentNote"],
@@ -86,7 +77,6 @@ test("abilities convert empty input, JSON inputs and function-valued results at 
 });
 
 test("core /wp-abilities/v1 lists the blog abilities with their JSON Schemas and annotations", async () => {
-  // Every page: lanes keep adding collections to the shared test app, past one page of 100.
   const listed: any[] = [];
   for (let page = 1; ; page++) {
     const r = await http("GET", `${abilities}/abilities?category=blog&per_page=100&page=${page}`, { as: "subscriber" });
@@ -96,8 +86,6 @@ test("core /wp-abilities/v1 lists the blog abilities with their JSON Schemas and
   }
   const byName = Object.fromEntries(listed.map((a: any) => [a.name, a]));
   const golden = JSON.parse(readFileSync(join(here, "fixtures/abilities.json"), "utf8"));
-  // A subscriber's update rule covers no blog row, so the staged-version abilities aren't offered to
-  // them (docs/staged.md); every other ability the golden shows in REST is.
   const staged = (a: any) => /^(stage|staged-)/.test(a.meta.spacepress.op);
   assert.deepEqual(Object.keys(byName).filter((n) => golden.some((a: any) => a.name === n)).sort(),
     golden.filter((a: any) => a.meta.show_in_rest && !staged(a)).map((a: any) => a.name).sort());
@@ -115,7 +103,6 @@ test("core /wp-abilities/v1 lists the blog abilities with their JSON Schemas and
 });
 
 test("executing an ability answers each user exactly as REST does", async () => {
-  // [ability, input, run method, REST method, REST path, REST body, the ability's effect when it succeeds]
   type Case = [string, unknown, "GET" | "POST" | "DELETE", string, string, unknown, (() => Promise<void>)?];
   const cases: Case[] = [
     ["blog/posts-update", { id: postId, patch: { excerpt: `by agent ${run}` } }, "POST", "PATCH", `/posts/${postId}`, { excerpt: `by rest ${run}` },
@@ -124,8 +111,6 @@ test("executing an ability answers each user exactly as REST does", async () => 
     ["blog/global-settings-update", { tagline: `agents ${run}` }, "POST", "PATCH", "/settings", { tagline: `rest ${run}` },
       async () => assert.equal((await ok("GET", "/settings")).tagline, `agents ${run}`)],
     ["blog/approve-comment", { id: 999999999 }, "POST", "POST", "/actions/approveComment", { id: 999999999 }],
-    // Non-editors may only reset a json() value to {}: the ability's check sees `{}` as REST does, and
-    // the run stores `{}`, not `[]`.
     ["blog/events-update", { id: eventId, patch: { extra: {} } }, "POST", "PATCH", `/events/${eventId}`, { extra: {} },
       async () => assert.deepEqual((await ok("GET", `/events/${eventId}`)).extra, {})],
   ];
@@ -133,14 +118,12 @@ test("executing an ability answers each user exactly as REST does", async () => 
   for (const [name, input, method, restMethod, restPath, restBody, effect] of cases) {
     for (const who of ["anonymous", "subscriber", "author", "editor"] as Who[]) {
       const viaAbility = outcome(await runAbility(name, input, who, method));
-      // The ability's write is checked before REST writes, so REST can't stand in for it.
       if (viaAbility.status < 300) await effect?.();
       const viaRest = outcome(await http(restMethod, api + restPath, { ...as(who), body: restBody }));
       assert.deepEqual(viaAbility, viaRest, `${name} as ${who}`);
       (seen[name] ??= {} as any)[who] = viaAbility;
     }
   }
-  // The cases cover allow, deny and filter answers, not just agreement.
   assert.deepEqual(seen["blog/posts-update"], {
     anonymous: { status: 404, code: "not_found" }, subscriber: { status: 404, code: "not_found" },
     author: { status: 404, code: "not_found" }, editor: { status: 200, code: null },
@@ -153,7 +136,6 @@ test("executing an ability answers each user exactly as REST does", async () => 
 });
 
 test("list input typed by core over GET reaches SpacePress typed inside AND/OR/NOT", async () => {
-  // GET input is a query string; core types it from the schema, one group level included.
   const where = { AND: [{ id: postId }], NOT: { id: { in: [0] } }, OR: [{ id: postId }] };
   const viaAbility = await runAbility("blog/posts-list", { where }, "editor", "GET");
   assert.equal(viaAbility.status, 200, JSON.stringify(viaAbility.json));
@@ -163,13 +145,11 @@ test("list input typed by core over GET reaches SpacePress typed inside AND/OR/N
 });
 
 test("GET filters core can't type are refused; as JSON strings they match REST at any depth", async () => {
-  // Bracketed, `false` in these places would arrive as the truthy string "false" and invert.
   const shapes = (op: string) => [
     ["where", { id: postId, AND: [{ AND: [{ cover: { [op]: false } }] }] }],
     ["where", { id: postId, AND: [{ authorId: { userId: { [op]: false } } }] }],
     ["with", { comments: { where: { body: { [op]: false } } } }],
   ] as const;
-  // A query string core can't type as a whole stays all strings, the typed parts included.
   const half = await runAbility("blog/posts-list", { where: { cover: { isNull: false } }, limit: "many" }, "editor", "GET");
   assert.deepEqual([half.status, half.json.code, half.json.data?.pointer], [400, "sp_invalid_query", "/limit"]);
   const sorted = await runAbility("blog/posts-list", { where: { id: postId, cover: { isNull: true } }, orderBy: "-id" }, "editor", "GET");
@@ -197,8 +177,6 @@ test("an ability create runs the pipeline and is visible through the API", async
 });
 
 test("invalid ability input is REST's 422 problem, untouched by core's coercion", async () => {
-  // SpacePress validates, so the agent sees REST's code and pointer: unknown keys, wrong types and
-  // numeric/boolean strings that core would otherwise coerce before SpacePress saw them.
   for (const input of [{ title: "x".repeat(121) }, { title: "ok", nope: 1 }, { title: 5 }, { title: "ok", authorId: "5" }, { title: "ok", seo: { noindex: "true" } }]) {
     const viaAbility = await runAbility("blog/posts-create", input, "author");
     const viaRest = await http("POST", `${api}/posts`, { as: "author", body: input });
@@ -252,7 +230,6 @@ test("an MCP write forbidden to a subscriber over REST is forbidden as a tool ca
   assert.equal((await ok("GET", `/posts/${postId}`, { as: "editor" })).id, postId);
 });
 
-/** Streamable HTTP, protocol 2025-11-25: initialize → session id → requests on that session. */
 class McpClient {
   private id = 0;
   private headers: Record<string, string>;
@@ -286,17 +263,13 @@ class McpClient {
   }
 }
 
-// Actions as Abilities (spec §3a): annotations from the action's options, the output schema from the
-// handler's TypeScript return type, run through core's own /run route.
 test("an action's options annotate its Ability, and its return type is the output schema", async () => {
   const byName: Record<string, any> = {};
   for (const name of ["blog/refs-count", "blog/refs-purge", "blog/approve-comment"]) {
     byName[name] = (await http("GET", `${abilities}/abilities/${name}`, { as: "admin" })).json;
   }
   const count = byName["blog/refs-count"];
-  // Core lists all three annotations, null when unset.
   assert.deepEqual(count.meta.annotations, { readonly: true, destructive: null, idempotent: true });
-  // A computed number may be NaN or Infinity, which the wire carries as null.
   assert.deepEqual(count.output_schema, {
     type: "object",
     properties: { body: { type: "string" }, count: { type: ["number", "null"] }, ids: { type: "array", items: { type: ["number", "null"] } } },
@@ -311,25 +284,20 @@ test("core's run route serves actions by their annotations: GET for readonly, DE
   const body = `Purge me ${run}`;
   const post = await ok("POST", "/posts", { as: "editor", body: { title: `Abilities ${run}` } });
   const comment = await ok("POST", "/comments", { as: "editor", body: { postId: post.id, name: "A", body } });
-  // A readonly action runs anonymously over GET (its own permission callback; `anyone`).
   const counted = await runAbility("blog/refs-count", { body }, "anonymous", "GET");
   assert.deepEqual([counted.status, counted.json], [200, { body, count: 1, ids: [comment.id] }]);
   const posted = await runAbility("blog/refs-count", { body }, "anonymous", "POST");
   assert.equal(posted.status, 405, "core refuses a readonly ability over POST");
-  // Destructive + idempotent: DELETE, with the action's own access rule.
   assert.equal((await runAbility("blog/refs-purge", { body }, "subscriber", "DELETE")).status, 403);
   const purged = await runAbility("blog/refs-purge", { body }, "editor", "DELETE");
   assert.deepEqual([purged.status, purged.json], [200, 1]);
   assert.deepEqual((await runAbility("blog/refs-count", { body }, "anonymous", "GET")).json.count, 0);
-  // Non-finite results are null on the wire and pass core's output validation; a literal beyond
-  // 2^53 is the same number in the published enum as on the wire.
   const ratio = await runAbility("blog/refs-ratio", { n: 0 }, "anonymous", "GET");
   assert.deepEqual([ratio.status, ratio.json], [200, { ratio: null, big: 1e20, huge: 1 }], JSON.stringify(ratio.json));
   const inf = await runAbility("blog/refs-ratio", { n: 20 }, "anonymous", "GET");
   assert.deepEqual([inf.status, inf.json.ratio, inf.json.huge], [200, 1, null], JSON.stringify(inf.json));
   const schema = (await http("GET", `${abilities}/abilities/blog/refs-ratio`, { as: "admin" })).json.output_schema;
   assert.deepEqual(schema.properties.big, { type: "number", enum: [1e20] });
-  // Errors are core's WP_Error JSON with SpacePress's code, status and pointer.
   const bad = await runAbility("blog/refs-count", {}, "anonymous", "GET");
   assert.deepEqual([bad.status, bad.json.code, bad.json.data?.pointer], [422, "sp_invalid_input", "/body"]);
 });

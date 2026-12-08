@@ -13,12 +13,6 @@ use SpacePress\Viewer;
 
 use function SpacePress\db;
 
-/**
- * Webhooks (§6.1, D2). Outbound: every committed pipeline write on a collection a webhook listens
- * to enqueues the built-in `spacepress.webhook` job, which POSTs a signed JSON event and retries on
- * failure with the job backoff. Inbound: an action or route handler with `signature` verifies an
- * HMAC over the raw body instead of an access rule.
- */
 final class Webhooks {
 
 	public const JOB         = 'spacepress.webhook';
@@ -62,10 +56,6 @@ final class Webhooks {
 		);
 	}
 
-	/**
-	 * Extensions::onWritten: inside the write's transaction, so a rollback drops the event too. A
-	 * preview's seed queues nothing ({@see \SpacePress\Preview::quiet()}).
-	 */
 	public static function written( string $op, string $collection, array $row, ?array $previous ): void {
 		if ( \SpacePress\Preview::quiet() ) {
 			return;
@@ -91,7 +81,6 @@ final class Webhooks {
 		}
 	}
 
-	/** The job handler: one delivery attempt; any non-2xx throws so the runner backs off and retries. */
 	public static function deliver( array $input, array $ctx ): void {
 		$hook   = db()->schema()->webhooks()[ $input['webhook'] ] ?? throw new \RuntimeException( "webhook {$input['webhook']} is no longer configured" );
 		$url    = Env::resolve( $hook['url'] );
@@ -136,11 +125,10 @@ final class Webhooks {
 		}
 	}
 
-	/** Extensions::beforeAction: `signature` replaces the access check; the verified caller is anonymous. */
 	public static function verify( array $spec, string $name, string $rawBody, array $headers, ?Viewer $viewer ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$signature = $spec['signature'] ?? null;
 		if ( null === $signature || null === $viewer ) {
-			return; // no signature option, or the trusted CLI
+			return;
 		}
 		$secret = Env::resolve( $signature['secret'] );
 		$given  = $headers[ strtolower( $signature['header'] ) ] ?? null;
@@ -176,7 +164,6 @@ final class Webhooks {
 		return is_string( $digest ) && hash_equals( hash_hmac( 'sha256', $rawBody, $secret, true ), $digest ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 	}
 
-	/** `t=<unix>,v1=<hex>[,v1=<hex>]`: fresh timestamp and any matching v1 (secret rotation). */
 	private static function verify_zero( string $secret, string $header, string $rawBody ): bool { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$t          = null;
 		$candidates = array();

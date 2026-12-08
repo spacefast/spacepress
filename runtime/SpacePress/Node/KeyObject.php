@@ -15,7 +15,6 @@ use SpacePress\JsObject;
 use SpacePress\JsTypedArray;
 use SpacePress\JsUndefined;
 
-/** A Node key with a native OpenSSL handle, a Sodium seed or public key, or secret bytes. */
 final class KeyObject implements Dispatch, \Stringable {
 
 	private const PRIVATE_LABELS = array(
@@ -38,7 +37,6 @@ final class KeyObject implements Dispatch, \Stringable {
 		private readonly \OpenSSLAsymmetricKey|string $material,
 	) {}
 
-	/** @return array<string, mixed> */
 	public static function exports(): array {
 		return array(
 			'KeyObject'           => new Ctor( 'KeyObject', array(), static fn ( mixed $value ): bool => $value instanceof self ),
@@ -86,7 +84,6 @@ final class KeyObject implements Dispatch, \Stringable {
 		return "KeyObject { type: '$this->type' }";
 	}
 
-	/** @return array{type: string} */
 	public function __debugInfo(): array {
 		return array( 'type' => $this->type );
 	}

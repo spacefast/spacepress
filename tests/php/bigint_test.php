@@ -2,10 +2,6 @@
 
 declare(strict_types=1);
 
-// SpacePress\JsBigInt against Node: tests/php/fixtures/bigint-vectors.json holds random operands and
-// Node's result for every operation (regenerate with `node tests/php/fixtures/bigint-vectors.mjs
-// > tests/php/fixtures/bigint-vectors.json`). Pure PHP, no GMP or bcmath.
-
 require __DIR__ . '/../../runtime/SpacePress/bootstrap.php';
 
 use SpacePress\JsBigInt as B;

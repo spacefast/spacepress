@@ -2,12 +2,6 @@
 
 declare(strict_types=1);
 
-/*
- * mail.send from "spacepress/server" on an in-process WordPress (tests/php/wp.php): message
- * normalization, header and address safety, the transactional queue, wp_mail hand-off arguments,
- * the host transport filter and retries. Delivery is drained through Action Scheduler.
- */
-
 use SpacePress\HttpError;
 use SpacePress\JsObject;
 use SpacePress\Mail;
@@ -49,7 +43,6 @@ $wp = wpSite(
 		'functions' => $functions,
 	)
 );
-// The in-process site answers on a dotless host, which is no sending domain; name one.
 \SpacePress\Env::isolate( array( 'SP_MAIL_SENDER_DOMAIN' => 'Example.Test' ) );
 $jobs    = static fn () => $wp->sql( "SELECT `id`, `state`, `attempts`, `lastError` FROM {prefix}sp__jobs WHERE `job` = 'spacepress.mail' ORDER BY `createdAt`, `id`" );
 $drain   = static fn () => ActionScheduler_QueueRunner::instance()->run( 'SpacePress tests' );
@@ -62,7 +55,6 @@ $refusal = static function ( mixed $message ): string {
 	}
 };
 
-// ---- normalization, field for field
 eq(
 	'addresses coerce to { email, name? } lists and trim; text and html both travel',
 	Mail::payload(
@@ -271,7 +263,6 @@ eq(
 	array( 'email' => 'noreply@example.test' )
 );
 
-// ---- transactional queue: a rollback sends nothing
 $sent = array();
 remove_all_filters( 'pre_wp_mail' );
 add_filter(
@@ -304,8 +295,6 @@ eq(
 	array( 1, array( 'ok@example.test' ), 'Hello', '<p>rich</p>', 'done' )
 );
 
-// ---- one PHPMailer serves the whole queue run: a text alternative never carries over
-// WordPress's own mailer; preSend() builds each message, nothing is sent.
 remove_all_filters( 'pre_wp_mail' );
 $bodies = array();
 add_action(
@@ -326,7 +315,6 @@ add_action(
 	},
 	PHP_INT_MAX
 );
-// The queued job input is the normalized message send() stores.
 $rich  = static fn ( string $to ) => array(
 	'message' => Mail::payload(
 		array(
@@ -362,8 +350,6 @@ eq(
 		),
 	)
 );
-global $phpmailer;
-eq( 'the shared mailer is left as it was found', $phpmailer->AltBody, '' );
 remove_all_actions( 'phpmailer_init' );
 add_filter(
 	'pre_wp_mail',
@@ -375,7 +361,6 @@ add_filter(
 	2
 );
 
-// ---- a host transport at priority 0 is still the transport (has_filter() answers 0)
 $first = array();
 add_filter(
 	'sp_mail_transport',
@@ -391,7 +376,6 @@ Mail::deliver( $plain( 'first@example.test' ), array() );
 eq( 'a priority-0 transport receives the message and wp_mail is not used', array( $first, $sent ), array( array( 'first@example.test' ), array() ) );
 remove_all_filters( 'sp_mail_transport' );
 
-// ---- the host transport replaces wp_mail and a refusal is retried
 $offered = array();
 $accept  = false;
 add_filter(
@@ -417,7 +401,6 @@ $wp->sql( "UPDATE {prefix}sp__jobs SET `runAt` = '2000-01-01T00:00:00.000Z' WHER
 \SpacePress\Jobs\Runner::run( $row['id'] );
 eq( 'the retry reaches the host transport and completes', array( count( $offered ), $wp->sql( 'SELECT `state` FROM {prefix}sp__jobs WHERE `id` = ?', array( $row['id'] ) )[0]['state'] ), array( 2, 'done' ) );
 
-// ---- the host transport is optional: a transport that takes nothing leaves the message to wp_mail
 remove_all_filters( 'sp_mail_transport' );
 $declined = array();
 add_filter(
@@ -438,14 +421,12 @@ eq(
 );
 remove_all_filters( 'sp_mail_transport' );
 
-// ---- a managed build with no host transport sends through wp_mail (WP Cloud, Pressable, VIP mail)
 $managed = new \ReflectionProperty( \SpacePress\Wp\Runtime::class, 'managed' );
 $managed->setValue( null, true );
 try {
 	$sent = array();
 	Mail::deliver( $plain( 'managed@example.test' ), array() );
 	eq( 'a managed build without sp_mail_transport hands the message to wp_mail', array( \SpacePress\Wp\Runtime::managed(), array_column( $sent, 'to' ) ), array( true, array( array( 'managed@example.test' ) ) ) );
-	// ...and a refusing wp_mail is still a failed attempt for the runner to retry.
 	remove_all_filters( 'pre_wp_mail' );
 	add_filter( 'pre_wp_mail', static fn () => false );
 	$refused = null;

@@ -9,14 +9,6 @@ use SpacePress\HttpError;
 use SpacePress\Locale\GroupSync;
 use SpacePress\Schema;
 
-/**
- * The Polylang adapter for localized post-backed collections (§7.3). Polylang owns each post's
- * language (`language` taxonomy) and its translation group (`post_translations` taxonomy); SpacePress
- * writes them through Polylang's public API (`pll_set_post_language`, `pll_save_post_translations`)
- * and reads them in SQL as term subqueries, so `locale`, `translations` and the locale rule compile
- * like any other column. Polylang languages are created from `locales.all` on the first request after
- * activation or a change to them.
- */
 final class Polylang {
 
 	private static bool $busy = false;
@@ -28,7 +20,7 @@ final class Polylang {
 				$types = (array) $types;
 				foreach ( self::postTypes() as $type ) {
 					if ( $hide ) {
-						unset( $types[ $type ] ); // SpacePress decides; keep it out of Polylang's settings screen
+						unset( $types[ $type ] );
 					} else {
 						$types[ $type ] = $type;
 					}
@@ -39,8 +31,6 @@ final class Polylang {
 			10,
 			2
 		);
-		// A SpacePress taxonomy is one vocabulary for every locale (`translations: false`, ruling 32): never
-		// one of Polylang's translated taxonomies, nor offered on its settings screen.
 		add_filter(
 			'pll_get_taxonomies',
 			static function ( mixed $taxonomies ): array {
@@ -69,8 +59,6 @@ final class Polylang {
 			100,
 			3
 		);
-		// A group linked outside SpacePress's API (wp-admin "+", pll_save_post_translations): once every
-		// member is linked, the group adopts its synced values (see adopt()).
 		add_action(
 			'set_object_terms',
 			static function ( int $object_id, mixed $terms, mixed $tt_ids, string $taxonomy ): void {
@@ -85,25 +73,15 @@ final class Polylang {
 		// activation or a change. Activation alone can't: with Polylang activated in the same request,
 		// its model isn't loaded yet. (On a site with no languages Polylang builds no front-end
 		// context, so a theme page doesn't provision; SpacePress serves nothing there.)
-		// Concurrent first requests queue on one lock and recheck the marker, so a language is added once.
 		add_action(
 			'init',
 			static function (): void {
 				$plugin  = Runtime::plugin();
 				$locales = $plugin?->schema->locales();
-				// Not while storage lags the build (the schema's locales may not be the stored ones yet).
-				// The marker only says provisioning is done; assign() checks each write's language itself.
-				// Nor on a build mounted to inspect, which writes nothing, nor while the install marker
-				// says this build's languages are there. A managed build has no marker and provisions
-				// here like any other: initialize() runs before Polylang's model is loaded.
 				if ( null === $plugin || null === $locales || ! function_exists( 'PLL' ) || $plugin->unavailable() !== null || Runtime::inspecting() || InstallMarker::current() || self::provisioned( $locales ) ) {
 					return;
 				}
-				// Until every language exists a localized write would store no language, so a failure
-				// (lock timeout, Polylang refusing) refuses SpacePress like lagging storage; the next request retries.
 				$problem = Migrator::upgrade( $plugin->connection(), 'sp_polylang_languages', static fn (): bool => self::provisioned( $locales, true ), self::ensureLanguages( ... ) );
-				// Whoever provisioned, this request may hold the language list it loaded before: reload
-				// it, and refuse if a configured language is still missing.
 				self::reload();
 				$missing = array_diff( array_map( self::slug( ... ), $locales['all'] ), array_map( 'strval', (array) pll_languages_list( array( 'fields' => 'slug' ) ) ) );
 				if ( null === $problem && array() !== $missing ) {
@@ -117,7 +95,6 @@ final class Polylang {
 		);
 	}
 
-	/** locale => post id of $postId's group (self included), in configured locale spelling. */
 	public static function group( int $postId, array $locales ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$by_slug = array();
 		foreach ( $locales as $l ) {
@@ -140,10 +117,6 @@ final class Polylang {
 		return strtolower( $locale );
 	}
 
-	/**
-	 * Source refs on wp_posts ($prefix: the WP table prefix): `locale` (the language term slug mapped back to the configured
-	 * locale), `translationGroup` (the post_translations term), `translations` (computed by Sql).
-	 */
 	public static function ref( string $col, string $prefix, array $locales ): ColumnRef {
 		$term = static fn ( string $taxonomy, string $field ): string => "(SELECT {a}_pll_t.$field FROM `{$prefix}term_relationships` {a}_pll_r"
 			. " JOIN `{$prefix}term_taxonomy` {a}_pll_t ON {a}_pll_t.term_taxonomy_id = {a}_pll_r.term_taxonomy_id"
@@ -165,14 +138,6 @@ final class Polylang {
 		return new ColumnRef( 'NULL', '', '', 'json' );
 	}
 
-	/**
-	 * After WpPostStore::insert: set the new post's language and, for a `translationOf` create, join
-	 * $group (locale => id, from the source row). Membership changes are serialized per group by
-	 * locking its posts, and the group is re-read under the lock, so a locale is added at most once
-	 * (409 at /locale). On rollback the members' and group terms' caches are dropped.
-	 *
-	 * @param array<string, int> $group
-	 */
 	public static function assign( Connection $db, int $id, string $locale, array $group ): void {
 		// Polylang resolves the slug through the language list this request loaded; one loaded before
 		// another request provisioned the language wouldn't know it. Reload once, then refuse rather
@@ -214,13 +179,6 @@ final class Polylang {
 		);
 	}
 
-	/**
-	 * language slug => post id of the group $ids belong to, read with locking reads of the core
-	 * taxonomy tables (latest committed state, then held), so concurrent joins serialize per group.
-	 *
-	 * @param list<int> $ids
-	 * @return array<string, int>
-	 */
 	public static function locked( Connection $db, array $ids ): array {
 		$p      = $db->prefix();
 		$in     = static fn ( array $v ) => implode( ', ', array_fill( 0, count( $v ), '?' ) );
@@ -255,14 +213,13 @@ final class Polylang {
 		return $out;
 	}
 
-	/** Create every configured locale missing from Polylang; the default locale becomes Polylang's default. */
 	public static function ensureLanguages(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$schema  = Runtime::plugin()?->schema;
 		$locales = $schema?->locales();
 		if ( null === $locales || ! function_exists( 'PLL' ) || ! function_exists( 'pll_languages_list' ) ) {
 			return;
 		}
-		self::reload(); // another request may have added some since this one loaded them
+		self::reload();
 		$have    = array_map( 'strval', (array) pll_languages_list( array( 'fields' => 'slug' ) ) );
 		$ordered = array_values( array_unique( array( $locales['default'], ...$locales['all'] ) ) );
 		foreach ( $ordered as $i => $locale ) {
@@ -283,12 +240,10 @@ final class Polylang {
 				throw new \RuntimeException( "Polylang could not add $locale: " . $added->get_error_message() );
 			}
 		}
-		// Polylang's default follows locales.default, also on sites whose languages already existed.
 		$default = self::languages()->get( self::slug( $locales['default'] ) );
 		if ( $default instanceof \PLL_Language && pll_default_language() !== $default->slug ) {
 			self::languages()->update_default( $default->slug );
 		}
-		// Posts of localized post types that predate localization (no language) become default-locale rows.
 		$types = self::postTypes();
 		if ( array() !== $types && $default instanceof \PLL_Language ) {
 			foreach ( get_posts(
@@ -328,20 +283,17 @@ final class Polylang {
 		return PLL()->model->languages;
 	}
 
-	/** Whether the loaded Polylang has the language model SpacePress calls ({@see languages()}). */
 	public static function hasLanguageModel(): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$languages = function_exists( 'PLL' ) && is_object( PLL()->model ?? null ) ? ( PLL()->model->languages ?? null ) : null;
 
 		return is_object( $languages ) && method_exists( $languages, 'get' ) && method_exists( $languages, 'add' ) && method_exists( $languages, 'update_default' );
 	}
 
-	/** Polylang's language list as committed now: its own cache, and WordPress's term-query cache it reads through. */
 	private static function reload(): void {
 		wp_cache_set_terms_last_changed();
 		PLL()->model->clean_languages_cache();
 	}
 
-	/** Whether every configured language is provisioned, read past the option caches. */
 	public static function installed( array $locales ): bool {
 		return self::provisioned( $locales, true );
 	}
@@ -358,12 +310,10 @@ final class Polylang {
 		return get_option( 'sp_polylang_languages' ) === self::state( $locales );
 	}
 
-	/** Provisioning marker: the default plus every locale, so changing either re-provisions. */
 	private static function state( array $locales ): string {
 		return $locales['default'] . ':' . implode( ',', $locales['all'] );
 	}
 
-	/** @return list<string> post types of localized post-backed collections */
 	private static function postTypes(): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$schema = Runtime::plugin()?->schema;
 		if ( $schema?->locales() === null ) {
@@ -379,14 +329,6 @@ final class Polylang {
 		return $out;
 	}
 
-	/**
-	 * A group linked outside SpacePress's API (Polylang's "+", pll_save_post_translations). Like an
-	 * editor save (design-wp-parity §1.7), the link is already written when SpacePress learns of it, and
-	 * SpacePress never rewrites what WordPress or Polylang stored. Once every member of the group
-	 * (pll_get_post_translations) is linked, the members adopt the oldest member's synced values in
-	 * one transaction, checked as a whole: if a hook makes them diverge, that adoption rolls back
-	 * and the error surfaces to whoever made the link, which itself stands.
-	 */
 	private static function adopt( int $postId, int $group_tt ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$plugin = Runtime::plugin();
 		$type   = get_post_type( $postId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -408,7 +350,6 @@ final class Polylang {
 			}
 			$db = $plugin->db();
 			$pk = $spec['primaryKey'];
-			// Hooks see the user who made the link, as on editor saves; revisions are theirs.
 			$previous = $db->actor();
 			$db->setActor( WpAuth::current() );
 			try {

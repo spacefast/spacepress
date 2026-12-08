@@ -1,19 +1,9 @@
-//! Run the optional site asset build on the author machine before compilation or capture.
-//!
-//! The build is `packages/frontend` (Vite, Rolldown and Tailwind), shipped inside this binary: a
-//! project needs no `@spacepress/frontend` dependency of its own. Its third-party packages are
-//! installed once per machine from the package's own lockfile into a cache directory named by the
-//! hash of those files ([`toolchain`]), never into the project. The project installs only what its
-//! browser code imports (React, Motion, ...).
 use crate::diag::{Diag, Result, Span};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// `packages/frontend` as the binary carries it: the files an install of the package has,
-/// plus the React adapter for `@spacepress/ui` (`ui/index.mjs`) so islands can import
-/// `spacepress/ui` or `@spacepress/ui` without a separate install.
 const PACKAGE: &[(&str, &str)] = &[
     ("package.json", include_str!("../packages/frontend/package.json")),
     (
@@ -30,17 +20,12 @@ const PACKAGE: &[(&str, &str)] = &[
     ("LICENSE", include_str!("../packages/frontend/LICENSE")),
 ];
 
-/// The environment variable that points the toolchain at a directory of its own: tests and CI
-/// machines that keep one between runs. Unset, it lives in the user's cache directory.
 const CACHE_ENV: &str = "SP_FRONTEND_CACHE";
 
 fn error(message: String) -> Diag {
     Diag::new(Span::NONE, message).code(crate::diag::Code::Import)
 }
 
-/// The Node.js the frontend build runs on (`PATH`'s `node`), checked against the embedded
-/// package's `engines.node` before anything is installed or imported, so an old Node is reported
-/// as such and never as a missing dependency deep inside Rolldown.
 fn check_node() -> Result<String> {
     let out = Command::new("node")
         .args(["-p", "process.version + ' ' + process.platform + ' ' + process.arch + ' ' + (process.report.getReport().header.glibcVersionRuntime ? 'glibc' : 'musl')"])
@@ -102,7 +87,6 @@ fn node_satisfies(version: &str, wanted: &str) -> bool {
     }
 }
 
-/// The cache directory: `SP_FRONTEND_CACHE` (made absolute), else `sp/frontend` in the user's cache.
 fn cache_root() -> Result<PathBuf> {
     let dir = match std::env::var_os(CACHE_ENV).filter(|s| !s.is_empty()) {
         Some(dir) => PathBuf::from(dir),
@@ -125,7 +109,6 @@ fn cache_root() -> Result<PathBuf> {
     std::path::absolute(&dir).map_err(|e| error(format!("can't use {} for the frontend build: {e}", dir.display())))
 }
 
-/// Creates `dir` (and its parents) readable and writable by this user alone.
 fn private_dir(dir: &Path) -> std::io::Result<()> {
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
@@ -134,8 +117,6 @@ fn private_dir(dir: &Path) -> std::io::Result<()> {
     builder.create(dir)
 }
 
-/// Takes group and other write permission off `path` and everything below it (never following a
-/// symbolic link).
 #[cfg(unix)]
 fn owner_only(path: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
@@ -155,7 +136,6 @@ fn owner_only(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// This process's user and primary group: the owner of a file it creates.
 #[cfg(unix)]
 fn current_user() -> std::result::Result<(u32, u32), String> {
     use std::os::unix::fs::MetadataExt;
@@ -263,10 +243,6 @@ fn trusted_ancestor_dir(
     Ok(())
 }
 
-/// Verifies every ancestor directory of `cache` up to the filesystem root (both lexical and
-/// canonical paths, so symlinks such as macOS `/var -> private/var` or a link into an untrusted
-/// parent are checked too). When `allow_missing` is true, nonexistent intermediate directories
-/// that `private_dir` is about to create are skipped.
 fn trusted_ancestors(cache: &Path, allow_missing: bool) -> std::result::Result<(), String> {
     #[cfg(unix)]
     {
@@ -317,9 +293,6 @@ fn trusted_ancestors(cache: &Path, allow_missing: bool) -> std::result::Result<(
     Ok(())
 }
 
-/// What runs as code from the cache must be this user's and writable by nobody else: another
-/// account that could write there could put code in every later build. Checked on the cache, the
-/// entry, and the files that load first.
 fn trusted(path: &Path) -> std::result::Result<(), String> {
     #[cfg(unix)]
     {
@@ -341,10 +314,6 @@ fn trusted(path: &Path) -> std::result::Result<(), String> {
     Ok(())
 }
 
-/// The directory holding this binary's frontend build, ready to import: `src/index.mjs` with its
-/// pinned dependencies in `node_modules/`. Installed on first use with `npm ci` from the embedded
-/// lockfile (no install scripts), checked by importing it once, then reused by every project and
-/// every later run on the same Node platform.
 pub(crate) fn toolchain() -> Result<PathBuf> {
     use sha2::{Digest, Sha256};
     let platform = check_node()?;
@@ -389,7 +358,6 @@ pub(crate) fn toolchain() -> Result<PathBuf> {
     private_dir(&cache).map_err(|e| error(format!("can't create {}: {e}", cache.display())))?;
     trusted_ancestors(&cache, false).map_err(refuse)?;
     trusted(&cache).map_err(refuse)?;
-    // One install at a time per cache; a second process waits for it, then finds it done.
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
@@ -401,8 +369,6 @@ pub(crate) fn toolchain() -> Result<PathBuf> {
     if ready.is_file() {
         return accept();
     }
-    // A fresh directory each time: an install that was stopped never counts as done. tempfile
-    // creates it owner-only.
     let staging = tempfile::Builder::new()
         .prefix(&format!(".{key}-"))
         .tempdir_in(&cache)
@@ -521,13 +487,10 @@ fn file_url(path: &Path) -> Result<String> {
         .map_err(|()| error(format!("{} can't be a file URL", absolute.display())))
 }
 
-/// `import(...)` of the bundled build, for the scripts below.
 pub(crate) fn module_url() -> Result<String> {
     file_url(&toolchain()?.join("src/index.mjs"))
 }
 
-/// Builds the project's frontend assets and answers the lock that keeps another build from
-/// rewriting them: keep it alive until the caller has read `public/`.
 pub(crate) fn prepare_styles(project: &Path) -> std::result::Result<Option<File>, Vec<Diag>> {
     let one = |d: Diag| vec![d];
     if !project.join(crate::layout::CONFIG).is_file() {
@@ -561,8 +524,6 @@ pub(crate) fn prepare_styles(project: &Path) -> std::result::Result<Option<File>
     if !enabled {
         return Ok(Some(guard));
     }
-    // The app directory as the compiler resolved and checked it: every build below writes its
-    // metadata under `<dir>/_generated/`.
     let browser =
         crate::layout::Browser::from_fs(&root.scoped(&disk), &project.join(crate::layout::CONFIG)).map_err(one)?;
     match &browser {
@@ -574,7 +535,6 @@ pub(crate) fn prepare_styles(project: &Path) -> std::result::Result<Option<File>
     }
     let styles = crate::loader::stylesheet_inputs(project)?;
     if styles.is_empty() && !project.join(layout.frontend_styles()).is_file() {
-        // The browser entries were just rebuilt into public/: the lock still covers reading them.
         return Ok(Some(guard));
     }
 
@@ -615,13 +575,8 @@ await buildStyles({ root: process.cwd(), styles: payload.styles, dir: payload.di
     Ok(Some(guard))
 }
 
-/// `spacepress dev` sets this for the builds it runs: it serves the browser entries' sources through
-/// Vite, so rebuilding their bundle on every save would be wasted work.
 pub(crate) const DEV_SERVES_ENTRIES: &str = "SP_DEV_SERVES_FRONTEND";
 
-/// Bundles discovered Tier 3 `"use client"` React 19 islands into `public/spacepress-islands/`
-/// (plus optional build-time `renderToString` SSR and Gutenberg editor bundles) and writes
-/// `<dir>/_generated/react-islands.json`.
 fn build_react_islands(project: &Path, dir: &str, islands: &[crate::loader::ReactIslandInput]) -> Result<()> {
     let input = serde_json::to_vec(&serde_json::json!({
         "dir": dir,
@@ -659,8 +614,6 @@ await buildReactIslands({ root: process.cwd(), dir: payload.dir, islands: payloa
     Ok(())
 }
 
-/// `defineConfig({ browser })`'s entries, built into `public/spacepress-assets/` with their
-/// metadata in `<dir>/_generated/frontend.ts`, before anything reads them.
 fn build_entries(project: &Path, dir: &str, entries: &[(String, String)]) -> Result<()> {
     let entries: serde_json::Map<String, serde_json::Value> = entries
         .iter()
@@ -691,12 +644,6 @@ await buildFrontend({ root: process.cwd(), dir: process.env.SP_FRONTEND_DIR, ent
     Ok(())
 }
 
-/// The browser entries `@spacepress/frontend` built in this project before (`.sp/frontend-dev.json`
-/// records them), built again before anything reads `public/spacepress-assets`: `spacepress dev` never
-/// rewrites that bundle, so a `build`, `push` or `export` after a dev session would otherwise ship
-/// the one from before the session's edits. A project with no record (a fresh checkout) is left to
-/// its own build script, as before. A project whose config names its entries builds them instead
-/// ([`build_entries`]).
 fn rebuild_entries(project: &Path, dir: &str) -> Result<()> {
     if std::env::var_os(DEV_SERVES_ENTRIES).is_some() || !project.join(".sp/frontend-dev.json").is_file() {
         return Ok(());
@@ -714,7 +661,6 @@ await rebuildFrontend({ root: process.cwd(), dir: process.env.SP_FRONTEND_DIR })
         .env("SP_FRONTEND_MODULE", module_url()?)
         .env("SP_FRONTEND_DIR", dir)
         .stdin(Stdio::null())
-        // The command's own standard output is its report (`built … -> …`); Vite's goes to stderr.
         .stdout(std::io::stderr())
         .stderr(Stdio::inherit())
         .status()
@@ -726,9 +672,6 @@ await rebuildFrontend({ root: process.cwd(), dir: process.env.SP_FRONTEND_DIR })
     Ok(())
 }
 
-/// `spacepress frontend [dir]`: the step `build`, `push` and `export` run first, on its own. It
-/// writes `public/spacepress-assets/`, `public/spacepress-styles/` and their metadata in
-/// `<dir>/_generated/`, so an editor resolves the generated `frontend` import before a build.
 pub(crate) fn cli(args: &[String]) -> std::process::ExitCode {
     let project = match args {
         [] => PathBuf::from("."),
@@ -767,8 +710,6 @@ pub(crate) fn cli(args: &[String]) -> std::process::ExitCode {
 mod tests {
     use super::*;
 
-    /// The engines check compares numbers, not strings: 22.9 is older than 22.23.4. Prereleases
-    /// are rejected against a stable range; build metadata is accepted.
     #[test]
     fn node_versions_compare_against_the_package_range() {
         for (version, ok) in [
@@ -812,7 +753,6 @@ mod tests {
             100
         ));
 
-        // Missing entries (e.g. non-local directory service) fail closed.
         assert!(!is_private_group_in("", upg_group, 1001, 1001));
         assert!(!is_private_group_in(upg_passwd, "", 1001, 1001));
     }
@@ -831,19 +771,16 @@ mod tests {
         let err = trusted_ancestors(&cache, false).unwrap_err();
         assert!(err.contains("is writable by other users"), "{err}");
 
-        // A symlink ancestor whose canonical target lives under a world-writable dir is also refused.
         let link = tmp.path().join("link");
         std::os::unix::fs::symlink(&parent, &link).unwrap();
         let err = trusted_ancestors(&link.join("cache"), false).unwrap_err();
         assert!(err.contains("is writable by other users"), "{err}");
 
-        // Setting the sticky bit exempts the ancestor directory.
         std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o1777)).unwrap();
         trusted_ancestors(&cache, false).unwrap();
         trusted_ancestors(&link.join("cache"), false).unwrap();
     }
 
-    /// A cache path with `#`, `?` or spaces, relative or absolute, is a file URL Node imports.
     #[test]
     fn module_paths_become_absolute_percent_encoded_file_urls() {
         let url = file_url(Path::new("cache#1/a b?/src/index.mjs")).unwrap();

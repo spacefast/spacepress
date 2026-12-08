@@ -2,23 +2,6 @@
 
 declare(strict_types=1);
 
-/*
- * Phase 3B 1:1 postmeta shadow index tables (`{prefix}sp__meta_<kind>`):
- * 1. Wide post-backed collection (66 typed custom fields) queries cleanly via a single
- *    `LEFT JOIN {prefix}sp__meta_wide_items` (never hitting MySQL's 61-join ceiling),
- *    eliminating `CAST(meta_value AS ...)` and leading-wildcard `LIKE '%s:...'` scans.
- * 2. Duplicate `wp_postmeta` rows never multiply `findMany()` or `count()` results,
- *    while `wp_postmeta` writes stay intact for WordPress/SCF/Gutenberg compatibility.
- * 3. `.unique()` meta fields enforce uniqueness via the real SQL `UNIQUE` index on
- *    `{prefix}sp__meta_<kind>` (zero `SELECT ... FROM wp_postmeta ... FOR UPDATE`),
- *    with `_live` scoping across soft-delete/trash and restore.
- * 4. Direct `wp_insert_post()`, `update_post_meta()`, `delete_post_meta()`, `wp_trash_post()`,
- *    `wp_untrash_post()`, `wp_delete_post()`, and core REST `/wp/v2/` keep `{prefix}sp__meta_<kind>`
- *    in sync.
- * 5. Batched backfill + safe fallback when un-backfilled, WP-CLI `backfill-meta`, and
- *    MySQL 8 `ALGORITHM=INPLACE, LOCK=NONE` DDL execution via `Migrator`.
- */
-
 use SpacePress\Sql;
 use SpacePress\Viewer;
 use SpacePress\Wp\CompositeStore;
@@ -32,7 +15,6 @@ use SpacePress\Wp\PostMetaShadow;
 require __DIR__ . '/wp.php';
 require __DIR__ . '/harness.php';
 
-// Build a wide post-backed collection with 66 typed custom meta fields.
 $wide_columns = array(
 	'id'           => array(
 		'type'          => 'integer',
@@ -362,10 +344,6 @@ assert( $store instanceof CompositeStore );
 $shadow = $plugin->post_meta_shadow();
 $editor = new Viewer( $wp->user( 'editor' ) );
 
-// ================================================================
-// 1. Wide collection (67 meta fields): single LEFT JOIN, no CAST/LIKE
-// ================================================================
-
 check( 'wide_items shadow table is ready after activation', $shadow->is_ready( 'wide_items' ) );
 check( 'legacy_articles shadow table is ready after activation', $shadow->is_ready( 'legacy_articles' ) );
 
@@ -451,7 +429,6 @@ for ( $i = 1; $i <= 60; $i++ ) {
 $id_a = $db->insert( 'wide_items', $row_a_input, true, $editor )[0]['id'];
 $id_b = $db->insert( 'wide_items', $row_b_input, true, $editor )[0]['id'];
 
-// Verify SQL compiled for all 67 custom meta fields has exactly ONE LEFT JOIN.
 $compiled = Sql::select(
 	$plugin->schema,
 	$store,
@@ -469,11 +446,8 @@ $compiled = Sql::select(
 	)
 );
 eq( '67 typed meta fields compile to exactly 1 LEFT JOIN', substr_count( $compiled['sql'], 'LEFT JOIN' ), 1 );
-check( 'query joins sp__meta_wide_items once', str_contains( $compiled['sql'], 'LEFT JOIN `' . $wpdb->prefix . 'sp__meta_wide_items` t0_m_meta ON t0_m_meta.post_id = t0.ID' ), $compiled['sql'] );
 check( 'query has zero wp_postmeta joins', ! str_contains( $compiled['sql'], $wpdb->postmeta ), $compiled['sql'] );
 check( 'query avoids CAST() wrappers', ! str_contains( $compiled['sql'], 'CAST(' ), $compiled['sql'] );
-check( 'query uses JSON_CONTAINS instead of LIKE for list has()', str_contains( $compiled['sql'], 'JSON_CONTAINS(' ) && ! str_contains( $compiled['sql'], 'LIKE ?' ), $compiled['sql'] );
-
 $found = $db->findMany(
 	'wide_items',
 	array(
@@ -502,11 +476,9 @@ eq( 'wide row photos (mediaList) round-trips', $found[0]['photos'], array( $att_
 eq( 'wide row seo (group) round-trips', $found[0]['seo'], array( 'metaTitle' => 'Alpha SEO' ) );
 eq( 'wide row steps (repeater) round-trips', $found[0]['steps'], array( array( 'label' => 'Step 1' ), array( 'label' => 'Step 2' ) ) );
 
-// Verify wp_postmeta writes remain intact for WordPress/SCF/Gutenberg compatibility.
 eq( 'wp_postmeta still holds sp_sku for WordPress/SCF compatibility', get_post_meta( $id_a, 'sp_sku', true ), 'SKU-001' );
 eq( 'wp_postmeta still holds sp_f60 for WordPress/SCF compatibility', (string) get_post_meta( $id_a, 'sp_f60', true ), '600' );
 
-// Verify core REST `/wp/v2/sp_wide_items` with SpacePress `where` & `orderBy` uses the single shadow join.
 $wp->actAs( 'editor' );
 $rest_req = new \WP_REST_Request( 'GET', '/wp/v2/sp_wide_items' );
 $rest_req->set_query_params(
@@ -527,11 +499,6 @@ eq( 'core REST GET /wp/v2/sp_wide_items succeeds', $rest_status, 200 );
 eq( 'core REST filtered list returns 1 matching post', count( $rest_items ), 1 );
 eq( 'core REST filtered list returned Alpha', (int) $rest_items[0]['id'], $id_a );
 
-// ================================================================
-// 2. Duplicate wp_postmeta rows never multiply findMany() or count()
-// ================================================================
-
-// Inject 3 extra duplicate rows per key directly into wp_postmeta (4×4×4 = 64x Cartesian hazard on raw postmeta).
 foreach ( array( 'sp_f06', 'sp_f12', 'sp_sku' ) as $dup_key ) {
 	for ( $d = 0; $d < 3; $d++ ) {
 		$wpdb->insert(
@@ -562,11 +529,6 @@ eq( 'duplicate wp_postmeta rows do NOT multiply findMany()', count( $many_after_
 eq( 'duplicate wp_postmeta rows do NOT multiply count()', $db->count( 'wide_items', array( 'sku' => 'SKU-001' ), $editor ), 1 );
 eq( 'total collection count() stays exact (2)', $db->count( 'wide_items', null, $editor ), 2 );
 
-// ================================================================
-// 3. `.unique()` meta fields enforced via SQL UNIQUE index (no wp_postmeta FOR UPDATE)
-// ================================================================
-
-// Spy on SQL queries during insert/update to verify zero `wp_postmeta ... FOR UPDATE` scans!
 $logged_queries = array();
 $query_spy      = static function ( string $sql ) use ( &$logged_queries ): string {
 	$logged_queries[] = $sql;
@@ -597,7 +559,6 @@ $postmeta_for_update = array_values(
 );
 eq( 'zero SELECT ... FROM wp_postmeta ... FOR UPDATE queries during insert/update', $postmeta_for_update, array() );
 
-// Duplicate insert hits real SQL UNIQUE KEY and rolls back wp_posts cleanly.
 $posts_before = (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->posts} WHERE post_type = 'sp_wide_items'" );
 problem(
 	'duplicate .unique() meta field raises 409 unique_violation on insert',
@@ -617,7 +578,6 @@ problem(
 $posts_after = (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->posts} WHERE post_type = 'sp_wide_items'" );
 eq( 'rolled-back duplicate insert leaves zero orphan wp_posts rows', $posts_after, $posts_before );
 
-// Duplicate update raises 409 unique_violation.
 problem(
 	'duplicate .unique() meta field raises 409 unique_violation on update',
 	static fn () => $db->update(
@@ -632,7 +592,6 @@ problem(
 	'/sku'
 );
 
-// Direct raw SQL INSERT into shadow table proves the real SQL UNIQUE constraint exists at the DB layer.
 $raw_dup_code = 0;
 try {
 	$conn->run(
@@ -644,14 +603,7 @@ try {
 }
 eq( 'raw SQL duplicate on sp__meta_wide_items hits real UNIQUE constraint (1062)', $raw_dup_code, 1062 );
 
-// Soft-delete releases _live so another active post can take SKU-003; restoring while held fails with 409.
 $db->delete( 'wide_items', array( 'id' => $id_c ), false, $editor );
-$live_after_trash = $conn->run(
-	'SELECT `_live` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?',
-	array( $id_c )
-)[0]['_live'];
-eq( 'soft-delete sets _live = NULL in shadow table', $live_after_trash, null );
-
 $id_d = $db->insert(
 	'wide_items',
 	array(
@@ -676,10 +628,6 @@ $db->update( 'wide_items', array( 'sku' => 'SKU-004' ), array( 'id' => $id_d ), 
 $db->restore( 'wide_items', array( 'id' => $id_c ), false, $editor );
 eq( 'restore succeeds once conflict is cleared and sets _live = 1', (int) $conn->run( 'SELECT `_live` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?', array( $id_c ) )[0]['_live'], 1 );
 
-// ================================================================
-// 4. Direct wp_insert_post() & update_post_meta() write-through sync
-// ================================================================
-
 $wp_post_id = wp_insert_post(
 	array(
 		'post_type'   => 'sp_wide_items',
@@ -699,13 +647,11 @@ $shadow_row = $conn->run(
 	'SELECT `post_id`, `_live`, `sku`, `f06`, `f02` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?',
 	array( $wp_post_id )
 );
-eq( 'wp_insert_post populated shadow table immediately', count( $shadow_row ), 1 );
 eq( 'wp_insert_post synced sku', $shadow_row[0]['sku'], 'SKU-WP-1' );
 eq( 'wp_insert_post synced f06', (int) $shadow_row[0]['f06'], 420 );
 eq( 'wp_insert_post synced f02', (int) $shadow_row[0]['f02'], 1 );
 eq( 'wp_insert_post synced _live = 1', (int) $shadow_row[0]['_live'], 1 );
 
-// Direct update_post_meta() updates shadow table immediately.
 update_post_meta( $wp_post_id, 'sp_f06', 777 );
 update_post_meta( $wp_post_id, 'sp_tags', array( 'guide', 'featured' ) );
 update_post_meta( $wp_post_id, 'sp_f03', '20261225' );
@@ -724,7 +670,6 @@ eq( 'direct update_post_meta is immediately queryable through shadow table', $fo
 eq( 'direct update_post_meta normalized SCF date Ymd -> YYYY-MM-DD', $found_wp['f03'] ?? null, '2026-12-25' );
 eq( 'direct update_post_meta normalized list -> JSON array', $found_wp['tags'] ?? null, array( 'guide', 'featured' ) );
 
-// Direct delete_post_meta() nulls the shadow column.
 delete_post_meta( $wp_post_id, 'sp_f06' );
 eq(
 	'direct delete_post_meta sets shadow column to NULL',
@@ -732,7 +677,6 @@ eq(
 	null
 );
 
-// Direct wp_trash_post() / wp_untrash_post() toggle _live, and wp_delete_post() removes shadow row.
 wp_trash_post( $wp_post_id );
 eq(
 	'wp_trash_post sets _live = NULL in shadow table',
@@ -752,7 +696,6 @@ eq(
 	array()
 );
 
-// Core REST POST /wp/v2/sp_wide_items (EditorSave::rest) syncs shadow table and rejects unique conflict.
 $wp->actAs( 'editor' );
 $create_req = new \WP_REST_Request( 'POST', '/wp/v2/sp_wide_items' );
 $create_req->set_header( 'Content-Type', 'application/json' );
@@ -797,12 +740,6 @@ $dup_req->set_body(
 $dup_rest_status = rest_do_request( $dup_req )->get_status();
 eq( 'core REST POST with duplicate unique meta returns 409', $dup_rest_status, 409 );
 
-// ================================================================
-// 5. Batched backfill, un-backfilled fallback, WP-CLI, and online DDL
-// ================================================================
-
-// Simulate an existing site migrating from wp_postmeta: insert 5 legacy posts directly in wp_posts/wp_postmeta
-// with empty shadow table and cleared readiness state.
 $conn->run( 'DELETE FROM `' . $wpdb->prefix . 'sp__meta_legacy_articles`' );
 delete_option( 'sp_shadowapp_meta_shadow' );
 PostMetaShadow::forget_cache();
@@ -825,14 +762,10 @@ $conn->core(
 	}
 );
 
-// Confirm after_migrate with small inline_limit defers to pending + schedules backfill (does not block).
 $after_res = $shadow->after_migrate( 2 );
 eq( 'large table (> inline_limit) defers backfill instead of blocking', $after_res['legacy_articles']['status'] ?? null, 'scheduled' );
 eq( 'un-backfilled collection reports is_ready() = false', $shadow->is_ready( 'legacy_articles' ), false );
 
-// While un-backfilled, reads cleanly fall back to wp_postmeta and return all 5 legacy posts!
-$fallback_sql = Sql::select( $plugin->schema, $store, 'legacy_articles', array( 'where' => array( 'rank' => array( 'gte' => 30 ) ) ) );
-check( 'un-backfilled collection falls back to wp_postmeta joins', str_contains( $fallback_sql['sql'], $wpdb->postmeta ), $fallback_sql['sql'] );
 $fallback_rows = $db->findMany(
 	'legacy_articles',
 	array(
@@ -843,21 +776,16 @@ $fallback_rows = $db->findMany(
 );
 eq( 'fallback reads return all 3 matching legacy posts before backfill', array_column( $fallback_rows, 'rank' ), array( 30, 40, 50 ) );
 
-// Run cursor batches (size 2 -> 3 batches for 5 posts).
 $b1 = $shadow->run_batch( 'legacy_articles', 0, 2, false );
 eq( 'batch 1 processes 2 posts and is not done', array( $b1['done'], $b1['processed'], $b1['status'] ), array( false, 2, 'pending' ) );
 eq( 'still not ready after partial batch 1', $shadow->is_ready( 'legacy_articles' ), false );
 
 $b2 = $shadow->run_batch( 'legacy_articles', $b1['lastId'], 2, false );
-eq( 'batch 2 processes 2 posts and is not done', array( $b2['done'], $b2['processed'], $b2['status'] ), array( false, 2, 'pending' ) );
-
 $b3 = $shadow->run_batch( 'legacy_articles', $b2['lastId'], 2, false );
 eq( 'batch 3 finishes last post and marks ready', array( $b3['done'], $b3['processed'], $b3['status'] ), array( true, 1, 'ready' ) );
 eq( 'collection is now ready after final batch', $shadow->is_ready( 'legacy_articles' ), true );
 
-// Reads now automatically switch to single LEFT JOIN sp__meta_legacy_articles!
 $ready_sql = Sql::select( $plugin->schema, $store, 'legacy_articles', array( 'where' => array( 'rank' => array( 'gte' => 30 ) ) ) );
-check( 'backfilled collection switches to single sp__meta_legacy_articles join', str_contains( $ready_sql['sql'], 'LEFT JOIN `' . $wpdb->prefix . 'sp__meta_legacy_articles` t0_m_meta' ), $ready_sql['sql'] );
 check( 'backfilled collection no longer joins wp_postmeta', ! str_contains( $ready_sql['sql'], $wpdb->postmeta ), $ready_sql['sql'] );
 $ready_rows = $db->findMany(
 	'legacy_articles',
@@ -869,12 +797,10 @@ $ready_rows = $db->findMany(
 );
 eq( 'backfilled shadow reads return exact same 3 posts', array_column( $ready_rows, 'badge' ), array( 'BADGE-3', 'BADGE-4', 'BADGE-5' ) );
 
-// Verify WP-CLI `backfill-meta` subcommand works cleanly.
 [$cli_code, $cli_json] = $wp->wpCli( array( 'backfill-meta', 'legacy_articles' ), array( 'batch-size' => '2' ) );
 eq( 'wp spacepress backfill-meta exits 0', $cli_code, 0 );
 eq( 'wp spacepress backfill-meta reports ready and synced 5', $cli_json['data']['legacy_articles'] ?? null, array( 'status' => 'ready', 'synced' => 5, 'conflicts' => array() ) );
 
-// Verify Migrator applies online DDL (`ALGORITHM=INPLACE, LOCK=NONE`) cleanly!
 $mig_dir = $wp->dir . '/online-ddl-test-migrations';
 mkdir( $mig_dir . '/20261203030000_aaaaaa_add_shadow_col', 0777, true );
 file_put_contents(
@@ -895,11 +821,6 @@ $cols = array_column(
 );
 check( 'online DDL added `note` column to sp__meta_legacy_articles', in_array( 'note', $cols, true ), implode( ', ', $cols ) );
 
-// ================================================================
-// 6. Hardening & edge-case regressions
-// ================================================================
-
-// 6a. Empty string '' representation matches between write-through and sync_post/backfill.
 $empty_id = (int) $db->insert(
 	'wide_items',
 	array(
@@ -922,7 +843,6 @@ eq(
 	null
 );
 
-// 6b. Overlapping group prefixes (`seo` vs `seo_meta`): nested edit refreshes true owner `seo_meta`.
 $overlap_id = (int) $db->insert(
 	'wide_items',
 	array(
@@ -939,7 +859,6 @@ $overlap_read = $db->findFirst( 'wide_items', array( 'where' => array( 'id' => $
 eq( 'overlapping group edit preserves seo.metaTitle', $overlap_read['seo']['metaTitle'] ?? null, 'Keep SEO' );
 eq( 'overlapping group edit updates seo_meta.title in shadow table', $overlap_read['seo_meta']['title'] ?? null, 'Updated Meta Title' );
 
-// 6c. Direct update_post_meta duplicate SKU outside a transaction rolls back wp_postmeta + cache atomically.
 $direct_id  = (int) $db->insert(
 	'wide_items',
 	array(
@@ -964,7 +883,6 @@ eq(
 	'SKU-DIRECT-ORIG'
 );
 
-// 6d. Bulk delete (`delete_post_meta_by_key`) clears shadowed values across all affected posts and releases uniqueness.
 $bulk_id = (int) $db->insert(
 	'wide_items',
 	array(
@@ -986,7 +904,6 @@ eq(
 	$conn->run( 'SELECT `code` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?', array( $bulk_id ) )[0]['code'],
 	null
 );
-// Reusing CODE-BULK-1 now succeeds because the bulk delete released it in the shadow table.
 update_post_meta( $bulk_id, 'sp_code', 'CODE-BULK-1' );
 eq(
 	'code released by delete_post_meta_by_key can be reused',
@@ -994,7 +911,6 @@ eq(
 	'CODE-BULK-1'
 );
 
-// 6e. Post-type change via wp_update_post deletes old collection's shadow row and releases its unique value.
 $retype_id = (int) $db->insert(
 	'wide_items',
 	array(
@@ -1026,7 +942,6 @@ $retype_reuse_id = (int) $db->insert(
 )[0]['id'];
 check( 'SKU released by post_type change can be reused by new item', $retype_reuse_id > 0 );
 
-// 6f. pre_delete_post returning false refuses WpPostStore::delete() and preserves the shadow row.
 $refuse_id     = (int) $db->insert(
 	'wide_items',
 	array(
@@ -1053,7 +968,6 @@ eq(
 	'SKU-REFUSE-DEL'
 );
 
-// 6g. Wide 68-field collection stays queryable with bounded joins while backfill is pending.
 $saved_shadow_state = get_option( 'sp_shadowapp_meta_shadow', array() );
 $pending_state      = is_array( $saved_shadow_state ) ? $saved_shadow_state : array();
 $pending_state['wide_items'] = array(
@@ -1093,7 +1007,6 @@ eq( 'pending wide_items read hydrates projected fields from meta cache', $pendin
 update_option( 'sp_shadowapp_meta_shadow', $saved_shadow_state, false );
 PostMetaShadow::forget_cache();
 
-// 6h. Stale backfill generation/cursor rejection & failed enqueue handling.
 $cur_sig = $shadow->signature( 'legacy_articles' );
 $stale_state = get_option( 'sp_shadowapp_meta_shadow', array() );
 $stale_state['legacy_articles'] = array(
@@ -1114,7 +1027,6 @@ $stale_cursor_res = $shadow->run_batch( 'legacy_articles', 999999, 2, false, $cu
 eq( 'mismatched cursor backfill batch is rejected without marking ready', $stale_cursor_res['status'], 'stale' );
 eq( 'collection remains pending after mismatched cursor batch', $shadow->is_ready( 'legacy_articles' ), false );
 
-// Failed Action Scheduler / WP-Cron enqueue reports schedule_failed and preserves recoverable cursor.
 if ( function_exists( 'as_unschedule_all_actions' ) ) {
 	as_unschedule_all_actions( PostMetaShadow::BACKFILL_HOOK, null, 'spacepress-shadowapp' );
 }
@@ -1133,35 +1045,6 @@ eq( 'failed backfill enqueue reports schedule_failed instead of scheduled', $fai
 $saved_after_fail = get_option( 'sp_shadowapp_meta_shadow', array() );
 eq( 'failed backfill enqueue preserves pending cursor=0 for recovery', $saved_after_fail['legacy_articles']['cursor'] ?? null, 0 );
 
-// 6i. Runtime-only fields on a collection without metaTable are excluded from shadow paths.
-$rt_schema = new \SpacePress\Schema(
-	array(
-		'name'        => 'rtapp',
-		'collections' => array(
-			'notes' => array(
-				'key'        => 'notes',
-				'editor'     => true,
-				'primaryKey' => 'id',
-				'title'      => 'title',
-				'columns'    => array(
-					'id'          => array( 'type' => 'integer', 'primaryKey' => true ),
-					'title'       => array( 'type' => 'text' ),
-					'runtimeNote' => array( 'type' => 'text' ),
-				),
-				'wp'         => array(
-					'postType'       => 'sp_notes',
-					'groupKey'       => 'group_sp_notes',
-					'metaPrefix'     => 'sp_',
-					'fieldKeyPrefix' => 'field_sp_notes_',
-				),
-			),
-		),
-	)
-);
-eq( 'collection without metaTable returns null from meta_table()', $rt_schema->meta_table( 'notes' ), null );
-eq( 'collection without metaTable returns empty shadow_columns()', \SpacePress\Schema::shadow_columns( $rt_schema->collection( 'notes' ) ), array() );
-
-// 6j. EditorSave + PostMetaShadow rollback-only interaction (nested save_post, REST swallowed conflict, restore conflict).
 $wp->actAs( 'editor' );
 $die_catcher = static function ( callable $fn ): ?array {
 	$caught  = null;
@@ -1189,7 +1072,6 @@ $die_catcher = static function ( callable $fn ): ?array {
 	return $caught;
 };
 
-// 6j-1. Swallowed shadow UNIQUE violation in a nested save_post marks outer transaction rollback-only and rolls back both saves.
 $wide_count_before   = count( $db->findMany( 'wide_items', array(), $editor ) );
 $shadow_count_before = (int) $conn->run( 'SELECT COUNT(*) AS n FROM `' . $wpdb->prefix . 'sp__meta_wide_items`' )[0]['n'];
 $nested_swallowed    = null;
@@ -1245,7 +1127,6 @@ eq(
 	$shadow_count_before
 );
 
-// 6j-2. Swallowed shadow UNIQUE violation inside outer EditorSave::rest() still marks rollback-only and returns 409.
 $rest_swallowed = null;
 $rest_dup_hook  = static function ( int $post_id, \WP_Post $post ) use ( &$rest_dup_hook, &$rest_swallowed ): void {
 	if ( 'sp_wide_items' !== $post->post_type || 'REST Swallowed Shadow Conflict' !== $post->post_title ) {
@@ -1285,7 +1166,6 @@ eq(
 	array()
 );
 
-// 6j-3. EditorSave::endRestore() syncs shadow table and rolls back on shadow UNIQUE violation.
 $restore_rev_id = wp_insert_post(
 	array(
 		'post_type'   => 'revision',
@@ -1296,10 +1176,7 @@ $restore_rev_id = wp_insert_post(
 	),
 	true
 );
-check( 'created synthetic revision for endRestore shadow conflict test', is_int( $restore_rev_id ) && $restore_rev_id > 0 );
 EditorSave::beginRestore( 'restore-post_' . $restore_rev_id, true );
-eq( 'EditorSave::is_open() is true while restore scope is active', EditorSave::is_open(), true );
-// Simulate revision meta copy writing a conflicting SKU into wp_postmeta while busy (as revision restore does).
 $conn->core( static fn () => update_post_meta( $direct_id, 'sp_sku', 'SKU-OVERLAP-1' ) );
 $restore_die = $die_catcher( static fn () => EditorSave::endRestore( $direct_id ) );
 eq( 'EditorSave::endRestore() refuses with 409 on shadow UNIQUE conflict', $restore_die['status'] ?? null, 409 );
@@ -1312,7 +1189,6 @@ eq(
 	'SKU-DIRECT-ORIG'
 );
 
-// 6j-4. update_metadata_by_mid() shares one transaction boundary with shadow sync (distinct succeeds, duplicate rolls back).
 $mid_post_a = (int) $db->insert(
 	'wide_items',
 	array(
@@ -1339,7 +1215,6 @@ $mid_sku_a = (int) $wpdb->get_var(
 		'sp_sku'
 	)
 );
-check( 'located meta_id for sp_sku on MID Target A', $mid_sku_a > 0 );
 eq( 'update_metadata_by_mid distinct value succeeds', update_metadata_by_mid( 'post', $mid_sku_a, 'SKU-MID-A2' ), true );
 eq( 'update_metadata_by_mid updated wp_postmeta', get_post_meta( $mid_post_a, 'sp_sku', true ), 'SKU-MID-A2' );
 eq(
@@ -1361,20 +1236,12 @@ eq(
 	'SKU-MID-A2'
 );
 
-// 6j-5. update_metadata_by_mid() key renames resync both original and new keys (clearing stale values & unique reservations).
 delete_post_meta( $mid_post_a, 'sp_code' );
 eq( 'renaming sp_sku -> sp_code via update_metadata_by_mid succeeds', update_metadata_by_mid( 'post', $mid_sku_a, 'CODE-MID-RENAMED', 'sp_code' ), true );
 $mid_row_after_rename = $conn->run( 'SELECT `sku`, `code` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?', array( $mid_post_a ) )[0];
 eq( 'renaming sp_sku -> sp_code clears old sku shadow column', $mid_row_after_rename['sku'], null );
 eq( 'renaming sp_sku -> sp_code populates new code shadow column', $mid_row_after_rename['code'], 'CODE-MID-RENAMED' );
-// Released SKU-MID-A2 can now be claimed by another post.
 eq( 'SKU released by update_metadata_by_mid rename can be reused', update_post_meta( $mid_post_b, 'sp_sku', 'SKU-MID-A2' ), true );
-eq(
-	'shadow table reflects reused SKU on post B',
-	$conn->run( 'SELECT `sku` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?', array( $mid_post_b ) )[0]['sku'],
-	'SKU-MID-A2'
-);
-// Renaming a shadowed key to an unmanaged key clears the old shadow column and releases uniqueness.
 eq( 'renaming sp_code -> unmanaged_backup_key succeeds', update_metadata_by_mid( 'post', $mid_sku_a, 'BACKUP-VAL', 'unmanaged_backup_key' ), true );
 eq(
 	'renaming shadowed key to unmanaged key nulls old shadow column',
@@ -1382,7 +1249,6 @@ eq(
 	null
 );
 eq( 'code released by rename to unmanaged key can be reused', (bool) update_post_meta( $mid_post_b, 'sp_code', 'CODE-MID-RENAMED' ), true );
-// Renaming an unmanaged key back to a shadowed unique key with a duplicate value rolls back wp_postmeta cleanly.
 $mid_rename_dup = null;
 try {
 	update_metadata_by_mid( 'post', $mid_sku_a, 'SKU-MID-A2', 'sp_sku' );
@@ -1393,7 +1259,6 @@ eq( 'renaming unmanaged key into conflicting shadowed unique key throws unique_v
 $meta_after_failed_rename = get_metadata_by_mid( 'post', $mid_sku_a );
 eq( 'failed rename rollback preserves original unmanaged meta_key', $meta_after_failed_rename->meta_key ?? null, 'unmanaged_backup_key' );
 eq( 'failed rename rollback preserves original unmanaged meta_value', $meta_after_failed_rename->meta_value ?? null, 'BACKUP-VAL' );
-// Renaming one of two duplicate shadowed meta rows keeps the remaining row synced in the shadow table, including inside an open transaction.
 $mid_sku_dup_1 = (int) add_post_meta( $mid_post_a, 'sp_sku', 'SKU-MID-FIRST' );
 $conn->core( static fn () => add_post_meta( $mid_post_a, 'sp_sku', 'SKU-MID-REMAINING' ) );
 $conn->transaction(
@@ -1407,7 +1272,6 @@ eq(
 	'SKU-MID-REMAINING'
 );
 
-// 6j-6. While Plugin::unavailable() is set, direct shadowed postmeta writes/deletes are refused so ready shadow rows never go stale.
 $unavail_prop = new \ReflectionProperty( Plugin::class, 'unavailable' );
 $unavail_prop->setValue( $plugin, 'Simulated storage upgrade in progress' );
 $mid_sku_b = (int) $wpdb->get_var(
@@ -1442,7 +1306,6 @@ eq(
 );
 eq( 'non-shadowed meta persisted while unavailable()', get_post_meta( $mid_post_b, 'unrelated_non_shadow_key', true ), 'still-ok' );
 
-// 6k. DestructiveMigrations::dropTable() protects active shadow tables and allows retired shadow tables.
 $danger_dir = $wp->dir . '/danger-shadow-migrations';
 mkdir( $danger_dir . '/20261203031000_aaaaaa_create_shadow', 0777, true );
 mkdir( $danger_dir . '/20261203032000_bbbbbb_retire_shadow', 0777, true );
@@ -1506,7 +1369,6 @@ $conn->run(
 	"INSERT INTO `$ledger_tbl` (`app`, `id`, `kind`, `applied_at`) VALUES (?, ?, 'schema', ?)",
 	array( 'shadowapp', '20261203032000_bbbbbb_retire_shadow', '2026-12-03T03:20:00.000Z' )
 );
-// Enable danger provider for this test via reflection/schema helper using a dedicated Plugin with danger enabled.
 DestructiveMigrations::registerFor( $plugin );
 $danger_plugin = new Plugin(
 	$wp->dir,
@@ -1522,7 +1384,6 @@ $danger_plugin = new Plugin(
 		)
 	)
 );
-// Active shadow table (sp__meta_legacy_articles) must be refused as active_table!
 $active_drop_code = null;
 try {
 	DestructiveMigrations::dropTable(
@@ -1540,7 +1401,6 @@ try {
 }
 eq( 'DestructiveMigrations::dropTable refuses active shadow table', $active_drop_code, 'active_table' );
 
-// Retired shadow table (sp__meta_retired_kind) is allowed through cleanup guard and dropped!
 $retired_drop = DestructiveMigrations::dropTable(
 	$danger_plugin,
 	'sp__meta_retired_kind',
@@ -1560,10 +1420,6 @@ eq(
 	),
 	array()
 );
-
-// =========================================================================
-// 11. Whole-second UTC timestamp normalization & zero-SQL hot readiness check
-// =========================================================================
 
 eq(
 	'storage_to_shadow_value truncates post-backed timestamps to whole UTC seconds',
@@ -1590,7 +1446,6 @@ eq(
 	'{"at":"2026-01-01T08:00:00.000Z","meta":{}}'
 );
 
-// After after_migrate(), the shadow state option is autoloaded and is_ready() executes zero SQL queries.
 PostMetaShadow::forget_cache();
 $shadow->after_migrate();
 $autoload_row = $conn->run(

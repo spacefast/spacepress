@@ -4,28 +4,12 @@ declare(strict_types=1);
 
 namespace SpacePress;
 
-/**
- * HTTP validators for what SpacePress serves as is. The body helpers derive a strong ETag from
- * its bytes. The request matcher also handles ETags supplied by public-file serving.
- *
- * matches() reads `If-None-Match` as RFC 9110 defines it: `*` alone, or a list of entity-tags, weak
- * `W/"…"` forms included.
- */
 final class Validator {
 
-	/** The ETag of $bytes, the exact body sent (xxh128: 0.011 ms for 100 KB). */
 	public static function bytes( string $bytes ): string {
 		return '"' . hash( 'xxh128', $bytes ) . '"';
 	}
 
-	/**
-	 * The ETag of $handle's content, read in chunks (no whole-file buffer), with the handle rewound to
-	 * its start afterwards. Null, so a failed read never yields a usable tag, when a read fails or
-	 * returns nothing before the end, when the bytes read are not the $size the handle reported, or
-	 * when the rewind fails.
-	 *
-	 * @param resource $handle
-	 */
 	public static function stream( $handle, int $size ): ?string {
 		$context = hash_init( 'xxh128' );
 		$read    = 0;
@@ -47,7 +31,6 @@ final class Validator {
 		return '"' . hash_final( $context ) . '"';
 	}
 
-	/** Whether the request's `If-None-Match` names $etag; never for a missing tag (nothing read). */
 	public static function matches( ?string $etag ): bool {
 		if ( null === $etag || '""' === $etag ) {
 			return false;
@@ -88,7 +71,6 @@ final class Validator {
 				return false;
 			}
 			$named = $named || substr( $header, $start, $end - $start + 1 ) === $etag;
-			// After a tag: a comma, or the end.
 			$at = $end + 1 + strspn( $header, " \t", $end + 1 );
 			if ( $at < $length && ',' !== $header[ $at++ ] ) {
 				return false;

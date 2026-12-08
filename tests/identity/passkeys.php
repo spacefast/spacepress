@@ -1,14 +1,11 @@
 <?php
-// Passkeys through the real WebAuthn validator, with a software ES256 authenticator (no browser):
-// registration, assertion, assertion replay, a foreign origin and a removed credential.
 declare(strict_types=1);
 require __DIR__ . '/bootstrap.php';
 use SpacePress\Identity\{Plugin, Passkeys};
 
-ob_start(); // options() sets the binding cookie as a browser response would.
+ob_start();
 $b64   = static fn ( string $s ): string => rtrim( strtr( base64_encode( $s ), '+/', '-_' ), '=' );
 $unb64 = static fn ( string $s ): string => base64_decode( strtr( $s, '-_', '+/' ), true );
-// Minimal CBOR: unsigned/negative ints, byte/text strings and maps are all an authenticator needs.
 $cbor = static function ( mixed $v ) use ( &$cbor ): string {
 	$head = static function ( int $major, int $n ): string {
 		return match ( true ) {
@@ -20,7 +17,7 @@ $cbor = static function ( mixed $v ) use ( &$cbor ): string {
 	if ( is_int( $v ) ) {
 		return $v >= 0 ? $head( 0, $v ) : $head( 1, -1 - $v );
 	}
-	if ( is_array( $v ) ) { // a map, as a list of [key, value] pairs
+	if ( is_array( $v ) ) {
 		$out = $head( 5, count( $v ) );
 		foreach ( $v as [$k, $item] ) {
 			$out .= $cbor( $k ) . $cbor( $item );
@@ -46,7 +43,7 @@ $cose         = $cbor( array( array( 1, 2 ), array( 3, -7 ), array( -1, 1 ), arr
 $counter      = 0;
 $authData     = static function ( bool $attested ) use ( $host, $credentialId, $cose, &$counter ): string {
 	++$counter;
-	$flags = 0x01 | 0x04 | ( $attested ? 0x40 : 0 ); // user present, user verified, attested data
+	$flags = 0x01 | 0x04 | ( $attested ? 0x40 : 0 );
 	return hash( 'sha256', $host, true ) . chr( $flags ) . pack( 'N', $counter )
 		. ( $attested ? str_repeat( "\0", 16 ) . pack( 'n', strlen( $credentialId ) ) . $credentialId . $cose : '' );
 };
@@ -65,8 +62,6 @@ $uid      = Plugin::$accounts->emailLogin( "passkey-$tag@example.test" );
 $session  = Plugin::$sessions->create( $uid )['session'];
 $passkeys = new Passkeys( Plugin::$db, Plugin::$security );
 $bind     = static function ( string $challengeId ): void {
-	// options() sent its binding in a cookie the CLI can't read back; give the challenge a
-	// known binding and present it the way the browser would.
 	$_COOKIE['zi_passkey'] = \SpacePress\Identity\Security::token();
 	Plugin::$db->run( 'UPDATE ' . Plugin::$db->prefix . 'challenges SET secret_hash=%s WHERE id=%s', \SpacePress\Identity\Security::hash( $_COOKIE['zi_passkey'] ), $challengeId );
 };

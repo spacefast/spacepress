@@ -2,7 +2,6 @@
 declare(strict_types=1);
 namespace SpacePress;
 
-/** Checked operations for imported JavaScript; authored TypeScript keeps its static contracts. */
 trait JsDynamic {
 
 	private static array $dynamicNamespaces          = array(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
@@ -50,7 +49,6 @@ trait JsDynamic {
 		if ( 'valueOf' === $name && ! in_array( $owner, array( 'Number', 'String', 'Boolean', 'Date', 'BigInt' ), true )
 			|| 'toString' === $name && in_array( $owner, array( 'Math', 'AbortSignal', 'Set', 'Map', 'WeakMap', 'WeakSet' ), true ) ) {
 			$owner = 'Object'; }
-		// Namespaces (Math, AbortSignal) expose static functions; inherited Object methods stay shared.
 		$static  = $receiver instanceof JsNamespace && 'Object' !== $owner;
 		$surface = $static ? $owner : match ( $owner ) {
 			'RegExp' => 'regex', default => strtolower( $owner ) };
@@ -106,7 +104,6 @@ trait JsDynamic {
 		return self::dynamicCallMethod( $receiver, $name, $args, true );
 	}
 
-	/** Array.prototype.slice borrowed by dense arrays or ordinary arguments. */
 	private static function dynamicBorrowedSlice( mixed $receiver, JsArray $args ): JsArray { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		self::requirePresent( $receiver );
 		if ( ! $receiver instanceof JsArray && ! $receiver instanceof JsArguments ) {
@@ -133,7 +130,6 @@ trait JsDynamic {
 	public static function isNullish( mixed $value ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return null === $value || JsUndefined::Value === $value; }
 
-	/** The compiler uses this eager fallback only for literal values with no side effects. */
 	public static function coalesce( mixed $value, mixed $fallback ): mixed {
 		return self::isNullish( $value ) ? $fallback : $value;
 	}
@@ -146,7 +142,6 @@ trait JsDynamic {
 		return new JsArguments( $values ); }
 
 	public static function dynamicGet( mixed $value, mixed $key ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		// Typed array element reads are the hot path of byte algorithms (hashes, codecs).
 		if ( is_int( $key ) && $value instanceof JsTypedArray ) {
 			return $key >= 0 && $key < $value->length ? $value->at( $key ) : JsUndefined::Value; }
 		if ( self::isNullish( $value ) ) {
@@ -287,7 +282,6 @@ trait JsDynamic {
 		return self::dynamicMethodValue( $value, $key );
 	}
 
-	/** A hidden own property; a lazy stack is formatted from the error's current name, message, and trace. */
 	private static function hiddenValue( JsObject $value, string $key ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$hidden = $value->hidden[ $key ];
 		if ( 'stack' === $key && $hidden instanceof \stdClass && isset( $hidden->trace ) && is_array( $hidden->trace ) ) {
@@ -296,7 +290,6 @@ trait JsDynamic {
 		return $hidden;
 	}
 
-	/** A named optional property read; computed keys still need a lazy guard in compiled code. */
 	public static function optionalDataGet( mixed $value, string $key ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return self::isNullish( $value ) ? JsUndefined::Value : self::dataGet( $value, $key );
 	}
@@ -389,13 +382,11 @@ trait JsDynamic {
 		throw new JsError( 'Cannot create property on a primitive value', 'TypeError' );
 	}
 
-	/** Reading a symbol key: undefined when absent, unless an unmodeled inherited symbol could answer. */
 	private static function symbolGet( mixed $value, JsSymbol $key ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$found = self::symbolLookup( $value, $key );
 		return $found === JsClass::absent() ? JsUndefined::Value : $found; // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
 	}
 
-	/** A prototype's string-keyed method or data property. */
 	private static function prototypeGet( JsPrototype $prototype, string $key ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$class = $prototype->class;
 		if ( null === $class ) {
@@ -463,7 +454,6 @@ trait JsDynamic {
 		return $out;
 	}
 
-	/** `{ a, ...rest } = value` in imported JavaScript: the value's own enumerable keys except those named. */
 	public static function dynamicRest( mixed $value, array $keys ): JsObject { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		self::requirePresent( $value );
 		$skip = array_fill_keys( $keys, true );
@@ -475,11 +465,6 @@ trait JsDynamic {
 		return $out;
 	}
 
-	/**
-	 * Object.defineProperty with a data descriptor. Symbol keys keep their attributes;
-	 * string keys have no attribute model, so only an ordinary assignment-equivalent
-	 * descriptor (writable, enumerable and configurable) is accepted for them.
-	 */
 	private static function dynamicDefineProperty( mixed $target, mixed $key, mixed $descriptor ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( ! is_object( $target ) || $target instanceof JsUndefined || $target instanceof JsSymbol ) {
 			throw new JsError( 'Object.defineProperty called on non-object', 'TypeError' ); }
@@ -491,7 +476,6 @@ trait JsDynamic {
 		}
 		$flag  = static fn ( string $name ): bool => array_key_exists( $name, $descriptor->p ) && self::truthy( $descriptor->p[ $name ] );
 		$value = array_key_exists( 'value', $descriptor->p ) ? $descriptor->p['value'] : JsUndefined::Value;
-		// A class prototype takes symbol-keyed data (brands); its string members are its methods.
 		if ( $target instanceof JsPrototype && null !== $target->class && $key instanceof JsSymbol ) {
 			$target->class->defineSymbol( $key, $value, $flag( 'enumerable' ), $flag( 'writable' ), $flag( 'configurable' ) );
 			return $target;
@@ -540,7 +524,6 @@ trait JsDynamic {
 			throw new JsError( 'Enumerating a prototype is not supported', 'TypeError' ); }
 		if ( $value instanceof JsObject ) {
 			return new JsArray( array_map( 'strval', self::ownKeys( $value->p ) ) ); }
-		// A class's enumerable own properties are its static fields (methods are non-enumerable).
 		if ( $value instanceof JsClass ) {
 			return new JsArray( array_map( 'strval', self::ownKeys( $value->statics->p ) ) ); }
 		if ( $value instanceof JsArray || $value instanceof JsArguments ) {
@@ -590,12 +573,10 @@ trait JsDynamic {
 		}
 	}
 
-	/** An array itself (read live by destructuring assignment), or any other iterable's values. */
 	public static function dynamicIterableLive( mixed $value ): JsArray { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return $value instanceof JsArray ? $value : self::dynamicIterable( $value );
 	}
 
-	/** The rest element of an array pattern: the elements from `$start`, read now. */
 	public static function restFrom( JsArray $list, int $start ): JsArray { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.listFound -- Preserve the existing PHP method name. Preserve the existing PHP parameter name.
 		return new JsArray( array_slice( $list->a, $start ) );
 	}
@@ -604,7 +585,6 @@ trait JsDynamic {
 		return new JsArray( iterator_to_array( self::dynamicIterator( $value ), false ) );
 	}
 
-	/** Array-pattern destructuring of a JavaScript value: the first $count iterated values (all when null). */
 	public static function destructure( mixed $value, ?int $count ): JsArray {
 		if ( self::isNullish( $value ) ) {
 			throw new JsError( 'Cannot destructure ' . self::str( $value ) . ' as it is not iterable', 'TypeError' ); }
@@ -679,17 +659,6 @@ trait JsDynamic {
 		return '[object ' . $tag . ']';
 	}
 
-	/** Registers a function value whose receiver comes from call/apply or a method call. */
-	/**
-	 * An ordinary function that reads `this`, compiled with its receiver as the first parameter.
-	 * Called plainly it receives undefined (strict mode); called as a method, or through
-	 * call/apply, it receives that receiver.
-	 */
-	/** Calls a function value with an explicit receiver, as `receiver.method(...args)` does. */
-	/**
-	 * The callee of `receiver.name?.(...)`: read once with the receiver bound, or null when the
-	 * property is null or undefined, so the call short-circuits before its arguments run.
-	 */
 	public static function optionalMethod( mixed $receiver, mixed $name ): ?\Closure { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$method = self::dynamicGet( $receiver, $name );
 		if ( self::isNullish( $method ) ) {
@@ -720,7 +689,6 @@ trait JsDynamic {
 		return $function;
 	}
 
-	/** `value instanceof constructor` where the constructor is only known at run time. */
 	public static function dynamicInstanceof( mixed $value, mixed $constructor ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( $constructor instanceof JsClass ) {
 			return JsClass::instanceOf( $value, $constructor ); }
@@ -740,7 +708,6 @@ trait JsDynamic {
 		throw new JsError( "Right-hand side of 'instanceof' is not callable", 'TypeError' );
 	}
 
-	/** `value instanceof Error` (or another Builtins::ERROR_CONSTRUCTORS name) for built-in errors and Error subclasses. */
 	public static function isError( mixed $value, string $name = 'Error' ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( $value instanceof JsError ) {
 			return 'Error' === $name || $value->jsName === $name; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
@@ -769,9 +736,7 @@ trait JsDynamic {
 		return static fn ( ...$args ) => self::dynamicInvoke( $method, $receiver, new JsArray( $args ) );
 	}
 
-	/** Resolve the callee before evaluating arguments, including an own method override. */
 	public static function dynamicMethod( mixed $receiver, mixed $name ): \Closure { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		// Byte views have no own properties, so their methods resolve directly (MD5's view.getUint32).
 		if ( ( $receiver instanceof JsDataView || $receiver instanceof JsTypedArray ) && ! $name instanceof JsSymbol ) {
 			$name = self::key( $name );
 			return static fn ( ...$args ) => JsBinary::call( $receiver, $name, $args );
@@ -922,7 +887,6 @@ trait JsDynamic {
 			if ( ( is_int( $receiver ) || is_float( $receiver ) ) && $get( 0 ) !== JsUndefined::Value && ( $radix = self::toInteger( self::toNumber( $get( 0 ) ) ) ) !== 10 ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
 				if ( $radix < 2 || $radix > 36 ) {
 					throw new JsError( 'toString() radix must be between 2 and 36', 'RangeError' ); }
-				// Integer digits are exact in every base; fractional digits depend on the engine.
 				if ( ! is_int( $receiver ) || abs( $receiver ) > 9007199254740991 ) {
 					throw new JsError( 'Number.toString radix is supported for safe integers only', 'TypeError' ); }
 				return ( $receiver < 0 ? '-' : '' ) . base_convert( (string) abs( $receiver ), 10, (int) $radix );
@@ -1259,7 +1223,6 @@ trait JsDynamic {
 		return $values;
 	}
 
-	/** A typed string method can still receive an arbitrary value from an untyped caller. */
 	public static function stringSearch( mixed $source, string $method, mixed $search ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Compiler entry point.
 		return is_string( $source )
 			? self::dynamicStringSearch( $source, $method, $search, JsUndefined::Value )
@@ -1383,7 +1346,6 @@ trait JsDynamic {
 			if ( 'defineProperty' === $method ) {
 				return self::dynamicDefineProperty( $source, $get( 1 ), $get( 2 ) ); }
 			if ( 'assign' === $method ) {
-				// ToObject on the target; each source's own enumerable string keys, then symbols, in order.
 				if ( self::isNullish( $source ) ) {
 					throw new JsError( 'Cannot convert undefined or null to object', 'TypeError' ); }
 				if ( ! $source instanceof JsObject && ! $source instanceof JsArray ) {
@@ -1514,7 +1476,6 @@ trait JsDynamic {
 		return $result;
 	}
 
-	/** A constructor supplied by JavaScript must be an actual constructor value. */
 	public static function construct_value( mixed $constructor, JsArray $args ): mixed {
 		if ( ! $constructor instanceof JsClass && ! $constructor instanceof Node\Ctor && ! $constructor instanceof JsConstructor ) {
 			throw new JsError( 'Value is not a supported constructor', 'TypeError' );
@@ -1601,9 +1562,6 @@ trait JsDynamic {
 			return new JsFormData(); }
 		if ( 'Headers' === $constructor ) {
 			return new FetchHeaders( $a[0] ?? null ); }
-		// `Boolean` reached through a stored reference (`const o = { B: Boolean }; new o.B(x)`)
-		// escapes the build-time refusal. A wrapper object is truthy even around `false`, so a
-		// primitive here would diverge silently; throw the build-time message instead.
 		if ( $constructor === self::booleanFunction() ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
 			throw new JsError( "`new Boolean(...)` creates a wrapper object, which isn't supported; call `Boolean(value)` without `new` for a primitive boolean", 'TypeError' );
 		}
@@ -1617,7 +1575,6 @@ trait JsDynamic {
 		return self::dynamicConstruct( 'RegExp', $args );
 	}
 
-	/** ToPrimitive for callers outside this trait (BigInt conversion). */
 	public static function primitive( mixed $value, string $hint = 'default' ): mixed {
 		return self::dynamicPrimitive( $value, $hint );
 	}
@@ -1635,7 +1592,6 @@ trait JsDynamic {
 				} elseif ( $value instanceof JsObject && $value->nullPrototype ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 					continue; } elseif ( $value instanceof JsObject && null !== $value->class
 					&& ( $inherited = $value->class->readInherited( $value, $method, false ) ) !== JsClass::absent() ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
-										// Class methods and Error.prototype.toString come before Object.prototype's.
 						if ( ! $inherited instanceof \Closure ) {
 							continue; }
 						$result = self::dynamicInvoke( $inherited, $value, new JsArray() );
@@ -1711,7 +1667,6 @@ trait JsDynamic {
 		};
 	}
 
-	/** Mathematical comparison of a BigInt with a BigInt, number, string or boolean; null when unordered. */
 	private static function bigintCompare( mixed $a, mixed $b ): ?int { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$side    = static function ( mixed $v ): JsBigInt|int|float|null {
 			if ( $v instanceof JsBigInt ) {
@@ -1737,7 +1692,6 @@ trait JsDynamic {
 		if ( $y instanceof JsBigInt ) {
 			$c = $x->compare( $y ); } elseif ( is_infinite( (float) $y ) ) {
 			$c = $y > 0 ? -1 : 1; } else {
-						// Compare with the number's integer part, then its fraction.
 						$whole = $y < 0 ? ceil( (float) $y ) : floor( (float) $y );
 						$c     = $x->compare( JsBigInt::fromNumber( $whole ) );
 				if ( 0 === $c && (float) $y !== $whole ) {

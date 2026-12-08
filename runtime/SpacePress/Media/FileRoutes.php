@@ -9,16 +9,8 @@ use SpacePress\HttpError;
 use SpacePress\Response;
 use SpacePress\Viewer;
 
-/**
- * `/files/{bucket}` (phase 2 §7.2):
- *   POST   /files/{bucket}                 multipart `file` → 201 row with a signed url
- *   GET    /files/{bucket}/{id}            → row with a fresh signed url (bucket read rule)
- *   DELETE /files/{bucket}/{id}            → row (bucket delete rule); file columns holding it are nulled
- *   GET    /files/{bucket}/{id}/download?exp=&sig=   streams the bytes; the signature is the only grant
- */
 final class FileRoutes {
 
-	/** @return array{int, mixed}|Response */
 	public static function dispatch( string $method, array $segments, array $query, string $body, Viewer $viewer, array $files, array $form ): array|Response {
 		$n      = count( $segments );
 		$bucket = $segments[1] ?? '';

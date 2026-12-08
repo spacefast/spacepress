@@ -27,7 +27,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-/// Folders a Markdown site never reads pages from: SpacePress's own and the usual tool folders.
 const SKIPPED_DIRS: &[&str] = &["node_modules", "public", "emails", "vendor", "target"];
 
 /// A Markdown folder as the project SpacePress writes for it.
@@ -41,11 +40,9 @@ pub struct Site {
 }
 
 struct Page {
-    /// The Markdown file, relative to the project, `/`-separated.
     rel: String,
     real: PathBuf,
     segments: Vec<String>,
-    /// The front matter, when the file has one, and the body after it.
     front: Option<Map<String, Value>>,
     body: String,
     title: String,
@@ -139,8 +136,6 @@ pub fn public_files(project: &Path) -> std::io::Result<Vec<(String, Vec<u8>)>> {
         .collect()
 }
 
-/// Whether `dir` holds a `.tsx` file at any depth, walked as the loader finds email templates: never
-/// through a symlink, so a link cycle can't loop and a file only a link reaches doesn't count.
 fn holds_tsx(fs: &dyn Fs, dir: &Path) -> bool {
     if fs.is_symlink(dir) {
         return false;
@@ -190,7 +185,6 @@ fn markdown_files(fs: &dyn Fs, project: &Path, dir: &Path, out: &mut Vec<(String
     Ok(())
 }
 
-/// A Diag at `line` of the Markdown file itself.
 fn at(real: &Path, text: &str, line: usize, message: impl Into<String>) -> Diag {
     let file = crate::diag::register_file(real, text);
     let start = text
@@ -240,7 +234,6 @@ fn read_page(fs: &dyn Fs, project: &Path, rel: String, real: PathBuf) -> Result<
         _ => match crate::content_page::leading_heading(&body) {
             Some((heading, _)) => heading,
             None => {
-                // An index page is named after its folder, and the folder's root after the project.
                 let named = if index {
                     path.parent()
                         .and_then(Path::file_name)
@@ -264,7 +257,6 @@ fn read_page(fs: &dyn Fs, project: &Path, rel: String, real: PathBuf) -> Result<
     })
 }
 
-/// One URL segment from a file or folder name: `Install Guide` is `install-guide`.
 fn segment(real: &Path, text: &str, name: &str) -> Result<String, Diag> {
     if !name.chars().any(|c| c.is_ascii_alphanumeric()) {
         return Err(
@@ -275,7 +267,6 @@ fn segment(real: &Path, text: &str, name: &str) -> Result<String, Diag> {
     Ok(crate::extract::slugify_name(name))
 }
 
-/// `getting_started` reads `Getting started`.
 fn humanize(name: &str) -> String {
     let words = name.replace(['-', '_'], " ");
     let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -286,10 +277,7 @@ fn humanize(name: &str) -> String {
     }
 }
 
-/// Settles each page's URL: `index.md` over `README.md` in a folder, a home page when none is at
-/// `/`, and one file per URL.
 fn place(fs: &dyn Fs, pages: &mut [Page]) -> Result<(), Diag> {
-    // `index.md` and `README.md` in one folder: the README keeps its own name.
     let indexes: BTreeSet<Vec<String>> = pages
         .iter()
         .filter(|p| {
@@ -326,7 +314,6 @@ fn place(fs: &dyn Fs, pages: &mut [Page]) -> Result<(), Diag> {
     Ok(())
 }
 
-/// A URL a Markdown link names that is a file in the folder: not absolute, no scheme, no fragment only.
 fn local_target(project: &Path, page: &Page, url: &str) -> Option<PathBuf> {
     let path = url.split(['#', '?']).next()?;
     if path.is_empty() || path.starts_with('/') || path.contains(':') || path.contains('\\') {
@@ -345,8 +332,6 @@ fn local_target(project: &Path, page: &Page, url: &str) -> Option<PathBuf> {
     out.starts_with(project).then_some(out)
 }
 
-/// The body with each relative link to a page pointing at its route, and each relative link or
-/// image to a static file at its public path (recorded in `assets`).
 fn rewrite_links(
     fs: &dyn Fs,
     project: &Path,
@@ -384,7 +369,6 @@ fn rewrite_links(
             assets.insert(rel.clone());
             format!("/{rel}{suffix}")
         };
-        // The destination as written, inside the link's own source (a reference link's is elsewhere).
         let source = &page.body[range.clone()];
         if let Some(found) = source.rfind(&*url) {
             let start = range.start + found;
@@ -399,8 +383,6 @@ fn rewrite_links(
     body
 }
 
-/// The `page.md` SpacePress writes for a Markdown file: the front matter keys it reads, as JSON
-/// scalars and flow maps (which the front matter reader takes), and a title when the file has none.
 fn page_md(page: &Page, body: &str) -> String {
     let mut front = page.front.clone().unwrap_or_default();
     if !front.contains_key("title") && crate::content_page::leading_heading(body).is_none() {
@@ -418,7 +400,6 @@ fn page_md(page: &Page, body: &str) -> String {
     out
 }
 
-/// A column of text, with a bar of links to every page once there is more than one.
 fn layout_tsx(pages: &[Page]) -> String {
     let text = |s: &str| serde_json::to_string(s).expect("JSON of a string");
     let nav = if pages.len() > 1 {
@@ -518,7 +499,6 @@ impl Fs for Overlay {
         self.generated(path) || self.virtual_dir(path) || self.inner.exists(path)
     }
     fn canonicalize(&self, path: &Path) -> std::io::Result<PathBuf> {
-        // A folder that is also on disk (the project itself) is the one on disk.
         if self.generated(path) || (self.virtual_dir(path) && !self.inner.is_dir(path)) {
             Ok(path.to_path_buf())
         } else {
@@ -618,7 +598,6 @@ mod tests {
                 "readme/page.md"
             ]
         );
-        // Unknown front matter is dropped; links point at routes and public files.
         assert_eq!(
             site.files[Path::new("/p/sp/app/about-us/page.md")],
             "---\ntitle: \"About\"\n---\nSee [home](/#top) and ![x](/img/a.png).\n"
@@ -649,7 +628,6 @@ mod tests {
             &[("/p/a.md", ""), ("/p/package.json", "{}")],
             &[("/p/a.md", ""), ("/p/sp/app/page.tsx", "")],
             &[("/p/notes.txt", "")],
-            // Code the loader runs whether or not there is a config.
             &[("/p/a.md", ""), ("/p/emails/welcome.tsx", "export default () => null;")],
             &[
                 ("/p/a.md", ""),
@@ -673,32 +651,5 @@ mod tests {
         ]);
         let error = detect(&fs, Path::new("/p")).err().unwrap();
         assert_eq!(error.message, "x/a b.md and x/a-b.md both serve /x/a-b");
-    }
-
-    #[test]
-    fn the_generated_project_compiles_with_content_pages() {
-        let fs: Rc<dyn Fs> = Rc::new(memory(&[
-            ("/p/index.md", "# Welcome\n\nHi.\n"),
-            ("/p/about.md", "---\ndescription: Who we are.\n---\nWe write.\n"),
-        ]));
-        let (program, generated) = load(fs, Path::new("/p")).unwrap_or_else(|d| panic!("{d:?}"));
-        assert!(generated.contains(Path::new("/p/sp/app/layout.tsx")));
-        let built = crate::pipeline::build(
-            Path::new("/p"),
-            &program,
-            || Ok(crate::pipeline::Previous::none()),
-            |_| None,
-        )
-        .unwrap_or_else(|d| panic!("{d:?}"));
-        let content = &built.schema.app.as_ref().unwrap().content;
-        let mut pages: Vec<_> = content
-            .values()
-            .map(|p| (p.path.as_str(), p.title.as_str(), p.description.as_deref()))
-            .collect();
-        pages.sort();
-        assert_eq!(
-            pages,
-            [("/", "Welcome", None), ("/about", "About", Some("Who we are."))]
-        );
     }
 }

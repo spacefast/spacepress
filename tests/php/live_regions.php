@@ -2,14 +2,6 @@
 
 declare(strict_types=1);
 
-/*
- * The subscription endpoint's `page` read (docs/decisions/2026-11-14-live-regions.md):
- * tests/fixtures/live-regions, built by `spacepress build`, on WordPress with php -S. Every answer comes
- * from `POST /wp-json/spacepress/v1/_live` over HTTP, as the browser asks. Prints one JSON object.
- *
- *   SP_WP_THEMES=1 php tests/php/live_regions.php <wp-content dir>
- */
-
 require __DIR__ . '/wp.php';
 
 $site = wpSite(
@@ -121,21 +113,16 @@ $unsealed                  = pageSeed( "$url/", 'notes', array( 'X-SP-Test-Seed-
 [$retry]                   = post( $url, array( $page( $unsealed['url'], 'notes', $unsealed['token'] ?? null ) ) );
 $out['unsealed page seed'] = array( isset( $unsealed['token'] ), $unsealed['kinds'], $shape( $retry ), $items( $retry ) );
 
-// The first answer: the region's HTML, and only the region's.
 [$first]      = post( $url, array( $page( '/', 'notes' ) ) );
 $out['first'] = array( $shape( $first ), $items( $first ), str_contains( $first['data']['html'], '<h1>' ), $first['data']['kinds'] );
-// Asked again with its token and nothing changed: "not modified" (by counter: notes has one for anonymous visitors).
 $was          = $renders();
 [$again]      = post( $url, array( $page( '/', 'notes', $first['token'] ) ) );
 $out['again'] = array(
 	$shape( $again ),
 	'rendered' => $renders() - $was,
 );
-// Determinism: rendered twice without the counter shortcut (no token), the same hash, so a held
-// token from one render answers "unchanged" after another.
 [$fresh]          = post( $url, array( $page( '/', 'notes' ) ) );
 $out['same hash'] = $fresh['data']['html'] === $first['data']['html'];
-// A write the region read: changed on the next poll.
 wp_set_current_user( 1 );
 \SpacePress\db()->insert(
 	'notes',
@@ -149,7 +136,6 @@ $site->actAs( null );
 $out['after write']             = array( $shape( $after ), $items( $after ) );
 [$changedSinceGet]              = post( $url, array( $page( '/', 'notes', $seed['token'] ) ) );
 $out['write before first poll'] = array( $shape( $changedSinceGet ), $items( $changedSinceGet ) );
-// A draft doesn't show to anonymous visitors, and doesn't count as a change for them.
 wp_set_current_user( 1 );
 \SpacePress\db()->insert(
 	'notes',
@@ -161,7 +147,6 @@ wp_set_current_user( 1 );
 $site->actAs( null );
 [$draft]            = post( $url, array( $page( '/', 'notes', $after['token'] ) ) );
 $out['after draft'] = $shape( $draft );
-// A page that reads nothing has no counters: it renders and compares every time (here, unchanged).
 [$empty]         = post( $url, array( $page( '/about', 'static' ) ) );
 $was             = $renders();
 [$empty2]        = post( $url, array( $page( '/about', 'static', $empty['token'] ) ) );
@@ -170,22 +155,16 @@ $out['no reads'] = array(
 	$shape( $empty2 ),
 	'rendered' => $renders() - $was,
 );
-// Refusals: a guarded page answers its problem, never HTML; unknown regions, URLs that aren't pages,
-// hosts, and bad region ids are refused.
 $out['guarded anonymous'] = $shape( post( $url, array( $page( '/desk', 'count' ) ) )[0] );
 $out['missing region']    = $shape( post( $url, array( $page( '/', 'nope' ) ) )[0] );
 $out['not a page']        = $shape( post( $url, array( $page( '/wp-admin/', 'notes' ) ) )[0] );
 $out['host']              = $shape( post( $url, array( $page( '//evil.example/', 'notes' ) ) )[0] );
 $out['scheme']            = $shape( post( $url, array( $page( 'https://evil.example/', 'notes' ) ) )[0] );
 $out['bad region']        = $shape( post( $url, array( $page( '/', 'Bad Id' ) ) )[0] );
-// At most four page reads render per request; the fifth answers `pending` (the client asks again
-// at once), so a page with more regions than the cap still fills them all on the next request.
 $five       = post( $url, array_fill( 0, 5, $page( '/about', 'static' ) ) );
 $again5     = post( $url, array( $page( '/about', 'static' ) ) );
 $out['cap'] = array( array_map( $shape, $five ), $shape( $again5[0] ) );
 
-// Signed in: an editor reads the guarded page's count, and a `_live` render records nothing in
-// the page cache's read index, while an anonymous GET of the page does.
 $id                          = $site->userId( 'chief' );
 $expires                     = time() + 3600;
 $token                       = WP_Session_Tokens::get_instance( $id )->create( $expires );
@@ -209,8 +188,6 @@ curl_setopt_array( $ch, array( CURLOPT_RETURNTRANSFER => true ) );
 curl_exec( $ch );
 $out['a GET records'] = $reads() - $before > 0;
 
-// `<Live>` around `<Comments>`: a new approved comment shows on the next poll, not after the
-// five-minute trust window, because the thread marks the page as reading something unseen.
 $slug     = (string) \SpacePress\db()->findFirst( 'notes', array( 'where' => array( 'title' => 'One' ) ) )['slug'];
 $noteId   = (int) \SpacePress\db()->findFirst( 'notes', array( 'where' => array( 'title' => 'One' ) ) )['id'];
 [$thread] = post( $url, array( $page( "/notes/$slug", 'thread' ) ) );
@@ -234,9 +211,6 @@ $out['comments'] = array(
 	'kinds'    => $thread['data']['kinds'] ?? null,
 );
 
-// The visitor key includes the post-password cookie: a password-protected note is in the region
-// only for a visitor holding its cookie, and a token issued to one visitor is never "not modified"
-// for the other.
 wp_set_current_user( 1 );
 \SpacePress\db()->insert(
 	'notes',
@@ -269,8 +243,6 @@ wp_set_current_user( 1 );
 wp_delete_post( (int) \SpacePress\db()->findFirst( 'notes', array( 'where' => array( 'slug' => 'locked' ) ) )['id'], true );
 $site->actAs( null );
 
-// A cached page's seed: its token is older than TRUST_SECONDS (a page cache served it later). The
-// counters may not answer for it: the region renders and compares, and answers unchanged.
 [$fresh]          = post( $url, array( $page( '/', 'notes' ) ) );
 $claims           = \SpacePress\Live\Token::open( $fresh['token'] );
 $claims['t']     -= \SpacePress\Live\Module::TRUST_SECONDS + 100;
@@ -282,14 +254,12 @@ $out['aged seed'] = array(
 	'rendered' => $renders() - $was,
 );
 
-// A new build of the same page: the held token is a different question, so the region renders.
 $schemaFile = \SpacePress\Wp\Runtime::plugin()->dir . '/sp/app/schema.php';
 [$held]     = post( $url, array( $page( '/', 'notes' ) ) );
 file_put_contents( $schemaFile, file_get_contents( $schemaFile ) . "\n// another build\n" );
 [$rebuilt]        = post( $url, array( $page( '/', 'notes', $held['token'] ) ) );
 $out['new build'] = array( $shape( $rebuilt ), isset( $rebuilt['data'] ) );
 
-// Targeted `<Live>` fragment endpoint: `GET /wp-json/spacepress/v1/_live/region?url=/&region=notes`.
 $get_region                = static function ( string $base, string $path, string $region, ?string $tok = null ): array {
 	$qs = http_build_query(
 		array(

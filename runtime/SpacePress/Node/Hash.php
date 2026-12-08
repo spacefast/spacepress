@@ -7,19 +7,12 @@ use SpacePress\HttpError;
 use SpacePress\JsError;
 use SpacePress\JsUndefined;
 
-/**
- * `createHash(algorithm)` and `createHmac(algorithm, key)`: a stateful digest over PHP's
- * `hash_init`. `update(data, inputEncoding?)` returns the same object; `digest(encoding?)` returns a
- * Buffer, or a string in a known encoding, and finalizes it. The total updated data is capped at
- * 1 MiB (a documented difference: 413 `crypto_input_too_large`).
- */
 final class Hash implements Dispatch {
 
 	private ?\HashContext $context;
 	private int $size = 0;
 
 	public function __construct( string $algorithm, ?string $key = null, private readonly bool $hmac = false ) {
-		// An empty HMAC key is zero-padded to the block size like any other, as "\0" is.
 		$this->context = null === $key ? hash_init( $algorithm ) : hash_init( $algorithm, HASH_HMAC, '' === $key ? "\0" : $key );
 	}
 
@@ -54,7 +47,6 @@ final class Hash implements Dispatch {
 		return $this;
 	}
 
-	/** One-shot callers already validated the digest algorithm and normalized the output encoding. */
 	public static function one_shot( string $algorithm, mixed $data, ?string $encoding ): mixed {
 		$input = self::input( $data, JsUndefined::Value, 0 );
 		if ( 'hex' === $encoding ) {

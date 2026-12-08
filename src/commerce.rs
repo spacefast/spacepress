@@ -85,7 +85,6 @@ fn validate_store(v: &Json) -> std::result::Result<(), String> {
         "store()",
     )?;
     let currency = text(o.get("currency"), "currency")?;
-    // Woo's supported ISO currencies (not arbitrary three-letter strings).
     if !CURRENCIES.split_whitespace().any(|c| c == currency) {
         return Err(format!("unknown currency {currency}"));
     }

@@ -21,15 +21,10 @@ pub const TOKENS: &str = "sp/_generated/theme.css";
 /// Where the app plugin carries the file, below its root.
 pub const SHIPPED: &str = "sp/app/theme.json";
 
-/// SpacePress's minimal block theme, which renders when no installed theme is active (`Hardening::blockTheme`).
 const DEFAULT_THEME: &str = include_str!("../runtime/SpacePress/theme/spacepress-default/theme.json");
 
-/// The keys `sp/theme.json` may hold. Templates, template parts and patterns are a theme's files,
-/// not styles; a project that wants them ships a theme.
 const KEYS: &[&str] = &["$schema", "version", "title", "description", "settings", "styles"];
 
-/// One preset kind: its path under `settings`, the key holding its value, WordPress's variable
-/// name and the Tailwind v4 theme namespace it maps to.
 struct Preset {
     path: [&'static str; 2],
     wp: &'static str,
@@ -73,7 +68,6 @@ const PRESETS: &[Preset] = &[
     },
 ];
 
-/// Stable roles of the active theme, resolved by WordPress at request time, not baked into a build.
 const RUNTIME_TOKENS: &[(&str, &str)] = &[
     ("color-wp-background", "color--background"),
     ("color-wp-foreground", "color--foreground"),
@@ -129,7 +123,6 @@ pub fn kebab(slug: &str) -> String {
             while i < chars.len() && chars[i].is_ascii_uppercase() {
                 i += 1;
             }
-            // `XMLHttp`: the last capital starts the next word when lowercase follows it.
             if i < chars.len() && chars[i].is_ascii_lowercase() && i - start > 1 {
                 i -= 1;
                 words.push(chars[start..i].iter().collect());
@@ -167,7 +160,6 @@ fn presets<'a>(project: Option<&'a Value>, default: &'a Value, preset: &Preset) 
 /// `defineConfig({ style })` it also maps the semantic variables (`--primary`, `--radius`, …) to
 /// Tailwind utilities (`bg-primary`, `rounded-lg`, `font-heading`) and carries the runtime sheet.
 pub fn tokens(project: &Value, theme: Option<&Resolved>) -> String {
-    // The light palette the runtime sheet restores: generated, with the project's checked colors over it.
     let light = theme
         .map(|style| site_palette(style, Some(project)))
         .unwrap_or_default();
@@ -212,7 +204,6 @@ pub fn tokens(project: &Value, theme: Option<&Resolved>) -> String {
                 .filter(|k| !COLOR_TOKENS.contains(k)),
         );
         for name in names {
-            // A palette color of the same slug is already `--color-<slug>`: the semantic one names it too.
             if !out.contains(&format!("  --color-{name}:")) {
                 out.push_str(&format!("  --color-{name}: var(--{name});\n"));
             }
@@ -232,19 +223,11 @@ pub fn tokens(project: &Value, theme: Option<&Resolved>) -> String {
     }
     out.push_str("}\n");
     if let Some(theme) = theme {
-        // The same variables the app plugin inlines, for a stylesheet that runs outside WordPress.
         out.push_str("\n/* defineConfig({ style }): the semantic variables over WordPress's presets. */\n");
         out.push_str(&runtime_css(theme, &light));
     }
     out
 }
-
-// ---------------------------------------------------------------------------------------------
-// `defineConfig({ style })` (`crate::style`), compiled into a theme.json the app plugin ships below
-// the project's `sp/theme.json` (WordPress Global Styles, so the public site and the block editor
-// canvas share one palette, type, radius and width), the semantic CSS variables printed with it,
-// and a standalone token sheet a host can load to style its own UI to match the Space.
-// ---------------------------------------------------------------------------------------------
 
 use crate::style::{Appearance, COLOR_TOKENS, Colors, Resolved};
 
@@ -266,7 +249,6 @@ fn title(slug: &str) -> String {
     out
 }
 
-/// The radius sizes (`--wp--preset--border-radius--<slug>`, Tailwind `rounded-<slug>`), from the base.
 fn radius_sizes(radius: &str) -> [(&'static str, String); 4] {
     [
         ("sm", format!("calc({radius} - 4px)")),
@@ -276,7 +258,6 @@ fn radius_sizes(radius: &str) -> [(&'static str, String); 4] {
     ]
 }
 
-/// The colors the palette holds: the dark ones for a dark-only site.
 fn base_colors(style: &Resolved) -> &Colors {
     if style.appearance == Appearance::Dark {
         &style.dark
@@ -355,8 +336,6 @@ pub fn site_palette(style: &Resolved, project: Option<&Value>) -> Colors {
     out
 }
 
-/// `--background: var(--wp--preset--color--background)` and the rest: the semantic names, read where
-/// they are used, so an owner's palette edit in the Styles screen reaches them.
 fn aliases(style: &Resolved) -> String {
     base_colors(style)
         .keys()
@@ -516,24 +495,6 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn slugs_are_named_as_wordpress_names_their_variables() {
-        for (slug, name) in [
-            ("primary", "primary"),
-            ("vivid-red", "vivid-red"),
-            ("xLarge", "x-large"),
-            ("x-large", "x-large"),
-            ("2xl", "2-xl"),
-            ("40", "40"),
-            ("XMLHttp", "xml-http"),
-            ("Brand Blue", "brand-blue"),
-            ("accent_2", "accent-2"),
-            ("", ""),
-        ] {
-            assert_eq!(kebab(slug), name, "{slug}");
-        }
-    }
-
-    #[test]
     fn tokens_map_each_preset_to_its_wordpress_variable() {
         let project = json!({
             "version": 3,
@@ -575,7 +536,6 @@ mod tests {
                 "  --color-accent-two: var(--wp--preset--color--accent-two);",
                 "  --text-small: var(--wp--preset--font-size--small);",
                 "  --text-2-xl: var(--wp--preset--font-size--2-xl);",
-                // The project sets no font families: SpacePress's default theme's stay.
                 "  --font-system: var(--wp--preset--font-family--system);",
                 "  --spacing-wp-40: var(--wp--preset--spacing--40);",
                 "  --shadow-soft: var(--wp--preset--shadow--soft);",

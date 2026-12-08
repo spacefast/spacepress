@@ -7,19 +7,8 @@ namespace SpacePress\Wp;
 use SpacePress\Js;
 use SpacePress\Schema;
 
-/**
- * Config-driven retention policy (ADR 2026-11-21 §4).
- *
- * By default (`retention` omitted or `"forever"`), SpacePress NEVER automatically purges
- * soft-deleted rows, trashed posts, or revisions — WordPress's 30-day `wp_scheduled_delete`
- * is unhooked for SpacePress post types so retention is governed solely by `spacepress.config.ts`.
- *
- * When finite retention is configured (globally or per kind), `sweep()` purges expired soft-deleted
- * rows and prunes old revisions in bounded batches from Action Scheduler maintenance.
- */
 final class Retention {
 
-	/** Effective retention in seconds for soft-deleted rows of $collection, or null for `"forever"`. */
 	public static function deletedSeconds( Schema $schema, string $collection ): ?int { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$spec = $schema->hasCollection( $collection ) ? $schema->collection( $collection ) : null;
 		if ( null !== $spec && array_key_exists( 'retention', $spec ) && is_array( $spec['retention'] ) ) {
@@ -37,12 +26,6 @@ final class Retention {
 		return null;
 	}
 
-	/**
-	 * Effective revision retention for $collection: `['keepLast' => ?int, 'maxAgeSeconds' => ?int]`
-	 * or null for `"forever"`.
-	 *
-	 * @return ?array{keepLast: ?int, maxAgeSeconds: ?int}
-	 */
 	public static function revisionsPolicy( Schema $schema, string $collection ): ?array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$spec = $schema->hasCollection( $collection ) ? $schema->collection( $collection ) : null;
 		if ( null !== $spec && array_key_exists( 'retention', $spec ) && is_array( $spec['retention'] ) ) {
@@ -71,11 +54,6 @@ final class Retention {
 		return false;
 	}
 
-	/**
-	 * Sweep expired soft-deleted rows and revisions in bounded batches (called from hourly maintenance).
-	 *
-	 * @return array{purged: int, revisionsPruned: int}
-	 */
 	public static function sweep( Plugin $plugin, int $batchSize = 100 ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$schema          = $plugin->schema;
 		$db              = $plugin->db();
@@ -113,8 +91,6 @@ final class Retention {
 				if ( $purged >= $budget ) {
 					break;
 				}
-				// Recheck `deleted = 'only'` and the cutoff inside the purge transaction so a row
-				// restored or re-deleted after selection is never purged.
 				$gone    = $db->transaction(
 					static fn (): array => $db->purge(
 						$name,

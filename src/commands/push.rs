@@ -1,11 +1,3 @@
-//! `spacepress push [project-dir] [--site <url>] [--dry-run]`: deploy this project to a
-//! WordPress site that runs the SpacePress plugin.
-//!
-//! The project is compiled here into a build store under `.sp/store`, against the schema
-//! snapshot and migrations of the build the site runs now, so the migration it carries is the
-//! difference from what is live. The site then gets the build's manifest and whichever of its two
-//! trees (the runtime, the app) it does not already hold, says what installing it would change, and
-//! installs it and makes it live.
 use super::remote::{self, Api, Refused};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -62,8 +54,6 @@ fn run(args: &[String]) -> Result<(), String> {
     };
     let api = Api::connect(&site)?;
     let mut info = api.get("/site", &[]).map_err(|e| e.to_string())?;
-    // The site's plugin is kept the one this command carries: a live app turns off plugin uploads in
-    // wp-admin, so this is how it is updated. A newer plugin is left alone.
     let ours = super::plugin::hash().map_err(|e| e.to_string())?;
     if info["pluginHash"].as_str() != Some(ours.as_str()) {
         let theirs = info["plugin"].as_str().unwrap_or("0");
@@ -73,8 +63,6 @@ fn run(args: &[String]) -> Result<(), String> {
                 env!("CARGO_PKG_VERSION")
             ));
         }
-        // A dry run changes nothing on the site but the uploaded build, which is not live. A plugin
-        // that doesn't say its receiver keeps uploads private and runs no app code is not sent any.
         if dry {
             println!("--dry-run: a push would update the SpacePress plugin on the site from {theirs}");
             if info["dryRun"] != true {
@@ -107,18 +95,14 @@ fn run(args: &[String]) -> Result<(), String> {
     if let Some(closed) = info["closed"].as_str() {
         return Err(closed.to_string());
     }
-    // What the site wants its owner to know, such as a build store a web server could serve.
     for warning in info["warnings"].as_array().into_iter().flatten() {
         if let Some(text) = warning.as_str() {
             eprintln!("warning: {text}");
         }
     }
 
-    // The build the site runs now is what this one is compared with.
     let work = tempfile::tempdir().map_err(|e| e.to_string())?;
     let live = info["live"]["build"].as_str().map(str::to_owned);
-    // The build deployed last, which is the live one unless an earlier build was made live again:
-    // the database is at its schema either way.
     let baseline = match &info["baseline"].as_str().map(str::to_owned) {
         None => None,
         Some(build) => {
@@ -168,8 +152,6 @@ fn run(args: &[String]) -> Result<(), String> {
     let manifest = std::fs::read_to_string(store.join("build").join(format!("{}.json", built.build_id)))
         .map_err(|e| format!("the compiled build's manifest: {e}"))?;
     println!("compiled {} (build {})", built.manifest.name, short(&built.build_id));
-    // What this build needs from the site: the plugins its compiled manifest names, at this
-    // compiler's pinned versions and checksums.
     let server = info["server"].as_array().cloned().unwrap_or_default();
     if !server.is_empty() {
         let lines: Vec<String> = server
@@ -220,11 +202,8 @@ fn run(args: &[String]) -> Result<(), String> {
             );
         }
     }
-    // The plugins a build needs are not a choice: push installs them, pinned by checksum.
     if !missing.is_empty() {
         println!("the site is missing plugins this app needs: {}", missing.join(", "));
-        // The site would take the build, but couldn't plan it: the runtime mounts no app whose plugins
-        // are missing, so a dry run says what a push would do and ends here, before uploading.
         if dry {
             println!(
                 "--dry-run: a push would install them, then upload and plan this build; nothing changed on {site}"
@@ -237,13 +216,9 @@ fn run(args: &[String]) -> Result<(), String> {
         for installed in answer["installed"].as_array().into_iter().flatten() {
             println!("installed {} on the site", installed.as_str().unwrap_or("a plugin"));
         }
-        // The app may run now that its plugins are back.
         info = api.get("/site", &[]).map_err(|e| e.to_string())?;
     }
 
-    // The same source compiles to the same two trees whatever it was compared with. That is only
-    // "nothing to deploy" when the site is running them: a site that names this code as live and
-    // can't mount it (a tree is gone from its store) gets it again.
     if info["live"]["app"].as_str() == Some(built.app_hash.as_str())
         && info["live"]["runtime"].as_str() == Some(built.runtime_revision.as_str())
     {
@@ -271,8 +246,6 @@ fn run(args: &[String]) -> Result<(), String> {
         ));
     }
     let trees = [("runtime", &built.runtime_revision), ("app", &built.app_hash)];
-    // A tree the live build names and the site has lost would bring that build back the moment it is
-    // stored, with no deployment: a dry run doesn't send it.
     if dry {
         for (kind, tree) in trees {
             if created["need"][kind] == true && info["live"][kind].as_str() == Some(tree.as_str()) {
@@ -327,8 +300,6 @@ fn run(args: &[String]) -> Result<(), String> {
                 format!("  {}{fix}", r["message"].as_str().unwrap_or("refused"))
             })
             .collect();
-        // The site's fix text is written for `spacepress build`, which keeps migrations in the project.
-        // A push keeps none there, so the last line says what to do here.
         return Err(format!(
             "{site} refuses this build; nothing changed there:\n{}\nChange spacepress.config.ts and push again: spacepress push plans the migration on the site and writes none into the project.",
             lines.join("\n")
@@ -368,7 +339,6 @@ fn run(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// One line for a step of the site's install plan; a kind this command doesn't know is shown as is.
 fn step_line(step: &Value) -> String {
     let id = step["id"].as_str().unwrap_or("");
     let detail = id.split_once(':').map_or(id, |(_, rest)| rest);
@@ -389,7 +359,6 @@ fn step_line(step: &Value) -> String {
     }
 }
 
-/// Resolve the site's advertised upload part size without raising it above what the receiver accepts.
 fn upload_part_bytes(info: &Value, site: &str) -> Result<usize, String> {
     match &info["part"] {
         Value::Null => Ok(DEFAULT_PART_BYTES),
@@ -412,7 +381,6 @@ fn upload_part_bytes(info: &Value, site: &str) -> Result<usize, String> {
     }
 }
 
-/// Compute the number of upload parts for an archive and reject budgets that exceed the receiver's part cap.
 fn plan_upload_parts(zip_len: usize, part: usize, kind: &str) -> Result<usize, String> {
     if part == 0 {
         return Err(format!(
@@ -428,7 +396,6 @@ fn plan_upload_parts(zip_len: usize, part: usize, kind: &str) -> Result<usize, S
     Ok(total)
 }
 
-/// ZIP one stored tree and send it in parts the site's PHP accepts.
 fn upload(api: &Api, id: &str, kind: &str, tree: &Path, part: usize) -> Result<(), String> {
     let files = crate::store::tree_files(tree).map_err(|e| format!("{}: {e}", tree.display()))?;
     let zip = super::plugin::zip(files.iter().map(|(p, b)| (p.as_str(), b.as_slice())), false)

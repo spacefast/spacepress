@@ -7,8 +7,6 @@ use std::path::{Path, PathBuf};
 const MAX_FILES: usize = 20_000;
 const MAX_EXPANDED: u64 = 256 * 1024 * 1024;
 
-/// ZIP decoding and CRC checks belong to the zip crate; never shell out or execute PHP.
-/// Like Playground installAsset: stage, unwrap one root directory, then install by identity.
 pub(super) fn extract(zip: &Path, dest: &Path, plugin: &Plugin) -> Result<()> {
     let mut archive = zip::ZipArchive::new(std::fs::File::open(zip)?)
         .map_err(|e| invalid(format!("plugin {}: invalid ZIP: {e}", plugin.slug)))?;
@@ -81,7 +79,6 @@ pub(super) fn extract(zip: &Path, dest: &Path, plugin: &Plugin) -> Result<()> {
     } else {
         None
     };
-    // Explicit identity is the destination, as with installPlugin targetFolderName.
     let mapped: Vec<_> = paths
         .iter()
         .filter_map(|(i, name, dir)| {
@@ -180,7 +177,6 @@ fn validate_headers(dir: &Path, plugin: &Plugin) -> Result<()> {
     Ok(())
 }
 
-/// Stable path/content digest also detects local changes before replacing a managed plugin.
 pub(super) fn tree_digest(root: &Path) -> Result<String> {
     fn walk(root: &Path, rel: &Path, hash: &mut Sha256) -> Result<()> {
         let mut entries: Vec<_> = std::fs::read_dir(root.join(rel))?.collect::<std::io::Result<_>>()?;
@@ -208,9 +204,6 @@ pub(super) fn tree_digest(root: &Path) -> Result<String> {
     Ok(super::hex(hash.finalize()))
 }
 
-/// Copies the tree at `from` to `to`, each file as a hard link to the original where the file
-/// system allows one and as a copy otherwise. Whoever writes into the copy removes a file before
-/// writing it (`emit::write`), so the original's bytes never change through a link.
 pub(super) fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     std::fs::create_dir_all(to)?;
     for entry in std::fs::read_dir(from)? {

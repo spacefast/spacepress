@@ -121,7 +121,6 @@ impl Client {
         if status >= 300 {
             return Err(Problem { status, body: parsed });
         }
-        // A success is always `{ data }`; anything else is not a SpacePress site and must not read as "empty".
         match parsed.get("data") {
             Some(data) => Ok(data.clone()),
             None => Err(invalid("without a data envelope".into())),

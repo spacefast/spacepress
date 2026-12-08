@@ -1,7 +1,3 @@
-// @spacepress/client: typed fetch client SDK for SpacePress sites (browser, Node, Bun, Deno).
-// Supports WordPress Abilities execution (`/wp-json/wp-abilities/v1/abilities/<app>/<name>/run`)
-// alongside the SpacePress REST API (`/wp-json/spacepress/v1/*`).
-
 export interface Problem {
   type: string;
   title: string;

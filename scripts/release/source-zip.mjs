@@ -1,5 +1,3 @@
-// Builds the trimmed, deterministic `spacepress-source.zip` archive attached to releases for
-// downstream hosts that compile SpacePress as a Rust library crate alongside its PHP runtime.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -32,7 +30,6 @@ function crc32(bytes) {
   return (c ^ 0xffffffff) >>> 0;
 }
 
-/** Exact file filter for the trimmed downstream compiler/runtime source archive. */
 export function includeSourcePath(name) {
   if (
     ['Cargo.toml', 'build.rs', 'rustfmt.toml', 'LICENSING.md'].includes(name) ||
@@ -46,7 +43,6 @@ export function includeSourcePath(name) {
       'scripts/dev/live.mjs',
       'scripts/dev/live-client.js',
       'scripts/dev/studio-download.mjs',
-      // The frontend build the binary carries (src/frontend.rs).
       'packages/frontend/package.json',
       'packages/frontend/package-lock.json',
       'packages/frontend/src/index.mjs',
@@ -56,7 +52,6 @@ export function includeSourcePath(name) {
       'packages/ui/src/index.mjs',
     ].includes(name) ||
     name.startsWith('crates/oxc-browserslist/') ||
-    // Declarations embedded by build.rs (`embed_editor_types`) for `spacepress check`.
     /^types\/spacepress\/[^/]+\.d\.ts$/.test(name) ||
     /^packages\/client\/src\/[^/]+\.d\.ts$/.test(name) ||
     (/^types\/(?:node|undici-types)\//.test(name) &&
@@ -97,12 +92,10 @@ export function includeSourcePath(name) {
   );
 }
 
-/** Remove the root `[workspace]` section so the crate can join a downstream Cargo workspace. */
-export function stripCargoWorkspace(manifest) {
+function stripCargoWorkspace(manifest) {
   return manifest.replace(/^\[workspace\]\n(?:(?!\[)[^\n]*\n)*/m, '');
 }
 
-/** Build a deterministic classic ZIP archive from `{ name, data, mode }` entries. */
 export function buildZip(entries) {
   const ordered = [...entries].sort((left, right) =>
     left.name < right.name ? -1 : left.name > right.name ? 1 : 0,

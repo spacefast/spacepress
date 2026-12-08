@@ -1282,29 +1282,430 @@ impl Analysis {
     }
 
     /// Whether an expression only reads things the client can recompute: state, props, derived
-    /// values, shared state and literals. Directives bind such expressions; anything else is
-    /// server-only and rendered once.
+    /// values, shared state and literals. Pure synchronous callbacks (such as `.filter((x) => …)`)
+    /// are reactive too when their body only reads reactive values and their own locals. Directives
+    /// bind such expressions; anything else is server-only and rendered once.
     pub fn reactive(&self, e: &Expr) -> bool {
         let mut reads = false;
         let mut ok = true;
-        visit(e, &mut |x| match &x.kind {
-            ExprKind::Ident(n) => match self.bindings.get(n) {
-                Some(
-                    Binding::State { .. }
-                    | Binding::Mutation(_)
-                    | Binding::Prop
-                    | Binding::Derived
-                    | Binding::Shared
-                    | Binding::Item,
-                ) => reads = true,
-                // A class map is the same on both sides: inlined into the store.
-                Some(Binding::Static(_)) | None => {}
-                Some(_) => ok = false,
-            },
-            ExprKind::Jsx(_) | ExprKind::Await(_) | ExprKind::Func(_) => ok = false,
-            _ => {}
-        });
+        let locals = BTreeSet::new();
+        self.walk_reactive(e, &locals, &mut reads, &mut ok);
         reads && ok
+    }
+
+    fn walk_reactive(&self, e: &Expr, locals: &BTreeSet<String>, reads: &mut bool, ok: &mut bool) {
+        if !*ok {
+            return;
+        }
+        match &e.kind {
+            ExprKind::Ident(n) => {
+                if locals.contains(n) {
+                    return;
+                }
+                match self.bindings.get(n) {
+                    Some(
+                        Binding::State { .. }
+                        | Binding::Mutation(_)
+                        | Binding::Prop
+                        | Binding::Derived
+                        | Binding::Shared
+                        | Binding::Item,
+                    ) => *reads = true,
+                    // A class map is the same on both sides: inlined into the store.
+                    Some(Binding::Static(_)) | None => {}
+                    Some(_) => *ok = false,
+                }
+            }
+            ExprKind::Jsx(_) | ExprKind::Await(_) => *ok = false,
+            ExprKind::Func(f) => {
+                if f.is_async || f.is_generator {
+                    *ok = false;
+                    return;
+                }
+                let mut inner = locals.clone();
+                if let Some(name) = &f.name {
+                    inner.insert(name.clone());
+                }
+                for p in &f.params {
+                    if let Some(d) = &p.default {
+                        self.walk_reactive(d, &inner, reads, ok);
+                    }
+                    pattern_defaults(&p.pat, &mut |x| self.walk_reactive(x, &inner, reads, ok));
+                    let mut names = Vec::new();
+                    p.pat.bindings(&mut names);
+                    inner.extend(names.into_iter().map(|(n, _)| n.to_string()));
+                }
+                match &f.body {
+                    FnBody::Expr(b) => self.walk_reactive(b, &inner, reads, ok),
+                    FnBody::Block(stmts) => self.walk_reactive_block(stmts, &mut inner, reads, ok),
+                }
+            }
+            _ => visit_direct_children(e, &mut |child| self.walk_reactive(child, locals, reads, ok)),
+        }
+    }
+
+    fn walk_reactive_block(&self, stmts: &[Stmt], locals: &mut BTreeSet<String>, reads: &mut bool, ok: &mut bool) {
+        for s in stmts {
+            if !*ok {
+                return;
+            }
+            match s {
+                Stmt::Decl { pat, init, .. } => {
+                    if let Some(e) = init {
+                        self.walk_reactive(e, locals, reads, ok);
+                    }
+                    pattern_defaults(pat, &mut |x| self.walk_reactive(x, locals, reads, ok));
+                    let mut names = Vec::new();
+                    pat.bindings(&mut names);
+                    locals.extend(names.into_iter().map(|(n, _)| n.to_string()));
+                }
+                Stmt::Func(func) => {
+                    if let Some(name) = &func.name {
+                        locals.insert(name.clone());
+                    }
+                    let expr = Expr {
+                        kind: ExprKind::Func(func.clone()),
+                        span: func.span,
+                    };
+                    self.walk_reactive(&expr, locals, reads, ok);
+                }
+                Stmt::Expr(e) | Stmt::Return(Some(e), _) | Stmt::Throw(e) => {
+                    self.walk_reactive(e, locals, reads, ok);
+                }
+                Stmt::If(c, t, e) => {
+                    self.walk_reactive(c, locals, reads, ok);
+                    self.walk_reactive_block(t, &mut locals.clone(), reads, ok);
+                    if let Some(else_stmts) = e {
+                        self.walk_reactive_block(else_stmts, &mut locals.clone(), reads, ok);
+                    }
+                }
+                Stmt::Block(b) => self.walk_reactive_block(b, &mut locals.clone(), reads, ok),
+                Stmt::For {
+                    init,
+                    test,
+                    update,
+                    body,
+                    ..
+                } => {
+                    let mut inner = locals.clone();
+                    if let Some(i) = init {
+                        self.walk_reactive_block(std::slice::from_ref(i), &mut inner, reads, ok);
+                    }
+                    if let Some(t) = test {
+                        self.walk_reactive(t, &inner, reads, ok);
+                    }
+                    if let Some(u) = update {
+                        self.walk_reactive(u, &inner, reads, ok);
+                    }
+                    self.walk_reactive_block(body, &mut inner, reads, ok);
+                }
+                Stmt::ForOf {
+                    is_await,
+                    pat,
+                    iter,
+                    body,
+                    ..
+                } => {
+                    if *is_await {
+                        *ok = false;
+                        return;
+                    }
+                    self.walk_reactive(iter, locals, reads, ok);
+                    let mut inner = locals.clone();
+                    let mut names = Vec::new();
+                    pat.bindings(&mut names);
+                    inner.extend(names.into_iter().map(|(n, _)| n.to_string()));
+                    self.walk_reactive_block(body, &mut inner, reads, ok);
+                }
+                Stmt::ForIn {
+                    kind,
+                    target,
+                    iter,
+                    body,
+                    ..
+                } => {
+                    self.walk_reactive(iter, locals, reads, ok);
+                    let mut inner = locals.clone();
+                    if kind.is_some()
+                        && let ExprKind::Ident(n) = &target.kind
+                    {
+                        inner.insert(n.clone());
+                    } else {
+                        self.walk_reactive(target, &inner, reads, ok);
+                    }
+                    self.walk_reactive_block(body, &mut inner, reads, ok);
+                }
+                Stmt::While(test, body) | Stmt::DoWhile(body, test) => {
+                    self.walk_reactive(test, locals, reads, ok);
+                    self.walk_reactive_block(body, &mut locals.clone(), reads, ok);
+                }
+                Stmt::Labeled(_, body, _) => {
+                    self.walk_reactive_block(std::slice::from_ref(body), &mut locals.clone(), reads, ok);
+                }
+                Stmt::Switch { disc, cases, .. } => {
+                    self.walk_reactive(disc, locals, reads, ok);
+                    let mut inner = locals.clone();
+                    for (test, body) in cases {
+                        if let Some(t) = test {
+                            self.walk_reactive(t, &inner, reads, ok);
+                        }
+                        self.walk_reactive_block(body, &mut inner, reads, ok);
+                    }
+                }
+                Stmt::Try {
+                    block,
+                    param,
+                    handler,
+                    finalizer,
+                } => {
+                    self.walk_reactive_block(block, &mut locals.clone(), reads, ok);
+                    if let Some(h) = handler {
+                        let mut inner = locals.clone();
+                        if let Some((p, _)) = param {
+                            inner.insert(p.clone());
+                        }
+                        self.walk_reactive_block(h, &mut inner, reads, ok);
+                    }
+                    if let Some(fin) = finalizer {
+                        self.walk_reactive_block(fin, &mut locals.clone(), reads, ok);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// First unshadowed `Binding::Item` read by `e` outside nested JSX elements. Used inside a
+    /// `<template data-wp-each>` to ensure no server-only expression reads a list item (which is
+    /// `null` when the template renders on the server).
+    pub fn reads_item(&self, e: &Expr) -> Option<String> {
+        let locals = BTreeSet::new();
+        self.find_item(e, &locals)
+    }
+
+    fn find_item(&self, e: &Expr, locals: &BTreeSet<String>) -> Option<String> {
+        match &e.kind {
+            ExprKind::Ident(n) => {
+                if !locals.contains(n) && self.bindings.get(n) == Some(&Binding::Item) {
+                    Some(n.clone())
+                } else {
+                    None
+                }
+            }
+            // Nested JSX elements have their own attributes and children checked by `compile_jsx`.
+            ExprKind::Jsx(_) => None,
+            ExprKind::Func(f) => {
+                let mut inner = locals.clone();
+                if let Some(name) = &f.name {
+                    inner.insert(name.clone());
+                }
+                for p in &f.params {
+                    if let Some(d) = &p.default
+                        && let Some(found) = self.find_item(d, &inner)
+                    {
+                        return Some(found);
+                    }
+                    let mut found = None;
+                    pattern_defaults(&p.pat, &mut |x| {
+                        if found.is_none() {
+                            found = self.find_item(x, &inner);
+                        }
+                    });
+                    if let Some(found) = found {
+                        return Some(found);
+                    }
+                    let mut names = Vec::new();
+                    p.pat.bindings(&mut names);
+                    inner.extend(names.into_iter().map(|(n, _)| n.to_string()));
+                }
+                match &f.body {
+                    FnBody::Expr(b) => self.find_item(b, &inner),
+                    FnBody::Block(stmts) => self.find_item_block(stmts, &mut inner),
+                }
+            }
+            _ => {
+                let mut found = None;
+                visit_direct_children(e, &mut |child| {
+                    if found.is_none() {
+                        found = self.find_item(child, locals);
+                    }
+                });
+                found
+            }
+        }
+    }
+
+    fn find_item_block(&self, stmts: &[Stmt], locals: &mut BTreeSet<String>) -> Option<String> {
+        for s in stmts {
+            match s {
+                Stmt::Decl { pat, init, .. } => {
+                    if let Some(e) = init
+                        && let Some(found) = self.find_item(e, locals)
+                    {
+                        return Some(found);
+                    }
+                    let mut found = None;
+                    pattern_defaults(pat, &mut |x| {
+                        if found.is_none() {
+                            found = self.find_item(x, locals);
+                        }
+                    });
+                    if let Some(found) = found {
+                        return Some(found);
+                    }
+                    let mut names = Vec::new();
+                    pat.bindings(&mut names);
+                    locals.extend(names.into_iter().map(|(n, _)| n.to_string()));
+                }
+                Stmt::Func(func) => {
+                    if let Some(name) = &func.name {
+                        locals.insert(name.clone());
+                    }
+                    let expr = Expr {
+                        kind: ExprKind::Func(func.clone()),
+                        span: func.span,
+                    };
+                    if let Some(found) = self.find_item(&expr, locals) {
+                        return Some(found);
+                    }
+                }
+                Stmt::Expr(e) | Stmt::Return(Some(e), _) | Stmt::Throw(e) => {
+                    if let Some(found) = self.find_item(e, locals) {
+                        return Some(found);
+                    }
+                }
+                Stmt::If(c, t, e) => {
+                    if let Some(found) = self
+                        .find_item(c, locals)
+                        .or_else(|| self.find_item_block(t, &mut locals.clone()))
+                        .or_else(|| e.as_ref().and_then(|es| self.find_item_block(es, &mut locals.clone())))
+                    {
+                        return Some(found);
+                    }
+                }
+                Stmt::Block(b) => {
+                    if let Some(found) = self.find_item_block(b, &mut locals.clone()) {
+                        return Some(found);
+                    }
+                }
+                Stmt::For {
+                    init,
+                    test,
+                    update,
+                    body,
+                    ..
+                } => {
+                    let mut inner = locals.clone();
+                    if let Some(i) = init
+                        && let Some(found) = self.find_item_block(std::slice::from_ref(i), &mut inner)
+                    {
+                        return Some(found);
+                    }
+                    if let Some(t) = test
+                        && let Some(found) = self.find_item(t, &inner)
+                    {
+                        return Some(found);
+                    }
+                    if let Some(u) = update
+                        && let Some(found) = self.find_item(u, &inner)
+                    {
+                        return Some(found);
+                    }
+                    if let Some(found) = self.find_item_block(body, &mut inner) {
+                        return Some(found);
+                    }
+                }
+                Stmt::ForOf { pat, iter, body, .. } => {
+                    if let Some(found) = self.find_item(iter, locals) {
+                        return Some(found);
+                    }
+                    let mut inner = locals.clone();
+                    let mut names = Vec::new();
+                    pat.bindings(&mut names);
+                    inner.extend(names.into_iter().map(|(n, _)| n.to_string()));
+                    if let Some(found) = self.find_item_block(body, &mut inner) {
+                        return Some(found);
+                    }
+                }
+                Stmt::ForIn {
+                    kind,
+                    target,
+                    iter,
+                    body,
+                    ..
+                } => {
+                    if let Some(found) = self.find_item(iter, locals) {
+                        return Some(found);
+                    }
+                    let mut inner = locals.clone();
+                    if kind.is_some()
+                        && let ExprKind::Ident(n) = &target.kind
+                    {
+                        inner.insert(n.clone());
+                    } else if let Some(found) = self.find_item(target, &inner) {
+                        return Some(found);
+                    }
+                    if let Some(found) = self.find_item_block(body, &mut inner) {
+                        return Some(found);
+                    }
+                }
+                Stmt::While(test, body) | Stmt::DoWhile(body, test) => {
+                    if let Some(found) = self
+                        .find_item(test, locals)
+                        .or_else(|| self.find_item_block(body, &mut locals.clone()))
+                    {
+                        return Some(found);
+                    }
+                }
+                Stmt::Labeled(_, body, _) => {
+                    if let Some(found) = self.find_item_block(std::slice::from_ref(body), &mut locals.clone()) {
+                        return Some(found);
+                    }
+                }
+                Stmt::Switch { disc, cases, .. } => {
+                    if let Some(found) = self.find_item(disc, locals) {
+                        return Some(found);
+                    }
+                    let mut inner = locals.clone();
+                    for (test, body) in cases {
+                        if let Some(t) = test
+                            && let Some(found) = self.find_item(t, &inner)
+                        {
+                            return Some(found);
+                        }
+                        if let Some(found) = self.find_item_block(body, &mut inner) {
+                            return Some(found);
+                        }
+                    }
+                }
+                Stmt::Try {
+                    block,
+                    param,
+                    handler,
+                    finalizer,
+                } => {
+                    if let Some(found) = self.find_item_block(block, &mut locals.clone()) {
+                        return Some(found);
+                    }
+                    if let Some(h) = handler {
+                        let mut inner = locals.clone();
+                        if let Some((p, _)) = param {
+                            inner.insert(p.clone());
+                        }
+                        if let Some(found) = self.find_item_block(h, &mut inner) {
+                            return Some(found);
+                        }
+                    }
+                    if let Some(fin) = finalizer
+                        && let Some(found) = self.find_item_block(fin, &mut locals.clone())
+                    {
+                        return Some(found);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
     }
 
     fn needs_eager_bindings(&self, component: &Func) -> bool {
@@ -2571,9 +2972,13 @@ pub fn js_str(s: &str) -> String {
 /// Every expression below `e`, `e` first.
 pub fn visit(e: &Expr, f: &mut dyn FnMut(&Expr)) {
     f(e);
-    let mut go = |x: &Expr| visit(x, f);
+    visit_direct_children(e, &mut |x| visit(x, f));
+}
+
+/// Immediate child expressions of `e` (without descending into `ExprKind::Func` bodies).
+fn visit_direct_children(e: &Expr, go: &mut dyn FnMut(&Expr)) {
     match &e.kind {
-        ExprKind::Template(_, xs) | ExprKind::Sequence(xs) => xs.iter().for_each(&mut go),
+        ExprKind::Template(_, xs) | ExprKind::Sequence(xs) => xs.iter().for_each(&mut *go),
         ExprKind::Array(items) => items.iter().for_each(|i| match i {
             ArrEl::Item(x) | ArrEl::Spread(x) => go(x),
         }),
@@ -2617,7 +3022,7 @@ pub fn visit(e: &Expr, f: &mut dyn FnMut(&Expr)) {
             go(value)
         }
         ExprKind::Update { target, .. } => go(target),
-        ExprKind::Jsx(j) => j.exprs().into_iter().for_each(&mut go),
+        ExprKind::Jsx(j) => j.exprs().into_iter().for_each(&mut *go),
         _ => {}
     }
 }

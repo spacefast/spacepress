@@ -5987,6 +5987,34 @@ export default defineConfig({ name: "inv4c" });
 "#,
         ),
         (
+            "callback-reentering-enclosing-function-invalidates-captured-box",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null };
+const boxes: Map<string, Box> = new Map([["k", { v: 1 }]]);
+function getBox(): Box {
+  return boxes.get("k")!;
+}
+function makeReader(): () => number {
+  const b = getBox();
+  b.v = null;
+  return (): number => {
+    if (b.v !== null) {
+      [0].forEach(makeReader);
+      return b.v;
+    }
+    return 0;
+  };
+}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const read = makeReader();
+  boxes.get("k")!.v = 1;
+  return read();
+});
+export default defineConfig({ name: "inv4d" });
+"#,
+        ),
+        (
             "getter-side-effect-invalidates-narrowed-field",
             None,
             r#"import { defineConfig, mutation } from "spacepress";

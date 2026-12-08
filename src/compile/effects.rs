@@ -2427,6 +2427,33 @@ impl Graph {
         self.bindings.get(&place.binding).is_none_or(|&b| b == owner) || self.captured.contains(&place.binding)
     }
 
+    /// Whether `id` reaches any alias whose binding is not owned by `function`
+    /// (and therefore passes `caller_effects` as `CallerEffects::Same`).
+    fn aliases_outside_function(&mut self, id: Id, function: Span, solved: &mut Solved) -> bool {
+        let mut visited = std::mem::take(&mut solved.scratch_visited);
+        let mut pending = vec![id];
+        visited.insert(id);
+        let mut found = false;
+        'search: while let Some(place) = pending.pop() {
+            for &alias in self.alias_targets(place, solved).iter() {
+                if !visited.insert(alias) {
+                    continue;
+                }
+                if self.bindings.get(&self.places[alias as usize].binding) != Some(&function) {
+                    found = true;
+                    break 'search;
+                }
+                pending.push(alias);
+            }
+        }
+        for &seen in &visited.order {
+            visited.bits[seen as usize / 64] = 0;
+        }
+        visited.order.clear();
+        solved.scratch_visited = visited;
+        found
+    }
+
     /// Closes one set under aliases, starting from `pending`. When `owner_filter` is `Some(owner)`,
     /// traversal still walks the full alias graph so transitive paths through other functions are
     /// preserved, but only places visible to `owner` are stored in `set`. When `check_hidden_escapes`
@@ -3359,6 +3386,58 @@ impl Graph {
                     EffectSet::Events => &mut self.events,
                     EffectSet::WriteEvents => &mut self.write_events,
                 } = taken;
+                if matches!(set, EffectSet::FunctionWrites) {
+                    // For self-recursive calls or closures calling an enclosing function that owns
+                    // captured bindings, `caller_effects` drops callee-owned places, but a hidden
+                    // `CallerEffects::Same` alias in the callee summary can still alias back to a
+                    // caller-visible callee binding (such as a captured variable).
+                    let captured_owners: IndexSet<Span> = self
+                        .captured
+                        .iter()
+                        .filter_map(|binding| self.bindings.get(binding).copied())
+                        .collect();
+                    let edges: Vec<(usize, Span)> = solved.edges.keys().copied().collect();
+                    for (index, function) in edges {
+                        let (span, owner) = (self.calls[index].span, self.calls[index].owner);
+                        if owner != function && !captured_owners.contains(&function) {
+                            continue;
+                        }
+                        for is_writes in [false, true] {
+                            let candidates: Vec<Id> = {
+                                let fn_sets = if is_writes {
+                                    &self.function_writes
+                                } else {
+                                    &self.function_numeric
+                                };
+                                let ev_sets = if is_writes { &self.write_events } else { &self.events };
+                                let Some(summary) = fn_sets.get(&function) else {
+                                    continue;
+                                };
+                                let existing = ev_sets.get(&span);
+                                summary
+                                    .order
+                                    .iter()
+                                    .copied()
+                                    .filter(|&id| {
+                                        existing.is_none_or(|s| !s.contains(id))
+                                            && self.bindings.get(&self.places[id as usize].binding) == Some(&function)
+                                            && self.visible_to_owner(id, owner)
+                                    })
+                                    .collect()
+                            };
+                            for id in candidates {
+                                if self.aliases_outside_function(id, function, &mut solved) {
+                                    let ev_sets = if is_writes {
+                                        &mut self.write_events
+                                    } else {
+                                        &mut self.events
+                                    };
+                                    ev_sets.entry(span).or_default().insert(id);
+                                }
+                            }
+                        }
+                    }
+                }
             }
             solved.prev_escaped_len = end;
             // Entry views only flow from a caller's prior events into that

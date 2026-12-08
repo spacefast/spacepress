@@ -4934,7 +4934,7 @@ echo \SpacePress\Js::jsonStringify($handler(new \SpacePress\JsObject(), new \Spa
         long_chain.push_str(&format!("  const v{i} = v{};\n", i - 1));
     }
     long_chain.push_str("  return { inner: v1100 };\n}\n");
-    let rejected_cases: [(&str, String); 24] = [
+    let rejected_cases: [(&str, String); 25] = [
         (
             "aliased-two-args",
             r#"import { defineConfig, mutation } from "spacepress";
@@ -5374,6 +5374,31 @@ export default defineConfig({ name: "s22" });
 "#
             .to_string(),
         ),
+        (
+            "void-store-getter-alias",
+            r#"import { defineConfig, mutation } from "spacepress";
+type Cell = { n: 0 | 1 };
+class Box {
+  constructor(public p: Cell) {}
+  get value(): Cell { return this.p; }
+}
+function store(box: { v: Cell }, p: Cell): void {
+  box.v = new Box(p).value;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const x: Cell = { n: 1 };
+  const a: { v: Cell } = { v: { n: 0 } };
+  const b: { v: Cell } = { v: { n: 0 } };
+  store(a, x);
+  store(b, x);
+  const wide: { n: number } = a.v;
+  wide.n++;
+  return b.v.n;
+});
+export default defineConfig({ name: "s23" });
+"#
+            .to_string(),
+        ),
     ];
     for (label, source) in rejected_cases {
         let dir = tempfile::tempdir().unwrap();
@@ -5523,6 +5548,32 @@ export default defineConfig({ name: "inv3" });
             "{label}: expected narrowed field read after mutating call to be rejected: {report}"
         );
     }
+
+    // A computed destructuring read must not falsely alias independent sibling fields.
+    let computed_read = tempfile::tempdir().unwrap();
+    write_app(
+        computed_read.path().join("spacepress.config.ts"),
+        r#"import { defineConfig, mutation } from "spacepress";
+type Cell = { n: 0 | 1 };
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const pair: { a: Cell; b: Cell } = { a: { n: 1 }, b: { n: 1 } };
+  const k = "a";
+  let tmp: Cell = { n: 0 };
+  ({ [k]: tmp } = pair);
+  const wide: { n: number } = pair.b;
+  wide.n++;
+  return pair.a.n;
+});
+export default defineConfig({ name: "computed-read" });
+"#,
+    )
+    .unwrap();
+    let (out, report) = checked(computed_read.path());
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "computed destructuring read should not alias independent sibling fields: {report}"
+    );
 
     // An empty `Object.assign(pair, {})` must not falsely alias independent sibling fields.
     let empty_assign = tempfile::tempdir().unwrap();

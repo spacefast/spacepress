@@ -1,9 +1,3 @@
-// @spacepress/astro/emdash against a real SpacePress site: test/emdash-fixture built with `spacepress build` and
-// served on WordPress-on-SQLite (tests/php/wp.php serve). Each part of the `emdash` API EmDash's
-// templates call is checked against what the site holds, then a real `astro build` of
-// test/emdash-site, which imports only from "emdash", renders it.
-//
-//   node --test packages/astro/test/emdash.test.mjs
 import assert from "node:assert/strict";
 import { parseHTML } from "linkedom";
 import { spawn, spawnSync } from "node:child_process";
@@ -20,7 +14,7 @@ const bin = process.env.SP_BIN ?? join(repo, "target/debug/spacepress");
 const work = mkdtempSync(join(tmpdir(), "spacepress-emdash-"));
 let site;
 let server;
-let emdash; // the `emdash` module
+let emdash;
 let ids = {};
 
 async function api(method, path, body) {
@@ -53,10 +47,7 @@ before(async () => {
   };
   wp("option", "update", "blogname", "The Journal");
   wp("option", "update", "blogdescription", "Notes from the field");
-  // A primary menu location (the templates' `getMenuWithCacheHint("primary")`), as a theme registers it.
   mkdirSync(join(site.dir, "content/mu-plugins"), { recursive: true });
-  // Every comment here comes from 127.0.0.1, as every comment forwarded from an Astro server comes
-  // from its IP: WordPress's per-IP flood check is turned off for this test site (README: gaps).
   writeFileSync(join(site.dir, "content/mu-plugins/menu.php"), "<?php add_action('after_setup_theme', static fn () => register_nav_menu('primary', 'Primary'));\nremove_action('check_comment_flood', 'check_comment_flood_db', 10);\n");
   writeFileSync(join(site.dir, "content/mu-plugins/page-fragments.php"), `<?php
 add_filter('sp_public_page_fragments', static function ($slots, $ctx) {
@@ -92,7 +83,6 @@ add_filter('sp_public_page_fragments', static function ($slots, $ctx) {
   await api("POST", "/wp-json/wp/v2/comments", { post: first.id, content: "Held.", author_name: "Spam", author_email: "s@example.test", status: "hold" });
   ids = { first: first.id, second: second.id, draft: draft.id };
   process.env.SP_URL = site.url;
-  // A server that builds with an editor's credentials still renders pages as a visitor.
   process.env.SP_APP_PASSWORD = site.users.admin.appPassword;
   emdash = await import("../src/emdash/client.js");
 });
@@ -126,7 +116,6 @@ test("getEmDashCollection and getEmDashEntry read published posts in the templat
   assert.equal(entry.data.seoTitle, "SEO first light");
   assert.ok(entry.data.publishedAt instanceof Date && entry.data.updatedAt instanceof Date);
   assert.deepEqual(entry.data.terms, { tag: [], category: [] }, "no taxonomies on this app: empty");
-  // WordPress's rendered HTML as blocks: the heading has its style and text, each block its HTML.
   const [heading, paragraph] = entry.data.content;
   assert.equal(heading.style, "h2");
   assert.equal(heading.children[0].text, "Crocuses");
@@ -249,7 +238,6 @@ test("comments are the approved ones, threaded by parent; open follows the post"
   assert.equal(open, true);
   assert.deepEqual(items.map((c) => [c.author, c.parent]), [["Reader", "0"]]);
   assert.equal(items[0].html, "<p>Lovely.</p>");
-  // Markup in a comment is shown as text, whoever wrote it.
   const raw = await api("POST", "/wp-json/wp/v2/comments", { post: ids.second, content: "<p>Hi <img src=x onerror=alert(1)> there</p>", author_name: "Admin", author_email: "a@example.test", status: "approved" });
   const shown = (await emdash.getComments(String(ids.second))).items.find((c) => c.id === String(raw.id));
   assert.equal(/<img|onerror/.test(shown.html), false, shown.html);

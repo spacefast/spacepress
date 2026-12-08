@@ -2,15 +2,6 @@
 
 declare(strict_types=1);
 
-/*
- * sp/app/ pages inside the active block theme's templates (docs/pages.md "Block templates",
- * docs/decisions/2026-11-16-pages-in-block-templates.md), over HTTP with php -S:
- * tests/fixtures/block-templates, built by `spacepress build`, on SpacePress's default block theme. Prints
- * one JSON object: label => observed.
- *
- *   SP_WP_THEMES=1 php tests/php/block_templates.php <wp-content dir>
- */
-
 require __DIR__ . '/wp.php';
 
 $inspectPageQuery = <<<'PHP'
@@ -76,7 +67,6 @@ function fetch( string $url, string $method = 'GET', array $headers = array(), ?
 	);
 }
 
-/** What a page shows: the theme's parts, the app's markup, the head. */
 function shape( array $r ): array {
 	$doc = new DOMDocument();
 	$doc->loadHTML( '<?xml encoding="utf-8"?>' . $r['body'], LIBXML_NOERROR | LIBXML_NOWARNING );
@@ -89,7 +79,6 @@ function shape( array $r ): array {
 		'titles'             => $count( '//title' ),
 		'description'        => $x->query( '//meta[@name="description"]' )->item( 0 )?->getAttribute( 'content' ),
 		'canonicals'         => $count( '//link[@rel="canonical"]' ),
-		// The theme's parts: SpacePress's default theme has the site title in its header and the tagline in its footer.
 		'theme header'       => $count( '//header[contains(@class,"wp-block-template-part")]//*[contains(@class,"wp-block-site-title")]' ),
 		'theme footer'       => $count( '//footer[contains(@class,"wp-block-template-part")]//*[contains(@class,"wp-block-site-tagline")]' ),
 		'site blocks'        => $count( '//div[contains(concat(" ",@class," ")," wp-site-blocks ")]' ),
@@ -105,7 +94,6 @@ function shape( array $r ): array {
 	);
 }
 
-/** Each same-site <Link>'s path and the template its target renders in. */
 function links( array $r ): array {
 	preg_match_all( '#<a href="https?://[^/"]+(/[a-z/]*)" data-wp-interactive="sp/router" data-wp-on--click="actions.navigate" data-sp-template="([^"]+)"#', $r['body'], $m, PREG_SET_ORDER );
 	return array_map( static fn ( array $a ): array => array( $a[1], $a[2] ), $m );
@@ -122,23 +110,17 @@ foreach ( array( 'app/bare/page.tsx', 'app/studio/layout.tsx', 'app/layout.tsx' 
 	$out['compiled templates'][ $file ] = $files[ $file ]['template'] ?? null;
 }
 
-// The theme's template wraps each page; the root layout's chrome isn't doubled.
 $home              = fetch( "$url/" );
 $out['home']       = shape( $home );
 $out['home list']  = str_contains( $home['body'], '<li>Hello</li>' );
 $out['home query'] = json_decode( $home['headers']['x-test-page-query'][0] ?? 'null', true );
 $out['notes']      = shape( fetch( "$url/notes/" ) );
-// A layout that places <TemplatePart> itself: the blank template, its own footer.
 $studio        = fetch( "$url/studio/" );
 $out['studio'] = shape( $studio ) + array( 'own footer' => str_contains( $studio['body'], 'Studio footer' ) );
-// `template = "blank"` on a page: no theme parts, the root layout renders.
 $out['bare'] = shape( fetch( "$url/bare/" ) );
-// A guard sends a signed-out visitor to sign in.
 $out['guard'] = shape( fetch( "$url/account/" ) );
-// not-found.tsx inside the theme's 404 template.
 $out['404'] = shape( fetch( "$url/no/such/page" ) );
 
-// The Site Editor's templates (REST): SpacePress's, and the theme's 404 with not-found.tsx as its content.
 $list  = json_decode( fetch( "$url/wp-json/wp/v2/templates?context=edit", headers: $admin )['body'], true );
 $slugs = array();
 foreach ( is_array( $list ) ? $list : array() as $t ) {
@@ -149,7 +131,6 @@ foreach ( is_array( $list ) ? $list : array() as $t ) {
 }
 $out['templates'] = array_intersect_key( $slugs, array_flip( array( 'sp-page', 'sp-blank', 'sp-login', '404' ) ) );
 
-// The sign-in template: login.tsx inside it, posting to wp-login.php.
 $login                       = static function () use ( $url ): array {
 	$r = fetch( "$url/wp-login.php" );
 	$s = shape( $r );
@@ -179,7 +160,6 @@ $out['login wrong password'] = array(
 	'theme header' => shape( $wrong )['theme header'],
 );
 
-// The owner edits the sign-in template in the Site Editor (a wp_template post saved through REST).
 $saved                              = fetch(
 	"$url/wp-json/wp/v2/templates/$stylesheet//sp-login",
 	'POST',
@@ -210,7 +190,6 @@ $out['login edited wrong password'] = array(
 	'error'      => str_contains( $wrong['body'], 'class="problem"' ),
 	'owner text' => str_contains( $wrong['body'], 'Owner sign-in text' ),
 );
-// Rebuilt without code: the Login form block alone, its own notices shown.
 fetch(
 	"$url/wp-json/wp/v2/templates/$stylesheet//sp-login",
 	'POST',
@@ -257,7 +236,6 @@ $out['login block sign in']        = array(
 	'location' => $right['headers']['location'][0] ?? null,
 );
 
-// The owner edits the 404 template: their text around the app's not-found page.
 fetch(
 	"$url/wp-json/wp/v2/templates/$stylesheet//404",
 	'POST',
@@ -276,7 +254,6 @@ $out['404 edited'] = array(
 	'page'       => shape( $missing )['page'],
 );
 
-// 1. A title with markup prints as text in WordPress's <title>.
 $xss        = fetch( "$url/xss/" );
 $out['xss'] = array(
 	'status' => $xss['status'],
@@ -284,21 +261,17 @@ $out['xss'] = array(
 	'titles' => shape( $xss )['titles'],
 	'title'  => shape( $xss )['title'],
 );
-// 4. <Link> carries its target's template; the page says its own.
 $home         = fetch( "$url/" );
 $out['links'] = array(
 	'page'  => shape( $home )['template'],
 	'links' => links( $home ),
 );
-// 10. A route group's layout under the chrome-less root renders; one at the top is the root.
 $out['group'] = shape( fetch( "$url/cart/" ) ) + array( 'group layout' => str_contains( fetch( "$url/cart/" )['body'], 'Shop banner' ) );
-// 9. <TemplatePart> attributes are block attributes, never markup: a value can't open a block.
 $out['template part attrs'] = (string) \SpacePress\Wp\BlockTemplates::part( 'header', 'header', 'x --><!-- wp:site-tagline /--><!-- wp:x' )->html();
 $out['template part attrs'] = array(
 	'tagline' => str_contains( $out['template part attrs'], 'wp-block-site-tagline' ),
 	'header'  => str_contains( $out['template part attrs'], 'wp-block-site-title' ),
 );
-// 3. A Login form block in a public template with a plugin's per-request field: never shared.
 file_put_contents( $site->dir . '/content/mu-plugins/login-field.php', "<?php add_action('login_form', static function (): void { echo '<input type=\"hidden\" name=\"challenge\" value=\"' . bin2hex(random_bytes(4)) . '\">'; });" );
 fetch(
 	"$url/wp-json/wp/v2/templates/$stylesheet//sp-page",
@@ -318,7 +291,6 @@ $out['public login form'] = array(
 	'cache'  => $withForm['headers']['cache-control'][0] ?? null,
 );
 unlink( $site->dir . '/content/mu-plugins/login-field.php' );
-// 7. A trashed custom template doesn't render: the registered one answers again.
 $saved = json_decode( fetch( "$url/wp-json/wp/v2/templates/$stylesheet//sp-page?context=edit", headers: $admin )['body'], true );
 wp_trash_post( (int) ( $saved['wp_id'] ?? 0 ) );
 $trashed                 = fetch( "$url/notes/" );
@@ -327,10 +299,6 @@ $out['trashed template'] = array(
 	'theme header' => shape( $trashed )['theme header'],
 	'page'         => shape( $trashed )['page'],
 );
-// 8. A template whose page block lives in a template part still places the page; one with none
-// falls back to sp-page, never a blank 200.
-// The failed render's own block styles (a styled group's) don't reach the fallback page, and the
-// head's tags print once.
 $noPage = '<!-- wp:paragraph --><p>No page here</p><!-- /wp:paragraph -->';
 fetch( "$url/wp-json/wp/v2/templates/$stylesheet//sp-blank", 'POST', $admin, json_encode( array( 'content' => $noPage ) ) );
 $bare                         = fetch( "$url/bare/" );
@@ -340,9 +308,6 @@ $out['template without page'] = array(
 	'owner text'   => str_contains( $bare['body'], 'No page here' ),
 	'theme header' => shape( $bare )['theme header'],
 );
-// A template that places the page block, whose render a plugin then drops (a filter on
-// render_block): the page renders in sp-page, without the scripts the dropped render's blocks
-// enqueued, and its head tags print once. When sp-page loses it too, SpacePress's own document.
 $placed = "<!-- wp:paragraph --><p>Dropped render</p><!-- /wp:paragraph -->\n<!-- wp:search {\"buttonPosition\":\"button-only\"} /-->\n<!-- wp:sp/page /-->";
 fetch( "$url/wp-json/wp/v2/templates/$stylesheet//sp-blank", 'POST', $admin, json_encode( array( 'content' => $placed ) ) );
 file_put_contents( $site->dir . '/content/mu-plugins/drop-page.php', "<?php add_filter('render_block_sp/page', static fn (string \$html): string => isset(\$_GET['drop']) && (\$_GET['drop'] === 'all' || !str_contains((string) (\$GLOBALS['_wp_current_template_id'] ?? ''), 'sp-page')) ? '' : \$html);" );
@@ -356,7 +321,6 @@ $out['page render dropped']         = array(
 	'scripts'      => str_contains( $dropped['body'], 'block-library/search/view' ),
 );
 $plain                              = fetch( "$url/bare/?drop=all" );
-// Where the page's before-paint script prints against its stylesheet link, once each.
 $hint_first                         = static function ( string $body ): array {
 	$script = strpos( $body, 'document.documentElement.dataset.bare' );
 	$link   = strpos( $body, '/bare.css' );
@@ -374,21 +338,17 @@ $out['no template places the page'] = array(
 $out['page render dropped']['hint first'] = $hint_first( $dropped['body'] );
 unlink( $site->dir . '/content/mu-plugins/drop-page.php' );
 fetch( "$url/wp-json/wp/v2/templates/$stylesheet//sp-blank", 'POST', $admin, json_encode( array( 'content' => $noPage ) ) );
-// B. A wp_navigation post created while a page renders (core's lazy fallback menu): no purge.
 file_put_contents( $site->dir . '/content/mu-plugins/purge-log.php', "<?php add_action('sp_purge_urls', static function (array \$paths): void { file_put_contents(WP_CONTENT_DIR . '/purges.log', json_encode(\$paths) . \"\\n\", FILE_APPEND); });" );
 file_put_contents( $site->dir . '/content/mu-plugins/render-nav.php', "<?php add_action('wp_head', static function (): void { if (isset(\$_GET['make-nav'])) { wp_insert_post(['post_type' => 'wp_navigation', 'post_status' => 'publish', 'post_title' => 'Fallback', 'post_content' => '']); } });" );
 fetch( "$url/notes/?make-nav=1" );
 $out['render purge'] = array_values( array_filter( explode( "\n", (string) @file_get_contents( $site->dir . '/content/purges.log' ) ) ) );
 unlink( $site->dir . '/content/mu-plugins/render-nav.php' );
 @unlink( $site->dir . '/content/purges.log' );
-// 6. A Site Editor save announces a whole-site purge and forgets the prebuilt pages.
 file_put_contents( $site->dir . '/content/mu-plugins/purge-log.php', "<?php add_action('sp_purge_urls', static function (array \$paths): void { file_put_contents(WP_CONTENT_DIR . '/purges.log', json_encode(\$paths) . \"\\n\", FILE_APPEND); });" );
 fetch( "$url/wp-json/wp/v2/templates/$stylesheet//sp-blank", 'POST', $admin, json_encode( array( 'content' => '<!-- wp:sp/page /-->' ) ) );
 $out['design purge'] = array_values( array_filter( explode( "\n", (string) @file_get_contents( $site->dir . '/content/purges.log' ) ) ) );
 unlink( $site->dir . '/content/mu-plugins/purge-log.php' );
 
-// 2. The sign-in template the owner saved with the Page content block, after login.tsx is gone:
-// wp-login.php still shows a form (the default content, the Login form block).
 fetch(
 	"$url/wp-json/wp/v2/templates/$stylesheet//sp-login",
 	'POST',
@@ -416,7 +376,6 @@ if ( isset( $argv[2] ) ) {
 	);
 }
 
-// The slot can be nested in a theme part. Stop consulting parts as soon as one contains it.
 $lookups  = array();
 $contents = array(
 	'slot-test' => '<!-- wp:template-part {"slug":"outer"} /--><!-- wp:template-part {"slug":"unused"} /-->',

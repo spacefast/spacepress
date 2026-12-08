@@ -1,4 +1,3 @@
-// The declarations type-check against Astro's own loader types (tsc -p packages/astro).
 import type { Loader, LiveLoader } from "astro/loaders";
 import { spLiveLoader, spLoader, spWebhook, verifySignature, type SpacePressWebhookEvent } from "../src/index.js";
 

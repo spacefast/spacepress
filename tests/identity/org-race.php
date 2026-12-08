@@ -1,7 +1,4 @@
 <?php
-// Two owners demote each other at once (two connections). The second demotion read the members
-// table (its snapshot) before the first committed, as credentialMutation's transaction does; after
-// the organization lock it must see the committed demotion and refuse, leaving one owner.
 declare(strict_types=1);
 require __DIR__ . '/bootstrap.php';
 use SpacePress\Identity\{Plugin, Security, Organizations};
@@ -29,7 +26,6 @@ $db->insert(
 	)
 );
 
-// A holds the organization; B starts its demotion of A and waits on that lock.
 $db->run( 'START TRANSACTION' );
 $db->row( "SELECT id FROM {$db->prefix}organizations WHERE id=%s FOR UPDATE", $org );
 $worker   = worker(
@@ -47,7 +43,6 @@ while ( ! str_contains( (string) ( $db->row( "SELECT INFO FROM information_schem
 		throw new RuntimeException( 'FAIL the second demotion never waited on the organization lock' );
 	}
 }
-// Meanwhile A demotes B and commits.
 $r = new WP_REST_Request( 'POST' );
 $r->set_body_params(
 	array(
@@ -62,7 +57,6 @@ $db->run( 'COMMIT' );
 check( 'owner_required' === $output, "the stale demotion is refused once it holds the lock ($output)" );
 check( count( $db->rows( "SELECT wp_user_id FROM {$db->prefix}members WHERE organization_id=%s AND role='owner'", $org ) ) === 1, 'exactly one owner remains' );
 
-// An invitation accepted while its inviter is being demoted: the committed demotion revokes it.
 $c       = Plugin::$accounts->emailLogin( "own-c-$tag@example.test" );
 $invitee = Plugin::$accounts->emailLogin( "invitee-$tag@example.test" );
 $r       = new WP_REST_Request( 'POST' );
@@ -73,7 +67,7 @@ $r->set_body_params(
 		'role'            => 'admin',
 	)
 );
-$orgs->handle( 'organizations/role', 'POST', $r, $a ); // b is an admin who may invite
+$orgs->handle( 'organizations/role', 'POST', $r, $a );
 $secret     = Security::token();
 $invitation = Plugin::$security->challenge(
 	'invitation',
@@ -110,7 +104,7 @@ $r->set_body_params(
 		'role'            => 'member',
 	)
 );
-$orgs->handle( 'organizations/role', 'POST', $r, $a ); // the inviter is demoted meanwhile
+$orgs->handle( 'organizations/role', 'POST', $r, $a );
 $db->run( 'COMMIT' );
 [$output] = finish_worker( $worker );
 check( 'invitation_revoked' === $output, "an invitation from a just-demoted inviter is refused ($output)" );

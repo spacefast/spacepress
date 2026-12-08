@@ -3,10 +3,8 @@ import assert from "node:assert/strict";
 
 import { exclusive } from "../../src/compiler/exclusive.ts";
 
-/** One turn of the event loop: enough for anything not blocked to have started. */
 const turn = () => new Promise<void>((resolve) => setImmediate(resolve));
 
-/** A promise and the function that settles it. */
 function gate(): { open: () => void; closed: Promise<void> } {
   let open!: () => void;
   const closed = new Promise<void>((resolve) => {
@@ -87,7 +85,6 @@ test("a waiter that throws synchronously cannot hand the lock on while the rest 
   await turn();
   hold.open();
   await assert.rejects(thrower, /sync/);
-  // The dom group is active with one member still running; module work must wait for it.
   const later = exclusive("module", async () => {
     seen.push("later module");
   });

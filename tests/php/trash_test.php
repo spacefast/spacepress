@@ -2,15 +2,6 @@
 
 declare(strict_types=1);
 
-/*
- * WordPress's trash for a SpacePress kind (docs/decisions/2026-11-14-trash-is-unpublish.md), in-process on
- * WordPress (tests/php/wp.php): moving a published item to the trash is the item leaving the
- * published set, as an unpublish is, never a delete. One `update` notice with its id, its pages
- * purged, gone from reads, no delete hooks, and rows that reference it with `onDelete: cascade` kept.
- * An untrash reports the status it lands in: back to published is a publish, back to draft is nothing
- * to visitors. A permanent delete from the trash runs the delete pair once.
- */
-
 use SpacePress\Realtime\Module as Realtime;
 use SpacePress\Realtime\Publisher;
 
@@ -19,10 +10,7 @@ require __DIR__ . '/harness.php';
 
 $schema                                = require dirname( __DIR__ ) . '/fixtures/blog/schema.php';
 $schema['collections']['posts']['url'] = '/blog/:slug';
-// This suite exercises WordPress's native wp_scheduled_delete cron; opt posts out of SpacePress's
-// default retention: "forever" soft-delete guard so core's trash cron runs here.
 $schema['collections']['posts']['softDelete'] = false;
-// A table that refuses its post's delete while a row points at it.
 $pins                          = $schema['collections']['comments'];
 $pins['key']                   = 'pins';
 $pins['label']                 = 'Pins';
@@ -83,7 +71,6 @@ Realtime::publish(
 		}
 	}
 );
-/** What one wp-admin action announced: realtime changes, purge calls and the hooks it ran. */
 $seen    = static function ( callable $event ) use ( &$sent ): array {
 	\SpacePress\Wp\Purges::flush();
 	Realtime::flush();
@@ -91,7 +78,7 @@ $seen    = static function ( callable $event ) use ( &$sent ): array {
 	$GLOBALS['test_purges'] = array();
 	$GLOBALS['test_hooks']  = array();
 	$event();
-	\SpacePress\Wp\Purges::flush(); // the end of the wp-admin request
+	\SpacePress\Wp\Purges::flush();
 	Realtime::flush();
 	return array(
 		'notices' => array_map( static fn ( array $n ) => array_map( static fn ( $c ) => array( $c['collection'], $c['ops'], $c['ids'] ), $n['changes'] ), $sent ),
@@ -119,7 +106,6 @@ $comment = (int) $db->insert(
 	),
 	true
 )[0]['id'];
-// Trash a published item: an unpublish.
 $trashed = $seen( static fn () => wp_trash_post( $post ) );
 eq( 'trash of a published item: one update notice with its id', $trashed['notices'], array( array( array( 'posts', array( 'update' ), array( $post ) ) ) ) );
 eq( 'trash of a published item: one purge announcement', $trashed['purges'], 1 );
@@ -128,7 +114,6 @@ check( 'trashed: no longer read', ! $visible( $post ) );
 check( 'trashed: gone from lists', ! $listed( $post ) );
 check( 'trashed: the comment that references it with onDelete cascade is still there', $db->findFirst( 'comments', array( 'where' => array( 'id' => $comment ) ) ) !== null );
 
-// Untrash to draft (core's default): nothing to visitors.
 $toDraft = $seen( static fn () => wp_untrash_post( $post ) );
 eq(
 	'untrash to draft: no notice, no purge, no hooks',
@@ -141,7 +126,6 @@ eq(
 );
 eq( 'untrash to draft: the item is a draft', $db->findFirst( 'posts', array( 'where' => array( 'id' => $post ) ) )['status'] ?? null, 'draft' );
 
-// Back to the trash as a draft: nothing to visitors.
 $draftTrash = $seen( static fn () => wp_trash_post( $post ) );
 eq(
 	'trash of a draft: nothing',
@@ -153,7 +137,6 @@ eq(
 	)
 );
 
-// Untrash to published (the previous status, as WordPress's own filter offers): a publish.
 wp_update_post(
 	array(
 		'ID'          => $post,
@@ -173,7 +156,6 @@ eq( 'untrash to published: onPublish once, never afterCreate', $republished['hoo
 check( 'untrashed to published: read again and listed', $visible( $post ) && $listed( $post ) );
 eq( 'untrashed: the comment is still attached', $db->findFirst( 'comments', array( 'where' => array( 'id' => $comment ) ) )['postId'] ?? null, $post );
 
-// Trash, then delete permanently: the delete pair once, at the permanent delete.
 $seen( static fn () => wp_trash_post( $post ) );
 $deleted = $seen( static fn () => wp_delete_post( $post, true ) );
 eq(
@@ -187,8 +169,6 @@ eq(
 eq( 'delete from the trash: one delete notice', $deleted['notices'], array( array( array( 'comments', array( 'delete' ), array( $comment ) ), array( 'posts', array( 'delete' ), array( $post ) ) ) ) );
 check( 'delete from the trash: the cascade ran then', $db->findFirst( 'comments', array( 'where' => array( 'id' => $comment ) ) ) === null );
 
-// Search reads leave the trash out: gone from results and from the count, back after an untrash to
-// published, with no rebuild in between.
 $found      = static fn ( string $q ): array => array( array_column( $db->findMany( 'posts', array( 'search' => $q ) ), 'id' ), $db->count( 'posts', null, null, array( 'search' => $q ) ) );
 $searchable = (int) $db->insert(
 	'posts',
@@ -206,7 +186,6 @@ wp_untrash_post( $searchable );
 remove_filter( 'wp_untrash_post_status', $previous, 10 );
 eq( 'search: back after untrash to published, no rebuild', $found( 'zanzibar' ), array( array( $searchable ), 1 ) );
 
-// onDelete: restrict refuses a delete from the trash as it refuses one of a live row.
 $pinned = (int) $db->insert(
 	'posts',
 	array(
@@ -243,8 +222,6 @@ eq( 'restrict: a live delete is refused', $live, '409 Rows in pins still referen
 eq( 'restrict: a delete from the trash is refused with the same message', $fromTrash, 'wp_die: Rows in pins still reference this row' );
 check( 'restrict: the refused post is still in the trash', get_post_status( $pinned ) === 'trash' );
 
-// WordPress empties the trash itself (wp_scheduled_delete, cron, nobody signed in): the delete pair
-// once, the cascade, the delete notice.
 $old        = (int) $db->insert(
 	'posts',
 	array(
@@ -270,7 +247,7 @@ $cron = $seen(
 	static function () use ( &$cronError ): void {
 		wp_set_current_user( 0 );
 		try {
-			do_action( 'wp_scheduled_delete' ); // as WP-Cron runs it
+			do_action( 'wp_scheduled_delete' );
 		} catch ( \Throwable $e ) {
 			$cronError = get_class( $e ) . ': ' . $e->getMessage();
 		}
@@ -279,9 +256,6 @@ $cron = $seen(
 remove_filter( 'wp_doing_cron', '__return_true' );
 eq( 'cron: nothing threw', $cronError, null );
 eq( 'cron: beforeDelete saw no signed-in user', $GLOBALS['test_actor'] ?? null, 'anonymous' );
-// WordPress empties the trash on a schedule: a refused item (restrict) must not stop the run. The
-// refused one stays in the trash, logged; a deletable one due in the same run is deleted with its
-// cascade and one delete notice, and beforeDelete ran once per item.
 add_filter( 'wp_doing_cron', '__return_true' );
 $due  = time() - ( EMPTY_TRASH_DAYS + 1 ) * DAY_IN_SECONDS;
 $keep = (int) $db->insert(
@@ -345,8 +319,6 @@ eq(
 eq( 'cron with a refused item: each refusal logged with kind, id, code and detail', count( array_filter( $logged, static fn ( $l ) => str_contains( $l, 'posts' ) && str_contains( $l, 'reference_violation' ) && str_contains( $l, 'Rows in pins still reference this row' ) ) ), 2 );
 check( 'cron with a refused item: no transaction left open', ! \SpacePress\Wp\Plugin::instance()->connection()->inTransaction() );
 
-// A pre_delete_post filter after SpacePress's declines the delete: the prepared delete is rolled back,
-// never left open, and the next item still goes.
 $declined        = (int) $db->insert(
 	'posts',
 	array(
@@ -372,7 +344,7 @@ $after           = (int) $db->insert(
 	),
 	true
 )[0]['id'];
-foreach ( array( $after, $declined ) as $id ) { // the declined one last: nothing after it rolls it back
+foreach ( array( $after, $declined ) as $id ) {
 	wp_trash_post( $id );
 	update_post_meta( $id, '_wp_trash_meta_time', $due );
 }
@@ -381,7 +353,7 @@ add_filter( 'pre_delete_post', $decline, PHP_INT_MAX, 2 );
 $declinedRun = $seen(
 	static function (): void {
 		wp_set_current_user( 0 );
-		do_action( 'wp_scheduled_delete' ); // as WP-Cron runs it
+		do_action( 'wp_scheduled_delete' );
 	}
 );
 remove_filter( 'pre_delete_post', $decline, PHP_INT_MAX );
@@ -391,8 +363,6 @@ check( 'declined later: no transaction left open', ! \SpacePress\Wp\Plugin::inst
 eq( 'declined later: only the deleted item was announced', array_map( static fn ( $n ) => array_column( $n, 0 ), $declinedRun['notices'] ), array( array( 'posts' ) ) );
 remove_filter( 'wp_doing_cron', '__return_true' );
 
-// Empty Trash in wp-admin (edit.php's delete_all): one wp_delete_post per trashed item, in id order;
-// a refusal wp_dies there, after the items before it were deleted and before the ones after it.
 $a        = (int) $db->insert(
 	'posts',
 	array(
@@ -442,7 +412,7 @@ foreach ( array( $a, $b, $c ) as $id ) {
 wp_set_current_user( 1 );
 $emptyError = null;
 try {
-	foreach ( array( $a, $b, $c ) as $id ) { // edit.php: foreach ($post_ids as $post_id) { … wp_delete_post($post_id) … }
+	foreach ( array( $a, $b, $c ) as $id ) {
 		wp_delete_post( $id );
 	}
 } catch ( \RuntimeException $e ) {

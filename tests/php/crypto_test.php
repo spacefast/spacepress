@@ -12,7 +12,6 @@ use SpacePress\JsError;
 use SpacePress\Node\Module;
 
 $crypto = Module::get('crypto');
-/** `createHash(algorithm).update(...parts).digest(encoding)` through the module object. */
 $hash = static function (string $algorithm, array $parts, string $encoding) use ($crypto): string {
     $h = $crypto->call('createHash', [$algorithm]);
     foreach ($parts as $part) { $h->update($part); }
@@ -24,7 +23,6 @@ $hmac = static function (string $algorithm, mixed $key, array $parts, string $en
     return $h->digest($encoding);
 };
 
-// Published test vectors, plus the other digests.
 eq('SHA-256 of "abc" is the FIPS 180-2 B.1 digest', $hash('sha256', ['abc'], 'hex'),
     'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
 eq('digests are over the UTF-8 bytes of every update, in hex, base64 or base64url',
@@ -60,7 +58,6 @@ eq('a missing or blank process.env key is crypto_key_unavailable; bad inputs thr
         $code(fn () => $hash('whirlpool', ['x'], 'hex')),
         $code(fn () => $crypto->call('createHash', ['sha256'])->update(null)),
         $code(fn () => $hash('sha256', [str_repeat('x', Crypto::MAX_DATA), 'x'], 'hex')),
-        // A key is capped like the data it signs.
         $code(fn () => $hmac('sha256', str_repeat('k', Crypto::MAX_DATA + 1), ['x'], 'hex')),
     ],
     ['crypto_key_unavailable', 'crypto_key_unavailable', 'Error: Digest method not supported',
@@ -95,7 +92,6 @@ eq('randomUUID is RFC 4122 version 4; randomBytes is a Buffer of the asked lengt
     [1, 16, false, 0, true, 'RangeError: randomBytes takes 0 to 1024 bytes in SpacePress code',
         'TypeError ERR_INVALID_ARG_TYPE: The "size" argument must be number']);
 
-// A native OpenSSL string can be a file URI. Compiled Node calls accept in-memory data only.
 $key_file = tmpfile();
 openssl_pkey_export(openssl_pkey_new(['private_key_bits' => 1024, 'private_key_type' => OPENSSL_KEYTYPE_RSA]), $fixture_key);
 fwrite($key_file, $fixture_key);

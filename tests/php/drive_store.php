@@ -54,7 +54,6 @@ function fetch( string $url, string $method = 'GET', array $headers = array(), ?
 	);
 }
 
-/** The form on $html that posts to a URL ending in $suffix: its action and its inputs. */
 function form( string $html, string $suffix ): array {
 	$doc = new DOMDocument();
 	$doc->loadHTML( '<?xml encoding="utf-8"?>' . $html, LIBXML_NOERROR | LIBXML_NOWARNING );
@@ -73,10 +72,6 @@ function form( string $html, string $suffix ): array {
 	throw new RuntimeException( "no form posts to $suffix" );
 }
 
-/**
- * Submits $form as a browser does (its hidden fields, then $values, form-encoded), then follows the
- * 303 with the flash cookie it set, plus the visitor's own cookie. Returns the page it came back to.
- */
 function submit( array $form, array $values, string $cookie = '' ): array {
 	$pairs = array();
 	foreach ( $form['fields'] as [$name, $type, $value] ) {
@@ -100,7 +95,6 @@ function submit( array $form, array $values, string $cookie = '' ): array {
 	);
 }
 
-/** A signed-in browser's cookie for $who. */
 function session( WpSite $site, string $who ): string {
 	$id      = $site->userId( $who );
 	$expires = time() + 3600;
@@ -140,7 +134,6 @@ eq( 'the public product masks its serial', $drive['serial'] ?? null, null );
 eq( 'staff can read the typed inventory serial', $db->findFirst( 'drives', array( 'where' => array( 'id' => $id ) ), $admin )['serial'], 'DEMO-SEAGATE-EXOS-X16' );
 eq( 'new products start at zero Woo stock', array( $native->managing_stock(), $native->get_stock_quantity() ), array( true, 0 ) );
 eq( 'Markdown categories and tags are native Woo terms on the product', array( get_term( $drive['categories'][0], 'product_cat' )->name, get_term( $drive['tags'][0], 'product_tag' )->name ), array( 'NAS and server', 'Enterprise' ) );
-// A date() product field is stored as YYYY-MM-DD and compared in that form.
 $tested = static fn ( array $where ): array => array_column(
 	$db->findMany(
 		'drives',
@@ -265,7 +258,6 @@ eq( 'Woo restores cancelled stock and the log records the return', array( wc_get
 eq( 'typed product updates leave operational stock intact', $db->update( 'drives', array( 'powerOnHours' => 22000 ), array( 'id' => $id ), true, $admin )[0]['powerOnHours'], 22000 );
 eq( 'a spec edit preserves the Woo stock count', wc_get_product( $id )->get_stock_quantity(), 2 );
 
-// A refund that restocks its items returns stock without restoring the order's, on Woo's own hook.
 $refunded = wc_create_order();
 $line     = $refunded->add_product( wc_get_product( $id ), 1 );
 $refunded->calculate_totals();
@@ -286,7 +278,6 @@ $refund = wc_create_refund(
 );
 eq( 'a restocking refund is logged as a return', array( wc_get_product( $id )->get_stock_quantity(), array_slice( $moves(), 3 ) ), array( 2, array( array( 'sale', -1.0, $refunded->get_id() ), array( 'return', 1.0, $refunded->get_id() ) ) ) );
 
-// The stock ability checks its own input: an action's abilities.call() skips core's REST argument check.
 $site->actAs( 'admin' );
 $increase = static function ( array $input ): array {
 	$result = wp_get_ability( 'drive-store/increase-product-stock' )->execute( $input );
@@ -360,7 +351,6 @@ eq(
 	422
 );
 
-// Scoped credentials over real HTTP: what an agent is offered matches what it may run.
 [$password, $item] = WP_Application_Passwords::create_new_application_password( $site->userId( 'admin' ), array( 'name' => 'Drive Store test agent' ) );
 $scope             = static fn ( array $scope ) => \SpacePress\Wp\AgentScope::store( $site->userId( 'admin' ), $item['uuid'], $scope );
 $request           = static function ( string $path, ?array $body = null, array $headers = array() ) use ( $url, $password ): array {
@@ -393,7 +383,6 @@ $request           = static function ( string $path, ?array $body = null, array 
 	$text = curl_exec( $ch );
 	return array( (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ), json_decode( (string) $text, true ), $answered );
 };
-/** One JSON-RPC call on an MCP server of the site, in a session of its own: the status and the result. */
 $mcp = static function ( string $server, string $method, array|object $params ) use ( $request ): array {
 	$session = $request(
 		"/wp-json/mcp/$server",
@@ -423,7 +412,6 @@ $mcp = static function ( string $server, string $method, array|object $params ) 
 	);
 	return array( $answer[0], $answer[1] );
 };
-/** What one tool of the default MCP server answers: whether it is an error, and its data. */
 $adapter = static function ( string $tool, array|object $arguments ) use ( $mcp ): array {
 	[, $answer] = $mcp(
 		'mcp-adapter-default-server',
@@ -437,7 +425,6 @@ $adapter = static function ( string $tool, array|object $arguments ) use ( $mcp 
 	$data       = $result['structuredContent'] ?? json_decode( (string) ( $result['content'][0]['text'] ?? 'null' ), true );
 	return array( isset( $answer['error'] ) || ( $result['isError'] ?? false ) || isset( $data['error'] ), $data, $answer );
 };
-// The abilities this app registers for agents that a listing may or may not show, in every place one is listed.
 $orderAbilities = array( 'drive-store/mark-shipped', 'drive-store/orders-get', 'drive-store/orders-list', 'drive-store/pending-orders' );
 $openAbilities  = array( 'drive-store/drives-list', 'drive-store/restock' );
 $shown          = static function ( array $names ) use ( $orderAbilities, $openAbilities ): array {
@@ -447,10 +434,8 @@ $shown          = static function ( array $names ) use ( $orderAbilities, $openA
 };
 $tools          = static function () use ( $mcp, $shown ): array {
 	[$status, $list] = $mcp( 'spacepress-drive-store', 'tools/list', new stdClass() );
-	// The adapter names a tool after its ability, with the slash as a hyphen.
 	return array( $status, array_map( static fn ( string $name ) => str_replace( 'drive-store/', 'drive-store-', $name ), $shown( array_map( static fn ( string $tool ) => preg_replace( '/^drive-store-/', 'drive-store/', $tool ), array_column( $list['result']['tools'] ?? array(), 'name' ) ) ) ) );
 };
-/** Core's abilities list, every page of it: the app's names, and whether any WooCommerce ability is in it. */
 $listed = static function () use ( $request, $shown ): array {
 	$names = array();
 	for ( $page = 1, $pages = 1; $page <= $pages; $page++ ) {
@@ -462,24 +447,18 @@ $listed = static function () use ( $request, $shown ): array {
 	}
 	return array( 200, $shown( $names ), array_filter( $names, static fn ( string $name ) => str_starts_with( $name, 'woocommerce/' ) ) !== array() );
 };
-/** Each ability's own description route: the status per name. */
 $described = static fn ( array $names ): array => array_map( static fn ( string $name ) => $request( "/wp-json/wp-abilities/v1/abilities/$name" )[0], array_combine( $names, $names ) );
-/** The default MCP server's discovery tool: the app's names, and whether any WooCommerce ability is in it. */
 $discovered = static function () use ( $adapter, $shown ): array {
 	[$error, $data, $answer] = $adapter( 'mcp-adapter-discover-abilities', new stdClass() );
 	$names                   = array_column( $data['abilities'] ?? array(), 'name' );
 	return array( $error ? $answer : false, $shown( $names ), array_filter( $names, static fn ( string $name ) => str_starts_with( $name, 'woocommerce/' ) ) !== array() );
 };
-/** The default MCP server's description of one ability: the name it described, or null when it refused. */
 $info = static function ( string $name ) use ( $adapter ): ?string {
 	[$error, $data] = $adapter( 'mcp-adapter-get-ability-info', array( 'ability_name' => $name ) );
 	return $error ? null : ( $data['name'] ?? null );
 };
-// A readonly action runs over GET and takes no input here; the others take theirs as JSON.
 $run = static fn ( string $ability, ?array $input = null ) => $request( "/wp-json/wp-abilities/v1/abilities/drive-store/$ability/run", null === $input ? null : array( 'input' => $input ) );
-// A kind's list ability is readonly too, and takes its input in the query string.
 $list = static fn ( string $ability ) => $request( "/wp-json/wp-abilities/v1/abilities/drive-store/$ability/run?input%5Blimit%5D=1" );
-// The server is another process: read Woo's stock past this one's object cache.
 $stock = static function () use ( $id ): ?int {
 	clean_post_cache( $id );
 	return wc_get_product( $id )->get_stock_quantity();
@@ -494,7 +473,6 @@ $scope(
 eq( 'without the personal grant an agent is offered restocking, and no tool that reads or completes orders', $tools(), array( 200, array( 'drive-store-drives-list', 'drive-store-restock' ) ) );
 eq( 'the order tools it is not offered are refused when called', array( $run( 'pending-orders' )[0], $run( 'mark-shipped', array( 'order' => $orderId ) )[0], $list( 'orders-list' )[0] ), array( 403, 403, 403 ) );
 eq( 'and what it is offered runs', $list( 'drives-list' )[0], 200 );
-// Every other place abilities are listed or described leaves out the same ones.
 eq( 'core\'s abilities list leaves them out too, and WooCommerce\'s own', $listed(), array( 200, $openAbilities, false ) );
 eq( 'each one\'s description is refused, and the others answer', $described( array( ...$orderAbilities, ...$openAbilities ) ), array_fill_keys( $orderAbilities, 403 ) + array_fill_keys( $openAbilities, 200 ) );
 eq( 'the default MCP server\'s discover-abilities leaves them out too', $discovered(), array( false, $openAbilities, false ) );
@@ -514,7 +492,6 @@ eq( 'core\'s abilities list shows them, and still none of WooCommerce\'s own', $
 eq( 'each one is described', $described( $every ), array_fill_keys( $every, 200 ) );
 eq( 'discover-abilities shows them', $discovered(), array( false, $every, false ) );
 eq( 'and get-ability-info describes them', array_map( $info, $orderAbilities ), $orderAbilities );
-// An action's abilities.call() is judged as the credential: the inner ability belongs on its list too.
 $scope(
 	array(
 		'write'     => true,

@@ -17,7 +17,6 @@ test("interrupted publication remains inspectable and cannot be replayed or over
   );
   await writeFile(jobFile, JSON.stringify({ id, status: "applying", message: "Publishing" }));
   try {
-    // An offline daemon must not let the launcher overwrite an uncertain build.
     await assert.rejects(stopControl(state), /needs inspection/);
     await startControl({ state, env: { PRIVATE_TEST_SENTINEL: "host-only" } });
     const control = await requestControl(state);
@@ -39,13 +38,11 @@ test("interrupted publication remains inspectable and cannot be replayed or over
     assert.deepEqual(await readdir(join(state, "control")), ["control.sock"]);
     assert.deepEqual(await readdir(join(state, "builds")), [id]);
     assert.equal(JSON.parse(await readFile(jobFile, "utf8")).status, "interrupted");
-    // Only this test's synthetic journal is resolved; no DB effects exist.
     await writeFile(jobFile, JSON.stringify({ id, status: "failed", recoveryRequired: false }));
     await requestControl(state, "POST", "/shutdown");
     await startControl({ state });
     assert.equal((await requestControl(state)).body.available, true);
   } finally {
-    // This test owns only a synthetic journal, so no database needs recovery.
     try {
       await requestControl(state, "POST", "/shutdown");
     } finally {

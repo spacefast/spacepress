@@ -144,7 +144,6 @@ test("sectioning tags are groups that remember their tag; a bare div dissolves a
   ]);
   assert.deepEqual(blocks[0], { kind: "block", blockName: "core/group", attrs: { tagName: "section", className: "card" }, inner: [{ kind: "block", blockName: "core/paragraph", attrs: {}, inner: [text("in")] }] });
   assert.deepEqual(names(blocks).slice(1), ["core/heading", "core/paragraph", "core/group"]);
-  // Layout classes pass through; nothing is inferred into columns.
   assert.deepEqual(names(blocks[3]!.inner), ["core/group", "core/group"]);
   assert.equal(blocks[3]?.attrs.tagName, undefined);
 });

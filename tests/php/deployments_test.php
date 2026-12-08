@@ -5,7 +5,6 @@ declare(strict_types=1);
 require __DIR__ . '/wp.php';
 require __DIR__ . '/harness.php';
 
-// The plugin as `spacepress plugin` packages it: with the requirements.json its compiler writes.
 $copy = sys_get_temp_dir() . '/spacepress-deployments-' . bin2hex( random_bytes( 4 ) );
 wpCopy( dirname( __DIR__, 2 ) . '/runtime/spacepress-plugin', $copy );
 copy( dirname( __DIR__ ) . '/fixtures/platform.json', "$copy/requirements.json" );
@@ -68,8 +67,6 @@ check( 'the refusal does not disclose the deploying account', ! str_contains( js
 [$status, $body] = $request( $unscoped );
 eq( 'an unscoped administrator may list deployment history', $status, 200 );
 eq( 'the permitted list includes its deploying account', $body['deployments'][0]['by'] ?? null, 'admin' );
-// On a network another site may still run the pre-release plugin and scope a password under the earlier
-// key after this site has moved: the receiver refuses it as it refuses one scoped under the current key.
 update_option( 'sp_brand_upgrade', 1 );
 [$earlier, $earlierItem] = WP_Application_Passwords::create_new_application_password( $admin, array( 'name' => 'scoped elsewhere' ) );
 $passwords               = get_user_meta( $admin, WP_Application_Passwords::USERMETA_KEY_APPLICATION_PASSWORDS, true );
@@ -96,9 +93,6 @@ curl_setopt_array(
 $body = json_decode( (string) curl_exec( $curl ), true );
 eq( 'a password scoped under the earlier key cannot deploy on a settled site', array( curl_getinfo( $curl, CURLINFO_RESPONSE_CODE ), $body['code'] ?? null ), array( 403, 'sp_forbidden' ) );
 
-// Commerce builds are qualified on the receiver instead of unconditionally rejected:
-// refused when WooCommerce is missing/inactive or HPOS is enabled, and accepted once WooCommerce
-// meets the build floor with legacy order storage enabled.
 $root    = \SpacePressPlugin\Site::store();
 $app     = str_repeat( 'a', 64 );
 $runtime = str_repeat( 'b', 64 );
@@ -132,7 +126,6 @@ try {
 }
 check( 'commerce rollback is refused while WooCommerce is missing', $refused );
 eq( 'a refused commerce rollback preserves the live build and history', array( \SpacePressPlugin\Site::live(), \SpacePressPlugin\Site::history() ), array( $live, $history ) );
-// With WooCommerce 11.3.0 active and HPOS enabled, checkCommerce refuses HPOS; with HPOS disabled, it accepts!
 define( 'WC_VERSION', '11.3.0' );
 update_option( 'woocommerce_custom_orders_table_enabled', 'yes', false );
 $hpos_refused = false;
@@ -157,7 +150,6 @@ file_put_contents(
 \SpacePressPlugin\Receiver::rollback( $build );
 eq( 'ordinary ready builds can still be selected', \SpacePressPlugin\Site::live(), $build );
 
-// Multi-part DB-staged push uploads (no local flock/filesystem temp part dependency).
 $tree_tmp = sys_get_temp_dir() . '/spacepress-part-tree-' . bin2hex( random_bytes( 4 ) );
 wp_mkdir_p( "$tree_tmp/plugins/spacepress-app-example" );
 file_put_contents( "$tree_tmp/plugins/spacepress-app-example/hello.txt", str_repeat( "part-data\n", 200 ) );
@@ -226,7 +218,6 @@ eq( 'part 1 stages in DB', $send_part( 1, 3, $chunks[1] ), array( 'received' => 
 eq( 'final part 2 assembles from DB, verifies digest, and publishes tree', $send_part( 2, 3, $chunks[2] ), array( 'received' => 2, 'complete' => true ) );
 check( 'published tree exists with expected content', file_get_contents( "$root/app/$tree_digest/plugins/spacepress-app-example/hello.txt" ) === str_repeat( "part-data\n", 200 ) );
 eq( 'sp__deploy_parts rows are cleaned after assembly', (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM `$parts_table` WHERE `deployment` = %s", $deploy_id ) ), 0 );
-// Lock contention on `deploy` during final-part publication returns retryable 503 and preserves staged parts.
 \SpacePressPlugin\Trees::remove( "$root/app/$tree_digest" );
 eq( 'part 0 re-stages for lock-contention test', $send_part( 0, 3, $chunks[0] ), array( 'received' => 0, 'complete' => false ) );
 eq( 'part 1 re-stages for lock-contention test', $send_part( 1, 3, $chunks[1] ), array( 'received' => 1, 'complete' => false ) );
@@ -249,7 +240,6 @@ eq( 'deploy lock contention returns retryable 503 sp_busy instead of 422', $busy
 eq( 'deploy lock contention preserves all staged parts for retry', (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM `$parts_table` WHERE `deployment` = %s", $deploy_id ) ), 3 );
 eq( 'retrying only the final part after lock clears publishes the tree', $send_part( 2, 3, $chunks[2] ), array( 'received' => 2, 'complete' => true ) );
 eq( 'staged parts are cleaned after successful retry publication', (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM `$parts_table` WHERE `deployment` = %s", $deploy_id ) ), 0 );
-// Confirmed invalid archive (not a ZIP) returns 422 and cleans up staged parts.
 \SpacePressPlugin\Trees::remove( "$root/app/$tree_digest" );
 $bad_archive = 'not-a-valid-zip-archive-payload';
 $bad_sha     = hash( 'sha256', $bad_archive );
@@ -276,7 +266,6 @@ try {
 }
 eq( 'confirmed invalid archive returns 422 sp_invalid', $invalid_refusal, array( 422, 'sp_invalid' ) );
 eq( 'confirmed invalid archive cleans up staged parts', (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM `$parts_table` WHERE `deployment` = %s", $deploy_id ) ), 0 );
-// Missing part 0 on final chunk returns 409 and cleans staged rows.
 $missing_refusal = null;
 try {
 	$send_part( 1, 2, $chunks[1] );
@@ -288,8 +277,6 @@ eq( 'missing earlier part returns 409', $missing_refusal, array( 409, true ) );
 @unlink( $zip_path );
 update_option( \SpacePressPlugin\Site::PENDING, array(), false );
 
-// Store::gc() retention: retains the last 3 builds (and prunes older build manifests, ready markers,
-// unreferenced runtime/app trees, and single-site public assets).
 $gc_root   = sys_get_temp_dir() . '/spacepress-gc-' . bin2hex( random_bytes( 4 ) );
 $gc_assets = sys_get_temp_dir() . '/spacepress-gc-assets-' . bin2hex( random_bytes( 4 ) );
 register_shutdown_function( static fn () => exec( 'rm -rf ' . escapeshellarg( $gc_root ) . ' ' . escapeshellarg( $gc_assets ) ) );
@@ -338,7 +325,6 @@ $removed = \SpacePress\Loader\Store::gc(
 check( 'Store::gc() removes the 2 oldest builds and their progress files', ! is_file( "$gc_root/build/{$gc_builds[1]['build']}.json" ) && ! is_file( "$gc_root/ready/{$gc_builds[1]['build']}.progress.json" ) && ! is_dir( "$gc_root/runtime/{$gc_builds[1]['runtime']}" ) && ! is_dir( "$gc_root/app/{$gc_builds[2]['app']}" ) );
 check( 'Store::gc() keeps pre-release build manifests as read-only records', is_file( "$gc_root/build/$legacy_build.json" ) );
 check( 'Store::gc() retains the 3 newest builds and their trees', is_file( "$gc_root/build/{$gc_builds[3]['build']}.json" ) && is_dir( "$gc_root/runtime/{$gc_builds[4]['runtime']}" ) && is_dir( "$gc_root/app/{$gc_builds[5]['app']}" ) );
-// Verify Site::retainedBuilds(3) + Receiver::gc(3) picks live + baseline + last 3 builds from history.
 $orig_history = get_option( \SpacePressPlugin\Site::HISTORY );
 $orig_live    = get_option( \SpacePressPlugin\Site::LIVE );
 $hist_builds  = array();
@@ -386,7 +372,6 @@ check(
 	&& is_dir( "$site_assets/runtime/{$hist_builds[3]['runtime']}" )
 	&& is_dir( "$site_assets/app/{$hist_builds[5]['app']}" )
 );
-// Review regression: retainedBuilds(3) counts history builds separately from protected (live/baseline/prepared) builds.
 update_option( \SpacePressPlugin\Site::LIVE, $hist_builds[3]['build'], true );
 update_option( \SpacePressPlugin\Site::PREPARED, $hist_builds[4]['build'], false );
 update_option(
@@ -411,7 +396,6 @@ for ( $i = 3; $i <= 5; $i++ ) {
 	\SpacePressPlugin\Trees::remove( "$site_assets/runtime/{$hist_builds[ $i ]['runtime']}" );
 	\SpacePressPlugin\Trees::remove( "$site_assets/app/{$hist_builds[ $i ]['app']}" );
 }
-// Restore live/history for the remainder of the test file.
 file_put_contents( "$root/build/$build.json", $bytes );
 file_put_contents( "$root/ready/$build.json", '{}' );
 wp_mkdir_p( "$root/runtime/$runtime" );
@@ -420,7 +404,6 @@ file_put_contents( "$root/runtime/$runtime/spacepress-loader.php", '<?php' );
 update_option( \SpacePressPlugin\Site::HISTORY, $orig_history, false );
 update_option( \SpacePressPlugin\Site::LIVE, $orig_live, true );
 
-// Prepared-build reservation blocks another build until finalized and is retained by GC.
 $prep_build = $hist_builds[5]['build'];
 update_option( \SpacePressPlugin\Site::PREPARED, $prep_build, false );
 check( 'Site::retainedBuilds() retains a prepared build', in_array( $prep_build, \SpacePressPlugin\Site::retainedBuilds( 1 ), true ) );
@@ -449,7 +432,6 @@ try {
 }
 eq( 'a prepared build reserves the baseline and blocks competing builds', $prep_problem, 'sp_prepared_pending' );
 
-// Review regression: rollback cannot select an unfinalized prepared build or clear Site::PREPARED.
 $prep_manifest = \SpacePressPlugin\Site::manifest( $prep_build );
 file_put_contents( "$root/runtime/{$hist_builds[5]['runtime']}/spacepress-loader.php", '<?php' );
 update_option( \SpacePressPlugin\Site::PREPARED, $prep_build, false );
@@ -461,12 +443,10 @@ try {
 }
 check( 'rollback refuses an unfinalized prepared build', $rb_prepared_rejected );
 eq( 'rejected rollback leaves Site::PREPARED intact', \SpacePressPlugin\Site::prepared(), $prep_build );
-// Rolling back to an earlier live build must also preserve Site::PREPARED.
 file_put_contents( "$root/app/$app/manifest.json", json_encode( array( 'format' => 'spacepress.hosted.v1' ) ) );
 \SpacePressPlugin\Receiver::rollback( $build );
 eq( 'rolling back to an earlier live build keeps Site::PREPARED intact', \SpacePressPlugin\Site::prepared(), $prep_build );
 
-// Review regression: if HISTORY or LIVE fails to persist during Site::makeLive(), PREPARED is retained.
 $block_live_write = static function ( mixed $value, mixed $old ): mixed {
 	return $old;
 };
@@ -486,7 +466,6 @@ try {
 check( 'Site::makeLive() throws when LIVE option fails to persist', $pub_failed );
 eq( 'failed Site::makeLive() publication retains Site::PREPARED', \SpacePressPlugin\Site::prepared(), $prep_build );
 
-// Review regression: lease takeover during Site::locked() fences Site::makeLive() so HISTORY/LIVE/PREPARED are untouched.
 $before_hist   = \SpacePressPlugin\Site::history();
 $before_live   = \SpacePressPlugin\Site::live();
 $fenced_deploy = false;
@@ -495,7 +474,6 @@ try {
 		static function () use ( $wpdb, $prep_build, $prep_manifest ): void {
 			$locks = $wpdb->prefix . 'sp__locks';
 			$key   = 'spacepress:site:' . substr( hash( 'sha256', DB_NAME . ':' . $wpdb->prefix . ':deploy' ), 0, 40 );
-			// Simulate takeover by another worker.
 			$wpdb->query( $wpdb->prepare( "UPDATE `$locks` SET `owner` = %s, `expires_at` = %d WHERE `name` = %s", str_repeat( '9', 32 ), time() + 120, $key ) );
 			\SpacePressPlugin\Site::makeLive( $prep_build, $prep_manifest, 'deploy' );
 		}
@@ -511,7 +489,6 @@ check( 'Site::makeLive() aborts after deployment lease takeover', $fenced_deploy
 eq( 'fenced Site::makeLive() leaves HISTORY, LIVE, and PREPARED unchanged', array( \SpacePressPlugin\Site::history(), \SpacePressPlugin\Site::live(), \SpacePressPlugin\Site::prepared() ), array( $before_hist, $before_live, $prep_build ) );
 delete_option( \SpacePressPlugin\Site::PREPARED );
 
-// Review regression: upload part size budget stays strictly within MySQL max_allowed_packet after base64 expansion.
 $budget_1m  = \SpacePressPlugin\Receiver::maxPacketPartBytes( 1048576 );
 $budget_16k = \SpacePressPlugin\Receiver::maxPacketPartBytes( 16384 );
 $budget_4k  = \SpacePressPlugin\Receiver::maxPacketPartBytes( 4096 );
@@ -525,8 +502,6 @@ delete_option( \SpacePress\Loader\Loader::PENDING_SEED_OPTION );
 $build_a = str_repeat( '1', 64 );
 $build_b = str_repeat( '2', 64 );
 $rt_id   = str_repeat( '3', 64 );
-// Seed directory is not called because Action Scheduler is absent only when can_defer_seed() is false;
-// call read/clear/update directly via pending_seed_key to verify per-build isolation.
 $key_method = new ReflectionMethod( \SpacePress\Loader\Loader::class, 'pending_seed_key' );
 $key_a      = $key_method->invoke( null, $root, $build_a );
 $key_b      = $key_method->invoke( null, $root, $build_b );
@@ -546,8 +521,6 @@ check(
 );
 delete_option( \SpacePress\Loader\Loader::PENDING_SEED_OPTION );
 
-// The running app's name, checked against a pushed build's: a pre-release build named a renamed app
-// for the earlier brand, a current build names an app as it is, whatever its name.
 $create = static function ( array $running, string $name ): string {
 	$root  = \SpacePressPlugin\Site::store();
 	$bytes = json_encode( $running );
@@ -579,7 +552,6 @@ $create = static function ( array $running, string $name ): string {
 			)
 		)
 	);
-	// A deployed site runs no separately installed runtime (Site::conflict()); this one does.
 	$deployed = static fn ( array $active ): array => array_values( array_filter( $active, static fn ( string $f ): bool => ! str_starts_with( $f, 'spacepress-' ) ) );
 	add_filter( 'option_active_plugins', $deployed );
 	try {
@@ -631,8 +603,6 @@ eq(
 	),
 	'taken'
 );
-// A build a pre-release receiver stored is a record: the history calls it that, and a site whose live
-// build is one says why it serves without the app, not that the build is missing.
 $earlier      = json_encode(
 	array(
 		'format'  => 'typedpress.build.v1',

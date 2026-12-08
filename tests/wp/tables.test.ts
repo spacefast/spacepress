@@ -1,7 +1,3 @@
-// `table()` custom tables (§4.2): rows live in wp_sp_<table> in the §3.4 storage form, the
-// cross-kind reference (comments.postId → a post) is checked and cascaded by the pipeline, and a
-// MySQL UNIQUE violation maps to a 409 `unique_violation` with the column pointer. Also: db.globals from
-// compiled code.
 import { test } from "node:test";
 import { createClient, SpacePressError } from "./app/sp/_generated/client/index.ts";
 import assert from "node:assert/strict";
@@ -51,11 +47,9 @@ test("table relations use the generated client, SQL joins and the target's acces
 });
 
 test("unique() maps to 409 with a pointer: the meta check on posts, SQL UNIQUE on tables", async () => {
-  // authors.email is unique meta on a post-backed collection: no SQL constraint exists, the store checks.
   first("insert", "authors", JSON.stringify({ name: "U1", email: `u-${run}@example.test` }));
   const dup = JSON.parse(wpTry("spacepress", "insert", "authors", JSON.stringify({ name: "U2", email: `u-${run}@example.test` })));
   assert.deepEqual([dup.error.status, dup.error.code, dup.error.pointer], [409, "unique_violation", "/email"]);
-  // signups (tests/wp/app) is an SQL table with a real UNIQUE index: MySQL error 1062, mapped.
   await ok("POST", "/signups", { as: "editor", body: { email: `s-${run}@example.test` } });
   for (const email of [`s-${run}@example.test`, `free-${run}@example.test`]) {
     await problem("POST", "/signups", { body: { email } }, { status: 401, code: "unauthenticated", pointer: "/email" });
@@ -184,7 +178,6 @@ test("unique fields, filtered references and restrictive deletes hide competing 
     assert.deepEqual([coreWrite.status, coreWrite.json.code], [409, "reference_violation"]);
   }
   await ok("PATCH", `/oracle_refs/${reference.id}`, { as: "editor", body: { rowId: own.id } });
-  // A delete looks only at the rows referencing this row (docs/decisions/2026-11-16-per-row-delete-visibility.md).
   await problem("DELETE", `/oracle_rows/${own.id}`, { as: "editor" }, { status: 409, code: "reference_violation", pointer: undefined });
   const coreDelete = await http("DELETE", `${core}/sp_oracle_rows/${own.id}?force=true`, { as: "editor" });
   assert.deepEqual([coreDelete.status, coreDelete.json.code], [409, "reference_violation"]);
@@ -211,8 +204,6 @@ test("unique fields, filtered references and restrictive deletes hide competing 
 });
 
 test("cascades and generated editor values cannot answer questions about hidden rows", async () => {
-  // A delete looks only at the rows referencing this row: an empty branch deletes on both surfaces; one
-  // hidden row, at any depth under visible cascades, refuses with the same generic 409.
   const fresh = (kind: string) => first("insert", kind, JSON.stringify({ title: "Empty branch" }))[0];
   const emptyDelete = async (kind: string) => {
     await ok("DELETE", `/${kind}/${fresh(kind).id}`, { as: "editor" });
@@ -247,8 +238,6 @@ test("cascades and generated editor values cannot answer questions about hidden 
       const r = await http("DELETE", `${core}/sp_oracle_parents/${parent.id}?force=true`, { as: "editor" });
       assert.deepEqual([r.status, r.json.code], [409, "reference_violation"], "a hidden grandchild under a visible cascade refuses");
     }
-    // A visible child's referential update is the viewer's own update, with its generated-value checks:
-    // refused alike whether the generated value is taken or free, with the one delete refusal.
     await problem("DELETE", `/hook_parents/${hookParent.id}`, { as: "editor" }, { status: 409, code: "reference_violation", pointer: undefined });
     const hooked = await http("DELETE", `${core}/sp_hook_parents/${hookParent.id}?force=true`, { as: "editor" });
     assert.deepEqual([hooked.status, hooked.json.code], [409, "reference_violation"]);
@@ -277,8 +266,6 @@ test("cascades and generated editor values cannot answer questions about hidden 
   assert.equal(first("find", "oracle_kids", JSON.stringify({ where: { id: child.id } })).length, 1);
 });
 
-// The one new core route (spec §3a): /wp/v2/<table> for a table() kind, in core's shape, answering
-// what /wp-json/spacepress/v1 answers because both run SpacePress's pipeline as the viewer.
 test("/wp/v2/<table> lists, reads, writes and deletes table rows in core's shape", async () => {
   const base = `${core}/sp_field_teams`;
   const created = await http("POST", base, { as: "editor", body: { name: `Core team ${run}`, budget: 40 } });
@@ -290,22 +277,18 @@ test("/wp/v2/<table> lists, reads, writes and deletes table rows in core's shape
   const coreRow = await http("GET", `${base}/${id}`, { as: "editor" });
   assert.deepEqual(coreRow.json.name, spRow.name);
   assert.equal((await http("GET", `${base}/${id}`, { as: "admin" })).json.budget, 40);
-  // Lists: SpacePress's where/orderBy, core's pagination headers.
   await http("POST", base, { as: "editor", body: { name: `Core team ${run} b` } });
   const page = await fetch(`${base}?` + new URLSearchParams({ where: JSON.stringify({ name: { like: `Core team ${run}%` } }), orderBy: "-name", per_page: "1" }), { headers: auth("editor") });
   assert.deepEqual([(await page.json()).map((t: any) => t.name), page.headers.get("x-wp-total"), page.headers.get("x-wp-totalpages")], [[`Core team ${run} b`], "2", "2"]);
-  // The total counts in SQL what the list holds: the same filter, the same read rule.
   const counted = await fetch(`${base}?` + new URLSearchParams({ where: JSON.stringify({ name: { like: `Core team ${run}%` } }), per_page: "100" }), { headers: auth("editor") });
   assert.equal(Number(counted.headers.get("x-wp-total")), (await counted.json()).length);
   const hiddenTotal = await http("GET", `${base}?` + new URLSearchParams({ where: JSON.stringify({ budget: 40 }), per_page: "1" }), { as: "editor" });
   assert.deepEqual([hiddenTotal.status, hiddenTotal.json.data?.pointer], [403, "/where/budget"], "a total can't count by a hidden field either");
-  // Core's `_fields`, nested paths included, on First rows and their relations.
   const signup = await http("POST", `${core}/sp_signups`, { as: "editor", body: { email: `fields-${run}@example.test`, teamId: id } });
   assert.equal(signup.status, 201, JSON.stringify(signup.json));
   const fielded = await http("GET", `${core}/sp_signups/${signup.json.id}?` + new URLSearchParams({ with: "teamId", _fields: "email,teamId.name" }), { as: "editor" });
   assert.deepEqual(fielded.json, { email: `fields-${run}@example.test`, teamId: { name: `Core team ${run}` } }, JSON.stringify(fielded.json));
   assert.ok("_links" in (await http("GET", `${base}/${id}`, { as: "editor" })).json, "links without _fields, as core gives them");
-  // A form-encoded body is read as WordPress parses it, not as JSON.
   const form = await fetch(base, { method: "POST", headers: { ...auth("editor"), "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ name: `Form team ${run}` }) });
   const formed = await form.json();
   assert.deepEqual([form.status, formed.name], [201, `Form team ${run}`], JSON.stringify(formed));
@@ -321,7 +304,6 @@ test("/wp/v2/<table> lists, reads, writes and deletes table rows in core's shape
 test("/wp/v2/<table> keeps every denial /wp-json/spacepress/v1 makes", async () => {
   const signups = `${core}/sp_signups`;
   const email = `core-${run}@example.test`;
-  // An anonymous create of a unique value is refused on both (it would answer whether it exists).
   const anonCore = await http("POST", signups, { body: { email } });
   const anonFacade = await http("POST", `${api}/signups`, { body: { email } });
   assert.deepEqual([anonCore.status, anonCore.json.code, anonCore.json.data.pointer], [anonFacade.status, anonFacade.json.code, anonFacade.json.pointer]);
@@ -333,10 +315,8 @@ test("/wp/v2/<table> keeps every denial /wp-json/spacepress/v1 makes", async () 
   assert.deepEqual([dup.status, dup.json.code, dup.json.data.pointer], [409, "unique_violation", "/email"]);
   const bad = await http("POST", signups, { as: "editor", body: { email: "not an email" } });
   assert.deepEqual([bad.status, bad.json.code, bad.json.data.pointer], [422, "invalid_input", "/email"]);
-  // A filter through a hidden field of a related table is the same 403.
   const hidden = await http("GET", `${signups}?` + new URLSearchParams({ where: JSON.stringify({ teamId: { budget: 1 } }) }), { as: "editor" });
   assert.deepEqual([hidden.status, hidden.json.data.pointer], [403, "/where/teamId/budget"]);
-  // Writes need the table's rules: editor-only update and delete.
   const [row] = (await http("GET", `${signups}?` + new URLSearchParams({ where: JSON.stringify({ email }) }), { as: "editor" })).json;
   assert.equal((await http("PATCH", `${signups}/${row.id}`, { as: "subscriber", body: { email: `x-${email}` } })).status, 403);
   assert.equal((await http("DELETE", `${signups}/${row.id}`, { as: "subscriber" })).status, 403);

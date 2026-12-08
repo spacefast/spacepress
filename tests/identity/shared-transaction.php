@@ -1,6 +1,4 @@
 <?php
-// Identity shares $wpdb with its host. When the host owns an open transaction on that connection,
-// identity work joins it instead of committing it: the host's rollback undoes both. No host hook.
 declare(strict_types=1);
 require __DIR__ . '/bootstrap.php';
 use SpacePress\Identity\{Plugin, Security};
@@ -36,8 +34,6 @@ check( get_option( "sp_tx_marker_$tag" ) === false, "identity work inside the ho
 check( ! Plugin::$db->row( 'SELECT id FROM ' . Plugin::$db->prefix . 'tokens WHERE wp_user_id=%d', $guest ), "the host's rollback undoes the identity rows too" );
 check( 'Bearer' === Plugin::$accounts->issueForUser( $guest, "app_tx_$tag" )['token_type'], 'outside a host transaction identity commits on its own' );
 
-// A successful identity write inside the host's transaction leaves no cached trace the host's
-// rollback would have to undo: reads after the rollback see the database, not the upgrade.
 $touched = array();
 add_action(
 	'sp_identity_touched_user',
@@ -56,15 +52,14 @@ Plugin::$accounts->ensure( $guest2 );
 $session = Plugin::$sessions->create( $guest2 )['session'];
 $wpdb->query( 'START TRANSACTION' );
 Plugin::$accounts->verifiedSignIn( "tx-$tag@example.test", $session );
-get_userdata( $guest2 ); // the host reads the upgraded user inside its transaction
+get_userdata( $guest2 );
 $wpdb->query( 'ROLLBACK' );
 foreach ( $touched as $uid ) {
-	clean_user_cache( $uid ); // what the host's rollback handler does with the hook's ids
+	clean_user_cache( $uid );
 }
 $after = get_userdata( $guest2 );
 check( in_array( $guest2, $touched, true ) && $after->roles === array( 'sp_guest' ) && '' === $after->user_email, 'the host learns which users identity touched and its rollback restores them' );
 
-// A caught nested failure must not drop the enclosing transaction's cleanup list.
 $nested = Plugin::$accounts->emailLogin( "nested-$tag@example.test" );
 try {
 	Plugin::$db->transaction(
@@ -79,7 +74,7 @@ try {
 				);
 			} catch ( RuntimeException ) {
 			}
-			get_userdata( $nested ); // re-cache the uncommitted primary email
+			get_userdata( $nested );
 			throw new RuntimeException( 'abort outer' );
 		}
 	);
@@ -87,7 +82,6 @@ try {
 }
 check( get_userdata( $nested )->user_email === "nested-$tag@example.test", 'an outer rollback after a caught nested failure still clears the user cache' );
 
-// Every WordPress user write inside the host's transaction is announced, not only identity's own.
 $touched = array();
 $wpdb->query( 'START TRANSACTION' );
 Plugin::$db->transaction(

@@ -1,7 +1,3 @@
-// The query API (spec §3): `db.<kind>` in a handler has list, paginate, get, count, create,
-// update and delete, run as the visitor the request runs as: access rules, draft visibility and
-// field masks apply. `db.system.<kind>.*` is the trusted escape hatch. Fixtures: tests/wp/app/sp/lanes/rest.ts
-// (`jottings`: editors read everything, others published rows and their own; `vault`: admin-only).
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { api, harness, http, ok, run, first } from "./env.ts";

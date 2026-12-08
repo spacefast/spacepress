@@ -1,11 +1,4 @@
 <?php
-/**
- * Test-only host for tests/wp/store-run.sh: selects one stored build per request, the way a host
- * with immutable versions does, with SpacePress Identity mounted (`users`). HTTP names the build in
- * X-SpacePress-Build and is served only once that
- * build initialized; WP-CLI names it with SP_TEST_BUILD (`wp --exec=...`) to initialize or collect,
- * and adds SP_TEST_INSPECT to mount it for inspection.
- */
 declare(strict_types=1);
 defined( 'ABSPATH' ) || exit;
 

@@ -2,19 +2,6 @@
 
 declare(strict_types=1);
 
-/*
- * Phase 3A storage, query, HyperDB, transaction/SAVEPOINT, cache rollback, and job runner tests:
- * 1. Paginated posts_clauses without post__in / ORDER BY FIELD(...) materialization (REST, adminList, covers).
- * 2. Batched Wp\Rev::attachAll() on App GET collection lists.
- * 3. Cached Plugin::requireWritableStorage() per schema hash/version.
- * 4. Bounded wp-postpass_* password hashing in WpPostStore (malformed, wrong cookie cap, single-post unlock).
- * 5. HyperDB/LudicrousDB Connection routing, primary pinning, replica tolerance, and primary reconnect detection.
- * 6. Read-only GET requests (App, TableController, Staged) send zero START TRANSACTION and defer promoteDue() to cron.
- * 7. Nested SQL SAVEPOINT catch-and-continue + nested deferred reading().
- * 8. WordPress object-cache cleanup on rollback for terms, term_meta, object_terms, and comments.
- * 9. User jobs run outside an open DB tx, attempt_token fencing on slow jobs, and bounded receipt sweep.
- */
-
 use SpacePress\Jobs\Jobs;
 use SpacePress\Jobs\Runner;
 use SpacePress\Js;
@@ -32,7 +19,6 @@ require __DIR__ . '/harness.php';
 $schema     = require dirname( __DIR__ ) . '/fixtures/blog/schema.php';
 $tax_schema = require dirname( __DIR__ ) . '/fixtures/taxonomy/schema.php';
 
-// Add a taxonomy kind (tags) attached to posts for term + object_terms rollback and multiplicity-safe query tests.
 $tags                      = $tax_schema['taxonomies']['tags'];
 $tags['wp']['on']          = array( 'posts' );
 $tags['columns']['color']  = array( 'type' => 'text' );
@@ -48,7 +34,6 @@ $schema['collections']['posts']['columns']['tags'] = array(
 	),
 );
 
-// Add a collection whose update rule returns an invalid filter operator when enabled, to verify CoreAccess denial boundary.
 $schema['collections']['guarded'] = array(
 	'primaryKey' => 'id',
 	'editor'     => true,
@@ -81,7 +66,6 @@ $schema['collections']['guarded'] = array(
 	),
 );
 
-// Add a drafts-enabled table-backed collection to test TableController GET + WP-Cron promoteDue().
 $schema['collections']['bulletins'] = array(
 	'primaryKey' => 'id',
 	'drafts'     => true,
@@ -118,7 +102,6 @@ $schema['collections']['bulletins'] = array(
 	),
 );
 
-// Add a user-defined job for out-of-transaction and attempt_token fencing tests.
 $schema['jobs']['slowJob'] = array(
 	'input'   => array(
 		'mode' => array( 'type' => 'text' ),
@@ -185,8 +168,6 @@ $alice     = new Viewer(
 	)
 );
 
-// ================================================================ 1. Paginated posts_clauses (no post__in / ORDER BY FIELD)
-
 $post_ids = array();
 for ( $i = 1; $i <= 12; $i++ ) {
 	$title      = sprintf( 'Item %02d', $i );
@@ -212,7 +193,6 @@ $draft_row = $db->insert(
 	$editor
 )[0];
 
-// Run REST /wp/v2/sp_posts with where + orderBy + per_page + page and inspect every executed SQL query.
 $captured_queries = array();
 $query_spy        = static function ( mixed $sql ) use ( &$captured_queries ): mixed {
 	if ( is_string( $sql ) ) {
@@ -267,9 +247,6 @@ eq( 'paginated REST list issues zero ORDER BY FIELD() queries', array_values( $f
 eq( 'paginated REST list never materializes all post IDs into post__in', array_values( $full_post_in ), array() );
 eq( 'paginated REST list never runs an unbounded ID scan via SpacePress Connection', array_values( $full_id_scan ), array() );
 
-// ================================================================ 2. Batched Wp\Rev::attachAll() in App::handle('GET', '/posts')
-
-// Update 5 posts so each has revisions.
 foreach ( array_slice( $post_ids, 0, 5 ) as $i => $id ) {
 	$db->update( 'posts', array( 'excerpt' => 'rev-' . $i ), array( 'id' => $id ) );
 }
@@ -312,8 +289,6 @@ check(
 	)
 );
 
-// ================================================================ 3. The storage check: once per outer transaction, nothing remembered
-
 $info_schema_queries  = 0;
 Connection::$observer = static function ( string $sql ) use ( &$info_schema_queries ): void {
 	if ( str_contains( $sql, 'information_schema.TABLES' ) ) {
@@ -322,7 +297,6 @@ Connection::$observer = static function ( string $sql ) use ( &$info_schema_quer
 };
 $probe = $plugin->connection()->prefix() . 'sp_storage_check_probe';
 $plugin->connection()->run( "CREATE TABLE IF NOT EXISTS `$probe` (value INT NOT NULL)" );
-// What an older release left: a recorded pass in the option and the object cache.
 update_option( 'sp_' . $plugin->schema->name() . '_storage_ok', 'anything', false );
 wp_cache_set( 'sp_' . $plugin->schema->name() . '_storage_ok', 'anything', 'spacepress', HOUR_IN_SECONDS );
 try {
@@ -346,8 +320,6 @@ try {
 	delete_option( 'sp_' . $plugin->schema->name() . '_storage_ok' );
 }
 
-// ================================================================ 4. Bounded wp-postpass_* password hashing in WpPostStore
-
 require_once ABSPATH . WPINC . '/class-phpass.php';
 $hasher   = new \PasswordHash( 8, true );
 $pw_posts = array();
@@ -365,7 +337,6 @@ for ( $i = 1; $i <= 22; $i++ ) {
 }
 $cookie_key = 'wp-postpass_' . COOKIEHASH;
 try {
-	// 4a. Malformed and high-cost phpass cookies perform zero phpass hash checks (CWE-834 DoS protection).
 	$_COOKIE[ $cookie_key ]          = 'garbage-cookie-value';
 	WpPostStore::$passwordHashChecks = 0;
 	CoreAccess::flush();
@@ -373,7 +344,7 @@ try {
 	eq( 'malformed wp-postpass cookie performs 0 password hash checks', WpPostStore::$passwordHashChecks, 0 );
 	eq( 'malformed cookie unlocks 0 password-protected posts', count( $rows ), 12 );
 
-	$_COOKIE[ $cookie_key ]          = '$P$S' . str_repeat( 'a', 30 ); // cost 30 => 2^30 MD5 iterations
+	$_COOKIE[ $cookie_key ]          = '$P$S' . str_repeat( 'a', 30 );
 	WpPostStore::$passwordHashChecks = 0;
 	CoreAccess::flush();
 	eq( 'high-cost phpass cookie ($P$S...) is rejected before CheckPassword', WpPostStore::hasPostPassCookie(), false );
@@ -381,7 +352,6 @@ try {
 	eq( 'high-cost phpass cookie performs 0 password hash checks', WpPostStore::$passwordHashChecks, 0 );
 	eq( 'high-cost phpass cookie unlocks 0 password-protected posts', count( $rows ), 12 );
 
-	// 4b. Valid-shape wrong cookie is bounded by MAX_PASSWORD_HASH_CHECKS (16), not all 22 distinct passwords.
 	$_COOKIE[ $cookie_key ]          = $hasher->HashPassword( 'definitely-wrong' );
 	WpPostStore::$passwordHashChecks = 0;
 	CoreAccess::flush();
@@ -392,11 +362,9 @@ try {
 		$first_checks > 0 && $first_checks <= WpPostStore::MAX_PASSWORD_HASH_CHECKS,
 		$first_checks
 	);
-	// Repeating the read in the same request reuses the memoized failure cache (0 additional hashes).
 	$db->findMany( 'posts', array(), $anonymous );
 	eq( 'repeat collection read in same request performs 0 additional password hash checks', WpPostStore::$passwordHashChecks, $first_checks );
 
-	// 4c. Single-post read, item REST route, CoreAccess::covers(), and authenticated non-editor all unlock post #22 in 1 hash check.
 	$_COOKIE[ $cookie_key ]          = $hasher->HashPassword( 'secret-pw-22' );
 	WpPostStore::$passwordHashChecks = 0;
 	CoreAccess::flush();
@@ -404,14 +372,12 @@ try {
 	eq( 'single-post findFirst unlocks post #22 beyond collection cap', (int) ( $unlocked['id'] ?? 0 ), $pw_posts[22] );
 	eq( 'single-post findFirst checks exactly 1 password hash', WpPostStore::$passwordHashChecks, 1 );
 
-	// Fresh salted cookie for post #22: direct CoreAccess::covers() checks post #22 FIRST (not after 16 unrelated posts).
 	$_COOKIE[ $cookie_key ]          = $hasher->HashPassword( 'secret-pw-22' );
 	WpPostStore::$passwordHashChecks = 0;
 	CoreAccess::flush();
 	eq( 'fresh-cookie CoreAccess::covers() unlocks post #22 with matching cookie', CoreAccess::covers( 'posts', 'read', $pw_posts[22], $anonymous ), true );
 	eq( 'fresh-cookie CoreAccess::covers() checks exactly 1 password hash', WpPostStore::$passwordHashChecks, 1 );
 
-	// Fresh salted cookie for post #22 on REST item route (readDenial runs before covers): must return 200, not 404.
 	$_COOKIE[ $cookie_key ]          = $hasher->HashPassword( 'secret-pw-22' );
 	WpPostStore::$passwordHashChecks = 0;
 	CoreAccess::flush();
@@ -419,7 +385,6 @@ try {
 	$item_res = rest_do_request( new \WP_REST_Request( 'GET', '/wp/v2/sp_posts/' . $pw_posts[22] ) );
 	eq( 'anonymous REST item route unlocks post #22 beyond cap in 1 hash check', array( $item_res->get_status(), WpPostStore::$passwordHashChecks ), array( 200, 1 ) );
 
-	// Fresh salted cookie for post #22 as authenticated non-editor (alice cannot edit ed's post): must prioritize target post #22.
 	$_COOKIE[ $cookie_key ]          = $hasher->HashPassword( 'secret-pw-22' );
 	WpPostStore::$passwordHashChecks = 0;
 	CoreAccess::flush();
@@ -438,8 +403,6 @@ try {
 	wp_set_current_user( 0 );
 	CoreAccess::flush();
 }
-
-// ================================================================ 5. HyperDB / Pressable-safe Connection routing
 
 class TestFakeMysqliStmt extends \mysqli_stmt {
 	public function __construct( private readonly string $sql, private readonly \ArrayObject $log, private readonly string $role ) {}
@@ -494,11 +457,9 @@ class TestFakeHyperDb extends \wpdb {
 $hyper      = new TestFakeHyperDb();
 $hyper_conn = new Connection( $hyper );
 
-// 5a. Plain read outside tx goes to replica, never pins primary.
 $hyper_conn->run( 'SELECT 1' );
 eq( 'HyperDB plain read outside tx uses replica without pinning primary', array( $hyper->pinned, $hyper->log->getArrayCopy() ), array( 0, array( 'replica:stmt:SELECT 1' ) ) );
 
-// 5b. Deferred reading() with plain reads stays on replica, sends no START TRANSACTION / COMMIT.
 $hyper->log->exchangeArray( array() );
 $hyper_conn->reading(
 	static function () use ( $hyper_conn ): void {
@@ -507,11 +468,9 @@ $hyper_conn->reading(
 );
 eq( 'HyperDB deferred reading() stays on replica with zero tx commands', array( $hyper->pinned, $hyper->log->getArrayCopy() ), array( 0, array( 'replica:stmt:SELECT 2' ) ) );
 
-// 5c. Explicit write transaction pins primary, runs tx + writes on primary, tolerates $wpdb->dbh switching to replica.
 $hyper->log->exchangeArray( array() );
 $hyper_conn->transaction(
 	static function () use ( $hyper_conn, $hyper ): void {
-		// Simulate another plugin reading a replica between our statements ($wpdb->dbh points at replica).
 		$hyper->dbh = $hyper->replica;
 		$hyper_conn->run( 'UPDATE wp_posts SET post_title = ?', array( 'ok' ) );
 	}
@@ -526,9 +485,6 @@ eq(
 	)
 );
 
-// 5c2. The storage check runs on the handle the transaction writes with: in a deferred reading()
-// scope the server transaction starts on the primary first, then the check, then the write. A full
-// rollback of a nested deferred scope arms it again for the next server transaction.
 $checked_on = array();
 $check_conn = new Connection(
 	$hyper,
@@ -572,12 +528,10 @@ eq(
 );
 eq( 'each storage check ran while the primary was the active handle', $checked_on, array( 'primary', 'primary' ) );
 
-// 5d. Primary handle replacement mid-transaction is STILL detected as 2006.
 $reconnect_code = null;
 try {
 	$hyper_conn->transaction(
 		static function () use ( $hyper_conn, $hyper ): void {
-			// Simulate primary reconnect replacing the primary mysqli object.
 			$hyper->primary = new TestFakeMysqli( 'primary2', $hyper->log );
 			$hyper_conn->run( 'UPDATE wp_posts SET post_title = ?', array( 'fail' ) );
 		}
@@ -587,7 +541,6 @@ try {
 }
 eq( 'HyperDB still throws DbError(2006) if the primary handle itself is replaced mid-transaction', $reconnect_code, 2006 );
 
-// 5e. Multi-dataset HyperDB preserves site dataset on transaction open and rejects cross-dataset writes.
 class TestFakeMultiDatasetHyperDb extends \wpdb {
 	public \ArrayObject $log;
 	public TestFakeMysqli $global_writer;
@@ -611,7 +564,6 @@ class TestFakeMultiDatasetHyperDb extends \wpdb {
 		if ( preg_match( '/^\s*SELECT\b/i', $query ) === 1 && stripos( $query, 'FOR UPDATE' ) === false ) {
 			return $this->site_replica;
 		}
-		// Route site tables (`wp_site_*`) to site_writer, everything else (including tableless queries) to global_writer.
 		if ( preg_match( '/\bwp_site_[A-Za-z0-9_]+\b/', $query ) === 1 ) {
 			$this->dbh = $this->site_writer;
 			return $this->site_writer;
@@ -638,8 +590,6 @@ eq(
 	)
 );
 
-// The storage check reads information_schema, which names no dataset table: on the site writer that
-// started the transaction, not the replica HyperDB would route it to.
 $multi_hyper->log->exchangeArray( array() );
 $multi_check = new Connection(
 	$multi_hyper,
@@ -663,7 +613,6 @@ eq(
 	)
 );
 
-// A write or locking read inside onTransactionHandle() still gets the cross-dataset check.
 $multi_hyper->log->exchangeArray( array() );
 $pinned_err = null;
 try {
@@ -700,7 +649,6 @@ eq(
 	)
 );
 
-// 5f. Failed savepoint recovery marks scope rollback-only and blocks subsequent run() AND wpdb query() writes.
 class TestFakeDeadlockMysqli extends TestFakeMysqli {
 	public function query( string $query, int $result_mode = MYSQLI_STORE_RESULT ): \mysqli_result|bool {
 		if ( str_starts_with( $query, 'ROLLBACK TO SAVEPOINT' ) ) {
@@ -746,8 +694,6 @@ eq( 'failed savepoint recovery blocks subsequent run(), wpdb query(), and outer 
 $leaked_inserts = array_filter( $deadlock_hyper->log->getArrayCopy(), static fn ( string $entry ): bool => str_contains( $entry, 'INSERT INTO wp_posts' ) );
 eq( 'blocked post-deadlock writes never execute against the database handle', array_values( $leaked_inserts ), array() );
 
-// ================================================================ 6. Read-only GETs, snapshot consistency for _rev, & cron promoteDue()
-
 $future_ts   = gmdate( 'Y-m-d\TH:i:s.000\Z', time() + 3600 );
 $future_time = strtotime( $future_ts );
 $sched       = $db->insert(
@@ -761,8 +707,7 @@ $sched       = $db->insert(
 )[0];
 check( 'inserting a scheduled table row schedules WP-Cron sp_promote_due for its timestamp', wp_next_scheduled( Plugin::PROMOTE_DUE_HOOK, array( $future_time ) ) !== false );
 
-// Distinct promotion times within WordPress's 10-minute dedup window each get their own cron event; identical times deduplicate.
-$near_time_1 = time() + 3900; // +5 min from $future_time
+$near_time_1 = time() + 3900;
 $near_iso_1  = gmdate( 'Y-m-d\TH:i:s.000\Z', $near_time_1 );
 $sched_near  = $db->insert(
 	'bulletins',
@@ -787,17 +732,14 @@ $cron_arr  = _get_cron_array();
 $at_near_1 = $cron_arr[ $near_time_1 ][ Plugin::PROMOTE_DUE_HOOK ] ?? array();
 eq( 'rows sharing the same target timestamp deduplicate to one cron event', count( $at_near_1 ), 1 );
 
-// Updating ONLY publishedAt on an existing scheduled row schedules a replacement event from the resulting row.
-$earlier_time = time() + 3300; // -5 min earlier than $future_time
+$earlier_time = time() + 3300;
 $earlier_iso  = gmdate( 'Y-m-d\TH:i:s.000\Z', $earlier_time );
 $db->update( 'bulletins', array( 'publishedAt' => $earlier_iso ), array( 'id' => $sched['id'] ) );
 check( 'publishedAt-only update on an existing scheduled row schedules replacement sp_promote_due event', wp_next_scheduled( Plugin::PROMOTE_DUE_HOOK, array( $earlier_time ) ) !== false );
 
-// Clean up extra scheduled rows so only $sched is promoted below.
 $db->delete( 'bulletins', array( 'id' => $sched_near['id'] ) );
 $db->delete( 'bulletins', array( 'id' => $sched_same['id'] ) );
 
-// Backdate publishedAt into the past so promoteDue() would promote it if called on GET.
 $wp->exec( "UPDATE {prefix}sp_bulletins SET `publishedAt` = '" . gmdate( 'Y-m-d\TH:i:s.000\Z', time() - 120 ) . "' WHERE `id` = " . (int) $sched['id'] );
 
 $tx_statements = array();
@@ -810,15 +752,12 @@ $tx_spy        = static function ( mixed $sql ) use ( &$tx_statements ): mixed {
 };
 add_filter( 'query', $tx_spy );
 try {
-	// 6a. Non-_rev App GET on table-backed collection (bulletins).
 	[$s2] = $wp->call( 'GET', '/bulletins', null, 'ed' );
 	eq( 'App GET /bulletins succeeds', $s2, 200 );
 
-	// 6b. App GET /me and GET /_schema.
 	[$s_me] = $wp->call( 'GET', '/me', null, 'ed' );
 	eq( 'App GET /me succeeds', $s_me, 200 );
 
-	// 6c. TableController GET on /wp/v2/sp_bulletins.
 	wp_set_current_user( $wp->userId( 'ed' ) );
 	$t_req = new \WP_REST_Request( 'GET', '/wp/v2/sp_bulletins' );
 	$t_res = rest_do_request( $t_req );
@@ -834,7 +773,6 @@ eq(
 	'scheduled'
 );
 
-// 6d. Reads that attach _rev (App GET /posts, App GET /posts/<id>, Staged::get, Staged::compare) run in one consistent snapshot.
 $rev_tx_states = array();
 Connection::$observer = static function ( string $sql ) use ( $conn, &$rev_tx_states ): void {
 	if ( str_contains( $sql, "post_type = 'revision'" ) ) {
@@ -859,15 +797,12 @@ try {
 }
 check( 'Rev queries during _rev-attaching GETs ran inside an active snapshot transaction', array() !== $rev_tx_states && array_values( array_unique( $rev_tx_states ) ) === array( true ), $rev_tx_states );
 
-// Firing the WP-Cron hook promotes the due scheduled row cleanly.
 do_action( Plugin::PROMOTE_DUE_HOOK );
 eq(
 	'WP-Cron sp_promote_due promotes due scheduled table rows',
 	$wp->scalar( 'SELECT `status` FROM {prefix}sp_bulletins WHERE `id` = ?', array( $sched['id'] ) ),
 	'published'
 );
-
-// ================================================================ 7. Nested SAVEPOINT catch-and-continue + nested deferred reading()
 
 $sp_events = array();
 $db->transaction(
@@ -924,7 +859,6 @@ $saved_titles = array_column(
 eq( '3-level nested SAVEPOINT keeps outer+mid writes and rolls back only inner write', $saved_titles, array( 'outer-before', 'mid-keep', 'outer-after' ) );
 eq( '3-level nested SAVEPOINT runs inner onRollback, discards inner afterCommit, and runs mid+outer afterCommit', $sp_events, array( 'inner-rollback-cb', 'caught-inner', 'outer-commit', 'mid-commit' ) );
 
-// Nested transaction() that writes and throws inside a deferred reading() rolls back cleanly without poisoning outer reading().
 $reading_after = $db->reading(
 	static function () use ( $db ): array {
 		try {
@@ -941,8 +875,6 @@ $reading_after = $db->reading(
 );
 eq( 'caught failing inner transaction inside deferred reading() rolls back cleanly without poisoning outer reading()', $reading_after, array() );
 
-// ================================================================ 8. Object-cache rollback cleanup (terms, term_meta, object_terms, comments)
-
 $existing_term = $db->insert(
 	'tags',
 	array(
@@ -951,7 +883,6 @@ $existing_term = $db->insert(
 	true
 )[0];
 $existing_tid  = (int) $existing_term['id'];
-// Prime caches before transaction.
 get_term( $existing_tid, 'sp_tags' );
 wp_get_object_terms( $post_ids[0], 'sp_tags' );
 
@@ -960,24 +891,20 @@ $rolled_comment_id = 0;
 try {
 	$db->transaction(
 		static function () use ( $db, $existing_tid, $post_ids, &$rolled_term_id, &$rolled_comment_id ): void {
-			// Insert a new term + meta and prime its cache.
 			$new_term       = $db->insert( 'tags', array( 'name' => 'Ghost Tag' ), true )[0];
 			$rolled_term_id = (int) $new_term['id'];
 			update_term_meta( $rolled_term_id, 'sp_ghost_meta', 'ghost-val' );
 			get_term( $rolled_term_id, 'sp_tags' );
 			get_term_meta( $rolled_term_id, 'sp_ghost_meta', true );
 
-			// Update existing term + meta and prime cache.
 			$db->update( 'tags', array( 'name' => 'Mutated Tag' ), array( 'id' => $existing_tid ) );
 			update_term_meta( $existing_tid, 'sp_mutated', 'yes' );
 			get_term( $existing_tid, 'sp_tags' );
 			get_term_meta( $existing_tid, 'sp_mutated', true );
 
-			// Assign terms to a post and prime object_terms cache.
 			$db->update( 'posts', array( 'tags' => array( $existing_tid, $rolled_term_id ) ), array( 'id' => $post_ids[0] ) );
 			wp_get_object_terms( $post_ids[0], 'sp_tags' );
 
-			// Insert a WP comment + comment meta and prime caches.
 			$rolled_comment_id = (int) wp_insert_comment(
 				array(
 					'comment_post_ID'  => $post_ids[0],
@@ -1011,7 +938,6 @@ eq(
 	array( false, false, null, '' )
 );
 
-// Also verify savepoint rollback cleans inner term/comment caches while keeping outer writes intact.
 $sp_term_id = 0;
 $db->transaction(
 	static function () use ( $db, &$sp_term_id ): void {
@@ -1030,17 +956,13 @@ $db->transaction(
 );
 eq( 'savepoint rollback cleans inner term cache while outer term commits', array( get_term( $sp_term_id, 'sp_tags' ), count( $db->findMany( 'tags', array( 'where' => array( 'name' => 'Outer Saved Tag' ) ) ) ) ), array( null, 1 ) );
 
-// ================================================================ 9. User jobs outside DB tx, attempt_token fencing, bounded receipt sweep
-
 $base = 1_800_000_000_000;
 $at   = static fn ( int $sec ): string => gmdate( 'Y-m-d\TH:i:s.000\Z', intdiv( $base, 1000 ) + $sec );
 putenv( 'SP_NOW=' . $at( 0 ) );
 
-// 9a. User job runs outside DB tx + fencing token prevents slow worker from overwriting re-queued job on success.
 $GLOBALS['slow_job_trace'] = array();
 $fenced_id                 = $db->transaction( static fn () => Jobs::enqueue( 'slowJob', array( 'mode' => 'ok' ) ) )['id'];
 $GLOBALS['slow_job_hook']  = static function ( $ctx ) use ( $wp, $fenced_id, $at ): void {
-	// Simulate >10 min stall while handler runs: backdate lockedAt and run maintain().
 	$wp->exec( 'UPDATE {prefix}sp__jobs SET `lockedAt` = ? WHERE `id` = ?', array( $at( -700 ), $fenced_id ) );
 	$m = Runner::maintain();
 	eq( 'Runner::maintain() requeues the stalled slow job', $m['requeued'], 1 );
@@ -1054,12 +976,10 @@ eq( 'slow user job executed with inTransaction() === false and attemptToken === 
 eq( 'fenced slow worker returns null and cannot mark re-queued job done', $stale_result, null );
 $after_fence = $wp->sql( 'SELECT `state`, `attempt_token` FROM {prefix}sp__jobs WHERE `id` = ?', array( $fenced_id ) )[0];
 eq( 're-queued job stayed pending with incremented attempt_token (2)', array( $after_fence['state'], (int) $after_fence['attempt_token'] ), array( 'pending', 2 ) );
-// Now a fresh worker claims and completes it (attempt_token becomes 3).
 $fresh_result = Runner::run( $fenced_id );
 $after_fresh  = $wp->sql( 'SELECT `state`, `attempt_token` FROM {prefix}sp__jobs WHERE `id` = ?', array( $fenced_id ) )[0];
 eq( 'fresh worker completes re-queued job with attempt_token 3', array( $fresh_result['state'] ?? null, $after_fresh['state'], (int) $after_fresh['attempt_token'] ), array( 'done', 'done', 3 ) );
 
-// 9b. Fencing token also prevents a throwing slow worker from marking a re-queued/re-claimed job failed.
 $fenced_fail_id           = $db->transaction( static fn () => Jobs::enqueue( 'slowJob', array( 'mode' => 'fail' ) ) )['id'];
 $GLOBALS['slow_job_hook'] = static function () use ( $wp, $fenced_fail_id, $at ): void {
 	$wp->exec( 'UPDATE {prefix}sp__jobs SET `lockedAt` = ? WHERE `id` = ?', array( $at( -700 ), $fenced_fail_id ) );
@@ -1073,7 +993,6 @@ try {
 $after_fail_fence = $wp->sql( 'SELECT `state`, `attempt_token` FROM {prefix}sp__jobs WHERE `id` = ?', array( $fenced_fail_id ) )[0];
 eq( 'fenced failing slow worker returns null and leaves re-queued job pending', array( $stale_fail, $after_fail_fence['state'], (int) $after_fail_fence['attempt_token'] ), array( null, 'pending', 2 ) );
 
-// 9c. Runner::maintain() bounds DELETE FROM sp__receipts with RECEIPT_SWEEP_LIMIT.
 $wp->exec( 'DELETE FROM {prefix}sp__receipts' );
 $expired_at = $at( -8 * 86400 );
 $total_old  = Runner::RECEIPT_SWEEP_LIMIT + 25;
@@ -1101,9 +1020,6 @@ eq( 'second Runner::maintain() clears the remaining 25 expired receipts', array(
 
 putenv( 'SP_NOW' );
 
-// ================================================================ 10. Review regression checks (CoreAccess denial boundary, nested REST isolation, term multiplicity, unsafe onRead)
-
-// 10a. CoreAccess::covers() / hasAny() / keys() / mapMetaCap() deny cleanly when an update rule returns an invalid operator.
 $guarded_row = $db->insert( 'guarded', array( 'title' => 'Guarded Item' ), true, $editor )[0];
 $GLOBALS['bad_update_rule_enabled'] = true;
 CoreAccess::flush();
@@ -1120,7 +1036,6 @@ try {
 	CoreAccess::flush();
 }
 
-// 10b. PostsController nested REST list does not inherit the outer request's dispatch token/filter.
 wp_set_current_user( 0 );
 CoreAccess::flush();
 $nested_post_count = null;
@@ -1144,11 +1059,8 @@ try {
 eq( 'outer filtered posts request returns 1 matching post', (int) ( $outer_posts_res->get_headers()['X-WP-Total'] ?? -1 ), 1 );
 eq( 'nested unfiltered posts request sees all 12 public posts (no outer token leak)', $nested_post_count, 12 );
 
-// 10c. SpacePressQuery keeps one SQL result per term before counting/pagination even with duplicate termmeta rows,
-// and TermsController scopes its terms_clauses hook so nested get_terms() is not filtered by the outer request.
 $tag_a = $db->insert( 'tags', array( 'name' => 'Dup Tag A', 'color' => 'blue', 'rank' => 10 ), true )[0];
 $tag_b = $db->insert( 'tags', array( 'name' => 'Dup Tag B', 'color' => 'blue', 'rank' => 20 ), true )[0];
-// Add duplicate matching termmeta rows for sp_color and sp_rank on tag_a.
 add_term_meta( (int) $tag_a['id'], 'sp_color', 'blue', false );
 add_term_meta( (int) $tag_a['id'], 'sp_rank', '99', false );
 clean_term_cache( array( (int) $tag_a['id'] ), 'sp_tags' );
@@ -1188,7 +1100,6 @@ eq(
 );
 check( 'nested get_terms() during TermsController response sees all tags (not restricted to outer where)', $nested_terms_count >= 4, $nested_terms_count );
 
-// 10d. When an unsafe onRead extension is registered (constraintReadsSafe() === false), REST post & term lists exclude rows it drops before pagination/counting.
 $excluded_post_id = $post_ids[0];
 $excluded_tag_id  = (int) $tag_a['id'];
 \SpacePress\Extensions::onRead(

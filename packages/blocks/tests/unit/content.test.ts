@@ -14,7 +14,6 @@ test("a file's imports, loops and components run at build time and become valid 
   assert.deepEqual(names(result.blocks), ["core/heading", "core/paragraph", "core/group", "core/group", "core/image", "core/list", "core/quote", "core/code", "core/table", "core/details", "core/separator", "acme/testimonials"]);
   const parsed = await reparse(result.markup);
   assert.ok(allValid(parsed));
-  // The second plan's list has the two perks the data module declared.
   const pro = parsed[3]!;
   assert.deepEqual(pro.inner.map((b) => b.name), ["core/heading", "core/paragraph", "core/list"]);
   assert.equal(pro.inner[2]!.inner.length, 2);
@@ -35,7 +34,6 @@ test("a mistake on an element the classic fallback built, at any depth, is locat
 
 test("an error from a classic-fallback element inside a component names the component's line and where it was used", async () => {
   const result = await compileContent(fixture("uses-fallback-card.tsx"));
-  // esbuild gives the classic fallback no position, so the line comes from the stack: the authored line, at the call's column.
   assert.deepEqual(result.diagnostics.map((d) => [d.code, d.loc?.file, d.loc?.line]), [["not_content", fixture("fallback-card.tsx"), 3]]);
   assert.deepEqual(result.diagnostics[0]!.loc?.usedAt, { file: fixture("uses-fallback-card.tsx"), line: 7, column: 7 });
 });
@@ -102,7 +100,6 @@ test("compiling from inside withBlockApi is refused, since the module would see 
   process.env.TMPDIR = scratchRoot;
   try {
     await assert.rejects(withBlockApi(() => compileContent(fixture("sees-dom.tsx"))), /cannot start inside the block API/);
-    // The refused compile had already made its scratch directory; it is cleaned up like any other.
     assert.deepEqual(readdirSync(scratchRoot), []);
   } finally {
     if (before === undefined) delete process.env.TMPDIR;

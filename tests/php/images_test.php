@@ -2,9 +2,6 @@
 
 declare(strict_types=1);
 
-/* Image sizes (phase 2 §7.2) without WordPress: focal validation and which files resize. The resize
- * rectangles come from core and are proven in media_test.php. */
-
 use SpacePress\Media\Images;
 
 require dirname( __DIR__, 2 ) . '/runtime/SpacePress/bootstrap.php';
@@ -36,14 +33,11 @@ $problem( 'focal not an object', array( 0.5, 0.5 ), '/focal' );
 $dir = sys_get_temp_dir() . '/spacepress-images-' . bin2hex( random_bytes( 4 ) );
 mkdir( $dir );
 register_shutdown_function( static fn () => exec( 'rm -rf ' . escapeshellarg( $dir ) ) );
-// Left half red, right half blue: a crop's colour shows where its origin landed.
 $im = imagecreatetruecolor( 400, 200 );
 imagefilledrectangle( $im, 0, 0, 199, 199, imagecolorallocate( $im, 255, 0, 0 ) );
 imagefilledrectangle( $im, 200, 0, 399, 199, imagecolorallocate( $im, 0, 0, 255 ) );
 imagepng( $im, "$dir/src.png" );
 
-// Real GIFs from GD: a still image; two frames (white palette entry last, no control extension on
-// the second frame) is an animation; SVG never resizes.
 $gif = static function ( int $frames, bool $control ) use ( $dir ): string {
 	$img = imagecreate( 2, 2 );
 	imagecolorallocate( $img, 0, 0, 0 );
@@ -51,7 +45,6 @@ $gif = static function ( int $frames, bool $control ) use ( $dir ): string {
 	ob_start();
 	imagegif( $img );
 	$one = (string) ob_get_clean();
-	// Header + logical screen + global table, then the image block(s), then the trailer.
 	$table = 3 << ( ( ord( $one[10] ) & 7 ) + 1 );
 	$head  = substr( $one, 0, 13 + $table );
 	$body  = substr( $one, 13 + $table, -1 );

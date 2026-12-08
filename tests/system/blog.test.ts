@@ -1,7 +1,3 @@
-// The system suite's third site: examples/blog as its owner installs it on a fresh WordPress (design
-// §5.8 acceptance): the example's committed posts (content/posts/*.md) against the new site, where
-// `spacepress sync --check` reports them (exit 2), `spacepress sync` creates them, and a second run is a no-op.
-// The example is also built and checked for drift in tests/compiler.rs (the blog example test).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -30,13 +26,11 @@ test("the blog's committed posts sync into a fresh WordPress, once", async () =>
   const initial = sync();
   assert.equal(initial.status, 0, initial.stdout + initial.stderr);
   assert.equal(JSON.parse(initial.stdout).data.applied, 2);
-  // A no-op: nothing applied, written, refused or in conflict.
   const again = sync();
   assert.equal(again.status, 0, again.stdout + again.stderr);
   const { applied, written, refused, conflicts, failed } = JSON.parse(again.stdout).data;
   assert.deepEqual({ applied, written, refused, conflicts, failed }, { applied: 0, written: [], refused: [], conflicts: [], failed: [] });
 
-  // Both posts, as the files say: the published one public, the draft only for staff.
   const api = `${receipt.url}/wp-json/spacepress/v1`;
   const editor = { Authorization: "Basic " + btoa(`editor:${receipt.users.editor.appPassword}`) };
   const posts = (await (await fetch(`${api}/posts?orderBy=title`, { headers: editor })).json()).data;

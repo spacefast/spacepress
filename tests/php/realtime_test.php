@@ -2,12 +2,6 @@
 
 declare(strict_types=1);
 
-/*
- * Change notices on WordPress, in-process (tests/php/wp.php): one batch per committed transaction,
- * ids only, nothing on rollback, the sp_realtime_changes action, a failing publisher that never
- * fails the write, and the shared-room projection that drops ids a visitor could not list.
- */
-
 use SpacePress\Realtime\Module as Realtime;
 use SpacePress\Realtime\Publisher;
 
@@ -15,7 +9,6 @@ require __DIR__ . '/wp.php';
 require __DIR__ . '/harness.php';
 
 $schema = require dirname( __DIR__ ) . '/fixtures/blog/schema.php';
-// Comments readable by anyone, so the shared projection has one public collection to keep ids for.
 $schema['collections']['comments']['access']['read'] = array( 'role' => 'anyone' );
 $wp = wpSite(
 	'realtime',
@@ -145,8 +138,6 @@ eq(
 	)
 );
 
-// Notices stay inside what a receiver can be told to accept: an id longer than MAX_ID_LENGTH
-// lists its collection without ids, and a transaction over MAX_COLLECTIONS is several notices.
 $sent = array();
 $db->transaction(
 	static function () use ( $db ): void {
@@ -187,7 +178,6 @@ $wide_db->transaction(
 eq( 'a transaction over MAX_COLLECTIONS is announced in two notices', array_map( static fn ( $n ) => count( $n['changes'] ), $sent ), array( Realtime::MAX_COLLECTIONS, 1 ) );
 eq( 'every collection is announced exactly once', count( array_unique( array_merge( ...array_map( static fn ( $n ) => array_column( $n['changes'], 'collection' ), $sent ) ) ) ), Realtime::MAX_COLLECTIONS + 1 );
 
-// The WordPress action fires once per commit with the same notice.
 $actions = array();
 add_action(
 	Realtime::ACTION,
@@ -213,7 +203,6 @@ check(
 	)
 );
 
-// A throwing sp_realtime_changes listener is logged, never thrown into the committed request.
 $sent     = array();
 $throwing = static function (): void {
 	throw new \RuntimeException( 'listener down' );
@@ -232,9 +221,6 @@ remove_action( Realtime::ACTION, $throwing );
 check( 'a throwing listener does not fail the write', $db->findFirst( 'comments', array( 'where' => array( 'id' => $kept['id'] ) ) ) !== null );
 eq( 'publishers still run after a throwing listener', count( $sent ), 1 );
 
-// Scheduled promotion runs no write hooks, yet announces the promoted rows. Posts here are
-// WordPress posts (WP cron promotes them, covered in tests/wp/rest.test.ts); a table-backed
-// drafts collection is promoted by Db::promoteDue.
 $status = array(
 	'type'    => 'select',
 	'options' => array( 'draft', 'published', 'scheduled' ),
@@ -279,7 +265,6 @@ putenv( 'SP_NOW' );
 eq( 'the scheduled note was promoted', array_map( static fn ( $ids ) => array_map( 'intval', $ids ), $promoted_ids ), array( 'notes' => array( 1 ) ) );
 eq( 'promotion announces each promoted row as an update', array_map( static fn ( $c ) => array( $c['collection'], $c['ops'], array_map( 'intval', $c['ids'] ?? array() ) ), $sent[0]['changes'] ?? array() ), array( array( 'notes', array( 'update' ), array( 1 ) ) ) );
 
-// A failing publisher never fails the write and never blocks the next one.
 Realtime::reset();
 $after = array();
 Realtime::publish(
@@ -311,13 +296,11 @@ $row = $db->insert(
 check( 'the write committed although a publisher threw', $db->findFirst( 'comments', array( 'where' => array( 'id' => $row['id'] ) ) ) !== null );
 eq( 'later publishers still receive the notice', count( $after ), 1 );
 
-// A write to a collection the schema doesn't name (a system table) is not announced and never fails.
 $after = array();
 \SpacePress\Realtime\Module::written( 'create', '__sp_media', array( 'id' => 1 ), null );
 \SpacePress\Realtime\Module::flush();
 eq( 'system collections are skipped without an error', $after, array() );
 
-// Shared rooms: ids only where any visitor may list the collection.
 $shared = Realtime::shared(
 	array(
 		'id'      => 'x',

@@ -1,6 +1,3 @@
-//! `defineConfig({ meta, style })` end to end: `spacepress build` writes the generated theme.json, the
-//! runtime and host token sheets, the Tailwind tokens, the managed meta images and Open Graph card, and
-//! the manifest's `style` and `meta`; a config without them builds as it did before.
 use std::path::Path;
 use std::process::Command;
 
@@ -29,7 +26,6 @@ fn meta_and_style_compile_into_every_output() {
     let project = project.path();
     std::fs::create_dir_all(project.join("sp")).unwrap();
     std::fs::write(project.join("logo.svg"), LOGO).unwrap();
-    // The project's own file still applies, over the generated one.
     std::fs::write(
         project.join("sp/theme.json"),
         r##"{"version":3,"settings":{"color":{"palette":[{"slug":"brand","color":"#123456","name":"Brand"},{"slug":"primary","color":"#ff0000","name":"Primary"}]}}}"##,
@@ -46,7 +42,6 @@ export default defineConfig({ name: "themed", admin: false, style, meta: { title
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let app = project.join("sp/dist/wp-content/plugins/spacepress-app-themed");
 
-    // WordPress Global Styles: the starter's palette with the project's colors over it by slug.
     let layer: serde_json::Value = serde_json::from_str(&read(app.join("sp/app/theme-preset.json"))).unwrap();
     let palette = layer["settings"]["color"]["palette"].as_array().unwrap();
     assert!(
@@ -61,11 +56,9 @@ export default defineConfig({ name: "themed", admin: false, style, meta: { title
         "Inter, sans-serif"
     );
     assert_eq!(layer["settings"]["layout"]["wideSize"], "80rem");
-    // The project's file ships unchanged, for `spacepress styles pull`.
     let shipped: serde_json::Value = serde_json::from_str(&read(app.join("sp/app/theme.json"))).unwrap();
     assert_eq!(shipped["settings"]["color"]["palette"].as_array().unwrap().len(), 2);
 
-    // The runtime sheet: `.light` restores the merged palette, with the project's primary.
     let runtime = read(app.join("sp/app/theme.css"));
     assert!(
         runtime.contains("--primary:var(--wp--preset--color--primary);"),
@@ -109,10 +102,8 @@ export default defineConfig({ name: "themed", admin: false, style, meta: { title
     );
     assert_eq!(
         manifest["style"]["loginFonts"]["stylesheets"],
-        // `fonts: { sans }` replaces the starter's fonts as a spread does: its mono font is gone.
         serde_json::json!(["https://fonts-api.wp.com/css2?family=Inter:wght@400;600;700&display=swap"])
     );
-    // The logo is copied into the app's assets; with a title and no image, the build draws a card.
     assert_eq!(manifest["meta"]["title"], "Themed");
     let logo = manifest["meta"]["logo"]["asset"].as_str().unwrap();
     assert_eq!(read(app.join("sp/app/assets").join(logo)), LOGO);
@@ -129,7 +120,6 @@ export default defineConfig({ name: "themed", admin: false, style, meta: { title
         "{schema_php}"
     );
 
-    // A favicon and Open Graph image in public/ are found and served where they are.
     std::fs::create_dir_all(project.join("public")).unwrap();
     std::fs::write(project.join("public/favicon.svg"), LOGO).unwrap();
     std::fs::write(project.join("public/og.png"), b"\x89PNG\r\n\x1a\n").unwrap();
@@ -151,7 +141,6 @@ export default defineConfig({ name: "themed", admin: false, meta: { title: "Them
     );
     std::fs::remove_dir_all(project.join("public")).unwrap();
 
-    // Without `style` and `meta`: no generated layer, no host sheet, no manifest keys; the project's file alone.
     let out = build(
         project,
         r#"import { defineConfig } from "spacepress";
@@ -207,7 +196,6 @@ export default defineConfig({ name: "carded", admin: false, meta: { title: "Card
         .as_str()
         .unwrap()
         .to_string();
-    // The card follows the file: a different card is a different asset.
     std::fs::write(
         project.join("sp/app/opengraph-image.tsx"),
         "export default () => <div style={{ width: \"100%\", height: \"100%\", backgroundColor: \"#0f766e\" }} />;\n",
@@ -219,7 +207,6 @@ export default defineConfig({ name: "carded", admin: false, meta: { title: "Card
         read_manifest(project)["meta"]["ogImage"]["asset"].as_str().unwrap(),
         first
     );
-    // What it can't draw at build time fails the build with the file's name.
     std::fs::write(
         project.join("sp/app/opengraph-image.tsx"),
         "export default (m) => <div>{fetch(m)}</div>;\n",
@@ -276,7 +263,6 @@ fn source_overrides_build_a_project_without_copying_it() {
         "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"onDisk\" });\n",
     )
     .unwrap();
-    // The host adapts the config and adds a page that isn't on disk.
     let program = spacepress::loader::load_with_overrides(
         &root.join("spacepress.config.ts"),
         [
@@ -306,14 +292,12 @@ fn source_overrides_build_a_project_without_copying_it() {
     assert!(!root.join("sp").exists(), "nothing was written to disk");
 }
 
-/// A project reached through a symlinked folder builds with an overlaid config and modules on disk.
 #[cfg(unix)]
 #[test]
 fn source_overrides_resolve_through_a_symlinked_checkout() {
     let dir = tempfile::tempdir().unwrap();
     let real = dir.path().join("real");
     std::fs::create_dir_all(real.join("sp")).unwrap();
-    // An import between on-disk modules and a meta image: both compare real paths with the root.
     std::fs::write(
         real.join("sp/lib.ts"),
         "import { f } from \"spacepress\";\nexport const title = () => f.text();\n",
@@ -348,7 +332,6 @@ fn source_overrides_resolve_through_a_symlinked_checkout() {
     );
 }
 
-/// `meta` images are read only from inside the project, once symlinks are resolved.
 #[cfg(unix)]
 #[test]
 fn a_meta_image_through_a_symlinked_folder_is_not_read() {
@@ -368,7 +351,6 @@ fn a_meta_image_through_a_symlinked_folder_is_not_read() {
     assert!(stderr.contains("meta.logo `./assets/x.png` doesn't exist"), "{stderr}");
 }
 
-/// A relative entry works like an absolute one: a found favicon is kept.
 #[test]
 fn source_overrides_take_a_relative_entry() {
     let cwd = std::env::current_dir().unwrap();

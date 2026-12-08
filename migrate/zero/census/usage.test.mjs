@@ -1,7 +1,3 @@
-// Usage catalog tests. Every input is synthetic: bundles are hand-written in the shape 0.8's
-// esbuild steps emit, and the artifact is the committed fixture made by 0.8's own compiler.
-//
-//   node --test migrate/zero/census/usage.test.mjs
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -124,7 +120,6 @@ test("the command reads a scratch export and prints counts only", () => {
     assert.deepEqual([env.spaces, env.teams, env.externalTeams, env.activeSpaces, env.decision], [3, 3, 3, 2, "Support"]);
     const text = r.stdout + fs.readFileSync(out, "utf8");
     for (const secret of ["SECRET_NAME", "Acme", "acme-", "secret-space", "spc_", "ver_"]) assert.ok(!text.includes(secret), secret);
-    // Teams listed beside the data count as internal under their label, and the label is all that is reported.
     fs.writeFileSync(path.join(dir, "internal-teams.tsv"), "team_slug\tlabel\nACME-0\tstaff personal team\n");
     const listed = spawnSync(process.execPath, [path.join(root, "migrate/zero/census/usage.mjs"), "--data", dir, "--json", out], { encoding: "utf8" });
     assert.equal(listed.status, 0, listed.stderr);

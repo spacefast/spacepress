@@ -20,7 +20,6 @@ fn fixture(name: &str) -> PathBuf {
         .join("tests/app-migrate")
         .join(name)
 }
-/// `spacepress migrate app` with `flags`; without `--space` or `--unset`, the tables are `--fresh`.
 fn migrate(input: &Path, out: &Path, flags: &[&str]) -> (bool, Value) {
     let mode: &[&str] = if ["--space", "--unset", "--fresh"].iter().any(|f| flags.contains(f)) {
         &[]
@@ -47,7 +46,6 @@ fn build(project: &Path) {
     let root = repo();
     let types = root.join("types/spacepress/index.d.ts");
     let server = root.join("types/spacepress/server.d.ts");
-    // fetch, process and node:crypto come from the standard declarations (tests/host-types).
     let node = root.join("tests/host-types/node_modules/@types");
     assert!(node.join("node").is_dir(), "run: npm ci --prefix tests/host-types");
     std::fs::write(project.join("tsconfig.json"), serde_json::json!({
@@ -134,8 +132,6 @@ fn generates_compiled_app_and_adoption_snapshot_without_touching_source() {
     assert!(!out.exists());
     let (ok, written) = migrate(&fixture("board"), &out, &["--space", "spc_migrate_test"]);
     assert!(ok, "{written:#}");
-    // The report says how a table write differs from 0.8: the 404 when a row is removed between
-    // the existence check and the write.
     let table_writes = written["entries"]
         .as_array()
         .unwrap()
@@ -149,7 +145,6 @@ fn generates_compiled_app_and_adoption_snapshot_without_touching_source() {
     );
     assert_eq!(written["status"], "written");
     assert_eq!(dry["adoption_sql"], written["adoption_sql"]);
-    // Realtime maps: v2 announces every committed write, so the declaration and ctx.invalidate go.
     assert!(
         written["entries"]
             .as_array()
@@ -167,7 +162,6 @@ fn generates_compiled_app_and_adoption_snapshot_without_touching_source() {
         "wp_import_3c47092ff06f3fc1052a"
     );
     build(&out);
-    // The committed adoption snapshot is exactly what build accepts, without a second migration.
     assert_eq!(migration_folders(&out).len(), 1);
     let (ok, collision) = migrate(&fixture("board"), &out, &["--space", "spc_migrate_test"]);
     assert!(!ok);
@@ -188,13 +182,10 @@ fn generates_compiled_app_and_adoption_snapshot_without_touching_source() {
     assert!(String::from_utf8_lossy(&check.stderr).contains("cannot change after the first migration"));
 }
 
-/// A new Space has no 0.8 tables to adopt: with `--fresh` the candidate declares plain v2 tables
-/// and its first migration creates them, so it runs on an empty site.
 #[test]
 fn fresh_tables_for_a_new_space() {
     let temp = tempfile::tempdir().unwrap();
     let out = temp.path().join("fresh");
-    // Neither --fresh nor --space: one located refusal for the schema, with the choice in its fix.
     let (ok, unset) = migrate(&fixture("board"), &temp.path().join("unset"), &["--unset", "--dry-run"]);
     assert!(!ok);
     assert_eq!(unset["tables"], "unset");
@@ -217,7 +208,6 @@ fn fresh_tables_for_a_new_space() {
     assert!(sql.contains("CREATE TABLE `{prefix}sp_tasks`"));
     assert!(!sql.contains("spacepress-adopt"));
     build(&out);
-    // The committed init migration is what build expects: no second migration.
     assert_eq!(migration_folders(&out).len(), 1);
     let run = Command::new("php")
         .args(["-d", "memory_limit=512M"])
@@ -248,7 +238,6 @@ fn fresh_tables_for_a_new_space() {
         got,
         serde_json::json!({ "added": ["Hello", false, 2, "inbox"], "count": 1, "archived": "ops", "removed": [true, false], "rows": 0, "revisions": [] })
     );
-    // A Space binding still adopts, and the two modes exclude each other.
     let (ok, adopted) = migrate(
         &fixture("board"),
         &temp.path().join("adopt"),
@@ -263,7 +252,6 @@ fn fresh_tables_for_a_new_space() {
         .output()
         .unwrap();
     assert_eq!(both.status.code(), Some(2));
-    // A schema refusal in fresh mode has its own code, whose fix is about the new table.
     let root = temp.path().join("bad-default");
     project(
         &root,
@@ -291,8 +279,6 @@ fn reuses_content_importer_and_carries_connector_roles_into_the_space_config() {
     assert_eq!(report["connector_roles"]["calendar"]["as"], "personal");
     assert_eq!(report["connector_roles"]["shared"]["as"], "team");
     assert_eq!(report["connector_roles"]["visitor"]["as"], "visitor");
-    // Each role is what Spacefast froze for the 0.8 version (the monorepo's capsuleConnectorRoles):
-    // `owner` is `personal`, every tool, no pinned arguments, the default cache.
     let config: Value = serde_json::from_slice(&std::fs::read(out.join("sf.jsonc")).unwrap()).unwrap();
     let role = |connector: &str, kind: &str| serde_json::json!({"connector": connector, "as": kind, "tools": "*", "cache": "30s"});
     assert_eq!(
@@ -303,7 +289,6 @@ fn reuses_content_importer_and_carries_connector_roles_into_the_space_config() {
             "visitor": role("linear", "visitor"),
         }})
     );
-    // The host carries bindings over by role name, from connector-roles.json: the same names.
     let carried: Value = serde_json::from_slice(&std::fs::read(out.join("connector-roles.json")).unwrap()).unwrap();
     let names = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
     assert_eq!(names(&carried), names(&config["connectors"]));
@@ -317,8 +302,6 @@ fn reuses_content_importer_and_carries_connector_roles_into_the_space_config() {
     );
     build(&out);
 
-    // A role declared without a connector took its binding's in 0.8; a config role names it, so
-    // the converter, which can't see the binding, refuses it at its declaration.
     let root = temp.path().join("slugless");
     copy_tree(&fixture("content"), &root);
     let index = root.join("server/index.ts");
@@ -345,7 +328,6 @@ fn reuses_content_importer_and_carries_connector_roles_into_the_space_config() {
         "{refused:#}"
     );
 
-    // A Space config that declares roles keeps them: Spacefast served those, not the capsule's.
     let root = temp.path().join("declared");
     copy_tree(&fixture("content"), &root);
     let declared = serde_json::json!({"crm": {"connector": "hubspot", "tools": ["list_deals"]}});
@@ -373,8 +355,6 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
-/// Fail closed: everything a 0.8 publish served that the candidate does not reproduce is an
-/// error with its own code, and static files v2 serves unchanged are carried into public/.
 #[test]
 fn omissions_are_errors_and_static_files_carry_over() {
     let temp = tempfile::tempdir().unwrap();
@@ -406,9 +386,7 @@ fn omissions_are_errors_and_static_files_carry_over() {
             ("Z08_OMITTED_CLIENT", "/client", "client/index.tsx", 1),
             ("Z08_OMITTED_PUBLIC", "/public/site.css", "public/site.css", 1),
             ("Z08_OMITTED_SERVE", "/sf.jsonc/fallback", "sf.jsonc", 5),
-            // A key the converter doesn't know to be a no-op is refused, not passed through.
             ("Z08_OMITTED_CONFIG", "/sf.jsonc/meta", "sf.jsonc", 6),
-            // Located at the top-level key, not at the "theme" string inside meta.
             ("Z08_OMITTED_CONFIG", "/sf.jsonc/theme", "sf.jsonc", 7),
             ("Z08_OMITTED_CONFIG", "/theme.json", "theme.json", 1),
         ],
@@ -425,7 +403,6 @@ fn omissions_are_errors_and_static_files_carry_over() {
             "{code}"
         );
     }
-    // With pages, 0.8 served the author's index.html, so it travels with the other text files.
     let carried: Vec<&str> = report["entries"]
         .as_array()
         .unwrap()
@@ -433,15 +410,10 @@ fn omissions_are_errors_and_static_files_carry_over() {
         .filter(|e| e["reason"].as_str().unwrap().starts_with("static file carried over"))
         .map(|e| e["pointer"].as_str().unwrap())
         .collect();
-    // Plain JavaScript outside the source roots is content 0.8 served (zero-compile's capsule test
-    // publishes assets/search.js); TypeScript is never served, wherever it is.
     assert_eq!(
         carried,
         ["/assets/app.css", "/assets/app.js", "/docs/guide.html", "/index.html"]
     );
-    // A client app with no pages is converted (#192), which clears Z08_OMITTED_CLIENT. 0.8
-    // generated its index.html, so the author's never served and isn't carried; the converted app
-    // owns public/ and reports a clash there itself.
     let standalone = temp.path().join("standalone");
     copy_tree(&fixture("omitted"), &standalone);
     std::fs::remove_dir_all(standalone.join("pages")).unwrap();
@@ -468,9 +440,6 @@ fn omissions_are_errors_and_static_files_carry_over() {
             .any(|e| e["pointer"] == "/index.html" && e["reason"].as_str().unwrap().starts_with("static file"))
     );
 
-    // runtime.client outside client/ (web/main.tsx), no pages: the client converts and its
-    // generated shell stays public/index.html; the author's index.html, which 0.8 never served,
-    // neither overwrites it nor travels.
     let elsewhere = temp.path().join("client-elsewhere");
     let (ok, report) = migrate(
         &fixture("client-elsewhere"),
@@ -485,7 +454,6 @@ fn omissions_are_errors_and_static_files_carry_over() {
     );
     assert!(elsewhere.join("public/notes.css").is_file());
 
-    // A symbolic link is never followed: it could reach a secret or a file outside the project.
     let linked = temp.path().join("linked");
     copy_tree(&fixture("server-only"), &linked);
     std::fs::write(linked.join(".env.server"), "SECRET=1\n").unwrap();
@@ -512,9 +480,6 @@ fn omissions_are_errors_and_static_files_carry_over() {
     );
     assert!(!out.exists());
 
-    // The monorepo's source deny list (source-archive-policy.ts), one case per alternative: a
-    // credential is an error at its file, never carried and never dropped. Checkout state,
-    // dependencies and OS metadata are skipped without one.
     let secrets = temp.path().join("secrets");
     copy_tree(&fixture("server-only"), &secrets);
     let denied = [
@@ -531,8 +496,6 @@ fn omissions_are_errors_and_static_files_carry_over() {
         ".aws/credentials",
         ".env/secret",
     ];
-    // Skipped without an error as 0.8 did: checkout state, dependencies, OS metadata, the
-    // runtime's own paths (staticUploadPathViolation) and build caches (publishPathIgnored).
     let skipped = [
         ".git/config",
         "node_modules/left-pad/index.js",
@@ -579,9 +542,6 @@ fn omissions_are_errors_and_static_files_carry_over() {
         .filter(|e| e["reason"].as_str().unwrap().starts_with("static file carried over"))
         .map(|e| e["pointer"].as_str().unwrap())
         .collect();
-    // A fixture that only contains the letters is content.
-    // Only `tsconfig.json` and `tsconfig.<name>.json` were project files.
-    // Under .sf/ only the config aliases are non-content.
     assert_eq!(
         carried,
         [
@@ -595,18 +555,13 @@ fn omissions_are_errors_and_static_files_carry_over() {
         "{report:#}"
     );
 
-    // A server-only project: no errors, and its static files land in public/ at the same URLs.
-    // The keys Spacefast applies to the Space travel unchanged in the candidate's own sf.jsonc,
-    // which the v2 publish uploads; the 0.8 runtime and name don't.
     let platform = temp.path().join("server-only-source");
     copy_tree(&fixture("server-only"), &platform);
     let settings = serde_json::json!({
         "redirects": [{ "source": "/old", "destination": "/new", "status": 301 }],
         "cleanUrls": false,
-        // The string form has no path patterns, and v2's /wp-json lane enforces it the same way.
         "access": "public",
         "build": { "outputDirectory": "dist" },
-        // The host keeps calling a cron's path with GET; a carried static file still answers it.
         "crons": [{ "key": "humans", "path": "/humans.txt", "schedule": "0 * * * *" }],
     });
     let mut config = settings.clone();
@@ -617,25 +572,16 @@ fn omissions_are_errors_and_static_files_carry_over() {
         serde_json::to_string_pretty(&config).unwrap(),
     )
     .unwrap();
-    // Space overlay settings the committed file can't set: refused at the key, not reported carried.
     let mut overlay = config.clone();
     overlay["dataSources"] = serde_json::json!({ "blog": { "url": "https://blog.example" } });
     overlay["network"] = serde_json::json!({ "egress": "allowlist" });
-    // The engine checks a rewrite's path, and compiles a listing, against 0.8 pages only, so on v2
-    // they would take over the app's URLs: refused.
     overlay["rewrites"] = serde_json::json!([{ "source": "/(.*)", "destination": "/index.html" }]);
     overlay["listing"] = true.into();
-    // access path patterns and sell (its product file and paid assets would be swept into public/)
-    // don't apply the same way: refused. A cron whose path the candidate doesn't serve is refused
-    // at the entry.
     overlay["access"] = serde_json::json!({ "public": ["/docs/**"] });
-    // On SpacePress the app's data URLs are /wp-json/spacepress/v1/* and the core routes /wp-json/*: a
-    // rule whose source can reach them is refused (here a catch-all host move).
     overlay["redirects"] = serde_json::json!([
         { "source": "/old", "destination": "/new", "status": 301 },
         { "source": "/*", "destination": "https://new.example/:splat", "status": 301 }
     ]);
-    // Path rules don't survive the move: the app's data URLs move to /wp-json/spacepress/v1/*.
     overlay["firewall"] =
         serde_json::json!([{ "name": "no-rest", "action": "block", "match": { "path": "/wp-json/*" } }]);
     overlay["cache"] = serde_json::json!({ "bypass": ["/__zero/*"] });
@@ -644,8 +590,6 @@ fn omissions_are_errors_and_static_files_carry_over() {
         { "key": "nightly", "path": "/api/nightly", "schedule": "0 3 * * *" }
     ]);
     overlay["sell"] = serde_json::json!({ "mode": "test", "products": "sell/products.json" });
-    // Header rules apply to response-table entries only, so on v2 they would skip the app's
-    // WordPress-rendered pages: refused.
     overlay["headers"] =
         serde_json::json!([{ "source": "/(.*)", "headers": [{ "key": "x-frame-options", "value": "DENY" }] }]);
     std::fs::write(
@@ -668,8 +612,6 @@ fn omissions_are_errors_and_static_files_carry_over() {
     assert_eq!(
         refused,
         [
-            // Keys keep their place in the file: redirects (a rule can reach /wp-json), access
-            // (path patterns), then the one cron whose path nothing serves.
             ("Z08_OMITTED_CONFIG", "/sf.jsonc/redirects"),
             ("Z08_OMITTED_CONFIG", "/sf.jsonc/access"),
             ("Z08_OMITTED_CRON", "/sf.jsonc/crons/1"),
@@ -699,14 +641,11 @@ fn omissions_are_errors_and_static_files_carry_over() {
         std::fs::read_to_string(platform.join("index.html")).unwrap()
     );
     assert!(out.join("public/humans.txt").is_file());
-    // Repository files and source are not content.
     for absent in ["public/package.json", "public/sf.jsonc", "public/server/index.ts"] {
         assert!(!out.join(absent).exists(), "{absent}");
     }
     build(&out);
 
-    // With no config file, the page carries over with no error and no sf.jsonc: the engine serves
-    // public/'s static files as it served 0.8's (`.htm` keeps its name on both).
     let bare = temp.path().join("bare");
     copy_tree(&fixture("server-only"), &bare);
     std::fs::remove_file(bare.join("sf.jsonc")).unwrap();
@@ -752,8 +691,6 @@ fn reports_all_unsupported_features_and_never_writes_a_refused_app() {
     );
 }
 
-/// Every refusal carries the diagnostic contract a publish response shows: a registered stable code,
-/// the 0.8 file, line and column, the feature, its v2 equivalent and a one-line fix.
 #[test]
 fn every_refusal_carries_the_diagnostic_contract() {
     let registry: Value = serde_json::from_str(include_str!("registry.json")).unwrap();
@@ -786,7 +723,6 @@ fn every_refusal_carries_the_diagnostic_contract() {
         );
     }
     let at = |pointer: &str| errors.iter().find(|e| e["pointer"] == pointer).unwrap();
-    // `ctx.auth.userId` on line 9 of the capsule, at the expression itself.
     let source = std::fs::read_to_string(fixture("refused").join("server/index.ts")).unwrap();
     let line = source.lines().nth(8).unwrap();
     let identity = at("/queries/identity/ctx/auth/userId");
@@ -804,7 +740,6 @@ fn every_refusal_carries_the_diagnostic_contract() {
     );
     assert_eq!(at("/auth/onGuestUpgrade")["code"], "Z08_AUTH_CALLBACK");
     assert_eq!(at("/pages/live.tsx")["file"], "pages/live.tsx");
-    // A construct the v2 compiler refuses names itself in `feature`, located in the converted entry.
     let capsule = temp.path().join("with");
     project(&capsule, "{}");
     std::fs::write(
@@ -828,9 +763,6 @@ fn every_refusal_carries_the_diagnostic_contract() {
     );
 }
 
-/// A handler that passes `ctx` to a helper, aliases it or destructures it keeps working: the helper
-/// takes the v2 context and its services are rewritten as the handler's are, following calls
-/// between helpers. Run on WordPress as a signed-in member and a guest.
 #[test]
 fn ctx_passed_to_helpers_aliased_or_destructured_converts() {
     let temp = tempfile::tempdir().unwrap();
@@ -860,7 +792,6 @@ fn ctx_passed_to_helpers_aliased_or_destructured_converts() {
         ]
     );
     build(&out);
-    // The candidate adopts existing 0.8 tables; run it on a fresh site with its own.
     let source = std::fs::read_to_string(out.join("sp/server/index.ts")).unwrap();
     let fresh = regex::Regex::new(r#"existingTable: "[^"]*", "#)
         .unwrap()
@@ -913,15 +844,11 @@ fn ctx_passed_to_helpers_aliased_or_destructured_converts() {
             "where": { "origin": "https://notes.example", "url": "https://notes.example/api/where?__=[redacted]&t=1" },
             "list": [["two", "anonymous"], ["one", "ada"], ["three", "anonymous"]],
             "greeting": "hi ada", "greetingGuest": "hi anonymous",
-            // A member without a copied 0.8 subject answers wp:<id>, as in a handler.
             "me": format!("wp:{}", got["id"]),
             "id": got["id"],
         })
     );
 
-    // A helper shared by a query and a mutation converts read-only, and reads the subject two
-    // calls down: the mutation still answers 401 to a caller without an identity, so no row is
-    // written with a null owner, while the query answers null.
     let shared = temp.path().join("helper-subject");
     let (ok, report) = migrate(
         &fixture("helper-subject"),
@@ -970,7 +897,6 @@ fn ctx_passed_to_helpers_aliased_or_destructured_converts() {
         })
     );
 
-    // Only what the converter can't follow is refused, with the contract and a location.
     for (case, helper, handler, code, reason) in [
         (
             "key",
@@ -1000,7 +926,6 @@ fn ctx_passed_to_helpers_aliased_or_destructured_converts() {
             "Z08_CTX_DYNAMIC",
             "make the helper async",
         ),
-        // A query can't reach a write through a helper, as it couldn't directly.
         (
             "read",
             "async function put(ctx: any) { await ctx.db.notes.insert({ body: \"x\" }); }",
@@ -1008,8 +933,6 @@ fn ctx_passed_to_helpers_aliased_or_destructured_converts() {
             "Z08_DB_WRITE_IN_READ",
             "writes are only allowed",
         ),
-        // A request handed to a helper follows the endpoint's request rules, and the helper's
-        // parameter must be one plain name.
         (
             "request-api",
             "async function form(req: any) { return req.formData(); }",
@@ -1024,7 +947,6 @@ fn ctx_passed_to_helpers_aliased_or_destructured_converts() {
             "Z08_ENDPOINT_REQUEST_API",
             "request API has no v2 route equivalent",
         ),
-        // A nested binding with the request's name is not the request; it is refused, not rewritten.
         (
             "request-shadowed",
             "function first(req: any, list: any[]) { return list.map((req: any) => req.headers.get(\"x\")).join(); }",
@@ -1032,7 +954,6 @@ fn ctx_passed_to_helpers_aliased_or_destructured_converts() {
             "Z08_CTX_DYNAMIC",
             "shadowed context",
         ),
-        // A promise returned unawaited from a `try` escaped its catch in 0.8; awaiting it would not.
         (
             "request-returned-in-try",
             "",
@@ -1047,7 +968,6 @@ fn ctx_passed_to_helpers_aliased_or_destructured_converts() {
             "Z08_ENDPOINT_REQUEST_API",
             "request API has no v2 route equivalent",
         ),
-        // A sync helper returning an async request helper's promise has no v2 form either.
         (
             "request-sync-chain",
             "async function body(r: any) { return r.text(); } function read(r: any) { return body(r); }",
@@ -1055,7 +975,6 @@ fn ctx_passed_to_helpers_aliased_or_destructured_converts() {
             "Z08_ENDPOINT_REQUEST_API",
             "request API has no v2 route equivalent",
         ),
-        // Zero awaits every async call, so a body read held as a promise has no v2 form.
         (
             "request-held",
             "",
@@ -1102,9 +1021,6 @@ fn project(root: &Path, capsule: &str) {
     .unwrap();
 }
 
-/// 0.8 rebuilt `content/posts/` into the Space's posts on every publish. The candidate adopts the
-/// post rows but doesn't rebuild them from the files, so the files are refused rather than served
-/// raw; without them, the posts are adopted.
 #[test]
 fn spacefast_content_only_root_adopts_native_posts_and_maps_realtime() {
     let temp = tempfile::tempdir().unwrap();
@@ -1127,14 +1043,11 @@ fn spacefast_content_only_root_adopts_native_posts_and_maps_realtime() {
             )
         })
         .collect();
-    // One error for the directory, located at its first file; nothing is carried as static.
     assert_eq!(
         errors,
         [("Z08_OMITTED_POSTS", "/content/posts", "content/posts/2026/later.html")],
         "{refused:#}"
     );
-    // A declared `collections.posts` turned off 0.8's structural default, so 0.8 only served the
-    // files: they carry over as static files, with no posts error.
     let declared = temp.path().join("declared");
     project(
         &declared,
@@ -1180,7 +1093,6 @@ fn native_post_declarations_and_space_users_compile_together() {
         &root,
         r#"{collections:{posts:{publicRead:true,fields:{title:{kind:"text",required:true},content:{kind:"blocks"}},sync:{directory:"content/posts"}},notes:{fields:{title:{kind:"text",required:true}}}}}"#,
     );
-    // 0.8 rebuilt synced posts on every publish; the candidate doesn't, so sync is an omission.
     let (ok, refused) = migrate(&root, &temp.path().join("synced"), &["--users", "--dry-run"]);
     assert!(!ok);
     assert_eq!(refused["errors"][0]["code"], "Z08_OMITTED_SYNC", "{refused:#}");
@@ -1209,7 +1121,6 @@ fn spacefast_pages_layouts_islands_and_endpoints_refuse_with_pointers() {
         std::fs::create_dir_all(root.join(dir)).unwrap();
         std::fs::write(root.join(dir).join("index.tsx"), "export default () => null;").unwrap();
     }
-    // A static page maps; one that keeps state in the browser does not.
     std::fs::write(
         root.join("pages/counter.tsx"),
         "import { useState } from \"preact/hooks\";\nexport default () => { const [n] = useState(0); return <p>{n}</p>; };",
@@ -1240,7 +1151,6 @@ fn corpus(name: &str) -> PathBuf {
     fixture("corpus").join(name)
 }
 
-/// Copies a corpus project without the parts a test does not exercise.
 fn trimmed(name: &str, root: &Path, drop: &[&str], edit: impl Fn(String) -> String) {
     let from = corpus(name);
     for entry in walk(&from) {
@@ -1285,8 +1195,6 @@ fn space_user_subjects_back_owner_scoped_handlers() {
     let root = temp.path().join("todo");
     trimmed("starter-todo", &root, &["pages", "client"], without_endpoints);
     let out = temp.path().join("candidate");
-    // Without Space Users, which SpacePress user a Spacefast account or a 0.8 guest becomes is an open
-    // owner decision (Sign in with Spacefast), so userId stays refused and the refusal says so.
     let (ok, refused) = migrate(&root, &out, &["--space", "spc_migrate_test", "--dry-run"]);
     assert!(!ok);
     let error = &refused["errors"][0];
@@ -1319,10 +1227,6 @@ fn space_user_subjects_back_owner_scoped_handlers() {
     assert_eq!(members["columns"]["spacefastSubject"]["type"], "text", "{members:#}");
 }
 
-/// A Space Users session gave 0.8 handlers `provider: "space-users"` and no email, picture,
-/// subject or aliases, so with `--users` those fields convert to exactly that; without Space Users
-/// they came from the visitor's Spacefast account, which waits on the Sign in with Spacefast
-/// decision, so they are refused with a message naming it.
 #[test]
 fn profile_fields_convert_for_space_users_and_name_the_decision_otherwise() {
     let temp = tempfile::tempdir().unwrap();
@@ -1503,7 +1407,6 @@ fn endpoints_become_routes_and_unroutable_ones_refuse() {
             "GET /api/total"
         ]
     );
-    // 0.8's `/api/files/:splat` also answered `/api/files`; v2 needs a second route for it.
     assert!(report["entries"].as_array().unwrap().iter().any(|e| {
         e["pointer"] == "/endpoints/file"
             && e["reason"]
@@ -1553,11 +1456,8 @@ fn endpoints_become_routes_and_unroutable_ones_refuse() {
             "/endpoints/root/path",
             "/endpoints/bytes/request/bytes",
             "/endpoints/two",
-            // One app folder per path: `/a/[x]` already serves GET, so POST can't name it `y`.
             "/endpoints/renamed",
-            // App folders are lowercase.
             "/endpoints/upper/path",
-            // Decided once every helper is known: this writing GET reads the visitor.
             "/endpoints/hit"
         ]
     );
@@ -1659,8 +1559,6 @@ fn static_pages_move_to_tsx_pages_and_interactive_ones_refuse() {
         "a single-quoted relative import moves with the page, one folder down, into sp/: {pricing}"
     );
     build(&out);
-    // Only parsed import declarations move, side-effect imports included; a string, a comment or
-    // JSX text that merely reads like one keeps its exact bytes.
     let site = temp.path().join("site-src");
     copy_tree(&fixture("site"), &site);
     std::fs::write(site.join("shared/setup.ts"), "export {};\n").unwrap();
@@ -1687,7 +1585,6 @@ fn static_pages_move_to_tsx_pages_and_interactive_ones_refuse() {
     assert!(ok, "{report:#}");
     let about = std::fs::read_to_string(moved.join("sp/app/about/page.tsx")).unwrap();
     assert!(about.contains("import '../../shared/setup';"), "{about}");
-    // A re-export moves with its module too.
     assert!(
         about.contains("export { metadata } from '../../shared/meta';"),
         "{about}"
@@ -1696,7 +1593,6 @@ fn static_pages_move_to_tsx_pages_and_interactive_ones_refuse() {
         assert!(about.contains(decoy), "rewrote non-import text {decoy:?}: {about}");
     }
     build(&moved);
-    // Interactive starters keep a pointer per page saying what to port.
     let (ok, refused) = migrate(
         &corpus("starter-todo"),
         &temp.path().join("todo"),
@@ -1704,7 +1600,6 @@ fn static_pages_move_to_tsx_pages_and_interactive_ones_refuse() {
     );
     assert!(!ok);
     let errors = refused["errors"].as_array().unwrap();
-    // Two interactive pages, and the client/ app 0.8 built alongside them, which nothing carries.
     let codes: Vec<&str> = errors.iter().map(|e| e["code"].as_str().unwrap()).collect();
     assert_eq!(
         codes,
@@ -1757,7 +1652,6 @@ fn the_configured_server_entry_is_read_from_sf_jsonc() {
     assert!(out.join("sp/server/index.ts").is_file());
     assert!(!out.join("sp/server/app.ts").exists());
     build(&out);
-    // JSX in a server entry is ImageResponse; v2 server code has no renderer for it.
     let (ok, refused) = migrate(&corpus("compile-notes"), &temp.path().join("notes"), &["--dry-run"]);
     assert!(!ok);
     assert!(
@@ -1806,7 +1700,6 @@ fn query_names_map_one_to_one_and_nested_pages_keep_imports() {
     let (ok, report) = migrate(&root, &out, &[]);
     assert!(ok, "{report:#}");
     let config = std::fs::read_to_string(out.join("sp/server/index.ts")).unwrap();
-    // RouteQuery keeps URLSearchParams names byte for byte, so `user.id` passes through unchanged.
     assert!(config.contains("req.query.get(\"user.id\")"), "{config}");
     assert!(
         std::fs::read_to_string(out.join("sp/app/docs/page.tsx"))
@@ -1821,11 +1714,6 @@ fn query_names_map_one_to_one_and_nested_pages_keep_imports() {
     build(&out);
 }
 
-/// 0.8 kept handlers and tables in separate namespaces; v2 has one (docs/decisions/
-/// 2026-11-11-authoring-surface.md, ruling 39). The candidate exports every kind and action by
-/// name; a query named like its table keeps the table's name for the table and becomes
-/// `<name>Query`, which the converted client calls. A name that is taken twice, or `default`,
-/// is a located refusal.
 #[test]
 fn a_handler_named_like_a_table_is_exported_under_a_suffixed_name() {
     let temp = tempfile::tempdir().unwrap();
@@ -1872,11 +1760,9 @@ fn a_handler_named_like_a_table_is_exported_under_a_suffixed_name() {
         "{stdout}{}",
         String::from_utf8_lossy(&run.stderr)
     );
-    // The table keeps its name: its storage and its ledger follow it.
     let snapshot = migration_snapshot(&out);
     assert!(snapshot["tables"]["notes"].is_object(), "{snapshot}");
 
-    // When the suffixed name is taken too, and for `default`, the publish stays on 0.8.
     for (handlers, pointer) in [
         (
             r#"queries: { notes: query(async (ctx) => 1), notesQuery: query(async (ctx) => 2) }"#,
@@ -1910,7 +1796,6 @@ fn a_handler_named_like_a_table_is_exported_under_a_suffixed_name() {
     }
 }
 
-/// Runs each named action of a built app in PHP with `inputs`, under `env`, and returns the results.
 fn run_actions(project: &Path, env: &[(&str, &str)], calls: &Value) -> Value {
     let content = project.join("sp/dist/wp-content/plugins");
     let app = std::fs::read_dir(&content)
@@ -1973,12 +1858,9 @@ fn the_global_fetch_needs_no_rewrite() {
     let out = temp.path().join("fetch");
     let (ok, report) = migrate(&fixture("fetch"), &out, &[]);
     assert!(ok, "{report:#}");
-    // Building runs the v2 compiler, which refuses an unawaited body read: both endpoints await.
     build(&out);
 }
 
-/// ctx.crypto through node:crypto gives the original runtime's output on every recorded vector
-/// (migrate/tests/crypto-parity), with named keys trimmed and a missing one refused.
 #[test]
 fn ctx_crypto_maps_to_node_crypto_with_the_original_results() {
     let temp = tempfile::tempdir().unwrap();
@@ -2003,8 +1885,6 @@ fn ctx_crypto_maps_to_node_crypto_with_the_original_results() {
         .map(|c| serde_json::json!(["named", {"key": c[0], "data": c[1]}, {"K": c[0]}]))
         .collect();
     let data = |v: Value| -> Vec<Value> { v.as_array().unwrap().iter().map(|r| r["data"].clone()).collect() };
-    // 0.8 compared the untrimmed key with the data; the inline vector passes the trimmed key to
-    // the MAC only, so compare its digest and MAC columns and take the comparison from `named`.
     let inline_actual = data(run_actions(&out, &[], &Value::Array(inline.clone())));
     let inline_expected = expected["inline"].as_array().unwrap();
     assert_eq!(inline_actual.len(), 201);
@@ -2023,7 +1903,6 @@ fn ctx_crypto_maps_to_node_crypto_with_the_original_results() {
         refused,
         serde_json::json!([{"error": "crypto_key_unavailable"}, {"error": "crypto_key_unavailable"}])
     );
-    // A webhook endpoint's ctx.crypto is a route, not an action; it gets the mapping entry too.
     let root = temp.path().join("webhook");
     project(
         &root,
@@ -2047,7 +1926,6 @@ fn ctx_crypto_maps_to_node_crypto_with_the_original_results() {
                     .starts_with("ctx.crypto becomes node:crypto")),
         "{report:#}"
     );
-    // `{ value: ctx.env.SECRET }` keeps the untrimmed value, unlike the named key "K".
     let key = " k \n";
     let env_key = run_actions(
         &out,
@@ -2071,7 +1949,6 @@ fn ctx_crypto_maps_to_node_crypto_with_the_original_results() {
     std::fs::write(root.join("server/index.ts"), source).unwrap();
     let (ok, refused) = migrate(&root, &temp.path().join("no"), &["--dry-run"]);
     assert!(!ok);
-    // Each service with no SpacePress counterpart says what is missing and what to do instead.
     let errors: Vec<(&str, &str, &str)> = refused["errors"]
         .as_array()
         .unwrap()
@@ -2086,7 +1963,6 @@ fn ctx_crypto_maps_to_node_crypto_with_the_original_results() {
         .collect();
     assert_eq!(errors.len(), 3, "{refused:#}");
     let reason = |pointer: &str| errors.iter().find(|e| e.0 == pointer).map(|e| (e.1, e.2)).unwrap();
-    // A connector call moves to the page: the fix a publish shows says so.
     let (code, _) = reason("/actions/deals/ctx/connectors");
     assert_eq!(code, "Z08_CTX_CONNECTORS");
     let fix = refused["errors"]
@@ -2132,7 +2008,6 @@ fn ctx_email_send_maps_to_mail_send_and_queries_still_refuse() {
     let (ok, refused) = migrate(&root, &temp.path().join("no"), &["--dry-run"]);
     assert!(!ok);
     assert_eq!(refused["errors"][0]["pointer"], "/queries/q/ctx/email");
-    // A send returned from inside control flow was awaited by 0.8 as well; it maps.
     let root = temp.path().join("nested");
     project(
         &root,
@@ -2145,8 +2020,6 @@ fn ctx_email_send_maps_to_mail_send_and_queries_still_refuse() {
     let (ok, report) = migrate(&root, &temp.path().join("nested-out"), &[]);
     assert!(ok, "{report:#}");
     build(&temp.path().join("nested-out"));
-    // A send in a helper the handler passes its context to carries the same warning: the helper's
-    // `true` now means queued, too.
     let root = temp.path().join("helper");
     std::fs::create_dir_all(root.join("server")).unwrap();
     std::fs::write(root.join("sf.jsonc"), r#"{"runtime":{"kind":"zero"}}"#).unwrap();
@@ -2172,7 +2045,6 @@ export default capsule({mutations:{m:mutation(async (ctx, to: string) => notify(
         "{report:#}"
     );
     build(&temp.path().join("helper-out"));
-    // A send left floating inside a nested function is still refused.
     let root = temp.path().join("floating");
     project(
         &root,
@@ -2187,7 +2059,6 @@ export default capsule({mutations:{m:mutation(async (ctx, to: string) => notify(
     assert_eq!(refused["errors"][0]["pointer"], "/mutations/m/ctx/email");
 }
 
-/// A run from a stored 0.8 finalize payload (`--manifest`), as a production census drives it.
 fn migrate_manifest(manifest: &Path, source: Option<&Path>, out: &Path) -> (bool, Value) {
     let mut command = Command::new(env!("CARGO_BIN_EXE_spacepress-migrate"));
     command.args(["--from", "zero", "app", "--manifest"]).arg(manifest);
@@ -2222,7 +2093,6 @@ fn a_finalize_manifest_converts_with_its_published_source_and_refuses_without_it
             })
             .collect()
     };
-    // Only the manifest: the bundled JavaScript is not the authored TypeScript, so never accepted.
     let (ok, report) = migrate_manifest(&manifest, None, &temp.path().join("a"));
     assert!(!ok);
     assert_eq!(report["status"], "refused");
@@ -2231,7 +2101,6 @@ fn a_finalize_manifest_converts_with_its_published_source_and_refuses_without_it
     assert_eq!(only[0].0, "/source");
     assert!(only[0].1.starts_with("source not recoverable"));
 
-    // The source at the published commit: every recorded hash matches, so it converts.
     let source = temp.path().join("source");
     std::fs::create_dir_all(source.join("server")).unwrap();
     std::fs::create_dir_all(source.join("client")).unwrap();
@@ -2241,8 +2110,6 @@ fn a_finalize_manifest_converts_with_its_published_source_and_refuses_without_it
         "export default function App() { return null; }\n",
     )
     .unwrap();
-    // The publish built client/main.tsx into the Space's browser app, which the candidate does
-    // not carry over: the server converts, and the client is the one omission.
     let (ok, report) = migrate_manifest(&manifest, Some(&source), &temp.path().join("b"));
     assert!(!ok);
     let codes: Vec<&str> = report["errors"]
@@ -2254,9 +2121,6 @@ fn a_finalize_manifest_converts_with_its_published_source_and_refuses_without_it
     assert_eq!(codes, ["Z08_OMITTED_CLIENT"], "{report:#}");
     assert_eq!(report["errors"][0]["file"], "client/main.tsx");
 
-    // An unrecorded page was not part of the publish, so it never reaches the candidate. An
-    // unrecorded config is refused: 0.8 applied sf.jsonc and theme.json to the Space, a real
-    // manifest never records them, and the candidate can't check they are the published ones.
     std::fs::create_dir_all(source.join("pages")).unwrap();
     std::fs::write(
         source.join("pages/added.tsx"),
@@ -2269,7 +2133,6 @@ fn a_finalize_manifest_converts_with_its_published_source_and_refuses_without_it
     )
     .unwrap();
     std::fs::write(source.join("theme.json"), r#"{"version":3}"#).unwrap();
-    // The publish without its client, so the config is the only thing left to refuse.
     let mut server_only: Value = serde_json::from_str(&std::fs::read_to_string(&manifest).unwrap()).unwrap();
     let recorded = &mut server_only["artifact"]["sourceManifest"];
     recorded["files"]
@@ -2308,7 +2171,6 @@ fn a_finalize_manifest_converts_with_its_published_source_and_refuses_without_it
     assert!(!out.exists());
     std::fs::remove_file(source.join("sf.jsonc")).unwrap();
     std::fs::remove_file(source.join("theme.json")).unwrap();
-    // Without them the server converts, and the later page still isn't part of it.
     let output = Command::new(env!("CARGO_BIN_EXE_spacepress-migrate"))
         .args(["--from", "zero", "app", "--manifest"])
         .arg(&server_only_path)
@@ -2326,9 +2188,6 @@ fn a_finalize_manifest_converts_with_its_published_source_and_refuses_without_it
     );
     std::fs::remove_dir_all(source.join("pages")).unwrap();
 
-    // A real finalize manifest records the capsule's source, never the static files served beside
-    // it, so those can't be checked against the publish: each is refused at its file, neither
-    // carried unchecked nor dropped. OS metadata is still skipped.
     let png: &[u8] = &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0xfe];
     std::fs::create_dir_all(source.join("assets")).unwrap();
     std::fs::create_dir_all(source.join("public")).unwrap();
@@ -2364,7 +2223,6 @@ fn a_finalize_manifest_converts_with_its_published_source_and_refuses_without_it
     std::fs::remove_file(source.join("index.html")).unwrap();
     std::fs::remove_file(source.join(".DS_Store")).unwrap();
 
-    // A recorded sf.jsonc that names another entry than the publish compiled is refused.
     let mut renamed: Value = serde_json::from_str(&std::fs::read_to_string(&manifest).unwrap()).unwrap();
     let config = r#"{"runtime":{"server":"server/main.ts"}}"#;
     std::fs::write(source.join("sf.jsonc"), config).unwrap();
@@ -2386,7 +2244,6 @@ fn a_finalize_manifest_converts_with_its_published_source_and_refuses_without_it
     );
     std::fs::remove_file(source.join("sf.jsonc")).unwrap();
 
-    // A later edit is not the published version.
     std::fs::write(source.join("server/index.ts"), "// edited\n").unwrap();
     let (ok, report) = migrate_manifest(&manifest, Some(&source), &temp.path().join("c"));
     assert!(!ok);
@@ -2398,7 +2255,6 @@ fn a_finalize_manifest_converts_with_its_published_source_and_refuses_without_it
         )]
     );
 
-    // What the manifest alone decides is refused with pointers, ahead of the source refusal.
     let mut payload: Value = serde_json::from_str(&std::fs::read_to_string(&manifest).unwrap()).unwrap();
     let artifact = &mut payload["artifact"];
     artifact["server"]["endpoints"].as_array_mut().unwrap().extend([
@@ -2419,21 +2275,17 @@ fn a_finalize_manifest_converts_with_its_published_source_and_refuses_without_it
         [
             "/sockets/chat",
             "/endpoints/GET ~1wp-admin~1x/path",
-            // A writing GET is decided by its body (does it read the visitor?), which needs the source.
             "/pages/0",
             "/source"
         ]
     );
 
-    // Not a 0.8 artifact at all.
     std::fs::write(temp.path().join("other.json"), r#"{"artifact":{"format":"other"}}"#).unwrap();
     let (ok, report) = migrate_manifest(&temp.path().join("other.json"), None, &temp.path().join("e"));
     assert!(!ok);
     assert_eq!(report["errors"][0]["pointer"], "/artifact/format");
 }
 
-/// Language constructs live 0.8 apps use (first#138) convert and build. Each construct also has a
-/// Node/PHP differential corpus in tests/differential/language.
 #[test]
 fn language_constructs_convert_and_build() {
     let temp = tempfile::tempdir().unwrap();
@@ -2444,9 +2296,6 @@ fn language_constructs_convert_and_build() {
     build(&out);
 }
 
-/// 0.8 called `handler(ctx, ...args)` with the client's positional arguments. Default, rest and
-/// destructured parameters become named v2 inputs, and the converted actions answer each call the
-/// way the 0.8 handler did (the expected values are Node's results for the same calls).
 #[test]
 fn default_rest_and_destructured_handler_parameters_become_inputs() {
     let temp = tempfile::tempdir().unwrap();
@@ -2495,8 +2344,6 @@ fn default_rest_and_destructured_handler_parameters_become_inputs() {
     ]);
     assert_eq!(got, want);
 
-    // A missing argument and an explicit null both arrive as a null v2 input, so a default on a
-    // nullable parameter can't be preserved and is refused with a pointer.
     let nullable = temp.path().join("nullable");
     project(
         &nullable,
@@ -2515,8 +2362,6 @@ fn default_rest_and_destructured_handler_parameters_become_inputs() {
         "{refused:#}"
     );
 
-    // A default typed by a named alias may allow null, and a default that reads the context has
-    // no context binding in the generated handler: both need a manual port.
     for (case, capsule, reason) in [
         (
             "alias",
@@ -2545,7 +2390,6 @@ fn default_rest_and_destructured_handler_parameters_become_inputs() {
         );
     }
 
-    // The context's name in a string or as a property key isn't a read of the context.
     for (case, capsule) in [
         (
             "string",
@@ -2568,7 +2412,6 @@ fn default_rest_and_destructured_handler_parameters_become_inputs() {
     }
 }
 
-/// The zero.css Zero 0.8 compiled for the client-app fixture (fixtures README).
 fn styles() -> &'static str {
     concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -2576,8 +2419,6 @@ fn styles() -> &'static str {
     )
 }
 
-/// A 0.8 client app without pages converts: actions and tables into spacepress.config.ts, the client
-/// into public/, and the candidate checks with no diagnostics.
 #[test]
 fn a_client_app_without_pages_becomes_public_files_and_checks_clean() {
     let temp = tempfile::tempdir().unwrap();
@@ -2596,8 +2437,6 @@ fn a_client_app_without_pages_becomes_public_files_and_checks_clean() {
     ] {
         assert!(out.join(file).is_file(), "{file}");
     }
-    // 0.8's generated stylesheet comes along byte for byte, linked before the authored one as 0.8's
-    // shell linked it.
     assert_eq!(
         std::fs::read(out.join("public/zero.css")).unwrap(),
         std::fs::read(styles()).unwrap()
@@ -2608,7 +2447,6 @@ fn a_client_app_without_pages_becomes_public_files_and_checks_clean() {
         .filter_map(|l| l.trim().strip_prefix("<link rel=\"stylesheet\" href=\""))
         .collect();
     assert_eq!(links, ["./zero.css\">", "./client/styles.css\">"], "{shell}");
-    // Without it the app is refused at the client entry, never published unstyled.
     let (ok, unstyled) = migrate(
         &fixture("client-app"),
         &temp.path().join("unstyled"),
@@ -2634,7 +2472,6 @@ fn a_client_app_without_pages_becomes_public_files_and_checks_clean() {
         .iter()
         .any(|e| e["pointer"] == "/client/index.tsx" && e["outcome"] == "review");
     assert!(review, "{report:#}");
-    // No client file is dropped: every module reaches public/app/ and every stylesheet public/.
     for source in walk(&fixture("client-app/client"))
         .into_iter()
         .chain(walk(&fixture("client-app/shared")))
@@ -2651,9 +2488,6 @@ fn a_client_app_without_pages_becomes_public_files_and_checks_clean() {
     let checked: Value = serde_json::from_slice(&checked.stdout).unwrap();
     assert_eq!(checked["ok"], true, "{checked}");
     assert_eq!(checked["diagnostics"].as_array().unwrap().len(), 0, "{checked}");
-    // The candidate serves the client from public/app/, public/sp/ and its stylesheet folders
-    // (here public/client/), where 0.8 served nothing of the app, so a 0.8 redirect under them
-    // would now break it: refused, not carried.
     let moved = temp.path().join("client-app-redirect");
     copy_tree(&fixture("client-app"), &moved);
     let config = std::fs::read_to_string(moved.join("sf.jsonc")).unwrap().replacen(
@@ -2682,13 +2516,10 @@ fn a_client_app_without_pages_becomes_public_files_and_checks_clean() {
         .map(|e| (e["code"].as_str().unwrap(), e["pointer"].as_str().unwrap()))
         .collect();
     assert_eq!(errors, [("Z08_OMITTED_CONFIG", "/sf.jsonc/redirects")], "{refused:#}");
-    // The refusal names the first rule that blocks the key.
     let reason = refused["errors"][0]["reason"].as_str().unwrap();
     assert!(reason.contains("the rule on `/app/*`"), "{refused:#}");
 }
 
-/// The bridge posts a 0.8 positional call as the input the generated v2 action declares, and the
-/// action answers it: the browser modules run in Node, the action in the built PHP plugin.
 #[test]
 fn the_client_bridge_calls_the_generated_v2_action() {
     let temp = tempfile::tempdir().unwrap();
@@ -2699,7 +2530,6 @@ fn the_client_bridge_calls_the_generated_v2_action() {
         &["--space", "spc_migrate_test", "--users", "--zero-css", styles()],
     );
     assert!(ok, "{report:#}");
-    // 0.8's `useAction("banner")("ab", 3)`, through the converted module, against a recording fetch.
     let script = r#"
 const sent = [];
 globalThis.fetch = async (url, init) => {
@@ -2720,8 +2550,6 @@ console.log(JSON.stringify({ sent, result }));
     assert_eq!(ran["sent"][0]["url"], "/wp-json/spacepress/v1/actions/banner", "{ran}");
     assert_eq!(ran["sent"][0]["method"], "POST");
     assert_eq!(ran["result"], "ABABAB");
-    // A handler named like a table is the v2 action `<name>Query` (ruling 39): the generated
-    // handler list carries that name, and the bridge posts there with the same input.
     let handlers = out.join("public/sp/handlers.js");
     let listed = std::fs::read_to_string(&handlers).unwrap();
     std::fs::write(
@@ -2742,7 +2570,6 @@ console.log(JSON.stringify({ sent, result }));
     );
     assert_eq!(renamed["sent"][0]["body"], ran["sent"][0]["body"]);
     std::fs::write(&handlers, listed).unwrap();
-    // The body the bridge sent is exactly what the generated action takes.
     build(&out);
     let results = run_actions(
         &out,
@@ -2752,7 +2579,6 @@ console.log(JSON.stringify({ sent, result }));
     assert_eq!(results, serde_json::json!([{ "data": "ABABAB" }]));
 }
 
-/// What the bridge can't carry is refused with a registered Z08_CLIENT_* code at the import.
 #[test]
 fn a_client_import_without_a_bridge_refuses_with_a_located_code() {
     let temp = tempfile::tempdir().unwrap();
@@ -2786,7 +2612,6 @@ fn a_client_import_without_a_bridge_refuses_with_a_located_code() {
             )
         })
         .collect();
-    // Each refusal points at its import's module specifier.
     let edited = std::fs::read_to_string(&shelf).unwrap();
     let column = |line: usize| edited.lines().nth(line - 1).unwrap().find('"').unwrap() as u64 + 1;
     assert_eq!(
@@ -2801,7 +2626,6 @@ fn a_client_import_without_a_bridge_refuses_with_a_located_code() {
         assert_eq!(e["pointer"], "/client/Shelf.tsx");
         assert!(!e["fix"].as_str().unwrap().is_empty());
     }
-    // An existing public/ (where the client goes) and an unreadable module have their own codes.
     std::fs::write(&shelf, text).unwrap();
     std::fs::create_dir_all(root.join("public")).unwrap();
     std::fs::write(root.join("public/robots.txt"), "").unwrap();
@@ -2826,8 +2650,6 @@ fn a_client_import_without_a_bridge_refuses_with_a_located_code() {
         ],
         "{report:#}"
     );
-    // A stylesheet's relative url(...) names a file the text-only candidate can't carry: refused at
-    // the reference. Data URIs, absolute URLs and commented-out references need no file.
     std::fs::remove_dir_all(root.join("public")).unwrap();
     std::fs::copy(fixture("client-app/client/Feed.tsx"), root.join("client/Feed.tsx")).unwrap();
     let css = "/* url(./old.png) */\nmain { background: url(data:image/png;base64,AAAA); }\nh1 { background: url( 'https://cdn.test/a.png' ); }\nheader { background: url(\"./logo.png\"); }\n";
@@ -2867,7 +2689,6 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
-/// Runs `script` as an ES module in Node with the converted bridge's path as `process.argv[1]`.
 fn bridge(out: &Path, script: &str) -> Value {
     let node = Command::new("node")
         .args(["--input-type=module", "-e", script])
@@ -2878,8 +2699,6 @@ fn bridge(out: &Path, script: &str) -> Value {
     serde_json::from_slice(&node.stdout).unwrap()
 }
 
-/// `usePaginatedQuery("page", { shelf })` reaches `page(ctx, shelf, options: PaginationOptions)` with
-/// the shelf as the first input and `{ numItems, cursor }` as the second, as the action declares.
 #[test]
 fn the_client_bridge_maps_paginated_queries_onto_the_handler_inputs() {
     let temp = tempfile::tempdir().unwrap();
@@ -2907,7 +2726,6 @@ console.log(JSON.stringify(sent[0]));
         ran,
         serde_json::json!({ "shelf": "inbox", "options": { "numItems": 2, "cursor": null } })
     );
-    // Those are exactly the inputs the generated action takes.
     build(&out);
     let plugin = out.join("sp/dist/wp-content/plugins/spacepress-app-shelf-notes/sp/app/schema.php");
     let script = "echo json_encode(array_keys((require $argv[1])['actions']['page']['input']));";
@@ -2917,9 +2735,6 @@ console.log(JSON.stringify(sent[0]));
     assert_eq!(inputs, serde_json::json!(["shelf", "options"]));
 }
 
-/// A guest whose access token expired is refreshed and stays the same guest; a handler that refuses
-/// guests leaves the session alone; a new guest is minted only without a session, or when the
-/// session can't be renewed.
 #[test]
 fn the_client_bridge_keeps_a_guest_identity_across_token_expiry() {
     let temp = tempfile::tempdir().unwrap();
@@ -2930,7 +2745,6 @@ fn the_client_bridge_keeps_a_guest_identity_across_token_expiry() {
         &["--space", "spc_migrate_test", "--users", "--zero-css", styles()],
     );
     assert!(ok, "{report:#}");
-    // A server that issues guest-1 once, expires its first access token, and refreshes it.
     let ran = bridge(
         &out,
         r#"
@@ -2980,14 +2794,10 @@ console.log(JSON.stringify({ first, second, refused, guests, session: kept, fall
         ran["session"],
         serde_json::json!({ "accessToken": "a2", "refreshToken": "r2", "clientId": "guests" })
     );
-    // Only the unrenewable session minted a second guest; refresh and refusal minted none.
     assert_eq!(ran["guests"], 2, "{ran:#}");
     assert_eq!(ran["fallback"], "Bearer g2", "the new guest's token: {ran:#}");
 }
 
-/// A refresh that can't reach the issuer keeps the session and fails the call, as runtime/client
-/// does: no new guest. Once the issuer is back, the same session renews, and `/me` (useAuth) goes
-/// through the same renewal instead of reporting a signed-out visitor.
 #[test]
 fn the_client_bridge_keeps_the_session_when_a_refresh_fails_on_the_network() {
     let temp = tempfile::tempdir().unwrap();
@@ -3050,9 +2860,6 @@ console.log(JSON.stringify({ failed, kept, retried, guests, me: renewedMe, auth:
     assert_eq!(ran["session"]["refreshToken"], "r2");
 }
 
-/// An sf.jsonc cron that calls a converted GET endpoint travels unchanged in the candidate's
-/// sf.jsonc: the Spacefast host keeps calling the same path with GET, now a v2 route. A cron
-/// pointing at a POST endpoint is refused at that entry (the host only sends GET).
 #[test]
 fn crons_calling_converted_get_endpoints_are_carried() {
     let temp = tempfile::tempdir().unwrap();
@@ -3072,7 +2879,6 @@ fn crons_calling_converted_get_endpoints_are_carried() {
     let carried: Value = serde_json::from_str(&std::fs::read_to_string(out.join("sf.jsonc")).unwrap()).unwrap();
     assert_eq!(carried["crons"], crons);
     build(&out);
-    // The host calls the cron's path with GET; the converted route answers it and writes.
     let run = Command::new("php")
         .args(["-d", "memory_limit=512M"])
         .arg(repo().join("tests/php/wp.php"))
@@ -3095,7 +2901,6 @@ fn crons_calling_converted_get_endpoints_are_carried() {
         serde_json::json!({ "status": 200, "body": "swept", "rows": ["sweep"] })
     );
 
-    // A cron at a POST endpoint: the host's GET never reached it, so it is refused at the entry.
     let posting =
         serde_json::json!([crons[0].clone(), { "key": "post", "path": "/api/post", "schedule": "0 * * * *" }]);
     std::fs::write(root.join("sf.jsonc"), config(&posting).to_string()).unwrap();
@@ -3120,9 +2925,6 @@ fn crons_calling_converted_get_endpoints_are_carried() {
     );
 }
 
-/// `ctx.gravatar.avatarUrl` gives 0.8's URL for every call in the fixture, refusals included (the
-/// expected values are 0.8's own client run in Node; fixtures README). `profile` converts to a
-/// fetch of Gravatar's public profile with 0.8's projection.
 #[test]
 fn ctx_gravatar_maps_to_the_same_avatar_urls() {
     let temp = tempfile::tempdir().unwrap();
@@ -3153,15 +2955,12 @@ fn ctx_gravatar_maps_to_the_same_avatar_urls() {
         .chain(expected["plainResults"].as_array().unwrap())
         .map(|r| match r {
             Value::String(url) => serde_json::json!({ "data": url }),
-            // 0.8 refused out-of-range options with a service_payload_invalid error.
             _ => serde_json::json!({ "error": "service_payload_invalid" }),
         })
         .collect();
     assert_eq!(results, Value::Array(want));
 }
 
-/// A finalize payload that kept its `zero.css` bytes (older 0.8 publishes did) supplies the
-/// stylesheet itself: converting with `--manifest` needs no `--zero-css`.
 #[test]
 fn a_finalize_manifest_supplies_the_published_zero_css() {
     fn base64(bytes: &[u8]) -> String {
@@ -3209,7 +3008,6 @@ fn a_finalize_manifest_supplies_the_published_zero_css() {
     });
     let manifest = temp.path().join("finalize.json");
     std::fs::write(&manifest, payload.to_string()).unwrap();
-    // The fixture's sf.jsonc is not recorded, as a real manifest never records it.
     let published = temp.path().join("source");
     copy_dir(&source, &published);
     std::fs::remove_file(published.join("sf.jsonc")).unwrap();

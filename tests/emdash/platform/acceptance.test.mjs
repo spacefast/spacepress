@@ -17,7 +17,6 @@ const repo = resolve(example, '../../..');
 const first = resolve(process.env.SP_BIN ?? join(repo, 'target/debug/spacepress'));
 
 async function port() {
-  // SP_EXAMPLE_PORT pins the WordPress port (a shared machine's assigned lane); otherwise any free one.
   if (process.env.SP_EXAMPLE_PORT) return Number(process.env.SP_EXAMPLE_PORT);
   const server = createServer();
   await new Promise((done) => server.listen(0, '127.0.0.1', done));
@@ -26,7 +25,6 @@ async function port() {
   return value;
 }
 
-// One application journey; pure validation/operator matrices belong to the existing runtime suites.
 test('platform editorial workflow on an owned native Studio WordPress site', { timeout: 900000 }, async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'spacepress-emdash-platform-'));
   const project = join(root, 'app');
@@ -154,7 +152,6 @@ test('platform editorial workflow on an owned native Studio WordPress site', { t
   await step('post-to-post and SQL-to-post relations; a real hook enqueues an Action Scheduler job', async () => {
     task = await api('/tasks', { method: 'POST', body: { label: '  Review the journal  ', storyId: story.id } });
     await wp('action-scheduler', 'run', '--hooks=sp_job');
-    // The ref field's name is the relation name (docs/config-api.md, Relations).
     const related = await api(`/stories/${story.id}?with=writerId,tasks`);
     assert.equal(related.writerId.name, 'Robin');
     assert.deepEqual(related.tasks.map((row) => [row.id, row.label, row.processed]), [[task.id, 'Review the journal', true]]);
@@ -263,7 +260,6 @@ test('platform editorial workflow on an owned native Studio WordPress site', { t
       const admin = await adminContext.newPage();
       await admin.goto(`${base}/wp-login.php`);
       await submitSignIn(admin, 'admin', 'spacepress-test-admin');
-      // Classic pages open framed in SpacePress Admin by default, and on their own in developer mode.
       const route = () => { const at = new URL(admin.url()); return at.pathname.startsWith('/wp-admin/new/') ? at.pathname.slice('/wp-admin/new'.length) : at.searchParams.get('p'); };
       for (const developer of [false, true]) {
         if (developer) await wp('user', 'meta', 'update', 'admin', 'sp_admin_developer_mode', '1');
@@ -277,7 +273,6 @@ test('platform editorial workflow on an owned native Studio WordPress site', { t
         await expect(screen.locator('#blogdescription')).toHaveValue('Preserve this native setting');
       }
       await wp('user', 'meta', 'delete', 'admin', 'sp_admin_developer_mode');
-      // SpacePress Admin's collections overview (its own route; the home route is the dashboard).
       await admin.goto(`${base}/wp-admin/admin.php?page=spacepress-admin&p=${encodeURIComponent('/collections')}`);
       await expect(admin.getByRole('heading', { name: 'Collections', exact: true })).toBeVisible();
       await expect(admin.getByRole('link', { name: 'Stories', exact: true }).last()).toBeVisible();

@@ -1,6 +1,4 @@
 <?php
-// The feed fixture's 0.8 table, seeded before the migrated plugin is activated. Ties on
-// createdAt and score exercise every keyset branch the 0.8 runner generated.
 declare(strict_types=1);
 global $wpdb;
 $table = 'sf_spc_migrate_test_posts_' . substr( hash( 'sha256', "spc_migrate_test\0posts" ), 0, 10 );
@@ -24,7 +22,6 @@ foreach ( array( array( 1, 'a', 3, '01' ), array( 2, 'a', 1, '02' ), array( 3, '
 		'score'     => $score,
 	);
 }
-// A channel holding NUL: its value is part of every by_channel cursor key that passes it.
 foreach ( array( array( 8, 'nul', 1, '05' ), array( 9, 'nul', 2, '05' ) ) as [$id, $prefix, $score, $minute] ) {
 	$at     = "2026-03-01T00:$minute:00.000Z";
 	$rows[] = array(

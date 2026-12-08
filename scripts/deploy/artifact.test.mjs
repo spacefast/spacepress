@@ -12,7 +12,6 @@ const php = process.env.SP_DEPLOY_PHP || 'php';
 function run(args, env = {}) {
   const [mode, ...rest] = args;
   const binary = process.env.SP_DEPLOY_BIN;
-  // `spacepress deploy <mode>`: the top-level publish/backup/restore aliases are gone (#149).
   const entry = ['deploy', mode];
   const command = binary ? [...entry, ...rest] : [tool, ...args];
   const result = spawnSync(binary || php, command, { encoding: 'utf8', env: { ...process.env, ...env }, timeout: 30000 });
@@ -22,7 +21,6 @@ function run(args, env = {}) {
 }
 
 test('artifact preflight binds bytes, redacts env, detects history changes and refuses unqualified publish without executing PHP', async () => {
-  // The adapter intentionally refuses symlinked parents; macOS aliases its default temp directory.
   const root = await realpath(await mkdtemp(join(tmpdir(), 'spacepress-framework-lifecycle-artifact-')));
   try {
     const artifact = join(root, 'candidate');

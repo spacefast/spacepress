@@ -1,6 +1,4 @@
 <?php
-// Loads site.json (rows the ORIGINAL Zero kernel wrote, captured by seed.php) into this site with
-// their original ids, so references between records hold. Refuses to overwrite an existing row.
 declare(strict_types=1);
 
 global $wpdb;
@@ -50,7 +48,6 @@ foreach ( $site['counts'] as $c ) {
 	$wpdb->update( $wpdb->term_taxonomy, array( 'count' => $c['count'] ), array( 'term_taxonomy_id' => $c['term_taxonomy_id'] ) );
 }
 $wpdb->query( 'COMMIT' );
-// Upload bytes go back where the original Space kept them: its private root, not wp-content/uploads.
 $attached = array_column( array_filter( $site['postmeta'], static fn ( $m ) => '_wp_attached_file' === $m['meta_key'] ), 'meta_value', 'post_id' );
 foreach ( $site['files'] as $mid => $bytes ) {
 	$path = $site['storage'] . '/' . $attached[ $mid ];

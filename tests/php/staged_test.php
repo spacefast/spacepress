@@ -2,30 +2,19 @@
 
 declare(strict_types=1);
 
-/*
- * Staged versions of post kinds (SpacePress\Wp\Staged) on a real WordPress (tests/php/wp.php): a change
- * staged beside a published item, what every reader of the item keeps getting meanwhile, compare,
- * promote through the update pipeline, a scheduled promote on core's cron event, discard, signed
- * preview links, and who may learn that a staged version exists. In-process through the API's own
- * router and the abilities, and over HTTP through php -S for what an anonymous client is served.
- */
-
 use SpacePress\App;
 use SpacePress\HttpError;
 use SpacePress\Viewer;
 use SpacePress\Wp\Facade;
 use SpacePress\Wp\Staged;
 
-putenv( 'SP_WP_THEMES=1' ); // the served site renders pages (the preview link's HTML)
+putenv( 'SP_WP_THEMES=1' );
 require __DIR__ . '/wp.php';
 require __DIR__ . '/harness.php';
 
-// WordPress owns $post, $id, $posts, $page and $wp at file scope (core sets them while it renders an
-// item), so this suite names its own variables differently.
 $schema      = require dirname( __DIR__ ) . '/fixtures/blog/schema.php';
 $kind        = &$schema['collections']['posts'];
 $kind['url'] = '/blog/:slug';
-// Admin-only to read and to set: the hidden field of the staged-change checks.
 $kind['columns']['memo']   = array(
 	'type'   => 'text',
 	'access' => array(
@@ -33,8 +22,7 @@ $kind['columns']['memo']   = array(
 		'update' => array( 'role' => 'admin' ),
 	),
 );
-$kind['columns']['kicker'] = array( 'type' => 'text' ); // never staged below: it follows the live item
-// … and a hidden sub-field inside a group the editor otherwise edits.
+$kind['columns']['kicker'] = array( 'type' => 'text' );
 $kind['columns']['seo']['fields']['internal'] = array(
 	'type'   => 'text',
 	'access' => array(
@@ -44,7 +32,6 @@ $kind['columns']['seo']['fields']['internal'] = array(
 );
 $kind['hooks']['afterUpdate']                 = 'posts__afterUpdate';
 unset( $kind );
-// A kind that turned staged versions off.
 $fixed                          = $schema['collections']['authors'];
 $fixed['key']                   = 'fixed';
 $fixed['staged']                = false;
@@ -56,8 +43,6 @@ $fixed['wp']                    = array(
 );
 $fixed['access']                = array_fill_keys( array( 'read', 'create', 'update', 'delete' ), array( 'role' => 'editor' ) );
 $schema['collections']['fixed'] = $fixed;
-// Anyone may update a guestbook entry; its `mood` only an admin may set. And `riddles`: an update
-// rule that throws when the data it is given asks it to.
 foreach ( array(
 	'guestbook' => array( 'role' => 'anyone' ),
 	'riddles'   => array( 'fn' => 'riddles__access__update' ),
@@ -130,7 +115,6 @@ $site      = wpSite(
 			'bob'   => 'author',
 			'sub'   => 'subscriber',
 		),
-		// A one-file theme: the item's title, content and one field, as a theme template prints them.
 		'muPlugins' => array(
 			'staged-template' => <<<'PHP'
 <?php
@@ -152,7 +136,6 @@ foreach ( array( 'admin', 'ed', 'alice', 'bob', 'sub' ) as $name ) {
 	$users[ $name ] = $site->user( $name );
 }
 
-/** One request of the API's router as $as: [status, data or problem document]. */
 function api( string $method, string $path, mixed $body = null, ?string $as = null, array $query = array() ): array {
 	global $site, $plugin;
 	$site->actAs( $as );
@@ -175,7 +158,6 @@ function isProblem( string $label, array $r, int $status, string $code, ?string 
 	check( "$label → $status $code" . ( null === $pointer ? '' : " $pointer" ), $s === $status && ( $p['code'] ?? null ) === $code && ( $p['pointer'] ?? null ) === $pointer, $p );
 }
 
-/** @return array{status: int, headers: array<string, list<string>>, body: string} */
 function fetch( string $url, array $headers = array(), string $method = 'GET', ?string $body = null ): array {
 	$ch  = curl_init( $url );
 	$out = array();
@@ -227,8 +209,6 @@ $staged_posts = static fn ( int $item ): array => array_map(
 	)
 );
 
-// ================================================================ seed (trusted)
-
 $profile = $db->insert(
 	'authors',
 	array(
@@ -266,7 +246,6 @@ $site->startServer();
 $url         = $site->url();
 $staged_body = '<!-- wp:paragraph --><p>Staged body, findable as stagedmarker.</p><!-- /wp:paragraph -->';
 
-/** Everything a reader who may not update the item can get about it, by surface. */
 $public = static function () use ( $url, $pid, $basic ): array {
 	$item = json_decode( fetch( "$url/wp-json/wp/v2/sp_posts/$pid" )['body'], true );
 
@@ -298,8 +277,6 @@ check( 'the live page shows the live item', str_contains( $before['page'], '<h1>
 eq( 'the live twin is the live item', $before['twin'], "# Live title\n\nLive body, findable as livemarker.\n" );
 $revisions_before = api( 'GET', "/posts/$pid/revisions", as: 'ed' )[1];
 
-// ================================================================ nothing staged yet
-
 isProblem( 'nothing staged: the staged version', api( 'GET', "/posts/$pid/staged", as: 'ed' ), 404, 'not_found' );
 isProblem( 'nothing staged: compare', api( 'GET', "/posts/$pid/staged/compare", as: 'ed' ), 404, 'not_found' );
 isProblem( 'nothing staged: promote', api( 'POST', "/posts/$pid/staged/promote", as: 'ed' ), 404, 'not_found' );
@@ -321,8 +298,6 @@ $unstaged = $db->insert(
 isProblem( 'a kind with `staged: false` has none either', api( 'PATCH', "/fixed/{$unstaged['id']}/staged", array( 'name' => 'x' ), 'ed' ), 404, 'not_found' );
 eq( '… and no staged abilities', array( wp_has_ability( 'blog/fixed-stage' ), wp_has_ability( 'blog/fixed-update' ) ), array( false, true ) );
 eq( 'refused stages left no staged revision', $staged_posts( $pid ), array() );
-
-// ================================================================ stage
 
 $hooks_before    = array( $notes( $pid ), $webhooks() );
 [$code, $staged] = api(
@@ -369,10 +344,6 @@ eq(
 eq( 'staging ran no hook and queued no webhook', array( $notes( $pid ), $webhooks() ), $hooks_before );
 eq( 'core\'s own autosave slot is untouched', wp_get_post_autosave( $pid ), false );
 
-// The staged version is nobody's autosave and no revision of core's. The block editor loads
-// GET /wp/v2/<type>/<id>/autosaves and takes the entry whose author is the current user as their
-// newer autosave (core-data getAutosave), and wp-admin's revision screen offers every revision to
-// restore: the staged version must be in neither.
 $site->actAs( 'ed' );
 $listed_autosaves = rest_do_request( new \WP_REST_Request( 'GET', "/wp/v2/sp_posts/$pid/autosaves" ) )->get_data();
 wp_set_current_user( 0 );
@@ -414,8 +385,6 @@ $listed = wp_get_ability( 'blog/posts-revisions' )->execute( array( 'id' => $pid
 wp_set_current_user( 0 );
 eq( 'the revisions ability has no staged entry', array_column( $listed['revisions'] ?? array(), 'id' ), array_column( $revisions_before, 'id' ) );
 
-// ================================================================ who may learn that it exists
-
 $missing = static fn ( array $r ): array => array( $r[0], $r[1]['code'] ?? null, preg_replace( '/\d+/', 'N', (string) ( $r[1]['detail'] ?? '' ) ) );
 foreach ( array( null, 'sub', 'bob' ) as $actor ) {
 	$who = $actor ?? 'anonymous';
@@ -438,8 +407,6 @@ eq( 'refused actors changed nothing', api( 'GET', "/posts/$pid/staged", as: 'ed'
 eq( 'over HTTP an anonymous client gets the 404 too', array( fetch( "$url/wp-json/spacepress/v1/posts/$pid/staged" )['status'], fetch( "$url/wp-json/spacepress/v1/posts/$pid/staged/compare", array( $basic( 'sub' ) ) )['status'] ), array( 404, 404 ) );
 $served = json_decode( fetch( "$url/wp-json/spacepress/v1/posts/$pid/staged", array( $basic( 'ed' ) ) )['body'], true );
 eq( 'an application password of an editor reads the staged version over HTTP', array( $served['data']['row']['title'] ?? null, $served['data']['fields'] ?? null ), array( 'Staged title', array( 'title', 'slug', 'body', 'excerpt' ) ) );
-
-// ================================================================ compare
 
 [, $diff] = api( 'GET', "/posts/$pid/staged/compare", as: 'ed' );
 eq(
@@ -472,7 +439,6 @@ api( 'PATCH', "/posts/$pid/staged", array( 'excerpt' => 'Live excerpt' ), 'ed' )
 eq( 'a field staged back to its live value is no change', array_column( api( 'GET', "/posts/$pid/staged/compare", as: 'ed' )[1]['changes'], 'field' ), array( 'title', 'slug', 'body' ) );
 api( 'PATCH', "/posts/$pid/staged", array( 'excerpt' => 'Staged excerpt' ), 'ed' );
 
-// ---- a staged change to a hidden field
 isProblem( 'an editor cannot stage a field only admins may set', api( 'PATCH', "/posts/$pid/staged", array( 'memo' => 'guess' ), 'ed' ), 403, 'forbidden', '/memo' );
 [, $with_memo] = api( 'PATCH', "/posts/$pid/staged", array( 'memo' => 'staged memo' ), 'admin' );
 eq( 'an admin stages the hidden field and reads it back', array( $with_memo['row']['memo'], in_array( 'memo', $with_memo['fields'], true ) ), array( 'staged memo', true ) );
@@ -498,8 +464,6 @@ check(
 isProblem( 'a promote is the promoter\'s update: an editor cannot promote a staged admin-only field', api( 'POST', "/posts/$pid/staged/promote", as: 'ed' ), 403, 'forbidden', '/memo' );
 eq( 'the refused promote changed nothing and kept the staged version', array( $db->findFirst( 'posts', array( 'where' => array( 'id' => $pid ) ) )['title'], $staged_posts( $pid ), $notes( $pid ) ), array( 'Live title', array( $staged['id'] ), array() ) );
 
-// ================================================================ preview links
-
 [, $link] = api( 'POST', "/posts/$pid/staged/preview", as: 'ed' );
 check( 'a preview link names the API read and the page', str_starts_with( $link['api'], "$url/wp-json/spacepress/v1/posts/$pid/staged?preview=" ) && str_starts_with( (string) $link['url'], "$url/blog/live-post/?sp_preview=" ), $link );
 $preview = json_decode( fetch( $link['api'] )['body'], true )['data'] ?? null;
@@ -507,7 +471,6 @@ eq( 'the link reads the staged row without signing in', array( $preview['row']['
 check( '… through an anonymous visitor\'s field masks, without who staged it', ! array_key_exists( 'memo', $preview['row'] ) && ! in_array( 'memo', $preview['fields'], true ) && ! array_key_exists( 'by', $preview ), $preview );
 $html = fetch( (string) $link['url'] );
 check( 'the item\'s page renders the staged title, content and field with the link', str_contains( $html['body'], '<h1>Staged title</h1>' ) && str_contains( $html['body'], 'stagedmarker' ) && str_contains( $html['body'], 'Staged excerpt' ), $html['body'] );
-// A live edit to a field that is not staged, after staging: the staged version follows it.
 $db->update( 'posts', array( 'kicker' => 'Edited kicker' ), array( 'id' => $pid ) );
 eq( 'a later live edit to a field that was not staged shows in the staged row', api( 'GET', "/posts/$pid/staged", as: 'ed' )[1]['row']['kicker'], 'Edited kicker' );
 check( '… and on the previewed page', str_contains( fetch( (string) $link['url'] )['body'], 'Edited kicker' ) && str_contains( fetch( (string) $link['url'] )['body'], 'Staged excerpt' ) );
@@ -528,8 +491,6 @@ eq( 'a link expires after an hour by default', Staged::previewed( 'posts', $pid,
 putenv( 'SP_NOW' );
 isProblem( 'a link lives a day at most', api( 'POST', "/posts/$pid/staged/preview", array( 'ttl' => 86401 ), 'ed' ), 422, 'invalid_input', '/ttl' );
 
-// ================================================================ scheduled promote, on core's cron event
-
 isProblem( 'a scheduled promote needs a future time', api( 'POST', "/posts/$pid/staged/promote", array( 'at' => '2001-01-01T00:00:00Z' ), 'admin' ), 422, 'invalid_input', '/at' );
 isProblem( 'a scheduler who could not promote now is refused', api( 'POST', "/posts/$pid/staged/promote", array( 'at' => '2099-01-01T00:00:00Z' ), 'ed' ), 403, 'forbidden', '/memo' );
 $at            = gmdate( 'Y-m-d\TH:i:s.000\Z', time() + 7200 );
@@ -543,11 +504,10 @@ eq( 'the cron event before its time promotes nothing', array( $db->findFirst( 'p
 [, $cancelled] = api( 'POST', "/posts/$pid/staged/promote", array( 'at' => null ), 'ed' );
 eq( '`at: null` cancels the schedule and its cron event', array( $cancelled['promoteAt'], wp_next_scheduled( 'publish_future_post', array( $staged['id'] ) ) ), array( null, false ) );
 
-// A scheduled promote runs as its scheduler, under the rules as they are when it runs.
 api( 'PATCH', "/posts/{$other['id']}/staged", array( 'title' => 'Scheduled by Alice' ), 'admin' );
 $db->update( 'posts', array( 'authorId' => $profile['id'] ), array( 'id' => $other['id'] ) );
 [, $hers] = api( 'POST', "/posts/{$other['id']}/staged/promote", array( 'at' => $at ), 'alice' );
-$db->update( 'posts', array( 'authorId' => null ), array( 'id' => $other['id'] ) ); // the post is no longer hers
+$db->update( 'posts', array( 'authorId' => null ), array( 'id' => $other['id'] ) );
 putenv( 'SP_NOW=' . gmdate( 'Y-m-d\TH:i:s.000\Z', time() + 7201 ) );
 do_action( 'publish_future_post', $hers['id'] );
 putenv( 'SP_NOW' );
@@ -558,8 +518,6 @@ eq(
 	array( 'Untouched', null, 'not_found', 0 )
 );
 eq( '… and is not retried', wp_next_scheduled( 'publish_future_post', array( $hers['id'] ) ), false );
-
-// ================================================================ discard
 
 [, $other_link] = api( 'POST', "/posts/{$other['id']}/staged/preview", as: 'ed' );
 check( 'the link shows the staged page while it is staged', str_contains( fetch( (string) $other_link['url'] )['body'], '<h1>Scheduled by Alice</h1>' ), $other_link );
@@ -575,9 +533,6 @@ eq( 'the live item was never changed', $db->findFirst( 'posts', array( 'where' =
 check( 'a link to a discarded version shows the live page', str_contains( fetch( (string) $other_link['url'] )['body'], '<h1>Untouched</h1>' ), $other_link );
 eq( '… and reads nothing from the API', fetch( $other_link['api'] )['status'], 404 );
 
-// ================================================================ promote
-
-// The promote runs the update's unique check: a slug another post took since staging refuses it whole.
 $squatter = $db->insert(
 	'posts',
 	array(
@@ -586,8 +541,8 @@ $squatter = $db->insert(
 	),
 	true
 )[0];
-$queued   = $webhooks(); // the trusted updates above each queued one
-$traces   = $notes( $pid ); // … and left an afterUpdate trace
+$queued   = $webhooks();
+$traces   = $notes( $pid );
 isProblem( 'a promote runs the update\'s unique check', api( 'POST', "/posts/$pid/staged/promote", as: 'admin' ), 409, 'unique_violation', '/slug' );
 eq( 'the refused promote rolled back whole', array( $db->findFirst( 'posts', array( 'where' => array( 'id' => $pid ) ) )['title'], $staged_posts( $pid ), $notes( $pid ), $webhooks() ), array( 'Live title', array( $staged['id'] ), $traces, $queued ) );
 $db->delete( 'posts', array( 'id' => $squatter['id'] ) );
@@ -626,7 +581,6 @@ check(
 );
 check( '… and find it by its new text', str_contains( $live['api search'], 'Staged title' ), $live['api search'] );
 
-// A scheduled promote that is due runs as the user who scheduled it.
 api( 'PATCH', "/posts/$pid/staged", array( 'title' => 'Promoted by cron' ), 'ed' );
 [, $due] = api( 'POST', "/posts/$pid/staged/promote", array( 'at' => $at ), 'ed' );
 putenv( 'SP_NOW=' . gmdate( 'Y-m-d\TH:i:s.000\Z', time() + 7201 ) );
@@ -635,14 +589,10 @@ putenv( 'SP_NOW' );
 eq( 'a due scheduled promote makes the staged version live', array( $db->findFirst( 'posts', array( 'where' => array( 'id' => $pid ) ) )['title'], $staged_posts( $pid ), get_current_user_id() ), array( 'Promoted by cron', array(), 0 ) );
 eq( '… as an update by its scheduler, hooks included', array_slice( $notes( $pid ), -1 ), array( 'Staged title -> Promoted by cron by ' . $users['ed']['name'] ) );
 
-// ================================================================ abilities: one per step
-
 $names = array_values( array_filter( array_map( static fn ( $a ) => $a->get_name(), wp_get_abilities() ), static fn ( string $n ) => str_starts_with( $n, 'blog/posts-stage' ) ) );
 sort( $names );
 eq( 'each staged step is its own ability', $names, array( 'blog/posts-stage', 'blog/posts-staged-compare', 'blog/posts-staged-discard', 'blog/posts-staged-get', 'blog/posts-staged-preview', 'blog/posts-staged-promote' ) );
 eq( 'a table kind has none', wp_has_ability( 'blog/comments-stage' ), false );
-// Who is offered them: core's abilities list, one ability's description and the MCP tools list show
-// a staged ability only to a caller whose update rule on the kind may allow something.
 $listed                     = static function ( ?string $as ) use ( $site ): array {
 	$site->actAs( $as );
 	try {
@@ -676,7 +626,6 @@ check(
 eq( '… but not the admin-only authors kind\'s', array( array_values( array_filter( $editor, static fn ( string $n ) => str_starts_with( $n, 'blog/authors-' ) ) ), $item ), array( array(), 404 ) );
 [, $admin, $item] = $listed( 'admin' );
 eq( 'an admin is offered the authors kind\'s too', array( in_array( 'blog/authors-staged-promote', $admin, true ), $item ), array( true, 200 ) );
-// The MCP adapter's own filter, as its tools/list runs it.
 $tools = static function ( ?string $as ) use ( $site ): array {
 	$site->actAs( $as );
 	try {
@@ -698,7 +647,6 @@ $run = static function ( string $ability, array $input, ?string $as ) use ( $sit
 	try {
 		$out = wp_get_ability( $ability )->execute( $input );
 
-		// An ability answers in wire form (objects); read it as a client would, from its JSON.
 		return is_wp_error( $out ) ? array( $out->get_error_data()['status'] ?? null, $out->get_error_code() ) : json_decode( (string) json_encode( $out ), true );
 	} finally {
 		wp_set_current_user( 0 );
@@ -742,7 +690,6 @@ eq(
 	),
 	array( 404, 'sp_not_found' )
 );
-// A credential held to staging: a site policy on core's own permission filter refuses the promote ability by name.
 $stage_only = static fn ( mixed $allowed, string $name ): mixed => 'blog/posts-staged-promote' === $name ? false : $allowed;
 add_filter( 'wp_ability_permission_result', $stage_only, 10, 2 );
 $refused    = $run( 'blog/posts-staged-promote', array( 'id' => $pid ), 'ed' );
@@ -776,8 +723,6 @@ $run(
 );
 eq( 'the discard ability ends the staged version', array( array_keys( (array) $run( 'blog/posts-staged-discard', array( 'id' => $pid ), 'ed' ) ), $staged_posts( $pid ) ), array( array( 'revision' ), array() ) );
 
-// ================================================================ `wp spacepress staged`, the trusted CLI
-
 [$code, $out] = $site->cli( 'staged', 'stage', 'posts', (string) $pid, '{"title":"Staged from the CLI","memo":"cli memo"}' );
 eq( 'wp spacepress staged stage', array( $code, $out['data']['row']['title'] ?? null, $out['data']['row']['memo'] ?? null, array_key_exists( 'by', $out['data'] ) ? $out['data']['by'] : 'unset' ), array( 0, 'Staged from the CLI', 'cli memo', null ) );
 [, $out] = $site->cli( 'staged', 'list' );
@@ -802,8 +747,6 @@ eq( 'wp spacepress staged promote --rev refuses a stale token', array( $code, $o
 eq( '… and takes the current one', $site->cli( 'staged', 'discard', 'posts', (string) $pid, '--rev=' . $shown['data']['_rev'] )[0], 0 );
 [$code, $out] = $site->cli( 'staged', 'frobnicate', 'posts', (string) $pid );
 eq( 'an unknown staged command is a usage error', array( $code, $out['error']['code'] ?? null ), array( 1, 'invalid_command' ) );
-
-// ================================================================ a hidden part inside a staged group
 
 $db->update(
 	'posts',
@@ -863,13 +806,9 @@ eq(
 	)
 );
 
-// ================================================================ a deleted item takes its staged version with it
-
 api( 'PATCH', "/posts/{$other['id']}/staged", array( 'title' => 'Going away' ), 'ed' );
 $db->purge( 'posts', array( 'id' => $other['id'] ) );
 eq( 'purging the item deletes its staged revision', $staged_posts( $other['id'] ), array() );
-
-// ================================================================ _rev tokens and edit locks
 
 $rev      = $db->insert(
 	'posts',
@@ -887,8 +826,6 @@ check( 'an item read carries an opaque _rev', is_string( $token ) && '' !== $tok
 eq( 'every reader gets the same live _rev, whoever asks', array( api( 'GET', "/posts/$rev" )[1]['_rev'] ?? null, api( 'GET', "/posts/$rev", as: 'admin' )[1]['_rev'] ?? null ), array( $token, $token ) );
 eq( 'a table row with revisions carries _rev too', is_string( api( 'GET', '/comments', as: 'ed' )[1][0]['_rev'] ?? null ), true );
 
-// A list reads its page's tokens together: each one is the token the item's own read gives, with
-// something staged or not, for every reader, and the statements a list runs don't grow with it.
 $batch = array();
 foreach ( array( 'First', 'Second', 'Third', 'Fourth', 'Fifth', 'Sixth' ) as $n => $title ) {
 	$batch[] = $db->insert(
@@ -902,11 +839,11 @@ foreach ( array( 'First', 'Second', 'Third', 'Fourth', 'Fifth', 'Sixth' ) as $n 
 		true
 	)[0]['id'];
 }
-$db->update( 'posts', array( 'excerpt' => 'edited' ), array( 'id' => $batch[1] ) ); // a newer revision
-api( 'PATCH', "/posts/{$batch[2]}/staged", array( 'excerpt' => 'staged' ), 'ed' ); // a staged version
+$db->update( 'posts', array( 'excerpt' => 'edited' ), array( 'id' => $batch[1] ) );
+api( 'PATCH', "/posts/{$batch[2]}/staged", array( 'excerpt' => 'staged' ), 'ed' );
 api( 'PATCH', "/posts/{$batch[3]}/staged", array( 'title' => 'Page Fourth staged' ), 'ed' );
 add_post_meta( $batch[4], 'sp_kicker', 'first' );
-add_post_meta( $batch[4], 'sp_kicker', 'second' ); // the same key twice: the order of both rows is part of the token
+add_post_meta( $batch[4], 'sp_kicker', 'second' );
 $listed = static fn ( ?string $as, array $ids ): array => array_column(
 	api(
 		'GET',
@@ -929,8 +866,6 @@ foreach ( array( 'ed', 'admin', null ) as $as ) {
 eq( '… six different tokens', count( array_unique( $listed( 'ed', $batch ) ) ), 6 );
 $staging = static fn ( int $id ): ?string => api( 'GET', "/posts/$id/staged", as: 'ed' )[1]['_rev'] ?? null;
 check( 'a staged token differs from the item\'s, and from another item\'s staged token', $staging( $batch[2] ) !== $listed( 'ed', $batch )[ $batch[2] ] && $staging( $batch[2] ) !== $staging( $batch[3] ) );
-// The token itself, worked out here one item at a time from what the database holds: reading a
-// page's tokens together must not change one byte of any of them.
 $token_of = static function ( int $id, bool $staged ) use ( $site, $schema ): string {
 	$prefix    = (string) $schema['collections']['posts']['wp']['metaPrefix'];
 	$post      = $site->sql( 'SELECT ID, post_modified_gmt, post_status, post_name, post_title, post_content, post_excerpt, post_date_gmt, post_password, post_author FROM {prefix}posts WHERE ID = ?', array( $id ) )[0];
@@ -966,7 +901,6 @@ wp_set_current_user( 0 );
 $via_ability = is_wp_error( $via_ability ) ? array( $via_ability->get_error_message() ) : array_column( $via_ability['rows'], '_rev', 'id' );
 ksort( $via_ability );
 eq( '… and so does each row an agent lists through the ability', $via_ability, $single( 'ed', $batch ) );
-// A list's token writes; once someone else commits, the same token is refused.
 $mine = $listed( 'ed', $batch )[ $batch[0] ];
 eq(
 	'the token a list gave writes the item',
@@ -1011,16 +945,13 @@ $statements = static function ( array $ids ) use ( $listed ): int {
 
 	return $n;
 };
-// The item with one meta key stored twice is left out: its stored row is read on its own
-// (Db::editorRows), as before.
 $unstaged = array( $batch[0], $batch[1], $batch[5] );
 eq( 'a list of three items runs as many statements as a list of two', $statements( $unstaged ), $statements( array_slice( $unstaged, 0, 2 ) ) );
 check( '… at most six', $statements( $unstaged ) <= 6, $statements( $unstaged ) );
 $with_staged = array( ...$unstaged, $batch[2], $batch[3] );
 check( 'staged versions on the page cost two statements, not two for each', $statements( $with_staged ) <= $statements( $unstaged ) + 2, array( $statements( $with_staged ), $statements( $unstaged ) ) );
 
-// The item's own write with a stale token: refused, and the problem says what changed and carries the new token.
-$db->update( 'posts', array( 'excerpt' => 'two' ), array( 'id' => $rev ) ); // someone else's edit after the read
+$db->update( 'posts', array( 'excerpt' => 'two' ), array( 'id' => $rev ) );
 [$code, $stale] = api(
 	'PATCH',
 	"/posts/$rev",
@@ -1080,7 +1011,6 @@ $token = api( 'GET', "/posts/$rev", as: 'ed' )[1]['_rev'];
 $db->update( 'posts', array( 'excerpt' => 'four' ), array( 'id' => $rev ) );
 eq( 'a DELETE with a stale _rev is refused too', api( 'DELETE', "/posts/$rev", as: 'ed', query: array( '_rev' => $token ) )[0], 409 );
 
-// A staged version's token covers the staged version as well; the item's token does not change when someone stages.
 $item_token     = api( 'GET', "/posts/$rev", as: 'ed' )[1]['_rev'];
 [$code, $first] = api(
 	'PATCH',
@@ -1131,7 +1061,6 @@ isProblem(
 	'not_found'
 );
 
-// ---- core's edit lock: _edit_lock, as the block editor sets it
 require_once ABSPATH . 'wp-admin/includes/post.php';
 $site->actAs( 'admin' );
 wp_set_post_lock( $rev );
@@ -1150,7 +1079,6 @@ isProblem( '… a delete', api( 'DELETE', "/posts/$rev", as: 'ed' ), 409, 'locke
 eq( 'the holder writes', api( 'PATCH', "/posts/$rev", array( 'excerpt' => 'holder' ), 'admin' )[0], 200 );
 eq( 'reading is never refused', api( 'GET', "/posts/$rev", as: 'ed' )[0], 200 );
 isProblem( 'a subscriber learns of no lock: the missing row\'s 404 whatever is locked', api( 'PATCH', "/posts/$rev", array( 'excerpt' => 'x' ), 'sub' ), 404, 'not_found' );
-// Core REST and abilities are refused the same way.
 $site->actAs( 'ed' );
 $ability_locked = wp_get_ability( 'blog/posts-update' )->execute(
 	array(
@@ -1165,7 +1093,6 @@ wp_set_current_user( 0 );
 eq( 'core REST\'s update of the item is refused while it is locked', array( $core_locked->get_status(), $core_locked->as_error()?->get_error_code() ), array( 409, 'sp_locked' ) );
 eq( '… and so is the update ability', is_wp_error( $ability_locked ) ? array( $ability_locked->get_error_code(), $ability_locked->get_error_data()['status'] ?? null ) : $ability_locked, array( 'sp_locked', 409 ) );
 eq( 'nothing of either was written', $db->findFirst( 'posts', array( 'where' => array( 'id' => $rev ) ) )['excerpt'], 'holder' );
-// Taking over: the editor's "Take over".
 [$code, $taken] = api(
 	'PATCH',
 	"/posts/$rev",
@@ -1216,7 +1143,6 @@ isProblem(
 	404,
 	'not_found'
 );
-// A lock lapses when its heartbeat stops (core's 150-second window).
 update_post_meta( $rev, '_edit_lock', ( time() - 600 ) . ':' . $site->userId( 'ed' ) );
 eq( 'a lapsed lock refuses nobody', api( 'PATCH', "/posts/$rev", array( 'excerpt' => 'lapsed' ), 'admin' )[0], 200 );
 eq(
@@ -1231,9 +1157,6 @@ eq(
 	0
 );
 
-// ================================================================ review fixes
-
-// 1. A promote scheduled by a signed-out caller runs as a signed-out caller, never as the system.
 $guest = $db->insert(
 	'guestbook',
 	array(
@@ -1250,8 +1173,6 @@ $at                 = gmdate( 'Y-m-d\TH:i:s.000\Z', time() + 7200 );
 eq( 'an anonymous caller schedules a promote of what it staged', array( $code, $scheduled['promoteAt'] ?? null ), array( 200, $at ) );
 $rid = $staged_posts( $guest )[0];
 eq( '… recorded as anonymous, never as the trusted CLI', json_decode( (string) get_post_meta( $rid, Staged::META, true ), true )['promoteBy'] ?? null, 'anonymous' );
-// Before it runs, trusted code stages the admin-only field into the same version. The anonymous
-// promote must refuse it rather than make it live with the system's authority.
 $site->cli( 'staged', 'stage', 'guestbook', (string) $guest, '{"mood":"furious"}' );
 eq( '… the schedule survives the trusted stage', json_decode( (string) get_post_meta( $rid, Staged::META, true ), true )['promoteBy'] ?? null, 'anonymous' );
 $due = static function () use ( $rid ): void {
@@ -1266,7 +1187,6 @@ eq(
 	array( $row['mood'], $row['name'], json_decode( (string) get_post_meta( $rid, Staged::META, true ), true )['error']['code'] ?? null ),
 	array( 'calm', 'Guest live', 'unauthenticated' )
 );
-// A scheduled record that names no actor (as one could from before actors were named).
 update_metadata(
 	'post',
 	$rid,
@@ -1288,7 +1208,6 @@ eq(
 );
 $site->cli( 'staged', 'discard', 'guestbook', (string) $guest );
 
-// 2. After a discard, a reader can't tell a staged version ever existed; a promote counts as one update.
 $traceless = $db->insert(
 	'posts',
 	array(
@@ -1327,7 +1246,6 @@ check(
 	)
 );
 
-// 3. The preview page shows only what an anonymous visitor may read of the staged change.
 $masked = $db->insert(
 	'posts',
 	array(
@@ -1348,11 +1266,10 @@ api(
 	'admin'
 );
 [, $masked_link] = api( 'POST', "/posts/$masked/staged/preview", as: 'admin' );
-$page_body       = fetch( (string) $masked_link['url'] )['body']; // the template prints sp_memo too
+$page_body       = fetch( (string) $masked_link['url'] )['body'];
 check( 'the preview page renders the staged field anyone may read', str_contains( $page_body, 'staged excerpt' ), $page_body );
 check( '… and never the admin-only one, staged or live', ! str_contains( $page_body, 'staged secret memo' ) && ! str_contains( $page_body, 'live memo' ), $page_body );
 
-// 4. A rule that throws on the staged data answers as a refusal: the same 404 as with nothing staged.
 $riddle = $db->insert(
 	'riddles',
 	array(
@@ -1371,7 +1288,6 @@ eq(
 );
 eq( '… which is the 404', $with_throw[0], 404 );
 
-// 5. A promote fires the REST hooks an API update fires.
 $rest_seen = array();
 foreach ( array( 'rest_insert_sp_posts', 'rest_after_insert_sp_posts' ) as $hook ) {
 	add_action(
@@ -1399,8 +1315,6 @@ eq(
 	array( array( 'rest_insert_sp_posts', $hooked, 'Hooked promoted', false ), array( 'rest_after_insert_sp_posts', $hooked, 'Hooked promoted', false ) )
 );
 
-// Listeners on core's post hooks: staging writes a revision post, which must not look like a change
-// to the live item to anything that purges or pings it.
 $live_posts = array();
 $listen     = static function ( mixed $post ) use ( &$live_posts ): void {
 	$id           = $post instanceof \WP_Post ? $post->ID : (int) $post;
@@ -1430,9 +1344,6 @@ eq( 'staging announces no URL purge', $announced, array() );
 eq( '… and every post hook it fires is for the revision post, never the live item', array_values( array_unique( $live_posts ) ), array( 'revision' ) );
 remove_action( 'sp_purge_urls', $purge );
 
-// wp-admin's save (edit_post) runs core's revision upgrade when the oldest revision core lists has
-// no version it reads; an item that has no revision of its own yet (one made by an import) has
-// only the staged one.
 $bare = $db->insert(
 	'posts',
 	array(

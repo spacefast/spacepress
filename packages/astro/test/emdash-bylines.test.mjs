@@ -89,7 +89,6 @@ test("published WordPress credits render through the pinned Astro byline compone
   assert.deepEqual(sample.data.bylines.map((c) => [c.byline.displayName, c.roleLabel]), [
     ["Field Notes Desk", null], ["Guest Contributor", "Guest essay"],
   ]);
-  // WP-CLI on PHP 8.5 may print its own deprecations before the JSON line.
   const output = wp("spacepress", "find", "posts");
   const { data: savedPosts } = JSON.parse(output.split("\n").find((line) => line.startsWith("{")));
   const saved = savedPosts.find((item) => item.title === "First");
@@ -103,7 +102,6 @@ test("published WordPress credits render through the pinned Astro byline compone
   assert.match(secondPage.querySelector(".byline").textContent, /A\. Writer, Guest Press \(Photography\)/);
   assert.doesNotMatch(secondPage.body.textContent, /private-account/);
 
-  // Build the original display component against the same anonymous WordPress backend.
   const frontend = join(work, "frontend");
   mkdirSync(join(frontend, "src/pages"), { recursive: true });
   symlinkSync(resolve(import.meta.dirname, "../node_modules"), join(frontend, "node_modules"), "dir");

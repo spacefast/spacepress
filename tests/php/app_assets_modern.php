@@ -2,13 +2,6 @@
 
 declare(strict_types=1);
 
-/*
- * Modern asset pipeline end-to-end on WordPress over HTTP (tests/app_router.rs
- * `modern_asset_pipeline_works_end_to_end_on_wordpress`): tests CSS @import bundling, minification,
- * small-CSS inlining vs large-CSS external linking, @font-face + priority <Image> preloads,
- * auto image dimensions, Vite query modifiers (?raw/?inline/?url/?meta), and client component asset imports.
- */
-
 require __DIR__ . '/wp.php';
 
 $site = wpSite(
@@ -94,7 +87,6 @@ $rawNode    = $xpath->query( '//*[@data-raw]' )->item( 0 );
 $cssUrlNode = $xpath->query( '//*[@data-css-url]' )->item( 0 );
 $cssUrlHref = $cssUrlNode instanceof DOMElement ? $cssUrlNode->getAttribute( 'data-css-url' ) : '';
 
-// Inspect the Interactivity API config script for client component assets.
 $configScript = '';
 foreach ( $xpath->query( '//script[@id="wp-script-module-data-@wordpress/interactivity"]' ) as $sc ) {
 	$configScript = $sc->textContent;

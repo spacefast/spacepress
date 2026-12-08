@@ -45,7 +45,6 @@ test('both setup inputs are inside the site and are removed after WP-CLI exits',
 test('native WordPress creation selects the stable update offered from the floor, never a pre-release', async () => {
   const offered = async (offers) => ({ ok: true, json: async () => ({ offers }) });
   assert.equal(await wordpressVersion(async (url) => {
-    // The stable channel: the beta channel would offer 7.2's release candidates from 7.1.
     assert.match(url, /\?version=7\.1$/);
     return offered([{ response: 'upgrade', version: '7.1.4' }, { response: 'autoupdate', version: '7.1.4' }]);
   }), '7.1.4');
@@ -354,7 +353,6 @@ test('watch inputs include imported TypeScript, public files and Markdown pages 
   const nestedChange = await sourceDigest(project);
   assert.notEqual(nestedChange, newDirectory);
   await waitForDigest(nestedChange);
-  // A stylesheet or an image a page imports is a build input: its bytes name the file the page links.
   await mkdir(join(project, 'sp/app'), { recursive: true });
   await writeFile(join(project, 'sp/app/site.css'), 'body { margin: 0 }');
   const stylesheet = await sourceDigest(project);
@@ -368,7 +366,6 @@ test('watch inputs include imported TypeScript, public files and Markdown pages 
   const image = await sourceDigest(project);
   assert.notEqual(image, restyled);
   await waitForDigest(image);
-  // A Markdown page is a build input; Markdown elsewhere (a README, notes) is not.
   await mkdir(join(project, 'sp/app/about'), { recursive: true });
   await writeFile(join(project, 'sp/app/about/page.md'), '# About');
   const markdownPage = await sourceDigest(project);
@@ -378,7 +375,6 @@ test('watch inputs include imported TypeScript, public files and Markdown pages 
   const markdownEdit = await sourceDigest(project);
   assert.notEqual(markdownEdit, markdownPage);
   await waitForDigest(markdownEdit);
-  // The project's styles are a build input too.
   await writeFile(join(project, 'sp/theme.json'), '{"version":3}');
   const styles = await sourceDigest(project);
   assert.notEqual(styles, markdownEdit);
@@ -386,8 +382,6 @@ test('watch inputs include imported TypeScript, public files and Markdown pages 
   await writeFile(join(project, 'README.md'), 'notes');
   await writeFile(join(project, 'sp/app/about/notes.md'), 'notes');
   assert.equal(await sourceDigest(project), styles);
-  // Adding `@spacepress/frontend` to package.json while watching turns on Tailwind-scanned inputs
-  // without restarting dev (even when SP_DEV_FRONTEND was unset at startup).
   await writeFile(join(project, 'package.json'), '{"devDependencies":{"@spacepress/frontend":"0.1.0"}}');
   const legacyFrontend = await sourceDigest(project);
   await waitForDigest(legacyFrontend);
@@ -395,8 +389,6 @@ test('watch inputs include imported TypeScript, public files and Markdown pages 
   const legacyTailwind = await sourceDigest(project);
   assert.notEqual(legacyTailwind, legacyFrontend);
   await waitForDigest(legacyTailwind);
-  // Removing the dependency turns it back off, and adding `browser` in spacepress.config.ts turns
-  // it on again (including a quoted key).
   await writeFile(join(project, 'package.json'), '{}');
   const manifestOff = await sourceDigest(project);
   await waitForDigest(manifestOff);
@@ -412,8 +404,6 @@ test('watch inputs include imported TypeScript, public files and Markdown pages 
   await writeFile(join(project, 'spacepress.config.ts'), 'export default defineConfig({ name: "site" });\n');
   const configOff = await sourceDigest(project);
   await waitForDigest(configOff);
-  // With SP_DEV_FRONTEND set (the compiler's startup signal for `spacepress dev`), what
-  // Tailwind scans is a build input too, and explicit boolean overrides take precedence.
   process.env.SP_DEV_FRONTEND = '1';
   t.after(() => { delete process.env.SP_DEV_FRONTEND; });
   const frontend = await sourceDigest(project);
@@ -431,37 +421,29 @@ test('watch inputs include imported TypeScript, public files and Markdown pages 
 });
 
 test('--url and --host name one address for WordPress and one for SpacePress to listen on, and refuse what names none', () => {
-  // Neither: Studio's own http://localhost:<port>, and nothing but its loopback listener.
   assert.deepEqual(siteAddress(['--no-watch'], 8791), { url: null, listen: null });
-  // --host: SpacePress listens there on the site's port, and that is the address WordPress writes.
   assert.deepEqual(siteAddress(['--host=10.0.0.24'], 8791), { url: 'http://10.0.0.24:8791', listen: '10.0.0.24' });
   assert.deepEqual(siteAddress(['--host=dev-box.lan'], 8791), { url: 'http://dev-box.lan:8791', listen: 'dev-box.lan' });
   assert.deepEqual(siteAddress(['--host=fd7a:115c::57'], 8791), { url: 'http://[fd7a:115c::57]:8791', listen: 'fd7a:115c::57' });
-  // --url: a proxy in front serves another scheme, host or port; SpacePress listens nowhere new.
   assert.deepEqual(siteAddress(['--no-watch', '--url=https://box.example.ts.net:8443/'], 8791), { url: 'https://box.example.ts.net:8443', listen: null });
   assert.deepEqual(siteAddress(['--url=https://box.example.ts.net'], 8791), { url: 'https://box.example.ts.net', listen: null });
-  // Both: listen on one address, announce another.
   assert.deepEqual(siteAddress(['--host=10.0.0.24', '--url=http://dev-box.lan:8791'], 8791), { url: 'http://dev-box.lan:8791', listen: '10.0.0.24' });
   assert.deepEqual(siteAddress(['--url=http://[fd7a:115c::57]:8443'], 8791), { url: 'http://[fd7a:115c::57]:8443', listen: null });
   for (const url of ['box.example.ts.net', 'ftp://box.example', 'https://box.example/blog', 'https://box.example/?a=1', 'https://user:secret@box.example', '']) {
     assert.throws(() => siteAddress([`--url=${url}`], 8791), /--url takes an address such as https:\/\/box\.example\.ts\.net:8443/, url);
   }
-  // A host that is no DNS name: the URL parser keeps quotes and decodes %27, so these are refused here.
   for (const url of ["http://a'.print(1).'.test", 'http://a%27b.test', 'http://a\\b.test', 'http://a$b.test', 'http://0.0.0.0:8443', 'http://[::]:8443']) {
     assert.throws(() => siteAddress([`--url=${url}`], 8791), /--url takes an address/, url);
   }
-  // WordPress writes one address into every page: "all interfaces" names none, however it is spelled.
   for (const host of ['fe80::1%eth0', '0.0.0.0', '::', '0:0:0:0:0:0:0:0', '::ffff:0.0.0.0', '::ffff:0:0', '0::0', '0', '2130706433', '*', '', 'a/b', 'http://10.0.0.24', '10.0.0.24:8791', 'a b', "a'b"]) {
     assert.throws(() => siteAddress([`--host=${host}`], 8791), /--host takes one address or name of this machine/, host);
   }
-  // The listener lives in the spacepress dev process, and --no-watch leaves none.
   assert.throws(() => siteAddress(['--no-watch', '--host=10.0.0.24'], 8791), /--host needs spacepress dev to keep running/);
 });
 
 test('--host is bound as the address it resolves to, never every interface', { timeout: 10000 }, async () => {
   assert.equal(await listenAddress('127.0.0.1'), '127.0.0.1');
   assert.match(await listenAddress('localhost'), /^(127\.0\.0\.1|::1)$/);
-  // Checked again after resolving, for whatever spelling siteAddress let through, by the relay itself.
   await assert.rejects(listenAddress('0.0.0.0'), /every interface/);
   for (const host of ['0.0.0.0', '::']) {
     const bound = await forward(host, 0, 1).then((relay) => relay.close().then(() => true), () => false);
@@ -483,7 +465,6 @@ test('the address file is PHP that only holds the address', () => {
   }
 });
 
-// wp-config.php patched as spacepress dev patches it, with this machine's `php` in place of Studio's.
 function patch(source) {
   const dir = mkdtempSync(join(tmpdir(), 'sp-config-'));
   try {
@@ -499,10 +480,8 @@ function patch(source) {
 const ADDRESS = "if ( is_file( ABSPATH . 'sp-dev-address.php' ) ) { require ABSPATH . 'sp-dev-address.php'; } // spacepress dev --url / --host";
 
 test('PHP prints an offset, or the start is refused', async () => {
-  // Anything but a number from PHP (a notice, a warning) is refused, never read as an offset.
   await assert.rejects(settingsOffset(async () => 'Notice: something 12\n3', '/x'), /Could not read wp-config\.php/);
   assert.equal(await settingsOffset(async () => '42\n', '/x'), 42);
-  // The path reaches PHP as one escaped string: a quote in it doesn't end the string.
   let seen = '';
   await settingsOffset(async (code) => { seen = code; return '-1'; }, "/tmp/it's/wp-config.php");
   assert.ok(seen.startsWith("$sp_config = '/tmp/it\\'s/wp-config.php';"), seen);
@@ -512,7 +491,6 @@ test('the address reaches WordPress before it loads, from one line in wp-config.
   const php = addressPhp('https://box.example.ts.net:8443');
   assert.equal(php.split("'https://box.example.ts.net:8443'").length, 2);
   for (const option of ['pre_option_home', 'pre_option_siteurl']) assert.ok(php.includes(`'${option}'`), option);
-  // Hooks set before wp-settings.php loads plugin.php, and through add_filter where WP-CLI loaded it first.
   assert.match(php, /function_exists\( 'add_filter' \)/);
   assert.match(php, /\$GLOBALS\['wp_filter'\]/);
   const config = "<?php\ndefine( 'WP_DEBUG', false );\n/* That's all, stop editing! Happy publishing. */\n\nif ( ! defined( 'ABSPATH' ) ) {\n\tdefine( 'ABSPATH', __DIR__ . '/' );\n}\n\n/** Sets up WordPress vars and included files. */\nrequire_once ABSPATH . 'wp-settings.php';\n";
@@ -524,13 +502,9 @@ test('the address reaches WordPress before it loads, from one line in wp-config.
   assert.equal(patched.replace(`${lines[at]}\n`, ''), config);
   assert.equal(withAddressLine(patched, -1), patched);
   await assert.rejects(patch("<?php\ndefine( 'WP_DEBUG', false );\n"), /wp-config\.php does not load wp-settings\.php/);
-  // A require that is the body of an if or else, or part of an expression: a line put before it
-  // would change what runs, so nothing is written.
   for (const body of ["if ( $a )\n\trequire_once ABSPATH . 'wp-settings.php';\nelse\n\texit;\n", "if ( $a ) { exit; } else\nrequire_once ABSPATH . 'wp-settings.php';\n", "$x = 1 +\nrequire_once ABSPATH . 'wp-settings.php';\n", "function f() {\nrequire_once ABSPATH . 'wp-settings.php';\n}\n"]) {
     await assert.rejects(patch(`<?php\n${body}`), /in a statement of its own/, body);
   }
-  // The require PHP runs, not a copy of it in a comment, a string, a heredoc, an attribute or text
-  // outside PHP, as PHP's tokenizer reads them (short_open_tag off, as on Studio).
   const settings = "require_once ABSPATH . 'wp-settings.php';";
   const decoys = [
     `/* old:\n${settings}\n*/`,
@@ -554,30 +528,21 @@ test('the address reaches WordPress before it loads, from one line in wp-config.
     assert.equal(lines[at - 1], '}', decoy);
     assert.equal(lines.filter((line) => line.startsWith('if ( is_file( ABSPATH')).length, 1, decoy);
   }
-  // Braces in strings are no tokens of their own, so they open and close nothing. The bootstrap at
-  // the end is the one patched.
   for (const lead of ['$help = "$x}";\nfunction f() {\n$a = 1;\n}', '$help = "$x{";', '$help = "${x}";\n$y = "{$z}";']) {
     const source = `<?php\n${lead}\n${settings}\n`;
     const lines = (await patch(source)).split('\n');
     assert.equal(lines.at(-3), ADDRESS, lead);
     assert.equal(lines.at(-2), settings, lead);
   }
-  // Alternative control syntax can leave a block open at the end of a file: refused, not guessed.
   await assert.rejects(patch(`<?php\nif (false):\n$a = 1;\n${settings}\nendif;\n${settings}\n`), /in a statement of its own/);
-  // A second require of wp-settings.php, here dormant in a function, and a last require that may
-  // never run, after an earlier bootstrap and an early stop: refused.
   await assert.rejects(patch(`<?php\n$help = "$x}";\nfunction f() {\n${settings}\n}\n${settings}\n`), /in a statement of its own/);
   for (const stop of ['return;', 'exit;', 'die();', 'goto done;\ndone:']) {
     await assert.rejects(patch(`<?php\n${settings}\n${stop}\n${settings}\n`), /in a statement of its own/, stop);
   }
   await assert.rejects(patch(`<?php\nif ( $a ) { return; }\n${settings}\n`), /in a statement of its own/);
-  // Code after the require: it isn't the last statement, so refused.
   await assert.rejects(patch(`<?php\n${settings}\ndefine( 'LATE', 1 );\n`), /in a statement of its own/);
-  // The require must start its line: another statement before it on the line is refused.
   await assert.rejects(patch(`<?php\n$a = 1; ${settings}\n`), /in a statement of its own/);
-  // A closing tag and blank text after it are fine.
   assert.match(await patch(`<?php\n${settings}\n?>\n\n`), /sp-dev-address\.php/);
-  // Only in a decoy: nothing runs it, so nothing is changed.
   await assert.rejects(patch(`<?php\n/*\n${settings}\n*/\n`), /in a statement of its own/);
   const commented = await patch("<?php\ndefine( 'A', 1 ); // one\n/** Sets up WordPress vars and included files. */\nrequire_once( ABSPATH . 'wp-settings.php' );\n");
   assert.match(commented, /sp-dev-address\.php/);
@@ -591,10 +556,8 @@ test('--host passes connections to the loopback listener untouched and lets go o
   const relay = await forward('127.0.0.1', 0, upstream.address().port);
   const response = await fetch(`http://127.0.0.1:${relay.port}/`);
   assert.equal(await response.text(), `127.0.0.1:${relay.port} ${body}`);
-  // A browser's idle connection (this one is kept alive) does not keep spacepress dev from stopping.
   await relay.close();
   await assert.rejects(fetch(`http://127.0.0.1:${relay.port}/`));
-  // An address that is not this machine's is refused with the address in the message.
   await assert.rejects(forward('192.0.2.1', 0, upstream.address().port), /Cannot listen on 192\.0\.2\.1:0/);
 });
 
@@ -604,26 +567,19 @@ test('Vite is put where the browser that opens the site can reach it, or not use
   const asked = [];
   const answers = (body, ok = true) => async (url) => { asked.push(url); return { ok, text: async () => body }; };
   const unreachable = async (url) => { asked.push(url); throw new Error('ECONNREFUSED'); };
-  // Opened on this machine: Vite's own address, and nothing is asked of the site.
   assert.equal(await viteAddress({ ...vite, site: local, local, fetcher: unreachable }), 'http://localhost:5199');
   assert.deepEqual(asked, []);
-  // A proxy that passes /__sp_vite/ on: the site's own address, http or https.
   for (const site of ['https://box.example.ts.net:8443', 'http://box.example.ts.net:8080']) {
     assert.equal(await viteAddress({ ...vite, site, local, fetcher: answers('tok\n') }), '');
     assert.equal(asked.at(-1), `${site}/__sp_vite/@spacepress/ping`);
   }
-  // A proxy that passes only WordPress on answers the ping with a page, a 404, or not at all:
-  // an https page may not load Vite over http, and another machine cannot reach localhost.
   for (const fetcher of [answers('<html>WordPress</html>'), answers('tok', false), answers('other session'), unreachable]) {
     assert.equal(await viteAddress({ ...vite, site: 'https://box.example.ts.net:8443', local, fetcher }), null);
     assert.equal(await viteAddress({ ...vite, site: 'http://box.example.ts.net:8080', local, fetcher }), null);
   }
-  // --url naming this machine by another loopback port (a local proxy): Vite's own address works.
   assert.equal(await viteAddress({ ...vite, site: 'http://localhost:9000', local, fetcher: unreachable }), 'http://localhost:5199');
-  // --host: Vite listens on that address too, so an http page reaches it there, IPv6 in brackets.
   assert.equal(await viteAddress({ ...vite, host: '10.0.0.24', listen: true, site: 'http://10.0.0.24:8787', local, fetcher: unreachable }), 'http://10.0.0.24:5199');
   assert.equal(await viteAddress({ ...vite, host: 'fd00::24', listen: true, site: 'http://[fd00::24]:8787', local, fetcher: unreachable }), 'http://[fd00::24]:5199');
-  // --host with an https --url that passes nothing on: mixed content, so not used.
   assert.equal(await viteAddress({ ...vite, host: '10.0.0.24', listen: true, site: 'https://box.example.ts.net', local, fetcher: unreachable }), null);
 });
 
@@ -635,7 +591,6 @@ test('each built launcher of a served entry is replaced, and a stylesheet entry 
   assert.deepEqual(launcherMap(entries, { main: '/__sp_vite/@spacepress/main.js' }), {
     '/spacepress-assets/entrypoints/main-abc.js': '/__sp_vite/@spacepress/main.js',
   });
-  // The filter only touches the app's own script modules on this site, and resolves a path against the site.
   assert.match(FRONTEND_PLUGIN, /str_starts_with\(\$id, 'spacepress-app-script-'\)/);
   assert.match(FRONTEND_PLUGIN, /str_starts_with\(\$vite, '\/'\) \? home_url\(\$vite\) : \$vite/);
   const lint = execFileSync('php', ['-l'], { input: FRONTEND_PLUGIN, encoding: 'utf8' });
@@ -660,13 +615,11 @@ test('a rebuild copies only the plugins whose files changed', async (t) => {
   await writeFile(join(content, 'plugins/spacepress-app-test.zip'), 'app zip 1');
   await writeFile(join(content, 'plugins/spacepress-runtime.zip'), 'runtime zip 1');
   await writeFile(join(content, 'spacepress-manifest.json'), JSON.stringify(manifest));
-  // The print is the build's ZIP, a dependency's pinned tree hash, else the version.
   const first = await pluginPrints(content, manifest);
   assert.equal(first['action-scheduler'], 'tree-1');
   assert.match(first['spacepress-app-test'], /^[0-9a-f]{64}$/);
   await publishPlugins(content, managed);
 
-  // A page edit: the app plugin's files and ZIP change, nothing else does.
   for (const slug of Object.keys(manifest.plugins)) await writeFile(join(content, 'plugins', slug, `${slug}.php`), 'second');
   await writeFile(join(content, 'plugins/spacepress-app-test.zip'), 'app zip 2');
   const second = await pluginPrints(content, manifest);
@@ -676,7 +629,6 @@ test('a rebuild copies only the plugins whose files changed', async (t) => {
   assert.equal(await published('spacepress-app-test'), 'second');
   assert.equal(await published('spacepress-runtime'), 'first');
   assert.equal(await published('action-scheduler'), 'first');
-  // A plugin the site lost is copied again even when its print did not change.
   await rm(join(plugins, 'spacepress-runtime'), { recursive: true });
   await publishPlugins(content, managed, () => false);
   assert.equal(await published('spacepress-runtime'), 'second');
@@ -688,7 +640,6 @@ test('the dev plugin adds the reload client only while dev watches, and never to
   await mkdir(join(root, 'spacepress-dev'));
   await writeFile(join(root, 'spacepress-dev-runtime.php'), DEV_PLUGIN);
   await writeFile(join(root, 'page.html'), '<html><body><h1>Public file</h1></body></html>');
-  // WordPress as far as the plugin uses it: hooks are recorded, and the public file's answer is replayed.
   await writeFile(join(root, 'run.php'), `<?php
 namespace SpacePress\\Wp {
     final class Plugin {
@@ -733,30 +684,21 @@ namespace {
     return { ...JSON.parse(child.stderr), body: child.stdout };
   };
   const quiet = { hooks: [], enqueued: null, http: true, body: '' };
-  // Not watching: no live.json, or the one a stop or --no-watch leaves.
   assert.deepEqual(run(), quiet);
   await writeFile(join(root, 'spacepress-dev/live.json'), 'null\n');
   assert.deepEqual(run(), quiet);
-  // Watching.
   await writeFile(join(root, 'spacepress-dev/live.json'), JSON.stringify({ session: 'abc', revision: 7, diagnostics: [] }));
   const client = 'https://box.example.ts.net:8443/wp-content/mu-plugins/spacepress-dev/live-client.js?build=abc.7';
   const watching = run();
   assert.deepEqual(watching.hooks, ['admin_enqueue_scripts', 'login_enqueue_scripts', 'sp_admin_init', 'sp_prebuilt_serve', 'status_header', 'wp_enqueue_scripts']);
-  // The client comes from the site's own address, whatever --url made it.
   assert.equal(watching.enqueued, client);
-  // A 200 that is no file from public/ passes through untouched.
   assert.equal(watching.body, '<html><body><h1>Public file</h1></body></html>');
-  // A prerender or an export request renders the page as a build stores it.
   assert.deepEqual(run({ SP_TEST_PRERENDER: '1790000000.' + 'a'.repeat(64) }), quiet);
   assert.deepEqual(run({ SP_TEST_EXPORT: '1' }), quiet);
-  // The answer to a form submission (wp-login.php after a failed login): a reload would send it
-  // again, so neither the enqueue hooks nor the public/ HTML filter are added.
   assert.deepEqual(run({ SP_TEST_METHOD: 'POST' }), { ...quiet, hooks: ['sp_prebuilt_serve'] });
-  // public/index.html: the answer carries the client; the file is read, never written.
   const page = join(root, 'page.html');
   assert.equal(run({ SP_TEST_FILE: page }).body, `<html><body><h1>Public file</h1><script src="${client}" defer></script></body></html>`);
   assert.equal(await readFile(page, 'utf8'), '<html><body><h1>Public file</h1></body></html>');
-  // Not a 304, and not a file that is no HTML document.
   assert.equal(run({ SP_TEST_FILE: page, SP_TEST_STATUS: '304' }).body, '<html><body><h1>Public file</h1></body></html>');
   assert.equal(run({ SP_TEST_FILE: join(root, 'data.json') }).body, '<html><body><h1>Public file</h1></body></html>');
 });
@@ -781,10 +723,8 @@ test('a reload the page cancels leaves the reload client polling', async () => {
   });
   const settle = () => new Promise((resolve) => setImmediate(resolve));
   await settle();
-  // Build 2 is live: the page reloads, and the editor's unsaved-changes prompt is answered Stay.
   assert.equal(reloads, 1);
   assert.equal(timers.length, 1);
-  // The next check still runs, and does not reload again for the same build.
   timers.shift()();
   await settle();
   assert.equal(fetches, 2);
@@ -824,7 +764,6 @@ test('dir "." ignores root _generated and dist while tracking root app page.md, 
   await writeFile(join(project, 'theme.json'), '{"version":3}\n');
   const initial = await sourceDigest(project);
 
-  // Generated outputs and target/ at project root must not change the source digest.
   await mkdir(join(project, '_generated/migrations/20261121120000_000001_init'), { recursive: true });
   await writeFile(join(project, '_generated/db.d.ts'), 'export type DB = {};\n');
   await writeFile(join(project, '_generated/migrations/20261121120000_000001_init/ops.json'), '{"version":1,"ops":[]}\n');
@@ -834,7 +773,6 @@ test('dir "." ignores root _generated and dist while tracking root app page.md, 
   await writeFile(join(project, 'target/debug/out.ts'), 'export const ignored = 1;\n');
   assert.equal(await sourceDigest(project), initial);
 
-  // Root-level page.md, nested app/target/ route, and theme.json edits change the source digest.
   await writeFile(join(project, 'app/about/page.md'), '# About us\n');
   const afterMd = await sourceDigest(project);
   assert.notEqual(afterMd, initial);
@@ -845,7 +783,6 @@ test('dir "." ignores root _generated and dist while tracking root app page.md, 
   await writeFile(join(project, 'theme.json'), '{"version":3,"styles":{}}\n');
   assert.notEqual(await sourceDigest(project), afterNestedTarget);
 
-  // migrationHistory reads _generated/migrations/ directly at project root.
   const history = await migrationHistory(project);
   assert.deepEqual(Object.keys(history), ['20261121120000_000001_init/ops.json']);
 });

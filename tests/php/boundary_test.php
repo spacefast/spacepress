@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 require __DIR__ . '/harness.php';
 
-/** Direct process/engine calls, excluding methods with the same names (PDO::exec, etc.). */
 function processCalls( string $php ): array {
 	$tokens  = array_values(
 		array_filter(
@@ -19,7 +18,6 @@ function processCalls( string $php ): array {
 		if ( '`' === $token ) {
 			$calls[] = 'backtick';
 		}
-		// `use function shell_exec as run;` makes `run(...)` a process call under another name.
 		if ( is_array( $token ) && T_USE === $token[0] && is_array( $tokens[ $i + 1 ] ?? null ) && T_FUNCTION === $tokens[ $i + 1 ][0] ) {
 			for ( $j = $i + 2; isset( $tokens[ $j ] ) && ';' !== $tokens[ $j ]; $j++ ) {
 				$imported = $tokens[ $j ];

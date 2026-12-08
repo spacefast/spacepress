@@ -1,8 +1,3 @@
-// SpacePress\Wp\Connection on mysqli (MariaDB): every statement is prepared for its own run, so a
-// change to the session that WordPress shares with it (sql_mode, through Connection or $wpdb) applies
-// to the very next statement. A statement cache was tried and removed (review 2, R2): a statement
-// prepared before a `SET SESSION sql_mode` kept the old parse, and WordPress fires no hook for every
-// session change it makes (wpdb::set_charset, ::select).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { wp } from "./env.ts";
@@ -15,9 +10,6 @@ function evaluate(php: string): any {
   `));
 }
 
-// The SQL text is SELECT HEX('a\nb') with a backslash and an n inside the literal (chr(92) in PHP, so
-// no PHP or shell quoting turns it into a newline first). Without NO_BACKSLASH_ESCAPES the server reads
-// a newline (610A62); with it, a backslash and an n (615C6E62).
 const select = `$select = "SELECT HEX('a" . chr(92) . "nb') AS v";`;
 
 test("a sql_mode change through Connection applies to the next identical SELECT", () => {

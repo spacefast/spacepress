@@ -2,16 +2,6 @@
 
 declare(strict_types=1);
 
-/*
- * What a page cache holds and what a write drops from it (tests/app_router.rs
- * `page_caches_drop_what_a_write_changed`): tests/fixtures/page-caching on WordPress with php -S, a
- * must-use plugin standing in for the host and recording each `sp_purge_urls` call. Every write is
- * followed by the page as the origin renders it then, so a purge the test expects is one a visitor
- * needs. Prints JSON.
- *
- *   SP_WP_THEMES=1 php tests/php/page_caching.php <wp-content dir>
- */
-
 require __DIR__ . '/wp.php';
 
 $site = wpSite(
@@ -101,7 +91,6 @@ function fetch( string $url, array $requestHeaders = array() ): array {
 					[$name, $value]                         = explode( ':', $line, 2 );
 					$headers[ strtolower( trim( $name ) ) ] = trim( $value );
 				}
-				// The Markdown twin's `Link` among any others, without the origin.
 				if ( preg_match( '#^link:\s*<\w+://[^/]+([^>]*)>; rel="alternate"; type="text/markdown"#i', $line, $link ) === 1 ) {
 					$twin = $link[1];
 				}
@@ -123,7 +112,6 @@ function fetch( string $url, array $requestHeaders = array() ): array {
 		'cookie'          => $headers['set-cookie'] ?? null,
 		'location'        => isset( $headers['location'] ) ? parse_url( $headers['location'], PHP_URL_PATH ) : null,
 		'prebuilt'        => $headers['x-spacepress-prebuilt'] ?? null,
-		// The Markdown twin the page names: in its `Link` header, then in its `<link>` tag.
 		'twin'            => array( $twin, isset( $tag[1] ) ? html_entity_decode( $tag[1] ) : null ),
 		'menu'           => str_contains( $body, 'Fixture menu link' ),
 		'template'        => str_contains( $body, 'Fixture template body' ),
@@ -138,16 +126,15 @@ function fetch( string $url, array $requestHeaders = array() ): array {
 global $wpdb;
 $reads = "{$wpdb->prefix}sp__app_reads";
 $index = static fn (): array => array_map( static fn ( array $r ): string => "{$r['kind']} " . ( '*' === $r['item'] ? '*' : '#' ) . " {$r['url']}", $wpdb->get_results( "SELECT DISTINCT kind, CASE WHEN item = '*' THEN '*' ELSE '#' END AS item, url FROM $reads ORDER BY url, kind, item", ARRAY_A ) );
-/** The paths one write announced, sorted; null when it announced nothing. */
 $announced = static function ( callable $write ): ?array {
-	\SpacePress\Wp\Purges::flush(); // what setting up queued goes out first
+	\SpacePress\Wp\Purges::flush();
 	$GLOBALS['test_purges'] = array();
 	wp_set_current_user( 1 );
 	try {
 		$write();
 	} catch ( \RuntimeException ) {
 	}
-	\SpacePress\Wp\Purges::flush(); // the end of the request, for a write outside a transaction
+	\SpacePress\Wp\Purges::flush();
 	wp_set_current_user( 0 );
 	$calls = $GLOBALS['test_purges'];
 	if ( count( $calls ) > 1 ) {
@@ -163,8 +150,6 @@ $has       = static fn ( ?array $paths, string ...$want ): array => array_values
 
 $out = array();
 
-// ---- a list read stays a list read, whatever it returned -----------------------------------
-// One nvme drive: the filtered catalog and the top-priced page each read exactly one row.
 $out['warm']             = array(
 	'catalog' => fetch( "$url/catalog/" ),
 	'nvme'    => fetch( "$url/catalog/?media=nvme" ),
@@ -187,7 +172,6 @@ $out['literal prebuild'] = array(
 \SpacePress\Render\Prebuilt::build();
 $out['literal prebuild']['after']         = fetch( "$url/about/" );
 $out['literal prebuild']['authorization'] = fetch( "$url/about/", array( 'Authorization: Bearer fixture' ) );
-// A second nvme drive, also the most expensive one: it joins the filtered list and takes the top.
 $delta        = 0;
 $grown        = $announced(
 	static function () use ( $drive, &$delta ): void {
@@ -202,7 +186,6 @@ $out['grown'] = array(
 );
 fetch( "$url/catalog/?media=tape" );
 
-// ---- price and stock: the item's page and the lists, nothing else ---------------------------
 $priced        = $announced(
 	static fn () => $db->update(
 		'drives',
@@ -218,7 +201,6 @@ $out['priced'] = array(
 	'drive'     => fetch( "$url/drives/alpha/" )['line'],
 );
 
-// ---- a rolled-back write: nothing announced, nothing changed -------------------------------
 fetch( "$url/top/" );
 fetch( "$url/catalog/?media=nvme" );
 $rolled             = $announced(
@@ -236,7 +218,6 @@ $out['rolled back'] = array(
 	'index'     => $index(),
 );
 
-// ---- a global two pages print ------------------------------------------------------------
 fetch( "$url/drives/beta/" );
 $global        = $announced( static fn () => $db->globalUpdate( 'shop', array( 'currency' => 'EUR' ) ) );
 $out['global'] = array(
@@ -244,7 +225,6 @@ $out['global'] = array(
 	'catalog'   => fetch( "$url/catalog/" )['currency'],
 	'drive'     => fetch( "$url/drives/alpha/" )['line'],
 );
-// The same global saved from wp-admin (SCF's options page writes the option itself).
 fetch( "$url/catalog/?media=nvme" );
 $option               = $announced( static fn () => update_option( 'sp_global_shop_currency', 'GBP' ) );
 $out['global option'] = array(
@@ -281,8 +261,6 @@ $out['option delete']   = array(
 	'line'      => fetch( "$url/option/" )['line'],
 );
 
-// ---- query strings ---------------------------------------------------------------------------
-// A parameter the page doesn't declare is not a page of its own: never shared, never recorded.
 $before = $index();
 $junk   = array();
 foreach ( array( '/about/?junk=1', '/about/?junk=2', '/catalog/?junk=1', '/catalog/?media=nvme&junk=1', '/drives/alpha/?utm_source=x&junk=1', '/drives/alpha/?&&utm_source=x', '/catalog.md?junk=1' ) as $path ) {
@@ -295,8 +273,6 @@ $out['junk']              = array(
 );
 $edited                   = $announced( static fn () => $db->update( 'drives', array( 'stock' => 7 ), array( 'id' => $alpha ) ) );
 $out['junk']['announced'] = array_values( array_filter( $edited ?? array(), static fn ( string $p ): bool => str_contains( $p, 'junk' ) || str_contains( $p, 'utm_' ) ) );
-// Tracking tags alone are the untagged page: shared, recorded and purged as its URL, and a declared
-// parameter beside them stays a variant of its own. The shared copy names its twin without them.
 $before = $index();
 $tagged = array();
 $twins  = array();
@@ -311,9 +287,6 @@ $out['tagged'] = array(
 	'recorded' => array_values( array_diff( $index(), $before ) ),
 	'tagged'   => array_values( array_filter( $index(), static fn ( string $p ): bool => str_contains( $p, 'utm_' ) || str_contains( $p, 'fbclid' ) ) ),
 );
-// Declared parameters: each value is a page of its own, up to MAX_VARIANTS recorded per path. One
-// more is answered, private, and recorded nowhere, so a write names a bounded list. A variant no
-// render has confirmed for two cache windows gives its place up.
 $max      = \SpacePress\Render\Cache::MAX_VARIANTS;
 $variants = array();
 for ( $i = 1; $i <= $max + 2; $i++ ) {
@@ -330,7 +303,6 @@ $flood            = $announced( static fn () => $db->update( 'drives', array( 's
 $out['variants'] += array(
 	'announced'      => count( array_filter( $flood ?? array(), static fn ( string $p ): bool => str_starts_with( $p, '/catalog/?' ) ) ),
 	'whole host'     => $flood === array( '/*' ),
-	// Recorded variants keep answering shared; the one over the limit stays private.
 	'recorded one'   => fetch( "$url/catalog/?media=nvme" )['cache'],
 	'over the limit' => fetch( "$url/catalog/?media=v" . ( $max + 2 ) )['cache'],
 );

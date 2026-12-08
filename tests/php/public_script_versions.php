@@ -5,7 +5,6 @@ declare(strict_types=1);
 require __DIR__ . '/wp.php';
 
 function metadataScripts( string $html ): array {
-	// Each metadata module's tag, whatever other attributes it carries (the router's client-navigation option).
 	$doc = new DOMDocument();
 	$doc->loadHTML( $html, LIBXML_NOERROR | LIBXML_NOWARNING );
 	$out = array();
@@ -39,15 +38,12 @@ function moduleResponse( string $url, bool $managed = false, string $method = 'G
 	return array( curl_getinfo( $c, CURLINFO_RESPONSE_CODE ), $out, $body );
 }
 
-// Mirror the compiled store tree into wp-content/spacepress-assets, as SpacePressPlugin\Trees::mirror does.
 $mirror = static function ( string $store, string $assets, string $appHash ): void {
 	$src = "$store/app/$appHash/plugins";
 	$dst = "$assets/app/$appHash/plugins";
 	wpCopy( $src, $dst );
 };
 
-// Boot and initialize the loose copy normally. Requests with the fixture header mount the
-// immutable compiler output through the real Loader with `url` pointing at wp-content/spacepress-assets.
 $mount    = sprintf(
 	<<<'PHP'
 <?php

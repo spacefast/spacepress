@@ -1,7 +1,3 @@
-//! www/content/docs/reference/host-contract.md's generated part is `spacepress::host_contract::render_doc()`.
-//! When this fails, run `SP_UPDATE_DOCS=1 cargo test --test host_contract` and commit the doc.
-
-// Markdown-synced docs cannot contain raw HTML comments, so delimit the generated tail by its opening line.
 const START: &str = "Host contract version: ";
 
 #[test]

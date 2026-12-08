@@ -1,6 +1,5 @@
 <?php
 
-// Original demo artwork, written as PNG to stdout. Requires the usual GD extension.
 declare(strict_types=1);
 
 $image = imagecreatetruecolor( 1200, 750 );

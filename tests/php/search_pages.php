@@ -2,14 +2,6 @@
 
 declare(strict_types=1);
 
-/*
- * `<Search>` and `<SearchResults>` (docs/decisions/2026-11-14-search.md): tests/fixtures/search, built
- * by `spacepress build`, on WordPress with php -S. Each page is fetched as a browser with JavaScript off
- * would. Prints one JSON object of what each step saw.
- *
- *   SP_WP_THEMES=1 php tests/php/search_pages.php <wp-content dir>
- */
-
 require __DIR__ . '/wp.php';
 
 $site = wpSite(
@@ -102,7 +94,6 @@ function x( string $html ): DOMXPath {
 	return new DOMXPath( $doc );
 }
 
-/** What a results page shows: count text, result titles with their paths, group headings, "more" links, pagination. */
 function seen( array $r ): array {
 	$x     = x( $r['body'] );
 	$texts = static fn ( string $q ): array => array_map( static fn ( $n ) => trim( $n->textContent ), iterator_to_array( $x->query( $q ) ) );
@@ -124,7 +115,6 @@ function seen( array $r ): array {
 global $wpdb;
 $reads = static fn (): int => (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->prefix}sp__app_reads" );
 $out   = array();
-// The bare form: cacheable, indexable, and the form posts nowhere but a GET with `q`.
 $home           = fetch( "$url/" );
 $hx             = x( $home['body'] );
 $form           = $hx->query( "//form[@role='search']" )->item( 0 );
@@ -137,24 +127,18 @@ $out['form']    = array(
 $out['empty']   = seen( fetch( "$url/find/" ) );
 $out['blank q'] = seen( fetch( "$url/find/?q=%20%20" ) );
 $before         = $reads();
-// Site-wide: every kind with a URL (notes and guides, not memos), two per kind with a link to the rest.
 $out['site'] = seen( fetch( "$url/find/?q=tea" ) );
-// One kind, paged by `page`; links keep `q`. A draft and a hidden-field match never show or count.
 $out['one kind']     = seen( fetch( "$url/notes-search/?q=tea" ) );
 $out['page two']     = seen( fetch( "$url/notes-search/?q=tea&page=2" ) );
 $out['hidden field'] = seen( fetch( "$url/notes-search/?q=zebrafish" ) );
-// Narrowing the site-wide page to a kind: its rows; a kind it doesn't cover gives nothing.
 $out['narrowed']            = seen( fetch( "$url/find/?q=tea&kind=notes" ) );
 $out['narrowed to memos']   = seen( fetch( "$url/find/?q=tea&kind=memos" ) );
 $out['narrowed to nothing'] = seen( fetch( "$url/find/?q=tea&kind=nope" ) );
-// A query longer than the input allows, typed into the URL: a plain message, never an error page.
 $out['too long'] = seen( fetch( "$url/notes-search/?q=" . str_repeat( 'a', 201 ) ) );
-// Three different searches left nothing in the page cache's read index.
 fetch( "$url/find/?q=gardens" );
 fetch( "$url/find/?q=history" );
 $out['recorded'] = $reads() - $before;
 
-// A signed-in editor: the draft and the hidden-field match, at the same URL, never shared.
 $id                   = $site->userId( 'chief' );
 $expires              = time() + 3600;
 $token                = WP_Session_Tokens::get_instance( $id )->create( $expires );

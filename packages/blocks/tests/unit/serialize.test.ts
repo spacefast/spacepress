@@ -4,14 +4,6 @@ import assert from "node:assert/strict";
 import { fitsAttribute, serializeBlocks, withBlockApi } from "../../src/compiler/serialize.ts";
 import { allValid, at, block, brief, reparse, text } from "./helpers.ts";
 
-/**
- * The parity bar is WordPress's own parser, from the same pinned packages the
- * Site Editor runs: markup we emit must parse back to the block we meant, with
- * the attributes we set, and `isValid` (the editor's own check that the markup
- * matches what the block's `save()` produces). Two guarantees, both asserted:
- * validity, and preservation of what the author wrote.
- */
-
 test("a paragraph round-trips valid with its rich text and class", async () => {
   const { markup, diagnostics } = await serializeBlocks([
     block("core/paragraph", { className: "lead" }, [text("a "), { kind: "element", tag: "strong", props: {}, children: [text("b")] }, text(" <c>")]),
@@ -156,7 +148,6 @@ test("a registered attribute the block's save() does not write is refused rather
 });
 
 test("a registered attribute the save() writes only in part is refused at its block", async () => {
-  // core/table writes `scope` for <th> cells only; on a <td> it vanishes.
   const { diagnostics } = await serializeBlocks([at(block("core/table", { body: [{ cells: [{ content: "W", tag: "td", scope: "row" }] }] }), 2)]);
   assert.deepEqual(diagnostics.map((d) => [d.code, d.loc?.line]), [["attribute_dropped", 2]]);
 });
@@ -280,7 +271,6 @@ test("a third-party block is written as authored at any depth, reported once as 
   assert.deepEqual(diagnostics.map((d) => [d.code, d.severity]), [["unverified_block", "info"]]);
   const parsed = await reparse(markup);
   assert.deepEqual([parsed[0]!.name, parsed[0]!.attributes.count], ["acme/testimonials", 3]);
-  // The child block is written as real block markup inside the passthrough, so WordPress parses it as an inner block.
   const nested = parsed[1]!.inner[0]!;
   assert.deepEqual([nested.name, nested.attributes.count, nested.attributes.theme, nested.inner.map((i) => [i.name, i.attributes.content])], ["acme/testimonials", 1, "dark", [["core/paragraph", "inside"]]]);
   assert.match(markup, /<!-- wp:acme\/testimonials \{"count":3\} \/-->/);
@@ -304,7 +294,6 @@ test("the globals stay installed until a nested call the outer call left running
       assert.equal(typeof (globalThis as Record<string, unknown>).document, "object");
     });
   });
-  // The outer call has returned; its nested call is still running, so the installation stays.
   await turn();
   assert.equal(typeof (globalThis as Record<string, unknown>).document, "object");
   release();
@@ -323,7 +312,6 @@ test("the DOM globals exist only while serializing, and nested calls share one i
   assert.equal("window" in globalThis, false);
   await assert.rejects(withBlockApi(() => Promise.reject(new Error("inner"))), /inner/);
   assert.equal("document" in globalThis, false);
-  // Two concurrent calls: both see the DOM, and it is gone when both are done.
   await Promise.all([
     withBlockApi(() => assert.equal(typeof (globalThis as Record<string, unknown>).document, "object")),
     withBlockApi(() => assert.equal(typeof (globalThis as Record<string, unknown>).document, "object")),

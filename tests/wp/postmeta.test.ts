@@ -1,8 +1,3 @@
-// Post-backed reads run against wp_posts + wp_postmeta for real (§3.5.1): typed CAST comparisons and
-// ordering on meta, Ymd dates, UTC timestamps, `has` over SCF's serialized arrays, missing vs ''
-// meta, the shared rejections, and relation filters / `with` across post↔post and post↔table,
-// confined to target rows the viewer may read.
-// The SQL text is pinned in tests/php/sql_test.php; this suite proves MariaDB agrees with it.
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { api, core, http, ok, problem, qs, run, sql, wp, first } from "./env.ts";
@@ -18,8 +13,6 @@ before(async () => {
     { title: `C ${run}`, seats: 100, price: 0.75, open: true, day: "2025-12-31", kinds: [] },
   ];
   for (const r of rows) ids[r.title[0]] = (await ok("POST", "/events", { as: "editor", body: r })).id;
-  // An event with no `price` meta row at all (as wp-admin leaves a never-saved field) next to C's ''.
-  // Use WordPress's meta API so write-through hooks keep the shadow index table in step with wp_postmeta.
   wp("eval", `delete_post_meta(${ids.A}, 'sp_price'); update_post_meta(${ids.C}, 'sp_startsAt', '');`);
 });
 
@@ -27,7 +20,6 @@ const titles = async (where: object, extra: object = {}) =>
   (await ok("GET", "/events" + qs({ where: { AND: [where, { title: { like: `%${run}` } }] }, ...extra }))).map((e: any) => e.title[0]).join("");
 
 test("typed comparisons and ordering on meta columns", async () => {
-  // Numeric, not lexical: "10" < "9" as strings.
   assert.equal(await titles({ seats: { gte: 10 } }, { orderBy: "seats" }), "BC");
   assert.equal(await titles({}, { orderBy: "-seats" }), "CBA");
   assert.equal(await titles({ price: { lt: 3 } }, { orderBy: "price" }), "C");
@@ -36,7 +28,6 @@ test("typed comparisons and ordering on meta columns", async () => {
   assert.equal(await titles({ startsAt: { gt: "2026-01-09T08:00:00.000Z" } }), "B");
   assert.equal(await titles({ kinds: { has: "talk" } }, { orderBy: "title" }), "AB");
   assert.equal(await titles({ kinds: { eq: [] } }), "C");
-  // isNull covers both "no meta row" (A's price) and '' (C's startsAt).
   assert.equal(await titles({ OR: [{ price: { isNull: true } }, { startsAt: null }] }, { orderBy: "title" }), "AC");
 
   const [a] = await ok("GET", "/events" + qs({ where: { id: ids.A } }));
@@ -44,7 +35,6 @@ test("typed comparisons and ordering on meta columns", async () => {
     { seats: a.seats, price: a.price, open: a.open, day: a.day, startsAt: a.startsAt, kinds: a.kinds },
     { seats: 9, price: null, open: true, day: "2026-01-09", startsAt: "2026-01-09T08:00:00.000Z", kinds: ["talk"] },
   );
-  // Storage forms SCF expects: Ymd dates, UTC "Y-m-d H:i:s", "1"/"0", serialized arrays.
   const meta = Object.fromEntries(sql(`SELECT meta_key AS k, meta_value AS v FROM wp_postmeta WHERE post_id = ${ids.B} AND meta_key LIKE 'sp\\_%'`).map((r) => [r.k, r.v]));
   assert.deepEqual(
     [meta.sp_day, meta.sp_startsAt, meta.sp_open, meta.sp_kinds],
@@ -59,7 +49,6 @@ test("operators that can't run on postmeta are rejected with the shared messages
 });
 
 test("a post-backed timestamp refuses invalid dates", async () => {
-  // The column type migrated datetimes use (docs/config-migration.md); 02-30 would roll into March.
   for (const startsAt of ["2026-02-30T00:00:00Z", "2026-01-01T24:00:00Z", "tomorrow"]) {
     await problem("POST", "/events", { as: "editor", body: { title: `Bad ${run}`, startsAt } }, { status: 422, code: "invalid_input", pointer: "/startsAt" });
   }
@@ -82,18 +71,15 @@ test("a json() meta value keeps {} apart from [] on WordPress", async () => {
 
 test("relation filters and `with` across post↔post and post↔table", async () => {
   const comment = await ok("POST", "/comments", { as: "editor", body: { postId: post.id, name: "Staff", body: `On meta ${run}` } });
-  // post → post through a meta reference: filtered on the target's serialized meta, target attached.
   const events = await ok("GET", "/events" + qs({ where: { postId: { tags: { has: "release" } }, title: { like: `%${run}` } }, with: { postId: true } }));
   assert.deepEqual(events.map((e: any) => [e.id, e.postId.id]), [[ids.A, post.id]]);
   const posts = await ok("GET", "/posts" + qs({ where: { id: post.id, tags: { has: "release" }, comments: { body: { like: `%${run}` } } }, with: { comments: true } }));
   assert.deepEqual(posts.map((p: any) => [p.id, p.comments.map((c: any) => c.id)]), [[post.id, [comment.id]]]);
-  // table → post: comments filtered by their post's title (an EXISTS over wp_posts), post attached.
   const comments = await ok("GET", "/comments" + qs({ where: { postId: { title: `Meta ${run}` } }, with: { postId: true } }), { as: "editor" });
   assert.deepEqual(comments.map((c: any) => [c.id, c.postId.title]), [[comment.id, `Meta ${run}`]]);
 });
 
 test("relation filters only see target rows the viewer may read", async () => {
-  // A draft author (post-backed, shorthand read + drafts) behind a published post.
   const ghost = await ok("POST", "/authors", { as: "admin", body: { name: `Ghost ${run}`, email: `price-42-${run}@example.test`, status: "draft" } });
   const byGhost = await ok("POST", "/posts", { as: "editor", body: { title: `By ghost ${run}`, authorId: ghost.id } });
   await ok("POST", "/signups", { as: "editor", body: { email: `sk-live-7-${run}@example.test`, postId: byGhost.id } });
@@ -101,14 +87,11 @@ test("relation filters only see target rows the viewer may read", async () => {
   const draftOracle = where({ authorId: { email: { like: `price-4%${run}%` } } });
   assert.deepEqual(await ok("GET", "/posts" + draftOracle), []);
   assert.deepEqual((await ok("GET", "/posts" + draftOracle, { as: "editor" })).map((p: any) => p.id), [byGhost.id]);
-  // signups are editor-only: filtering through them is denied exactly like `with`.
   const keyOracle = where({ signups: { email: { like: `sk-live-7%` } } });
   await problem("GET", "/posts" + keyOracle, {}, { status: 401, code: "unauthenticated", pointer: undefined });
   assert.deepEqual((await ok("GET", "/posts" + keyOracle, { as: "editor" })).map((p: any) => p.id), [byGhost.id]);
 });
 
-// Core /wp/v2 for a post kind (spec §3a): fields under `meta` in SpacePress's value form, and SpacePress's own
-// `where`/`orderBy`/`with`/`search` on the list route, answering what /wp-json/spacepress/v1 answers.
 const coreTitles = async (params: Record<string, unknown>, as?: "editor") => {
   const r = await http("GET", `${core}/sp_events` + qs({ per_page: "100", ...params }), as ? { as } : {});
   assert.equal(r.status, 200, JSON.stringify(r.json));
@@ -132,26 +115,21 @@ test("core list routes take SpacePress's where, orderBy and search", async () =>
     const first = (await ok("GET", "/events" + qs({ where: { AND: [where, mine] }, orderBy }))).map((e: any) => e.title[0]).join("");
     assert.equal(await coreTitles({ where: { AND: [where, mine] }, orderBy }), first, JSON.stringify(where));
   }
-  // Pagination is core's, over the rows the query selected, in SpacePress's order.
   const page = await http("GET", `${core}/sp_events` + qs({ where: mine, orderBy: "-seats", per_page: "1", page: "2" }));
   assert.deepEqual([page.json.map((e: any) => e.title.rendered[0]), (await fetch(`${core}/sp_events` + qs({ where: mine, per_page: "1" }))).headers.get("x-wp-total")], [["B"], "3"]);
-  // search matches any text field, not only title and content.
   const noted = await ok("POST", "/events", { as: "editor", body: { title: `Noted ${run}` } });
   assert.equal(await coreTitles({ search: run, where: { id: { in: [ids.A, noted.id] } }, orderBy: "title" }), "AN");
-  // A term only in a meta text field is found, with orderby=relevance too (core can't rank it).
   const staff = first("insert", "field_staff", JSON.stringify({ name: `Staff ${run}`, kind: "pro", plan: `metaonly-${run}` }))[0].id;
   for (const extra of [{}, { orderby: "relevance" }]) {
     const r = await http("GET", `${core}/sp_field_staff` + qs({ search: `metaonly-${run}`, ...extra }), { as: "editor" });
     assert.deepEqual([r.status, r.json.map((s: any) => s.id)], [200, [staff]], JSON.stringify(extra));
   }
-  // Paging links keep SpacePress's search: following `next` gives the next page of the same matches.
   const searched = await fetch(`${core}/sp_events` + qs({ search: run, where: { id: { in: [ids.A, ids.B, noted.id] } }, orderBy: "title", per_page: "1" }));
   assert.equal(searched.headers.get("x-wp-total"), "3");
   const next = /<([^>]+)>; rel="next"/.exec(searched.headers.get("link") ?? "")?.[1];
   assert.ok(next && new URL(next).searchParams.get("search") === run, searched.headers.get("link") ?? "no Link header");
   const second = await fetch(next!);
   assert.deepEqual([second.headers.get("x-wp-total"), (await second.json()).map((e: any) => e.title.rendered[0])], ["3", ["B"]]);
-  // The same refusals as /wp-json/spacepress/v1, as WP_Error.
   const bad = await http("GET", `${core}/sp_events` + qs({ where: { kinds: { in: ["talk"] } } }));
   assert.deepEqual([bad.status, bad.json.code, bad.json.data.pointer], [400, "invalid_query", "/where/kinds/in"]);
 });

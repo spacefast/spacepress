@@ -20,7 +20,6 @@ $merge = new \SpacePress\Vendor\WordPress\Merge\MergeStrategy(
 );
 check( 'the first vendor class initializes the bundle', $vendor_files() !== array() );
 eq( 'scoped dependencies load through Composer', $merge->merge( "a\nb\n", "A\nb\n", "a\nB\n" )->get_merged_content(), "A\nB\n\n" );
-// WordPress core provides these; the bundle must not carry private copies of them.
 eq(
 	'the bundle defines no WordPress HTML API or block parser',
 	array_values(

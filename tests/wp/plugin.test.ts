@@ -1,5 +1,3 @@
-// Plugin activation (§4.1, §4.2, §4.5, §4.9, §5.1): what activating the built plugin leaves in a real
-// WordPress, read back through WP-CLI and SQL.
 import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
@@ -7,7 +5,6 @@ import { appendFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFile
 import { fileURLToPath } from "node:url";
 import { api, auth as authHeader, harness, http, run, sql, wp, wpTry } from "./env.ts";
 
-/** The runtime's system-tables marker: `<series>+<fingerprint of registered tables>`. */
 const tablesVersion = () => wp("eval", "echo \\SpacePress\\Wp\\Runtime::tablesVersion();");
 const app = fileURLToPath(new URL(`.wp-content/plugins/${harness.plugin}/sp/app/`, import.meta.url));
 const initialMigration = readdirSync(app + "migrations").find((id) => /^\d{14}_[a-z0-9]+_init$/.test(id));
@@ -17,7 +14,6 @@ const probeFile = `${probeDir}/migration.sql`;
 const probeFilter = `app = 'blog' AND SUBSTRING_INDEX(id, ':', 1) = '${probeId}'`;
 const probeLedger = () => sql(`SELECT id FROM wp_sp__migrations WHERE ${probeFilter}`).map((r) => r.id);
 
-// The binary run.sh built; honours CARGO_TARGET_DIR so parallel worktrees can share none.
 function spBinary(): string {
   const root = fileURLToPath(new URL("../..", import.meta.url));
   const target = process.env.CARGO_TARGET_DIR ?? `${root}/target`;
@@ -29,8 +25,6 @@ test("activation registers the post types, field groups and options page, and cr
 
   const types = JSON.parse(wp("post-type", "list", "--format=json", "--fields=name,public,show_in_rest,rest_base"));
   assert.deepEqual(
-    // Lane fragments (tests/wp/app/sp/lanes) add their own collections; this test owns the shared app's.
-    // In name order: kinds register in the order their exports are found, which is not the test's concern.
     types.filter((t: any) => ["sp_authors", "sp_posts", "sp_events"].includes(t.name)).map((t: any) => [t.name, t.public, t.show_in_rest, t.rest_base]).sort(),
     [["sp_authors", false, true, "sp_authors"], ["sp_events", false, true, "sp_events"], ["sp_posts", false, true, "sp_posts"]],
   );
@@ -41,7 +35,6 @@ test("activation registers the post types, field groups and options page, and cr
   ]);`));
   const posts = scf.groups.find((g: any) => g[0] === "group_sp_posts");
   assert.equal(posts[1], "sp_posts");
-  // Title, content and slug are core post columns, not fields; the rest are `sp_<col>` meta.
   assert.deepEqual(Object.values(posts[2]), ["sp_excerpt", "sp_cover", "sp_tags", "sp_authorId", "sp_seo", "sp_gallery", "sp_sections", "sp_createdAt", "sp_updatedAt"]);
   assert.equal(posts[2].field_sp_posts_excerpt, "sp_excerpt");
   assert.deepEqual(scf.groups.find((g: any) => g[0] === "group_sp_global_settings").slice(0, 2), ["group_sp_global_settings", "spacepress-global-settings"]);
@@ -92,18 +85,13 @@ test("activation registers the post types, field groups and options page, and cr
   assert.partialDeepStrictEqual(diagnosis, { data: { ok: true } });
 });
 
-/** Polylang's languages as stored (its `language` terms, in order), read without booting WordPress. */
 const languages = () => sql("SELECT t.slug FROM wp_terms t JOIN wp_term_taxonomy tt ON tt.term_id = t.term_id WHERE tt.taxonomy = 'language' ORDER BY t.term_group, t.term_id").map((r) => r.slug);
 
-/** A site with none of the app's languages and no provisioning marker, as on a first install. */
 function forgetLanguages() {
   wp("eval", "foreach (PLL()->model->get_languages_list() as $l) { PLL()->model->delete_language($l->term_id); } delete_option('sp_polylang_languages');");
 }
 
 test("one WP-CLI call activates Action Scheduler, Polylang, the runtime and the app together", async () => {
-  // `wp plugin activate a b c` (and `--all`) loads each newly activated plugin after plugins_loaded
-  // has fired, so Action Scheduler never registers its version before the runtime's platform check,
-  // and Polylang has no model yet when the app activates.
   const chain = ["action-scheduler", "polylang", "spacepress-runtime", "spacepress-identity", harness.plugin];
   const configured = languages();
   wp("plugin", "deactivate", ...[...chain].reverse());
@@ -112,7 +100,6 @@ test("one WP-CLI call activates Action Scheduler, Polylang, the runtime and the 
     forgetLanguages();
     wp("plugin", "deactivate", "polylang");
     wp("plugin", "activate", ...chain);
-    // Activation couldn't create them; the first request after it (here an anonymous API read) does.
     assert.deepEqual(languages(), []);
     assert.equal((await fetch(`${api}/tours?locale=fr&limit=1`)).status, 200);
     assert.deepEqual(languages(), configured);
@@ -124,10 +111,6 @@ test("one WP-CLI call activates Action Scheduler, Polylang, the runtime and the 
   }
 });
 
-/**
- * A file-copy update of the app: write `migration` as a new migration and change schema.php, in the staged
- * copy run.sh mounts as wp-content/plugins. Returns the restore step.
- */
 function copyUpdate(migration: string) {
   const schema = readFileSync(app + "schema.php");
   mkdirSync(probeDir);
@@ -145,7 +128,6 @@ function copyUpdate(migration: string) {
   };
 }
 
-/** Blocks until `ok()` holds or a deadline passes; each turn yields to the event loop (no sleeps). */
 async function until(what: string, ok: () => boolean) {
   const deadline = Date.now() + 30_000;
   while (!ok()) {
@@ -156,8 +138,6 @@ async function until(what: string, ok: () => boolean) {
 
 test("concurrent first requests create each Polylang language once, and each stores its language", async () => {
   const configured = languages();
-  // Another WordPress process takes the provisioning lock, then leaves the site with no languages and
-  // no marker (a first install), and holds the lock while requests arrive and queue on it.
   const holder = spawn(fileURLToPath(new URL("harness.sh", import.meta.url)), ["wp", "eval", `
     \\SpacePress\\Wp\\Migrator::locked(\\SpacePress\\Wp\\Runtime::plugin()->connection(), 'sp_polylang_languages', static function (): void {
       foreach (PLL()->model->get_languages_list() as $l) { PLL()->model->delete_language($l->term_id); }
@@ -171,8 +151,6 @@ test("concurrent first requests create each Polylang language once, and each sto
     await until("the holder", () => out.includes("held"));
     assert.deepEqual(languages(), []);
     const waiting = () => Number(sql("SELECT COUNT(*) AS n FROM information_schema.PROCESSLIST WHERE INFO LIKE 'SELECT GET_LOCK%'")[0].n);
-    // Localized creates, each in its own language: a request that waited holds the language list it
-    // loaded before provisioning, and must still store its post's language.
     const queued = configured.map((locale: string) => http("POST", `${api}/tours`, { as: "editor", body: { title: `Queued ${locale} ${run}`, locale } }));
     await until("every create waiting on the provisioning lock", () => waiting() >= configured.length);
     assert.deepEqual(languages(), [], "nothing was created while the lock was held");
@@ -191,9 +169,6 @@ test("concurrent first requests create each Polylang language once, and each sto
 test("a request that loaded no languages still stores the language another request just created", async () => {
   const configured = languages();
   forgetLanguages();
-  // A request boots and loads Polylang's (empty) language list, then pauses at the start of init,
-  // before SpacePress's provisioning check. Meanwhile another request provisions every language, so when
-  // this one resumes the marker says done, and it writes a German post with the list it loaded.
   const late = spawn(fileURLToPath(new URL("harness.sh", import.meta.url)), [
     "wp", "--user=editor",
     `--exec=WP_CLI::add_wp_hook('init', static function () { fwrite(STDOUT, wp_json_encode(pll_languages_list(['fields' => 'slug'])) . "\\n"); fflush(STDOUT); fgets(STDIN); }, 0);`,
@@ -220,7 +195,6 @@ test("a request that loaded no languages still stores the language another reque
 
 test("while Polylang languages can't be created, SpacePress refuses writes; the next request recovers", async () => {
   const configured = languages();
-  // Polylang refuses every new language (a term insert failing, as a database error would).
   const mu = "spacepress-test-refuse-languages";
   wp("eval", `wp_mkdir_p(WPMU_PLUGIN_DIR); file_put_contents(WPMU_PLUGIN_DIR . '/${mu}.php', "<?php add_filter('pre_insert_term', fn (\\$t, \\$tax) => \\$tax === 'language' ? new WP_Error('refused', 'refused') : \\$t, 10, 2);");`);
   try {
@@ -239,7 +213,6 @@ test("while Polylang languages can't be created, SpacePress refuses writes; the 
 });
 
 test("an app updated by copying files in migrates on the first request, once, while requests queue on the lock", async () => {
-  // Another WordPress process holds the app's migration lock (the runtime's own Migrator::locked).
   const holder = spawn(fileURLToPath(new URL("harness.sh", import.meta.url)), ["wp", "eval", `
     \\SpacePress\\Wp\\Migrator::locked(\\SpacePress\\Wp\\Runtime::plugin()->connection(), 'sp_blog_schema', static function (): void {
       fwrite(STDOUT, "held\\n"); fflush(STDOUT); fgets(STDIN);
@@ -247,13 +220,9 @@ test("an app updated by copying files in migrates on the first request, once, wh
   let out = "";
   holder.stdout.on("data", (c) => (out += c));
   const exited = new Promise((resolve) => holder.on("close", resolve));
-  // The holder boots WordPress first: copied in before that, the update would be applied by its own init.
   await until("the holder", () => out.includes("held"));
   const update = copyUpdate("CREATE TABLE `{prefix}upgrade_probe` (`n` INT NOT NULL) ENGINE=InnoDB;\n--> statement-breakpoint\nINSERT INTO `{prefix}upgrade_probe` (`n`) VALUES (1);\n");
   try {
-    // No activation and no wp-admin visit: anonymous API requests only. Until PHP's opcache
-    // revalidates schema.php (a couple of seconds) a request still sees the old build and is served
-    // straight away; keep one request in flight at a time until four are queued on the lock.
     const waiting = () => Number(sql("SELECT COUNT(*) AS n FROM information_schema.PROCESSLIST WHERE INFO LIKE 'SELECT GET_LOCK%'")[0].n);
     const queued: Promise<number>[] = [];
     let inFlight = 0;
@@ -278,14 +247,11 @@ test("an app updated by copying files in migrates on the first request, once, wh
   }
 });
 
-// A half-applied app update (statement 1 commits as MySQL DDL, statement 2 fails). Each test below
-// checks one door into SpacePress while storage is behind; the last one fixes the file and resumes.
 describe("while an app update has failed half way", () => {
   let update: ReturnType<typeof copyUpdate>;
   let parent = 0, revision = 0, trashed = 0, owner = 0, owned = 0, due = 0;
   const trashMeta = () => sql(`SELECT p.post_status AS status, m.meta_key AS k, m.meta_value AS v FROM wp_posts p LEFT JOIN wp_postmeta m ON m.post_id = p.ID AND m.meta_key LIKE '\\_wp\\_trash\\_meta\\_%' WHERE p.ID = ${trashed} ORDER BY m.meta_key`);
   let trashBefore: Record<string, string>[] = [];
-  /** WordPress's own write functions as the admin, with SCF's `_acf_changed` flag a wp-admin save carries. */
   const direct = (php: string) => wp("eval", `$_POST['_acf_changed'] = '1'; $r = ${php}; echo $r instanceof WP_Error ? $r->get_error_code() : ($r ? 'written' : 'refused');`, "--user=admin");
 
   before(async () => {
@@ -295,7 +261,6 @@ describe("while an app update has failed half way", () => {
     trashBefore = trashMeta();
     owner = Number(wp("user", "create", `owner-${run}`, `owner-${run}@example.test`, "--role=author", "--porcelain"));
     owned = Number(wp("eval", `echo wp_insert_post(['post_type' => 'sp_posts', 'post_status' => 'draft', 'post_title' => 'Owned', 'post_author' => ${owner}]);`));
-    // Scheduled far ahead now; pulled into the past once storage is behind, so its cron event is due.
     due = Number(wp("eval", "echo wp_insert_post(['post_type' => 'sp_posts', 'post_status' => 'future', 'post_title' => 'Due during upgrade', 'post_date_gmt' => '2099-01-01 00:00:00', 'post_date' => '2099-01-01 00:00:00']);"));
     update = copyUpdate("CREATE TABLE `{prefix}upgrade_probe` (`n` INT NOT NULL) ENGINE=InnoDB;\n--> statement-breakpoint\nINSERT INTO `{prefix}missing_table` (`n`) VALUES (1);\n");
     const refused = await fetch(`${api}/posts?limit=1`);
@@ -323,9 +288,6 @@ describe("while an app update has failed half way", () => {
   });
 
   test("abilities say storage is upgrading, without the database error, before any access check", async () => {
-    // A list (its access check is deferred to the call) and a delete a subscriber may not do (checked
-    // up front): both give the unavailable answer, not "forbidden". Core reports any permission
-    // callback's error as HTTP 403 (it keeps SpacePress's code and message, and the 503 in its data).
     const list = await http("GET", `${harness.url}/wp-json/wp-abilities/v1/abilities/blog/posts-list/run`, { as: "subscriber" });
     const del = await http("POST", `${harness.url}/wp-json/wp-abilities/v1/abilities/blog/posts-delete/run`, { as: "subscriber", body: { input: { id: parent } } });
     for (const r of [list, del]) {
@@ -377,7 +339,6 @@ describe("while an app update has failed half way", () => {
   });
 
   test("a scheduled SpacePress post that falls due waits for storage instead of publishing", () => {
-    // As WP cron does it: the post's own event is due and gets consumed when it runs.
     sql(`UPDATE wp_posts SET post_date_gmt = '2000-01-01 00:00:00', post_date = '2000-01-01 00:00:00' WHERE ID = ${due}`);
     wp("eval", `wp_clear_scheduled_hook('publish_future_post', [${due}]); wp_schedule_single_event(time() - 1, 'publish_future_post', [${due}]);`);
     const before = Date.now();
@@ -391,7 +352,6 @@ describe("while an app update has failed half way", () => {
   });
 
   test("a queued job's delivery that falls due is deferred, not run against the old schema", () => {
-    // A job queued before the failure (its row and its delivery, as enqueue writes them).
     const id = `defer-${run}`;
     sql(`INSERT INTO wp_sp__jobs (id, job, input, \`key\`, dedupe, state, attempts, runAt, createdAt) VALUES ('${id}', 'stamp', '{"noteId":0,"fail":false}', NULL, NULL, 'pending', 0, '2000-01-01T00:00:00.000Z', '2000-01-01T00:00:00.000Z')`);
     wp("eval", `as_schedule_single_action(time() - 1, 'sp_job', ['id' => '${id}'], 'spacepress-blog');`);
@@ -430,7 +390,6 @@ describe("while an app update has failed half way", () => {
   });
 
   test("once fixed, the next request resumes after the committed statement", async () => {
-    // Statement 1 is not replayed (it would fail: the table exists).
     update.rewrite("CREATE TABLE `{prefix}upgrade_probe` (`n` INT NOT NULL) ENGINE=InnoDB;\n--> statement-breakpoint\nINSERT INTO `{prefix}upgrade_probe` (`n`) VALUES (2);\n");
     assert.equal((await fetch(`${api}/posts?limit=1`)).status, 200);
     assert.deepEqual(probeLedger(), [probeId]);
@@ -439,8 +398,6 @@ describe("while an app update has failed half way", () => {
 });
 
 test("`wp spacepress migrate --mark-applied` waits for the migration lock, marks, and finishes the file", async () => {
-  // A pending migration whose statement 1 already took effect, with the schema hash left current so
-  // WordPress's own init doesn't migrate: only the marking command touches the ledger here.
   mkdirSync(probeDir);
   writeFileSync(probeFile, "CREATE TABLE `{prefix}upgrade_probe` (`n` INT NOT NULL) ENGINE=InnoDB;\n--> statement-breakpoint\nINSERT INTO `{prefix}upgrade_probe` (`n`) VALUES (3);\n");
   sql("CREATE TABLE wp_upgrade_probe (`n` INT NOT NULL) ENGINE=InnoDB");
@@ -474,13 +431,10 @@ test("`wp spacepress migrate --mark-applied` waits for the migration lock, marks
   }
 });
 
-/** Runs a PHP fixture from tests/wp/fixtures inside WordPress (`wp eval`) and parses its JSON output. */
 const evalFixture = (name: string) =>
   JSON.parse(wp("eval", readFileSync(fileURLToPath(new URL(`fixtures/${name}`, import.meta.url)), "utf8").replace(/^<\?php\s*/, "")));
 
 test("a statement that committed without its marker keeps failing until the operator marks it", () => {
-  // Nothing guesses that an existing object is the right one: `wp spacepress migrate --mark-applied` is the
-  // explicit way past it, and only for the next pending statement.
   assert.deepEqual(evalFixture("migration-resume.php"), {
     retry: "still failing", markWrongStep: "refused", markOtherFile: "refused", markPathAlias: "refused",
     mark: "ok", resume: "ok", columns: ["id", "n"], ledger: ["20990101000000_probe1_resume"],
@@ -493,17 +447,14 @@ test("a second app applies its own migration even when the first app already use
 });
 
 test("two apps' uninstallers run in one request, remove only derived capabilities, and keep queued work", () => {
-  // `wp plugin uninstall a b` includes both files in one process; create_<type> is never derived.
   assert.deepEqual(evalFixture("two-uninstallers.php"), {
     ran: ["alpha", "beta"],
     left: ["create_sp_alpha"],
-    // Queued work is the app's content: its deliveries stay for a reinstall to run.
     actions: { alpha: "pending", beta: "pending", other: "pending" },
   });
 });
 
 test("a job falling due while the app is deactivated keeps its delivery and runs once the app is back", async () => {
-  // jobNotes' afterCreate enqueues `stamp`; deactivate the app before Action Scheduler runs it.
   const note = await (await fetch(`${api}/job_notes`, { method: "POST", headers: { ...authHeader("editor"), "content-type": "application/json" }, body: JSON.stringify({ title: `away ${run}` }) })).json();
   const [job] = sql(`SELECT id FROM wp_sp__jobs WHERE job = 'stamp' AND JSON_VALUE(input, '$.noteId') = ${note.data.id}`);
   const deliveries = () => sql(`SELECT a.status AS s, g.slug AS g FROM wp_actionscheduler_actions a JOIN wp_actionscheduler_groups g USING (group_id) WHERE a.hook = 'sp_job' AND a.args = '{"id":"${job.id}"}' ORDER BY a.action_id`).map((r) => `${r.g}:${r.s}`);
@@ -556,8 +507,6 @@ test("if the delivery can't be kept while the app is away, the action fails visi
   const statuses = () => sql(`SELECT status FROM wp_actionscheduler_actions WHERE hook = 'sp_job' AND args = '{"id":"${job.id}"}' ORDER BY action_id`).map((r) => r.status);
   wp("plugin", "deactivate", harness.plugin);
   try {
-    // Action Scheduler refuses the replacement (its pre_as_schedule_single_action filter returns 0),
-    // via a must-use plugin for just this run.
     const mu = "spacepress-test-refuse-schedule";
     wp("eval", `wp_mkdir_p(WPMU_PLUGIN_DIR); file_put_contents(WPMU_PLUGIN_DIR . '/${mu}.php', "<?php add_filter('pre_as_schedule_single_action', fn () => 0);");`);
     try {
@@ -574,7 +523,6 @@ test("if the delivery can't be kept while the app is away, the action fails visi
 });
 
 test("a runtime update whose system tables fail refuses SpacePress until they apply", async (t) => {
-  // A feature's system table that can't be created yet (its DDL references a missing table).
   const plugins = fileURLToPath(new URL(".wp-content/plugins/spacepress-runtime/sp/", import.meta.url));
   const probe = plugins + "Wp/zz-probe.php";
   writeFileSync(probe, `<?php \\SpacePress\\SystemTables::register('probe', [
@@ -587,26 +535,22 @@ test("a runtime update whose system tables fail refuses SpacePress until they ap
     rmSync(probe, { force: true });
     sql("DROP TABLE IF EXISTS wp_sp__probe, wp_sp__probe_missing");
   });
-  // An older runtime series recorded: the next request applies the system tables, and fails.
   wp("option", "update", "sp_runtime_tables", "0.1");
   const refused = await fetch(`${api}/posts?limit=1`);
   assert.deepEqual([refused.status, (await refused.json()).code], [503, "unavailable"]);
   assert.equal(wp("option", "get", "sp_runtime_tables"), "0.1", "the version is only recorded once every table applies");
   assert.deepEqual(JSON.parse(wpTry("spacepress", "find", "posts")).error.status, 503);
-  // The cause goes away; the next request completes the runtime upgrade and SpacePress serves again.
   sql("CREATE TABLE wp_sp__probe_missing (id BIGINT PRIMARY KEY) ENGINE=InnoDB");
   assert.equal((await fetch(`${api}/posts?limit=1`)).status, 200);
   assert.equal(wp("option", "get", "sp_runtime_tables"), tablesVersion());
 });
 
 test("collection capabilities come from the access rules, not from roles", () => {
-  // posts: create "author", update editor-or-own, delete "editor"; vault (lane R fixture): admin only.
   const can = JSON.parse(wp("eval", `echo wp_json_encode(array_map(fn ($u) => [
     user_can($u, 'create_sp_posts'), user_can($u, 'edit_sp_posts'), user_can($u, 'delete_others_sp_posts'), user_can($u, 'edit_others_sp_posts'),
     user_can($u, 'create_sp_vault'), user_can($u, 'edit_sp_vault'),
   ], ['admin' => get_user_by('login', 'admin'), 'editor' => get_user_by('login', 'editor'), 'author' => get_user_by('login', 'author'), 'subscriber' => get_user_by('login', 'subscriber')]));`));
   assert.deepEqual(can, {
-    // edit_others needs an update rule that covers every row; editing one's own is edit_sp_posts.
     admin: [true, true, true, true, true, true],
     editor: [true, true, true, true, false, false],
     author: [true, true, false, false, false, false],
@@ -676,8 +620,6 @@ test("runtime registrations extend system tables and every generated SCF field",
 });
 
 test("a Polylang without the language model SpacePress calls is a platform problem, not a fatal", () => {
-  // SpacePress calls PLL()->model->languages (Polylang 3.7+); the older PLL()->model->get_language() names
-  // answer only through Polylang's compatibility forwarder. A Polylang that has neither form:
   const seen = JSON.parse(wp("eval", `
     $model = PLL()->model;
     $saved = $model->languages;

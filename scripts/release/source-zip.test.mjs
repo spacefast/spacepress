@@ -85,7 +85,6 @@ test('packageSourceZip emits a deterministic, unzippable trimmed archive with SO
     assert.equal(first.fileCount, second.fileCount);
     assert.ok(first.fileCount > 100, `expected >100 files, got ${first.fileCount}`);
 
-    // Verify with the system unzip tool that headers, CRCs, and extraction are valid.
     execFileSync('unzip', ['-t', '-q', first.archivePath]);
     const zipInfo = execFileSync('unzip', ['-Z', first.archivePath, 'SOURCE.json'], {
       encoding: 'utf8',

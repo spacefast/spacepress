@@ -1,5 +1,4 @@
 <?php
-// The endpoints fixture's 0.8 table, seeded before activation.
 declare(strict_types=1);
 global $wpdb;
 $table = 'sf_spc_migrate_test_notes_' . substr( hash( 'sha256', "spc_migrate_test\0notes" ), 0, 10 );

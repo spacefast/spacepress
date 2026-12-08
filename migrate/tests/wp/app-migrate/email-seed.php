@@ -1,5 +1,4 @@
 <?php
-// The email fixture's 0.8 signups table, created before activation.
 declare(strict_types=1);
 global $wpdb;
 $table = 'sf_spc_migrate_test_signups_' . substr( hash( 'sha256', "spc_migrate_test\0signups" ), 0, 10 );

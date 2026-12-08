@@ -2,9 +2,6 @@
 
 declare(strict_types=1);
 
-// Mapping a Zero 0.8 release onto the new app's schema (SpacePress\Wp\Legacy\Model).
-// Pure logic; the data import itself is proven against real WordPress in migrate/tests/wp/legacy.
-
 require __DIR__ . '/../../runtime/SpacePress/bootstrap.php';
 require __DIR__ . '/../../tests/php/harness.php';
 require __DIR__ . '/../zero/wp/Model.php';
@@ -15,7 +12,6 @@ use SpacePress\Schema;
 use SpacePress\Wp\Legacy\Model;
 use SpacePress\Wp\Legacy\Users;
 
-// The release the original compiler produced for tests/wp/legacy/capsule.ts.
 $release = require __DIR__ . '/wp/legacy/content-model.php';
 $schema  = static fn ( array $overrides = array() ) => new Schema(
 	array(
@@ -404,7 +400,6 @@ $refuses(
 	$at( 'projects' ) . '/id'
 );
 
-// ---- Users::member: the member row an original app user becomes (pure; the move is in tests/wp/legacy).
 $memberSpec = static fn ( array $columns ) => array(
 	'primaryKey' => 'id',
 	'columns'    => array(
@@ -460,7 +455,7 @@ eq(
 	)
 );
 putenv( 'SP_NOW=2030-01-01T00:00:00.000Z' );
-putenv( 'SP_NOW_STEP=1' ); // every clock read moves the pinned clock a millisecond
+putenv( 'SP_NOW_STEP=1' );
 try {
 	$stamps = $member(
 		array(

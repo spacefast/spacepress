@@ -1,8 +1,3 @@
-// The generated client's React hooks in a real browser: a React 19 app (tests/wp/hooks/app.tsx) is
-// bundled with the client `spacepress build` wrote, served from this test, and run in Chromium against
-// the tests/wp WordPress. `useQuery` shows another visitor's write with no reload and no push
-// transport; a refused kind is an error state; `useMutation` shows an optimistic row, replaces it
-// with the server's, and rolls it back when the write is refused.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -33,7 +28,6 @@ before(async () => {
     entryPoints: [join(here, "app.tsx")], bundle: true, write: false, format: "iife", jsx: "automatic", platform: "browser",
     define: { "process.env.NODE_ENV": '"development"' }, logLevel: "silent",
   }).outputFiles[0].text;
-  // The frontend is another origin than WordPress, as an external React site is.
   server = createServer((req, res) => {
     if (req.url === "/app.js") return void res.writeHead(200, { "content-type": "text/javascript" }).end(bundle);
     res.writeHead(200, { "content-type": "text/html" }).end(
@@ -92,7 +86,6 @@ test("polls that change nothing do not re-render", { skip: !installed }, async (
 });
 
 test("useMutation shows the optimistic row at once, then the server's row", { skip: !installed }, async () => {
-  // Hold the write's response so the optimistic frame can be observed.
   let release: () => void = () => {};
   const held = new Promise<void>((resolve) => (release = resolve));
   await page.route(`${harness.url}/wp-json/spacepress/v1/guest_notes`, async (route: any) => {
@@ -135,8 +128,6 @@ test("a hidden tab stops asking, and catches up when it is shown again", { skip:
     document.dispatchEvent(new Event("visibilitychange"));
   }, state);
   await setVisibility("hidden");
-  // Two writes land while it is hidden. No request leaves the page after the first of them, so the
-  // page still shows what it had. (At a 200 ms interval a visible page would have asked many times.)
   await ok("POST", "/guest_notes", { as: "editor", body: { body: `Hooks ${run} while hidden` } });
   const quiet = requests.length;
   await ok("POST", "/guest_notes", { as: "editor", body: { body: `Hooks ${run} still hidden` } });

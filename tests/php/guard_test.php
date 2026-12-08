@@ -2,12 +2,6 @@
 
 declare(strict_types=1);
 
-/*
- * SpacePress\Wp\Guard on an in-process WordPress: what "spacepress/server/wp" calls may not touch, whatever name
- * the app builds at runtime (the build refuses literal names with F4301), and which tables an
- * `existingTable` may bind.
- */
-
 use SpacePress\JsObject;
 use SpacePress\Wp\Functions;
 use SpacePress\Wp\Guard;
@@ -27,12 +21,10 @@ $wp     = wpSite(
 $wp->actAs( 'admin' );
 $call = static fn ( string $f, array $args ) => Functions::call( $f, $args );
 
-// An ordinary option of the app's own: written, read, deleted.
 eq( 'an app option is written', $call( 'update_option', array( 'guard_app_setting', 'on' ) ), true );
 eq( 'and read back', $call( 'get_option', array( 'guard_app_setting' ) ), 'on' );
 eq( 'and deleted', $call( 'delete_option', array( 'guard_app_setting' ) ), true );
 eq( 'a site setting that holds nothing dangerous is readable', $call( 'get_option', array( 'blogname' ) ), get_option( 'blogname' ) );
-// WordPress allows spaces inside a name; only trailing ones are trimmed (and padded by MySQL).
 eq( 'an app option with spaces in its name is written', $call( 'update_option', array( 'my app settings', 'on' ) ), true );
 eq( 'and read back', $call( 'get_option', array( 'my app settings' ) ), 'on' );
 eq( 'and deleted', $call( 'delete_option', array( 'my app settings' ) ), true );
@@ -70,7 +62,6 @@ foreach ( $protected as $name ) {
 	problem( "delete_option refuses $name", static fn () => $call( 'delete_option', array( $name ) ), 403, 'protected_option' );
 }
 eq( 'the refused writes changed nothing', array( get_option( 'active_plugins' ), get_option( 'default_role' ), get_option( 'users_can_register' ) ), array( $plugins, 'subscriber', '0' ) );
-// MySQL compares option_name case-insensitively, ignores trailing spaces, and folds some letters.
 foreach ( array( 'Active_Plugins', ' default_role ', "default_role\t", 'DEFAULT_ROLE', "activ\u{e9}_plugins", "default_r\u{f3}le" ) as $name ) {
 	problem( 'a spelling MySQL would match is refused: ' . json_encode( $name ), static fn () => $call( 'update_option', array( $name, 'administrator' ) ), 403, 'protected_option' );
 }
@@ -96,7 +87,6 @@ foreach ( array(
 	problem( "get_option refuses the secret $name", static fn () => $call( 'get_option', array( $name ) ), 403, 'protected_option' );
 }
 
-// wp_insert_post runs no capability check: a published customize_changeset applies settings with it off.
 $changeset = array(
 	'post_type'    => 'customize_changeset',
 	'post_status'  => 'publish',
@@ -155,8 +145,6 @@ eq(
 	),
 	true
 );
-// A field the catalog's type doesn't declare (JSON.parse keeps it): ID would overwrite that post,
-// a SpacePress kind's included, and turn it into a `post`.
 $kind = wp_insert_post(
 	array(
 		'post_type'   => 'sp_posts',
@@ -189,13 +177,11 @@ foreach ( array(
 		'protected_post_field'
 	);
 }
-// A string is parsed by WordPress as a query string, so it would carry any field: refused.
 foreach ( array( 'ID=' . $kind . '&post_title=overwritten', 'post_type=customize_changeset&post_status=publish', 42 ) as $raw ) {
 	problem( 'wp_insert_post refuses a non-object ' . json_encode( $raw ), static fn () => $call( 'wp_insert_post', array( $raw, true ) ), 403, 'protected_post_field' );
 }
 eq( 'the SpacePress post is untouched', array( get_post_type( $kind ), get_the_title( $kind ) ), array( 'sp_posts', 'Kept' ) );
 
-// existingTable: this site's prefix (wp_ here), never WordPress's, SpacePress's or Action Scheduler's own.
 $refused = static function ( string $label, string $table, string $prefix ) {
 	try {
 		Guard::table( $table, $prefix );
@@ -217,23 +203,19 @@ foreach ( array( 'wp_users', 'wp_usermeta', 'WP_Options', 'wp_posts', 'wp_sp_pos
 	$refused( "$t is refused", $t, 'wp_' );
 }
 $refused( 'another prefix is refused', 'other_orders', 'wp_' );
-// A longer prefix that starts with this one is another site in the same database.
 $wp->connection()->run( 'CREATE TABLE wp_other_options (option_id INTEGER PRIMARY KEY, option_name VARCHAR(191), option_value LONGTEXT, autoload VARCHAR(20))' );
 $wp->connection()->run( 'CREATE TABLE wp_other_users (ID INTEGER PRIMARY KEY)' );
 $refused( 'a table under a longer prefix that has its own options table is refused', 'wp_other_users', 'wp_' );
 $allowed( 'a table without such a site beside it is not', 'wp_otherthing_rows', 'wp_' );
-// A prefix need not end in `_`: an install prefixed `wp_shop` has wp_shopusers and wp_shopoptions.
 $wp->connection()->run( 'CREATE TABLE wp_shopoptions (option_id INTEGER PRIMARY KEY, option_name VARCHAR(191), option_value LONGTEXT, autoload VARCHAR(20))' );
 $wp->connection()->run( 'CREATE TABLE wp_shopusers (ID INTEGER PRIMARY KEY)' );
 $refused( 'a longer prefix without a trailing _ is another site: its users', 'wp_shopusers', 'wp_' );
 $refused( 'and its options', 'wp_shopoptions', 'wp_' );
 $refused( 'and any of its tables, whatever the case', 'WP_ShopOrders', 'wp_' );
 $allowed( 'a name that only shares the start of that prefix is not under it', 'wp_shoes', 'wp_' );
-// A plugin's own `…options` table without WordPress's options columns is not another site.
 $wp->connection()->run( 'CREATE TABLE wp_myplugin_options (id INTEGER PRIMARY KEY, label TEXT)' );
 $allowed( "a plugin's own options table is an app table", 'wp_myplugin_options', 'wp_' );
 $allowed( 'and so are the tables beside it', 'wp_myplugin_rows', 'wp_' );
-// CUSTOM_USER_TABLE and CUSTOM_USER_META_TABLE rename WordPress's users tables.
 global $wpdb;
 [$users, $usermeta]             = array( $wpdb->users, $wpdb->usermeta );
 [$wpdb->users, $wpdb->usermeta] = array( 'wp_accounts', 'shared_accountmeta' );
@@ -249,7 +231,6 @@ foreach ( array( 'wp_sp_identity_accounts', 'wp_identity_sessions', 'wp_wc_order
 $mine = 'guard_';
 $refused( 'a table outside the site prefix cannot be adopted', 'external_tasks', $mine );
 
-// The migrator refuses an unchecked binding before it reads the table or writes the ledger.
 $write_mig = static function ( string $root, string $id, string $sql ): void {
 	@mkdir( "$root/$id", 0777, true );
 	file_put_contents( "$root/$id/migration.sql", $sql );
@@ -275,13 +256,10 @@ $migrator = new Migrator( $wp->connection(), $dir, new \SpacePress\Schema( $bad 
 problem( 'the migrator refuses an existingTable of WordPress users', static fn () => $migrator->migrate(), 409, 'existing_table_refused' );
 eq( 'and records nothing', in_array( '20261121180000_aaaaaa_adopt', $migrator->pending(), true ), true );
 problem( 'planning the deploy refuses it the same way, before the schema check reads it', static fn () => $migrator->plan(), 409, 'existing_table_refused' );
-// A historical adoption record is refused by plan() too, with no collection binding the table.
 $historical = new Migrator( $wp->connection(), $dir, new \SpacePress\Schema( $schema ) );
 problem( 'planning refuses a historical adoption of WordPress users', static fn () => $historical->plan(), 409, 'existing_table_refused' );
 problem( 'marking a step of it applied is refused before the ledger is touched', static fn () => $historical->markApplied( '20261121180000_aaaaaa_adopt:1' ), 409, 'existing_table_refused' );
 eq( 'and the step is still pending', in_array( '20261121180000_aaaaaa_adopt', $historical->pending(), true ), true );
-// The site's read-only inspection returns the refusal instead of throwing: a copy of the plugin
-// whose app directory holds the historical adoption of wp_users.
 $plugin = ( new \ReflectionClass( \SpacePress\Wp\Plugin::class ) )->newInstanceWithoutConstructor();
 $app    = sys_get_temp_dir() . '/spacepress-guard-app-' . getmypid();
 @mkdir( "$app/sp/app", 0777, true );
@@ -302,12 +280,9 @@ rmdir( "$app/sp" );
 rmdir( $app );
 $clear_dir( $dir );
 
-// A historical adoption is checked on its own: a later migration of the same deploy retired its
-// collection, so no collection binds the table any more.
 $imported = 'guard_imported_tasks';
 $wp->connection()->run( "CREATE TABLE `$imported` (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, `title` TEXT)" );
 $wp->connection()->run( "INSERT INTO `$imported` (`title`) VALUES ('kept')" );
-// The Migrator reads $wpdb->prefix; the Space's sfz_ prefix is set around each run.
 $under        = static function ( string $prefix, callable $fn ) use ( $wpdb ) {
 	$was          = $wpdb->prefix;
 	$wpdb->prefix = $prefix;
@@ -348,7 +323,7 @@ $history      = static function ( string $adopt, string $table ) use ( $dir, $cl
 	$write_mig( $dir, '20261121180000_aaaaaa_adopt', $adopt );
 	$write_mig( $dir, '20261121180001_bbbbbb_retire', "-- retiring table \"$table\" (data preserved; forward-only)\n" );
 };
-$later        = $schema; // the blog schema binds no existingTable: the collection is gone
+$later        = $schema;
 $history( $adopt_record( $imported, 'myTasks' ), $imported );
 $wp->connection()->run( "DROP TABLE IF EXISTS `{$mine}sp__migrations`" );
 $replay = new Migrator( $wp->connection(), $dir, new \SpacePress\Schema( $later ) );
@@ -360,7 +335,6 @@ try {
 }
 eq( 'and both migrations are recorded', $under( $mine, static fn () => array_values( array_intersect( array( '20261121180000_aaaaaa_adopt', '20261121180001_bbbbbb_retire' ), $replay->pending() ) ) ), array() );
 eq( 'and the retired table data stays intact (forward-only)', $wp->connection()->run( "SELECT `title` FROM `$imported`" ), array( array( 'title' => 'kept' ) ) );
-// The same historical record is still refused for a table no Space or site may bind.
 foreach ( array(
 	'wp_users'                   => 'WordPress users',
 	'other_users'                => "another site's users",
@@ -377,7 +351,6 @@ foreach ( array(
 }
 $wp->connection()->run( "DROP TABLE IF EXISTS `{$mine}sp__migrations`" );
 
-// Core forward-only guard refuses DROP TABLE even if hand-edited into a migration file.
 $wp->connection()->run( "CREATE TABLE IF NOT EXISTS `$imported` (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, `title` TEXT)" );
 $clear_dir( $dir );
 $write_mig( $dir, '20261121180000_aaaaaa_adopt', $adopt_record( $imported, 'myTasks' ) );
@@ -393,8 +366,6 @@ try {
 $wp->connection()->run( "DROP TABLE IF EXISTS `{$mine}sp__migrations`" );
 $wp->connection()->run( "DROP TABLE IF EXISTS `$imported`" );
 
-// An adoption an earlier runtime applied, whose collection is gone, is checked again before any later
-// statement touches its table: a ledger that recorded `20261121180000_aaaaaa_adopt` of wp_users can't alter wp_users.
 $wp->connection()->run( 'DROP TABLE IF EXISTS wp_sp__migrations' );
 $clear_dir( $dir );
 $write_mig( $dir, '20261121180000_aaaaaa_adopt', $adopt_record( 'wp_users', 'members' ) );
@@ -407,8 +378,6 @@ problem( 'and so does applying it', static fn () => $migrator->migrate(), 409, '
 eq( 'wp_users is still there', (int) $wp->connection()->run( 'SELECT COUNT(*) AS n FROM wp_users' )[0]['n'] > 0, true );
 $wp->connection()->run( 'DROP TABLE IF EXISTS wp_sp__migrations' );
 
-// plan() checks an adoption against the live table as migrate() does: a declared index the table
-// lacks is a refusal at plan time, not a successful plan that then fails to apply.
 $wp->connection()->run( 'CREATE TABLE wp_legacy_notes (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, `title` TEXT)' );
 $clear_dir( $dir );
 $write_mig(

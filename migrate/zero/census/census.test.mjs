@@ -1,9 +1,3 @@
-// Census tool tests. Every payload here is synthetic: the artifact is the committed fixture made by
-// 0.8's own compiler (migrate/tests/app-migrate/manifest), and the bundles are written by hand in
-// the shape 0.8's esbuild step emits (whitespace removed, identifiers kept, `var x=capsule(...)`
-// plus `export{x as default}`).
-//
-//   SP_BIN=target/debug/spacepress-migrate node --test migrate/zero/census/census.test.mjs
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -75,19 +69,16 @@ test("pages become stubs that only the source can fill", () => {
 
 test("a client app without pages is refused only for what its client.js shows", () => {
   const clientJs = (text) => ({ ...fixture, staticFiles: [{ path: "client.js", contentBase64: Buffer.from(text).toString("base64") }] });
-  // Without client.js, only the source can decide; with one using bridged hooks, nothing is refused.
   assert.deepEqual(payloadCensus(ts, fixture), { refusals: [], missing: ["client app body"] });
   assert.deepEqual(payloadCensus(ts, clientJs('import{useQuery,useMutation,Router}from"@spacefast/zero/client";')).refusals, []);
   assert.deepEqual(
     payloadCensus(ts, clientJs('import{storage}from"@spacefast/zero/client";import{Card}from"@spacefast/zero/kit";')).refusals,
     ["client: kit components", "client: storage uploads"],
   );
-  // Packages, imports outside the capsule, dynamic imports and other 0.8 API, from client.js alone.
   assert.deepEqual(
     payloadCensus(ts, clientJs('import{useQuery,retryAuth2}from"@spacefast/zero/client";import x from"date-fns";import"../escape.js";const m=()=>import("./lazy.js");')).refusals.sort(),
     ["client: dynamic import", "client: import outside the capsule", "client: npm package", "client: other 0.8 client API"],
   );
-  // A capsule with pages is not a client app.
   assert.deepEqual(payloadCensus(ts, { ...fixture, artifact: { ...fixture.artifact, pages: [{ file: "pages/index.tsx", render: "client" }] } }), { refusals: [], missing: [] });
   assert.deepEqual(outcome({ verified: false, report: { status: "dry-run", errors: [] }, census: [], missing: ["client app body"] }), {
     outcome: "not recoverable",
@@ -95,7 +86,6 @@ test("a client app without pages is refused only for what its client.js shows", 
     missing: ["client app body"],
     codes: [],
   });
-  // Each Space counts once per converter code, whatever the code's kind.
   const refused = outcome({ verified: false, report: { status: "refused", errors: [
     { pointer: "/queries/q/ctx/auth/userId", reason: "ctx.auth.userId maps only for Space Users (pass --users)", code: "Z08_CTX_AUTH_USERS" },
     { pointer: "/queries/r/ctx/auth/userId", reason: "ctx.auth.userId maps only for Space Users (pass --users)", code: "Z08_CTX_AUTH_USERS" },
@@ -131,7 +121,6 @@ test("a crashed or truncated converter run is a tool failure, not a census outco
   const text = JSON.stringify(refused);
   assert.deepEqual(converterReport({ code: 1, signal: null, stdout: text }), refused);
   assert.deepEqual(converterReport({ code: 0, signal: null, stdout: '{"status":"dry-run","errors":[]}' }).status, "dry-run");
-  // A panic (exit 101), a kill, empty output, output cut off mid-report, and a status the exit contradicts.
   assert.equal(converterReport({ code: 101, signal: null, stdout: "" }), null);
   assert.equal(converterReport({ code: null, signal: "SIGKILL", stdout: text }), null);
   assert.equal(converterReport({ code: 1, signal: null, stdout: "" }), null);
@@ -158,22 +147,17 @@ test("source verification uses the recorded hashes", () => {
   }
 });
 
-// With SP_BIN set (as in CI) a missing binary fails the test instead of skipping it.
 const skipConverter = !process.env.SP_MIGRATE_BIN && !fs.existsSync(zero) && "no zero binary; run cargo build";
 test("the converter's refusals on a rebuilt capsule keep their reasons", { skip: skipConverter }, () => {
-  // A blocker the bundle shows: a context service the converter does not map.
   const services = convert(payload('var app_default=capsule({name:"t",schema:{notes:table({body:string()})},mutations:{add:mutation(async(ctx,body)=>{await ctx.jwt.sign({sub:body});return ctx.db.notes.insert({body})})}});', { pages: [] }));
   assert.ok(labels(services).includes("refusal:ctx.jwt"), labels(services).join());
 
-  // A language construct outside the v2 subset, in a copied helper.
   const language = convert(payload('function pick(o){with(o){return a}}var app_default=capsule({name:"t",schema:{notes:table({body:string()})},queries:{n:query(async ctx=>String(pick({a:1})))}});', { pages: [] }));
   assert.ok(labels(language).includes("refusal:language: other construct"), labels(language).join());
 
-  // An erased input is not a refusal: only the source can say what it was.
   const erased = convert(payload('var app_default=capsule({name:"t",schema:{notes:table({body:string()})},mutations:{add:mutation(async(ctx,body)=>ctx.db.notes.insert({body}))}});', { pages: [] }));
   assert.deepEqual(labels(erased), ["source:erased parameter types"]);
 
-  // Pages: a client page needs its body, a Markdown page has no v2 counterpart.
   const pages = convert(
     payload('var app_default=capsule({name:"t",schema:{notes:table({body:string()})}});', {
       pages: [

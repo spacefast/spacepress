@@ -2,22 +2,11 @@
 
 declare(strict_types=1);
 
-/*
- * Content in git, the site's half (runtime/SpacePress/Sync/GitDispatch.php), on WordPress in-process
- * (tests/php/wp.php): a save of a synced record, in wp-admin or through the API, queues one debounced
- * `repository_dispatch` to the repository; saves in the window join it; `spacepress sync`'s own writes send
- * none; the job runs on Action Scheduler and POSTs to a local stand-in for GitHub's API. The token is
- * read from the environment, else from the Secrets API, which is never replaced by an option.
- * WordPress 7.1 has no Secrets API: a must-use plugin stands in for it there, with WordPress 7.2's
- * function names, so both halves are proven on either.
- */
-
 use SpacePress\Sync\GitDispatch;
 
 require __DIR__ . '/wp.php';
 require __DIR__ . '/harness.php';
 
-// A stand-in for GitHub's API: records each POST (path, headers, body) and answers with $inbox/status.
 $inbox = sys_get_temp_dir() . '/spacepress-git-dispatch-' . bin2hex( random_bytes( 4 ) );
 @mkdir( $inbox );
 file_put_contents(
@@ -122,7 +111,6 @@ $schema = array(
 				'uid'   => $uid,
 			),
 		),
-		// Not synced: its saves tell nobody.
 		'notes' => array(
 			'primaryKey' => 'id',
 			'uid'        => true,
@@ -144,10 +132,6 @@ $schema = array(
 		),
 	),
 );
-// WordPress 7.2's Secrets API with a provider of the test's own, as a host registers one
-// ($wp_secrets_provider): kept in a global, never in an option, so the test can tell where the token
-// went, and writable only while the test turns it on. On 7.1 the site first runs as core ships it,
-// without the API; functions with 7.2's names then stand in, there only while spTestSecretsApi is on.
 $secrets                     = <<<'PHP'
 <?php
 if (!class_exists('WP_Secrets_Provider')) {
@@ -188,7 +172,6 @@ putenv( 'SP_NOW=2026-11-13T10:00:00.000Z' );
 
 $pending = static fn () => $wp->sql( "SELECT * FROM {prefix}sp__jobs WHERE `job` = ? AND `state` IN ('pending', 'running', 'failed') ORDER BY `createdAt`", array( GitDispatch::JOB ) );
 $all     = static fn () => $wp->sql( 'SELECT * FROM {prefix}sp__jobs WHERE `job` = ?', array( GitDispatch::JOB ) );
-/** Due Action Scheduler actions, run by its own queue runner, as cron runs them. */
 $drain    = static fn () => ActionScheduler_QueueRunner::instance()->run( 'SpacePress tests' );
 $asEditor = static function ( callable $fn ) use ( $wp ) {
 	wp_set_current_user( $wp->userId( 'ed' ) );
@@ -199,7 +182,6 @@ $asEditor = static function ( callable $fn ) use ( $wp ) {
 	}
 };
 
-// No repository configured: saves queue nothing.
 $db->transaction( static fn () => $db->insert( 'docs', array( 'title' => 'Before' ), true ) );
 eq( 'without a repository, a save of a synced record queues nothing', count( $all() ), 0 );
 
@@ -208,8 +190,6 @@ eq( 'git-dispatch set --repo stores the repository', array( $code, $out['data'][
 eq( 'a repository that is not owner/name is refused', $wp->cli( 'git-dispatch', 'set', '--repo=../x' )[1]['error']['code'] ?? null, 'invalid_input' );
 
 if ( ! $coreSecrets ) {
-	// WordPress 7.1 as it ships: no Secrets API, so with no token in the environment a dispatch could
-	// only fail. A save queues none, `status` says why, and a token is refused, never stored.
 	check( 'WordPress 7.1 has no Secrets API', ! function_exists( 'wp_get_secret' ), get_bloginfo( 'version' ) );
 	$db->transaction( static fn () => $db->insert( 'docs', array( 'title' => 'Nowhere to keep a token' ), true ) );
 	eq( 'without a token or a Secrets API, a save queues nothing', count( $all() ), 0 );
@@ -223,7 +203,6 @@ if ( ! $coreSecrets ) {
 	$wp->cli( 'jobs', 'cancel', $pending()[0]['id'] );
 	putenv( 'SP_GITHUB_DISPATCH_TOKEN' );
 
-	// From here, 7.2's Secrets API functions stand in.
 	eval(
 		<<<'PHP'
 final class WP_Secret { public function __construct(private string $v) {} public function reveal(): string { return $this->v; } }
@@ -235,8 +214,6 @@ function wp_delete_secret(string $name) { unset($GLOBALS['spTestSecrets'][$name]
 PHP
 	);
 
-	// A Secrets API that is there but unavailable (7.2 with a broken provider or key) may hold the
-	// token once it is fixed: the save still queues, and the dispatch fails loudly, saying why.
 	$GLOBALS['spTestSecretsApi'] = false;
 	$db->transaction( static fn () => $db->insert( 'docs', array( 'title' => 'Broken key' ), true ) );
 	$broken = $pending();
@@ -251,8 +228,6 @@ PHP
 	$GLOBALS['spTestSecretsApi'] = true;
 }
 
-// A save in wp-admin (core's wp_insert_post as the editor) of a synced record queues one dispatch,
-// due after the window.
 $postId = $asEditor(
 	static fn () => wp_insert_post(
 		array(
@@ -269,7 +244,6 @@ $queued = $pending();
 eq( 'a wp-admin save queues one dispatch', count( $queued ), 1 );
 eq( '…due after the debounce window (60 s)', $queued[0]['runAt'] ?? null, '2026-11-13T10:01:00.000Z' );
 
-// More saves in the window, through wp-admin and through the API, join the same dispatch.
 $asEditor(
 	static fn () => wp_update_post(
 		array(
@@ -285,7 +259,6 @@ $before = count( $all() );
 $db->transaction( static fn () => $db->insert( 'notes', array( 'title' => 'Unsynced' ), true ) );
 eq( 'a save of an unsynced kind joins nothing and queues nothing', count( $all() ), $before );
 
-// `spacepress sync`'s own writes (the /sync routes) send nothing: cancel the waiting one, then sync a record.
 [$code] = $wp->cli( 'jobs', 'cancel', $queued[0]['id'] );
 eq( 'the waiting dispatch is cancelled', $code, 0 );
 $record           = array(
@@ -310,7 +283,6 @@ $record           = array(
 eq( 'spacepress sync pushes a record', $status, 201 );
 eq( "spacepress sync's writes queue no dispatch", count( $pending() ), 0 );
 
-// A rolled-back save sends nothing.
 try {
 	$db->transaction(
 		static function () use ( $db ): void {
@@ -322,7 +294,6 @@ try {
 }
 eq( 'a rolled-back save queues nothing', count( $pending() ), 0 );
 
-// A Secrets API without a token in it: the dispatch fails loudly (and retries); nothing reaches GitHub.
 $asEditor(
 	static fn () => wp_update_post(
 		array(
@@ -337,13 +308,11 @@ $run = \SpacePress\Jobs\Runner::run( $job['id'] );
 check( 'without a token the attempt fails and says why', ( $run['state'] ?? null ) === 'failed' && str_contains( $run['error'] ?? '', 'SP_GITHUB_DISPATCH_TOKEN' ), $run );
 eq( '…and sends nothing', $received(), array() );
 
-// Where the Secrets API takes no writes, a token is refused, never stored in the database.
 $GLOBALS['spTestSecretsOn'] = false;
 problem( 'set --token where the Secrets API takes no writes is refused', static fn () => GitDispatch::storeToken( 'ghp_secret_value' ), 409, 'secrets_unavailable' );
 $leak = (int) $wp->scalar( "SELECT COUNT(*) FROM {prefix}options WHERE `option_value` LIKE '%ghp_secret_value%'" );
 eq( '…and the token is in no option', $leak, 0 );
 
-// With the Secrets API: the token is stored there, the dispatch runs on Action Scheduler.
 $GLOBALS['spTestSecretsOn'] = true;
 GitDispatch::storeToken( 'ghp_secret_value' );
 eq( 'the token goes to the Secrets API', $GLOBALS['spTestSecrets'][ GitDispatch::SECRET ] ?? null, 'ghp_secret_value' );
@@ -361,7 +330,6 @@ $body = json_decode( $sent[0]['body'] ?? 'null', true );
 eq( '…and the event type the workflow listens for', array( $body['event_type'] ?? null, isset( $body['client_payload']['site'] ) ), array( 'spacepress-content-changed', true ) );
 eq( 'the dispatch is done', $wp->scalar( 'SELECT `state` FROM {prefix}sp__jobs WHERE `id` = ?', array( $job['id'] ) ), 'done' );
 
-// After it ran, the next save starts a new window; the environment's token wins over the stored one.
 putenv( 'SP_GITHUB_DISPATCH_TOKEN=ghp_from_env' );
 $asEditor(
 	static fn () => wp_update_post(

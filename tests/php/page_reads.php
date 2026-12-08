@@ -2,14 +2,6 @@
 
 declare(strict_types=1);
 
-/*
- * Every read a first/app/ page can make runs as the visitor (issue #311): the fixture
- * tests/fixtures/page-reads, built by `spacepress build`, on WordPress with php -S. Prints one JSON
- * object: for each surface, the note titles a signed-out visitor and an editor see.
- *
- *   SP_WP_THEMES=1 php tests/php/page_reads.php <wp-content dir>
- */
-
 require __DIR__ . '/wp.php';
 
 $site = wpSite(
@@ -68,7 +60,6 @@ function fetch( string $url, string $method = 'GET', array $headers = array(), ?
 	);
 }
 
-// A browser session for the editor: the logged-in cookie and the REST nonce for that session.
 $id                          = $site->userId( 'chief' );
 $expires                     = time() + 3600;
 $token                       = WP_Session_Tokens::get_instance( $id )->create( $expires );
@@ -101,7 +92,6 @@ foreach ( array(
 		'action kind api' => array( $visitor['status'], $titles( $visitor['body'] ) ),
 	);
 }
-// The anonymous page again after the editor's render: what a shared cache would hand out.
 $out['anonymous after editor'] = $titles( fetch( "$url/" )['body'] );
 echo json_encode( $out, JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT ), "\n";
 $site->destroy();

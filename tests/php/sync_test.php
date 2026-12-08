@@ -2,13 +2,6 @@
 
 declare(strict_types=1);
 
-/*
- * Content sync runtime (design §5.3) on WordPress, in-process through App::handle (tests/php/wp.php):
- * canonical JSON golden, uid minting, /sync reads/writes/trash, reference uids, body conversion
- * fixtures and the server-side merge. Notes are posts (Markdown sync needs a content designation),
- * people a custom table; sync over HTTP against WordPress is proven by tests/wp/sync.test.ts.
- */
-
 use SpacePress\Sync\Canon;
 
 require __DIR__ . '/wp.php';
@@ -49,7 +42,6 @@ $schema = array(
 					'type'    => 'text',
 					'notNull' => true,
 				),
-				// A unique key only editors read: a reference to it (0.3.0 captures only) must not disclose it.
 				'badge' => array(
 					'type'   => 'integer',
 					'unique' => true,
@@ -68,7 +60,6 @@ $schema = array(
 				),
 			),
 		),
-		// A synced table whose reference targets a non-id key (0.3.0 captures only).
 		'badges' => array(
 			'primaryKey' => 'id',
 			'editor'     => false,
@@ -330,7 +321,6 @@ $wp  = wpSite(
 $app = $wp->app();
 $db  = \SpacePress\db();
 
-/** @return array{int, mixed} [status, data or problem] */
 function req( string $method, string $path, mixed $body = null, ?string $as = 'ed', array $query = array() ): array {
 	global $wp;
 	[$status, $data] = $wp->call( $method, $path, $body, $as, $query );
@@ -343,7 +333,6 @@ function isProblem( string $label, array $r, int $status, string $code, ?string 
 	check( "$label → $status $code" . ( null === $pointer ? '' : " $pointer" ), $s === $status && ( $p['code'] ?? null ) === $code && ( $p['pointer'] ?? null ) === $pointer, $p );
 }
 
-/** @return array<string, array> live and trashed records by uid, across every page */
 function pull( string $collection, int $first = 100 ): array {
 	$out   = array();
 	$after = 0;
@@ -365,16 +354,12 @@ function pull( string $collection, int $first = 100 ): array {
 	return $out;
 }
 
-// ================================================================ canonical JSON (golden shared with src/sync/canon.rs)
-
 foreach ( glob( dirname( __DIR__ ) . '/fixtures/canon/*.json' ) as $file ) {
 	$base  = substr( $file, 0, -5 );
 	$canon = Canon::json( json_decode( file_get_contents( $file ), false, 512, JSON_THROW_ON_ERROR ) );
 	eq( 'canonical JSON ' . basename( $base ), $canon, file_get_contents( "$base.canon" ) );
 	eq( 'digest ' . basename( $base ), Canon::digest( json_decode( file_get_contents( $file ), false ) ), trim( file_get_contents( "$base.sha256" ) ) );
 }
-
-// ================================================================ uid
 
 foreach ( json_decode( file_get_contents( __DIR__ . '/../fixtures/sync-file-uid.json' ), true, 512, JSON_THROW_ON_ERROR ) as $case ) {
 	eq( 'file uid ' . $case['collection'] . '/' . $case['basename'], \SpacePress\Sync\Uid::forFile( $case['collection'], $case['basename'] ), $case['uid'] );
@@ -425,13 +410,9 @@ isProblem(
 	'/uid'
 );
 
-// ================================================================ site id
-
 [, $described] = req( 'GET', '/_schema' );
 check( 'site id is a uuid in /_schema', preg_match( '/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/D', $described['site']['id'] ?? '' ) === 1, $described['site'] ?? null );
 eq( 'site id is stable', req( 'GET', '/_schema' )[1]['site']['id'], $described['site']['id'] );
-
-// ================================================================ push: create, unchanged, stale, normalized
 
 $nativeUid    = 'zr_cccccccccccccccccccc';
 $nativeRecord = array(
@@ -498,7 +479,6 @@ isProblem(
 	409,
 	'sync_stale'
 );
-// `fields: {}` is an empty field set, not a type error.
 [$s, $empty] = req(
 	'POST',
 	'/sync/notes',
@@ -548,8 +528,6 @@ eq(
 eq( 'normalized digest is the stored record', $normalized['digest'], Canon::digest( $normalized['record'] ) );
 
 
-// `{}` and `[]` are different JSON, and a json() value keeps the difference through storage, so the
-// write is applied as sent and the digest a client holds is one a pull reproduces.
 $shapes     = array(
 	'uid'    => 'zr_ffffffffffffffffffff',
 	'fields' => array(
@@ -590,7 +568,6 @@ eq(
 	array( 'applied', true )
 );
 eq( 'an answer digest is the digest a pull returns', $shaped['digest'], pull( 'notes' )['zr_ffffffffffffffffffff']['digest'] );
-// Re-push the pulled record as the wire carried it (decoding it to PHP arrays would turn {} into []).
 $pulled    = array_values( array_filter( json_decode( $raw, false )->data->records, static fn ( $r ) => ( $r->uid ?? $r->record->uid ) === 'zr_ffffffffffffffffffff' ) )[0];
 [, , $out] = $wp->handle(
 	'POST',
@@ -605,8 +582,6 @@ $pulled    = array_values( array_filter( json_decode( $raw, false )->data->recor
 );
 eq( 'and pushing the pulled record is a no-op', json_decode( $out, true )['data']['status'] ?? $out, 'unchanged' );
 
-// A read transform (lane B's field access) hides `meta` from the viewer: the answer to a write is what
-// that viewer pulls, never the trusted row.
 \SpacePress\Extensions::onRead(
 	static fn ( array $rows, string $c, ?\SpacePress\Viewer $v ) => 'notes' === $c && null !== $v && ( $v->user['name'] ?? null ) === 'ed'
 	? array_map( static fn ( array $r ) => ( $r['title'] ?? null ) === 'Hidden' ? array_diff_key( $r, array( 'meta' => true ) ) : $r, $rows ) : $rows,
@@ -632,9 +607,6 @@ $hidden     = array(
 check( 'a normalized answer carries only what the viewer reads', ! array_key_exists( 'meta', $answer['record']['fields'] ), $answer['record'] );
 eq( 'and the digest a pull by that viewer returns', $answer['digest'], pull( 'notes' )['zr_eeeeeeeeeeeeeeeeeeee']['digest'] );
 
-// ================================================================ references and validation
-
-// A reference to a non-id key the viewer can't read refuses the same way whether its row exists or not.
 $badged = $db->insert(
 	'people',
 	array(
@@ -765,8 +737,6 @@ $db->update( 'notes', array( 'authorId' => $unsynced['id'] ), array( 'uid' => $n
 $legacyUid = pull( 'notes' )[ $noteUid ]['record']['fields']['authorId'];
 eq( 'a referenced row without a uid gets one on pull', $legacyUid, $db->findFirst( 'people', array( 'where' => array( 'id' => $unsynced['id'] ) ) )['uid'] );
 
-// ================================================================ access
-
 isProblem( 'anonymous cannot pull', req( 'GET', '/sync/notes', as: null ), 401, 'unauthenticated' );
 isProblem( 'a filtered update rule is not enough to pull', req( 'GET', '/sync/notes', as: 'au' ), 403, 'forbidden' );
 isProblem(
@@ -785,12 +755,7 @@ isProblem(
 );
 isProblem( 'collections without sync have no sync route', req( 'GET', '/sync/people' ), 404, 'not_found' );
 
-// Writes are authorized row by row through the pipeline: an editor may create and authors update rows
-// their filter matches, but a stale write discloses nothing to a caller who can't pull.
 $au = $db->insert( 'people', array( 'name' => 'au' ), true )[0];
-// A create rule reading defaulted values sees them on sync as on an ordinary create, and reads the
-// write's one instant: the clock moves a millisecond on every read (SP_NOW_STEP), so sync's preview
-// and the rule evaluation must not read it separately.
 $GLOBALS['firstCreateNeedsPublished'] = true;
 putenv( 'SP_NOW=2026-01-01T00:00:00.000Z' );
 putenv( 'SP_NOW_STEP=1' );
@@ -974,7 +939,6 @@ $nul                     = pull( 'notes' )[ $nulRow['uid'] ];
 );
 eq( 'a NUL-key JSON record keeps its sent digest when echoed', array( $nulStatus, $nulResult['status'] ?? null ), array( 200, 'unchanged' ) );
 
-// Sync authorizes post-backed trash through the same schema-aware JSON filter as Db.
 $object                           = $db->insert(
 	'notes',
 	array(
@@ -1016,8 +980,6 @@ try {
 	wp_delete_post( $object['id'], true );
 	wp_delete_post( $list['id'], true );
 }
-
-// ================================================================ paging and trash
 
 $guest         = $db->insert( 'guestPosts', array( 'title' => 'Guest post with a hidden reference' ), true )[0];
 $public        = $db->insert( 'guestPosts', array( 'title' => 'Guest post with a readable reference' ), true )[0];
@@ -1136,7 +1098,6 @@ eq(
 	)[1]['status'],
 	'unchanged'
 );
-// A push of the trashed uid with `expect: absent` restores the post in place (same id), under the delete-and-update rules.
 [$s, $restored] = req(
 	'POST',
 	'/sync/notes',
@@ -1146,8 +1107,6 @@ eq(
 	)
 );
 eq( 'pushing a trashed uid restores the post', array( $s, $restored['status'] ?? null, $db->findFirst( 'notes', array( 'where' => array( 'uid' => $noteUid ) ) )['id'] ?? null ), array( 200, 'applied', $trashedId ) );
-
-// ================================================================ convert (fixtures) and merge
 
 $fixtures = dirname( __DIR__ ) . '/fixtures/sync';
 $convert  = static fn ( string $direction, string $text ) => req(
@@ -1161,7 +1120,6 @@ $convert  = static fn ( string $direction, string $text ) => req(
 $markdown = file_get_contents( "$fixtures/document.md" );
 $blocks   = $convert( 'toBlocks', $markdown )[1]['text'];
 eq( 'Markdown is a fixed point through blocks', $convert( 'toMarkdown', $blocks )[1]['text'], $markdown );
-// The fence language becomes a className attribute; core escapes its backslash as \.
 $fenced = $convert( 'toBlocks', "```a\\b\nx\n```\n" )[1]['text'];
 eq(
 	'block attributes are spelled as WordPress serializes them',
@@ -1380,9 +1338,6 @@ $parentCycle = \SpacePress\Sync\Seed::run( $wp->plugin(), $seedDir );
 eq( 'ordinary parent reference cycles resolve existing targets', $parentCycle['seedNodes']['updated'], 2 );
 eq( 'ordinary parent reference cycles store both target identities', array( $db->findFirst( 'seedNodes', array( 'where' => array( 'id' => $nodes[0]['id'] ) ) )['parent'], $db->findFirst( 'seedNodes', array( 'where' => array( 'id' => $nodes[1]['id'] ) ) )['parent'] ), array( $nodes[1]['id'], $nodes[0]['id'] ) );
 eq( 'repeating an ordinary parent cycle seed is unchanged', \SpacePress\Sync\Seed::run( $wp->plugin(), $seedDir )['seedNodes']['unchanged'], 2 );
-// ---------------------------------------------------------------- per-collection seed receipts
-// A build's seed (remember: true) skips a collection whose file, schema, referenced seed files and
-// runtime match what this database last seeded, without reading the file or looking up a record.
 $receiptDir    = sys_get_temp_dir() . '/sp-seed-receipts-' . bin2hex( random_bytes( 4 ) );
 $receiptOption = 'sp_notes_seed_collections';
 mkdir( $receiptDir );
@@ -1423,7 +1378,6 @@ $writeReceiptSeed(
 		),
 	)
 );
-// A compiled PHP seed file that counts how often it is read.
 file_put_contents(
 	$receiptDir . '/seedNodes.php',
 	'<?php $GLOBALS[\'spSeedNodeReads\'] = ( $GLOBALS[\'spSeedNodeReads\'] ?? 0 ) + 1; return ' . var_export(
@@ -1463,8 +1417,6 @@ remove_action( 'added_option', $probeLock );
 eq( 'a remembered seed saves its receipt under the seed lock', $lockChecks, array( true ) );
 eq( 'a remembered seed creates every collection', array( $counts( $firstRun, 'seedAuthors' ), $counts( $firstRun, 'seedArticles' ), $counts( $firstRun, 'seedNodes' ) ), array( array( 'created' => 1 ), array( 'created' => 1 ), array( 'created' => 1 ) ) );
 eq( 'and keeps one receipt per committed collection', array_keys( get_option( $receiptOption )['collections'] ?? array() ), array( 'seedArticles', 'seedAuthors', 'seedNodes' ) );
-// A row edited on the site would be put back by a record-by-record run of these non-editor
-// collections; an unchanged collection is skipped instead, so the edit stays.
 $tamper( 'seedAuthors', $rAuthor );
 $tamper( 'seedNodes', $rNode );
 $readsBefore = $nodeReads();
@@ -1482,18 +1434,14 @@ eq(
 );
 eq( 'without reading the unchanged seed file', $nodeReads(), $readsBefore );
 eq( 'or looking up a single record', array( $names( 'seedAuthors', $rAuthor ), $names( 'seedNodes', $rNode ) ), array( 'Edited on the site', 'Edited on the site' ) );
-// An explicit `wp spacepress seed --records` run keeps comparing every record.
 $explicit = \SpacePress\Sync\Seed::run( $wp->plugin(), $receiptDir );
 eq( 'a seed run without receipts still compares every record', array( $counts( $explicit, 'seedAuthors' ), $counts( $explicit, 'seedNodes' ) ), array( array( 'updated' => 1 ), array( 'updated' => 1 ) ) );
 eq( 'and restores the seeded values', array( $names( 'seedAuthors', $rAuthor ), $names( 'seedNodes', $rNode ) ), array( 'Receipt author', 'Receipt node' ) );
-// A changed managed runtime reprocesses byte-identical seed files.
 $tamper( 'seedNodes', $rNode );
 $readsBefore = $nodeReads();
 $newRuntime  = \SpacePress\Sync\Seed::run( $wp->plugin(), $receiptDir, remember: true, runtime: 'next-runtime' );
 eq( 'a different runtime reapplies the same seed', array( $counts( $newRuntime, 'seedNodes' ), $nodeReads(), $names( 'seedNodes', $rNode ) ), array( array( 'updated' => 1 ), $readsBefore + 1, 'Receipt node' ) );
 $remembered();
-// A changed collection runs record by record again, and so does every collection that references
-// it (their references resolve to its records); an unrelated collection stays skipped.
 $tamper( 'seedAuthors', $rAuthor );
 $tamper( 'seedNodes', $rNode );
 $writeReceiptSeed(
@@ -1509,7 +1457,6 @@ $changed = $remembered();
 eq( 'a changed collection keeps the per-record comparison', $counts( $changed, 'seedArticles' ), array( 'updated' => 1 ) );
 eq( 'a collection referencing it runs again', array( $counts( $changed, 'seedAuthors' ), $names( 'seedAuthors', $rAuthor ) ), array( array( 'updated' => 1 ), 'Receipt author' ) );
 eq( 'an unrelated unchanged collection is still skipped', array( $counts( $changed, 'seedNodes' ), $names( 'seedNodes', $rNode ) ), array( array( 'unchanged' => 1 ), 'Edited on the site' ) );
-// A copied options table can retain the database name and table prefix while moving to a new file.
 $keptReceipt     = get_option( $receiptOption );
 $copied          = $keptReceipt;
 $prefix          = $wp->plugin()->connection()->prefix();
@@ -1518,13 +1465,11 @@ update_option( $receiptOption, $copied, false );
 $otherScope = $remembered();
 eq( 'a receipt from another database scope is not reused', array( $counts( $otherScope, 'seedNodes' ), $names( 'seedNodes', $rNode ) ), array( array( 'updated' => 1 ), 'Receipt node' ) );
 eq( 'and this database writes its own scope', get_option( $receiptOption )['scope'] ?? null, $keptReceipt['scope'] );
-// A dry run neither skips nor remembers.
 delete_option( $receiptOption );
 $dryRun = \SpacePress\Sync\Seed::run( $wp->plugin(), $receiptDir, true, remember: true );
 eq( 'a dry run compares every record', $counts( $dryRun, 'seedNodes' ), array( 'unchanged' => 1 ) );
 eq( 'a dry run records no receipt', get_option( $receiptOption ), false );
 $remembered();
-// A collection that fails rolls back and keeps the receipt it had.
 $before = get_option( $receiptOption )['collections'];
 $writeReceiptSeed(
 	'seedArticles',
@@ -1541,7 +1486,6 @@ $writeReceiptSeed(
 problem( 'a remembered seed still refuses a missing reference', $remembered, 422, 'sync_missing_reference', '/fields/peer' );
 eq( 'a failed collection records no receipt for itself', get_option( $receiptOption )['collections'], $before );
 eq( 'and writes nothing', $names( 'seedArticles', $rArticle ), 'Receipt article, renamed' );
-// A second file for a remembered collection is refused when read, never replayed.
 $writeReceiptSeed(
 	'seedArticles',
 	array(
@@ -1555,10 +1499,9 @@ $remembered();
 $writeReceiptSeed( 'seedNodes', array() );
 problem( 'two files for one remembered collection are refused', $remembered, 422, 'invalid_input', '/collection' );
 unlink( $receiptDir . '/seedNodes.json' );
-// Records imported by hand may differ from the build's seed: the next build compares them all.
 $remembered();
 if ( ! class_exists( 'WP_CLI' ) ) {
-	$wp->wpCli( array( 'help' ) ); // Defines the recording WP_CLI stand-in.
+	$wp->wpCli( array( 'help' ) );
 }
 add_action( 'deleted_option', $probeLock );
 $cliExit = \SpacePress\Sync\Seed::wpCli( $wp->plugin(), array( 'seed' ), array( 'records' => $receiptDir ) );
@@ -1578,7 +1521,6 @@ file_put_contents( $articleFile, $articleSeed );
 file_put_contents( $nodeFile, $nodeSeed );
 $remembered();
 eq( 'the unchanged compiled seed restores a record changed by a partial manual import', $names( 'seedArticles', $rArticle ), 'Receipt article, renamed' );
-// Activating the plugin again forgets the receipts with the refusal.
 \SpacePress\Sync\Seed::retry( $wp->plugin() );
 eq( 'activation forgets the seed receipts', get_option( $receiptOption ), false );
 unlink( $receiptDir . '/seedAuthors.json' );
@@ -1588,7 +1530,6 @@ rmdir( $receiptDir );
 chmod( $seedDir, 0000 );
 clearstatcache( true, $seedDir );
 try {
-	// A root test runner can still read mode-000 directories; exercise real permission errors elsewhere.
 	if ( ! is_readable( $seedDir ) ) {
 		$listingFailed = false;
 		try {
@@ -1598,9 +1539,6 @@ try {
 	}
 } finally {
 	chmod( $seedDir, 0700 ); }
-// ---------------------------------------------------------------- the plugin's own seed (`seed: true`)
-// A record the seed refuses names the file it was compiled from, and the refusal is kept for the
-// build: later requests report it without the lock and without running the records again.
 $own        = $wp->plugin();
 $ownDir     = $own->dir . '/sp/app/seed';
 $ownVersion = $own->dir . '/sp/app/seed-version.php';
@@ -1639,7 +1577,6 @@ $refusal = (string) $first->unavailable();
 check( 'a refused seed record names the file it came from', str_starts_with( $refusal, 'Seed refused: content/notes/embed.md:' ), $refusal );
 eq( 'a refused seed leaves no receipt', get_option( 'sp_notes_seed' ), false );
 eq( 'a refused seed is kept with its message', get_option( 'sp_notes_seed_refused' )['problem'] ?? null, $refusal );
-// While this process holds the seed lock, a request that ran the seed again would wait for it.
 $started = microtime( true );
 $again   = $seedLock(
 	static function () use ( $own ): string {
@@ -1651,7 +1588,6 @@ $again   = $seedLock(
 );
 eq( 'the next request reports the kept refusal', $again, $refusal );
 check( 'and reports it without waiting for the seed lock', microtime( true ) - $started < 5, microtime( true ) - $started );
-// A seed another request is still importing says so, in its own words.
 $kept = get_option( 'sp_notes_seed_refused' );
 delete_option( 'sp_notes_seed_refused' );
 $busy = $seedLock(
@@ -1668,7 +1604,6 @@ $busy = $seedLock(
 eq( 'a held seed lock is reported as a seed, not as migrations', $busy, 'another request is still importing the seed content; try again shortly' );
 eq( 'a busy seed lock is not kept as a refusal', get_option( 'sp_notes_seed_refused' ), false );
 update_option( 'sp_notes_seed_refused', $kept, false );
-// A new build (another seed version) runs the seed again, and its receipt clears the refusal.
 $fixedVersion = $writeOwn( "Hello\n\nNo embed here.\n" );
 $fixed        = clone $own;
 $fixed->installSeed();
@@ -1692,7 +1627,6 @@ $readsBefore = $GLOBALS['spOwnSeedReads'];
 \SpacePress\Sync\Seed::retry( $own );
 $fixed->installSeed();
 eq( 'activation processes the seed again on the same compiled version', array( $GLOBALS['spOwnSeedReads'], get_option( 'sp_notes_seed' ) ), array( $readsBefore + 1, $installed ) );
-// An error the app's own hook throws for a record is a refusal too, with the record's file.
 $writeOwn( "Hello\n" );
 $hookSeed               = require $ownDir . '/notes.php';
 $hookSeed['records'][0] = array(
@@ -1714,7 +1648,6 @@ check(
 	&& ( get_option( 'sp_notes_seed_refused' )['problem'] ?? null ) === $hooked->unavailable(),
 	$hooked->unavailable()
 );
-// Activating the plugin again retries a kept refusal.
 update_option( 'sp_notes_seed_refused', $kept, false );
 \SpacePress\Sync\Seed::retry( $own );
 eq( 'activation forgets a kept seed refusal', get_option( 'sp_notes_seed_refused' ), false );

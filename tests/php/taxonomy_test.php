@@ -2,14 +2,6 @@
 
 declare(strict_types=1);
 
-/*
- * `taxonomy()` and `terms()` on WordPress, in-process (tests/php/wp.php), on the app in
- * tests/fixtures/taxonomy (schema.php is what `spacepress build` emits for it, checked by tests/compiler.rs):
- * term rows and their implicit fields, term meta fields, assigning through `on` and `terms()`, write
- * order, list filters, `with` both ways, access (assigning vs creating), the hierarchy and term URLs
- * (docs/decisions/2026-11-11-authoring-surface.md, rulings 25-34).
- */
-
 require __DIR__ . '/wp.php';
 require __DIR__ . '/harness.php';
 
@@ -43,7 +35,6 @@ $wp                                   = wpSite(
 );
 $db                                   = \SpacePress\db();
 
-/** @return array{int, mixed} */
 function req( string $method, string $path, mixed $body = null, ?string $as = null, array $query = array() ): array {
 	global $wp;
 	[$status, $data] = $wp->call( $method, $path, $body, $as, $query );
@@ -58,7 +49,6 @@ function isProblem( string $label, array $r, int $status, string $code, ?string 
 
 $names = static fn ( array $rows ): array => array_column( $rows, 'name' );
 
-// Authored uid keeps ordinary term metadata, including SCF's underscore-prefixed field reference.
 $merchant = wp_insert_term( 'Existing merchant tag', 'sp_merchant_tags' )['term_id'];
 update_term_meta( $merchant, 'sp_uid', 'merchant-42' );
 update_term_meta( $merchant, '_sp_uid', 'field_sp_merchant_tags_uid' );
@@ -78,8 +68,6 @@ $newMerchant = $db->insert(
 	true
 )[0];
 eq( 'API-created authored uid values use ordinary term metadata', array( $newMerchant['uid'], get_term_meta( $newMerchant['id'], 'sp_uid', true ) ), array( 'merchant-45', 'merchant-45' ) );
-
-// ================================================================ registration (ruling 25)
 
 $taxonomy = get_taxonomy( 'sp_topics' );
 check( 'the taxonomy registers as sp_<name> for its kinds', $taxonomy instanceof \WP_Taxonomy && $taxonomy->object_type === array( 'sp_posts', 'sp_pages' ), $taxonomy?->object_type );
@@ -107,7 +95,6 @@ check(
 	),
 	$group
 );
-// ================================================================ term rows (ruling 27)
 
 $news = $db->insert(
 	'topics',
@@ -187,8 +174,6 @@ eq( 'a cleared field is gone from term meta', get_term_meta( $news['id'], 'sp_co
 $short = $db->insert( 'tags', array( 'name' => 'Short' ), true )[0];
 eq( 'a term with no fields of its own is a row too', array_keys( $short ), array( 'id', 'name', 'slug', 'description', 'count', 'url' ) );
 
-// ================================================================ hierarchy (ruling 30)
-
 $local = $db->insert(
 	'topics',
 	array(
@@ -246,8 +231,6 @@ problem(
 	'/parent'
 );
 
-// ================================================================ assigning terms (ruling 26)
-
 $p1 = $db->insert(
 	'posts',
 	array(
@@ -288,8 +271,6 @@ problem( 'a term of another taxonomy is refused', fn () => $db->update( 'posts',
 problem( 'a duplicate id is refused', fn () => $db->update( 'posts', array( 'topics' => array( $news['id'], $news['id'] ) ), array( 'id' => $p3['id'] ) ), 422, 'invalid_input', '/topics/1' );
 problem( 'a name never creates a term', fn () => $db->update( 'posts', array( 'topics' => array( 'Brand new' ) ), array( 'id' => $p3['id'] ) ), 422, 'invalid_input', '/topics/0' );
 check( '… and none was created', get_term_by( 'name', 'Brand new', 'sp_topics' ) === false );
-
-// ================================================================ queries (ruling 28)
 
 $titles = static fn ( array $rows ): array => array_column( $rows, 'title' );
 $order  = array( 'orderBy' => array( 'id' => 'asc' ) );
@@ -366,8 +347,6 @@ problem( 'terms is not an orderBy key', fn () => $db->findMany( 'posts', array( 
 eq( 'the item URL uses the first term\'s slug', get_permalink( $p1['id'] ), home_url( '/notes/news/first/' ) );
 eq( 'an item with no term has no URL yet', str_contains( (string) get_permalink( $p3['id'] ), '/notes/' ), false );
 
-// ================================================================ access (ruling 29)
-
 [$s, $read] = req( 'GET', '/topics', query: array( 'where' => '{"slug":"sport"}' ) );
 eq( '… through SpacePress\'s pipeline', array( $s, $names( $read ) ), array( 200, array( 'Sports' ) ) );
 check( 'a field with a read rule is masked', ! array_key_exists( 'note', $read[0] ), $read[0] );
@@ -410,8 +389,6 @@ wp_set_current_user( $wp->userId( 'sub' ) );
 check( 'a subscriber who may write no attached kind has no assign capability', ! current_user_can( 'assign_sp_tags' ) );
 wp_set_current_user( 0 );
 
-// ================================================================ deletes (ruling 30)
-
 $db->delete( 'topics', array( 'id' => $local['id'] ) );
 $city = $db->findFirst( 'topics', array( 'where' => array( 'id' => $city['id'] ) ) );
 eq( 'deleting a term moves its children to its parent', $city['parent'], $news['id'] );
@@ -429,7 +406,6 @@ eq(
 	array()
 );
 
-// Deleting a parent term must not reparent child terms the viewer can't read (#522).
 ( static function () use ( $wp, $schema ): void {
 	$db         = \SpacePress\db();
 	$parent     = $db->insert( 'topics', array( 'name' => 'Visible Parent' ), true )[0];
@@ -467,16 +443,11 @@ eq(
 	} finally {
 		\SpacePress\Db::setInstance( $previous );
 	}
-	// A viewer who can read every term in the taxonomy can still delete the parent.
 	$db->delete( 'topics', array( 'id' => $parent['id'] ), false, $editor );
 	eq( 'with full read visibility, deleting the parent reparents the child to root', $db->findFirst( 'topics', array( 'where' => array( 'id' => $child['id'] ) ) )['parent'], null );
 	$db->delete( 'topics', array( 'id' => $child['id'] ) );
 } )();
 
-// ================================================================ core internals the term route relies on
-// TermsController subclasses core's WP_REST_Terms_Controller and TermMeta its WP_REST_Term_Meta_Fields
-// (docs/wordpress-internals.md). A core release that renames, hides or reshapes one of these fails here
-// by name, against the WordPress this suite runs on.
 $member   = static function ( string $class, string $name ): array {
 	$m = new ReflectionMethod( $class, $name );
 	return array( $m->isProtected() ? 'protected' : ( $m->isPublic() ? 'public' : 'private' ), $m->getNumberOfParameters(), $m->getNumberOfRequiredParameters() );
@@ -507,7 +478,6 @@ $narrow                              = $db->findMany(
 );
 $wide                                = array_map( static fn ( array $r ): array => array_intersect_key( $r, array_flip( array( 'name', 'shades' ) ) ), $db->findMany( 'topics', array( 'orderBy' => array( 'id' => 'asc' ) ) ) );
 eq( 'a term read with columns returns what reading every column gave', $narrow, $wide );
-// Older sites can share the same term ID across taxonomies. Core never caches an ambiguous ID.
 $wpdb->insert(
 	$wpdb->term_taxonomy,
 	array(
@@ -521,8 +491,6 @@ check( 'a shared term still has its taxonomy-specific URL', in_array( home_url( 
 $shared = get_term( $tag['id'] );
 check( 'listing URLs keeps unqualified shared term IDs ambiguous', is_wp_error( $shared ) && $shared->get_error_code() === 'ambiguous_term_id' );
 
-// A viewer's term delete refuses while an item they can't read carries the term, and keeps its link
-// (docs/decisions/2026-11-16-per-row-delete-visibility.md); core's own delete would remove it.
 ( static function () use ( $db, $fixture ): void {
 	$term = $db->insert( 'tags', array( 'name' => 'Hidden link' ), true )[0];
 	$post = $db->insert(
@@ -546,7 +514,6 @@ check( 'listing URLs keeps unqualified shared term IDs ambiguous', is_wp_error( 
 	);
 	problem( 'a term on an item the viewer can\'t read refuses the delete', fn () => $probe->delete( 'tags', array( 'id' => $term['id'] ), false, $editor ), 409, 'reference_violation' );
 	eq( '… and the item keeps the term', wp_get_object_terms( $post['id'], 'sp_tags', array( 'fields' => 'ids' ) ), array( $term['id'] ) );
-	// An item in WordPress's trash still carries its terms, and core's term delete removes them.
 	$trashedTerm = $db->insert( 'tags', array( 'name' => 'On a trashed item' ), true )[0];
 	$trashed     = $db->insert(
 		'posts',
@@ -564,8 +531,6 @@ check( 'listing URLs keeps unqualified shared term IDs ambiguous', is_wp_error( 
 	eq( 'a term no item carries deletes', count( $probe->delete( 'tags', array( 'id' => $free['id'] ), true, $editor ) ), 1 );
 } )();
 
-// A term delete removes the term from items as the viewer's own update of each: an item they can read
-// but not update keeps the term, and the delete refuses.
 ( static function () use ( $db, $fixture ): void {
 	$term = $db->insert( 'tags', array( 'name' => 'Read-only post link' ), true )[0];
 	$post = $db->insert(
@@ -599,8 +564,6 @@ check( 'listing URLs keeps unqualified shared term IDs ambiguous', is_wp_error( 
 } )();
 
 
-// The delete check reads only the posts that carry the term: unrelated password-protected posts are
-// never loaded, however many or large, at 128M.
 ( static function () use ( $db, $fixture, $wp ): void {
 	$term = $db->insert( 'tags', array( 'name' => 'Only a public post carries this' ), true )[0];
 	$db->insert(
@@ -661,7 +624,6 @@ check( 'listing URLs keeps unqualified shared term IDs ambiguous', is_wp_error( 
 } )();
 
 
-// A draft hidden by status alone refuses the term delete for a subscriber.
 ( static function () use ( $db, $fixture ): void {
 	$term = $db->insert( 'tags', array( 'name' => 'Draft-only link' ), true )[0];
 	$post = $db->insert(
@@ -687,9 +649,6 @@ check( 'listing URLs keeps unqualified shared term IDs ambiguous', is_wp_error( 
 	eq( 'refused draft-only term owner retains link', wp_get_object_terms( $post['id'], 'sp_tags', array( 'fields' => 'ids' ) ), array( $term['id'] ) );
 } )();
 
-// Password-protected posts that carry the deleted term are decided in SQL, never loaded: one or 64
-// such posts of 2 MiB each answer the same refusal at 128M. An editor, who could open them, is refused
-// too (the check fails closed).
 ( static function () use ( $db, $fixture, $wp ): void {
 	$raw = require "$fixture/schema.php";
 	$raw['taxonomies']['tags']['access']['delete'] = array( 'role' => 'anyone' );
@@ -753,8 +712,6 @@ check( 'listing URLs keeps unqualified shared term IDs ambiguous', is_wp_error( 
 	problem( 'an editor is refused too: password visibility here is decided in SQL and fails closed', fn () => $probe->delete( 'tags', array( 'id' => $single['id'] ), false, $editor ), 409, 'reference_violation' );
 } )();
 
-// A post-password cookie is checked against the passwords of the posts that carry the term only:
-// unrelated protected posts' passwords are never read, and the cookie still opens the post it fits.
 ( static function () use ( $db, $fixture, $wp ): void {
 	$raw = require "$fixture/schema.php";
 	$raw['taxonomies']['tags']['access']['delete']   = array( 'role' => 'anyone' );

@@ -1,5 +1,4 @@
 <?php
-// The site fixture's one 0.8 table, created before activation as the Space already holds it.
 declare(strict_types=1);
 global $wpdb;
 $table = 'sf_spc_migrate_test_leads_' . substr( hash( 'sha256', "spc_migrate_test\0leads" ), 0, 10 );

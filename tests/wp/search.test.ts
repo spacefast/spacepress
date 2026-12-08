@@ -1,14 +1,8 @@
-// The search index on real WordPress + MariaDB under concurrent writers: every create commits and
-// is found by search afterwards. The in-process suite (tests/php/search_test.php) covers what is
-// indexed and who may match it; this one covers what SQLite can't show, InnoDB's locks.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { api, http, run, sql } from "./env.ts";
 
 test("concurrent creates never deadlock on the search index, and each one is found by search", async () => {
-  // Rows created at once get neighbouring ids. Writing a row's entries used to start by deleting
-  // its whole key range, which on InnoDB locks the gap a neighbour's insert needs: about one write
-  // in forty failed with a deadlock at this concurrency.
   const writers = 24;
   const rounds = 3;
   const failures: string[] = [];
@@ -22,7 +16,6 @@ test("concurrent creates never deadlock on the search index, and each one is fou
   }
   assert.deepEqual(failures, [], "every concurrent create commits");
 
-  // Each row's entry is in the index: the search finds all of them, and no row twice.
   const found = await http("GET", `${api}/guest_notes?search=${encodeURIComponent(`Concurrent ${run}`)}&limit=100`, { as: "editor" });
   assert.equal(found.status, 200, JSON.stringify(found.json));
   const bodies = found.json.data.map((r: { body: string }) => r.body).sort();

@@ -1,14 +1,9 @@
-// /wp-json/spacepress/v1 (spec §3a): a thin facade over core routes. Every request is dispatched to the core
-// route and only mapped, so it answers what SpacePress's rules answer: the same rows, the same denials,
-// problem documents for errors. Each check compares with SpacePress's own pipeline (`wp spacepress find`), core
-// directly, or the values themselves.
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { auth, core, harness, http, ok, qs, run, sql, wp, first, type Role } from "./env.ts";
 
 const facade = `${harness.url}/wp-json/spacepress/v1`;
 const f = (method: string, path: string, opts: { as?: Role; body?: unknown } = {}) => http(method, facade + path, opts);
-// The API adds `_rev` and leaves storage-only soft-delete fields out of the row.
 const publicRow = ({ deletedGroup, _live, ...row }: Record<string, unknown>) => row;
 const strip = (row: any) => { const { createdAt, updatedAt, _rev, ...rest } = row; return rest; };
 const unrev = (row: any) => { const { _rev, ...rest } = row; return rest; };
@@ -53,7 +48,6 @@ test("items, slugs, writes and deletes map onto core and back", async () => {
   assert.equal((await f("GET", `/events/${id}`)).status, 404, "an anonymous viewer can't read the draft");
   const bad = await f("PATCH", `/events/${id}`, { as: "editor", body: { day: "2026-02-30" } });
   assert.deepEqual([bad.status, bad.json.code, bad.json.pointer], [422, "invalid_input", "/day"]);
-  // A client that sends only GET and POST (WordPress's api-fetch) overrides the method, as on core.
   const overridden = await fetch(`${facade}/events/${id}`, { method: "POST", headers: { ...auth("editor"), "content-type": "application/json", "x-http-method-override": "PATCH" }, body: JSON.stringify({ seats: 9 }) });
   assert.deepEqual([overridden.status, (await overridden.json()).data.seats], [200, 9]);
   const removed = await f("DELETE", `/events/${id}`, { as: "editor" });
@@ -103,7 +97,6 @@ test("actions run through their Ability: { data }, GET for readonly, the action'
 });
 
 test("the facade denies what core denies", async () => {
-  // A read rule that denies, a filtering read rule, a field mask, a filter on a hidden field.
   const vault = await f("GET", "/vault");
   assert.deepEqual([vault.status, vault.json.code], [401, "unauthenticated"]);
   assert.equal((await f("GET", "/vault", { as: "editor" })).status, 403);
@@ -114,24 +107,18 @@ test("the facade denies what core denies", async () => {
   assert.deepEqual([probe.status, probe.json.code], [403, "forbidden"]);
   const write = await f("PATCH", `/payroll/${payId}`, { as: "editor", body: { salary: "2k" } });
   assert.deepEqual([write.status, write.json.pointer], [403, "/salary"]);
-  // Application passwords and the cookie rules are core's: a cookie without a nonce is anonymous.
   assert.equal((await fetch(`${facade}/vault`, { headers: auth("admin") })).status, 200);
 });
 
 test("the users kind: rows as SpacePress reads them, writes through SpacePress's rules, creates and permanent deletes", async () => {
   const sub = harness.users.subscriber.id;
   first("update", "members", JSON.stringify({ id: sub }), JSON.stringify({ notes: { private: "admin only" } }));
-  // A member reads their own row whole (email, role) without list_users; another's is not theirs.
   const own = await f("GET", `/members/${sub}`, { as: "subscriber" });
   const trusted = first("find", "members", JSON.stringify({ where: { id: sub } }))[0];
-  // The member's own row: every field `self` may read, a group whose sub-fields are all hidden kept an object.
   assert.equal(own.status, 200, JSON.stringify(own.json));
   assert.deepEqual([own.json.data.email, own.json.data.role, own.json.data.name, own.json.data.notes], [trusted.email, "subscriber", trusted.name, {}]);
   assert.equal((await f("GET", `/members/${harness.users.admin.id}`, { as: "subscriber" })).status, 404);
   assert.deepEqual((await f("GET", "/members", { as: "subscriber" })).json.data.map((m: any) => m.id), [sub], "the list holds what `self` allows");
-  // Signed out, the kind's read rule still decides on SpacePress's API: `self` asks a visitor to sign in
-  // (SpacePress's own answer, naming the kind), and one user is the same 401 whether the id exists or not.
-  // Core's own route lists nobody at all.
   const anonymous = await f("GET", "/members");
   assert.deepEqual([anonymous.status, anonymous.json.code, anonymous.json.detail], [401, "unauthenticated", "Sign in to do read members"]);
   for (const id of [sub, harness.users.admin.id, 99999999]) {
@@ -139,10 +126,8 @@ test("the users kind: rows as SpacePress reads them, writes through SpacePress's
     assert.deepEqual([one.status, one.json.code], [401, "unauthenticated"], `member ${id}`);
   }
   assert.equal((await fetch(`${harness.url}/wp-json/wp/v2/users`)).status, 401);
-  // A rule that gives a visitor no user makes nobody a public author: no archive, no sitemap file.
   assert.equal((await fetch(`${harness.url}/author/admin/`)).status, 404);
   assert.equal((await fetch(`${harness.url}/wp-sitemap-users-1.xml`)).status, 404);
-  // A PATCH of only core user fields still runs SpacePress's update: validation, field rules, hooks.
   const name = (await ok("GET", `/members/${sub}`, { as: "subscriber" })).name;
   const long = await f("PATCH", `/members/${sub}`, { as: "subscriber", body: { name: "x".repeat(81) } });
   assert.deepEqual([long.status, long.json.code, long.json.pointer], [422, "invalid_input", "/name"]);
@@ -155,13 +140,10 @@ test("the users kind: rows as SpacePress reads them, writes through SpacePress's
   first("update", "members", JSON.stringify({ id: sub }), JSON.stringify({ name }));
   const role = await f("PATCH", `/members/${sub}`, { as: "subscriber", body: { role: "admin" } });
   assert.equal(role.status, 403, JSON.stringify(role.json));
-  // Create reaches SpacePress's insert (not core's "missing username/password"): the create rule and
-  // SpacePress's password rule. The email is unique and `self` hides other members' rows, but an
-  // administrator lists users on WordPress's Users screen, so it may set one (WpUserStore::showsUnique).
   const address = `facade-${run}@example.test`;
   const body = { email: address, name: `Created ${run}`, password: "a long password 1", plan: "pro" };
   for (const [as, input, expected] of [
-    ["editor", body, [403, "forbidden"]], // core's create_users refuses an editor first
+    ["editor", body, [403, "forbidden"]],
     ["admin", { ...body, password: "short" }, [422, "invalid_input"]],
   ] as const) {
     const viaFacade = await f("POST", "/members", { as, body: input });
@@ -172,7 +154,6 @@ test("the users kind: rows as SpacePress reads them, writes through SpacePress's
   assert.equal(created.status, 201, JSON.stringify(created.json));
   const id = Number(wp("eval", `echo email_exists('${address}');`));
   assert.ok(id > 0, "the administrator's create made the user");
-  // A permanent delete (core refuses one without force), with SpacePress's delete rule.
   assert.equal((await f("DELETE", `/members/${id}`, { as: "editor" })).status, 403, "the admin-only delete rule");
   const removed = await f("DELETE", `/members/${id}`, { as: "admin" });
   assert.deepEqual([removed.status, removed.json.data?.plan], [200, "pro"], JSON.stringify(removed.json));
@@ -189,7 +170,6 @@ test("markdown answers are private to their caller, like JSON ones", async () =>
 });
 
 test("WordPress's own kinds answer through their core routes, in spec §2.1 shapes", async () => {
-  // Core posts and pages: written and read through /wp/v2/posts and /wp/v2/pages, as core allows.
   const created = await f("POST", "/pages", { as: "editor", body: { title: `Facade page ${run}`, content: "<p>Page body</p>", order: 3 } });
   assert.equal(created.status, 201, JSON.stringify(created.json));
   assert.deepEqual([created.json.data.title, created.json.data.status, created.json.data.order, created.json.data.parent], [`Facade page ${run}`, "published", 3, null]);
@@ -202,9 +182,6 @@ test("WordPress's own kinds answer through their core routes, in spec §2.1 shap
   assert.equal((await f("DELETE", `/pages/${page}`, { as: "editor" })).status, 200);
   assert.equal((await f("GET", `/pages/${page}`)).status, 404, "deleted for good, not trashed");
 
-  // Comments on a core post: core's moderation and visibility, SpacePress's field names.
-  // Terms and media: lists with { data, cursor }, core's rules. (This app's own `comments` and `posts`
-  // kinds shadow the built-ins; the hardening lane, which has neither, covers built-in comments.)
   const categories = await f("GET", "/categories");
   assert.deepEqual([categories.status, Array.isArray(categories.json.data), "cursor" in categories.json], [200, true, true]);
   assert.ok(categories.json.data.every((c: any) => typeof c.name === "string" && typeof c.count === "number"), JSON.stringify(categories.json.data));
@@ -216,7 +193,6 @@ test("WordPress's own kinds answer through their core routes, in spec §2.1 shap
 test("menus: a menu in a theme location is public; its items are a tree", async () => {
   const label = `Facade home ${run}`;
   wp("eval", `$m = wp_create_nav_menu('Facade ${run}'); $p = wp_update_nav_menu_item($m, 0, ['menu-item-title' => '${label}', 'menu-item-url' => '/', 'menu-item-status' => 'publish']); wp_update_nav_menu_item($m, 0, ['menu-item-title' => 'Child', 'menu-item-url' => '/c/', 'menu-item-target' => '_blank', 'menu-item-attr-title' => 'Read more', 'menu-item-classes' => 'cta', 'menu-item-parent-id' => $p, 'menu-item-status' => 'publish']); set_theme_mod('nav_menu_locations', ['primary' => $m]); if (function_exists('PLL')) { $o = get_option('polylang'); foreach (pll_languages_list() as $l) { $o['nav_menus'][get_option('stylesheet')]['primary'][$l] = $m; } update_option('polylang', $o); }`);
-  // (Polylang, active on this site for the locales lane, assigns a location's menu per language.)
   const primary = await f("GET", "/menus/primary");
   assert.equal(primary.status, 200, JSON.stringify(primary.json));
   assert.deepEqual(primary.json.data, { location: "primary", items: [{ label, url: "/", item: null, children: [{ label: "Child", url: "/c/", item: null, children: [] }] }] });
@@ -228,8 +204,6 @@ test("menus: a menu in a theme location is public; its items are a tree", async 
   assert.equal((await http("GET", `${core}/menu-locations`)).status, 401, "core's own menu routes stay closed to anonymous visitors");
 });
 
-// WordPress keeps a route it took from the path as sent, and PHP decodes one sent as `?rest_route=`:
-// the API decodes the first, so a segment means the same however it was sent, decoded exactly once.
 test("a percent-encoded path segment is decoded once, the same under /wp-json and as ?rest_route=", async () => {
   const both = async (path: string) => {
     const pretty = await http("GET", facade + path, { as: "editor" });
@@ -242,13 +216,11 @@ test("a percent-encoded path segment is decoded once, the same under /wp-json an
   const id = String(eventIds[0]);
   const item = await both(`/events/%3${id[0]}${id.slice(1)}`);
   assert.deepEqual([item.status, item.json.data.id], [200, eventIds[0]], "an encoded digit in the id");
-  // Menu locations named with a space, a non-ASCII letter, a percent sign and a literal `%20` (mu-plugins/menu-location.php).
   for (const [sent, location] of [["prim%61ry", "primary"], ["side%20menu", "side menu"], ["%C3%A9t%C3%A9", "été"], ["50%25", "50%"], ["a%2520b", "a%20b"]]) {
     const menu = await both(`/menus/${sent}`);
     assert.deepEqual([menu.status, menu.json.data?.location], [200, location], `/menus/${sent} is the location '${location}'`);
   }
   assert.equal((await both("/menus/a%20b")).status, 404, "`a b` is no location: `a%2520b` above was decoded once, not twice");
-  // A scoped credential is judged on the same decoded path the API answers.
   const agent = JSON.parse(wp("spacepress", "identity", "agent", "add", "editor", `--name=encoded-${run}`, "--abilities=blog/nothing")).data;
   const header = { Authorization: "Basic " + btoa(`editor:${agent.password}`) };
   for (const path of ["/events", "/%65vents", "/%2565vents"]) {
@@ -291,7 +263,6 @@ test("revisions: core's revisions of the post, SpacePress's snapshots, and a res
   assert.deepEqual([at.json.data.title, at.json.data.excerpt], [`Rev ${run}`, "one"], "the row as that revision saved it");
   const restored = await f("POST", `/posts/${post.id}/revisions/${oldest}/restore`, { as: "editor" });
   assert.deepEqual([restored.status, restored.json.data.excerpt], [200, at.json.data.excerpt], JSON.stringify(restored.json));
-  // Denials: anonymous, a subscriber without the update rule, another post's revision, a missing row.
   assert.equal((await f("GET", `/posts/${post.id}/revisions`)).status, 404, "existence never leaks (§1.6)");
   assert.equal((await f("GET", `/posts/${post.id}/revisions`, { as: "subscriber" })).status, 404);
   const other = first("insert", "posts", JSON.stringify({ title: `Other ${run}` }))[0];
@@ -312,7 +283,6 @@ test("a kind's api flags switch its operations off on the API: 405 method_not_al
 });
 
 test("the API's writes run core's insert hooks and other plugins' registered REST fields", async () => {
-  // tests/wp/mu-plugins/rest-insert-probe.php: a `probe_note` REST field and rest_(after_)insert hooks.
   const hooks = (id: number) => JSON.parse(wp("eval", `echo wp_json_encode(get_post_meta(${id}, 'probe_hooks'));`));
   const created = await f("POST", "/events", { as: "editor", body: { title: `Probe ${run}`, probe_note: "made" } });
   assert.equal(created.status, 201, JSON.stringify(created.json));
@@ -323,7 +293,6 @@ test("the API's writes run core's insert hooks and other plugins' registered RES
   assert.equal(patched.status, 200, JSON.stringify(patched.json));
   assert.equal(wp("post", "meta", "get", String(id), "probe_note"), "changed");
   assert.deepEqual(hooks(id).slice(2), ["rest_insert_sp_events:update", "rest_after_insert_sp_events:update"]);
-  // A field's refusal is the write's: nothing of it is kept.
   const refused = await f("PATCH", `/events/${id}`, { as: "editor", body: { seats: 9, probe_note: "refuse" } });
   assert.equal(refused.status, 400, JSON.stringify(refused.json));
   assert.equal(first("find", "events", JSON.stringify({ where: { id } }))[0].seats, 3, "the refused write rolled back");
@@ -383,7 +352,6 @@ test("a revisions list pages like every list: { data, cursor }, nothing dropped 
 });
 
 test("a restore puts back the whole revision, fields hidden from the caller included, and never returns them", async () => {
-  // payroll: editors update rows; salary is readable and settable by admins only.
   const id = first("insert", "payroll", JSON.stringify({ title: `Restore pay ${run}`, salary: "1k" }))[0].id;
   first("update", "payroll", JSON.stringify({ id }), JSON.stringify({ title: `Restore pay ${run} later`, salary: "2k" }));
   const revisions = await f("GET", `/payroll/${id}/revisions`, { as: "editor" });
@@ -397,16 +365,13 @@ test("a restore puts back the whole revision, fields hidden from the caller incl
   assert.equal("salary" in restored.json.data, false, "the answer is masked like every read");
   const stored = first("find", "payroll", JSON.stringify({ where: { id } }))[0];
   assert.deepEqual([stored.title, stored.salary], [`Restore pay ${run}`, "1k"], "the hidden field came back from the revision, not left at its later value");
-  // Sending a hidden field is still refused: a restore writes it only from the stored revision.
   const direct = await f("PATCH", `/payroll/${id}`, { as: "editor", body: { salary: "3k" } });
   assert.deepEqual([direct.status, direct.json.pointer], [403, "/salary"]);
   assert.equal((await f("POST", `/payroll/${id}/revisions/${oldest}/restore`)).status, 404, "anonymous: no such row");
 });
 
 test("a core error code the facade doesn't name reaches clients by its status, as SpacePress's", async () => {
-  // As a core release that adds or renames a code would answer: a `rest_*` code with only a status.
   const plugin = "spacepress-test-new-codes";
-  // The facade's own dispatch is in-process: the plugin reads the outer request's headers.
   const php = "<?php\nadd_filter('rest_pre_dispatch', function ($r, $s, $req) { $c = $_SERVER['HTTP_X_SPACEPRESS_TEST_CODE'] ?? ''; return $c !== '' && str_starts_with($req->get_route(), '/wp/v2/') ? new WP_Error($c, 'From a newer core', ['status' => (int) ($_SERVER['HTTP_X_SPACEPRESS_TEST_STATUS'] ?? 0)]) : $r; }, 10, 3);\n";
   wp("eval", `wp_mkdir_p(WPMU_PLUGIN_DIR); file_put_contents(WPMU_PLUGIN_DIR . '/${plugin}.php', base64_decode('${Buffer.from(php).toString("base64")}'));`);
   try {
@@ -419,7 +384,6 @@ test("a core error code the facade doesn't name reaches clients by its status, a
     assert.deepEqual(await answer("rest_frob_invalid_id", 404, "editor"), [404, "not_found"]);
     assert.deepEqual(await answer("rest_frob_invalid", 400, "editor"), [400, "invalid_input"]);
     assert.deepEqual(await answer("rest_frob_method", 405, "editor"), [405, "method_not_allowed"]);
-    // A plugin's own code, and a core one with a status the facade has no name for, pass through.
     assert.deepEqual(await answer("plugin_says_no", 403, "editor"), [403, "plugin_says_no"]);
     assert.deepEqual(await answer("rest_frob_conflict", 409, "editor"), [409, "rest_frob_conflict"]);
   } finally {

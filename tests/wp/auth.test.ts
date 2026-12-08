@@ -1,13 +1,8 @@
-// Feature 4 on real WordPress (§6.2): a browser-less PKCE sign-in against spacepress-identity, its Bearer
-// on /wp-json/spacepress/v1, refresh rotation and reuse, guests created on first write and upgraded in
-// place, suspension on every channel, and the `members` auth collection living in wp_users with
-// its hidden columns never leaving the runtime. Application passwords keep working.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-// The test app's own typed client (run.sh builds tests/wp/app before the suites).
 import { createClient } from "./app/sp/_generated/client/index.ts";
 import { request as rawRequest } from "node:http";
 import { api, auth, harness, http, run, sql, wp, wpTry, first } from "./env.ts";
@@ -27,14 +22,12 @@ async function call(method: string, path: string, opts: { token?: string; body?:
   return { status: res.status, text, json: text === "" ? undefined : JSON.parse(text) };
 }
 
-/** Trusted setup: self-read intentionally cannot inspect competing members through unique writes. */
 async function member(tag: string) {
   const email = `${tag}-${run}@example.test`;
   const row = first("insert", "members", JSON.stringify({ email, name: tag, password: `pw-${tag}-correct-horse` }))[0];
   return { id: row.id, email, password: `pw-${tag}-correct-horse`, row: { data: row } };
 }
 
-/** The authorization-code flow with only fetch: password sign-in → consent (cookie + CSRF) → token. */
 async function signIn(login: string, password: string) {
   const signin = await fetch(`${site}/wp-json/spacepress-identity/v1/sign-in/password`, {
     method: "POST", headers: { "content-type": "application/json", origin: site }, body: JSON.stringify({ login, password }),
@@ -107,7 +100,6 @@ test("an opted-in host's identity cookie works on /wp-json/spacepress/v1 from it
     assert.equal((await write({ origin: site })).status, 201, "the app's own pages write as the member");
     const forged = await write({});
     assert.deepEqual([forged.status, (await forged.json()).code], [403, "invalid_csrf"], "a write without Origin needs the session's CSRF token");
-    // A cross-site GET navigation carries a Lax cookie; WordPress would dispatch it as the overridden method.
     for (const [path, headers] of [
       ["/reviews?_method=POST", {}],
       ["/reviews", { "x-http-method-override": "POST" }],
@@ -115,7 +107,6 @@ test("an opted-in host's identity cookie works on /wp-json/spacepress/v1 from it
       const overridden = await fetch(`${api}${path}`, { headers: { cookie, ...headers } });
       assert.deepEqual([overridden.status, (await overridden.json()).code], [403, "invalid_csrf"], `a method override is judged as a write: ${path}`);
     }
-    // Two overrides that disagree: the read one can't hide the write one, whichever the server applies.
     for (const [path, headers] of [
       ["/reviews?_method=PATCH", { "x-http-method-override": "GET" }],
       ["/reviews?_method=GET", { "x-http-method-override": "PATCH" }],
@@ -142,7 +133,6 @@ test("guests: created on first write, below subscriber, upgraded in place with t
   const review = await call("POST", "/reviews", { token: guest.accessToken, body: { body: "five stars" } });
   assert.deepEqual([review.status, review.json.code], [403, "forbidden"], "a subscriber rule excludes guests");
 
-  // The guest hands its browser to the hosted screen and verifies an email there.
   const handoff = await fetch(`${site}/identity/handoff`, { method: "POST", headers: { authorization: `Bearer ${guest.accessToken}` } });
   const { handoff: code } = await handoff.json();
   const verifier = b64(randomBytes(48));
@@ -159,7 +149,6 @@ test("guests: created on first write, below subscriber, upgraded in place with t
     method: "POST", headers: { "content-type": "application/json", origin: site, cookie }, body: JSON.stringify({ email }),
   });
   const { data: { challenge_id } } = await start.json();
-  // The harness keeps outgoing mail on disk (tests/wp/mu-plugins/capture-mail.php).
   const secret = /Your code is (\d{6})/.exec(wp("eval", `echo file_get_contents(WP_CONTENT_DIR . '/spacepress-test-mail/' . sanitize_file_name(${JSON.stringify(email)}) . '.txt');`))?.[1];
   assert.ok(secret, "the sign-in code was mailed");
   const verify = await fetch(`${site}/wp-json/spacepress-identity/v1/sign-in/verify`, {
@@ -177,7 +166,6 @@ test("suspension blocks every channel: Bearer, application password and cookie +
   const appPassword = wp("user", "application-password", "create", String(bo.id), `suspend-${run}`, "--porcelain");
   const login = wp("user", "get", String(bo.id), "--field=user_login");
   const basic = { Authorization: "Basic " + btoa(`${login}:${appPassword}`) };
-  // A WordPress login cookie with its REST nonce, as wp-admin and themes send it.
   const loginRes = await fetch(`${site}/wp-login.php`, {
     method: "POST", redirect: "manual",
     headers: { "content-type": "application/x-www-form-urlencoded", cookie: "wordpress_test_cookie=WP%20Cookie%20check" },
@@ -191,19 +179,14 @@ test("suspension blocks every channel: Bearer, application password and cookie +
   wp("spacepress", "identity", "suspend", String(bo.id));
   const bearer = await call("GET", "/me", { token: tokens.json.access_token });
   assert.deepEqual([bearer.status, bearer.json.code], [403, "suspended"]);
-  // spacepress-identity refuses a suspended account's application password: the API says so (403
-  // account_unavailable, as core's authentication error is), and never acts as the account.
   const viaApp = await fetch(`${api}/me`, { headers: basic });
   assert.deepEqual([viaApp.status, (await viaApp.json()).code], [403, "account_unavailable"]);
   const write = await fetch(`${api}/reviews`, { method: "POST", headers: { ...basic, "content-type": "application/json" }, body: JSON.stringify({ body: "as suspended" }) });
   assert.equal(write.status, 403, "a suspended account can't write");
   const viaAbility = await fetch(`${site}/wp-json/wp-abilities/v1/abilities/blog/guestbook-create/run`, { method: "POST", headers: { ...basic, "content-type": "application/json" }, body: JSON.stringify({ input: { message: "x" } }) });
   assert.deepEqual([viaAbility.status, (await viaAbility.json()).code], [403, "account_unavailable"]);
-  // A session WordPress resolved some other way (a cookie issued before suspension, a plugin) still
-  // meets WpAuth's own suspension check on every SpacePress channel.
   const viaRuntime = wp("eval", `wp_set_current_user(${bo.id}); try { \\SpacePress\\Wp\\WpAuth::current(); echo 'allowed'; } catch (\\SpacePress\\HttpError $e) { echo $e->errorCode; }`);
   assert.equal(viaRuntime, "suspended");
-  // spacepress-identity also refuses native sign-in and destroys WordPress sessions on suspension.
   const cookieAfter = await viaCookie();
   assert.ok([401, 403].includes(cookieAfter.status), `the cookie no longer works (${cookieAfter.status})`);
   wp("spacepress", "identity", "restore", String(bo.id));
@@ -219,7 +202,6 @@ test("a member row is a WordPress user: wp_users, usermeta in SCF's forms, WordP
   assert.equal(patched.status, 200, patched.text);
   const meta = Object.fromEntries(sql(`SELECT meta_key, meta_value FROM wp_usermeta WHERE user_id = ${cy.id} AND meta_key IN ('sp_points','sp_tags')`).map((r) => [r.meta_key, r.meta_value]));
   assert.deepEqual(meta, { sp_points: "7", sp_tags: 'a:1:{i:0;s:4:"beta";}' }, "multiple selects are SCF's serialized arrays");
-  // An edit through SCF's own field API (what the profile screen saves) reads back through SpacePress.
   wp("eval", `update_field('field_sp_member_tags', ['early', 'beta'], 'user_${cy.id}');`);
   wp("user", "update", String(cy.id), "--display_name=Cy Edited");
   const row = await call("GET", `/members/${cy.id}`, { token: self.json.access_token });
@@ -233,26 +215,20 @@ test("a member row is a WordPress user: wp_users, usermeta in SCF's forms, WordP
     const refused = await call("PATCH", `/members/${dupe.id}`, { token: dupeToken, body: { handle } });
     assert.deepEqual([refused.status, refused.json.code, refused.json.pointer], [403, "forbidden", "/handle"], "self-read never reveals a competing handle");
   }
-  // An administrator already sees every user in WordPress, so creating a member answers plainly:
-  // a taken email is a conflict, a free one is created.
   const clash = await http("POST", `${api}/members`, { as: "admin", body: { email: cy.email, name: "Probe", password: "probe password 1" } });
   assert.deepEqual([clash.status, clash.json.code, clash.json.pointer], [409, "unique_violation", "/email"], "an administrator is told the email is taken");
   const made = await http("POST", `${api}/members`, { as: "admin", body: { email: `free-${run}@example.test`, name: "Probe", password: "probe password 1" } });
-  // The read rule is "self", so the answer carries no row: the member is in wp_users.
   assert.deepEqual([made.status, made.json.data], [201, null], "an administrator creates a member with an email");
   assert.equal(sql(`SELECT COUNT(*) AS n FROM wp_users WHERE user_email = 'free-${run}@example.test'`)[0].n, "1");
   const taken = JSON.parse(wpTry("spacepress", "update", "members", JSON.stringify({ id: dupe.id }), JSON.stringify({ handle: `cy-${run}` })));
   assert.deepEqual([taken.error.status, taken.error.code, taken.error.pointer], [409, "unique_violation", "/handle"], "trusted writes still enforce unique usermeta");
-  // Uniqueness compares the stored (SCF) form: a date is kept as Ymd.
   const sameDay = JSON.parse(wpTry("spacepress", "update", "members", JSON.stringify({ id: dupe.id }), JSON.stringify({ joined: "2026-01-02" })));
   assert.deepEqual([sameDay.error.status, sameDay.error.pointer], [409, "/joined"]);
-  // A member's role is the one SpacePress authenticates them with: a contributor (edit_posts without publish_posts) stays below author.
   wp("user", "set-role", String(dupe.id), "contributor");
   const asContributor = await call("GET", "/me", { token: (await signIn(dupe.email, dupe.password)).json.access_token });
   assert.equal(asContributor.json.data.role, "subscriber", "a WordPress contributor without publish_posts maps below author (subscriber)");
   const byRole = JSON.parse(wp("spacepress", "find", "members", JSON.stringify({ where: { id: dupe.id, role: "subscriber" } })));
   assert.deepEqual(byRole.data.map((r: any) => r.id), [dupe.id], "filters on role decide it as authentication does");
-  // Capabilities granted or denied to the user directly count the same way.
   wp("user", "set-role", String(dupe.id), "subscriber");
   wp("user", "add-cap", String(dupe.id), "manage_options");
   const granted = JSON.parse(wp("spacepress", "find", "members", JSON.stringify({ where: { id: dupe.id } })));
@@ -267,14 +243,12 @@ test("a member row is a WordPress user: wp_users, usermeta in SCF's forms, WordP
   assert.deepEqual(authorDenied.data.map((r: any) => r.role), ["subscriber"], "an author denied publish_posts holds no author capability: a subscriber");
   const authRole = wp("eval", `echo \\SpacePress\\Wp\\WpAuth::map(new WP_User(${dupe.id}))['role'];`);
   assert.equal(authRole, "subscriber", "the same answer authentication gives");
-  // Several roles, one granting and a later one denying manage_options: rows follow WordPress's merge.
   wp("eval", `add_role('sp_test_deny', 'Deny', ['manage_options' => false]); $u = new WP_User(${dupe.id}); $u->set_role('administrator'); $u->add_role('sp_test_deny');`);
   const authenticated = wp("eval", `echo \\SpacePress\\Wp\\WpAuth::map(new WP_User(${dupe.id}))['role'];`);
   const merged = JSON.parse(wp("spacepress", "find", "members", JSON.stringify({ where: { id: dupe.id, role: authenticated } })));
   assert.equal(merged.data[0]?.role, authenticated, "rows and role filters follow WordPress's ordered merge");
   assert.notEqual(authenticated, "admin", "the later role's denial wins, as in WordPress");
   wp("eval", `$u = new WP_User(${dupe.id}); $u->remove_role('sp_test_deny'); $u->set_role('subscriber'); remove_role('sp_test_deny');`);
-  // Capability changes that don't go through a role assignment still move the stored role.
   wp("eval", `$u = new WP_User(${dupe.id}); $u->set_role('administrator'); $u->remove_all_caps();`);
   assert.equal(JSON.parse(wp("spacepress", "find", "members", JSON.stringify({ where: { id: dupe.id } }))).data[0].role, "subscriber", "remove_all_caps");
   wp("user", "set-role", String(dupe.id), "author");
@@ -327,7 +301,6 @@ test("a rolled-back member update leaves no usermeta in WordPress's cache", () =
 
 test("member showIf on profile forms: live rules on member fields, core-column rules settled on the saved member", () => {
   const id = wp("user", "create", `form-${run}`, `form-${run}@example.test`, "--porcelain", "--display_name=Plain");
-  // What SCF's profile form renders: each member field after acf/prepare_field, for that user.
   const rendered = (user: string) => JSON.parse(wp("eval", [
     `wp_set_current_user(${user});`,
     `acf_set_form_data(['post_id' => 'user_${user}']);`,
@@ -348,9 +321,7 @@ test("member showIf on profile forms: live rules on member fields, core-column r
   assert.equal(rendered(id).badge, 0, "once the saved name matches, the field shows unconditionally");
 });
 
-/** A wp-admin session for a WordPress login: cookies, as the browser holds them after signing in. */
 async function adminCookie(login: string, password: string): Promise<string> {
-  // Polylang sends the first wp-admin request within 30s of activation to its setup wizard.
   wp("transient", "delete", "pll_activation_redirect");
   const res = await fetch(`${site}/wp-login.php`, {
     method: "POST", redirect: "manual",
@@ -362,11 +333,6 @@ async function adminCookie(login: string, password: string): Promise<string> {
 
 const decode = (v: string) => v.replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 
-/**
- * Every control of the profile form as a browser submits it: text-like inputs and hidden inputs with
- * their values, checked boxes, the selected options, textareas. SCF's repeater/blocks templates
- * (`acfcloneindex`) are skipped, as SCF's script disables them before submitting.
- */
 function successfulControls(html: string): [string, string][] {
   const form = html.slice(html.indexOf('<form id="your-profile"'), html.indexOf("</form>", html.indexOf('<form id="your-profile"')));
   const out: [string, string][] = [];
@@ -376,7 +342,7 @@ function successfulControls(html: string): [string, string][] {
     const type = (attr(tag, "type") ?? "text").toLowerCase();
     if (!name || /\bdisabled\b/.test(tag) || name.includes("acfcloneindex") || ["submit", "button", "file", "image", "reset"].includes(type)) continue;
     if ((type === "checkbox" || type === "radio") && !/\bchecked\b/.test(tag)) continue;
-    if (type === "password") continue; // left blank: no password change
+    if (type === "password") continue;
     out.push([decode(name), decode(attr(tag, "value") ?? (type === "checkbox" ? "on" : ""))]);
   }
   for (const [, open, body] of form.matchAll(/<select\b([^>]*)>(.*?)<\/select>/gs)) {
@@ -393,10 +359,6 @@ function successfulControls(html: string): [string, string][] {
   return out;
 }
 
-/**
- * Load a profile screen and submit it as the browser does: every control as rendered, with `set`
- * replacing (or adding) the named controls and `drop` removing them (a repeater row deleted).
- */
 async function saveProfile(cookie: string, screen: string, set: Record<string, string> = {}, drop: (name: string) => boolean = () => false, renderedHtml?: string) {
   let html = renderedHtml;
   if (html === undefined) {
@@ -405,8 +367,6 @@ async function saveProfile(cookie: string, screen: string, set: Record<string, s
     html = await page.text();
   }
   const controls = successfulControls(html).filter(([name]) => !(name in set) && !drop(name));
-  // Each set control goes where the browser would put it: right after the controls of the field it
-  // belongs to (SCF's empty placeholder for a list comes first, its rows after it, so PHP keeps the rows).
   const body = [...controls];
   for (const [name, value] of Object.entries(set)) {
     let at = body.length;
@@ -440,11 +400,9 @@ async function saveProfile(cookie: string, screen: string, set: Record<string, s
   return { status: res.status, html: responseHtml, text };
 }
 
-/** `acf[...]` control name: field names are prefixed with the member field key; row ids and SCF's own keys aren't. */
 const acf = (...keys: string[]) => `acf${keys.map((k) => `[${k.startsWith("row-") || k === "acf_fc_layout" ? k : `field_sp_member_${k}`}]`).join("")}`;
 const memberRow = (id: number) => JSON.parse(wp("spacepress", "find", "members", JSON.stringify({ where: { id } }))).data[0];
 
-/** A member signed into wp-admin with their own password. */
 async function profileMember(tag: string) {
   const m = await member(tag);
   return { ...m, cookie: await adminCookie(wp("user", "get", String(m.id), "--field=user_login"), m.password) };
@@ -456,7 +414,6 @@ test("structured member fields render on the member's own profile, but not on th
   for (const name of ["sp_address", "sp_links", "sp_sections"]) assert.match(page, new RegExp(`data-name="${name}"`), name);
   assert.deepEqual(successfulControls(page).find(([name]) => name === acf("address", "address_source")), [acf("address", "address_source"), "signup"], "new groups render their non-boolean defaults");
   assert.doesNotMatch(page, /data-name="sp_notes"/, "a group holding a sub-field the member can't read isn't rendered");
-  // The collection's read rule ("self") decides the form too: an admin editing this member sees none of its fields.
   wp("eval", `\\SpacePress\\Wp\\Runtime::plugin()->db()->update('members', ['address' => ['city' => 'Oslo']], ['id' => ${gu.id}]);`);
   const asAdmin = await (await fetch(`${site}/wp-admin/user-edit.php?user_id=${gu.id}`, { headers: { cookie: await adminCookie("admin", "spacepress-test-admin") } })).text();
   assert.match(asAdmin, /name="nickname"/, "the screen itself renders");
@@ -469,11 +426,9 @@ test("structured member fields render on the member's own profile, but not on th
 
 test("a profile save writes structured fields through SpacePress, in SpacePress's storage form and UTC", async () => {
   const hu = await profileMember("hu");
-  // An untouched save of the whole form changes nothing and runs no member hook.
   const untouched = await saveProfile(hu.cookie, "profile.php");
   assert.equal(untouched.status, 302, untouched.text.slice(0, 400));
   assert.deepEqual([memberRow(hu.id).address, memberRow(hu.id).links, memberRow(hu.id).addressBy], [null, null, null], "never set, still unset");
-  // The date picker posts site time; SpacePress keeps UTC (Berlin is UTC+2 in July).
   wp("option", "update", "timezone_string", "Europe/Berlin");
   try {
     const saved = await saveProfile(hu.cookie, "profile.php", {
@@ -499,7 +454,6 @@ test("a profile save writes structured fields through SpacePress, in SpacePress'
     assert.equal(row.addressBy, hu.id, "the member hook saw the signed-in member as ctx.user");
     assert.deepEqual(JSON.parse(sql(`SELECT meta_value FROM wp_usermeta WHERE user_id = ${hu.id} AND meta_key = 'sp_address'`)[0].meta_value),
       { city: "Oslo", source: "signup", defaults: { clock: { at: "2026-10-25T00:30:00.123Z" } }, channel: "member", since: "2026-10-25T00:30:00.123Z", verified: false, optional: true, prefs: null, district: null }, "one usermeta row in SpacePress's storage form, as the API writes it");
-    // The form shows the saved values back in site time, so saving it again unchanged is a no-op.
     const again = await saveProfile(hu.cookie, "profile.php");
     assert.match(again.html, /value="2026-07-01 14:30:00"/);
     assert.equal(again.status, 302, again.text.slice(0, 400));
@@ -510,9 +464,6 @@ test("a profile save writes structured fields through SpacePress, in SpacePress'
   } finally {
     wp("option", "update", "timezone_string", "");
   }
-  // Saved instants the picker can't show exactly survive an untouched save: milliseconds, and the
-  // hour the end of summer time repeats (00:30 and 01:30 UTC both show as 02:30 in Berlin).
-  // A sub-field SCF doesn't post (its showIf hides it) keeps its value.
   wp("eval", `\\SpacePress\\Wp\\Runtime::plugin()->db()->update('members', ['address' => ['city' => 'Bergen', 'district' => 'Sentrum', 'optional' => null], 'links' => [['label' => 'ms', 'at' => '2026-07-01T12:30:00.123Z', 'detail' => 'MS detail', 'metadata' => ['bio' => null]], ['label' => 'dst', 'at' => '2026-10-25T01:30:00.000Z', 'detail' => 'DST detail', 'metadata' => ['bio' => null]]], 'sections' => [['layout' => 'quote', 'text' => 'A', 'cite' => 'A cite'], ['layout' => 'quote', 'text' => 'B', 'cite' => 'B cite']]], ['id' => ${hu.id}]);`);
   wp("option", "update", "timezone_string", "Europe/Berlin");
   try {
@@ -523,7 +474,6 @@ test("a profile save writes structured fields through SpacePress, in SpacePress'
       { label: "ms", at: "2026-07-01T12:30:00.123Z", detail: "MS detail", metadata: { bio: null } },
       { label: "dst", at: "2026-10-25T01:30:00.000Z", detail: "DST detail", metadata: { bio: null } },
     ]);
-    // Deleting the first row keeps the surviving row's own hidden values, not its predecessor's.
     const deleted = await saveProfile(hu.cookie, "profile.php", {}, (name) => hidden(name) || name.startsWith(acf("links", "row-0")) || name.startsWith(acf("sections", "row-0")));
     assert.equal(deleted.status, 302, deleted.text.slice(0, 400));
     assert.deepEqual(memberRow(hu.id).sections, [{ layout: "quote", text: "B", cite: "B cite" }]);
@@ -534,7 +484,6 @@ test("a profile save writes structured fields through SpacePress, in SpacePress'
     { city: "Bergen", source: "signup", defaults: { clock: { at: "2026-10-25T00:30:00.123Z" } }, channel: "member", since: "2026-10-25T00:30:00.123Z", verified: false, optional: null, prefs: null, district: "Sentrum" },
     [{ label: "dst", at: "2026-10-25T01:30:00.000Z", detail: "DST detail", metadata: { bio: null } }],
   ]);
-  // Removing the last repeater row empties the list.
   const emptied = await saveProfile(hu.cookie, "profile.php", { [acf("links")]: "" }, (name) => name.startsWith(acf("links") + "["));
   assert.equal(emptied.status, 302, emptied.text.slice(0, 400));
   assert.deepEqual(memberRow(hu.id).links, []);
@@ -551,17 +500,14 @@ test("a refused profile save keeps nothing, core's user fields included, and ans
   const name = () => sql(`SELECT display_name FROM wp_users WHERE ID = ${iu.id}`)[0].display_name;
   const before = name();
   const nickname = wp("user", "meta", "get", String(iu.id), "nickname");
-  // Field access: an admin-only sub-field, set from the member's own form.
   const forged = await saveProfile(iu.cookie, "profile.php", { [acf("address", "address_verified")]: "1", nickname: "Forged" });
   assert.equal(forged.status, 403);
   assert.match(forged.text, /verified/);
-  // A field the form never rendered is refused whatever is posted, so a guess can't probe its value.
   wp("eval", `\\SpacePress\\Wp\\Runtime::plugin()->db()->update('members', ['notes' => ['private' => 'secret']], ['id' => ${iu.id}]);`);
   for (const guess of ["secret", "wrong", ""]) {
     const probe = await saveProfile(iu.cookie, "profile.php", { [acf("notes", "notes_private")]: guess });
     assert.equal(probe.status, 403, `guess ${JSON.stringify(guess)}`);
   }
-  // A surrounding Db cannot replace the plugin's profile field policy.
   const profileHtml = await (await fetch(`${site}/wp-admin/profile.php`, { headers: { cookie: iu.cookie } })).text();
   const scopedBody = new URLSearchParams(successfulControls(profileHtml));
   scopedBody.set(acf("notes", "notes_private"), "replacement");
@@ -585,11 +531,9 @@ test("a refused profile save keeps nothing, core's user fields included, and ans
   `));
   assert.deepEqual(scoped, [403, true]);
   assert.deepEqual(memberRow(iu.id).notes, { private: "secret" });
-  // The same answer when nothing is stored there.
   const empty = await profileMember("iv");
   assert.equal((await saveProfile(empty.cookie, "profile.php", { [acf("notes", "notes_private")]: "" })).status, 403);
   assert.equal(memberRow(empty.id).notes, null);
-  // A hook's unique value keeps the profile viewer, although the original-row authorization is done.
   const prefix = `oracle-${run}-`;
   wp("eval", `\\SpacePress\\Wp\\Plugin::instance()->db()->update('members', ['handle' => '${prefix}taken'], ['id' => ${empty.id}]);`);
   const hook = `<?php add_action('sp_runtime_loaded', static function (): void {
@@ -609,23 +553,19 @@ test("a refused profile save keeps nothing, core's user fields included, and ans
   } finally {
     wp("eval", "unlink(WPMU_PLUGIN_DIR . '/r-profile-oracle.php');");
   }
-  // SpacePress still enforces required children after reconciling the effective group values.
   const missing = await saveProfile(iu.cookie, "profile.php", {
     [acf("links", "row-0", "links_label")]: "visible",
     [acf("links", "row-0", "links_metadata", "links_metadata_bio")]: "",
   });
   assert.equal(missing.status, 200);
   assert.match(missing.text, /detail is required/);
-  // Validation: the repeater's max(3).
   const tooMany = await saveProfile(iu.cookie, "profile.php", Object.fromEntries([0, 1, 2, 3].flatMap((i) => [[acf("links", `row-${i}`, "links_label"), `L${i}`], [acf("links", `row-${i}`, "links_detail"), `D${i}`], [acf("links", `row-${i}`, "links_metadata", "links_metadata_bio"), ""]])));
   assert.notEqual(tooMany.status, 302);
   assert.match(tooMany.text, /links must have at most 3 items/);
-  // A member hook that throws.
   const thrown = await saveProfile(iu.cookie, "profile.php", { [acf("address", "address_city")]: "Throw", nickname: "Thrown" });
   assert.deepEqual([thrown.status, /address hook refused/.test(thrown.text)], [409, true]);
   assert.deepEqual([name(), wp("user", "meta", "get", String(iu.id), "nickname")], [before, nickname], "core's user update rolled back with it");
   assert.deepEqual([memberRow(iu.id).address, memberRow(iu.id).links, memberRow(iu.id).notes], [{ city: "Oslo", source: "signup", defaults: { clock: { at: "2026-10-25T00:30:00.123Z" } }, channel: "member", since: "2026-10-25T00:30:00.123Z", verified: false, optional: true, prefs: null, district: null }, null, { private: "secret" }]);
-  // A real failed upgrade must refuse the form, never fall through to the trusted-code write path.
   const rendered = await (await fetch(`${site}/wp-admin/profile.php`, { headers: { cookie: iu.cookie } })).text();
   const appDir = fileURLToPath(new URL(`.wp-content/plugins/${harness.plugin}/sp/app/`, import.meta.url));
   const schema = readFileSync(appDir + "schema.php");
@@ -662,7 +602,6 @@ test("a profile save core rejects (mismatched passwords) keeps nothing, member f
   assert.equal(rejected.status, 200, "core shows the form again with its error");
   assert.match(rejected.text, /passwords do not match/i);
   assert.equal(memberRow(ku.id).address, null, "the member field staged before core refused is gone");
-  // Submit the redisplayed error form itself: SCF has prefixed its submitted row keys again.
   const next = await saveProfile(ku.cookie, "profile.php", { [acf("address", "address_city")]: "Lyon" }, hidden, rejected.html);
   assert.equal(next.status, 302, next.text.slice(0, 400));
   assert.equal(memberRow(ku.id).address.city, "Lyon");
@@ -677,7 +616,6 @@ test("the update rule decides profile saves: an admin is refused another member 
   assert.match(other.text, /update members rows/);
   assert.equal((await http("PATCH", `${api}/members/${ju.id}`, { as: "admin", body: { address: { city: "Bergen" } } })).status, 404, "the API's answer to the same write");
   assert.equal(memberRow(ju.id).address, null);
-  // The same request cannot change a core column to make the original row pass its update rule.
   const denied = await saveProfile(ju.cookie, "profile.php", { display_name: "Unlocked", [acf("address", "address_city")]: "Gated" });
   assert.equal(denied.status, 403);
   assert.deepEqual([memberRow(ju.id).name, memberRow(ju.id).address], ["ju", null]);
@@ -701,7 +639,6 @@ test("update_field on a structured member field is a trusted SpacePress write; g
     ].join("\n")));
     assert.deepEqual(out, { before: false, after: [{ field_sp_member_links_label: "Code", field_sp_member_links_detail: "Code detail", field_sp_member_links_metadata: { field_sp_member_links_metadata_bio: "" }, field_sp_member_links_at: "2026-07-01 14:30:00" }] },
       "same request: no stale SCF cache (an empty repeater formats as false), and the name resolves without SCF's reference meta");
-    // An impossible date isn't laundered into a valid one by the timezone conversion.
     const bad = wp("eval", `try { update_field('field_sp_member_links', [['field_sp_member_links_label' => 'X', 'field_sp_member_links_at' => '2026-02-30 10:00:00']], 'user_${id}'); echo 'saved'; } catch (\\SpacePress\\HttpError $e) { echo $e->status; }`);
     assert.equal(bad, "422");
   } finally {
@@ -745,8 +682,6 @@ test("hidden columns can't be filtered or ordered on, also through relations; ro
 });
 
 test("identity work joins the SpacePress transaction: a rollback leaves no guest, tokens or cached user", () => {
-  // Inside one SpacePress transaction: create a guest (WordPress user + spacepress-identity session and tokens),
-  // read it, then fail. Nothing may survive, and the object cache must not remember the user.
   const out = wp("eval", `
     $plugin = \\SpacePress\\Wp\\Runtime::plugin(); $app = $plugin->app(); $db = $plugin->connection();
     global $wpdb; $before = (int) $wpdb->get_var("SELECT MAX(ID) FROM {$wpdb->users}");
@@ -764,8 +699,6 @@ test("identity work joins the SpacePress transaction: a rollback leaves no guest
 });
 
 test("activation refuses user tables that can't roll back with SpacePress (auth rows live there)", () => {
-  // MyISAM wp_usermeta would keep member or guest writes through a rollback: the storage gate
-  // reports it whether or not the app has an auth collection (guests are users either way).
   sql("ALTER TABLE wp_usermeta ENGINE=MyISAM");
   try {
     const bad = JSON.parse(wp("eval", `echo wp_json_encode(\\SpacePress\\Wp\\Runtime::plugin()->storageProblems());`));
@@ -802,16 +735,13 @@ test("a member can't set their own email where identity verifies emails; trusted
   const asSelf = { token: (await signIn(hy.email, hy.password)).json.access_token };
   const claim = await call("PATCH", `/members/${hy.id}`, { ...asSelf, body: { email: `victim-${run}@example.test` } });
   assert.deepEqual([claim.status, claim.json.code, claim.json.pointer], [403, "forbidden", "/email"]);
-  // Nor can anyone (even with a public create rule) plant a member on an unverified address.
   const planted = wp("eval", `
     \\SpacePress\\Wp\\Runtime::plugin()->app();
     try {
       \\SpacePress\\db()->insert('members', ['email' => 'planted-${run}@example.test', 'name' => 'x', 'password' => 'a long password 1'], true, new \\SpacePress\\Viewer(null, 'wp'));
       echo 'created';
     } catch (\\SpacePress\\HttpError $e) { echo $e->status, ' ', $e->errorCode, ' ', $e->pointer, ' ', $e->getMessage(); }`);
-  // The verified-email guard runs before the collection's create rule, so a public rule changes nothing.
   assert.equal(planted, "403 forbidden /email Members sign up on the account screen, where emails are verified");
-  // Trusted writes (admin tooling, imports: `wp spacepress update`) still set it directly.
   const updated = JSON.parse(wp("spacepress", "update", "members", JSON.stringify({ id: hy.id }), JSON.stringify({ email: `hy-new-${run}@example.test` })));
   assert.equal(updated.data[0].email, `hy-new-${run}@example.test`);
 });
@@ -828,7 +758,6 @@ test("application passwords still authenticate /wp-json/spacepress/v1 as before"
   assert.equal((await me.json()).data.role, "editor");
 });
 
-/** One request with its path sent exactly as written: fetch() resolves `..` and refuses a body on GET. */
 function raw(method: string, path: string, headers: Record<string, string> = {}, body?: string): Promise<{ status: number; body: string }> {
   return new Promise((resolve, reject) => {
     const target = new URL(site);
@@ -841,7 +770,6 @@ function raw(method: string, path: string, headers: Record<string, string> = {},
     req.end(body);
   });
 }
-/** A scoped application password for the editor (`spacepress identity agent add`), as a Basic header. */
 function agent(...flags: string[]): Record<string, string> {
   const out = JSON.parse(wp("spacepress", "identity", "agent", "add", "editor", `--name=auth-${run}-${Math.random().toString(36).slice(2)}`, ...flags)).data;
   return { Authorization: "Basic " + btoa(`editor:${out.password}`) };
@@ -849,20 +777,15 @@ function agent(...flags: string[]): Record<string, string> {
 const apiPath = "/wp-json/spacepress/v1";
 const form = { "content-type": "application/x-www-form-urlencoded" };
 
-// Core's rule, with nothing added: an application password signs in on a request WordPress itself
-// serves from the REST API (REST_REQUEST), never on one whose URL only starts like the API's.
 test("an application password signs nobody in on a page, whatever the URL starts with", async () => {
-  // A search page repeats the term searched for, so the private post is recognized by another word of its own.
   const [secret, hidden] = [`needle${run}`, `hidden${run}`];
   wp("post", "create", "--post_status=private", `--post_title=${secret} ${hidden}`, `--post_content=${secret} ${hidden}`, "--porcelain");
   const signedIn = (page: string) => page.includes(hidden) || page.includes("wpadminbar") || /<body[^>]*\blogged-in\b/.test(page);
-  // The probe sees a signed-in page when there is one: the editor's cookie reads the private post.
   const cookie = await loginCookie(site, "editor", `${site}/`);
   const asEditor = await raw("GET", `/?s=${secret}`, { cookie });
   assert.deepEqual([asEditor.status, asEditor.body.includes(hidden), /<body[^>]*\blogged-in\b/.test(asEditor.body)], [200, true, true], "the cookie's page shows the private post");
   const abilitiesOnly = agent("--abilities=blog/guestbook-create");
   for (const [who, header] of [["unscoped", auth("editor")], ["read-only", agent()], ["ability-limited", abilitiesOnly]] as const) {
-    // WordPress lets `rest_route` in the query or the body replace the route in the path: an empty one makes this a page.
     const pages = [
       await raw("GET", `/?s=${secret}`, header),
       await raw("GET", `${apiPath}/x/?rest_route=&s=${secret}`, header),
@@ -877,7 +800,6 @@ test("an application password signs nobody in on a page, whatever the URL starts
 
 test("an application password signs nobody in on admin-ajax.php, reached by dot segments or directly", async () => {
   const nonce = "/wp-admin/admin-ajax.php?action=rest-nonce";
-  // With a cookie the same URL answers a nonce, so a refusal below is the credential's, not the URL's.
   const cookie = await loginCookie(site, "editor", `${site}/wp-admin/`);
   const asEditor = await raw("GET", `${apiPath}/../../..${nonce}`, { cookie });
   assert.deepEqual([asEditor.status, /^[0-9a-f]{10}$/.test(asEditor.body)], [200, true], "the dot-segment path reaches admin-ajax.php");
@@ -898,10 +820,7 @@ test("on the API a wrong application password is 401, and a scoped one works wit
     const res = await fetch(url, { headers: wrong });
     assert.deepEqual([res.status, (await res.json()).code], [401, "incorrect_password"], url);
   }
-  // Read-only: reads answer, writes are refused for the scope, on the API and on core's own routes.
   const readOnly = agent();
-  // As when other code has WordPress check application passwords while plugins load, before the app
-  // has booted to enforce a scope (mu-plugins/early-application-password.php): what was decided then is decided again.
   for (const extra of [{}, { "x-test-early-application-password": "1" }]) {
     const headers = { ...readOnly, ...extra };
     for (const url of [`${api}/posts?limit=1`, `${site}/?rest_route=/spacepress/v1/posts&limit=1`, `${site}/wp-json/wp/v2/posts?per_page=1`, `${api}`]) {
@@ -931,12 +850,10 @@ test("the cookie and its nonce work as on every REST route", async () => {
   assert.ok(withNonce.headers.get("x-wp-nonce"), "core sends a refreshed nonce");
   const without = await fetch(`${api}/me`, { headers: { cookie } });
   assert.deepEqual([without.status, await without.json()], [200, { data: null }], "a cookie without a nonce is a visitor");
-  // A valid cookie with a wrong nonce is core's 403 (rest_cookie_invalid_nonce); with no valid cookie the caller is signed out, 401.
   const badNonce = await fetch(`${api}/me`, { headers: { cookie, "x-wp-nonce": "nope" } });
   assert.deepEqual([badNonce.status, (await badNonce.json()).code], [403, "forbidden"]);
   const noCookie = await fetch(`${api}/events`, { headers: { cookie: "wordpress_logged_in_x=y", "x-wp-nonce": "nope" } });
   assert.deepEqual([noCookie.status, (await noCookie.json()).code], [401, "unauthenticated"]);
-  // The cookie's write needs the nonce; an application password sent beside the cookie doesn't replace it.
   const write = (headers: Record<string, string>) => fetch(`${api}/events`, { method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify({ title: `Cookie ${run}`, seats: 1 }) });
   assert.equal((await write({ cookie })).status, 401, "no nonce: signed out");
   assert.equal((await write({ cookie, ...auth("editor") })).status, 401, "the cookie's user needs its nonce, whatever else is sent");
@@ -948,8 +865,6 @@ test("identity storage failures refuse every authentication path in the runtime"
   assert.match(wp("eval", probe), /PASS identity storage failures refuse cookie, native password, application password, Bearer\/OAuth and runtime authentication/);
 });
 
-// Core /wp/v2/users for the users kind (spec §2.2, §3a): member fields under `meta`, read and
-// written through SpacePress as the viewer, and SpacePress's `where`/`orderBy` on the list.
 const coreUsers = `${harness.url}/wp-json/wp/v2/users`;
 
 test("core users meta holds member fields as SpacePress reads them, for whoever may read the member", async () => {
@@ -959,7 +874,6 @@ test("core users meta holds member fields as SpacePress reads them, for whoever 
   assert.equal(self.status, 200, JSON.stringify(self.json));
   assert.deepEqual([self.json.meta.plan, self.json.meta.points, self.json.meta.tags, self.json.meta.notes], ["free", 3, ["early"], {}]);
   assert.doesNotMatch(JSON.stringify(self.json.meta), HIDDEN);
-  // `self` read rule: another member's fields are not in core's answer either.
   const other = await http("GET", `${coreUsers}/${sub}?context=edit`, { as: "admin" });
   assert.equal(other.status, 200);
   assert.equal("points" in other.json.meta, false);
@@ -976,7 +890,6 @@ test("core users meta writes run SpacePress's update: rules, validation, one tra
   const bad = await http("POST", `${coreUsers}/me`, { as: "subscriber", body: { name: `Renamed ${run}`, meta: { plan: "gold" } } });
   assert.deepEqual([bad.status, bad.json.code, bad.json.data?.pointer], [422, "invalid_input", "/plan"]);
   assert.equal(sql(`SELECT display_name FROM wp_users WHERE ID = ${sub}`)[0].display_name, name, "core's own change rolled back too");
-  // A field only admins may set, and a member the update rule doesn't cover: the facade's answers.
   const sealed = await http("POST", `${coreUsers}/me`, { as: "subscriber", body: { meta: { address: { source: "forged" } } } });
   assert.deepEqual([sealed.status, sealed.json.data?.pointer], [403, "/address/source"]);
   const another = await http("POST", `${coreUsers}/${sub}`, { as: "admin", body: { meta: { points: 99 } } });

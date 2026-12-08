@@ -1,5 +1,4 @@
 <?php
-// Real HTTP webhook delivery: SpacePress-Signature/SpacePress-Event-Id, failure persisted with backoff, retry delivered.
 declare(strict_types=1);
 require __DIR__ . '/bootstrap.php';
 use SpacePress\Identity\{Plugin, Security, Maintenance};

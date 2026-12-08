@@ -2,19 +2,10 @@
 
 declare(strict_types=1);
 
-/*
- * `.searchable()` (Search\Index::fields) on the blog fixture, in-process on WordPress on SQLite: the
- * marked fields are indexed and matched, an unmarked text field is not once any field is marked,
- * `.searchable(false)` leaves out even the title, and each reader still matches only the fields and
- * rows they may read, on a kind's list, the API, core's list route and core's /wp/v2/search.
- */
-
 require __DIR__ . '/wp.php';
 require __DIR__ . '/harness.php';
 
 $schema = require dirname( __DIR__ ) . '/fixtures/blog/schema.php';
-// `recipes`: name (the title) searched by default, `bio` marked, `email` marked but only editors
-// read it, `notes` an unmarked text field, and a read rule that hides some rows from all but editors.
 $recipes                                   = $schema['collections']['authors'];
 $recipes['key']                            = 'recipes';
 $recipes['label']                          = 'Recipes';
@@ -33,7 +24,6 @@ $recipes['columns']['email']['unique']     = false;
 $recipes['columns']['email']['access']     = array( 'read' => array( 'role' => 'editor' ) );
 $recipes['columns']['notes']               = array( 'type' => 'text' );
 $schema['collections']['recipes']          = $recipes;
-// `codes`: a title marked `.searchable(false)`, so only the marked `bio` is searched.
 $codes                                  = $schema['collections']['authors'];
 $codes['key']                           = 'codes';
 $codes['label']                         = 'Codes';
@@ -49,7 +39,6 @@ $codes['columns']['name']['searchable'] = false;
 $codes['columns']['bio']['searchable']  = true;
 $codes['columns']['email']['unique']    = false;
 $schema['collections']['codes']         = $codes;
-// `ledger`: every text field `.searchable(false)`: the kind isn't searched at all.
 $ledger                                  = $schema['collections']['authors'];
 $ledger['key']                           = 'ledger';
 $ledger['label']                         = 'Ledger';
@@ -93,10 +82,7 @@ $index  = static fn ( string $kind ): array => array_map(
 );
 $fields = static fn ( string $kind ): array => \SpacePress\Search\Index::fields( $db->schema()->collection( $kind ) );
 
-// ---------------------------------------------------------------- which fields
-
 eq( 'a kind with no marks keeps every text field', $fields( 'authors' ), array( 'name', 'bio' ) );
-// ---------------------------------------------------------------- the index
 
 wp_set_current_user( 1 );
 $soup  = $db->insert(
@@ -148,8 +134,6 @@ eq( 'the marked fields and the title are indexed, the unmarked one is not', $sou
 eq( 'a `.searchable(false)` title is not indexed', $index( 'codes' ), array( 'bio:Hazelnut description' ) );
 eq( 'a kind with no searchable field has no entries', $index( 'ledger' ), array() );
 
-// ---------------------------------------------------------------- `search` on a kind, as the reader
-
 $ids  = static fn ( array $rows ): array => array_map( static fn ( array $r ): int => (int) $r['id'], $rows );
 $as   = static fn ( ?string $who ): \SpacePress\Viewer => new \SpacePress\Viewer( null === $who ? null : $wp->user( $who ) );
 $list = static function ( string $kind, string $q, ?string $who ) use ( $ids, $as, $db ): array {
@@ -184,7 +168,6 @@ eq( 'a word of a `.searchable(false)` title finds nothing', $list( 'codes', 'wal
 eq( 'the marked field still finds the row', $list( 'codes', 'hazelnut', null ), array( $code['id'] ) );
 eq( 'a kind with no searchable field matches nothing', $list( 'ledger', 'pecan', 'ed' ), array() );
 
-// The API list and core's list route are the same read.
 [$status, $rows] = $wp->call(
 	'GET',
 	'/recipes',
@@ -220,8 +203,6 @@ $core = static function ( string $postType, array $params, ?string $who ) use ( 
 eq( 'core\'s list route searches the marked fields', $core( 'sp_recipes', array( 'search' => 'slow' ), null ), array( 200, array( $soup['id'] ) ) );
 eq( 'and not the unmarked one', $core( 'sp_recipes', array( 'search' => 'basil' ), 'ed' ), array( 200, array() ) );
 eq( 'nor a hidden marked field for a visitor', $core( 'sp_recipes', array( 'search' => 'saffron' ), null ), array( 200, array() ) );
-
-// ---------------------------------------------------------------- core's /wp/v2/search and the site-wide endpoint
 
 $core_search = static function ( string $q, ?string $who ) use ( $wp ): array {
 	$wp->actAs( $who );

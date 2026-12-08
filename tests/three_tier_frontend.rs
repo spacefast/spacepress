@@ -1,8 +1,3 @@
-//! Integration tests for Phase 2A 3-tier frontend:
-//! - Tier 2A: `context.spShown` fix, `useEffect(fn, deps)` shallow equality, `"use interactive"` signal hooks
-//! - Tier 2B: `@spacepress/ui` / `spacepress/ui` dual-target primitives in Server TSX
-//! - Tier 3: React 19 `"use client"` islands (hooks, npm packages, RSC children slots, Gutenberg blocks, SSR keys)
-
 use spacepress::{diag, loader, pipeline};
 use std::fs;
 use std::path::Path;
@@ -85,7 +80,6 @@ export function Tracker() {
     let built = compile_ok(root);
     let island = built.schema.islands.get("effect-deps/Tracker").expect("Tracker island");
 
-    // Empty deps -> data-wp-init---effect1 (NOT data-wp-watch---effect1).
     assert!(
         built.functions_php.contains("'data-wp-init---effect1'") && built.functions_php.contains("'callbacks.effect1'"),
         "empty deps useEffect should compile to data-wp-init:\n{}",
@@ -96,7 +90,6 @@ export function Tracker() {
         "empty deps useEffect must not register a data-wp-watch:\n{}",
         built.functions_php
     );
-    // Non-empty deps -> data-wp-watch---effect2 + data-wp-init---sp-cleanup.
     assert!(
         built.functions_php.contains("'data-wp-watch---effect2'")
             && built.functions_php.contains("'callbacks.effect2'"),
@@ -110,7 +103,6 @@ export function Tracker() {
         built.functions_php
     );
 
-    // Store JS checks shallow Object.is equality against [context.count] and tracks cleanup.
     assert!(
         island.source.contains("Object.is(v, prev.deps[i])"),
         "store should compare deps with Object.is:\n{}",
@@ -229,7 +221,6 @@ export function SignalCounter({ initial }: { initial: number }) {
         built.functions_php
     );
 
-    // `"use interactive"` refuses `"react"` imports with clear guidance.
     let tmp2 = tempfile::tempdir().unwrap();
     write(
         tmp2.path(),
@@ -378,7 +369,6 @@ export default function Home() {
 "#,
     );
 
-    // Verify loader discovery finds the React island, its Gutenberg block, and its static-prop SSR call site.
     let discovered = loader::react_island_inputs(root).unwrap();
     assert_eq!(discovered.len(), 1);
     let info = &discovered[0];
@@ -392,7 +382,6 @@ export default function Home() {
     assert_eq!(info.ssr_cases[0].props["title"], "Menu");
     assert_eq!(info.ssr_cases[0].props["defaultOpen"], false);
 
-    // Simulate the manifest written by `@spacepress/frontend` before compilation.
     let ssr_key = info.ssr_cases[0].key.clone();
     write(
         root,
@@ -442,7 +431,6 @@ export default function Home() {
         built.functions_php
     );
 
-    // Gutenberg block spec carries `react_island` and typed attributes from `RichDrawerProps`.
     assert_eq!(built.schema.blocks.len(), 1);
     let block = &built.schema.blocks[0];
     assert_eq!(block.name, "tier3-demo/rich-drawer");
@@ -540,10 +528,8 @@ export default function Home() {
     let info = &discovered[0];
     assert_eq!(info.loading.as_deref(), Some("visible"));
     assert_eq!(info.ssr_cases.len(), 1);
-    // Must hash canonical integer JSON `0:{"meta":{},"offset":-5,"start":3}` (never `3.0` / `-5.0`).
     let expected = loader::react_ssr_key(&serde_json::json!({ "meta": {}, "offset": -5, "start": 3 }), false);
     assert_eq!(info.ssr_cases[0].key, expected);
-    // Invalid `islandLoading` on a Tier 3 React island is rejected with the same diagnostic.
     let bad = tempfile::tempdir().unwrap();
     write(
         bad.path(),
@@ -607,7 +593,6 @@ export function Poller() {
 
 #[test]
 fn tier3_validates_json_props_preserves_scalar_children_and_resolves_local_metadata_and_memo_refs() {
-    // 1. Rejects non-JSON prop types such as Date or functions (outside children/key).
     let bad = tempfile::tempdir().unwrap();
     write(
         bad.path(),
@@ -630,8 +615,6 @@ export function BadDate({ when }: { when: Date }) {
         "expected non-JSON prop rejection, got:\n{err}"
     );
 
-    // 2. Unnamed project uses directory-derived app name; supports local metadata constants,
-    // `memo(LocalImpl)`, `islandLoading = "interaction"`, and scalar string children.
     let tmp = tempfile::tempdir().unwrap();
     let project = tmp.path().join("My Shop");
     write(
@@ -764,7 +747,6 @@ export function Widget({ text }: { text: string }) {
     };
 
     let before = digest();
-    // Mutate the npm dependency bundled by the React island; browser approval digest must change.
     write(
         root,
         "node_modules/widget-dep/index.js",

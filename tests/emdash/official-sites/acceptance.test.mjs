@@ -18,8 +18,6 @@ const save = (name, data) => writeFile(join(evidence, name), typeof data === 'st
 const modes = selectedTemplates(process.env.OFFICIAL_TEMPLATE ? [process.env.OFFICIAL_TEMPLATE] : []);
 execFileSync(process.execPath, [join(root,'build.mjs'), ...modes], { stdio: 'inherit', timeout: 180000 });
 
-// This owns only the new seam: original Astro source ↔ migrated native SpacePress data.
-// Existing native collection/SCF/compiler suites own their internal behavior.
 test('pinned official Astro templates run against compiled native SpacePress backends', { timeout: modes.length * 600000 }, async t => {
   const browser = await chromium.launch({ headless: true });
   t.after(() => browser.close());
@@ -106,7 +104,6 @@ test('pinned official Astro templates run against compiled native SpacePress bac
       assert.equal(createHash('sha256').update(nativeBytes).digest('hex'), media.sha256, `${media.url}: the served image is the downloaded original`);
     }
 
-    // A native WordPress/SCF edit must flow through both adapters into unchanged source.
     const title = `Official ${mode} observatory`;
     console.log(`${mode}: official seed routes and native media passed`);
     const bodyText = 'Native WordPress blocks now power the official Astro frontend.';
@@ -118,7 +115,6 @@ test('pinned official Astro templates run against compiled native SpacePress bac
     assert.ok((await html('/posts')).includes('Saved through native SCF.'));
     assert.ok(edited.includes('Official source SEO title'));
     assert.ok((await html('/posts')).includes(title));
-    // The blog has a search results page upstream; the starter has only the live search.
     if (mode === 'blog') assert.ok((await html(`/search?q=${encodeURIComponent(title)}`)).includes(title));
     const liveResponse = await fetch(`${frontend}/api/search?q=${encodeURIComponent(title)}`);
     const live = await liveResponse.json();
@@ -129,7 +125,6 @@ test('pinned official Astro templates run against compiled native SpacePress bac
     const draft = await rest('wp/v2/sp_posts', { method:'POST', body: { title:'Unpublished migration draft',slug:`${mode}-private-source`,status:'draft',content:'Private original source draft.' } });
     await html(`/posts/${mode}-private-source`,404);
     assert.equal((await html('/posts')).includes('Unpublished migration draft'),false);
-    // SpacePress's signed preview link of the draft's staged version opens on the Astro site.
     await rest(`spacepress/v1/posts/${draft.id}/staged`, { method:'PATCH', body: { body: '<!-- wp:paragraph --><p>Private original source draft.</p><!-- /wp:paragraph -->' } });
     const link = await rest(`spacepress/v1/posts/${draft.id}/staged/preview`, { method:'POST', body: {} });
     const previewUrl = new URL(`/posts/${mode}-private-source?preview=${encodeURIComponent(link.token)}`, frontend);
@@ -159,7 +154,6 @@ test('pinned official Astro templates run against compiled native SpacePress bac
       const pageTwo = await html(next.getAttribute('href'));
       assert.ok(pageTwo.includes('Native pagination boundary'));
       assert.equal(pageTwo.includes(title),false);
-      // What a browser sends for the template's own form; Astro refuses form posts it can't tell are same-origin.
       const crossSite = await fetch(`${frontend}/wp-comments-post.php`, {method:'POST',redirect:'manual',headers:{'content-type':'application/x-www-form-urlencoded','sec-fetch-site':'cross-site',origin:'https://elsewhere.example'},body:'comment=x'});
       assert.equal(crossSite.status,403,'a cross-site comment form post is refused');
       const submitted = await fetch(`${frontend}/wp-comments-post.php`, {method:'POST',redirect:'manual',headers:{'content-type':'application/x-www-form-urlencoded','sec-fetch-site':'same-origin',origin:frontend,referer:`${frontend}/posts/${first.slug}`},body:new URLSearchParams({comment_post_ID:String(first.id),comment_parent:'0',author:'Official source reader',email:'reader@example.test',comment:'A moderated comment on the original Astro frontend.',redirect_to:`${frontend}/posts/${first.slug}#comments`})});
@@ -221,8 +215,6 @@ test('pinned official Astro templates run against compiled native SpacePress bac
     await editor.locator('button.save').click();
     await expect(page.locator(`#post-${first.id} .row-title`)).toHaveText(`Browser saved ${mode} source`);
     if (mode === 'blog') {
-      // The widget areas are the app's `widgets` global (an SCF JSON field in wp-admin); an edit
-      // to it through the API reaches the template's footer.
       const { areas } = await rest('spacepress/v1/widgets');
       const footer = areas.find(area => area.name === 'footer');
       footer.widgets[0].content = [{ _type:'block', _key:'native-widget', style:'normal', children:[{ _type:'span', text:'A widgets edit reaches the official footer.' }] }];

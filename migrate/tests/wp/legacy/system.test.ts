@@ -1,5 +1,3 @@
-// Exercise the steps in migrate/docs/migrating-from-zero.md on a fresh WordPress. Replay the original
-// content, convert the capsule, install the compiled app, copy uploads, and import the posts.
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -23,20 +21,16 @@ const migrate = (...flags: string[]) => {
   return { code: r.status, out: JSON.parse(r.stdout) };
 };
 
-// Load the generated client as a frontend would.
 type Row = Record<string, any> & { id: number };
 interface Collection { list(q?: object): Promise<Row[]>; get(id: number, q?: object): Promise<Row>; update(id: number, patch: object): Promise<Row> }
 let client: (role: "anonymous" | "editor") => { projects: Collection; tasks: Collection };
 
 before(async () => {
   rmSync(project, { recursive: true, force: true });
-  // Step 1: the capsule becomes a spacepress.config.ts.
   const bin = process.env.SP_MIGRATE_BIN ?? join(repo, "target/debug/spacepress-migrate");
   execFileSync(bin, ["--from", "zero", "config", join(legacy, "capsule.ts"), "--out", join(project, "spacepress.config.ts")]);
-  // Step 2: the importer denies every write; the owner opens them to editors.
   const config = join(project, "spacepress.config.ts");
   writeFileSync(config, readFileSync(config, "utf8").replaceAll(`"create":false,"update":false,"delete":false`, `"create":"editor","update":"editor","delete":"editor"`));
-  // Step 3: build, upload the plugins, activate dependencies, then the runtime, then the app.
   first("build", project, "--quiet");
   const built = join(project, "sp/dist/wp-content/plugins");
   for (const name of readdirSync(built).filter((n) => !n.endsWith(".zip"))) cpSync(join(built, name), join(wpContent, "plugins", name), { recursive: true });
@@ -49,10 +43,8 @@ before(async () => {
 test("an original Zero site moves onto the new app in place, the documented way", async () => {
   const anon = client("anonymous");
   const editor = client("editor");
-  // Before: the posts are still the original app's, so the new collections are empty.
   assert.deepEqual(await editor.projects.list(), []);
 
-  // Step 3½: the original Space kept its uploads in private storage; until they're copied, the run refuses.
   const early = migrate("--dry-run");
   assert.deepEqual([early.code, early.out.error.code, early.out.error.pointer], [1, "invalid_input", `/records/${ids.apollo}/cover`]);
   wp("eval", `$src = ${JSON.stringify(site.storage)}; $dst = wp_upload_dir()['basedir'];
@@ -60,7 +52,6 @@ test("an original Zero site moves onto the new app in place, the documented way"
       $to = $dst . substr($f->getPathname(), strlen($src)); wp_mkdir_p(dirname($to)); copy($f->getPathname(), $to);
     }`);
 
-  // Step 4: the dry run reports every record and writes nothing.
   const dry = migrate("--dry-run");
   assert.equal(dry.code, 0, JSON.stringify(dry.out));
   assert.deepEqual(dry.out.data.collections, {
@@ -69,7 +60,6 @@ test("an original Zero site moves onto the new app in place, the documented way"
   });
   assert.deepEqual(await editor.projects.list(), []);
 
-  // Step 5: the run. Every record keeps its id, fields, status, dates and references.
   const done = migrate();
   assert.equal(done.code, 0, JSON.stringify(done.out));
   assert.deepEqual((await editor.projects.list({ orderBy: { id: "asc" } })).map((p) => [p.id, p.title, p.status]), [
@@ -83,8 +73,6 @@ test("an original Zero site moves onto the new app in place, the documented way"
   const tasks = await editor.tasks.list({ orderBy: { id: "asc" }, with: { projectId: true, parentId: true } });
   assert.deepEqual(tasks.map((t) => [t.id, t.projectId.id, t.parentId?.id ?? null]), [[ids.parent, ids.apollo, null], [ids.child, ids.apollo, ids.parent]]);
 
-  // The migrated records are the new app's own: editors change them through its API.
   assert.equal((await editor.projects.update(ids.gemini, { budget: 8 })).budget, 8);
-  // Running it again finds nothing left to move.
   assert.deepEqual(migrate().out.data.collections, { projects: { records: [], revisions: 0 }, tasks: { records: [], revisions: 0 } });
 });

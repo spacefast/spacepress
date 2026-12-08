@@ -2,18 +2,8 @@
 
 declare(strict_types=1);
 
-/*
- * Forms without JavaScript (docs/spec/rendering.md §4.2): tests/fixtures/forms, built by
- * `spacepress build`, on WordPress with php -S. Each step is what a browser with scripts off does: GET
- * the page, POST the form as `application/x-www-form-urlencoded` to its `action`, follow the 303
- * with the cookie it set. Prints one JSON object of what each step saw.
- *
- *   SP_WP_THEMES=1 php tests/php/forms.php <wp-content dir>
- */
-
 require __DIR__ . '/wp.php';
 
-// A second argument (`/blog`) puts WordPress in that subdirectory and runs the redirect steps only.
 $base = $argv[2] ?? '';
 $site = wpSite(
 	'forms',
@@ -55,7 +45,6 @@ function fetch( string $url, string $method = 'GET', array $headers = array(), ?
 	);
 }
 
-/** The form with class $class on $html: its action, method and fields (hidden ones with values). */
 function form( string $html, string $class ): array {
 	$doc = new DOMDocument();
 	$doc->loadHTML( $html, LIBXML_NOERROR | LIBXML_NOWARNING );
@@ -76,7 +65,6 @@ function form( string $html, string $class ): array {
 	throw new RuntimeException( "no form .$class" );
 }
 
-/** The text of the first element with class $class, or null. */
 function text( string $html, string $class ): ?string {
 	$doc = new DOMDocument();
 	$doc->loadHTML( $html, LIBXML_NOERROR | LIBXML_NOWARNING );
@@ -86,10 +74,6 @@ function text( string $html, string $class ): ?string {
 	return null;
 }
 
-/**
- * Submits $form as a browser does: its hidden fields, then $values, form-encoded, to its action.
- * Follows the 303 with the cookie it set, as the browser does, and returns both responses.
- */
 function submit( array $form, array $values, array $headers = array() ): array {
 	$pairs = array();
 	foreach ( $form['fields'] as [$name, $type, $value] ) {
@@ -117,8 +101,6 @@ $out       = array();
 $page      = fetch( "$url/?ref=nav" );
 $subscribe = form( $page['body'], 'subscribe' );
 if ( '' !== $base ) {
-	// Under a subdirectory install the return is the request URI, home path included (`/blog/join`):
-	// the form still comes back to that page once, with its result.
 	$join = form( fetch( "$url/join/" )['body'], 'subscribe' );
 	$ok   = submit(
 		$join,
@@ -141,11 +123,9 @@ $out['form'] = array(
 	'action'           => parse_url( $subscribe['action'], PHP_URL_PATH ),
 	'hidden'           => array_values( array_filter( $subscribe['fields'], static fn ( $f ) => 'hidden' === $f[1] ) ),
 	'page cache'       => fetch( "$url/" )['headers']['cache-control'][0] ?? null,
-	// `ref` is not a parameter the page declares (`export const search`): that URL is not shared.
 	'undeclared query' => $page['headers']['cache-control'][0] ?? null,
 );
 
-// Success: the action's result comes back on the page; the redirect goes to the page it came from.
 $ok             = submit(
 	$subscribe,
 	array(
@@ -163,13 +143,10 @@ $out['success'] = array(
 	'back cache'     => $ok['back']['headers']['cache-control'][0] ?? null,
 	'cookie cleared' => str_contains( implode( "\n", $ok['back']['headers']['set-cookie'] ?? array() ), 'Max-Age=0' ),
 );
-// Read once: the same URL again shows nothing (the browser dropped the cookie).
 $again                   = fetch( (string) $ok['location'] );
 $out['success']['again'] = text( $again['body'], 'done' );
-// A forged or foreign cookie is no flash.
 $forged                   = fetch( (string) $ok['location'], headers: array( 'Cookie: ' . explode( '=', $ok['cookie'], 2 )[0] . '=AAAA' . substr( explode( '=', $ok['cookie'], 2 )[1], 4 ) ) );
 $out['success']['forged'] = text( $forged['body'], 'done' );
-// Unchecked checkbox: false.
 $off              = submit(
 	$subscribe,
 	array(
@@ -179,7 +156,6 @@ $off              = submit(
 );
 $out['unchecked'] = text( $off['back']['body'], 'done' );
 
-// A field the input refuses: the error names it, the page fills the form again.
 $bad            = submit(
 	$subscribe,
 	array(
@@ -194,9 +170,6 @@ $out['invalid'] = array(
 	'refilled'       => form( $bad['back']['body'], 'subscribe' )['fields'][0][2] ?? null,
 	'seats refilled' => array_values( array_filter( form( $bad['back']['body'], 'subscribe' )['fields'], static fn ( $f ) => 'seats' === $f[0] ) )[0][2] ?? null,
 );
-// Each named field of the form gets the last submit's state by itself: the error marks the field it
-// names, a field the page doesn't fill is refilled, a checked box stays checked, and the form says
-// how its last submit went. After a success the form starts over.
 $state              = static function ( array $back ): array {
 	$doc = new DOMDocument();
 	$doc->loadHTML( $back['body'], LIBXML_NOERROR | LIBXML_NOWARNING );
@@ -240,7 +213,6 @@ $out['field state'] = array(
 	'success' => $state( $fresh['back'] ),
 );
 
-// A password the visitor typed is never sent back to fill the form.
 $secret          = submit(
 	$subscribe,
 	array(
@@ -254,7 +226,6 @@ $out['password'] = array(
 	array_values( array_filter( form( $secret['back']['body'], 'subscribe' )['fields'], static fn ( $f ) => 'password' === $f[0] ) )[0][2] ?? null,
 	form( $secret['back']['body'], 'subscribe' )['fields'][0][2] ?? null,
 );
-// The handler's own HttpError, and a number that isn't one.
 $out['handler error'] = text(
 	submit(
 		$subscribe,
@@ -276,7 +247,6 @@ $out['not a number']  = text(
 	'error'
 );
 
-// The return path is a path on this site, never another host.
 $evil                 = $subscribe;
 $evil['fields']       = array_map( static fn ( $f ) => '_sp_return' === $f[0] ? array( $f[0], $f[1], '//evil.example/x' ) : $f, $evil['fields'] );
 $out['open redirect'] = parse_url(
@@ -290,7 +260,6 @@ $out['open redirect'] = parse_url(
 	PHP_URL_HOST
 ) === parse_url( $url, PHP_URL_HOST );
 
-// A form rendered at a page's other spelling (`/join`, before its redirect) comes back to `/join/`.
 $bare                  = $subscribe;
 $bare['fields']        = array_map( static fn ( $f ) => '_sp_return' === $f[0] ? array( $f[0], $f[1], '/join' ) : $f, $bare['fields'] );
 $joined                = submit(
@@ -301,11 +270,9 @@ $joined                = submit(
 	)
 );
 $out['other spelling'] = array( parse_url( (string) $joined['location'], PHP_URL_PATH ), text( $joined['back']['body'], 'done' ) );
-// A request that carries a result is answered where it is, even at the other spelling.
 $flashBare         = fetch( "$url/join?_flash=" . str_repeat( 'a', 12 ) );
 $out['flash bare'] = array( $flashBare['status'], $flashBare['headers']['location'][0] ?? null );
 
-// A cross-site form post is refused before the action runs.
 $cross             = submit(
 	$subscribe,
 	array(
@@ -316,16 +283,13 @@ $cross             = submit(
 );
 $out['cross site'] = array( $cross['post']['status'], text( $cross['back']['body'], 'error' ), text( $cross['back']['body'], 'done' ) );
 
-// A JSON call to the same URL is unchanged: `{ data }`, no redirect.
 $json        = fetch( $subscribe['action'], 'POST', array( 'Content-Type: application/json' ), '{"email":"f@example.test","seats":1,"weekly":false}' );
 $out['json'] = array( $json['status'], json_decode( $json['body'], true )['data']['seats'] ?? null );
 
-// An action the visitor may not run: the refusal comes back to the page.
 $members           = form( $page['body'], 'members' );
 $denied            = submit( $members, array( 'name' => 'Ann' ) );
 $out['signed out'] = array( text( $denied['back']['body'], 'member-error' ), text( $denied['back']['body'], 'member' ) );
 
-// Signed in: the page carries the REST nonce (and isn't shared), the action runs as the user.
 $id      = $site->userId( 'reader' );
 $expires = time() + 3600;
 $token   = WP_Session_Tokens::get_instance( $id )->create( $expires );
@@ -334,7 +298,6 @@ $session = array( 'Cookie: ' . LOGGED_IN_COOKIE . '=' . rawurlencode( $logged ) 
 $mine    = fetch( "$url/", headers: $session );
 $members = form( $mine['body'], 'members' );
 $signed  = submit( $members, array( 'name' => 'Ann' ), $session );
-// The browser sends both cookies on the way back.
 $back             = fetch( (string) $signed['location'], headers: array( 'Cookie: ' . LOGGED_IN_COOKIE . '=' . rawurlencode( $logged ) . '; ' . $signed['cookie'] ) );
 $out['signed in'] = array(
 	'nonce'      => in_array( '_wpnonce', array_column( $members['fields'], 0 ), true ),
@@ -342,14 +305,11 @@ $out['signed in'] = array(
 	'member'     => text( $back['body'], 'member' ),
 	'user'       => $id,
 );
-// Without the nonce a signed-in cookie isn't the user: the action runs signed out and is refused.
 $members['fields'] = array_values( array_filter( $members['fields'], static fn ( $f ) => '_wpnonce' !== $f[0] ) );
 $nn                = submit( $members, array( 'name' => 'Ann' ), $session );
 $nnBack            = fetch( (string) $nn['location'], headers: array( 'Cookie: ' . LOGGED_IN_COOKIE . '=' . rawurlencode( $logged ) . '; ' . $nn['cookie'] ) );
 $out['no nonce']   = array( $nn['post']['status'], text( $nnBack['body'], 'member-error' ), text( $nnBack['body'], 'member' ) );
 
-// One form per row for one action (/rows): a refused submit's state comes back on the row that
-// posted only, its checked boxes and radio choice included; the other rows show what is stored.
 $sign = str_replace( '/actions/subscribe', '/actions/sign', $subscribe['action'] );
 foreach ( array( 'Ann', 'Bo', 'Cy' ) as $n ) {
 	fetch( $sign, 'POST', array( 'Content-Type: application/json' ), json_encode( array( 'name' => $n ) ) );
@@ -390,7 +350,6 @@ $second   = ( static function ( string $html ): array {
 		'fields' => $fields,
 	);
 } )( $rows['body'] );
-// Two boxes of one name: the body sends both, as a browser does.
 $second['fields'] = array_values( array_filter( $second['fields'], static fn ( $f ) => 'hidden' === $f[1] ) );
 $refused          = submit(
 	$second,

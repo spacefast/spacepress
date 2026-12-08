@@ -55,7 +55,6 @@ eq( 'admin rewrite rule uses standard index.php routing', $wp_rewrite->extra_rul
 eq( 'admin rewrite rule adds no non_wp_rules .htaccess entry', isset( $wp_rewrite->non_wp_rules[ SP_ADMIN_REWRITE_REGEX ] ), false );
 eq( 'sp_admin_route query var is registered', in_array( 'sp_admin_route', apply_filters( 'query_vars', array() ), true ), true );
 
-// Deactivating SpacePress Admin removes its rewrite rule from the database without touching .htaccess.
 sp_admin_activate();
 $rules_after_activate = get_option( 'rewrite_rules' );
 eq( 'activation stores admin rewrite rule', $rules_after_activate[ SP_ADMIN_REWRITE_REGEX ] ?? null, 'index.php?sp_admin_route=$matches[1]' );
@@ -64,14 +63,12 @@ $rules_after_deactivate = get_option( 'rewrite_rules' );
 eq( 'deactivation removes admin rewrite rule from rewrite_rules', isset( $rules_after_deactivate[ SP_ADMIN_REWRITE_REGEX ] ), false );
 eq( 'deactivation clears sp_admin_rewrite option', get_option( SP_ADMIN_REWRITE_OPTION ), false );
 
-// Static build/index.php pre-discovery registers routes, widgets, and field collections without glob/json_decode.
 global $wp_admin_bar;
 require_once ABSPATH . WPINC . '/class-wp-admin-bar.php';
 $wp_admin_bar = new WP_Admin_Bar();
 $wp_admin_bar->initialize();
 do_action( 'sp_admin_init' );
 $registered_routes = sp_admin_get_admin_routes();
-// Initial route parsing & route pattern matching (for initial <link rel="modulepreload">).
 eq(
 	'sp_admin_initial_route parses query-parameter form with nested query',
 	sp_admin_initial_route( '/wp-admin/admin.php?page=spacepress-admin', '/collections/articles?page=2&status=draft&embed=1' ),
@@ -136,9 +133,7 @@ eq(
 	'/types/attachment/edit/$id'
 );
 
-// Lightweight Kinds::describe_admin skips diagnostic extensions and DB writes while stripping hidden columns.
 delete_option( 'sp_runtime_site_id' );
-// End-to-end render of admin.php for /collections/articles verifies lightweight inlined schema, no stale collection preload, and route modulepreload.
 wp_set_current_user( 1 );
 $site->plugin()->db()->insert( 'articles', array( 'title' => 'First Article', 'status' => 'published' ) );
 require_once ABSPATH . 'wp-admin/includes/admin.php';

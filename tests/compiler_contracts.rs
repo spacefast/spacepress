@@ -1,6 +1,3 @@
-//! Executable joins between compatibility claims, diagnostics, authoring and PHP behavior.
-
-// Runs the `spacepress` binary: only with the cli feature (the browser build of the core has none).
 #![cfg(feature = "cli")]
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -11,20 +8,16 @@ fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// Writes an app module, creating its directory (app code lives under `sp/`).
 fn write_app(path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> std::io::Result<()> {
     std::fs::create_dir_all(path.as_ref().parent().unwrap())?;
     std::fs::write(path, contents)
 }
 
-/// Copies a file into the app, creating its directory.
 fn copy_app(from: impl AsRef<Path>, to: impl AsRef<Path>) -> std::io::Result<u64> {
     std::fs::create_dir_all(to.as_ref().parent().unwrap())?;
     std::fs::copy(from, to)
 }
 
-/// A project whose app is `source` and the files beside it: the sources go under `sp/` (the only
-/// place app code loads from) and the root `spacepress.config.ts` re-exports `source`'s config.
 fn project_from(project: &Path, source: &Path, siblings: &[&Path]) {
     let app = project.join("sp");
     std::fs::create_dir_all(&app).unwrap();
@@ -155,9 +148,6 @@ fn json_check_groups_independent_module_errors_and_reports_utf16_columns() {
     assert!(String::from_utf8_lossy(&human.stderr).contains("abstract, ambient or generic classes"));
 }
 
-/// `spacepress check --json` lists each SQL index the deploy keeps and why it exists (spec §2.9).
-/// A validator receives the input it checks: a `json<string[]>()` value can be an object, so its
-/// parameter takes no PHP type and the validator's own `Array.isArray` answers (422, not a TypeError).
 #[test]
 fn a_validator_parameter_accepts_any_json_value() {
     let tmp = tempfile::tempdir().unwrap();
@@ -178,8 +168,6 @@ fn a_validator_parameter_accepts_any_json_value() {
     assert_eq!(out, json!(["Tags must be a list."]));
 }
 
-/// `.index(fields, { unique? })` (spec §2.9): a compound index the migration creates and `spacepress check
-/// --json` lists with its reason; a field the kind doesn't have is refused where it is written.
 #[test]
 fn a_declared_index_is_created_and_listed() {
     let tmp = tempfile::tempdir().unwrap();
@@ -259,15 +247,11 @@ fn json_check_lists_each_index_with_its_reason() {
         find("items", "sp_items_locationId_fk")["reason"],
         "`locationId` references locations: MySQL indexes a foreign key"
     );
-    // Inferred (spec §2.9): a field a compiled `where` or `orderBy` names gets an index, unless one
-    // already starts with it. pantry's hooks and actions filter and order items by both.
     assert_eq!(
         find("items", "expiresOn_queried"),
         json!({ "table": "items", "name": "expiresOn_queried", "unique": false, "columns": ["expiresOn"], "reason": "`expiresOn` is in a compiled `where` or `orderBy`" })
     );
     assert!(find("items", "quantity_queried")["reason"].as_str().is_some());
-    // `shopping_list.itemId` (filtered, and `.unique()`) and `items.id` (filtered, the primary key)
-    // already lead an index: no second one.
     assert!(
         !indexes
             .iter()
@@ -412,8 +396,6 @@ export {{ notes }}; const __encode = mutation({{}}, () => values.map(value => [e
 
 #[test]
 fn timers_run_only_while_the_request_waits_and_refuse_to_outlive_the_handler() {
-    // A timer still pending when the handler returns would fire after the response in Node; the PHP
-    // request ends first, so the runtime refuses at handler end and names the creation site.
     let tmp = tempfile::tempdir().unwrap();
     write_app(tmp.path().join("sp/timers.js"),
         "export function pending(){ setTimeout(() => {}, 5); return 1; }\nexport function cleared(){ const h = setTimeout(() => {}, 5); clearTimeout(h); AbortSignal.timeout(5); return 2; }\nexport function late(){ const h = setTimeout(() => {}, 'x'); return typeof h; }",
@@ -453,8 +435,6 @@ fn timers_run_only_while_the_request_waits_and_refuse_to_outlive_the_handler() {
             0
         ])
     );
-    // runNext() advances a pinned clock instead of sleeping, runs exactly one callback in
-    // (due, creation) order, and refuses waits past the request budget.
     let order = php(
         r#"require $argv[1];
         putenv('SP_NOW=1000'); putenv('SP_TIMER_BUDGET_MS=100');
@@ -488,8 +468,6 @@ fn timers_run_only_while_the_request_waits_and_refuse_to_outlive_the_handler() {
 
 #[test]
 fn url_vectors_agree_in_node_and_generated_php() {
-    // Every WHATWG urltestdata.json case (tests/differential/URL-WPT-NOTICE.txt) plus URLSearchParams
-    // and setter cases, through checked JavaScript, compared with Node byte for byte.
     let dir = root().join("tests/differential");
     let wpt: Value = serde_json::from_str(include_str!("differential/url-wpt.json")).unwrap();
     let cases: Vec<Value> = wpt
@@ -524,8 +502,6 @@ const __probe = mutation({}, () => [searchParams(), invalid()]); export { __prob
     .unwrap();
     let content = build_wp(tmp.path());
     let app = content.join("plugins/spacepress-app-url/sp/app");
-    // parseAll takes a data argument the action input can't carry at this size; call the compiled
-    // module function directly with the decoded cases.
     let result = php(
         r#"
         require $argv[1];
@@ -554,9 +530,6 @@ const __probe = mutation({}, () => [searchParams(), invalid()]); export { __prob
         ],
     );
     assert_eq!(result[3], expected[3], "single-argument URL.canParse differs from Node");
-    // URL parsing is checked against WPT's own expected values: Node lags the URL Standard on a
-    // few newer cases, which the bundled parser already implements. Node remains the oracle for
-    // the URLSearchParams and setter vectors, which WPT's urltestdata doesn't cover.
     let props = [
         "href", "origin", "protocol", "username", "password", "host", "hostname", "port", "pathname", "search", "hash",
     ];
@@ -581,7 +554,6 @@ const __probe = mutation({}, () => [searchParams(), invalid()]); export { __prob
                     .iter()
                     .map(|p| match case.get(*p) {
                         Some(v) => v.clone(),
-                        // origin is absent from a few cases; compare what Node computes there.
                         None => node[props.iter().position(|q| q == p).unwrap()].clone(),
                     })
                     .collect(),
@@ -590,7 +562,6 @@ const __probe = mutation({}, () => [searchParams(), invalid()]); export { __prob
         assert_eq!(have, &want, "WPT urltestdata case {i}: {}", case["input"]);
         node_lags += usize::from(node != &want);
     }
-    // Node 22 fails 7 newer cases (trailing spaces in opaque paths, `^` in paths); more means drift.
     assert!(node_lags <= 7, "Node disagrees with WPT on {node_lags} cases");
     assert_eq!(
         result[1], expected[1],
@@ -624,8 +595,6 @@ fn syntax_and_environment_failures_also_produce_a_complete_json_envelope() {
     assert_eq!(syntax["diagnostics"][0]["code"], "F1001");
 }
 
-/// A tagged template's cooked string with a lone UTF-16 surrogate can't be stored as UTF-8, so the
-/// strings array is refused, except under `String.raw`, which reads only the raw source text.
 #[test]
 fn tagged_templates_refuse_lone_surrogates_except_under_string_raw() {
     for (handler, compiles) in [
@@ -872,7 +841,6 @@ echo \SpacePress\Js::jsonStringify($result);
     );
     assert_eq!(actual, json!([expected, true, true]));
 
-    // The nonempty proof belongs to the container and must disappear through aliases.
     std::fs::write(
         tmp.path().join("spacepress.config.ts"),
         r#"
@@ -897,7 +865,6 @@ const __probe = mutation({}, (): string => {
         "{report}"
     );
 
-    // Borrowed mutators cannot bypass a typed caller's array element domain.
     write_app(
         tmp.path().join("sp/helpers.mjs"),
         "export function change(values) { const push = [].push; push.call(values, 'x'); }",
@@ -967,9 +934,6 @@ const __probe = mutation({}, (): number => {
     }
 }
 
-/// Byte values from imported JavaScript: every exported case of tests/differential/binary.mjs and
-/// tests/differential/node/buffer.mjs runs under Node and as compiled PHP, including files-sdk's own
-/// MD5 code, Blob reads and streams, and Buffer.
 #[test]
 fn binary_data_matches_node_through_generated_php() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1066,7 +1030,6 @@ fn binary_data_matches_node_through_generated_php() {
             "ERR_BUFFER_TOO_LARGE"
         ])
     );
-    // JSON has no byte type: an action result holding bytes is refused, with the text fix.
     let refused = php(
         r#"
         require $argv[1];
@@ -1091,8 +1054,6 @@ fn node_ciphers_and_zlib_match_node_through_generated_php() {
     node_builtin_cases("zlib.mjs", &[], oracle);
 }
 
-/// Compare a Node module's exports with compiled PHP. An optional Node-only oracle can supply
-/// per-case inputs and verify randomized output with the real Node APIs.
 fn node_builtin_cases(source: &str, siblings: &[&str], oracle: Option<&str>) {
     let tmp = tempfile::tempdir().unwrap();
     let fixtures = root().join("tests/differential/node");
@@ -1267,7 +1228,6 @@ fn binary_globals_refuse_shared_memory_and_typed_code_with_fixes() {
 
 #[test]
 fn promise_jobs_generators_and_async_iteration_match_node_in_generated_php() {
-    // Job order is observable in JavaScript: every log must match Node exactly.
     let cases = [
         "interleaving",
         "adoption",
@@ -1329,7 +1289,6 @@ echo \SpacePress\Js::jsonStringify(new \SpacePress\JsArray($result));
     );
     assert_eq!(actual, expected);
 
-    // Handler end: an unhandled rejection and a promise nothing can settle are runtime errors.
     write_app(tmp.path().join("sp/async.mjs"),
         "export async function lost() { Promise.reject(new Error('lost')); return 1; }\nexport async function stuck() { await new Promise(() => {}); }\n",
     )
@@ -1427,9 +1386,6 @@ export {{ notes }}; const __measure = mutation({{}}, () => {expression}); export
 
 #[test]
 fn static_commonjs_packages_match_node_through_generated_php() {
-    // picomatch's shapes: relative and package `require`, destructured `require`,
-    // `exports.x =` read back through `exports`, `module.exports = { … }`, a
-    // function export with named exports for ESM importers, and evaluation order.
     let tmp = tempfile::tempdir().unwrap();
     let files: &[(&str, &str)] = &[
         (
@@ -1556,7 +1512,6 @@ fn classes_match_node_through_generated_php_and_wire_client_types() {
         &[&runtime, &app],
     );
     assert_eq!(actual, expected["cases"], "compiled class behavior differs from Node");
-    // The schema seam drops class identity and detaches fields, without traversing descriptors.
     let seam = php(
         r#"
         require $argv[1];
@@ -1791,7 +1746,6 @@ fn class_boundaries_refuse_unsupported_semantics_at_the_source() {
         ),
     ] {
         let tmp = tempfile::tempdir().unwrap();
-        // A class can't type a stored JSON value either.
         let fields = if message == "JSON schemas cannot use class instance types" {
             "{ value: f.json<C>().optional() }"
         } else {
@@ -2007,8 +1961,6 @@ export default defineConfig({});"#,
     }
 }
 
-/// The standard host forms (global fetch, Headers, URLSearchParams, process.env, crypto and
-/// node:crypto) give Node's results through the generated PHP, against one shared HTTP origin.
 #[test]
 fn node_utility_modules_match_node_through_generated_php() {
     node_builtin_cases("modules.mjs", &["events.cjs"], None);
@@ -2074,11 +2026,9 @@ fn host_globals_match_node_through_generated_php() {
         "{}",
         String::from_utf8_lossy(&transpiled.stdout)
     );
-    // The config imports its CommonJS helper, which Node loads with its own require.
     let module = std::fs::read_to_string(js.join("host-globals.js")).unwrap();
     std::fs::write(js.join("spacepress.config.mjs"), module).unwrap();
     std::fs::copy(dir.join("host-crypto.cjs"), js.join("host-crypto.cjs")).unwrap();
-    // Node reads the origin directly; the PHP side sees the same answers through the stub.
     let node = Command::new("node")
         .arg(dir.join("run-node.mjs"))
         .arg(js.join("spacepress.config.mjs"))
@@ -2096,7 +2046,6 @@ fn host_globals_match_node_through_generated_php() {
         expected.as_object().unwrap().values().all(|c| c.get("data").is_some()),
         "{expected}"
     );
-    // Zero trims a process.env HMAC key (0.8's keyring rule); Node uses it as given.
     assert_eq!(expected["secrets"]["data"][0], false);
     expected["secrets"]["data"][0] = json!(true);
     let content = build_wp(tmp.path());
@@ -2120,7 +2069,6 @@ echo \SpacePress\Js::jsonStringify($out);
         .arg(content.join("plugins/spacepress-runtime/sp/bootstrap.php"))
         .arg(content.join("plugins/spacepress-app-host-globals/sp/app"))
         .arg(dir.join("host-wp-http.php"))
-        // The PHP side fetches the public name; the policy checks it, the stub connects locally.
         .env("HOST_URL", format!("https://origin.example:{port}"))
         .env("HOST_ORIGIN", &port)
         .env("HOST_SECRET", secret)
@@ -2133,7 +2081,6 @@ echo \SpacePress\Js::jsonStringify($out);
     assert_eq!(actual, expected, "generated PHP differs from Node");
 }
 
-/// The same vectors run against Bun's native helpers in tests/differential/bun/bytes.oracle.mjs.
 #[test]
 fn server_byte_helpers_match_bun_vectors() {
     let tmp = tempfile::tempdir().unwrap();
@@ -2175,8 +2122,6 @@ export default defineConfig({name: 'bun-bytes'});
     assert_eq!(actual[1], json!([expected["hash"][1], expected["gzip"]]));
 }
 
-/// Node built-in modules in typed TypeScript: imports are checked JavaScript values, so stateful
-/// hashes, Buffers and namespace calls compile without a JavaScript helper and match Node.
 #[test]
 fn node_modules_typed_use_matches_node() {
     let dir = root().join("tests/differential");
@@ -2231,8 +2176,6 @@ fn node_modules_typed_use_matches_node() {
     assert_eq!(actual, expected, "generated PHP differs from Node");
 }
 
-/// `spacepress check --json` reports each plugin's package, integrity, locked and inferred grant, and
-/// the handlers that read data and send it out. A report, not a refusal: the check succeeds.
 #[test]
 fn check_reports_plugin_grants_and_read_to_send_flows() {
     let tmp = tempfile::tempdir().unwrap();
@@ -2275,8 +2218,6 @@ export default () => definePlugin({
 });"#,
     )
     .unwrap();
-    // A first local check, before any lock exists. Under CI the same plugin is refused until a
-    // lock is committed, which is its own assertion below.
     let out = first()
         .env_remove("CI")
         .args(["check", "--json"])
@@ -2292,8 +2233,6 @@ export default () => definePlugin({
     assert_eq!(plugin["status"], "added");
     assert_eq!(plugin["inferred"]["read"], json!(["posts"]));
     assert_eq!(plugin["inferred"]["http"], json!(["hooks.example.com"]));
-    // The global forms are capabilities like the old imports were: process.env reads, including a
-    // createHmac key read from process.env, and the global fetch's static host.
     assert_eq!(plugin["inferred"]["env"], json!(["SYNC_KEY", "SYNC_SIGNING"]));
     assert_eq!(
         plugin["inferred"]["actions"],
@@ -2302,7 +2241,6 @@ export default () => definePlugin({
     assert_eq!(plugin["inferred"]["abilities"], json!(["flows/posts-list"]));
     assert_eq!(plugin["inferred"]["php"], json!(["spacepress/server/wp:esc_html"]));
     assert_eq!(plugin["inferred"]["wpHooks"], json!([]));
-    // Only the handler that reads and then sends, through its helper, is flagged.
     assert_eq!(
         plugin["flows"],
         json!([{
@@ -2339,7 +2277,6 @@ fn installed_package_typescript_is_type_erased_like_javascript_and_matches_node(
         r#"{"name":"typed-lib","type":"module","exports":{".":{"types":"./src/index.d.ts","import":"./src/index.ts"}}}"#,
     )
     .unwrap();
-    // Every type-level construct here is refused in authored code or exceeds SpacePress's type subset.
     std::fs::write(
         package.join("src/index.ts"),
         r#"import type { Shape } from "./shape.js";
@@ -2397,7 +2334,6 @@ export const describe = (shape: Shape): string => (shape.kind === "circle" ? `r=
 "#,
     )
     .unwrap();
-    // The oracle is the same source with types stripped by tsc, run under Node.
     let js = tmp.path().join("node");
     let transpiled = Command::new(std::env::var_os("TSC").unwrap_or_else(|| "tsc".into()))
         .args(["--noCheck", "--target", "ES2022", "--module", "ESNext", "--outDir"])
@@ -2450,8 +2386,6 @@ echo \SpacePress\Js::jsonStringify($fn(new \SpacePress\JsObject(), $input));
     );
     assert_eq!(actual, expected);
 
-    // The app's own code stays statically checked: package values are JavaScript values,
-    // and package types are not silently trusted.
     for (source, message) in [
         (
             "import { run } from 'typed-lib'; const read = (key: string): string => { const value: string = run(key); return value; };",
@@ -2537,8 +2471,6 @@ fn checked_javascript_reads_and_calls_inherited_class_methods_like_node() {
 #[test]
 fn symbols_and_weak_collections_match_node_in_imported_javascript() {
     let tmp = tempfile::tempdir().unwrap();
-    // The files-sdk patterns: a registered brand defined nonenumerable on an object, a
-    // symbol-keyed spread wrapper, and module-level WeakMap state per instance.
     let helper = r#"
 const BRAND = Symbol.for("files-sdk.FilesError");
 const LOCAL = Symbol("local");
@@ -2629,7 +2561,6 @@ echo \SpacePress\Js::jsonStringify(new \SpacePress\JsArray([$run('probe'), $run(
     ]);
     assert_eq!(actual, json!([expected, [refused, refused, refused]]));
 
-    // Authored TypeScript has no symbol type and no weak collections; both are located refusals.
     for (source, message) in [
         (
             "const s = Symbol('x'); const __a = mutation({}, () => typeof s); export { __a as a }; export default defineConfig({});",
@@ -2726,7 +2657,6 @@ fn builtin_vectors_agree_in_evaluation_generated_php_and_node() {
         }
     }
     write_app(tmp.path().join("sp/helper.js"), javascript).unwrap();
-    // The app and its helper modules live under sp/; the root config re-exports it.
     let entry = tmp.path().join("sp/app.ts");
     std::fs::write(&entry, format!("import {{ defineConfig, mutation }} from 'spacepress';\n{declarations}\n{}\nexport default defineConfig({{name: 'builtinparity'}});", actions.join("\n"))).unwrap();
     std::fs::write(
@@ -2813,11 +2743,9 @@ fn unsupported_builtin_overloads_are_located_in_both_phases() {
         "parseInt('14mnsu689fka', 36)",
     ] {
         for handler in [false, true] {
-            // Configuration evaluation spreads arguments; compiled handlers refuse spread calls.
             if !handler && expression.contains("(...[") {
                 continue;
             }
-            // These contracts have different evaluator and emitter support.
             if handler
                 && (expression.contains("[a[b]]") || expression.contains("[^]]") || expression.contains("[a-z--x]"))
             {
@@ -3040,8 +2968,6 @@ fn configuration_refuses_calls_that_lose_an_extracted_method_receiver() {
 
 #[test]
 fn prototype_setter_literals_are_refused_in_configuration_and_handlers() {
-    // Only `__proto__: null` (a null-prototype object) is supported; any other value would
-    // install a prototype.
     for (expression, folded) in [
         ("{__proto__: {}}", true),
         ("{'__proto__': {}}", false),
@@ -3779,7 +3705,6 @@ fn configuration_evaluation_refuses_destructured_var_loops_like_handlers() {
 
 #[test]
 fn named_function_expressions_bind_their_name_inside_themselves() {
-    // The inner name shadows an outer binding of the same name, at build time and in a handler.
     for declaration in [
         "const x=7;const folded=(function x(){return typeof x;})();",
         "const x=7;const folded=()=> (function x(){return typeof x;})();",
@@ -3789,7 +3714,6 @@ fn named_function_expressions_bind_their_name_inside_themselves() {
         let (out, report) = checked(tmp.path());
         assert_eq!(out.status.code(), Some(0), "{declaration}: {report}");
     }
-    // Strict JavaScript throws on a write to the name, so it is refused where it is written.
     let tmp = tempfile::tempdir().unwrap();
     std::fs::write(tmp.path().join("spacepress.config.ts"), "import {defineConfig, mutation} from 'spacepress';\nconst f=function g(){ g = () => 1; return 1; };\nconst __probe = mutation({}, ()=>f()); export { __probe as probe }; export default defineConfig({});").unwrap();
     let (out, report) = checked(tmp.path());
@@ -3807,7 +3731,6 @@ fn named_function_expressions_bind_their_name_inside_themselves() {
         diagnostic["help"].as_str().unwrap().contains("local variable"),
         "{report}"
     );
-    // A parameter default runs where the name is still the function, so writing it is refused too.
     let tmp = tempfile::tempdir().unwrap();
     write_app(
         tmp.path().join("sp/h.mjs"),
@@ -3826,9 +3749,6 @@ fn named_function_expressions_bind_their_name_inside_themselves() {
     );
 }
 
-/// `abilities.call` from "spacepress/server/wp": a locked ability and the app's own action are typed for the
-/// compiler and for tsc (sp/_generated/db.d.ts), and the compiled handler calls `Call::run` with the input as
-/// a JS value, using the typed result. `Call::run` itself runs on WordPress in tests/php/abilities_test.php.
 #[test]
 fn wordpress_abilities_are_typed_from_the_lock_and_the_schema() {
     let tmp = tempfile::tempdir().unwrap();
@@ -3836,7 +3756,6 @@ fn wordpress_abilities_are_typed_from_the_lock_and_the_schema() {
     copy_dir(&root().join("tests/fixtures/abilities-call"), &project);
     let content = build_wp(&project);
     let plugin = content.join("plugins/spacepress-app-calls/sp/app/functions.php");
-    // Stand in for WordPress: record each call and answer as the ability would.
     let stub = tmp.path().join("call.php");
     std::fs::write(
         &stub,
@@ -3889,7 +3808,6 @@ fn wordpress_abilities_are_typed_from_the_lock_and_the_schema() {
     };
     let out = tsc();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
-    // tsc refuses the same wrong input the compiler refuses.
     let config = std::fs::read_to_string(project.join("spacepress.config.ts")).unwrap();
     std::fs::write(
         project.join("spacepress.config.ts"),
@@ -3915,9 +3833,6 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
-/// `wp-hooks/` on an in-process WordPress, through the built plugin: one hook's files apply in
-/// file-name order, a `priority` export moves one, a throwing filter hands back its input, and an
-/// action reads the typed WP_Post view (its throw is logged, the save goes on).
 #[test]
 fn wp_hooks_register_in_file_order_with_their_priorities() {
     let tmp = tempfile::tempdir().unwrap();
@@ -3954,7 +3869,6 @@ fn wp_hooks_register_in_file_order_with_their_priorities() {
     assert_eq!(
         got,
         json!({
-            // early trims at 5, core's wpautop (also at 10, registered first) wraps, then badge, then frame.
             "content": "<div><p>body</p>\n[a]</div>",
             "title": "Kept",
             "saved": true,
@@ -3966,9 +3880,6 @@ fn wp_hooks_register_in_file_order_with_their_priorities() {
     );
 }
 
-/// WordPress functions from "spacepress/server/wp" on an in-process WordPress, through the built plugin:
-/// the action runs as the signed-in user, writes an option and a post, reads the post back as a
-/// typed view, and a WP_Error from wp_insert_post is a thrown HttpError.
 #[test]
 fn wordpress_functions_run_as_the_signed_in_user() {
     let tmp = tempfile::tempdir().unwrap();
@@ -4010,20 +3921,14 @@ fn wordpress_functions_run_as_the_signed_in_user() {
     assert!(editor["id"].as_i64().unwrap() > 0);
     assert_eq!(editor["title"], "Fish &amp; &lt;chips&gt;");
     assert_eq!(editor["last"], "Fish & <chips>");
-    // `get_userdata` and `get_permalink` answer "or false"; both were narrowed to their values.
     assert_eq!(editor["author"], "editor");
     assert_eq!(editor["linked"], true);
     assert_eq!(got["subscriber"], json!([200, {"allowed": false}]));
-    // An empty post is WordPress's `empty_content` WP_Error: 422 with its code; the option written
-    // before it rolled back with the action's transaction.
     assert_eq!(got["empty"][0], 422);
     assert_eq!(got["empty"][1]["code"], "empty_content");
     assert_eq!(got["option"], "Fish & <chips>");
 }
 
-/// The compiler's own-app ability types and the runtime's registered abilities come from the same
-/// schema; this runs both and compares names, input properties and required inputs, so a new
-/// operation in runtime/SpacePress/Wp/Abilities/Register.php can't go untyped.
 #[test]
 fn wordpress_own_abilities_match_the_registered_ones() {
     let tmp = tempfile::tempdir().unwrap();
@@ -4068,7 +3973,6 @@ fn wordpress_own_abilities_match_the_registered_ones() {
     );
     let registered: Value =
         serde_json::from_str(String::from_utf8_lossy(&out.stdout).lines().next_back().unwrap()).unwrap();
-    // Both include `-revisions`, the sync trio, the auth create's `password` and the agent job.
     assert!(
         registered["own/notes-revisions"].is_array()
             && registered["own/members-create"][0].to_string().contains("password")
@@ -4076,13 +3980,6 @@ fn wordpress_own_abilities_match_the_registered_ones() {
     assert_eq!(compiled, registered);
 }
 
-/// Language constructs live Zero 0.8 apps use (first#138). Each `tests/differential/language/*.ts`
-/// is an app whose every action gives byte-identical JSON under Node and as compiled PHP. Files
-/// beside it (untyped `.mjs` helpers) are copied with it.
-/// A helper, class, namespace receiver or captured collection that SpacePress refuses is reported
-/// wherever it is first compiled: in a sibling method that reads `this`, in an `if`, a ternary or
-/// a `for await` array, or behind an `instanceof` check. The checks that type a branch never leave
-/// it registered without code, so the build never calls a function PHP never got.
 #[test]
 fn a_refusal_inside_a_helper_or_class_is_reported_wherever_it_is_first_compiled() {
     let first = "function first(xs: number[]): number { return xs[0]! + Math.abs(1, 2); }";
@@ -4131,8 +4028,6 @@ fn a_refusal_inside_a_helper_or_class_is_reported_wherever_it_is_first_compiled(
             "() => { if (m.get(\"a\")) return 1; return 0; }",
             "captured data contains a function, which can't be used in PHP",
         ),
-        // A module-level literal whose method reads `this` is built whole in PHP, so a member the
-        // method never reads is still compiled, and its refusal is reported, not dropped.
         (
             "class K { m(xs: number[]): number { return xs[0]! + Math.abs(1, 2); } } const api = { K, n: 1, f() { return this.n; } };",
             "() => [api.f(), new K().m([1, 3, 2])]",
@@ -4169,9 +4064,6 @@ fn a_refusal_inside_a_helper_or_class_is_reported_wherever_it_is_first_compiled(
     }
 }
 
-/// An object literal's method that reads `this` is typed after the other properties, so a later
-/// property or spread with its key must win: calling the replaced method is refused, as Node
-/// would throw.
 #[test]
 fn a_method_replaced_by_a_later_property_is_not_callable() {
     for body in [
@@ -4282,8 +4174,6 @@ fn language_constructs_match_node_through_generated_php() {
     for config in apps {
         let name = config.file_stem().unwrap().to_str().unwrap();
         let tmp = tempfile::tempdir().unwrap();
-        // The helper modules beside it, not the other cases: every module under sp/ registers
-        // its exported actions (spec §1.1), so another case's file would add its actions here.
         let siblings: Vec<PathBuf> = std::fs::read_dir(&dir)
             .unwrap()
             .map(|entry| entry.unwrap().path())
@@ -4348,10 +4238,6 @@ fn language_constructs_match_node_through_generated_php() {
     }
 }
 
-/// `process.platform` and `navigator.platform` are read when PHP runs, never decided on the build
-/// machine: two builds of tests/differential/language/host-platform.ts emit the same PHP, and that
-/// PHP answers with whatever `SpacePress\Host` reports on the server. A stand-in `SpacePress\Host` for a
-/// Windows and a macOS server makes picomatch's `isWindows` flip without rebuilding.
 #[test]
 fn host_platform_is_read_on_the_server_not_the_build_machine() {
     let dir = root().join("tests/differential/language");
@@ -4450,14 +4336,6 @@ echo \SpacePress\Js::jsonStringify($fn());
     assert_eq!(result, json!([["SpacePress", false], "SpacePress", true]));
 }
 
-/// Twelve objects that point at each other through six fields, then twelve member writes through
-/// them. Every write reaches every object below every short field path, and alias expansion
-/// within one pass once grew an event's place set to millions of places before the end-of-pass
-/// widening check could see it: on this program the previous solver took more than 90 s and
-/// 2.9 GB in a debug build. The solver now numbers each place once and widens a binding whose group
-/// runs away inside a pass (docs/decisions/2026-11-12-effects-event-scale.md). Debug builds count
-/// path projections (`SP_DEBUG_EFFECTS_WORK`); the solve must stay a small multiple of its
-/// result, widen the same bindings on every run, and the PHP must compute what Node computes.
 #[test]
 fn effects_on_an_object_graph_stay_bounded_and_keep_php_equal_to_node() {
     let tmp = tempfile::tempdir().unwrap();
@@ -4525,8 +4403,6 @@ const __a = mutation({ access: "anyone" }, async (_ctx, input: { s: string }) =>
             dump.lines().any(|line| line.starts_with("widened ")),
             "the program no longer reaches widening"
         );
-        // The previous solver made 41M projections here for 28K facts at 8 nodes, and did not
-        // finish within 90 s at 12.
         assert!(
             projections < 5 * facts && facts < 200_000,
             "the effects solver runs away: {projections} projections for {facts} facts"
@@ -4634,12 +4510,6 @@ echo \SpacePress\Js::jsonStringify($handler(new \SpacePress\JsObject(), $input))
     assert_eq!(result, json!({ "label": "shared", "count": 3 }));
 }
 
-/// A token parser shaped like picomatch's `parse()`: each branch writes through `prev`,
-/// `prev.prev` and `prev.prev.prev`, so the effect places below those bindings multiply past
-/// the solver's widening threshold. The solve restarts with them widened
-/// (docs/decisions/2026-11-08-effects-widening.md). Debug builds name the widened bindings in
-/// the `SP_DEBUG_EFFECTS` dump, which must be the same on every run, and the generated PHP
-/// must still compute what Node computes.
 #[test]
 fn widened_effects_are_deterministic_and_keep_php_equal_to_node() {
     let tmp = tempfile::tempdir().unwrap();
@@ -4702,7 +4572,6 @@ const __a = mutation({ access: "anyone" }, async (_ctx, input: { s: string }) =>
         let first = dump(0);
         let widened = first.lines().filter(|line| line.starts_with("widened ")).count();
         assert!(widened > 0, "the program no longer reaches the widening threshold");
-        // A fresh process has fresh hash seeds; the widened bindings and every place must not move.
         assert_eq!(first, dump(1), "the widened effects depend on the run");
     }
 
@@ -4751,12 +4620,9 @@ echo json_encode($out);
     assert_eq!(actual, expected);
 }
 
-/// Type-level rules of the language constructs added for 0.8 apps (first#138): each source either
-/// checks cleanly or is refused with the named diagnostic, matching TypeScript or JavaScript.
 #[test]
 fn language_construct_type_rules() {
     let cases: &[(&str, &str, Option<&str>)] = &[
-        // A typo in `delete` is a missing field, as for any typed read.
         (
             "type D = { title: string; secret?: string }; function g(d: D) { delete d.secert; return d; }",
             "g({ title: 't' })",
@@ -4767,25 +4633,21 @@ fn language_construct_type_rules() {
             "g({ title: 't' })",
             None,
         ),
-        // The built-in error subclasses are types, as `Error` is.
         (
             "function named(e: TypeError | RangeError | SyntaxError): string { return e.name; } function made(): RangeError { return new RangeError('r'); }",
             "{ const t: TypeError = new TypeError('t'); return [named(t), named(made()), made().message]; }",
             None,
         ),
-        // A constructor return value stays refused when a label wraps it.
         (
             "class C { n = 1; constructor() { result: { if (this.n) return { n: 2 } as unknown as C; } } }",
             "new C().n",
             Some("constructor return values"),
         ),
-        // A `never` do-while test ends the function; no fall-through return is needed.
         (
             "function fail(): never { throw new Error('x'); } function f(): number { do {} while (fail()); }",
             "f()",
             None,
         ),
-        // An invalid escape still passes a TemplateStringsArray, whose element is undefined at runtime.
         (
             "function tag(s: TemplateStringsArray) { return s.length; }",
             "tag`\\unicode`",
@@ -4801,8 +4663,6 @@ fn language_construct_type_rules() {
         .unwrap();
         let (out, report) = checked(tmp.path());
         match refusal {
-            // The compiler's own rules: TypeScript can be stricter (a `never` do-while test still
-            // needs a return there), which `typeDiagnostics` reports separately.
             None => assert_eq!(report["diagnostics"], json!([]), "{declarations}: {report}"),
             Some(message) => {
                 assert_eq!(out.status.code(), Some(1), "{declarations}: {report}");
@@ -5104,8 +4964,6 @@ echo \SpacePress\Js::jsonStringify($fn(new \SpacePress\JsObject(), new \SpacePre
 
 #[test]
 fn build_time_namespaces_resolve_members_and_refuse_whole_values() {
-    // picomatch's shape: a function with own properties, Object.assign onto it, a default export
-    // object, and helper objects called as `utils.f(x)` from another module.
     let tmp = tempfile::tempdir().unwrap();
     write_app(
         tmp.path().join("sp/utils.mjs"),
@@ -5235,9 +5093,6 @@ echo \SpacePress\Js::jsonStringify($fn(new \SpacePress\JsObject(), new \SpacePre
     }
 }
 
-/// Authored TypeScript runs `for await` only over sync iterables of settled values (SpacePress's own
-/// promises or plain values). Values from imported JavaScript and async generators need the job
-/// queue, which only imported JavaScript has, so they keep a located refusal.
 #[test]
 fn typed_for_await_accepts_only_settled_sync_iterables() {
     for (source, ok) in [
@@ -5253,7 +5108,6 @@ fn typed_for_await_accepts_only_settled_sync_iterables() {
             "async function* gen() { yield 1; } const out: number[] = []; for await (const v of gen()) out.push(v); return out;",
             false,
         ),
-        // PromiseResolve adopts a thenable, so its element is not settled.
         (
             "const t = { then(resolve: (v: number) => void) { resolve(1); } }; const out: unknown[] = []; for await (const v of [t]) out.push(v); return out;",
             false,
@@ -5288,13 +5142,8 @@ fn typed_for_await_accepts_only_settled_sync_iterables() {
     }
 }
 
-/// Every refusal names what to write instead, so an author (often an agent) can act on it. Each
-/// source here hits one `SpacePress code doesn't support ...` refusal; the diagnostic must carry a
-/// location and non-empty help. Add a case whenever a refusal is added.
 #[test]
 fn language_refusals_carry_a_location_and_a_fix() {
-    // (name, declarations, handler body, message, help): the handler reaches each construct so it
-    // is compiled; the message (and help, when given) names this refusal and no other.
     let cases: &[(&str, &str, &str, &str, &str)] = &[
         (
             "with",
@@ -5495,8 +5344,6 @@ fn language_refusals_carry_a_location_and_a_fix() {
     }
 }
 
-/// `.was()` and `was:` are removed in favor of forward-only `.column()` / `storageName`, and
-/// an `existingTable` binding cannot change once adopted.
 #[test]
 fn was_renames_only_what_a_table_stores() {
     let tmp = tempfile::tempdir().unwrap();
@@ -5521,7 +5368,6 @@ fn was_renames_only_what_a_table_stores() {
         refused(&format!("{head} const notes = table({{ meta: f.group({{ tag: f.text().was('label').optional() }}).optional() }}); export {{ notes }}; export default defineConfig({{}});"))
             .contains("`.was()`"),
     );
-    // `was` on table() is refused: forward-only migrations keep physical table names via `storageName`.
     let first = build(
         &format!("{head} const notes = table({{}}); export {{ notes }}; export default defineConfig({{}});"),
         vec![],
@@ -5535,7 +5381,6 @@ fn was_renames_only_what_a_table_stores() {
         entries.clone(),
     );
     assert!(was_table.err().unwrap_or_default().contains("`was` is gone"),);
-    // Changing storageName onto an existingTable binding is refused.
     let onto = build(
         &format!(
             "{head} const memos = table({{}}, {{ storageName: 'notes', existingTable: 'sf_space_memos' }}); export {{ memos }}; export default defineConfig({{}});"
@@ -5543,7 +5388,6 @@ fn was_renames_only_what_a_table_stores() {
         entries.clone(),
     );
     assert!(onto.err().unwrap_or_default().contains("existingTable binding"),);
-    // Keeping the same physical table under a new TS export via `storageName` needs no DDL rename or drop.
     let kept = build(
         &format!("{head} const memos = table({{}}, {{ storageName: 'notes' }}); export {{ memos }}; export default defineConfig({{}});"),
         entries,
@@ -5556,10 +5400,6 @@ fn was_renames_only_what_a_table_stores() {
     );
 }
 
-/// For each collection, global and action of an app, the schema in `sp/_generated/openapi.json` is the one the registered
-/// Ability publishes (a row is the `-get` output, a create input the `-create` input, a patch the
-/// `-update` input's `patch`). The apps cover every field type, a users kind, localized kinds and
-/// relations.
 #[test]
 fn openapi_schemas_are_the_registered_ability_schemas() {
     for source in ["tests/fixtures/openapi", "examples/blog"] {
@@ -5600,8 +5440,6 @@ fn openapi_schemas_are_the_registered_ability_schemas() {
         );
         let registered: Value =
             serde_json::from_str(String::from_utf8_lossy(&out.stdout).lines().next_back().unwrap()).unwrap();
-        // An Ability's input also says `default: []`, so that core accepts a call with no input; that
-        // is about the call, not the value.
         let input = |name: &str| {
             let mut schema = registered[name]["input"].clone();
             schema.as_object_mut().unwrap().remove("default");
@@ -5622,7 +5460,6 @@ fn openapi_schemas_are_the_registered_ability_schemas() {
                     "{source}: the row of {}",
                     c.table
                 );
-                // The document's row is that schema; it only adds notes and the `with` relations.
                 for (field, published) in spacepress::json_schema::row(c)["properties"].as_object().unwrap() {
                     let mut documented = components[&name]["properties"][field].clone();
                     if c.relations.contains_key(field) {
@@ -5649,8 +5486,6 @@ fn openapi_schemas_are_the_registered_ability_schemas() {
                 compared += 1;
             }
             if c.api.update {
-                // The API's PATCH body also carries the write's conditions, `_rev` and `takeover`
-                // (docs/staged.md); the ability takes them beside `patch`, not inside it.
                 let mut body = components[format!("{name}Patch")].clone();
                 let ability = &registered[format!("{app}/{k}-update")]["input"]["properties"];
                 for condition in ["_rev", "takeover"] {
@@ -5667,7 +5502,6 @@ fn openapi_schemas_are_the_registered_ability_schemas() {
         }
         for key in schema.globals.keys() {
             let k = kebab(key);
-            // The document's own operations for the global, as a client reads them.
             let path = &built.openapi["paths"][format!("/{key}")];
             let resolve = |schema: &Value| -> Value {
                 match schema["$ref"].as_str() {
@@ -5760,7 +5594,6 @@ export const display = query({}, (_ctx, {n, scale, decimal, group}: {n: number; 
     for delimiter in ["", "||", "é", "\"", "\r", "\n", "\0"] {
         case("csv", json!({"text": "x", "delimiter": delimiter}), invalid.clone());
     }
-    // Exercise the exact inclusive limits without returning large payloads to the test runner.
     case("measure", json!({"text": "x".repeat(262144)}), json!([1, 1, 262144]));
     case("measure", json!({"text": "\n".repeat(4096)}), json!([4096, 1, 0]));
     case("measure", json!({"text": ",".repeat(65535)}), json!([1, 65536, 0]));
@@ -5990,7 +5823,6 @@ export default defineConfig({ name: "ts-promises" });
         })
     );
 
-    // Typed Promise calls reject unsupported spread arguments and structural thenables.
     for (body, expected_msg) in [
         (
             "const empty: never[] = []; const d = Promise.withResolvers<number>(...empty); return d.promise;",
@@ -6221,7 +6053,6 @@ echo \SpacePress\Js::jsonStringify($fn(new \SpacePress\JsObject(), \SpacePress\S
 #[test]
 fn js_primitives_width_subtyping_and_sourcemaps_work() {
     let tmp = tempfile::tempdir().unwrap();
-    // Helper module to verify multi-file PHP -> TS source-mapped stack traces.
     write_app(
         tmp.path().join("sp/lib/helper.ts"),
         concat!(
@@ -6455,7 +6286,6 @@ export default defineConfig({ name: "phase1b" });
         "compiled PHP path should not leak in custom stack:\n{custom_stack}"
     );
 
-    // Fresh object literals MUST still reject excess properties (matching tsc).
     let fresh_tmp = tempfile::tempdir().unwrap();
     std::fs::write(
         fresh_tmp.path().join("spacepress.config.ts"),

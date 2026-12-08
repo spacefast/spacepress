@@ -2,12 +2,6 @@
 
 declare(strict_types=1);
 
-/*
- * Markdown twins, /llms.txt and Content-Signal (docs/spec/rendering.md §5) on a real WordPress
- * (tests/php/wp.php): over HTTP through php -S for what a client sees, in-process for the reading
- * renderer and the `<link>` tag. A second site without a SpacePress app shows WordPress unchanged.
- */
-
 use SpacePress\Sync\Markdown;
 use SpacePress\Wp\MarkdownTwins;
 
@@ -53,9 +47,6 @@ $schema   = array(
 $site     = wpSite( 'markdown', array( 'schema' => $schema ) );
 $fixtures = dirname( __DIR__ ) . '/fixtures/sync';
 
-// ================================================================ the reading renderer
-
-/** Markup as a post's content would render it: an unsaved post, so renderPost() runs the_content on it. */
 function md( string $content ): string {
 	return Markdown::renderPost(
 		new WP_Post(
@@ -112,7 +103,6 @@ eq(
 	array( "| a | b |\n|---|---|\n", "Centered\n" )
 );
 eq( 'classic content renders by paragraph', md( "First line.\n\nSecond <em>line</em>." ), "First line.\n\nSecond *line*.\n" );
-// What the review found: no layer of the renderer may reveal more than WordPress renders.
 register_block_type( 'spacepress-test/members', array( 'render_callback' => static fn (): string => '' ) );
 $hidden = '<!-- wp:spacepress-test/members --><div><!-- wp:paragraph --><p>Members only.</p><!-- /wp:paragraph --></div><!-- /wp:spacepress-test/members -->';
 eq( 'a dynamic block that renders nothing hides its inner blocks too', array( do_blocks( $hidden ), md( $hidden ) ), array( '', '' ) );
@@ -140,16 +130,12 @@ eq(
 	\SpacePress\Sync\HtmlMarkdown::convert( '<p>- item</p><p>---</p><p>Title<br>---</p><p>~~~</p><p>1. one</p>' ),
 	"\\- item\n\n\\---\n\nTitle  \n\\---\n\n\\~~~\n\n1\\. one"
 );
-// Strikethrough markup that lines up into a fence is escaped on the assembled line, not per text.
 eq(
 	'strikethrough tildes never open a fence',
 	\SpacePress\Sync\HtmlMarkdown::convert( '<p><del></del> x</p><p><del>~</del> y</p><p>~~<span>~</span> z</p><p>a<br><del></del>b</p>' ),
 	"\\~~~~ x\n\n\\~~~~~ y\n\n\\~~~ z\n\na  \n\\~~~~b"
 );
 eq( 'code keeps its angle brackets', md( Markdown::toBlocks( "Use `<div>` here.\n\n```html\n<p>x</p>\n```\n" ) ), "Use `<div>` here.\n\n```html\n<p>x</p>\n```\n" );
-// What the docs site's pages hold takes the round trip sync and the seed require, and keeps its
-// text: code with blank lines, a pipe in a table cell, a code block in a list item with text after
-// it, a code span holding backticks, and an escaped `\<` in prose.
 $kept = array(
 	"```ts\nconst a = 1;\n\n\nconst b = 2;\n```\n",
 	"| Command | What |\n|---------|------|\n| `a \\| b` | one |\n",
@@ -169,8 +155,6 @@ check( 'native blocks stay serialized between Markdown paragraphs', str_contains
 $native_md = Markdown::fromBlocks( $native_stored );
 check( 'unknown/third-party blocks round-trip losslessly through Markdown', str_contains( $native_md, 'Before checkout.' ) && str_contains( $native_md, $native_checkout ) && str_contains( $native_md, 'After checkout.' ) );
 eq( 'unknown/third-party block Markdown is a lossless fixed point', Markdown::key( Markdown::toBlocks( $native_md ) ), Markdown::key( $native_stored ) );
-// Rich core Gutenberg blocks (columns, column, buttons, button, cover, gallery, embed, group, details,
-// media-text, html) plus styled prose blocks all round-trip losslessly with editable inner Markdown.
 $rich_gutenberg = implode(
 	"\n\n",
 	array(
@@ -205,7 +189,6 @@ check(
 );
 eq( 'rich core Gutenberg blocks round-trip with identical document key', Markdown::key( Markdown::toBlocks( $rich_md ) ), Markdown::key( $rich_gutenberg ) );
 eq( 'rich core Gutenberg Markdown is a byte-stable fixed point', Markdown::fromBlocks( Markdown::toBlocks( $rich_md ) ), $rich_md );
-// Thread 5: a container holding blank-line-delimited literal Markdown with no innerBlocks must not silently mutate.
 $ambiguous_group = "<!-- wp:group -->\n<div class=\"wp-block-group\">\n\n**Literal**\n\n</div>\n<!-- /wp:group -->";
 $ambiguous_code  = null;
 try {
@@ -214,7 +197,6 @@ try {
 	$ambiguous_code = array( $e->status, $e->errorCode );
 }
 eq( 'ambiguous container with literal Markdown refuses with 422 instead of mutating', $ambiguous_code, array( 422, 'not_representable' ) );
-// Thread 6: indented code blocks inside a container next to nested native blocks keep their 4-space indentation.
 $indented_container = "<!-- wp:group -->\n<div class=\"wp-block-group\">\n\n    first_code();\n\n<!-- wp:html --><span>mid</span><!-- /wp:html -->\n\n    middle_code();\n\n<!-- wp:html --><span>end</span><!-- /wp:html -->\n\n    last_code();\n\n</div>\n<!-- /wp:group -->";
 $hydrated_indented  = Markdown::toBlocks( $indented_container );
 check(
@@ -224,16 +206,13 @@ check(
 	&& str_contains( $hydrated_indented, 'middle_code();' )
 	&& str_contains( $hydrated_indented, 'last_code();' )
 );
-// Review regression 1: opaque native blocks must not hydrate descendant containers or literal Markdown.
 $opaque_wrapper = "<!-- wp:acme/wrapper -->\n<div class=\"acme-wrapper\"><!-- wp:group --><div class=\"wp-block-group\">\n\n**Literal**\n\n</div><!-- /wp:group --></div>\n<!-- /wp:acme/wrapper -->";
 eq( 'opaque native block preserves descendant group literal text verbatim', Markdown::toBlocks( $opaque_wrapper ), $opaque_wrapper );
 eq( 'opaque native block with descendant group round-trips losslessly', Markdown::key( Markdown::toBlocks( Markdown::fromBlocks( $opaque_wrapper ) ) ), Markdown::key( $opaque_wrapper ) );
-// Review regression 2: inner Markdown runs require blank lines on BOTH sides.
 $unblanked_middle = "<!-- wp:group -->\n<div class=\"wp-block-group\"><!-- wp:html --><span>a</span><!-- /wp:html -->**Literal**<!-- wp:html --><span>b</span><!-- /wp:html --></div>\n<!-- /wp:group -->";
 eq( 'middle literal text without blank lines on both sides is not hydrated as paragraph', Markdown::toBlocks( $unblanked_middle ), $unblanked_middle );
 $one_sided_edges = "<!-- wp:group -->\n<div class=\"wp-block-group\">\n\n**Lead**<!-- wp:html --><span>m</span><!-- /wp:html -->**Trail**\n\n</div>\n<!-- /wp:group -->";
 eq( 'leading/trailing runs with a blank line on only one edge stay literal', Markdown::toBlocks( $one_sided_edges ), $one_sided_edges );
-// Review regression 3: `>` inside a quoted wrapper attribute must not break container opening-tag matching.
 $quoted_gt_group = "<!-- wp:group -->\n<div class=\"wp-block-group\" data-label=\"A>B\"><!-- wp:paragraph --><p>Editable <strong>body</strong>.</p><!-- /wp:paragraph --></div>\n<!-- /wp:group -->";
 $quoted_gt_md    = Markdown::fromBlocks( $quoted_gt_group );
 check(
@@ -253,10 +232,7 @@ eq( 'a comparison is not a tag', md( '<!-- wp:html --><p>1 &lt; 2</p><!-- /wp:ht
 register_block_type( 'spacepress-test/broken', array( 'render_callback' => static fn (): never => throw new RuntimeException( 'broken block' ) ) );
 eq( 'a post whose rendering throws shows nothing, never a partial or unfiltered body', md( '<!-- wp:paragraph --><p>Before.</p><!-- /wp:paragraph --><!-- wp:spacepress-test/broken /--><!-- wp:html --><p>After.</p><!-- /wp:html -->' ), '' );
 
-// ================================================================ content
-
 wp_set_current_user( 1 );
-// WordPress's sample post and page, and the category they leave empty, aren't this fixture's.
 wp_delete_post( 1, true );
 wp_delete_post( 2, true );
 update_option( 'blogname', 'Twin Site' );
@@ -342,12 +318,9 @@ check( 'the fixture content is in place', min( $hello, $second_post, $third, $dr
 flush_rewrite_rules( false );
 $site->actAs( null );
 
-// ================================================================ over HTTP
-
 $site->startServer();
 $url = $site->url();
 
-/** @return array{status: int, headers: array<string, list<string>>, body: string} */
 function fetch( string $url, string $method = 'GET', array $headers = array() ): array {
 	$ch  = curl_init( $url );
 	$out = array();
@@ -510,8 +483,6 @@ check( 'robots.txt carries the content signal', str_contains( $robots['body'], "
 eq( 'a .md path under the REST prefix stays REST\'s', fetch( "$url/wp-json/wp/v2/posts/$hello.md" )['headers']['content-type'][0] ?? null, 'application/json; charset=UTF-8' );
 eq( 'a POST to a twin is WordPress\'s, not a twin', str_starts_with( fetch( "$url/hello-world.md", 'POST' )['headers']['content-type'][0] ?? '', 'text/markdown' ), false );
 
-// ================================================================ in-process: the <link> tag and the API
-
 eq(
 	'twin(): pretty URLs, home and query strings',
 	array(
@@ -528,7 +499,6 @@ ob_start();
 do_action( 'wp_head' );
 $head = (string) ob_get_clean();
 check( 'wp_head prints the matching <link rel="alternate">', str_contains( $head, "<link rel=\"alternate\" type=\"text/markdown\" href=\"$url/hello-world.md\" />" ), $head );
-// WordPress/ai's Markdown Feeds names the active plugins that also serve Markdown: the app is one.
 require_once ABSPATH . 'wp-admin/includes/plugin.php';
 $conflicting = apply_filters( 'wpai_markdown_feeds_conflicting_plugins', array( 'llm-markdown/llm-markdown.php' => 'LLM Markdown' ) );
 eq(
@@ -543,9 +513,6 @@ eq( 'WordPress/ai finds the app active under that key', array_values( array_filt
 add_filter( 'sp_content_signal', static fn (): string => '' );
 eq( 'sp_content_signal set to "" sends no signal', MarkdownTwins::robots( "User-agent: *\n" ), "User-agent: *\n" );
 
-// The engine's Accept lane: a must-use plugin stands in for the engine. Right after wp-load.php
-// (wp_loaded), before the main query, it calls negotiate() for requests that ask for Markdown and
-// sends the answer as the engine would.
 file_put_contents(
 	"$site->content/mu-plugins/engine-accept-lane.php",
 	<<<'PHP'
@@ -565,8 +532,6 @@ add_action('wp_loaded', static function (): void {
 });
 PHP
 );
-// Every way WordPress hides content from a signed-out visitor hides it from every Markdown surface too:
-// the twin, listings, search, /llms.txt and REST ?format=md render first and convert what rendered.
 file_put_contents(
 	"$site->content/mu-plugins/members-block.php",
 	<<<'PHP'
@@ -629,8 +594,6 @@ $shared = array(
 	'search'              => fetch( "$url/index.md?s=public+intro" )['body'] . fetch( "$url/index.md?s=public+intro&paged=2" )['body'] . fetch( "$url/index.md?s=public+intro&paged=3" )['body'],
 );
 foreach ( $hidden as $how => [$id, $slug, $marker] ) {
-	// What WordPress shows a signed-out visitor: core REST's content.rendered runs the_content as them.
-	// The test router has no theme (WP_USE_THEMES false), so the HTML page itself is not compared.
 	$rendered = (string) ( json_decode( fetch( "$url/wp-json/wp/v2/posts/$id" )['body'], true )['content']['rendered'] ?? '' );
 	check( "$how: WordPress itself hides it (the check below means something)", '' !== $rendered && ! str_contains( $rendered, $marker ), $rendered );
 	$surfaces = array(
@@ -655,7 +618,6 @@ wp_update_post(
 wp_set_current_user( 0 );
 check( 'a hand-written excerpt is plain text, a spelled tag kept inert', str_contains( fetch( "$url/llms.txt" )['body'], '): Hand &lt;i> excerpt.' ), fetch( "$url/llms.txt" )['body'] );
 
-// ?format=md on core item routes: the item as post(), after core's own permission check.
 $rest = fetch( "$url/wp-json/wp/v2/posts/$hello?format=md" );
 eq(
 	'?format=md on a core item route answers the twin body as Markdown',
@@ -669,15 +631,12 @@ eq( 'the same route without format is still JSON', str_starts_with( fetch( "$url
 eq( 'core\'s permission check decides: a draft is still 401 JSON', array( fetch( "$url/wp-json/wp/v2/posts/$draft?format=md" )['status'], str_starts_with( fetch( "$url/wp-json/wp/v2/posts/$draft?format=md" )['headers']['content-type'][0] ?? '', 'application/json' ) ), array( 401, true ) );
 $note_rest = fetch( "$url/wp-json/wp/v2/sp_notes/$note?format=md" );
 eq( 'a SpacePress collection row answers as core and its access rules decide (readable by anyone here)', array( $note_rest['status'], $note_rest['body'] ), array( 200, MarkdownTwins::post( get_post( $note ) ) ) );
-// ?format=md trims the response only where it then answers Markdown: other routes keep their JSON.
 $pages_list = json_decode( fetch( "$url/wp-json/wp/v2/pages?format=md" )['body'], true );
 check( 'a list route keeps every field with ?format=md', is_array( $pages_list ) && isset( $pages_list[0]['title'], $pages_list[0]['link'] ), json_encode( $pages_list ) );
 $type_object = json_decode( fetch( "$url/wp-json/wp/v2/types/post?format=md" )['body'], true );
 eq( 'a non-post item route keeps its JSON with ?format=md', $type_object['slug'] ?? null, 'post' );
 $index = json_decode( fetch( "$url/wp-json/?format=md" )['body'], true );
 check( 'the REST index keeps its JSON with ?format=md', isset( $index['namespaces'] ), substr( json_encode( $index ), 0, 200 ) );
-// Another collection's item with a hidden post's numeric id: core checked that object, not the post.
-// Make categories until one has each hidden post's id, so the route answers 200.
 $shadow_terms = array();
 for ( $i = 0; $i < 40 && ( ! get_term( $draft, 'category' ) || ! get_term( $private, 'category' ) ); $i++ ) {
 	$shadow_terms[] = wp_insert_term( "Shadow $i", 'category' )['term_id'] ?? 0;
@@ -695,12 +654,10 @@ eq( 'with the right password, as core shows it: the body', fetch( "$url/wp-json/
 eq( 'with a wrong password core refuses as before', fetch( "$url/wp-json/wp/v2/posts/$locked?format=md&password=no" )['status'], 403 );
 eq( 'a page item route works the same', fetch( "$url/wp-json/wp/v2/pages/$about?format=md" )['body'], fetch( "$url/about.md" )['body'] );
 
-// A plugin that renders a URL itself (the pages add-on's code Pages) takes the twin away.
 file_put_contents( "$site->content/mu-plugins/own-about.php", '<?php add_filter("sp_markdown_twin", static fn (bool $twin, WP_Post $post): bool => $twin && $post->post_name !== "about", 10, 2);' );
 eq( 'sp_markdown_twin false: no twin and no link', array( fetch( "$url/about.md" )['status'], fetch( "$url/about/" )['headers']['link'] ?? array() ), array( 404, array() ) );
 check( '…and llms.txt links no twin for it', ! str_contains( fetch( "$url/llms.txt" )['body'], '/about.md' ), fetch( "$url/llms.txt" )['body'] );
 unlink( "$site->content/mu-plugins/own-about.php" );
-// A dynamic block renders as an anonymous visitor, even for a signed-in request.
 wp_set_current_user( 1 );
 wp_update_post(
 	array(
@@ -728,7 +685,6 @@ eq(
 eq( 'negotiate() keeps the query string', fetch( "$url/?s=second", headers: array( 'Accept: text/markdown', 'X-Test-Engine: 1' ) )['body'], fetch( "$url/index.md?s=second" )['body'] );
 eq( 'negotiate() on a missing page is the twin 404', fetch( "$url/no-such-post/", headers: array( 'Accept: text/markdown', 'X-Test-Engine: 1' ) )['status'], 404 );
 
-// A password cookie, a signed-in visitor or a conditional request never changes what a twin says.
 require_once ABSPATH . WPINC . '/class-phpass.php';
 $pass_cookie = 'Cookie: wp-postpass_' . COOKIEHASH . '=' . rawurlencode( ( new PasswordHash( 8, true ) )->HashPassword( 'pw' ) );
 eq( 'a password cookie leaves a protected post locked in its twin', fetch( "$url/locked-post.md", headers: array( $pass_cookie ) )['body'], $protected['body'] );
@@ -784,7 +740,6 @@ $slashed = $insert(
 wp_set_current_user( 0 );
 eq( 'negotiate() keeps backslashes in query values', fetch( "$url/?s=back%5Cslash", headers: array( 'Accept: text/markdown', 'X-Test-Engine: 1' ) )['body'], fetch( "$url/index.md?s=back%5Cslash" )['body'] );
 check( '…and finds the post', str_contains( fetch( "$url/index.md?s=back%5Cslash" )['body'], '/backslash.md' ), fetch( "$url/index.md?s=back%5Cslash" )['body'] );
-// Servers that set PATH_INFO (index.php/…-style front controllers) are rewritten the same way.
 $reflection           = new ReflectionMethod( MarkdownTwins::class, 'rewrite' );
 $_SERVER['PATH_INFO'] = '/index.md';
 $reflection->invoke( null, '/' );
@@ -793,7 +748,6 @@ $_SERVER['PATH_INFO'] = '/hello-world.md';
 $reflection->invoke( null, '/hello-world' );
 eq( 'PATH_INFO follows REQUEST_URI, /index.md included', array( $root_info, $_SERVER['PATH_INFO'] ), array( '/', '/hello-world' ) );
 unset( $_SERVER['PATH_INFO'] );
-// ================================================================ purges: sp_purge_urls after a committed write
 
 $announced = array();
 $listen    = static function ( array $paths ) use ( &$announced ): void {
@@ -833,7 +787,6 @@ foreach ( array(
 	'/author/admin.md',
 	'/feed/',
 	'/llms.txt',
-	// The feeds VIP Cache Manager purges too: comments, the post's own comments, its terms'.
 	'/comments/feed/',
 	'/hello-world/feed/',
 	'/hello-again/feed/',
@@ -849,7 +802,7 @@ foreach ( array( '/category/field-notes/', '/category/field-notes/page/2/', '/ca
 	check( "moving a post between terms purges $path", in_array( $path, $moved, true ), $moved );
 }
 $tag = wp_insert_term( 'Loose', 'post_tag' );
-$writes( static fn () => wp_set_post_tags( $hello, array( 'Loose' ), true ) ); // its own announcement, not the one measured
+$writes( static fn () => wp_set_post_tags( $hello, array( 'Loose' ), true ) );
 $removed = $writes( static fn () => wp_remove_object_terms( $hello, array( $tag['term_id'] ), 'post_tag' ) )[0] ?? array();
 foreach ( array( '/tag/loose/', '/tag/loose.md', '/tag/loose/page/2/', '/tag/loose/page/2.md', '/hello-again/' ) as $path ) {
 	check( "removing a term from a post (wp_remove_object_terms) purges $path", in_array( $path, $removed, true ), $removed );
@@ -935,8 +888,6 @@ $rolled = $writes(
 eq( 'a rolled-back write announces nothing', $rolled, array() );
 remove_action( 'sp_purge_urls', $listen );
 wp_set_current_user( 0 );
-
-// ================================================================ WordPress without a SpacePress app is unchanged
 
 deactivate_plugins( 'spacepress-app-notes/spacepress-app-notes.php', true );
 $plain = fetch( "$url/hello-world/" );

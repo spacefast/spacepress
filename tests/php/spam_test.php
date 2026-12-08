@@ -2,20 +2,10 @@
 
 declare(strict_types=1);
 
-/*
- * Spam checks on an in-process WordPress (tests/php/wp.php). Akismet isn't a platform plugin: a site
- * gets it through Jetpack, and comment creates are spam-checked only while it has a key. Without a key
- * the app still mounts and the check fails open. With one (WPCOM_API_KEY, or Jetpack's connection),
- * Akismet's own code checks every create. Only Akismet's API endpoint is a local stand-in, which records
- * each comment-check request and answers that the comment is spam.
- */
-
 require __DIR__ . '/wp.php';
 require __DIR__ . '/harness.php';
 
 $schema = require dirname( __DIR__ ) . '/fixtures/blog/schema.php';
-// SpacePress closes comments on every kind that doesn't turn them on (Hardening::comments), so the target is
-// the blog's posts collection with `comments: true`.
 $schema['collections']['posts']['comments'] = true;
 $wp = wpSite(
 	'spam',
@@ -23,7 +13,6 @@ $wp = wpSite(
 		'schema'    => $schema,
 		'functions' => file_get_contents( dirname( __DIR__ ) . '/fixtures/blog/functions.php' ),
 		'akismet'   => true,
-		// Two commenters: core's flood check refuses a second comment from one author within 15 seconds.
 		'users'     => array(
 			'sub'  => 'subscriber',
 			'sub2' => 'subscriber',
@@ -41,7 +30,6 @@ eq(
 	)
 );
 
-/** @var list<array{url: string, body: array<string, string>}> */
 $checks = array();
 add_filter(
 	'pre_http_request',

@@ -166,7 +166,6 @@ test('reactive useQuery / useLive cancels stale in-flight requests via AbortCont
   assert.equal(signals.length, 1);
   assert.equal(signals[0].aborted, false);
 
-  // User types next character: unsubscribe old query and subscribe new query while first request is still in flight.
   stopA();
   assert.equal(signals[0].aborted, true, 'stale in-flight query should be aborted via AbortController');
 
@@ -180,7 +179,6 @@ test('reactive useQuery / useLive cancels stale in-flight requests via AbortCont
   assert.deepEqual(seenB, [[{ id: 1, title: 'Alpha' }]]);
   assert.equal(seenA.length, 0);
 
-  // Normalized cache retains latest result for synchronous 0 ms hydration via useQuery / useLive.
   const listFn = (args) => ({ __sp: 'query', kind: 'posts', op: 'list', args });
   assert.deepEqual(useQuery(listFn, { search: 'alpha' }), {
     data: [{ id: 1, title: 'Alpha' }],
@@ -262,7 +260,6 @@ test('optimistic useMutation updates cache synchronously, rolls back on error, a
     },
   );
 
-  // Failure path: synchronous optimistic update followed by clean rollback.
   failAction = true;
   const failing = addMutation.mutate({ title: 'Optimistic Fail' });
   assert.deepEqual(frames.at(-1), [
@@ -272,7 +269,6 @@ test('optimistic useMutation updates cache synchronously, rolls back on error, a
   await assert.rejects(() => failing);
   assert.deepEqual(frames.at(-1), [{ id: 1, title: 'One' }]);
 
-  // Success path: synchronous optimistic update, piggybacked X-SpacePress-Revisions refreshes immediately.
   failAction = false;
   const succeeding = addMutation.mutate({ title: 'Optimistic OK' });
   assert.deepEqual(frames.at(-1), [
@@ -322,7 +318,6 @@ test('progressive _sync 304 fast path and _events SSE invalidation with fallback
     return new Response('{}', { status: 404 });
   };
 
-  // 1. Pressable `_sync` 304 fast path and bumped 200 refresh.
   const syncClient = createClient(SCHEMA, {
     url: 'https://demo.test',
     fetch: fetchMock,
@@ -347,7 +342,6 @@ test('progressive _sync 304 fast path and _events SSE invalidation with fallback
   assert.deepEqual(syncFrames.at(-1), [{ id: 6, title: 'Rev 6' }]);
   stopSync();
 
-  // 2. Spacefast SSE `_events` opt-in transport receives `invalidate` and refreshes immediately.
   const createdSources = [];
   class FakeEventSource {
     constructor(url) {
@@ -422,7 +416,6 @@ test('SSE skips EventSource when Authorization header is set, passes _wpnonce fo
       { status: 200, headers: { 'content-type': 'application/json' } },
     );
 
-  // 1. Custom Authorization header must not open native EventSource (cannot attach Authorization header).
   const authed = createClient(SCHEMA, {
     url: 'https://demo.test',
     headers: { Authorization: 'Basic dXNlcjpwYXNz' },
@@ -434,7 +427,6 @@ test('SSE skips EventSource when Authorization header is set, passes _wpnonce fo
   assert.equal(opened.length, 0, 'EventSource must not open when Authorization header is present');
   stopAuthed();
 
-  // 2. Cookie nonce passes _wpnonce and withCredentials, and adding a second query on the same topic does not churn SSE.
   const cookieClient = createClient(SCHEMA, {
     url: 'https://demo.test',
     nonce: 'abc1234567',
@@ -520,7 +512,6 @@ test('CWE-525 / CWE-200: sign-out clears inactive cache entries and invalidates 
     return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } });
   };
 
-  // 1. Unsubscribed private query is cleared on sign-out even with zero active subscriptions.
   const client = createClient(SCHEMA, {
     url: 'https://demo.test',
     fetch: fetchMock,
@@ -530,13 +521,12 @@ test('CWE-525 / CWE-200: sign-out clears inactive cache entries and invalidates 
   const stop = q.subscribe(() => {});
   await new Promise((r) => setTimeout(r, 15));
   assert.deepEqual(client.cache.get(q), [{ id: 1, title: 'Private row' }]);
-  stop(); // zero active subscriptions now
+  stop();
   assert.deepEqual(client.cache.get(q), [{ id: 1, title: 'Private row' }]);
   await client.auth.signOut();
   assert.equal(client.cache.get(q), undefined, 'inactive cache must be cleared on sign-out');
   assert.deepEqual(client.cache.revisions(), {}, 'topic revisions must be cleared on sign-out');
 
-  // 2. Active subscription snapshot and overlays are cleared synchronously on sign-out before next _live returns.
   let holdLive;
   const heldClient = createClient(SCHEMA, {
     url: 'https://demo.test',
@@ -603,33 +593,28 @@ test('optimistic updates on inactive cache entries keep confirmed data separate,
   const stop0 = countQ.subscribe(() => {});
   await new Promise((r) => setTimeout(r, 15));
   assert.equal(client.cache.get(countQ), 0);
-  stop0(); // now inactive in cacheEntries with confirmed=0, token='tok-0'
+  stop0();
 
-  // Concurrent updates A (+1) and B (+10) on inactive entry:
   const hA = countQ.optimistic((n) => n + 1);
   const hB = countQ.optimistic((n) => n + 10);
   assert.equal(client.cache.get(countQ), 11);
 
-  // Rolling back A leaves B intact (10), then rolling back B restores confirmed 0.
   hA.rollback();
   assert.equal(client.cache.get(countQ), 10);
   hB.rollback();
   assert.equal(client.cache.get(countQ), 0);
 
-  // B succeeds while A fails: B's update stays visible (10), confirmed stays 0 until next _live.
   const hA2 = countQ.optimistic((n) => n + 1);
   const hB2 = countQ.optimistic((n) => n + 10);
   hB2.settle();
   hA2.rollback();
   assert.equal(client.cache.get(countQ), 10);
 
-  // Remount during an unsettled optimistic update; rollback removes it from mounted view even if /_live says unchanged for tok-0.
   const hC = countQ.optimistic((n) => n + 100);
   returnUnchanged = true;
   const frames = [];
   const stop1 = countQ.subscribe((v) => frames.push(v));
   await new Promise((r) => setTimeout(r, 15));
-  // Settled hB2 was replaced by server's tok-0 (confirmed 0), unsettled hC (+100) stays overlaid -> 100.
   assert.equal(frames.at(-1), 100);
   hC.rollback();
   assert.equal(frames.at(-1), 0, 'rolling back hC restores confirmed 0 on mounted view');
@@ -667,7 +652,6 @@ test('timer _sync probe chunks above 32 topics, retries pending _live directly, 
     return new Response('{}', { status: 404 });
   };
 
-  // 1. 35 topics chunk cleanly into <=32 topics per _sync request without errors.
   const bigClient = createClient(bigSchema, {
     url: 'https://demo.test',
     fetch: fetchMock,
@@ -684,7 +668,6 @@ test('timer _sync probe chunks above 32 topics, retries pending _live directly, 
   assert.ok(syncChunks.length >= 2, 'should have issued chunked _sync requests');
   assert.ok(syncChunks.every((len) => len <= 32), `every _sync chunk must be <= 32 topics, got ${syncChunks}`);
 
-  // 2. Pending _live result retries directly via _live even when topicRevisions is already current.
   let liveCount = 0;
   let syncCount = 0;
   let returnPendingOnce = false;
@@ -723,7 +706,6 @@ test('timer _sync probe chunks above 32 topics, retries pending _live directly, 
   assert.ok(liveCount >= 3, `pending _live result must retry directly via _live (liveCount=${liveCount})`);
   assert.deepEqual(pendingFrames.at(-1), [{ id: 3 }]);
 
-  // 3. Write landing during an in-flight timer _sync probe forces a _live refresh rather than accepting 304 for stale rows.
   let raceSyncCalls = 0;
   let raceLiveCalls = 0;
   let serverVersion = 5;
@@ -776,7 +758,6 @@ test('timer _sync probe chunks above 32 topics, retries pending _live directly, 
     stopRace();
   }
 
-  // 4. After counter trust window (300s), timer bypasses _sync and performs a full _live read.
   const realNow = Date.now;
   let fakeNow = realNow();
   Date.now = () => fakeNow;
@@ -859,14 +840,12 @@ test('cached get(id) miss stays in 404 not-found state while count 0 and empty l
   stopCount();
   stopList();
 
-  // Standalone useQuery and cache.get must keep missing get(999) in not-found state, not { data: null }.
   assert.equal(client.cache.get(client.posts.get(999)), undefined);
   const missState = useQuery({ __sp: 'query', kind: 'posts', op: 'get', id: 999, args: {} });
   assert.equal(missState.data, undefined);
   assert.equal(missState.loading, false);
   assert.equal(missState.error?.status, 404);
 
-  // Valid falsy/empty results (0, []) stay successful.
   assert.deepEqual(useQuery({ __sp: 'query', kind: 'posts', op: 'count', args: {} }), { data: 0, error: undefined, loading: false });
   assert.deepEqual(useQuery({ __sp: 'query', kind: 'posts', op: 'list', args: {} }), { data: [], error: undefined, loading: false });
   setClient(null);
@@ -930,7 +909,6 @@ test('definitive 401/403/404 read refusals evict cached entries while transient 
     }
   }
 
-  // Transient network failure and 500 server error must preserve cached rows.
   for (const mode of ['network', '500']) {
     let phase = 'ok';
     const client = createClient(SCHEMA, {
@@ -1100,7 +1078,6 @@ test('pending /_live result does not advance write confirmation before retry com
     assert.deepEqual(frames.at(-1), [{ id: 1, title: 'one' }, { id: -1, title: 'saving' }]);
 
     await client.posts.create({ title: 'saved' });
-    // Let liveCall #2 return { pending: true } and start liveCall #3 (held open) BEFORE settle().
     for (let i = 0; i < 40 && !releaseRetry; i++) await new Promise((r) => setTimeout(r, 5));
     assert.ok(releaseRetry, 'retry request should be in flight after pending answer');
 
@@ -1169,7 +1146,6 @@ test('SSE eligibility is re-evaluated after sign-out from a held Bearer session'
     realtime: { sse: true, pollMs: false, EventSource: MockEventSource },
   });
 
-  // Start with a held Bearer session before subscribing.
   await client.auth.guest();
   const stop = client.posts.list().subscribe(() => {});
   try {
@@ -1181,13 +1157,11 @@ test('SSE eligibility is re-evaluated after sign-out from a held Bearer session'
     assert.equal(opened.length, 1, 'signing out with active subscriptions must open SSE');
     assert.equal(opened[0].closed, false);
 
-    // Remote SSE invalidation triggers a live refresh even with pollMs: false.
     const beforeInvalidate = liveCalls;
     opened[0].emit('invalidate', { data: JSON.stringify({ revisions: { posts: 99 }, changed: ['posts'] }) });
     await new Promise((r) => setTimeout(r, 20));
     assert.ok(liveCalls > beforeInvalidate, 'SSE opened after sign-out must deliver remote invalidations');
 
-    // Signing back in with a Bearer session tears down SSE again.
     await client.auth.guest();
     assert.equal(opened[0].closed, true, 'signing back in with Bearer token must close SSE');
   } finally {

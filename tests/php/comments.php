@@ -2,20 +2,8 @@
 
 declare(strict_types=1);
 
-/*
- * `<Comments for={item} />` and the comment policy on every path (docs/decisions/2026-11-14-comments.md):
- * tests/fixtures/comments, built by `spacepress build`, on WordPress with php -S. Comments arrive the
- * three ways they can: the component's form (form-encoded, as a browser with scripts off sends it),
- * the facade's `POST /wp-json/spacepress/v1/comments`, and core's `wp-comments-post.php`. Prints one JSON
- * object of what each step saw.
- *
- *   SP_WP_THEMES=1 php tests/php/comments.php <wp-content dir>
- */
-
 require __DIR__ . '/wp.php';
 
-// Core's flood check (one comment per author per 15 seconds) would refuse the test's quick
-// succession; it is core's and stays on for real sites.
 $site = wpSite(
 	'comments',
 	array(
@@ -66,12 +54,10 @@ wp_set_current_user( 1 );
 $note  = (int) \SpacePress\db()->findFirst( 'notes', array( 'where' => array( 'slug' => 'open-note' ) ) )['id'];
 $draft = (int) \SpacePress\db()->findFirst( 'notes', array( 'where' => array( 'slug' => 'draft-note' ) ) )['id'];
 $memo  = (int) \SpacePress\db()->findFirst( 'memos', array() )['id'];
-// What a site admin may set in Discussion settings must not change what the app declared.
 update_option( 'comment_registration', 0 );
-update_option( 'comment_moderation', 1 ); // "hold every comment": the app's first-time policy wins
+update_option( 'comment_moderation', 1 );
 update_option( 'comment_previously_approved', 0 );
 update_option( 'thread_comments_depth', 10 );
-// An approved comment already on the note, by the site admin.
 $seeded = wp_insert_comment(
 	array(
 		'comment_post_ID'  => $note,
@@ -119,7 +105,6 @@ function xpath( string $html ): DOMXPath {
 	return new DOMXPath( $doc );
 }
 
-/** What the thread shows: each comment's text with its depth and whether it is marked held. */
 function thread( string $html ): array {
 	$x   = xpath( $html );
 	$out = array();
@@ -131,7 +116,6 @@ function thread( string $html ): array {
 	return $out;
 }
 
-/** The forms on the page: [parent, hidden fields]. */
 function forms( string $html ): array {
 	$x   = xpath( $html );
 	$out = array();
@@ -155,7 +139,6 @@ function text( string $html, string $class ): ?string {
 	return null;
 }
 
-/** Posts a comment form as a browser does, and follows the 303 with both cookies. */
 function post( array $form, string $content, array $session ): array {
 	$body     = http_build_query( $form['fields'] + array( 'content' => $content ) );
 	$cookie   = array() === $session ? '' : substr( $session[0], strlen( 'Cookie: ' ) );
@@ -197,7 +180,6 @@ $count    = static fn (): int => (int) get_comments(
 );
 
 $out = array();
-// Signed out: the approved thread, a sign-in link, no form; the page stays shared.
 $anon              = fetch( "$url/notes/open-note/" );
 $out['signed out'] = array(
 	'status'  => $anon['status'],
@@ -207,7 +189,6 @@ $out['signed out'] = array(
 	'cache'   => $anon['headers']['cache-control'][0] ?? null,
 );
 
-// Signed out, each path refused, and nothing saved.
 $before                  = $count();
 $facade                  = fetch(
 	"$url/wp-json/spacepress/v1/comments",
@@ -251,7 +232,6 @@ $out['signed out posts'] = array(
 	'saved'  => $count() - $before,
 );
 
-// Ann, signed in, first comment: held, shown to her only.
 $ann                  = $session( 'ann' );
 $page                 = fetch( "$url/notes/open-note/", headers: $ann );
 $top                  = forms( $page['body'] )[ count( forms( $page['body'] ) ) - 1 ];
@@ -275,7 +255,6 @@ $out['first comment'] = array(
 	'nonce'      => isset( $top['fields']['_wpnonce'] ),
 );
 
-// Once a moderator approves it, her next comment is approved at once; through the facade too.
 wp_set_comment_status( $annFirst, 'approve' );
 [$nonce, $cookie]      = explode( "\n", $nonceFor( 'ann' ) );
 $second                = fetch(
@@ -290,7 +269,6 @@ $second                = fetch(
 	)
 );
 $out['second comment'] = array( $second['status'], json_decode( $second['body'], true )['data']['status'] ?? $second['body'] );
-// Bo, first time, through core's wp-comments-post.php: held, as on every other path.
 $bo               = $session( 'bo' );
 $boPost           = fetch(
 	"$url/wp-comments-post.php",
@@ -313,8 +291,6 @@ $boId             = (int) ( get_comments(
 )[0] ?? 0 );
 $out['core path'] = array( $boPost['status'], $boId > 0 ? $status( $boId ) : null );
 
-// Replies: depth 2 and 3 are taken; a reply to a depth-3 comment is refused on every path, and the
-// page offers no reply form there.
 $page      = fetch( "$url/notes/open-note/", headers: $ann );
 $pageNonce = forms( $page['body'] )[0]['fields']['_wpnonce'];
 $reply     = static fn ( int $parent ): array => array(
@@ -389,7 +365,6 @@ $out['depth'] = array(
 	'depth three id' => $three,
 );
 
-// A draft note: no thread for a visitor who can't read it, and no comment on it either.
 wp_insert_comment(
 	array(
 		'comment_post_ID'  => $draft,
@@ -418,7 +393,6 @@ $out['draft'] = array(
 	'list'       => 200 === $draftList['status'] ? count( json_decode( $draftList['body'], true )['data'] ?? array() ) : $draftList['status'],
 	'post'       => $draftPost['status'],
 );
-// An authored policy (`notices`: guests, no moderation, flat, closes after 30 days).
 \SpacePress\db()->insert(
 	'notices',
 	array(
@@ -503,7 +477,6 @@ $closed        = fetch(
 		)
 	)
 );
-// A guest gives a name and a valid email on every path, whatever the Discussion setting says.
 update_option( 'require_name_email', 0 );
 $noName                 = fetch(
 	"$url/wp-json/spacepress/v1/comments",
@@ -562,7 +535,6 @@ $out['authored policy'] = array(
 	'closed'       => $closed['status'],
 );
 
-// A kind without comments refuses every path.
 $memoPost    = fetch(
 	"$url/wp-json/spacepress/v1/comments",
 	'POST',
@@ -576,11 +548,8 @@ $memoPost    = fetch(
 );
 $out['memo'] = $memoPost['status'];
 
-// The page cache: what changes the approved thread purges the item's URL; what doesn't, doesn't.
-// (A held comment, a spam one, approving one, unapproving it, editing an approved one, deleting it.)
 global $wpdb;
 $purged = static function ( callable $event ) use ( $wpdb ): array {
-	// Each event on its own: what earlier steps of this long-lived process queued goes out first.
 	\SpacePress\Wp\Purges::flush();
 	$wpdb->query( "DELETE FROM {$wpdb->options} WHERE option_name = 'test_purges'" );
 	wp_cache_delete( 'test_purges', 'options' );
@@ -591,8 +560,6 @@ $purged = static function ( callable $event ) use ( $wpdb ): array {
 	wp_cache_delete( 'test_purges', 'options' );
 	return array_values( array_filter( (array) get_option( 'test_purges', array() ), static fn ( string $p ): bool => str_starts_with( $p, '/notes/open-note' ) ) );
 };
-// A page at another address that rendered the note and its thread, cached for anonymous visitors:
-// approving a comment purges it too. A page that only listed notes keeps its copy.
 $featured               = fetch( "$url/featured/" );
 $out['featured cache']  = $featured['headers']['cache-control'][0] ?? null;
 $out['featured purged'] = ( static function () use ( $wpdb, $note, $url ): array {

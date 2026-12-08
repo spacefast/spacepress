@@ -2,13 +2,6 @@
 
 declare(strict_types=1);
 
-/*
- * Private file buckets on WordPress (phase 2 §7.2), in-process through App::handle (tests/php/wp.php):
- * accept/maxBytes, the owner rule, signed download URLs, `file` columns, rollback. The site's php -S
- * answers the private-files probe (the router denies /wp-content/uploads/spacepress-private/, as the
- * .htaccess does under Apache), so uploads are open.
- */
-
 use SpacePress\App;
 use SpacePress\Wp\WpFiles;
 
@@ -91,7 +84,6 @@ $schema = array(
 		),
 	),
 );
-// A before-hook that swaps in a file id: the column check must see the final value.
 $functions = <<<'PHP'
 <?php
 namespace SpacePressApp;
@@ -130,7 +122,6 @@ $wp  = wpSite(
 );
 $private = WpFiles::root() . '/talks/decks';
 
-/** @return array{int, mixed, array<string, string>, string|\Closure} */
 function call( string $method, string $path, ?string $as = null, mixed $body = null, array $query = array(), array $files = array() ): array {
 	global $wp;
 	[$status, $data, $headers, $payload] = $wp->call( $method, $path, $body, $as, $query, $files );
@@ -159,7 +150,6 @@ $upload = static function ( string $bucket, string $bytes, string $name, ?string
 		)
 	);
 };
-/** Follow a signed url in-process (its path below the facade prefix); returns [status, headers as sent, body]. */
 $download = static function ( string $url ) use ( $wp ): array {
 	$parts = parse_url( $url );
 	parse_str( $parts['query'] ?? '', $query );
@@ -169,8 +159,6 @@ $download = static function ( string $url ) use ( $wp ): array {
 
 	return array( $status, $headers, (string) ob_get_clean() );
 };
-
-// ================================================================ upload rules
 
 isProblem( 'anonymous upload: create rule', $upload( 'decks', 'hello', 'a.txt', null ), 401, 'unauthenticated' );
 isProblem( 'subscriber below the create role', $upload( 'decks', 'hello', 'a.txt', 'sub' ), 403, 'forbidden' );
@@ -189,8 +177,6 @@ check(
 	glob( "$private/*" )
 );
 $deckFile = glob( "$private/*" )[0];
-
-// ================================================================ signed downloads
 
 [$s, $headers, $body] = $download( $deck['url'] );
 eq(
@@ -242,16 +228,12 @@ putenv( 'SP_NOW=' . ( ( (int) $q['exp'] - 600 ) * 1000 ) );
 isProblem( 'exp more than 300 s ahead is refused even when signed', call( 'GET', $path, query: $q ), 403, 'forbidden' );
 putenv( 'SP_NOW' );
 
-// ================================================================ owner rule
-
 isProblem( 'owner rule: another author cannot read', call( 'GET', "/files/decks/{$deck['id']}", 'bob' ), 403, 'forbidden' );
 isProblem( 'owner rule: anonymous', call( 'GET', "/files/decks/{$deck['id']}" ), 401, 'unauthenticated' );
 [$s, $again] = call( 'GET', "/files/decks/{$deck['id']}", 'alice' );
 check( 'the owner gets the row with a fresh signed url', 200 === $s && "Slide one\n" === $download( $again['url'] )[2], $again );
 isProblem( 'wrong bucket in the path', call( 'GET', "/files/shared/{$deck['id']}", 'alice' ), 404, 'not_found' );
 isProblem( 'owner rule on delete', call( 'DELETE', "/files/decks/{$deck['id']}", 'ed' ), 403, 'forbidden' );
-
-// ================================================================ file(bucket) columns
 
 $shared = $upload( 'shared', 'everyone', 'pub.txt', 'bob' )[1];
 isProblem(
@@ -296,8 +278,6 @@ $talk = call(
 eq( 'without with: the id', call( 'GET', "/talks/{$talk['id']}", 'bob' )[1]['deck'], $deck['id'] );
 $own = call( 'GET', "/talks/{$talk['id']}", 'alice', query: array( 'with' => 'deck' ) )[1]['deck'];
 check( 'with: { deck: true } populates for a reader the bucket admits, with a working url', is_array( $own ) && $own['id'] === $deck['id'] && 200 === $download( $own['url'] )[0], $own );
-// A page's read (`db.query.talks.findFirst({ columns, with })`): `with` asked for the column, so a
-// `columns` selection that leaves it out, or excludes it, still returns the file.
 $viewer = new \SpacePress\Viewer( $wp->user( 'alice' ) );
 eq(
 	'with: { deck: true } loads the file through a `columns` selection that leaves the column out, or excludes it',
@@ -330,7 +310,6 @@ eq( 'with: { deck: true } keeps the id for a reader the owner rule refuses', arr
 isProblem( 'a before-hook cannot slip in an unchecked file id', call( 'POST', '/talks', 'alice', array( 'title' => 'hooked' ) ), 422, 'invalid_input', '/deck' );
 eq( '… and the rejected create left no row', in_array( 'hooked', array_column( call( 'GET', '/talks' )[1], 'title' ), true ), false );
 
-// Rollback: an upload inside a failing transaction leaves no row and no bytes; a failed delete keeps both.
 $before = glob( "$private/*" );
 $tmp    = tempnam( sys_get_temp_dir(), 'zf' );
 file_put_contents( $tmp, 'rolled back' );
@@ -359,7 +338,6 @@ eq(
 	array( 200, $deck['id'], $before )
 );
 
-// Nested file fields: checked on write; a delete is refused while one still holds the id.
 isProblem(
 	'a nested file field is checked too',
 	call(
@@ -389,7 +367,6 @@ isProblem( 'deleting a file a nested field holds is refused', call( 'DELETE', "/
 call( 'PATCH', "/talks/{$nested['id']}", 'alice', array( 'extra' => array( 'handout' => null ) ) );
 eq( 'cleared, it deletes', call( 'DELETE', "/files/decks/{$handout['id']}", 'alice' )[0], 200 );
 
-// A before-update hook that pins the reference cannot leave a dangling id: the delete rolls back.
 [, $pinnedDeck] = $upload( 'decks', 'pinned', 'p.txt', 'alice' );
 $pinned         = call(
 	'POST',
@@ -404,7 +381,6 @@ isProblem( 'a hook that keeps the reference blocks the delete', call( 'DELETE', 
 eq( '… and the file and reference are intact', array( call( 'GET', "/files/decks/{$pinnedDeck['id']}", 'alice' )[0], call( 'GET', "/talks/{$pinned['id']}" )[1]['deck'] ), array( 200, $pinnedDeck['id'] ) );
 call( 'DELETE', "/talks/{$pinned['id']}", 'alice' );
 
-// Two columns hold the file; nulling the second puts it back in the first: still refused.
 [, $twice] = $upload( 'decks', 'twice', 'tw.txt', 'alice' );
 $restore   = call(
 	'POST',

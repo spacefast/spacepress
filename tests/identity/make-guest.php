@@ -1,5 +1,4 @@
 <?php
-// A guest with Bearer tokens for app_identity_flow, as the SpacePress runtime would mint (flow.test.ts).
 declare(strict_types=1);
 require __DIR__ . '/bootstrap.php';
 use SpacePress\Identity\{Plugin, Security};

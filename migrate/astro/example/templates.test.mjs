@@ -1,5 +1,3 @@
-// Compare the public content returned by Astro and the migrated WordPress app for the same URL.
-// Run npm ci in packages/astro, then cargo build -p spacepress -p spacepress-migrate --bins.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";

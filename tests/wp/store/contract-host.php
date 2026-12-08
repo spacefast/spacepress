@@ -1,9 +1,4 @@
 <?php
-/**
- * Test-only host seams for tests/wp/store-run.sh: implements every hook docs/host-contract.md lists
- * and records each call in the `sp_test_contract` option, so the lane proves the runtime calls
- * them. Installed as a must-use plugin beside host.php.
- */
 declare(strict_types=1);
 defined( 'ABSPATH' ) || exit;
 

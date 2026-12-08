@@ -2,7 +2,6 @@
 
 declare(strict_types=1);
 
-/* Real Gutenberg routes and storage, rather than a replacement relay or permission mock. */
 use SpacePress\Wp\AgentScope;
 use SpacePress\Wp\Coediting;
 
@@ -102,7 +101,6 @@ foreach ( $schema['collections'] as $key => $kind ) {
 $pid  = $ids['documents'];
 $room = "postType/sp_documents:$pid";
 
-/** A browser-shaped poll payload; each item names its room, as Gutenberg's polling manager does. */
 function pollRoom( string $room, int $client = 101, ?string $data = null ): array {
 	return array(
 		'room'      => $room,
@@ -118,7 +116,6 @@ function pollRoom( string $room, int $client = 101, ?string $data = null ): arra
 	);
 }
 
-/** Run the real WordPress REST dispatcher as an authenticated editor. */
 function native( string $method, string $route, array $body = array(), string $as = 'editor', bool $withSchema = true ): WP_REST_Response {
 	global $site, $schema;
 	$site->actAs( $as );
@@ -163,7 +160,6 @@ check( 'a custom REST namespace cannot authorize opaque meta', ! Coediting::auth
 $postType->rest_namespace = $namespace;
 wp_set_current_user( 0 );
 
-// Core's Add New editor already owns a post ID before its first save.
 $create_only = (int) wp_insert_post(
 	array(
 		'post_type'   => 'sp_noupdate',
@@ -239,7 +235,6 @@ $site->actAs( 'editor' );
 eq( 'the first save persists the authorized CRDT document', get_post_meta( $auto, Coediting::DOCUMENT, true ), 'first document' );
 wp_set_current_user( 0 );
 
-// Core post roles keep separate publishing authority, even among trusted HTML editors.
 get_userdata( $site->userId( 'limited' ) )->add_cap( 'publish_posts', false );
 $site->actAs( 'limited' );
 check( 'limited editor retains trusted HTML and core post editing', current_user_can( 'unfiltered_html' ) && current_user_can( 'edit_post', $ids['nativeposts'] ) );
@@ -251,7 +246,6 @@ refused( 'limited core editor cannot submit opaque updates to an administrator p
 refused( 'administrator cannot join the native post room either', native( 'POST', '/wp-sync/v1/updates', array( 'rooms' => array( pollRoom( $native_room, 202 ) ) ), 'admin' ), array( $native_room ) );
 refused( 'native post snapshots are refused through ordinary REST', native( 'POST', "/wp/v2/posts/{$ids['nativeposts']}", array( 'meta' => array( Coediting::DOCUMENT => 'opaque publish request' ) ), 'limited' ) );
 
-// Relay two distinct WordPress users through upstream storage. The payload is opaque to PHP.
 $payload = base64_encode( 'opaque Yjs bytes' );
 $posted  = native( 'POST', '/wp-sync/v1/updates', array( 'rooms' => array( pollRoom( $room, 101, $payload ) ) ) );
 eq( 'eligible editor sends updates using upstream list shape', $posted->get_status(), 200 );
@@ -268,7 +262,6 @@ eq(
 );
 eq( 'sending editor does not receive their own update', $posted->get_data()['rooms'][0]['updates'] ?? null, array() );
 
-// Turning off the upstream experiment also closes routes already registered this request.
 remove_all_filters( 'pre_option_gutenberg-experiments' );
 update_option( 'gutenberg-experiments', array() );
 refused( 'disabling the upstream experiment closes existing rooms', native( 'POST', '/wp-sync/v1/updates', array( 'rooms' => array( pollRoom( $room ) ) ) ), array( $room ) );
@@ -286,7 +279,6 @@ refused(
 );
 add_filter( 'pre_option_gutenberg-experiments', static fn () => array( 'gutenberg-real-time-collaboration' => true ) );
 
-// Both room entry points apply the same policy. Refusal must happen before any batch mutation.
 foreach ( array( 'noread', 'noupdate', 'fieldread', 'fieldupdate', 'nested', 'callable', 'references' ) as $key ) {
 	$denied_room = "postType/sp_$key:{$ids[$key]}";
 	refused( "$key poll refused", native( 'POST', '/wp-sync/v1/updates', array( 'rooms' => array( pollRoom( $denied_room ) ) ) ), array( $denied_room ) );
@@ -337,7 +329,6 @@ $denied_room    = "postType/sp_fieldread:{$ids['fieldread']}";
 refused( 'a mixed batch refuses the full request', native( 'POST', '/wp-sync/v1/updates', array( 'rooms' => array( pollRoom( $room, 101, base64_encode( 'must not persist' ) ), pollRoom( $denied_room ) ) ) ), array( $denied_room ) );
 eq( 'a mixed batch creates neither updates nor awareness state', $site->sql( "SELECT p.ID, m.meta_key, m.meta_value FROM {prefix}posts p LEFT JOIN {prefix}postmeta m ON m.post_id = p.ID WHERE p.post_type = 'wp_sync_storage' ORDER BY p.ID, m.meta_id" ), $storage_before );
 
-// Alternate room spellings cannot escape the managed collection boundary.
 $revision = wp_insert_post(
 	array(
 		'post_type'   => 'revision',
@@ -381,7 +372,6 @@ $site->actAs( 'author' );
 eq( 'a less privileged reader cannot inspect opaque post metadata', get_post_meta( $pid, Coediting::DOCUMENT, true ), '' );
 wp_set_current_user( 0 );
 
-// A classic editor remains a different editing session and its lock still protects saves.
 require_once ABSPATH . 'wp-admin/includes/post.php';
 $site->actAs( 'admin' );
 wp_set_post_lock( $pid );
@@ -389,10 +379,8 @@ wp_set_current_user( 0 );
 $locked = native( 'POST', "/wp/v2/sp_documents/$pid", array( 'title' => 'Must not overwrite classic editor' ) );
 eq( 'classic edit lock still refuses a coeditor save', array( $locked->get_status(), $locked->get_data()['code'] ?? null ), array( 409, 'sp_locked' ) );
 eq( 'the locked title is unchanged', get_post( $pid )->post_title, 'Native save' );
-// Expire, rather than delete, this test-owned lock.
 update_post_meta( $pid, '_edit_lock', ( time() - 600 ) . ':' . $site->userId( 'admin' ) );
 
-// HTTP gives scoped credentials and an actual fresh schema boot, not mutated process globals.
 $site->startServer();
 function httpNative( string $method, string $route, array $body, string $credential, array $headers = array() ): array {
 	global $site;
@@ -443,7 +431,6 @@ check( 'new schema never exposes the previous opaque snapshot', ! isset( $data['
 eq( 'an old tab cannot join the new schema room', array( $status, $data['code'] ?? null ), array( 403, 'sp_coediting_unavailable' ) );
 eq( 'schema change preserves the stored snapshot history', $site->scalar( 'SELECT meta_value FROM {prefix}postmeta WHERE post_id = ? AND meta_key = ?', array( $pid, Coediting::DOCUMENT ) ), 'native snapshot' );
 
-// Read the public fingerprint from another real WordPress boot after the schema update.
 $probe             = 'require ' . var_export( __DIR__ . '/wp.php', true ) . '; wpLoad(' . var_export( $site->dir, true ) . '); echo \\SpacePress\\Wp\\Coediting::fingerprint("documents");';
 $fresh_fingerprint = trim( (string) shell_exec( escapeshellarg( PHP_BINARY ) . ' -d memory_limit=512M -r ' . escapeshellarg( $probe ) ) );
 check( 'fresh schema fingerprint is available', preg_match( '/^[a-f0-9]{64}$/D', $fresh_fingerprint ) === 1 );

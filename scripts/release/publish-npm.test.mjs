@@ -70,7 +70,6 @@ test('publishRelease publishes in order, skips already-published packages, and v
         const file = args[1];
         const match = releasePackages().find((name) => basename(file) === tarballFilename(name, version));
         assert.ok(match, `unexpected tarball path: ${file}`);
-        // Simulate registry lag on spacepress so verification must poll once.
         if (match === 'spacepress') {
           pendingPolls.set(match, 2);
         } else {

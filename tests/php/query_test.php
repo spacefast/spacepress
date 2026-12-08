@@ -2,11 +2,6 @@
 
 declare(strict_types=1);
 
-/*
- * Route query strings (runtime/SpacePress/QueryString.php) parse like URLSearchParams, not like PHP's
- * parse_str: names are byte-exact, repeated names keep every value in order, get() is the first.
- */
-
 require __DIR__ . '/../../runtime/SpacePress/bootstrap.php';
 require __DIR__ . '/harness.php';
 

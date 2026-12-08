@@ -2,14 +2,6 @@
 
 declare(strict_types=1);
 
-/*
- * Component blocks without WordPress (runtime/SpacePress/Content/Blocks.php): a Markdown tag's
- * attributes, lists and objects as JSON included; the check of a value against a prop's schema; a
- * stored list or object as the JavaScript value the component reads; and the marks the editor's
- * preview carries, whose spelling runtime/SpacePress/Content/client/inline.js reads
- * (tests/content-blocks/inline.test.mjs checks the same vector).
- */
-
 require __DIR__ . '/../../runtime/SpacePress/bootstrap.php';
 require __DIR__ . '/harness.php';
 
@@ -106,8 +98,6 @@ $object = $call(
 );
 check( 'an empty stored object is an object', $object instanceof JsObject );
 
-// The shared vector: `title` → U+2063, two bits per byte in U+200B/U+200C/U+200D/U+2060, U+2062, the
-// text, U+2064; a URL is followed by its mark.
 $fields = array(
 	'kind'   => 'object',
 	'fields' => array(),
@@ -153,7 +143,6 @@ eq( 'each item field is marked with its path', array( $path( $marked[0]['name'] 
 
 eq( 'a non-ASCII path is marked as its UTF-8 bytes, as inline.js decodes them', $path( $call( 'mark', 'x', array( 'kind' => 'text' ), 'başlık' ) ), 'başlık' );
 
-// An object's `required` fields (Rust content_blocks: the members that aren't optional) must be there.
 $tier = array(
 	'type'       => 'object',
 	'properties' => array(

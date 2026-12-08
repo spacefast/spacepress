@@ -2,16 +2,6 @@
 
 declare(strict_types=1);
 
-/*
- * What one committed write announces (tests/app_router.rs `one_write_announces_its_purges_once`):
- * tests/fixtures/app-purges on WordPress with php -S, a must-use plugin standing in for the host and
- * recording each `sp_purge_urls` call. A kind with a `url` gets purges from two sources, the post
- * hooks (Wp\Purges) and the page cache's read index (Render\Cache); a write gives one call with both.
- * Prints JSON.
- *
- *   SP_WP_THEMES=1 php tests/php/app_purges.php <wp-content dir>
- */
-
 require __DIR__ . '/wp.php';
 
 $site = wpSite(
@@ -64,9 +54,8 @@ function fetch( string $url ): array {
 global $wpdb;
 $reads = "{$wpdb->prefix}sp__app_reads";
 $stale = \SpacePress\Render\Prebuilt::ACTION;
-/** What a write announced: every `sp_purge_urls` call, and how many rebuilds Prebuilt::stale queued. */
 $announced = static function ( callable $write ) use ( $stale ): array {
-	\SpacePress\Wp\Purges::flush(); // what setting up queued goes out first
+	\SpacePress\Wp\Purges::flush();
 	$GLOBALS['test_purges']                = array();
 	$GLOBALS['test_purged_in_transaction'] = array();
 	as_unschedule_all_actions( $stale );
@@ -75,7 +64,7 @@ $announced = static function ( callable $write ) use ( $stale ): array {
 		$write();
 	} catch ( \RuntimeException ) {
 	}
-	\SpacePress\Wp\Purges::flush(); // the end of the request, for a write outside a transaction
+	\SpacePress\Wp\Purges::flush();
 	wp_set_current_user( 0 );
 	return array(
 		'calls'          => $GLOBALS['test_purges'],
@@ -95,7 +84,6 @@ $announced = static function ( callable $write ) use ( $stale ): array {
 $edit      = static fn ( string $title ) => static fn () => \SpacePress\db()->update( 'notes', array( 'title' => $title ), array( 'id' => $hello ) );
 
 $out = array();
-// Both spellings of the item's address, as a visitor may type either: the bare one redirects.
 $slash            = fetch( "$url/notes/hello/" );
 $bare             = fetch( "$url/notes/hello" );
 $out['base']      = $url;
@@ -105,14 +93,11 @@ $out['spellings'] = array(
 );
 fetch( "$url/" );
 fetch( "$url/notes/hello.md" );
-// Each recorded address once: the home page lists notes, so it holds a listing row and the note's.
 $out['index']      = $wpdb->get_col( "SELECT DISTINCT url FROM $reads ORDER BY url" );
 $out['home reads'] = $wpdb->get_col( "SELECT CASE WHEN item = '*' THEN '*' ELSE 'row' END FROM $reads WHERE url = '/' ORDER BY item" );
 
-// One edit of a note an anonymous visitor's pages read: one call, each path once.
 $out['edit'] = $announced( $edit( 'Hello again' ) );
 
-// The same edit saved through WordPress (wp-admin, core REST): still one call.
 $out['editor edit'] = $announced(
 	static fn () => wp_update_post(
 		array(
@@ -122,7 +107,6 @@ $out['editor edit'] = $announced(
 	)
 );
 
-// A row recorded before addresses were stored canonically (the bare spelling): still purged.
 $wpdb->query( "DELETE FROM $reads WHERE url = '/notes/hello/'" );
 $wpdb->insert(
 	$reads,
@@ -135,7 +119,6 @@ $wpdb->insert(
 );
 $out['old row'] = $announced( $edit( 'Hello once more' ) );
 
-// A rolled-back write announces nothing.
 $out['rolled back'] = $announced(
 	static fn () => \SpacePress\db()->transaction(
 		static function () use ( $hello ): void {
@@ -145,9 +128,8 @@ $out['rolled back'] = $announced(
 	)
 );
 
-// Over the limit across both sources (neither alone over it): one whole-host purge.
 $own    = count( $out['edit']['calls'][0] ?? array() );
-$listed = intdiv( \SpacePress\Wp\Purges::PURGE_LIMIT - $own, 2 ) + 1; // each listed page: its address and its twin
+$listed = intdiv( \SpacePress\Wp\Purges::PURGE_LIMIT - $own, 2 ) + 1;
 for ( $i = 0; $i < $listed; $i++ ) {
 	$wpdb->insert(
 		$reads,

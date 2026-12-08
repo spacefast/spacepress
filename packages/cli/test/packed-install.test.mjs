@@ -1,8 +1,3 @@
-// The packed `spacepress` tarball, installed the way npm users get it: with the platform compiler
-// package npm picks by os, cpu and libc, and without it (--omit=optional) against a local copy of
-// a release whose archives and checksums are named the way lib/release.mjs downloads them. The
-// compiler inside is a stand-in script, so this needs no Rust build;
-// scripts/release/acceptance.mjs runs the same install with the real compiler.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -21,7 +16,6 @@ const repo = fileURLToPath(new URL('../../../', import.meta.url));
 let supported = true;
 try { releaseTarget(); } catch { supported = false; }
 
-/** A release directory with one stand-in archive and checksum per target. */
 async function release(directory) {
   await mkdir(directory);
   for (const target of releaseTargets) {
@@ -49,7 +43,6 @@ async function setup(t) {
   const project = join(root, 'project');
   await mkdir(project);
   await writeFile(join(project, 'package.json'), '{"name":"packed-install-test","private":true}\n');
-  // No registry: the published platform packages must never stand in for the fixtures.
   const env = {
     ...process.env, SP_BIN: '', SP_OFFLINE: '', SP_CACHE_DIR: join(root, 'cache'), npm_config_registry: 'http://127.0.0.1:9/',
     npm_config_fetch_retries: '0', npm_config_cache: join(root, 'npm-cache'), npm_config_audit: 'false', npm_config_fund: 'false', npm_config_update_notifier: 'false',
@@ -74,8 +67,6 @@ test('without the platform package the launcher downloads, verifies and caches t
   await install(tarball, '--omit=optional');
   const target = releaseTarget();
 
-  // Not published (what an anonymous download from a private repository gets): installing works,
-  // and the first run says where it looked and how to go on.
   const server = createServer((_request, response) => { response.writeHead(404); response.end('Not Found'); });
   await new Promise((done) => server.listen(0, '127.0.0.1', done));
   t.after(() => new Promise((done) => server.close(done)));
@@ -90,13 +81,11 @@ test('without the platform package the launcher downloads, verifies and caches t
   const published = { ...env, SP_RELEASE_BASE_URL: pathToFileURL(`${assets}/`).href };
   assert.equal((await exec(launcher, ['check', 'app'], { env: published })).stdout, `fixture compiler ${target}: check app\n`);
   assert.deepEqual(await readdir(join(root, 'cache', metadata.version, target)), ['receipt.json', 'spacepress']);
-  // Cached: offline runs need neither the release nor the network.
   assert.equal((await exec(launcher, ['build'], { env: { ...env, SP_OFFLINE: '1', SP_RELEASE_BASE_URL: 'http://127.0.0.1:1/' } })).stdout, `fixture compiler ${target}: build\n`);
 });
 
 test('every downloadable target has a platform package, and package.json pins each at this version', async () => {
   for (const target of Object.values(targets)) assert.ok(platformPackages[target], target);
-  // Linux gets the static musl build, so one package runs on every glibc and on Alpine.
   assert.equal(platformPackages['x86_64-unknown-linux-musl'].name, '@spacepress/cli-linux-x64');
   assert.equal(platformPackages['aarch64-unknown-linux-gnu'], undefined);
   assert.deepEqual(metadata.optionalDependencies, Object.fromEntries(Object.values(platformPackages).map(({ name }) => [name, metadata.version])));

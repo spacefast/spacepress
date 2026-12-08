@@ -2,19 +2,11 @@
 
 declare(strict_types=1);
 
-/*
- * Db + write pipeline + CLI + REST on WordPress, in-process (tests/php/wp.php): a hand-written app
- * plugin (what `spacepress build` emits) on a fresh WordPress-on-SQLite site. The collections here are
- * custom tables (`editor: false`); post-backed collections are proven by the blog suite and tests/wp.
- */
-
 use SpacePress\HttpError;
 use SpacePress\JsError;
 
 require __DIR__ . '/wp.php';
 require __DIR__ . '/harness.php';
-
-// ================================================================ fixture app
 
 $now    = array( 'now' => true );
 $open   = array(
@@ -61,7 +53,6 @@ $schema = array(
 					'notNull' => true,
 					'default' => $now,
 				),
-				// A function default between the two `now` defaults that moves the clock.
 				'tick'      => array(
 					'type'    => 'text',
 					'default' => array( 'fn' => 'locations__tick' ),
@@ -184,7 +175,6 @@ $schema = array(
 				'delete' => false,
 			),
 		),
-		// ---- lane B: field access
 		'teams'     => array(
 			'primaryKey' => 'id',
 			'columns'    => array(
@@ -386,7 +376,6 @@ $schema = array(
 						),
 					),
 				),
-				// door is declared before the group whose hidden value its rule reads.
 				'vault'    => array(
 					'type'   => 'group',
 					'fields' => array(
@@ -418,7 +407,6 @@ $schema = array(
 						),
 					),
 				),
-				// Hidden containers holding unwritable fields (round-11 review).
 				'locker'   => array(
 					'type'   => 'group',
 					'access' => array( 'read' => array( 'role' => 'editor' ) ),
@@ -530,7 +518,6 @@ $schema = array(
 				'delete' => true,
 			),
 		),
-		// ---- ref(labels).many(): what `spacepress build` emits (tests/compiler.rs owns that shape)
 		'labels'    => array(
 			'primaryKey' => 'id',
 			'columns'    => array(
@@ -830,16 +817,12 @@ function names( array $rows ): array {
 	return array_column( $rows, 'name' );
 }
 
-// ================================================================ boot + migrate
-
 eq(
 	'activation applied the init migration and recorded it in the per-app ledger',
 	$wp->sql( 'SELECT `id` FROM {prefix}sp__migrations WHERE `app` = ? ORDER BY `id`', array( 'dbtest' ) ),
 	array( array( 'id' => '20261121000000_000000_init' ) )
 );
 eq( 'the app plugin is active with current storage', array( $wp->plugin()->unavailable(), $wp->plugin()->pendingMigrations() ), array( null, array() ) );
-// Akismet isn't a platform plugin: this site has none, and the app mounted. Two Factor counts when loaded,
-// not when stored as active: the host's v2 scope activates it per request.
 eq(
 	'the app mounted with no Akismet installed',
 	array( is_dir( WP_PLUGIN_DIR . '/akismet' ), class_exists( 'Akismet', false ), \SpacePress\Wp\Platform::versions()['akismet'], \SpacePress\Wp\Platform::versions()['twoFactor'] ),
@@ -857,8 +840,6 @@ $stored = get_option( 'active_plugins' );
 add_filter( 'pre_option_active_plugins', static fn (): array => array_values( array_diff( $stored, array( 'two-factor/two-factor.php' ) ) ) );
 eq( 'platform problems read the loaded plugins, not the stored active list', \SpacePress\Wp\Platform::problems(), array() );
 remove_all_filters( 'pre_option_active_plugins' );
-
-// ================================================================ write pipeline: create
 
 
 $tsPattern = '/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/';
@@ -939,7 +920,6 @@ eq( 'timestamp from epoch ms and from offset string (normalized back onto a leap
 eq( 'date column', $lamp['bestBefore'], '2024-02-29' );
 eq( 'insert without returning → null', $db->insert( 'logs', array( 'message' => 'hello' ) ), null );
 
-// Step 2b: required fields are checked before the hook (the items hook throws LogicException otherwise).
 problem( 'missing required field → invalid_input before beforeCreate', fn () => $db->insert( 'items', array( 'qty' => 1 ) ), 422, 'invalid_input', '/name' );
 problem( 'missing required on a beforeCreateFills column is left to the hook… which forgot it', fn () => $db->insert( 'locations', array( 'name' => 'forget-code' ) ), 422, 'invalid_input', '/code' );
 problem(
@@ -1046,9 +1026,6 @@ problem(
 	'invalid_input',
 	'/bestBefore'
 );
-// ================================================================ reads
-
-// ================================================================ reads
 
 $find = fn ( array $opts, string $c = 'items' ) => $db->findMany( $c, $opts );
 eq(
@@ -1122,7 +1099,6 @@ $db->insert(
 		),
 	)
 );
-// Rows the items hook would reshape (it trims and capitalizes) go in as stored values.
 $wp->exec( 'INSERT INTO {prefix}sp_items (`name`, `qty`) VALUES (?, 1), (?, 1)', array( "Hammer\n", 'abc\\' ) );
 eq( 'ilike folds a final sigma onto its capital', names( $find( array( 'where' => array( 'name' => array( 'ilike' => 'οδυσσευς' ) ) ) ) ), array( 'ΟΔΥΣΣΕΥΣ' ) );
 eq( 'ilike `_` is one character, whatever its case folding expands to', names( $find( array( 'where' => array( 'name' => array( 'ilike' => '_' ) ) ) ) ), array( 'İ' ) );
@@ -1175,7 +1151,6 @@ eq(
 );
 eq( 'relation one: exists', count( $find( array( 'where' => array( 'location' => true ) ) ) ), 3 );
 eq( 'relation many: NOT exists', names( $find( array( 'where' => array( 'NOT' => array( 'items' => true ) ) ), 'locations' ) ), array( 'Basement' ) );
-// JSON-text list and object columns on a custom table (the postmeta forms are proven in tests/wp).
 $db->update(
 	'locations',
 	array(
@@ -1235,9 +1210,6 @@ eq(
 	array( array( 'Garage' ), array(), array() )
 );
 
-// List columns stored as JSON text on a custom table: `has` matches one whole element (an id of 12
-// is not found by 120, nor "news" by "new"), `eq: []` matches only the empty list, and a NULL list
-// is neither empty nor a member of anything.
 ( static function (): void {
 	$wp     = $GLOBALS['wp'];
 	$schema = new \SpacePress\Schema(
@@ -1380,10 +1352,6 @@ problem( 'bad filter value', fn () => $find( array( 'where' => array( 'qty' => a
 problem( 'unknown relation in with', fn () => $find( array( 'with' => array( 'owner' => true ) ) ), 400, 'invalid_query', '/with/owner' );
 problem( 'unknown orderBy column', fn () => $find( array( 'orderBy' => array( 'nope' => 'asc' ) ) ), 400, 'invalid_query', '/orderBy/nope' );
 
-// ================================================================ update / delete / hooks
-
-// ================================================================ update / delete / hooks
-
 $updated = $db->update( 'locations', array( 'name' => 'Attic+' ), array( 'id' => $attic['id'] ), true )[0];
 check( 'onUpdate now applied when absent from patch', '2000-01-01T00:00:00.000Z' !== $updated['updatedAt'] && preg_match( $tsPattern, $updated['updatedAt'] ) === 1, $updated );
 eq( 'createdAt untouched by update', $updated['createdAt'], $attic['createdAt'] );
@@ -1420,7 +1388,6 @@ $before   = $logCount();
 $e        = problem( 'JsError from afterUpdate → rejected', fn () => $db->transaction( fn () => $db->update( 'items', array( 'qty' => -1 ), array( 'id' => $hammer['id'] ) ) ), 422, 'rejected' );
 eq( 'transaction rolled back the update and the hook insert', array( $db->findFirst( 'items', array( 'where' => array( 'id' => $hammer['id'] ) ) )['qty'], $logCount() ), array( 5, $before ) );
 
-// Callback effects use another connection: they must see committed rows, never uncommitted state.
 $observer  = new PDO( 'sqlite:' . DB_PATH );
 $items     = $wp->connection()->prefix() . 'sp_items';
 $committed = array();
@@ -1467,7 +1434,6 @@ problem(
 	422,
 	'rejected'
 );
-// Catching an inner failure rolls back its SQL SAVEPOINT without poisoning the outer transaction.
 $beforeInnerFailure = $committed;
 $innerRolledBack    = false;
 $outerRolledBack    = false;
@@ -1512,7 +1478,6 @@ eq(
 	),
 	array( 77, array( 'after-caught-inner' ), $beforeInnerFailure, true, false )
 );
-// A post-commit failure cannot roll back durable data or undo callbacks already applied.
 problem(
 	'post-commit exception propagates',
 	function () use ( $db, $wp ) {
@@ -1536,8 +1501,6 @@ eq( 'post-commit failure never undoes committed filesystem effects', is_file( $w
 );
 eq( 'rollback and post-commit failure leave no stale callbacks', array( (int) $observer->query( "SELECT qty FROM $items WHERE name = 'Hammer'" )->fetchColumn(), $committed ), array( 5, array( 'outer:6', 'inner:6', 'immediate' ) ) );
 
-// A reading transaction tells the database nothing until something writes. `open` is whether the
-// database itself has a transaction; `sent` is what ended it.
 $sent = array();
 $spy  = static function ( mixed $sql ) use ( &$sent ): mixed {
 	if ( is_string( $sql ) && preg_match( '/^\s*(START TRANSACTION|COMMIT|ROLLBACK)\b/i', $sql, $m ) === 1 ) {
@@ -1612,7 +1575,7 @@ eq( '… sends nothing and drops its afterCommit callbacks', array( $sent, $ran,
 $sent = array();
 $db->reading(
 	static function () use ( $open, &$during ): void {
-		get_option( 'sp_reading_probe' ); // core's read: still no transaction
+		get_option( 'sp_reading_probe' );
 		$during = array( $open() );
 		update_option( 'sp_reading_probe', 'core write', false );
 		$during[] = $open();
@@ -1665,9 +1628,6 @@ eq( 'delete returns pre-delete rows', names( $deleted ), array( 'Box' ) );
 $db->delete( 'locations', array( 'id' => $attic['id'] ) );
 eq( 'runtime FK cascade is on', $db->findFirst( 'items', array( 'where' => array( 'id' => $lamp['id'] ) ) ), null );
 
-// ================================================================ migrations: a later file, the ledger, a failing statement
-
-// An app update ships a second sortable folder migration: adding a column to a table with rows.
 $writeMig       = static function ( string $id, string $sql ) use ( $wp ): void {
 	$dir = $wp->plugin()->dir . "/sp/app/migrations/$id";
 	if ( ! is_dir( $dir ) ) {
@@ -1688,7 +1648,6 @@ $childrenBefore = $db->findMany(
 		'orderBy' => array( 'id' => 'asc' ),
 	)
 );
-// A compiled baseline can still carry the SQL and hash from before the rename.
 $legacy_sql = 'ALTER TABLE `{prefix}tp_locations` ADD COLUMN `note` LONGTEXT;';
 $writeMig( '20261121000001_000001_note', $legacy_sql );
 eq( '`wp spacepress migrate` applies the pending folder', $wp->wpCli( array( 'migrate' ) ), array( 0, array( 'data' => array( 'applied' => array( '20261121000001_000001_note' ) ) ) ) );
@@ -1702,16 +1661,11 @@ eq(
 	array( 1, array( '20261121000000_000000_init', '20261121000001_000001_note' ) )
 );
 problem( 'the unique index still holds', fn () => $db->insert( 'locations', array( 'name' => 'Garage' ) ), 409, 'unique_violation', '/name' );
-// Migration text is SQL as the compiler or an operator writes it: a leading comment, a `?` inside a
-// literal default, and a constraint over rows that break it.
 $migrate = static function ( string $id, string $sql ) use ( $wp, $writeMig ): ?array {
 	$writeMig( $id, $sql );
 
 	return $wp->wpCli( array( 'migrate' ) )[1]['data']['applied'] ?? null;
 };
-// Statement text as the compiler or an operator writes it, read as the driver reads it. Each ALTER
-// is a plain Connection::run on a parent table with children (the migration path above proves the
-// same statement reaching it through a file); the children must survive the driver's table rebuild.
 $wp->exec( 'CREATE TABLE {prefix}sp_rf_parent (`id` BIGINT UNSIGNED NOT NULL, PRIMARY KEY (`id`)) ENGINE=InnoDB' );
 $wp->exec( 'CREATE TABLE {prefix}sp_rf_child (`id` BIGINT UNSIGNED NOT NULL, `pid` BIGINT UNSIGNED, PRIMARY KEY (`id`), CONSTRAINT `sp_rf_child_pid_fk` FOREIGN KEY (`pid`) REFERENCES {prefix}sp_rf_parent (`id`) ON DELETE CASCADE) ENGINE=InnoDB' );
 $wp->exec( 'INSERT INTO {prefix}sp_rf_parent VALUES (1)' );
@@ -1776,8 +1730,6 @@ check(
 );
 $wp->exec( 'DELETE FROM {prefix}sp_logs WHERE `message` = ?', array( 'orphan' ) );
 eq( 'with the orphan gone the same file applies', $wp->wpCli( array( 'migrate' ) )[1]['data']['applied'] ?? null, array( '20261121000003_000003_fk' ) );
-// Migrations run under one site-wide lock across processes: while this process holds it, another
-// process can't take it (and gives up at its timeout); once released, it can.
 file_put_contents(
 	$wp->dir . '/lock.php',
 	<<<'PHP'
@@ -1796,7 +1748,6 @@ $whileHeld = $wp->connection()->locked( 'first:test', 1, $other );
 eq( 'a second process can\'t take a held migration lock, and can once it is released', array( $whileHeld, $other() ), array( 'refused', 'held' ) );
 eq( 'the lock is per name', $wp->connection()->locked( 'first:other', 1, $other ), 'held' );
 
-// A statement that fails stops the file; what ran before it is recorded step by step, nothing after it runs.
 $writeMig( '20261121000004_000004_broken', "DELETE FROM `{prefix}sp_logs` WHERE `message` = 'hello';\n--> statement-breakpoint\nALTER TABLE `{prefix}sp_nope` ADD COLUMN `x` LONGTEXT;\n--> statement-breakpoint\nDELETE FROM `{prefix}sp_logs`;" );
 putenv( 'SP_DEBUG=1' );
 [$code, $out] = $wp->wpCli( array( 'migrate' ) );
@@ -1818,8 +1769,6 @@ eq(
 	array( $wp->wpCli( array( 'migrate' ) )[1], $wp->wpCli( array( 'find', 'items', '{"where":{"name":"Hammer"},"columns":{"name":true}}' ) )[1] ),
 	array( array( 'data' => array( 'applied' => array() ) ), array( 'data' => array( array( 'name' => 'Hammer' ) ) ) )
 );
-
-// ================================================================ forward-only runtime guard & unified audit ledger
 
 $writeMig( '20261121000005_000005_drop', 'ALTER TABLE `{prefix}sp_locations` DROP COLUMN `note`;' );
 putenv( 'SP_DEBUG=1' );
@@ -1848,8 +1797,6 @@ eq(
 );
 $wp->exec( 'DELETE FROM {prefix}sp__migrations WHERE `app` = ? AND `id` = ?', array( 'dbtest', '20261121000006_000006_purge' ) );
 
-// ================================================================ CLI
-
 $cli = fn ( string ...$args ) => $wp->cli( ...$args );
 
 [$code, $out] = $cli( 'insert', 'items', '{"name":"cli","qty":"x"}' );
@@ -1871,14 +1818,9 @@ eq( 'CLI runs in a transaction', array( $code, $out['error']['code'] ?? null, $d
 eq( 'CLI action', array( $code, $out['data']['qty'] ?? null ), array( 0, 7 ) );
 eq( 'CLI usage error', $cli( 'frobnicate' )[0], 1 );
 
-// ================================================================ HTTP: SpacePress's API on WordPress
-
-// Through the web server (php -S on this site), as a client sees it: /wp-json/spacepress/v1 answers with
-// SpacePress's envelopes, problem documents and headers.
 $port = $wp->startServer();
 $base = "http://127.0.0.1:$port/wp-json/spacepress/v1";
 
-/** @return array{status: int, headers: array<string, string>, body: string, json: mixed} */
 function http( string $method, string $path, mixed $body = null, ?string $raw = null, array $headers = array() ): array {
 	global $base;
 	$ch  = curl_init( $base . $path );
@@ -1970,7 +1912,6 @@ eq( 'GET by id with relation', array( $r['status'], $r['json']['data']['location
 $isProblem( 'GET non-integer id', http( 'GET', '/items/abc' ), 404, 'not_found' );
 $isProblem( 'unknown collection', http( 'GET', '/widgets' ), 404, 'not_found' );
 
-// A malformed JSON body is refused before anything runs: the API's own parser answers invalid_json.
 eq( 'invalid JSON body is refused', array( http( 'POST', '/items', raw: '{"name":' )['status'], http( 'POST', '/items', raw: '{"name":' )['json']['code'] ?? null ), array( 400, 'invalid_json' ) );
 $r = http( 'OPTIONS', '/items', headers: array( 'Origin: https://elsewhere.test', 'Access-Control-Request-Method: POST' ) );
 eq( 'a preflight is core\'s, with the API\'s own headers allowed', array( $r['status'] < 300, str_contains( $r['headers']['access-control-allow-headers'] ?? '', 'Idempotency-Key' ) ), array( true, true ) );
@@ -1978,13 +1919,9 @@ eq( 'HEAD answers the status and no body', array( http( 'HEAD', '/items' )['stat
 $r = http( 'POST', '/items/' . $widget['id'] . '?_method=PATCH', array( 'qty' => 7 ) );
 eq( '_method turns a POST into the PATCH it names, as on every REST route', array( $r['status'], $r['json']['data']['qty'] ?? null ), array( 200, 7 ) );
 $r = http( 'GET', '/items', headers: array( 'Cookie: wordpress_logged_in_x=y', 'X-WP-Nonce: nope' ) );
-// Core's refusal (rest_cookie_invalid_nonce), mapped as every core refusal of a signed-out caller is.
 $isProblem( 'a bad nonce is core\'s refusal, as a problem document', $r, 401, 'unauthenticated' );
-// Application passwords are core's too, under core's own rule: on a request WordPress serves from the
-// REST API, and on no other, whatever its URL starts with.
 $basic  = static fn ( string $user, ?string $password = null ): array => array( 'Authorization: Basic ' . base64_encode( null === $password ? $wp->appPassword( $user ) : "$user:$password" ) );
 $origin = "http://127.0.0.1:$port";
-/** One request to the site with its path sent exactly as written (dot segments kept). */
 $sent = static function ( string $method, string $target, array $headers = array(), ?string $body = null ) use ( $origin ): array {
 	$ch = curl_init( $origin . $target );
 	curl_setopt_array(
@@ -2007,7 +1944,6 @@ $sent = static function ( string $method, string $target, array $headers = array
 eq( 'an application password signs in on the API', array( http( 'GET', '/me', headers: $basic( 'fa_ed' ) )['status'], http( 'GET', '/me', headers: $basic( 'fa_ed' ) )['json']['data']['role'] ?? null ), array( 200, 'editor' ) );
 eq( '… and as ?rest_route=', json_decode( $sent( 'GET', '/?rest_route=/spacepress/v1/me', $basic( 'fa_ed' ) )[1], true )['data']['role'] ?? null, 'editor' );
 $isProblem( '… on a public list too', http( 'GET', '/items', headers: $basic( 'fa_ed', 'abcd efgh ijkl mnop qrst uvwx' ) ), 401, 'incorrect_password' );
-// `rest_route` in the query or the body replaces the route in the path: emptied, the request is a page.
 $form  = array( 'Content-Type: application/x-www-form-urlencoded' );
 $pages = array(
 	'a page'                                            => $sent( 'GET', '/', $basic( 'fa_admin' ) ),
@@ -2017,7 +1953,6 @@ $pages = array(
 foreach ( $pages as $label => [$status, $page] ) {
 	check( "an application password signs nobody in on $label", ! str_starts_with( ltrim( $page ), '{' ) && ! str_contains( $page, 'wpadminbar' ) && preg_match( '/<body[^>]*\blogged-in\b/', $page ) !== 1, array( $status, substr( $page, 0, 200 ) ) );
 }
-// A path decoded once, however it was sent: WordPress keeps the pretty path as sent, PHP decodes ?rest_route=.
 foreach ( array(
 	'/%69tems/' . $widget['id'] => 200,
 	'/items/%3' . substr( (string) $widget['id'], 0, 1 ) . substr( (string) $widget['id'], 1 ) => 200,
@@ -2128,10 +2063,6 @@ $r = http( 'DELETE', "/items/{$widget['id']}" );
 eq( 'DELETE returns the deleted row', array( $r['status'], $r['json']['data']['name'] ?? null, $r['json']['data']['qty'] ?? null ), array( 200, 'Widget', 12 ) );
 $isProblem( 'deleted row is gone', http( 'GET', "/items/{$widget['id']}" ), 404, 'not_found' );
 
-// ================================================================ onPublish (spec §2.8)
-
-// A collection's item became published: created published, updated from a draft, or its scheduled
-// time came. Updating an already-published item, or a draft, doesn't run it.
 ( static function (): void {
 	$id     = array(
 		'type'          => 'integer',
@@ -2206,11 +2137,6 @@ $isProblem( 'deleted row is gone', http( 'GET', "/items/{$widget['id']}" ), 404,
 	eq( 'onPublish runs once per item that became published, scheduled ones when they come due', $seen, array( 'live', 'draft, edited', 'later' ) );
 } )();
 
-// ================================================================ relation filters respect the target's read access
-
-// A relation filter is an oracle over the target's columns, so it may only see target rows a direct
-// read would return: an unreadable target is denied like `with`, a draft target matches nothing.
-// That holds for the row selector of a viewer's update/delete as much as for a read.
 ( static function (): void {
 	$id     = array(
 		'type'          => 'integer',
@@ -2281,7 +2207,6 @@ $isProblem( 'deleted row is gone', http( 'GET', "/items/{$widget['id']}" ), 404,
 			),
 		)
 	);
-	// Its own custom tables on the site, read through a Db over the same connection.
 	$wp  = $GLOBALS['wp'];
 	$raw = array(
 		'version'     => 5,
@@ -2352,8 +2277,6 @@ $isProblem( 'deleted row is gone', http( 'GET', "/items/{$widget['id']}" ), 404,
 		),
 		array( array( 1 ), array( 1 ) )
 	);
-	// A render binds its visitor (Seam::asViewer): compiled reads then skip drafts, also after an
-	// await inside an async body, which resumes after asViewer itself has returned.
 	$titles = static fn (): array => array_map( static fn ( $row ) => $row->p['secret'], \SpacePress\Seam::findMany( 'articles', array( 'orderBy' => array( 'id' => 'asc' ) ) )->a );
 	$render = \SpacePress\JsJobs::asyncFunction(
 		static function () use ( $titles ): array {
@@ -2381,8 +2304,6 @@ $isProblem( 'deleted row is gone', http( 'GET', "/items/{$widget['id']}" ), 404,
 		array( array( 'open' ), array( 'open' ), array( 'price=42', 'open' ), array( 'open' ) )
 	);
 	eq( 'nothing stays bound after the render', \SpacePress\Seam::viewer(), null );
-	// Promise reactions and timers read as the viewer bound where they were registered, even when
-	// the queue drains after asViewer has returned.
 	$seen = array();
 	$db->current(
 		static function () use ( $anon, $titles, &$seen ): void {
@@ -2451,16 +2372,10 @@ $isProblem( 'deleted row is gone', http( 'GET', "/items/{$widget['id']}" ), 404,
 	eq( '… and a viewer\'s delete selector matches no draft target', $db->delete( 'comments', array( 'article' => array( 'secret' => array( 'like' => 'price=4%' ) ) ), true, $anon ), array() );
 } )();
 
-// ================================================================ field access (lane B, phase 2 §4)
-
-// ================================================================ field access (lane B, phase 2 §4)
-
-// The field-access users are WordPress users (created at install); rules see them as SpacePress maps them.
 $fa = array();
 foreach ( array( 'fa_alice', 'fa_bob', 'fa_ed', 'fa_admin' ) as $name ) {
 	$fa[ $name ] = array( 'user' => $wp->user( $name ) );
 }
-/** In-process API call as one of the field-access users (null = anonymous); returns [status, data or problem]. */
 $as              = function ( ?string $who, string $method, string $path, mixed $body = null, array $query = array() ) use ( $wp ): array {
 	[$status, $data] = $wp->call( $method, $path, $body, $who, $query );
 
@@ -2521,7 +2436,6 @@ $team            = $db->insert(
 );
 $byName          = static fn ( array $rows ) => array_column( $rows, null, 'name' );
 
-// read: shorthand rules once per page, function rules per row; hidden keys are removed, not nulled.
 $anon = $byName( $as( null, 'GET', '/profiles' )[1] );
 eq(
 	'anonymous rows lack every column it may not read, at every level',
@@ -2551,14 +2465,12 @@ eq(
 	)
 );
 
-// `with` rows go through the same strip, in both directions of a relation.
 $withTeam = $as( 'fa_ed', 'GET', "/profiles/{$mine['id']}", query: array( 'with' => 'team' ) )[1];
 eq( 'with-loaded parent strips its hidden column (budget is admin-only)', array( $withTeam['team']['name'], array_key_exists( 'budget', $withTeam['team'] ) ), array( 'Core', false ) );
 $withMembers = $as( null, 'GET', "/teams/{$team['id']}", query: array( 'with' => 'members' ) )[1];
 eq( 'with-loaded children are stripped per row', array_map( static fn ( $m ) => array_key_exists( 'email', $m ) || array_key_exists( 'salary', $m ), $withMembers['members'] ), array( false, false ) );
 eq( 'an admin sees the with-loaded column', $as( 'fa_admin', 'GET', "/profiles/{$mine['id']}", query: array( 'with' => 'team' ) )[1]['team']['budget'], 1000 );
 
-// Filters, sorts and selections can't name a column the viewer may not read, at any depth.
 $faProblem( 'where on a hidden column', $as( null, 'GET', '/profiles', query: array( 'where' => '{"email":{"like":"a%"}}' ) ), 403, 'forbidden', '/where/email' );
 $faProblem( 'where on a hidden column inside OR', $as( null, 'GET', '/profiles', query: array( 'where' => '{"OR":[{"name":"x"},{"email":"a"}]}' ) ), 403, 'forbidden', '/where/OR/1/email' );
 $faProblem( 'where on a column with a per-row rule', $as( 'fa_alice', 'GET', '/profiles', query: array( 'where' => '{"salary":{"gt":15}}' ) ), 403, 'forbidden', '/where/salary' );
@@ -2595,7 +2507,6 @@ eq(
 	array( array( 'Bob' ), array( 'Core' ) )
 );
 
-// Compiled reads (Seam) are trusted unless a caller binds a visitor, as a page render does.
 $hasEmail = static fn (): array => array_values( array_unique( array_map( static fn ( $row ) => array_key_exists( 'email', $row->p ), \SpacePress\Seam::findMany( 'profiles' )->a ) ) );
 $editor   = new \SpacePress\Viewer(
 	array(
@@ -2621,7 +2532,6 @@ problem( 'a visitor-bound read refuses a hidden column', fn () => \SpacePress\Se
 eq( 'the previous viewer is restored after a throw', \SpacePress\Seam::viewer(), null );
 eq( 'nested asViewer restores the outer viewer', \SpacePress\Seam::asViewer( $editor, static fn () => array( \SpacePress\Seam::asViewer( null, static fn () => \SpacePress\Seam::viewer() ), \SpacePress\Seam::viewer() === $editor ) ), array( null, true ) );
 
-// Writes: a supplied key the viewer can't set → 403 at its pointer. Defaults and hooks are trusted.
 $faProblem( 'update rule (admin) refuses the owner', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'salary' => 99 ) ), 403, 'forbidden', '/salary' );
 eq( 'the refused update persisted nothing', $db->findFirst( 'profiles', array( 'where' => array( 'id' => $mine['id'] ) ) )['salary'], 10 );
 $faProblem( 'anonymous: 401, as for collection rules', $as( null, 'PATCH', "/teams/{$team['id']}", array( 'budget' => 1 ) ), 401, 'unauthenticated', '/budget' );
@@ -2683,7 +2593,6 @@ eq(
 	)
 );
 eq( 'an empty group patch keeps omitted hidden sub-fields', array( $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'notes' => new \stdClass() ) )[0], $db->findFirst( 'profiles', array( 'where' => array( 'id' => $mine['id'] ) ) )['notes']['private'] ), array( 200, 'secret' ) );
-// A rule over sibling data is judged on the incoming item too: unpinning while omitting the tag keeps it.
 $db->update(
 	'profiles',
 	array(
@@ -2796,7 +2705,6 @@ eq(
 	)
 );
 $faProblem( 'a null group would erase the hidden sub-field', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'notes' => null ) ), 403, 'forbidden', '/notes' );
-// Repeater items have no identity: protected values must be resent unchanged in place, never moved or dropped.
 $faProblem( 'an emptied repeater would drop protected values', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'tasks' => array() ) ), 403, 'forbidden', '/tasks/0' );
 $faProblem( 'reordered items would move protected values', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'tasks' => array( array( 'label' => 'b' ), array( 'label' => 'a' ) ) ) ), 403, 'forbidden', '/tasks/0' );
 $faProblem(
@@ -2823,8 +2731,6 @@ $faProblem(
 	'forbidden',
 	'/tasks/0/rate'
 );
-// Editing an item that holds a field she can't see means supplying it (write-only) and resending the
-// value she can't set unchanged; items left as she sees them, and new items, need nothing more.
 [$s, $tasks] = $as(
 	'fa_alice',
 	'PATCH',
@@ -2866,7 +2772,6 @@ eq(
 	)
 );
 eq( 'an editor may rewrite the repeater', $as( 'fa_ed', 'PATCH', "/profiles/{$mine['id']}", array( 'tasks' => array() ) )[1]['tasks'], array() );
-// A write-only sub-field (read: false, update allowed) may be changed inside a repeater item.
 $db->update(
 	'profiles',
 	array(
@@ -2974,7 +2879,6 @@ eq(
 		),
 	)
 );
-// A list item's defaults are generated once: the value its rules saw is the value stored.
 $db->update(
 	'profiles',
 	array(
@@ -3023,7 +2927,6 @@ eq(
 		1,
 	)
 );
-// Unchanged-value resends compare structure, not key order.
 $db->update(
 	'profiles',
 	array(
@@ -3049,7 +2952,6 @@ eq(
 	)[0],
 	200
 );
-// Rules see the effective item: a kept hidden value, not the default that would have filled it.
 $db->update(
 	'profiles',
 	array(
@@ -3061,7 +2963,6 @@ $db->update(
 	array( 'id' => $mine['id'] )
 );
 $faProblem( 'a rule reads the kept hidden value, not its default', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'gated' => array( 'door' => 'open' ) ) ), 403, 'forbidden', '/gated/door' );
-// Defaults are trusted, in list items as in groups.
 [$s, $seeded] = $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'seeded' => array( array( 'label' => 'new' ) ) ) );
 eq(
 	'a list-item default under a create: false rule is not input',
@@ -3076,7 +2977,6 @@ eq(
 		),
 	)
 );
-// Rules see the whole resolved item, whatever order its fields are declared in.
 $db->update(
 	'profiles',
 	array(
@@ -3104,7 +3004,6 @@ $faProblem(
 	'forbidden',
 	'/vault/door'
 );
-// Replacing with null is refused from the rules alone: same answer for either hidden value.
 $faProblem( 'null over a group with a function rule (hidden lock on)', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'vault' => null ) ), 403, 'forbidden', '/vault' );
 $db->update(
 	'profiles',
@@ -3117,11 +3016,8 @@ $db->update(
 	array( 'id' => $mine['id'] )
 );
 $faProblem( '… and with it off', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'vault' => null ) ), 403, 'forbidden', '/vault' );
-// A group she reads in full may be resent unchanged even under a function read rule.
 $db->update( 'profiles', array( 'seen' => array( 'x' => 'v' ) ), array( 'id' => $mine['id'] ) );
 eq( 'a fully visible group resends unchanged', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'seen' => $as( 'fa_alice', 'GET', "/profiles/{$mine['id']}" )[1]['seen'] ) )[0], 200 );
-// Under a hidden container, nothing about its contents can be learned by writing: right or wrong
-// guesses, empty or populated lists, all refused the same way.
 $db->update(
 	'profiles',
 	array(
@@ -3135,7 +3031,6 @@ $faProblem( 'wrong guess, same answer', $as( 'fa_alice', 'PATCH', "/profiles/{$m
 $faProblem( 'emptying a hidden list that is empty', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'entries' => array() ) ), 403, 'forbidden', '/entries' );
 $db->update( 'profiles', array( 'entries' => array( array( 'v' => 'x' ) ) ), array( 'id' => $mine['id'] ) );
 $faProblem( '… and one that is not', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'entries' => array() ) ), 403, 'forbidden', '/entries' );
-// The same for a hidden list whose children are writable but include one hidden from the viewer.
 $db->update(
 	'profiles',
 	array(
@@ -3150,7 +3045,6 @@ $db->update(
 );
 $faProblem( 'right guess of a label in a hidden list', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'diary' => array( array( 'label' => 'real' ) ) ) ), 403, 'forbidden', '/diary' );
 $faProblem( 'wrong guess, same answer', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'diary' => array( array( 'label' => 'nope' ) ) ) ), 403, 'forbidden', '/diary' );
-// Top-level rules see the incoming patch as sent, not a sibling group already merged with hidden values.
 $db->update(
 	'profiles',
 	array(
@@ -3178,11 +3072,9 @@ $faProblem(
 	'/cleared'
 );
 eq( '… and nothing was stored', $db->findFirst( 'profiles', array( 'where' => array( 'id' => $mine['id'] ) ) )['cleared'], false );
-// Update/delete selectors run as the viewer: they can't filter on a column hidden from it.
 $aliceViewer = new \SpacePress\Viewer( $fa['fa_alice']['user'] );
 problem( 'an update selector on a hidden column is refused', fn () => $db->update( 'profiles', array( 'name' => 'x' ), array( 'email' => 'alice@example.test' ), true, $aliceViewer ), 403, 'forbidden', '/where/email' );
 problem( '… and a delete selector', fn () => $db->delete( 'profiles', array( 'salary' => -1 ), true, new \SpacePress\Viewer( $fa['fa_ed']['user'] ) ), 403, 'forbidden', '/where/salary' );
-// An unchanged resend must be the same value: a list resent as an object is a change.
 $db->update( 'profiles', array( 'meta' => array( 'a', 'b' ) ), array( 'id' => $mine['id'] ) );
 $faProblem(
 	'a list resent as an object with numeric keys is refused',
@@ -3202,8 +3094,6 @@ $faProblem(
 	'/meta'
 );
 eq( '… the stored list is untouched, and the true resend passes', array( \SpacePress\Seam::toWire( $db->findFirst( 'profiles', array( 'where' => array( 'id' => $mine['id'] ) ) )['meta'] ), $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'meta' => array( 'a', 'b' ) ) )[0] ), array( array( 'a', 'b' ), 200 ) );
-// Carrying an omitted protected value forward compares only what the viewer sees: any hidden value
-// in that item is refused alike, right guess or wrong.
 $db->update(
 	'profiles',
 	array(
@@ -3303,8 +3193,6 @@ eq(
 		),
 	)
 );
-// Group null and item removal are refused from the rules alone: the same answer whether or not a
-// hidden value is stored, so a destructive write can't test for presence.
 $db->update(
 	'profiles',
 	array(
@@ -3318,8 +3206,6 @@ $db->update(
 $faProblem( 'a null group is refused even when the hidden sub-field is empty', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'notes' => null ) ), 403, 'forbidden', '/notes' );
 $faProblem( 'a nested hidden field without an update rule cannot be overwritten', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'notes' => array( 'private' => 'changed' ) ) ), 403, 'forbidden', '/notes/private' );
 $faProblem( 'an unchanged group resend can\'t confirm a hidden value', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'notes' => $db->findFirst( 'profiles', array( 'where' => array( 'id' => $mine['id'] ) ) )['notes'] ) ), 403, 'forbidden', '/notes/private' );
-// A column hidden from the viewer can't be overwritten either, whatever is sent: a write is only for
-// those who can see the value (review: field-write-hidden). A declared update rule makes it write-only.
 $faProblem( 'an author can\'t overwrite a value she can\'t read', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'email' => 'mine@x.test' ) ), 403, 'forbidden', '/email' );
 eq( '… and nothing changed', $db->findFirst( 'profiles', array( 'where' => array( 'id' => $mine['id'] ) ) )['email'], 'alice@example.test' );
 eq( 'an editor, who reads it, may', $as( 'fa_ed', 'PATCH', "/profiles/{$mine['id']}", array( 'email' => 'alice@example.test' ) )[0], 200 );
@@ -3373,7 +3259,6 @@ $faProblem(
 	'/blocks/1/layout'
 );
 
-// Revisions are read through the same strip.
 $rev    = $db->revisions( 'profiles', $mine['id'] )[0]['id'];
 $revRow = $as( 'fa_alice', 'GET', "/profiles/{$mine['id']}/revisions/$rev" )[1];
 eq(
@@ -3389,12 +3274,9 @@ eq(
 		),
 	)
 );
-// Restore puts back the whole revision as stored: what she can read through her rules, and what is
-// hidden from her (email) as trusted values she never sent, so nothing about them is probed or returned.
 $db->update( 'profiles', array( 'email' => 'later@example.test' ), array( 'id' => $mine['id'] ) );
 [$restoredStatus, $restoredRow] = $as( 'fa_alice', 'POST', "/profiles/{$mine['id']}/revisions/$rev/restore" );
 eq( 'an owner restores a revision, hidden fields included, and the answer hides them', array( $restoredStatus, array_key_exists( 'email', $restoredRow ?? array() ), $db->findFirst( 'profiles', array( 'where' => array( 'id' => $mine['id'] ) ) )['email'] ), array( 200, false, 'alice@example.test' ) );
-// /_schema reports per-column summaries (no function names).
 $described = $as( null, 'GET', '/_schema' )[1]['collections']['profiles'];
 eq(
 	'/_schema access.fields summaries',
@@ -3420,12 +3302,6 @@ eq(
 	)
 );
 
-// ================================================================ globals: one instant per update
-
-// ================================================================ globals: one instant per update
-
-// A global update fills never-written `now` fields and the patch's nested defaults at one instant,
-// although every clock read here moves the pinned clock a millisecond (SP_NOW_STEP).
 ( static function (): void {
 	$now    = array( 'now' => true );
 	$wp     = $GLOBALS['wp'];
@@ -3468,7 +3344,6 @@ eq(
 			),
 		)
 	);
-	// Globals are SCF option fields: SCF must know this global's fields to write them.
 	\SpacePress\Wp\Scf::register( $schema );
 	$store = \SpacePress\Wp\CompositeStore::create( $schema, $wp->connection() );
 	$db    = new \SpacePress\Db( $store, $schema, \SpacePress\db()->media() );
@@ -3481,7 +3356,6 @@ eq(
 		putenv( 'SP_NOW' );
 	}
 	eq( 'a global update stores its now defaults at one instant', array( $site['createdAt'], $site['audit']['at'] ), array( '2030-01-01T00:00:00.000Z', '2030-01-01T00:00:00.000Z' ) );
-	// A render's bound visitor applies to compiled global reads too: this global is editor-read.
 	$guarded = new \SpacePress\Schema(
 		array(
 			'version'     => 5,
@@ -3518,12 +3392,8 @@ eq(
 	problem( 'a visitor-bound compiled global read is refused', static fn () => $desk->current( static fn () => \SpacePress\Seam::asViewer( new \SpacePress\Viewer( null ), static fn () => \SpacePress\Seam::globalGet( 'desk' ) ) ), 401, 'unauthenticated' );
 } )();
 
-// ================================================================ JSON identity at query boundaries
-
-// An access rule sees a list-typed patch as a handle; JSON columns retain nested object shape.
 ( static function (): void {
 	eval( 'namespace SpacePressApp; function marked__update($ctx) { return !\SpacePress\Js::includes($ctx->p["data"]->p["tags"], "locked"); }' );
-	// A read rule returning a filter that contains an empty object: compiled `{ AND: [{}] }`.
 	eval( 'namespace SpacePressApp; function marked__read($ctx) { return ["AND" => [new \\SpacePress\\JsObject()]]; }' );
 	$schema = new \SpacePress\Schema(
 		array(
@@ -3574,7 +3444,7 @@ eq(
 	$store    = \SpacePress\Wp\CompositeStore::create( $schema, $wp->connection() );
 	$db       = new \SpacePress\Db( $store, $schema, \SpacePress\db()->media() );
 	$previous = \SpacePress\Db::instance();
-	\SpacePress\Db::setInstance( $db ); // registered extensions read the active Db's schema
+	\SpacePress\Db::setInstance( $db );
 	try {
 		$row    = $db->insert( 'marked', array( 'tags' => array( 'open' ) ), true )[0];
 		$viewer = new \SpacePress\Viewer(
@@ -3592,7 +3462,6 @@ eq(
 			$got = $e::class . ': ' . $e->getMessage();
 		}
 		eq( 'an update rule gets list handles; the json() value keeps {}', $got, array( array(), '{"a":{}}' ) );
-		// A json() filter operand keeps `{}`: deleting rows whose meta is {} leaves the one holding [].
 		$db->insert( 'marked', array( array( 'meta' => \SpacePress\Js::decodeJson( '{}' ) ), array( 'meta' => array() ) ) );
 		$db->delete( 'marked', \SpacePress\Js::decodeJson( '{"meta":{"eq":{}}}' ) );
 		eq(
@@ -3603,8 +3472,6 @@ eq(
 			),
 			array( '{"a":{}}', '[]' )
 		);
-		// The same holds in nested `with` options, in a json() sub-field of a structured filter, and
-		// under a viewer whose read rule returns a filter containing {} (all flattened by schema).
 		$parent = $db->findFirst( 'marked', array( 'orderBy' => array( 'id' => 'asc' ) ) );
 		$db->insert(
 			'marked',
@@ -3646,7 +3513,6 @@ eq(
 	}
 } )();
 
-// ================================================================ callback ownership and JSON boundaries
 ( static function (): void {
 	eval(
 		<<<'CODE'
@@ -3800,10 +3666,6 @@ CODE
 		unset( $GLOBALS['refsCaptured'] ); }
 } )();
 
-// ================================================================ a second Db keeps its own rules
-
-// Extensions (field access, sync, locales, files…) reach the schema through db(): that must be the
-// Db running the operation, not the booted app's, or a second Db silently loses its field rules.
 ( static function (): void {
 	$wp = $GLOBALS['wp'];
 	$id = array(
@@ -3927,8 +3789,6 @@ CODE
 	eq( 'the booted app\'s db() is back afterwards', \SpacePress\db()->schema()->hasCollection( 'profiles' ), true );
 } )();
 
-// ================================================================ self-referencing and cyclic cascades (#524)
-
 ( static function () use ( $wp ): void {
 	$id     = array(
 		'type'          => 'integer',
@@ -3992,7 +3852,6 @@ CODE
 	$previous = \SpacePress\Db::instance();
 	\SpacePress\Db::setInstance( $cycleDb );
 	try {
-		// Self-referencing row: deleted once, hooks run once each, no hook_recursion.
 		$self = $cycleDb->insert( 'nodes', array( 'label' => 'self' ), true )[0];
 		$cycleDb->update( 'nodes', array( 'parentId' => $self['id'] ), array( 'id' => $self['id'] ) );
 		$cycleDb->delete( 'nodes', array( 'id' => $self['id'] ), false, $viewer );
@@ -4006,7 +3865,6 @@ CODE
 			array( array(), array( $self['id'] ), array( $self['id'] ) )
 		);
 
-		// Both roots of a two-row cycle are selected. The cascade must not repeat a root's hooks.
 		$before  = array();
 		$after   = array();
 		[$a, $b] = $cycleDb->insert( 'nodes', array( array( 'label' => 'a' ), array( 'label' => 'b' ) ), true );
@@ -4027,10 +3885,6 @@ CODE
 	}
 } )();
 
-// ================================================================ write errors don't reveal what the viewer can't read
-
-// A unique conflict or a dangling reference is an answer about stored rows. Writes may only get one
-// about rows the viewer could read anyway (review: field-unique-oracle, ref-existence-oracle).
 ( static function (): void {
 	$wp     = $GLOBALS['wp'];
 	$id     = array(
@@ -4052,7 +3906,6 @@ CODE
 			'version'     => 5,
 			'runtime'     => \SpacePress\Schema::SERIES,
 			'collections' => array(
-				// Anyone signs up; only admins see who did.
 				'subscribers' => $table(
 					'subscribers',
 					array(
@@ -4071,7 +3924,6 @@ CODE
 						),
 					)
 				),
-				// Anyone reads people; the ssn column is admin-only.
 				'people'      => $table(
 					'people',
 					array(
@@ -4094,7 +3946,6 @@ CODE
 						),
 					)
 				),
-				// Notes are editor-readable; private tags may point at a note.
 				'notes'       => $table(
 					'notes',
 					array(
@@ -4130,8 +3981,6 @@ CODE
 						),
 					)
 				),
-				// A reference to a unique key that isn't `id`: only 0.3.0 captures still declare one
-				// (docs/decisions/2026-11-11-authoring-surface.md, rulings 21 and 22). `badge` is admin-only.
 				'badges'      => $table(
 					'badges',
 					array(
@@ -4191,7 +4040,7 @@ CODE
 	$store    = \SpacePress\Wp\CompositeStore::create( $schema, $wp->connection() );
 	$db       = new \SpacePress\Db( $store, $schema, \SpacePress\db()->media() );
 	$previous = \SpacePress\Db::instance();
-	\SpacePress\Db::setInstance( $db ); // registered extensions read the active Db's schema
+	\SpacePress\Db::setInstance( $db );
 	$anon   = new \SpacePress\Viewer( null );
 	$sub    = new \SpacePress\Viewer(
 		array(
@@ -4216,14 +4065,12 @@ CODE
 	);
 	$count  = static fn ( string $c ) => (int) $wp->scalar( "SELECT COUNT(*) FROM {prefix}sp_$c" );
 	try {
-		// Unique writes require visibility across the collection, before any value is looked up.
 		$db->insert( 'subscribers', array( 'email' => 'a@x.test' ), true, $admin );
 		problem( 'a private unique value is refused when taken', fn () => $db->insert( 'subscribers', array( 'email' => 'a@x.test' ), true, $anon ), 401, 'unauthenticated', '/email' );
 		problem( 'a private unique value is refused when free', fn () => $db->insert( 'subscribers', array( 'email' => 'b@x.test' ), true, $anon ), 401, 'unauthenticated', '/email' );
 		eq( 'rejected creates persist nothing', $count( 'subscribers' ), 1 );
 		problem( 'readers retain normal unique conflicts', fn () => $db->insert( 'subscribers', array( 'email' => 'a@x.test' ), true, $admin ), 409, 'unique_violation', '/email' );
 
-		// A unique column the viewer can't read: refused before any lookup, whatever the value.
 		$person = $db->insert(
 			'people',
 			array(
@@ -4279,7 +4126,6 @@ CODE
 			'111-11-1111'
 		);
 
-		// A reference must name a row the viewer may read: unreadable and missing answer alike.
 		$note    = $db->insert( 'notes', array( 'body' => 'private' ), true )[0];
 		$missing = $note['id'] + 100;
 		$failure = static function ( callable $write ): array {
@@ -4329,8 +4175,6 @@ CODE
 			)[0]['noteId'],
 			$note['id']
 		);
-		// Deletes look at the rows that reference this row only
-		// (docs/decisions/2026-11-16-per-row-delete-visibility.md).
 		$unreferenced = $db->insert( 'notes', array( 'body' => 'no children' ), true )[0];
 		$where        = array( 'noteId' => $note['id'] );
 		$mysqlStore   = new \SpacePress\Wp\CompositeStore(
@@ -4394,7 +4238,6 @@ CODE
 		);
 		eq( 'hidden referencing rows are untouched by refused deletes', (int) $wp->scalar( "SELECT COUNT(*) FROM {prefix}sp_tags WHERE noteId = {$note['id']}" ), 4 );
 
-		// References to a key other than `id` (0.3.0 captures only).
 		[$b1, $b2] = $db->insert(
 			'badges',
 			array(
@@ -4415,14 +4258,11 @@ CODE
 			problem( 'a key the viewer can\'t read refuses alike whether it exists or not', fn () => $db->insert( 'holders', array( 'badge' => $badge ), true, $anon ), 409, 'reference_violation', '/badge' );
 		}
 		eq( 'readers of the key link by it', $db->insert( 'holders', array( 'badge' => 889002 ), true, $admin )[0]['badge'], 889002 );
-		// Holders are admin-only: an editor can't tell referenced keys from free ones, so neither changes.
 		$db->update( 'holders', array( 'code' => null ), array( 'code' => 701001 ), true );
 		foreach ( array( $b1, $b2 ) as $parent ) {
 			problem( 'changing a referenced non-id key is refused, children or not', fn () => $db->update( 'badges', array( 'code' => $parent['code'] + 10 ), array( 'id' => $parent['id'] ), true, $editor ), 409, 'reference_violation' );
 		}
 		eq( 'refused key changes keep both keys', array_column( $db->findMany( 'badges', array( 'orderBy' => array( 'id' => 'asc' ) ) ), 'code' ), array( 701001, 701002 ) );
-		// A delete can't tell whether a referenced key the viewer can't read is null: `badge` is
-		// admin-only, so deleting a badge refuses alike whether it holds one or not, before any count.
 		[$nullBadge, $setBadge] = $db->insert(
 			'badges',
 			array(
@@ -4449,10 +4289,6 @@ CODE
 	}
 } )();
 
-// Owner-scoped apps: every table reads
-// `{ ownerId: user.id }`. A delete checks only the rows that reference this row: an owner deletes
-// their own rows and applies onDelete to their own children; another owner's row pointing here (which
-// an app hook should prevent, but the database allows) refuses with the generic 409, untouched.
 ( static function (): void {
 	$wp     = $GLOBALS['wp'];
 	$id     = array(
@@ -4578,7 +4414,6 @@ CODE
 		$db->delete( 'things', array( 'id' => $thing['id'] ), false, $me );
 		eq( 'cascade removes the owner\'s own children and grandchildren', array( $count( 'things' ), $count( 'charges' ), $count( 'receipts' ) ), array( 0, 0, 0 ) );
 
-		// Another owner's rows point at mine: refused alike at any depth, nothing written or read back.
 		$mine   = $insert( 'things', array( 'ownerId' => 7 ) );
 		$theirs = $insert(
 			'loans',
@@ -4622,8 +4457,6 @@ CODE
 	}
 } )();
 
-// A referential write is the viewer's own: cascade needs their delete rule on every child, set null
-// their update rule; a branch with no rows runs no generator.
 ( static function () use ( $db ): void {
 	$wp     = $GLOBALS['wp'];
 	$id     = array(
@@ -4765,8 +4598,6 @@ CODE
 	}
 } )();
 
-// Fourth review of #516: after the viewer's own writes nothing trusted runs, so a row or link a hook
-// created or kept still refuses the delete; an app hook's JavaScript Error is the one refusal too.
 ( static function () use ( $db, $wp ): void {
 	$id     = array(
 		'type'          => 'integer',
@@ -4800,7 +4631,6 @@ CODE
 		array(
 			'collections' => array(
 				'q516_parent'    => $table( 'parent', array( 'name' => array( 'type' => 'text' ) ) ),
-				// This branch is inspected before the trigger branch. A trusted app hook creates a new row later.
 				'q516_protected' => $table(
 					'protected',
 					array(
@@ -4868,7 +4698,7 @@ CODE
 					array(
 						'beforeUpdate' => static function ( array $patch, array $existing ): array {
 							$patch['locked'] = true;
-							$patch['tags']   = $existing['tags']; // Keep mandatory assignment; direct updates can't remove it.
+							$patch['tags']   = $existing['tags'];
 							return $patch;
 						},
 					)
@@ -4937,7 +4767,6 @@ CODE
 		)[0];
 		$probe->update( 'q516_card', array( 'tags' => array() ), array( 'id' => $control['id'] ), false, $viewer );
 		eq( 'direct unlink preserves assignment', $probe->findFirst( 'q516_card', array( 'where' => array( 'id' => $control['id'] ) ) )['tags'], array( $tag['id'] ) );
-		// Remove control from this scenario using a trusted write so it cannot itself block deletion.
 		$probe->delete( 'q516_card', array( 'id' => $control['id'] ) );
 		problem( 'preserved mandatory link must refuse parent deletion', fn () => $probe->delete( 'q516_tag', array( 'id' => $tag['id'] ), false, $viewer ), 409, 'reference_violation' );
 		$after = $probe->findFirst( 'q516_card', array( 'where' => array( 'id' => $card['id'] ) ) );
@@ -4959,8 +4788,6 @@ CODE
 		\SpacePress\Db::setInstance( $previous ); }
 } )();
 
-// Third review of #516: delete side effects are the viewer's own writes, so a data-dependent update
-// rule, a field update rule, a link owner's update rule and an extension-written value all hold.
 ( static function () use ( $db ): void {
 	$wp     = $GLOBALS['wp'];
 	$id     = array(
@@ -5130,15 +4957,12 @@ CODE
 			$GLOBALS['rv_write_runs'] = $GLOBALS['rv_written_runs'] = 0;
 			$answers[]                = array( $answer( fn () => $probe->delete( 'rv_parents', array( 'id' => $parent['id'] ), false, $me ) ), $GLOBALS['rv_write_runs'], $GLOBALS['rv_written_runs'] );
 		}
-		// An extension that writes a hidden value into a reference discloses it on a direct update too;
-		// the delete's set null is that same update, with the same listeners, refused with the one body.
 		eq( 'an extension-written reference answers as the viewer\'s own update does, with the same listeners', array( $answers[0][0]['status'], $answers[0][2], $answers[1][0]['status'], $answers[1][0]['detail'] ?? null, $answers[1][2] ), array( 200, 1, 409, "Rows you can't read may reference this row", 0 ) );
 	} finally {
 		\SpacePress\Db::setInstance( $previous ); }
 } )();
 
 
-// A hidden nondefault-locale child refuses before any hook; a visible one cascades and runs its hook.
 ( static function () use ( $db ): void {
 	$wp     = $GLOBALS['wp'];
 	$id     = array(
@@ -5232,7 +5056,6 @@ CODE
 	eq( 'visible nondefault-locale cascade removes child', $probe->findMany( 'rv_lchild' ), array() );
 } )();
 
-// ================================================================ Slice 2: Soft deletes, retention, strict undefined filters, system fields
 ( static function (): void {
 	$wp          = $GLOBALS['wp'];
 	$now         = array( 'now' => true );
@@ -5509,7 +5332,6 @@ CODE
 	);
 	$guest  = new \SpacePress\Viewer( null );
 
-	// System fields auto-populated + read-only to callers
 	$db->setActor( $editor->user );
 	problem(
 		'read-only system field rejected on create',
@@ -5543,7 +5365,6 @@ CODE
 		true
 	)[0];
 
-	// Strict Drizzle 1.0 filter semantics: explicit undefined rejected, update ignores undefined and clears null
 	problem( 'undefined in where filter throws 422 invalid_input', fn () => $db->findMany( 'sd_parents', array( 'where' => array( 'email' => \SpacePress\JsUndefined::Value ) ) ), 422, 'invalid_input', '/where/email' );
 	problem( 'undefined in operator object throws 422 invalid_input', fn () => $db->findMany( 'sd_parents', array( 'where' => array( 'email' => array( 'eq' => \SpacePress\JsUndefined::Value ) ) ) ), 422, 'invalid_input', '/where/email/eq' );
 	problem( 'undefined in in-list throws 422 invalid_input', fn () => $db->findMany( 'sd_parents', array( 'where' => array( 'id' => array( 'in' => array( \SpacePress\JsUndefined::Value ) ) ) ) ), 422, 'invalid_input', '/where/id/in/0' );
@@ -5558,14 +5379,12 @@ CODE
 	)[0];
 	eq( 'update ignores undefined and clears null', array( $u1['email'], $u1['bio'] ), array( 'alice@x.test', null ) );
 
-	// Soft delete + deletedGroup cascade
 	$del = $db->delete( 'sd_parents', array( 'id' => $p1['id'] ), true, $editor )[0];
 	check( 'soft delete sets deletedAt and deletedBy', is_string( $del['deletedAt'] ) && 42 === $del['deletedBy'], $del );
 	eq( 'default list excludes soft-deleted parent and cascaded child', array( count( $db->findMany( 'sd_parents' ) ), count( $db->findMany( 'sd_children' ) ) ), array( 0, 0 ) );
 	problem( 'deleted: only refused to anonymous visitor without restore/delete access', fn () => $db->findMany( 'sd_parents', array( 'deleted' => 'only' ), $guest ), 401, 'unauthenticated' );
 	eq( 'deleted: only visible to editor', array( count( $db->findMany( 'sd_parents', array( 'deleted' => 'only' ), $editor ) ), count( $db->findMany( 'sd_children', array( 'deleted' => 'only' ), $editor ) ) ), array( 1, 1 ) );
 
-	// Active-row unique reuse while soft-deleted + restore 409 collision
 	$p2 = $db->insert(
 		'sd_parents',
 		array(
@@ -5578,7 +5397,6 @@ CODE
 	eq( 'unique email reused while original row is soft-deleted', $p2['email'], 'alice@x.test' );
 	problem( 'restore collides with active row holding same unique email (409)', fn () => $db->restore( 'sd_parents', array( 'id' => $p1['id'] ), true, $editor ), 409, 'unique_violation', '/email' );
 
-	// Delete second row, then restore first -> restores parent AND cascaded child via deletedGroup!
 	$db->delete( 'sd_parents', array( 'id' => $p2['id'] ), true, $editor );
 	$restored = $db->restore( 'sd_parents', array( 'id' => $p1['id'] ), true, $editor )[0];
 	eq(
@@ -5592,12 +5410,10 @@ CODE
 		array( null, null, 1, array( 'alice@x.test' ) )
 	);
 
-	// Purge: denied to untrusted editor (default "system"), succeeds when trusted, fires afterPurge
 	problem( 'purge denied to untrusted editor by default (system only)', fn () => $db->purge( 'sd_parents', array( 'id' => $p2['id'] ), true, $editor ), 403, 'forbidden' );
 	$db->purge( 'sd_parents', array( 'id' => $p2['id'] ), true );
 	eq( 'trusted purge permanently deletes row and fires afterPurge', array( count( $db->findMany( 'sd_parents', array( 'deleted' => 'include' ) ) ), $purgedLog ), array( 1, array( 'alice@x.test' ) ) );
 
-	// Soft delete on post-backed collection(): WP Trash + restore prior status + purge
 	$art = $db->insert( 'sd_articles', array( 'title' => 'Hello Trash' ), true, $editor )[0];
 	eq( 'post collection system fields populated', array( $art['author'], is_string( $art['createdAt'] ), $art['deletedAt'] ), array( 42, true, null ) );
 	$trashed = $db->delete( 'sd_articles', array( 'id' => $art['id'] ), true, $editor )[0];
@@ -5608,13 +5424,11 @@ CODE
 	$db->purge( 'sd_articles', array( 'id' => $art['id'] ), true );
 	eq( 'post purge permanently deletes post', get_post( $art['id'] ), null );
 
-	// Retention helper: blocks wp_scheduled_delete for SpacePress softDelete post types + reads configured seconds
 	eq( 'Retention blocks wp_scheduled_delete for softDelete post types', \SpacePress\Wp\Retention::blocksWpScheduledDelete( $sdSchema, 'sp_sd_articles' ), true );
 	eq( 'Retention reads configured deletedSeconds', \SpacePress\Wp\Retention::deletedSeconds( $sdSchema, 'sd_parents' ), 86400 );
 	$db->setActor( null );
 } )();
 
-// ================================================================ Slice 3: native revisions, diff, schema-aware decode, table _rev
 ( static function () use ( $wp ): void {
 	$revSchema = new \SpacePress\Schema(
 		array(
@@ -5714,7 +5528,6 @@ CODE
 	$store = \SpacePress\Wp\CompositeStore::create( $revSchema, $wp->connection() );
 	$rdb   = new \SpacePress\Db( $store, $revSchema, \SpacePress\db()->media() );
 
-	// 1. Create -> update -> soft delete -> restore -> purge all emit monotonic versioned revisions with op, changed, schemaMigration.
 	$doc = $rdb->insert(
 		'docs',
 		array(
@@ -5748,7 +5561,6 @@ CODE
 	);
 	eq( 'update revision lists changed non-hidden fields', $list[2]['changed'], array( 'summary', 'secret' ) );
 
-	// 2. Diff between v1 and v2 masks hidden fields for non-admin viewer.
 	$guest     = new \SpacePress\Viewer( null );
 	$admin     = new \SpacePress\Viewer(
 		array(
@@ -5780,11 +5592,9 @@ CODE
 		)
 	);
 
-	// 3. Restore by version restores V1 cleanly.
 	$restored = $rdb->restoreRevision( 'docs', $doc['id'], 1, $admin, byVersion: true );
 	eq( 'restoreRevision by version restores v1 values', array( $restored['summary'], $restored['secret'] ), array( 'V1', 's1' ) );
 
-	// 4. Schema-aware revision decoding handles aliased column names, physical column names, retired columns, and newly added defaulted columns.
 	$decoded = \SpacePress\Db::decodeRevisionPayload(
 		$revSchema->collection( 'docs' ),
 		array(
@@ -5811,15 +5621,11 @@ CODE
 	);
 	eq( 'schema-aware decode resolves physical column name to logical field name', $decodedPhys['summary'], 'From Physical' );
 
-	// 5. Purge records a final purge revision that survives row deletion.
 	$rdb->purge( 'docs', array( 'id' => $doc['id'] ), true );
 	$afterPurge = $store->revisions( 'docs', $doc['id'] );
 	eq( 'purge writes a final audit revision in sp__revisions', $afterPurge[0]['op'], 'purge' );
 } )();
 
-// PR #516 review: a referential update on visible rows can't answer with hidden values, a many-ref
-// link from a hidden row refuses, hidden volume can't change the answer, and a read extension that may
-// hide rows makes every relationship refuse.
 ( static function () use ( $db ): void {
 	$wp     = $GLOBALS['wp'];
 	$id     = array(
@@ -5855,7 +5661,6 @@ CODE
 						'ownerId' => array( 'type' => 'integer' ),
 					),
 				),
-				// A hook copies a hidden column into the reference set null writes.
 				'r_hooked'    => array(
 					'primaryKey' => 'id',
 					'editor'     => false,
@@ -5879,7 +5684,6 @@ CODE
 								return $data; },
 					),
 				),
-				// set default writes a generated value.
 				'r_defaulted' => array(
 					'primaryKey' => 'id',
 					'editor'     => false,
@@ -6017,8 +5821,6 @@ CODE
 			)[0];
 			$direct[] = $answer( fn () => $probe->update( 'r_hooked', array( 'parentId' => null ), array( 'id' => $h['id'] ), false, $me ) );
 		}
-		// The app's hook copies a value into a reference the viewer reads: a direct update discloses it
-		// through its answer, and a delete's set null, that viewer's update of the same row, answers alike.
 		eq( 'a referential set null answers as the viewer\'s own update of the row does', array( $answers[0]['status'], $answers[1]['status'] ), array( $direct[0]['status'], 200 === $direct[1]['status'] ? 200 : 409 ) );
 		eq(
 			'… and a refusal is the one body',
@@ -6071,7 +5873,6 @@ CODE
 		);
 		eq( 'a tag only the viewer\'s rows link to deletes', $answer( fn () => $probe->delete( 'r_tags', array( 'id' => $own['id'] ), false, $me ) )['status'], 200 );
 
-		// Hidden volume: many large hidden rows answer as one does, within the default memory limit.
 		$bulk = $probe->insert( 'r_tags', array( 'name' => 't' ), true )[0];
 		$one  = $probe->insert( 'r_tags', array( 'name' => 't' ), true )[0];
 		$probe->insert(
@@ -6095,7 +5896,6 @@ CODE
 			ini_set( 'memory_limit', $limit );
 		}
 
-		// Many-ref volume: the owners of links are counted in SQL, never listed in PHP.
 		$many = $probe->insert( 'r_tags', array( 'name' => 't' ), true )[0];
 		$wp->connection()->run( 'INSERT INTO wp_sp_r_cards (ownerId) SELECT 8 FROM wp_sp_r_bulky' );
 		for ( $i = 0; $i < 6; $i++ ) {
@@ -6110,7 +5910,6 @@ CODE
 			ini_set( 'memory_limit', $limit );
 		}
 
-		// Last, since registrations stay for the rest of the process: a read extension that may hide rows.
 		$free = $probe->insert( 'r_tags', array( 'name' => 't' ), true )[0];
 		\SpacePress\Extensions::beforeRead(
 			static function ( string $collection, array &$opts ): void {
@@ -6127,8 +5926,6 @@ CODE
 		unset( $GLOBALS['r_default'] );
 	}
 } )();
-
-// ================================================================ ref(labels).many(): links in a join table
 
 ( static function () use ( $db, $wp ): void {
 	$anon                          = new \SpacePress\Viewer( null );
@@ -6372,13 +6169,10 @@ CODE
 	eq( 'REST with loads the linked rows', array( $r['status'], array_column( $r['json']['data'][0]['labels'] ?? array(), 'name' ) ), array( 200, array( 'blue' ) ) );
 } )();
 
-// ================================================================ atomic sp__locks lease, crash-recovery migrations, online DDL & init opt-out
-
 ( static function () use ( $wp ): void {
 	$conn       = $wp->connection();
 	$locksTable = $conn->prefix() . 'sp__locks';
 
-	// 1. Atomic DB lease row in sp__locks: row exists while held, released after, expired lease stolen cleanly.
 	$inside_rows = $conn->locked(
 		'phase5:lease',
 		1,
@@ -6389,7 +6183,6 @@ CODE
 	eq( 'sp__locks holds an active lease row during locked()', count( $inside_rows ), 1 );
 	eq( 'sp__locks deletes the lease row upon release', count( $conn->run( "SELECT `name` FROM `$locksTable` WHERE `name` = ?", array( 'phase5:lease' ) ) ), 0 );
 
-	// Expired lease row is cleanly taken over without waiting.
 	$conn->run(
 		"INSERT INTO `$locksTable` (`name`, `owner`, `acquired_at`, `expires_at`) VALUES (?, ?, ?, ?)",
 		array( 'phase5:expired', str_repeat( 'f', 32 ), time() - 300, time() - 10 )
@@ -6397,7 +6190,6 @@ CODE
 	$taken = $conn->locked( 'phase5:expired', 0, static fn (): string => 'recovered' );
 	eq( 'an expired sp__locks lease is taken over immediately', $taken, 'recovered' );
 
-	// Non-expired lease held by another owner raises LockBusy when wait=0.
 	$conn->run(
 		"INSERT INTO `$locksTable` (`name`, `owner`, `acquired_at`, `expires_at`) VALUES (?, ?, ?, ?)",
 		array( 'phase5:busy', str_repeat( 'e', 32 ), time(), time() + 60 )
@@ -6412,7 +6204,6 @@ CODE
 	}
 	check( 'an active sp__locks lease held by another worker throws LockBusy', $busy_caught );
 
-	// Review regression: once a lease is lost, catching LockBusy inside the callback must still block subsequent SQL.
 	$replacement_owner = str_repeat( 'c', 32 );
 	$subsequent_blocked = false;
 	$conn->locked(
@@ -6423,7 +6214,6 @@ CODE
 			try {
 				$conn->assertLeases( true );
 			} catch ( \SpacePress\Wp\LockBusy ) {
-				// Swallow the first LockBusy; any further SQL in this callback must still be rejected.
 				try {
 					$conn->run( 'SELECT 1' );
 				} catch ( \SpacePress\Wp\LockBusy ) {
@@ -6437,7 +6227,6 @@ CODE
 	check( 'a lost lease remains recorded and rejects subsequent SQL until callback exits', $subsequent_blocked );
 	eq( 'owner-qualified cleanup preserves the replacement lease row after loss', $remaining_owner, $replacement_owner );
 
-	// Review regression: repeated forced assertLeases(true) calls within the same second do not inflate expires_at.
 	$conn->locked(
 		'phase5:no_inflate',
 		0,
@@ -6451,8 +6240,6 @@ CODE
 		}
 	);
 
-	// Review regression: expired lease alone never authorizes a checkpoint; renewal after expiry requires
-	// the exact same MySQL writer session to still hold the named lock and own the lease row.
 	$plain_read = new ReflectionMethod( \SpacePress\Wp\Connection::class, 'plain_read' );
 	check(
 		'Connection::plain_read() routes IS_USED_LOCK and CONNECTION_ID to the primary writer handle',
@@ -6477,7 +6264,6 @@ CODE
 		}
 		check( 'expired lease without MySQL named lock still throws LockBusy', $expired_no_mysql_caught );
 	} else {
-		// On MySQL, an expired lease row still owned by the same writer session holding GET_LOCK renews cleanly.
 		$conn->locked(
 			'phase5:expired_mysql_owned',
 			0,
@@ -6488,7 +6274,6 @@ CODE
 				check( 'MySQL named-lock holder renews expired lease row it still owns', $renewed_exp > time() );
 			}
 		);
-		// If another worker replaced the lease row owner, even holding GET_LOCK cannot renew.
 		$stolen_mysql_caught = false;
 		try {
 			$conn->locked(
@@ -6539,7 +6324,6 @@ CODE
 		)
 	);
 	file_put_contents( "$mig_dir/$crash_id/migration.sql", $sql );
-	// Simulate crash: statements 1, 2, and 3 already committed in the DB, but sp__migrations has NO step rows!
 	$conn->run( "CREATE TABLE `$tbl` (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, `name` VARCHAR(64) NOT NULL, PRIMARY KEY (`id`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4" );
 	$conn->run( "ALTER TABLE `$tbl` ADD COLUMN `tag` VARCHAR(32)" );
 	$conn->run( "ALTER TABLE `$tbl` ADD INDEX `tag_idx` (`tag`)" );
@@ -6548,12 +6332,10 @@ CODE
 	eq( 'crash-recovery migrate() inspects live schema, records committed steps, and finishes remaining statements', $applied, array( $crash_id ) );
 	$idx_left = $conn->run( 'SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ?', array( $tbl, 'tag_idx' ) );
 	eq( 'remaining statement 4 (DROP INDEX) executed after recovering steps 1-3', $idx_left, array() );
-	// Clean up probe table and ledger row.
 	$conn->run( "DROP TABLE IF EXISTS `$tbl`" );
 	$conn->run( 'DELETE FROM `' . $conn->prefix() . 'sp__migrations` WHERE `id` LIKE ?', array( $crash_id . '%' ) );
 	exec( 'rm -rf ' . escapeshellarg( $mig_dir ) );
 
-	// 2b. Crash-recovery MUST refuse incompatible existing objects (missing PK, wrong column width/default, wrong FK rule).
 	$bad_mig_dir = sys_get_temp_dir() . '/spacepress-crash-reject-' . bin2hex( random_bytes( 4 ) );
 	$bad_tbl     = $conn->prefix() . 'sp_crash_bad';
 	$bad_parent  = $conn->prefix() . 'sp_crash_parent';
@@ -6563,7 +6345,6 @@ CODE
 		"$bad_mig_dir/$bad_id_pk/migration.sql",
 		"CREATE TABLE `{prefix}sp_crash_bad` (\n\t`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,\n\t`name` VARCHAR(64) NOT NULL,\n\tPRIMARY KEY (`id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;\n"
 	);
-	// Table exists with the same column names, but lacks PRIMARY KEY and AUTO_INCREMENT.
 	$conn->run( "CREATE TABLE `$bad_tbl` (`id` BIGINT UNSIGNED NOT NULL, `name` VARCHAR(64) NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4" );
 	$pk_rejected = false;
 	try {
@@ -6575,7 +6356,6 @@ CODE
 	$conn->run( "DROP TABLE IF EXISTS `$bad_tbl`" );
 	exec( 'rm -rf ' . escapeshellarg( $bad_mig_dir ) );
 
-	// ADD COLUMN with mismatched width/nullability/default must be rejected.
 	$bad_col_dir = sys_get_temp_dir() . '/spacepress-crash-badcol-' . bin2hex( random_bytes( 4 ) );
 	$bad_col_id  = '20261201000003_badcol_reject';
 	mkdir( "$bad_col_dir/$bad_col_id", 0755, true );
@@ -6594,7 +6374,6 @@ CODE
 	$conn->run( "DROP TABLE IF EXISTS `$bad_tbl`" );
 	exec( 'rm -rf ' . escapeshellarg( $bad_col_dir ) );
 
-	// ADD CONSTRAINT FOREIGN KEY with mismatched ON DELETE action must be rejected, while matching CASCADE recovers.
 	$bad_fk_dir = sys_get_temp_dir() . '/spacepress-crash-badfk-' . bin2hex( random_bytes( 4 ) );
 	$bad_fk_id  = '20261201000004_badfk_reject';
 	mkdir( "$bad_fk_dir/$bad_fk_id", 0755, true );
@@ -6615,7 +6394,6 @@ CODE
 	$conn->run( "DROP TABLE IF EXISTS `$bad_parent`" );
 	exec( 'rm -rf ' . escapeshellarg( $bad_fk_dir ) );
 
-	// Review regressions: Migrator::column_matches() checks generated columns, MySQL literal apostrophes, and MariaDB implicit NULL.
 	$parse_col  = new ReflectionMethod( \SpacePress\Wp\Migrator::class, 'parse_column_def' );
 	$match_col  = new ReflectionMethod( \SpacePress\Wp\Migrator::class, 'column_matches' );
 	$want_total = $parse_col->invoke( null, 'BIGINT NULL' );
@@ -6648,7 +6426,6 @@ CODE
 	eq( 'parse_table_collation extracts explicit COLLATE from CREATE TABLE options', $parse_coll->invoke( null, 'ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin' ), 'utf8mb4_bin' );
 	eq( 'parse_table_collation returns null when no explicit COLLATE is declared', $parse_coll->invoke( null, 'ENGINE=InnoDB DEFAULT CHARSET=utf8mb4' ), null );
 
-	// Review regressions: inherited collation on added char columns, undeclared ON UPDATE CURRENT_TIMESTAMP, and FULLTEXT index method.
 	$want_tag = $parse_col->invoke( null, 'VARCHAR(64)' );
 	check(
 		'added character column without COLLATE must match table default collation',
@@ -6673,7 +6450,6 @@ CODE
 		&& ! $match_col->invoke( null, array( 't' => 'datetime', 'ct' => 'datetime', 'nul' => 'NO', 'def' => "'2000-01-01 00:00:00'", 'ex' => 'on update current_timestamp()' ), $want_dt, true )
 		&& $match_col->invoke( null, array( 't' => 'datetime', 'ct' => 'datetime', 'nul' => 'NO', 'def' => '2000-01-01 00:00:00', 'ex' => '' ), $want_dt, false )
 	);
-	// End-to-end recovery check: FULLTEXT index must NOT satisfy regular ADD INDEX, and ON UPDATE timestamp column must NOT satisfy plain DATETIME column.
 	$bad_ft_dir = sys_get_temp_dir() . '/spacepress-crash-ft-' . bin2hex( random_bytes( 4 ) );
 	$bad_ft_tbl = $conn->prefix() . 'sp_crash_ft';
 	$bad_ft_id  = '20261201000005_badft_reject';
@@ -6712,7 +6488,6 @@ CODE
 	$conn->run( "DROP TABLE IF EXISTS `$bad_ts_tbl`" );
 	exec( 'rm -rf ' . escapeshellarg( $bad_ts_dir ) );
 
-	// 3. Opting out of live-traffic init auto-migration via `sp_auto_migrate_on_init` filter.
 	eq( 'Runtime::autoMigrates() defaults to true', \SpacePress\Wp\Runtime::autoMigrates(), true );
 	$opt_out         = static fn (): bool => false;
 	$orig_rt_tables  = get_option( 'sp_runtime_tables' );

@@ -2,12 +2,6 @@
 
 declare(strict_types=1);
 
-/*
- * Slice 4 end-to-end verification of `spacepress/danger` (`DestructiveMigrations` +
- * `MigrationProvider` registry + CLI-only guard + two-phase retirement prerequisite + exact row-count
- * confirmation + JSONL archival + `sp__migrations` audit rows + `raw-sql` opt-in guard).
- */
-
 use SpacePress\Wp\DestructiveMigrations;
 use SpacePress\Wp\Migrator;
 
@@ -115,7 +109,6 @@ $wp     = wpSite( 'danger', array( 'schema' => $schema ) );
 $plugin = $wp->plugin();
 $conn   = $wp->connection();
 
-// 2. CLI-only guard: refused when not in WP_CLI context
 problem(
 	'refused outside CLI context (HTTP / activation guard)',
 	static fn () => DestructiveMigrations::status( $plugin, null, cliContext: false ),
@@ -123,7 +116,6 @@ problem(
 	'cli_only'
 );
 
-// 3. Opt-in guard: a plugin without migrationProviders refuses every danger command
 $disabled_plugin = ( new ReflectionClass( \SpacePress\Wp\Plugin::class ) )->newInstanceWithoutConstructor();
 $disabled_schema = $schema;
 unset( $disabled_schema['migrationProviders'] );
@@ -138,7 +130,6 @@ problem(
 	'destructive_migrations_disabled'
 );
 
-// 4. Prepare physical retired column & retired table + folder migrations (`ops.json`)
 $conn->run( 'ALTER TABLE `wp_sp_items` ADD COLUMN `legacy_note` LONGTEXT NULL' );
 $conn->run( 'CREATE TABLE `wp_sp_old_archive` (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, `payload` LONGTEXT NOT NULL) ENGINE=InnoDB' );
 $conn->run( "INSERT INTO `wp_sp_old_archive` (`payload`) VALUES ('row-a'), ('row-b')" );
@@ -204,7 +195,6 @@ $mkdir(
 	)
 );
 
-// 4b. Unapplied retirement migration is refused until `wp spacepress migrate` applies it
 problem(
 	'unapplied retirement migration is refused before migrate applies it',
 	static fn () => DestructiveMigrations::dropColumn(
@@ -223,16 +213,13 @@ problem(
 	'retirement_not_applied'
 );
 
-// Record the retirement migration as applied in sp__migrations
 $ledger = Migrator::ensureLedger( $conn, $plugin->schema );
 $conn->run( "INSERT INTO `$ledger` (`app`, `id`, `kind`, `applied_at`) VALUES (?, ?, 'schema', ?)", array( 'danger_site', '20261121180001_bbbbbb_retire', '2026-11-21T18:00:01.000Z' ) );
 
-// 5. Status reports retired column (2 non-null values) and retired table (2 rows)
 $st = DestructiveMigrations::status( $plugin, $mig_dir, cliContext: true );
 eq( 'status lists retired column with live non-null count', array( $st['retiredColumns'][0]['column'], $st['retiredColumns'][0]['nonNullRows'] ), array( 'legacy_note', 2 ) );
 eq( 'status lists retired table with live row count', array( $st['retiredTables'][0]['table'], $st['retiredTables'][0]['rows'] ), array( 'old_archive', 2 ) );
 
-// 6. Two-phase retirement prerequisite: active column/table cannot be dropped
 problem(
 	'active column cannot be dropped without prior retirement',
 	static fn () => DestructiveMigrations::dropColumn(
@@ -265,7 +252,6 @@ problem(
 	'not_retired'
 );
 
-// 7. Confirmation mismatch, missing reason, and requireArchive enforcement
 problem(
 	'wrong --confirm-rows is refused with confirmation_mismatch',
 	static fn () => DestructiveMigrations::dropColumn(
@@ -306,11 +292,9 @@ problem(
 	'archive_required'
 );
 
-// 8. --dry-run returns exact plan and live count without mutating database
 $dry = DestructiveMigrations::dropColumn( $plugin, 'items', 'legacy_note', array( 'dryRun' => true ), $mig_dir, cliContext: true );
 eq( 'dry-run reports live count and exact confirm flag without executing', array( $dry['dryRun'], $dry['nonNullRows'], $dry['confirmFlag'] ), array( true, 2, '--confirm-rows=2' ) );
 
-// 9. drop-column with exact confirmation + --archive-to exports JSONL, drops column, and writes destructive audit row
 $col_archive = sys_get_temp_dir() . '/spacepress-danger-col-' . getmypid() . '.jsonl';
 $res_col     = DestructiveMigrations::dropColumn(
 	$plugin,
@@ -331,7 +315,6 @@ eq( 'archived JSONL contains both non-null rows', count( $col_lines ), 2 );
 $cols_after = array_column( $conn->run( 'SHOW COLUMNS FROM `wp_sp_items`' ), 'Field' );
 check( 'legacy_note column is physically gone after drop-column', ! in_array( 'legacy_note', $cols_after, true ), $cols_after );
 
-// 10. drop-table with exact confirmation + --archive-to exports JSONL, drops table, and audits
 $tbl_archive = sys_get_temp_dir() . '/spacepress-danger-tbl-' . getmypid() . '.jsonl';
 $res_tbl     = DestructiveMigrations::dropTable(
 	$plugin,
@@ -349,7 +332,6 @@ eq( 'drop-table archives 2 rows and drops table', array( $res_tbl['rowsAffected'
 eq( 'archived table JSONL has 2 rows', count( file( $tbl_archive, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES ) ), 2 );
 eq( 'old_archive table is physically gone', $conn->run( 'SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?', array( 'wp_sp_old_archive' ) ), array() );
 
-// 11. purge-deleted permanently purges soft-deleted rows with archive & audit
 $purge_archive = sys_get_temp_dir() . '/spacepress-danger-purge-' . getmypid() . '.jsonl';
 $res_purge     = DestructiveMigrations::purgeDeleted(
 	$plugin,
@@ -365,7 +347,6 @@ $res_purge     = DestructiveMigrations::purgeDeleted(
 eq( 'purge-deleted archives and permanently purges 1 soft-deleted row', array( $res_purge['rowsAffected'], $res_purge['archived']['rows'] ), array( 1, 1 ) );
 eq( 'soft-deleted row is gone while active row remains', array( count( $db->findMany( 'items', array( 'deleted' => 'only' ) ) ), count( $db->findMany( 'items' ) ) ), array( 0, 1 ) );
 
-// 12. raw-sql is refused while allowRawSql = false
 problem(
 	'raw-sql is refused when allowRawSql is false',
 	static fn () => DestructiveMigrations::rawSql( $plugin, 'DELETE FROM `{prefix}sp_items` WHERE 1 = 0', array( 'reason' => 'nope' ), cliContext: true ),
@@ -373,7 +354,6 @@ problem(
 	'raw_sql_disabled'
 );
 
-// 13. Audit rows recorded in sp__migrations with kind = 'destructive', actor, reason, rows_affected
 $audit = $conn->run( "SELECT `kind`, `actor`, `reason`, `rows_affected`, `sql` FROM `wp_sp__migrations` WHERE `app` = 'danger_site' AND `kind` = 'destructive' ORDER BY `reason` ASC" );
 eq(
 	'audit rows capture actor, reason, rows_affected, and sql hash',
@@ -385,7 +365,6 @@ eq(
 	)
 );
 
-// 14. When allowRawSql is true, raw-sql executes and writes a destructive audit row
 $raw_schema = $schema;
 $raw_schema['migrationProviders']['destructive-migrations']['allowRawSql'] = true;
 $raw_plugin = ( new ReflectionClass( \SpacePress\Wp\Plugin::class ) )->newInstanceWithoutConstructor();
@@ -405,12 +384,10 @@ $raw_res = DestructiveMigrations::rawSql(
 );
 eq( 'raw-sql executes and audits when allowRawSql is enabled', array( $raw_res['kind'], $raw_res['operation'] ), array( 'destructive', 'raw-sql' ) );
 
-// 15. WP-CLI dispatcher (`wp spacepress danger status`) works cleanly
 [$code, $json] = DestructiveMigrations::wpCli( $plugin, array( 'status' ), array( 'migrations-dir' => $mig_dir ), cliContext: true );
 $decoded       = json_decode( $json, true );
 eq( 'wpCli danger status returns exit 0 and lists all 4 audit rows', array( $code, count( $decoded['data']['audit'] ?? array() ) ), array( 0, 4 ) );
 
-// Cleanup temp files
 @unlink( $col_archive );
 @unlink( $tbl_archive );
 @unlink( $purge_archive );

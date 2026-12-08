@@ -89,7 +89,6 @@ test('React Fast Refresh preserves state on a real Studio WordPress page', { tim
       await once(changed, 'output', { signal }).catch((error) => { throw new Error(`Waiting for ${text}:\n${output}`, { cause: error }); });
     }
   }
-  // A person's own environment: dev must hand it to Studio and the compiler as it is.
   const start = async (...flags) => {
     output = '';
     session = spawn(compiler, ['dev', root, '--foreground', '--port', port, ...flags], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, NODE_ENV: 'test' } });
@@ -138,8 +137,6 @@ test('React Fast Refresh preserves state on a real Studio WordPress page', { tim
     await page.getByRole('button', { name: 'Updated count 1', exact: true }).click();
     await page.getByRole('button', { name: 'Updated count 2', exact: true }).waitFor();
 
-    // The page arrived with the built bundle's stylesheet and preload. Vite's own take their
-    // place, so a rule deleted from the source stops applying without a reload.
     await page.waitForFunction(() => document.querySelectorAll('link[href*="/spacepress-assets/"]').length === 0);
     const outline = () => page.locator('main').evaluate((main) => getComputedStyle(main).outlineStyle);
     assert.equal(await outline(), 'solid');
@@ -148,13 +145,9 @@ test('React Fast Refresh preserves state on a real Studio WordPress page', { tim
     assert.equal(await page.evaluate(() => window.refreshProof), 'same document');
     await page.close();
 
-    // While Vite serves the entries, dev leaves the built bundle as it was. A build afterwards
-    // must not ship that one: `spacepress build` builds the entries again first.
     const stale = await bundle();
     assert.doesNotMatch(stale, /Updated count/);
     assert.match(stale, /--sp-removed-rule/);
-    // A stop signal to the watcher (the pid `spacepress dev status --json` reports) runs dev's own
-    // cleanup: Vite takes no signal handler of its own, so WordPress stops and the command exits 0.
     const { pid } = JSON.parse((await exec(compiler, ['dev', 'status', root, '--json'], { timeout: 60000 })).stdout);
     assert.ok(Number.isSafeInteger(pid) && pid !== session.pid, 'the watcher is on record');
     const killed = once(session, 'exit');
@@ -168,12 +161,7 @@ test('React Fast Refresh preserves state on a real Studio WordPress page', { tim
     assert.doesNotMatch(rebuilt, /--sp-removed-rule/);
     assert.doesNotMatch(rebuilt, /@vite\/client|@react-refresh|__sp_vite/);
 
-    // Opened from another machine through a proxy that passes only WordPress on (`tailscale serve`
-    // with one mapping): Vite is not reachable there, so the page loads the built entry, which
-    // runs, and dev says Fast Refresh is off.
     const owner = JSON.parse(await readFile(join(root, '.sp/dev/owner.json'), 'utf8'));
-    // 127.0.0.2 stands for the other machine's name for this one: not loopback by name, and not
-    // where Vite listens. `routeVite` passes /__sp_vite/ on to Vite, sockets included.
     const proxy = (routeVite) => new Promise((done) => {
       const target = (url) => (routeVite && url.startsWith('/__sp_vite/') ? owner.frontendPort : Number(port));
       const relay = createServer((incoming, outgoing) => {
@@ -206,7 +194,6 @@ test('React Fast Refresh preserves state on a real Studio WordPress page', { tim
     await page.getByRole('button', { name: 'Updated count 1', exact: true }).waitFor();
     assert.equal(await page.locator('script[src*="/__sp_vite/"]').count(), 0);
     assert.ok(await builtLinks(page) > 0);
-    // With Vite out of reach, a save builds the bundle again, so a reload shows the edit.
     await writeFile(join(root, 'browser/Counter.tsx'), component('Built again'));
     await waitForOutput('Updated.');
     assert.match(await bundle(), /Built again/);
@@ -220,8 +207,6 @@ test('React Fast Refresh preserves state on a real Studio WordPress page', { tim
     await stop();
     await shut(plain);
 
-    // The same address with /__sp_vite/ passed on to Vite: everything the page loads comes from
-    // the site's own address, and Fast Refresh keeps state there too.
     const routed = await proxy(true);
     t.after(() => shut(routed));
     announced = `http://127.0.0.2:${routed.address().port}`;
@@ -242,8 +227,6 @@ test('React Fast Refresh preserves state on a real Studio WordPress page', { tim
     assert.equal(await page.evaluate(() => window.refreshProof), 'same document');
     assert.deepEqual(asked.filter((url) => /^https?:/.test(url) && !url.startsWith(`${announced}/`)), []);
     await page.close();
-    // A `kill` of the command a person started, which is not the watcher's process: the watcher
-    // notices that the command is gone and stops WordPress.
     const watcher = JSON.parse((await exec(compiler, ['dev', 'status', root, '--json'], { timeout: 60000 })).stdout).pid;
     const ended = once(session, 'exit');
     session.kill('SIGTERM');

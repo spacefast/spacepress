@@ -2,8 +2,6 @@
 
 declare(strict_types=1);
 
-/* Tiny assertion harness shared by the PHP suites. */
-
 use SpacePress\App;
 
 $passed = 0;
@@ -30,7 +28,6 @@ function eq( string $label, mixed $actual, mixed $expected ): void {
 	);
 }
 
-/** Run $fn, expect an HttpError (or JsError) with the given status/code/pointer. */
 function problem( string $label, callable $fn, int $status, string $code, ?string $pointer = null ): ?\Throwable {
 	try {
 		$fn();

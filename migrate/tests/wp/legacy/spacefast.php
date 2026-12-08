@@ -24,11 +24,9 @@ if ( 'seed' === $phase ) {
 	if ( is_wp_error( $uid ) ) {
 		throw new RuntimeException( $uid->get_error_message() ); }
 	add_user_meta( $uid, '_spacefast_app_user', 'imported-space' );
-	// Space Users mint one random subject per user and Space; 0.8 handlers saw it as ctx.auth.userId.
 	$subject = 'usr_' . str_repeat( 'ab', 32 );
 	add_option( 'spacefast_app_subject_' . $uid . '_imported-space', $subject, '', false );
 	add_option( 'spacefast_app_subject_' . $uid . '_foreign-space', 'usr_' . str_repeat( 'cd', 32 ), '', false );
-	// A raw legacy hash arrives after identity provisioned its native profile schedule.
 	$wpdb->update( 'wp_users', array( 'user_pass' => md5( 'disposable-member-password' ) ), array( 'ID' => $uid ) );
 	clean_user_cache( $uid );
 	require_once ABSPATH . WPINC . '/class-phpass.php';
@@ -200,7 +198,6 @@ if ( 'seed' === $phase ) {
 	}
 	if ( '' !== $wpdb->last_error ) {
 		throw new RuntimeException( $wpdb->last_error ); }
-	// An initialized but empty scoped WordPress, including independently owned identity tables.
 	$tables = $wpdb->get_col( "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND LEFT(TABLE_NAME,3)='wp_'" );
 	foreach ( $tables as $table ) {
 		if ( str_starts_with( $table, 'wp_sfi_' ) || ( str_starts_with( $table, 'wp_sp_' ) && ! str_starts_with( $table, 'wp_sp_identity_' ) ) ) {
@@ -285,7 +282,6 @@ if ( 'nested' === $phase ) {
 		'users' => 'verified',
 	);
 	proof( $statuses( $verify() ) === $all && 2 === (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$target}sp_spacefast_migrations WHERE fingerprint REGEXP '^[0-9a-f]{64}$'" ), 'content receipts verify an unchanged source' );
-	// Each edit keeps every COUNT/MAX the pre-content receipts hashed, so only row contents reveal it.
 	$edits = array(
 		'posts' => array(
 			array(
@@ -333,15 +329,11 @@ if ( 'nested' === $phase ) {
 		}
 	}
 	proof( $statuses( $verify() ) === $all, 'content receipts verify again once the source is restored' );
-	// A source subject that no longer matches the copied one is incomplete, checked before drift.
 	$option = 'spacefast_app_subject_' . $uid . '_imported-space';
-	// The source Space's options table, which the copier reads; not this request's option API.
 	$setSubject = static fn ( string $value ) => $wpdb->update( 'wp_options', array( 'option_value' => $value ), array( 'option_name' => $option ) );
 	proof( $setSubject( 'usr_' . str_repeat( 'ef', 32 ) ) === 1, 'source subject changed after the copy' );
 	$seen       = $statuses( $verify() );
 	proof( $seen === array_replace( $all, array( 'users' => 'incomplete' ) ), 'a changed source subject reports the users group incomplete: ' . json_encode( $seen ) );
-	// The subject is also part of the users fingerprint: with the target updated to match, the
-	// receipt written for the old subject drifts.
 	update_user_meta( $uid, 'sp_spacefastSubject', 'usr_' . str_repeat( 'ef', 32 ) );
 	proof( $statuses( $verify() ) === array_replace( $all, array( 'users' => 'drifted' ) ), 'a subject change the receipt never saw drifts the users group' );
 	proof( $setSubject( $subject ) === 1, 'source subject restored' );
@@ -463,13 +455,10 @@ if ( 'nested' === $phase ) {
 } elseif ( 'restore-subject' === $phase ) {
 	proof( add_user_meta( $uid, 'sp_spacefastSubject', $subject, true ) !== false, 'copied subject restored' );
 } elseif ( 'snapshot-users' === $phase ) {
-	// The operator's backup before the users copy: the target's users and usermeta as they were.
 	foreach ( array( 'users', 'usermeta' ) as $table ) {
 		proof( $wpdb->query( "CREATE TABLE {$target}{$table}_backup AS SELECT * FROM {$target}{$table}" ) !== false, "target $table backed up" );
 	}
 } elseif ( 'recover-subjects' === $phase ) {
-	// What the 409 tells an operator to do: restore the target users from that backup, delete the
-	// stale users receipt, and rerun. The rerun then copies the users and their subjects.
 	foreach ( array( 'users', 'usermeta' ) as $table ) {
 		proof( $wpdb->query( "DELETE FROM {$target}{$table}" ) !== false && $wpdb->query( "INSERT INTO {$target}{$table} SELECT * FROM {$target}{$table}_backup" ) !== false, "target $table restored from the backup" );
 	}

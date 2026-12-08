@@ -2,15 +2,6 @@
 
 declare(strict_types=1);
 
-/*
- * Runtime schema changes (docs/spec/spec.md §2.10) on an in-process WordPress: a field added to a
- * collection of a running site, stored as a numbered version, with no build.
- *
- * The site runs the compiled schema of tests/runtime-schema/base. Changes are applied in this
- * process; what they do is read back the way a client sees it, over HTTP from the harness's
- * `php -S`, because a version takes effect from the next request.
- */
-
 use SpacePress\RuntimeSchema\Loader;
 use SpacePress\RuntimeSchema\Refused;
 use SpacePress\Wp\SchemaVersions;
@@ -19,7 +10,6 @@ require __DIR__ . '/wp.php';
 require __DIR__ . '/harness.php';
 
 $base = require dirname( __DIR__ ) . '/runtime-schema/base.schema.php';
-// The build's articles have hooks that return a replacement object, as compiled code may.
 $base['collections']['articles']['hooks'] = array(
 	'beforeCreate' => 'articles__hook__beforeCreate',
 	'beforeUpdate' => 'articles__hook__beforeUpdate',
@@ -69,7 +59,6 @@ PHP,
 );
 $api                                      = $wp->url() . '/wp-json/spacepress/v1';
 
-/** @return array{int, mixed} status and decoded body, as $as (a test user name) or anonymous */
 function http( string $method, string $url, mixed $body = null, ?string $as = null ): array {
 	global $wp;
 	$ch = curl_init( $url );
@@ -118,7 +107,6 @@ $admin     = array(
 
 $versions = SchemaVersions::of( $wp->plugin() ) ?? throw new RuntimeException( 'the app set runtimeSchema: true' );
 
-// ================================================================ before any change
 eq(
 	'a site starts at version 0',
 	array( $versions->active(), $versions->list() ),
@@ -157,7 +145,6 @@ eq( 'an item is created on the build\'s schema', $status, 201 );
 );
 eq( 'a field the schema doesn\'t have is refused', array( $status, $problem['code'] ?? null, $problem['pointer'] ?? null ), array( 422, 'invalid_input', '/subtitle' ) );
 
-// ================================================================ propose writes nothing
 $subtitle = $add(
 	'subtitle',
 	array(
@@ -201,7 +188,6 @@ eq(
 eq( 'a proposal stores nothing', array( $versions->list(), get_option( Loader::option( 'rtschema' ), 'absent' ) ), array( array(), 'absent' ) );
 check( 'nor does it change the schema requests see', ! isset( $described()['kinds']['articles']['columns']['subtitle'] ) );
 
-// ================================================================ refusals
 eq( 'a field the build declares can\'t be redefined', $refusal( fn () => $versions->propose( $add( 'rating', array( 'type' => 'text' ) ) ) ), '422 F3001 /changes/0/field' );
 eq(
 	'a rule the compiler has is refused with its code',
@@ -276,7 +262,6 @@ eq(
 );
 eq( 'refusals store nothing', $versions->list(), array() );
 
-// ================================================================ apply: version 1
 $v1 = $versions->apply( 0, $subtitle, $admin );
 eq( 'the first change is version 1 on parent 0', array( $v1['version'], $v1['parent'], $v1['format'], $v1['actor'] ), array( 1, 0, 1, $admin ) );
 eq( 'it records the build it was validated on', $v1['build'], hash_file( 'sha256', "$wp->content/plugins/spacepress-app-rtschema/sp/app/schema.php" ) );
@@ -335,7 +320,6 @@ eq( 'and core REST enforces the rule too', $status, 422 );
 [$status, $types] = http( 'GET', $wp->url() . '/wp-json/wp/v2/sp_articles/' . $new['data']['id'] . '?context=edit&_fields=acf', null, 'editor' );
 check( 'the editor\'s field group has the field', array_key_exists( 'sp_subtitle', $types['acf'] ?? array() ), $types );
 
-// ================================================================ two changes on one parent
 eq( 'a second change on the same parent is a 409', $refusal( fn () => $versions->apply( 0, $add( 'stars', array( 'type' => 'integer' ) ), $admin ) ), '409 schema_conflict /parent' );
 eq( 'and stores nothing', count( $versions->list() ), 1 );
 eq( 'a name an earlier version added is taken', $refusal( fn () => $versions->apply( 1, $add( 'subtitle', array( 'type' => 'text' ) ), $admin ) ), '422 F3001 /changes/0/field' );
@@ -359,7 +343,6 @@ eq( 'proposed again on the new parent it is version 2, chained to version 1', ar
 [$status, $defaulted] = http( 'POST', "$api/articles", array( 'title' => 'Defaulted' ), 'editor' );
 eq( 'a default applies to new items', array( $status, $defaulted['data']['stars'] ?? null ), array( 201, 3 ) );
 
-// Two processes apply on the same parent at the same moment: one becomes the next version, the other gets the 409.
 $script = "$wp->dir/apply.php";
 file_put_contents(
 	$script,
@@ -418,11 +401,6 @@ $rows = $versions->list();
 eq( 'exactly one of them was stored', array( count( $rows ), $rows[2]['changes'][0]['field'] ), array( 3, $outcomes[0]['field'] ) );
 $winner = $outcomes[0]['field'];
 
-// ================================================================ apply and deploy share one lock
-// A deploy holds the schema lock while it migrates. An apply that starts meanwhile waits for it, and
-// then checks the change against the build that is live, not the one its own request loaded. On a
-// managed build store each build has its own directory, so the deploy changes which build the site
-// runs (the recorded build hash), never the file this request loaded: that is what the deploy here does.
 $hold = "$wp->dir/hold.php";
 file_put_contents(
 	$hold,
@@ -454,13 +432,11 @@ $deployer = proc_open(
 	$pipes
 );
 eq( 'the deploy holds the lock', fgets( $pipes[1] ), "held\n" );
-// Without the shared lock this apply would land before the deploy records its build, and be accepted.
 $lockRefusal = $refusal( fn () => $versions->apply( count( $versions->list() ), $add( 'lockProbe', array( 'type' => 'text' ) ), $admin ) );
 proc_close( $deployer );
 eq( 'an apply during a deploy waits for it, and is checked against the build the deploy made live', $lockRefusal, '409 schema_build_changed /changes' );
 update_option( 'sp_rtschema_schema', $recorded, false );
 
-// ================================================================ the option is a copy of the versions
 delete_option( Loader::option( 'rtschema' ) );
 check( 'without its option the site serves the build\'s schema', ! isset( $described()['kinds']['articles']['columns']['subtitle'] ) );
 $v4      = $versions->apply(
@@ -478,8 +454,6 @@ $columns = $described()['kinds']['articles']['columns'];
 check( 'the next change rebuilds it from the stored versions', 4 === $v4['version'] && isset( $columns['subtitle'], $columns['stars'], $columns[ $winner ], $columns['teaser'] ), array_keys( $columns ) );
 eq( 'and the stored value is still there', http( 'GET', "$api/articles/{$new['data']['id']}" )[1]['data']['subtitle'], 'Now it fits' );
 
-// ================================================================ a build deployed over runtime changes
-// A build that declares the field itself (as it would after `spacepress pull`, here with a tighter rule): its declaration is used.
 $declares = $base;
 $declares['collections']['articles']['columns']['subtitle'] = array(
 	'type'  => 'text',
@@ -500,7 +474,6 @@ eq( 'and still gets the fields it doesn\'t declare', isset( $d['kinds']['article
 eq( 'the build\'s rule is the one enforced', $status, 422 );
 eq( 'the value stored under the runtime field is the build\'s field\'s value', http( 'GET', "$api/articles/{$new['data']['id']}" )[1]['data']['subtitle'], 'Now it fits' );
 
-// A build that declares a relation under a runtime field's name: the relation is used, the field's data stays.
 $related = $base;
 $related['collections']['articles']['relations']['stars'] = array(
 	'kind'       => 'many',
@@ -514,8 +487,6 @@ $columns = $described()['kinds']['articles']['columns'];
 check( 'a build\'s relation wins over a runtime field of the same name', ! isset( $columns['stars'] ) && isset( $columns['teaser'] ), array_keys( $columns ) );
 eq( 'and the field\'s stored values are untouched', $wp->scalar( "SELECT meta_value FROM {prefix}postmeta WHERE post_id = ? AND meta_key = 'sp_stars'", array( $defaulted['data']['id'] ) ), '3' );
 
-// A build that ran on the site declared `mood` as an integer. Another build is served now, without
-// it; a runtime change can't give `mood` another type, whichever build the request runs.
 $moody = $base;
 $moody['collections']['articles']['columns']['mood'] = array( 'type' => 'integer' );
 $wp->writeSchema( $moody );
@@ -527,7 +498,6 @@ eq( 'a runtime field can\'t take a name an earlier build stored as another type'
 [$status] = http( 'POST', $wp->url() . '/__rtschema_propose', $add( 'mood', array( 'type' => 'integer' ) ) );
 eq( 'it can take it with the same type', $status, 200 );
 
-// A build without the runtime changes (the project was not pulled): nothing is dropped.
 $wp->writeSchema( $base );
 $d = $described();
 eq(
@@ -544,13 +514,11 @@ eq(
 );
 eq( 'and their data', http( 'GET', "$api/articles/{$new['data']['id']}" )[1]['data']['subtitle'], 'Now it fits' );
 
-// A build that drops the collection: the versions stay, and its fields have nowhere to go.
 $without = $base;
 unset( $without['collections']['articles'] );
 $wp->writeSchema( $without );
 eq( 'a build without the kind serves without it', array( isset( $described()['kinds']['articles'] ), count( $versions->list() ) ), array( false, 4 ) );
 
-// ================================================================ the flag off
 $off = $base;
 unset( $off['runtimeSchema'] );
 $wp->writeSchema( $off );
@@ -570,7 +538,6 @@ eq( 'its stored values and versions are untouched', array( $wp->scalar( "SELECT 
 $wp->writeSchema( $base );
 eq( 'turning the flag back on brings the fields and values back', http( 'GET', "$api/articles/{$new['data']['id']}" )[1]['data']['subtitle'], 'Now it fits' );
 
-// ================================================================ new kinds, labels, removal and rollback
 $set          = static fn ( array ...$changes ): array => array(
 	'format'  => 1,
 	'changes' => $changes,
@@ -675,7 +642,6 @@ eq(
 	)
 );
 
-// Names that are taken.
 eq(
 	'a collection named like the build\'s is refused',
 	$refusal(
@@ -721,7 +687,6 @@ eq(
 	'422 schema_reserved /changes/0/kind'
 );
 
-// Fields, a label and presentation on the new kinds; then all of it rolled back as a new version.
 $grown = $versions->apply(
 	$count(),
 	$set(
@@ -811,7 +776,6 @@ $versions->apply(
 );
 eq( 'added again as the same type, its value is there', http( 'GET', "$api/events/{$event['data']['id']}" )[1]['data']['venue'] ?? null, 'Town hall' );
 
-// Removing a kind hides it; nothing is dropped.
 $removed = $versions->propose(
 	$set(
 		array(
@@ -869,7 +833,6 @@ eq(
 );
 problem( 'a version that doesn\'t exist has no reversal', fn () => $versions->reversal( 999 ), 404, 'not_found' );
 
-// A build that declares a kind the site added (after `spacepress pull`): the build's is used.
 $declared                          = $base;
 $declared['collections']['events'] = array( 'label' => 'From the build' ) + \SpacePress\RuntimeSchema\Kinds::expandCollection(
 	'events',
@@ -888,7 +851,6 @@ $wp->writeSchema( $declared );
 $d = $described();
 eq( 'a build that declares a runtime kind uses its own declaration and keeps the runtime field on it', array( $d['kinds']['events']['label'], isset( $d['kinds']['events']['columns']['venue'] ) ), array( 'From the build', true ) );
 eq( 'the item is the same post', http( 'GET', "$api/events/{$event['data']['id']}" )[1]['data']['title'] ?? null, 'Launch' );
-// (This process loaded the build before that update, so it asks a fresh one, as a request would.)
 [$status, $inUse] = http(
 	'POST',
 	$wp->url() . '/__rtschema_propose',
@@ -902,15 +864,12 @@ eq( 'the item is the same post', http( 'GET', "$api/events/{$event['data']['id']
 eq( 'a kind the build declares can\'t be removed at runtime, whoever added it', array( $status, $inUse['code'] ?? null, $inUse['pointer'] ?? null ), array( 422, 'schema_in_use', '/changes/0/kind' ) );
 $wp->writeSchema( $base );
 
-// ================================================================ the ways in: abilities, the command, the admin screen
-// Core runs a read-only ability with GET (input in the query string) and any other with POST.
 $run    = static function ( string $ability, array $input, ?string $as ) use ( $wp ): array {
 	$url = $wp->url() . "/wp-json/wp-abilities/v1/abilities/rtschema/$ability/run";
 
 	if ( 'schema-apply' === $ability ) {
 		return http( 'POST', $url, array( 'input' => $input ), $as );
 	}
-	// Over GET the changes travel as one JSON string.
 	if ( isset( $input['changes'] ) ) {
 		$input['changes'] = json_encode( $input['changes'] );
 	}
@@ -922,7 +881,6 @@ $newest = static function (): int {
 
 	return array() === $rows ? 0 : end( $rows )['version'];
 };
-// `wp spacepress schema …` as WP-CLI runs it (the runtime registers it for WP-CLI only).
 $schemaCli = static function ( array $args, array $flags = array() ): array {
 	if ( ! class_exists( 'WP_CLI' ) ) {
 		eval( 'final class WP_CLI { public static array $lines = []; public static function line(string $s): void { self::$lines[] = $s; } public static function halt(int $c): never { throw new WpCliHalt($c); } }' );
@@ -934,14 +892,12 @@ $schemaCli = static function ( array $args, array $flags = array() ): array {
 };
 $count     = count( $versions->list() );
 
-// Reading: administrators only.
 eq( 'anonymous can\'t read the schema versions', $run( 'schema-read', array(), null )[0], 401 );
 eq( 'an editor can\'t either', $run( 'schema-read', array(), 'editor' )[0], 403 );
 [$status, $read] = $run( 'schema-read', array(), 'admin' );
 eq( 'an administrator reads the active version and every stored one', array( $status, $read['version'] ?? null, count( $read['versions'] ?? array() ) ), array( 200, $newest(), $count ) );
 check( 'each version says what it changed, and no secret is in it', isset( $read['versions'][0]['changes'][0]['op'] ) && ! str_contains( json_encode( $read ), $wp->appPassword( 'admin' ) ), $read['versions'][0] ?? null );
 
-// Proposing writes nothing.
 $change = array(
 	'op'         => 'addField',
 	'kind'       => 'articles',
@@ -982,7 +938,6 @@ eq(
 );
 eq( 'a refusal keeps its code and pointer over the run route', array( $status, $refused['code'] ?? null, $refused['data']['pointer'] ?? null ), array( 422, 'sp_schema_invalid', '/changes/0/definition' ) );
 
-// Applying needs its own capability; an application password can be denied it.
 eq(
 	'an editor can\'t apply',
 	$run(
@@ -1068,14 +1023,9 @@ eq(
 	),
 	array( 200, 200 )
 );
-// A denied password that mints another one (core's own route allows it for an unscoped password)
-// hands the deny on: the new password was created by a denied credential.
 [$status, $minted] = http( 'POST', $wp->url() . '/wp-json/wp/v2/users/me/application-passwords', array( 'name' => 'minted while denied' ), 'admin' );
 eq( 'a denied password can still create another one through core', $status, 201 );
 $mintedAuth = 'admin:' . $minted['password'];
-// A password made over core's route starts read-only (SpacePress's default scope); its owner grants writes
-// on purpose. Even then the deny its maker carried must hold.
-// (This process read the user's passwords before the HTTP request made one: read them again.)
 wp_cache_delete( $wp->userId( 'admin' ), 'user_meta' );
 \SpacePress\Wp\AgentScope::store(
 	$wp->userId( 'admin' ),
@@ -1122,8 +1072,6 @@ $runAs                   = static function ( string $ability, array $input, stri
 eq( 'a password a denied one created can\'t apply either: the deny passed to it', array( $status, $mintedAnswer['code'] ?? null ), array( 403, 'sp_forbidden' ) );
 [$status] = $runAs( 'schema-read', array(), $mintedAuth );
 eq( 'it signs in fine otherwise', $status, 405 );
-// Core lets an administrator create passwords for another user too: one a denied password makes for
-// someone else is denied as well.
 $colleague               = $wp->addUser( 'colleague_admin', 'admin' );
 [$status, $forColleague] = http( 'POST', $wp->url() . "/wp-json/wp/v2/users/$colleague/application-passwords", array( 'name' => 'made by a denied password' ), 'admin' );
 eq( 'a denied password can create one for another administrator through core', $status, 201 );
@@ -1155,7 +1103,6 @@ eq(
 	)[0],
 	403
 );
-// A deny list written as the first release documented it, a list of password UUIDs, still denies.
 update_option( 'sp_rtschema_schema_apply_denied', array( $applied['actor']['credential']['uuid'] ) );
 eq(
 	'a password UUID listed on its own is denied',
@@ -1175,8 +1122,6 @@ eq(
 	)[0],
 	403
 );
-// A user denied for SpacePress Identity access tokens who uses a token to create an application password
-// through core: the new password is denied too, so the token can't get round the deny that way.
 \SpacePress\Identity\Plugin::$db->insert(
 	'applications',
 	array(
@@ -1267,7 +1212,6 @@ eq(
 	403
 );
 eq( 'it signs in fine otherwise', $runAs( 'schema-read', array(), "admin:{$fromBearer['password']}" )[0], 405 );
-// Denying a user's application passwords as a kind: every one of them, present and future.
 update_option(
 	'sp_rtschema_schema_apply_denied',
 	array(
@@ -1315,8 +1259,6 @@ eq(
 	200
 );
 
-// Revoking the capability. WordPress's own `wp cap remove administrator sp_apply_schema` removes it
-// from the role; it stays removed. So does an explicit false.
 $role = get_role( 'administrator' );
 $role->remove_cap( \SpacePress\RuntimeSchema\Surfaces::APPLY );
 eq(
@@ -1375,24 +1317,17 @@ eq(
 	)[0],
 	200
 );
-// The grant happens once: an administrator account made later gets it from the role, and taking it
-// from that one user holds while the role keeps it: the user gets the capability as false.
 $later = $wp->addUser( 'later_admin', 'admin' );
 check( 'a later administrator holds the capability through the role', user_can( $later, \SpacePress\RuntimeSchema\Surfaces::APPLY ) );
 ( new WP_User( $later ) )->add_cap( \SpacePress\RuntimeSchema\Surfaces::APPLY, false );
 check( 'given it as false, that one administrator doesn\'t hold it, though the role does', ! user_can( $later, \SpacePress\RuntimeSchema\Surfaces::APPLY ) && user_can( $wp->userId( 'admin' ), \SpacePress\RuntimeSchema\Surfaces::APPLY ) );
-// A site that took it from the role before the grant was recorded (an explicit false, as the first
-// release had it) keeps it taken when the grant runs.
 $role->add_cap( \SpacePress\RuntimeSchema\Surfaces::APPLY, false );
 delete_option( 'sp_schema_apply_granted' );
 \SpacePress\RuntimeSchema\Surfaces::grant();
 check( 'the grant leaves a false on the role as it is', ! user_can( $wp->userId( 'admin' ), \SpacePress\RuntimeSchema\Surfaces::APPLY ), get_role( 'administrator' )->capabilities[ \SpacePress\RuntimeSchema\Surfaces::APPLY ] ?? 'absent' );
 $role->add_cap( \SpacePress\RuntimeSchema\Surfaces::APPLY );
 
-// The abilities are on the app's MCP server with the rest of its tools.
 $tools = array_column( \SpacePress\Wp\Abilities\Register::operations(), 'agents', 'name' );
-// A credential without personal data (SpacePress's default scope for agent passwords) reads the versions
-// without who made them: the actor's login and application password name are personal data.
 [$status, $private] = http( 'POST', $wp->url() . '/wp-json/wp/v2/users/me/application-passwords', array( 'name' => 'no personal data' ), 'admin' );
 wp_cache_delete( $wp->userId( 'admin' ), 'user_meta' );
 \SpacePress\Wp\AgentScope::store(
@@ -1429,7 +1364,6 @@ eq(
 );
 check( 'nor in the line saying who made each version', ! str_contains( json_encode( array_column( $privateRead['versions'] ?? array(), 'by' ) ), 'admin' ) && ! str_contains( json_encode( array_column( $privateRead['versions'] ?? array(), 'by' ) ), 'application password' ), array_column( $privateRead['versions'] ?? array(), 'by' ) );
 eq( 'a credential with personal data still sees them', isset( $run( 'schema-read', array(), 'admin' )[1]['versions'][0]['actor']['login'] ), true );
-// Applying answers with the stored version; without personal data, without the login and password name.
 \SpacePress\Wp\AgentScope::store(
 	$wp->userId( 'admin' ),
 	$private['uuid'],
@@ -1467,7 +1401,6 @@ eq(
 
 eq( 'the three are agent tools', array( $tools['rtschema/schema-read'] ?? null, $tools['rtschema/schema-propose'] ?? null, $tools['rtschema/schema-apply'] ?? null ), array( true, true, true ) );
 
-// `wp spacepress schema`: list, diff, apply, rollback.
 [$code, $listed] = $schemaCli( array( 'list' ) );
 eq( 'schema list: one line per version, newest last', array( $code, count( $listed['data'] ), end( $listed['data'] )['version'], end( $listed['data'] )['changes'] ), array( 0, $newest(), $newest(), 1 ) );
 [$code, $diff] = $schemaCli( array( 'diff', (string) $applied['version'] ) );
@@ -1512,9 +1445,6 @@ eq(
 [$code, $bad] = $schemaCli( array( 'diff', 'x' ) );
 eq( 'a bad argument says how to call it', array( $code, $bad['error']['code'] ?? null ), array( 1, 'invalid_command' ) );
 
-// ================================================================ the chain and the option are checked
-// The version rows are chained by hash; a row edited in the database breaks the chain. The site then
-// keeps serving the last state that checked out and says why, and refuses to apply on top of it.
 $table      = $wp->connection()->prefix() . 'sp__schema_versions';
 $goodState  = get_option( Loader::option( 'rtschema' ) );
 $rowsBefore = $versions->list();
@@ -1536,14 +1466,12 @@ $wp->exec(
 );
 $d = $described();
 eq( 'the next request finds the broken chain itself, before anything reads the versions', array( $d['runtimeSchema']['version'], $d['runtimeSchema']['problem'] ?? null ), array( $goodState['version'], 'schema version 2 does not match its hash' ) );
-// A deployment's preflight reads the versions through verify(): the same refusal, and nothing written.
 $optionBefore = get_option( Loader::option( 'rtschema' ) );
 eq( 'verify refuses a broken chain as list does', $refusal( fn () => $versions->verify() ), '409 schema_chain_broken /changes' );
 wp_cache_delete( 'alloptions', 'options' );
 wp_cache_delete( Loader::option( 'rtschema' ), 'options' );
 eq( 'and records nothing on the option', get_option( Loader::option( 'rtschema' ) ), $optionBefore );
 eq( 'a broken chain refuses the next change, naming the first version that doesn\'t check out', $refusal( fn () => $versions->apply( count( $rowsBefore ), $add( 'afterForgery', array( 'type' => 'text' ) ), $admin ) ), '409 schema_chain_broken /changes' );
-// The admin screen says so instead of failing.
 wp_set_current_user( $wp->userId( 'admin' ) );
 $screenLines = ( static function (): array|string {
 	try {
@@ -1553,7 +1481,6 @@ $screenLines = ( static function (): array|string {
 	}
 } )();
 eq( 'the admin screen shows a broken chain instead of failing', is_array( $screenLines ) && str_contains( implode( ' ', $screenLines ), 'does not match its hash' ), true );
-// An option written while the chain is broken stays unserved: nothing seals content no version made.
 $planted = $goodState;
 $planted['collections']['articles']['columns']['planted'] = array( 'type' => 'text' );
 unset( $planted['seal'] );
@@ -1571,7 +1498,6 @@ eq(
 $wp->exec( "UPDATE `$table` SET `changes` = ? WHERE `app` = 'rtschema' AND `version` = 2", array( json_encode( $second['changes'] ) ) );
 eq( 'restoring the row restores the chain the next time the versions are read', array( count( $versions->list() ), $described()['runtimeSchema']['problem'] ?? null ), array( count( $rowsBefore ), null ) );
 
-// An option rewritten by something other than apply: its own hash no longer matches its content.
 $forged = $goodState;
 $forged['collections']['articles']['columns']['planted'] = array( 'type' => 'text' );
 update_option( Loader::option( 'rtschema' ), $forged, true );
@@ -1588,7 +1514,6 @@ eq(
 [$code, $listed] = $schemaCli( array( 'list' ) );
 eq( 'reading the versions rebuilds it from the table', array( $code, isset( $described()['kinds']['articles']['columns']['subtitle'] ), $described()['runtimeSchema']['problem'] ?? null ), array( 0, true, null ) );
 
-// An option at version 0 without a seal (apply never writes one) is not served either.
 $zero = array(
 	'format'      => 1,
 	'version'     => 0,
@@ -1601,7 +1526,6 @@ $d = $described();
 eq( 'an unsealed option at version 0 is not served, and the API says so', array( isset( $d['kinds']['articles']['columns']['zeroPlanted'] ), $d['runtimeSchema']['version'], isset( $d['runtimeSchema']['problem'] ) ), array( false, 0, true ) );
 update_option( Loader::option( 'rtschema' ), $kept, true );
 
-// Deleting the newest versions is noticed: the option remembers the version it was written for.
 $rowsNow = $versions->list();
 $last    = end( $rowsNow );
 $wp->exec( "DELETE FROM `$table` WHERE `app` = 'rtschema' AND `version` = ?", array( $last['version'] ) );
@@ -1612,8 +1536,6 @@ $wp->exec(
 );
 eq( 'and putting it back mends it', count( $versions->list() ), count( $rowsNow ) );
 
-// ================================================================ a format this runtime doesn't know
-// Sealed, so it is the format check that turns it away, not the seal.
 $state = get_option( Loader::option( 'rtschema' ) );
 update_option( Loader::option( 'rtschema' ), Loader::sealed( array( 'format' => 2 ) + $state ), true );
 $d = $described();

@@ -1,8 +1,3 @@
-//! The `spacepress` command line: one table, build commands here, site commands through WP-CLI
-//! (docs/decisions/2026-11-07-one-cli.md). The fixture tests use a stand-in `wp` on PATH; the
-//! WordPress test serves a real WordPress on SQLite (tests/php/wp.php serve) and checks that
-//! `spacepress <site cmd> --site @alias` answers exactly what `wp @alias spacepress <site cmd>` answers.
-
 #![cfg(feature = "cli")]
 
 use std::io::{BufRead, Write};
@@ -21,7 +16,6 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-/// A directory with an executable `wp` that prints its arguments and stdin as JSON, then exits 7.
 fn fake_wp() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let script = dir.path().join("wp");
@@ -82,14 +76,12 @@ fn help_lists_build_and_site_commands_from_one_table() {
             );
         }
     }
-    // No command and an unknown command both print the same help on stderr and exit 2.
     let bare = first().output().unwrap();
     assert_eq!(bare.status.code(), Some(2));
     assert_eq!(text(&bare.stderr), help);
     let unknown = first().arg("frobnicate").output().unwrap();
     assert_eq!(unknown.status.code(), Some(2));
     assert_eq!(text(&unknown.stderr), format!("no command frobnicate\n{help}"));
-    // `spacepress help <command>` prints that command's arguments.
     let jobs = first().args(["help", "jobs"]).output().unwrap();
     assert_eq!(
         text(&jobs.stdout),
@@ -112,7 +104,6 @@ fn site_commands_forward_arguments_stdin_and_exit_status_to_wp_cli() {
     );
     assert_eq!(seen["stdin"], "<?php return [];");
 
-    // `spacepress wp` forwards any WP-CLI command; `--site=@x` works too.
     let mut command = first();
     command.args(["wp", "--site=@staging", "plugin", "list", "--format=json"]);
     with_path(&mut command, wp.path());
@@ -127,7 +118,6 @@ fn site_commands_forward_arguments_stdin_and_exit_status_to_wp_cli() {
 
 #[test]
 fn migrate_takes_flags_only_and_points_an_import_at_the_importer() {
-    // `spacepress migrate` applies the app's database migrations on the site, with its flags.
     let wp = fake_wp();
     let mut command = first();
     command.args([
@@ -151,7 +141,6 @@ fn migrate_takes_flags_only_and_points_an_import_at_the_importer() {
             "--mark-applied=0002_likes"
         ])
     );
-    // A word after it never reaches the site, wherever --site sits.
     for args in [
         vec!["migrate", "app", "--from", "zero-0.8", "x", "--out", "y"],
         vec!["migrate", "--site", "@prod", "app"],
@@ -176,7 +165,6 @@ fn migrate_takes_flags_only_and_points_an_import_at_the_importer() {
 
 #[test]
 fn abilities_pull_runs_here_and_bare_abilities_forwards_to_the_site() {
-    // `abilities pull` reads a site over HTTP from this binary; `abilities` alone is `wp spacepress abilities`.
     let wp = fake_wp();
     let mut command = first();
     command.args(["abilities", "--site", "@prod"]);
@@ -199,7 +187,6 @@ fn abilities_pull_runs_here_and_bare_abilities_forwards_to_the_site() {
 
 #[test]
 fn styles_pull_reads_the_site_through_wp_cli_and_refuses_a_url() {
-    // The site answers through WP-CLI: an alias runs `wp @alias spacepress styles export`.
     let wp = fake_wp();
     let project = tempfile::tempdir().unwrap();
     let mut command = first();
@@ -210,7 +197,6 @@ fn styles_pull_reads_the_site_through_wp_cli_and_refuses_a_url() {
     with_path(&mut command, wp.path());
     let out = command.output().unwrap();
     assert_eq!(out.status.code(), Some(1));
-    // The stand-in prints its arguments, which is no answer: nothing is written.
     assert!(
         text(&out.stderr).contains("\"args\":[\"@prod\",\"spacepress\",\"styles\",\"export\"]"),
         "{}",
@@ -274,8 +260,6 @@ fn remote_commands_sign_in_one_way() {
         }
         cmd.output().unwrap()
     };
-    // Signed out, every command that needs a site's credential says how to sign in, before it
-    // reaches the site.
     let site = "http://127.0.0.1:9";
     for (args, code) in [(&["sync", "--site", site][..], 3), (&["pull", "--site", site][..], 1)] {
         let out = run(args, &[]);
@@ -291,7 +275,6 @@ fn remote_commands_sign_in_one_way() {
             text(&out.stderr)
         );
     }
-    // A credential written into the address is refused and never printed, signed in or not.
     for args in [
         &["sync", "--site", "https://demo:SENTINEL@example.test"][..],
         &["pull", "--site", "https://demo:SENTINEL@example.test"][..],
@@ -308,7 +291,6 @@ fn remote_commands_sign_in_one_way() {
             );
         }
     }
-    // Both variables at once is refused, by every command alike.
     for args in [&["sync", "--site", site][..], &["pull", "--site", site][..]] {
         let out = run(args, &[("SP_APP_PASSWORD", "a:b"), ("SP_TOKEN", "t")]);
         assert!(
@@ -323,8 +305,6 @@ fn remote_commands_sign_in_one_way() {
         "{}",
         text(&out.stderr)
     );
-    // What `spacepress login` stores is what sync signs in with: past the credential check, the
-    // command reaches the site (and fails there, since nothing listens on port 9).
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(
         config.join("sites.json"),
@@ -338,7 +318,6 @@ fn remote_commands_sign_in_one_way() {
         "the stored password is never printed: {}",
         text(&out.stderr)
     );
-    // A stored login without its password is reported, not used.
     std::fs::write(
         config.join("sites.json"),
         serde_json::json!({"sites": {site: {"rest": format!("{site}/wp-json"), "user": "admin"}}}).to_string(),
@@ -352,10 +331,8 @@ fn remote_commands_sign_in_one_way() {
         "{}",
         text(&out.stderr)
     );
-    // The environment overrides the stored credential (CI): the incomplete entry is never read.
     let out = run(&["sync", "--site", site], &[("SP_APP_PASSWORD", "ci:password")]);
     assert!(!text(&out.stderr).contains("incomplete"), "{}", text(&out.stderr));
-    // Deploying takes an application password: a bearer token is refused before anything is sent.
     std::fs::write(work.path().join("spacepress.config.ts"), CONFIG).unwrap();
     let out = run(&["push", "--site", site], &[("SP_TOKEN", "t")]);
     assert_eq!(out.status.code(), Some(1));
@@ -381,7 +358,6 @@ fn push_and_login_say_what_they_need_before_they_reach_a_site() {
             .output()
             .unwrap()
     };
-    // Not a project.
     let out = run(&["push"]);
     assert_eq!(out.status.code(), Some(1));
     assert!(
@@ -390,13 +366,11 @@ fn push_and_login_say_what_they_need_before_they_reach_a_site() {
         text(&out.stderr)
     );
     std::fs::write(project.join("spacepress.config.ts"), CONFIG).unwrap();
-    // A project nobody ran `spacepress login` in.
     let out = run(&["push"]);
     assert_eq!(out.status.code(), Some(1));
     assert!(
         text(&out.stderr).starts_with("this project has no site to deploy to. Run spacepress login <site-url> here")
     );
-    // A site with no stored credential: nothing is compiled or sent.
     let out = run(&["push", "--site", "http://127.0.0.1:9/"]);
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(
@@ -407,7 +381,6 @@ fn push_and_login_say_what_they_need_before_they_reach_a_site() {
     let out = run(&["push", "--force"]);
     assert_eq!(out.status.code(), Some(1));
     assert!(text(&out.stderr).starts_with("unknown option --force\nusage: spacepress push"));
-    // `spacepress login` takes a site's address and nothing that could carry a credential.
     for site in [
         "example.test",
         "https://user:secret@example.test",
@@ -419,7 +392,6 @@ fn push_and_login_say_what_they_need_before_they_reach_a_site() {
     }
     let out = run(&["login"]);
     assert_eq!(out.status.code(), Some(1));
-    // Forgetting a site nobody signed in to is not an error, and creates nothing.
     let out = run(&["logout", "https://example.test/"]);
     assert!(out.status.success());
     assert!(!config.exists());
@@ -434,7 +406,6 @@ fn logout_revokes_remote_application_password_before_forgetting_local_credential
     let config = work.path().join("config");
     std::fs::create_dir_all(&config).unwrap();
 
-    // 1. Successful remote introspect + DELETE revokes on the site and removes local sites.json entry.
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let addr = listener.local_addr().unwrap();
     let site = format!("http://{addr}");
@@ -515,7 +486,6 @@ fn logout_revokes_remote_application_password_before_forgetting_local_credential
         serde_json::from_slice(&std::fs::read(config.join("sites.json")).unwrap()).unwrap();
     assert!(remaining["sites"].as_object().unwrap().is_empty());
 
-    // 2. When the site cannot be reached, logout warns on stderr and still removes the local entry.
     let dead_site = "http://127.0.0.1:1";
     std::fs::write(
         config.join("sites.json"),
@@ -553,7 +523,6 @@ fn plugin_writes_the_archive_where_it_is_told() {
     let out = first().arg("plugin").current_dir(work.path()).output().unwrap();
     assert!(out.status.success(), "{}", text(&out.stderr));
     let default = std::fs::read(work.path().join("spacepress.zip")).unwrap();
-    // A ZIP archive: the local file header's signature.
     assert_eq!(&default[..4], b"PK\x03\x04");
     let named = work.path().join("out/spacepress-plugin.zip");
     let out = first().args(["plugin", "--out"]).arg(&named).output().unwrap();
@@ -563,7 +532,6 @@ fn plugin_writes_the_archive_where_it_is_told() {
     assert_eq!(out.status.code(), Some(2));
 }
 
-/// The served WordPress, stopped (and its directory removed) on drop.
 struct Served(Child);
 
 impl Drop for Served {
@@ -578,9 +546,6 @@ const notes = table({ title: f.text() }, { access: { read: "anyone" } });
 export { notes }; export const stamp = job({}, async (_ctx, _input: { n?: number }) => {}); export default defineConfig({ name: "clilane" });
 "#;
 
-/// `spacepress <site cmd> --site @lane` and `wp @lane spacepress <site cmd>` on one real WordPress: the same
-/// stdout, the same exit status. Needs PHP 8.2+ with pdo_sqlite and network for the pinned
-/// downloads (cached in tests/wp/cache), as tests/sync.rs does.
 #[test]
 fn site_commands_reach_wp_zero_on_a_real_wordpress_and_answer_the_same_json() {
     let project = tempfile::tempdir().unwrap();
@@ -611,8 +576,6 @@ fn site_commands_reach_wp_zero_on_a_real_wordpress_and_answer_the_same_json() {
     let _served = Served(child);
     let served: serde_json::Value = serde_json::from_str(&line).unwrap_or_else(|_| panic!("serve: {line}"));
 
-    // A real `wp` on PATH (the pinned phar) and a WP-CLI alias for the served site, as an author
-    // would configure one in wp-cli.yml.
     let tools = tempfile::tempdir().unwrap();
     let wp = tools.path().join("wp");
     std::fs::write(
@@ -670,19 +633,15 @@ fn site_commands_reach_wp_zero_on_a_real_wordpress_and_answer_the_same_json() {
         serde_json::from_slice(&a.stdout).unwrap_or_else(|_| panic!("{args:?}: {}", text(&a.stdout)))
     };
 
-    // Read-only commands answer the same JSON both ways.
     let empty = same(&["jobs", "list"]);
     assert_eq!(empty, serde_json::json!({"data": []}));
     assert_eq!(same(&["find", "notes"]), serde_json::json!({"data": []}));
-    // A write through `spacepress`, read back both ways.
     let inserted = forwarded(&["insert", "notes", r#"{"title":"From first"}"#]);
     assert_eq!(inserted.status.code(), Some(0), "{}", text(&inserted.stdout));
     let found = same(&["find", "notes"]);
     assert_eq!(found["data"][0]["title"], "From first");
-    // A failing command keeps WP-CLI's exit status and error document.
     let bad = same(&["jobs", "retry", "no-such-job"]);
     assert!(bad["error"]["code"].is_string(), "{bad}");
-    // Identity lives under the one `spacepress` namespace.
     let app = same(&[
         "identity",
         "app",
@@ -695,8 +654,6 @@ fn site_commands_reach_wp_zero_on_a_real_wordpress_and_answer_the_same_json() {
     assert_eq!(app["data"]["id"], "app_lane", "{app}");
     let usage = same(&["identity", "frobnicate"]);
     assert_eq!(usage["error"]["code"], "invalid_command");
-    // `spacepress mcp --allow-remote-read`: `query` reads the same site through the same forwarding, by
-    // the kind's name, with its filter; a kind the site lacks is the site's own error document.
     let mut mcp = Mcp::start(project.path(), &["--allow-remote-read"], |command| env(command));
     mcp.modern = true;
     forwarded(&["insert", "notes", r#"{"title":"Second"}"#]);
@@ -718,14 +675,11 @@ fn site_commands_reach_wp_zero_on_a_real_wordpress_and_answer_the_same_json() {
         "{unknown}"
     );
     mcp.finish();
-    // `spacepress styles pull`: the owner's Global Styles on the site become the project's sp/theme.json
-    // and sp/_generated/theme.css; a second pull with --check finds nothing to change.
     let mut command = Command::new(&wp);
     command.args([
         "@lane",
         "eval",
         "--user=admin",
-        // As the Styles screen saves it: the user origin's palette, unkeyed.
         "$p = WP_Theme_JSON_Resolver::get_user_data_from_wp_global_styles(wp_get_theme(), true); \
          wp_update_post(['ID' => $p['ID'], 'post_content' => wp_slash(wp_json_encode(['version' => 3, 'isGlobalStylesUserThemeJSON' => true, \
          'settings' => ['color' => ['palette' => [['slug' => 'brand', 'color' => '#123456', 'name' => 'Brand']]]]]))]);",
@@ -763,7 +717,6 @@ fn site_commands_reach_wp_zero_on_a_real_wordpress_and_answer_the_same_json() {
     );
     let again = pull(&["--check"]);
     assert_eq!(again.status.code(), Some(0), "{}", text(&again.stderr));
-    // `spacepress wp` reaches plain WordPress commands.
     let mut command = first();
     command.args(["wp", "--site", "@lane", "option", "get", "blogname"]);
     env(&mut command);
@@ -776,11 +729,6 @@ fn site_commands_reach_wp_zero_on_a_real_wordpress_and_answer_the_same_json() {
     );
 }
 
-// ---------------------------------------------------------------------------------------------
-// `spacepress mcp`: the real binary driven over stdin and stdout, one JSON-RPC message per line.
-// ---------------------------------------------------------------------------------------------
-
-/// What every 2026-07-28 request carries in `params._meta`.
 fn modern_meta() -> serde_json::Value {
     serde_json::json!({
         "io.modelcontextprotocol/protocolVersion": "2026-07-28",
@@ -794,7 +742,6 @@ struct Mcp {
     stdin: Option<std::process::ChildStdin>,
     lines: std::sync::mpsc::Receiver<String>,
     next_id: u64,
-    /// Send the per-request metadata of 2026-07-28 instead of opening with `initialize`.
     modern: bool,
 }
 
@@ -827,7 +774,6 @@ impl Mcp {
         }
     }
 
-    /// A server whose client opened with the `initialize` handshake.
     fn initialized(project: &Path, flags: &[&str]) -> Mcp {
         let mut mcp = Mcp::start(project, flags, |_| {});
         let opened = mcp.result(
@@ -850,7 +796,6 @@ impl Mcp {
         self.write(&serde_json::json!({ "jsonrpc": "2.0", "method": method }).to_string());
     }
 
-    /// The next message. Everything the server writes to stdout is one JSON object on one line.
     fn read(&mut self) -> serde_json::Value {
         let line = self
             .lines
@@ -879,7 +824,6 @@ impl Mcp {
         answer["result"].clone()
     }
 
-    /// `tools/call`: the result. A successful one's text content is its structured content as JSON.
     fn call(&mut self, tool: &str, arguments: serde_json::Value) -> serde_json::Value {
         let result = self.result(
             "tools/call",
@@ -894,21 +838,18 @@ impl Mcp {
         result
     }
 
-    /// A call that ran and succeeded: its structured content.
     fn ok(&mut self, tool: &str, arguments: serde_json::Value) -> serde_json::Value {
         let result = self.call(tool, arguments);
         assert_eq!(result["isError"], false, "{tool}: {result}");
         result["structuredContent"].clone()
     }
 
-    /// A call the tool refused or that failed: what it said.
     fn refused(&mut self, tool: &str, arguments: serde_json::Value) -> String {
         let result = self.call(tool, arguments);
         assert_eq!(result["isError"], true, "{tool}: {result}");
         result["content"][0]["text"].as_str().unwrap().to_string()
     }
 
-    /// Closing stdin is the client's shutdown: the server exits by itself, having written nothing more.
     fn finish(mut self) {
         drop(self.stdin.take());
         assert!(self.child.wait().unwrap().success());
@@ -940,15 +881,12 @@ fn tool_names(tools: &serde_json::Value) -> Vec<&str> {
 #[test]
 fn mcp_opens_with_initialize_and_lists_read_only_tools_unless_writes_are_allowed() {
     let mut mcp = Mcp::start(&agent_kit(), &[], |_| {});
-    // A method before the handshake, with no protocol version of its own, is refused and says how to open.
     let early = mcp.request("tools/list", serde_json::json!({}));
     assert_eq!(early["error"]["code"], -32602, "{early}");
     assert_eq!(
         early["error"]["data"]["supported"],
         serde_json::json!(["2026-07-28", "2025-11-25", "2025-06-18"])
     );
-    // The server answers the revision the client asked for when it speaks it, otherwise its newest
-    // revision that has a handshake.
     let opened = mcp.result(
         "initialize",
         serde_json::json!({ "protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": { "name": "old", "version": "1" } }),
@@ -982,15 +920,12 @@ fn mcp_opens_with_initialize_and_lists_read_only_tools_unless_writes_are_allowed
         assert_eq!(tool["annotations"]["readOnlyHint"], true, "{tool}");
         assert!(!tool["description"].as_str().unwrap().is_empty());
     }
-    // Without --allow-remote-read, `query` has no `site` to ask for.
     let query = &tools["tools"][6]["inputSchema"]["properties"];
     assert!(query.get("site").is_none(), "{query}");
-    // The legacy revisions carry none of 2026-07-28's result fields.
     assert!(
         tools.get("resultType").is_none() && tools.get("ttlMs").is_none(),
         "{tools}"
     );
-    // The lists fit one page: a cursor this server never handed out is invalid.
     let paged = mcp.request("tools/list", serde_json::json!({ "cursor": "2" }));
     assert_eq!(paged["error"]["code"], -32602, "{paged}");
     let unknown = mcp.request("prompts/list", serde_json::json!({}));
@@ -1020,11 +955,9 @@ fn mcp_opens_with_initialize_and_lists_read_only_tools_unless_writes_are_allowed
     }
     writable.finish();
 
-    // An option the command does not take is a usage error, before any protocol.
     let bad = first().args(["mcp", "--allow-everything"]).output().unwrap();
     assert_eq!(bad.status.code(), Some(2));
     assert!(bad.stdout.is_empty());
-    // One project directory, and a directory: a second one or a file is refused, not guessed at.
     let config = agent_kit().join("spacepress.config.ts");
     for args in [
         vec![config.as_os_str()],
@@ -1067,7 +1000,6 @@ fn mcp_serves_the_stateless_revision_from_per_request_metadata() {
     assert_eq!(discovered["cacheScope"], "public");
     assert!(discovered["ttlMs"].as_u64().is_some());
 
-    // No handshake: any request is answered from its own metadata, with the revision's result fields.
     let tools = mcp.result("tools/list", serde_json::json!({}));
     assert_eq!(tools["resultType"], "complete");
     assert_eq!(tools["cacheScope"], "public");
@@ -1078,10 +1010,8 @@ fn mcp_serves_the_stateless_revision_from_per_request_metadata() {
         commands.get("ttlMs").is_none(),
         "a tool result is not cacheable: {commands}"
     );
-    // The handshake's own method is not one of this revision's.
     let handshake = mcp.request("ping", serde_json::json!({}));
     assert_eq!(handshake["error"]["code"], -32601, "{handshake}");
-    // A missing resource is Invalid Params in this revision (it was -32002 before).
     let missing = mcp.request(
         "resources/read",
         serde_json::json!({ "uri": "spacepress-docs:///docs/nope.md" }),
@@ -1089,7 +1019,6 @@ fn mcp_serves_the_stateless_revision_from_per_request_metadata() {
     assert_eq!(missing["error"]["code"], -32602, "{missing}");
     assert_eq!(missing["error"]["data"]["uri"], "spacepress-docs:///docs/nope.md");
 
-    // A revision this server does not speak is refused with the ones it does.
     mcp.modern = false;
     let mut meta = modern_meta();
     meta["io.modelcontextprotocol/protocolVersion"] = serde_json::json!("1900-01-01");
@@ -1099,15 +1028,12 @@ fn mcp_serves_the_stateless_revision_from_per_request_metadata() {
         refused["error"]["data"],
         serde_json::json!({ "supported": ["2026-07-28"], "requested": "1900-01-01" })
     );
-    // The required capabilities field is missing: malformed.
     let bare = mcp.request(
         "tools/list",
         serde_json::json!({ "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28" } }),
     );
     assert_eq!(bare["error"]["code"], -32602, "{bare}");
 
-    // A subscription is acknowledged with the notification types the server honours: none, because
-    // nothing it lists changes. The request stays open, so there is no response to it.
     mcp.write(
         &serde_json::json!({ "jsonrpc": "2.0", "id": "listen", "method": "subscriptions/listen",
             "params": { "_meta": modern_meta(), "notifications": { "toolsListChanged": true } } })
@@ -1137,14 +1063,12 @@ fn mcp_answers_malformed_input_without_stopping() {
     assert_eq!(mcp.read()["error"]["code"], -32600);
     mcp.write(r#"{"jsonrpc":"2.0","id":null,"method":"ping"}"#);
     assert_eq!(mcp.read()["error"]["code"], -32600);
-    // Bytes that are not UTF-8 are a parse error like any other, and the server keeps reading.
     let stdin = mcp.stdin.as_mut().unwrap();
     stdin
         .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{\"x\":\"\xff\"}}\n")
         .unwrap();
     stdin.flush().unwrap();
     assert_eq!(mcp.read()["error"]["code"], -32700);
-    // A request whose method is not a string, or that has none, is invalid, and says so with its id.
     mcp.write(r#"{"jsonrpc":"2.0","id":5,"method":5}"#);
     let method = mcp.read();
     assert_eq!(
@@ -1159,12 +1083,10 @@ fn mcp_answers_malformed_input_without_stopping() {
         (&params["id"], &params["error"]["code"]),
         (&serde_json::json!(7), &serde_json::json!(-32602))
     );
-    // Notifications, blank lines and a stray response are never answered: the next answer is the ping's.
     mcp.notify("notifications/cancelled");
     mcp.write("");
     mcp.write(r#"{"jsonrpc":"2.0","id":99,"result":{}}"#);
     assert_eq!(mcp.result("ping", serde_json::json!({})), serde_json::json!({}));
-    // An unknown tool is a protocol error; a wrong argument is a tool result the model can correct.
     let unknown = mcp.request("tools/call", serde_json::json!({ "name": "deploy", "arguments": {} }));
     assert_eq!(unknown["error"]["code"], -32602, "{unknown}");
     assert_eq!(
@@ -1180,7 +1102,6 @@ fn mcp_schema_describes_the_projects_kinds_actions_jobs_and_routes() {
     let mut mcp = Mcp::initialized(&agent_kit(), &[]);
     let schema = mcp.ok("schema", serde_json::json!({}));
     assert_eq!(schema["name"], "agentkit");
-    // Kinds are keyed by the name the author exported; `path` is the name the API and the site commands use.
     let list = &schema["kinds"]["shoppingList"];
     assert_eq!(list["type"], "table");
     assert_eq!(list["path"], "shopping_list");
@@ -1208,7 +1129,6 @@ fn mcp_schema_describes_the_projects_kinds_actions_jobs_and_routes() {
         list["fields"]["id"],
         serde_json::json!({ "type": "integer", "primaryKey": true, "generated": true })
     );
-    // A ref is reported as the author wrote it, with the relation it gives each side.
     let substitutes = &schema["kinds"]["substitutes"];
     assert_eq!(
         substitutes["fields"]["item"],
@@ -1248,7 +1168,6 @@ fn mcp_schema_describes_the_projects_kinds_actions_jobs_and_routes() {
         schema["jobs"]["clearDone"],
         serde_json::json!({ "input": { "keep": { "type": "number" } }, "retries": 2, "agents": false })
     );
-    // A page that serves a kind's `url` names the kind as `kinds` lists it.
     assert_eq!(
         schema["routes"],
         serde_json::json!([
@@ -1260,17 +1179,14 @@ fn mcp_schema_describes_the_projects_kinds_actions_jobs_and_routes() {
     let events = &schema["kinds"]["cookingEvents"];
     assert_eq!(events["path"], "cooking_events");
     assert_eq!(events["url"], "/events/:slug");
-    // A slug derived from another field is filled in, so a write need not send it.
     assert_eq!(
         events["fields"]["slug"],
         serde_json::json!({ "type": "slug", "generated": true, "unique": true, "source": "title" })
     );
-    // A list of selects says it is a list; a single select does not.
     assert_eq!(
         events["fields"]["tags"],
         serde_json::json!({ "type": "select", "many": true, "values": ["vegan", "quick", "baking"] })
     );
-    // Boolean rules stay booleans; a rule written as a function is named as one.
     assert_eq!(
         events["access"],
         serde_json::json!({ "read": true, "create": "editor", "update": "function", "delete": false })
@@ -1299,7 +1215,6 @@ fn mcp_schema_describes_the_projects_kinds_actions_jobs_and_routes() {
         serde_json::json!(["guest", "subscriber", "author", "editor", "admin"])
     );
     assert_eq!(schema["endpoints"]["mcp"], "/wp-json/mcp/spacepress-agentkit");
-    // Both admins, with SpacePress Admin the default (the kit does not set `admin: false`).
     assert_eq!(
         schema["admin"],
         serde_json::json!({ "default": "/wp-admin/new/", "classic": "/wp-admin/" })
@@ -1317,10 +1232,8 @@ fn mcp_schema_describes_the_projects_kinds_actions_jobs_and_routes() {
     ] {
         assert!(abilities.contains(&ability), "{ability} in {abilities:?}");
     }
-    // The job does not opt in to agents, so the site registers no Ability for it.
     assert!(!abilities.iter().any(|a| a.contains("clear-done")), "{abilities:?}");
 
-    // One kind on request; a kind the project lacks names the ones it has.
     let one = mcp.ok("schema", serde_json::json!({ "kind": "articles" }));
     assert_eq!(
         one["kinds"].as_object().unwrap().keys().collect::<Vec<_>>(),
@@ -1413,7 +1326,6 @@ fn mcp_schema_reports_page_and_handler_guards() {
 
 #[test]
 fn mcp_check_returns_the_envelope_first_check_json_prints_and_sees_edits() {
-    // On the fixture, the same document `spacepress check --json` writes.
     let printed = first().arg("check").arg(agent_kit()).arg("--json").output().unwrap();
     assert!(printed.status.success(), "{}", text(&printed.stderr));
     let printed: serde_json::Value = serde_json::from_slice(&printed.stdout).unwrap();
@@ -1424,14 +1336,12 @@ fn mcp_check_returns_the_envelope_first_check_json_prints_and_sees_edits() {
     assert_eq!(checked["ok"], true);
     mcp.finish();
 
-    // The server compiles the files as they are at each call: an edit shows up without a restart.
     let project = tempfile::tempdir().unwrap();
     let config = project.path().join("spacepress.config.ts");
     std::fs::write(&config, CONFIG).unwrap();
     let mut mcp = Mcp::initialized(project.path(), &[]);
     assert_eq!(mcp.ok("check", serde_json::json!({}))["ok"], true);
     std::fs::write(&config, CONFIG.replace("title: f.text()", "title: nothing()")).unwrap();
-    // A project that does not compile is still a successful call: the diagnostics are the answer.
     let broken = mcp.ok("check", serde_json::json!({}));
     assert_eq!(broken["ok"], false);
     let diagnostic = &broken["diagnostics"][0];
@@ -1444,11 +1354,9 @@ fn mcp_check_returns_the_envelope_first_check_json_prints_and_sees_edits() {
         serde_json::from_slice::<serde_json::Value>(&printed.stdout).unwrap(),
         broken
     );
-    // No schema until it compiles; the diagnostics come back instead.
     let refused = mcp.call("schema", serde_json::json!({}));
     assert_eq!(refused["isError"], true);
     assert_eq!(refused["structuredContent"], broken);
-    // A project that compiles but doesn't type-check: the type errors, with no tsconfig.json.
     std::fs::write(
         &config,
         format!("{CONFIG}const probe = {{ a: \"x\" }} satisfies {{ a: number }};\n"),
@@ -1471,7 +1379,6 @@ fn mcp_check_returns_the_envelope_first_check_json_prints_and_sees_edits() {
     );
     std::fs::write(&config, CONFIG).unwrap();
     assert_eq!(mcp.ok("schema", serde_json::json!({}))["name"], "clilane");
-    // Checking wrote nothing into the project.
     let written: Vec<_> = std::fs::read_dir(project.path())
         .unwrap()
         .map(|e| e.unwrap().file_name())
@@ -1495,11 +1402,9 @@ fn mcp_searches_and_reads_the_documentation_built_into_the_binary() {
         .unwrap_or_else(|| panic!("the compatibility page among {found}"));
     assert_eq!(hit["title"], "Tested Compiler Compatibility");
     assert!(!hit["snippet"].as_str().unwrap().is_empty());
-    // Words no page has: no results, not an error.
     let nothing = mcp.ok("docs_search", serde_json::json!({ "query": "zzqqxxyy" }));
     assert_eq!(nothing["results"], serde_json::json!([]));
 
-    // A short page as committed, whole (without front matter), with its outline.
     let on_disk = std::fs::read_to_string(root().join("www/content/docs/operations/mcp-and-agents.md")).unwrap();
     let body = on_disk
         .strip_prefix("---\n")
@@ -1512,7 +1417,6 @@ fn mcp_searches_and_reads_the_documentation_built_into_the_binary() {
     assert_eq!(page["title"], "MCP & AI Agents");
     assert_eq!(page["text"], body);
     assert!(page.get("truncated").is_none());
-    // One section by its heading (in any letter case): that heading first, and only text of the page.
     let section = |mcp: &mut Mcp, path: &str, name: &str, committed: &str| {
         let read = mcp.ok(
             "docs_read",
@@ -1526,7 +1430,6 @@ fn mcp_searches_and_reads_the_documentation_built_into_the_binary() {
     };
     let last = page["sections"].as_array().unwrap().last().unwrap().as_str().unwrap();
     section(&mut mcp, "www/content/docs/operations/mcp-and-agents.md", last, body);
-    // A long page read whole answers with its opening and its outline, to read one section at a time.
     let listed = mcp.result("resources/list", serde_json::json!({}));
     let resources = listed["resources"].as_array().unwrap();
     let long = resources
@@ -1556,13 +1459,11 @@ fn mcp_searches_and_reads_the_documentation_built_into_the_binary() {
         sections[sections.len() / 2].as_str().unwrap(),
         committed,
     );
-    // A section as long as a page is capped the same way, with its subsections to read next.
     let title = committed.lines().next().unwrap().trim_start_matches('#').trim();
     let whole = mcp.ok("docs_read", serde_json::json!({ "path": long, "section": title }));
     assert_eq!(whole["truncated"], true, "{long}: {title}");
     assert!(whole["text"].as_str().unwrap().len() < committed.len() / 2);
     assert!(!whole["sections"].as_array().unwrap().is_empty());
-    // A heading of the query outranks a long section that only mentions its words; whole words only.
     let access = mcp.ok(
         "docs_search",
         serde_json::json!({ "query": "declarative access rules", "limit": 3 }),
@@ -1590,7 +1491,6 @@ fn mcp_searches_and_reads_the_documentation_built_into_the_binary() {
         )
     );
 
-    // The same pages are the server's resources.
     let uris: Vec<&str> = resources.iter().map(|r| r["uri"].as_str().unwrap()).collect();
     assert!(
         uris.contains(&"spacepress-docs:///www/content/docs/operations/mcp-and-agents.md"),
@@ -1615,7 +1515,6 @@ fn mcp_searches_and_reads_the_documentation_built_into_the_binary() {
         read["contents"],
         serde_json::json!([{ "uri": "spacepress-docs:///www/content/docs/operations/mcp-and-agents.md", "mimeType": "text/markdown", "text": on_disk }])
     );
-    // Through 2025-11-25 a missing resource is -32002.
     let missing = mcp.request(
         "resources/read",
         serde_json::json!({ "uri": "spacepress-docs:///www/content/docs/nope.md" }),
@@ -1636,7 +1535,6 @@ fn mcp_commands_is_the_command_table_and_dev_status_reports_a_project_with_no_si
     std::fs::write(project.path().join("spacepress.config.ts"), CONFIG).unwrap();
     let mut mcp = Mcp::initialized(project.path(), &["--allow-writes"]);
     assert_eq!(mcp.ok("commands", serde_json::json!({})), table);
-    // The table lists the server's own command.
     assert!(
         table["build"]
             .as_array()
@@ -1645,12 +1543,10 @@ fn mcp_commands_is_the_command_table_and_dev_status_reports_a_project_with_no_si
             .any(|row| row["name"] == "mcp")
     );
 
-    // No dev site was ever started here: the tools say so and start nothing.
     assert_eq!(
         mcp.ok("dev_status", serde_json::json!({})),
         serde_json::json!({ "state": "none", "start": "spacepress dev" })
     );
-    // `spacepress dev status --json` is the same report, and starts nothing either.
     let status = first()
         .args(["dev", "status", "--json"])
         .arg(project.path())
@@ -1661,7 +1557,6 @@ fn mcp_commands_is_the_command_table_and_dev_status_reports_a_project_with_no_si
         serde_json::from_slice::<serde_json::Value>(&status.stdout).unwrap(),
         serde_json::json!({ "state": "none", "start": "spacepress dev" })
     );
-    // The flags belong to the commands that take them.
     for misplaced in [
         &["dev", "--json"][..],
         &["dev", "stop", "--detach"],
@@ -1685,7 +1580,6 @@ fn mcp_commands_is_the_command_table_and_dev_status_reports_a_project_with_no_si
         no_site
     );
     assert!(!project.path().join(".sp").exists());
-    // Text status and stop on an untouched project work even without Node or npx on PATH.
     for mode in ["status", "stop"] {
         let out = first()
             .args(["dev", mode])
@@ -1697,7 +1591,6 @@ fn mcp_commands_is_the_command_table_and_dev_status_reports_a_project_with_no_si
         assert!(text(&out.stdout).contains("No dev site is running for this project."));
     }
     assert!(!project.path().join(".sp").exists());
-    // A previous start failed before Studio registered the site.
     let dev = project.path().join(".sp/dev");
     std::fs::create_dir_all(&dev).unwrap();
     std::fs::write(dev.join("owner.json"), r#"{"version":1,"created":false}"#).unwrap();
@@ -1713,9 +1606,6 @@ fn mcp_commands_is_the_command_table_and_dev_status_reports_a_project_with_no_si
         serde_json::from_slice::<serde_json::Value>(&status.stdout).unwrap(),
         expected
     );
-    // A start in progress: the site is registered and a `spacepress dev` process (this test, for a
-    // live pid) holds the session, but has not recorded the site as ready. Studio may already
-    // answer on the port; the report still says `starting`, and `sync` waits for it.
     std::fs::write(dev.join("owner.json"), r#"{"version":1,"created":true}"#).unwrap();
     let pid = std::process::id();
     std::fs::write(dev.join("session.json"), format!(r#"{{"pid":{pid}}}"#)).unwrap();
@@ -1734,7 +1624,6 @@ fn mcp_commands_is_the_command_table_and_dev_status_reports_a_project_with_no_si
         "{}",
         text(&sync.stderr)
     );
-    // Once that process records the site as ready, the report is the port's.
     std::fs::write(
         dev.join("state.json"),
         format!(r#"{{"version":1,"url":"http://localhost:9","port":9,"session":{pid},"pid":null}}"#),
@@ -1746,7 +1635,6 @@ fn mcp_commands_is_the_command_table_and_dev_status_reports_a_project_with_no_si
 
 #[test]
 fn mcp_refuses_writes_and_other_sites_unless_its_flags_allow_them() {
-    // A stand-in `wp` records anything that reaches a site; nothing may.
     let wp = fake_wp();
     let project = tempfile::tempdir().unwrap();
     std::fs::write(project.path().join("spacepress.config.ts"), CONFIG).unwrap();
@@ -1776,7 +1664,6 @@ fn mcp_refuses_writes_and_other_sites_unless_its_flags_allow_them() {
     );
     mcp.finish();
 
-    // --allow-writes opens the dev site to writes, never another site.
     let mut mcp = Mcp::start(project.path(), &["--allow-writes"], |command| {
         with_path(command, wp.path())
     });
@@ -1794,7 +1681,6 @@ fn mcp_refuses_writes_and_other_sites_unless_its_flags_allow_them() {
     );
     mcp.finish();
 
-    // --allow-remote-read forwards a read to the named site, as `spacepress find --site` does.
     let mut mcp = Mcp::start(project.path(), &["--allow-remote-read"], |command| {
         with_path(command, wp.path())
     });
@@ -1803,7 +1689,6 @@ fn mcp_refuses_writes_and_other_sites_unless_its_flags_allow_them() {
         "query",
         serde_json::json!({ "kind": "notes", "site": "@prod", "where": { "title": "x" }, "limit": 3 }),
     );
-    // The stand-in exits 7 after printing what it was given, so the call reports an error with it.
     assert_eq!(seen["isError"], true, "{seen}");
     assert_eq!(
         seen["structuredContent"]["args"],
@@ -1815,7 +1700,6 @@ fn mcp_refuses_writes_and_other_sites_unless_its_flags_allow_them() {
             r#"{"where":{"title":"x"},"limit":3}"#
         ])
     );
-    // A name is never an option of the command it is passed to.
     assert_eq!(
         mcp.refused(
             "query",
@@ -1841,7 +1725,6 @@ fn mcp_refuses_writes_and_other_sites_unless_its_flags_allow_them() {
         mcp.refused("run_action", serde_json::json!({ "name": "rename" }))
             .starts_with("run_action writes to the dev site")
     );
-    // The limit is checked, not quietly lowered.
     assert_eq!(
         mcp.refused(
             "query",
@@ -1849,12 +1732,10 @@ fn mcp_refuses_writes_and_other_sites_unless_its_flags_allow_them() {
         ),
         "`limit` is at most 500; page with `offset` for more"
     );
-    // Without `limit`, 20 rows.
     let default = mcp.call("query", serde_json::json!({ "kind": "notes", "site": "@prod" }));
     assert_eq!(default["structuredContent"]["args"][4], r#"{"limit":20}"#);
     mcp.finish();
 
-    // The site commands take a kind by its storage name; the tools take the name `schema` lists.
     let mut mcp = Mcp::start(&agent_kit(), &["--allow-remote-read"], |command| {
         with_path(command, wp.path())
     });
@@ -1863,7 +1744,6 @@ fn mcp_refuses_writes_and_other_sites_unless_its_flags_allow_them() {
     assert_eq!(seen["structuredContent"]["args"][3], "shopping_list", "{seen}");
     mcp.finish();
 
-    // --allow-writes: neither `update` nor `run_action` takes a `site`.
     let mut mcp = Mcp::start(project.path(), &["--allow-writes"], |command| {
         with_path(command, wp.path())
     });
@@ -1883,7 +1763,6 @@ fn mcp_refuses_writes_and_other_sites_unless_its_flags_allow_them() {
     mcp.finish();
 }
 
-/// A stand-in `wp` that runs `script` (sh), for the timing and output cases of the site tools.
 fn scripted_wp(script: &str) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("wp");
@@ -1896,7 +1775,6 @@ fn scripted_wp(script: &str) -> tempfile::TempDir {
     dir
 }
 
-/// Whether a process that wrote its pid to `file` is still running.
 #[cfg(unix)]
 fn running(file: &Path) -> bool {
     let pid = std::fs::read_to_string(file).unwrap_or_default();
@@ -1914,7 +1792,6 @@ fn mcp_stops_a_command_at_the_timeout_and_when_the_request_is_cancelled() {
     let project = tempfile::tempdir().unwrap();
     std::fs::write(project.path().join("spacepress.config.ts"), CONFIG).unwrap();
     let pids = tempfile::tempdir().unwrap();
-    // A site that never answers. Each call records the pid of the command it is stuck in.
     let wp = scripted_wp(&format!("sleep 600 & echo $! > {}/$$; wait", pids.path().display()));
     let stuck = |pids: &Path| -> Vec<PathBuf> {
         std::fs::read_dir(pids)
@@ -1924,7 +1801,6 @@ fn mcp_stops_a_command_at_the_timeout_and_when_the_request_is_cancelled() {
     };
     let query = serde_json::json!({ "kind": "notes", "site": "@slow" });
 
-    // The timeout ends the command and everything it started, and the call says why.
     let mut mcp = Mcp::start(project.path(), &["--allow-remote-read"], |command| {
         with_path(command, wp.path());
         command.env("SP_MCP_TIMEOUT", "1");
@@ -1940,7 +1816,6 @@ fn mcp_stops_a_command_at_the_timeout_and_when_the_request_is_cancelled() {
     mcp.finish();
     std::fs::remove_file(&started[0]).unwrap();
 
-    // A cancelled request is stopped and never answered; the next request is answered at once.
     let mut mcp = Mcp::start(project.path(), &["--allow-remote-read"], |command| {
         with_path(command, wp.path())
     });
@@ -1950,7 +1825,6 @@ fn mcp_stops_a_command_at_the_timeout_and_when_the_request_is_cancelled() {
             "params": { "name": "query", "arguments": query, "_meta": modern_meta() } })
         .to_string(),
     );
-    // Wait until the site command is running, so the cancellation reaches a command and not a queue.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
     while stuck(pids.path()).is_empty() || !running(&stuck(pids.path())[0]) {
         assert!(std::time::Instant::now() < deadline, "the site command never started");
@@ -1962,7 +1836,6 @@ fn mcp_stops_a_command_at_the_timeout_and_when_the_request_is_cancelled() {
     assert!(discovered.get("result").is_some(), "{discovered}");
     assert!(started.elapsed() < std::time::Duration::from_secs(60));
     assert!(!running(&stuck(pids.path())[0]), "the cancelled command is gone");
-    // A request cancelled while it waits its turn never runs: two queued, the first cancelled.
     mcp.write(
         &serde_json::json!({ "jsonrpc": "2.0", "id": "queued", "method": "tools/call",
             "params": { "name": "check", "arguments": {}, "_meta": modern_meta() } })
@@ -1971,7 +1844,6 @@ fn mcp_stops_a_command_at_the_timeout_and_when_the_request_is_cancelled() {
     mcp.write(r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"queued"}}"#);
     let after = mcp.request("server/discover", serde_json::json!({}));
     assert!(after.get("result").is_some(), "only the discover is answered: {after}");
-    // finish() checks nothing else is ever written.
     mcp.finish();
 }
 
@@ -1979,7 +1851,6 @@ fn mcp_stops_a_command_at_the_timeout_and_when_the_request_is_cancelled() {
 fn mcp_reads_a_site_commands_answer_after_other_output() {
     let project = tempfile::tempdir().unwrap();
     std::fs::write(project.path().join("spacepress.config.ts"), CONFIG).unwrap();
-    // A PHP notice before the document, as a site with WP_DEBUG prints it.
     let wp = scripted_wp(
         r#"echo "PHP Notice:  Undefined index: x in /site/wp-content/plugins/other.php on line 3"; echo '{"data":[{"id":1}]}'"#,
     );
@@ -1994,8 +1865,6 @@ fn mcp_reads_a_site_commands_answer_after_other_output() {
     mcp.finish();
 }
 
-/// `spacepress add api-reference` on a fresh scaffold: the pages check, build and type-check, and the
-/// app's routes now include /api and /api/<tag>/<operation>.
 #[test]
 fn add_api_reference_on_a_fresh_scaffold_checks_builds_and_type_checks() {
     let tmp = tempfile::tempdir().unwrap();
@@ -2020,7 +1889,6 @@ fn add_api_reference_on_a_fresh_scaffold_checks_builds_and_type_checks() {
         routes.contains("\"api/[tag]/[operation]\": { path: `/api/${string}/${string}`"),
         "{routes}"
     );
-    // The pages type-check against SpacePress's types, with the generated routes.
     std::fs::write(
         project.join("tsconfig.test.json"),
         serde_json::to_vec(&serde_json::json!({
@@ -2054,7 +1922,6 @@ fn add_api_reference_on_a_fresh_scaffold_checks_builds_and_type_checks() {
         .output()
         .expect("tsc (or TSC) must be installed to check the added files");
     assert!(typed.status.success(), "{}{}", text(&typed.stdout), text(&typed.stderr));
-    // A second run keeps every file as it is.
     let again = add(&project, &["api-reference"]);
     assert!(
         text(&again.stdout).starts_with("spacepress add api-reference: nothing to add\n"),
@@ -2063,9 +1930,6 @@ fn add_api_reference_on_a_fresh_scaffold_checks_builds_and_type_checks() {
     );
 }
 
-/// The added pages in a static site (`output: "static"`): the operation page lists one page per
-/// operation in `staticParams`, and `spacepress export --site` writes exactly those pages, one per
-/// operation of the app's OpenAPI document.
 #[test]
 fn add_api_reference_exports_every_operation_in_a_static_site() {
     let tmp = tempfile::tempdir().unwrap();
@@ -2086,7 +1950,6 @@ export default defineConfig({ name: "static-api", output: "static" });
         text(&added.stdout),
         text(&added.stderr)
     );
-    // Export requires a home page for the WordPress header's home link.
     std::fs::write(
         project.join("sp/app/page.tsx"),
         "export default function Home() { return <main>API documentation</main>; }\n",
@@ -2094,7 +1957,6 @@ export default defineConfig({ name: "static-api", output: "static" });
     .unwrap();
     let built = first().arg("build").arg(&project).output().unwrap();
     assert_eq!(built.status.code(), Some(0), "{}", text(&built.stderr));
-    // The operations, from the document the pages read.
     let openapi: serde_json::Value =
         serde_json::from_slice(&std::fs::read(project.join("sp/_generated/openapi.json")).unwrap()).unwrap();
     let operations = openapi["paths"]
@@ -2105,7 +1967,6 @@ export default defineConfig({ name: "static-api", output: "static" });
         .filter(|method| ["get", "post", "put", "patch", "delete"].contains(&method.as_str()))
         .count();
     assert!(operations > 10, "{operations}");
-    // A hosted site for the export to render from: the static samples call its API.
     let mut child = Command::new("php")
         .args(["-d", "memory_limit=512M"])
         .arg(root().join("tests/php/wp.php"))
@@ -2155,8 +2016,6 @@ export default defineConfig({ name: "static-api", output: "static" });
     assert_eq!(pages, operations, "one page per operation under {}", api.display());
 }
 
-/// In a project that renders per request, the added pages render per request too: no
-/// `staticParams`, so a guarded layout above /api (signed-in readers only) still takes them.
 #[test]
 fn add_api_reference_renders_per_request_under_a_guarded_layout() {
     let tmp = tempfile::tempdir().unwrap();
@@ -2186,8 +2045,6 @@ fn add_api_reference_renders_per_request_under_a_guarded_layout() {
     assert_eq!(built.status.code(), Some(0), "{}", text(&built.stderr));
 }
 
-/// A project from the scaffolder, as `npm create spacepress` writes it, without the npm
-/// install. Its directory name has a space, as a real one may.
 fn scaffold(parent: &Path) -> PathBuf {
     let project = parent.join("my app");
     let created = Command::new("node")
@@ -2200,8 +2057,6 @@ fn scaffold(parent: &Path) -> PathBuf {
     project
 }
 
-/// A starter note the seed would refuse on the site fails the build at its file and field, in
-/// `spacepress check` too, and nothing is written for WordPress to run.
 #[test]
 fn a_seed_file_the_site_would_refuse_fails_the_build_at_its_file_and_field() {
     let tmp = tempfile::tempdir().unwrap();
@@ -2214,7 +2069,6 @@ fn a_seed_file_the_site_would_refuse_fails_the_build_at_its_file_and_field() {
         text(&out.stderr)
     };
 
-    // A title over the kind's `.max(120)`.
     std::fs::write(
         &note,
         original.replace("title: A first walk", &format!("title: {}", "x".repeat(130))),
@@ -2222,7 +2076,6 @@ fn a_seed_file_the_site_would_refuse_fails_the_build_at_its_file_and_field() {
     .unwrap();
     for command in ["build", "check"] {
         let said = refused(command);
-        // `build` prints the diagnostic's code (`error[F0001]:`); `check` prints plain `error:`.
         let heading = if command == "build" { "error[F0001]" } else { "error" };
         assert!(
             said.contains(&format!("{heading}: title must be at most 120 characters")),
@@ -2235,7 +2088,6 @@ fn a_seed_file_the_site_would_refuse_fails_the_build_at_its_file_and_field() {
         "a refused build wrote a plugin WordPress would run"
     );
 
-    // An HTML block: WordPress stores it as a Custom HTML block, which Markdown can't hold.
     std::fs::write(
         &note,
         format!("{original}\n<iframe src=\"https://example.com\"></iframe>\n"),
@@ -2248,7 +2100,6 @@ fn a_seed_file_the_site_would_refuse_fails_the_build_at_its_file_and_field() {
     );
     assert!(said.contains("--> content/notes/first-walk.md:13:1"), "{said}");
 
-    // A field the kind doesn't have, with the one it was meant to be.
     std::fs::write(&note, original.replace("summary:", "sumary:")).unwrap();
     let said = refused("build");
     assert!(
@@ -2258,21 +2109,16 @@ fn a_seed_file_the_site_would_refuse_fails_the_build_at_its_file_and_field() {
     assert!(said.contains("--> content/notes/first-walk.md:5:1"), "{said}");
     assert!(said.contains("did you mean `summary`?"), "{said}");
 
-    // A required field left out.
     std::fs::write(&note, original.replace("title: A first walk\n", "")).unwrap();
     let said = refused("build");
     assert!(said.contains("error[F0001]: title is required"), "{said}");
     assert!(said.contains("--> content/notes/first-walk.md:"), "{said}");
 
-    // HTML inside a line of text is Markdown the site keeps, so the build takes it.
     std::fs::write(&note, format!("{original}\nPress <kbd>Ctrl</kbd> to stop.\n")).unwrap();
     let built = first().arg("build").arg(&project).output().unwrap();
     assert!(built.status.success(), "{}", text(&built.stderr));
 }
 
-/// A copied note keeps its `uid` line: the error names both files and says what to delete.
-/// Only `build` and `check` check the seed files: a content typo doesn't stop a command that
-/// compiles for another reason, such as `spacepress add`.
 #[test]
 fn a_seed_file_typo_does_not_block_add() {
     let tmp = tempfile::tempdir().unwrap();
@@ -2295,7 +2141,6 @@ fn a_seed_file_typo_does_not_block_add() {
     );
 }
 
-/// `seed: true` ships the files of synced kinds; with none, the build says nothing is seeded.
 #[test]
 fn seed_without_a_synced_kind_warns_that_nothing_is_seeded() {
     let tmp = tempfile::tempdir().unwrap();
@@ -2326,7 +2171,6 @@ fn add(project: &Path, args: &[&str]) -> Output {
     first().arg("add").args(args).arg(project).output().unwrap()
 }
 
-/// The report line `spacepress add` printed for `file`: "created", "kept" or "skipped", and its reason.
 fn reported(report: &str, file: &str) -> (String, String) {
     let line = report
         .lines()
@@ -2337,7 +2181,6 @@ fn reported(report: &str, file: &str) -> (String, String) {
     (status, words.skip(1).collect::<Vec<_>>().join(" "))
 }
 
-/// Every file and directory under `dir`, with each file's bytes, sorted.
 fn tree(dir: &Path) -> Vec<(String, Vec<u8>)> {
     fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) {
         for entry in std::fs::read_dir(dir).unwrap() {
@@ -2359,9 +2202,6 @@ fn tree(dir: &Path) -> Vec<(String, Vec<u8>)> {
     out
 }
 
-/// `spacepress add db` on a fresh scaffold: the project still checks and builds, the build plans the
-/// tables with their foreign key, and the new files type-check under the scaffold's own tsconfig.
-/// Needs node and tsc (or TSC), as the other generated-client tests do.
 #[test]
 fn add_db_on_a_fresh_scaffold_checks_builds_and_type_checks() {
     let tmp = tempfile::tempdir().unwrap();
@@ -2373,7 +2213,6 @@ fn add_db_on_a_fresh_scaffold_checks_builds_and_type_checks() {
         text(&before.stdout)
     );
 
-    // Run inside the project, with no directory argument.
     let added = first().args(["add", "db"]).current_dir(&project).output().unwrap();
     assert_eq!(added.status.code(), Some(0), "{}", text(&added.stderr));
     let report = text(&added.stdout);
@@ -2381,7 +2220,6 @@ fn add_db_on_a_fresh_scaffold_checks_builds_and_type_checks() {
         assert!(project.join(file).is_file(), "{file}");
         assert_eq!(reported(&report, file).0, "created", "{report}");
     }
-    // A second run before the first build adds nothing, so the build plans each table once.
     let again = add(&project, &["db"]);
     assert_eq!(again.status.code(), Some(0), "{}", text(&again.stderr));
 
@@ -2409,11 +2247,8 @@ fn add_db_on_a_fresh_scaffold_checks_builds_and_type_checks() {
         sql.contains("FOREIGN KEY (`project`) REFERENCES `{prefix}sp_projects` (`id`) ON DELETE CASCADE"),
         "{sql}"
     );
-    // The scaffold's own kind stays a WordPress post type: it gets no table.
     assert!(!sql.contains("sp_notes"), "{sql}");
 
-    // The scaffold's own tsconfig covers the new files. Only the path to the types differs here,
-    // where nothing is installed from npm.
     std::fs::write(
         project.join("tsconfig.test.json"),
         serde_json::to_vec(&serde_json::json!({
@@ -2457,7 +2292,6 @@ fn add_db_on_a_fresh_scaffold_checks_builds_and_type_checks() {
     let typed = tsc(&[]);
     assert!(typed.status.success(), "{}{}", text(&typed.stdout), text(&typed.stderr));
 
-    // A mistake in the added client file is a type error: a field the table doesn't have.
     let client = std::fs::read_to_string(project.join("tables.client.ts")).unwrap();
     std::fs::write(
         project.join("tables.client.ts"),
@@ -2478,7 +2312,6 @@ fn add_only_creates_missing_files_and_never_changes_one_that_is_there() {
     let tmp = tempfile::tempdir().unwrap();
     let project = scaffold(tmp.path());
     assert_eq!(add(&project, &["db"]).status.code(), Some(0));
-    // The author edits what they were given.
     let mine = format!(
         "{}\n// mine\n",
         std::fs::read_to_string(project.join("sp/tables.ts")).unwrap()
@@ -2494,14 +2327,12 @@ fn add_only_creates_missing_files_and_never_changes_one_that_is_there() {
     }
     assert_eq!(tree(&project), state);
 
-    // A deleted file comes back; the others are still not touched.
     std::fs::remove_file(project.join("tables.client.ts")).unwrap();
     let third = add(&project, &["db"]);
     assert_eq!(third.status.code(), Some(0), "{}", text(&third.stderr));
     assert_eq!(reported(&text(&third.stdout), "tables.client.ts").0, "created");
     assert_eq!(tree(&project), state);
 
-    // A link that points nowhere is something of the author's too: it is neither followed nor replaced.
     #[cfg(unix)]
     {
         std::fs::remove_file(project.join("tables.client.ts")).unwrap();
@@ -2515,15 +2346,12 @@ fn add_only_creates_missing_files_and_never_changes_one_that_is_there() {
     }
 }
 
-/// The example is for a project with no tables. One that has its own gets the note, not a second
-/// set of tables, and no client code for tables it doesn't have.
 #[test]
 fn add_db_leaves_out_the_example_where_the_project_has_its_own_tables() {
     let tmp = tempfile::tempdir().unwrap();
     let project = scaffold(tmp.path());
     std::fs::create_dir_all(project.join("sp")).unwrap();
     let mine = "import { table, f } from \"spacepress\";\nexport const orders = table({ code: f.text().max(40) });\n";
-    // At the module's own path first, then anywhere else under sp/.
     for (at, status) in [("sp/tables.ts", "kept"), ("sp/schema.ts", "skipped")] {
         std::fs::write(project.join(at), mine).unwrap();
         let _ = std::fs::remove_file(project.join("sp/DATABASE.md"));
@@ -2545,7 +2373,6 @@ fn add_db_leaves_out_the_example_where_the_project_has_its_own_tables() {
         std::fs::remove_file(project.join(at)).unwrap();
     }
 
-    // An author who took the example and then moved and renamed its tables doesn't get it back.
     assert_eq!(add(&project, &["db"]).status.code(), Some(0));
     assert!(project.join("sp/tables.ts").is_file() && project.join("tables.client.ts").is_file());
     std::fs::remove_file(project.join("sp/tables.ts")).unwrap();
@@ -2561,7 +2388,6 @@ fn add_db_leaves_out_the_example_where_the_project_has_its_own_tables() {
 fn add_changes_nothing_when_the_project_or_the_result_does_not_compile() {
     let tmp = tempfile::tempdir().unwrap();
     let project = scaffold(tmp.path());
-    // An export of the author's already uses a name the module's example exports.
     std::fs::create_dir_all(project.join("sp/server")).unwrap();
     std::fs::write(
         project.join("sp/server/tasks.ts"),
@@ -2575,7 +2401,6 @@ fn add_changes_nothing_when_the_project_or_the_result_does_not_compile() {
     assert!(error.contains("`tasks` names two things"), "{error}");
     assert_eq!(tree(&project), state);
 
-    // A project that doesn't compile today is refused before anything is written, with its own error.
     std::fs::write(project.join("sp/server/tasks.ts"), "export const broken = ;\n").unwrap();
     let state = tree(&project);
     let broken = add(&project, &["db"]);
@@ -2587,7 +2412,6 @@ fn add_changes_nothing_when_the_project_or_the_result_does_not_compile() {
     );
     assert_eq!(tree(&project), state);
 
-    // With no sp/ directory yet, a refused add doesn't leave an empty one behind.
     let bare = tmp.path().join("bare");
     std::fs::create_dir_all(&bare).unwrap();
     std::fs::write(
@@ -2600,7 +2424,6 @@ fn add_changes_nothing_when_the_project_or_the_result_does_not_compile() {
     assert_eq!(refused.status.code(), Some(1), "{}", text(&refused.stdout));
     assert_eq!(tree(&bare), state);
 
-    // A directory that isn't a project says so, and gets nothing.
     let empty = tmp.path().join("empty");
     std::fs::create_dir_all(&empty).unwrap();
     let none = add(&empty, &["db"]);
@@ -2613,8 +2436,6 @@ fn add_changes_nothing_when_the_project_or_the_result_does_not_compile() {
     assert!(std::fs::read_dir(&empty).unwrap().next().is_none());
 }
 
-/// A file that can't be written whole (a full disk, a quota) is not left behind half written.
-/// The file size limit stands in for the full disk: the first write past it fails.
 #[cfg(unix)]
 #[test]
 fn add_removes_a_file_it_could_not_finish_writing() {
@@ -2635,7 +2456,6 @@ fn add_removes_a_file_it_could_not_finish_writing() {
         text(&out.stderr)
     );
     assert_eq!(tree(&project), state);
-    // The project still compiles, and the next run adds everything.
     let added = add(&project, &["db"]);
     assert_eq!(added.status.code(), Some(0), "{}", text(&added.stderr));
     assert_eq!(reported(&text(&added.stdout), "sp/tables.ts").0, "created");
@@ -2643,7 +2463,6 @@ fn add_removes_a_file_it_could_not_finish_writing() {
 
 #[test]
 fn add_names_its_modules_when_the_module_is_missing_or_unknown() {
-    // `spacepress help add` lists the modules; the command table's summary names each of them.
     let help = first().args(["help", "add"]).output().unwrap();
     assert_eq!(help.status.code(), Some(0));
     let modules = text(&help.stdout);
@@ -2686,10 +2505,6 @@ fn add_names_its_modules_when_the_module_is_missing_or_unknown() {
     assert!(std::fs::read_dir(tmp.path()).unwrap().next().is_none());
 }
 
-/// The example's access rules on a real WordPress, over HTTP: reading and writing tasks needs an
-/// account, anyone with one changes a task only while it is open, and an editor changes any.
-/// Needs PHP 8.2+ with pdo_sqlite, curl, and network for the pinned downloads (cached in
-/// tests/wp/cache), as the site test above does.
 #[test]
 fn the_added_tables_enforce_their_access_rules_on_a_real_wordpress() {
     let tmp = tempfile::tempdir().unwrap();
@@ -2714,7 +2529,6 @@ fn the_added_tables_enforce_their_access_rules_on_a_real_wordpress() {
     let _served = Served(child);
     let served: serde_json::Value = serde_json::from_str(&line).unwrap_or_else(|_| panic!("serve: {line}"));
     let base = format!("{}/wp-json/spacepress/v1", served["url"].as_str().unwrap());
-    // (status, body) of one request, as `who` (a served user) or signed out.
     let call = |who: Option<&str>, method: &str, path: &str, body: Option<serde_json::Value>| {
         let mut curl = Command::new("curl");
         curl.args([
@@ -2751,7 +2565,6 @@ fn the_added_tables_enforce_their_access_rules_on_a_real_wordpress() {
     };
     let json = |text: &str| -> serde_json::Value { serde_json::from_str(text).unwrap() };
 
-    // Projects: editors write, anyone with an account reads.
     let (status, _) = call(Some("sub"), "POST", "/projects", Some(json(r#"{"name":"Launch"}"#)));
     assert_eq!(status, 403);
     let (status, project_row) = call(Some("ed"), "POST", "/projects", Some(json(r#"{"name":"Launch"}"#)));
@@ -2760,7 +2573,6 @@ fn the_added_tables_enforce_their_access_rules_on_a_real_wordpress() {
     assert_eq!(call(None, "GET", "/projects", None).0, 401);
     assert_eq!(call(Some("sub"), "GET", "/projects", None).0, 200);
 
-    // Tasks: the foreign key is real, and creating one needs an account.
     let task = |title: &str| serde_json::json!({ "project": project_id, "title": title });
     assert_eq!(call(None, "POST", "/tasks", Some(task("signed out"))).0, 401);
     let (status, refused) = call(
@@ -2776,13 +2588,11 @@ fn the_added_tables_enforce_their_access_rules_on_a_real_wordpress() {
     let id = open["data"]["id"].as_i64().unwrap();
     let path = format!("/tasks/{id}");
 
-    // Signed out: no read, no change, and the refusal doesn't hand back the row.
     assert_eq!(call(None, "GET", "/tasks", None).0, 401);
     let (status, answer) = call(None, "PATCH", &path, Some(json(r#"{"title":"defaced"}"#)));
     assert_eq!(status, 401, "{answer}");
     assert!(answer["data"].is_null(), "{answer}");
     assert_eq!(call(None, "DELETE", &path, None).0, 401);
-    // With an account: an open task changes, a finished one doesn't, and only an editor deletes.
     let (status, closed) = call(Some("sub"), "PATCH", &path, Some(json(r#"{"done":true}"#)));
     assert_eq!(status, 200, "{closed}");
     assert_eq!(closed["data"]["done"], true);
@@ -2799,23 +2609,17 @@ fn the_added_tables_enforce_their_access_rules_on_a_real_wordpress() {
     let (_, read) = call(Some("sub"), "GET", &path, None);
     assert_eq!(read["data"]["title"], "Write the post (done)");
 
-    // The field is the relation, in both directions.
     let (_, with_project) = call(Some("sub"), "GET", "/tasks?with=project", None);
     assert_eq!(with_project["data"][0]["project"]["name"], "Launch", "{with_project}");
     let (_, with_tasks) = call(Some("sub"), "GET", "/projects?with=tasks", None);
     assert_eq!(with_tasks["data"][0]["tasks"][0]["id"], id, "{with_tasks}");
 
-    // Deleting the project deletes its tasks.
     let project_path = format!("/projects/{}", project_id);
     assert_eq!(call(Some("ed"), "DELETE", &project_path, None).0, 200);
     let (status, left) = call(Some("ed"), "GET", "/tasks", None);
     assert_eq!(status, 200);
     assert_eq!(left["data"], serde_json::json!([]));
 }
-
-// ---------------------------------------------------------------------------------------------
-// `spacepress init`: AGENTS.md, .mcp.json and the agent skills, written from the project's config.
-// ---------------------------------------------------------------------------------------------
 
 fn copy_tree(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
@@ -2830,7 +2634,6 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
-/// Every file under `dir`, relative to it, sorted.
 fn files_under(dir: &Path) -> Vec<String> {
     fn walk(dir: &Path, root: &Path, out: &mut Vec<String>) {
         for entry in std::fs::read_dir(dir).unwrap() {
@@ -2860,7 +2663,6 @@ fn init_writes_the_agent_files_from_the_project_and_a_rerun_replaces_only_its_ow
     let project = dir.path().join("kit");
     copy_tree(&agent_kit(), &project);
     let read = |name: &str| std::fs::read_to_string(project.join(name)).unwrap();
-    // The author's own AGENTS.md and their own MCP servers are there first.
     std::fs::write(project.join("AGENTS.md"), "# House rules\n\nTabs, not spaces.\n").unwrap();
     std::fs::write(
         project.join(".mcp.json"),
@@ -2868,7 +2670,6 @@ fn init_writes_the_agent_files_from_the_project_and_a_rerun_replaces_only_its_ow
     )
     .unwrap();
 
-    // Before: --check names every file that is missing, exits 1 and writes nothing.
     let before = init(&project, &["--check"]);
     assert_eq!(before.status.code(), Some(1));
     assert!(
@@ -2882,14 +2683,11 @@ fn init_writes_the_agent_files_from_the_project_and_a_rerun_replaces_only_its_ow
     let wrote = init(&project, &[]);
     assert!(wrote.status.success(), "{}", text(&wrote.stderr));
     let agents = read("AGENTS.md");
-    // The author's text stays, and the section follows it between the markers.
     assert!(
         agents.starts_with("# House rules\n\nTabs, not spaces.\n\n<!-- spacepress:begin -->\n"),
         "{agents}"
     );
     assert!(agents.ends_with("<!-- spacepress:end -->\n"));
-    // It describes this project: its kinds with their access rules and API paths, its fields, its
-    // action with its endpoint, its job, its page and route, and the site's MCP endpoint.
     for line in [
         "This project is the SpacePress app `agentkit`.",
         "| `shoppingList` | table | anyone | editor | editor | admin | `/wp-json/spacepress/v1/shopping_list` |",
@@ -2904,7 +2702,6 @@ fn init_writes_the_agent_files_from_the_project_and_a_rerun_replaces_only_its_ow
     ] {
         assert!(agents.contains(line), "{line}\nin\n{agents}");
     }
-    // Every command of the table is listed with its arguments.
     let table: serde_json::Value =
         serde_json::from_slice(&std::fs::read(root().join("runtime/SpacePress/Cli/commands.json")).unwrap()).unwrap();
     for group in ["build", "site"] {
@@ -2919,7 +2716,6 @@ fn init_writes_the_agent_files_from_the_project_and_a_rerun_replaces_only_its_ow
         }
     }
 
-    // .mcp.json keeps the author's server and gains one that starts `spacepress mcp`.
     let mcp: serde_json::Value = serde_json::from_str(&read(".mcp.json")).unwrap();
     assert_eq!(mcp["mcpServers"]["tracker"]["command"], "tracker-mcp");
     assert_eq!(
@@ -2927,7 +2723,6 @@ fn init_writes_the_agent_files_from_the_project_and_a_rerun_replaces_only_its_ow
         serde_json::json!({ "command": "npx", "args": ["--no-install", "spacepress", "mcp"] })
     );
 
-    // The skills this binary carries, as committed under skills/, in both places agents read.
     let skills = files_under(&root().join("skills"));
     assert!(
         skills.contains(&"spacepress-fix-diagnostic/SKILL.md".to_string()),
@@ -2943,10 +2738,8 @@ fn init_writes_the_agent_files_from_the_project_and_a_rerun_replaces_only_its_ow
             );
         }
     }
-    // Each skill is listed in the section by its name.
     assert!(agents.contains("- `spacepress-fix-diagnostic` (`.agents/skills/spacepress-fix-diagnostic/SKILL.md`): "));
 
-    // Now everything matches: --check exits 0, a rerun writes nothing, and `spacepress check` has no hint.
     let current = init(&project, &["--check"]);
     assert_eq!(current.status.code(), Some(0), "{}", text(&current.stderr));
     let again = init(&project, &[]);
@@ -2963,8 +2756,6 @@ fn init_writes_the_agent_files_from_the_project_and_a_rerun_replaces_only_its_ow
         text(&checked.stderr)
     );
 
-    // The config changes: `spacepress check` and `spacepress build` say so in one line, --check fails for CI
-    // and names the file, and nothing but the section is rewritten.
     let schema = project.join("sp/schema.ts");
     let source = std::fs::read_to_string(&schema).unwrap();
     std::fs::write(
@@ -2985,7 +2776,6 @@ fn init_writes_the_agent_files_from_the_project_and_a_rerun_replaces_only_its_ow
         );
         assert!(text(&ran.stderr).contains(hint), "{}", text(&ran.stderr));
     }
-    // --quiet and --json keep their output as it was.
     let quiet = first().arg("build").arg(&project).arg("--quiet").output().unwrap();
     assert!(!text(&quiet.stderr).contains("spacepress init"));
     let json = first().arg("check").arg(&project).arg("--json").output().unwrap();
@@ -3008,7 +2798,6 @@ fn init_writes_the_agent_files_from_the_project_and_a_rerun_replaces_only_its_ow
     assert!(agents.contains("| `recipes` | table |"));
     assert_eq!(init(&project, &["--check"]).status.code(), Some(0));
 
-    // A skill edited in the project is out of date like any other file, and is written back.
     let skill = project.join(".claude/skills/spacepress-fix-diagnostic/SKILL.md");
     std::fs::write(&skill, "changed").unwrap();
     let edited = init(&project, &["--check"]);
@@ -3022,7 +2811,6 @@ fn init_writes_the_agent_files_from_the_project_and_a_rerun_replaces_only_its_ow
         std::fs::read_to_string(root().join("skills/spacepress-fix-diagnostic/SKILL.md")).unwrap()
     );
 
-    // A `spacepress` server the author configured themselves is theirs: it is never replaced.
     std::fs::write(
         project.join(".mcp.json"),
         r#"{"mcpServers":{"spacepress":{"command":"/opt/sp","args":["mcp","--allow-writes"]}}}"#,
@@ -3038,7 +2826,6 @@ fn init_writes_the_agent_files_from_the_project_and_a_rerun_replaces_only_its_ow
 
 #[test]
 fn init_refuses_what_it_cannot_describe_and_leaves_other_projects_without_a_hint() {
-    // A project that never ran `spacepress init` gets no hint about it.
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("spacepress.config.ts"), CONFIG).unwrap();
     let checked = first().arg("check").arg(dir.path()).output().unwrap();
@@ -3048,7 +2835,6 @@ fn init_refuses_what_it_cannot_describe_and_leaves_other_projects_without_a_hint
         "{}",
         text(&checked.stderr)
     );
-    // Nor does one whose AGENTS.md is the author's alone.
     std::fs::write(dir.path().join("AGENTS.md"), "# Mine\n").unwrap();
     let checked = first().arg("check").arg(dir.path()).output().unwrap();
     assert!(
@@ -3057,7 +2843,6 @@ fn init_refuses_what_it_cannot_describe_and_leaves_other_projects_without_a_hint
         text(&checked.stderr)
     );
 
-    // A project that does not compile has nothing to describe: the diagnostic, exit 1, no files.
     std::fs::write(
         dir.path().join("spacepress.config.ts"),
         CONFIG.replace("title: f.text()", "title: nothing()"),
@@ -3077,7 +2862,6 @@ fn init_refuses_what_it_cannot_describe_and_leaves_other_projects_without_a_hint
     assert!(!dir.path().join(".mcp.json").exists() && !dir.path().join(".agents").exists());
     std::fs::write(dir.path().join("spacepress.config.ts"), CONFIG).unwrap();
 
-    // One marker without the other: the author's file is not guessed at.
     std::fs::write(
         dir.path().join("AGENTS.md"),
         "# Mine\n<!-- spacepress:begin -->\nhalf\n",
@@ -3094,7 +2878,6 @@ fn init_refuses_what_it_cannot_describe_and_leaves_other_projects_without_a_hint
         std::fs::read_to_string(dir.path().join("AGENTS.md")).unwrap(),
         "# Mine\n<!-- spacepress:begin -->\nhalf\n"
     );
-    // An .mcp.json that is not JSON is the author's to fix; nothing is written over it.
     std::fs::write(dir.path().join("AGENTS.md"), "# Mine\n").unwrap();
     std::fs::write(dir.path().join(".mcp.json"), "{ not json").unwrap();
     let invalid = init(dir.path(), &[]);
@@ -3113,7 +2896,6 @@ fn init_refuses_what_it_cannot_describe_and_leaves_other_projects_without_a_hint
         "# Mine\n"
     );
 
-    // No project, and an option it does not take.
     let empty = tempfile::tempdir().unwrap();
     let none = init(empty.path(), &[]);
     assert_eq!(none.status.code(), Some(1));
@@ -3128,8 +2910,6 @@ fn init_refuses_what_it_cannot_describe_and_leaves_other_projects_without_a_hint
     assert!(text(&bad.stderr).contains("usage: spacepress init [dir] [--check]"));
 }
 
-/// The server `.mcp.json` names is one a client can start: the command as written, run in the
-/// project with the project's own `spacepress` in `node_modules/.bin`, answers `server/discover`.
 #[cfg(unix)]
 #[test]
 fn init_configures_an_mcp_server_that_starts_from_the_project() {
@@ -3162,9 +2942,6 @@ fn init_configures_an_mcp_server_that_starts_from_the_project() {
     assert_eq!(answer["result"]["structuredContent"]["name"], "agentkit", "{answer}");
 }
 
-/// The skills under skills/, in the layout of github.com/WordPress/agent-skills: one directory per
-/// skill with a SKILL.md whose front matter has `name` (the directory's name), `description` and
-/// `compatibility`, and whose body has that repository's sections.
 #[test]
 fn every_skill_has_the_agent_skills_layout_and_names_only_commands_and_pages_that_exist() {
     let table: serde_json::Value =
@@ -3174,7 +2951,6 @@ fn every_skill_has_the_agent_skills_layout_and_names_only_commands_and_pages_tha
         .flat_map(|group| table[*group].as_array().unwrap())
         .map(|row| row["name"].as_str().unwrap())
         .collect();
-    // The documentation the binary embeds, to check each page a skill points to.
     let mut embedded = Mcp::initialized(&agent_kit(), &[]);
     let mut names = Vec::new();
     for entry in std::fs::read_dir(root().join("skills")).unwrap() {
@@ -3206,8 +2982,6 @@ fn every_skill_has_the_agent_skills_layout_and_names_only_commands_and_pages_tha
             "{name}"
         );
         assert!(value("compatibility").len() <= 500, "{name}");
-        // The compatibility line names the series (major.minor) this compiler targets, prereleases
-        // included: 0.3.3-rc.1 is SpacePress 0.3.
         let series = {
             let mut parts = env!("CARGO_PKG_VERSION").split('.');
             format!("{}.{}", parts.next().unwrap(), parts.next().unwrap())
@@ -3227,12 +3001,8 @@ fn every_skill_has_the_agent_skills_layout_and_names_only_commands_and_pages_tha
         ] {
             assert!(body.contains(&format!("\n{section}\n")), "{name}: {section}");
         }
-        // Short: depth is in the documentation it links.
         assert!(skill.lines().count() <= 120, "{name}: {} lines", skill.lines().count());
 
-        // Every `spacepress <command>` it names, in inline code or in a shell block, is in the command
-        // table (or is `spacepress help`).
-        // The skill's reference files count too.
         let every_file: String = files_under(&dir)
             .iter()
             .map(|file| std::fs::read_to_string(dir.join(file)).unwrap())
@@ -3271,7 +3041,6 @@ fn every_skill_has_the_agent_skills_layout_and_names_only_commands_and_pages_tha
                 .flat_map(|group| table[*group].as_array().unwrap())
                 .find(|row| row["name"] == command.as_str())
                 .unwrap_or_else(|| panic!("{name} names `{usage}`, which is not in the command table"));
-            // Each option it passes is one the command takes. `spacepress wp` forwards WP-CLI's own.
             if command != "wp" {
                 let takes = row["args"].as_str().unwrap();
                 for flag in words.iter().filter(|word| word.starts_with("--")) {
@@ -3283,7 +3052,6 @@ fn every_skill_has_the_agent_skills_layout_and_names_only_commands_and_pages_tha
                 }
             }
         }
-        // The public Markdown twins link to the same pages the installed compiler serves over MCP.
         assert!(
             !every_file.contains("www/content/docs/"),
             "{name} links to the source checkout"
@@ -3301,7 +3069,6 @@ fn every_skill_has_the_agent_skills_layout_and_names_only_commands_and_pages_tha
         names.push(name);
     }
     names.sort();
-    // One skill per task an agent performs.
     assert_eq!(
         names,
         [
@@ -3319,9 +3086,6 @@ fn every_skill_has_the_agent_skills_layout_and_names_only_commands_and_pages_tha
     );
 }
 
-/// The TypeScript in the skills is what an agent will copy, so it has to compile: every fenced
-/// block that names its file (`// sp/…`) is written to that path in a project, and `spacepress check`
-/// accepts the project.
 #[test]
 fn the_code_in_the_skills_compiles_as_one_project() {
     let project = tempfile::tempdir().unwrap();
@@ -3339,12 +3103,10 @@ fn the_code_in_the_skills_compiles_as_one_project() {
             let Some((language, code)) = block.split_once('\n') else {
                 continue;
             };
-            // Every block says its language, so a TypeScript sample is never skipped for lack of a tag.
             assert!(!language.trim().is_empty(), "{skill}: a code block without a language");
             if !matches!(language.trim(), "ts" | "tsx" | "md") {
                 continue;
             }
-            // Blocks sit inside a numbered list: drop the list's indentation.
             let code: String = code
                 .lines()
                 .map(|line| line.strip_prefix("   ").unwrap_or(line))
@@ -3382,8 +3144,6 @@ fn the_code_in_the_skills_compiles_as_one_project() {
     assert!(written.len() >= 4, "{written:?}");
     let checked = first().arg("check").arg(project.path()).output().unwrap();
     assert!(checked.status.success(), "{written:?}\n{}", text(&checked.stderr));
-    // What the skills say about the kinds in their samples is what the compiler makes of them: a
-    // kind's storage name is the snake_case of its export name, and the API path uses it.
     let mut mcp = Mcp::initialized(project.path(), &[]);
     let schema = mcp.ok("schema", serde_json::json!({}));
     for (kind, described) in schema["kinds"].as_object().unwrap() {
@@ -3403,9 +3163,6 @@ fn the_code_in_the_skills_compiles_as_one_project() {
     mcp.finish();
 }
 
-/// `npm create spacepress` ends with `spacepress init`: a new project has the agent files, written
-/// by the same generator from the template's own config. `--no-install` here, so the compiler is
-/// the one `SP_BIN` names.
 #[test]
 fn a_scaffolded_project_starts_with_the_agent_files_first_init_writes() {
     let dir = tempfile::tempdir().unwrap();
@@ -3425,7 +3182,6 @@ fn a_scaffolded_project_starts_with_the_agent_files_first_init_writes() {
         "{said}"
     );
     assert!(!said.contains("npx spacepress init  "), "nothing left to run: {said}");
-    // The section is about this project: the name the scaffolder gave it and the template's kind.
     let agents = std::fs::read_to_string(project.join("AGENTS.md")).unwrap();
     assert!(agents.starts_with("<!-- spacepress:begin -->\n"), "{agents}");
     assert!(
@@ -3453,14 +3209,10 @@ fn a_scaffolded_project_starts_with_the_agent_files_first_init_writes() {
         files_under(&project.join(".claude/skills")),
         files_under(&root().join("skills"))
     );
-    // Exactly what `spacepress init` writes: nothing is out of date.
     let current = init(&project, &["--check"]);
     assert_eq!(current.status.code(), Some(0), "{}", text(&current.stderr));
-    // The scaffolder's own files are as before.
     assert!(project.join("spacepress.config.ts").is_file() && project.join("package.json").is_file());
 
-    // A compiler that cannot do it (here: one that fails) does not undo the scaffold: the project
-    // is created and the output says what to run.
     let other = dir.path().join("second");
     let failing = dir.path().join("failing-first");
     std::fs::write(&failing, "#!/bin/sh\nexit 3\n").unwrap();
@@ -3485,9 +3237,6 @@ fn a_scaffolded_project_starts_with_the_agent_files_first_init_writes() {
     assert!(other.join("spacepress.config.ts").is_file() && !other.join("AGENTS.md").exists());
 }
 
-/// `spacepress init --github` writes the content sync workflow at the repository's root, with the
-/// project's synced folders as its push paths; reruns keep it in step until its header line is
-/// deleted. With `ACTIONLINT` set (a path to actionlint), the file is also linted.
 #[test]
 fn init_github_writes_the_sync_workflow_and_keeps_it_in_step() {
     let dir = tempfile::tempdir().unwrap();
@@ -3508,7 +3257,6 @@ fn init_github_writes_the_sync_workflow_and_keeps_it_in_step() {
         )
     };
     std::fs::write(project.join("spacepress.config.ts"), config(&["content/posts"])).unwrap();
-    // Outside a git repository there is no root for GitHub to read the workflow from: refused.
     let out = init(&project, &["--github"]);
     assert_eq!(out.status.code(), Some(1));
     assert!(text(&out.stderr).contains("git repository"), "{}", text(&out.stderr));
@@ -3516,7 +3264,6 @@ fn init_github_writes_the_sync_workflow_and_keeps_it_in_step() {
     assert!(git.status.success());
     let path = repo.join(".github/workflows/spacepress-sync.yml");
 
-    // Without --github: no workflow.
     let out = init(&project, &[]);
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert!(!path.exists());
@@ -3547,7 +3294,6 @@ fn init_github_writes_the_sync_workflow_and_keeps_it_in_step() {
     ] {
         assert!(workflow.contains(expected), "{expected:?} in\n{workflow}");
     }
-    // Every action is pinned by a full commit SHA.
     for line in workflow.lines().filter(|l| l.contains("uses: ")) {
         let pin = line.split('@').nth(1).unwrap().split_whitespace().next().unwrap();
         assert!(pin.len() == 40 && pin.bytes().all(|b| b.is_ascii_hexdigit()), "{line}");
@@ -3557,9 +3303,7 @@ fn init_github_writes_the_sync_workflow_and_keeps_it_in_step() {
         assert!(lint.status.success(), "{}{}", text(&lint.stdout), text(&lint.stderr));
     }
 
-    // In step: --check passes, and a rerun without --github writes nothing.
     assert!(init(&project, &["--check"]).status.success());
-    // A new synced folder: spacepress check says so, --check fails, and a plain rerun updates the paths.
     std::fs::write(project.join("spacepress.config.ts"), config(&["content/posts", "docs"])).unwrap();
     let checked = first().arg("check").arg(&project).output().unwrap();
     assert!(
@@ -3575,8 +3319,6 @@ fn init_github_writes_the_sync_workflow_and_keeps_it_in_step() {
             .contains("      - \"site/docs/**\"\n")
     );
 
-    // Another project in the same repository: its plain spacepress init and spacepress check leave this
-    // project's workflow alone, and its --github refuses to take it.
     let other = repo.join("other");
     std::fs::create_dir_all(&other).unwrap();
     std::fs::write(other.join("spacepress.config.ts"), config(&["notes"])).unwrap();
@@ -3603,8 +3345,6 @@ fn init_github_writes_the_sync_workflow_and_keeps_it_in_step() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), ours);
     assert!(init(&project, &["--check"]).status.success());
 
-    // Its header line deleted, the file is the author's: never rewritten, never reported, and
-    // --github says so rather than replace it.
     let mine = std::fs::read_to_string(&path)
         .unwrap()
         .replacen("# Written by", "# Adapted from", 1);
@@ -3627,9 +3367,6 @@ fn init_github_writes_the_sync_workflow_and_keeps_it_in_step() {
     );
 }
 
-/// What `spacepress init` must leave alone: an author's prose that quotes a marker, the formatting of
-/// their `.mcp.json`, a link they made, the permissions of their files, a skills directory they
-/// removed, and anything outside the project.
 #[cfg(unix)]
 #[test]
 fn init_keeps_the_authors_files_as_they_wrote_them_and_writes_only_inside_the_project() {
@@ -3639,10 +3376,8 @@ fn init_keeps_the_authors_files_as_they_wrote_them_and_writes_only_inside_the_pr
     copy_tree(&agent_kit(), &project);
     let read = |name: &str| std::fs::read_to_string(project.join(name)).unwrap();
 
-    // A marker quoted in prose is text: the section goes after it, and a rerun keeps the prose.
     let prose = "Do not edit below `<!-- spacepress:begin -->`.\n\n# Team notes\n\nRule A.\n";
     std::fs::write(project.join("AGENTS.md"), prose).unwrap();
-    // The author's .mcp.json: its numbers and layout are theirs.
     let mcp =
         "{\"t\":1e3,\"big\":123456789012345678901234567890,\n    \"mcpServers\": {\"x\": {\"command\": \"y\"}}}\n";
     std::fs::write(project.join(".mcp.json"), mcp).unwrap();
@@ -3662,7 +3397,6 @@ fn init_keeps_the_authors_files_as_they_wrote_them_and_writes_only_inside_the_pr
     assert_eq!(parsed["mcpServers"]["spacepress"]["args"][2], "mcp");
     assert_eq!(init(&project, &["--check"]).status.code(), Some(0));
 
-    // Permissions: an existing file keeps its own; a new one gets what any new file gets.
     std::fs::set_permissions(project.join("AGENTS.md"), std::fs::Permissions::from_mode(0o664)).unwrap();
     std::fs::write(
         project.join("sp/schema.ts"),
@@ -3677,7 +3411,6 @@ fn init_keeps_the_authors_files_as_they_wrote_them_and_writes_only_inside_the_pr
     let usual = std::fs::metadata(&fresh).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(".agents/skills/spacepress-add-kind/SKILL.md"), usual);
 
-    // A skills directory the author deleted stays deleted, and nothing reports it out of date.
     std::fs::remove_dir_all(project.join(".claude")).unwrap();
     assert_eq!(init(&project, &["--check"]).status.code(), Some(0));
     let checked = first().arg("check").arg(&project).output().unwrap();
@@ -3689,7 +3422,6 @@ fn init_keeps_the_authors_files_as_they_wrote_them_and_writes_only_inside_the_pr
     assert!(init(&project, &[]).status.success());
     assert!(!project.join(".claude").exists());
 
-    // AGENTS.md as a link to another file of the project: written through, and still a link.
     let linked = dir.path().join("linked");
     copy_tree(&agent_kit(), &linked);
     std::fs::write(linked.join("CLAUDE.md"), "# Mine\n").unwrap();
@@ -3707,7 +3439,6 @@ fn init_keeps_the_authors_files_as_they_wrote_them_and_writes_only_inside_the_pr
         "{claude}"
     );
 
-    // A skills directory that links out of the project is refused before anything is written.
     let escaping = dir.path().join("escaping");
     copy_tree(&agent_kit(), &escaping);
     let outside = dir.path().join("outside");
@@ -3724,8 +3455,6 @@ fn init_keeps_the_authors_files_as_they_wrote_them_and_writes_only_inside_the_pr
     assert!(!escaping.join("AGENTS.md").exists() && !escaping.join(".agents").exists());
 }
 
-/// A server started with no PATH (a client that passes a bare environment) still compiles: what
-/// it runs around a command needs no program from PATH.
 #[test]
 fn mcp_compiles_with_no_path() {
     let mut mcp = Mcp::start(&agent_kit(), &[], |command| {
@@ -3737,8 +3466,6 @@ fn mcp_compiles_with_no_path() {
     mcp.finish();
 }
 
-/// A client that kills the server (SIGTERM, as the stdio transport's shutdown escalates to) leaves
-/// nothing the server started running.
 #[cfg(unix)]
 #[test]
 fn mcp_killed_by_its_client_leaves_no_command_running() {
@@ -3803,14 +3530,11 @@ fn dev_refuses_musl_before_launching_npx() {
     assert!(!project.path().join(".sp").exists());
 }
 
-/// `dev_status` on a site with no state file asks Studio through `npx`; a hung `npx` (offline, a
-/// stalled registry) is stopped at the server's timeout, and the next request is answered.
 #[cfg(unix)]
 #[test]
 fn mcp_dev_status_is_bounded_by_the_servers_timeout() {
     let project = tempfile::tempdir().unwrap();
     std::fs::write(project.path().join("spacepress.config.ts"), CONFIG).unwrap();
-    // A site `spacepress dev` created, from before the state file.
     std::fs::create_dir_all(project.path().join(".sp/dev")).unwrap();
     std::fs::write(project.path().join(".sp/dev/owner.json"), r#"{"created":true}"#).unwrap();
     let tools = tempfile::tempdir().unwrap();
@@ -3837,9 +3561,6 @@ fn mcp_dev_status_is_bounded_by_the_servers_timeout() {
     mcp.finish();
 }
 
-/// `spacepress build --diagnostics-file <path>` is `spacepress dev`'s: it is in no usage line, belongs to
-/// `build` alone, and writes the compile's envelope whether the project compiled or not. The
-/// terminal names the diagnostic's code, as the dev overlay does.
 #[test]
 fn build_writes_the_diagnostics_envelope_for_dev_on_success_and_on_failure() {
     let project = tempfile::tempdir().unwrap();
@@ -3872,7 +3593,6 @@ fn build_writes_the_diagnostics_envelope_for_dev_on_success_and_on_failure() {
         "{said}"
     );
 
-    // A build that compiles replaces it with an envelope that has no diagnostics.
     std::fs::write(&config, CONFIG).unwrap();
     let built = build();
     assert!(built.status.success(), "{}", text(&built.stderr));
@@ -3880,12 +3600,10 @@ fn build_writes_the_diagnostics_envelope_for_dev_on_success_and_on_failure() {
     assert_eq!(written["ok"], true);
     assert_eq!(written["diagnostics"], serde_json::json!([]));
 
-    // And a later failure replaces that one.
     std::fs::write(&config, "export default { broken: ;").unwrap();
     assert_eq!(build().status.code(), Some(1));
     assert_eq!(envelope()["ok"], false);
 
-    // Internal: not in the help, and not a flag of any other command.
     for help in [&["help"][..], &["help", "build"]] {
         let out = first().args(help).output().unwrap();
         assert!(!text(&out.stdout).contains("diagnostics-file"), "{}", text(&out.stdout));
@@ -3905,8 +3623,6 @@ fn build_writes_the_diagnostics_envelope_for_dev_on_success_and_on_failure() {
     assert!(text(&missing.stderr).starts_with("--diagnostics-file needs a path"));
 }
 
-/// `spacepress dev status --json` reports the watching process's failed build from the state file, and
-/// says nothing of a process that is gone.
 #[test]
 fn dev_status_reports_the_failed_build_of_the_process_that_is_watching() {
     let project = tempfile::tempdir().unwrap();
@@ -3933,14 +3649,12 @@ fn dev_status_reports_the_failed_build_of_the_process_that_is_watching() {
         serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
     };
 
-    // This test's own process stands for the watcher: it exists.
     std::fs::write(dev.join("state.json"), state(std::process::id()).to_string()).unwrap();
     let watching = status();
     assert_eq!(watching["pid"], std::process::id());
     assert_eq!(watching["error"], error);
     assert_eq!(watching["log"], "/work/dev.log");
 
-    // A process that has ended: its log and its error are not this site's any more.
     let mut ended = if cfg!(windows) {
         Command::new("cmd.exe").args(["/C", "exit", "0"]).spawn().unwrap()
     } else {

@@ -2,11 +2,6 @@
 
 declare(strict_types=1);
 
-/*
- * Schema codecs (§3.4) and rules (§1.2) as pure functions, on the blog fixture's column shapes.
- * Validators come from the fixture's functions.php.
- */
-
 require __DIR__ . '/../../runtime/SpacePress/bootstrap.php';
 require __DIR__ . '/../fixtures/blog/functions.php';
 require __DIR__ . '/harness.php';
@@ -16,7 +11,6 @@ use SpacePress\Schema;
 $fixture = __DIR__ . '/../fixtures/blog/schema.php';
 $schema  = Schema::load( $fixture );
 eq( 'PHP platform policy matches the shared golden', \SpacePress\Wp\Platform::requirements(), json_decode( file_get_contents( __DIR__ . '/../fixtures/platform.json' ), true, 512, JSON_THROW_ON_ERROR ) );
-// The WordPress floor is 7.1: what $wp_version reads on each build, whole (core's suffix-dropping check would pass 7.1's pre-releases).
 $floor = array(
 	'7.1'             => true,
 	'7.1.4'           => true,
@@ -41,15 +35,12 @@ $ctx      = array(
 	'user' => null,
 );
 
-/** normalize + rules, like the write pipeline does for one column. */
 $write = static function ( array $col, mixed $v, string $name ) use ( $ctx ): mixed {
 	$n = Schema::normalize( $col, $v, $name, '/' . $name );
 	Schema::checkRules( $col, $n, $name, '/' . $name, array( 'data' => array( $name => $n ) ) + array_diff_key( $ctx, array( 'data' => true ) ), array( $name => $col ) );
 
 	return $n;
 };
-
-// ---------------------------------------------------------------- load
 
 $tmp = tempnam( sys_get_temp_dir(), 'zs' );
 foreach ( array(
@@ -142,9 +133,6 @@ eq(
 	)
 );
 
-// ---------------------------------------------------------------- scalar formats
-
-// Timestamps: epoch ms or ISO 8601 with Z/±HH:MM, every component a real calendar/clock value.
 $at = $schema->collection( 'posts' )['columns']['createdAt'];
 eq(
 	'timestamp boundaries accepted (leap day, year 0000, negative offset, long fraction, bare date)',
@@ -154,8 +142,6 @@ eq(
 	),
 	array( '2024-02-29T23:59:59.999Z', '0000-02-29T00:00:00.000Z', '2026-01-01T00:30:00.000Z', '2026-01-01T00:00:00.123Z', '2026-01-31T00:00:00.000Z' )
 );
-// ...and the other ISO 8601 spellings sources such as Sanity accepted: week, ordinal, reduced and
-// compact forms, expanded years, space separators, comma and fractional-minute fractions, colonless offsets.
 foreach ( array(
 	'now',
 	'+1 week',
@@ -197,7 +183,6 @@ eq( 'media stores an int id', array( Schema::encode( $posts['cover'], 7.0, 'cove
 $deck = $phase2->collection( 'posts' )['columns']['deck'];
 eq( 'file stores an int id and decodes string storage', array( Schema::encode( $deck, 7, 'deck', '/deck' ), Schema::encode( $deck, 7.0, 'deck', '/deck' ), Schema::decode( $deck, '7' ) ), array( 7, 7, 7 ) );
 $e = problem( 'file rejects string input at the field pointer', fn () => Schema::encode( $deck, '7', 'deck', '/deck' ), 422, 'invalid_input', '/deck' );
-// ---------------------------------------------------------------- lists
 
 eq( 'select multiple round-trips as JSON', array( Schema::encode( $posts['tags'], array( 'news', 'guide' ), 'tags', '/tags' ), Schema::decode( $posts['tags'], '["news","guide"]' ) ), array( '["news","guide"]', array( 'news', 'guide' ) ) );
 problem( 'select item outside the options, pointer at the item', fn () => Schema::encode( $posts['tags'], array( 'news', 'gossip' ), 'tags', '/tags' ), 422, 'invalid_input', '/tags/1' );
@@ -210,8 +195,6 @@ $photos = array(
 eq( 'mediaList round-trips', Schema::decode( $photos, Schema::encode( $photos, array( 1, 2.0 ), 'photos', '/photos' ) ), array( 1, 2 ) );
 problem( 'mediaList count max', fn () => $write( $photos, array( 1, 2, 3 ), 'photos' ), 422, 'invalid_input', '/photos' );
 
-// ---------------------------------------------------------------- group / repeater / blocks
-
 eq(
 	'group: absent optional → null, absent defaulted → default, every sub-key present',
 	Schema::decode( $posts['seo'], Schema::encode( $posts['seo'], array( 'metaTitle' => 'T' ), 'seo', '/seo' ) ),
@@ -222,7 +205,6 @@ eq(
 	)
 );
 problem( 'group: unknown sub-field', fn () => Schema::encode( $posts['seo'], array( 'nope' => 1 ), 'seo', '/seo' ), 422, 'invalid_input', '/seo/nope' );
-// json() values preserve object/list shape, including nested values and generated defaults.
 $box     = array(
 	'type'   => 'group',
 	'fields' => array(
@@ -486,8 +468,6 @@ eq(
 	)
 );
 
-// ---------------------------------------------------------------- rules
-
 problem( 'min length in code points', fn () => $write( $posts['title'], '', 'title' ), 422, 'invalid_input', '/title' );
 eq( 'max length counts code points, not bytes', $write( $posts['title'], str_repeat( 'é', 120 ), 'title' ), str_repeat( 'é', 120 ) );
 problem( 'integer bounds', fn () => $write( $settings['postsPerPage'], 51, 'postsPerPage' ), 422, 'invalid_input', '/postsPerPage' );
@@ -504,8 +484,6 @@ $pattern = array(
 );
 problem( 'pattern uses JS semantics', fn () => $write( $pattern, 'ABCD', 'code' ), 422, 'invalid_input', '/code' );
 eq( 'pattern accepted', $write( $pattern, 'ABC', 'code' ), 'ABC' );
-
-// ---------------------------------------------------------------- action input
 
 eq(
 	'action input: nested defaults + coercion',
@@ -526,9 +504,6 @@ eq(
 	)
 );
 
-// SCF codec for nested booleans (SpacePress\Wp\Scf is pure here). SCF keeps an unchecked true_false as ''
-// in the sub-field's meta row, and writes '' for null too: a notNull boolean reads it as false, a
-// nullable one keeps it as null. Both row key forms (field key and core REST meta name) agree.
 $scf_group = array(
 	'type'   => 'group',
 	'fields' => array(
@@ -581,7 +556,6 @@ eq(
 	)
 );
 
-// ================================================================ comment policy (spec §2.3)
 $raw           = require $fixture;
 $with_comments = static function ( array $posts ) use ( $raw ): Schema {
 	$raw['collections']['posts'] = $posts + $raw['collections']['posts'];

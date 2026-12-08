@@ -2,12 +2,6 @@
 
 declare(strict_types=1);
 
-/*
- * examples/kitchen-sink on WordPress (SQLite), built by tests/kitchen_sink.rs: every compiled route
- * over HTTP, then the things a visitor, a member and the staff actually do. Reserving a seat posts
- * the page's own form, so the form's address is read from the HTML the app rendered.
- */
-
 require __DIR__ . '/wp.php';
 require __DIR__ . '/harness.php';
 
@@ -24,7 +18,6 @@ $site = wpSite(
 	)
 );
 
-/** One HTTP request to the site: [status, body, response headers]. `$as` signs in; `$jar` keeps cookies between requests. */
 function visit( string $path, array $headers = array(), ?string $body = null, ?string $as = null, ?string $jar = null ): array {
 	global $site;
 	$ch       = curl_init( str_starts_with( $path, 'http' ) ? $path : $site->url() . $path );
@@ -48,7 +41,6 @@ function visit( string $path, array $headers = array(), ?string $body = null, ?s
 		curl_setopt( $ch, CURLOPT_POSTFIELDS, $body );
 	}
 	if ( null !== $as ) {
-		// One login session per user: a form's nonce belongs to the session that rendered it.
 		static $sessions   = array();
 		$sessions[ $as ] ??= LOGGED_IN_COOKIE . '=' . rawurlencode( wp_generate_auth_cookie( $site->userId( $as ), time() + 3600, 'logged_in' ) );
 		curl_setopt( $ch, CURLOPT_COOKIE, $sessions[ $as ] );
@@ -66,7 +58,6 @@ function visit( string $path, array $headers = array(), ?string $body = null, ?s
 	return array( (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ), $html, $response );
 }
 
-/** The form on a rendered page whose button reads `$button`: where it posts, and its hidden fields. */
 function form( string $html, string $button ): ?array {
 	if ( preg_match_all( '~<form\b([^>]*)>(.*?)</form>~s', $html, $forms, PREG_SET_ORDER ) === false ) {
 		return null;
@@ -90,10 +81,8 @@ function form( string $html, string $button ): ?array {
 	return null;
 }
 
-/** Posts a page's form as a browser without JavaScript does, and returns the page it comes back to. */
 function submit( string $page, string $button, array $values, ?string $as = null ): array {
 	global $site;
-	// Cookie jars, like the upload files below, live in the site's directory and go with it.
 	$jar  = tempnam( $site->dir, 'ksjar' );
 	$form = form( visit( $page, as: $as, jar: $jar )[1], $button );
 	if ( null === $form ) {
@@ -107,18 +96,12 @@ function submit( string $page, string $button, array $values, ?string $as = null
 	return visit( $response['location'] ?? $page, as: $as, jar: $jar );
 }
 
-/** The messages a page shows after a form post: its `role="alert"` and `role="status"` paragraphs. */
 function notices( string $html ): array {
 	preg_match_all( '~<p role="(?:alert|status)">(.*?)</p>~s', $html, $found );
 
 	return array_map( static fn ( string $text ): string => html_entity_decode( strip_tags( $text ), ENT_QUOTES | ENT_HTML5 ), $found[1] );
 }
 
-/**
- * Runs the app's jobs the requests so far queued (Action Scheduler's own runner), as WP-Cron would.
- * A job is due from the second it was queued in, so the runner is asked again until none of the
- * app's own jobs is waiting. The webhook job stays out of it: no endpoint is configured here.
- */
 function drain(): void {
 	global $site;
 	$waiting = static fn (): int => (int) $site->scalar( "SELECT COUNT(*) FROM {prefix}sp__jobs WHERE `state` = 'pending' AND `attempts` = 0 AND `job` <> 'spacepress.webhook'" );
@@ -129,7 +112,6 @@ function drain(): void {
 	}
 }
 
-/** The queued mail, newest first, as `mail.send` normalized it. */
 function mailbox( WpSite $site ): array {
 	return array_map(
 		static fn ( array $row ): array => json_decode( (string) $row['input'], true )['message'],
@@ -137,7 +119,6 @@ function mailbox( WpSite $site ): array {
 	);
 }
 
-// ---- every compiled route answers over HTTP
 $paths  = array(
 	'/'                  => array( '/', 'Workshops' ),
 	'api/registration'   => array( '/api/registration?workshop=bread-basics', '' ),
@@ -188,18 +169,15 @@ check( 'a missing workshop uses the app 404', str_contains( $body, 'Kitchen page
 [$status, $prerender] = $site->call( 'GET', '/prerender', as: 'host' );
 eq( 'the visit page enumerates its static route', array( $status, array_column( $prerender['urls'] ?? array(), 'path' ) ), array( 200, array( '/visits/saturday' ) ) );
 
-// ---- sign-in: the app's login component, with the notice sp/wp-hooks/login_message.ts adds
 [$status, $body] = visit( '/wp-login.php' );
 eq( 'WordPress login renders', $status, 200 );
 check( 'WordPress uses the app login component', str_contains( $body, 'Sign in to the Community Kitchen' ) );
 check( 'the login_message hook adds its escaped notice', str_contains( $body, 'sign in to reserve seats' ) && str_contains( $body, 'title="About SpacePress test site"' ), $body );
 
-// ---- the home page: its client component, and the layout's assets
 [, $home] = visit( '/' );
 check( 'the workshop board is a client component with its ref attached', str_contains( $home, 'data-wp-interactive="kitchen-sink/WorkshopBoard"' ) && str_contains( $home, 'data-sp-ref="toggle"' ) );
 check( 'the layout places the imported SVG and links the feed', preg_match( '~<img src="[^"]+/whisk-[0-9a-f]+\.svg"~', $home ) === 1 && str_contains( $home, 'application/rss+xml' ) );
 
-// ---- synced content: fields, the taxonomy, the plugin package's hook and the WordPress hook
 [, $workshop] = visit( '/events/bread-basics/' );
 foreach ( array( 'Hosted by <a href="https://example.com/mina">Mina Okafor</a>', '<li>Bread flour · 500 g</li>', '<h2>Bring a jar</h2>', '<cite>Mina Okafor</cite>', 'Bring: apron, scale' ) as $part ) {
 	check( "the workshop page renders $part", str_contains( $workshop, $part ) );
@@ -239,7 +217,6 @@ foreach ( array( 'gzip', 'deflate' ) as $format ) {
 	eq( "recipe cards round-trip through $format", array( $pack_status, $unpack_status, $unpacked, $headers['x-recipe-checksum'] ?? null ), array( 200, 200, $recipe_card, (string) hexdec( hash( 'xxh32', $recipe_card ) ) ) );
 }
 
-// ---- the shop: Woo's own links reach the product page, the cart holds a line, checkout is the block
 [, $shop] = visit( '/shop/' );
 check( 'the shop links each product to its page', str_contains( $shop, '/supplies/bench-scraper/' ) );
 preg_match( '~href="([^"]*add-to-cart=\d+)"~', $shop, $add );
@@ -254,7 +231,6 @@ check( 'checkout renders WooCommerce\'s Checkout block', 200 === $status && str_
 
 $eventId = (int) $site->scalar( "SELECT ID FROM {prefix}posts WHERE post_name = 'bread-basics'" );
 
-// ---- reserving a seat, on a fresh site: the page's form, the reservation code, the mail
 [$status, $refused] = submit(
 	'/events/bread-basics/',
 	'Reserve seats',
@@ -324,7 +300,6 @@ eq( 'the mail job hands the message to WordPress', $site->scalar( "SELECT `state
 eq( 'a second reservation for the same workshop is a 409', array( $status, $problem['code'] ?? null ), array( 409, 'already_registered' ) );
 eq( 'nothing is mailed for the refused reservation', count( mailbox( $site ) ), 1 );
 
-// ---- the kitchen's own sender and reply address, from the settings global
 [$status] = $site->call(
 	'PATCH',
 	'/globals/settings',
@@ -359,7 +334,6 @@ eq(
 check( 'the layout lists the settings\' links', str_contains( $second, '<a href="https://example.com/newsletter">Newsletter</a>' ) );
 check( 'a member reads only their own reservation', ! str_contains( $second, (string) ( $mine['code'] ?? 'no code' ) ) && str_contains( $second, 'You hold 1 seat(s)' ) );
 
-// ---- cancelling: db.delete, through the page's other form
 [$status, $cancelled] = submit( '/events/bread-basics/', 'Cancel my reservation', array(), 'subscriber' );
 check( 'a member cancels their reservation', 200 === $status && notices( $cancelled ) === array( 'Your reservation of 1 seat(s) is cancelled.' ), array( $status, notices( $cancelled ) ?: $cancelled ) );
 eq(
@@ -368,12 +342,10 @@ eq(
 	array( 1, 1 )
 );
 
-// ---- media and the private handout on the workshop page
 $png   = tempnam( $site->dir, 'kspng' );
 $image = imagecreatetruecolor( 900, 600 );
 imagepng( $image, $png );
 $picture = static function ( string $name ) use ( $site, $png ): array {
-	// An upload moves its file, so each one gets its own copy.
 	copy( $png, $copy = tempnam( $site->dir, 'ksup' ) );
 
 	return $site->call(
@@ -432,7 +404,6 @@ check( 'a guest gets no handout link', ! str_contains( visit( '/events/bread-bas
 [$status, $problem] = $site->call( 'PATCH', "/events/$eventId", array( 'demoUrl' => 'http://example.com/demo' ), as: 'host' );
 eq( 'the demo link\'s validate() refuses plain http', array( $status, $problem['pointer'] ?? null, $problem['detail'] ?? null ), array( 422, '/demoUrl', 'Link to the demo over https.' ) );
 
-// ---- the contact page: a plain <form action={contactKitchen}>, which queues mail to the site's admin
 $mailed             = count( mailbox( $site ) );
 [$status, $refused] = submit(
 	'/contact/',
@@ -471,7 +442,6 @@ eq(
 	array( 200, array( 'Thanks. We read every message.' ), get_option( 'admin_email' ), 'visitor@example.test', 'Do you run classes for children?' )
 );
 
-// ---- collection hooks, the job they queue, and the staff tools that show the result
 [$status, $class] = $site->call(
 	'POST',
 	'/events',
@@ -548,7 +518,6 @@ eq(
 	),
 	array( 200, 'draft', 200, null )
 );
-// Native revisions + table _rev optimistic concurrency end-to-end on real WordPress:
 [$status, $hist] = $site->call( 'POST', '/actions/workshopHistory', array( 'id' => $eventId ), as: 'host' );
 check(
 	'workshopHistory exercises kind.revisions.{list,get,diff} on real WordPress',
@@ -599,7 +568,6 @@ check(
 [$status, $recap] = $site->call( 'POST', '/actions/draftRecap', array( 'id' => $eventId ), as: 'host' );
 eq( 'the schedule screen\'s recap action drafts a WordPress post', array( $status, $recap['title'] ?? null, $recap['status'] ?? null, get_post_type( (int) ( $recap['postId'] ?? 0 ) ) ), array( 200, 'Recap: Bread basics', 'draft', 'post' ) );
 
-// ---- the app's MCP server
 $mcp               = '/wp-json/mcp/spacepress-kitchen-sink';
 $headers           = array(
 	'Authorization: Basic ' . base64_encode( $site->appPassword( 'admin' ) ),
@@ -645,7 +613,6 @@ eq( 'the app MCP server accepts a session', $status, 200 );
 eq( 'the app MCP server answers', $status, 200 );
 check( 'the app exposes the workshop schedule to MCP', str_contains( $body, 'kitchen-sink-upcoming' ) );
 
-// ---- a page that throws renders sp/app/error.tsx with a 500 (last: it breaks the log's table)
 $site->exec( 'DROP TABLE {prefix}sp_activity' );
 [$status, $body] = visit( '/staff/', as: 'host' );
 check( 'a failing page answers 500 with the app\'s error page', 500 === $status && str_contains( $body, 'The kitchen page could not load' ) && ! str_contains( $body, 'sp_activity' ), array( $status, substr( strip_tags( $body ), 0, 300 ) ) );

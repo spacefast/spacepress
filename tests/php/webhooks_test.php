@@ -2,24 +2,14 @@
 
 declare(strict_types=1);
 
-/*
- * Webhooks (§6.1, D2) on WordPress, in-process (tests/php/wp.php): committed writes become signed
- * deliveries to a real local receiver (a `php -S`-free socket server), a 500 retries with backoff, and
- * `signature` actions accept a valid `spacepress` / `hmac-sha256` signature and reject stale or forged ones.
- * Delivery goes through wp_safe_remote_post, as on every WordPress site.
- */
-
 use SpacePress\Jobs\Runner;
 use SpacePress\Jobs\Webhooks;
 
 require __DIR__ . '/wp.php';
 require __DIR__ . '/harness.php';
 
-// The receiver appends each request (headers + raw body) to a log and answers with the status in
-// $inbox/status (200 unless told otherwise).
 $inbox = sys_get_temp_dir() . '/spacepress-webhooks-inbox-' . bin2hex( random_bytes( 4 ) );
 @mkdir( $inbox );
-// The bearer receiver uses TLS and a certificate trusted only by this WordPress test.
 $cert = "$inbox/receiver.crt";
 $key  = "$inbox/receiver.key";
 $tls = proc_open(
@@ -30,7 +20,6 @@ $tls = proc_open(
 if ( ! is_resource( $tls ) || 0 !== proc_close( $tls ) ) {
 	throw new RuntimeException( 'Could not create the local webhook receiver certificate.' );
 }
-// The receiver reports its kernel-assigned port after binding the TLS socket.
 file_put_contents(
 	"$inbox/serve.php",
 	<<<'PHP'
@@ -94,7 +83,6 @@ register_shutdown_function(
 );
 $received = static fn (): array => is_file( "$inbox/log" ) ? array_map( static fn ( $l ) => json_decode( $l, true ), file( "$inbox/log", FILE_IGNORE_NEW_LINES ) ) : array();
 
-// The app's configuration comes from constants on WordPress (wp-config.php); Env::get reads them too.
 $receiver_url = "https://127.0.0.1:$port/";
 putenv( 'SP_HOOK_URL=' . $receiver_url );
 define( 'SP_HOOK_SECRET', 'whsec_test' );
@@ -109,7 +97,6 @@ $schema['webhooks'] = array(
 		'events'      => array( 'comments.created', 'comments.updated', 'pings.created' ),
 	),
 );
-// A synced collection the seed writes, whose afterCreate hook sends mail.
 $schema['collections']['pings']   = array(
 	'primaryKey' => 'id',
 	'editor'     => false,
@@ -216,7 +203,6 @@ $job_row = static fn ( string $id ) => $wp->sql( 'SELECT * FROM {prefix}sp__jobs
 $post    = $db->insert( 'posts', array( 'title' => 'Hooked' ), true )[0];
 putenv( 'SP_NOW=2026-02-01T00:00:00.000Z' );
 
-// ---- outbound ----------------------------------------------------------------------------------------------------
 $comment = $db->transaction(
 	static fn () => $db->insert(
 		'comments',
@@ -248,7 +234,6 @@ try {
 eq( 'a rolled-back write sends nothing', count( $jobs() ), 1 );
 $job = $jobs()[0];
 eq( 'delivery succeeds against the receiver', Runner::run( $job['id'] )['state'] ?? null, 'done' );
-// Deliveries are matched by event id, never by position in the log.
 $hit   = array_values( array_filter( $received(), static fn ( $r ) => ( $r['headers']['spacepress-event-id'] ?? '' ) === $job['id'] ) )[0] ?? null;
 $event = json_decode( $hit['body'] ?? 'null', true );
 check(
@@ -264,7 +249,7 @@ check(
 );
 check( 'SpacePress-Event-Id and SpacePress-Event headers', ( $hit['headers']['spacepress-event-id'] ?? null ) === $job['id'] && ( $hit['headers']['spacepress-event'] ?? null ) === 'comments.created', $hit['headers'] ?? null );
 eq( 'the receiver gets the configured bearer token', $hit['headers']['authorization'] ?? null, 'Bearer fixture.first' );
-$t = 1769904000; // 2026-02-01T00:00:00Z
+$t = 1769904000;
 eq(
 	'SpacePress-Signature is t=<unix>,v1=hmac_sha256(secret, "<t>.<body>")',
 	$hit['headers']['spacepress-signature'] ?? null,
@@ -294,7 +279,6 @@ check(
 	&& 'edited' === $body['data']['row']['body'] && 'first' === $body['data']['previous']['body'],
 	$retried
 );
-// A configuration change to HTTP must fail before the next attempt reaches a transport.
 putenv( "SP_HOOK_URL=http://127.0.0.1:$port/" );
 try {
 	Webhooks::deliver( json_decode( $job['input'], true ), array( 'jobId' => $job['id'] ) );
@@ -305,7 +289,6 @@ try {
 	putenv( 'SP_HOOK_URL=' . $receiver_url );
 }
 eq( 'HTTP refuses bearer authentication', $error, 'webhook bearer authentication requires an HTTPS URL' );
-// ---- the seed on a preview binding (Loader::load's `preview`) ----------------------------------------------------
 $seed_dir = sys_get_temp_dir() . '/sp-webhooks-seed-' . bin2hex( random_bytes( 4 ) );
 mkdir( $seed_dir );
 $seed_pings = static function ( string $name ) use ( $seed_dir, $wp ): array {
@@ -376,8 +359,7 @@ eq( 'after the seed a preview write queues its webhook and mail again', array_ma
 unlink( "$seed_dir/pings.json" );
 rmdir( $seed_dir );
 
-// ---- inbound ------------------------------------------------------------------------------------------------------
-$now      = 1769904060; // the pinned clock
+$now      = 1769904060;
 $call     = static function ( string $action, string $raw, array $headers, ?string $as = null ) use ( $wp ): array {
 	[$status, , $out] = $wp->handle( 'POST', "/actions/$action", $raw, $as, $headers );
 
@@ -405,14 +387,9 @@ eq( 'a missing header is 401 invalid_signature', $call( 'inboundZero', $raw, arr
 eq( 'a signature over different bytes is rejected', $call( 'inboundZero', '{"n": 7}', array( 'spacepress-signature' => $zero_sig( $now ) ) )[0], 401 );
 eq( 'hmac-sha256 compares hex(hmac(secret, raw body))', $call( 'inboundHmac', $raw, array( 'x-hub-signature' => hash_hmac( 'sha256', $raw, 'inbound_test' ) ) )[0], 200 );
 eq( 'hmac-sha256 rejects a forged digest', $call( 'inboundHmac', $raw, array( 'x-hub-signature' => hash_hmac( 'sha256', $raw, 'nope' ) ) )[1]['code'] ?? null, 'invalid_signature' );
-// WooCommerce signs base64(hmac_sha256(raw body, secret)) in X-WC-Webhook-Signature
-// (woocommerce/includes/class-wc-webhook.php generate_signature()); Shopify does the same.
-// The expected value was computed outside PHP:
-//   printf %s "$body" | openssl dgst -sha256 -hmac inbound_test -binary | base64
 $woo     = '{"id":727,"parent_id":0,"status":"processing","currency":"USD","total":"29.35","billing":{"first_name":"John","last_name":"Doe"},'
 	. '"line_items":[{"id":315,"name":"Woo Single #1","product_id":93,"quantity":2,"total":"6.00"}]}';
 $woo_sig = 'vL/fGCs5FfTAzsn71/GOxwMLlPtJdIRFOjTTJQT01nY=';
-// A store delivers to a route handler (sp/app/webhooks/woo/route.ts) that exports this signature.
 $route = array(
 	'name'   => 'webhooks/woo',
 	'params' => array(),

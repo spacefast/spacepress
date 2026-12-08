@@ -1,5 +1,4 @@
 <?php
-// Shared by the existing native-password/MariaDB and auth/SQLite suites.
 declare(strict_types=1);
 
 ( static function (): void {
@@ -10,7 +9,6 @@ declare(strict_types=1);
 			throw new RuntimeException( $label );
 		}
 	};
-	// Exercise an upgrade inventory on real users without password hashing per fixture row.
 	$inventory   = 'sp_identity_password_inventory';
 	$fixtureTag  = 'inventory-' . bin2hex( random_bytes( 6 ) ) . '-';
 	$fixtureHash = get_option( 'sp_identity_dummy_password_hash' );
@@ -182,7 +180,6 @@ declare(strict_types=1);
 	$assert( count( $currentChecks ) >= 1 && ! wp_password_needs_rehash( $currentDummy ), 'absent schedule includes a fixed current-algorithm hash' );
 	require_once ABSPATH . WPINC . '/class-phpass.php';
 	$legacyPassword = 'legacy profile password';
-	// Use WordPress's real default algorithm/options, without the harness's cheap-cost filter.
 	$hashOptions = $GLOBALS['wp_filter']['wp_hash_password_options'] ?? null;
 	unset( $GLOBALS['wp_filter']['wp_hash_password_options'] );
 	try {
@@ -221,7 +218,6 @@ declare(strict_types=1);
 		$db->wp->update( $db->wp->users, array( 'user_pass' => $hash ), array( 'ID' => $legacyId ) );
 		clean_user_cache( $legacyId );
 		if ( 2 === $i ) {
-			// A raw legacy import has no WordPress password-write hook (#118).
 			$assert( is_callable( array( \SpacePress\Identity\Accounts::class, 'rememberPasswordHash' ) ), 'legacy importer can detect the password-profile capability' );
 			\SpacePress\Identity\Accounts::rememberPasswordHash( $hash );
 		} else {
@@ -295,13 +291,12 @@ declare(strict_types=1);
 	foreach ( $legacyUsers as $legacyId ) {
 		$assert( $accounts->password( get_userdata( $legacyId )->user_login, $legacyPassword ) === $legacyId, 'legacy WordPress passwords still authenticate' );
 	}
-	// Observe real WordPress verification without ever executing hostile cost parameters.
 	$overBudget = array(
 		str_replace( '$2y$04$', '$2y$16$', $legacyHashes[2] ),
 		str_replace( '$2y$04$', '$2y$31$', $legacyHashes[2] ),
 		substr_replace( $wordpressHash, '16', 7, 2 ),
-		substr_replace( $legacyHashes[1], 'F', 3, 1 ), // phpass exponent 17.
-		substr_replace( $legacyHashes[1], 'S', 3, 1 ), // phpass exponent 30.
+		substr_replace( $legacyHashes[1], 'F', 3, 1 ),
+		substr_replace( $legacyHashes[1], 'S', 3, 1 ),
 		str_replace( 'rounds=5000', 'rounds=1000001', $legacyHashes[4] ),
 		str_replace( 'rounds=5000', 'rounds=999999999', $legacyHashes[5] ),
 	);
@@ -407,7 +402,6 @@ declare(strict_types=1);
 	}
 	$tokens = $accounts->issueForUser( $uid, $client );
 	$assert( ( new \SpacePress\Identity\OAuth( $db, $accounts ) )->access( $tokens['access_token'] )['uid'] === $uid, 'OAuth token works before suspension' );
-	// Retain credentials: suspension status itself must refuse, even without revocation help.
 	$db->run( "UPDATE {$db->prefix}accounts SET status='suspended' WHERE wp_user_id=%d", $uid );
 	$assert( is_wp_error( wp_authenticate( 'storage-' . $tag, $password ) ), 'suspended native login refused' );
 	$assert( is_wp_error( $appLogin() ), 'suspended application password refused' );
@@ -463,7 +457,6 @@ declare(strict_types=1);
 		remove_filter( 'wp_is_application_passwords_available', '__return_true' );
 		remove_filter( 'application_password_is_api_request', '__return_true' );
 	}
-	// Core can return false before setting last_error (for example a disconnected handle).
 	$disconnected = new class() extends wpdb {
 		public function __construct() {
 			$this->ready = false; }
@@ -500,8 +493,6 @@ declare(strict_types=1);
 		remove_filter( 'application_password_is_api_request', '__return_true' );
 	}
 	echo "PASS identity storage failures refuse cookie, native password, application password, Bearer/OAuth and runtime authentication\n";
-	// A provider identity signs in to the account it created, on every engine. Its key is a
-	// binary column, which SQLite's MySQL adapter never matched against a string.
 	$issuer  = 'https://issuer.storage.test';
 	$subject = 'subject-' . bin2hex( random_bytes( 6 ) );
 	$first   = $accounts->provider( $issuer, $subject, $subject . '@storage.test', 'Provider Probe' );

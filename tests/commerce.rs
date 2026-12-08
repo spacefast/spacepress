@@ -1,4 +1,3 @@
-//! The declared commerce surface, scaffold and native Woo runtime on WordPress/SQLite.
 #![cfg(feature = "cli")]
 use std::path::Path;
 use std::process::{Command, Output};
@@ -99,8 +98,6 @@ fn commerce_is_declared_by_exports_and_rejects_unsupported_settings() {
         );
     }
 }
-/// An app name that became a built-in commerce ability would replace the WooCommerce operation at
-/// runtime while `abilities.call` stayed typed as that operation.
 #[test]
 fn an_app_cannot_declare_an_ability_the_store_adds() {
     let project = tempfile::tempdir().unwrap();
@@ -135,7 +132,6 @@ fn an_app_cannot_declare_an_ability_the_store_adds() {
         );
         assert!(stderr.contains("stays the WooCommerce operation"), "{stderr}");
     }
-    // The names are free where the store adds no such ability: no inventory, or no order().
     for exports in [
         hijack.to_string(),
         format!("export const products = product(); export const orders = order(); {hijack}"),
@@ -144,8 +140,6 @@ fn an_app_cannot_declare_an_ability_the_store_adds() {
         success(config(&exports));
     }
 }
-/// A taxonomy kind gets the same abilities as any kind (`Register::build`), so its names are checked
-/// with the rest: against the store's, and against the app's own actions.
 #[test]
 fn a_taxonomy_cannot_declare_an_ability_twice() {
     let project = tempfile::tempdir().unwrap();
@@ -161,7 +155,6 @@ fn a_taxonomy_cannot_declare_an_ability_twice() {
             format!("export const shelves = taxonomy({{}}); {action}"),
             "ability kebab collision: shelves-get",
         ),
-        // `<app>/store-get` is the store's: the kind's name is refused before its abilities are.
         (
             "const kind = taxonomy({}); export { kind as store };".to_string(),
             "store is reserved for the store information API",
@@ -174,9 +167,6 @@ fn a_taxonomy_cannot_declare_an_ability_twice() {
     }
 }
 
-/// `Action::personal` (what a credential without the `personal` grant is not shown) follows the
-/// action's code: an order read, a call to an ability that needs the grant, and a call to an action
-/// that is itself personal, through any number of actions.
 #[test]
 fn actions_that_reach_orders_are_marked_personal() {
     let tmp = tempfile::tempdir().unwrap();
@@ -274,7 +264,6 @@ export default defineConfig({ name: "commerce" });
             ("throughHelper", true),
         ])
     );
-    // The runtime reads the mark from schema.php (`Register::action`).
     let schema = spacepress::schema_php::render(&built.schema);
     assert_eq!(schema.matches("'personal' => true").count(), 8, "{schema}");
 }
@@ -337,7 +326,6 @@ export default defineConfig({name:'commerce'});
             assert!(!sql.contains("REFERENCES `{prefix}sp_orders`"));
         }
     }
-    // An existing store outside sp/shop.ts must not acquire imports to that absent module.
     let config = project.path().join("spacepress.config.ts");
     let source = std::fs::read_to_string(&config)
         .unwrap()
@@ -458,7 +446,6 @@ fn added_shop_compiles_and_runs_on_native_woo_without_a_second_commerce_database
         .output()
         .unwrap();
     success(out);
-    // The same store behind an external frontend: that origin reads the Store API and nothing else.
     let config = project.path().join("spacepress.config.ts");
     let source = std::fs::read_to_string(&config).unwrap();
     let external = source.replace("name:'shop'", "name:'shop', frontend:'https://front.example.test'");

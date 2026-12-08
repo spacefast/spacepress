@@ -1,7 +1,4 @@
 <?php
-// DDL follows stattic-runtime-core/src/tp.rs zero_db_migration_statements,
-// scalar encodings follow zero-compile/src/runtime-host.ts rowFromDb.
-// Seed before activating either Zero plugin, as an existing Space would be.
 declare(strict_types=1);
 global $wpdb;
 $table = 'sf_spc_migrate_test_tasks_3c47092ff0';

@@ -96,7 +96,6 @@ export function Drawer({ title, start = 1, children }: { title: string; start?: 
   assert.equal(entry.blockScripts.length, 1);
   assert.match(entry.blockScripts[0], /^\/spacepress-islands\/entrypoints\/block-island-drawer-/);
 
-  // Verify hashed bundle files exist in public/spacepress-islands and include hydrateRoot + shared Drawer chunk + Gutenberg registry.
   const clientPreload = entry.links.find((l) => l.rel === 'modulepreload');
   assert.ok(clientPreload, 'client modulepreload link emitted');
   const clientBundle = await readFile(path.join(root, 'public', clientPreload.href), 'utf8');
@@ -127,7 +126,6 @@ export function Drawer({ title, start = 1, children }: { title: string; start?: 
     assert.ok(immutable.files.includes(url.replace(/^\/spacepress-islands\//, '')), `missing ${url} from .spacepress-immutable.json`);
   }
 
-  // Verify build-time renderToString SSR HTML includes context/reducer output and <sp-slot> placeholder!
   assert.ok(entry.ssr, 'SSR map generated');
   const ssrWithSlot = entry.ssr[keyWithChildren];
   assert.match(ssrWithSlot, /class="sp-drawer theme-ocean"/);
@@ -139,7 +137,6 @@ export function Drawer({ title, start = 1, children }: { title: string; start?: 
   assert.match(ssrPlain, /data-count="2"/);
   assert.match(ssrPlain, /Plain.*2/);
 
-  // Verify sp/_generated/react-islands.json written cleanly.
   const written = JSON.parse(await readFile(path.join(root, 'sp/_generated/react-islands.json'), 'utf8'));
   assert.equal(written.generatedBy, 'spacepress-frontend');
   assert.deepEqual(written.islands['demo/Drawer'], entry);

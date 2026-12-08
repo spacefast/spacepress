@@ -1,6 +1,4 @@
 <?php
-// A second-factor completion whose challenge is consumed, then waits on the account lock while a
-// password reset commits, must not create a session (two connections).
 declare(strict_types=1);
 require __DIR__ . '/bootstrap.php';
 use SpacePress\Identity\{Plugin, Security, Mfa};
@@ -16,11 +14,9 @@ $mfa->verify( $uid, \SpacePress\Identity\Vendor\OTPHP\TOTP::createFromSecret( $s
 $recovery  = $mfa->recoveryCodes( $uid )[0];
 $binding   = Security::token();
 $challenge = Plugin::$security->challenge( 'mfa', $uid, '', array(), $binding );
-// The worker runs from the CLI (no REMOTE_ADDR): start its rate-limit bucket empty, so earlier
-// runs can't stop it before it reaches the lock.
 $db->run( "DELETE FROM {$db->prefix}limits WHERE id=%s", Security::hash( 'mfa:' ) );
 $db->run( 'START TRANSACTION' );
-$db->lock( $uid ); // the reset holds the account
+$db->lock( $uid );
 $worker   = worker(
 	'mfa-worker.php',
 	array(
@@ -37,7 +33,7 @@ while ( ! str_contains( (string) ( $db->row( "SELECT INFO FROM information_schem
 	}
 }
 check( null !== $db->row( "SELECT consumed_at FROM {$db->prefix}challenges WHERE id=%s", $challenge )['consumed_at'], 'the waiting completion already consumed its challenge' );
-wp_set_password( 'reset-' . $tag, $uid ); // revokes sessions and expires factors, inside the lock holder's transaction
+wp_set_password( 'reset-' . $tag, $uid );
 $db->run( 'COMMIT' );
 [$output] = finish_worker( $worker );
 check( 'invalid_challenge' === $output, "the completion fails once it gets the lock ($output)" );

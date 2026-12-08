@@ -2,13 +2,6 @@
 
 declare(strict_types=1);
 
-/*
- * Media sizes + focal (phase 2 §7.2) on WordPress, in-process (tests/php/wp.php). Media is attachments:
- * the configured sizes are core image sizes `sp_<name>`, rendered with the focal crop into files
- * beside the original; a new focal point writes new files inside the transaction and removes the old
- * ones after commit. Core's own regeneration passes are proven in tests/wp/media.test.ts.
- */
-
 require __DIR__ . '/wp.php';
 require __DIR__ . '/harness.php';
 
@@ -128,7 +121,6 @@ file_put_contents( $txt, 'plain text' );
 $doc = $post( $txt, 'a.txt' )[1];
 check( 'a non-image has sizes: {} on the wire', str_contains( $wp->handle( 'GET', "/media/{$doc['id']}" )[2], '"sizes":{}' ) && null === $doc['focal'] );
 
-// Attachments from before sizes existed get every size the first time their focal point is set.
 $legacy        = $post( $png( 300, 300 ), 'old.png' )[1];
 $meta          = wp_get_attachment_metadata( $legacy['id'] );
 $meta['sizes'] = array();
@@ -144,7 +136,6 @@ eq(
 	array( 400, 400, 400 )
 );
 
-// A size configured after the upload is filled in on the next focal change.
 $meta = wp_get_attachment_metadata( $img['id'] );
 unset( $meta['sizes']['sp_wide'] );
 wp_update_attachment_metadata( $img['id'], $meta );
@@ -155,8 +146,6 @@ $final = $media_req( 'GET', "/media/{$img['id']}", null )[1];
 $media_req( 'DELETE', "/media/{$img['id']}", $as_editor );
 check( 'deleting media removes the attachment and its size files after commit', ! is_file( $on_disk( $final['sizes']['thumb']['url'] ) ) && ! is_file( $on_disk( "$base.png" ) ) && get_post( $img['id'] ) === null );
 
-// The rectangles are core's image_resize_dimensions(); SpacePress moves a cover crop's origin to the focal
-// point. [dst_x, dst_y, src_x, src_y, dst_w, dst_h, src_w, src_h].
 $rect = array( \SpacePress\Media\Images::class, 'dimensions' );
 eq(
 	'cover: core centres the crop without a focal point; the focal point moves it, clamped to the image',
@@ -228,7 +217,6 @@ $upscale = static fn ( $out, $ow, $oh, $w, $h, $crop ) => $crop ? $out : array( 
 add_filter( 'image_resize_dimensions', $upscale, 10, 6 );
 eq( "core's image_resize_dimensions filter decides the rectangle (a site that allows upscaling)", $rect( 40, 20, 100, null, false ), array( 0, 0, 0, 0, 100, 50, 40, 20 ) );
 remove_filter( 'image_resize_dimensions', $upscale, 10 );
-// The optional Jetpack Image CDN adapter builds Photon arguments from the same rectangles.
 eq(
 	'CDN cover args carry the focal crop rectangle; inside args fit',
 	array(
@@ -280,7 +268,6 @@ eq(
 	)
 );
 
-// Measure the database reads behind core's attachment metadata API on a cold object cache.
 $batch_ids = array();
 foreach ( array( 'a', 'b', 'c' ) as $name ) {
 	$id = wp_insert_attachment( array( 'post_title' => $name, 'post_mime_type' => 'text/plain' ) );

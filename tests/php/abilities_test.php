@@ -2,12 +2,6 @@
 
 declare(strict_types=1);
 
-/*
- * abilities.call from "spacepress/server/wp" (SpacePress\Wp\Abilities\Call) on an in-process WordPress: another
- * plugin's ability runs through core's execute() for the current user, with core's input and
- * permission checks, and its WP_Errors become HttpErrors; the app's own abilities are callable too.
- */
-
 use SpacePress\HttpError;
 use SpacePress\JsObject;
 use SpacePress\Wp\Abilities\Call;
@@ -101,8 +95,6 @@ eq( 'the app\'s own ability runs SpacePress\'s pipeline', array( $created->p['ti
 $wp->actAs( null );
 eq( 'and its own errors come back as SpacePress problems', $problem( static fn () => Call::run( 'blog/posts-create', new JsObject( array( 'title' => 'x' ) ) ) ), '401 unauthenticated' );
 
-// Core's content abilities read posts without a kind's access rules or field permissions, so a kind
-// is never exposed to them, whatever another plugin's register_post_type_args filter asks.
 eq(
 	'a kind\'s post type is not shown in abilities, a filter\'s show_in_abilities notwithstanding',
 	array( get_post_type_object( 'sp_posts' )->show_in_abilities ?? null, get_post_type_object( 'sp_authors' )->show_in_abilities ?? null ),
@@ -110,7 +102,6 @@ eq(
 );
 eq( 'the filter did run: a core post type it exposes keeps that', get_post_type_object( 'post' )->show_in_abilities ?? null, true );
 if ( wp_has_ability( 'core/content-query' ) ) {
-	// WordPress 7.2+: the ability exists, lists only exposed types and refuses a kind.
 	$enum = wp_get_ability( 'core/content-query' )->get_input_schema()['properties']['where']['properties']['type']['enum'] ?? array();
 	eq( 'core/content-query offers posts but no kind', array( in_array( 'post', $enum, true ), in_array( 'sp_posts', $enum, true ), in_array( 'sp_authors', $enum, true ) ), array( true, false, false ) );
 	$wp->actAs( 'admin' );
@@ -126,15 +117,11 @@ if ( wp_has_ability( 'core/content-query' ) ) {
 	echo '  (WordPress ' . get_bloginfo( 'version' ) . " has no core/content-query; checked the post type args only)\n";
 }
 
-// Core's run route serves an `agents: false` operation of the app's own schema (its typed client
-// runs it) only while that run is the request; a nested internal REST request keeps the outer one's
-// state, and nothing outlives it.
 $hidden = new ReflectionProperty( \SpacePress\Wp\Abilities\Register::class, 'run_route' );
 $wp->actAs( 'editor' );
 $outer_seen = null;
 $probe      = static function ( mixed $response, mixed $handler, mixed $request ) use ( &$outer_seen ) {
 	if ( $request instanceof WP_REST_Request && str_contains( (string) $request->get_route(), '/blog/published-count/run' ) ) {
-		// A plugin's own REST read inside the outer run's callbacks.
 		rest_do_request( new WP_REST_Request( 'GET', '/wp/v2/types' ) );
 		$outer_seen = \SpacePress\Wp\Abilities\Register::running();
 	}
@@ -148,8 +135,6 @@ remove_filter( 'rest_request_before_callbacks', $probe, 5 );
 eq( 'a nested REST request inside a run leaves the outer run its own state', $outer_seen, 'blog/published-count' );
 eq( 'the run answers', $answer->get_status(), 200 );
 eq( 'nothing of the run outlives it', $hidden->getValue(), null );
-// The same with a nested request core answers early (no such route): it never reaches its end, and
-// the outer run still gets its own state back before its permission check.
 $outer_seen    = null;
 $short_route   = '/wp-abilities/v1/abilities/acme/greet/run';
 $short_circuit = static function ( mixed $response, mixed $server, WP_REST_Request $request ) use ( $short_route ): mixed {
@@ -192,8 +177,6 @@ eq(
 );
 eq( 'an empty pre-dispatch result allows the outer run', array( $at_check, $answer->get_status() ), array( 'blog/published-count', 200 ) );
 eq( 'and nothing of either outlives them', $hidden->getValue(), null );
-// Core runs the ability `name` names, and a `name` in the query wins over the path: a run whose two
-// names differ is refused, so nothing judged by the path applies to another ability.
 $mismatch = new WP_REST_Request( 'GET', '/wp-abilities/v1/abilities/blog/published-count/run' );
 $mismatch->set_query_params(
 	array(
@@ -205,15 +188,10 @@ eq( 'a run whose name parameter differs from its path is refused', rest_do_reque
 $upper = new WP_REST_Request( 'GET', '/wp-abilities/v1/abilities/blog/published-count/RUN' );
 $upper->set_query_params( array( 'input' => '{}' ) );
 $upper_answer = rest_do_request( $upper );
-// rest_post_dispatch, as an HTTP request runs it after dispatch (rest_do_request doesn't).
 $upper_answer = apply_filters( 'rest_post_dispatch', $upper_answer, rest_get_server(), $upper );
 eq( 'the run route in another case is the same run route, and answers private', array( $upper_answer->get_status(), $upper_answer->get_headers()['Cache-Control'] ?? null ), array( 200, 'private, no-store' ) );
-// An operation a plugin adds through sp_ability_operations is not the app's own: hidden from agents,
-// it gets no run route (the mu-plugin above registers `blog/plugin-hidden`).
 eq( 'a plugin\'s hidden operation is not served at the run route', rest_do_request( new WP_REST_Request( 'GET', '/wp-abilities/v1/abilities/blog/plugin-hidden/run' ) )->get_status(), 404 );
 eq( 'it is registered all the same', wp_has_ability( 'blog/plugin-hidden' ), true );
-// An Identity session cookie (where the host turns it on) signs in a run of the app's own operations,
-// as on the app API; another plugin's run route, or a feature's hidden operation, stays out.
 eq(
 	'identity cookie routes: the app API, an app operation\'s run route, nothing else',
 	array(
@@ -227,7 +205,6 @@ eq(
 );
 $wp->actAs( null );
 
-// The AJAX round trip renews only the WordPress login session that supplied the page data.
 $wp->startServer();
 $login_cookie = static function ( int $user ): string {
 	$expires = time() + HOUR_IN_SECONDS;

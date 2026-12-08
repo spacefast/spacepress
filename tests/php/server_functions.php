@@ -2,14 +2,6 @@
 
 declare(strict_types=1);
 
-/*
- * query(), mutation(), job(options, handler), cron() and x.enqueue() on WordPress: tests/fixtures/server-functions,
- * built by `spacepress build`, booted in-process (tests/php/wp.php) with Action Scheduler. Calls go through the
- * seam the REST route uses; due work is run by Action Scheduler's own queue runner.
- *
- *   php tests/php/server_functions.php <wp-content dir>
- */
-
 require __DIR__ . '/wp.php';
 require __DIR__ . '/harness.php';
 
@@ -20,11 +12,8 @@ $schedules = static fn (): array => array_map(
 	$wp->sql( "SELECT `args`, `schedule` FROM {prefix}actionscheduler_actions WHERE `hook` = 'sp_job_schedule' AND `status` = 'pending' ORDER BY `args`" ),
 );
 $runDue    = static fn () => ActionScheduler_QueueRunner::instance()->run( 'SpacePress tests' );
-// The queue runner stops starting actions once its process has run 30 seconds; this test waits for the
-// clock below, so the runner gets no time limit.
 add_filter( 'action_scheduler_queue_runner_time_limit', static fn () => 3600 );
 
-// ---- a query: typed input, an omitted optional field takes its default -------------------------------------------
 $wp->exec( "INSERT INTO {prefix}sp_notes (`title`) VALUES ('one'), ('two'), ('three')" );
 eq( 'a query with no input uses its destructuring defaults', $call( 'recent', array() )[1], array( 'three', 'two' ) );
 eq(
@@ -52,7 +41,6 @@ $query = wp_get_ability( 'fns/recent' );
 eq( 'a query is a read-only ability', array( (bool) ( $query->get_meta_item( 'annotations' )['readonly'] ?? false ) ), array( true ) );
 eq( 'its optional input fields are not required', $query->get_input_schema()['required'] ?? array(), array() );
 
-// ---- structured input is checked against its type; nullable is not optional ------------------------------------
 eq(
 	'a structured input that fits runs',
 	$call(
@@ -106,8 +94,6 @@ eq( 'a nullable field must still be sent', array( $status, $problem['pointer'] ?
 $tag = wp_get_ability( 'fns/tag' )->get_input_schema();
 eq( 'the ability schema states the type and what is required', array( $tag['properties']['tags']['items']['type'] ?? null, $tag['required'] ?? array() ), array( 'string', array( 'who', 'tags', 'note' ) ) );
 
-// Rate limits count in fixed one-minute windows. The calls `add` counts, from here to the 429 below,
-// must fall in one window: wait (bounded) until enough of the current minute is left for them.
 $inOneMinute = static function ( int $seconds ): void {
 	for ( $tries = 0; 60 - time() % 60 < $seconds; $tries++ ) {
 		if ( $tries > 65 * 20 ) {
@@ -117,7 +103,6 @@ $inOneMinute = static function ( int $seconds ): void {
 	}
 };
 $inOneMinute( 15 );
-// ---- a mutation: one transaction with the job it queues on the job's own export ---------------------------------
 [$status, $added] = $call( 'add', array( 'title' => 'four' ) );
 eq( 'a mutation writes', $status, 200 );
 $id     = $added['id'];
@@ -137,7 +122,6 @@ eq( 'a check in the handler names its field', array( $status, $problem['pointer'
 $runDue();
 eq( 'Action Scheduler runs the queued job', $wp->scalar( 'SELECT `stamped` FROM {prefix}sp_notes WHERE `id` = ?', array( $id ) ), 'yes' );
 
-// ---- rate limits: per caller and window; a failed call still counts ----------------------------------------------
 eq( 'the declared limit (3/min) is used up by the calls above, failed ones included', $call( 'add', array( 'title' => 'six' ) )[0], 429 );
 $_SERVER['REMOTE_ADDR'] = '192.0.2.7';
 eq( 'another address has its own count', $call( 'add', array( 'title' => 'six' ) )[0], 200 );
@@ -145,7 +129,6 @@ $inOneMinute( 15 );
 $opened = array_map( static fn () => $call( 'open', array() )[0], range( 1, 31 ) );
 eq( 'a mutation open to anyone gets 30 calls a minute by default', array( $opened[29], $opened[30] ), array( 200, 429 ) );
 
-// ---- every and cron: scheduled once per build on Action Scheduler, removed with the job ---------------------------
 do_action( 'action_scheduler_init' );
 eq(
 	'each schedule is one Action Scheduler action',
@@ -158,14 +141,11 @@ eq(
 do_action( 'action_scheduler_init' );
 eq( 'installing again adds nothing', count( $schedules() ), 2 );
 check( 'and the install is recorded as done', \SpacePress\Wp\Jobs\ActionSchedulerQueue::installed() );
-// Fire the hourly schedule now, as Action Scheduler would at its time.
 $hourly = (int) $wp->scalar( "SELECT `action_id` FROM {prefix}actionscheduler_actions WHERE `hook` = 'sp_job_schedule' AND `args` = ? AND `status` = 'pending'", array( '["hourly","every:3600"]' ) );
 ActionScheduler_QueueRunner::instance()->process_action( $hourly, 'SpacePress tests' );
 $runDue();
 eq( 'a firing queues the job, which then runs', $wp->sql( 'SELECT `by` FROM {prefix}sp_ticks' ), array( array( 'by' => 'every' ) ) );
 eq( 'and the recurring action is scheduled again', count( $schedules() ), 2 );
-// A build without `nightly`: the same site with that job taken out of the app's schema.php, loaded
-// the way a deploy loads a new build. Its action goes; `hourly` stays.
 $schemaFile     = $wp->plugin()->dir . '/sp/app/schema.php';
 $source         = (string) file_get_contents( $schemaFile );
 $withoutNightly = preg_replace( "/^        'nightly' => .*\n(?:(?!        '[a-z]).*\n)*/m", '', $source, 1, $removed );
@@ -173,17 +153,14 @@ eq( 'the test removes the nightly job from the build', $removed, 1 );
 file_put_contents( $schemaFile, $withoutNightly );
 $rebuilt = new \SpacePress\Wp\Plugin( $wp->plugin()->dir, $wp->plugin()->dir . '/spacepress-app-fns.php', \SpacePress\Schema::load( $schemaFile ) );
 ( new ReflectionProperty( \SpacePress\Wp\Runtime::class, 'plugin' ) )->setValue( null, $rebuilt );
-// The install marker is keyed by the build's hash, so a new build runs every install step again.
 check( 'the new build is not marked installed', ! \SpacePress\Wp\InstallMarker::forget() || ! \SpacePress\Wp\InstallMarker::current() );
 check( 'a build that drops a schedule is not installed until the schedule is removed', ! \SpacePress\Wp\Jobs\ActionSchedulerQueue::installed() );
 do_action( 'action_scheduler_init' );
 eq( 'the next install unschedules it and keeps the rest', $schedules(), array( array( '["hourly","every:3600"]', ActionScheduler_IntervalSchedule::class ) ) );
-// A running instance of the dropped schedule: Action Scheduler stores its successor after it runs, which is cancelled.
 $stale = as_schedule_cron_action( time() - 10, '0 3 * * *', 'sp_job_schedule', array( 'nightly', 'cron:0 3 * * *' ), 'spacepress-fns' );
 eq( 'an instance stored for a schedule the build dropped is cancelled at once', $wp->scalar( 'SELECT `status` FROM {prefix}actionscheduler_actions WHERE `action_id` = ?', array( $stale ) ), 'canceled' );
 $second = as_schedule_recurring_action( time() + 60, 3600, 'sp_job_schedule', array( 'hourly', 'every:3600' ), 'spacepress-fns' );
 eq( 'a second pending instance of a kept schedule is cancelled', array( $wp->scalar( 'SELECT `status` FROM {prefix}actionscheduler_actions WHERE `action_id` = ?', array( $second ) ), count( $schedules() ) ), array( 'canceled', 1 ) );
-// Another app's schedule with the same job and spelling never runs this app's job.
 $before = (int) $wp->scalar( "SELECT COUNT(*) FROM {prefix}sp__jobs WHERE `job` = 'hourly'" );
 $other  = as_schedule_single_action( time() - 5, 'sp_job_schedule', array( 'hourly', 'every:3600' ), 'spacepress-other-app' );
 ActionScheduler_QueueRunner::instance()->process_action( $other, 'SpacePress tests' );

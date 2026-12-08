@@ -1,5 +1,4 @@
 <?php
-// Accounts, emails, providers, sessions, challenges and the issuer's code + refresh grants.
 declare(strict_types=1);
 require __DIR__ . '/bootstrap.php';
 use SpacePress\Identity\{Plugin, Security, OAuth, Keys};
@@ -51,7 +50,6 @@ rejects( fn () => $security->consume( $c, 'test', '123456' ), 'invalid_challenge
 $c = $security->challenge( 'test', $uid, '', array(), '123456', -1 );
 rejects( fn () => $security->consume( $c, 'test', '123456' ), 'invalid_challenge', 'expired challenge rejected' );
 
-// Revocation serializes before a concurrent provider link that already read the session.
 $session = $sessions->create( $uid )['session'];
 $db->run( 'START TRANSACTION' );
 $db->lock( $uid );
@@ -70,7 +68,6 @@ $db->run( 'COMMIT' );
 check( 0 === $exit && 'link_session_invalid' === $output, 'revocation serializes before concurrent provider link' );
 check( ! $db->row( "SELECT id FROM {$db->prefix}providers WHERE subject=%s", 'race-' . $tag ), 'revoked race creates no permanent link' );
 
-// Authorization code + PKCE, refresh rotation, revocation and UserInfo.
 $client = 'app_test_' . $tag;
 $db->insert(
 	'applications',

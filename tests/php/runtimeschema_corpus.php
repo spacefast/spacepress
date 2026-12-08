@@ -2,13 +2,6 @@
 
 declare(strict_types=1);
 
-/*
- * The runtime's half of tests/runtime-schema/corpus.json (docs/spec/spec.md §2.10): every case, as
- * an addField change on the project in tests/runtime-schema/base, gets the verdict the corpus
- * records, with the same code the compiler gives (src/runtime_schema.rs runs the other half), and
- * an accepted field is stored exactly as the compiler compiles it. Pure PHP: no WordPress.
- */
-
 require __DIR__ . '/../../runtime/SpacePress/bootstrap.php';
 require __DIR__ . '/harness.php';
 
@@ -18,7 +11,6 @@ use SpacePress\RuntimeSchema\Loader;
 use SpacePress\RuntimeSchema\Refused;
 
 $corpus = json_decode( (string) file_get_contents( __DIR__ . '/../runtime-schema/corpus.json' ), true, 64, JSON_THROW_ON_ERROR );
-// `$kinds` is the build's schema.php: every change is checked against it and the state so far.
 $kinds = require __DIR__ . '/../runtime-schema/base.schema.php';
 $empty = Loader::EMPTY;
 $add   = static fn ( string $kind, string $field, mixed $definition ): array => array(
@@ -40,8 +32,6 @@ foreach ( $corpus['cases'] as $case ) {
 	try {
 		$resolved = Changes::resolve( $kinds, $empty, $add( $case['kind'], $case['field'], $case['definition'] ) );
 		eq( "$name: accepted", 'accept', $case['runtime'] );
-		// `===`: same keys in the same order, same value types. A build after `spacepress pull` then
-		// declares the field exactly as the site stored it.
 		eq( "$name: stored as the compiler compiles it", $resolved['changes'][0]['definition'], $case['stored'] ?? null );
 		eq( "$name: the state holds the stored definition", $resolved['state']['collections'][ $case['kind'] ]['columns'][ $case['field'] ], $case['stored'] ?? null );
 		eq( "$name: and the schema has it", Loader::apply( $kinds, $resolved['state'] )['collections'][ $case['kind'] ]['columns'][ $case['field'] ], $case['stored'] ?? null );
@@ -56,7 +46,6 @@ foreach ( $corpus['cases'] as $case ) {
 }
 check( 'the corpus kept its cases', $accepted >= 35 && $refused >= 60, array( $accepted, $refused ) );
 
-// ---------------------------------------------------------------- whole kinds
 $accepted = $refused = 0;
 foreach ( $corpus['kinds'] as $case ) {
 	$name   = $case['name'];
@@ -99,7 +88,6 @@ foreach ( $corpus['kinds'] as $case ) {
 }
 check( 'the corpus kept its kinds', $accepted >= 12 && $refused >= 28, array( $accepted, $refused ) );
 
-// The schema.php array the runtime builds for a kind it adds is the one the compiler emits for it.
 $lock          = json_decode( (string) file_get_contents( __DIR__ . '/../runtime-schema/kinds.lock.json' ), true, 64, JSON_THROW_ON_ERROR );
 $compiledKinds = require __DIR__ . '/../runtime-schema/kinds.schema.php';
 $changes       = array();
@@ -153,7 +141,6 @@ eq(
 	$compiledKinds['collections']
 );
 
-// ---------------------------------------------------------------- the change set itself
 $verdict = static function ( mixed $changeSet, array $kinds, ?array $state = null ) use ( $empty ): string {
 	try {
 		Changes::resolve( $kinds, $state ?? $empty, $changeSet );
@@ -328,7 +315,6 @@ eq(
 	array( '422 schema_invalid /changes/0/field', 'accept' )
 );
 
-// ---------------------------------------------------------------- labels and presentation
 $set      = static fn ( array ...$changes ): array => array(
 	'format'  => Loader::FORMAT,
 	'changes' => $changes,
@@ -506,7 +492,6 @@ eq(
 	'422 schema_build_only /changes/0/kind'
 );
 
-// ---------------------------------------------------------------- removal hides; rollback reverses
 $removeField = static fn ( string $kind, string $field ): array => $set(
 	array(
 		'op'    => 'removeField',
@@ -551,7 +536,6 @@ $inBuild['collections']['articles']['columns']['stars'] = array(
 );
 eq( 'a runtime field a build has since declared is in use: not removable', $verdict( $removeField( 'articles', 'stars' ), $inBuild, $withField['state'] ), '422 schema_in_use /changes/0/field' );
 
-// A removed or hidden field keeps its values, sub-fields included: a new field can't store under its keys.
 $venue     = array(
 	'type'   => 'group',
 	'fields' => array( 'name' => $text ),
@@ -745,7 +729,6 @@ eq(
 	'422 schema_format /changes/0'
 );
 
-// A kind a build that ran on the site declared (and the host may still serve) keeps its fields' stored types.
 $declared    = array(
 	'collections' => array( 'events' => array( 'starts' => 'text' ) ),
 	'globals'     => array( 'banner' => array( 'text' => 'integer' ) ),
@@ -825,7 +808,6 @@ eq(
 	array( '422 schema_retype /changes/0/definition/fields/text/type', '422 F3001 /changes/0/definition' )
 );
 
-// Rolling a version back is applying the reverse of its changes as a new version.
 $undoGrown = Changes::reverse( $site['state'], $grown['changes'] );
 eq( 'the reverse of a version undoes its changes, newest first', array_column( $undoGrown, 'op' ), array( 'setFieldUi', 'setLabel', 'removeField', 'removeField' ) );
 $back = Changes::resolve(
@@ -945,7 +927,6 @@ eq(
 	$kinds['collections']
 );
 
-// ---------------------------------------------------------------- what a deploy does with the site's changes
 $deploy   = static fn ( array $built, array $state ): array => \SpacePress\RuntimeSchema\Deploy::check( $built, $state );
 $codes    = static fn ( array $r ): array => array_map( static fn ( array $x ): string => "{$x['code']} {$x['name']}", $r['refusals'] );
 $withMood = Changes::resolve(
@@ -1052,7 +1033,6 @@ $table['collections']['events'] = array(
 	),
 );
 eq( 'a build that declares a table() named like a runtime collection is refused', $codes( $deploy( $table, $withEvents ) ), array( 'runtime_kind_differs events' ) );
-// A build field stored under a runtime field's key: the two would write one meta row.
 $withPromoTitle = Changes::resolve( $kinds, $empty, $add( 'articles', 'promo_title', array( 'type' => 'integer' ) ) )['state'];
 $promo          = $kinds;
 $promo['collections']['articles']['columns']['promo'] = array(
@@ -1081,7 +1061,6 @@ $withNote                                      = Changes::resolve(
 $footer                                        = $kinds;
 $footer['globals']['site']['fields']['note_x'] = $text;
 eq( 'the same holds for global options', $codes( $deploy( $footer, $withNote ) ), array( 'runtime_key_shared site.note_x' ) );
-// What the build leaves out of a kind the site added stays, and is listed.
 $withVenueKind                        = Changes::resolve(
 	$kinds,
 	$empty,
@@ -1160,7 +1139,6 @@ eq(
 $asGlobal                      = $kinds;
 $asGlobal['globals']['events'] = Kinds::expandGlobal( 'events', array( 'fields' => array( 'title' => $text ) ) );
 eq( 'a build that names something else like a runtime collection is refused', $codes( $deploy( $asGlobal, $withEvents ) ), array( 'runtime_kind_differs events' ) );
-// What reads stored values the same isn't refused: order of options, layouts and sub-fields.
 $withChoice = Changes::resolve(
 	$kinds,
 	$empty,
@@ -1206,9 +1184,6 @@ eq(
 	array()
 );
 
-// ---------------------------------------------------------------- the option is data, not code
-// Whoever can write the option (another plugin, a database tool) must not be able to give the site
-// more than a runtime change could: access rules, hooks or post types of their own.
 $good     = Changes::resolve(
 	$kinds,
 	$empty,
@@ -1297,8 +1272,6 @@ eq(
 	array( 'Stories', $kinds['collections']['articles']['access'], array( 'type' => 'integer' ) )
 );
 
-// A state the option holds is served only as the changes could have made it: every rule a change
-// passes holds on load too, whoever wrote the option.
 $title  = array(
 	'title' => array(
 		'type'    => 'text',
@@ -1365,7 +1338,6 @@ eq(
 	array( $kinds['collections']['votes']['label'], $kinds['collections']['votes']['columns']['weight'], $kinds['collections']['articles']['columns']['status'], $kinds['collections']['articles']['columns']['id'] )
 );
 
-// The seal is keyed to the site: a writer who knows the algorithm but not the site's salt can't make one.
 $sealable      = array(
 	'format'  => Loader::FORMAT,
 	'version' => 3,
@@ -1409,7 +1381,6 @@ $sealedAt17 = Loader::sealed( $floaty );
 ini_set( 'serialize_precision', $previous );
 eq( 'a seal doesn\'t depend on the PHP precision setting it was made under', Loader::sealedBy( $sealedAt17 ), true );
 
-// A table() label stored before the rule existed can be taken off again, and isn't exported to the lock.
 $legacy = array(
 	'format'    => Loader::FORMAT,
 	'version'   => 1,
@@ -1458,7 +1429,6 @@ eq(
 );
 eq( 'and the lock leaves table() overrides out, so `spacepress build` takes what `spacepress pull` writes', Changes::lock( $legacy, $kinds )['overrides'] ?? array(), array() );
 
-// ---------------------------------------------------------------- replay
 $first  = Changes::resolve( $kinds, $empty, $add( 'articles', 'subtitle', $text ) );
 $second = Changes::resolve(
 	$kinds,

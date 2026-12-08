@@ -1,5 +1,4 @@
 <?php
-// Abilities lane only: a third-party plugin's ability, as WooCommerce or Jetpack would register one.
 add_action(
 	'wp_abilities_api_categories_init',
 	static fn () => wp_register_ability_category(

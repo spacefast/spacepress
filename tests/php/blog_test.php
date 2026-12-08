@@ -2,13 +2,6 @@
 
 declare(strict_types=1);
 
-/*
- * The v2 pipeline on the blog fixture (tests/fixtures/blog: authors and posts are post-backed, comments
- * a custom table), in-process through App::handle on WordPress (tests/php/wp.php): access (role
- * ladder, filter rules, 401/403/404 masking, nested `with`), drafts transitions, lazy promotion, slug
- * derivation, revisions, hook ctx, globals, media (+ delete nulling), FK actions, extension seams.
- */
-
 use SpacePress\App;
 
 require __DIR__ . '/wp.php';
@@ -30,7 +23,6 @@ $open['wp']                         = array(
 	'fieldKeyPrefix' => 'field_sp_open_notes_',
 );
 $schema['collections']['openNotes'] = $open;
-// Signed-in-only action: on a site without spacepress-identity, only WordPress itself can sign anyone in.
 $schema['actions']['signedInCount']               = array( 'access' => array( 'role' => 'authenticated' ) ) + $schema['actions']['publishedCount'];
 $schema['collections']['posts']['access']['read'] = array( 'fn' => 'test_posts_access' );
 $wp  = wpSite(
@@ -60,8 +52,6 @@ $db  = \SpacePress\db();
 $anonymous = new \SpacePress\Viewer( null );
 $openNote = $db->insert( 'openNotes', array( 'title' => 'Anonymous unique slug' ), true, $anonymous )[0];
 eq( 'anonymous unique creation succeeds when password guards cannot narrow reads', $openNote['slug'], 'anonymous-unique-slug' );
-// A projection batches the pre-filter stored snapshots, including those used for nested
-// fields and third-party metadata. Ordinary REST responses keep their per-item reads.
 $db->insert( 'openNotes', array( array( 'title' => 'More notes' ), array( 'title' => 'Final notes' ) ) );
 $projected = static function ( ?string $fields, string $context = 'view' ): array {
 	$request = new \WP_REST_Request( 'GET', '/wp/v2/sp_open_notes' );
@@ -106,8 +96,6 @@ add_filter( 'rest_prepare_sp_open_notes', $injectMeta );
 eq( 'a response filter can add meta to a projected native response', array( $items[0]['meta']['from_filter'] ?? null, $queries ), array( true, 1 ) );
 remove_filter( 'rest_prepare_sp_open_notes', $injectMeta );
 
-// WordPress permits duplicate meta keys. Bound the bulk result, then let each original LIMIT 1
-// query choose its value. Compare the projected data with the ordinary response.
 add_post_meta( $openNote['id'], 'sp_rating', '7' );
 add_post_meta( $openNote['id'], 'sp_rating', '11' );
 $normal    = $projected( null );
@@ -123,7 +111,6 @@ foreach ( array( 'admin', 'ed', 'alice', 'bob', 'sub' ) as $name ) {
 	$users[ $name ] = $wp->user( $name );
 }
 
-/** @return array{int, mixed} [status, data or problem] */
 function req( string $method, string $path, mixed $body = null, ?string $as = null, array $query = array(), array $files = array(), array $form = array() ): array {
 	global $wp;
 	[$status, $data] = $wp->call( $method, $path, $body, $as, $query, $files, $form );
@@ -137,8 +124,6 @@ function isProblem( string $label, array $r, int $status, string $code, ?string 
 }
 
 $titles = static fn ( array $rows ) => array_column( $rows, 'title' );
-
-// ================================================================ seed (trusted)
 
 $aliceProfile  = $db->insert(
 	'authors',
@@ -174,8 +159,6 @@ $hidden        = $db->insert(
 	true
 );
 
-// A detail page needs one ID. A second distinct ID or a list must reuse the rule and fetch
-// all matching IDs only once, including when the first ID is denied.
 \SpacePress\Wp\CoreAccess::flush();
 $keyQueries                          = array();
 \SpacePress\Wp\Connection::$observer = static function ( string $sql ) use ( &$keyQueries ): void {
@@ -227,8 +210,6 @@ foreach ( array(
 eq( 'editor can read the draft the guest could not read', \SpacePress\Wp\CoreAccess::covers( 'posts', 'read', $draft['id'], new \SpacePress\Viewer( $users['ed'] ) ), true );
 eq( 'unrestricted rule still covers an unmaterialized ID', \SpacePress\Wp\CoreAccess::covers( 'openNotes', 'read', PHP_INT_MAX, $anonymous ), true );
 
-// ================================================================ drafts transitions (§6.1)
-
 check( 'status absent → published with publishedAt = now', 'published' === $pub['status'] && null !== $pub['publishedAt'], $pub );
 eq( 'draft keeps a null publishedAt', array( $draft['status'], $draft['publishedAt'] ), array( 'draft', null ) );
 problem(
@@ -278,8 +259,6 @@ eq( 'moving back to draft invalidates the complete membership set', \SpacePress\
 eq( 'published → draft keeps publishedAt', $again['publishedAt'], $published['publishedAt'] );
 $db->update( 'posts', array( 'publishedAt' => null ), array( 'id' => $draft['id'] ) );
 
-// ================================================================ read access (§1.6)
-
 [$s, $rows] = req( 'GET', '/posts', query: array( 'orderBy' => 'id' ) );
 eq( 'anonymous: function rule → published only', array( $s, $titles( $rows ) ), array( 200, array( 'Published one' ) ) );
 $metaJoins                           = 0;
@@ -299,7 +278,6 @@ eq( 'shorthand read + drafts: anonymous sees published authors only', array_colu
 eq( '… editors see every status', array_column( req( 'GET', '/authors', as: 'ed', query: array( 'orderBy' => 'id' ) )[1], 'name' ), array( 'Alice', 'Ghost' ) );
 eq( '… authors are below editor', array_column( req( 'GET', '/authors', as: 'alice' )[1], 'name' ), array( 'Alice' ) );
 eq( 'GET /me', array( req( 'GET', '/me' )[1], req( 'GET', '/me', as: 'alice' )[1] ), array( null, $users['alice'] ) );
-// No identity plugin: there is no issuer, and the only signed-in viewer is a WordPress user.
 eq(
 	'without spacepress-identity, SpacePress has no issuer and no guests',
 	array( class_exists( \SpacePress\Identity\Plugin::class, false ), req( 'GET', '/auth/config' )[1] ),
@@ -315,8 +293,6 @@ isProblem( 'without spacepress-identity, there are no guest sessions', req( 'POS
 isProblem( 'without spacepress-identity, an "authenticated" action refuses anonymous', req( 'POST', '/actions/signedInCount' ), 401, 'unauthenticated' );
 eq( 'without spacepress-identity, a WordPress user is authenticated', req( 'POST', '/actions/signedInCount', as: 'sub' )[0], 200 );
 
-// The persistent hint skips the scan when no password is set. A stale hint still applies the
-// password predicate in the row query. Unrestricted scope checks use the database directly.
 $subscriber = new \SpacePress\Viewer( $wp->user( 'sub' ) );
 $locked     = $db->insert( 'openNotes', array( 'title' => 'Soon locked' ), true )[0];
 $visible    = static fn ( \SpacePress\Viewer $reader ): array => array_column(
@@ -383,7 +359,6 @@ $db->transaction(
 eq( 'a committed password hides the row from visitors', $visible( $anonymous ), array() );
 $db->delete( 'openNotes', array( 'id' => $locked['id'] ) );
 
-// Native post passwords constrain every viewer-bound read before selection, not just its rendered body.
 $protected = $db->insert(
 	'posts',
 	array(
@@ -548,7 +523,7 @@ eq( 'native password parameter does not authorize a subsequent SpacePress read',
 $nestedProof  = null;
 $inspectProof = static function ( $response, $post ) use ( &$nestedProof, $coreRead, $corePassword, $db, $protectedWhere, $anon ) {
 	if ( null === $nestedProof ) {
-		$nestedProof = array(); // Nested dispatch must not recurse into this observation.
+		$nestedProof = array();
 		$nestedProof = array( $coreRead()->get_status(), $corePassword( 'wrong-password' )->get_status(), $db->findFirst( 'posts', array( 'where' => $protectedWhere ), $anon )['body'] ?? null );
 	}
 
@@ -606,7 +581,6 @@ eq( 'anonymous HTTP cannot read a native password-protected record', array( $wir
 $db->delete( 'comments', array( 'id' => $linked['id'] ) );
 $db->delete( 'posts', array( 'id' => array( 'in' => array( $protected['id'], $public['id'] ) ) ) );
 
-// Forty unrelated protected rows add one batch query, not one query per row.
 $wp->actAs( null );
 $protectedIds = array();
 for ( $i = 0; $i < 40; $i++ ) {
@@ -663,8 +637,6 @@ eq( 'a native write invalidates protected visibility', $db->findFirst( 'posts', 
 foreach ( $protectedIds as $id ) {
 	wp_delete_post( $id, true ); }
 
-// ================================================================ write access
-
 isProblem( 'anonymous create → 401', req( 'POST', '/posts', array( 'title' => 'x' ) ), 401, 'unauthenticated' );
 isProblem( 'subscriber create → 403', req( 'POST', '/posts', array( 'title' => 'x' ), 'sub' ), 403, 'forbidden' );
 [$s, $mine] = req(
@@ -685,8 +657,6 @@ eq( 'editor updates anyone\'s', req( 'PATCH', "/posts/{$bobs['id']}", array( 'ex
 isProblem( 'delete is editor+', req( 'DELETE', "/posts/{$mine['id']}", as: 'alice' ), 403, 'forbidden' );
 isProblem( 'function rule returning a filter for anonymous → masked 404', req( 'PATCH', "/posts/{$pub['id']}", array( 'title' => 'x' ) ), 404, 'not_found' );
 isProblem( 'role rule, anonymous → 401 before any lookup', req( 'PATCH', '/comments/999999', array( 'name' => 'x' ) ), 401, 'unauthenticated' );
-
-// ================================================================ validation pointers, references
 
 isProblem(
 	'nested rule pointer',
@@ -739,8 +709,6 @@ isProblem(
 	'/email'
 );
 
-// ================================================================ slugs (§3.3 4b)
-
 eq( 'slug derived from the source column', $mine['slug'], 'alice-writes' );
 $dup = req( 'POST', '/posts', array( 'title' => 'Alice Writes!' ), 'ed' )[1];
 eq( 'collision → -2', $dup['slug'], 'alice-writes-2' );
@@ -759,8 +727,6 @@ eq(
 );
 eq( 'title change alone keeps the slug', req( 'PATCH', "/posts/{$dup['id']}", array( 'title' => 'Renamed' ), 'ed' )[1]['slug'], 'alice-writes-2' );
 eq( 'slug: null re-derives', req( 'PATCH', "/posts/{$dup['id']}", array( 'slug' => null ), 'ed' )[1]['slug'], 'renamed' );
-
-// ================================================================ comments: rule filter, nested with, action access, hook ctx
 
 [$s, $c1] = req(
 	'POST',
@@ -809,10 +775,6 @@ $staff = req(
 eq( 'staff comment approved on sight (afterCreate saw ctx.user)', $db->findFirst( 'comments', array( 'where' => array( 'id' => $staff['id'] ) ) )['approved'], true );
 eq( 'action access "anyone"; the handler\'s db is trusted and filters status itself', req( 'POST', '/actions/publishedCount' )[1], array( 'count' => 4 ) );
 
-// ================================================================ scheduling (§6.3)
-
-// Posts are WordPress posts: a scheduled row is a `future` post, hidden until WP cron publishes it
-// (promotion itself is proven in tests/wp/rest.test.ts, where cron runs).
 $future      = '2031-01-01T00:00:00.000Z';
 [$s, $sched] = req(
 	'POST',
@@ -827,8 +789,6 @@ $future      = '2031-01-01T00:00:00.000Z';
 eq( 'editor schedules', array( $s, $sched['status'] ?? null, get_post_status( $sched['id'] ) ), array( 201, 'scheduled', 'future' ) );
 check( 'scheduled is invisible to anonymous', ! in_array( 'Later', $titles( req( 'GET', '/posts' )[1] ), true ) );
 eq( '… and listed for editors with its date', array( in_array( 'Later', $titles( req( 'GET', '/posts', as: 'ed' )[1] ), true ), $db->findFirst( 'posts', array( 'where' => array( 'id' => $sched['id'] ) ) )['publishedAt'] ), array( true, $future ) );
-
-// ================================================================ revisions (§6.4)
 
 $p = req(
 	'POST',
@@ -895,8 +855,6 @@ eq(
 eq( 'table() kinds have native revisions by default', req( 'GET', "/comments/{$c1['id']}/revisions", as: 'ed' )[0], 200 );
 isProblem( 'collections without revisions', req( 'GET', "/openNotes/{$openNote['id']}/revisions", as: 'ed' ), 404, 'not_found' );
 
-// ================================================================ globals (§3.6)
-
 eq(
 	'never written → defaults',
 	req( 'GET', '/globals/settings' )[1],
@@ -961,8 +919,6 @@ eq(
 );
 isProblem( 'unknown global', req( 'GET', '/globals/nope' ), 404, 'not_found' );
 
-// Native SCF writes cross WordPress's scalar-meta serialization before SpacePress decodes them.
-// A nullable boolean must retain explicit false separately from null and an omitted default.
 ( static function () use ( $db ): void {
 	$fields = array(
 		'featured' => array(
@@ -970,7 +926,6 @@ isProblem( 'unknown global', req( 'GET', '/globals/nope' ), 404, 'not_found' );
 			'default' => array( 'value' => false ),
 		),
 	);
-	// Each type has a separate SCF writer and a different sub-field key shape.
 	foreach ( array(
 		'group'    => array(
 			'type'   => 'group',
@@ -1022,9 +977,7 @@ isProblem( 'unknown global', req( 'GET', '/globals/nope' ), 404, 'not_found' );
 	}
 } )();
 
-\SpacePress\Features::register(); // Re-registering bootstrap modules must not duplicate the media route.
-
-// ================================================================ media (§4.6)
+\SpacePress\Features::register();
 
 $png = tempnam( sys_get_temp_dir(), 'zimg' );
 $im  = imagecreatetruecolor( 3, 2 );
@@ -1072,14 +1025,10 @@ eq( 'referencing media columns nulled through the pipeline (revision written)', 
 check( 'file removed after commit', ! is_file( $wp->uploadPath( $img['url'] ) ) );
 isProblem( 'deleted media is gone', req( 'GET', "/media/{$img['id']}" ), 404, 'not_found' );
 
-// ================================================================ FK actions in the pipeline (§4.2)
-
 $db->delete( 'authors', array( 'id' => $aliceProfile['id'] ) );
 eq( 'onDelete set null', array_unique( array_column( $db->findMany( 'posts', array( 'where' => array( 'id' => array( 'in' => array( $pub['id'], $mine['id'] ) ) ) ) ), 'authorId' ) ), array( null ) );
 $db->delete( 'posts', array( 'id' => $pub['id'] ) );
 eq( 'onDelete cascade', $db->findMany( 'comments', array( 'where' => array( 'postId' => $pub['id'] ) ) ), array() );
-
-// ================================================================ extension seams
 
 \SpacePress\SystemTables::register(
 	'seam',
@@ -1130,7 +1079,6 @@ $transformMutationRows = false;
 					'translationOf' => 123,
 				)
 			);
-			// Defaults precede the extension, and the application hook derives authorId afterwards.
 			$data['title']   = $data['status'] . ' ' . $viewer->user['name'];
 			$data['excerpt'] = 'extension';
 		}
@@ -1243,14 +1191,12 @@ $transformMutationRows = true;
 isProblem( 'delete extension receives stored data before deletion', req( 'DELETE', '/posts/' . $seam['id'], as: 'ed' ), 422, 'rejected' );
 $transformMutationRows = false;
 
-// The lookup seam primes a page cache which a read transform consumes, including nested relations.
 $cache = array();
 \SpacePress\Extensions::onLookup(
 	static function ( string $c, array $pks ) use ( &$cache ): void {
 		$cache[ $c ] = array_fill_keys( $pks, 'looked up' );
 	}
 );
-// Receipt display changes no row membership or constraint values.
 \SpacePress\Extensions::onRead(
 	static function ( array $rows, string $c, ?\SpacePress\Viewer $viewer ) use ( &$cache ): array {
 		if ( null !== $viewer && 'posts' === $c ) {
@@ -1267,8 +1213,6 @@ $cache = array();
 	constraintSafe: true
 );
 
-// The receipt and download proofs run before the linkage-hiding read transform below is registered:
-// that transform is not constraint-safe, so viewer-bound unique writes are refused once it exists (#72).
 \SpacePress\Extensions::aroundOperation(
 	static function ( string $scope, array $spec, string $raw, array $headers, ?\SpacePress\Viewer $viewer, callable $next ) use ( $wp ): \SpacePress\Response {
 		if ( ! isset( $headers['idempotency-key'] ) ) {

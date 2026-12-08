@@ -2,13 +2,6 @@
 
 declare(strict_types=1);
 
-/*
- * `apiReference()` from "spacepress/server/content" (tests/app_router.rs `api_reference_renders_openapi_as_pages`):
- * tests/fixtures/api-reference as built, served by php -S, read over HTTP. Prints one JSON object.
- *
- *   SP_WP_THEMES=1 php tests/php/api_reference.php <wp-content dir>
- */
-
 require __DIR__ . '/wp.php';
 
 $site = wpSite( 'api-reference', array( 'wpContent' => $argv[1] ) );
@@ -33,7 +26,6 @@ function page( string $url ): array {
 $texts = static fn ( DOMXPath $x, string $q ): array => array_map( static fn ( DOMNode $n ): string => trim( preg_replace( '/\s+/', ' ', $n->textContent ) ), iterator_to_array( $x->query( $q ) ) );
 
 $out = array();
-// The index: the document's title and server, a section per tag, a link per operation.
 [$status, $x] = page( "$url/api/" );
 $out['index'] = array(
 	'status'      => $status,
@@ -43,7 +35,6 @@ $out['index'] = array(
 	'notes'       => array_map( static fn ( DOMElement $a ): string => parse_url( $a->getAttribute( 'href' ), PHP_URL_PATH ), iterator_to_array( $x->query( '//section[@id="notes"]//a' ) ) ),
 	'description' => $texts( $x, '//main/p[not(@class)]/code' )[0] ?? null,
 );
-// One operation: parameters with where they go and their constraints, the body, responses and samples.
 [$status, $x]   = page( "$url/api/notes/notes-list/" );
 $out['list']    = array(
 	'status'   => $status,
@@ -61,7 +52,6 @@ $out['create']  = array(
 	'fetch'     => $texts( $x, '//pre[@class="fetch"]' ),
 );
 $out['missing'] = page( "$url/api/notes/nope/" )[0];
-// A document from public/, whose schema refers to itself: the cycle stops, the nesting shows.
 [$status, $x]   = page( "$url/partner/" );
 $out['partner'] = array(
 	'status' => $status,
@@ -72,7 +62,6 @@ $out['partner'] = array(
 	'id'     => $texts( $x, '//section/@id' ),
 );
 
-// A document with blocks in a description, a quote in its server, and colliding slugs.
 wp_insert_post(
 	array(
 		'post_type'    => 'post',

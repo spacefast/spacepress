@@ -330,6 +330,17 @@ eq(
 	array( $pinned, $options[ CURLOPT_RESOLVE ], $options[ CURLOPT_PROTOCOLS ], $accepted() ),
 	array( true, array( "spacepress-pin.invalid:$port:127.0.0.1" ), CURLPROTO_HTTPS, 1 )
 );
+if ( defined( 'CURLOPT_PREREQFUNCTION' ) ) {
+	eq(
+		'on PHP 8.4+, Fetch::pin uses CURLOPT_PREREQFUNCTION and preserves connection reuse',
+		array(
+			isset( $options[ CURLOPT_PREREQFUNCTION ] ),
+			isset( $options[ CURLOPT_FRESH_CONNECT ] ),
+			isset( $options[ CURLOPT_FORBID_REUSE ] ),
+		),
+		array( true, false, false )
+	);
+}
 [$pinned_legacy, , $legacy_options] = $attempt( null, 'spacepress-pin-legacy.invalid', false );
 eq(
 	'without CURLOPT_PREREQFUNCTION (PHP < 8.4), Fetch::pin disables connection pooling while keeping HTTPS working',

@@ -4835,6 +4835,26 @@ fn api(
     (status, content_type, text.to_string())
 }
 
+/// tests/php/taxonomy_test.php runs on tests/fixtures/taxonomy/schema.php and functions.php: they are
+/// what `spacepress build` emits for that fixture's sources.
+#[test]
+fn the_taxonomy_suite_runs_on_what_the_compiler_emits() {
+    let tmp = std::env::temp_dir().join(format!("spacepress-taxonomy-fixture-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    copy(&root().join("tests/fixtures/taxonomy"), &tmp);
+    let out = first().args(["build", "--quiet"]).arg(&tmp).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let built = tmp.join("sp/dist/wp-content/plugins/spacepress-app-taxo/sp/app");
+    for file in ["schema.php", "functions.php"] {
+        assert_eq!(
+            std::fs::read_to_string(built.join(file)).unwrap(),
+            std::fs::read_to_string(root().join("tests/fixtures/taxonomy").join(file)).unwrap(),
+            "tests/fixtures/taxonomy/{file} drifted: copy {file} from a build of the fixture"
+        );
+    }
+    let _ = std::fs::remove_dir_all(tmp);
+}
+
 /// `spacepress build` writes the app's API as an OpenAPI 3.1 document (spec §7), and the document is
 /// true: it validates against the OpenAPI 3.1 schema, and every answer of a real WordPress site to
 /// a request the document describes matches the response schema the document gives for that

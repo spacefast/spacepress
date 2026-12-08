@@ -162,6 +162,9 @@ check(
 	$queued
 );
 eq( 'with one pending action', $actionsFor( $queued[0]['id'] ), 1 );
+[$status] = $post( 'Explode' );
+eq( 'a throwing hook fails the request', $status, 500 );
+eq( 'rollback records no new job', count( $jobs() ), 1 );
 problem( 'enqueue validates input like an action', static fn () => $db->transaction( static fn () => Jobs::enqueue( 'notify', array( 'postId' => 'x' ) ) ), 422, 'invalid_input', '/postId' );
 
 // Only waiting jobs without a delivery need recovery.

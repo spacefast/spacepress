@@ -36,7 +36,6 @@ pub const CONFIG: &str = "src/content.config.ts";
 /// The module the collections are written into, as if it were under `sp/` (it never is on disk).
 pub const MODULE: &str = "sp/_astro_content.ts";
 
-/// One field of a collection, as the TypeScript expression of its SpacePress builder.
 struct Field {
     name: String,
     builder: String,
@@ -44,12 +43,9 @@ struct Field {
 
 struct Collection {
     name: String,
-    /// The sync pattern: `<base>/**/*.md`, a folder tree, so a file's path is its slug as in Astro.
     sync: String,
     fields: Vec<Field>,
-    /// The field the title option points at.
     title: String,
-    /// `**/*.md`: a folder tree. `*.md`: the folder alone.
     nested: bool,
 }
 
@@ -72,7 +68,6 @@ pub fn module(
 }
 
 fn write(collections: &[Collection]) -> String {
-    // The builders under names no collection can take (a collection may be called `f`).
     let mut out = String::from(
         "// Generated from src/content.config.ts: each Astro content collection as a SpacePress kind.\nimport { collection as __collection, f as __f } from \"spacepress\";\n",
     );
@@ -82,8 +77,6 @@ fn write(collections: &[Collection]) -> String {
             .iter()
             .map(|f| format!("{}: {}", key(&f.name), f.builder))
             .collect();
-        // A folder tree's file name is its slug; a flat folder's slug follows the title, as
-        // `spacepress sync` names its files by slug.
         fields.push(if c.nested {
             "slug: __f.slug()".into()
         } else {
@@ -113,7 +106,6 @@ fn key(name: &str) -> String {
     }
 }
 
-/// Fields SpacePress adds to a synced, hierarchical kind with drafts, or that its files never hold.
 const RESERVED: &[(&str, &str)] = &[
     ("id", "every kind has an integer `id`"),
     ("uid", "SpacePress's sync identifies each file by `uid`"),
@@ -129,14 +121,12 @@ const RESERVED: &[(&str, &str)] = &[
     ("translationGroup", "SpacePress reserves it for translations"),
 ];
 
-/// Collection names SpacePress serves a route of its own under (extract.rs `RESERVED_COLLECTIONS`).
 const RESERVED_KINDS: &[&str] = &[
     "media", "files", "globals", "actions", "me", "_schema", "auth", "services", "search", "cache",
 ];
 /// WordPress post types are at most 20 characters, and SpacePress's are `sp_<name>`.
 const MAX_NAME: usize = 20 - "sp_".len();
 
-/// A name SpacePress can use as an identifier: a letter, then letters, digits and underscores.
 fn ident(name: &str) -> bool {
     let mut chars = name.chars();
     chars.next().is_some_and(|c| c.is_ascii_alphabetic()) && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
@@ -155,7 +145,6 @@ fn span(file: u32, s: oxc_span::Span) -> Span {
     }
 }
 
-/// The callee name of `name(...)`, if the expression is a call of a plain identifier.
 fn called<'b>(e: &'b a::Expression<'_>) -> Option<(&'b a::CallExpression<'b>, &'b str)>
 where
     'b: 'b,
@@ -184,8 +173,6 @@ fn read(source: &str, file: u32) -> Result<Vec<Collection>> {
             .unwrap_or(Span { file, start: 0, end: 0 });
         return Err(Diag::new(at, format!("syntax error: {}", e.message)).code(Code::Syntax));
     }
-    // Every top-level `const x = ...`, exported or not. Nothing else in the file is read: imports,
-    // helpers and statements the collections don't use are Astro's.
     let mut consts: Vec<(&str, &a::Expression<'_>)> = Vec::new();
     for stmt in &parsed.program.body {
         let declaration = match stmt {
@@ -237,8 +224,6 @@ fn read(source: &str, file: u32) -> Result<Vec<Collection>> {
                 "name it: `blog: defineCollection(...)`",
             ));
         };
-        // `blog` (shorthand or a reference) names a `const blog = defineCollection(...)`. A
-        // collection defined elsewhere (imported) isn't read: it stays Astro's.
         let value = match p.value.get_inner_expression() {
             a::Expression::Identifier(id) => match consts.iter().find(|(n, _)| *n == id.name.as_str()) {
                 Some((_, e)) => *e,
@@ -315,8 +300,6 @@ impl<'s> Reader<'s> {
         span(self.file, s)
     }
 
-    /// The kind for one collection, or `None` for a collection whose files aren't SpacePress's (any
-    /// loader other than `glob()`, such as `spLoader()` reading a SpacePress site, stays Astro's).
     fn define(&self, name: &str, value: &a::Expression<'_>) -> Result<Option<Collection>> {
         let fail = |s: oxc_span::Span, what: &str, help: &str| {
             Diag::new(
@@ -377,7 +360,6 @@ impl<'s> Reader<'s> {
             ));
         };
         let schema = match schema.get_inner_expression() {
-            // `schema: ({ image }) => z.object(...)`: a helper it uses fails at that field.
             a::Expression::ArrowFunctionExpression(f) => match f.get_expression() {
                 Some(e) => e,
                 None => {
@@ -435,7 +417,6 @@ impl<'s> Reader<'s> {
         }))
     }
 
-    /// `glob({ pattern, base })` → SpacePress's sync pattern for the base folder.
     fn glob(&self, loader: &a::Expression<'_>, name: &str) -> Result<(String, bool)> {
         let fail = |s: oxc_span::Span, help: &str| {
             Diag::new(
@@ -492,11 +473,6 @@ impl<'s> Reader<'s> {
         let Some((pattern, pattern_span)) = pattern else {
             return Err(fail(call.span, "add `pattern: \"**/*.md\"`"));
         };
-        // `*.md` reads the folder alone and `**/*.md` the folders below it too; both name an entry by
-        // its path below the base, which a folder tree also does (`2024/post.md` is `2024/post`).
-        // `**/*.md` is a folder tree: an entry's path below the base is its slug and its folders its
-        // parents, as Astro names entries. `*.md` is the folder alone. Patterns that leave files out
-        // (`[^_]*.md`) aren't: sync reads every Markdown file in the folder.
         let nested = match pattern.as_str() {
             "**/*.md" => true,
             "*.md" => false,
@@ -533,7 +509,6 @@ impl<'s> Reader<'s> {
         ))
     }
 
-    /// `z.object({ ... })` → its fields.
     fn object(&self, schema: &a::Expression<'_>) -> Result<Vec<Mapped>> {
         let (base, chain) = self.chain(schema)?;
         if base.0 != "object" || !chain.is_empty() {
@@ -582,7 +557,6 @@ impl<'s> Reader<'s> {
         Ok(out)
     }
 
-    /// `z.<base>(args).<m>(args)...` → (base name and arguments, modifiers outward).
     #[allow(clippy::type_complexity)]
     fn chain<'b, 'a>(
         &self,
@@ -604,7 +578,6 @@ impl<'s> Reader<'s> {
             };
             let m = match call.callee.get_inner_expression() {
                 a::Expression::StaticMemberExpression(m) => m,
-                // A helper Astro passes the schema function: `image()`, `reference("authors")`.
                 a::Expression::Identifier(f) => {
                     let help = match f.name.as_str() {
                         "image" => {
@@ -637,7 +610,6 @@ impl<'s> Reader<'s> {
                     modifiers.reverse();
                     return Ok(((name, call.arguments.as_slice(), call.span), modifiers));
                 }
-                // `z.coerce.date()`
                 a::Expression::StaticMemberExpression(c)
                     if c.property.name == "coerce"
                         && matches!(c.object.get_inner_expression(), a::Expression::Identifier(z) if z.name == "z") =>
@@ -677,9 +649,6 @@ impl<'s> Reader<'s> {
             "string" => ("__f.text()".to_string(), true),
             "number" | "coerce.number" => ("__f.number()".to_string(), false),
             "boolean" | "coerce.boolean" => ("__f.boolean()".to_string(), false),
-            // Astro's own example: a date written `2022-07-08` or `'Jul 08 2022'` in front matter.
-            // SpacePress stores a calendar date and reads `YYYY-MM-DD`; a sync with another form is refused
-            // at the file, by the field's own check.
             "date" | "coerce.date" => ("__f.date()".to_string(), false),
             "enum" => {
                 let values = match args
@@ -862,7 +831,6 @@ impl<'s> Reader<'s> {
                 "min" | "max" if base.ends_with("number") || base == "string" => {
                     let _ = write!(extra, ".{m}({})", number()?);
                 }
-                // Above zero is at least one only for whole numbers.
                 "positive" if base.ends_with("number") && builder == "__f.integer()" => extra.push_str(".min(1)"),
                 "nonnegative" if base.ends_with("number") => extra.push_str(".min(0)"),
                 "describe" => {}
@@ -909,11 +877,8 @@ impl<'s> Reader<'s> {
 struct Mapped {
     name: String,
     builder: String,
-    /// A plain string: it can be the kind's title.
     text: bool,
-    /// Neither optional nor defaulted: a title must be.
     required: bool,
-    /// The field's name in the schema.
     key: oxc_span::Span,
     span: oxc_span::Span,
 }

@@ -4,14 +4,8 @@ declare(strict_types=1);
 
 namespace SpacePress\Wp;
 
-/**
- * A write-only password travelling through the Db pipeline to WpUserStore. The pipeline carries
- * an opaque marker in `passwordHash`; the plaintext stays here, in memory, for one request, and
- * never reaches a row, a hook argument that persists, or a response.
- */
 final class PendingPassword {
 
-	/** @var array<string, string> marker → plaintext */
 	private static array $pending = array();
 
 	public static function put( string $password ): string {

@@ -1,15 +1,3 @@
-//! `spacepress pull [dir] [--site <url>] [--check]`: write a site's runtime schema versions into the
-//! project (docs/spec/spec.md §2.10).
-//!
-//! A site whose app set `runtimeSchema: true` can change its content schema while it runs. Those
-//! changes live in the site's database until this command writes them to the committed lock
-//! `sp/_generated/runtime-schema.json`, which `spacepress build` reads. After a pull, the project is
-//! compiled once here with the new lock, so a lock the compiler would refuse is reported before
-//! anything is written, and the generated types and typed client are refreshed to match.
-//!
-//! It signs in as every remote command does (`remote::sign_in`); the site answers an administrator
-//! only.
-
 use crate::sync::client::Client;
 use serde_json::Value;
 use std::path::PathBuf;
@@ -27,7 +15,6 @@ pub fn cli(args: &[String]) -> ExitCode {
     }
 }
 
-/// The lock as the project commits it: stable bytes for the same site version.
 fn render(lock: &Value) -> String {
     serde_json::to_string_pretty(lock).expect("JSON") + "\n"
 }
@@ -89,8 +76,6 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
         eprintln!("{lock_rel} holds {was}; the site is at version {version}. Run `spacepress pull` to update it");
         return Ok(ExitCode::from(1));
     }
-    // Compile with the new lock before it replaces the old one: a lock the compiler refuses (the
-    // project declares one of its names differently, say) leaves the project as it was.
     crate::sync::write_atomic(&path, text.as_bytes())?;
     if let Err(diagnostic) = super::build::refresh(&project) {
         match &current {

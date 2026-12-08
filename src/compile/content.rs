@@ -1,16 +1,3 @@
-//! `"spacepress/content"`: navigation for a hierarchical kind's pages (docs/decisions/2026-11-13-docs-kind.md).
-//!
-//! - `nav(kind, current?)`: the kind's published items as a tree, siblings by `order` then title,
-//!   each with its URL and whether it is, or holds, the current item;
-//! - `pager(kind, current)`: the items before and after `current` in that tree, read top to bottom;
-//! - `headings(item)`: the `##`–`###` headings of an item's content, with the anchor ids the page
-//!   renders them with.
-//!
-//! The three run in PHP (`SpacePress\Content\Nav`), and read as the visitor like every query: a draft
-//! or an item the visitor may not read is in no tree, pager or link.
-//!
-//! - `apiReference(source?)`: an OpenAPI document (the app's own, or a JSON file in `public/`) as
-//!   tags, operations and flat field lists a page maps over (`SpacePress\Content\ApiReference`).
 use super::*;
 
 pub const CONTENT_EXPORTS: &[&str] = &["nav", "pager", "headings", "apiReference"];
@@ -26,12 +13,9 @@ pub const CONTENT_TYPES: &[&str] = &[
     "ApiResponse",
 ];
 
-/// The levels of tree `nav()` returns: the type system has no recursive types, so the tree is as
-/// deep as this, and `nav()` stops there.
 pub const NAV_DEPTH: usize = 4;
 
 impl Compiler<'_, '_> {
-    /// `db.<kind>.nav(current?)`: hierarchical kind navigation tree.
     pub(super) fn kind_nav(&mut self, table: &str, args: &[ArrEl], span: Span) -> Result<Out> {
         for a in args {
             if let ArrEl::Spread(x) = a {
@@ -75,7 +59,6 @@ impl Compiler<'_, '_> {
         ))
     }
 
-    /// `db.<kind>.pager(current)`: previous/next links in a hierarchical kind's tree.
     pub(super) fn kind_pager(&mut self, table: &str, args: &[ArrEl], span: Span) -> Result<Out> {
         for a in args {
             if let ArrEl::Spread(x) = a {
@@ -122,7 +105,6 @@ impl Compiler<'_, '_> {
         ))
     }
 
-    /// The current item's id, from a number or a row (`item`, `item.id`).
     fn content_current(&mut self, e: &Expr, table: &str, name: &str) -> Result<String> {
         let v = self.expr(e)?;
         let v = self.finish_value(v, e.span)?;
@@ -214,7 +196,6 @@ fn field(fields: &mut IndexMap<String, (Ty, bool)>, name: &str, ty: Ty) {
     fields.insert(name.to_string(), (ty, false));
 }
 
-/// A type `"spacepress/content"` exports, by name: `NavItem` is the tree's top level.
 pub(super) fn content_type(name: &str) -> Option<Ty> {
     match name {
         "NavItem" => Some(nav_item(NAV_DEPTH)),
@@ -229,7 +210,6 @@ pub(super) fn content_type(name: &str) -> Option<Ty> {
     }
 }
 
-/// `{ id, title, href, current, open, children }`, `depth` levels deep.
 fn nav_item(depth: usize) -> Ty {
     let mut fields = IndexMap::new();
     field(&mut fields, "id", Ty::Num);
@@ -237,13 +217,11 @@ fn nav_item(depth: usize) -> Ty {
     field(&mut fields, "href", Ty::Str);
     field(&mut fields, "current", Ty::Bool);
     field(&mut fields, "open", Ty::Bool);
-    // Every level has `children`, as `NavItem` declares; below the last level it is always empty.
     let below = if depth > 1 { nav_item(depth - 1) } else { Ty::Never };
     field(&mut fields, "children", Ty::Array(Box::new(below)));
     Ty::Obj(fields)
 }
 
-/// `{ id, title, href }`.
 fn pager_link() -> Ty {
     let mut fields = IndexMap::new();
     field(&mut fields, "id", Ty::Num);
@@ -252,7 +230,6 @@ fn pager_link() -> Ty {
     Ty::Obj(fields)
 }
 
-/// `{ depth, text, id }`.
 fn heading() -> Ty {
     let mut fields = IndexMap::new();
     field(&mut fields, "depth", Ty::Num);
@@ -261,7 +238,6 @@ fn heading() -> Ty {
     Ty::Obj(fields)
 }
 
-/// `{ name, depth, type, required, description, constraints, in }`: one parameter or property.
 fn api_field() -> Ty {
     let mut fields = IndexMap::new();
     field(&mut fields, "name", Ty::Str);
@@ -274,7 +250,6 @@ fn api_field() -> Ty {
     Ty::Obj(fields)
 }
 
-/// `{ status, description, type, fields }`.
 fn api_response() -> Ty {
     let mut fields = IndexMap::new();
     field(&mut fields, "status", Ty::Str);
@@ -284,7 +259,6 @@ fn api_response() -> Ty {
     Ty::Obj(fields)
 }
 
-/// One operation: its method and path, what it takes and answers, and request samples.
 fn api_operation() -> Ty {
     let mut fields = IndexMap::new();
     for name in ["id", "slug", "method", "path", "summary", "description", "access"] {
@@ -299,7 +273,6 @@ fn api_operation() -> Ty {
     Ty::Obj(fields)
 }
 
-/// `{ name, slug, description, operations }`.
 fn api_tag() -> Ty {
     let mut fields = IndexMap::new();
     field(&mut fields, "name", Ty::Str);
@@ -309,7 +282,6 @@ fn api_tag() -> Ty {
     Ty::Obj(fields)
 }
 
-/// `{ title, version, description, server, tags }`.
 fn api_reference() -> Ty {
     let mut fields = IndexMap::new();
     for name in ["title", "version", "description", "server"] {

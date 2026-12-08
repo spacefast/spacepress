@@ -57,7 +57,6 @@ pub fn number(f: f64) -> String {
         return "0".into();
     }
     let sign = if f < 0.0 { "-" } else { "" };
-    // `{:e}` is the shortest round-trip digit string in scientific form: "1.5e-7", "1e21".
     let sci = format!("{:e}", f.abs());
     let (mantissa, exponent) = sci.split_once('e').expect("scientific form");
     let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
@@ -85,7 +84,6 @@ pub fn number(f: f64) -> String {
 mod tests {
     use std::path::Path;
 
-    /// The golden shared with tests/php/sync_test.php: both runtimes must produce these bytes.
     #[test]
     fn matches_the_shared_golden() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/canon");

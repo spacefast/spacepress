@@ -1,4 +1,3 @@
-// Runs only against the caller's real compiler and an exclusively owned temporary directory.
 import assert from 'node:assert/strict';
 import { spawn, execFile } from 'node:child_process';
 import { once } from 'node:events';
@@ -19,7 +18,7 @@ const repo = fileURLToPath(root);
 const compiler = process.env.SP_SETUP_BINARY;
 const work = process.env.SP_SETUP_EVIDENCE;
 if (!compiler || !work || !resolve(work).startsWith('/tmp/spacepress-framework-setup-')) throw new Error('Set SP_SETUP_BINARY to your real built compiler and SP_SETUP_EVIDENCE to a NEW /tmp/spacepress-framework-setup-* directory.');
-await mkdir(work, { mode: 0o700 }); // Exclusive ownership, never adopt a pre-existing test directory.
+await mkdir(work, { mode: 0o700 });
 const release = join(work, 'release');
 const cache = join(work, 'cache');
 const project = join(work, 'my-app');
@@ -76,7 +75,6 @@ try {
   await run('npm', ['install', '--prefix', tools, '--no-audit', '--no-fund', createPackage], { cwd: work });
   const scaffold = join(tools, 'node_modules/.bin/create-spacepress');
   assert.match(await run(scaffold, ['--help'], { cwd: work }), /npm run dev/);
-  // Exercise this checkout's download and offline cache even when npm has published the same version.
   await run(scaffold, [project], { cwd: work, env: { ...env, SP_CLI_PACKAGE: cliPackage, npm_config_omit: 'optional' } });
   const receipt = JSON.parse(await readFile(join(cache, artifact.version, artifact.target, 'receipt.json'), 'utf8'));
   assert.equal(receipt.archiveSha256, artifact.sha256, 'the starter cached the branch compiler archive');
@@ -91,7 +89,6 @@ try {
   await new Promise((done, fail) => { server.once('error', fail); server.listen(0, '127.0.0.1', done); });
   const port = server.address().port;
   await new Promise((done) => server.close(done));
-  // --foreground: this script reads the watcher's output, whatever environment runs it.
   session = spawn('npm', ['run', 'dev', '--', '--foreground', '--port', String(port)], { cwd: project, env, stdio: ['ignore', 'pipe', 'pipe'] });
   let output = '';
   const redacted = () => output.replace(/^Initial login:.*$/gm, 'Initial login: [redacted]');
@@ -128,7 +125,6 @@ try {
     client.notes.create({ title: 'Anonymous write' }),
     (error) => error instanceof SpacePressError && error.status === 401,
   );
-  // Create a post through native WordPress and read it through the generated client.
   const password = studioPassword(await run('npm', ['run', '--silent', 'wp', '--', 'user', 'application-password', 'create', 'admin', 'setup-acceptance', '--porcelain']));
   const created = await fetch(`${base}/wp-json/wp/v2/sp_notes`, {
     method: 'POST', headers: { 'content-type': 'application/json', authorization: `Basic ${Buffer.from(`admin:${password}`).toString('base64')}` },
@@ -137,7 +133,6 @@ try {
   assert.equal(created.status, 201, await created.text());
   const notes = await client.notes.list();
   assert.deepEqual(notes.map((note) => note.title).sort(), ['A first walk', 'From native WordPress', 'What to pack']);
-  // Exercise the actual supplied-compiler escape hatch independently of the cache.
   await run(first, ['check'], { env: { ...env, SP_BIN: compiler, SP_OFFLINE: '1', SP_CACHE_DIR: join(work, 'unused-cache') } });
   await run('npm', ['run', 'stop']);
   if (session.exitCode === null && session.signalCode === null) {

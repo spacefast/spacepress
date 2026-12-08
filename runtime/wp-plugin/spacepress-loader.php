@@ -16,7 +16,6 @@ defined( 'ABSPATH' ) || exit;
 
 if ( ! class_exists( Store::class, false ) ) {
 
-	/** Reads and collects `<root>/{runtime,app,build,ready}`; the same layout and lock as the compiler. */
 	final class Store {
 
 		public const FORMAT = 'spacepress.build.v1';
@@ -25,7 +24,6 @@ if ( ! class_exists( Store::class, false ) ) {
 			return is_string( $id ) && preg_match( '/\A[0-9a-f]{64}\z/D', $id ) === 1;
 		}
 
-		/** The build's manifest, refused unless its bytes still hash to its ID. */
 		public static function manifest( string $root, string $build ): array {
 			if ( ! self::validId( $build ) ) {
 				throw new \InvalidArgumentException( 'Invalid SpacePress build ID' );
@@ -49,7 +47,6 @@ if ( ! class_exists( Store::class, false ) ) {
 			return $manifest;
 		}
 
-		/** The initialization receipt, or null while the build has not initialized on this site. */
 		public static function receipt( string $root, string $build ): ?array {
 			if ( ! self::validId( $build ) || ! is_file( $root . '/ready/' . $build . '.json' ) ) {
 				return null;
@@ -58,7 +55,6 @@ if ( ! class_exists( Store::class, false ) ) {
 			return is_array( $receipt ) ? $receipt : null;
 		}
 
-		/** Write a small file by rename so readers see the old bytes or the new ones. */
 		public static function writeJson( string $root, string $relative, array $value ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 			self::directories( $root );
 			$staged = self::staging( $root, 'json' );
@@ -69,14 +65,6 @@ if ( ! class_exists( Store::class, false ) ) {
 			}
 		}
 
-		/**
-		 * Keep exactly the given builds; delete every other build manifest and ready marker, and every
-		 * runtime and app directory no kept build references. The store never chooses what to keep: the
-		 * host passes the builds of every version it still serves, including candidates it is finalizing.
-		 *
-		 * @param list<string> $keep
-		 * @return list<string> removed paths
-		 */
 		public static function gc( string $root, array $keep, bool $dry = false, bool $locked = false ): array {
 			$run = static function () use ( $root, $keep, $dry ): array {
 				$kept = array();
@@ -90,7 +78,6 @@ if ( ! class_exists( Store::class, false ) ) {
 					'app'     => array(),
 				);
 				foreach ( array_keys( $kept ) as $id ) {
-					// An unknown kept ID is a caller mistake; collecting around it could delete a live build.
 					$manifest                                = self::manifest( $root, (string) $id );
 					$live['runtime'][ $manifest['runtime'] ] = true;
 					$live['app'][ $manifest['app'] ]         = true;
@@ -115,14 +102,12 @@ if ( ! class_exists( Store::class, false ) ) {
 				}
 				if ( ! $dry ) {
 					foreach ( $doomed as $path ) {
-						// Out of the store first: a reader sees the whole tree or none of it.
 						$trash = self::staging( $root, 'gc' );
 						if ( ! rename( $path, $trash ) ) {
 							throw new \RuntimeException( "Cannot collect $path" );
 						}
 						self::remove( $trash );
 					}
-					// Staging left by an interrupted writer; every live writer holds this lock.
 					foreach ( @scandir( $root . '/.tmp' ) ?: array() as $name ) { // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
 						if ( '.' !== $name && '..' !== $name ) {
 							self::remove( $root . '/.tmp/' . $name );
@@ -135,7 +120,6 @@ if ( ! class_exists( Store::class, false ) ) {
 			return $locked ? $run() : self::locked( $root, $run );
 		}
 
-		/** Run $fn holding flock(<root>/.lock), the compiler's writer lock. */
 		public static function locked( string $root, callable $fn ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP parameter name.
 			self::directories( $root );
 			$handle = fopen( $root . '/.lock', 'c' );
@@ -150,7 +134,6 @@ if ( ! class_exists( Store::class, false ) ) {
 			}
 		}
 
-		/** Pre-release build manifests (`typedpress.build.v1`) stay in `build/` as read-only history records. */
 		private static function is_legacy_manifest( string $path, string $id ): bool {
 			$bytes = @file_get_contents( $path );
 			if ( ! is_string( $bytes ) || ! hash_equals( $id, hash( 'sha256', $bytes ) ) ) {
@@ -187,33 +170,18 @@ if ( ! class_exists( Store::class, false ) ) {
 		}
 	}
 
-	/** Mounts exactly one build per request, then initializes it once per site. */
 	// phpcs:ignore Generic.Files.OneObjectStructurePerFile.MultipleFound -- Keep the existing autoload and declaration layout.
 	final class Loader {
 
-		/** Plugins a sealed site never runs ({@see \SpacePress\Wp\Sealed::DENIED}, the compiler's `SEALED_DENIED`). */
 		public const SEALED_DENIED = array( 'vip-block-data-api', 'vip-decoupled-bundle' );
 
-		/** Action Scheduler hook for background seeding deferred from synchronous deploy activation. */
 		public const DEFERRED_SEED_HOOK = 'sp_deploy_seed';
-		/** Option recording a deferred deploy seed until the target build actually runs it. */
 		public const PENDING_SEED_OPTION = 'sp_pending_deploy_seed';
 
 		private static ?array $loaded              = null;
 		private static ?\SpacePress\Schema $schema = null;
 		private static bool $seed_hook_registered  = false;
 
-		/**
-		 * Select and prepare one build before plugins_loaded; it mounts at plugins_loaded priority 1.
-		 *
-		 * Options: `variables` (array<string,string>: the app's only runtime variables; missing means none),
-		 * `users` (load spacepress-identity
-		 * even without an auth collection), `beforeIdentity` (callable run just before spacepress-identity loads),
-		 * `url` (the public base URL of `$root`, for plugin asset URLs), `inspect` (mount it to inspect, not
-		 * to serve: the app's compiled WordPress hooks are not registered, so nothing of the app's own code
-		 * runs; see {@see inspect()}), `preview` (bool: this request serves a preview binding, which runs on
-		 * its own database; the seed then queues no webhooks or mail; see {@see \SpacePress\Preview}).
-		 */
 		public static function load( string $root, string $build, array $options = array() ): void {
 			$root = rtrim( $root, '/' );
 			if ( null !== self::$loaded ) {
@@ -254,12 +222,9 @@ if ( ! class_exists( Store::class, false ) ) {
 				'assetsDir' => is_string( $options['assetsDir'] ?? null ) && '' !== $options['assetsDir'] ? rtrim( $options['assetsDir'], '/\\' ) : null,
 				'preview'   => $preview,
 			);
-			// Restrict lookup before feature registration, schema loading, or app boot.
 			require_once $runtime . '/spacepress-runtime/sp/Env.php';
 			\SpacePress\Env::isolate( $variables );
 			require_once $runtime . '/spacepress-runtime/sp/bootstrap.php';
-			// A build compiled before the switch has no Preview class; it seeds as
-			// production does, as it always has.
 			if ( class_exists( \SpacePress\Preview::class ) ) {
 				\SpacePress\Preview::bind( $preview );
 			}
@@ -280,7 +245,6 @@ if ( ! class_exists( Store::class, false ) ) {
 					}
 					require_once $runtime . '/spacepress-identity/spacepress-identity.php';
 				}
-				// A runtime schema reads site options, including filters registered while WordPress boots.
 				$schema = self::schema();
 				\SpacePress\Wp\Runtime::mount( $runtime . '/spacepress-runtime/spacepress-runtime.php', $app, $variables, method_exists( $schema, 'runtimeSchema' ) && $schema->runtimeSchema() === null ? $schema : null );
 				if ( $manifest['admin'] ) {
@@ -299,14 +263,6 @@ if ( ! class_exists( Store::class, false ) ) {
 			}
 		}
 
-		/**
-		 * A sealed build's plugin allow-list (`sealed: true` in its config), by directory slug, or null
-		 * when the build isn't sealed. A host enforces it before any plugin loads (docs/sealed.md): it
-		 * filters what WordPress reads as its active plugins ({@see allowedPlugins()}), and ships only its
-		 * own must-use plugins and drop-ins. SpacePress never enforces it itself.
-		 *
-		 * @return ?list<string>
-		 */
 		public static function sealed( string $root, string $build ): ?array {
 			$manifest = Store::manifest( rtrim( $root, '/' ), $build );
 
@@ -329,7 +285,6 @@ if ( ! class_exists( Store::class, false ) ) {
 		 * @return list<string>
 		 */
 		public static function allowedPlugins( array $active, array $allowed ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-			// Never a plugin that serves stored content around SpacePress's read rules, even if a list names it.
 			$allowed = array_diff_key( array_fill_keys( $allowed, true ), array_fill_keys( self::SEALED_DENIED, true ) );
 
 			return array_values(
@@ -362,7 +317,6 @@ if ( ! class_exists( Store::class, false ) ) {
 			return $kept;
 		}
 
-		/** The loaded build's schema; available as soon as load() returns. */
 		public static function schema(): \SpacePress\Schema {
 			if ( null === self::$schema ) {
 				throw new \LogicException( 'Load a SpacePress build first' );
@@ -370,32 +324,14 @@ if ( ! class_exists( Store::class, false ) ) {
 			return self::$schema;
 		}
 
-		/** Whether this request mounted its build to inspect it (`inspect` in {@see load()}). */
 		public static function inspecting(): bool {
 			return ( self::$loaded['inspect'] ?? false ) === true;
 		}
 
-		/** `{root, build, manifest, identity, inspect, preview}` of this request's build, or null. */
 		public static function loaded(): ?array {
 			return self::$loaded;
 		}
 
-		/**
-		 * Prepare this site for the loaded build: system tables and the app's pending migrations (forward
-		 * only), identity maintenance, the content seed, then the ready marker. Replaces activation hooks.
-		 * A build that is already ready returns its stored receipt and changes nothing.
-		 *
-		 * Progress is checkpointed after each phase in `ready/<build>.progress.json` so an interrupted
-		 * activation resumes cleanly without repeating finished phases.
-		 *
-		 * Options:
-		 * - `phase` (`'all'` default, `'migrate'`, `'seed'`): run all phases or stop after migrations.
-		 * - `deferSeed` (bool, default false): when Action Scheduler is initialized, queue heavy seeding
-		 *   into an async Action Scheduler job (`sp_deploy_seed`) instead of blocking the HTTP request.
-		 *
-		 * @param array{phase?: string, deferSeed?: bool} $options
-		 * @return array{migrations: list<string>, seed: ?array}
-		 */
 		public static function initialize( string $root, string $build, array $options = array() ): array {
 			$root = rtrim( $root, '/' );
 			if ( null === self::$loaded || self::$loaded['root'] !== $root || self::$loaded['build'] !== $build ) {
@@ -459,13 +395,11 @@ if ( ! class_exists( Store::class, false ) ) {
 				throw new \RuntimeException( "Cannot run seed phase for SpacePress build $build before migrations and runtime setup complete" );
 			}
 			if ( 'seed' !== $phase ) {
-				// Phase 1: storage under the pre-release name moves before identity or the app read it.
 				if ( empty( $progress['brand'] ) ) {
 					\SpacePress\Wp\BrandUpgrade::ensure( \SpacePress\Wp\Runtime::plugin()->schema );
 					$progress['brand'] = true;
 					Store::writeJson( $root, $progress_rel, $progress );
 				}
-				// Phase 2: identity's tables first; the app's migration provisions its guest role and client in them.
 				if ( empty( $progress['identity'] ) ) {
 					if ( self::$loaded['identity'] ) {
 						\SpacePress\Identity\Plugin::install();
@@ -473,7 +407,6 @@ if ( ! class_exists( Store::class, false ) ) {
 					$progress['identity'] = true;
 					Store::writeJson( $root, $progress_rel, $progress );
 				}
-				// Phase 3: system tables, migrations, runtime installation, and identity maintenance schedule.
 				if ( empty( $progress['runtime'] ) ) {
 					$migrations = \SpacePress\Wp\Runtime::initialize();
 					if ( self::$loaded['identity'] && ! wp_next_scheduled( 'sp_identity_maintenance' ) ) {
@@ -494,7 +427,6 @@ if ( ! class_exists( Store::class, false ) ) {
 					'seed'       => null,
 				);
 			}
-			// Phase 4: content seed (either deferred to Action Scheduler for large HTTP deploys or inline).
 			$seed    = $root . '/app/' . self::$loaded['manifest']['app'] . '/seed';
 			$runtime = (string) self::$loaded['manifest']['runtime'];
 			$counts  = null;
@@ -534,11 +466,6 @@ if ( ! class_exists( Store::class, false ) ) {
 			return $build . ':' . hash( 'sha256', rtrim( $root, '/' ) );
 		}
 
-		/**
-		 * Reads pending deferred-seed records keyed by build+root, normalizing any legacy single-record option.
-		 *
-		 * @return array<string, array{root: string, build: string, runtime: string}>
-		 */
 		private static function read_pending_seeds( bool $fresh = false ): array {
 			if ( $fresh ) {
 				wp_cache_delete( self::PENDING_SEED_OPTION, 'options' );
@@ -576,7 +503,6 @@ if ( ! class_exists( Store::class, false ) ) {
 			return $entries;
 		}
 
-		/** Persist pending deferred seed metadata per (root, build) and enqueue the Action Scheduler job (or run inline on failure). */
 		private static function queue_deferred_seed( string $root, string $build, string $runtime, string $seed ): array {
 			$root    = rtrim( $root, '/' );
 			$args    = array( $root, $build, $runtime );
@@ -592,7 +518,6 @@ if ( ! class_exists( Store::class, false ) ) {
 			}
 			$action_id = as_enqueue_async_action( self::DEFERRED_SEED_HOOK, $args, 'spacepress' );
 			if ( 0 === $action_id ) {
-				// Fall back to inline seeding if Action Scheduler refused to enqueue.
 				$counts = self::run_seed( $seed, $runtime );
 				self::clear_pending_seed( $root, $build );
 
@@ -619,11 +544,6 @@ if ( ! class_exists( Store::class, false ) ) {
 			}
 		}
 
-		/**
-		 * Re-enqueues a pending deferred deploy seed once the target build is live and mounted,
-		 * ensuring an action that raced before activation, was dropped, or was restored via rollback
-		 * is never silently lost.
-		 */
 		public static function ensureDeferredSeed(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name style.
 			if ( null === self::$loaded || ! empty( self::$loaded['inspect'] ) || ! self::can_defer_seed() ) {
 				return;
@@ -640,7 +560,6 @@ if ( ! class_exists( Store::class, false ) ) {
 			}
 		}
 
-		/** Execute the build's seed directory synchronously. */
 		private static function run_seed( string $seed, string $runtime ): array {
 			$plugin = \SpacePress\Wp\Runtime::plugin();
 			$run    = new \ReflectionMethod( \SpacePress\Sync\Seed::class, 'run' );
@@ -649,7 +568,6 @@ if ( ! class_exists( Store::class, false ) ) {
 					$plugin->connection(),
 					'seed',
 					static function () use ( $plugin, $seed ): array {
-						// An older runtime writes records without updating receipts.
 						delete_option( 'sp_' . $plugin->schema->name() . '_seed_collections' );
 						return \SpacePress\Sync\Seed::run( $plugin, $seed );
 					}
@@ -659,19 +577,10 @@ if ( ! class_exists( Store::class, false ) ) {
 			return \SpacePress\Sync\Seed::run( $plugin, $seed, false, null, true, $runtime );
 		}
 
-		/**
-		 * Action Scheduler callback (`sp_deploy_seed`): runs deferred content seeding in the background.
-		 * Verifies under the deployment lock that the target build is still live before running seed
-		 * writes, commits the updated receipt under `Store::locked()`, and clears only this build's
-		 * pending entry afterwards.
-		 */
 		public static function runDeferredSeed( string $root, string $build, string $runtime ): ?array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name style.
 			$root = rtrim( $root, '/' );
 			if ( null === self::$loaded || self::$loaded['root'] !== $root || self::$loaded['build'] !== $build
 				|| ! class_exists( \SpacePress\Wp\Runtime::class, false ) || \SpacePress\Wp\Runtime::plugin() === null ) {
-				// Another worker may still have the previous build loaded before/during cutover.
-				// Only reschedule promptly when this build is actually live; if another build is live,
-				// leave this build's pending record intact so rollback resumes it via ensureDeferredSeed().
 				$entries = self::read_pending_seeds( true );
 				$key     = self::pending_seed_key( $root, $build );
 				wp_cache_delete( 'sp_live_build', 'options' );
@@ -694,7 +603,6 @@ if ( ! class_exists( Store::class, false ) ) {
 					? \SpacePressPlugin\Site::live()
 					: get_option( 'sp_live_build' );
 				if ( is_string( $live ) && Store::validId( $live ) && $live !== $build ) {
-					// Another build became live before we acquired the lock; leave this build's pending work intact.
 					return null;
 				}
 				if ( class_exists( \SpacePressPlugin\Site::class, false ) && $live !== $build ) {
@@ -709,7 +617,6 @@ if ( ! class_exists( Store::class, false ) ) {
 				if ( class_exists( \SpacePressPlugin\Site::class, false ) && method_exists( \SpacePressPlugin\Site::class, 'assertLease' ) ) {
 					\SpacePressPlugin\Site::assertLease( 'deploy' );
 				}
-				// Hold the store flock across receipt read/write so GC cannot sweep `.tmp` before rename.
 				Store::locked(
 					$root,
 					static function () use ( $root, $build, $counts ): void {
@@ -736,13 +643,6 @@ if ( ! class_exists( Store::class, false ) ) {
 			return $conn->locked( $lock_key, 30, $execute, 300 );
 		}
 
-		/**
-		 * What {@see initialize()} would run for the loaded build on this site, computed without
-		 * writing anything ({@see \SpacePress\Wp\Runtime::inspect()}). `$drops` are the `--drop` confirmations
-		 * the schema check would take.
-		 *
-		 * @param array<string, int> $drops
-		 */
 		public static function inspect( string $root, string $build, array $drops = array() ): array {
 			$root = rtrim( $root, '/' );
 			if ( null === self::$loaded || self::$loaded['root'] !== $root || self::$loaded['build'] !== $build ) {

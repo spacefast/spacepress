@@ -1,12 +1,3 @@
-/**
- * `@spacepress/blocks`: the authoring surface for `.tsx` content and themes.
- *
- * A file default-exports a component. Imports, loops and conditionals are real
- * code and run once, at build time; what ships is serialized Gutenberg block
- * markup that opens valid in the editor. Native HTML is the vocabulary (`<p>`
- * is `core/paragraph`), and this module adds only what HTML cannot spell:
- * naming a block directly.
- */
 import { toContentNodes } from "./jsx-runtime.ts";
 import type { BlockAttributes, BlockNode } from "./nodes.ts";
 

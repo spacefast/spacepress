@@ -1,12 +1,3 @@
-//! PHP→TypeScript line maps emitted alongside `sp/app/functions.php`.
-//!
-//! During compilation, `Compiler` emits line-only marker comments (`// @sp:<file_id>:<ts_line>`)
-//! before each statement and expression-body return. After `php_layout::format` reflows arrays
-//! and calls, `extract()` strips those markers, records the exact post-strip 1-based PHP line
-//! numbers (plus function boundaries so lookups never bleed across functions), re-runs
-//! `php_layout::format` for assignment alignment (which never changes line counts), and renders
-//! a compact PHP array in `sp/app/functions.map.php`.
-
 use crate::diag::Span;
 use indexmap::IndexMap;
 use std::fmt::Write as _;
@@ -45,8 +36,6 @@ impl SourceFileTable {
     }
 }
 
-/// Strips `// @sp:<file_id>:<line>` markers from formatted PHP, returning
-/// `(clean_formatted_php, functions_map_php)`.
 pub(crate) fn extract(formatted_php: &str, files: &[String]) -> (String, String) {
     let mut clean = String::with_capacity(formatted_php.len());
     let mut entries: Vec<(usize, Option<(usize, usize)>)> = Vec::new();
@@ -76,8 +65,6 @@ pub(crate) fn extract(formatted_php: &str, files: &[String]) -> (String, String)
         }
     }
 
-    // Re-run layout to align any adjacent assignment lines that were separated by stripped markers.
-    // Assignment alignment only adds horizontal padding before `=`, preserving exact line numbers.
     let final_php = crate::php_layout::format(&clean);
     debug_assert_eq!(
         final_php.lines().count(),

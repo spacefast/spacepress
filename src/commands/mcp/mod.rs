@@ -1,29 +1,12 @@
 //! `spacepress mcp [dir] [--allow-remote-read] [--allow-writes]`: the project in `dir` for a coding
 //! agent, as a Model Context Protocol server on stdin and stdout.
 //!
-//! This is the development-time half. The running site serves its own data and actions as a second
-//! MCP server (`/wp-json/mcp/spacepress-<app>`, docs/agents.md); this one answers about the project's
-//! source: its schema, the compiler's diagnostics, SpacePress's documentation, the command table and the
-//! local dev site.
-//!
 //! The wire format is the specification's stdio transport: one JSON-RPC 2.0 message per line, and
 //! nothing else on stdout. Two revisions of the protocol are served, chosen by how the client opens:
 //!
 //! - 2026-07-28: no handshake. Every request names its protocol version and the client's
 //!   capabilities in `params._meta`, and `server/discover` answers what this server supports.
 //! - 2025-11-25 and 2025-06-18: the `initialize` handshake, then requests without that metadata.
-//!
-//! A request that does neither is refused, so no method is ever answered under a guessed revision.
-//!
-//! Requests are answered one at a time, in the order they arrive, by one thread. The thread that
-//! reads stdin only queues them and acts on `notifications/cancelled`: a request still queued is
-//! dropped, and the one being answered has the command it is waiting on stopped. A cancelled request
-//! gets no response. When stdin closes, the requests already received are answered and the server
-//! exits, so `printf … | spacepress mcp` works; nothing it runs outlives the timeout.
-//!
-//! The compiler runs in a process of its own for each `schema` and `check` (`spacepress mcp <dir>
-//! --compile`, an internal form of this command): a long-lived server then keeps nothing from one
-//! compile to the next, and a compile is bounded and cancellable like any other command.
 
 mod child;
 mod docs;
@@ -37,7 +20,6 @@ use std::process::ExitCode;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
-/// Revisions without a handshake, newest first.
 const MODERN: &[&str] = &["2026-07-28"];
 /// Revisions that open with `initialize`, newest first. 2025-03-26 is not served: it obliges a
 /// server to accept JSON-RPC batches. A client that asks for it, or for anything older, is answered
@@ -49,7 +31,6 @@ const CLIENT_CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
 const SERVER_INFO: &str = "io.modelcontextprotocol/serverInfo";
 const SUBSCRIPTION_ID: &str = "io.modelcontextprotocol/subscriptionId";
 
-// JSON-RPC 2.0, and the codes the specification adds.
 const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
 const METHOD_NOT_FOUND: i64 = -32601;
@@ -59,42 +40,28 @@ const UNSUPPORTED_PROTOCOL_VERSION: i64 = -32022;
 /// "Resource not found" through 2025-11-25; later revisions answer `INVALID_PARAMS`.
 const LEGACY_RESOURCE_NOT_FOUND: i64 = -32002;
 
-/// The tool list, the documentation and what `server/discover` says never change while the process
-/// runs, so a client may keep them this long.
 const FIXED_TTL_MS: u64 = 3_600_000;
 
 const USAGE: &str = "usage: spacepress mcp [dir] [--allow-remote-read] [--allow-writes]";
-/// Seconds a command run for a tool may take: `SP_MCP_TIMEOUT` overrides it.
 const TIMEOUT: u64 = 120;
 
 pub(crate) struct Options {
-    /// The project directory, canonical.
     pub(crate) project: PathBuf,
-    /// `query` may read a site other than this project's dev site.
     pub(crate) allow_remote_read: bool,
-    /// The write tools are listed, for this project's dev site only.
     pub(crate) allow_writes: bool,
-    /// How long a command run for a tool may take before it is stopped.
     timeout: Duration,
     flight: Arc<Mutex<Flight>>,
 }
 
-/// What the thread reading stdin needs to know to act on a cancellation.
 #[derive(Default)]
 struct Flight {
-    /// Requests received and not answered yet, by id.
     pending: HashSet<String>,
-    /// Those the client cancelled: none of them is answered.
     cancelled: HashSet<String>,
-    /// The one being answered,
     current: Option<String>,
-    /// the command it is waiting on,
     child: Option<u32>,
-    /// and whether that command is to stop (as soon as it starts, if it has not).
     stop: bool,
 }
 
-/// A request's id as a key: `1` and `"1"` are different ids.
 fn request_key(message: &Value) -> Option<String> {
     let id = message
         .get("id")
@@ -140,7 +107,6 @@ pub(crate) fn cli(args: &[String]) -> ExitCode {
         match arg.as_str() {
             "--allow-remote-read" => allow_remote_read = true,
             "--allow-writes" => allow_writes = true,
-            // The server's own way to compile in a separate process; not an author's option.
             "--compile" => compile = true,
             "--types" => types = true,
             other if other.starts_with('-') => return usage(format!("unknown option {other} for spacepress mcp")),
@@ -178,7 +144,6 @@ pub(crate) fn cli(args: &[String]) -> ExitCode {
         },
         initialized: false,
     };
-    // `None` is a line that is not JSON.
     let (queue, queued) = mpsc::channel::<Option<Value>>();
     let worker = std::thread::spawn(move || {
         let mut stdout = std::io::stdout().lock();
@@ -186,7 +151,6 @@ pub(crate) fn cli(args: &[String]) -> ExitCode {
             let key = message.as_ref().and_then(request_key);
             if let Some(key) = &key {
                 let mut flight = server.options.flight.lock().expect("flight");
-                // Cancelled while it waited its turn: never started, never answered.
                 if flight.cancelled.remove(key) {
                     flight.pending.remove(key);
                     continue;
@@ -204,7 +168,6 @@ pub(crate) fn cli(args: &[String]) -> ExitCode {
                 }
             }
             for answer in answers {
-                // A message is one line: serde_json escapes every newline inside a string.
                 if writeln!(stdout, "{answer}").and_then(|()| stdout.flush()).is_err() {
                     return;
                 }
@@ -215,7 +178,6 @@ pub(crate) fn cli(args: &[String]) -> ExitCode {
     let mut line = Vec::new();
     loop {
         line.clear();
-        // End of input, or a failed read: the client is gone.
         if !input.read_until(b'\n', &mut line).is_ok_and(|read| read > 0) {
             break;
         }
@@ -223,7 +185,6 @@ pub(crate) fn cli(args: &[String]) -> ExitCode {
         if text.is_empty() {
             continue;
         }
-        // Bytes that are not UTF-8 are not JSON either: answered as a parse error, like any other.
         let message = serde_json::from_slice::<Value>(text).ok();
         if let Some(message) = &message {
             let mut flight = flight.lock().expect("flight");
@@ -248,7 +209,6 @@ pub(crate) fn cli(args: &[String]) -> ExitCode {
             break;
         }
     }
-    // The requests already received are answered before the server exits.
     drop(queue);
     let _ = worker.join();
     ExitCode::SUCCESS
@@ -256,13 +216,9 @@ pub(crate) fn cli(args: &[String]) -> ExitCode {
 
 struct Server {
     options: Options,
-    /// A client opened with `initialize`: its later requests carry no per-request metadata.
     initialized: bool,
 }
 
-/// Runs one request's work. A compiler bug must not take the server down with it: the panic's
-/// message goes to stderr, the client gets an error for this request, and the next one is answered
-/// as usual.
 fn contained<T>(method: &str, work: impl FnOnce() -> Result<T, RpcError>) -> Result<T, RpcError> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| {
         Err(RpcError::new(
@@ -293,7 +249,6 @@ impl Server {
     }
 
     fn capabilities() -> Value {
-        // No `listChanged` and no `subscribe`: neither list changes while the process runs.
         json!({ "tools": {}, "resources": {} })
     }
 
@@ -307,8 +262,6 @@ impl Server {
         )
     }
 
-    /// One message from the client (`None`: a line that was not JSON): the messages to write back,
-    /// none for a notification.
     fn receive(&mut self, message: Option<Value>) -> Vec<Value> {
         let Some(message) = message else {
             return vec![failure(None, RpcError::new(PARSE_ERROR, "Parse error: not JSON"))];
@@ -336,7 +289,6 @@ impl Server {
         let method = match request.get("method") {
             Some(Value::String(method)) => method.as_str(),
             Some(_) => return invalid(id, "method is a string"),
-            // A response. This server sends no requests, so there is nothing it answers.
             None if request.contains_key("result") || request.contains_key("error") => return Vec::new(),
             None => return invalid(id, "a message has a method"),
         };
@@ -368,7 +320,6 @@ impl Server {
         }
     }
 
-    /// The revision a request is made under, from its metadata or the handshake before it.
     fn era(&self, method: &str, params: &Map<String, Value>) -> Result<Era, RpcError> {
         let meta = params.get("_meta").and_then(Value::as_object);
         if let Some(requested) = meta.and_then(|meta| meta.get(PROTOCOL_VERSION)) {
@@ -415,7 +366,6 @@ impl Server {
             }
             Ok(vec![json!({ "jsonrpc": "2.0", "id": id, "result": result })])
         };
-        // The lists fit one page, so no cursor is ever handed out and none is valid.
         let one_page = || match params.get("cursor") {
             None | Some(Value::Null) => Ok(()),
             Some(_) => Err(RpcError::new(INVALID_PARAMS, "Invalid params: unknown cursor")),
@@ -426,7 +376,6 @@ impl Server {
                     .get("protocolVersion")
                     .and_then(Value::as_str)
                     .ok_or_else(|| RpcError::new(INVALID_PARAMS, "Invalid params: initialize needs protocolVersion"))?;
-                // The requested revision when this server speaks it, otherwise its newest with a handshake.
                 let version = LEGACY.iter().find(|v| **v == requested).unwrap_or(&LEGACY[0]);
                 self.initialized = true;
                 done(
@@ -455,8 +404,6 @@ impl Server {
                         "Invalid params: subscriptions/listen needs notifications",
                     ));
                 }
-                // Nothing this server lists ever changes, so the stream it opens honours no
-                // notification type and stays silent until the client cancels it or leaves.
                 Ok(vec![json!({
                     "jsonrpc": "2.0",
                     "method": "notifications/subscriptions/acknowledged",
@@ -523,7 +470,6 @@ mod tests {
         };
         assert_eq!(error.code, INTERNAL_ERROR);
         assert_eq!(error.message, "Internal error while answering tools/call");
-        // The next request is answered as usual.
         assert_eq!(contained("ping", || Ok(1)).ok(), Some(1));
     }
 }

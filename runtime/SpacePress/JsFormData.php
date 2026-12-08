@@ -4,12 +4,8 @@ declare(strict_types=1);
 
 namespace SpacePress;
 
-/**
- * WHATWG `FormData` for outbound multipart/form-data fetch() requests.
- */
 final class JsFormData implements \JsonSerializable, \Stringable {
 
-	/** @var list<array{name: string, value: string|JsBlob}> */
 	private array $entries = array();
 
 	public function append( mixed $name, mixed $value, mixed $filename = JsUndefined::Value ): JsUndefined {
@@ -83,7 +79,6 @@ final class JsFormData implements \JsonSerializable, \Stringable {
 		return false;
 	}
 
-	/** @return \Generator<int, array{name: string, value: string|JsBlob}> */
 	private function pairs(): \Generator {
 		for ( $i = 0; $i < count( $this->entries ); $i++ ) {
 			yield $this->entries[ $i ];
@@ -98,7 +93,6 @@ final class JsFormData implements \JsonSerializable, \Stringable {
 		return JsUndefined::Value;
 	}
 
-	/** @return \Generator<int, JsArray> */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match JsUrlSearchParams iterator naming.
 	public function entriesIterator(): \Generator {
 		foreach ( $this->pairs() as $entry ) {
@@ -106,7 +100,6 @@ final class JsFormData implements \JsonSerializable, \Stringable {
 		}
 	}
 
-	/** @return \Generator<int, string> */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match JsUrlSearchParams iterator naming.
 	public function keysIterator(): \Generator {
 		foreach ( $this->pairs() as $entry ) {
@@ -114,7 +107,6 @@ final class JsFormData implements \JsonSerializable, \Stringable {
 		}
 	}
 
-	/** @return \Generator<int, string|JsBlob> */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match JsUrlSearchParams iterator naming.
 	public function valuesIterator(): \Generator {
 		foreach ( $this->pairs() as $entry ) {
@@ -122,12 +114,6 @@ final class JsFormData implements \JsonSerializable, \Stringable {
 		}
 	}
 
-	/**
-	 * Encode as RFC 7578 multipart/form-data, enforcing an optional maximum encoded byte limit
-	 * before copying each part's bytes into the output buffer.
-	 *
-	 * @return array{0: string, 1: string} [boundary, body]
-	 */
 	public function encode( ?int $max_bytes = null ): array {
 		$boundary    = '----SpacePressFormBoundary' . bin2hex( random_bytes( 16 ) );
 		$closing     = "--{$boundary}--\r\n";

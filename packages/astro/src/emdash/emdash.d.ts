@@ -1,7 +1,3 @@
-// The `emdash` modules EmDash's official templates import, as @spacepress/astro/emdash provides them.
-// spEmdash() adds these declarations to the project (Astro's injectTypes), so a template
-// type-checks with no EmDash package installed.
-
 declare module "emdash" {
   export interface PortableTextSpan { _type: string; _key?: string; text?: string; marks?: string[] }
   export interface PortableTextBlock { _type: string; _key: string; style?: string; children?: PortableTextSpan[]; _html?: string; [key: string]: unknown }

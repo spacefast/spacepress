@@ -4,48 +4,20 @@ declare(strict_types=1);
 
 namespace SpacePress\Wp;
 
-/**
- * The URLs a committed content write changed, announced on the host's `sp_purge_urls` action
- * (docs/runtime-contract.md). Only a host that serves cached pages listens, or the runtime itself
- * where Batcache, the VIP edge cache or Jetpack Boost runs (PageCaches); with no listener this does
- * no work at all (`has_action`).
- *
- * A write to a public post, page or term names, as root-relative paths with their query:
- * - the item's URL before and after the write (a slug, status or parent change moves or hides it);
- * - the home page, the posts page, and the post type's archive, with their first pages;
- * - the archives of every term the post had or has, and its author's archive;
- * - its feeds (the site's posts and comments feeds, the post's comments feed, each term's feed),
- *   `/llms.txt`, the sitemap index and the sitemap file that lists it, and each page
- *   URL's `.md` twin.
- * Older listing pages (`/page/7/`) fall back to the edge's `s-maxage` window. URLs are collected over
- * the request, with the `sp/app/` pages the page cache's read index names (Render\Cache), and
- * announced once, after the outermost transaction commits (or at the end of the request when there
- * is none): one `sp_purge_urls` call and one `Prebuilt::stale` with the same list. More than
- * PURGE_LIMIT paths become `/*`, a whole-host purge. A rolled-back transaction announces nothing.
- */
 final class Purges {
 
-	/** Listing pages purged after page 1. */
 	public const LISTING_PAGES = 1;
-	/** Above this many paths, one announcement purges the whole host. */
 	public const PURGE_LIMIT = 200;
 
-	/** @var array<string, true> paths this request's writes changed */
 	private static array $paths = array();
-	/** @var array<int, list<string>> post id → its URLs before this write */
 	private static array $before = array();
-	/** @var array<int, true> saves EditorSave::end collected; their wp_after_insert_post callback skips */
 	private static array $collected = array();
 	private static bool $scheduled  = false;
-	/** A write this request changed every page: the announcement is `/*`. */
 	private static bool $everything = false;
 
-	/** Post types whose writes change how every page looks: the Site Editor's. */
 	public const DESIGN_TYPES = array( 'wp_template', 'wp_template_part', 'wp_global_styles', 'wp_navigation', 'nav_menu_item' );
 
 	public static function register( Plugin $plugin ): void {
-		// A save, trash or delete of a template, part, Global Styles or navigation menu changes
-		// every page: prebuilt files go, and the page cache purges the whole host.
 		$design = static function ( int $id, mixed $post = null ): void {
 			$post = $post instanceof \WP_Post ? $post : get_post( $id );
 			// Core creates a default navigation menu lazily while a page renders
@@ -71,9 +43,6 @@ final class Purges {
 			10,
 			1
 		);
-		// A save EditorSave holds open (a wp-admin or core REST save of a SpacePress post) collects its URLs
-		// from EditorSave::end, before the commit, so they join the transaction's one announcement;
-		// by the time this runs that save is committed and collected. Every other save collects here.
 		add_action(
 			'wp_after_insert_post',
 			static function ( int $id, \WP_Post $post ) use ( $plugin ): void {
@@ -113,7 +82,6 @@ final class Purges {
 				$previous = array_map( 'intval', $old );
 				sort( $changed );
 				sort( $previous );
-				// Term archives list public posts only: a draft's terms show nowhere.
 				if ( self::listening() && $changed !== $previous ) {
 					self::changed_post_terms( $plugin, $id, $taxonomy, array( ...$changed, ...$previous ) );
 				}
@@ -154,7 +122,6 @@ final class Purges {
 		);
 		add_action( 'edited_term', static fn ( int $termId, int $ttId, string $taxonomy ) => $term( $termId, $taxonomy ), 10, 3 ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		add_action( 'pre_delete_term', $term, 10, 2 );
-		// The shared document shell uses site settings and menus even on a literal page.
 		$shell = static function (): void {
 			if ( ! self::front_end() ) {
 				self::everything();
@@ -197,8 +164,6 @@ final class Purges {
 				if ( ! is_string( $option ) || $busy || ! self::listening() ) {
 					return;
 				}
-				// Every global whose prefix the option has: `shop` and `shop_hours` share one, and
-				// purging the pages of both is correct for either.
 				$names = array();
 				foreach ( $prefixes as $prefix => $name ) {
 					if ( str_starts_with( $option, $prefix ) ) {
@@ -211,7 +176,7 @@ final class Purges {
 				}
 				$busy = true;
 				try {
-					$plugin->app(); // the read index is read through the app's store
+					$plugin->app();
 					if ( $tracked ) {
 						\SpacePress\Render\Cache::optionWritten( $option );
 					}
@@ -228,13 +193,6 @@ final class Purges {
 		}
 	}
 
-	/**
-	 * Root-relative paths for a set of URLs, each with its `.md` twin, deduplicated: what
-	 * `sp_purge_urls` receives. Feeds, `/llms.txt` and sitemap files have no twin.
-	 *
-	 * @param list<string> $urls absolute URLs or root-relative paths
-	 * @return list<string>
-	 */
 	public static function paths( array $urls ): array {
 		$paths = array();
 		$home  = (string) ( wp_parse_url( home_url( '/' ), PHP_URL_HOST ) ?? '' );
@@ -255,18 +213,13 @@ final class Purges {
 		return array_keys( $paths );
 	}
 
-	/** A host's page cache listens, or prebuilt pages need to know what changed. */
 	private static function listening(): bool {
 		return has_action( 'sp_purge_urls' ) !== false || \SpacePress\Render\Prebuilt::active();
 	}
 
-	/**
-	 * A saved post's URLs, before and after the save: collected once per save, announced after its
-	 * transaction commits (or at the end of the request when there is none).
-	 */
 	public static function saved( Plugin $plugin, int $id, \WP_Post $post ): void {
 		if ( isset( self::$collected[ $id ] ) ) {
-			unset( self::$collected[ $id ] ); // EditorSave::end collected this save before its commit
+			unset( self::$collected[ $id ] );
 			return;
 		}
 		if ( ! self::listening() ) {
@@ -278,7 +231,6 @@ final class Purges {
 		self::planned_post( $plugin, $post );
 	}
 
-	/** EditorSave::end: the save it holds open collects its URLs now, inside the transaction. */
 	public static function collect( int $id ): void {
 		$plugin = Plugin::instance();
 		$post   = get_post( $id );
@@ -288,7 +240,6 @@ final class Purges {
 		}
 	}
 
-	/** URLs a write changed that no post hook names (SpacePress's own writes): announced with the rest. */
 	public static function announce( array $urls ): void {
 		$plugin = Plugin::instance();
 		if ( null !== $plugin && self::listening() ) {
@@ -296,16 +247,11 @@ final class Purges {
 		}
 	}
 
-	/** A front-end request (a page render or a prerender), not a save an owner made. */
 	private static function front_end(): bool {
 		return \SpacePress\Render\Prebuilt::prerendering()
 			|| ( did_action( 'template_redirect' ) > 0 && ! is_admin() && ! ( defined( 'REST_REQUEST' ) && REST_REQUEST ) );
 	}
 
-	/**
-	 * A write that changes every page (a Site Editor template, part, Global Styles or navigation
-	 * menu): one whole-host purge, `/*`, announced with the request's other writes.
-	 */
 	public static function everything(): void {
 		$plugin = Plugin::instance();
 		if ( null === $plugin || ! self::listening() ) {
@@ -315,12 +261,6 @@ final class Purges {
 		self::add( $plugin, array( home_url( '/' ) ), false );
 	}
 
-	/**
-	 * `sp/app/` pages whose recorded reads a write changed (Render\Cache, inside the write's
-	 * transaction): announced with the rest. `/llms.txt` lists content, not pages, and isn't added.
-	 *
-	 * @param list<string> $urls
-	 */
 	public static function recorded( array $urls ): void {
 		$plugin = Plugin::instance();
 		if ( null !== $plugin && self::listening() ) {
@@ -328,7 +268,6 @@ final class Purges {
 		}
 	}
 
-	/** @param list<string> $urls */
 	private static function add( Plugin $plugin, array $urls, bool $content = true ): void {
 		if ( array() === $urls ) {
 			return;
@@ -354,13 +293,10 @@ final class Purges {
 				}
 			);
 		} else {
-			// A write outside any transaction (wp-admin, core REST) has committed already; one call
-			// per request covers every write it makes.
 			add_action( 'shutdown', self::flush( ... ), 0 );
 		}
 	}
 
-	/** Announce what this request's committed writes changed, once. */
 	public static function flush(): void {
 		$paths            = array_keys( self::$paths );
 		$everything       = self::$everything;
@@ -376,25 +312,15 @@ final class Purges {
 		}
 	}
 
-	/**
-	 * A post's public URLs: itself, the listings that show it, its terms' and author's archives,
-	 * feeds. Nothing for a post nobody can see now, unless $wasPublic (a post that just left `publish`
-	 * still has cached copies).
-	 *
-	 * @return list<string>
-	 */
 	private static function post_urls( ?\WP_Post $post, bool $wasPublic = false ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		if ( ! $post instanceof \WP_Post || 'revision' === $post->post_type || wp_is_post_autosave( $post ) ) {
 			return array();
 		}
 		$type = get_post_type_object( $post->post_type );
-		// A SpacePress kind with a `url` is publicly queryable without being `public` (it stays out of
-		// core's public lists), and its items still have public URLs to purge.
 		if ( ! $type instanceof \WP_Post_Type || ! ( $type->public || $type->publicly_queryable ) || ( ! $wasPublic && ! is_post_publicly_viewable( $post ) ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			return array();
 		}
 		$permalink = self::permalink( $post );
-		// The site's posts and comments feeds, and the post's own comments feed (VIP Cache Manager's set).
 		$urls = array( $permalink, home_url( '/' ), get_feed_link(), get_feed_link( 'comments_' . get_default_feed() ), self::comments_feed( $post, $permalink ) );
 		if ( 'post' === $post->post_type ) {
 			$page = (int) get_option( 'page_for_posts' );
@@ -415,8 +341,6 @@ final class Purges {
 		}
 		$urls = array_values( array_filter( $urls, static fn ( mixed $url ): bool => is_string( $url ) && '' !== $url ) );
 
-		// Other addresses that show this post (a `page.md` route answers with and without a trailing
-		// slash), and the sitemap files that list it (core's and SpacePress's), which have no twins.
 		return array( ...(array) apply_filters( 'sp_post_purge_urls', array( $urls[0], ...self::listings( array_slice( $urls, 1 ) ) ), $post ), ...Sitemap::filesFor( $post ) );
 	}
 
@@ -426,7 +350,6 @@ final class Purges {
 		}
 	}
 
-	/** @param list<int> $ttIds */
 	private static function changed_post_terms( Plugin $plugin, int $id, string $taxonomy, array $ttIds ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$post = get_post( $id );
 		$urls = self::post_urls( $post );
@@ -437,7 +360,6 @@ final class Purges {
 		self::add( $plugin, self::planned_kind_urls( $plugin, 'taxonomy', $taxonomy ), false );
 	}
 
-	/** @return list<string> */
 	private static function planned_kind_urls( Plugin $plugin, string $wpField, string $wpName ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$urls = array();
 		foreach ( $plugin->schema->kinds() as $name => $spec ) {
@@ -448,12 +370,6 @@ final class Purges {
 		return $urls;
 	}
 
-	/**
-	 * Listing URLs with their next LISTING_PAGES pages (`/category/news/page/2/`); feeds have none.
-	 *
-	 * @param list<string> $urls
-	 * @return list<string>
-	 */
 	private static function listings( array $urls ): array {
 		$out = $urls;
 		for ( $page = 2; $page <= 1 + self::LISTING_PAGES; $page++ ) {
@@ -467,12 +383,6 @@ final class Purges {
 		return $out;
 	}
 
-	/**
-	 * Archive and feed URLs of terms in a public taxonomy, by term_taxonomy_id.
-	 *
-	 * @param list<int> $ttIds
-	 * @return list<string>
-	 */
 	private static function term_urls( array $ttIds, string $taxonomy ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$object = get_taxonomy( $taxonomy );
 		if ( ! $object instanceof \WP_Taxonomy || ! $object->public || ! $object->publicly_queryable ) {
@@ -525,7 +435,6 @@ final class Purges {
 		return trailingslashit( $permalink ) . user_trailingslashit( 'feed', 'single_feed' );
 	}
 
-	/** Whether a URL is a feed (`/feed/`, `/category/x/feed/`, `?feed=rss2`): no page 2, no `.md` twin. */
 	private static function feed( string $url ): bool {
 		$path = (string) ( wp_parse_url( $url, PHP_URL_PATH ) ?? '' );
 		parse_str( (string) ( wp_parse_url( $url, PHP_URL_QUERY ) ?? '' ), $query );
@@ -533,7 +442,6 @@ final class Purges {
 		return isset( $query['feed'] ) || preg_match( '#/(feed|rss2?|atom|rdf)(/[a-z0-9]+)?/?$#', $path ) === 1;
 	}
 
-	/** Page $page of a listing URL, as WordPress links it. */
 	private static function paged( string $url, int $page ): string {
 		global $wp_rewrite;
 		if ( $wp_rewrite instanceof \WP_Rewrite && $wp_rewrite->using_permalinks() ) {

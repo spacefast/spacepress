@@ -1,11 +1,3 @@
-//! Embeds the MIT-licensed documentation `spacepress mcp` searches and reads (`docs_files.rs`:
-//! the pages under `www/content/docs/`, so an answer matches the binary that gave it) and the
-//! agent skills under `skills/` (`skills_files.rs`), which `spacepress init` writes into a project.
-//!
-//! GPL-2.0-or-later PHP runtime plugins under `runtime/` are intentionally NOT embedded in the
-//! compiled binary. They are packaged as a separate versioned, SHA-256-pinned archive
-//! (`spacepress-runtime-v<version>.tar.gz`) and loaded on demand by `src/runtime_assets.rs`.
-
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -29,7 +21,6 @@ fn collect_skills(dir: &Path, root: &Path, out: &mut Vec<String>) {
     }
 }
 
-/// The pages under `dir` with one of `extensions`, as paths relative to the repository root.
 fn docs(dir: &Path, repo: &Path, recurse: bool, extensions: &[&str], out: &mut Vec<String>) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
@@ -70,7 +61,6 @@ fn embed_docs(manifest: &Path, out_dir: &Path) {
     src.push_str("];\n");
     std::fs::write(out_dir.join("docs_files.rs"), src).expect("write docs_files.rs");
 
-    // `skills/<name>/…`: every file of every skill, as paths relative to `skills/`.
     println!("cargo:rerun-if-changed=skills");
     let root = manifest.join("skills");
     let mut files = Vec::new();
@@ -85,12 +75,8 @@ fn embed_docs(manifest: &Path, out_dir: &Path) {
     std::fs::write(out_dir.join("skills_files.rs"), src).expect("write skills_files.rs");
 }
 
-/// Public TypeScript declarations for projects that use the native binary without npm: the type
-/// checker (`spacepress check`, src/typecheck.rs) serves them from memory.
 fn embed_editor_types(manifest: &Path, out_dir: &Path) {
     let mut src = String::from("const EDITOR_TYPES: &[(&str, &str)] = &[\n");
-    // The Node declarations type the host globals and `node:` modules handlers use (docs/reference/
-    // language-support.md, "Host globals"); `@types/node` reaches `undici-types` as a package.
     for (source, target, recurse) in [
         ("types/spacepress", "types/spacepress", false),
         ("packages/client/src", "types/client", false),

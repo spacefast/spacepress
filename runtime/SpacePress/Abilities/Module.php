@@ -9,22 +9,10 @@ use SpacePress\HttpError;
 use SpacePress\Wp\Abilities\Invoke;
 use SpacePress\Wp\Abilities\Register;
 
-/**
- * Feature 5 (§7.1): abilities, their category, the app's MCP server and `wp spacepress run|abilities`
- * (all in SpacePress\Wp\Abilities). `agents: false` keeps an entry out of those surfaces; `/_schema` still
- * describes it, with the flag.
- */
 final class Module {
 
-	/** @var ?\Closure(string, array): mixed */
 	private static ?\Closure $enqueue = null;
 
-	/**
-	 * Lane D's one line, from its module's register(): `Module::jobs(fn (string $job, array $input)
-	 * => $jobId)` adds `<app>/job-<name>` for `agents: true` jobs. The enqueue runs in a transaction
-	 * with the calling user bound as actor. Sync needs no line: abilities appear for collections
-	 * with `sync` as soon as a `/sync` route is registered (§5.3).
-	 */
 	public static function jobs( callable $enqueue ): void {
 		self::$enqueue = $enqueue( ... );
 	}
@@ -40,8 +28,6 @@ final class Module {
 		add_action( 'wp_abilities_api_categories_init', array( Register::class, 'categories' ) );
 		add_action( 'wp_abilities_api_init', array( Register::class, 'abilities' ) );
 		add_action( 'mcp_adapter_init', array( Register::class, 'mcp' ) );
-		// SpacePress's API (`/wp-json/spacepress/v1`) dispatches to core routes but never to `/mcp`: no MCP
-		// server is served there, so none is built (building one builds every ability of the site).
 		add_filter( 'mcp_adapter_create_default_server', static fn ( mixed $create ): bool => (bool) $create && \SpacePress\Wp\Facade::path() === null );
 		add_filter( 'wp_ability_validate_input', array( Register::class, 'validate' ), 10, 3 );
 		add_filter( 'rest_pre_dispatch', array( Register::class, 'jsonInput' ), -1, 3 );
@@ -51,8 +37,6 @@ final class Module {
 		add_filter( 'rest_request_before_callbacks', array( Register::class, 'beforePermission' ), PHP_INT_MAX, 3 );
 		add_filter( 'rest_dispatch_request', array( Register::class, 'beforeExecute' ), PHP_INT_MAX, 2 );
 		add_filter( 'rest_post_dispatch', array( Register::class, 'dispatched' ), 0, 3 );
-		// An identity session cookie (where the host turns that on) signs in a run of the app's own
-		// abilities, as it does on the app API: the typed client runs them there.
 		add_filter( 'sp_identity_rest_cookie_route', array( Register::class, 'cookieRoute' ), 10, 2 );
 		// An internal dispatch (rest_do_request, the API's run of an action) skips rest_post_dispatch:
 		// the operation's own headers go on the run response here.
@@ -61,17 +45,13 @@ final class Module {
 		Extensions::cli( 'run', self::run( ... ) );
 	}
 
-	/**
-	 * `wp spacepress run <ability> [--input=<json>]`, as WP-CLI's `--user`: core's own execute path
-	 * (validation, permission, output check), whether or not the ability is visible to agents.
-	 */
 	private static function run( array $args, array $flags ): mixed {
 		$name    = $args[0] ?? throw HttpError::invalidInput( 'Usage: wp spacepress run <ability> [--input=<json>]' );
 		$ability = wp_get_ability( $name ) ?? throw HttpError::notFound( "Unknown ability '$name'" );
 		$input   = null;
 		if ( isset( $flags['input'] ) ) {
 			try {
-				$input = \SpacePress\Js::decodeJson( (string) $flags['input'] ); // {} stays {} inside json() values
+				$input = \SpacePress\Js::decodeJson( (string) $flags['input'] );
 			} catch ( \JsonException $e ) {
 				throw new HttpError( 400, 'invalid_json', '--input is not valid JSON: ' . $e->getMessage(), '/input' );
 			}

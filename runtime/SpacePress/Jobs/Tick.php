@@ -7,34 +7,12 @@ namespace SpacePress\Jobs;
 use SpacePress\Js;
 use function SpacePress\db;
 
-/**
- * `wp spacepress jobs tick`: one bounded pass of every background duty on this site, for a host whose
- * own worker drives WordPress (no wp-cron spawn, no Action Scheduler async runner). A host calls it
- * on a schedule and again while `remaining` is true. It never spawns HTTP requests or processes.
- *
- * In order, each within what is left of `limit` (units of work) and `budgetMs` (wall time):
- * 1. re-queue jobs whose runner died (`running` longer than Runner::STUCK_MS);
- * 2. expire idempotency receipts older than Runner::RECEIPT_TTL_MS;
- * 3. run due jobs directly, at most half of what is left, so maintenance always gets a share;
- * 4. claim and run due Action Scheduler actions (uploads cleanup, guest pruning, identity dispatch,
- *    deliveries the direct pass didn't reach), as Action Scheduler's own runners do;
- * 5. run due WP-Cron events (identity maintenance and the like), rescheduling recurring ones, under
- *    core's `doing_cron` lock.
- *
- * Overlapping ticks, a tick beside wp-cron.php, and a tick beside Action Scheduler's own runner each
- * run an action or event once: the claim and the lock are the ones those runners take.
- *
- * A failing job counts as a failure and is retried by its own policy; a failing action or event
- * counts too and the pass goes on. Expired receipts are the one thing it deletes: they are the
- * idempotency cache, kept 7 days by design (Runner::maintain deletes them the same way).
- */
 final class Tick {
 
 	public const DEFAULT_LIMIT     = 25;
 	public const MAX_LIMIT         = 100;
 	public const DEFAULT_BUDGET_MS = 45_000;
 
-	/** @return array{processed: int, failures: int, requeued: int, receiptsExpired: int, remaining: bool} */
 	public static function run( int $limit = self::DEFAULT_LIMIT, int $budgetMs = self::DEFAULT_BUDGET_MS ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$limit     = max( 1, min( self::MAX_LIMIT, $limit ) );
 		$deadline  = microtime( true ) + max( 1, $budgetMs ) / 1000; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -43,7 +21,6 @@ final class Tick {
 		$failures  = 0;
 		$remaining = false;
 
-		// 1 and 2. Recovery and expiry, bounded by the same limit.
 		$now                  = Js::now();
 		[$requeued, $expired] = db()->transaction(
 			static function () use ( $limit, $now ): array {
@@ -55,7 +32,6 @@ final class Tick {
 		);
 		$remaining            = $remaining || $requeued === $limit || $expired === $limit;
 
-		// 3. Due jobs, directly: at most half of what is left, and at least one.
 		$direct = max( 1, intdiv( $left( $processed ), 2 ) );
 		if ( $left( $processed ) > 0 ) {
 			$due       = Storage::run( 'SELECT "id" FROM {jobs} WHERE "state" IN (\'pending\', \'failed\') AND "runAt" <= ? ORDER BY "runAt", "id" LIMIT ' . ( $direct + 1 ), array( Js::iso( Js::now() ) ) );
@@ -73,10 +49,8 @@ final class Tick {
 			}
 		}
 
-		// 4. Due Action Scheduler actions, claimed first as Action Scheduler's own runners do
-		// (ActionScheduler_QueueRunner::do_batch): an action another tick or runner holds is not
-		// ours to run, and one we hold no other runner starts. A job delivery whose job already ran
-		// above finds it done and completes as a no-op (ActionSchedulerQueue's handler).
+		// Claim the batch before running actions, as ActionScheduler_QueueRunner::do_batch does.
+		// A claim prevents another Action Scheduler runner from starting the same actions.
 		if ( class_exists( \ActionScheduler::class ) && $left( $processed ) > 0 ) {
 			$store = \ActionScheduler::store();
 			// The runner's own housekeeping first, with its timeouts (ActionScheduler_QueueRunner::run):
@@ -85,9 +59,8 @@ final class Tick {
 			$cleaner = new \ActionScheduler_QueueCleaner( $store );
 			$cleaner->reset_timeouts( $cleanup );
 			$cleaner->mark_failures( $cleanup );
-			// One more than we may run: if it is claimed, more is left. Releasing the claim hands
-			// whatever we didn't run back to the queue. The fatal-error monitor releases it, and fails
-			// the action that was running, if an action ends the process (as do_batch attaches it).
+			// ActionScheduler_FatalErrorMonitor releases the claim and fails the current action
+			// if an action terminates the process.
 			$claim   = $store->stake_claim( $left( $processed ) + 1 );
 			$monitor = new \ActionScheduler_FatalErrorMonitor( $store );
 			$monitor->attach( $claim );
@@ -99,7 +72,7 @@ final class Tick {
 						break;
 					}
 					if ( $store->get_claim_id( (int) $id ) !== $claim->get_id() ) {
-						break; // the claim was lost (timed out and taken by another runner)
+						break;
 					}
 					\ActionScheduler::runner()->process_action( (int) $id, 'spacepress-jobs-tick' );
 					++$processed;
@@ -115,10 +88,8 @@ final class Tick {
 			}
 		}
 
-		// 5. Due WP-Cron events, run in this process under core's `doing_cron` lock (wp-cron.php):
-		// while another cron run holds it, this tick leaves the events to it; if another run takes it
-		// over mid-way, this one stops. Action Scheduler's own queue hook is skipped: its actions were
-		// run above, within the limit.
+		// Use wp-cron.php's `doing_cron` lock to leave events to the current lock holder.
+		// If another WordPress cron runner takes the lock mid-pass, stop.
 		// Read from the database, not this process's options cache: it was filled when WordPress loaded,
 		// and since then another run may have run events or taken and released the lock.
 		wp_cache_delete( 'alloptions', 'options' );
@@ -185,7 +156,6 @@ final class Tick {
 		$lock = sprintf( '%.22F', microtime( true ) );
 		set_transient( 'doing_cron', $lock );
 
-		// Ours only if it reads back: another run may have taken it in between.
 		return self::cron_lock_value() === $lock ? $lock : null;
 	}
 

@@ -1,5 +1,3 @@
-//! A static export knows the text WordPress actually rendered, including imported content.
-//! Keep each original face as the fallback, then register a smaller face for the exported text.
 use html5gum::{DefaultEmitter, StartTag, Token, Tokenizer};
 use oxc_css_parser::{Allocator, Parser, Syntax, ast};
 use sha2::{Digest, Sha256};
@@ -170,7 +168,6 @@ pub(super) fn optimize(
             pages.push((path, page, doc));
         }
     }
-    // Retain only offsets in the first pass so an export never holds a second full copy of the site.
     for (path, page, mut doc) in pages {
         let html = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let mut edits = Vec::new();
@@ -185,7 +182,6 @@ pub(super) fn optimize(
         for (sheet, mut links) in doc.sheets {
             let (replacement, fonts) = export.linked_sheet(&sheet)?;
             if let Some(url) = replacement {
-                // Every other attribute, including media and nonce, stays on the original tag.
                 let escaped = url.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;");
                 if let Some(preloads) = doc.sheet_preloads.remove(&sheet) {
                     links.extend(preloads);
@@ -210,7 +206,6 @@ pub(super) fn optimize(
 }
 
 impl Export<'_> {
-    // Read only a file the exporter already copied for this site.
     fn source(&self, url: &Url) -> Option<PathBuf> {
         if self.integrity.contains(url) {
             return None;
@@ -348,8 +343,6 @@ fn name(ext: &str, bytes: &[u8]) -> String {
     format!("sp-font-{}.{ext}", crate::hex(&Sha256::digest(bytes)[..10]))
 }
 
-// The simple single-source form permits adding a composite face without bypassing local(), tech(),
-// author-supplied Unicode ranges, or a browser-dependent fallback list.
 fn font_source<'a>(block: &'a ast::SimpleBlock<'a>) -> Option<(&'a ast::Declaration<'a>, &'a str)> {
     let mut src = None;
     for rule in &block.statements {
@@ -495,7 +488,6 @@ fn subset_font(bytes: &[u8], characters: &IntSet<u32>) -> Option<(Vec<u8>, Strin
     );
     let subset = skera::subset_font(&font, &plan).ok()?;
     let result = FontRef::new(&subset).ok()?;
-    // Unsupported layout or color tables (e.g. AAT or SVG glyphs) must keep using the full font.
     for table in font.table_directory().table_records() {
         if result.table_data(table.tag()).is_none() && table.tag() != skrifa::Tag::new(b"FFTM") {
             return None;

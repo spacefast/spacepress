@@ -11,14 +11,12 @@ use SpacePress\JsObject;
 use SpacePress\JsTypedArray;
 use SpacePress\JsUndefined;
 
-/** The Buffer-to-Buffer compression and decompression exports of node:zlib. */
 final class Zlib {
 
 	private const MAX_OUTPUT = 16 * 1024 * 1024;
 	// Bound the temporary output of inflate_add, which has no max-length parameter.
 	private const INPUT_CHUNK = 4 * 1024;
 
-	/** @return array<string, mixed> */
 	public static function exports(): array {
 		$exports = array(
 			'constants' => new JsObject(
@@ -68,7 +66,6 @@ final class Zlib {
 		return JsUndefined::Value;
 	}
 
-	/** @return array{window: int, level: int, memory: int, strategy: int, limit: int} */
 	private static function options( string $mode, mixed $options ): array {
 		$props  = $options instanceof JsObject ? $options->p : array();
 		$window = $props['windowBits'] ?? null;
@@ -106,7 +103,6 @@ final class Zlib {
 		return (int) $value;
 	}
 
-	/** Bun-style compression takes default options, returns a plain Uint8Array, and reads one gzip member. */
 	public static function single_stream( string $mode, string $bytes ): JsTypedArray {
 		return JsTypedArray::fromBytes( self::run( $mode, self::options( $mode, JsUndefined::Value ), $bytes, false ) );
 	}

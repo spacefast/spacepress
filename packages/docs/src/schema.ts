@@ -1,10 +1,7 @@
-// The docs collection: one record per Markdown file under the sync folder. A file's name is its
-// slug, its folder its parent, and a folder's index.md the page the folder stands for.
 import { collection, f } from "spacepress";
 
 export interface DocsCollectionOptions {
   label?: string;
-  /** The Markdown files `spacepress sync` keeps the collection equal to. */
   sync?: `${string}/**/*.md`;
 }
 

@@ -12,9 +12,7 @@ namespace SpacePress;
  */
 final class JsMap {
 
-	/** @var list<array{0: mixed, 1: mixed}|null> */
 	private array $slots = array();
-	/** @var array<string, int> */
 	private array $index = array();
 	private int $live    = 0;
 
@@ -76,7 +74,6 @@ final class JsMap {
 	public function size(): int {
 		return $this->live; }
 
-	/** Live entries in insertion order; observes changes made while iterating. */
 	public function iterate(): \Generator {
 		for ( $i = 0; $i < count( $this->slots ); $i++ ) {
 			if ( null !== $this->slots[ $i ] ) {
@@ -84,7 +81,6 @@ final class JsMap {
 		}
 	}
 
-	/** @return list<array{0: mixed, 1: mixed}> */
 	public function entries(): array {
 		return array_values( array_filter( $this->slots, static fn ( $slot ) => null !== $slot ) );
 	}
@@ -104,11 +100,9 @@ final class JsMap {
 			$callback( $value, $key, $this ); }
 	}
 
-	/** Receipts persist the live entries; object ids are per-process, so the index is rebuilt. */
 	public function __serialize(): array {
 		return array( 'entries' => $this->entries() ); }
 
-	/** Also reads receipts written before the index existed (the same public `entries` list). */
 	public function __unserialize( array $data ): void {
 		$this->slots = array();
 		$this->index = array();

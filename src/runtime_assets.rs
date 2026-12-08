@@ -55,8 +55,6 @@ fn validate_normal_component(part: &OsStr, context: &Path) -> io::Result<()> {
     }
 }
 
-/// Validates that `rel` is a clean relative POSIX path with no traversal, backslash separator,
-/// drive prefix (`:`), or NUL bytes.
 fn validate_rel_path(rel: &str) -> io::Result<&Path> {
     if rel.is_empty() || rel.contains('\0') || rel.contains('\\') || rel.contains(':') {
         return Err(io::Error::new(
@@ -102,8 +100,6 @@ const REQUIRED_RUNTIME_MARKERS: &[&str] = &[
     "spacepress-plugin/spacepress.php",
 ];
 
-/// Walks every component of `rel` below `root` without following symlinks, and verifies canonical
-/// containment under `root`.
 fn resolve_below_no_symlink(root: &Path, rel: &Path) -> io::Result<Option<(PathBuf, std::fs::Metadata)>> {
     let mut cur = root.to_path_buf();
     let mut last_meta = None;
@@ -223,10 +219,6 @@ fn resolved_cache() -> &'static Mutex<HashMap<ResolutionKey, CachedResolution>> 
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Resolves the directory containing the unpacked PHP runtime tree (`SpacePress/`, `identity/`,
-/// `admin/`, `spacepress-plugin/`, `wp-plugin/`), downloading and verifying it into the cache on
-/// demand when needed. Successful resolutions are reused within the process so a single command
-/// never makes repeated receipt/network requests.
 pub(crate) fn resolve_runtime_dir() -> io::Result<PathBuf> {
     resolve_runtime_dir_for_key(ResolutionKey::current(), PINNED_SHA256)
 }
@@ -261,9 +253,6 @@ fn resolve_runtime_dir_for_key(key: ResolutionKey, pinned_sha256: Option<&str>) 
         return Ok(dir);
     }
 
-    // Local source checkouts and `cargo test` resolve directly from `CARGO_MANIFEST_DIR/runtime`
-    // completely offline unless this is a SHA-256-pinned release binary or `SP_RELEASE_BASE_URL` is
-    // explicitly set to exercise archive downloads.
     let release_override = key.release_base_url.is_some();
     if pinned_sha256.is_none() && !release_override {
         let local = Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime");
@@ -299,13 +288,11 @@ fn resolve_runtime_dir_for_key(key: ResolutionKey, pinned_sha256: Option<&str>) 
     }
 }
 
-/// Reads a single file from the resolved PHP runtime directory.
 pub(crate) fn read_file(rel: &str) -> io::Result<Option<Vec<u8>>> {
     let root = resolve_runtime_dir()?;
     read_file_from(&root, rel)
 }
 
-/// Reads a single file from an already-resolved runtime directory without following symlinks.
 pub(crate) fn read_file_from(root: &Path, rel: &str) -> io::Result<Option<Vec<u8>>> {
     let rel_path = validate_rel_path(rel)?;
     match resolve_below_no_symlink(root, rel_path)? {
@@ -314,17 +301,12 @@ pub(crate) fn read_file_from(root: &Path, rel: &str) -> io::Result<Option<Vec<u8
     }
 }
 
-/// Collects every shipped file under `prefix` (e.g. `"SpacePress"`, `"identity"`, `"admin"`,
-/// `"spacepress-plugin"`, or `""` for the whole runtime root), in deterministic path order.
-/// Paths returned are relative to the runtime root (with `/` separators).
 #[cfg(feature = "cli")]
 pub(crate) fn collect_tree(prefix: &str) -> io::Result<Vec<(String, Vec<u8>)>> {
     let root = resolve_runtime_dir()?;
     collect_tree_from(&root, prefix)
 }
 
-/// Collects every shipped file under `prefix` from an already-resolved runtime directory without
-/// following any symlinks below `root`.
 pub(crate) fn collect_tree_from(root: &Path, prefix: &str) -> io::Result<Vec<(String, Vec<u8>)>> {
     let mut out = Vec::new();
     let start = if prefix.is_empty() {
@@ -343,8 +325,6 @@ pub(crate) fn collect_tree_from(root: &Path, prefix: &str) -> io::Result<Vec<(St
     Ok(out)
 }
 
-/// Matches upstream license/notice filenames (`LICENSE`, `LICENCE`, `COPYING`, `NOTICE`,
-/// `COPYRIGHT`, `AUTHORS`, optionally followed by `.` or `-` suffixes), case-insensitively.
 fn is_notice_file(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     ["license", "licence", "copying", "notice", "copyright", "authors"]
@@ -357,9 +337,6 @@ fn is_notice_file(name: &str) -> bool {
         })
 }
 
-/// Exclusion rules matching the runtime archive packager (`scripts/release/runtime-archive.mjs`):
-/// skips dotfiles (except `.manifest.json`), Composer/Node dev artifacts, and upstream vendor
-/// docs/tests (while retaining vendor license/notice `.md` files).
 pub(crate) fn should_skip(rel: &Path, name: &str) -> bool {
     let vendor = rel.components().any(|part| part.as_os_str() == "vendor-prefixed");
     (name.starts_with('.') && name != ".manifest.json")
@@ -466,7 +443,6 @@ mod download {
         let offline = is_offline(key);
         let name = archive_name();
 
-        // Fast path for compile-time pinned builds: check cache before touching the network.
         if let Some(pin) = pinned_sha256 {
             let target = cache_root.join(format!("{VERSION}-{pin}"));
             if let Some(dir) = check_cached(&target, VERSION, pin)? {
@@ -486,7 +462,6 @@ mod download {
             return Ok((cache_root, dir, pin.to_string()));
         }
 
-        // Unpinned build (e.g. local source build moved outside checkout or acceptance test).
         if offline {
             if let Some((dir, sha)) = find_any_cached(&cache_root, VERSION)? {
                 return Ok((cache_root, dir, sha));
@@ -853,11 +828,7 @@ mod download {
         }
     }
 
-    /// Creates and validates the runtime cache root without ever following a symlink at `cache_root`
-    /// or altering a shared directory's permissions. On Unix, rejects any ancestor directory that
-    /// another local account could use to swap/rename the cache root.
     pub(super) fn ensure_private_cache_root(cache_root: &Path) -> io::Result<()> {
-        // Reject a symlink at the cache root before touching any permissions or creating children.
         match fs::symlink_metadata(cache_root) {
             Ok(meta) if meta.file_type().is_symlink() => {
                 return Err(io::Error::new(
@@ -1161,7 +1132,6 @@ mod download {
             match fs::rename(&stage, &target) {
                 Ok(()) => Ok(()),
                 Err(_) if target.is_dir() => {
-                    // Another process finished installing this exact verified version first.
                     let _ = fs::remove_dir_all(&stage);
                     Ok(())
                 }
@@ -1195,9 +1165,6 @@ mod download {
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "archive entry size overflow"))
     }
 
-    /// Strict POSIX ustar / PAX / GNU-longname `.tar.gz` extractor.
-    /// Allows only regular files and directories with validated relative paths; rejects symlinks,
-    /// hardlinks, device nodes, path traversal, truncated streams, and oversized archives.
     pub(super) fn extract_tar_gz(reader: impl Read, dest: &Path) -> io::Result<()> {
         let mut gz = MultiGzDecoder::new(reader);
         let mut header = [0u8; 512];
@@ -1277,7 +1244,6 @@ mod download {
             let typeflag = header[156];
 
             match typeflag {
-                // PAX extended header for next entry (`x`) or global (`g`)
                 b'x' | b'g' => {
                     if size > 1024 * 1024 {
                         return Err(io::Error::new(io::ErrorKind::InvalidData, "PAX header too large"));
@@ -1289,7 +1255,6 @@ mod download {
                         pax_path = parse_pax_path(&payload)?;
                     }
                 }
-                // GNU LongName (`L`)
                 b'L' => {
                     if size > 64 * 1024 {
                         return Err(io::Error::new(io::ErrorKind::InvalidData, "GNU long name too large"));
@@ -1304,7 +1269,6 @@ mod download {
                         io::Error::new(io::ErrorKind::InvalidData, "non-UTF-8 GNU long name in tar archive")
                     })?);
                 }
-                // Directory (`5`)
                 b'5' => {
                     let raw = entry_path(&header, pax_path.take(), gnu_long_name.take())?;
                     skip_exact(&mut gz, padded_size)?;
@@ -1315,7 +1279,6 @@ mod download {
                     let rel = validate_rel_path(trimmed)?;
                     ensure_private_dir_below(dest, rel)?;
                 }
-                // Regular file (`0` or `\0`)
                 b'0' | 0 => {
                     let raw = entry_path(&header, pax_path.take(), gnu_long_name.take())?;
                     let trimmed = raw.trim_start_matches("./");
@@ -1565,14 +1528,11 @@ mod tests {
 
         assert_eq!(resolve_runtime_dir_for_key(key.clone(), None).unwrap(), root);
 
-        // Removing a required marker invalidates the cached entry; the next lookup must evict it
-        // without deadlocking on the resolver mutex and return NotFound.
         let marker = root.join("identity/spacepress-identity.php");
         std::fs::remove_file(&marker).unwrap();
         let err = resolve_runtime_dir_for_key(key.clone(), None).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::NotFound, "{err}");
 
-        // Restoring the marker allows the subsequent lookup to succeed again.
         std::fs::write(&marker, "<?php\n").unwrap();
         assert_eq!(resolve_runtime_dir_for_key(key, None).unwrap(), root);
     }
@@ -1628,7 +1588,6 @@ mod tests {
             );
         }
 
-        // Control: ordinary nested relative files are collected with `/` separators.
         let work = tempfile::tempdir().unwrap();
         let root = work.path().join("runtime");
         std::fs::create_dir_all(root.join("SpacePress/sub")).unwrap();
@@ -1673,7 +1632,6 @@ mod tests {
 
         fn write_tar_entry(tar: &mut Vec<u8>, path: &str, typeflag: u8, data: &[u8]) {
             if path.len() > 100 {
-                // Emit PAX extended header with `path=<path>\n`
                 let body_no_len = format!(" path={path}\n");
                 let mut total = body_no_len.len() + 1;
                 loop {
@@ -1747,13 +1705,11 @@ mod tests {
                 assert_eq!(file_mode, 0o600, "cached runtime files must be owner-only");
             }
 
-            // Wrong SHA-256 is refused and leaves nothing installed.
             let bad_sha = "0".repeat(64);
             let err = fetch_and_install(&cache, &base, &name, &bad_sha).unwrap_err();
             assert!(err.to_string().contains("checksum mismatch"), "{err}");
             assert!(!cache.join(format!("{}-{bad_sha}", super::super::VERSION)).exists());
 
-            // Archive missing required identity/ or admin/ plugins is refused.
             let incomplete = make_tar_gz(&[
                 ("SpacePress/bootstrap.php", b'0', b"<?php\n"),
                 ("wp-plugin/spacepress-runtime.php", b'0', b"<?php\n"),
@@ -1797,8 +1753,6 @@ mod tests {
             };
 
             let first = resolve_runtime_dir_for_key(key.clone(), None).unwrap();
-            // Remove the receipt from the mirror; a second lookup in the same process must not
-            // re-request it.
             std::fs::remove_file(mirror.join(format!("{name}.sha256"))).unwrap();
             let second = resolve_runtime_dir_for_key(key, None).unwrap();
             assert_eq!(first, second);
@@ -1891,7 +1845,6 @@ mod tests {
                 );
             }
 
-            // Control: ordinary nested relative directory + file still extract cleanly.
             let dest = tempfile::tempdir().unwrap();
             let valid = make_tar_gz(&[("sub/nested/", b'5', b""), ("sub/nested/ok.php", b'0', b"<?php\n")]);
             extract_tar_gz(valid.as_slice(), dest.path()).unwrap();
@@ -1903,18 +1856,15 @@ mod tests {
             let mut single_file = Vec::new();
             write_tar_entry(&mut single_file, "SpacePress/bootstrap.php", b'0', b"<?php\n");
 
-            // 0 zero blocks (EOF at header boundary) -> rejected.
             let no_end = gzip_bytes(&single_file);
             let dest = tempfile::tempdir().unwrap();
             assert!(extract_tar_gz(no_end.as_slice(), dest.path()).is_err());
 
-            // Only 1 zero block -> rejected.
             let mut one_zero = single_file.clone();
             one_zero.extend(std::iter::repeat_n(0u8, 512));
             let dest = tempfile::tempdir().unwrap();
             assert!(extract_tar_gz(gzip_bytes(&one_zero).as_slice(), dest.path()).is_err());
 
-            // Non-zero second block -> rejected.
             let mut bad_second = one_zero.clone();
             let mut nonzero = [0u8; 512];
             nonzero[0] = 1;
@@ -1922,7 +1872,6 @@ mod tests {
             let dest = tempfile::tempdir().unwrap();
             assert!(extract_tar_gz(gzip_bytes(&bad_second).as_slice(), dest.path()).is_err());
 
-            // Valid 2 zero blocks + trailing zero padding (10 KiB record padding) -> accepted.
             let mut padded = single_file.clone();
             padded.extend(std::iter::repeat_n(0u8, 1024 + 4096));
             let valid_gz = gzip_bytes(&padded);
@@ -1930,26 +1879,22 @@ mod tests {
             extract_tar_gz(valid_gz.as_slice(), dest.path()).unwrap();
             assert!(dest.path().join("SpacePress/bootstrap.php").is_file());
 
-            // Corrupted gzip CRC32 trailer -> rejected.
             let mut bad_crc = valid_gz.clone();
             let len = bad_crc.len();
             bad_crc[len - 5] ^= 0xff;
             let dest = tempfile::tempdir().unwrap();
             assert!(extract_tar_gz(bad_crc.as_slice(), dest.path()).is_err());
 
-            // Valid first gzip member followed by raw trailing garbage -> rejected.
             let mut trailing_garbage = valid_gz.clone();
             trailing_garbage.extend_from_slice(b"not-a-gzip-member");
             let dest = tempfile::tempdir().unwrap();
             assert!(extract_tar_gz(trailing_garbage.as_slice(), dest.path()).is_err());
 
-            // Valid first gzip member followed by truncated second gzip header -> rejected.
             let mut truncated_second = valid_gz.clone();
             truncated_second.extend_from_slice(&[0x1f, 0x8b, 0x08]);
             let dest = tempfile::tempdir().unwrap();
             assert!(extract_tar_gz(truncated_second.as_slice(), dest.path()).is_err());
 
-            // Valid first gzip member followed by a corrupted second gzip member -> rejected.
             let mut bad_second_member = gzip_bytes(&[0u8; 512]);
             let second_len = bad_second_member.len();
             bad_second_member[second_len - 5] ^= 0xff;
@@ -1958,13 +1903,11 @@ mod tests {
             let dest = tempfile::tempdir().unwrap();
             assert!(extract_tar_gz(concatenated_bad.as_slice(), dest.path()).is_err());
 
-            // Valid first gzip member followed by a second gzip member with non-zero bytes -> rejected.
             let mut concatenated_nonzero = valid_gz;
             concatenated_nonzero.extend_from_slice(&gzip_bytes(b"extra-payload"));
             let dest = tempfile::tempdir().unwrap();
             assert!(extract_tar_gz(concatenated_nonzero.as_slice(), dest.path()).is_err());
 
-            // Valid multi-member gzip (file in member 1, tar end blocks + zero padding in member 2) -> accepted.
             let mut multi_member = gzip_bytes(&single_file);
             multi_member.extend_from_slice(&gzip_bytes(&vec![0u8; 1024 + 512]));
             let dest = tempfile::tempdir().unwrap();
@@ -1974,19 +1917,14 @@ mod tests {
 
         #[test]
         fn rejects_gnu_tar_size_overflow_negative_and_oversized_directory_payload() {
-            // Valid positive GNU base-256 size (256).
             assert_eq!(
                 parse_tar_size(&[0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01, 0x00]).unwrap(),
                 256
             );
-            // Overflow: 2^64 must not wrap to 0.
             assert!(parse_tar_size(&[0x80, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]).is_err());
-            // Overflow in first byte low 6 bits.
             assert!(parse_tar_size(&[0x81, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]).is_err());
-            // Negative GNU base-256 size (-1).
             assert!(parse_tar_size(&[0xff; 12]).is_err());
 
-            // GNU base-256 u64::MAX in archive header must return an error without panicking.
             let mut tar = Vec::new();
             let u64_max = [0x80, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff];
             write_tar_entry_raw_size(&mut tar, "SpacePress/big.php", b'0', u64_max, b"");
@@ -1994,9 +1932,8 @@ mod tests {
             let dest = tempfile::tempdir().unwrap();
             assert!(extract_tar_gz(gzip_bytes(&tar).as_slice(), dest.path()).is_err());
 
-            // Oversized directory payload must be rejected before reading/skipping.
             let mut dir_tar = Vec::new();
-            let dir_huge = [0x80, 0, 0, 0, 0, 0, 0, 0, 0x20, 0, 0, 0]; // 512 MiB
+            let dir_huge = [0x80, 0, 0, 0, 0, 0, 0, 0, 0x20, 0, 0, 0];
             write_tar_entry_raw_size(&mut dir_tar, "SpacePress/", b'5', dir_huge, b"");
             dir_tar.extend(std::iter::repeat_n(0u8, 1024));
             let dest = tempfile::tempdir().unwrap();

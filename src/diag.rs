@@ -332,7 +332,6 @@ pub struct Envelope<'a> {
     position_encoding: &'static str,
     diagnostics: Vec<LocatedDiagnostic<'a>>,
     groups: Vec<DiagnosticGroup<'a>>,
-    /// Each SQL index the deploy keeps and why it exists (spec §2.9), when the check succeeded.
     #[serde(skip_serializing_if = "Option::is_none")]
     indexes: Option<serde_json::Value>,
 }
@@ -419,7 +418,6 @@ fn edit_distance(a: &str, b: &str) -> usize {
         for j in 1..=b.len() {
             let cost = usize::from(a[i - 1] != b[j - 1]);
             cur[j] = (prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + cost);
-            // Adjacent transposition ("nmae" → "name") counts as one edit.
             if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
                 cur[j] = cur[j].min(prev2[j - 2] + 1);
             }

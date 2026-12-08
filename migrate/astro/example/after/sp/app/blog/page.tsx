@@ -1,4 +1,3 @@
-// Was src/pages/blog/index.astro.
 import { db } from "spacepress/server";
 import { Link } from "spacepress/app";
 

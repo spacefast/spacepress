@@ -1,12 +1,3 @@
-// Checks what `npm pack` would publish for each of the repository's npm packages: the files a
-// package must carry (license texts, README, entry points), and nothing it must not (tests,
-// fixtures, environment files, keys, local state, sources of other packages). Reads only the
-// file list npm prints and the packed text files' contents; it publishes nothing.
-//
-//   node scripts/release/pack-check.mjs [--dry-run | <directory with the packed .tgz files>]
-//
-// --dry-run (the default) runs `npm pack --dry-run --json` in each package, which runs its
-// prepack script. With a directory, it reads the tarballs `npm pack` already wrote there.
 import { execFile } from 'node:child_process';
 import { rmSync } from 'node:fs';
 import { mkdtemp, readFile, readdir } from 'node:fs/promises';
@@ -19,7 +10,6 @@ import { platformPackages } from '../../packages/cli/lib/release.mjs';
 const exec = promisify(execFile);
 const repo = fileURLToPath(new URL('../../', import.meta.url));
 
-/** Per package: files that must be in the tarball, and the license npm must report. */
 export const PACKAGES = {
   spacepress: {
     directory: 'packages/cli', license: 'MIT',
@@ -37,14 +27,12 @@ export const PACKAGES = {
     directory: 'packages/blocks', license: 'MIT',
     required: ['package.json', 'README.md', 'LICENSE', 'CHANGELOG.md', 'bin/spacepress-blocks.mjs', 'dist/index.js', 'dist/index.d.ts'],
   },
-  // Packed by platform-packages.mjs from the release archives, so they exist only as tarballs.
   ...Object.fromEntries(Object.values(platformPackages).map(({ name }) => [name, {
     directory: 'packages/cli', license: 'MIT', platform: true,
     required: ['package.json', 'README.md', 'LICENSE', 'LICENSING.md', 'SOURCE.json', 'spacepress', 'licenses/'],
   }])),
 };
 
-/** Paths no published package may contain. */
 const FORBIDDEN = [
   [/(^|\/)(test|tests|__tests__|fixtures?|e2e)\//, 'tests or fixtures'],
   [/\.test\.[cm]?[jt]sx?$/, 'a test file'],
@@ -59,7 +47,6 @@ const FORBIDDEN = [
   [/\.(rs|php)$/, 'compiler or runtime source'],
 ];
 
-/** Text that must not appear in any packed text file: private keys and common token shapes. */
 const SECRETS = [
   [/-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----/, 'a private key'],
   [/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}\b|\bgithub_pat_[A-Za-z0-9_]{60,}\b/, 'a GitHub token'],
@@ -70,7 +57,6 @@ const SECRETS = [
   [/\.ts\.net\b|\/home\/[a-z][a-z0-9_-]*\/|\/Users\/[A-Za-z][A-Za-z0-9_-]*\//, 'a private host name or local user path'],
 ];
 
-/** Problems with one package's packed file list; `read(path)` returns a packed text file. */
 export async function check(name, pack, read) {
   const spec = PACKAGES[name];
   const problems = [];
@@ -80,7 +66,6 @@ export async function check(name, pack, read) {
     if (!files.some((file) => path.endsWith('/') ? file.startsWith(path) : file === path)) problems.push(`missing ${path}`);
   }
   for (const file of files) {
-    // Third-party notices keep their upstream paths, which may sit under tests/ (html5gum's do).
     const notice = /^licenses\/(.*\/)?(LICEN[CS]E|COPYING|NOTICE)[^/]*$/i.test(file);
     for (const [pattern, what] of FORBIDDEN) if (pattern.test(file) && !(notice && what === 'tests or fixtures')) problems.push(`${file} is ${what}`);
   }
@@ -124,7 +109,6 @@ export async function tarball(directory, name) {
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   const [source = '--dry-run', scope] = process.argv.slice(2);
-  // --platform-packages checks the compiler packages too, once platform-packages.mjs has packed them.
   const names = Object.keys(PACKAGES).filter((name) => !PACKAGES[name].platform || (source !== '--dry-run' && scope === '--platform-packages'));
   let failed = false;
   for (const name of names) {

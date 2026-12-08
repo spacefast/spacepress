@@ -3,53 +3,33 @@ declare(strict_types=1);
 
 namespace SpacePressPlugin;
 
-/**
- * What a site deployed with the pre-release deploy plugin keeps, moved to this plugin's names before
- * the plugin reads or writes any of it, and the earlier credential restrictions honoured until the
- * runtime has moved the rest of the site (SpacePress\Wp\BrandUpgrade).
- *
- * The deploy plugin's own state (the store key and the store directory named by it, the live build,
- * the history, pending deployments) is this plugin's alone, so it moves here, on `plugins_loaded`
- * priority 0, under a MySQL named lock: once, in place, nothing deleted. The history is never pruned
- * and keeps every entry as written. The store directory is renamed, not copied: the builds in it are
- * named by the hash of their bytes and stay valid.
- */
 final class Legacy
 {
     private const LEGACY = 'typedpress';
-    /** Option names the earlier deploy plugin wrote => this plugin's. */
     private const OPTIONS = ['tp_store_key' => Site::KEY, 'tp_live_build' => Site::LIVE, 'tp_deployments' => Site::HISTORY, 'tp_pending_deployments' => Site::PENDING];
-    /** The key an application password's scope had on its entry. */
     public const SCOPE = 'tp_scope';
-    /** Where identity kept accounts before the move. */
     private const ACCOUNTS = 'tp_identity_accounts';
     private const DONE = 'sp_deploy_upgrade';
-    /** The manifest format of builds a pre-release receiver stored. */
     public const BUILD_FORMAT = 'typedpress.build.v1';
 
-    /** Whether a stored build is one a pre-release receiver took: kept as a record, never mounted. */
     public static function build(array $manifest): bool
     {
         return ($manifest['format'] ?? null) === self::BUILD_FORMAT;
     }
 
-    /** An app's name as this plugin's builds name it: one named for the pre-release brand has the current one. */
     public static function appName(string $name): string
     {
         return str_starts_with($name, self::LEGACY . '-') ? 'spacepress' . substr($name, strlen(self::LEGACY)) : $name;
     }
 
-    /** Why the deploy plugin's earlier state didn't move this request, while it hasn't. */
     private static ?string $problem = null;
 
     public static function register(): void
     {
         add_action('plugins_loaded', [self::class, 'move'], 0);
-        // Until the earlier state has moved, a deployment would start a store and history beside it.
         add_filter('sp_deploy_closed', static fn (?string $reason): ?string => $reason ?? self::$problem);
     }
 
-    /** Moves the deploy plugin's state once; a site with none records that and changes nothing. */
     public static function move(): void
     {
         if ((int) get_option(self::DONE, 0) === 1) {
@@ -95,8 +75,6 @@ final class Legacy
                 if ($value === null) {
                     continue;
                 }
-                // The earlier value is the site's. One under the new name since this plugin was installed
-                // is kept beside it, set aside, never deleted.
                 if ($wpdb->get_var($wpdb->prepare("SELECT 1 FROM {$wpdb->options} WHERE option_name = %s", $new)) !== null) {
                     $wpdb->update($wpdb->options, ['option_name' => $new . '__superseded_' . time(), 'autoload' => 'off'], ['option_name' => $new]);
                 }
@@ -121,10 +99,6 @@ final class Legacy
         }
     }
 
-    /**
-     * Whether the site has finished moving its stored names. Until then an account's status may sit
-     * in the earlier identity table.
-     */
     public static function settled(): bool
     {
         $done = get_option('sp_brand_upgrade', 0);
@@ -142,7 +116,6 @@ final class Legacy
         return array_key_exists(self::SCOPE, $password);
     }
 
-    /** The earlier identity table, while the site hasn't moved it. */
     public static function accounts(): ?string
     {
         global $wpdb;

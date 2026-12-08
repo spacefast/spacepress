@@ -4,53 +4,20 @@ declare(strict_types=1);
 
 namespace SpacePress\Wp;
 
-/**
- * Moves what a site stored under SpacePress's pre-release name onto the current names, once, in place.
- *
- * Until the rename the runtime stored its state as `typedpress…` and `tp_…`: tables, options, meta
- * keys, post types, taxonomies, roles and capabilities, Action Scheduler hooks and groups, wp-cron
- * events, the private-files directory and plugin basenames. This class holds the runtime's list of
- * those spellings (identity and the deploy plugin keep the few they read before the runtime is
- * there, in their own Legacy classes), and it names each one exactly: the runtime's own names
- * ({@see RUNTIME_OPTIONS} and friends) and the names it derives from each app's schema
- * ({@see plan()}). A `tp_` name the runtime never wrote (another plugin's option) is left alone.
- *
- * Forward only, and nothing is deleted. Tables are renamed, not recreated, so the migration ledger
- * keeps each applied file's recorded SHA-256, the revisions table its chain, and every row its ids.
- * The ledger gains one `data` row per app saying what moved. A site whose config sets no
- * `uploads.prefix` keeps the S3 key prefix its objects were stored under ({@see uploadPrefix()}).
- *
- * The whole plan is computed and checked before anything changes: if any new name is already taken
- * by something else, nothing is renamed, and the site reports which name to look at. Runs under the
- * migration lock, before anything reads storage: when a plugin-installed site's app registers
- * ({@see Runtime::app()}, on `plugins_loaded` or its activation) and when the host initializes a
- * managed build. Until then the runtime and identity install nothing on such a site, so no empty
- * table is created beside a stored one. A site with no legacy state changes nothing; running it
- * again changes nothing.
- */
 final class BrandUpgrade
 {
     public const DONE = 'sp_brand_upgrade';
     public const VERSION = 1;
-    /** Where files stored before the rename stay: S3 key names and the local private root ({@see uploadKeys()}). */
     public const UPLOAD_KEYS = 'sp_upload_keys';
 
     private const LEGACY = 'typedpress';
     private const LEGACY_UPLOAD_PREFIX = 'typedpress';
 
-    /**
-     * Options a request before the move may write under the current name from its own state, with no
-     * input of the site's: a derived cache (rewrite fingerprint, probe verdict, jobs prepared) or a
-     * random value made because none was found (the runtime secret, identity's dummy hash). The
-     * site's stored value takes the name; the row the request wrote is kept beside it, as
-     * `<name>__superseded_<time>`, never deleted. Any other option under both names stops the move.
-     */
     private const REGENERATED = [
         'tp_runtime_secret', 'tp_runtime_private_ok', 'tp_runtime_private_checked', 'tp_rewrite_rules',
         'tp_jobs_prepared', 'tp_jobs_scheduled', 'tp_search_shape', 'tp_kind_urls', 'tp_installed',
         'tp_identity_dummy_password_hash', 'tp_identity_password_profiles', 'tp_identity_password_inventory',
     ];
-    /** Options with fixed names (runtime, deploy plugin, identity, admin). */
     private const RUNTIME_OPTIONS = [
         'tp_runtime_tables', 'tp_installed', 'tp_runtime_site_id', 'tp_runtime_secret', 'tp_runtime_private_ok',
         'tp_runtime_private_checked', 'tp_jobs_prepared', 'tp_jobs_scheduled', 'tp_rewrite_rules', 'tp_kind_urls',
@@ -61,27 +28,21 @@ final class BrandUpgrade
         'tp_identity_dummy_password_hash', 'tp_identity_password_profiles', 'tp_identity_password_inventory',
         'tp_admin_rewrite',
     ];
-    /** Options named `<prefix><hash>`, by the exact shape of the hash: per build, per upload prefix. */
     private const RUNTIME_OPTION_SHAPES = ['tp_prebuilt_' => '/\A[0-9a-f]{16}\z/', 'tp_upload_cursor_' => '/\A[0-9a-f]{64}\z/'];
-    /** Options named `tp_<app><suffix>`. */
     private const APP_OPTION_SUFFIXES = [
         '_schema', '_refused', '_post_types', '_adopted_posts', '_seed', '_seed_refused', '_shipping', '_content',
         '_route_pages', '_runtime_schema', '_declared_fields', '_schema_apply_denied',
     ];
-    /** Transients by prefix and the exact shape of the rest (`_transient_` and `_transient_timeout_` rows), and site transients. */
     private const TRANSIENT_SHAPES = ['tp_setup_notice_' => '/\A[0-9]+\z/', 'tp_api_reference_' => '/\A[0-9a-f]{32}\z/'];
     private const SITE_TRANSIENTS = ['tp_admin_prev_update_plugins'];
-    /** System tables (below `{prefix}`); identity's are `tp_identity_<name>`. */
     private const SYSTEM_TABLES = ['tp__migrations', 'tp__revisions', 'tp__jobs', 'tp__receipts', 'tp__versions', 'tp__files', 'tp__rates', 'tp__app_reads', 'tp__search', 'tp__schema_versions'];
     private const IDENTITY_TABLES = ['accounts', 'emails', 'providers', 'sessions', 'challenges', 'applications', 'codes', 'tokens', 'events', 'limits', 'organizations', 'members', 'passkeys', 'mfa', 'recovery_codes', 'deliveries'];
-    /** Meta keys the runtime writes on posts, terms and users; app field values are `tp_<field>` ({@see plan()}). */
     private const META_KEYS = [
         '_tp_uid', '_tp_created_at', '_tp_updated_at', '_tp_deleted_at', '_tp_deleted_by', '_tp_deleted_group',
         '_tp_rev_meta', '_tp_rev_seq', '_tp_system', '_tp_staged', '_tp_route', '_tp_code_page', '_tp_focal',
         '_tp_uploads', 'tp_role', 'tp_admin_developer_mode', 'tp_excerpt',
     ];
     private const META_PREFIXES = ['_tp_coediting_schema', '_tp_field_'];
-    /** Action Scheduler and wp-cron hooks, and runtime job names in `{prefix}sp__jobs`. */
     private const HOOKS = ['tp_job', 'tp_jobs_maintain', 'tp_job_schedule', 'tp_prebuild', 'tp_uploads_maintain', 'typedpress.prune-guests', 'tp_identity_maintenance', 'tp_identity_password_inventory'];
     private const CRON_SCHEDULES = ['tp_identity_minute' => 'sp_identity_minute'];
     private const JOBS = ['typedpress.mail', 'typedpress.connector', 'typedpress.webhook', 'typedpress.git-dispatch', 'typedpress.search.reindex'];
@@ -89,20 +50,15 @@ final class BrandUpgrade
     private const CAPABILITIES = ['tp_apply_schema' => 'sp_apply_schema'];
     private const POST_STATUSES = ['typedpress-staged' => 'spacepress-staged'];
     private const PAGE_SLUGS = ['typedpress-home' => 'spacepress-home'];
-    /** The runtime's block templates by slug, and its blocks, as an owner's saved copy of one names them. */
     private const TEMPLATE_SLUGS = ['tp-page' => 'sp-page', 'tp-blank' => 'sp-blank', 'tp-login' => 'sp-login'];
     private const BLOCKS = ['<!-- wp:tp/page ' => '<!-- wp:sp/page ', '<!-- wp:tp/login-form ' => '<!-- wp:sp/login-form '];
     private const GUEST_CLIENT = ['app_typedpress_guest' => 'app_spacepress_guest'];
     private const TWO_FACTOR = ['TypedPress_Identity_TwoFactorProvider' => 'SpacePress_Identity_TwoFactorProvider'];
-    /** The local private root a pre-release build kept under uploads. */
     private const LEGACY_PRIVATE_DIR = 'typedpress-private';
-    /** The key of an application password's scope on its entry. */
     private const SCOPE_KEY = 'tp_scope';
 
-    /** `sp_brand_upgrade`: the version once the move finished, `started` while one is under way. */
     private const STARTED = 'started';
 
-    /** True while this request runs the move, under its lock. */
     private static bool $moving = false;
 
     public static function done(): bool
@@ -112,16 +68,10 @@ final class BrandUpgrade
         return $value !== self::STARTED && (int) $value >= self::VERSION;
     }
 
-    /**
-     * Whether this site holds state under the pre-release name at all: the runtime's tables version
-     * option, which every installed site has. One indexed read; false on a new site.
-     */
     public static function pending(): bool
     {
-        // Settled sites answer from the autoloaded marker: no query.
         $marker = get_option(self::DONE, 0);
         if ($marker === self::STARTED) {
-            // A move that started and stopped part way is still pending: the next request resumes it.
             return true;
         }
         if ((int) $marker >= self::VERSION) {
@@ -130,16 +80,10 @@ final class BrandUpgrade
         if (self::legacyState()) {
             return true;
         }
-        // Inside the move itself (it holds the lock and writes the marker), there is nothing to decide.
         if (self::$moving) {
             return true;
         }
-        // No state under the earlier name (a site installed after the rename): record that once,
-        // under the lock and from a fresh read, so a move another request just started is never
-        // marked finished. Later requests answer from the autoloaded marker.
         global $wpdb;
-        // The answer is the database's, read under the lock: this request's cache may predate a
-        // move another request started.
         $pending = (bool) Migrator::locked(new Connection($wpdb), 'sp_brand_upgrade', static function () use ($wpdb): bool {
             $stored = $wpdb->get_var($wpdb->prepare("SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", self::DONE));
             if ($stored === null && !self::legacyState()) {
@@ -156,7 +100,6 @@ final class BrandUpgrade
         return $pending;
     }
 
-    /** Whether the database holds what a pre-release runtime or identity wrote: one indexed read. */
     private static function legacyState(): bool
     {
         global $wpdb;
@@ -164,16 +107,6 @@ final class BrandUpgrade
         return $wpdb->get_var($wpdb->prepare("SELECT 1 FROM {$wpdb->options} WHERE option_name IN (%s, %s) LIMIT 1", 'tp_runtime_tables', 'tp_identity_schema_version')) !== null;
     }
 
-    /**
-     * Runs the move once under the migration lock, for the app `$schema` describes (the build being
-     * loaded: its storage names are the current ones, each the old one with `sp_` for `tp_`). The app
-     * is needed: its tables, post types and fields are named from it, so until one registers, the
-     * runtime installs nothing on a site that still holds the earlier names ({@see pending()}). Returns
-     * what it renamed, by kind; empty when nothing was left or it already ran. Throws when the plan
-     * conflicts, leaving everything as it was.
-     *
-     * @return array<string, int>
-     */
     public static function ensure(\SpacePress\Schema $schema): array
     {
         if (self::done()) {
@@ -185,9 +118,7 @@ final class BrandUpgrade
         // site's move at a time, under a lock of the network's (its base prefix), then this site's own.
         $network = is_multisite() ? 'spacepress-network:' . substr(hash('sha256', DB_NAME . ':' . $wpdb->base_prefix . ':' . get_current_network_id()), 0, 40) : null;
         $site = static fn (callable $fn) => $network === null ? $fn() : $db->locked($network, 30, $fn);
-        // What moved comes back through both locks as the inner function's result.
         return (array) $site(static fn () => Migrator::locked($db, 'sp_brand_upgrade', static function () use ($db, $schema): array {
-            // Under the lock, from the database: another request may have finished, or started, since.
             $stored = $db->wpdb()->get_var($db->wpdb()->prepare("SELECT option_value FROM {$db->wpdb()->options} WHERE option_name = %s", self::DONE));
             wp_cache_delete(self::DONE, 'options');
             wp_cache_delete('alloptions', 'options');
@@ -195,8 +126,6 @@ final class BrandUpgrade
                 return [];
             }
             $plan = self::plan($db, self::withRuntimeKinds($schema));
-            // A resumed move finds the names it already moved under both spellings only where it left
-            // them half done; each step below is safe to run again, so only a first attempt checks.
             if ($stored !== self::STARTED) {
                 $conflicts = self::conflicts($db, $plan);
                 if ($conflicts !== []) {
@@ -217,13 +146,6 @@ final class BrandUpgrade
         }));
     }
 
-    /**
-     * An application password's scope as a pre-release build stored it, while it may still be there:
-     * before the move, or on a network where another site's move hasn't run yet (the passwords are
-     * user meta, which the sites share). Ability names in its allowlist are read as they are now.
-     * Null when the entry has none. A stored null was the narrowest scope then (normalize() of a
-     * non-array) and stays so: it comes back as `false`, which normalize() narrows the same way.
-     */
     public static function earlierScope(array $entry): mixed
     {
         if (!array_key_exists(self::SCOPE_KEY, $entry)) {
@@ -237,24 +159,16 @@ final class BrandUpgrade
         return $scope ?? false;
     }
 
-    /** The earlier name of an app renamed with the brand, under which its schema versions were written; else the app. */
     public static function historyApp(string $app): string
     {
         return str_starts_with($app, 'spacepress-') ? self::earlierApp($app) : $app;
     }
 
-    /** The name an app had under the pre-release brand: `spacepress-site` was `typedpress-site`. */
     private static function earlierApp(string $app): string
     {
         return str_starts_with($app, 'spacepress-') ? self::LEGACY . substr($app, strlen('spacepress')) : $app;
     }
 
-    /**
-     * An application password entry given a new scope (or none), as a pre-release build reads it too.
-     * On a network the entry is shared with sites that may not have moved yet and read only the
-     * earlier key, so every scope written there is written under both keys (ability names under their
-     * earlier spelling), and none clears both. Elsewhere the earlier key is dropped.
-     */
     public static function withEarlierScope(array $entry, ?array $scope): array
     {
         unset($entry[self::SCOPE_KEY]);
@@ -268,18 +182,8 @@ final class BrandUpgrade
         return $entry;
     }
 
-    /**
-     * The narrower of a scope and the one under the earlier key on the same entry: on a network a site
-     * not yet moved may have narrowed the earlier one only. Each grant holds only when both give it.
-     *
-     * @param array{write: bool, personal: bool, abilities: ?list<string>} $current
-     * @param array{write: bool, personal: bool, abilities: ?list<string>} $earlier
-     * @return array{write: bool, personal: bool, abilities: ?list<string>}
-     */
     public static function narrower(array $current, array $earlier): array
     {
-        // A name, or a `<namespace>/*` pattern, holds when the other list grants it too (exactly, or by a
-        // pattern that covers it): the abilities both lists let a request run, as AgentScope reads them.
         $covers = static function (string $name, array $list): bool {
             foreach ($list as $pattern) {
                 if ($pattern === $name || (str_ends_with($pattern, '/*') && strlen($pattern) > 2 && str_starts_with($name, substr($pattern, 0, -1)))) {
@@ -301,7 +205,6 @@ final class BrandUpgrade
         return ['write' => $current['write'] && $earlier['write'], 'personal' => $current['personal'] && $earlier['personal'], 'abilities' => $abilities];
     }
 
-    /** A built-in ability's name as a pre-release build knew it (the inverse of abilityName()). */
     private static function earlierAbilityName(string $name): string
     {
         return match (true) {
@@ -311,7 +214,6 @@ final class BrandUpgrade
         };
     }
 
-    /** A built-in ability's current name: `typedpress-identity/account` is `spacepress-identity/account`, `tp/…` is `sp/…`. */
     private static function abilityName(string $name): string
     {
         return match (true) {
@@ -321,11 +223,6 @@ final class BrandUpgrade
         };
     }
 
-    /**
-     * The app's schema with the kinds and fields its site added at runtime (`runtimeSchema: true`),
-     * read from the stored state under whichever name it is in now: their posts, terms and fields are
-     * the site's too and move with the rest. A state not written by apply under either key adds nothing.
-     */
     private static function withRuntimeKinds(\SpacePress\Schema $schema): \SpacePress\Schema
     {
         $raw = $schema->raw();
@@ -368,29 +265,23 @@ final class BrandUpgrade
         return is_array($kept) ? $kept : [];
     }
 
-    /** Whether a stored `sp_upload_keys` row is exactly `$keys`, autoloaded. */
     private static function uploadKeysAre(array $row, array $keys): bool
     {
         return maybe_unserialize((string) $row['option_value']) === $keys && in_array($row['autoload'], ['on', 'yes', 'auto-on'], true);
     }
 
-    /** The local private root a pre-release build made, kept where it is; null on a site that had none. */
     public static function privateDir(): ?string
     {
-        // Only the one directory a pre-release build made: nothing else this option holds names a path.
         return (self::uploadKeys()['private'] ?? null) === self::LEGACY_PRIVATE_DIR ? self::LEGACY_PRIVATE_DIR : null;
     }
 
-    /** The directory an app's local private files are under: the earlier name, for an app renamed while it had some. */
     public static function privateApp(string $app): string
     {
         $apps = self::uploadKeys()['privateApps'] ?? [];
 
-        // Only the app's earlier name, as the rename made it: never a path elsewhere.
         return ($apps[$app] ?? null) === self::earlierApp($app) ? self::earlierApp($app) : $app;
     }
 
-    /** The app name its S3 keys are derived from: the earlier one, for an app the rename renamed. */
     public static function uploadApp(string $app): string
     {
         $apps = self::uploadKeys()['apps'] ?? [];
@@ -398,7 +289,6 @@ final class BrandUpgrade
         return is_string($apps[$app] ?? null) ? $apps[$app] : $app;
     }
 
-    /** The S3 key prefix uploads use when the app's config sets none. */
     public static function uploadPrefix(): string
     {
         $prefix = self::uploadKeys()['prefix'] ?? null;
@@ -406,13 +296,6 @@ final class BrandUpgrade
         return is_string($prefix) && $prefix !== '' ? $prefix : 'spacepress';
     }
 
-    // ================================================================ the plan
-
-    /**
-     * Every rename this site needs, as exact old => new names, read without changing anything.
-     *
-     * @return array{tables: array<string, string>, options: array<string, string>, sitemeta: array<string, string>, meta: array<string, array<string, string>>, metaValues: array<string, string>, postTypes: array<string, string>, taxonomies: array<string, string>, hooks: array<string, string>, groups: array<string, string>, jobs: array<string, string>, plugins: array<string, string>, keys: array<string, mixed>, apps: list<string>}
-     */
     public static function plan(Connection $db, \SpacePress\Schema $schema): array
     {
         $wpdb = $db->wpdb();
@@ -436,14 +319,11 @@ final class BrandUpgrade
                 'table' => $names[] = $old($current),
                 'postType' => $postTypes[$old($current)] = $current,
                 'taxonomy' => $taxonomies[$old($current)] = $current,
-                // By owner: `$fields[table][object type ('' for users)][old] = new`.
                 'field' => $fields[$entry[2]][(string) $entry[3]][$old($current)] = $current,
                 'fieldKey' => $fieldKeys['field_tp_' . substr($current, 9)] = $current,
                 'fieldKeyPrefix' => $fieldKeyPrefixes[] = 'field_tp_' . substr($current, 9),
             };
         }
-        // An app whose name carried the pre-release brand (`typedpress-site`) is named `spacepress-site`
-        // now; what its site keyed by the name moves to the new one.
         $renamedApp = null;
         if (str_starts_with($schema->name(), 'spacepress-')) {
             $renamedApp = [self::LEGACY . substr($schema->name(), strlen('spacepress')) => $schema->name()];
@@ -485,14 +365,12 @@ final class BrandUpgrade
                 }
             }
         }
-        // A global's field values (and SCF's `_` reference beside each): `tp_global_<global>_<field>`.
         $globalRefs = [];
         foreach ($schema->globals() as $global => $spec) {
             foreach (array_keys((array) ($spec['fields'] ?? $spec['columns'] ?? [])) as $field) {
                 $options["tp_global_{$global}_{$field}"] = "sp_global_{$global}_{$field}";
                 $options["_tp_global_{$global}_{$field}"] = "_sp_global_{$global}_{$field}";
             }
-            // SCF's reference options under the global, nested sub-fields included (`_tp_global_<g>_<f>_0_<sub>`).
             foreach ($db->run("SELECT `option_name` AS n, `option_value` AS v FROM `{$wpdb->options}` WHERE `option_name` LIKE ? AND `option_value` LIKE ?",
                 [addcslashes("_tp_global_{$global}_", '\\_%') . '%', addcslashes("field_tp_global_{$global}_", '\\_%') . '%']) as $row) {
                 $ref = (string) $row['n'];
@@ -518,7 +396,6 @@ final class BrandUpgrade
             }
         }
         $options = self::present($db, $wpdb->options, 'option_name', $options);
-        // Every kind the schema names, for capability names on roles: a kind with no posts yet (or
         // whose posts a stopped attempt already moved) still has its caps granted.
         $kinds = $postTypes + $taxonomies;
         $postTypes = self::present($db, $wpdb->posts, 'post_type', $postTypes);
@@ -584,18 +461,11 @@ final class BrandUpgrade
                 $plugins[$basename] = $to;
             }
         }
-        // Where the files this site stored stay ({@see uploadKeys()}): S3 objects under the prefix and
-        // app name their keys were derived from; the local private root, and a renamed app's directory
-        // in it, where they are.
-        // Only a site that ran a pre-release build here has any: on a network the uploads directory is
-        // shared, and a site added since (whose own options hold nothing of the earlier runtime's)
-        // must not take another site's private root as its own.
         $keys = [];
         if (isset($options['tp_upload_namespace'])) {
             $keys += ['prefix' => self::LEGACY_UPLOAD_PREFIX, 'apps' => array_flip($renamedApp ?? [])];
         }
         $root = WP_CONTENT_DIR . '/uploads/' . self::LEGACY_PRIVATE_DIR;
-        // A link to a directory (a persistent volume, say) is the root as the earlier build used it.
         if (is_dir($root) && ($tables !== [] || $options !== [] || get_option(self::DONE) === self::STARTED)) {
             $keys['private'] = self::LEGACY_PRIVATE_DIR;
             $privateApps = array_filter(array_flip($renamedApp ?? []), static fn (string $earlier): bool => is_dir("$root/$earlier"));
@@ -607,11 +477,6 @@ final class BrandUpgrade
             'plugins' => $plugins, 'keys' => $keys, 'apps' => $apps];
     }
 
-    /**
-     * The objects of one of the app's kinds in a meta table, as SQL on its object column: posts of a
-     * post type, terms of a taxonomy (under either spelling, for a resumed move); users (null) for
-     * the auth collection's members.
-     */
     private static function fieldScope(\wpdb $wpdb, string $table, string $type): ?string
     {
         if ($table === 'usermeta') {
@@ -625,12 +490,6 @@ final class BrandUpgrade
             : "`term_id` IN (SELECT `term_id` FROM `{$wpdb->term_taxonomy}` WHERE `taxonomy` IN ($in))";
     }
 
-    /**
-     * What the app's schema names in storage, by its current names: `[kind, name]` for its tables, post
-     * types, taxonomies, field meta keys and SCF field keys.
-     *
-     * @return list<array{0: string, 1: string, 2?: string, 3?: ?string}>
-     */
     private static function appStorage(\SpacePress\Schema $schema): array
     {
         $out = [];
@@ -652,14 +511,9 @@ final class BrandUpgrade
             }
             $member = ($schema->auth()['collection'] ?? null) !== null && ($spec['key'] ?? null) === $schema->auth()['collection'];
             foreach ((array) ($spec['columns'] ?? $spec['fields'] ?? []) as $column => $def) {
-                // Post, term and user meta: `sp_<field>` (an auth collection's members keep theirs on the user).
                 if (($wp['metaPrefix'] ?? null) === 'sp_' || $member) {
-                    // `[table, object type]`: the members' fields are on users, a kind's on its posts or
-                    // terms; only the columns each store keeps in meta (not a core column: a user's
-                    // email, a post's title, a term's name, a many-ref's join rows).
                     $owner = match (true) {
                         $member => in_array($column, [$spec['primaryKey'] ?? null, 'email', 'name', 'role', 'guest', 'passwordHash', 'suspendedAt'], true) ? null : ['usermeta', null],
-                        // WpPostStore::isMeta(): not a wp_posts column, a system column or a many-ref's join rows.
                         is_string($wp['postType'] ?? null) => !in_array($column, [$spec['primaryKey'] ?? null, $spec['title'] ?? null, $spec['content'] ?? null, $spec['slug'] ?? null, $spec['excerpt'] ?? null], true)
                             && !(is_array($def) && ($def['system'] ?? false)) && (is_array($def) ? ($def['type'] ?? null) : null) !== 'refList' ? ['postmeta', $wp['postType']] : null,
                         is_string($wp['taxonomy'] ?? null) => WpTermStore::isMeta($spec, (string) $column) ? ['termmeta', $wp['taxonomy']] : null,
@@ -700,8 +554,6 @@ final class BrandUpgrade
         $id = $table === 'usermeta' ? 'umeta_id' : 'meta_id';
         $table = $wpdb->$table;
         $count = 0;
-        // Each reference row of one object, under either spelling (a resumed move finds the pairs it
-        // left half done), with the app's field key under either spelling too.
         $refs = [];
         foreach ($fieldKeyPrefixes as $head) {
             foreach ([$head, 'field_sp_' . substr($head, 9)] as $value) {
@@ -710,8 +562,6 @@ final class BrandUpgrade
                 }
             }
         }
-        // Every row of the objects concerned, by object and key, in one read per batch of objects:
-        // a set, so each pair is checked and moved without a query of its own.
         $have = [];
         foreach (array_chunk(array_values(array_unique(array_map(static fn (array $r): int => (int) $r['o'], $refs))), 500) as $objects) {
             $marks = implode(', ', array_fill(0, count($objects), '?'));
@@ -723,7 +573,6 @@ final class BrandUpgrade
         foreach ($refs as $row) {
             $o = (int) $row['o'];
             $rest = substr((string) $row['k'], 4);
-            // The pair moves together, on that object only: its reference row and its value row.
             foreach (['_tp_' . $rest => '_sp_' . $rest, 'tp_' . $rest => 'sp_' . $rest] as $from => $to) {
                 $f = strtolower(remove_accents($from));
                 $t = strtolower(remove_accents($to));
@@ -750,12 +599,6 @@ final class BrandUpgrade
         return $count;
     }
 
-    /**
-     * Every new name that is already taken: a table, option, meta key, post type, taxonomy or
-     * directory present under both spellings.
-     *
-     * @return list<string>
-     */
     public static function conflicts(Connection $db, array $plan): array
     {
         $wpdb = $db->wpdb();
@@ -772,8 +615,6 @@ final class BrandUpgrade
                 $found[] = "$table key $key";
             }
         }
-        // A field moves on each object of the kind that declares it: taken only where one of those
-        // objects holds both spellings (the same predicate as the move).
         foreach ($plan['fieldMeta'] ?? [] as [$table, $type, $keys]) {
             $object = ['postmeta' => 'post_id', 'termmeta' => 'term_id', 'usermeta' => 'user_id'][$table];
             $scope = self::fieldScope($wpdb, $table, $type);
@@ -786,7 +627,6 @@ final class BrandUpgrade
         $taken = [];
         self::cron($plan['hooks'] ?? [], $taken);
         array_push($found, ...$taken);
-        // SCF's pairs, object by object, checked as scfPairs() would move them, without moving any.
         foreach (['postmeta', 'termmeta', 'usermeta'] as $table) {
             $taken = [];
             self::scfPairs($db, $table, $plan['scfPrefixes'] ?? [], $taken);
@@ -803,9 +643,6 @@ final class BrandUpgrade
         foreach (self::taken($db, $wpdb->term_taxonomy, 'taxonomy', $plan['taxonomies']) as $taxonomy) {
             $found[] = "taxonomy $taxonomy";
         }
-        // The guest OAuth client, once identity's tables have moved: its new id may be taken already.
-        // The fallback theme's saves: the earlier theme's and the current one's both present means the
-        // active theme switch would hide one set.
         [$theme, $current] = [self::LEGACY . '-default', Hardening::THEME];
         $term = static fn (string $slug): bool => $db->run("SELECT 1 AS x FROM `{$wpdb->terms}` t JOIN `{$wpdb->term_taxonomy}` x ON x.`term_id` = t.`term_id` WHERE x.`taxonomy` = 'wp_theme' AND t.`slug` = ?", [$slug]) !== [];
         if ($term($theme) && $term($current)) {
@@ -842,22 +679,16 @@ final class BrandUpgrade
                 }
             }
         }
-        // Where the stored files stay: a record already there (written by anything but this move,
-        // which writes it only after this check) must be exactly what this move writes, or absent.
         $row = $wpdb->get_row($wpdb->prepare("SELECT option_value, autoload FROM {$wpdb->options} WHERE option_name = %s", self::UPLOAD_KEYS), ARRAY_A);
         if ($row !== null && (($plan['keys'] ?? []) === [] || !self::uploadKeysAre($row, $plan['keys']))) {
             $found[] = 'option ' . self::UPLOAD_KEYS;
         }
-        // A renamed app's local files are found under one directory: the earlier one, when it has
-        // one. Files under the current name too would no longer be found.
         foreach ($plan['keys']['privateApps'] ?? [] as $current => $earlier) {
             $dir = WP_CONTENT_DIR . '/uploads/' . self::LEGACY_PRIVATE_DIR . "/$current";
             if (file_exists($dir) || is_link($dir)) {
                 $found[] = "directory $dir (and " . dirname($dir) . "/$earlier): the files under both names would be read from one";
             }
         }
-        // A renamed app reads its runtime schema versions under both names as one chain ({@see historyApp()}):
-        // a version number written under each would break it.
         $versions = $db->prefix() . (isset($plan['tables'][$db->prefix() . 'tp__schema_versions']) ? 'tp__schema_versions' : 'sp__schema_versions');
         if ($plan['renamedApp'] !== [] && self::existingTables($db, $versions, exact: true) !== []) {
             foreach ($plan['renamedApp'] as $from => $to) {
@@ -866,7 +697,6 @@ final class BrandUpgrade
                 }
             }
         }
-        // A renamed app's ledger rows take its current name, and the ledger is keyed by (app, id).
         $ledger = $db->prefix() . (isset($plan['tables'][$db->prefix() . 'tp__migrations']) ? 'tp__migrations' : 'sp__migrations');
         if ($plan['renamedApp'] !== [] && self::existingTables($db, $ledger, exact: true) !== []) {
             foreach ($plan['renamedApp'] as $from => $to) {
@@ -879,21 +709,13 @@ final class BrandUpgrade
         return $found;
     }
 
-    // ================================================================ applying it
-
-    /** @return array<string, int> */
     private static function apply(Connection $db, array $plan): array
     {
         $wpdb = $db->wpdb();
         $moved = [];
-        // Files already stored stay where they are ({@see uploadKeys()}). Recorded first, while the
-        // earlier namespace option and directory are still there to show the site has stored any, so
-        // a resumed run never loses it.
         $row = $wpdb->get_row($wpdb->prepare("SELECT option_value, autoload FROM {$wpdb->options} WHERE option_name = %s", self::UPLOAD_KEYS), ARRAY_A);
         if ($row !== null && $plan['resumed'] && is_array($stored = maybe_unserialize((string) $row['option_value']))
             && array_intersect_key($stored, $plan['keys']) == $plan['keys'] && self::uploadKeysAre($row, $stored)) {
-            // A resumed move: the record a first attempt wrote, while the namespace option it reads
-            // was still under the earlier name, already holds this plan's keys and the S3 ones.
             $plan['keys'] = $stored;
         }
         if ($plan['keys'] !== []) {
@@ -901,39 +723,26 @@ final class BrandUpgrade
             if ($row === null) {
                 $db->run("INSERT INTO `{$wpdb->options}` (`option_name`, `option_value`, `autoload`) VALUES (?, ?, 'on')", [self::UPLOAD_KEYS, serialize($keys)]);
             } elseif (!self::uploadKeysAre($row, $keys)) {
-                // A resumed move wrote it whole; anything else was not this move's.
                 throw new \RuntimeException('The option ' . self::UPLOAD_KEYS . ' holds something this move did not write; move it aside, then reload. Where stored uploads are found depends on it.');
             }
-            // Checked once written, before the options it stands for move.
             if (maybe_unserialize((string) $wpdb->get_var($wpdb->prepare("SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", self::UPLOAD_KEYS))) !== $keys) {
                 throw new \RuntimeException('Cannot record where stored uploads are; reload to try again.');
             }
             wp_cache_delete('alloptions', 'options');
         }
         $moved['tables'] = self::moveTables($db, $plan['tables']);
-        // The app's own name, where the site keyed something by it: ledger rows (each keeps its id and
-        // SHA-256) and private file records. Stored S3 keys and local private files stay as written
-        // ({@see uploadKeys()}), runtime schema versions too ({@see historyApp()}).
         foreach ($plan['renamedApp'] as $from => $to) {
-            // Runtime schema versions stay under the name they were written with: each row's hash covers
-            // it (SchemaVersions::hashOf()), and the app reads them by both names ({@see historyApp()}).
             foreach (['sp__migrations', 'sp__files'] as $table) {
                 $moved['app'] = ($moved['app'] ?? 0) + self::rename($db, $db->prefix() . $table, 'app', [$from => $to], optional: true);
             }
         }
         if (!$db->sqlite()) {
-            // Every table the runtime and this app own, by its current name: those moved just now, and
-            // those an earlier attempt moved before it stopped.
             self::renameForeignKeys($db, array_values(array_filter($plan['owned'], static fn (string $t): bool => self::existingTables($db, $t, exact: true) !== [])));
         }
-        // A value a boot wrote under the current name moments ago gives way to the site's stored one.
-        // The plan lists only old names still present, so on a resumed run an option already moved
-        // is not in it and keeps its value.
         foreach (self::REGENERATED as $name) {
             if (!isset($plan['options'][$name])) {
                 continue;
             }
-            // The site's row moves into the name; the one a request wrote there is kept, set aside.
             $to = $plan['options'][$name];
             $db->run("UPDATE `{$wpdb->options}` SET `option_name` = ?, `autoload` = 'off' WHERE `option_name` = ?", [$to . '__superseded_' . time(), $to]);
         }
@@ -954,8 +763,6 @@ final class BrandUpgrade
         foreach ($plan['fieldMeta'] as [$table, $type, $keys]) {
             $moved['meta'] += self::renameWhere($db, $wpdb->$table, 'meta_key', $keys, self::fieldScope($wpdb, $table, $type));
         }
-        // SCF's reference rows only (`_sp_<field>` once their keys moved above): a value elsewhere
-        // that happens to read `field_tp_…` is someone else's.
         foreach (['postmeta', 'termmeta', 'usermeta'] as $table) {
             $moved['meta'] += self::scfPairs($db, $table, $plan['scfPrefixes']);
             $moved['meta'] += self::renameWhere($db, $wpdb->$table, 'meta_value', $plan['metaValues'], "`meta_key` LIKE '\\_sp\\_%'");
@@ -968,8 +775,6 @@ final class BrandUpgrade
         $moved['templates'] = self::templates($db);
         $moved['theme'] = self::fallbackTheme($db);
         $moved['roles'] = self::roles($db, $plan['kinds']);
-        // Two Factor's own keys only: the user's chosen provider (a network keeps it, as the scope, for
-        // sites not yet moved, which read the earlier name) and the list of enabled ones.
         $moved['twoFactor'] = (is_multisite() ? 0 : self::renameWhere($db, $wpdb->usermeta, 'meta_value', self::TWO_FACTOR, "`meta_key` = '_two_factor_provider'"))
             + self::twoFactorLists($db);
         $moved['scopes'] = self::scopes($db);
@@ -981,8 +786,6 @@ final class BrandUpgrade
             + self::rename($db, $db->prefix() . 'sp_identity_codes', 'client_id', self::GUEST_CLIENT, optional: true)
             + self::rename($db, $db->prefix() . 'sp_identity_tokens', 'client_id', self::GUEST_CLIENT, optional: true);
         $moved['plugins'] = self::activePlugins($plan['plugins']);
-        // Runtime schema states are sealed with a key that named the pre-release build: one that checks
-        // out under it is sealed again under the current one (its versions and hashes stay as they are).
         foreach ($plan['apps'] as $app) {
             // Read from the database: the options were renamed by SQL, past WordPress's cache.
             $option = \SpacePress\RuntimeSchema\Loader::option($app);
@@ -994,7 +797,6 @@ final class BrandUpgrade
             if (is_array($state) && isset($state['seal']) && !\SpacePress\RuntimeSchema\Loader::sealedBy($state)) {
                 $resealed = \SpacePress\RuntimeSchema\Loader::reseal($state, self::LEGACY . '-runtime-schema:');
                 if ($resealed !== null) {
-                    // As apply() writes it (autoloaded), and checked once written.
                     update_option($option, $resealed, true);
                     wp_cache_delete($option, 'options');
                     $written = maybe_unserialize((string) $wpdb->get_var($wpdb->prepare("SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", $option)));
@@ -1071,7 +873,6 @@ final class BrandUpgrade
                     continue;
                 }
                 $marks = implode(', ', array_fill(0, count($tables), '?'));
-                // `tp_<t>_<c>_fk`, or `m<hash7>_tp_…` on a non-default prefix (Migrator::scopeForeignKeys()).
                 $rename = $pdo->prepare('UPDATE ' . $quote((string) $meta) . " SET CONSTRAINT_NAME = 'sp_' || SUBSTR(CONSTRAINT_NAME, 4) WHERE CONSTRAINT_NAME LIKE 'tp\\_%' ESCAPE '\\' AND TABLE_NAME IN ($marks)");
                 $rename->execute(array_values($tables));
                 $rename = $pdo->prepare('UPDATE ' . $quote((string) $meta) . " SET CONSTRAINT_NAME = SUBSTR(CONSTRAINT_NAME, 1, 9) || 'sp_' || SUBSTR(CONSTRAINT_NAME, 13) WHERE CONSTRAINT_NAME GLOB 'm[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]_tp_*' AND TABLE_NAME IN ($marks)");
@@ -1119,8 +920,6 @@ final class BrandUpgrade
              WHERE k.CONSTRAINT_SCHEMA = DATABASE() AND k.TABLE_NAME IN ($marks) AND k.REFERENCED_TABLE_NAME IS NOT NULL ORDER BY k.TABLE_NAME, k.CONSTRAINT_NAME, k.ORDINAL_POSITION",
             $tables,
         );
-        // Every key of these tables by name, as `columns -> schema.table(columns) delete/update`: a key
-        // already added under its new name by a run that stopped before dropping the old one is reused.
         $defined = [];
         foreach ($rows as $row) {
             $defined[$row['t']][(string) $row['n']][] = $row;
@@ -1150,7 +949,6 @@ final class BrandUpgrade
             foreach ($constraints as $name => $k) {
                 $delete = in_array($k['delete'], $rules, true) ? $k['delete'] : 'RESTRICT';
                 $update = in_array($k['update'], $rules, true) ? $k['update'] : 'RESTRICT';
-                // The target as stored: another database's table stays that database's.
                 $target = ($k['schema'] !== '' && $k['schema'] !== $here ? $q($k['schema']) . '.' : '') . $q($k['table']);
                 $existing = $defined[$table][$k['to']] ?? null;
                 if ($existing !== null && $shape($existing) !== $shape($defined[$table][$name])) {
@@ -1160,17 +958,11 @@ final class BrandUpgrade
                     $db->run('ALTER TABLE ' . $q((string) $table) . ' ADD CONSTRAINT ' . $q($k['to']) . ' FOREIGN KEY (' . implode(', ', array_map($q, $k['cols'])) . ') REFERENCES ' . $target
                         . ' (' . implode(', ', array_map($q, $k['refs'])) . ") ON DELETE $delete ON UPDATE $update");
                 }
-                // The index behind the old key is taken over by the new one (MySQL and MariaDB rename it).
                 $db->run('ALTER TABLE ' . $q((string) $table) . ' DROP FOREIGN KEY ' . $q($name));
             }
         }
     }
 
-    /**
-     * Templates an owner saved in the Site Editor from the runtime's own: a `wp_template` post named by
-     * the template's slug, its revisions, and the runtime's blocks inside them. Only those exact slugs,
-     * and only the block comments of the runtime's two blocks, are rewritten; the owner's markup stays.
-     */
     private static function templates(Connection $db): int
     {
         $posts = $db->wpdb()->posts;
@@ -1181,7 +973,6 @@ final class BrandUpgrade
             foreach ($rows as $row) {
                 $db->run("UPDATE `$posts` SET `post_content` = REPLACE(`post_content`, ?, ?) WHERE `ID` = ?", [$from, $to, (int) $row['id']]);
             }
-            // The self-closing and closing forms of the same comment.
             foreach ([rtrim($from) . '/-->' => rtrim($to) . '/-->', '<!-- /' . substr($from, 5) => '<!-- /' . substr($to, 5)] as $a => $b) {
                 $db->run("UPDATE `$posts` SET `post_content` = REPLACE(`post_content`, ?, ?) WHERE $where AND `post_content` LIKE ?", [$a, $b, '%' . addcslashes($a, '\\_%') . '%']);
             }
@@ -1191,12 +982,6 @@ final class BrandUpgrade
         return $count;
     }
 
-    /**
-     * What the Site Editor saved for the runtime's own fallback theme, which a pre-release build named
-     * after its brand: the `wp_theme` term its templates and parts are filed under, its global styles
-     * post, its theme mods, and the stylesheet and template options when the owner chose it. The
-     * saved content itself stays as written; an owner's own theme is never touched.
-     */
     private static function fallbackTheme(Connection $db): int
     {
         [$from, $to] = [self::LEGACY . '-default', Hardening::THEME];
@@ -1204,7 +989,6 @@ final class BrandUpgrade
         $count = 0;
         foreach ($db->run("SELECT t.`term_id` AS id FROM `{$wpdb->terms}` t JOIN `{$wpdb->term_taxonomy}` x ON x.`term_id` = t.`term_id` WHERE x.`taxonomy` = 'wp_theme' AND t.`slug` = ?", [$from]) as $row) {
             if ($db->run("SELECT 1 AS x FROM `{$wpdb->terms}` t JOIN `{$wpdb->term_taxonomy}` x ON x.`term_id` = t.`term_id` WHERE x.`taxonomy` = 'wp_theme' AND t.`slug` = ?", [$to]) !== []) {
-                // The current theme has its own saves already: they stay, the earlier ones stay under their name.
                 continue;
             }
             $db->run("UPDATE `{$wpdb->terms}` SET `slug` = ?, `name` = ? WHERE `term_id` = ?", [$to, $to, (int) $row['id']]);
@@ -1219,7 +1003,6 @@ final class BrandUpgrade
         return $count;
     }
 
-    /** Renames one exact value unless the new one is already there (both stay then). */
     private static function update_unless_taken(Connection $db, string $table, string $column, string $from, string $to): int
     {
         if ($db->run("SELECT 1 AS x FROM `$table` WHERE `$column` = ?", [$to]) !== []) {
@@ -1229,7 +1012,6 @@ final class BrandUpgrade
         return self::rename($db, $table, $column, [$from => $to]);
     }
 
-    /** Capability names on roles and users: the schema capability, the guest role, post-type and taxonomy caps. */
     private static function roles(Connection $db, array $kinds): int
     {
         $wpdb = $db->wpdb();
@@ -1240,7 +1022,6 @@ final class BrandUpgrade
             if (isset(self::CAPABILITIES[$name])) {
                 return self::CAPABILITIES[$name];
             }
-            // `edit_tp_x_item`, `create_tp_x`, `manage_tp_tax`: a kind's own caps.
             foreach ($kinds as $from => $to) {
                 if (preg_match('/^([a-z_]+_)' . preg_quote($from, '/') . '(_[a-z]+)?$/D', $name, $m)) {
                     return $m[1] . $to . ($m[2] ?? '');
@@ -1259,7 +1040,6 @@ final class BrandUpgrade
                     $caps[$map((string) $cap)] = $grant;
                 }
                 $to = $map((string) $role);
-                // A boot may have added the role under its new name already: one role, both grants.
                 $next[$to] = ['capabilities' => $caps + (array) ($next[$to]['capabilities'] ?? [])] + (array) $spec + (array) ($next[$to] ?? []);
             }
             if ($next !== $roles) {
@@ -1288,7 +1068,6 @@ final class BrandUpgrade
         return $count;
     }
 
-    /** Each application password's scope, kept on its entry under {@see AgentScope::KEY}. */
     private static function scopes(Connection $db): int
     {
         $wpdb = $db->wpdb();
@@ -1301,8 +1080,6 @@ final class BrandUpgrade
             }
             foreach ($passwords as $i => $entry) {
                 if (is_array($entry) && array_key_exists($from, $entry)) {
-                    // What the entry granted before the move, read as the runtime reads it (both keys:
-                    // the narrower; a present null under either is that key's narrowest), kept whole.
                     $earlier = AgentScope::normalize(self::earlierScope($entry));
                     $passwords[$i][$to] = array_key_exists($to, $entry) ? self::narrower(AgentScope::normalize($entry[$to]), $earlier) : $earlier;
                     // User meta is shared by a network's sites: another site may not have moved yet and
@@ -1319,7 +1096,6 @@ final class BrandUpgrade
         return $count;
     }
 
-    /** Two Factor's enabled-providers list, a serialized array that names the provider class. */
     private static function twoFactorLists(Connection $db): int
     {
         $wpdb = $db->wpdb();
@@ -1328,7 +1104,6 @@ final class BrandUpgrade
         foreach ($db->run("SELECT `umeta_id` AS id, `meta_value` AS v FROM `{$wpdb->usermeta}` WHERE `meta_key` = '_two_factor_enabled_providers' AND `meta_value` LIKE ?", ['%' . $from . '%']) as $row) {
             $list = maybe_unserialize((string) $row['v']);
             if (is_array($list)) {
-                // On a network both names stay enabled until every site has moved; the earlier one is unused after.
                 $next = is_multisite() ? array_values(array_unique([...$list, $to])) : array_values(array_unique(array_map(static fn ($p) => $p === $from ? $to : $p, $list)));
                 $db->run("UPDATE `{$wpdb->usermeta}` SET `meta_value` = ? WHERE `umeta_id` = ?", [serialize($next), (int) $row['id']]);
                 $count++;
@@ -1338,7 +1113,6 @@ final class BrandUpgrade
         return $count;
     }
 
-    /** Action Scheduler: every action's hook, and the groups under their current slugs. */
     private static function scheduler(Connection $db, array $hooks, array $groups): int
     {
         $prefix = $db->prefix();
@@ -1357,7 +1131,6 @@ final class BrandUpgrade
             if ($current === null) {
                 $db->run("UPDATE `$table` SET `slug` = ? WHERE `slug` = ?", [$to, $from]);
             } else {
-                // A request already scheduled under the new slug: its group takes the old one's actions.
                 foreach (array_column($old, 'id') as $id) {
                     $db->run("UPDATE `$actions` SET `group_id` = ? WHERE `group_id` = ?", [(int) $current, (int) $id]);
                 }
@@ -1370,15 +1143,12 @@ final class BrandUpgrade
         return $count;
     }
 
-    /** wp-cron events of the runtime's hooks, with the same times, arguments and schedules. */
     private static function cron(array $hooks, ?array &$taken = null): int
     {
         $cron = _get_cron_array();
         if (!is_array($cron)) {
             return 0;
         }
-        // An event as compared, strictly: its keys in one order, the schedule a string (custom schedule
-        // names `01` and `001` are two schedules) or false, the interval an int.
         $normal = static function (mixed $event): array {
             $event = (array) $event;
             $schedule = $event['schedule'] ?? false;
@@ -1401,7 +1171,6 @@ final class BrandUpgrade
                     if (is_string($event['schedule'] ?? null) && isset(self::CRON_SCHEDULES[$event['schedule']])) {
                         $event['schedule'] = self::CRON_SCHEDULES[$event['schedule']];
                     }
-                    // The same event under its current hook is the one moving; a different one is not this move's to replace.
                     if (isset($cron[$time][$hooks[$hook]][$key]) && $normal($cron[$time][$hooks[$hook]][$key]) !== $normal($event)) {
                         if ($taken !== null) {
                             $taken[] = "scheduled event {$hooks[$hook]} at $time";
@@ -1418,7 +1187,6 @@ final class BrandUpgrade
         if ($taken !== null) {
             return 0;
         }
-        // Checked: the move is recorded done only once the events run under their current hooks.
         if ($count > 0 && is_wp_error($saved = _set_cron_array($cron, true))) {
             throw new \RuntimeException('Cannot save the scheduled events under their current hooks: ' . $saved->get_error_message());
         }
@@ -1455,7 +1223,6 @@ final class BrandUpgrade
         return count($plugins);
     }
 
-    /** @return list<string> */
     private static function activePluginList(): array
     {
         $list = array_values(array_filter((array) get_option('active_plugins', []), 'is_string'));
@@ -1466,15 +1233,8 @@ final class BrandUpgrade
         return array_values(array_unique($list));
     }
 
-    /** The plugins the runtime shipped under the earlier name, by directory; an app's is `typedpress-app-<name>`. */
     private const PLUGINS = ['typedpress' => 'spacepress', 'typedpress-runtime' => 'spacepress-runtime', 'typedpress-identity' => 'spacepress-identity', 'typedpress-admin' => 'spacepress-admin'];
 
-    /**
-     * The current basename of one of the runtime's own plugins, or the basename unchanged for any other
-     * plugin. A renamed app's plugin takes the app's current name: `<brand>-app-<earlier app name>`.
-     *
-     * @param array<string, string> $renamedApp
-     */
     private static function pluginBasename(string $basename, array $renamedApp): string
     {
         $parts = explode('/', $basename);
@@ -1486,7 +1246,6 @@ final class BrandUpgrade
         return $to === null ? $basename : "$to/$to.php";
     }
 
-    /** One `data` row per app in the ledger: what moved. The rows already there are left as they are. */
     private static function ledger(Connection $db, array $apps, array $moved): void
     {
         $ledger = $db->prefix() . 'sp__migrations';
@@ -1504,9 +1263,6 @@ final class BrandUpgrade
         }
     }
 
-    // ================================================================ helpers
-
-    /** @return list<string> tables named `$name` exactly, or starting with it */
     private static function existingTables(Connection $db, string $name, bool $exact = false): array
     {
         $match = $exact ? $name : addcslashes($name, '\\_%') . '%';
@@ -1520,7 +1276,6 @@ final class BrandUpgrade
         return array_values(array_filter($names, static fn (string $n): bool => $exact ? $n === $name : str_starts_with($n, $name)));
     }
 
-    /** @return list<string> values of `$column` starting with `$head` (and ending with `$tail`) */
     private static function keys(Connection $db, string $table, string $column, string $head, string $tail = ''): array
     {
         $like = addcslashes($head, '\\_%') . '%' . addcslashes($tail, '\\_%');
@@ -1529,7 +1284,6 @@ final class BrandUpgrade
         return array_values(array_filter($values, static fn (string $v): bool => str_starts_with($v, $head) && str_ends_with($v, $tail)));
     }
 
-    /** The entries of `$map` whose old name exists in `$column`. */
     private static function present(Connection $db, string $table, string $column, array $map, ?string $where = null): array
     {
         $out = [];
@@ -1545,7 +1299,6 @@ final class BrandUpgrade
         return $out;
     }
 
-    /** New names of `$map` already present in `$column`. @return list<string> */
     private static function taken(Connection $db, string $table, string $column, array $map, ?string $where = null): array
     {
         return array_keys(self::present($db, $table, $column, array_combine(array_values($map), array_values($map)) ?: [], $where));
@@ -1556,7 +1309,6 @@ final class BrandUpgrade
         return self::renameWhere($db, $table, $column, $map, null, $optional);
     }
 
-    /** Sets `$column` from each old value to its new one; with `$optional`, a missing table is no work. */
     private static function renameWhere(Connection $db, string $table, string $column, array $map, ?string $where = null, bool $optional = false): int
     {
         if ($map === [] || ($optional && self::existingTables($db, $table, exact: true) === [])) {

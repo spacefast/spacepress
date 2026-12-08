@@ -128,7 +128,6 @@ pub(crate) fn relative(root: &Path, path: &Path) -> std::io::Result<String> {
 }
 
 struct Recording {
-    /// The canonical project: every listing and read stays inside it.
     project: crate::project_root::ProjectRoot,
     files: RefCell<BTreeSet<String>>,
     canonical: RefCell<BTreeMap<String, String>>,
@@ -160,7 +159,6 @@ impl Fs for Recording {
     fn canonicalize(&self, path: &Path) -> std::io::Result<PathBuf> {
         let rel = relative(self.project.real(), path)?;
         let real = self.project.contain(&*self.fs, path)?;
-        // The project itself is the bundle's root, not an input.
         if !rel.is_empty() {
             self.canonical
                 .borrow_mut()
@@ -168,8 +166,6 @@ impl Fs for Recording {
         }
         Ok(real)
     }
-    // A path that resolves out of the project is reported as it is on disk, as the loader sees it
-    // natively: a symlinked folder the loader skips stays skipped, and reading or listing one fails.
     fn is_symlink(&self, path: &Path) -> bool {
         self.fs.is_symlink(path)
     }
@@ -304,7 +300,6 @@ fn capture_after_build(
     })
 }
 
-/// Sync globs are a single project-relative directory and extension, validated by extraction.
 fn sync_files(fs: &dyn Fs, root: &Path, sync: &serde_json::Value) -> Result<Vec<PathBuf>, Diag> {
     let directory = root.join(sync["dir"].as_str().unwrap());
     if !fs.exists(&directory) {
@@ -312,7 +307,6 @@ fn sync_files(fs: &dyn Fs, root: &Path, sync: &serde_json::Value) -> Result<Vec<
     }
     let mut paths = Vec::new();
     match crate::sync::files::shape(sync) {
-        // `AGENTS.md`: the one file, when it is there.
         crate::sync::files::Shape::File(name) => {
             let path = directory.join(name);
             if fs.is_symlink(&path) {
@@ -322,7 +316,6 @@ fn sync_files(fs: &dyn Fs, root: &Path, sync: &serde_json::Value) -> Result<Vec<
                 paths.push(path);
             }
         }
-        // `skills/*/SKILL.md`: every folder with the entry file, and every file in it but hidden ones.
         crate::sync::files::Shape::Bundle(entry) => {
             for folder in fs.read_dir(&directory).map_err(io)? {
                 if fs.is_symlink(&folder) || !fs.is_dir(&folder) || !fs.exists(&folder.join(&entry)) {
@@ -350,7 +343,6 @@ fn sync_files(fs: &dyn Fs, root: &Path, sync: &serde_json::Value) -> Result<Vec<
                 }
             }
         }
-        // `content/docs/**/*.md` walks the folders below too (`crate::sync::tree`), never a symlink.
         crate::sync::files::Shape::Flat | crate::sync::files::Shape::Tree => {
             let mut pending = vec![directory];
             while let Some(dir) = pending.pop() {
@@ -420,7 +412,6 @@ pub(crate) fn write_sources(project: &Path, destination: &Path, packages: bool) 
     )
 }
 
-/// A capture's two bundles and manifest, and the project's `public/`, into a new directory.
 #[cfg(feature = "host")]
 pub(crate) fn write_capture(
     project: &Path,
@@ -437,7 +428,6 @@ pub(crate) fn write_capture(
     serde_json::from_str(manifest).map_err(|e| failure(e.to_string()))
 }
 
-/// The manifest of a capture whose bundles are `app` and `vendor`.
 pub(crate) fn manifest_for(name: &str, app: &str, vendor: &str) -> String {
     serde_json::to_string(&Manifest {
         format: FORMAT.into(),
@@ -620,8 +610,6 @@ pub fn compile(
     compile_tree(source, output, assets, previous, true).map(|compiled| compiled.manifest)
 }
 
-/// The app and vendor bundles of a captured source tree, each checked against its manifest hash on
-/// the bytes as captured, with every path validated and module ownership (app or vendor) checked.
 #[cfg(feature = "host")]
 pub(crate) fn read_bundles(source: &Path, files: [(&str, &String); 2]) -> Result<SourceBundle, Diag> {
     let [(app, app_hash), (vendor, vendor_hash)] = files;
@@ -631,7 +619,6 @@ pub(crate) fn read_bundles(source: &Path, files: [(&str, &String); 2]) -> Result
     ])
 }
 
-/// [`read_bundles`] on bytes already read: (file name, bytes, expected hash) for app, then vendor.
 #[cfg(feature = "host")]
 pub(crate) fn check_bundles(files: [(&str, Vec<u8>, &String); 2]) -> Result<SourceBundle, Diag> {
     let mut sources = SourceBundle::default();
@@ -665,22 +652,16 @@ pub(crate) fn check_bundles(files: [(&str, Vec<u8>, &String); 2]) -> Result<Sour
     Ok(sources)
 }
 
-/// What a build store records beside the compiled tree.
 #[cfg(feature = "host")]
 pub(crate) struct Compiled {
     pub manifest: serde_json::Value,
     pub name: String,
-    /// The app has an auth collection, so it mounts `spacepress-identity`.
     pub identity: bool,
     pub admin: bool,
-    /// `sealed: true`: the plugin slugs a host lets load, SpacePress's own and the platform's.
     pub sealed: Option<Vec<String>>,
-    /// The names of the jobs the app declares, sorted.
     pub jobs: Vec<String>,
 }
 
-/// The line of a sync file that sets `key`: `key:` in front matter, `"key"` in JSON. Line 1 when
-/// the file doesn't name it (a missing field).
 #[cfg(feature = "host")]
 fn field_line(text: &str, key: &str) -> usize {
     let quoted = format!("\"{key}\"");
@@ -692,13 +673,6 @@ fn field_line(text: &str, key: &str) -> usize {
         .map_or(1, |index| index + 1)
 }
 
-/// What the seed would refuse in one record's fields, as (field, message, help), in the runtime's
-/// own words (`Sync\Wire::decode`, `Schema::normalize`, `Schema::checkRules`, `Db::insert`).
-///
-/// Only what a file alone decides: an unknown field, a missing or null required field, a value
-/// outside an `enum`, text where a column takes text, and `min`/`max`. References, patterns,
-/// validators and nested values are checked when the record is written, and so is every value of
-/// a kind with a `beforeCreate` or `beforeUpdate` hook, which may change it first.
 #[cfg(feature = "host")]
 fn seed_field_problem(
     collection: &crate::schema::Collection,
@@ -710,7 +684,6 @@ fn seed_field_problem(
     let primary_key = collection.primary_key().map(|c| c.name.as_str());
     let content = collection.content.as_deref();
     let translations = |c: &Column| c.name == "translations" && collection.localized && c.system;
-    // `Sync\Wire::fieldNames`: the fields a record may carry.
     let writable = |c: &Column| {
         Some(c.name.as_str()) != primary_key
             && Some(c.name.as_str()) != content
@@ -736,7 +709,6 @@ fn seed_field_problem(
     };
     for (name, value) in fields {
         let Some(column) = collection.columns.get(name).filter(|c| writable(c)) else {
-            // With `runtimeSchema` the site may have fields this build doesn't declare.
             if runtime_fields {
                 continue;
             }
@@ -751,8 +723,6 @@ fn seed_field_problem(
                 crate::diag::suggest(name, names).map(|near| format!("did you mean `{near}`?")),
             ));
         };
-        // Drafts' own fields and references follow rules the write applies, and a hook runs
-        // before the checks below and may change the value they see.
         if column.system || column.references.is_some() || hooked {
             continue;
         }
@@ -815,7 +785,6 @@ fn seed_field_problem(
             ));
         }
     }
-    // A new record needs every required field (`Db::insert`); WooCommerce fills its own.
     if collection.commerce.is_none() {
         for column in collection.columns.values() {
             if writable(column)
@@ -832,14 +801,6 @@ fn seed_field_problem(
     None
 }
 
-/// The first HTML block of a Markdown body, as (line in the body, its opening text). The runtime
-/// reads one as a Custom HTML block (`core/html`), which `Sync\Markdown::fromBlocks` refuses to
-/// write back, so the record would be refused when it is seeded. HTML inside a line of text is
-/// kept, and code is text.
-///
-/// A body that holds serialized blocks (`<!-- wp:`) is read by WordPress's own parser, and one
-/// that writes a component's tag (`<Callout>`, when the app has components content may use) is
-/// split around its tags and judged by what it reads back as: the runtime decides both.
 #[cfg(feature = "host")]
 fn markdown_html_block(body: &str, components: bool) -> Option<(usize, String)> {
     use pulldown_cmark::{Event, Parser, Tag};
@@ -893,13 +854,6 @@ fn seed_diagnostic(path: &Path, text: &str, line: usize, message: String) -> Dia
     )
 }
 
-/// Each synced kind's files as seed records (`wp spacepress seed --records`), as a publish seeds a Space:
-/// one `{collection, format, records}` document per kind, by kind name, parents before children.
-///
-/// With `check`, a file the seed would refuse on the site is an error here, at the file and the
-/// field ([`seed_field_problem`], [`markdown_html_block`]): what a project built from disk gets,
-/// where the author can fix the file. A captured source bundle is compiled without it, as before:
-/// the site answers for each record there, and one it already has is kept whatever its file says.
 #[cfg(feature = "host")]
 pub(crate) fn seed_records(
     fs: &dyn Fs,
@@ -914,7 +868,6 @@ pub(crate) fn seed_records(
     for (name, collection) in &schema.collections {
         let Some(sync) = &collection.sync else { continue };
         let mut records = Vec::new();
-        // uid → the file that has it, so a copied file's error names both.
         let mut uids: BTreeMap<String, String> = BTreeMap::new();
         let mut validate = |path: &Path,
                             text: &str,
@@ -930,7 +883,6 @@ pub(crate) fn seed_records(
                 )
                 .help("a copied file keeps its `uid` line: delete that line from the copy"));
             }
-            // What the seed would refuse, found here so the build names the file and the field.
             if check
                 && let Some((field, message, help)) =
                     seed_field_problem(collection, fields, schema.runtime_schema.is_some())
@@ -950,7 +902,6 @@ pub(crate) fn seed_records(
                 && let Some(body) = body
                 && let Some((line, html)) = markdown_html_block(body, !schema.blocks.is_empty())
             {
-                // The body is the end of the file, so its lines count from where the front matter stops.
                 let first = text.lines().count().saturating_sub(body.lines().count());
                 return Err(diagnostic(
                     first + line,
@@ -972,7 +923,6 @@ pub(crate) fn seed_records(
             ));
             continue;
         }
-        // A folder tree: (record index, the file holding its parent), resolved once every file is read.
         let mut parents: Vec<(usize, Option<String>)> = Vec::new();
         let mut by_path: BTreeMap<String, String> = BTreeMap::new();
         for path in sync_files(&scoped, root, sync)? {
@@ -992,7 +942,6 @@ pub(crate) fn seed_records(
                     "price must be an exact decimal string (quote it in front matter)".into(),
                 ));
             }
-            // Below the sync folder: what a folder-tree file is named by, and its stable identity.
             let below = relative(&sync_dir, &path).map_err(io)?;
             let place = if nested {
                 let (slug, parent) = crate::sync::files::tree_place(&below, sync["format"].as_str().unwrap_or("md"))
@@ -1012,7 +961,6 @@ pub(crate) fn seed_records(
                 None
             };
             if place.is_some() {
-                // Slugs are unique in a kind, and a file without a uid is identified by its slug.
                 let slug = fields[collection.slug.as_deref().unwrap_or("slug")]
                     .as_str()
                     .unwrap_or_default()
@@ -1053,8 +1001,6 @@ pub(crate) fn seed_records(
             records.push(serde_json::json!({"uid":uid,"fields":fields,"body":body,"path":shown}));
         }
         if nested {
-            // Each record's parent is its folder's index file, by uid; parents are seeded before
-            // their children, so every reference names a row that already exists.
             let mut depth = vec![0usize; records.len()];
             for (index, parent) in &parents {
                 if let Some(parent) = parent {
@@ -1084,8 +1030,6 @@ pub(crate) fn seed_records(
     Ok(seeds)
 }
 
-/// Seed records of a single-file (`AGENTS.md`) or folder-per-record (`skills/*/SKILL.md`) sync,
-/// each with the uid `spacepress sync` gives it: from its front matter, else from its place.
 #[cfg(feature = "host")]
 fn placed_seed_records(
     fs: &dyn Fs,
@@ -1178,8 +1122,6 @@ fn placed_seed_records(
     Ok(out)
 }
 
-/// `compile`, optionally without the schema-independent runtime plugins (a build store keeps
-/// those once per revision).
 #[cfg(feature = "host")]
 pub(crate) fn compile_tree(
     source: &Path,
@@ -1218,9 +1160,6 @@ pub(crate) fn compile_tree(
     {
         return Err(crate::pipeline::moved_ledger_for(&layout));
     }
-    // A capture from before `sp/app/` may hold TSX pages for the old renderer (`pages/`, with
-    // their `sp/pages.json` artifact). There is no renderer for them any more, and compiling the
-    // rest would publish the site without its pages.
     if layout.is_default()
         && let Some(path) = sources
             .files
@@ -1351,20 +1290,8 @@ pub(crate) fn compile_tree(
             .into_iter()
             .map(|p| (p.slug, p.version))
             .collect();
-    // The app's `sp/app/` routes and pages, so the host can tell which of its URLs outside
-    // /wp-json to hand to WordPress without booting it to ask. Identity's /identity and the app
-    // plugin's own files are not listed. Both lists use the route path grammar: a
-    // leading `/`, no trailing slash except `/`, literal segments, `:name` for one segment and a
-    // final `*name` for one or more. A host matching against them should:
-    // - trim one trailing `/` from the request path first (pages canonicalize `/about/` to `/about`);
-    // - treat HEAD as GET, as SpacePress\App::routeFor does;
-    // - hand over any request whose path matches an entry, whatever its method, so a known path with
-    //   the wrong method gets the runtime's 405 rather than the host's 404.
-    // `pagePaths` are GET and HEAD only. The runtime still picks the most specific route.
     let mut app_routes: Vec<(String, String)> = Vec::new();
     let mut page_paths: Vec<String> = Vec::new();
-    // `sp/app/` pages are GET paths; `route.ts` handlers and pages with handlers take any
-    // method. A zero-or-more catch-all (`**rest`) is its folder plus `*rest`, in the host grammar.
     if let Some(app) = &built.schema.app {
         for route in &app.routes {
             let paths = match route.pattern.rsplit_once("/**") {
@@ -1405,9 +1332,7 @@ pub(crate) fn compile_tree(
         .collect();
     page_paths.sort();
     page_paths.dedup();
-    // What a host shows and routes without reading SpacePress's generated files (docs/host-contract.md).
     let schema = &built.schema;
-    // Names as the REST API spells them (`/wp-json/sp/v1/<name>`).
     let mut tables: Vec<&str> = schema
         .collections
         .values()
@@ -1429,7 +1354,6 @@ pub(crate) fn compile_tree(
         manifest["host"]["maxTablePrefix"] = serde_json::json!(20);
     }
     let sealed = sealed_plugins(&built.schema, hosted_first(&built.schema));
-    // No key when the app isn't sealed, so an unsealed app's tree hashes as it did before.
     if let Some(sealed) = &sealed {
         manifest["sealed"] = sealed.clone().into();
     }
@@ -1452,7 +1376,6 @@ pub(crate) fn compile_tree(
     })
 }
 
-/// The SpacePress plugins a host mounts for this build (the build store loader's order).
 #[cfg(feature = "host")]
 fn hosted_first(schema: &crate::schema::Schema) -> Vec<String> {
     [
@@ -1471,16 +1394,8 @@ fn hosted_first(schema: &crate::schema::Schema) -> Vec<String> {
     .collect()
 }
 
-/// Plugins a sealed site never runs, declared or not: each serves stored content around SpacePress's
-/// read rules. The Block Data API answers a post's raw `post_content` after an item-level check
-/// only, which shows a rich text field that a field rule hides; the decoupled bundle ships that
-/// API and WPGraphQL. Kept in step with `Sealed::DENIED` in the runtime.
 pub(crate) const SEALED_DENIED: [&str; 2] = ["vip-block-data-api", "vip-decoupled-bundle"];
 
-/// A sealed app's plugin allow-list (docs/sealed.md), by directory slug: `spacepress` (the SpacePress plugins
-/// of this target, which its caller names), SpacePress's admin, the platform pins this app needs, and
-/// the WordPress plugins the config declares. `None` when the app isn't sealed. Plugin packages (`use`) are compiled into the app
-/// plugin, so they need no entry.
 pub(crate) fn sealed_plugins(
     schema: &crate::schema::Schema,
     first: impl IntoIterator<Item = String>,
@@ -1488,10 +1403,6 @@ pub(crate) fn sealed_plugins(
     let declared = schema.sealed.as_ref()?;
     let mut slugs: Vec<String> = first
         .into_iter()
-        // SpacePress's admin is SpacePress's own plugin: listed whether or not this build ships it
-        // (`admin: true`), so a sealed site never refuses it however it is installed. So is the
-        // SpacePress plugin (`spacepress`, runtime/spacepress-plugin), which a site deployed to with `spacepress push`
-        // runs its builds through.
         .chain(["spacepress".to_string(), "spacepress-admin".to_string()])
         .chain(
             crate::platform::app_plugins(schema.locales.is_some(), schema.store.is_some())
@@ -1520,7 +1431,6 @@ pub(crate) fn sources_cli(args: &[String]) -> std::process::ExitCode {
     }
 }
 
-/// `spacepress compile-to-store <sources> <store> <assets> [previous-build]`: prints the build receipt.
 #[cfg(feature = "cli")]
 pub(crate) fn compile_to_store_cli(args: &[String]) -> std::process::ExitCode {
     let result = match args {
@@ -1549,7 +1459,6 @@ pub(crate) fn compile_to_store_cli(args: &[String]) -> std::process::ExitCode {
     }
 }
 
-/// Native hosts pass private input/output directories, never author PHP.
 #[cfg(feature = "cli")]
 pub(crate) fn compile_cli(args: &[String]) -> std::process::ExitCode {
     let result = match args {
@@ -1598,7 +1507,6 @@ mod seed_check_tests {
             "use `<iframe>` here\n",
             "see <https://example.com>\n",
             "<em>emphasis</em> first on its line\n",
-            // A block tag only in pulldown-cmark's CommonMark version; the runtime keeps it inline.
             "text\n\n<search>x</search> more\n",
             "text\n<search>x</search>\n",
             "<SEARCH role=\"search\">x</SEARCH>\n",
@@ -1615,7 +1523,6 @@ mod seed_check_tests {
         );
         let callout = "<Callout type=\"note\">\nhi\n</Callout>\n\n<div>x</div>\n";
         assert_eq!(markdown_html_block(callout, true), None);
-        // Without components content may use, the tag is plain HTML to WordPress.
         assert_eq!(
             markdown_html_block(callout, false),
             Some((1, "<Callout type=\"note\">".into()))

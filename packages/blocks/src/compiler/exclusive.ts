@@ -25,20 +25,17 @@ export type Kind = "dom" | "module";
 
 interface Group {
   readonly kind: Kind;
-  /** Carried in the async context of every member, so a cross-kind request from inside can be told apart from an outsider. */
   readonly token: object;
   active: number;
 }
 
 interface Batch {
   readonly kind: Kind;
-  /** Each callback starts a member already counted in the group's active total. */
   readonly starts: ((group: Group) => void)[];
 }
 
 const context = new AsyncLocalStorage<object>();
 let current: Group | null = null;
-// Same-kind arrivals join current immediately, so only the other kind can wait.
 let waiting: Batch | null = null;
 
 export function exclusive<T>(kind: Kind, work: () => Promise<T>): Promise<T> {
@@ -62,7 +59,6 @@ function join<T>(group: Group, work: () => Promise<T>): Promise<T> {
   return run(group, work);
 }
 
-/** Run one member whose place in `active` is already counted; the count is given back when it settles. */
 async function run<T>(group: Group, work: () => Promise<T>): Promise<T> {
   try {
     return await context.run(group.token, work);
@@ -72,7 +68,6 @@ async function run<T>(group: Group, work: () => Promise<T>): Promise<T> {
   }
 }
 
-/** The active group has emptied: start the next group, every waiter of its kind at once. */
 function release(): void {
   const batch = waiting;
   waiting = null;
@@ -80,8 +75,6 @@ function release(): void {
     current = null;
     return;
   }
-  // Every member is counted before any starts: a member that throws synchronously cannot empty
-  // the group, and hand the lock on, while the rest of the batch is still being started.
   const group: Group = { kind: batch.kind, token: {}, active: batch.starts.length };
   current = group;
   for (const start of batch.starts) start(group);

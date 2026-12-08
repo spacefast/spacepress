@@ -14,15 +14,8 @@ use SpacePress\JsText;
 use SpacePress\JsTypedArray;
 use SpacePress\JsUndefined;
 
-/**
- * `node:buffer`. A Buffer is the runtime's Uint8Array (JsTypedArray) with `node_buffer` set, so
- * `buf instanceof Uint8Array` holds as in Node; Buffer's own methods are dispatched here first and
- * every other Uint8Array method is inherited. Every Node built-in reads its byte inputs with
- * `bytes()` and returns bytes with `wrap()`.
- */
 final class Buffer {
 
-	/** Node's names for each encoding, lower-cased, to the one this class implements. */
 	private const ENCODINGS = array(
 		'utf8'      => 'utf8',
 		'utf-8'     => 'utf8',
@@ -38,10 +31,8 @@ final class Buffer {
 		'ucs-2'     => 'utf16le',
 	);
 
-	/** Node's `buffer.constants.MAX_LENGTH`, as Node reports it. */
 	public const MAX_LENGTH = 9007199254740991;
 
-	/** read/write method suffix => [bytes, signed, big-endian]. */
 	private const INTS = array(
 		'UInt8'    => array( 1, false, false ),
 		'Int8'     => array( 1, true, false ),
@@ -55,14 +46,12 @@ final class Buffer {
 		'Int32BE'  => array( 4, true, true ),
 	);
 
-	/** Uint8Array methods whose result is a new view: on a Buffer they return a Buffer, as in Node. */
 	private const VIEWS = array( 'subarray', 'slice', 'map', 'filter' );
 
 	private const OWN = array( 'toString', 'equals', 'compare', 'write', 'copy', 'fill', 'indexOf', 'lastIndexOf', 'includes', 'toJSON', 'toLocaleString', 'readBigUInt64BE', 'readBigUInt64LE', 'readBigUint64BE', 'readBigUint64LE' );
 
 	private static ?Ctor $class = null;
 
-	/** @return array<string, mixed> */
 	public static function exports(): array {
 		return array(
 			'Buffer'     => self::class(),
@@ -91,7 +80,6 @@ final class Buffer {
 					$zero   = JsUndefined::Value === $fill || 0 === $fill;
 					return $zero || 0 === $buffer->length ? $buffer : self::fill( $buffer, $fill, 0, $buffer->length, $encoding );
 				},
-				// Zero-filled: the bytes Node leaves uninitialized would differ from run to run.
 				'allocUnsafe'     => static fn ( mixed $size = JsUndefined::Value ): JsTypedArray => self::allocate( $size ),
 				'allocUnsafeSlow' => static fn ( mixed $size = JsUndefined::Value ): JsTypedArray => self::allocate( $size ),
 				'concat'          => self::concat( ... ),
@@ -105,7 +93,6 @@ final class Buffer {
 		);
 	}
 
-	/** A flagged Uint8Array over its own copy of `$bytes`. */
 	public static function wrap( string $bytes ): JsTypedArray {
 		return self::flag( JsTypedArray::fromBytes( $bytes ) );
 	}
@@ -119,15 +106,10 @@ final class Buffer {
 		return $value instanceof JsTypedArray && $value->node_buffer;
 	}
 
-	/** A typed array or DataView: what Node accepts as an `ArrayBufferView`. */
 	public static function isView( mixed $value ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Keep the PHP runtime API.
 		return $value instanceof JsTypedArray || $value instanceof JsDataView;
 	}
 
-	/**
-	 * The bytes of a Node byte input: a string (UTF-8), any typed array or DataView, or an
-	 * ArrayBuffer. Anything else is Node's ERR_INVALID_ARG_TYPE naming `$what`.
-	 */
 	public static function bytes( mixed $value, string $what ): string {
 		return match ( true ) {
 			is_string( $value ) => $value,
@@ -153,12 +135,10 @@ final class Buffer {
 		};
 	}
 
-	/** Node's name for a known encoding, case-insensitive; null for undefined or an unknown one. */
 	public static function encoding( mixed $encoding ): ?string {
 		return is_string( $encoding ) ? self::ENCODINGS[ strtolower( $encoding ) ] ?? null : null;
 	}
 
-	/** Like encoding(), but an unknown name throws ERR_UNKNOWN_ENCODING; undefined is UTF-8. */
 	public static function knownEncoding( mixed $encoding ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Keep the PHP runtime API.
 		if ( JsUndefined::Value === $encoding ) {
 			return 'utf8';
@@ -166,7 +146,6 @@ final class Buffer {
 		return self::encoding( $encoding ) ?? throw JsError::node( 'Unknown encoding: ' . Js::str( $encoding ), 'TypeError', 'ERR_UNKNOWN_ENCODING' );
 	}
 
-	/** `Buffer.from(text, encoding)`: the bytes `$text` stands for in `$encoding`. */
 	public static function decode( string $text, string $encoding ): string {
 		return match ( self::encoding( $encoding ) ?? throw JsError::node( 'Unknown encoding: ' . $encoding, 'TypeError', 'ERR_UNKNOWN_ENCODING' ) ) {
 			'utf8' => $text,
@@ -177,7 +156,6 @@ final class Buffer {
 		};
 	}
 
-	/** `buf.toString(encoding)`: `$bytes` as text in `$encoding`. */
 	public static function encode( string $bytes, string $encoding ): string {
 		return match ( self::encoding( $encoding ) ?? throw JsError::node( 'Unknown encoding: ' . $encoding, 'TypeError', 'ERR_UNKNOWN_ENCODING' ) ) {
 			'utf8' => JsText::decode( $bytes, false, true ),
@@ -190,7 +168,6 @@ final class Buffer {
 		};
 	}
 
-	/** `Buffer.from(value, encodingOrOffset?, length?)`. */
 	public static function from( mixed $value = JsUndefined::Value, mixed $encoding = JsUndefined::Value, mixed $length = JsUndefined::Value ): JsTypedArray {
 		if ( is_string( $value ) ) {
 			$known = is_string( $encoding ) && '' !== $encoding ? self::knownEncoding( $encoding ) : 'utf8';
@@ -250,7 +227,6 @@ final class Buffer {
 		throw JsError::node( 'The first argument must be of type string or an instance of Buffer, ArrayBuffer, or Array or an Array-like Object. Received ' . self::received( $value ), 'TypeError', 'ERR_INVALID_ARG_TYPE' );
 	}
 
-	/** Numbers as bytes, each converted as a Uint8Array element is. */
 	private static function octets( array $numbers ): string {
 		self::allocation_size( count( $numbers ) );
 		$out = '';
@@ -335,7 +311,6 @@ final class Buffer {
 		};
 	}
 
-	/** Methods a Buffer has beyond Uint8Array's (and the ones it overrides). */
 	public static function has( string $name ): bool {
 		return in_array( $name, self::OWN, true ) || in_array( $name, self::VIEWS, true ) || self::int( $name ) !== null;
 	}
@@ -372,7 +347,6 @@ final class Buffer {
 		};
 	}
 
-	/** `JSON.stringify(buf)`: Node's `toJSON` shape. */
 	public static function json( JsTypedArray $buffer ): \stdClass {
 		$out       = new \stdClass();
 		$out->type = 'Buffer';
@@ -380,7 +354,6 @@ final class Buffer {
 		return $out;
 	}
 
-	/** `[bytes, signed, big-endian, write]` for readUInt16LE, writeInt32BE, readUint8, ...; else null. */
 	private static function int( string $name ): ?array {
 		if ( ! preg_match( '/^(read|write)(U[Ii]nt|Int)(8|16|32)(LE|BE)?$/D', $name, $m ) ) {
 			return null;
@@ -389,7 +362,6 @@ final class Buffer {
 		return isset( self::INTS[ $key ] ) ? array( ...self::INTS[ $key ], 'write' === $m[1] ) : null;
 	}
 
-	/** `buf.toString(encoding, start, end)`, with Node's coercion of start and end. */
 	private static function to_text( JsTypedArray $buffer, mixed $encoding, mixed $start, mixed $end ): string {
 		$length = $buffer->length;
 		$from   = Js::toNumber( $start );
@@ -408,7 +380,6 @@ final class Buffer {
 		return self::encode( substr( $buffer->bytes(), (int) $from, $to - (int) $from ), self::knownEncoding( $encoding ) );
 	}
 
-	/** `buf.write(string, offset?, length?, encoding?)`: whole characters that fit, as Node writes them. */
 	private static function write( JsTypedArray $buffer, mixed $text, mixed $offset, mixed $length, mixed $encoding ): int {
 		if ( ! is_string( $text ) ) {
 			throw self::type( 'argument', 'string', $text );
@@ -473,7 +444,6 @@ final class Buffer {
 		return $count;
 	}
 
-	/** Node's `toInteger(n, 0)` for copy offsets: floor, or 0 when not a safe number. */
 	private static function integer( mixed $value ): int|float {
 		$n = Js::toNumber( $value );
 		return is_nan( (float) $n ) || abs( $n ) > 9007199254740991 ? 0 : floor( $n );
@@ -507,12 +477,10 @@ final class Buffer {
 		);
 	}
 
-	/** -1, 0 or 1 by bytes, then length. */
 	private static function order( string $a, string $b ): int {
 		return $a === $b ? 0 : ( strcmp( $a, $b ) < 0 ? -1 : 1 );
 	}
 
-	/** `buf.fill(value, offset?, end?, encoding?)`: the value's bytes repeated over the range. */
 	private static function fill( JsTypedArray $buffer, mixed $value, mixed $offset, mixed $end, mixed $encoding ): JsTypedArray {
 		if ( is_string( $value ) ) {
 			if ( is_string( $offset ) ) {
@@ -547,7 +515,6 @@ final class Buffer {
 			return $buffer;
 		}
 		$width = strlen( $pattern );
-		// Repetition and the write can temporarily hold the fill and a copy of the backing buffer.
 		self::allocation_size( $count + $buffer->buffer->byteLength() );
 		$filled = str_repeat( $pattern, intdiv( $count, $width ) );
 		if ( 0 !== $count % $width ) {
@@ -612,7 +579,6 @@ final class Buffer {
 		return $forward ? -1 : $length - 1;
 	}
 
-	/** The first match at or after `$start`, or the last one at or before it; UTF-16 matches are unit-aligned. */
 	private static function find( string $haystack, string $needle, int $start, bool $forward, int $unit ): int {
 		if ( 1 === $unit ) {
 			$at = $forward ? strpos( $haystack, $needle, $start ) : strrpos( substr( $haystack, 0, $start + strlen( $needle ) ), $needle );
@@ -669,7 +635,6 @@ final class Buffer {
 		return substr( $buffer->buffer->bytes, $buffer->offset + self::at( $buffer, $offset, $size ), $size );
 	}
 
-	/** A read or write offset, checked as Node checks it (`boundsError`). */
 	private static function at( JsTypedArray $buffer, mixed $offset, int $size ): int {
 		if ( JsUndefined::Value === $offset ) {
 			$offset = 0;
@@ -697,7 +662,6 @@ final class Buffer {
 		}
 	}
 
-	/** Node's `validateOffset`: an integer number from `$min` to `$max`. */
 	private static function offset( mixed $value, string $name, int|float $min = 0, int|float $max = self::MAX_LENGTH ): int {
 		if ( ! is_int( $value ) && ! is_float( $value ) ) {
 			throw self::type( $name, 'number', $value );
@@ -726,7 +690,6 @@ final class Buffer {
 		return JsError::node( 'The value of "' . $name . '" is out of range. It must be ' . $range . '. Received ' . Js::str( $value ), 'RangeError', 'ERR_OUT_OF_RANGE' );
 	}
 
-	/** Node's description of a wrong argument (`type string ('x')`, `an instance of Map`). */
 	public static function received( mixed $value ): string {
 		return match ( true ) {
 			JsUndefined::Value === $value => 'undefined',
@@ -739,7 +702,6 @@ final class Buffer {
 		};
 	}
 
-	/** Hex pairs up to the first invalid one, as Node decodes them. */
 	private static function from_hex( string $text ): string {
 		$out = '';
 		for ( $i = 0; $i + 1 < strlen( $text ); $i += 2 ) {

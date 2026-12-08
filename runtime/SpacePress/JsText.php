@@ -2,11 +2,6 @@
 declare(strict_types=1);
 namespace SpacePress;
 
-/**
- * WHATWG Encoding: TextEncoder and TextDecoder, UTF-8 only. One class models both objects; $decoder
- * tells them apart. SpacePress strings are valid UTF-8 already (lone surrogates are refused before they
- * exist), so encoding returns the stored bytes.
- */
 final class JsText {
 
 	public const LABELS = array( 'utf-8', 'utf8', 'unicode-1-1-utf-8', 'unicode11utf8', 'unicode20utf8', 'x-unicode20utf8' );
@@ -57,7 +52,6 @@ final class JsText {
 		throw new JsError( $name . ' is not a function', 'TypeError' );
 	}
 
-	/** The bytes of a BufferSource. */
 	public static function source( mixed $input, string $what ): string {
 		return match ( true ) {
 			$input instanceof JsArrayBuffer => $input->bytes,

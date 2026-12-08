@@ -1,8 +1,3 @@
-//! Whitespace layout for compiler-owned PHP. The emitter produces pure PHP with quoted
-//! strings (never heredocs or inline HTML). Keep literals and comments byte-for-byte;
-//! this pass lays out parentheses and spells array literals as `array(...)`. Indexing
-//! retains square brackets. The compiler lowers destructuring to explicit assignments.
-
 fn tokenize(source: &str) -> Vec<std::ops::Range<usize>> {
     let bytes = source.as_bytes();
     let mut tokens = Vec::new();
@@ -96,8 +91,6 @@ fn format_tokens(source: &str) -> String {
             cast[n + 2] = true;
         }
     }
-    // A literal starts where an expression may begin. A bracket following a value,
-    // variable, property, call, or another closing bracket is an index instead.
     let mut brackets = vec![Bracket::Unchanged; tokens.len()];
     let mut openings = Vec::new();
     for n in 0..tokens.len() {
@@ -173,7 +166,6 @@ fn format_tokens(source: &str) -> String {
             let left = layout_token(n - 1);
             let right = layout_token(n);
             if left == "(" && right == ")" {
-                // Empty argument/parameter lists stay empty.
             } else if (left == "(" && !cast[n - 1])
                 || (right == ")" && !cast[n])
                 || (left == "[" && matches!(brackets[n - 1], Bracket::SpacedIndex))
@@ -220,8 +212,6 @@ fn constant_string(value: &str) -> bool {
     true
 }
 
-// Find the assignment after a variable and its property/index path, without
-// mistaking an assignment inside a call or key expression for the outer one.
 fn assignment_operator(source: &str, tokens: &[std::ops::Range<usize>], start: usize) -> Option<usize> {
     let value = |n: usize| tokens.get(n).map(|t| &source[t.clone()]);
     let mut n = start + 1;
@@ -252,8 +242,6 @@ fn assignment_operator(source: &str, tokens: &[std::ops::Range<usize>], start: u
     }
 }
 
-// Align assignments at the start of consecutive, equally indented lines.
-// Token boundaries keep literal/comment contents opaque.
 fn assignment_gaps(source: &str, tokens: &[std::ops::Range<usize>]) -> Vec<usize> {
     let mut candidates = Vec::new();
     let mut line = 0;
@@ -309,8 +297,6 @@ fn assignment_gaps(source: &str, tokens: &[std::ops::Range<usize>]) -> Vec<usize
     gaps
 }
 
-// Array layout can introduce line breaks into enclosing calls. Work on the
-// already-spelled PHP so short and long array input follow the same path.
 fn multiline_arrays(source: &str) -> String {
     struct Group {
         open: usize,

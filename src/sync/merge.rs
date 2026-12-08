@@ -52,7 +52,6 @@ fn map(
     out
 }
 
-/// One value: None = absent in the result.
 fn value(
     base: Option<&Value>,
     ours: Option<&Value>,
@@ -79,10 +78,6 @@ fn value(
     ours.cloned()
 }
 
-/// Element-level three-way merge for arrays:
-/// 1. Keyed object lists (every element across base/ours/theirs is an object with a unique `uid` or `id`).
-/// 2. Unique scalar lists (tags, slugs, ref IDs, numbers, booleans).
-/// 3. Any other list (unkeyed objects, nested arrays, duplicate scalars) remains an atomic conflict.
 fn list(base: &[Value], ours: &[Value], theirs: &[Value], at: &str, conflicts: &mut Vec<String>) -> Vec<Value> {
     if let Some(key_field) = detect_object_key(base, ours, theirs) {
         return merge_keyed_objects(base, ours, theirs, key_field, at, conflicts);
@@ -157,9 +152,6 @@ fn push_unique_conflict(conflicts: &mut Vec<String>, pointer: &str) {
     }
 }
 
-/// Computes merged ordering for elements identified by string keys, preserving neighbor-anchored
-/// additions (so prepending on one side and appending on the other merge cleanly) while recording
-/// a list-level conflict when shared additions disagree on relative order or anchor position.
 fn merge_key_order(
     base_keys: &[String],
     ours_keys: &[String],
@@ -183,8 +175,6 @@ fn merge_key_order(
         o_common.into_iter().cloned().collect()
     };
 
-    // Group additions from each side by the surviving base key immediately preceding them
-    // (`None` = before the first surviving base element), also recording each added key's anchor.
     struct Additions {
         leading: Vec<String>,
         after: HashMap<String, Vec<String>>,
@@ -327,8 +317,6 @@ fn merge_keyed_objects(
     let (o_keys, o_map, o_pos) = index_by_object_key(ours, key_field);
     let (t_keys, t_map, t_pos) = index_by_object_key(theirs, key_field);
 
-    // Base keys present in both sides determine clean relative ordering; base keys modified on one
-    // side and deleted on the other must still be visited so `value()` records their conflict.
     let mut both_present = HashSet::new();
     let mut conflict_deleted = Vec::new();
     for k in &b_keys {
@@ -464,7 +452,6 @@ mod tests {
             ),
             Outcome::Merged(obj(json!({"tags": ["a", "c", "d", "e"]})))
         );
-        // Conflicting reorders of the same surviving base elements conflict cleanly.
         assert_eq!(
             merge(
                 json!({"tags": ["a", "b", "c"]}),
@@ -473,7 +460,6 @@ mod tests {
             ),
             Outcome::Conflict(vec!["/fields/tags".into()])
         );
-        // Conflicting relative orders of shared additions conflict cleanly (leading and anchored).
         assert_eq!(
             merge(
                 json!({"tags": []}),
@@ -490,7 +476,6 @@ mod tests {
             ),
             Outcome::Conflict(vec!["/fields/tags".into()])
         );
-        // Shared addition placed at different anchors conflicts cleanly.
         assert_eq!(
             merge(
                 json!({"tags": ["x", "y"]}),
@@ -499,7 +484,6 @@ mod tests {
             ),
             Outcome::Conflict(vec!["/fields/tags".into()])
         );
-        // Compatible shared additions merge while preserving relative order around shared keys.
         assert_eq!(
             merge(
                 json!({"tags": []}),
@@ -512,7 +496,6 @@ mod tests {
 
     #[test]
     fn keyed_object_lists_merge_by_uid_and_id() {
-        // Independent field edits on the same item + independent additions + deletion all merge.
         assert_eq!(
             merge(
                 json!({"items": [{"uid": "u1", "name": "One", "count": 1}, {"uid": "u2", "name": "Two"}]}),
@@ -525,7 +508,6 @@ mod tests {
                 {"uid": "u4", "name": "Four"}
             ]})))
         );
-        // Same field on the same item at a consistent index conflicts with its zero-based array JSON Pointer.
         assert_eq!(
             merge(
                 json!({"items": [{"id": 1, "name": "A"}]}),
@@ -534,7 +516,6 @@ mod tests {
             ),
             Outcome::Conflict(vec!["/fields/items/0/name".into()])
         );
-        // Modify vs delete on the same item at index 0 conflicts at /fields/items/0.
         assert_eq!(
             merge(
                 json!({"items": [{"id": 1, "name": "A"}]}),
@@ -543,7 +524,6 @@ mod tests {
             ),
             Outcome::Conflict(vec!["/fields/items/0".into()])
         );
-        // When an item shifted positions across sides, fall back to the list-level JSON Pointer.
         assert_eq!(
             merge(
                 json!({"items": [{"uid": "u1", "name": "A"}]}),

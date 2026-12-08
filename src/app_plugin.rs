@@ -1,7 +1,3 @@
-//! The generated app plugin, `spacepress-app-<name>`: every file in it, as (path below the plugins
-//! directory, bytes). `spacepress build` (`emit::app_files`) and the browser compiler
-//! (`wasm::compile`) both build the plugin through [`package`].
-//!
 //! User-authored compiled artifacts (`sp/app/schema.php`, `sp/app/functions.php`, migrations,
 //! client modules, assets) are never stamped with a forced GPL-2.0-or-later header or `LICENSE`
 //! file unless the user explicitly sets a GPL license via `defineConfig({ license })`.
@@ -14,7 +10,6 @@
 
 use crate::{pipeline::Built, platform, schema};
 
-/// Minimal WordPress plugin bootstrap shim delegating to `SpacePress\Wp\Runtime::app`.
 /// Emits a `License:` header only when `schema.license` is explicitly configured.
 fn render_bootstrap(vars: &[(&'static str, String)], license: Option<&str>) -> String {
     let license_line = license.map(|lic| format!(" * License: {lic}\n")).unwrap_or_default();
@@ -136,10 +131,6 @@ pub(crate) fn is_gpl2_license(license: &str) -> bool {
     )
 }
 
-/// Packages the app plugin's files and renders `schema.php`: writes `sp/app/public-files.json`
-/// (manifest of safe root-symlinkable `public/` files and their 12-hex content digests) and copies
-/// only safe `public/` files (never PHP or dotfiles outside `.well-known/`), plus `public/.htaccess`.
-///
 /// Note: for explicit GPL-2.0 `defineConfig({ license })` configs, CLI packaging (`emit::app_files`)
 /// additionally appends `spacepress-app-<name>/LICENSE` from external runtime assets; `wasm::compile`
 /// returns this output directly without embedding GPL text in the browser binary.
@@ -150,7 +141,6 @@ pub(crate) fn package(
 ) -> (String, Vec<(String, Vec<u8>)>) {
     use sha2::{Digest, Sha256};
 
-    // Literal `sp/app/` page paths win over a `public/` file of the same path.
     let literal_pages: std::collections::HashSet<String> = built
         .schema
         .app
@@ -200,8 +190,6 @@ pub(crate) fn package(
     (schema_php, files)
 }
 
-/// The app plugin's files. `migrations` are the ledger's files by name (only `.sql` ones go in);
-/// `public` holds the project's `public/` files by path below it.
 fn build_files(
     built: &Built,
     schema: &schema::Schema,
@@ -233,8 +221,6 @@ fn build_files(
         at("sp/app/functions.map.php"),
         built.functions_map_php.as_bytes().to_vec(),
     ));
-    // Public file manifest: always written (even `{}`) so removing the last `public/` file
-    // overwrites any stale manifest on disk and triggers root-symlink cleanup.
     files.push((
         at("sp/app/public-files.json"),
         serde_json::to_vec(manifest).expect("public files manifest serializes"),
@@ -246,22 +232,16 @@ fn build_files(
         );
         files.push((at("sp/app/references.php"), php.into_bytes()));
     }
-    // The API's description, which the site serves at /wp-json/spacepress/v1/openapi.json (SpacePress\OpenApi).
     files.push((
         at("sp/app/openapi.json"),
         crate::openapi::render(&built.openapi).into_bytes(),
     ));
-    // The project's styles (`sp/theme.json`), which the runtime merges over the active theme's
-    // theme.json, below the site owner's Global Styles (SpacePress\Wp\ThemeStyles).
     if let Some(theme) = &built.theme {
         files.push((
             at(crate::theme::SHIPPED),
             (serde_json::to_string_pretty(theme).expect("JSON") + "\n").into_bytes(),
         ));
     }
-    // `defineConfig({ style })`: its theme.json with the project's file merged over it, the semantic
-    // variables and dark variant the runtime inlines on the site and in the editor canvas, and the
-    // build-time token sheet a host loads for its own UI.
     if let Some(style) = &schema.style {
         let layer = crate::theme::combine(Some(crate::theme::theme_json(style)), built.theme.clone())
             .expect("a generated layer");
@@ -279,17 +259,11 @@ fn build_files(
             crate::theme::host_css(style, &light).into_bytes(),
         ));
     }
-    // Each `page.md`'s Markdown, which the site stores as a WordPress Page on its first request.
     if let Some(bodies) = crate::content_page::bodies_php(schema) {
         files.push((at("sp/app/content.php"), bodies.into_bytes()));
     }
-    // The typed client as a browser module (`@spacepress/client`): what keeps a page's data live, so it
-    // polls and subscribes with the same code every other caller of the API runs.
     if let Some((_, js)) = built.client_files.iter().find(|(name, _)| name == "client.js") {
-        // Minified for the browser; sp/_generated/client/client.js keeps the readable source.
         let js = crate::minify::module(&String::from_utf8_lossy(js)).into_bytes();
-        // Its name is fixed, so the page loads it with this digest of its bytes as the version
-        // (`SpacePress\Islands::registerClient`): a new build's client is never an old cached copy.
         use sha2::Digest;
         let version = crate::hex(&sha2::Sha256::digest(&js)[..6]);
         files.push((at("sp/app/client/spacepress-client.js"), js));
@@ -298,7 +272,6 @@ fn build_files(
             format!("<?php\n\n// Generated by `spacepress build`. Do not edit.\n\nreturn '{version}';\n").into_bytes(),
         ));
     }
-    // Compiled `"use client"` stores, which the page loads as script modules (generator B).
     for island in schema.islands.values() {
         if let Some((file, source)) = &island.entry {
             files.push((at(&format!("sp/app/client/{file}")), source.as_bytes().to_vec()));
@@ -308,11 +281,9 @@ fn build_files(
             island.shipped.as_bytes().to_vec(),
         ));
     }
-    // Those are named by their bytes (`stem.<12 hex>.js`): browsers may keep them for good.
     if !schema.islands.is_empty() {
         files.push((at("sp/app/client/.htaccess"), CLIENT_HTACCESS.as_bytes().to_vec()));
     }
-    // Imported stylesheets and images, named by their bytes (`crate::assets`).
     if !schema.assets.is_empty() {
         files.push((
             at(&format!("{}/.htaccess", crate::assets::DIR)),
@@ -374,7 +345,6 @@ fn build_files(
         }
     }
 
-    // Build-recorded immutable public asset map (always written so stale entries are overwritten).
     let immutable_map: serde_json::Map<String, serde_json::Value> = immutable_public
         .iter()
         .map(|rel| (rel.clone(), serde_json::Value::Bool(true)))
@@ -421,9 +391,6 @@ fn build_files(
     files
 }
 
-/// The cache header for the content-hashed store modules in `sp/app/client/`, as
-/// `crate::assets::HTACCESS` gives the hashed assets; `spacepress-client.js` has a fixed name and a
-/// version instead, so it is left out.
 const CLIENT_HTACCESS: &str = "# Generated by `spacepress build`. Each store module here is named by a hash of its bytes.\n<FilesMatch \"\\.[0-9a-f]{12}\\.js$\">\n  <IfModule mod_headers.c>\n    Header set Cache-Control \"public, max-age=31536000, immutable\"\n  </IfModule>\n  <IfModule !mod_headers.c>\n    <IfModule mod_expires.c>\n      ExpiresActive On\n      ExpiresDefault \"access plus 1 year\"\n    </IfModule>\n  </IfModule>\n</FilesMatch>\n";
 
 /// SpacePress's plugins for this app, in the order WordPress must activate them: the runtime, then the
@@ -462,7 +429,6 @@ pub(crate) fn app_readme(slug: &str, license: Option<&str>) -> String {
 
 pub(crate) fn plugin_vars(schema: &schema::Schema, schema_php: &str) -> Vec<(&'static str, String)> {
     let hash = {
-        // FNV-1a: a stable fingerprint of the built schema (changes when the plugin must migrate).
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
         for b in schema_php.bytes() {
             h ^= u64::from(b);
@@ -494,7 +460,6 @@ pub(crate) fn plugin_vars(schema: &schema::Schema, schema_php: &str) -> Vec<(&'s
     ]
 }
 
-/// `{{key}}` → value. Unknown placeholders are left as they are.
 pub(crate) fn substitute(text: &str, vars: &[(&'static str, String)]) -> String {
     let mut out = text.to_string();
     for (k, v) in vars {

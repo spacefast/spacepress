@@ -7,41 +7,11 @@ namespace SpacePress\Wp;
 use SpacePress\HttpError;
 use SpacePress\Js;
 
-/**
- * `/wp-json/spacepress/v1` (spec §3a): one clean HTTP shape over core's routes. Every request is dispatched
- * to the core route with `rest_do_request()` as the caller, and only input and output are mapped, so
- * there is no second permission check, query path or write path to disagree with core:
- *
- *   GET    /wp-json/spacepress/v1/<kind>          → GET  /wp/v2/<base>        { data: rows, cursor }
- *   GET    /wp-json/spacepress/v1/<kind>/<id>     → GET  /wp/v2/<base>/<id>   { data: row } (`?format=md`: markdown)
- *   POST   /wp-json/spacepress/v1/<kind>          → POST /wp/v2/<base>        SpacePress input → core input
- *   PATCH  /wp-json/spacepress/v1/<kind>/<id>     → POST /wp/v2/<base>/<id>
- *   DELETE /wp-json/spacepress/v1/<kind>/<id>     → DELETE /wp/v2/<base>/<id> (post kinds: force)
- *   GET    /wp-json/spacepress/v1/me              → GET  /wp/v2/users/me      { id, name, role } + the user's row
- *   POST   /wp-json/spacepress/v1/actions/<name>  → /wp-abilities/v1/abilities/<app>/<name>/run (GET if readonly)
- *   GET/PATCH /wp-json/spacepress/v1/<global>      → the global's get/update Ability, through the same run route
- *   GET/PATCH /wp-json/spacepress/v1/settings      → GET /wp/v2/settings (public fields from the index for others)
- *   GET    /wp-json/spacepress/v1/menus[/<loc>]    → /wp/v2/menu-locations + /wp/v2/menu-items, public locations only
- *   POST   /wp-json/spacepress/v1/_live           → subscribed reads: "not modified" or fresh results (Live\Module)
- *   GET    /wp-json/spacepress/v1                 → the app's schema: kinds, fields, actions (`spacepress pull`)
- *   …/<kind>/<id>/staged[/compare|/promote|/preview] → a post kind's staged version ({@see Staged})
- *
- * Errors are RFC 9457 problem documents mapped from core's `WP_Error`. It is one route on WordPress's
- * REST server (`spacepress/v1`), so core does what every `/wp-json` route gets: authentication (the
- * cookie with `X-WP-Nonce`, an application password, or a SpacePress Identity bearer token), CORS and
- * preflights, `_method` and `X-HTTP-Method-Override`, and `HEAD`. The callback answers with
- * SpacePress's own body and headers ({@see served()}).
- * 0.8's `/__zero/config`, `/__zero/run`, `/__zero/auth/*` and `/__zero/realtime/events` are not
- * this facade's and are never answered here.
- */
 final class Facade {
 
-	/** The default REST namespace the API is served under. */
 	public const NAMESPACE = 'spacepress/v1';
-	/** The API's default path on a site with WordPress's default REST prefix (`rest_url()` gives the real one). */
 	public const PREFIX = '/wp-json/' . self::NAMESPACE;
 
-	/** Active REST namespace (hosts may override via SP_API_NAMESPACE or `sp_api_namespace`). */
 	public static function apiNamespace(): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$ns = defined( 'SP_API_NAMESPACE' ) && is_string( SP_API_NAMESPACE ) && SP_API_NAMESPACE !== ''
 			? SP_API_NAMESPACE
@@ -56,16 +26,10 @@ final class Facade {
 		return trim( $ns, '/' );
 	}
 
-	/** The absolute URL of a facade path (`/media/42`), as WordPress's REST URL. */
 	public static function url( string $path = '' ): string {
 		return rest_url( self::apiNamespace() . $path );
 	}
 
-	/**
-	 * SpacePress's row of a post kind as $viewer reads it (field masks, system fields), or null when the
-	 * read rule doesn't cover it. Core has already decided the item is readable; this only gives the
-	 * facade SpacePress's own shape of it (PostsController puts it on the facade's dispatches).
-	 */
 	public static function spRow( string $collection, int $id, \SpacePress\Viewer $viewer ): ?object { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$key = $collection . "\0" . ( $viewer->user['id'] ?? 0 ) . "\0" . ( $viewer->user['role'] ?? '' );
 		if ( ! isset( self::$rows[ $key ] ) || ! array_key_exists( $id, self::$rows[ $key ] ) ) {
@@ -76,15 +40,8 @@ final class Facade {
 		return null === $row ? null : (object) PostMeta::values( $collection, $row, array_map( 'strval', array_keys( $row ) ) );
 	}
 
-	/** @var array<string, array<int, ?array>> SpacePress's rows by collection and viewer, then id, for this dispatch's page */
 	private static array $rows = array();
 
-	/**
-	 * SpacePress's rows for $ids as $viewer reads them, in one query: a list page costs one read for all
-	 * its rows, not one per row. Ids the read rule leaves out are recorded as null.
-	 *
-	 * @param list<int> $ids
-	 */
 	public static function prefetch( string $collection, array $ids, \SpacePress\Viewer $viewer ): void {
 		$key     = $collection . "\0" . ( $viewer->user['id'] ?? 0 ) . "\0" . ( $viewer->user['role'] ?? '' );
 		$missing = array_values( array_diff( array_map( 'intval', $ids ), array_keys( self::$rows[ $key ] ?? array() ) ) );
@@ -115,20 +72,16 @@ final class Facade {
 				$handler = array(
 					'methods'             => array( 'GET', 'POST', 'PUT', 'PATCH', 'DELETE' ),
 					'callback'            => static fn ( \WP_REST_Request $request ): \WP_REST_Response => self::answer( $plugin, $request ),
-					// Each path is checked by what it dispatches to: core's route, the ability's own check.
 					'permission_callback' => '__return_true',
 				);
 				$namespace = self::apiNamespace();
 				register_rest_route( $namespace, '/(?P<path>.+)', $handler );
-				// The namespace's own path is the app's schema, in place of core's namespace index.
 				rest_get_server()->register_route( $namespace, '/' . $namespace, array( $handler ), true );
 			}
 		);
 		add_filter( 'request', array( self::class, 'decoded' ) );
-		add_filter( 'rest_authentication_errors', array( self::class, 'authenticate' ), 1 ); // after AgentScope::booted()
+		add_filter( 'rest_authentication_errors', array( self::class, 'authenticate' ), 1 );
 		add_filter( 'rest_pre_serve_request', array( self::class, 'served' ), 100, 3 );
-		// The API's own headers, and the same on core's ability run route, where the typed client runs
-		// the app's actions (an Idempotency-Key, a SpacePress-Signature).
 		add_filter(
 			'rest_allowed_cors_headers',
 			static fn ( array $headers, mixed $request = null ): array => $request instanceof \WP_REST_Request
@@ -147,13 +100,10 @@ final class Facade {
 		);
 	}
 
-	/** The answer the API's callback made for this request: status, headers, body. */
 	private static ?array $answer = null;
 
-	/** The API path being answered ('' for the schema), once core has dispatched to the API. */
 	private static ?string $serving = null;
 
-	/** The API's callback: SpacePress's answer, sent as it is by {@see served()}. */
 	private static function answer( Plugin $plugin, \WP_REST_Request $request ): \WP_REST_Response {
 		$path          = self::below( (string) $request->get_route() ) ?? '';
 		self::$serving = $path;
@@ -161,7 +111,6 @@ final class Facade {
 			if ( $plugin->unavailable() !== null ) {
 				throw new HttpError( 503, 'unavailable', Plugin::UNAVAILABLE );
 			}
-			// The route is decoded ({@see decoded()}); route() takes the path as sent, one segment at a time.
 			$sent         = implode( '/', array_map( 'rawurlencode', explode( '/', $path ) ) );
 			self::$answer = self::route( $plugin, $request->get_method(), $sent, self::query(), $request->get_body() );
 		} catch ( HttpError | \SpacePress\JsError $e ) {
@@ -171,12 +120,6 @@ final class Facade {
 		return new \WP_REST_Response( array(), self::$answer[0] );
 	}
 
-	/**
-	 * rest_pre_serve_request: the API's answer goes out as SpacePress made it (its own body, headers and
-	 * status), and a request core refused before the API ran (a bad nonce, a scoped credential, a
-	 * malformed JSON body) gets the same answer as a problem document, or a form its flash. Every
-	 * answer depends on who asks, so Batcache keeps none.
-	 */
 	public static function served( mixed $served, mixed $result, mixed $request ): mixed {
 		if ( $served || ! $request instanceof \WP_REST_Request || ( $path = self::below( (string) $request->get_route() ) ) === null ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
 			return $served;
@@ -188,7 +131,7 @@ final class Facade {
 		self::$answer = null;
 		if ( null === $answer ) {
 			if ( ! $result instanceof \WP_REST_Response || ! $result->is_error() ) {
-				return $served; // core's own answer: a preflight's route description
+				return $served;
 			}
 			$error   = $result->as_error();
 			$problem = \SpacePress\App::problem( self::from_wp_error( $error, $result->get_status() ) );
@@ -206,24 +149,18 @@ final class Facade {
 			header( $name . ': ' . $value, true );
 		}
 		if ( $request->get_method() !== 'HEAD' ) {
-			\SpacePress\Response::emit( $body ); // a file download streams through its closure
+			\SpacePress\Response::emit( $body );
 		}
 
 		return true;
 	}
 
-	/** @return array{int, array<string, string>, string} */
 	private static function problem_answer( array $problem ): array {
-		// Storage behind the build is short-lived: a client retries shortly.
 		$retry = 503 === $problem['status'] ? array( 'Retry-After' => '5' ) : array();
 
 		return array( $problem['status'], array( 'Content-Type' => 'application/problem+json' ) + $retry + self::PRIVATE, (string) Js::jsonStringify( $problem ) );
 	}
 
-	/**
-	 * @param array<string, mixed> $query
-	 * @return array{int, array<string, string>, string|\Closure}
-	 */
 	public static function route( Plugin $plugin, string $method, string $path, array $query, string $body ): array {
 		$mutating = in_array( $method, array( 'POST', 'PUT', 'PATCH', 'DELETE' ), true );
 		if ( $mutating ) {
@@ -240,10 +177,6 @@ final class Facade {
 		return $response;
 	}
 
-	/**
-	 * @param array<string, mixed> $query
-	 * @return array{int, array<string, string>, string|\Closure}
-	 */
 	private static function route_dispatch( Plugin $plugin, string $method, string $path, array $query, string $body ): array {
 		$segments = array_map( 'rawurldecode', array_values( array_filter( explode( '/', $path ), static fn ( $s ) => '' !== $s ) ) );
 		$kinds    = Kinds::all( $plugin );
@@ -252,14 +185,12 @@ final class Facade {
 		if ( null === $name ) {
 			\SpacePress\App::allow( $method, array( 'GET', 'HEAD' ) );
 
-			$plugin->app(); // the running app describes itself fully (its site id, for sync)
+			$plugin->app();
 
 			return self::json( 200, array( 'data' => Kinds::describe( $plugin ) ) );
 		}
 		if ( 'me' === $name && count( $segments ) === 1 ) {
 			\SpacePress\App::allow( $method, array( 'GET', 'HEAD' ) );
-			// The signed-in user: `id`, `name` and SpacePress's `role`, with the users row as this viewer
-			// reads it (a member's own fields) merged in; null when signed out.
 			$user = WpAuth::current();
 			if ( null === $user ) {
 				return self::json( 200, array( 'data' => null ) );
@@ -272,10 +203,10 @@ final class Facade {
 			return self::action( $plugin, $method, $segments[1], $query, $body );
 		}
 		if ( $name === \SpacePress\Live\Module::ROUTE && count( $segments ) === 1 ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
-			return \SpacePress\Live\Module::serve( $plugin, $method, $body ); // reactive queries: its own file
+			return \SpacePress\Live\Module::serve( $plugin, $method, $body );
 		}
 		if ( $name === \SpacePress\Live\Module::ROUTE && count( $segments ) === 2 && 'region' === $segments[1] ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
-			return \SpacePress\Live\Module::serve_region( $plugin, $method, $query ); // targeted <Live> fragment endpoint
+			return \SpacePress\Live\Module::serve_region( $plugin, $method, $query );
 		}
 		if ( SyncTransport::ROUTE_SYNC === $name && count( $segments ) === 1 ) {
 			return SyncTransport::serve_sync( $plugin, $method, $query, $body );
@@ -287,9 +218,6 @@ final class Facade {
 			return self::global( $plugin, $method, $name, $body );
 		}
 		if ( \SpacePress\Extensions::routeHandler( $name ) !== null && ( 'media' !== $name || ( $segments[2] ?? null ) === 'file' ) ) {
-			// SpacePress's own features with no core route (sign-in, sync, private files and the
-			// streams of uploads kept off the web root): their one implementation, under the facade's
-			// prefix. Media rows themselves are the built-in kind, served by core's media route.
 			[$status, $headers, $out] = $plugin->app()->handle( $method, '/' . implode( '/', array_map( 'rawurlencode', $segments ) ), $query, $body, self::headers(), $_FILES, $_POST );
 			$cached                   = array_filter( array_keys( $headers ), static fn ( $h ) => strtolower( (string) $h ) === 'cache-control' ) !== array();
 
@@ -315,7 +243,6 @@ final class Facade {
 			}
 			self::gate( $kind, 'POST' === $method ? 'create' : 'list' );
 			if ( 'POST' === $method && 'comments' === $kind['type'] && \SpacePress\Render\Forms::posted() ) {
-				// `<Comments>`'s form without JavaScript: the same create, then 303 back to the page.
 				return self::form_submit(
 					$body,
 					'comments',
@@ -349,7 +276,6 @@ final class Facade {
 			return self::revisions( $kind, $method, self::id( $kind, $segments[1] ), array_slice( $segments, 3 ), $query, $body );
 		}
 		if ( 'post' === $kind['type'] && ( $segments[2] ?? null ) === 'staged' && count( $segments ) <= 4 ) {
-			// A kind's staged versions ({@see Staged}): SpacePress's own, with no core route to map.
 			self::gate( $kind, 'update' );
 			[$status, $data] = Staged::route( (string) $kind['name'], self::id( $kind, $segments[1] ), $method, array_slice( $segments, 3 ), $query, self::body( $body ) );
 
@@ -393,7 +319,6 @@ final class Facade {
 		);
 		$item = "$base/" . rawurlencode( (string) $id );
 		if ( 'PATCH' === $method ) {
-			// `_rev` and `takeover` are the write's conditions ({@see Rev}), not fields.
 			[$patch, $rev, $takeover] = in_array( $kind['type'], array( 'post', 'table' ), true ) ? Rev::split( self::body( $body ) ) : array( self::body( $body ), null, false );
 			$row                      = Rev::guarded(
 				(string) $kind['name'],
@@ -408,8 +333,6 @@ final class Facade {
 			return self::json( 200, array( 'data' => self::rev( $kind, Kinds::row( $kind, $row ) ) ) );
 		}
 		if ( 'DELETE' === $method ) {
-			// Soft-deletable First kinds go through SpacePress's soft-delete pipeline (Trash for posts,
-			// _live = NULL for SQL tables). Non-soft-deletable kinds keep permanent core delete (`force: true`).
 			if ( Kinds::first( $kind ) && ( $kind['spec']['softDelete'] ?? false ) ) {
 				$viewer = CoreAccess::viewer() ?? throw new HttpError( 403, 'suspended', 'This account is suspended' );
 				$db     = $plugin->db();
@@ -442,7 +365,7 @@ final class Facade {
 				'users' => array(
 					'force'    => true,
 					'reassign' => false,
-				), // the member's posts are kept, unowned
+				),
 				default => array(),
 			};
 			if ( 'media' === $kind['type'] ) {
@@ -465,8 +388,6 @@ final class Facade {
 			return self::json( 200, array( 'data' => Kinds::row( $kind, $out['previous'] ?? $out ) ) );
 		}
 		if ( 'post' === $kind['type'] && isset( $query['locale'] ) && '*' !== $query['locale'] ) {
-			// `?locale=fr` on an item: the member of its translation group in that locale (else the
-			// group's fallback), as SpacePress's read pipeline resolves it for this viewer.
 			$member = self::dispatch(
 				'GET',
 				$base,
@@ -480,7 +401,7 @@ final class Facade {
 		}
 		$row = self::dispatch( 'GET', $item, self::context( $kind ) + array_intersect_key( $query, Kinds::first( $kind ) ? array( 'with' => true ) : array( 'password' => true ) ) );
 		if ( Kinds::first( $kind ) && Kinds::row( $kind, $row ) === null ) {
-			throw HttpError::notFound( "No {$kind['name']} row with id $id" ); // SpacePress's read rule doesn't cover it
+			throw HttpError::notFound( "No {$kind['name']} row with id $id" );
 		}
 		if ( ( $query['format'] ?? null ) === 'md' ) {
 			$markdown = Kinds::markdown( $kind, $row ) ?? throw HttpError::notFound( "{$kind['name']} has no Markdown form" );
@@ -498,7 +419,6 @@ final class Facade {
 		return self::json( 200, array( 'data' => self::rev( $kind, Kinds::row( $kind, $row ) ) ) );
 	}
 
-	/** Public markup supplied by plugins for an external frontend. The context comes from the caller. */
 	private static function page_fragments( string $method, array $query ): array {
 		\SpacePress\App::allow( $method, array( 'GET', 'HEAD' ) );
 		if ( is_user_logged_in() ) {
@@ -520,7 +440,6 @@ final class Facade {
 			'bodyStart' => '',
 			'bodyEnd'   => '',
 		);
-		// Trusted callbacks must escape any caller-supplied context they include in their public HTML.
 		$fragments = apply_filters( 'sp_public_page_fragments', $slots, $context );
 		foreach ( $slots as $name => $_empty ) {
 			if ( ! is_array( $fragments ) || ! is_string( $fragments[ $name ] ?? null ) ) {
@@ -532,10 +451,6 @@ final class Facade {
 		return self::json( 200, array( 'data' => $slots ) );
 	}
 
-	/**
-	 * A list request's page: `limit` (default 50, at most 100), then `offset` or the opaque `cursor` a
-	 * previous page of this API returned. @return array{int, int} [limit, offset]
-	 */
 	private static function paging( array $query ): array {
 		$limit = isset( $query['limit'] ) ? (int) $query['limit'] : self::LIMIT;
 		if ( $limit < 1 || (string) $limit !== (string) ( $query['limit'] ?? $limit ) ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
@@ -559,18 +474,14 @@ final class Facade {
 		return array( min( $limit, self::MAX_LIMIT ), $offset );
 	}
 
-	/** The opaque cursor of the page starting at $next, or null when $next is past the last of $total. */
 	private static function cursor( int $next, int $total ): ?string {
 		return $next < $total ? rtrim( strtr( base64_encode( (string) json_encode( array( 'offset' => $next ) ) ), '+/', '-_' ), '=' ) : null;
 	}
 
-	/** A list: SpacePress's `where`/`orderBy`/`with`/`search`, `limit` and an opaque `cursor` (the next page). */
 	private static function list( array $kind, array $query ): array {
 		[$limit, $offset] = self::paging( $query );
 		$paging           = array( 'per_page' => $limit ) + ( $offset > 0 ? array( 'offset' => $offset ) : array() );
 		if ( Kinds::first( $kind ) ) {
-			// `where` is always SpacePress's (an empty filter when none was given): SpacePress's pipeline picks the
-			// rows, so its read rule and draft visibility decide, not core's default status filter.
 			$params = array_intersect_key( $query, array_flip( array( 'where', 'orderBy', 'with', 'search', 'locale', 'deleted' ) ) )
 				+ array( 'where' => '{}' ) + $paging + self::context( $kind );
 			if ( 'post' === $kind['type'] && isset( $query['deleted'] ) && 'exclude' !== $query['deleted'] ) {
@@ -619,13 +530,10 @@ final class Facade {
 				);
 			}
 			if ( isset( $query['status'] ) ) {
-				// `status` is shorthand for a filter on `status`, ANDed with `where`.
 				$where           = Js::decodeJson( (string) $params['where'] );
 				$params['where'] = (string) Js::jsonStringify( array( 'AND' => array( $where, array( 'status' => (string) $query['status'] ) ) ) );
 			}
 		} else {
-			// A WordPress kind: core's own filters (`search`, `post`, `parent`, `status`, ...), as core
-			// accepts them for this viewer.
 			$params = array_diff_key(
 				$query,
 				array(
@@ -646,7 +554,6 @@ final class Facade {
 		$cursor   = self::cursor( $offset + $limit, (int) $total );
 
 		$rows = array_values( array_filter( Kinds::rows( $kind, $rows ), static fn ( $r ) => null !== $r ) );
-		// Post and SQL table kinds with revisions carry their live `_rev` ({@see Rev}), read for the whole page at once.
 		$rows = in_array( $kind['type'], array( 'post', 'table' ), true ) ? Rev::attachAll( (string) $kind['name'], $rows ) : $rows;
 
 		return self::json(
@@ -655,24 +562,13 @@ final class Facade {
 				'data'   => $rows,
 				'cursor' => $cursor,
 			)
-			// The SpacePress users read rule may hide rows after WordPress counted them.
 			+ ( null !== $total && 'users' !== $kind['type'] ? array( 'total' => (int) $total ) : array() )
 		);
 	}
 
-	/**
-	 * `POST /actions/<name>` (`GET` when readonly): the action's Ability through core's run route
-	 * (`/wp-abilities/v1/abilities/<app>/<name>/run`), so core's own checks decide (input, permission,
-	 * execution, output) and the facade only maps: the facade method onto the one the run route takes
-	 * (GET for readonly, DELETE for destructive + idempotent, POST otherwise), `{ input }` in, `{ data }`
-	 * out. An `agents: false` action is the app's own to call ({@see Abilities\SpacePressAbility}).
-	 */
 	private static function action( Plugin $plugin, string $method, string $name, array $query, string $body ): array {
 		$action = $plugin->schema->actions()[ $name ] ?? throw HttpError::notFound( "Unknown action '$name'" );
 		if ( ( $action['signature'] ?? null ) !== null ) {
-			// An inbound webhook signs the raw body, which an Ability input can't carry: SpacePress's own
-			// action path verifies the signature (the caller is anonymous after it). It moves to
-			// `app/**/route.ts` with the authoring cutover, and this branch goes with the option.
 			\SpacePress\App::allow( $method, array( 'POST' ) );
 
 			return $plugin->app()->handle( 'POST', '/actions/' . rawurlencode( $name ), array(), $body, self::headers() );
@@ -691,14 +587,6 @@ final class Facade {
 		return array( $status, self::$passed + $headers, $out );
 	}
 
-	/**
-	 * A browser's form post to an action (`<form action={name}>`, rendering.md §4.2): the fields read
-	 * as the action's input, the action run as a JSON call runs it, and `303 See Other` back to the
-	 * page with the result or the error in a flash. Only a form on this site's own pages may post:
-	 * a cross-site `Origin` is refused before anything runs.
-	 *
-	 * @return array{int, array<string, string>, string}
-	 */
 	private static function form( Plugin $plugin, array $action, string $name, string $body ): array {
 		return self::form_submit(
 			$body,
@@ -712,12 +600,6 @@ final class Facade {
 		);
 	}
 
-	/**
-	 * A browser's form post: refused from another site's page, else $run, and either way `303` back
-	 * to the page with the result or the problem in the flash `$flash` reads.
-	 *
-	 * @return array{int, array<string, string>, string}
-	 */
 	private static function form_submit( string $body, string $flash, \Closure $run ): array {
 		try {
 			$origin = $_SERVER['HTTP_ORIGIN'] ?? null;
@@ -733,7 +615,6 @@ final class Facade {
 		}
 	}
 
-	/** What a browser's form post to `$path` flashes under (an action's name, or `comments`), if this request is one. */
 	private static function formAction( string $method, string $path ): ?string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$segments = array_values( array_filter( explode( '/', $path ), static fn ( $s ) => '' !== $s ) );
 		if ( 'POST' !== $method || ! \SpacePress\Render\Forms::posted() ) {
@@ -746,7 +627,6 @@ final class Facade {
 		return count( $segments ) === 2 && 'actions' === $segments[0] ? rawurldecode( $segments[1] ) : null;
 	}
 
-	/** `GET`/`PATCH /<global>` (spec §3a): the global's read and update Abilities through the run route. */
 	private static function global( Plugin $plugin, string $method, string $name, string $body ): array {
 		\SpacePress\App::allow( $method, array( 'GET', 'HEAD', 'PATCH' ) );
 		$op = 'PATCH' === $method ? 'update' : 'get';
@@ -754,16 +634,14 @@ final class Facade {
 		return self::json( 200, array( 'data' => self::ability( $plugin, 'global-' . Abilities\Register::kebab( $name ) . '-' . $op, 'update' === $op ? $body : '{}', "Unknown global '$name'" ) ) );
 	}
 
-	/** One run of the app's ability `<app>/<ability>` with $input (a JSON object) through core's run route. */
 	private static function ability( Plugin $plugin, string $ability, string $input, string $missing ): mixed {
 		$name   = Abilities\Register::kebab( $plugin->schema->name() ) . '/' . $ability;
 		$object = wp_get_ability( $name ) ?? throw HttpError::notFound( $missing );
-		self::body( $input ); // a JSON object, or the facade's 400/422
+		self::body( $input );
 		$annotations = (array) $object->get_meta_item( 'annotations', array() );
 		$method      = ! empty( $annotations['readonly'] ) ? 'GET' : ( ! empty( $annotations['destructive'] ) && ! empty( $annotations['idempotent'] ) ? 'DELETE' : 'POST' );
 		$request     = new \WP_REST_Request( $method, '/wp-abilities/v1/abilities/' . $name . '/run' );
 		if ( 'POST' === $method ) {
-			// The body as sent, so `{}` inside a json() value stays an object (Register::rawInput).
 			$request->set_header( 'content-type', 'application/json' );
 			$request->set_body( '{"input":' . ( trim( $input ) === '' ? '{}' : $input ) . '}' );
 		} else {
@@ -775,9 +653,6 @@ final class Facade {
 				$request->set_header( $header, $value );
 			}
 		}
-		// The only elevation the facade makes: for this one run, an `agents: false` ability (hidden
-		// from core REST discovery and MCP) is shown to core's run route, which still runs every check
-		// of its own (input, permission callback, output). Nothing else the facade dispatches sees it.
 		$previous      = self::$running;
 		self::$running = $name;
 		try {
@@ -799,32 +674,22 @@ final class Facade {
 
 	private static ?string $running = null;
 
-	/** The ability the API is running through core's run route right now, if any. */
 	public static function running(): ?string {
 		return self::$running;
 	}
 
-	/** @var array<string, string> response headers of the last ability run the facade passes on */
 	private static array $passed = array();
 
-	// ================================================================ dispatch
-
-	/**
-	 * One internal core dispatch as the current user: its data, or its `WP_Error` thrown as SpacePress's
-	 * problem. $expect is the success status core answers with.
-	 */
 	private static function dispatch( string $method, string $route, array $params, mixed $body = null, int $expect = 200 ): mixed {
 		return self::unwrap( self::run( self::request( $method, $route, $params, $body ) ), $expect );
 	}
 
 	private static int $depth = 0;
 
-	/** Whether a core route is answering one of the facade's own dispatches right now. */
 	public static function dispatching(): bool {
 		return self::$depth > 0;
 	}
 
-	/** @var list<array{string, string}> the method and route of each core dispatch in progress, innermost last */
 	private static array $dispatches = array();
 
 	/**
@@ -839,7 +704,7 @@ final class Facade {
 	}
 
 	private static function run( \WP_REST_Request $request ): \WP_REST_Response {
-		self::$rows = array(); // each core dispatch reads its own page fresh: nothing outlives it
+		self::$rows = array();
 		++self::$depth;
 		self::$dispatches[] = array( $request->get_method(), (string) $request->get_route() );
 		try {
@@ -880,13 +745,6 @@ final class Facade {
 		return $data;
 	}
 
-	/**
-	 * RFC 9457 from core's `WP_Error`: SpacePress's own codes keep their name, and core's reach clients as
-	 * SpacePress's. The codes core ships today map by name, as they always have. A `rest_*` code this list
-	 * doesn't name (one a core release adds or renames) maps by the status core gives it, so it still
-	 * reaches clients as SpacePress's: 401 or 403 is `unauthenticated` or `forbidden`, 404 `not_found`, 405
-	 * `method_not_allowed`, 400 `invalid_input`. Any other code passes through.
-	 */
 	private static function from_wp_error( \WP_Error $error, int $status ): HttpError {
 		$data   = $error->get_error_data();
 		$status = is_array( $data ) && is_int( $data['status'] ?? null ) ? $data['status'] : $status;
@@ -914,7 +772,6 @@ final class Facade {
 			$status = 401;
 		}
 		$pointer = is_array( $data ) && is_string( $data['pointer'] ?? null ) ? $data['pointer'] : null;
-		// Core's role check refuses the `roles` the facade sent for SpacePress's `role`.
 		$pointer ??= match ( $wp ) {
 			'rest_cannot_edit_roles', 'rest_user_invalid_role' => '/role',
 			default => null,
@@ -923,13 +780,6 @@ final class Facade {
 		return new HttpError( $status, $code, $error->get_error_message(), $pointer );
 	}
 
-	// ================================================================ request parsing
-
-	/**
-	 * The API path of this request ('' for the schema), or null when it isn't the API's. WordPress
-	 * decides that, not the URL: the request is REST (`REST_REQUEST`, which core defines once it has
-	 * parsed a REST route) and the route it parsed is below the API's namespace. Null until then.
-	 */
 	public static function path(): ?string {
 		if ( null !== self::$serving ) {
 			return self::$serving;
@@ -984,13 +834,12 @@ final class Facade {
 		$route = $GLOBALS['wp']->query_vars['rest_route'] ?? null;
 		$runs  = is_string( $route ) && defined( 'REST_REQUEST' ) && REST_REQUEST && preg_match( '#^/wp-abilities/v1/abilities/.+/run/?$#', $route ) === 1;
 		if ( ( self::path() !== null || $runs ) && isset( $_SERVER['PHP_AUTH_USER'], $_SERVER['PHP_AUTH_PW'] ) ) {
-			wp_get_current_user(); // a no-op when the request's user is already resolved
+			wp_get_current_user();
 		}
 
 		return $result;
 	}
 
-	/** The API path of a REST route ('' for the namespace itself), or null when the route isn't the API's. */
 	public static function below( string $route ): ?string {
 		$prefix = '/' . self::apiNamespace();
 		if ( strcasecmp( $route, $prefix ) === 0 ) {
@@ -1000,7 +849,6 @@ final class Facade {
 		return strncasecmp( $route, $prefix . '/', strlen( $prefix ) + 1 ) === 0 ? substr( $route, strlen( $prefix ) ) : null;
 	}
 
-	/** The raw query string, decoded as the facade's query arguments (no PHP renaming). */
 	private static function query(): array {
 		$out = array();
 		foreach ( explode( '&', (string) ( $_SERVER['QUERY_STRING'] ?? '' ) ) as $pair ) {
@@ -1010,14 +858,11 @@ final class Facade {
 			[$k, $v]                = array_pad( explode( '=', $pair, 2 ), 2, '' );
 			$out[ urldecode( $k ) ] = urldecode( $v );
 		}
-		// Transport metadata, as core's own routes consume it: api-fetch's locale hint, the nonce, the
-		// method override and the route of a `?rest_route=` request.
 		unset( $out['_locale'], $out['_wpnonce'], $out['_method'], $out['rest_route'] );
 
 		return $out;
 	}
 
-	/** A readonly action's GET input: `?input=<json>`, or the query's other arguments as strings. */
 	private static function query_input( array $query ): array {
 		if ( isset( $query['input'] ) ) {
 			return self::body( (string) $query['input'] );
@@ -1042,17 +887,10 @@ final class Facade {
 		return $decoded;
 	}
 
-	/** An item of a post kind as the API answers it: with its live `_rev` ({@see Rev}). */
 	private static function rev( array $kind, mixed $row ): mixed {
 		return in_array( $kind['type'], array( 'post', 'table' ), true ) ? Rev::attach( (string) $kind['name'], $row ) : $row;
 	}
 
-	/**
-	 * A write core's permission check refused, on a post kind's row its $op rule doesn't cover for this
-	 * viewer: SpacePress's answer for such a row, a 404 (a row outside the rule is not found, §1.6). Core's
-	 * check still decides; only the problem it answers changes. Refusals of a covered row (a field
-	 * rule, a data-dependent rule) keep their status and pointer.
-	 */
 	private static function outside( array $kind, string $op, int|string $id, callable $dispatch, array $data = array() ): mixed {
 		try {
 			return $dispatch();
@@ -1061,8 +899,6 @@ final class Facade {
 			if ( 'post' !== $kind['type'] || ! in_array( $e->status, array( 401, 403 ), true ) || null !== $e->pointer || null === $viewer ) {
 				throw $e;
 			}
-			// As SpacePress's write pipeline answers: a rule that refuses this viewer (and this data) is
-			// 401/403; a filter that leaves the row out is a 404.
 			$spec = $kind['spec'];
 			$rule = \SpacePress\Access::collectionRules( $spec )[ $op ];
 			if ( \SpacePress\Access::evaluate( $rule, $viewer, $op, 'update' === $op ? $data : null, $spec['columns'], (string) $kind['name'] ) === false
@@ -1073,10 +909,6 @@ final class Facade {
 		}
 	}
 
-	/**
-	 * A kind's `api` flags: an operation switched off (`api: { delete: false }`) is a 405 on the API,
-	 * as its ability is unregistered. Core's own routes keep serving wp-admin and the block editor.
-	 */
 	private static function gate( array $kind, string $op ): void {
 		if ( Kinds::first( $kind ) && ! ( $kind['spec']['api'][ $op ] ?? false ) ) {
 			throw new HttpError( 405, 'method_not_allowed', "The $op operation is disabled for {$kind['name']}" );
@@ -1099,24 +931,12 @@ final class Facade {
 		return preg_match( '/^\d{1,18}$/D', $raw ) ? (int) $raw : $raw;
 	}
 
-	// ================================================================ output
-
-	/**
-	 * The core context to ask for: `view`. Post kinds: PostsController carries the stored title and
-	 * content in it. Users: the row is SpacePress's own (UserMeta::prepare), whatever core's context shows.
-	 */
 	private static function context( array $kind ): array {
 		// Media: SpacePress's own row answers (WpMedia, through Kinds::row), so core is asked for the item's
 		// id and alt only: its full attachment rendering reads the file, which no API read needs.
 		return array( 'context' => 'view' ) + ( 'media' === $kind['type'] ? array( '_fields' => 'id,alt_text,caption,author,sp_focal' ) : array() );
 	}
 
-	/**
-	 * `/<kind>/<id>/revisions[/<rid>[/restore]]` over core's `/wp/v2/<type>/<id>/revisions` (core's
-	 * revisions controller, SpacePress's snapshot and field masks on each one, CoreAccess::prepareChild).
-	 * A restore is the revision's row as an update of the post through its core route, so the update
-	 * rule, validation and hooks decide it exactly as any other edit. Needs SpacePress's update rule.
-	 */
 	private static function revisions( array $kind, string $method, int|string $id, array $rest, array $query = array(), string $body = '' ): array {
 		$collection = (string) $kind['name'];
 		$spec       = $kind['spec'];
@@ -1126,9 +946,6 @@ final class Facade {
 		$viewer = CoreAccess::viewer();
 		$route  = "{$kind['route']}/" . rawurlencode( (string) $id ) . '/revisions';
 		$db     = Plugin::instance()?->db() ?? throw new \LogicException( 'No SpacePress app' );
-		// Core's revisions route decides (its edit_post check is SpacePress's update rule, through
-		// map_meta_cap); a refusal is a 404 here, whoever asks: a revision list never says that a row
-		// exists (§1.6).
 		$hidden = static function ( callable $dispatch ) use ( $collection, $id ): mixed {
 			try {
 				return $dispatch();
@@ -1221,9 +1038,6 @@ final class Facade {
 		}
 		if ( array() === $rest ) {
 			\SpacePress\App::allow( $method, array( 'GET', 'HEAD' ) );
-			// A page of core's revisions route, newest first, as `{ data, cursor }` like every list.
-			// Autosaves are drafts in progress, not revisions: they are left out in the query, so the
-			// page counts and the cursor stay exact.
 			[$limit, $offset] = self::paging( $query );
 			$noAutosaves      = static function ( array $args ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				global $wpdb;
@@ -1288,8 +1102,8 @@ final class Facade {
 			throw HttpError::notFound( "No revision {$rest[0]}" );
 		}
 		$rid = (int) $rest[0];
-		$hidden( fn () => self::dispatch( 'GET', "$route/$rid", array( '_fields' => 'id' ) ) ); // core's check: one of this post's, and readable
-		$row = $db->revision( $collection, $id, $rid, $viewer ); // SpacePress's snapshot, masked for this viewer
+		$hidden( fn () => self::dispatch( 'GET', "$route/$rid", array( '_fields' => 'id' ) ) );
+		$row = $db->revision( $collection, $id, $rid, $viewer );
 		if ( count( $rest ) === 1 ) {
 			\SpacePress\App::allow( $method, array( 'GET', 'HEAD' ) );
 
@@ -1299,12 +1113,8 @@ final class Facade {
 			throw HttpError::notFound( 'No such revisions route' );
 		}
 		\SpacePress\App::allow( $method, array( 'POST' ) );
-		// The restore is SpacePress's update from the revision as stored, as the viewer (Db::restoreRevision):
-		// fields hidden from the viewer are restored too, and never returned to it. The answer is the
-		// row as core's item read gives it to this viewer, so it is masked like every other read.
 		// Core has no REST restore route; wp-admin restores with wp_restore_post_revision, and this
 		// write is wp_update_post too (WpPostStore), so WordPress's own save hooks fire as for it.
-		// Under the item's revision token and edit lock, like any other update (Rev::guarded).
 		[, $rev, $takeover] = Rev::split( self::body( $body ) );
 		Rev::guarded(
 			$collection,
@@ -1333,11 +1143,6 @@ final class Facade {
 		return str_replace( ' ', 'T', $gmt ) . '.000Z';
 	}
 
-	/**
-	 * `POST /media`: a multipart upload (`file`, optional `alt`) as core's `POST /wp/v2/media`, which
-	 * keeps core's file validation, metadata and hooks, with SpacePress's media rules around it
-	 * ({@see Media\Rest}).
-	 */
 	private static function upload( string $route ): mixed {
 		$file = $_FILES['file'] ?? null;
 		if ( ! is_array( $file ) || is_array( $file['error'] ?? null ) ) {
@@ -1358,7 +1163,6 @@ final class Facade {
 		return self::unwrap( self::run( $request ), 201 );
 	}
 
-	/** `GET`/`PATCH /settings` (spec §2.1): core's settings for admins; the index's public fields for others. */
 	private static function settings( string $method, string $body ): array {
 		\SpacePress\App::allow( $method, array( 'GET', 'HEAD', 'PATCH' ) );
 		if ( 'PATCH' === $method ) {
@@ -1372,11 +1176,6 @@ final class Facade {
 		return self::json( 200, array( 'data' => Kinds::settings( $index, is_array( $settings ) ? $settings : null ) ) );
 	}
 
-	/**
-	 * `GET /menus` and `/menus/<location>`: each registered location's menu as a tree. Read through core's
-	 * menu routes with read access opened for exactly these dispatches: a menu assigned to a theme
-	 * location is shown on the site to everyone, so its items are public (build plan §2).
-	 */
 	private static function menus( string $method, array $segments, bool $details ): array {
 		\SpacePress\App::allow( $method, array( 'GET', 'HEAD' ) );
 		if ( count( $segments ) > 2 ) {
@@ -1425,18 +1224,15 @@ final class Facade {
 		return self::json( 200, array( 'data' => isset( $segments[1] ) ? $menus[0] : $menus ) );
 	}
 
-	/** Every facade answer depends on who asks (cookie, application password, bearer): never cached for others. */
 	private const PRIVATE = array(
 		'Cache-Control' => 'private, no-store',
 		'Vary'          => 'Origin, Cookie, Authorization',
 	);
 
-	/** @return array{int, array<string, string>, string} */
 	private static function json( int $status, array $body ): array {
 		return array( $status, array( 'Content-Type' => 'application/json; charset=utf-8' ) + self::PRIVATE, (string) Js::jsonStringify( $body ) );
 	}
 
-	/** @return array<string, string> lower-cased request headers, as SpacePress's handlers read them */
 	private static function headers(): array {
 		$headers = array();
 		foreach ( $_SERVER as $key => $value ) {

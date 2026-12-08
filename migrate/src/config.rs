@@ -1,4 +1,3 @@
-//! One-time config import. This module never runs source CMS code or imports data.
 #[path = "zero/input.rs"]
 pub(crate) mod input;
 #[path = "zero/translate.rs"]
@@ -35,10 +34,8 @@ impl Source {
 pub struct Failure {
     pub(crate) pointer: String,
     pub(crate) reason: String,
-    /// `spacepress migrate app` adds the diagnostic contract (`zero::codes`) before it reports.
     #[serde(flatten)]
     pub(crate) contract: Option<Box<zero::codes::Contract>>,
-    /// Where in the 0.8 source the refusal is: capsule-relative file, 1-based line and UTF-16 column.
     #[serde(skip)]
     pub(crate) location: Option<Box<(String, usize, usize)>>,
 }
@@ -53,7 +50,6 @@ pub(super) fn fail(at: &str, reason: impl Into<String>) -> Failure {
 }
 
 impl Failure {
-    /// The capsule file a page, layout or client pointer names (`/pages/a.tsx` → `pages/a.tsx`).
     pub(super) fn pointer_file(&self) -> String {
         self.pointer
             .trim_start_matches('/')
@@ -61,13 +57,11 @@ impl Failure {
             .replace("~0", "~")
     }
 
-    /// Locates the refusal at a capsule-relative file, 1-based line and UTF-16 column.
     pub(super) fn located(mut self, file: String, line: usize, column: usize) -> Failure {
         self.location = Some(Box::new((file, line, column)));
         self
     }
 
-    /// Locates the refusal at `span` unless something more precise already did.
     pub(super) fn spanned(mut self, span: spacepress::diag::Span, root: &Path) -> Failure {
         if self.location.is_none() {
             self.location = spacepress::diag::position(span, root).map(Box::new);
@@ -197,7 +191,6 @@ fn run(args: &Args, entries: &mut Vec<Entry>) -> Result<(), Failure> {
     Ok(())
 }
 
-/// Translate declarations and compile the candidate entirely in memory.
 pub fn convert(source: Source, path: &Path, text: &str, entries: &mut Vec<Entry>) -> Result<String, Failure> {
     let input = input::parse(path, text, source)?;
     let config = translate::config(input, source, entries)?;

@@ -1,21 +1,11 @@
-//! A 0.8 app read from its stored finalize manifest instead of its source tree.
-//!
-//! Every live 0.8 version keeps the finalize payload it published: the artifact (schema, handler
-//! names, endpoint routes, pages and the source file list with hashes) and one bundled JavaScript
-//! source per endpoint. The bundle is the esbuild output of the whole server entry, so it carries
-//! no TypeScript types and cannot be turned back into the authored handlers. This module checks
-//! everything the manifest decides on its own, with the same refusals as a source conversion, and
-//! then refuses at `/source` until the original files are supplied and match the stored hashes.
 use crate::config::{Entry, Failure, entry, fail, pointer};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use spacepress::loader::Fs;
 use std::path::Path;
 
-/// The reason every manifest-only check ends with; censuses match on this prefix.
 pub(super) const NOT_RECOVERABLE: &str = "source not recoverable";
 
-/// The finalize payload's artifact: `{ artifact, endpointSources, ... }` or a bare artifact.
 pub(super) struct Manifest {
     artifact: Map<String, Value>,
     endpoint_sources: Vec<Value>,
@@ -72,7 +62,6 @@ impl Manifest {
         self.artifact.get("server").and_then(Value::as_object)
     }
 
-    /// Checks what the manifest alone decides; returns the entries and refusals it found.
     pub(super) fn check(&self, entries: &mut Vec<Entry>, errors: &mut Vec<Failure>) {
         let server = self.server();
         let names = |key: &str| -> Vec<&str> {
@@ -88,7 +77,6 @@ impl Manifest {
                 "unsupported capsule feature; port it before migrating the application",
             ));
         }
-        // Each declared endpoint must have a v2 route at its method and path, as in a source run.
         let endpoints = server
             .and_then(|s| s.get("endpoints"))
             .and_then(Value::as_array)
@@ -97,7 +85,6 @@ impl Manifest {
         for endpoint in &endpoints {
             let method = endpoint.get("method").and_then(Value::as_str).unwrap_or_default();
             let path = endpoint.get("path").and_then(Value::as_str).unwrap_or_default();
-            // The artifact keeps routes, not the capsule's keys; method and path locate the endpoint.
             let at = pointer("/endpoints", &format!("{method} {path}"));
             let read_only = match endpoint.get("mode").and_then(Value::as_str) {
                 Some("read") => Some(true),
@@ -133,12 +120,10 @@ impl Manifest {
             let path = page.get("path").and_then(Value::as_str).unwrap_or_default();
             let at = pointer("/pages", &i.to_string());
             match page.get("render").and_then(Value::as_str) {
-                // Document pages are rendered at publish from content; v2 needs a TSX page.
                 Some("document") => errors.push(fail(
                     &at,
                     format!("document page {path} has no v2 counterpart; it needs a TSX page"),
                 )),
-                // A client page converts only from its source, which only `/source` can supply.
                 Some("client") => {}
                 _ => errors.push(fail(&at, "unknown page render mode")),
             }
@@ -181,7 +166,6 @@ impl Manifest {
             .collect()
     }
 
-    /// The server entry the published version declared (`sourceManifest.entries.server`).
     pub(super) fn server_entry(&self) -> Option<&str> {
         self.artifact
             .get("sourceManifest")?
@@ -190,8 +174,6 @@ impl Manifest {
             .as_str()
     }
 
-    /// Refuses unless every recorded source file is present under `root` with its stored hash.
-    /// Returns exactly those files, as read, so a conversion can see nothing the publish did not.
     pub(super) fn verify(
         &self,
         fs: &dyn Fs,
@@ -238,7 +220,6 @@ impl Manifest {
     }
 }
 
-/// Standard base64 with padding, as 0.8's finalize manifest stores file contents.
 fn base64_decode(text: &str) -> Option<Vec<u8>> {
     let value = |c: u8| -> Option<u32> {
         Some(match c {

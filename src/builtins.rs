@@ -222,8 +222,6 @@ const fn arity(min: usize, max: usize) -> Option<Arity> {
 }
 const VARIADIC: usize = usize::MAX;
 
-/// Surface is `global`, a namespace, or an instance family (`string`, `array`, ...).
-/// The runtime column describes checked JavaScript dispatch as well as typed helpers.
 const fn overload(
     overload: &'static str,
     evaluator: Option<Arity>,
@@ -243,7 +241,6 @@ const fn overload(
 /// `Builtins::ERROR_CONSTRUCTORS`) the PHP runtime.
 pub const ERROR_CONSTRUCTORS: &[&str] = &["Error", "TypeError", "RangeError", "SyntaxError"];
 
-// Columns: surface, names, overload, evaluator arity, emitter arity, runtime arity.
 #[rustfmt::skip]
 pub const CONTRACTS: &[(&str, &[&str], Contract)] = &[
     ("spacepress", &["collection", "table"], overload("fields: object, options?: object", arity(1, 2), None, None)),
@@ -872,7 +869,6 @@ pub fn check_regex(pattern: &str, flags: &str, span: Span) -> Result<(), Diag> {
 
 #[derive(Clone, Copy)]
 pub struct ArrayMutation {
-    /// Arguments whose values become receiver elements (excluding index/count arguments).
     inserted_start: usize,
     inserted_limit: Option<usize>,
 }

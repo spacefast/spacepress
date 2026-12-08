@@ -7,14 +7,8 @@ use SpacePress\JsArray;
 use SpacePress\JsError;
 use SpacePress\JsUndefined;
 
-/**
- * A Node built-in module (`node:crypto`, `node:buffer`, ...) as a run-time namespace object. The
- * compiler emits `Module::get('crypto')->member('createHash')` and `->call('createHash', [...])`.
- * Exports are registered once per request, the first time a module is reached.
- */
 final class Module implements Dispatch {
 
-	/** Bare module name => the classes whose `exports()` make up the module, in order. */
 	private const MODULES = array(
 		'crypto'         => array( Crypto::class, KeyObject::class, Sign::class, Cipher::class ),
 		'webcrypto'      => array( Subtle::class ),
@@ -28,11 +22,8 @@ final class Module implements Dispatch {
 		'spacepress/server.bytes' => array( \SpacePress\ServerBytes::class ),
 	);
 
-	/** @var array<string, self> */
 	private static array $modules = array();
-	/** @var array<string, array<string, mixed>> */
 	private static array $members = array();
-	/** @var array<string, \Closure> */
 	private static array $methods = array();
 
 	private function __construct( public readonly string $name ) {}
@@ -50,7 +41,6 @@ final class Module implements Dispatch {
 		return self::$modules[ $name ];
 	}
 
-	/** Adds exports to a module: an export name => a \Closure (a function) or a value. */
 	public static function register( string $name, array $members ): void {
 		self::$members[ $name ] = ( self::$members[ $name ] ?? array() ) + $members;
 	}
@@ -75,14 +65,9 @@ final class Module implements Dispatch {
 	public function invoke( string $name, array $args ): mixed {
 		return $this->call( $name, $args ); }
 
-	/** @return list<string> */
 	public function keys(): array {
 		return array_keys( self::$members[ $this->name ] ); }
 
-	/**
-	 * One function value per method name, like a prototype method: called as a method it receives
-	 * its receiver, and `$call($receiver, $args)` checks the receiver itself.
-	 */
 	public static function method( string $key, \Closure $call ): \Closure {
 		if ( ! isset( self::$methods[ $key ] ) ) {
 			$invoke                = static fn ( mixed $this_arg, JsArray $args ): mixed => $call( $this_arg, $args->a );
@@ -91,7 +76,6 @@ final class Module implements Dispatch {
 		return self::$methods[ $key ];
 	}
 
-	/** Object.prototype's toString and valueOf, which every Node object inherits. */
 	public static function inherited( object $receiver, string $name ): mixed {
 		return match ( $name ) {
 			'toString' => Js::dynamicObjectTag( $receiver ),

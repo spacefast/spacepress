@@ -1,4 +1,3 @@
-//! Native WordPress posts become a post-backed collection with their original IDs.
 use crate::config::{Entry, Failure, entry, fail, pointer};
 use serde_json::Value;
 

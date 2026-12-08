@@ -4,12 +4,6 @@ declare(strict_types=1);
 
 namespace SpacePress;
 
-/**
- * ECMAScript Internationalization API (`Intl`) backed by PHP's `ext-intl` (ICU).
- *
- * Implements `Intl.DateTimeFormat`, `Intl.NumberFormat`, `Intl.Collator`, and
- * `Intl.PluralRules`, plus the `toLocaleString` / `localeCompare` entry points.
- */
 final class JsIntl {
 
 	/** ECMA-402 Table 2 sanctioned single unit identifiers mapped to ICU CLDR unit identifiers. */
@@ -67,7 +61,6 @@ final class JsIntl {
 	public readonly string $kind;
 	public readonly string $locale;
 	private string $icu_locale;
-	/** @var array<string, mixed> */
 	private array $resolved;
 	private ?\IntlDateFormatter $date_formatter = null;
 	private ?\DateTimeZone $date_tz             = null;
@@ -91,12 +84,10 @@ final class JsIntl {
 	private bool $explicit_frac                 = false;
 	private string $number_skeleton             = '';
 	private string $plural_type                 = 'cardinal';
-	/** @var array<string, string> */
 	private array $plural_rules      = array();
 	private ?\Closure $bound_format  = null;
 	private ?\Closure $bound_compare = null;
 
-	/** @param array<string, mixed> $resolved */
 	private function __construct( string $kind, string $locale, string $icu_locale, array $resolved ) {
 		$this->kind       = $kind;
 		$this->locale     = $locale;
@@ -110,7 +101,6 @@ final class JsIntl {
 		}
 	}
 
-	/** Construct one of the supported `Intl.*` formatters. */
 	public static function construct( string $kind, mixed $locales = JsUndefined::Value, mixed $options = JsUndefined::Value ): self {
 		self::require_intl();
 		return match ( $kind ) {
@@ -122,7 +112,6 @@ final class JsIntl {
 		};
 	}
 
-	/** `Intl.<Kind>.supportedLocalesOf(locales, options?)`. */
 	public static function supported_locales_of( string $kind, mixed $locales = JsUndefined::Value, mixed $options = JsUndefined::Value ): JsArray {
 		self::require_intl();
 		if ( ! in_array( $kind, array( 'DateTimeFormat', 'NumberFormat', 'Collator', 'PluralRules' ), true ) ) {
@@ -145,28 +134,23 @@ final class JsIntl {
 		return new JsArray( $out );
 	}
 
-	/** `Date.prototype.toLocaleString` / `toLocaleDateString` / `toLocaleTimeString`. */
 	public static function format_date_locale( int|float $milliseconds, mixed $locales, mixed $options, string $mode ): string {
 		self::require_intl();
 		$fmt = self::create_date_time_format( $locales, $options, $mode );
 		return $fmt->format( $milliseconds );
 	}
 
-	/** `Number.prototype.toLocaleString` / `BigInt.prototype.toLocaleString`. */
 	public static function format_number_locale( int|float|JsBigInt $value, mixed $locales, mixed $options ): string {
 		self::require_intl();
 		$fmt = self::create_number_format( $locales, $options );
 		return $fmt->format( $value );
 	}
 
-	/** `String.prototype.localeCompare(that, locales?, options?)`. */
 	public static function locale_compare( string $a, string $b, mixed $locales = JsUndefined::Value, mixed $options = JsUndefined::Value ): int {
 		self::require_intl();
 		$col = self::create_collator( $locales, $options );
 		return $col->compare( $a, $b );
 	}
-
-	// ---------------------------------------------------------------- public JS methods
 
 	public function format( mixed $value = JsUndefined::Value ): string {
 		if ( 'DateTimeFormat' === $this->kind ) {
@@ -225,7 +209,6 @@ final class JsIntl {
 		return new JsObject( $copy );
 	}
 
-	/** Bound getter for `.format` / `.compare` property access (`dates.map(fmt.format)`). */
 	public function get_property( string $key ): mixed {
 		if ( 'format' === $key && ( 'DateTimeFormat' === $this->kind || 'NumberFormat' === $this->kind ) ) {
 			return $this->bound_format ??= fn ( mixed $v = JsUndefined::Value ): string => $this->format( $v );
@@ -236,7 +219,6 @@ final class JsIntl {
 		return JsUndefined::Value;
 	}
 
-	/** Dynamic method dispatch helper. */
 	public function call_method( string $name, array $args ): mixed {
 		return match ( $name ) {
 			'format'          => $this->format( array_key_exists( 0, $args ) ? $args[0] : JsUndefined::Value ),
@@ -250,8 +232,6 @@ final class JsIntl {
 			default           => throw new JsError( $name . ' is not a function', 'TypeError' ),
 		};
 	}
-
-	// ---------------------------------------------------------------- DateTimeFormat
 
 	private static function create_date_time_format( mixed $locales, mixed $options, string $mode ): self {
 		$opts                               = self::read_options( $options );
@@ -268,7 +248,6 @@ final class JsIntl {
 
 		$kept_u_ext = array();
 
-		// Resolve calendar once and apply to ICU locale for pattern generation, formatting, and resolvedOptions().
 		if ( isset( $opts['calendar'] ) && JsUndefined::Value !== $opts['calendar'] ) {
 			$calendar   = strtolower( Js::str( $opts['calendar'] ) );
 			$icu_cal    = self::to_icu_calendar( $calendar );
@@ -286,7 +265,6 @@ final class JsIntl {
 			$calendar = null !== $cal_obj ? self::from_icu_calendar( $cal_obj->getType() ) : 'gregory';
 		}
 
-		// Resolve numberingSystem and always override ICU keyword when explicitly specified (including 'latn').
 		if ( isset( $opts['numberingSystem'] ) && JsUndefined::Value !== $opts['numberingSystem'] ) {
 			$numbering  = strtolower( Js::str( $opts['numberingSystem'] ) );
 			$icu_locale = self::with_unicode_ext( $icu_locale, 'numbers', $numbering );
@@ -382,10 +360,6 @@ final class JsIntl {
 		};
 	}
 
-	/**
-	 * @param array<string, mixed> $opts
-	 * @param array<string, mixed> $resolved
-	 */
 	private static function build_date_skeleton( array $opts, string $mode, array &$resolved ): string {
 		$skeleton = '';
 		$str_opt  = static fn ( string $k ): ?string => isset( $opts[ $k ] ) && JsUndefined::Value !== $opts[ $k ] ? Js::str( $opts[ $k ] ) : null;
@@ -585,7 +559,6 @@ final class JsIntl {
 			return new JsArray( array( self::part( 'literal', $plain ) ) );
 		}
 
-		// Tokenize ICU date pattern into literal text and field runs, then wrap each field with sentinel delimiters.
 		$wrapped     = '';
 		$field_types = array();
 		$in_quote    = false;
@@ -715,8 +688,6 @@ final class JsIntl {
 			default                 => 'literal',
 		};
 	}
-
-	// ---------------------------------------------------------------- NumberFormat
 
 	private static function create_number_format( mixed $locales, mixed $options ): self {
 		$opts                               = self::read_options( $options );
@@ -1048,14 +1019,12 @@ final class JsIntl {
 		return $this->format_float_with_skeleton( $n );
 	}
 
-	/** Format a BigInt without float precision loss. */
 	private function format_bigint( JsBigInt $value ): string {
 		$raw    = (string) $value;
 		$is_neg = str_starts_with( $raw, '-' );
 		$digits = ltrim( $raw, '-' );
 
 		if ( 'compact' === $this->notation ) {
-			// Compact notation displays a small number of significant digits; delegate scaling to ICU.
 			$num = (float) $raw;
 			if ( is_finite( $num ) ) {
 				return $this->format_float_with_skeleton( $num );
@@ -1085,7 +1054,6 @@ final class JsIntl {
 
 		$core = $this->localize_decimal_core( $int_digits, $frac_digits );
 
-		// Obtain exact locale prefix/suffix (sign, currency, percent, unit) via an equivalent small probe.
 		if ( '0' === $digits ) {
 			$probe = 0.0;
 		} elseif ( '1' === $digits ) {
@@ -1100,7 +1068,6 @@ final class JsIntl {
 		return $prefix . $core . $suffix;
 	}
 
-	/** Format a BigInt in exact scientific or engineering notation without double overflow/rounding loss. */
 	private function format_bigint_scientific( string $digits, bool $is_neg ): string {
 		if ( '0' === $digits ) {
 			return $this->format_float_with_skeleton( 0.0 );
@@ -1155,11 +1122,6 @@ final class JsIntl {
 		return $prefix . $core . $suffix;
 	}
 
-	/**
-	 * Round a positive integer digit string to significant-digit bounds.
-	 *
-	 * @return array{string, string} [int_digits, frac_digits]
-	 */
 	private static function round_decimal_sig( string $digits, int $min_sig, int $max_sig ): array {
 		if ( '0' === $digits ) {
 			$frac = $min_sig > 1 ? str_repeat( '0', $min_sig - 1 ) : '';
@@ -1175,7 +1137,6 @@ final class JsIntl {
 		return array( $digits, $frac );
 	}
 
-	/** Round an unsigned ASCII digit string to at most `$keep` leading significant digits (half-up). */
 	private static function round_digit_string( string $digits, int $keep ): string {
 		$len = strlen( $digits );
 		if ( $keep >= $len ) {
@@ -1286,7 +1247,6 @@ final class JsIntl {
 		return $this->number_formatter->getSymbol( \NumberFormatter::GROUPING_SEPARATOR_SYMBOL );
 	}
 
-	/** @return array{string, string} [prefix, suffix] surrounding the numeric core in a sample string */
 	private function extract_affixes_from_sample( string $sample ): array {
 		$core_match = $this->match_number_core( $sample );
 		if ( null === $core_match ) {
@@ -1298,11 +1258,6 @@ final class JsIntl {
 		);
 	}
 
-	/**
-	 * Locate the formatted numeric core (integer, optional fraction, optional exponent).
-	 *
-	 * @return ?array{offset: int, full: string, int: string, frac: string, exp_sep: string, exp_sign: string, exp_int: string}
-	 */
 	private function match_number_core( string $formatted ): ?array {
 		$d       = $this->digit_char_class();
 		$grp_sep = $this->use_grouping ? $this->grouping_separator() : '';
@@ -1381,7 +1336,6 @@ final class JsIntl {
 		$parts = array();
 		$this->push_affix_parts( $parts, $prefix, $compact_token, true );
 
-		// Integer (with optional grouping).
 		$grp_sep = $this->use_grouping ? $this->grouping_separator() : '';
 		if ( '' !== $grp_sep && str_contains( $core['int'], $grp_sep ) ) {
 			$chunks = explode( $grp_sep, $core['int'] );
@@ -1397,13 +1351,11 @@ final class JsIntl {
 			$parts[] = self::part( 'integer', $core['int'] );
 		}
 
-		// Decimal + fraction.
 		if ( '' !== $core['frac'] ) {
 			$parts[] = self::part( 'decimal', $this->decimal_separator() );
 			$parts[] = self::part( 'fraction', $core['frac'] );
 		}
 
-		// Exponent.
 		if ( '' !== $core['exp_sep'] ) {
 			$parts[] = self::part( 'exponentSeparator', $core['exp_sep'] );
 			if ( '' !== $core['exp_sign'] ) {
@@ -1438,11 +1390,6 @@ final class JsIntl {
 		return $tail;
 	}
 
-	/**
-	 * Partition a leading or trailing number affix into typed parts (sign, currency, percentSign, unit, compact, literal).
-	 *
-	 * @param list<JsObject> $parts
-	 */
 	private function push_affix_parts( array &$parts, string $affix, string $compact_token, bool $is_prefix ): void {
 		if ( '' === $affix ) {
 			return;
@@ -1451,7 +1398,6 @@ final class JsIntl {
 		$plus_sym  = $this->clean_sign_symbol( $this->number_formatter->getSymbol( \NumberFormatter::PLUS_SIGN_SYMBOL ), '+' );
 		$pct_sym   = $this->clean_sign_symbol( $this->number_formatter->getSymbol( \NumberFormatter::PERCENT_SYMBOL ), '%' );
 
-		// Determine what non-punctuation/non-sign label represents in this affix.
 		$semantic_type = match ( true ) {
 			'currency' === $this->number_style                                    => 'currency',
 			'percent' === $this->number_style                                     => 'percentSign',
@@ -1460,7 +1406,6 @@ final class JsIntl {
 			default                                                               => 'literal',
 		};
 
-		// For combined compact + currency/unit, separate the compact suffix from currency/unit text.
 		if ( ! $is_prefix && '' !== $compact_token && ( 'currency' === $this->number_style || 'unit' === $this->number_style ) ) {
 			$cpos = strpos( $affix, $compact_token );
 			if ( false !== $cpos ) {
@@ -1473,7 +1418,6 @@ final class JsIntl {
 			}
 		}
 
-		// Tokenize into spaces/bidi marks, parentheses (accounting), signs, percent sign, and label text.
 		$specials = array(
 			'('        => 'literal',
 			')'        => 'literal',
@@ -1488,7 +1432,6 @@ final class JsIntl {
 			$specials['%']        = 'percentSign';
 		}
 
-		// Build a single UTF-8 regex that separates whitespace/bidi, special symbols, and semantic label spans.
 		$lit_ws   = '[\s\x{00A0}\x{202F}\x{200E}\x{200F}\x{061C}]+';
 		$sym_alts = array();
 		foreach ( array_keys( $specials ) as $tok ) {
@@ -1504,7 +1447,6 @@ final class JsIntl {
 			return;
 		}
 
-		// Merge internal spaces inside multi-word labels (e.g. "US dollars", "meters per second") while keeping outer spaces as literal.
 		$tokens = array();
 		foreach ( $pieces as $piece ) {
 			if ( isset( $specials[ $piece ] ) ) {
@@ -1548,8 +1490,6 @@ final class JsIntl {
 			)
 		);
 	}
-
-	// ---------------------------------------------------------------- Collator
 
 	private static function create_collator( mixed $locales, mixed $options ): self {
 		$opts                               = self::read_options( $options );
@@ -1647,8 +1587,6 @@ final class JsIntl {
 		return $instance;
 	}
 
-	// ---------------------------------------------------------------- PluralRules
-
 	private static function create_plural_rules( mixed $locales, mixed $options ): self {
 		$opts                  = self::read_options( $options );
 		[$locale, $icu_locale] = self::resolve_locale( 'PluralRules', $locales, $opts );
@@ -1717,11 +1655,6 @@ final class JsIntl {
 		return $instance;
 	}
 
-	/**
-	 * Load CLDR plural rules for `$icu_locale` and `$type` (`cardinal` | `ordinal`) from ICU's `plurals` bundle.
-	 *
-	 * @return array<string, string> category => CLDR condition expression (excluding `other`)
-	 */
 	private static function load_cldr_plural_rules( string $icu_locale, string $type ): array {
 		static $cache = array();
 		$key          = $icu_locale . '|' . $type;
@@ -1782,7 +1715,6 @@ final class JsIntl {
 		return $out;
 	}
 
-	/** Format a non-negative finite number into canonical ASCII decimal form honoring PluralRules digit options. */
 	private function format_plural_decimal( float $abs ): string {
 		$tokens = array( 'group-off', 'rounding-mode-half-up', 'numbering-system/latn' );
 		if ( $this->min_int > 1 ) {
@@ -1800,11 +1732,6 @@ final class JsIntl {
 		return number_format( $abs, $this->min_frac, '.', '' );
 	}
 
-	/**
-	 * Compute UTS #35 §5.1.1 plural operands (`n`, `i`, `v`, `w`, `f`, `t`, `c`, `e`) from a formatted decimal string.
-	 *
-	 * @return array{n: float, i: int, v: int, w: int, f: int, t: int, c: int, e: int, has_nonzero_frac: bool}
-	 */
 	private static function plural_operands_from_decimal( string $dec ): array {
 		$parts    = explode( '.', $dec, 2 );
 		$int_str  = ltrim( $parts[0], '+' );
@@ -1823,11 +1750,6 @@ final class JsIntl {
 		);
 	}
 
-	/**
-	 * Evaluate a CLDR plural rule condition expression against computed operands.
-	 *
-	 * @param array{n: float, i: int, v: int, w: int, f: int, t: int, c: int, e: int, has_nonzero_frac: bool} $ops
-	 */
 	private static function eval_plural_rule( string $rule, array $ops ): bool {
 		foreach ( explode( ' or ', $rule ) as $or_branch ) {
 			$all_true = true;
@@ -1844,9 +1766,6 @@ final class JsIntl {
 		return false;
 	}
 
-	/**
-	 * @param array{n: float, i: int, v: int, w: int, f: int, t: int, c: int, e: int, has_nonzero_frac: bool} $ops
-	 */
 	private static function eval_plural_relation( string $rel, array $ops ): bool {
 		if ( preg_match( '/^([nivwftce])(?:\s*%\s*(\d+))?\s*(!?=)\s*(.+)$/D', $rel, $m ) !== 1 ) {
 			return false;
@@ -1884,14 +1803,6 @@ final class JsIntl {
 		return $negate ? ! $matched : $matched;
 	}
 
-	// ---------------------------------------------------------------- locale & options helpers
-
-	/**
-	 * Resolve requested locales against the formatter kind's available ICU locales in order.
-	 *
-	 * @param array<string, mixed> $opts
-	 * @return array{string, string, array<string, string>} [resolved base BCP47 locale, ICU locale, matched -u- keywords]
-	 */
 	private static function resolve_locale( string $kind, mixed $locales, array $opts = array() ): array {
 		if ( array_key_exists( 'localeMatcher', $opts ) && JsUndefined::Value !== $opts['localeMatcher'] && ! in_array( $opts['localeMatcher'], array( 'lookup', 'best fit' ), true ) ) {
 			throw new JsError( 'Invalid localeMatcher option', 'RangeError' );
@@ -1906,7 +1817,6 @@ final class JsIntl {
 			}
 		}
 
-		// Fall back to host default locale only when no requested locale matched.
 		$default = \Locale::getDefault();
 		if ( '' === $default ) {
 			$default = 'en_US';
@@ -1916,10 +1826,6 @@ final class JsIntl {
 		return array( $matched, str_replace( '-', '_', $matched ), array() );
 	}
 
-	/**
-	 * ECMA-402 `BestAvailableLocale(availableLocales, locale)`.
-	 * Strips trailing subtags until a supported ICU locale for `$kind` matches, or returns null.
-	 */
 	private static function best_available_locale( string $kind, string $base_bcp ): ?string {
 		$available = self::available_locales( $kind );
 		$candidate = $base_bcp;
@@ -1940,11 +1846,6 @@ final class JsIntl {
 		return null;
 	}
 
-	/**
-	 * Cached map of lowercase BCP 47 tag => canonical BCP 47 tag for a formatter kind.
-	 *
-	 * @return array<string, string>
-	 */
 	private static function available_locales( string $kind ): array {
 		static $cache = array();
 		$bucket       = 'DateTimeFormat' === $kind || 'NumberFormat' === $kind ? 'root' : $kind;
@@ -1990,7 +1891,6 @@ final class JsIntl {
 		return $map;
 	}
 
-	/** @return list<string> */
 	private static function canonicalize_locale_list( mixed $locales ): array {
 		if ( JsUndefined::Value === $locales ) {
 			return array();
@@ -2017,10 +1917,6 @@ final class JsIntl {
 		throw new JsError( 'Incorrect locale information provided', 'TypeError' );
 	}
 
-	/**
-	 * Validate a BCP 47 / UTS #35 Unicode Locale Identifier and canonicalize aliases and casing.
-	 * Rejects malformed structures such as duplicate regions (`en-US-GB`) or incomplete extensions (`en-u`).
-	 */
 	private static function validate_locale_tag( string $tag ): string {
 		if ( '' === $tag || preg_match( '/^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/D', $tag ) !== 1 ) {
 			throw new JsError( "Invalid language tag: $tag", 'RangeError' );
@@ -2028,7 +1924,6 @@ final class JsIntl {
 		$parts = explode( '-', $tag );
 		$count = count( $parts );
 
-		// 1. unicode_language_subtag = alpha{2,3} | alpha{5,8}
 		$lang_raw = $parts[0];
 		if ( preg_match( '/^(?:[A-Za-z]{2,3}|[A-Za-z]{5,8})$/D', $lang_raw ) !== 1 ) {
 			throw new JsError( "Invalid language tag: $tag", 'RangeError' );
@@ -2039,19 +1934,16 @@ final class JsIntl {
 		$variants = array();
 		$i        = 1;
 
-		// 2. Optional unicode_script_subtag = alpha{4}
 		if ( $i < $count && preg_match( '/^[A-Za-z]{4}$/D', $parts[ $i ] ) === 1 ) {
 			$script = ucfirst( strtolower( $parts[ $i ] ) );
 			++$i;
 		}
 
-		// 3. Optional unicode_region_subtag = alpha{2} | digit{3}
 		if ( $i < $count && preg_match( '/^(?:[A-Za-z]{2}|[0-9]{3})$/D', $parts[ $i ] ) === 1 ) {
 			$region = strtoupper( $parts[ $i ] );
 			++$i;
 		}
 
-		// 4. Zero or more unicode_variant_subtag = alphanum{5,8} | digit alphanum{3}
 		$seen_variants = array();
 		while ( $i < $count && strlen( $parts[ $i ] ) > 1 ) {
 			$v = $parts[ $i ];
@@ -2067,7 +1959,6 @@ final class JsIntl {
 			++$i;
 		}
 
-		// 5. Extensions (non-x singletons, then optional -x- private use).
 		$extensions      = array();
 		$private_subtags = null;
 		$seen_singletons = array();
@@ -2116,7 +2007,6 @@ final class JsIntl {
 			$extensions[ $singleton ] = $ext_subs;
 		}
 
-		// 6. Canonicalize language, script, territory, and variant aliases via CLDR metadata.
 		[$lang, $script, $region, $variants] = self::canonicalize_aliases( $lang, $script, $region, $variants );
 
 		$out = array( $lang );
@@ -2146,19 +2036,12 @@ final class JsIntl {
 		return implode( '-', $out );
 	}
 
-	/**
-	 * Validate and canonicalize `-u-` Unicode locale extension subtags (attributes + sorted key/type pairs).
-	 *
-	 * @param list<string> $subs
-	 * @return list<string>
-	 */
 	private static function canonicalize_u_extension( array $subs, string $tag ): array {
 		$attrs    = array();
 		$keywords = array();
 		$n        = count( $subs );
 		$i        = 0;
 
-		// Attributes: alphanum{3,8} before the first 2-char key.
 		while ( $i < $n && strlen( $subs[ $i ] ) >= 3 ) {
 			if ( preg_match( '/^[a-z0-9]{3,8}$/D', $subs[ $i ] ) !== 1 ) {
 				throw new JsError( "Invalid language tag: $tag", 'RangeError' );
@@ -2167,7 +2050,6 @@ final class JsIntl {
 			++$i;
 		}
 
-		// Keywords: key (alphanum alpha) followed by zero or more types (alphanum{3,8}).
 		while ( $i < $n ) {
 			$key = $subs[ $i ];
 			if ( preg_match( '/^[a-z0-9][a-z]$/D', $key ) !== 1 ) {
@@ -2210,12 +2092,6 @@ final class JsIntl {
 		return $out;
 	}
 
-	/**
-	 * Apply CLDR language, script, territory, and variant aliases from ICU `metadata` bundle.
-	 *
-	 * @param list<string> $variants
-	 * @return array{string, ?string, ?string, list<string>}
-	 */
 	private static function canonicalize_aliases( string $lang, ?string $script, ?string $region, array $variants ): array {
 		static $aliases = null;
 		if ( null === $aliases ) {
@@ -2245,7 +2121,6 @@ final class JsIntl {
 			}
 		}
 
-		// Try combined lang_region or lang alias replacement (e.g. iw -> he, sh -> sr_Latn, cnr -> sr_ME).
 		$lang_rep = null;
 		if ( null !== $region && isset( $aliases['language'][ $lang . '_' . $region ] ) ) {
 			$lang_rep = $aliases['language'][ $lang . '_' . $region ];
@@ -2286,11 +2161,6 @@ final class JsIntl {
 		return array( $lang, $script, $region, array_values( array_unique( $variants ) ) );
 	}
 
-	/**
-	 * Split a canonical BCP 47 tag into its base language-id and parsed `-u-` extension keywords.
-	 *
-	 * @return array{string, array<string, string>}
-	 */
 	private static function split_locale_extensions( string $tag ): array {
 		$parts = explode( '-', $tag );
 		$base  = array( $parts[0] );
@@ -2333,7 +2203,6 @@ final class JsIntl {
 		return array( implode( '-', $base ), $u_keywords );
 	}
 
-	/** @param array<string, string> $u_keywords */
 	private static function attach_unicode_keywords( string $base_locale, array $u_keywords ): string {
 		if ( array() === $u_keywords ) {
 			return $base_locale;
@@ -2382,7 +2251,6 @@ final class JsIntl {
 		return 'latn';
 	}
 
-	/** Set or replace an ICU locale keyword (`@key=value`). */
 	private static function with_unicode_ext( string $icu_locale, string $key, string $value ): string {
 		$parts = explode( '@', $icu_locale, 2 );
 		$base  = $parts[0];
@@ -2403,7 +2271,6 @@ final class JsIntl {
 		return $base . '@' . implode( ';', $encoded );
 	}
 
-	/** @return array<string, mixed> */
 	private static function read_options( mixed $options ): array {
 		if ( JsUndefined::Value === $options ) {
 			return array();

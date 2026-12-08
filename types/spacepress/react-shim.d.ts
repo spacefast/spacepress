@@ -1,6 +1,3 @@
-// Lightweight React hook subset types for SpacePress-only projects that don't install @types/react.
-// Projects that install react / @types/react use the real React types directly.
-
 export type SetStateAction<S> = S | ((prevState: S) => S);
 export type Dispatch<A> = (value: A) => void;
 export type EffectCallback = () => void | (() => void);

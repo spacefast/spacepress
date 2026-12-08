@@ -19,13 +19,8 @@ pub type Arr = Rc<RefCell<Vec<Value>>>;
 /// This mirrors `JsObject::$nullPrototype` in the PHP runtime.
 #[derive(Debug, Default)]
 pub struct ObjCell {
-    /// Own string-keyed properties in creation order. An accessor property holds
-    /// `Value::Accessor`; every other value is a data property.
     map: RefCell<IndexMap<String, Value>>,
     null_prototype: bool,
-    /// Attributes of own properties that aren't ordinary (writable, enumerable, configurable),
-    /// set by `Object.defineProperty`. An accessor property's value in `map` is
-    /// `Value::Accessor`; its `writable` here is unused.
     attrs: RefCell<HashMap<String, Attrs>>,
 }
 
@@ -303,7 +298,6 @@ pub const FUNCTION_BUILTIN_PROPERTIES: &[&str] = &[
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Builtin {
-    // "spacepress" exports
     Collection(StorageKind),
     Column(ColType),
     Id,
@@ -365,7 +359,6 @@ pub enum Builtin {
     Extend,
     /// `wp` from `"spacepress/server/wp"`: WordPress hook registration (`wp.action`, `wp.filter`).
     WpServer,
-    // JavaScript globals
     Global(&'static str),
     /// A static function on a global, e.g. `Math.max`.
     Static(&'static str, Rc<str>),
@@ -377,14 +370,10 @@ pub enum Builtin {
     /// `Object.prototype.<name>` for a name in `OBJECT_PROTOTYPE_METHODS`: a function value
     /// called through `.call`/`.apply` with its receiver.
     ObjectPrototypeMethod(&'static str),
-    // "spacepress/app": page helpers, compiled by the app router; never run while the config builds.
     /// `notFound()`, `redirect(url, status?)`, `<Content>`, `<Html>`, `<Link>`: by export name.
     App(&'static str),
-    // "spacepress/client": hooks for "use client" components, compiled to the Interactivity API.
     Client(&'static str),
-    // "spacepress/content": `nav`, `pager`, `headings` for a hierarchical kind's pages.
     Content(&'static str),
-    // "spacepress/ui" / "@spacepress/ui": dual-target interactive UI primitives.
     Ui(&'static str),
 }
 
@@ -638,7 +627,6 @@ impl ActionVal {
 pub struct Scope {
     pub exported: RefCell<HashSet<String>>,
     pub vars: RefCell<HashMap<String, Binding>>,
-    /// Seeds for request-local module bindings, shared by the emitter and effect analysis.
     pub(crate) module_binding_cells: RefCell<HashMap<String, Option<Value>>>,
     pub parent: Option<Rc<Scope>>,
     pub module: usize,

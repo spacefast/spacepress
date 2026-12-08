@@ -1,19 +1,3 @@
-//! `spacepress init [dir] [--check]`: what a coding agent needs to work in a project, written into it.
-//!
-//! - A section of `AGENTS.md` between two markers. Everything outside the markers is the author's
-//!   and is never touched; a rerun replaces the section only.
-//! - A `spacepress` server in `.mcp.json` that starts `spacepress mcp`. An entry already named `spacepress` is
-//!   the author's and is left as it is.
-//! - The skills this binary carries (`skills/` in the repository), under each directory in
-//!   [`SKILL_DIRS`].
-//! - With `--github`, `.github/workflows/spacepress-sync.yml` at the repository's root: the workflow
-//!   that runs `spacepress sync --pr` ([`super::init_github`]). Once written, reruns keep it in step.
-//!
-//! The section is generated from the compiled project (its kinds, actions, jobs, routes and
-//! endpoints, as `spacepress mcp`'s `schema` tool describes them) and from the command table, so it goes
-//! out of date when the config or the compiler changes. `spacepress check` and `spacepress build` say so in one
-//! line, and `spacepress init --check` exits 1 for CI.
-
 use super::{build, describe};
 use crate::docs_files::SKILLS;
 use serde_json::{Value, json};
@@ -28,13 +12,10 @@ const END: &str = "<!-- spacepress:end -->";
 const SKILL_DIRS: [&str; 2] = [".agents/skills", ".claude/skills"];
 const USAGE: &str = "usage: spacepress init [dir] [--check] [--github]";
 
-/// The `spacepress` entry `.mcp.json` gets. `--no-install` runs the project's own `spacepress` and never
-/// downloads a package by that name.
 fn mcp_server() -> Value {
     json!({ "command": "npx", "args": ["--no-install", "spacepress", "mcp"] })
 }
 
-/// A skill's `name` and `description` from its front matter.
 fn front_matter(text: &str) -> (Option<&str>, Option<&str>) {
     let Some(end) = text.strip_prefix("---\n").and_then(|rest| rest.find("\n---\n")) else {
         return (None, None);
@@ -56,7 +37,6 @@ fn rule(value: &Value) -> String {
     }
 }
 
-/// `title: text, body?: richText, author: ref → authors`: the fields an author declared.
 fn field_list(fields: &Value) -> String {
     fields
         .as_object()
@@ -76,7 +56,6 @@ fn field_list(fields: &Value) -> String {
         .join(", ")
 }
 
-/// The managed section of `AGENTS.md`, markers included, for a described project.
 fn section(project: &Value) -> String {
     let api = describe::API;
     let name = project["name"].as_str().unwrap_or_default();
@@ -258,8 +237,6 @@ fn section(project: &Value) -> String {
     s
 }
 
-/// The byte offset of the line that is exactly `marker`, if there is one. A marker quoted inside the
-/// author's prose ("do not edit below `<!-- spacepress:begin -->`") is text, not a marker.
 fn marker_line(text: &str, marker: &str) -> Option<usize> {
     let mut at = 0;
     for line in text.split_inclusive('\n') {
@@ -271,7 +248,6 @@ fn marker_line(text: &str, marker: &str) -> Option<usize> {
     None
 }
 
-/// `AGENTS.md` with the section put in: in place of the one it has, or at the end.
 fn with_section(current: Option<&str>, section: &str) -> Result<String, String> {
     let Some(current) = current else {
         return Ok(section.to_string());
@@ -301,10 +277,6 @@ fn with_section(current: Option<&str>, section: &str) -> Result<String, String> 
     }
 }
 
-/// `.mcp.json` with a `spacepress` server, or `None` when it already has one. The file is the author's:
-/// the entry is inserted into its text, so numbers, key order, indentation and every other server
-/// stay exactly as written. Only a missing file, or one with no `mcpServers` object, is written in
-/// full.
 fn with_server(current: Option<&str>) -> Result<Option<String>, String> {
     let Some(text) = current else {
         let config = json!({ "mcpServers": { "spacepress": mcp_server() } });
@@ -317,7 +289,6 @@ fn with_server(current: Option<&str>) -> Result<Option<String>, String> {
     match config.get("mcpServers") {
         Some(Value::Object(servers)) if servers.contains_key("spacepress") => Ok(None),
         Some(Value::Object(servers)) => {
-            // After the `{` that opens the top-level `mcpServers` value.
             let open = json_value_start(text, "mcpServers").ok_or(".mcp.json: cannot find mcpServers")?;
             let comma = if servers.is_empty() { "" } else { "," };
             Ok(Some(format!(
@@ -328,7 +299,6 @@ fn with_server(current: Option<&str>) -> Result<Option<String>, String> {
         }
         Some(_) => Err(".mcp.json: mcpServers is not an object".into()),
         None => {
-            // A new member at the start of the top-level object.
             let open = text.find('{').expect("a JSON object starts with {");
             let comma = if config.is_empty() { "" } else { "," };
             Ok(Some(format!(
@@ -340,8 +310,6 @@ fn with_server(current: Option<&str>) -> Result<Option<String>, String> {
     }
 }
 
-/// The offset of the `{` that opens the value of `key` in the top-level object of `text` (valid
-/// JSON). Scans tokens so a key inside a string or a nested object is never matched.
 fn json_value_start(text: &str, key: &str) -> Option<usize> {
     let bytes = text.as_bytes();
     let (mut depth, mut at) = (0usize, 0usize);
@@ -357,14 +325,14 @@ fn json_value_start(text: &str, key: &str) -> Option<usize> {
                 last_string = Some((start, at));
             }
             b'{' | b'[' => {
-                if depth == 1 && bytes[at] == b'{' {
-                    // A value that follows `"key"` and a colon at the top level.
-                    if let Some((start, end)) = last_string {
-                        let between = &text[end + 1..at];
-                        let name: Option<String> = serde_json::from_str(&text[start..=end]).ok();
-                        if between.trim() == ":" && name.as_deref() == Some(key) {
-                            return Some(at);
-                        }
+                if depth == 1
+                    && bytes[at] == b'{'
+                    && let Some((start, end)) = last_string
+                {
+                    let between = &text[end + 1..at];
+                    let name: Option<String> = serde_json::from_str(&text[start..=end]).ok();
+                    if between.trim() == ":" && name.as_deref() == Some(key) {
+                        return Some(at);
                     }
                 }
                 depth += 1;
@@ -377,8 +345,6 @@ fn json_value_start(text: &str, key: &str) -> Option<usize> {
     None
 }
 
-/// Every file `spacepress init` would write that differs from what is there: (path relative to the
-/// project, its new contents).
 fn pending(project: &Path, described: &Value, github: bool) -> Result<Vec<(PathBuf, String)>, String> {
     let read = |rel: &Path| match std::fs::read_to_string(project.join(rel)) {
         Ok(text) => Ok(Some(text)),
@@ -396,8 +362,6 @@ fn pending(project: &Path, described: &Value, github: bool) -> Result<Vec<(PathB
     if let Some(next) = with_server(read(&mcp)?.as_deref())? {
         out.push((mcp, next));
     }
-    // A skills directory the author removed (they use one agent, not the other) stays removed; a
-    // project that has neither gets both.
     let used: Vec<&str> = SKILL_DIRS
         .iter()
         .copied()
@@ -438,14 +402,6 @@ fn pending(project: &Path, described: &Value, github: bool) -> Result<Vec<(PathB
     Ok(out)
 }
 
-/// Writes `rel` (a path `spacepress init` owns) below `project`, or for the sync workflow below the
-/// project's repository root, and nowhere else.
-///
-/// - A directory on the way that is a symbolic link is refused: `.claude` pointing elsewhere would
-///   put the skills outside the project.
-/// - A file that is a symbolic link (`AGENTS.md -> CLAUDE.md`) is written through, to its target,
-///   and stays a link, as long as the target is inside the project.
-/// - The file keeps the permissions it had; a new one gets the usual ones for the user's umask.
 fn write(project: &Path, rel: &Path, text: &str) -> Result<(), String> {
     let path = target(project, rel)?;
     let permissions = std::fs::metadata(&path).ok().map(|meta| meta.permissions());
@@ -453,8 +409,6 @@ fn write(project: &Path, rel: &Path, text: &str) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", rel.display()))?;
     let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|e| format!("{}: {e}", rel.display()))?;
     std::io::Write::write_all(&mut file, text.as_bytes()).map_err(|e| format!("{}: {e}", rel.display()))?;
-    // A temporary file is private (0600); the file it replaces is whatever the author made it, and a
-    // new one is what the user's umask gives any new file.
     let permissions = permissions.unwrap_or_else(new_file_permissions);
     file.as_file()
         .set_permissions(permissions)
@@ -464,8 +418,6 @@ fn write(project: &Path, rel: &Path, text: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Where `rel` is written: below `project`, through no linked directory, and through a linked file
-/// only to a target inside the project.
 fn target(project: &Path, rel: &Path) -> Result<PathBuf, String> {
     let mut dir = project.to_path_buf();
     for part in rel.parent().into_iter().flat_map(Path::components) {
@@ -491,7 +443,6 @@ fn target(project: &Path, rel: &Path) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// The permissions a newly created file gets under this process's umask.
 fn new_file_permissions() -> std::fs::Permissions {
     let probe = tempfile::tempdir().and_then(|dir| {
         let path = dir.path().join("probe");
@@ -510,13 +461,10 @@ fn new_file_permissions() -> std::fs::Permissions {
     })
 }
 
-/// A project that ran `spacepress init` before: its `AGENTS.md` has the section.
 fn installed(project: &Path) -> bool {
     std::fs::read_to_string(project.join("AGENTS.md")).is_ok_and(|text| marker_line(&text, BEGIN).is_some())
 }
 
-/// The one line `spacepress check` and `spacepress build` print when a project's agent files no longer match
-/// its config or this compiler. Nothing for a project that never ran `spacepress init`.
 pub(super) fn stale_hint(project: &Path, schema: &crate::schema::Schema) -> Option<String> {
     if !installed(project) && !super::init_github::written(project) {
         return None;
@@ -572,7 +520,6 @@ pub(crate) fn cli(args: &[String]) -> ExitCode {
         );
         return ExitCode::from(1);
     }
-    // The section describes the compiled project, so a project that does not compile has none.
     let built = match build::build(&project, build::frozen(false)) {
         Ok(built) => built,
         Err(diagnostics) => {
@@ -617,7 +564,6 @@ pub(crate) fn cli(args: &[String]) -> ExitCode {
         eprintln!("run spacepress init to update them");
         return ExitCode::from(1);
     }
-    // Every path is checked before any is written, so a refusal leaves the project as it was.
     if let Some(error) = pending.iter().find_map(|(path, _)| target(&project, path).err()) {
         eprintln!("error: {error}");
         return ExitCode::from(1);

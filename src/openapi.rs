@@ -22,15 +22,11 @@ use std::collections::HashSet;
 pub const PREFIX: &str = "/wp-json/spacepress/v1";
 /// The document's path below [`PREFIX`].
 pub const ROUTE: &str = "/openapi.json";
-/// A list's default and largest page (`Wp\Facade::LIMIT`, `MAX_LIMIT`).
 const LIMIT: u32 = 50;
 const MAX_LIMIT: u32 = 100;
 
-/// Every way a request can sign in (spec §3a: what WordPress core accepts).
 const SCHEMES: [&[&str]; 3] = [&["cookie", "nonce"], &["applicationPassword"], &["bearer"]];
 
-/// Reads one `POST /_live` takes: `Live\Module::MAX_QUERIES` in the runtime. The OpenAPI test
-/// sends that many and one more.
 const LIVE_MAX_QUERIES: usize = 20;
 
 fn reference(component: &str) -> Value {
@@ -41,7 +37,6 @@ fn problem() -> Value {
     json!({ "$ref": "#/components/responses/Problem" })
 }
 
-/// `{ data: <schema> }`, the envelope of every JSON answer.
 fn envelope(description: &str, schema: Value) -> Value {
     json!({
         "description": description,
@@ -75,12 +70,10 @@ fn query(name: &str, description: &str, schema: Value) -> Value {
     json!({ "name": name, "in": "query", "description": description, "schema": schema })
 }
 
-/// A query argument that carries JSON (`where={"status":"published"}`).
 fn json_query(name: &str, description: &str, schema: Value) -> Value {
     json!({ "name": name, "in": "query", "description": description, "content": { "application/json": { "schema": schema } } })
 }
 
-/// One of the paging parameters every list takes (`components.parameters`).
 fn paging(name: &str) -> Value {
     json!({ "$ref": format!("#/components/parameters/{name}") })
 }
@@ -93,7 +86,6 @@ fn paging_parameters() -> Value {
     })
 }
 
-/// A page of rows with a continuation cursor and an optional permission-filtered total.
 fn page(row: Value) -> Value {
     json!({
         "description": "One page of rows.",
@@ -117,8 +109,6 @@ fn idempotency_key(required: bool) -> Value {
     })
 }
 
-/// How an access rule reads in the document: the short name the app's schema uses
-/// (`Schema::accessSummary`) and a sentence for people.
 fn access(rule: &Access) -> (Value, String) {
     match rule {
         Access::Allow(false) => (json!(false), "Nobody may do this over the API.".into()),
@@ -143,7 +133,6 @@ fn access(rule: &Access) -> (Value, String) {
     }
 }
 
-/// Whether the rule lets a request through without signing in. A coded rule may, so it counts.
 fn open(rule: &Access) -> bool {
     match rule {
         Access::Allow(allowed) => *allowed,
@@ -165,7 +154,6 @@ fn security(anonymous: bool) -> Value {
     Value::Array(out)
 }
 
-/// One operation. `statuses` are the error statuses worth naming besides `default`.
 struct Op {
     tag: String,
     id: String,
@@ -173,16 +161,11 @@ struct Op {
     description: String,
     parameters: Vec<Value>,
     body: Option<Value>,
-    /// The success status and its response.
     ok: (u16, Value),
-    /// A second success status: 201 when the request created what it names.
     created: Option<Value>,
     statuses: Vec<u16>,
-    /// The rule that decides the request, or `None` when WordPress core's own rules do.
     rule: Option<Access>,
-    /// Extra sentences after the access note.
     notes: Vec<String>,
-    /// No sign-in is read at all (a signed webhook, a signed download link).
     unauthenticated: bool,
 }
 
@@ -291,7 +274,6 @@ impl Op {
     }
 }
 
-/// The paths of the document, in the order they are added. A path holds its operations by method.
 #[derive(Default)]
 struct Paths(IndexMap<String, Map<String, Value>>);
 
@@ -304,7 +286,6 @@ impl Paths {
     }
 }
 
-/// A path segment as the client sends it (`encodeURIComponent`).
 fn segment(name: &str) -> String {
     name.bytes()
         .map(|b| match b {
@@ -341,12 +322,8 @@ fn dialect(schema: &Value) -> Value {
     }
 }
 
-/// The values or operators a filter takes for one column (`{ title: "x" }`, `{ likes: { gt: 3 } }`),
-/// under the name every column of that type shares, or `None` for a column that only compares as a
-/// whole value.
 fn filter(c: &Column) -> Option<(&'static str, Value)> {
     let flag = || json!({ "type": "boolean" });
-    // `{ id: { NOT: { in: [1] } } }`: the operators again, one level down.
     let logic = |mut ops: Value| {
         let any = json!({ "type": "object" });
         ops["NOT"] = any.clone();
@@ -415,8 +392,6 @@ fn filter(c: &Column) -> Option<(&'static str, Value)> {
     ))
 }
 
-/// A WordPress user as core shows them to the caller (`Wp\Kinds::userRow`): fields core leaves out
-/// for this caller are absent.
 fn wordpress_user() -> Value {
     let text = json!({ "type": ["string", "null"] });
     json!({ "type": "object", "properties": {
@@ -429,7 +404,6 @@ fn wordpress_user() -> Value {
 struct Builder<'a> {
     schema: &'a Schema,
     names: crate::client::ClientNames,
-    /// Every component name the app's own types take.
     taken: HashSet<String>,
     paths: Paths,
     components: Map<String, Value>,
@@ -437,8 +411,6 @@ struct Builder<'a> {
 }
 
 impl Builder<'_> {
-    /// The component name of one of the document's own schemas: `name`, unless the app has a type
-    /// of that name (a kind called `menuItems` is `MenuItem`), and then with `Schema` after it.
     fn own(&self, name: &str) -> String {
         let mut name = name.to_string();
         while self.taken.contains(&name) {
@@ -466,8 +438,6 @@ impl Builder<'_> {
         rules.get(op).unwrap_or(default)
     }
 
-    /// A kind's row for a response: the Ability's row schema, with each field's access rule noted
-    /// and the relations `with` can attach.
     fn row_component(&self, c: &Collection) -> Value {
         let mut row = js::row(c);
         for col in c.columns.values().filter(|col| !col.hidden) {
@@ -496,7 +466,6 @@ impl Builder<'_> {
                 RelKind::One => json!({ "anyOf": [target, { "type": "null" }] }),
                 RelKind::Many => json!({ "type": "array", "items": target }),
             };
-            // A relation may share its name with the column it follows; `with` then replaces the id.
             let property = &mut row["properties"][&relation.name];
             *property = if property.is_null() {
                 let mut schema = schema;
@@ -529,7 +498,6 @@ impl Builder<'_> {
         json!({ "type": "object", "properties": properties })
     }
 
-    /** A post kind's staged version (docs/staged.md): `/{id}/staged[/compare|/promote|/preview]`. */
     #[allow(clippy::too_many_arguments)]
     fn staged(
         &mut self,
@@ -636,7 +604,6 @@ impl Builder<'_> {
         let (insert, patch, filter_name) = (format!("{name}Insert"), format!("{name}Patch"), format!("{name}Filter"));
         let mut row_component = self.row_component(c);
         let mut patch_component = js::patch(c);
-        // Post kinds with staged versions carry `_rev` and `takeover`; SQL tables with revisions carry `_rev`.
         let staged = c.editor && c.revisions && c.staged;
         let has_table = !c.editor && !c.auth && c.taxonomy.is_none();
         let has_rev = staged || (has_table && c.revisions);
@@ -672,7 +639,6 @@ impl Builder<'_> {
         let create = Self::rule(&c.access, "create", &editor).clone();
         let update = Self::rule(&c.access, "update", &editor).clone();
         let delete = Self::rule(&c.access, "delete", &editor).clone();
-        // Draft visibility (a plain rule on a kind with drafts): only editors read unpublished rows.
         let drafts = (c.drafts && !matches!(read, Access::Fn(_)))
             .then_some("Rows that are not published are returned to editors and administrators only.");
 
@@ -786,8 +752,6 @@ impl Builder<'_> {
             if c.auth {
                 op = op.note("A new user is a WordPress user, so WordPress core's rule applies as well: the caller must be allowed to create users.");
             }
-            // Only a table's create runs through SpacePress's receipts (`TableController`); a post kind's
-            // or the users kind's create is core's insert, which takes no key.
             if !c.editor && !c.auth && c.taxonomy.is_none() {
                 op = op.params([idempotency_key(false)]);
             }
@@ -908,7 +872,6 @@ impl Builder<'_> {
                 }
             }
         }
-        // Revisions need the update rule, and the API serves them only while updates are on.
         if c.revisions && c.api.update {
             let revision = path_param(
                 "revision",
@@ -991,7 +954,6 @@ impl Builder<'_> {
         if c.sync.is_some() {
             self.sync(c, &update, &delete);
         }
-        // The users kind also answers at `/users` (`Wp\Kinds::all`), the spec's name for it.
         if c.auth
             && table != "users"
             && !self.schema.collections.contains_key("users")
@@ -1018,7 +980,6 @@ impl Builder<'_> {
         }
     }
 
-    /// The routes `spacepress sync` uses to keep a kind's content files and its rows in step.
     fn sync(&mut self, c: &Collection, update: &Access, delete: &Access) {
         self.tag(
             "Sync",
@@ -1038,7 +999,6 @@ impl Builder<'_> {
                 "properties": { "records": { "type": "array", "items": { "type": "object" } }, "next": { "type": ["integer", "null"] } },
                 "required": ["records", "next"],
             }))));
-        // What apply and trash answer (`Sync\Routes`): the uid, what happened, and the new digest.
         let outcome = json!({ "type": "object", "properties": {
             "uid": { "type": "string" },
             "status": { "type": "string", "enum": ["applied", "normalized", "unchanged"] },
@@ -1134,8 +1094,6 @@ impl Builder<'_> {
         let output = a.output.as_ref().map(dialect).unwrap_or(json!({}));
         let result = envelope("The action's result.", output);
         if a.signature.is_some() {
-            // A signed webhook is for the one service that holds its secret, and the app's public
-            // schema (`Kinds::describe`) leaves it out: so does this document.
             return;
         }
         let mut post = Op::new(
@@ -1241,10 +1199,7 @@ impl Builder<'_> {
             .errors(&[403, 404]));
     }
 
-    /// The WordPress kinds every site has (spec §2.1), unless the app has a kind of that name.
     fn wordpress(&mut self) {
-        // The app's own kind of that name answers instead (`Wp\Facade::route`). A global of that
-        // name takes only the one-segment path; the item paths still reach the built-in kind.
         let has = |name: &str| self.schema.collections.contains_key(name);
         let global = |name: &str| self.schema.globals.contains_key(name);
         let description = "WordPress's own content, in SpacePress's field names. WordPress core decides access, as it does for every other client of these routes.";
@@ -1278,7 +1233,6 @@ impl Builder<'_> {
                 "parent": optional_integer(), "count": integer(), "url": text(),
             } })
         };
-        // What a write to a post or a page may set (`Wp\Kinds::input`); anything else is refused.
         let post_input = json!({ "type": "object", "properties": {
             "title": { "type": "string" }, "content": { "type": "string" }, "slug": { "type": "string" }, "excerpt": { "type": "string" },
             "status": { "type": "string", "enum": ["draft", "pending", "scheduled", "published", "private"] },
@@ -1289,7 +1243,6 @@ impl Builder<'_> {
         let term_input = json!({ "type": "object", "properties": {
             "name": { "type": "string" }, "slug": { "type": "string" }, "description": { "type": "string" }, "parent": integer(),
         } });
-        // Each built-in: its name, component, row, input, and whether a row can be read by slug.
         let kinds: [(&str, &str, Value, Value, bool); 5] = [
             (
                 "posts",
@@ -1481,8 +1434,6 @@ impl Builder<'_> {
                 .ok(200, envelope("The deleted media item.", media))
                 .errors(&[404]),
             );
-            // Where an upload kept off the web root (`uploads: { backend: "s3" }`) is streamed from: a
-            // media item's `url` and its sizes' URLs point here. Without that backend it is a 404.
             let offsite = self.schema.uploads.as_ref().is_some_and(|u| u["backend"] == "s3");
             if offsite {
                 self.paths.add(
@@ -1623,7 +1574,6 @@ impl Builder<'_> {
         }
     }
 
-    /// `GET /search`: the same search on every kind with a searchable field and a list.
     fn search(&mut self) {
         let kinds: Vec<&Collection> = self
             .schema
@@ -1657,21 +1607,17 @@ impl Builder<'_> {
             .errors(&[400]));
     }
 
-    /// Who is asking, and the sign-in routes SpacePress Identity adds.
     fn account(&mut self) {
         self.tag("Account", "The signed-in user and their session.");
         let role = json!({ "type": "string", "enum": crate::schema::ROLES });
         let basics = json!({ "id": { "type": "integer" }, "name": { "type": "string" }, "role": role });
         let members = self.schema.collections.values().find(|c| c.auth);
-        // A user as sign-in returns them: with a users kind, their own row under `member`.
         let mut user = json!({ "type": "object", "properties": basics, "required": ["id", "name", "role"] });
         if let Some(members) = members {
             user["properties"]["member"] =
                 json!({ "anyOf": [reference(&self.names.collections[&members.table]), { "type": "null" }] });
         }
         self.define("User", user);
-        // `/me` is the caller's own row as they may read it, with `id`, `name` and SpacePress's `role`
-        // over it: a users kind's row, or WordPress's own fields without one.
         let mut properties = match members {
             Some(members) => js::row(members)["properties"].clone(),
             None => wordpress_user()["properties"].clone(),
@@ -1729,8 +1675,6 @@ impl Builder<'_> {
             .errors(&[404]));
     }
 
-    /// `POST /_live` (`runtime/SpacePress/Live/Module.php`): the reads a page is subscribed to, each
-    /// answered "not modified" or with its fresh result, as the caller.
     fn live(&mut self) {
         self.tag(
             "Live",
@@ -1899,7 +1843,6 @@ pub fn document(schema: &Schema) -> Value {
             "description": description,
         },
         "servers": [{ "url": PREFIX, "description": "The app's WordPress site." }],
-        // An operation that also answers without signing in, or that reads no sign-in at all, says so itself.
         "security": security(false),
         "tags": b.tags,
         "paths": paths,
@@ -1924,7 +1867,6 @@ pub fn document(schema: &Schema) -> Value {
 /// small object of them on one line (`"type": ["string", "null"]`, `{ "$ref": "…" }`), so the
 /// committed file is short enough to read in a diff.
 pub fn render(document: &Value) -> String {
-    /// The widest value written on one line.
     const WIDTH: usize = 100;
     fn flat(value: &Value) -> bool {
         match value {
@@ -1997,7 +1939,6 @@ pub fn render(document: &Value) -> String {
 mod tests {
     use serde_json::Value;
 
-    /// The document for an app written as `spacepress.config.ts` plus `sp/schema.ts`.
     fn document(schema_ts: &str) -> Value {
         let files = [
             (
@@ -2024,7 +1965,6 @@ mod tests {
         .openapi
     }
 
-    /// Every `$ref` in the document names something the document defines.
     fn dangling(document: &Value) -> Vec<String> {
         fn walk(value: &Value, document: &Value, out: &mut Vec<String>) {
             match value {
@@ -2045,9 +1985,6 @@ mod tests {
         out
     }
 
-    /// A kind or global named like one of WordPress's own kinds takes its place where the API gives
-    /// it that place, and every reference still resolves: a `categories` kind leaves `tags` its own
-    /// term schema, and a global named `posts` takes only `GET /posts`.
     #[test]
     fn names_shared_with_wordpress_kinds_leave_no_dangling_reference() {
         let doc = document(

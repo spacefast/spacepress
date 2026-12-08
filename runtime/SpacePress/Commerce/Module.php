@@ -13,7 +13,6 @@ use SpacePress\Wp\ContentPages;
 use SpacePress\Wp\Plugin;
 use SpacePress\Wp\Runtime;
 
-/** Source settings and deliberately small v1 Woo policy, active only with a store() export. */
 final class Module {
 
 	public static function register( Plugin $plugin ): void {
@@ -104,8 +103,6 @@ final class Module {
 			throw new \RuntimeException( 'WooCommerce requires a WordPress table prefix of at most 20 characters' ); }
 		if ( ! defined( 'WC_VERSION' ) || version_compare( WC_VERSION, '11.3.0', '<' ) ) {
 			throw new \RuntimeException( 'This store requires WooCommerce 11.3.0 or later' ); }
-		// A managed build is refused before a host exposes it. A plugin install reports the same
-		// problem from onInit(), so wp-admin stays usable for changing order storage back.
 		if ( Runtime::managed() ) {
 			self::checkOrderStorage(); }
 		add_action(
@@ -160,7 +157,7 @@ final class Module {
 		if ( isset( $store['sellTo'] ) ) {
 			$options['woocommerce_allowed_countries']          = 'all' === $store['sellTo'] ? 'all' : 'specific';
 			$options['woocommerce_specific_allowed_countries'] = 'all' === $store['sellTo'] ? array() : $store['sellTo'];
-			$options['woocommerce_ship_to_countries']          = ''; // Woo: ship to every selling country.
+			$options['woocommerce_ship_to_countries']          = '';
 		}
 		foreach ( $options as $name => $value ) {
 			add_filter( 'pre_option_' . $name, static fn () => $value, PHP_INT_MAX ); }
@@ -225,7 +222,6 @@ final class Module {
 				},
 				PHP_INT_MAX
 			);
-			// Source enables built-in offline gateways too; credentials for other gateways remain Woo's.
 			foreach ( $store['payments'] as $id ) {
 				if ( in_array( $id, array( 'cod', 'bacs', 'cheque' ), true ) ) {
 					foreach ( array( 'option_', 'default_option_' ) as $prefix ) {
@@ -234,7 +230,6 @@ final class Module {
 			}
 		}
 		add_action( 'init', static fn () => self::onInit( $plugin ), 20 );
-		// Source-owned fields are visibly locked, including disabled v1 features.
 		add_filter( 'woocommerce_get_settings_products', static fn ( $settings ) => self::settings( $settings, $options ), PHP_INT_MAX );
 		foreach ( array( 'general', 'tax', 'accounts', 'email' ) as $section ) {
 			add_filter( 'woocommerce_get_settings_' . $section, static fn ( $settings ) => self::settings( $settings, $options ), PHP_INT_MAX ); }
@@ -336,7 +331,6 @@ final class Module {
 		add_action(
 			'template_redirect',
 			static function () use ( $plugin ): void {
-				// A feed of the product archive (`?feed=rss2&post_type=product`) is its own answer, not a storefront page.
 				if ( is_feed() ) {
 					return; }
 				$canonical = is_singular( 'product' ) ? get_permalink() : ( ( is_tax( 'product_cat' ) || is_tax( 'product_tag' ) ) ? get_term_link( get_queried_object() ) : ( is_post_type_archive( 'product' ) ? home_url( '/shop' ) : null ) );
@@ -369,7 +363,6 @@ final class Module {
 		}
 	}
 
-	/** Request-time installation keeps wp-admin usable on failure; managed initialization still throws. */
 	public static function onInit( Plugin $plugin ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$type = get_post_type_object( 'product' );
 		if ( $type ) {
@@ -415,7 +408,6 @@ final class Module {
 	}
 	public static function checkOrderStorage(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		global $wpdb;
-		// Both options in one statement, from the database rather than the option cache.
 		$values = $wpdb->get_col( "SELECT option_value FROM {$wpdb->options} WHERE option_name IN ('woocommerce_custom_orders_table_enabled', 'woocommerce_custom_orders_table_data_sync_enabled')" );
 		if ( '' !== $wpdb->last_error ) {
 			throw new \RuntimeException( 'Unable to verify WooCommerce order storage' );
@@ -425,7 +417,6 @@ final class Module {
 		}
 	}
 
-	/** The same pending work is used by managed inspection and installation. */
 	public static function plan( Plugin $plugin ): array {
 		$store = $plugin->schema->commerce();
 		if ( null === $store || ! array_key_exists( 'shipping', $store ) ) {
@@ -673,7 +664,6 @@ final class Module {
 		return $plugin->schema->commerce() !== null && isset( $_COOKIE[ self::sessionCookie() ] );
 	}
 
-	/** @return list<int> */
 	private static function shopper_page_ids(): array {
 		// Woo's page ids are not autoloaded. isolateSharedCart() reaches here before Woo reads them all
 		// at once (WC_Cache_Helper::prevent_caching), so read the same six together: one statement, not
@@ -698,10 +688,6 @@ final class Module {
 		) !== array();
 	}
 
-	/**
-	 * The browser owns cart presentation on shared pages. Before Woo initializes its session,
-	 * make a guest page render the empty cart, regardless of which cookies the browser sent.
-	 */
 	private static function isolate_shared_cart(): void {
 		if ( ! in_array( $_SERVER['REQUEST_METHOD'] ?? '', array( 'GET', 'HEAD' ), true ) || is_admin() || wp_doing_ajax()
 			|| WC()->is_rest_api_request() || is_user_logged_in() || self::cart_action()
@@ -716,11 +702,9 @@ final class Module {
 		return (string) apply_filters( 'woocommerce_cookie', 'wp_woocommerce_session_' . COOKIEHASH );
 	}
 
-	/** Publish one static asset URL. The storefront decides whether to prefetch it after reading the cart. */
 	private static function checkout_prefetch_asset( Plugin $plugin ): void {
 		if ( self::privateRequest( $plugin ) || ! AppRouter::instance()?->serves( AppRouter::requestPath() ) ) {
 			return; }
-		// Woo's block asset registry is internal to Woo: a page without the hint is still a whole page.
 		try {
 			$assets = Blocks::container()->get( BlockAssets::class );
 			$script = $assets->get_script_data( $assets->get_block_asset_build_path( 'checkout-frontend' ) );
@@ -729,7 +713,6 @@ final class Module {
 		}
 		printf( '<meta name="sp-woo-checkout-script" content="%s">' . "\n", esc_url( add_query_arg( 'ver', $script['version'], $script['src'] ) ) );
 	}
-	/** Only native Woo endpoints may extend checkout's Page route. */
 	public static function routePath( Plugin $plugin, string $path ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( $plugin->schema->commerce() === null ) {
 			return $path; }

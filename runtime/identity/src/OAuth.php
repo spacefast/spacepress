@@ -7,14 +7,6 @@ namespace SpacePress\Identity;
 use SpacePress\Identity\Protocol\AuthCode;
 use SpacePress\Identity\Protocol\OAuthError;
 
-/**
- * The OpenID Connect issuer: authorization code + PKCE (S256, public clients only), refresh token
- * rotation with family revocation on reuse, UserInfo, RFC 7009 revocation and RP-initiated logout.
- *
- * Access tokens are RS256 JWTs (300 s) whose `jti` is a `tokens` row; refresh tokens are opaque
- * `zr_` strings stored as their sha256. Every token row carries the `family` of the grant it came
- * from, so revoking a family ends one application sign-in.
- */
 final class OAuth {
 
 	public const ACCESS_TTL  = 300;
@@ -98,7 +90,6 @@ final class OAuth {
 		);
 	}
 
-	/** Approve an authorization request for a live identity session; returns the redirect URL. */
 	public function authorize( array $query, array $session ): string {
 		return $this->db->transaction(
 			function () use ( $query, $session ) {
@@ -133,15 +124,8 @@ final class OAuth {
 		);
 	}
 
-	/**
-	 * The token endpoint. Returns the RFC 6749 §5.1 body; failures throw OAuthError (§5.2).
-	 *
-	 * @return array{access_token: string, token_type: string, expires_in: int, refresh_token: string, scope: string, id_token?: string}
-	 */
 	public function token( array $body ): array {
 		$client_id = (string) ( $body['client_id'] ?? '' );
-		// Grant failures are returned, not thrown, so what they record commits: a consumed code
-		// stays consumed and a replay's family revocation survives the error response.
 		$result = $this->db->transaction(
 			function () use ( $body, $client_id ) {
 				if ( ! $this->client( $client_id ) ) {
@@ -196,7 +180,6 @@ final class OAuth {
 		return $tokens;
 	}
 
-	/** Rotate a refresh token. Presenting one that was already used revokes its whole family. */
 	private function refresh( string $token, string $clientId ): array|OAuthError { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$invalid = new OAuthError( 'invalid_grant', 'The refresh token is invalid, expired or revoked.' );
 		if ( ! preg_match( '/^zr_[A-Za-z0-9_-]{43}$/D', $token ) ) {
@@ -226,10 +209,6 @@ final class OAuth {
 		return $tokens;
 	}
 
-	/**
-	 * Mint a session + token pair for a WordPress user without a browser flow (guests, §6.2).
-	 * Only the SpacePress runtime may call it, and only after it has loaded.
-	 */
 	public function issueForUser( int $uid, string $clientId ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
 		if ( ! did_action( 'sp_runtime_loaded' ) ) {
 			throw new \LogicException( 'issueForUser is reserved for the SpacePress runtime' );
@@ -246,7 +225,6 @@ final class OAuth {
 		);
 	}
 
-	/** @return array{access_token: string, token_type: string, expires_in: int, refresh_token: string, scope: string} */
 	private function mint( int $uid, string $clientId, string $sessionId, string $scope, string $family ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$jti     = bin2hex( random_bytes( 20 ) );
 		$now     = time();
@@ -298,13 +276,6 @@ final class OAuth {
 		);
 	}
 
-	/**
-	 * Resolve an access token the way UserInfo and Bearer do: signature + issuer + expiry, a live
-	 * unrevoked `jti` row for the same client and subject, an unrevoked session, an active account
-	 * and an enabled application. Null for anything else.
-	 *
-	 * @return ?array{uid: int, client_id: string, jti: string, session_id: string, family: string, scopes: list<string>}
-	 */
 	public function access( string $raw ): ?array {
 		if ( ! Schema::ready() ) {
 			return null;
@@ -373,13 +344,6 @@ final class OAuth {
 		);
 	}
 
-	/**
-	 * A guest's browser holds Bearer tokens but no identity cookie. A handoff turns a live guest
-	 * access token into a single-use, 60 s code that `/identity/authorize?handoff=` exchanges for
-	 * a first-party identity session, so the hosted screen can upgrade that same user (§3.5).
-	 * The handoff stays bound to the token's session, family and application: revoking either or
-	 * disabling the application first voids it.
-	 */
 	public function handoff( string $access ): string {
 		$token = $this->access( $access ) ?? throw new Failure( 'invalid_token', 'The access token is invalid or revoked.', 401 );
 		if ( ! in_array( 'sp_guest', (array) get_userdata( $token['uid'] )?->roles, true ) ) {
@@ -400,7 +364,6 @@ final class OAuth {
 		return $id . '.' . $secret;
 	}
 
-	/** Consume a handoff and open an identity session for its still-live guest; returns the session. */
 	public function redeemHandoff( string $handoff ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		[$id, $secret] = array_pad( explode( '.', $handoff, 2 ), 2, '' );
 		return $this->db->transaction(
@@ -423,19 +386,10 @@ final class OAuth {
 		);
 	}
 
-	/** End the application sign-in an access token belongs to (its whole family). */
 	public function endFamily( string $family ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$this->revoke_family( $family );
 	}
 
-	/**
-	 * RP-initiated logout, checked: a valid `id_token_hint` (expired is fine) names the client;
-	 * `post_logout_redirect_uri` must share an origin with one of that client's registered
-	 * callbacks. Revokes nothing. Returns the URL to redirect to and the hint's claims, which
-	 * {@see endLogout()} takes once the caller has decided the sign-out may happen.
-	 *
-	 * @return array{target: string, claims: ?array}
-	 */
 	public function logoutRequest( array $query ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$hint   = (string) ( $query['id_token_hint'] ?? '' );
 		$target = (string) ( $query['post_logout_redirect_uri'] ?? '' );
@@ -461,10 +415,6 @@ final class OAuth {
 		);
 	}
 
-	/**
-	 * Revokes the identity session a checked logout's hint names (its `sid`, for its `sub`). With
-	 * `$withWordPress` false, a WordPress session that identity session came from stays signed in.
-	 */
 	public function endLogout( ?array $claims, bool $withWordPress = true ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
 		if ( null === $claims || ! is_string( $claims['sid'] ?? null ) ) {
 			return;
@@ -494,7 +444,6 @@ final class OAuth {
 		return $claims;
 	}
 
-	/** Enabled applications whose origins may call the token, revoke and account endpoints. */
 	public static function allowedOrigin( DB $db, string $origin ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( '' === $origin || self::origin( $origin ) !== $origin ) {
 			return false;
@@ -517,11 +466,6 @@ final class OAuth {
 		);
 	}
 
-	/**
-	 * Lock the account and session; an inactive account or a revoked session fails. Session
-	 * expiry governs the identity cookie only: an application sign-in lives as long as its
-	 * refresh family, until the session is revoked (sign-out, suspension, password change).
-	 */
 	private function live( int $uid, string $sessionId, bool $throw ): bool { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase, Universal.NamingConventions.NoReservedKeywordParameterNames.throwFound -- Preserve the existing PHP variable name. Preserve the existing PHP parameter name.
 		$account = $this->db->row(
 			"SELECT status FROM {$this->db->prefix}accounts WHERE wp_user_id=%d FOR UPDATE",
@@ -532,8 +476,6 @@ final class OAuth {
 			$sessionId, // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			$uid,
 		);
-		// A session opened from a WordPress sign-in lives only as long as that WordPress session:
-		// signing out of WordPress, or ending its sessions, ends the apps' too.
 		if ( $session && ! Sessions::linked( $session ) ) {
 			$this->db->run( "UPDATE {$this->db->prefix}sessions SET revoked_at=%d WHERE id=%s", time(), $sessionId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			$this->db->run( "UPDATE {$this->db->prefix}tokens SET revoked=1 WHERE session_id=%s", $sessionId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.

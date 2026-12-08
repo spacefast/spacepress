@@ -12,26 +12,13 @@ use SpacePress\Seam;
 use SpacePress\Wp\KindUrls;
 use WP_HTML_Tag_Processor as Tags;
 
-/**
- * `"spacepress/content"` at run time (docs/decisions/2026-11-13-docs-kind.md): the navigation tree,
- * previous and next, and the headings of a hierarchical kind's items.
- *
- * The tree holds the published items the visitor may read (their read rule and field masks
- * apply, as for every query), even when the visitor could also read drafts: a page's navigation
- * is the published site, the same for an editor as for the cached anonymous page. Siblings sort
- * by `order`, then title. An item whose parent the visitor may not read is left out with it.
- */
 final class Nav {
 
-	/** Items read per tree: a docs section larger than this is a sign the kind wants paging. */
 	private const LIMIT = 2000;
 
-	/** @var array<string, list<array{id: int, title: string, parent: ?int, href: string}>> per kind, per request */
 	private static array $items = array();
-	/** @var array<string, list<string>> each heading's id, in order, by the hash of the block markup headings() read */
 	private static array $anchored = array();
 
-	/** The id of the current item: a row, an id, or nothing. */
 	public static function id( mixed $row ): ?int {
 		if ( null === $row || JsUndefined::Value === $row ) {
 			return null;
@@ -40,10 +27,8 @@ final class Nav {
 		return is_array( $row ) && is_int( $row['id'] ?? null ) ? $row['id'] : null;
 	}
 
-	/** @return list<array{id: int, title: string, parent: ?int, href: string}> sorted siblings first by order then title */
 	private static function items( string $kind ): array {
 		$viewer = Seam::viewer();
-		// Trusted code (no viewer) and an anonymous visitor read different rows: never share a key.
 		$key = $kind . ':' . ( null === $viewer ? 'trusted' : ( $viewer->user['id'] ?? 0 ) );
 		if ( isset( self::$items[ $key ] ) ) {
 			return self::$items[ $key ];
@@ -54,7 +39,6 @@ final class Nav {
 			$kind,
 			array(
 				'where'   => $where,
-				// The id breaks ties, so which items a section past the limit leaves out is stable.
 				'orderBy' => array(
 					'order'             => 'asc',
 					$spec['primaryKey'] => 'asc',
@@ -70,7 +54,6 @@ final class Nav {
 			$viewer
 		);
 		$urls  = KindUrls::instance();
-		// One read for every item's post (and what its URL is built from), not one per item.
 		$urls?->prime( $kind, array_map( static fn ( array $row ): int => (int) $row[ $spec['primaryKey'] ], $rows ) );
 		$out = array();
 		foreach ( $rows as $row ) {
@@ -88,28 +71,24 @@ final class Nav {
 				'href'   => $path,
 			);
 		}
-		// Order, then title, so siblings with the same order keep a stable, readable order.
-		// Titles compare as people read them: case aside, numbers by value ("Step 9" before "Step 10").
 		usort( $out, static fn ( array $a, array $b ): int => array( $a['order'], strnatcasecmp( $a['title'], $b['title'] ), $a['id'] ) <=> array( $b['order'], 0, $b['id'] ) );
 
 		return self::$items[ $key ] = $out; // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
 	}
 
-	/** @return array<int, list<array>> parent id (0 for the top) => children, sorted */
 	private static function by_parent( array $items ): array {
 		$ids = array_flip( array_column( $items, 'id' ) );
 		$out = array();
 		foreach ( $items as $item ) {
 			$parent = $item['parent'] ?? 0;
 			if ( 0 !== $parent && ! isset( $ids[ $parent ] ) ) {
-				continue; // under an item the visitor can't see: not reachable, so not listed
+				continue;
 			}
 			$out[ $parent ][] = $item;
 		}
 		return $out;
 	}
 
-	/** `nav(kind, current?)`: the tree, `$depth` levels deep, marking the current item and its ancestors. */
 	public static function tree( string $kind, mixed $current, int $depth ): JsArray {
 		$current  = is_int( $current ) ? $current : ( is_float( $current ) ? (int) $current : null );
 		$children = self::by_parent( self::items( $kind ) );
@@ -118,7 +97,6 @@ final class Nav {
 			foreach ( $children[ $parent ] ?? array() as $item ) {
 				$below = $depth > 1 ? $build( $item['id'], $depth - 1 ) : array();
 				$open  = $item['id'] === $current || array_filter( $below, static fn ( JsObject $c ): bool => $c->p['current'] || $c->p['open'] ) !== array();
-				// Every level has `children`; below the last level the list is empty.
 				$out[] = new JsObject(
 					array(
 						'id'       => $item['id'],
@@ -136,7 +114,6 @@ final class Nav {
 		return new JsArray( $build( 0, $depth ) );
 	}
 
-	/** `pager(kind, current)`: the items before and after the current one, reading the tree top to bottom. */
 	public static function pager( string $kind, mixed $current ): JsObject {
 		$current  = is_int( $current ) ? $current : ( is_float( $current ) ? (int) $current : null );
 		$children = self::by_parent( self::items( $kind ) );
@@ -170,10 +147,6 @@ final class Nav {
 		);
 	}
 
-	/**
-	 * `headings(item)`: the item's `##` and `###` headings in order, with the anchor id the
-	 * rendered page gives each one (headingIds()), for a table of contents.
-	 */
 	public static function headings( mixed $row, string $column ): JsArray {
 		$row     = Seam::container( $row );
 		$blocks  = is_array( $row ) && is_string( $row[ $column ] ?? null ) ? $row[ $column ] : '';
@@ -201,7 +174,6 @@ final class Nav {
 		return new JsArray( $out );
 	}
 
-	/** The block markup as `the_content` shows it, so headings in nested blocks count too. */
 	private static function render( string $blocks ): string {
 		return '' === $blocks ? '' : do_blocks( $blocks );
 	}
@@ -239,14 +211,6 @@ final class Nav {
 		);
 	}
 
-	/**
-	 * Every heading in rendered HTML: (level, text, id). A heading with its own id keeps it as it
-	 * is; any other gets one from its text (slug()), made unique in the page with `-1`, `-2`, … as
-	 * GitHub does, so a link to a heading of a README or an earlier docs site lands on the same one.
-	 * An own id counts as taken, so no generated id repeats it.
-	 *
-	 * @return list<array{int, string, string}>
-	 */
 	private static function scan( string $html ): array {
 		$out  = array();
 		$seen = array();
@@ -283,8 +247,6 @@ final class Nav {
 			}
 		}
 		foreach ( $out as $i => [$depth, $raw, $own] ) {
-			// The id from the text as written (CommonMark trims a heading's ends); the text shown
-			// in a table of contents with its runs of white space as one space.
 			$id = $own;
 			if ( null === $id ) {
 				$base = self::slug( trim( $raw, " \t\n\r\f" ) );
@@ -318,12 +280,6 @@ final class Nav {
 		return '' === $slug ? 'section' : $slug;
 	}
 
-	/**
-	 * `the_content` for an item headings() read: every `h1`–`h6` without an id gets the one
-	 * headings() reported for it, in order, so a table of contents links land.
-	 *
-	 * @param list<string> $ids
-	 */
 	private static function heading_ids( string $html, array $ids ): string {
 		if ( ! str_contains( $html, '<h' ) ) {
 			return $html;

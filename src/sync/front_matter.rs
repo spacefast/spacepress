@@ -59,7 +59,6 @@ pub fn parse_document(text: &str) -> Result<Document> {
 
 /// Parse a YAML block whose first line is line `first` of the file.
 pub fn parse(yaml: &str, first: usize) -> Result<Value> {
-    // `split` yields an empty element after a final newline; it is the end of the text, not a line.
     let text = yaml.strip_suffix('\n').unwrap_or(yaml);
     let mut parser = Parser {
         lines: if text.is_empty() && yaml.is_empty() {
@@ -105,7 +104,6 @@ impl Parser {
         Ok(indent)
     }
 
-    /// The next line holding content (not blank, not a comment), without consuming it.
     fn next_content(&self) -> Result<Option<usize>> {
         for i in self.pos..self.lines.len() {
             let trimmed = self.lines[i].1.trim_start_matches(' ');
@@ -173,7 +171,6 @@ impl Parser {
             let content = at + 1 + (after_dash.len() - after_dash.trim_start_matches(' ').len());
             let rest = self.lines[i].1[content..].to_string();
             if !rest.is_empty() && !rest.starts_with('#') && split_key(&rest, no)?.is_some() {
-                // `- key: value` opens a map whose keys line up with `key`.
                 self.lines[i].1 = format!("{}{rest}", " ".repeat(content));
                 self.pos = i;
                 out.push(self.map(content)?);
@@ -185,7 +182,6 @@ impl Parser {
         Ok(Value::Array(out))
     }
 
-    /// The value after `key:` or `-`: inline, a `|` block scalar, or a nested block below it.
     fn value_after(&mut self, rest: &str, indent: usize, no: usize, in_map: bool) -> Result<Value> {
         if rest.is_empty() || rest.starts_with('#') {
             return match self.next_content()? {
@@ -259,7 +255,6 @@ impl Parser {
     }
 }
 
-/// `key: rest` → (key, rest); None when the line is not a map entry.
 fn split_key(text: &str, no: usize) -> Result<Option<(String, String)>> {
     if text.starts_with('"') || text.starts_with('\'') {
         let (key, used) = quoted(text, no)?;
@@ -306,7 +301,6 @@ fn check_plain_start(text: &str, no: usize) -> Result<()> {
     }
 }
 
-/// A value on one line: a flow collection, a quoted string or a plain scalar.
 fn inline(text: &str, no: usize) -> Result<Value> {
     let (value, used) = if text.starts_with(['[', '{']) {
         let mut at = 0;
@@ -415,7 +409,6 @@ fn flow(text: &str, at: &mut usize, no: usize) -> Result<Value> {
     }
 }
 
-/// A quoted scalar at the start of `text`; returns it and the bytes it spans.
 fn quoted(text: &str, no: usize) -> Result<(String, usize)> {
     let mut out = String::new();
     let mut chars = text.char_indices().skip(1).peekable();

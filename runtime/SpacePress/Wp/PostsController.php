@@ -4,22 +4,9 @@ declare(strict_types=1);
 
 namespace SpacePress\Wp;
 
-/**
- * Core `/wp/v2/sp_*` (§4.8) for one SpacePress post type: core's posts controller, with SpacePress's access
- * rules ({@see CoreAccess}) on top of the capabilities it already checks.
- *
- * - Lists: a read rule that denies is 401/403; a filtering rule (or draft visibility) limits the
- *   query to the rows it covers, so pagination counts only those. `search` and `slug` can't probe a
- *   column hidden from the viewer.
- * - Items: a row the read rule filters out is 404, as in SpacePress's read pipeline.
- * - Every response, in every context, drops the fields the viewer can't read.
- * - Creates and updates run in one transaction ({@see EditorSave}) that SpacePress's rules authorize on the
- *   save's own data before it commits; a refusal is SpacePress's 401/403 and nothing is saved.
- */
 final class PostsController extends \WP_REST_Posts_Controller {
 
 	private string $collection;
-	/** @var ?array{request: \WP_REST_Request, ids: list<int>, rows: array, generation: int} */
 	private ?array $projectedPage = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 
 	public function __construct( $post_type ) {
@@ -28,7 +15,6 @@ final class PostsController extends \WP_REST_Posts_Controller {
 		$this->meta       = new PostMeta( $post_type, $this->collection );
 	}
 
-	/** SpacePress's query arguments (spec §3a), next to core's own; values as on the facade's `?where=`. */
 	public function get_collection_params() {
 		return parent::get_collection_params() + array(
 			'where'   => array(
@@ -64,9 +50,6 @@ final class PostsController extends \WP_REST_Posts_Controller {
 
 	public function get_items( $request ) {
 		$facade = Facade::dispatching();
-		// The page's stored rows in one read (storedRow()), for the API's own lists and for a core
-		// list that asks for some fields. Where a read extension or a locale could give the batch
-		// other rows than each item's own read, every item keeps its own.
 		$batch = ( $facade || $request->has_param( '_fields' ) ) && $request->get_method() === 'GET'
 			&& \SpacePress\Extensions::constraintReadsSafe() && ! \SpacePress\Locale\Module::localized( $this->collection );
 		if ( ( ! $facade && ! $batch ) || ( $viewer = CoreAccess::viewer() ) === null ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
@@ -169,7 +152,6 @@ final class PostsController extends \WP_REST_Posts_Controller {
 		}
 	}
 
-	/** Fallback when custom `onRead` extensions may exclude rows in PHP: evaluate membership before pagination/counting. */
 	private function read_items_filtered( \WP_REST_Request $request, \SpacePress\Viewer $viewer ) {
 		try {
 			$query = SpacePressQuery::keys( $this->collection, $request, $viewer, searched: $searched, force: true, has_sp_params: $has_sp_params );
@@ -219,7 +201,6 @@ final class PostsController extends \WP_REST_Posts_Controller {
 		if ( $post instanceof \WP_Post && ! empty( $request->get_query_params()['password'] ) ) {
 			$native = parent::get_item_permissions_check( $request );
 			if ( is_wp_error( $native ) && $native->get_error_code() === 'rest_post_incorrect_password' ) {
-				// A wrong password must not reveal a row the collection's own rule conceals.
 				$readable = $this->read_request(
 					$request,
 					fn () => CoreAccess::covers( $this->collection, 'read', $post->ID, $viewer ),
@@ -299,9 +280,6 @@ final class PostsController extends \WP_REST_Posts_Controller {
 		$stored   = $this->stored_row( (int) $item->ID, $request );
 		$response = $this->meta instanceof PostMeta ? $this->meta->with( (int) $item->ID, $stored, fn () => parent::prepare_item_for_response( $item, $request ) )
 			: parent::prepare_item_for_response( $item, $request );
-		// For the facade's own dispatches, SpacePress's row as this viewer reads it (field masks, system
-		// fields such as `uid`, `locale` and `translations`): core already decided the item is
-		// readable; the facade only reshapes. Core's own clients keep core's shape.
 		if ( Facade::dispatching() && $response instanceof \WP_REST_Response && is_array( $data = $response->get_data() ) && ( $viewer = CoreAccess::viewer() ) !== null ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
 			$data[ Kinds::ROW ] = Facade::spRow( $this->collection, (int) $item->ID, $viewer );
 			$response->set_data( $data );
@@ -318,7 +296,6 @@ final class PostsController extends \WP_REST_Posts_Controller {
 	 */
 	public function update_item_permissions_check( $request ) {
 		$allowed = parent::update_item_permissions_check( $request );
-		// WordPress's own posts: core's capability refused, and the app's rules only narrow it.
 		if ( ! is_wp_error( $allowed ) || $allowed->get_error_code() !== 'rest_cannot_edit'
 			|| ( Plugin::instance()?->schema->collection( $this->collection )['native'] ?? false ) ) {
 			return $allowed;
@@ -334,8 +311,6 @@ final class PostsController extends \WP_REST_Posts_Controller {
 	}
 
 	public function create_item( $request ) {
-		// A localized post kind's translation (its language and group are SpacePress's write); the schema
-		// says so without a running app, which a core create may come before.
 		$localized = (bool) ( Plugin::instance()?->schema->collection( $this->collection )['localized'] ?? false );
 		if ( Facade::dispatching() || ( $localized && ( $request->has_param( 'locale' ) || $request->has_param( 'translationOf' ) ) ) ) {
 			return $this->sp_write( $request, null );
@@ -344,13 +319,6 @@ final class PostsController extends \WP_REST_Posts_Controller {
 		return EditorSave::rest( $this->collection, null, $request, fn () => $this->save( $request, fn () => parent::create_item( $request ) ) );
 	}
 
-	/**
-	 * A write through SpacePress's own pipeline (Db::insert / Db::update as the viewer, in one transaction):
-	 * before hooks, defaults, draft rules, validation, field and row rules, after hooks, jobs. Used for
-	 * the API's writes (spec §3a: core routes enforce SpacePress's rules; the facade only maps) and for a
-	 * create that names a `locale` or `translationOf` (Polylang group membership is SpacePress's write).
-	 * The answer is core's item shape, as the users route answers its creates ({@see UserMeta}).
-	 */
 	private function sp_write( \WP_REST_Request $request, ?int $id ): mixed {
 		$plugin = Plugin::instance() ?? throw new \LogicException( 'No SpacePress app' );
 		$spec   = $plugin->schema->collection( $this->collection );
@@ -381,7 +349,6 @@ final class PostsController extends \WP_REST_Posts_Controller {
 		if ( is_array( $meta ) ) {
 			$data += array_intersect_key( $meta, PostMeta::fields( $spec ) );
 		}
-		// The API's other fields as sent (`uid`, or a field the kind doesn't have): SpacePress decides them.
 		$body = (string) $request->get_body();
 		try {
 			$decoded = trim( $body ) === '' ? null : \SpacePress\Seam::container( \SpacePress\Js::decodeJson( $body ) );
@@ -417,7 +384,6 @@ final class PostsController extends \WP_REST_Posts_Controller {
 					$post = get_post( (int) $row[ $pk ] ) ?: throw new \LogicException( "Post {$row[$pk]} vanished" ); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
 					$this->core_fields( $post, $request );
 					do_action( "rest_insert_{$this->post_type}", $post, $request, null === $id );
-					// Other plugins' registered meta (outside SpacePress's fields), as core's save writes it.
 					$meta   = PostMeta::input( $request );
 					$others = is_array( $meta ) ? array_diff_key( $meta, PostMeta::fields( Plugin::instance()?->schema->collection( $this->collection ) ?? array() ) ) : array();
 					if ( array() !== $others && null !== $this->meta ) {
@@ -448,12 +414,6 @@ final class PostsController extends \WP_REST_Posts_Controller {
 		return $response;
 	}
 
-	/**
-	 * The core post fields a SpacePress write doesn't own, applied as core's create_item/update_item applies
-	 * them after its save: author, menu order, featured image and template. SpacePress's own write keeps
-	 * title, content, slug, status and its fields; a core client's other fields are not dropped. An
-	 * `author` other than the caller needs the type's edit_others capability, as core checks it.
-	 */
 	private function core_fields( \WP_Post $post, \WP_REST_Request $request ): void {
 		$postarr = array();
 		if ( $request->has_param( 'author' ) && (int) $request['author'] !== (int) $post->post_author ) {
@@ -472,8 +432,6 @@ final class PostsController extends \WP_REST_Posts_Controller {
 				throw new \SpacePress\HttpError( 400, 'invalid_input', $done->get_error_message() );
 			}
 		}
-		// What core's update_item does after its save, with public functions: the featured image,
-		// the page template (handle_template is public) and the terms of each REST taxonomy.
 		if ( $request->has_param( 'featured_media' ) ) {
 			0 !== (int) $request['featured_media'] ? set_post_thumbnail( $post->ID, (int) $request['featured_media'] ) : delete_post_thumbnail( $post->ID );
 		}
@@ -492,7 +450,6 @@ final class PostsController extends \WP_REST_Posts_Controller {
 		}
 	}
 
-	/** Native REST `DELETE ?force=true` (or deleting an already-trashed post) enforces SpacePress `purge` access. */
 	public function delete_item_permissions_check( $request ) {
 		$post = $this->get_post( $request['id'] );
 		if ( is_wp_error( $post ) ) {
@@ -514,9 +471,7 @@ final class PostsController extends \WP_REST_Posts_Controller {
 		return parent::delete_item_permissions_check( $request );
 	}
 
-	/** A hook refusing the delete is the editor's 4xx with its message (§1.7), and nothing is deleted. */
 	public function delete_item( $request ) {
-		// Inside a transaction someone else opened, a refusal must abort it, not become a response.
 		if ( Plugin::instance()?->connection()->inTransaction() ) {
 			return parent::delete_item( $request );
 		}

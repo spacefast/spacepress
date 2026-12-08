@@ -1,7 +1,3 @@
-// Pure domain model and helpers for @spacepress/todo.
-// Written in the SpacePress TypeScript subset so both PHP server handlers/pages
-// and Node tests execute the exact same rules.
-
 export const TODO_STATUS_SLUGS = ["inbox", "now", "later", "follow-up"] as const;
 export type TodoStatusSlug = (typeof TODO_STATUS_SLUGS)[number];
 

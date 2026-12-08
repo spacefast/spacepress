@@ -4,27 +4,14 @@ declare(strict_types=1);
 
 namespace SpacePress;
 
-/**
- * Compiled `"use client"` components on a page (docs/decisions/2026-11-08-tsx-to-php.md,
- * generator B). The server HTML of each one calls context() for its root element, which records
- * its namespace; enqueue() then loads the store module of every namespace the page rendered, and
- * nothing for pages that rendered none.
- *
- * WordPress's own directive pass (`wp_interactivity_process_directives`) never runs on these
- * elements: the compiler already printed every value, with JavaScript's own formatting.
- */
 final class Islands {
 
-	/** @var array<string, true> namespaces rendered by this request */
 	private static array $used = array();
 
-	/** @var array<string, true> Tier 3 React 19 island namespaces rendered by this request */
 	private static array $used_react = array();
 
-	/** @var array<string, array{rel: string, href: string}> link tags queued for React 19 islands */
 	private static array $react_links = array();
 
-	/** Resets per-request island tracking (used by tests). */
 	public static function reset(): void {
 		self::$used        = array();
 		self::$used_react  = array();
@@ -32,7 +19,6 @@ final class Islands {
 		self::$client_used = false;
 	}
 
-	/** Records that this request needs a Tier 3 React 19 island's frontend hydration bundle. */
 	public static function useReactIsland( string $namespace ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.namespaceFound -- Matches existing camelCase public API and context() parameter name.
 		self::$used_react[ $namespace ] = true;
 		static $hooked                  = false;
@@ -42,16 +28,11 @@ final class Islands {
 		}
 	}
 
-	/** @return list<string> */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches existing camelCase public API on Islands.
 	public static function usedReactIslands(): array {
 		return array_keys( self::$used_react );
 	}
 
-	/**
-	 * Deterministic canonical digest for looking up build-time `renderToString` SSR HTML.
-	 * Matches `loader::react_ssr_key` in Rust byte for byte.
-	 */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches existing camelCase public API on Islands.
 	public static function reactSsrKey( mixed $props, bool $has_children ): string {
 		$canonical = self::canonicalize_json( $props );
@@ -64,7 +45,6 @@ final class Islands {
 		return substr( hash( 'sha256', ( $has_children ? '1:' : '0:' ) . $json ), 0, 16 );
 	}
 
-	/** Recursively normalizes associative arrays / JsObjects to key-sorted plain values for JSON hashing. */
 	private static function canonicalize_json( mixed $value ): mixed {
 		$is_object = false;
 		if ( $value instanceof JsObject ) {
@@ -97,14 +77,6 @@ final class Islands {
 		return (object) $out;
 	}
 
-	/**
-	 * Renders a Tier 3 React 19 `"use client"` island wrapper on the server:
-	 * - Serializes JSON props (excluding `children`) into `data-sp-props`.
-	 * - Preserves RSC-style server-rendered PHP `children` inside `<sp-slot style="display:contents">`.
-	 * - Uses build-time `renderToString` SSR HTML when present (`data-sp-ssr="1"` -> `hydrateRoot`),
-	 *   splicing live server-rendered `children` into its `<sp-slot>` placeholder.
-	 * - Records the island so `Islands::enqueue()` loads its hashed Vite ES module + CSS.
-	 */
 	public static function react( string $namespace, mixed $props = null, ?string $loading = null, ?string $ssr_html = null ): Html { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.namespaceFound -- Matches context() parameter name.
 		self::useReactIsland( $namespace );
 		$raw_props = array();
@@ -165,8 +137,6 @@ final class Islands {
 				if ( is_string( $spliced ) && $count > 0 ) {
 					$body = $spliced;
 				} else {
-					// SSR output omitted the children slot (e.g. closed modal/disclosure); fall back
-					// to the non-SSR slot wrapper so server-rendered children are never dropped.
 					$use_ssr = false;
 				}
 			}
@@ -185,12 +155,6 @@ final class Islands {
 		return Html::element( 'div', $attrs, $inner );
 	}
 
-	/**
-	 * The `data-wp-context` value of a component's root: its state and props as JSON, in the shape
-	 * the store reads with getContext(). Records that the page needs the namespace's store.
-	 *
-	 * @param array<string, mixed> $context
-	 */
 	public static function context( string $namespace, array $context ): string { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.namespaceFound -- Preserve the existing PHP parameter name.
 		self::$used[ $namespace ] = true;
 		return (string) Js::jsonStringify( new JsObject( $context ) );
@@ -231,39 +195,24 @@ final class Islands {
 	/** HTML void elements: they have no closer, so they never open a level. */
 	private const VOID = array( 'AREA', 'BASE', 'BR', 'COL', 'EMBED', 'HR', 'IMG', 'INPUT', 'LINK', 'META', 'SOURCE', 'TRACK', 'WBR' );
 
-	/**
-	 * The `<template>` a reactive list or conditional renders from in the browser: `$each` is the
-	 * directive's name (`data-wp-each--item`), `$path` the state it reads, `$key` how each item is
-	 * keyed. Its content is the item's element with every browser-computed value left empty.
-	 */
 	public static function template( string $each, string $path, mixed $content, ?string $key = null ): Html {
 		$attributes = ' ' . $each . '="' . Html::escape( $path ) . '"' . ( null === $key ? '' : ' data-wp-each-key="' . Html::escape( $key ) . '"' );
 
 		return Html::raw( '<template' . $attributes . '>' . Html::child( $content ) . '</template>' );
 	}
 
-	/** @return list<string> */
 	public static function used(): array {
 		return array_keys( self::$used );
 	}
 
-	/** The script module id of the app's typed client in the browser. */
 	public const CLIENT = '@spacepress/client';
 
-	/**
-	 * Registers the app's typed client (`sp/_generated/client/client.js`, built into the app
-	 * plugin) as the script module `@spacepress/client`, for modules that import it. Registering doesn't
-	 * load it: a page loads it only when a module it enqueues depends on it.
-	 */
 	public static function registerClient(): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$plugin = Wp\Runtime::plugin();
 		if ( null === $plugin || ! function_exists( 'wp_register_script_module' ) || ! is_file( $plugin->dir . '/sp/app/client/spacepress-client.js' ) ) {
 			return false;
 		}
-		// The file has a fixed name: its version is a digest of its bytes, written by `spacepress build`.
 		$version = is_file( $plugin->dir . '/sp/app/client-version.php' ) ? (string) require $plugin->dir . '/sp/app/client-version.php' : null;
-		// The client runs each operation as an Ability at core's run route, with what the page prints
-		// for it ({@see clientData()}): it needs no other module or script.
 		wp_register_script_module( self::CLIENT, $plugin->url( 'sp/app/client/spacepress-client.js' ), array(), $version );
 		// WordPress prints a module's data only on a page that imports the module. The Interactivity
 		// router swaps a later page in without its head, so a page with a router region prints it
@@ -278,12 +227,6 @@ final class Islands {
 		return true;
 	}
 
-	/**
-	 * {@see clientData()} on a page with a router region where no module imports the client: the
-	 * first page's data is what a client created after a client-side navigation reads (and what
-	 * `spacepress export --site` points at the hosted site). A page that does import it gets
-	 * WordPress's own copy.
-	 */
 	public static function printClientData(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( self::$client_used || ! Render\Navigation::active() ) {
 			return;
@@ -298,14 +241,6 @@ final class Islands {
 		);
 	}
 
-	/**
-	 * What `createClient()` reads on the page (`wp-script-module-data-@spacepress/client`): the REST
-	 * root as a path on this site, the app API's namespace, and for a signed-in visitor the REST
-	 * nonce. A signed-out render is cached, prebuilt and exported, so it carries no nonce and no
-	 * origin (`spacepress export --site` points `root` at the hosted site).
-	 *
-	 * @return array{root: string, api: string, nonce?: string, nonceEndpoint?: string, nonceSession?: string}
-	 */
 	public static function clientData( array $data ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$root     = rest_url();
 		$parts    = wp_parse_url( $root );
@@ -327,7 +262,6 @@ final class Islands {
 		return $data;
 	}
 
-	/** The page can renew its nonce for the WordPress login session that rendered it. */
 	public static function renewClientNonce(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$session = self::client_nonce_session();
 		if ( null === $session || ! hash_equals( $session, (string) ( $_SERVER['HTTP_X_SPACEPRESS_REST_SESSION'] ?? '' ) )
@@ -347,28 +281,18 @@ final class Islands {
 		return '' === $token || 0 === $user ? null : wp_hash( "spacepress_rest_nonce|$user|$token", 'nonce', 'sha256' );
 	}
 
-	/** Whether a module this page enqueues imports the client (WordPress then prints its data itself). */
 	private static bool $client_used = false;
 
-	/** A module this page enqueues imports the client. */
 	public static function useClient(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		self::$client_used = true;
 	}
 
-	/**
-	 * The version of the runtime's fixed-name modules (`live.js`, `router.js`): a digest of the
-	 * runtime's files, so a new runtime's module is never an old cached copy. A build mounted from
-	 * the build store has no `spacepress-runtime.php` and no digest constant; its runtime URLs already
-	 * name the runtime revision, so the release version is enough there.
-	 */
 	public static function runtimeVersion(): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return defined( 'SP_RUNTIME_HASH' ) ? (string) SP_RUNTIME_HASH : Wp\Runtime::VERSION;
 	}
 
-	/** The script module id of the glue `useLive` stores import (`Render/client/live.js`). */
 	public const LIVE = '@spacepress/live';
 
-	/** Registers `@spacepress/live` (and the typed client it imports) once; false when the app has no client. */
 	private static function register_live(): bool {
 		static $done = null;
 		if ( null !== $done ) {
@@ -378,19 +302,11 @@ final class Islands {
 			return $done = false; // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
 		}
 		wp_register_script_module( self::LIVE, plugins_url( 'sp/Render/client/live.js', Wp\Runtime::file() ), array( self::CLIENT ), self::runtimeVersion() );
-		// The live reads go as the visitor, with the nonce the page prints for a signed-in one.
 		self::useClient();
 
 		return $done = true; // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
 	}
 
-	/**
-	 * A `useLive(kind, args)` field's first value: the read answered now, as the visitor, by the
-	 * subscription endpoint's own evaluation (`Live\Module::evaluate`). The browser starts from it
-	 * and subscribes with its descriptor and token, so its first poll is answered "not modified"
-	 * unless something changed since the render. `{ data, error, loading }` with the read beside it
-	 * (`$live`), as context the store reads.
-	 */
 	public static function live( string $kind, mixed $args, bool $enabled, string $op = 'list', mixed $id = null ): JsObject {
 		$skipped = ! $enabled
 			|| 'skip' === $args
@@ -427,8 +343,6 @@ final class Islands {
 				),
 			)
 			: Live\Module::evaluate( $plugin->app()->db, $viewer, array( $descriptor ) )[0];
-		// The browser asks for the same read through the typed client (`first.<kind>.<op>(query)`),
-		// which builds the same descriptor from the same query, so the token answers it.
 		$live_meta = array(
 			'kind'  => $kind,
 			'op'    => $op,
@@ -465,7 +379,6 @@ final class Islands {
 		);
 	}
 
-	/** Registers and enqueues each rendered component's store, React 19 islands, and the typed client when needed. */
 	public static function enqueue(): void {
 		$plugin = Wp\Runtime::plugin();
 		if ( ( array() === self::$used && array() === self::$used_react ) || null === $plugin || ! function_exists( 'wp_register_script_module' ) ) {
@@ -482,8 +395,6 @@ final class Islands {
 			if ( ( $island['live'] ?? false ) === true && self::register_live() ) {
 				$deps[] = self::LIVE;
 			}
-			// A store that calls a server action imports the typed client, which runs it as the
-			// action's Ability (`client.actions.<name>()`) with the nonce the page prints for it.
 			$viaClient = ( $island['client'] ?? false ) === true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			if ( $viaClient && self::registerClient() ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				$deps[] = self::CLIENT;
@@ -509,10 +420,6 @@ final class Islands {
 			// A <Link> that swaps the router region onto this page loads the store then
 			// (core marks the tag `data-wp-router-options`), and merges this page's config.
 			wp_interactivity()->add_client_navigation_support_to_script_module( $handle );
-			// Each action the store calls, by name. A store that runs them through the typed client
-			// gets its Ability's run route (`spacepress export` reads it to refuse or keep the call on
-			// --site). One built before that (no `client`) posts to the API's action URL itself, with
-			// the REST nonce, and reads `{ data }` back.
 			$config = array();
 			if ( ( $island['actions'] ?? array() ) !== array() ) {
 				$app     = Wp\Abilities\Register::kebab( $plugin->schema->name() );
@@ -523,8 +430,6 @@ final class Islands {
 						: Wp\Facade::url( '/actions/' . rawurlencode( (string) $action ) );
 				}
 				$config['actions'] = (object) $actions;
-				// Only a signed-in visitor needs one: a signed-out page is cached and prebuilt, past a
-				// nonce's lifetime, and an expired one would refuse its calls.
 				if ( ! $viaClient && is_user_logged_in() ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 					$config['nonce'] = wp_create_nonce( 'wp_rest' );
 				}
@@ -550,7 +455,6 @@ final class Islands {
 			}
 		}
 
-		// Tier 3 React 19 islands bundled under `public/spacepress-islands/`.
 		$react_islands = $plugin->schema->reactIslands();
 		foreach ( array_keys( self::$used_react ) as $namespace ) {
 			$island = $react_islands[ $namespace ] ?? null;
@@ -597,7 +501,6 @@ final class Islands {
 		}
 	}
 
-	/** Prints modulepreload `<link>` tags queued for Tier 3 React 19 islands. */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches existing camelCase public API on Islands.
 	public static function printReactLinks(): void {
 		foreach ( self::$react_links as $link ) {

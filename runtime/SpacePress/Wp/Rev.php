@@ -8,63 +8,31 @@ use SpacePress\HttpError;
 use SpacePress\Js;
 use SpacePress\Viewer;
 
-/**
- * Revision tokens and edit locks for post kinds with staged versions (docs/staged.md).
- *
- * `_rev` is an opaque token of the item as a read saw it. An item read carries the **live** token:
- * the post row and its SpacePress meta, the same for every reader, so it never says whether anything is
- * staged. A staged version read carries the **staged** token: the live state plus the staged
- * revision. With nothing staged the two are the same, so the item's own `_rev` starts a stage.
- *
- * A write that names a token the item no longer has is refused with `409 stale_revision`: the item's
- * PATCH and DELETE take the live token, stage, promote, discard and a scheduled promote the staged
- * one. The problem says what changed since (the fields, as the caller may read them, and whether
- * the staged version changed) and carries the current token. Leaving `_rev` out is an
- * unconditional write, as on core's own routes.
- *
- * The edit lock is core's: `_edit_lock` and `wp_check_post_lock()`, which the block editor and the
- * classic editor set and refresh. While another user holds it, the item's writes are refused with
- * `409 locked` naming the holder, on the API, through abilities, and on core REST's item routes for
- * the kind. `takeover: true` (`?takeover=1` on a DELETE) takes the lock first, as the editor's "Take
- * over" button does; it needs the item's update rule like every write. Both checks run only for a
- * caller the item's update rule covers, so nobody else learns of a lock, a token or its holder.
- */
 final class Rev {
 
 	public const FIELD    = '_rev';
 	public const TAKEOVER = 'takeover';
 
-	/** True when this collection supports `_rev` optimistic concurrency (post kinds with staged versions, or SQL table kinds with revisions). */
 	public static function enabled( array $spec ): bool {
 		return Staged::enabled( $spec ) || ( isset( $spec['table'] ) && ( $spec['revisions'] ?? false ) );
 	}
 
-	/** The item's live token (what an item read carries), or null for a kind without `_rev`. */
 	public static function live( string $collection, int|string $id ): ?string {
 		$state = self::state( $collection, $id );
 
 		return null === $state ? null : self::encode( $state, false );
 	}
 
-	/** The token a staged version read carries: the live state and the staged revision. */
 	public static function staged( string $collection, int $id ): ?string {
 		$state = self::state( $collection, $id );
 
 		return null === $state ? null : self::encode( $state, true );
 	}
 
-	/** $row with its live `_rev`, for a kind with `_rev`; any other row as it is. */
 	public static function attach( string $collection, mixed $row ): mixed {
 		return self::attachAll( $collection, array( $row ) )[0];
 	}
 
-	/**
-	 * {@see attach()} for a page of rows: the tokens of every row are read together, so a list costs
-	 * the same statements whatever its length. Keys and order are the caller's.
-	 *
-	 * @param array<array-key, mixed> $rows
-	 * @return array<array-key, mixed>
-	 */
 	public static function attachAll( string $collection, array $rows ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$spec = Plugin::instance()?->schema->hasCollection( $collection ) ? Plugin::instance()->schema->collection( $collection ) : null;
 		if ( null === $spec || ! self::enabled( $spec ) ) {
@@ -90,11 +58,6 @@ final class Rev {
 		return $rows;
 	}
 
-	/**
-	 * Take `_rev` and `takeover` out of a request body: they are the write's conditions, not fields.
-	 *
-	 * @return array{array, mixed, bool} [the body without them, `_rev` (null when not sent), takeover]
-	 */
 	public static function split( array $body ): array {
 		$rev      = $body[ self::FIELD ] ?? null;
 		$takeover = $body[ self::TAKEOVER ] ?? false;
@@ -106,14 +69,6 @@ final class Rev {
 		return array( $body, $rev, $takeover );
 	}
 
-	/**
-	 * Refuse a write to item $id when another user holds its edit lock (unless $takeover), or when
-	 * $expected (null: not sent) is not its current token. $staged: the token covers the staged
-	 * version too. Call it inside the write's transaction, after the item's row lock
-	 * ({@see WpPostStore::stagedLock()}), so nothing changes between this check and the write.
-	 * A caller the item's update rule doesn't cover is left to the write, which refuses it as it
-	 * refuses anyone: neither the lock nor the token is theirs to learn about.
-	 */
 	public static function require( string $collection, int|string $id, mixed $expected, bool $takeover, ?Viewer $viewer, bool $staged = false, ?array $data = null ): void {
 		$state = self::state( $collection, $id );
 		if ( null === $state ) {
@@ -126,7 +81,7 @@ final class Rev {
 			$allowed = ( $isPost && CoreAccess::covers( $collection, 'update', (int) $id, $viewer ) ) // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				|| ( $plugin?->db()->permits( $collection, 'update', $id, $viewer, $data ) ?? false );
 			if ( ! $allowed ) {
-				return; // the write refuses them as it refuses anyone the rule doesn't cover
+				return;
 			}
 		}
 		if ( $isPost ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -144,10 +99,6 @@ final class Rev {
 		throw new StaleRevision( self::encode( $state, $staged ), self::changed( $collection, $id, self::decode( $expected ), $state, $staged, $viewer ) );
 	}
 
-	/**
-	 * Run $write (an update or delete of item $id) under the item's row lock, after {@see require()}.
-	 * The write's own transaction joins this one, so nothing changes between the check and it.
-	 */
 	public static function guarded( string $collection, int|string $id, mixed $expected, bool $takeover, ?Viewer $viewer, callable $write, ?array $data = null ): mixed {
 		$plugin = Plugin::instance();
 		if ( null === $plugin ) {
@@ -173,7 +124,6 @@ final class Rev {
 			);
 		}
 
-		// SQL table kind: lock the row inside the transaction before checking `_rev`.
 		return $plugin->db()->transaction(
 			static function () use ( $plugin, $spec, $collection, $id, $expected, $takeover, $viewer, $write, $data ): mixed {
 				$conn      = $plugin->connection();
@@ -188,10 +138,6 @@ final class Rev {
 		);
 	}
 
-	/**
-	 * Core's edit lock: refused while another user holds it, unless $takeover, which takes it for the
-	 * caller as the editor's "Take over" does. The trusted CLI and cron never hold or meet a lock.
-	 */
 	public static function lock( int $id, bool $takeover ): void {
 		if ( get_current_user_id() === 0 ) {
 			return;
@@ -234,7 +180,7 @@ final class Rev {
 			}
 			$id = (int) $m[1];
 			if ( get_post_type( $id ) !== $type || ! current_user_can( 'edit_post', $id ) ) {
-				return $result; // core's own answer (404, 403) for a caller who may not edit it
+				return $result;
 			}
 			try {
 				self::lock( $id, (bool) $request->get_param( self::TAKEOVER ) );
@@ -246,27 +192,10 @@ final class Rev {
 		return $result;
 	}
 
-	// ================================================================ internals
-
-	/**
-	 * The item as tokens describe it: `live`, a digest of the post row + meta (or SQL table row),
-	 * `revision`, the id of its newest revision, and `staged` (post kinds only).
-	 *
-	 * @return ?array{id: int|string, live: string, revision: int, staged: ?string}
-	 */
 	private static function state( string $collection, int|string $id ): ?array {
 		return self::states( $collection, array( $id ) )[ $id ] ?? null;
 	}
 
-	/**
-	 * {@see state()} of each of $ids that exists, read from the database as it is now (never from a
-	 * cache: a write is checked against it). Three statements however many items there are (the
-	 * posts, their SpacePress meta, their newest and staged revisions), and two more when one of them
-	 * has a staged version.
-	 *
-	 * @param list<int> $ids
-	 * @return array<int, array{id: int, live: string, revision: int, staged: ?string}>
-	 */
 	private static function states( string $collection, array $ids ): array {
 		$plugin = Plugin::instance();
 		$spec   = null !== $plugin && $plugin->schema->hasCollection( $collection ) ? $plugin->schema->collection( $collection ) : null;
@@ -321,7 +250,6 @@ final class Rev {
 			return array();
 		}
 		$ids = array_keys( $posts );
-		// Each item's rows keep the order its own read gave them: by key, then by meta id.
 		$prefix = $wpdb->esc_like( (string) $spec['wp']['metaPrefix'] );
 		$meta   = array_fill_keys( $ids, array() );
 		foreach ( $db->run(
@@ -333,10 +261,6 @@ final class Rev {
 				'meta_value' => $row['meta_value'],
 			);
 		}
-		// The newest revision of each item, and whether it has a staged one: both are revisions of
-		// the item, told apart by the name they are stored under. Nothing is staged for most items.
-		// The names are listed too, so the database can find the rows by `post_name`'s index, as
-		// each item's own read did, whatever number of revisions an item has.
 		$names     = static fn ( array $of ): array => array( ...array_map( static fn ( int $id ): string => $id . '-revision-v1', $of ), ...array_map( array( WpPostStore::class, 'stagedName' ), $of ) );
 		$revisions = $holding = array(); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
 		foreach ( $db->run(
@@ -361,7 +285,6 @@ final class Rev {
 				unset( $row['post_parent'] );
 				$staged[ $parent ][] = $row;
 			}
-			// A staged revision's fields change through its meta; its id, record and copy of the post cover a re-stage.
 			$first = array_values( array_map( static fn ( array $rows ): int => (int) $rows[0]['ID'], $staged ) );
 			foreach ( array() === $first ? array() : $db->run( "SELECT post_id, meta_key, meta_value FROM `{$wpdb->postmeta}` WHERE post_id IN ({$in($first)}) ORDER BY post_id, meta_key, meta_id", $first ) as $row ) {
 				$stagedMeta[ (int) $row['post_id'] ][] = array( // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -387,11 +310,6 @@ final class Rev {
 		return substr( hash_hmac( 'sha256', (string) Js::jsonStringify( $value ), wp_salt( 'nonce' ) ), 0, 22 );
 	}
 
-	/**
-	 * An item token is `i`, the item, its newest revision and the live digest. A staged token is `s`
-	 * and adds the staged digest (`-` when nothing is staged): with nothing staged, an item token is
-	 * accepted where a staged one is expected, so the item's own `_rev` starts a stage.
-	 */
 	private static function encode( array $state, bool $staged ): string {
 		$claim = array( $staged ? 's' : 'i', $state['id'], $state['revision'], $state['live'] );
 		if ( $staged ) {
@@ -401,7 +319,6 @@ final class Rev {
 		return rtrim( strtr( base64_encode( (string) json_encode( $claim ) ), '+/', '-_' ), '=' );
 	}
 
-	/** @return ?array{id: int|string, revision: int, live: string, staged: ?string} (`staged` false-y for an item token) */
 	private static function decode( string $token ): ?array {
 		$claim = json_decode( (string) base64_decode( strtr( $token, '-_', '+/' ), true ), true );
 		if ( ! is_array( $claim ) || ! in_array( $claim[0] ?? null, array( 'i', 's' ), true ) || count( $claim ) !== ( 's' === $claim[0] ? 5 : 4 )
@@ -417,7 +334,6 @@ final class Rev {
 		);
 	}
 
-	/** Is $expected this item's current token: exactly, or an item token where a staged one is expected and nothing is staged? */
 	private static function current( array $state, string $expected, bool $staged ): bool {
 		if ( hash_equals( self::encode( $state, $staged ), $expected ) ) {
 			return true;
@@ -426,15 +342,6 @@ final class Rev {
 		return $staged && null === $state['staged'] && hash_equals( self::encode( $state, false ), $expected );
 	}
 
-	/**
-	 * What changed since the token was given out: the fields that differ between the item's
-	 * revision the token was read at and the item now, as $viewer may read both (a field it may not
-	 * read is never named, changed or not); and, for a staged token, whether the staged version
-	 * changed. `fields` is null when that revision can't be read (the token isn't this item's, or
-	 * its history was pruned).
-	 *
-	 * @return array{fields: ?list<string>, staged?: bool}
-	 */
 	private static function changed( string $collection, int|string $id, ?array $then, array $now, bool $staged, ?Viewer $viewer ): array {
 		$out = array( 'fields' => null ) + ( $staged ? array( 'staged' => null === $then || ( false === $then['staged'] ? null !== $now['staged'] : $then['staged'] !== $now['staged'] ) ) : array() );
 		if ( null === $then || (string) $then['id'] !== (string) $id ) {
@@ -468,7 +375,6 @@ final class Rev {
 		$fields           = array();
 		foreach ( $spec['columns'] as $name => $def ) {
 			$name = (string) $name;
-			// Generated on every update, hidden, or unreadable to this caller on either side.
 			if ( isset( $def['onUpdate'] ) || ( $def['hidden'] ?? false ) || ! array_key_exists( $name, $before ) || ! array_key_exists( $name, $after ) ) {
 				continue;
 			}

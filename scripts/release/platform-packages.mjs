@@ -1,9 +1,3 @@
-// Packs one npm package per compiler target from the release archives, so `npm install spacepress`
-// gets the compiler from npm (an optionalDependency npm picks by os, cpu and libc) instead of
-// downloading it from the GitHub release. Each package carries the archive's executable and its
-// license notices unchanged; the archive's checksum was verified when the binary job made it.
-//
-//   node scripts/release/platform-packages.mjs <release dir with the archives> [<output dir>]
 import { execFile } from 'node:child_process';
 import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -16,7 +10,6 @@ import { releaseVersion } from './version.mjs';
 const exec = promisify(execFile);
 const CONTENTS = ['spacepress', 'LICENSE', 'LICENSING.md', 'SOURCE.json', 'Cargo.lock', 'licenses'];
 
-/** The package.json of a target's compiler package. */
 export function manifest(target, version) {
   const { name, os, cpu, libc } = platformPackages[target];
   return {

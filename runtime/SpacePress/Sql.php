@@ -4,15 +4,6 @@ declare(strict_types=1);
 
 namespace SpacePress;
 
-/**
- * Drizzle filter → parameterised SQL (§3.5). One compiler for every store: all store knowledge
- * comes from Store::source() (ColumnRef expressions + joins) and Store::dialect().
- *
- * Query shape: SELECT <expr AS col, every column> FROM <table> t0 <joins for used columns>
- * WHERE <baseWhere> AND <filter> AND <guards> AND <partition> ORDER BY ... LIMIT ...
- * '{a}' in a ColumnRef/baseWhere becomes the query alias (t0, t1, ...), '{j}' the column's join
- * alias (t0_m3 = alias t0, column #3 of the Source). Joins are emitted once per (alias, column).
- */
 final class Sql {
 
 	private const CMP       = array(
@@ -30,55 +21,24 @@ final class Sql {
 	private readonly string $aliasPrefix; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 	private int $aliases          = 0;
 	private static int $clauseSeq = 0; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
-	/** @var list<int|float|string|null> */
 	private array $params = array();
-	/** @var array<string, array<string, string>> base alias => column name => join alias */
 	private array $used = array();
-	/** @var array<string, string> explicit join alias prefix per root alias (for external WP queries) */
 	private array $joinPrefixes = array(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
-	/** @var array<string, array<string, int>> source column positions for collections that need joins */
 	private array $positions = array();
-	/** @var array<string, Source> */
 	private array $sources = array();
-	/** @var array<string, list<array>> */
 	private array $relationGuards = array(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 	private bool $trusted         = false;
 
-	/** @param ?\Closure(string): list<array|SqlPredicate> $guardsFor the viewer's read guards per relation target (null = trusted) */
 	private function __construct( private readonly Schema $schema, private readonly Store $store, private readonly ?\Closure $guardsFor, bool $forUpdate, string $aliasPrefix = 't' ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$this->d           = $store->dialect();
 		$this->lock        = $forUpdate ? $this->d->writeLock() : ''; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$this->aliasPrefix = $aliasPrefix; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP property name. Preserve the existing PHP variable name.
 	}
 
-	/**
-	 * Compile one read. $opts may hold where/orderBy/limit/offset (other keys are ignored: Db owns
-	 * `columns` and `with`). $partition = [column, encoded values] restricts to column IN values with
-	 * limit/offset applied per distinct value (window function). $guards are extra filters ANDed in
-	 * (access + draft rules); their pointers are not user-facing. $ptr prefixes error pointers.
-	 * $guardsFor(collection) returns the viewer's read guards for a relation filter's target (or
-	 * throws the read denial); null means a trusted read.
-	 *
-	 * $partition[2], when given, names each value's window (parallel to the values): values with
-	 * the same name share one limit/offset window (a translation group's rows, Db::attach).
-	 *
-	 * @param ?array{0: string, 1: list<int|float|string|null>, 2?: list<string>} $partition
-	 * @param list<array|SqlPredicate> $guards
-	 * @return array{sql: string, params: list<int|float|string|null>}
-	 */
 	public static function select( Schema $schema, Store $store, string $collection, array $opts, ?array $partition = null, string $ptr = '', array $guards = array(), ?\Closure $guardsFor = null, ?array $only = null, bool $forUpdate = false ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		return ( new self( $schema, $store, $guardsFor, $forUpdate ) )->compile( $collection, $opts, $partition, $ptr, $guards, $only ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 	}
 
-	/**
-	 * Compile JOINs, WHERE predicate, and ORDER BY expressions against an existing root table alias
-	 * (such as WordPress's `$wpdb->posts` in `WP_Query` `posts_clauses`, `tt` in `WP_Term_Query`, or
-	 * `$wpdb->users` in `WP_User_Query`), so core queries push filters, access rules, sorting, and
-	 * pagination directly into SQL without materializing primary keys.
-	 *
-	 * @param list<array|SqlPredicate> $guards
-	 * @return array{joins: string, where: string, orderBy: list<string>, params: list<int|float|string|null>, joinPrefix: string, subAlias: string, subJoins: string, subWhere: string, whereJoins: string, orderJoins: string}
-	 */
 	public static function clauses( Schema $schema, Store $store, string $collection, string $rootAlias, array $opts = array(), string $ptr = '', array $guards = array(), ?\Closure $guardsFor = null, bool $includeBaseWhere = true ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$prefix = 'sp_q' . ( ++self::$clauseSeq ) . '_'; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		$self   = new self( $schema, $store, $guardsFor, false, $prefix . 't' ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -86,7 +46,6 @@ final class Sql {
 		return $self->compile_clauses( $collection, $rootAlias, $prefix, $opts, $ptr, $guards, $includeBaseWhere ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 	}
 
-	/** @return array{joins: string, where: string, orderBy: list<string>, params: list<int|float|string|null>, joinPrefix: string, subAlias: string, subJoins: string, subWhere: string, whereJoins: string, orderJoins: string} */
 	private function compile_clauses( string $collection, string $alias, string $joinPrefix, array $opts, string $ptr, array $guards, bool $includeBaseWhere ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$spec                 = $this->schema->collection( $collection );
 		$src                  = $this->source( $collection );
@@ -144,7 +103,6 @@ final class Sql {
 		);
 	}
 
-	/** @param ?array<string, mixed> $only the columns to select, by name; null selects every column */
 	private function compile( string $collection, array $opts, ?array $partition, string $ptr, array $guards, ?array $only = null ): array {
 		$spec    = $this->schema->collection( $collection );
 		$src     = $this->source( $collection );
@@ -185,7 +143,6 @@ final class Sql {
 		}
 		$order = $this->orderBy( $collection, $opts['orderBy'] ?? array(), $alias, $ptr . '/orderBy' );
 		if ( array() === $order && ( $spec['taxonomy'] ?? false ) ) {
-			// Terms list by name, then id, as core lists them (ruling 28).
 			$order = array( $this->cmp_ref( $collection, 'name', $alias ) . ' ASC', $this->cmp_ref( $collection, $spec['primaryKey'], $alias ) . ' ASC' );
 		}
 		$limit  = self::count( $opts, 'limit', $ptr );
@@ -196,7 +153,6 @@ final class Sql {
 			$window = array() !== $order ? $order : array( $this->cmp_ref( $collection, $spec['primaryKey'], $alias ) . ' ASC' );
 			$by     = $this->cmp_ref( $collection, $partition[0], $alias );
 			if ( isset( $partition[2] ) ) {
-				// The select list binds nothing, so the window's parameters go first.
 				$cases = array();
 				foreach ( $partition[1] as $i => $v ) {
 					$cases[] = $this->meta_param( $spec['columns'][ $partition[0] ], $src->columns[ $partition[0] ], $v );
@@ -208,12 +164,10 @@ final class Sql {
 			$over = "PARTITION BY $by ORDER BY " . implode( ', ', $window );
 		}
 		$select = array();
-		// Schema columns only: a Source may carry helper expressions (the post-backed translation group).
 		foreach ( $spec['columns'] as $name => $col ) {
 			if ( null !== $only && ! isset( $only[ $name ] ) ) {
-				continue; // not selected: its expression marks no join
+				continue;
 			}
-			// A many-ref's value is its links, which Db reads from the join table.
 			$expr = match ( true ) {
 				$col['derived'] ?? false => $this->translations( $collection, $alias ),
 				'refList' === $col['type'] => 'NULL',
@@ -221,7 +175,6 @@ final class Sql {
 			};
 			$select[] = $expr . ' AS ' . $this->d->quote( (string) $name );
 		}
-		// Joins last: every expression above has marked the columns it needs.
 		$from = ' FROM ' . $src->table . ' ' . $alias . $this->joins( $collection, $alias )
 			. ( array() === $conds ? '' : ' WHERE ' . implode( ' AND ', $conds ) );
 
@@ -243,8 +196,6 @@ final class Sql {
 		);
 	}
 
-	// ================================================================ sources, aliases, joins
-
 	private function source( string $collection ): Source {
 		return $this->sources[ $collection ] ??= $this->store->source( $collection );
 	}
@@ -256,7 +207,6 @@ final class Sql {
 		return $a;
 	}
 
-	/** Substitute {a}/{j}. */
 	private function sub( string $sql, string $alias, string $join ): string {
 		return strtr(
 			$sql,
@@ -267,7 +217,6 @@ final class Sql {
 		);
 	}
 
-	/** Value expression (storage form) or comparison expression for a column; marks it used. */
 	private function ref( string $collection, string $col, string $alias, bool $cmp ): string {
 		$r    = $this->source( $collection )->columns[ $col ] ?? throw new \LogicException( "Source for $collection has no column $col" );
 		$expr = $cmp && '' !== $r->cmpExpr ? $r->cmpExpr : $r->expr; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
@@ -316,9 +265,6 @@ final class Sql {
 		return $out;
 	}
 
-	// ================================================================ order / limit
-
-	/** @return list<string> "expr ASC|DESC" */
 	private function orderBy( string $collection, mixed $orderBy, string $alias, string $ptr ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
 		if ( ! is_array( $orderBy ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			throw HttpError::invalidQuery( 'orderBy must be an object', $ptr );
@@ -365,8 +311,6 @@ final class Sql {
 
 		return (int) $v;
 	}
-
-	// ================================================================ filters
 
 	private function filter( string $collection, mixed $where, string $alias, string $ptr ): string {
 		if ( ! is_array( $where ) || ( array() !== $where && array_is_list( $where ) ) ) {
@@ -479,7 +423,6 @@ final class Sql {
 			if ( null === $arg ) {
 				return $this->null_test( $collection, $name, $alias, 'eq' === $op );
 			}
-			// Whole-value comparison against the canonical JSON text the codecs store.
 			$this->params[] = Js::jsonStringify( $arg );
 
 			return $this->ref( $collection, $name, $alias, false ) . ' ' . self::CMP[ $op ] . ' ?';
@@ -498,7 +441,6 @@ final class Sql {
 			throw HttpError::invalidQuery( "`$op` isn't supported on list columns; use `has`", $ptr );
 		}
 
-		// scalar
 		return match ( $op ) {
 			'eq', 'ne', 'gt', 'gte', 'lt', 'lte' => $this->compare( $collection, $name, $op, $arg, $alias, $ptr ),
 			'in', 'notIn' => $this->in_list( $collection, $name, 'notIn' === $op, $arg, $alias, $ptr ),
@@ -509,7 +451,6 @@ final class Sql {
 
 	private function null_test( string $collection, string $name, string $alias, bool $isNull ): string { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$ref = $this->source( $collection )->columns[ $name ];
-		// json kind may carry a cmpExpr meaning "empty" (post-backed group/repeater/blocks); scalars test expr.
 		$expr = $this->ref( $collection, $name, $alias, 'json' === $ref->kind );
 
 		return $expr . ( $isNull ? ' IS NULL' : ' IS NOT NULL' ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -591,14 +532,12 @@ final class Sql {
 	private function emptyList( string $collection, string $name, string $alias ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$ref = $this->source( $collection )->columns[ $name ];
 		if ( '' !== $ref->cmpExpr ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-			// Post-backed: no row, '' and an empty serialized array all mean "empty".
 			return 'COALESCE(NULLIF(' . $this->ref( $collection, $name, $alias, true ) . ", ''), 'a:0:{}') = 'a:0:{}'";
 		}
 
 		return $this->ref( $collection, $name, $alias, false ) . " = '[]'";
 	}
 
-	/** A many-ref's links for the row at $alias: `l.<to>` values, as a subquery. */
 	private function linked( string $collection, array $through, string $alias ): string {
 		$links = $this->store instanceof Links ? $this->store : throw new \LogicException( 'This store keeps no ref().many() links' );
 		$l     = $this->alias();
@@ -608,10 +547,6 @@ final class Sql {
 			. ' WHERE ' . $l . '.' . $this->d->quote( $through['from'] ) . ' = ' . $this->cmp_ref( $collection, $pk, $alias );
 	}
 
-	/**
-	 * Operators on a `ref().many()` field's own ids: `{ has: id }` and `{ eq: [] }` (no links), with
-	 * NOT/AND/OR. A filter on the linked rows goes through the relation (relationFilter).
-	 */
 	private function link_filter( string $collection, string $name, mixed $value, string $alias, string $ptr ): string {
 		$rel     = $this->schema->collection( $collection )['relations'][ $name ];
 		$through = $rel['through'];
@@ -670,16 +605,11 @@ final class Sql {
 		} elseif ( true !== $value && false !== $value ) {
 			throw HttpError::invalidQuery( 'Relation filter must be true, false or a filter object', $ptr );
 		}
-		// Joins are assembled after the inner filter so nested EXISTS can mark this alias's columns.
 		$sql = 'EXISTS (SELECT 1 FROM ' . $src->table . ' ' . $inner . $this->joins( $target, $inner ) . ' WHERE ' . implode( ' AND ', $conds ) . $this->lock . ')';
 
 		return false === $value ? "NOT $sql" : $sql;
 	}
 
-	/**
-	 * An access/draft guard. Guards are the app's own rules, so relation filters inside them are
-	 * trusted; only the viewer's filters are confined to rows the viewer can read.
-	 */
 	private function guard( string $collection, array|SqlPredicate $g, string $alias ): string {
 		if ( $g instanceof SqlPredicate ) {
 			array_push( $this->params, ...$g->params );
@@ -693,18 +623,10 @@ final class Sql {
 		}
 	}
 
-	/** The viewer's read guards for $collection (none when trusted), cached per compile. */
 	private function read_guards( string $collection ): array {
 		return $this->trusted || null === $this->guardsFor ? array() : ( $this->relationGuards[ $collection ] ??= ( $this->guardsFor )( $collection ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 	}
 
-	/**
-	 * The locale rule (§7.3): rows in $f->locale or, with a fallback, the fallback-locale row of every
-	 * translation group without a row in $f->locale that the viewer may read (the subquery carries
-	 * the same per-target read guards as relation filters, so a hidden translation never suppresses
-	 * its group's fallback). $f->groupOf narrows to one row's group. Both subqueries are
-	 * uncorrelated; every localized Source exposes `locale` and a `translationGroup` expression.
-	 */
 	private function locale_rule( string $collection, Locale\Filter $f, string $alias ): string {
 		$pk     = $this->schema->collection( $collection )['primaryKey'];
 		$locale = $this->cmp_ref( $collection, 'locale', $alias );
@@ -725,7 +647,6 @@ final class Sql {
 		return implode( ' AND ', $parts );
 	}
 
-	/** `(SELECT translationGroup FROM <collection> WHERE <$col> = ?)` over rows the viewer may read; NULL groups excluded. */
 	private function groups( string $collection, string $col, int|string $value ): string {
 		$src            = $this->source( $collection );
 		$inner          = $this->alias();
@@ -741,11 +662,6 @@ final class Sql {
 		return "(SELECT $group FROM " . $src->table . ' ' . $inner . $this->joins( $collection, $inner ) . ' WHERE ' . implode( ' AND ', $conds ) . ')';
 	}
 
-	/**
-	 * `translations` (§7.3): locale → primary key of every row in this row's translation group, as JSON
-	 * text; just `{locale: pk}` for a row without a group. Literal-only SQL, so it can sit in the
-	 * select list ahead of the WHERE's parameters.
-	 */
 	private function translations( string $collection, string $alias ): string {
 		$src = $this->source( $collection );
 		if ( ! isset( $src->columns['locale'], $src->columns['translationGroup'] ) ) {
@@ -765,15 +681,12 @@ final class Sql {
 		return "CASE WHEN $locale IS NULL THEN NULL ELSE COALESCE($members, JSON_OBJECT($locale, " . $this->ref( $collection, $pk, $alias, false ) . ')) END';
 	}
 
-	// ================================================================ values
-
 	private function param( string $collection, string $name, mixed $v, string $ptr ): int|float|string|null {
 		$col = $this->schema->collection( $collection )['columns'][ $name ];
 
 		return $this->meta_param( $col, $this->source( $collection )->columns[ $name ], $this->filter_value( $col, $v, $ptr ) );
 	}
 
-	/** Encode a filter value with the column's codec (format checks relaxed: filters compare, they don't write). */
 	private function filter_value( array $col, mixed $v, string $ptr ): int|float|string|null {
 		unset( $col['enum'], $col['notNull'], $col['rules'] );
 		$col['type'] = match ( $col['type'] ) {
@@ -788,7 +701,6 @@ final class Sql {
 		}
 	}
 
-	/** With a cmpExpr the column compares in its WordPress meta form (§3.5.1). */
 	private function meta_param( array $col, ColumnRef $ref, int|float|string|null $v ): int|float|string|null {
 		if ( '' === $ref->cmpExpr || null === $v ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			return $v;

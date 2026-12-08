@@ -16,7 +16,6 @@ use function SpacePress\db;
  */
 final class Lock {
 
-	/** Lock the row; true when this transaction's snapshot still shows its latest committed state. */
 	public static function fresh( string $collection, int|string $pk ): bool {
 		$queries    = self::row_queries( $collection );
 		$connection = Plugin::instance()->connection();
@@ -26,7 +25,6 @@ final class Lock {
 		return $locked === $snapshot;
 	}
 
-	/** The row's uid as last committed, with the row locked until commit (the SQLite translator reads it plainly). */
 	public static function uid( string $collection, int|string $pk ): ?string {
 		$spec       = db()->schema()->collection( $collection );
 		$connection = Plugin::instance()->connection();
@@ -53,7 +51,6 @@ final class Lock {
 		return null === $uid || '' === $uid ? null : (string) $uid;
 	}
 
-	/** @return list<string> one-parameter SELECTs (the primary key) covering everything the row is stored in */
 	private static function row_queries( string $collection ): array {
 		$spec = db()->schema()->collection( $collection );
 		if ( $spec['taxonomy'] ?? false ) {

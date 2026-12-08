@@ -4,97 +4,35 @@ declare(strict_types=1);
 
 namespace SpacePress\Wp;
 
-/**
- * The one database connection both WP stores share: WordPress's own `$wpdb` handle, so core writes
- * (`wp_insert_post`, `update_field`, options, cron) and SpacePress's SQL commit or roll back together.
- *
- * Two drivers answer: `mysqli` on MySQL and MariaDB, and the SQLite Database Integration plugin's
- * PDO handle, which translates MySQL to SQLite. Compiled SQL (Sql::select) runs as a real mysqli
- * prepared statement, never through `$wpdb->prepare()` (the §3.5.1 expressions contain `%` in
- * DATE_FORMAT patterns). The SQLite driver has no prepared statements, so there the positional
- * parameters are bound as quoted literals, rows are typed as mysqli types them, and the MySQL
- * functions the translator lacks (JSON_CONTAINS, JSON_OBJECTAGG) are registered on it.
- *
- * On HyperDB / LudicrousDB / Pressable, plain reads route through `$wpdb->db_connect($sql)` so
- * read replicas stay usable and never receive writes; starting a write transaction pins reads to
- * the primary (`send_reads_to_masters()`) and checks the primary handle rather than asserting one
- * immutable `$wpdb->dbh` across replica reads.
- *
- * Nested `transaction()` calls use real SQL `SAVEPOINT` / `ROLLBACK TO SAVEPOINT` / `RELEASE SAVEPOINT`
- * so a caught inner failure rolls back cleanly without poisoning the outer transaction.
- *
- * MySQL can't roll back object caches, so every post, option, term, term meta, object-term
- * relationship and comment touched inside a transaction (or savepoint) is recorded and its cache
- * cleaned when that transaction or savepoint rolls back (§3.3).
- */
 final class Connection {
 
 	private int $depth = 0;
-	/** The primary database handle the outermost active transaction began on: a primary reconnect replaces it and ends the transaction. */
 	private mixed $handle = null;
-	/** The last mysqli handle a statement ran on (for ROW_COUNT() and insert_id outside a write tx). */
 	private ?\mysqli $lastMysqli = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
-	/**
-	 * The outermost transaction is open here but the server has not been told yet ({@see reading()}):
-	 * START TRANSACTION goes out before the first statement that is not a plain SELECT, wherever it
-	 * comes from. A request that only reads then sends neither it nor COMMIT.
-	 */
 	private bool $deferred = false;
-	/** Set while {@see onTransactionHandle()} runs: reads go to the transaction's own handle. */
 	private bool $pinnedRead               = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 	private ?\Closure $pendingStorageCheck = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 	private ?\Closure $watch               = null;
 	private bool $rollbackOnly             = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
-	/** True when the server-side transaction itself was lost or aborted (reconnect, failed savepoint recovery), so further SQL could autocommit. */
 	private bool $txAborted   = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 	private int $savepointSeq = 0; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
-	/** Dataset-aware write hint used to open the active HyperDB transaction handle. */
 	private ?string $txHint = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
-	/** True while Connection itself is running transaction control SQL (START TRANSACTION / SAVEPOINT / COMMIT / ROLLBACK). */
 	private bool $inTxControl = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
-	/** Optional error handler isolating post-commit callback failures (e.g. during out-of-transaction job runs). */
 	private ?\Closure $afterCommitError = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
-	/** Core writes in flight: editor-save hooks ignore posts SpacePress itself is writing (§4.9). */
 	private int $busy = 0;
-	/**
-	 * Active transaction/savepoint frames, outermost at index 0. Each frame owns the callbacks and
-	 * touched cache keys recorded at its nesting level so a rolled-back savepoint discards only its
-	 * own callbacks and cleans only its own caches.
-	 *
-	 * @var list<array{
-	 *   beforeCommit: list<callable>,
-	 *   afterCommit: list<callable>,
-	 *   onRollback: list<callable>,
-	 *   touchedPosts: array<int, true>,
-	 *   touchedOptions: array<string, true>,
-	 *   touchedTerms: array<int, array<string, true>>,
-	 *   touchedObjects: array<int, array{types: array<string, true>, taxonomies: array<string, true>}>,
-	 *   touchedComments: array<int, true>,
-	 *   wrotePost: bool,
-	 *   wroteTerm: bool,
-	 *   wroteComment: bool,
-	 * }>
-	 */
 	private array $frames = array();
-	/** Re-entrancy guard while cleaning WordPress caches on rollback. */
 	private bool $cleaningCaches = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
-	/** Whether the WordPress cache-write listeners are registered on this connection. */
 	private bool $watchingCaches = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
-	/** Rows the last statement changed (SQLite driver; mysqli answers ROW_COUNT() itself). */
 	private int $changes = 0;
-	/** @var \WeakMap<\PDO, true>|null the SQLite handles that already carry SpacePress's functions */
 	private static ?\WeakMap $prepared = null;
-	/** @var (\Closure(string): void)|null sees every statement run() is given (tests and measurement); null otherwise */
 	public static ?\Closure $observer = null;
 
-	/** @param (\Closure(): void)|null $checkWriteStorage checks the app's MySQL storage before a transaction writes */
 	public function __construct( private readonly \wpdb $wpdb, private readonly ?\Closure $checkWriteStorage = null ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		if ( $wpdb->dbh instanceof \PDO ) {
 			self::prepare_sqlite( $wpdb->dbh );
 		}
 	}
 
-	/** True on the SQLite Database Integration plugin (WordPress Playground, the fast suites). */
 	public function sqlite(): bool {
 		return $this->wpdb->dbh instanceof \PDO;
 	}
@@ -107,7 +45,6 @@ final class Connection {
 		return $this->wpdb->prefix;
 	}
 
-	/** `utf8mb4_unicode_ci` on MariaDB and MySQL 5.7, `utf8mb4_0900_ai_ci` on MySQL 8+ (§3.5 `ilike`). */
 	public function ciCollation(): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$info = (string) $this->wpdb->db_server_info();
 		if ( stripos( $info, 'mariadb' ) !== false ) {
@@ -117,21 +54,16 @@ final class Connection {
 		return version_compare( (string) $this->wpdb->db_version(), '8.0', '>=' ) ? 'utf8mb4_0900_ai_ci' : 'utf8mb4_unicode_ci';
 	}
 
-	// ================================================================ HyperDB / handle routing
-
-	/** True when `$wpdb` is HyperDB, LudicrousDB, or another multi-handle router with primary pinning. */
 	private function is_hyperdb(): bool {
 		return method_exists( $this->wpdb, 'send_reads_to_masters' );
 	}
 
-	/** Pin reads to primary on multi-handle wpdb implementations while a write transaction is active. */
 	private function pin_primary(): void {
 		if ( $this->is_hyperdb() ) {
 			$this->wpdb->send_reads_to_masters();
 		}
 	}
 
-	/** Default site table name for HyperDB dataset-aware write hints when a query names no table. */
 	private function site_posts_table(): string {
 		$posts = isset( $this->wpdb->posts ) ? (string) $this->wpdb->posts : '';
 
@@ -176,7 +108,6 @@ final class Connection {
 		return $dbh;
 	}
 
-	/** The current primary handle to compare against `$this->handle` while a write transaction is open. */
 	private function active_primary_handle(): mixed {
 		if ( $this->sqlite() ) {
 			return $this->wpdb->dbh;
@@ -188,20 +119,17 @@ final class Connection {
 		return $this->wpdb->dbh;
 	}
 
-	/** Reject application SQL once the server-side transaction is known dead/aborted (e.g. reconnect or failed savepoint recovery) so writes cannot autocommit. */
 	private function assert_tx_not_aborted(): void {
 		if ( $this->txAborted ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			throw new DbError( 'Cannot execute SQL: the transaction is marked rollback-only', 0 );
 		}
 	}
 
-	/** Mark the server-side transaction lost/aborted: blocks all subsequent SQL and any commit. */
 	private function mark_tx_aborted(): void {
 		$this->rollbackOnly = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		$this->txAborted    = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 	}
 
-	/** Verify the transaction's primary connection was not lost and replaced mid-transaction. */
 	private function assert_transaction_handle(): void {
 		if ( $this->depth > 0 && ! $this->deferred && null !== $this->handle && $this->active_primary_handle() !== $this->handle ) {
 			// A reconnect (wpdb retries after a lost connection) ended this transaction on the server:
@@ -211,15 +139,6 @@ final class Connection {
 		}
 	}
 
-	// ================================================================ statements
-
-	/**
-	 * Run one statement with positional `?` params. Returns rows for result-producing statements,
-	 * [] otherwise.
-	 *
-	 * @param list<int|float|string|null> $params
-	 * @return list<array<string, mixed>>
-	 */
 	public function run( string $sql, array $params = array() ): array {
 		return $this->execute_statement( $sql, $params, false, null );
 	}
@@ -236,10 +155,6 @@ final class Connection {
 		return $this->execute_statement( $sql, $params, true, $table_hint );
 	}
 
-	/**
-	 * @param list<int|float|string|null> $params
-	 * @return list<array<string, mixed>>
-	 */
 	private function execute_statement( string $sql, array $params, bool $force_primary, ?string $table_hint ): array {
 		$this->assert_tx_not_aborted();
 		$this->assert_transaction_handle();
@@ -261,7 +176,6 @@ final class Connection {
 			: $sql;
 		if ( $this->depth > 0 && ! $this->deferred && $this->handle instanceof \mysqli ) {
 			if ( $this->pinnedRead && self::plain_read( $sql ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-				// Only plain reads: a write or locking read keeps the dataset check below.
 				$mysqli = $this->handle;
 			} elseif ( $this->is_hyperdb() ) {
 				$writer = $this->resolve_mysqli( $hint_sql, true );
@@ -425,13 +339,6 @@ final class Connection {
 		return $this->collect( $stmt, $sql );
 	}
 
-	/**
-	 * The statement's tokens as the driver's own MySQL lexer reads them (whitespace and comments
-	 * dropped, executable comments gated by the version the driver emulates, quoting and escapes as
-	 * MySQL's): the one reading of the SQL that agrees with what the driver will execute.
-	 *
-	 * @return list<object> WP_MySQL_Token objects with `id`, `start`, `length` and `get_bytes()`
-	 */
 	private static function tokens( \PDO $dbh, string $sql ): array {
 		if ( ! method_exists( $dbh, 'create_parser' ) ) {
 			throw new DbError( "the SQLite driver has no MySQL parser [$sql]", 0 );
@@ -439,7 +346,6 @@ final class Connection {
 		$parser   = $dbh->create_parser( $sql );
 		$property = new \ReflectionProperty( $parser, 'tokens' );
 		$tokens   = (array) $property->getValue( $parser );
-		// EOF closes the list; a null token mid-stream is input the lexer could not read.
 		$last = end( $tokens );
 		if ( false !== $last && -1 === (int) $last->id ) {
 			array_pop( $tokens );
@@ -483,7 +389,6 @@ final class Connection {
 		return $out . substr( $sql, $at );
 	}
 
-	/** Rows of a statement, numeric columns typed as mysqli types them. */
 	private function collect( \PDOStatement|false $stmt, string $sql ): array {
 		if ( false === $stmt ) {
 			throw new DbError( "statement failed [$sql]", 0 );
@@ -519,11 +424,6 @@ final class Connection {
 		return $rows;
 	}
 
-	/**
-	 * A translator error as the MySQL error SpacePress's stores map (`WpTableStore::mapError` reads the
-	 * errno and the key or column name): duplicates are 1062, broken references 1451, missing
-	 * required values 1048.
-	 */
 	private static function sqlite_error( \PDOException $e, string $sql ): DbError {
 		$message = $e->getMessage();
 		if ( preg_match( '/UNIQUE constraint failed: (.+)$/', $message, $m ) === 1 ) {
@@ -541,10 +441,6 @@ final class Connection {
 		return new DbError( $message . ' [' . $sql . ']', is_numeric( $e->getCode() ) ? (int) $e->getCode() : 0 );
 	}
 
-	/**
-	 * MySQL functions SpacePress's SQL uses that the SQLite translator doesn't provide, on its PDO handle.
-	 * Registered once per handle: every Connection over the same `$wpdb` shares it.
-	 */
 	private static function prepare_sqlite( \PDO $driver ): void {
 		$pdo              = method_exists( $driver, 'get_sqlite_pdo' ) ? $driver->get_sqlite_pdo() : $driver;
 		self::$prepared ??= new \WeakMap();
@@ -559,7 +455,6 @@ final class Connection {
 		$function = static fn ( string $name, callable $fn, int $args ): bool => $native ? $pdo->createFunction( $name, $fn, $args ) : @$pdo->sqliteCreateFunction( $name, $fn, $args );
 		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, Universal.NamingConventions.NoReservedKeywordParameterNames.finalFound -- Preserve registration through the deprecated API for legacy PDO connections.
 		$aggregate = static fn ( string $name, callable $step, callable $final, int $args ): bool => $native ? $pdo->createAggregate( $name, $step, $final, $args ) : @$pdo->sqliteCreateAggregate( $name, $step, $final, $args );
-		// JSON_CONTAINS(doc, candidate): a list contains the candidate as one element; a scalar equals it.
 		$function(
 			'JSON_CONTAINS',
 			static function ( ?string $doc, ?string $candidate ): ?int {
@@ -573,8 +468,6 @@ final class Connection {
 			},
 			2
 		);
-		// SUBSTRING_INDEX(str, delim, count): the part before the count-th delimiter, or after the
-		// |count|-th from the end when count is negative (the media view's file name from its path).
 		$function(
 			'SUBSTRING_INDEX',
 			static function ( ?string $str, ?string $delim, ?int $count ): ?string {
@@ -607,7 +500,6 @@ final class Connection {
 					$regex .= match ( $c ) {
 						'%' => '.*',
 						'_' => '.',
-						// `\\x` is a literal x; a trailing backslash is itself (as MySQL reads it).
 						'\\' => preg_quote( $i + 1 < $n ? mb_substr( $pattern, ++$i, 1, 'UTF-8' ) : '\\', '~' ),
 						default => preg_quote( $c, '~' ),
 					};
@@ -631,9 +523,6 @@ final class Connection {
 			},
 			2
 		);
-		// JSON_OBJECTAGG(key, value): a JSON object over the group, NULL for an empty group (as MySQL).
-		// Values keep their storage class: an integer column is a number, a text key that looks
-		// numeric stays a string, as MySQL types them.
 		$aggregate(
 			'JSON_OBJECTAGG',
 			static function ( ?array $context, int $rows, mixed $key, mixed $value ): array {
@@ -649,7 +538,6 @@ final class Connection {
 		);
 	}
 
-	/** Rows changed by the last statement on this connection (0 for an ignored insert or update). */
 	public function changes(): int {
 		if ( $this->sqlite() ) {
 			return $this->changes;
@@ -668,21 +556,10 @@ final class Connection {
 		}
 	}
 
-	/** @var array<string, true> connections/prefixes where `{prefix}sp__locks` has already been ensured */
 	private array $locksReady = array(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name style.
-	/** @var array<string, array{table: string, owner: string, ttl: int, expires: int, lost: bool, mysql_lock: bool, mysql_handle: ?\mysqli, mysql_conn_id: int}> active leases held on this connection */
 	private array $heldLeases    = array(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name style.
 	private bool $checkingLeases = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name style.
 
-	/**
-	 * Hold a site-wide (or network-wide) named lock while $fn runs using an atomic DB lease row in
-	 * `{prefix}sp__locks` (or `{base_prefix}sp__locks` for network locks), paired with MySQL's
-	 * session-scoped `GET_LOCK()` when supported so rolling upgrades exclude older workers and
-	 * in-flight MySQL DDL cannot be preempted while the session remains open.
-	 * Waits up to $seconds. Throws LockBusy only for contention or lost lease; infrastructure failures
-	 * remain RuntimeExceptions. Active leases are fenced and renewed while held; once a lease is lost,
-	 * subsequent SQL in the callback is rejected until its finally block exits.
-	 */
 	public function locked( string $name, int $seconds, callable $fn, int $leaseSeconds = 120, bool $network = false ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP parameter name.
 		$use_base = $network || str_starts_with( $name, 'spacepress-network:' );
 		$prefix   = $use_base && isset( $this->wpdb->base_prefix ) && '' !== (string) $this->wpdb->base_prefix
@@ -795,12 +672,6 @@ final class Connection {
 		}
 	}
 
-	/**
-	 * Verify and atomically renew every active lease held on this connection.
-	 * Renews only while the lease row is still owned and unexpired (`expires_at > now`) without
-	 * inflating expiry past `now + ttl`. Once a lease is marked lost, subsequent SQL is rejected
-	 * until its enclosing `locked()` callback exits.
-	 */
 	public function assertLeases( bool $force = false ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name style.
 		if ( $this->checkingLeases || array() === $this->heldLeases ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
 			return;
@@ -863,13 +734,6 @@ final class Connection {
 		}
 	}
 
-	/**
-	 * Renew an expired lease row ONLY when the exact same MySQL writer session still holds the
-	 * session-scoped GET_LOCK($name) AND the lease row in sp__locks still belongs to this worker.
-	 * Never allows an expired lease alone to authorize a checkpoint.
-	 *
-	 * @param array{table: string, owner: string, ttl: int, expires: int, lost: bool, mysql_lock: bool, mysql_handle: ?\mysqli, mysql_conn_id: int} $lease
-	 */
 	private function renew_expired_if_named_lock_held( string $name, array $lease, string $table, int $new_expires ): bool {
 		if ( ! $this->holds_mysql_named_lock( $name, $lease ) ) {
 			return false;
@@ -882,12 +746,6 @@ final class Connection {
 		return 1 === $this->changes();
 	}
 
-	/**
-	 * True only when this Connection acquired MySQL's session-scoped GET_LOCK($name) on a specific
-	 * writer session and that exact same writer session still holds the named lock.
-	 *
-	 * @param array{table: string, owner: string, ttl: int, expires: int, lost: bool, mysql_lock: bool, mysql_handle: ?\mysqli, mysql_conn_id: int} $lease
-	 */
 	private function holds_mysql_named_lock( string $name, array $lease ): bool {
 		if ( $this->sqlite() || empty( $lease['mysql_lock'] ) || ! ( $lease['mysql_handle'] instanceof \mysqli ) || $lease['mysql_conn_id'] <= 0 ) {
 			return false;
@@ -924,7 +782,6 @@ final class Connection {
 		}
 	}
 
-	/** @param list<string> $statements idempotent DDL outside request transactions */
 	public function applySystemStatements( array $statements ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( $this->inTransaction() ) {
 			throw new \LogicException( 'System DDL cannot run inside a transaction' );
@@ -952,13 +809,6 @@ final class Connection {
 		return (int) $mysqli->insert_id;
 	}
 
-	// ================================================================ transactions
-
-	/**
-	 * Open a transaction or create a SQL SAVEPOINT inside an open one. Any throwable rolls back the
-	 * transaction (or savepoint) and cleans caches touched within that scope without poisoning an
-	 * enclosing transaction that catches the failure.
-	 */
 	public function transaction( callable $fn ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP parameter name.
 		if ( $this->depth > 0 ) {
 			$this->assert_tx_not_aborted();
@@ -1013,14 +863,6 @@ final class Connection {
 		return $result;
 	}
 
-	/**
-	 * {@see transaction()} for work that usually only reads (a GET handler): the same nesting,
-	 * rollback and afterCommit behaviour, but the server's transaction starts at the first statement
-	 * that is not a plain SELECT, on this connection or on `$wpdb` (core's and other plugins'
-	 * writes). Reads before that point are not in it, so they see committed data, can use read
-	 * replicas on HyperDB/Pressable, and hold no locks; a locking read (`FOR UPDATE`) starts it like
-	 * a write. Joins an open transaction as it is.
-	 */
 	public function reading( callable $fn ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP parameter name.
 		if ( $this->depth > 0 ) {
 			return $this->deferred ? $this->nested_deferred( $fn ) : $this->transaction( $fn );
@@ -1041,11 +883,6 @@ final class Connection {
 		return $result;
 	}
 
-	/**
-	 * Run $fn inside one consistent database read snapshot (START TRANSACTION ... COMMIT on InnoDB),
-	 * even when called inside an outer deferred {@see reading()} scope, so multi-statement reads
-	 * (such as row content paired with `_rev` tokens) always observe the exact same commit.
-	 */
 	public function snapshot( callable $fn ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP parameter name.
 		if ( $this->depth > 0 ) {
 			$this->assert_tx_not_aborted();
@@ -1059,13 +896,6 @@ final class Connection {
 		return $this->transaction( $fn );
 	}
 
-	/**
-	 * Isolate post-commit `afterCommit` callback failures during $fn: if a write inside $fn commits
-	 * and one of its `afterCommit` callbacks throws, pass the throwable to $on_error instead of
-	 * aborting $fn after the database commit already succeeded.
-	 *
-	 * @param callable(\Throwable): void $on_error
-	 */
 	public function isolatingAfterCommit( callable $on_error, callable $fn ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP method name. Preserve the existing PHP parameter name.
 		$previous               = $this->afterCommitError; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		$this->afterCommitError = $on_error( ... ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
@@ -1076,11 +906,6 @@ final class Connection {
 		}
 	}
 
-	/**
-	 * Nested call inside a still-deferred reading() transaction: stays unsent while it only reads.
-	 * Because no enclosing frame has executed a write yet, rolling back the server transaction if
-	 * this frame writes and fails undoes only this frame without poisoning the outer reading().
-	 */
 	private function nested_deferred( callable $fn ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP parameter name.
 		$this->frames[] = self::empty_frame();
 		++$this->depth;
@@ -1095,7 +920,6 @@ final class Connection {
 					$this->deferred = true;
 					$this->handle   = null;
 					$this->txHint   = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-					// The next write starts a new server transaction: it is checked again.
 					$this->pendingStorageCheck = $this->sqlite() ? null : $this->checkWriteStorage; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 				} catch ( \Throwable ) {
 					$this->mark_tx_aborted();
@@ -1131,7 +955,6 @@ final class Connection {
 		}
 	}
 
-	/** Guard aborted transactions, verify storage before first write, materialize deferred tx, and check HyperDB dataset routing. */
 	private function before_statement( string $sql, bool $from_wpdb = false ): void {
 		if ( $this->inTxControl ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			return;
@@ -1140,8 +963,6 @@ final class Connection {
 		if ( self::plain_read( $sql ) ) {
 			return;
 		}
-		// The server transaction starts first, so the storage check runs on the handle (on HyperDB,
-		// the writer of the statement's dataset) that the transaction and its writes use.
 		if ( $this->deferred ) {
 			$this->start( $sql );
 			$this->check_storage();
@@ -1174,7 +995,6 @@ final class Connection {
 		}
 	}
 
-	/** The app's storage check, once per server transaction: armed when one starts, cleared once it passes. */
 	private function check_storage(): void {
 		if ( null === $this->pendingStorageCheck ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			return;
@@ -1197,7 +1017,6 @@ final class Connection {
 		$this->pendingStorageCheck = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 	}
 
-	/** A SELECT that takes no lock and writes nothing; anything else belongs inside the transaction. */
 	private static function plain_read( string $sql ): bool {
 		return preg_match( '/^\s*SELECT\b/i', $sql ) === 1 && preg_match( '/\bFOR\s+(UPDATE|SHARE)\b|\bLOCK\s+IN\s+SHARE\s+MODE\b|\bINTO\s+(OUTFILE|DUMPFILE|@)|:=|\b(GET_LOCK|RELEASE_LOCK|IS_USED_LOCK|IS_FREE_LOCK|CONNECTION_ID|NEXTVAL|SETVAL|LAST_INSERT_ID|ROW_COUNT)\s*\(/i', $sql ) !== 1;
 	}
@@ -1223,7 +1042,7 @@ final class Connection {
 		if ( false === $started ) {
 			throw new DbError( 'START TRANSACTION failed: ' . ( $dbh instanceof \mysqli ? $dbh->error : '' ), $dbh instanceof \mysqli ? $dbh->errno : 0 );
 		}
-		++$this->wpdb->num_queries; // counted where `$wpdb->query()` would have counted it
+		++$this->wpdb->num_queries;
 		if ( $this->is_hyperdb() && $dbh instanceof \mysqli ) {
 			$this->wpdb->dbh = $dbh;
 			$this->txHint    = $hint; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
@@ -1232,10 +1051,6 @@ final class Connection {
 		$this->handle   = $dbh;
 	}
 
-	/**
-	 * Open the outermost transaction by hand, for a save that WordPress drives through hooks (§4.9):
-	 * SpacePress's own transactions join it until commit() or rollback() ends it. Throws if one is open.
-	 */
 	public function begin(): void {
 		if ( $this->depth > 0 ) {
 			throw new \LogicException( 'A transaction is already open' );
@@ -1263,14 +1078,12 @@ final class Connection {
 		$this->watch_statements();
 	}
 
-	/** Commit the outermost transaction, then run its afterCommit callbacks. A failed COMMIT rolls back. */
 	public function commit(): void {
 		if ( $this->rollbackOnly ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			$this->rollback();
 			throw new \RuntimeException( 'Cannot commit: a joined transaction failed' );
 		}
 		try {
-			// The transaction's own last statements (beforeCommit): they commit or roll back with it.
 			while ( isset( $this->frames[0] ) && array() !== $this->frames[0]['beforeCommit'] ) {
 				array_shift( $this->frames[0]['beforeCommit'] )();
 			}
@@ -1278,7 +1091,6 @@ final class Connection {
 				throw new \RuntimeException( 'Cannot commit: a joined transaction failed' );
 			}
 			$this->stop_watching_statements();
-			// A deferred transaction that only read never reached the server: there is nothing to commit.
 			if ( ! $this->deferred ) {
 				// wpdb reconnects and retries a query after a lost connection: the server rolled the transaction
 				// back, and what ran after it (Action Scheduler's writes) committed on its own. Don't commit the rest.
@@ -1303,7 +1115,6 @@ final class Connection {
 		$wrote_term    = $top['wroteTerm'];
 		$wrote_comment = $top['wroteComment'];
 		$this->reset();
-		// First, and not as an afterCommit callback: one of those throwing must not skip it.
 		if ( $wrote_post && function_exists( 'wp_cache_set_posts_last_changed' ) ) {
 			wp_cache_set_posts_last_changed();
 		}
@@ -1318,7 +1129,6 @@ final class Connection {
 		}
 	}
 
-	/** Roll the outermost transaction back, clean the caches it touched, run its onRollback callbacks. */
 	public function rollback(): void {
 		$this->stop_watching_statements();
 		$this->depth = 0;
@@ -1344,7 +1154,6 @@ final class Connection {
 		return $this->depth > 0;
 	}
 
-	/** Mark the active transaction rollback-only so an enclosing caller cannot commit after a nested refusal. */
 	public function markRollbackOnly(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( $this->depth > 0 ) {
 			$this->rollbackOnly = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
@@ -1355,11 +1164,6 @@ final class Connection {
 		return $this->depth > 0 && $this->rollbackOnly; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 	}
 
-	/**
-	 * Run $cb as the open transaction's last statements, just before COMMIT, so what it writes is
-	 * held for the shortest time and commits or rolls back with everything else. A throw rolls the
-	 * transaction back. Without a transaction it runs now.
-	 */
 	public function beforeCommit( callable $cb ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( $this->depth > 0 && array() !== $this->frames ) {
 			$this->frames[ count( $this->frames ) - 1 ]['beforeCommit'][] = $cb;
@@ -1455,11 +1259,6 @@ final class Connection {
 		}
 	}
 
-	/**
-	 * Calls wrotePost() and cache-touch tracking hooks on WordPress core cache mutations, registered
-	 * once per connection: stores are built per editor save (Plugin::fillEditorDefaults), and each
-	 * must not add another listener.
-	 */
 	public function watchPostWrites(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$this->watch_cache_writes();
 	}
@@ -1588,7 +1387,6 @@ final class Connection {
 		}
 	}
 
-	/** Run a core write (wp_insert_post, update_field, ...) with the editor hooks muted. */
 	public function core( callable $fn ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP parameter name.
 		++$this->busy;
 		try {
@@ -1608,10 +1406,6 @@ final class Connection {
 		}
 	}
 
-	/**
-	 * Execute a transaction control statement (SAVEPOINT / RELEASE / ROLLBACK TO / COMMIT / ROLLBACK)
-	 * on the exact pinned primary handle on HyperDB, or through `$wpdb->query()` otherwise.
-	 */
 	private function tx_query( string $sql ): void {
 		$prev              = $this->inTxControl; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		$this->inTxControl = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
@@ -1630,7 +1424,6 @@ final class Connection {
 		}
 	}
 
-	/** Clean all WordPress cache groups touched within $frame (posts, options, terms, term_meta, object_terms, comments, SCF). */
 	private function clean_caches( array $frame ): void {
 		$previous             = $this->cleaningCaches; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		$this->cleaningCaches = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
@@ -1711,7 +1504,6 @@ final class Connection {
 		}
 	}
 
-	/** @return array{beforeCommit: list<callable>, afterCommit: list<callable>, onRollback: list<callable>, touchedPosts: array<int, true>, touchedOptions: array<string, true>, touchedTerms: array<int, array<string, true>>, touchedObjects: array<int, array{types: array<string, true>, taxonomies: array<string, true>}>, touchedComments: array<int, true>, wrotePost: bool, wroteTerm: bool, wroteComment: bool} */
 	private static function empty_frame(): array {
 		return array(
 			'beforeCommit'    => array(),

@@ -1,5 +1,3 @@
-// spacepress/react (and @spacepress/client/react): React hooks for external React frontends and
-// SpacePress "use client" components.
 import type { Query, SpacePressError } from "./index.d.ts";
 
 /** Typed descriptor returned by `api.<kind>.list(...)` / `api.<kind>.get(...)` from `#sp/api`. */

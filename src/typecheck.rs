@@ -51,7 +51,6 @@ pub struct TypeDiagnostic {
 }
 
 impl std::fmt::Display for TypeDiagnostic {
-    /// `file(line,col): error TSxxxx: message`, as `tsc` prints it.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if let (Some(file), Some(line), Some(column)) = (&self.file, self.line, self.column) {
             write!(f, "{file}({line},{column}): ")?;
@@ -106,11 +105,6 @@ fn overlay_key(path: &str, case_sensitive: bool) -> String {
     tspath::get_canonical_file_name(&normalized, case_sensitive)
 }
 
-/// The compiler options, with paths relative to `.sp/`:
-/// strict ES2022 modules, bundler resolution, Node's host globals and `node:` modules, SpacePress JSX,
-/// the public modules (and `react-email`
-/// for `emails/`) mapped to the declarations under `.sp/types/`, local JavaScript modules resolved
-/// but not checked, and `./$types` beside each route through `rootDirs`.
 fn config(layout: &crate::layout::Layout, files: &[String]) -> serde_json::Value {
     let mut paths = serde_json::Map::new();
     for brand in ["spacepress", "spacefast"] {
@@ -143,9 +137,6 @@ fn config(layout: &crate::layout::Layout, files: &[String]) -> serde_json::Value
     })
 }
 
-/// The project's TypeScript, relative to the project: `spacepress.config.ts` (or
-/// `spacefast.config.ts`), root `*.client.ts`, everything under `emails/` and the app directory
-/// except `_generated/client` and `dist`, the generated declarations, and the asset module types.
 fn root_files(project: &str, layout: &crate::layout::Layout, overlay: &Overlay) -> Vec<String> {
     let root = Path::new(project);
     let mut files = BTreeSet::new();
@@ -333,18 +324,11 @@ impl ParseConfigHost for Host {
     }
 }
 
-/// The OS file system with files laid over it from memory: the embedded declarations under
-/// `<project>/.sp/` and the build's generated declarations under `<dir>/_generated/`. An
-/// overlaid file wins over one on disk at the same path. Writes are refused: the check emits nothing.
 struct Overlay {
     os: &'static dyn FS,
     case_sensitive: bool,
-    /// Relative paths of generated files (under `<dir>/_generated/`) to include as root files.
     generated_files: Vec<String>,
-    /// Overlaid file contents, keyed by canonical path (`overlay_key`).
     files: BTreeMap<String, String>,
-    /// Each directory above an overlaid file: (files, directories) directly in it, keyed by
-    /// canonical directory path (`overlay_key`).
     dirs: BTreeMap<String, (BTreeSet<String>, BTreeSet<String>)>,
 }
 

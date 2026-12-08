@@ -7,36 +7,14 @@ namespace SpacePress\RuntimeSchema;
 use SpacePress\Js;
 use SpacePress\Schema;
 
-/**
- * Checks one field added at runtime (spec §2.10) and returns it in the stored form: the column
- * array `schema.php` would hold for it, keys in the compiler's order.
- *
- * The rules are the compiler's, for the part of a schema that is data. The compiler checks a field
- * in two steps and so does this: the builder call and its modifiers (`src/eval.rs`, code F2001),
- * then the schema rules (`src/extract.rs`, F3001, and F3101 for `ui`). A refusal carries the code
- * the compiler gives the same field in `sp/_generated/runtime-schema.json`
- * (`src/runtime_schema.rs`). `tests/runtime-schema/corpus.json` runs against both; a rule changed
- * on one side fails there until the other follows. A definition with several faults gets one of
- * their codes, not necessarily the compiler's first.
- *
- * What only a running site refuses (a name the build already declares, a required field without a
- * default) is in {@see Changes}.
- */
 final class Validator {
 
-	/** Keys of a stored field, in the order `schema.php` writes them. */
 	private const KEYS  = array( 'type', 'multiple', 'multiline', 'accept', 'notNull', 'enum', 'default', 'rules', 'fields', 'layouts', 'ui' );
 	private const TYPES = array( 'text', 'select', 'integer', 'real', 'boolean', 'date', 'timestamp', 'json', 'email', 'url', 'richText', 'media', 'mediaList', 'group', 'repeater', 'blocks' );
-	/** Types `.min()`/`.max()` don't apply to (`modifier_invalid`). */
 	private const UNBOUNDED   = array( 'boolean', 'date', 'timestamp', 'json', 'media', 'group' );
 	private const MAX_NESTING = 3;
 	private const IDENT       = '/\A[A-Za-z][A-Za-z0-9_]*\z/';
 
-	/**
-	 * @param array $kind the compiled collection the field joins
-	 * @return array the stored definition
-	 * @throws Refused
-	 */
 	public static function field( string $kindName, ?array $kind, string $name, mixed $definition ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$at = "$kindName.$name"; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.InterpolatedVariableNotSnakeCase -- Preserve the existing PHP variable name.
 		if ( null === $kind ) {
@@ -55,7 +33,6 @@ final class Validator {
 	public const COLLECTION = 'collection';
 	public const GLOBAL     = 'global';
 
-	/** One field of a collection or a global, whatever kind it joins. Returns the stored definition. */
 	public static function definition( string $at, string $name, mixed $definition, string $place ): array {
 		$stored = self::build( $definition, $at );
 		if ( self::GLOBAL === $place && 'blocks' === $stored['type'] ) {
@@ -69,12 +46,10 @@ final class Validator {
 		return $stored;
 	}
 
-	/** `.ui()` on its own, for a presentation override. */
 	public static function presentation( mixed $ui, string $at ): array {
 		return self::ui( $ui, $at );
 	}
 
-	/** The builder call and its modifiers: shape, then the evaluator's rules. Returns the stored form. */
 	private static function build( mixed $def, string $at ): array {
 		if ( ! is_array( $def ) || ( array() !== $def && array_is_list( $def ) ) ) {
 			throw Refused::rule( 'F3001', $at, 'a field definition must be an object' );
@@ -138,7 +113,6 @@ final class Validator {
 			return $out;
 		};
 
-		// The builder call.
 		$out = array( 'type' => $type );
 		if ( null !== $enum && array() === $enum ) {
 			throw Refused::rule( 'F2001', $at, 'select() needs at least one option' );
@@ -177,7 +151,6 @@ final class Validator {
 			}
 		}
 
-		// The modifiers, in the order the compiler applies them: optional, min, max, default, ui.
 		if ( $notNull ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			$out['notNull'] = true;
 		}
@@ -236,14 +209,12 @@ final class Validator {
 			$out['layouts'] = $layouts;
 		}
 		if ( array_key_exists( 'ui', $def ) && array() !== $def['ui'] ) {
-			// Checked with the schema rules; kept as given until then.
 			$out['ui'] = $def['ui'];
 		}
 
 		return $out;
 	}
 
-	/** The schema rules on a built field; `$depth` counts the kind's own field as 1. */
 	private static function check( string $name, array &$field, string $at, int $depth ): void {
 		$type = $field['type'];
 		if ( preg_match( self::IDENT, $name ) !== 1 ) {
@@ -284,7 +255,6 @@ final class Validator {
 		}
 	}
 
-	/** `check_value` in `src/extract.rs`, for the single values a stored default holds. */
 	private static function check_default( string $name, array $field, string $at ): void {
 		$value = $field['default']['value'];
 		$shown = is_string( $value ) ? '"' . $value . '"' : Js::str( $value );
@@ -307,7 +277,6 @@ final class Validator {
 		};
 	}
 
-	/** The runtime's own codec decides what a date or timestamp is; the compiler follows it. */
 	private static function dated( string $type, string $value ): bool {
 		try {
 			Schema::normalize( array( 'type' => $type ), $value, 'default', '' );
@@ -318,7 +287,6 @@ final class Validator {
 		}
 	}
 
-	/** `.ui()`: presentation only. Returns it with keys in the compiler's order. */
 	private static function ui( mixed $ui, string $at ): array {
 		if ( ! is_array( $ui ) || array_is_list( $ui ) ) {
 			throw Refused::rule( 'F3101', $at, '`ui` is an object with label, help, placeholder and width' );
@@ -345,7 +313,6 @@ final class Validator {
 		return $out;
 	}
 
-	/** A number as the compiler stores it: an integer when it is one. */
 	private static function number( int|float $n ): int|float {
 		return is_float( $n ) && $n === floor( $n ) && abs( $n ) <= 9007199254740991 && ! ( 0.0 === $n && fdiv( 1, $n ) < 0 ) ? (int) $n : $n; // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
 	}

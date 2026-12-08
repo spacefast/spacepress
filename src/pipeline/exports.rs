@@ -1,13 +1,3 @@
-//! Registers what the app exports (docs/spec/spec.md §1.1). Every exported kind, global, file
-//! bucket, action, job and admin screen in `spacepress.config.ts` or a module under `sp/` registers under its export
-//! name, whatever the file is called and whether or not anything imports it. Other exports are
-//! ignored, so helper modules need no special place.
-//!
-//! Registration fills the config's internal registries (`collections`, `tables`, `users`, `taxonomies`,
-//! `globals`, `files`, `actions`, `jobs`, `screens`), so everything after it reads one shape. `defineConfig`
-//! itself no longer takes those keys (docs/decisions/2026-11-11-authoring-surface.md, ruling 36);
-//! the compiler rejects them before collecting exports.
-
 use crate::diag::{Code, Diag, Span};
 use crate::eval::Evaluator;
 use crate::loader::Program;
@@ -16,13 +6,11 @@ use indexmap::IndexMap;
 use std::path::Path;
 use std::rc::Rc;
 
-/// Where an export name is taken, for the error that names both places.
 struct Taken {
     value: Value,
     span: Span,
 }
 
-/// The registry an exported value belongs in, or `None` for an export SpacePress ignores.
 fn registry(value: &Value) -> Option<&'static str> {
     Some(match value {
         Value::Collection(c) => match c.kind {
@@ -48,7 +36,6 @@ fn registry(value: &Value) -> Option<&'static str> {
     })
 }
 
-/// Whether two registry values are the same definition (one allocation, exported and listed).
 fn same(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Collection(a), Value::Collection(b)) => Rc::ptr_eq(a, b),
@@ -85,8 +72,6 @@ fn duplicate(root: &Path, name: &str, first: Span, second: Span) -> Diag {
         .help("export names are the API (first.<name>(), its route and its Ability); rename one")
 }
 
-/// The `defineConfig` keys that registered named things before exports did (ruling 36): each is
-/// refused where it's written, with the export form that replaces it.
 const REMOVED: &[(&str, &str, &str)] = &[
     ("stores", "a store registers by its export", "store"),
     ("products", "a product kind registers by its export", "product"),
@@ -112,9 +97,6 @@ const REMOVED: &[(&str, &str, &str)] = &[
     ("hooks", "hooks are declared on the kind", ""),
 ];
 
-/// The error for a removed registry key, located at the key. Its fix names the entry's own key,
-/// so a port keeps every API and stored name: `productVariants: variants` becomes an export named
-/// `productVariants`.
 fn removed_key(ev: &Evaluator<'_>, program: &Program, config: &Value, key: &str) -> Option<Diag> {
     let &(_, what, builder) = REMOVED.iter().find(|(k, ..)| *k == key)?;
     let Value::Object(cfg) = config else { return None };
@@ -137,7 +119,6 @@ fn removed_key(ev: &Evaluator<'_>, program: &Program, config: &Value, key: &str)
             "declare them where the kind is exported: `export const {kind} = collection({{ ... }}).on({{ beforeCreate({{ data }}) {{ ... }} }})`; handler functions may come from anywhere"
         )));
     }
-    // An entry listed under another name than its binding's: the fix keeps the entry's key.
     let scope = ev.module_scope(program.entry);
     let bound = |value: &Value| -> Option<String> {
         let scope = scope.as_ref()?;
@@ -184,8 +165,6 @@ fn removed_key(ev: &Evaluator<'_>, program: &Program, config: &Value, key: &str)
     )))
 }
 
-/// Whether `module` is app source: `spacepress.config.ts` or a module under `sp/`, not an installed
-/// package (a plugin builds its own values, ruling 38).
 fn app_source(program: &Program, file: u32) -> bool {
     let Some(module) = program.modules.iter().position(|m| m.file == file) else {
         return false;
@@ -198,7 +177,6 @@ fn app_source(program: &Program, file: u32) -> bool {
         && !path.components().any(|c| c.as_os_str() == "node_modules")
 }
 
-/// What a built value is, for the error that asks to export it.
 fn noun(value: &Value) -> &'static str {
     match value {
         Value::Collection(c) => match c.kind {
@@ -225,7 +203,6 @@ fn noun(value: &Value) -> &'static str {
     }
 }
 
-/// The builder that made a value, for the fix.
 fn builder(value: &Value) -> &'static str {
     match value {
         Value::Collection(c) => c.kind.builder(),
@@ -250,8 +227,6 @@ fn builder(value: &Value) -> &'static str {
     }
 }
 
-/// Evaluates every app module, then adds the exports of `spacepress.config.ts` and of every module under
-/// `sp/` to `config`'s registries in place, so the spans the evaluator recorded still locate errors.
 pub(super) fn register(program: &Program, ev: &mut Evaluator<'_>, config: &Value, diagnostics: &mut Vec<Diag>) {
     let Value::Object(cfg) = config else {
         return;
@@ -261,7 +236,6 @@ pub(super) fn register(program: &Program, ev: &mut Evaluator<'_>, config: &Value
             diagnostics.push(d.phase(Code::Schema));
             continue;
         }
-        // `screens`, `widgets` and `dashboards` are registries exports fill, never config options.
         if matches!(key.as_str(), "screens" | "widgets" | "dashboards") {
             let span = ev.key_span(config, key).map_or(
                 Span {
@@ -303,7 +277,6 @@ pub(super) fn register(program: &Program, ev: &mut Evaluator<'_>, config: &Value
         for (name, value) in exports {
             let Some(registry) = registry(&value) else { continue };
             let span = span_of(&value);
-            // The export name is the registered name; a default export has none.
             if name == "default" {
                 diagnostics.push(
                     Diag::new(span, "a kind, query, mutation or job can't be a default export")
@@ -313,7 +286,6 @@ pub(super) fn register(program: &Program, ev: &mut Evaluator<'_>, config: &Value
                 continue;
             }
             if let Some(other) = taken.get(&name) {
-                // Re-exported from another module: the same value under the same name.
                 if same(&other.value, &value) {
                     continue;
                 }
@@ -380,7 +352,6 @@ pub(super) fn register(program: &Program, ev: &mut Evaluator<'_>, config: &Value
         let listed = cfg.borrow().get(registry).cloned();
         let entries = match listed {
             Some(entries @ Value::Object(_)) => entries,
-            // No such registry yet (or an invalid one, which extraction reports): start one.
             Some(Value::Undef) | None => {
                 let entries = Value::object(IndexMap::new());
                 cfg.borrow_mut().insert(registry.to_string(), entries.clone());

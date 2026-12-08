@@ -14,7 +14,6 @@ use SpacePress\Wp\AgentScope;
 use SpacePress\Wp\Connection;
 use SpacePress\Wp\WpTableStore;
 
-/** Select native identities with the shared query engine, then read/write objects through Woo CRUD. */
 final class Store implements \SpacePress\Store {
 
 	private bool $trash = false;
@@ -71,8 +70,6 @@ final class Store implements \SpacePress\Store {
 					$expr    = "CASE WHEN $managed THEN $expr END";
 				}
 				$compare = match ( true ) {
-					// An authored date is stored as YYYY-MM-DD, the form a filter sends. A comparison
-					// expression would have Sql::metaParam rewrite the filter to SCF's YYYYMMDD.
 					$authored && 'date' === $col['type'] => '',
 					in_array( $name, array( 'price', 'total' ), true ), $authored && 'real' === $col['type'] => "CAST($expr AS DECIMAL(30,10))",
 					$stock, $authored && in_array( $col['type'], array( 'integer', 'boolean' ), true ) => "CAST($expr AS SIGNED)",
@@ -157,7 +154,6 @@ final class Store implements \SpacePress\Store {
 		);
 	}
 
-	/** Purchase-time facts; never reconstruct a line from the current product. */
 	private static function order( \WC_Order $o ): array {
 		$date  = static fn ( $d ): ?string => $d ? gmdate( 'Y-m-d\TH:i:s.000\Z', $d->getTimestamp() ) : null;
 		$items = static fn ( string $type ): array => array_values(
@@ -260,7 +256,6 @@ final class Store implements \SpacePress\Store {
 			throw HttpError::invalidInput( 'Set a future publication date in WooCommerce to schedule this product', '/status' );
 		}
 		if ( isset( $values['uid'] ) ) {
-			// A trashed product still owns its identity, as in WpPostStore::checkUnique().
 			$wpdb = $this->db->wpdb();
 			$hit  = $this->db->run(
 				"SELECT m.post_id FROM `{$wpdb->postmeta}` m JOIN `{$wpdb->posts}` p ON p.ID = m.post_id WHERE m.meta_key = '_sp_uid' AND m.meta_value = ? AND p.post_type = 'product' AND p.post_status NOT IN ('auto-draft', 'inherit') AND p.ID <> ? LIMIT 1 FOR UPDATE",

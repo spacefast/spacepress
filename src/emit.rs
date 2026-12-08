@@ -4,11 +4,6 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-/// Writes `content` to `path` unless the file already holds exactly those bytes, so an unchanged
-/// file keeps its modification time; returns whether it wrote. A changed file is removed and
-/// written again rather than overwritten in place: `spacepress build` stages its output with hard links
-/// to the published files, and writing through a link would change the published copy before the
-/// stage is published.
 pub(crate) fn write(path: &Path, content: impl AsRef<[u8]>) -> std::io::Result<bool> {
     let content = content.as_ref();
     match std::fs::symlink_metadata(path) {
@@ -30,7 +25,6 @@ pub(crate) fn write(path: &Path, content: impl AsRef<[u8]>) -> std::io::Result<b
     Ok(true)
 }
 
-/// Every file under `dir`, by `/`-separated path below it, sorted, read inside `project`.
 fn read_tree(project: &ProjectRoot, dir: &Path) -> std::io::Result<Files> {
     project
         .files(&Disk, dir)?
@@ -39,8 +33,6 @@ fn read_tree(project: &ProjectRoot, dir: &Path) -> std::io::Result<Files> {
         .collect()
 }
 
-/// The ledger's migration folders (`<id>/migration.sql` and `<id>/ops.json`), by relative path,
-/// read inside `bound`.
 fn read_migrations(bound: &Path, dir: &Path) -> std::io::Result<Files> {
     let mut out = Vec::new();
     if dir.is_dir() {
@@ -76,8 +68,6 @@ pub(crate) fn runtime_file(rel: &str) -> std::io::Result<Option<Vec<u8>>> {
     runtime_assets::read_file(rel)
 }
 
-/// Every shipped file below `prefix` (a subdirectory of the runtime tree, without trailing `/`),
-/// as (path below `prefix`, bytes).
 #[cfg(feature = "cli")]
 pub(crate) fn runtime_dir_files(prefix: &str) -> std::io::Result<Vec<(String, Vec<u8>)>> {
     let dir = prefix.trim_end_matches('/');
@@ -91,9 +81,6 @@ pub(crate) fn runtime_dir_files(prefix: &str) -> std::io::Result<Vec<(String, Ve
 
 type RuntimeTree = Arc<Vec<(String, Vec<u8>)>>;
 
-/// The schema-independent plugins: `spacepress-runtime`, `spacepress-identity` and `spacepress-admin`, as
-/// (path below the plugins directory, bytes). Identical for every app built by this compiler, so a
-/// build store writes the tree once per revision.
 pub(crate) fn runtime_tree() -> std::io::Result<RuntimeTree> {
     let root = runtime_assets::resolve_runtime_dir()?;
     static CACHE: OnceLock<Mutex<HashMap<PathBuf, RuntimeTree>>> = OnceLock::new();
@@ -106,7 +93,6 @@ pub(crate) fn runtime_tree() -> std::io::Result<RuntimeTree> {
     Ok(tree)
 }
 
-/// Pack the browser entry modules with the same minifier used for app client modules.
 fn load_spacepress_runtime(root: &Path) -> std::io::Result<Vec<(String, Vec<u8>)>> {
     let files = runtime_assets::collect_tree_from(root, "SpacePress")?;
     files
@@ -161,7 +147,6 @@ fn build_runtime_tree(root: &Path) -> std::io::Result<Vec<(String, Vec<u8>)>> {
         ("wpVersion", platform::WORDPRESS.to_string()),
         ("phpVersion", platform::PHP.to_string()),
         ("spVersion", env!("CARGO_PKG_VERSION").to_string()),
-        // Every platform plugin Runtime::activate() requires; Polylang only with an app's `locales`.
         (
             "runtimeRequires",
             platform::plugins(false)
@@ -184,7 +169,6 @@ fn build_runtime_tree(root: &Path) -> std::io::Result<Vec<(String, Vec<u8>)>> {
             "spacepress-runtime/readme.txt".into(),
             runtime_readme("spacepress-runtime").into_bytes(),
         ),
-        // The build store's loader, which the host requires to mount one build.
         (
             "spacepress-loader.php".into(),
             require_runtime_file_from(root, "wp-plugin/spacepress-loader.php")?,
@@ -219,8 +203,6 @@ fn build_runtime_tree(root: &Path) -> std::io::Result<Vec<(String, Vec<u8>)>> {
     }
     for (rel, bytes) in admin {
         if let Some(rest) = rel.strip_prefix("admin/") {
-            // The committed admin plugin (PHP, routes.js, notices, the built modules); its header
-            // carries the same version placeholders as the generated plugins.
             let bytes = if rest == "spacepress-admin.php" {
                 substitute(&String::from_utf8_lossy(&bytes), &vars).into_bytes()
             } else {
@@ -232,8 +214,6 @@ fn build_runtime_tree(root: &Path) -> std::io::Result<Vec<(String, Vec<u8>)>> {
     Ok(files)
 }
 
-/// Generated plugins are prepared in the same private tree as acquired dependencies. Without
-/// `runtime`, only the app plugin is written (the build store holds the runtime tree separately).
 pub(crate) fn emit_generated(
     project: &Path,
     migrations: &Path,
@@ -246,7 +226,6 @@ pub(crate) fn emit_generated(
         emit_runtime(plugins, &slugs[..if built.schema.admin { 3 } else { 2 }])?;
     }
     let (_, files) = app_files(project, migrations, built)?;
-    // The migrations directory exists even when the ledger has no SQL yet, as it always has.
     std::fs::create_dir_all(plugins.join(format!("spacepress-app-{}/sp/app/migrations", built.schema.name)))?;
     for (rel, bytes) in files {
         write(&plugins.join(rel), bytes)?;
@@ -254,7 +233,6 @@ pub(crate) fn emit_generated(
     Ok(())
 }
 
-/// Writes the runtime plugins named in `slugs` (`spacepress-runtime`, `spacepress-identity`, `spacepress-admin`).
 pub(crate) fn emit_runtime(plugins: &Path, slugs: &[&str]) -> std::io::Result<()> {
     let tree = runtime_tree()?;
     let mut written_slugs = std::collections::HashSet::new();
@@ -277,13 +255,9 @@ pub(crate) fn emit_runtime(plugins: &Path, slugs: &[&str]) -> std::io::Result<()
     Ok(())
 }
 
-/// Files as (path, bytes).
 pub(crate) type Files = Vec<(String, Vec<u8>)>;
 
-/// The app plugin's files (path below the plugins directory, bytes), and the `schema.php` they
-/// were made with.
 pub(crate) fn app_files(project: &Path, migrations: &Path, built: &Built) -> std::io::Result<(String, Files)> {
-    // A host compiles into a ledger it wrote itself, outside the source tree: that folder is its bound.
     let bound = if migrations.starts_with(project) {
         project
     } else {
@@ -307,8 +281,6 @@ pub(crate) fn app_files(project: &Path, migrations: &Path, built: &Built) -> std
             .map_err(|e| std::io::Error::other(e.message))?;
         use sha2::{Digest, Sha256};
         let mut hashes = serde_json::Map::new();
-        // Written as PHP. The web server serves the plugin directory, so a `.json` seed here could
-        // be downloaded, and a product's seed holds its paid download's file URL.
         for (name, records) in seeds {
             let php = format!("<?php\nreturn {};\n", crate::compile::php_json(&records));
             hashes.insert(format!("{name}.php"), crate::hex(Sha256::digest(php.as_bytes())).into());
@@ -326,8 +298,6 @@ pub(crate) fn app_files(project: &Path, migrations: &Path, built: &Built) -> std
     Ok((schema_php, files))
 }
 
-/// The public files carried in the app plugin, with paths relative to `public/`: the project's
-/// `public/`, and for a folder of Markdown files the static files its pages link to.
 pub(crate) fn public_files(project: &Path) -> std::io::Result<Files> {
     let public = project.join("public");
     let mut files = if public.is_dir() {
@@ -414,8 +384,6 @@ mod tests {
 
     use super::write;
 
-    /// A staged build links unchanged files from the published output; a changed file gets a new
-    /// file, so the published copy keeps its bytes until the stage replaces the output.
     #[test]
     fn write_replaces_a_linked_file_instead_of_writing_through_the_link() {
         let dir = tempfile::tempdir().unwrap();
@@ -428,8 +396,6 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&published).unwrap(), "old");
     }
 
-    /// `public/` ships what is inside the project: a file or folder linked from elsewhere fails the
-    /// build by name, and a link to another place in the project ships that file.
     #[cfg(unix)]
     #[test]
     fn public_files_refuse_links_out_of_the_project_and_follow_links_inside_it() {
@@ -464,7 +430,6 @@ mod tests {
         );
     }
 
-    /// A migration folder linked in from elsewhere is not the project's ledger.
     #[cfg(unix)]
     #[test]
     fn read_migrations_refuses_a_ledger_linked_from_outside_the_project() {

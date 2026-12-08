@@ -197,12 +197,10 @@ final class Accounts {
 	}
 	private const DUMMY_PASSWORD_HASH = 'sp_identity_dummy_password_hash';
 	private const PASSWORD_PROFILES   = 'sp_identity_password_profiles';
-	/** The options provisionPasswordHash() reads on every request of a plugin-installed site. */
 	public const INSTALL_OPTIONS = array( self::DUMMY_PASSWORD_HASH, self::PASSWORD_PROFILES, self::PASSWORD_INVENTORY );
 
 	private const UNSUPPORTED_PASSWORD_PROFILE = 'unsupported';
 	private const PASSWORD_INVENTORY           = 'sp_identity_password_inventory';
-	// Operational ceilings, including imported hashes; see docs/identity-security.md.
 	private const MAX_BCRYPT_COST      = 15;
 	private const MAX_PHPASS_LOG2      = 16;
 	private const MAX_SHA_CRYPT_ROUNDS = 1_000_000;
@@ -210,10 +208,7 @@ final class Accounts {
 	private const MAX_ARGON_TIME       = 8;
 	private const MAX_ARGON_THREADS    = 2;
 
-	/** Ordinary requests only provision fixed material and enqueue the background inventory. */
 	public static function provisionPasswordHash(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		// Written under the current names while identity's storage is still under the earlier one,
-		// these would be set aside by the next boot's move, and again on every boot it fails.
 		if ( ! Legacy::settled() && ! Plugin::storageCurrent() ) {
 			return;
 		}
@@ -240,7 +235,6 @@ final class Accounts {
 		}
 	}
 
-	/** A locked option row serializes workers/writers; the cursor and profiles commit together. */
 	public static function inventoryPasswordHashes(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( get_option( self::PASSWORD_INVENTORY )['complete'] ) {
 			wp_clear_scheduled_hook( self::PASSWORD_INVENTORY );
@@ -275,7 +269,6 @@ final class Accounts {
 				}
 			);
 		} finally {
-			// A rollback (including a failed page commit) must discard uncommitted cached options.
 			wp_cache_delete( self::PASSWORD_PROFILES, 'options' );
 			wp_cache_delete( self::PASSWORD_INVENTORY, 'options' );
 		}
@@ -295,7 +288,6 @@ final class Accounts {
 		wp_cache_delete( 'notoptions', 'options' );
 	}
 
-	/** Read from storage after acquiring the row lock, never from a pre-lock option cache. */
 	private static function locked_password_option( string $name ): array {
 		global $wpdb;
 		// SQLite has no row-level SELECT FOR UPDATE; take its write lock before reading too.
@@ -305,9 +297,7 @@ final class Accounts {
 		return null === $row ? array() : unserialize( $row['option_value'], array( 'allowed_classes' => false ) );
 	}
 
-	/** Keep profiles after upgrades: removing the last old hash must not change just its user's work. */
 	public static function rememberPasswordHash( string $hash ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		// As in provisionPasswordHash(): the move would set the profiles written now aside.
 		if ( ! Legacy::settled() && ! Plugin::storageCurrent() ) {
 			return;
 		}
@@ -320,7 +310,6 @@ final class Accounts {
 			try {
 				Plugin::$db->transaction(
 					static function () use ( $profile, $hash ): void {
-						// Importers may register before plugins_loaded provisions the options.
 						self::initialize_password_option( self::PASSWORD_PROFILES, array() );
 						$profiles = self::locked_password_option( self::PASSWORD_PROFILES );
 						if ( isset( $profiles[ $profile ] ) ) {
@@ -397,7 +386,6 @@ final class Accounts {
 			: json_encode( array( $prefixed, $info['algoName'], $info['options'] ) );
 	}
 
-	/** Generate independent verification material; never retain a user's credential hash. */
 	private static function dummy_password_hash( string $hash ): string {
 		$password = Security::token( 48 );
 		if ( strlen( $hash ) <= 32 ) {
@@ -416,7 +404,7 @@ final class Accounts {
 		try {
 			$dummy = null === $info['algo'] ? crypt( $password, $encoded ) : password_hash( $password, $info['algo'], $info['options'] );
 		} catch ( \ValueError ) {
-			return ''; // Unencodable profiles cannot enter or replace a verification slot.
+			return '';
 		}
 		if ( strlen( $dummy ) <= 2 ) {
 			return '';
@@ -437,17 +425,14 @@ final class Accounts {
 		}
 		$valid = false;
 		if ( ! get_option( self::PASSWORD_INVENTORY )['complete'] ) {
-			// While the inventory is incomplete, every attempt still pays current-algorithm work.
 			$dummy = get_option( self::DUMMY_PASSWORD_HASH );
 			wp_check_password( $password, $dummy, 0 );
 			$supported = $user && self::UNSUPPORTED_PASSWORD_PROFILE !== $profile;
 			$checked   = wp_check_password( $password, $supported ? $user->user_pass : $dummy, $supported ? $user->ID : 0 );
 			$valid     = $supported && $checked;
 		} else {
-			// Complete inventories give every sign-in the same algorithm/cost schedule.
 			foreach ( get_option( self::PASSWORD_PROFILES ) as $kind => $dummy ) {
 				$dummyProfile = self::password_profile( $dummy ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-				// Old inventory options must not replay costs rejected by the current policy.
 				if ( self::UNSUPPORTED_PASSWORD_PROFILE === $dummyProfile ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 					continue;
 				}
@@ -581,8 +566,6 @@ final class Accounts {
 					$this->db->lock( $uid );
 					return $uid;
 				}
-				// A host that already keeps a WordPress user for this identity (its own verified
-				// platform accounts) names it here; the identity then signs in to that account.
 				$uid = $linkUid ?: ( (int) apply_filters( 'sp_identity_provider_account', 0, $issuer, $subject, $name ) ?: null ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase, Universal.Operators.DisallowShortTernary.Found -- Preserve the existing PHP variable name. Keep the existing falsey fallback.
 				if ( ! $uid ) {
 					if ( ! $email ) {
@@ -627,12 +610,6 @@ final class Accounts {
 			}
 		);
 	}
-	/**
-	 * A WordPress user is being deleted: everything identity knows about it goes with it, in the
-	 * caller's transaction (sessions and tokens, verified emails, providers, passkeys, factors,
-	 * memberships, pending challenges and codes, the account). A later user given the same id, or
-	 * someone re-registering the email, starts with nothing of it.
-	 */
 	public function forgetUser( int $uid ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$this->db->transaction(
 			function () use ( $uid ): void {
@@ -642,7 +619,6 @@ final class Accounts {
 			}
 		);
 	}
-	/** The account state the SpacePress runtime enforces on every channel (§3.5). */
 	public function status( int $uid ): string {
 		$row = $this->db->row(
 			"SELECT status FROM {$this->db->prefix}accounts WHERE wp_user_id=%d",
@@ -650,25 +626,12 @@ final class Accounts {
 		);
 		return $row ? (string) $row['status'] : 'none';
 	}
-	/** Mint a session + token pair without a browser flow; reserved for the SpacePress runtime (§3.5). */
 	public function issueForUser( int $wpUserId, string $clientId ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
 		return ( new OAuth( $this->db, $this ) )->issueForUser( $wpUserId, $clientId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 	}
 	public static function isGuest( int $uid ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return in_array( 'sp_guest', (array) get_userdata( $uid )?->roles, true );
 	}
-	/**
-	 * Sign in with a verified email address. A guest (role `sp_guest`) holding the current
-	 * session keeps its user id: the address is attached to it and it becomes a subscriber. An
-	 * address that already belongs to someone signs into that account; the guest is left as is.
-	 *
-	 * The upgrade locks the guest's account and its originating session and rechecks both, so a
-	 * second upgrade racing this one can't attach its email after the first commits. Every earlier
-	 * credential of the guest ends: sessions, token families, and any passkey (guests can't enroll
-	 * one, but nothing a former holder of the guest planted may outlive the upgrade).
-	 *
-	 * @param ?array $session the identity session the browser presented, if any
-	 */
 	public function verifiedSignIn( string $email, ?array $session ): int { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$email = self::email( $email );
 		$guest = null === $session ? null : (int) $session['wp_user_id'];
@@ -689,7 +652,6 @@ final class Accounts {
 				);
 				clean_user_cache( $guest );
 				if ( ! $live || ! self::isGuest( $guest ) ) {
-					// Another upgrade won the race: this browser's guest session is gone.
 					throw new Failure( 'unauthenticated', 'This guest session ended. Sign in again.', 401 );
 				}
 				$this->claim( $guest, $email, 'email_code' );
@@ -698,7 +660,6 @@ final class Accounts {
 				$this->db->run( "DELETE FROM {$this->db->prefix}mfa WHERE wp_user_id=%d", $guest );
 				$this->db->run( "DELETE FROM {$this->db->prefix}recovery_codes WHERE wp_user_id=%d", $guest );
 				$this->db->run( "DELETE FROM {$this->db->prefix}providers WHERE wp_user_id=%d", $guest );
-				// Core credentials too: a fresh random password and no application passwords.
 				$this->db->run(
 					"UPDATE {$this->db->wp->users} SET user_pass=%s, user_activation_key='' WHERE ID=%d",
 					wp_hash_password( Security::token( 48 ) ),

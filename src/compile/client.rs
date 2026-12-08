@@ -1,36 +1,17 @@
-//! Generator B's server half (docs/decisions/2026-11-08-tsx-to-php.md): the first render of a
-//! `"use client"` component is ordinary server HTML from generator A, with the Interactivity
-//! directives added.
-//!
-//! The component's body is rewritten before it compiles: each `useState(x)` becomes `const v = x`,
-//! setters, handlers, refs and effects are dropped (they run only in the browser), and derived
-//! values stay as they are. The returned element then gets `data-wp-interactive`,
-//! `data-wp-context` (state and props as JSON) and, wherever markup reads something the browser
-//! can recompute, `data-wp-text` / `data-wp-bind--*` / `data-wp-class--*` / `data-wp-style--*`;
-//! event attributes become `data-wp-on--*`. Generator A still prints every value, so the first
-//! render matches React byte for byte once the `data-wp-*` attributes are set aside.
 use super::*;
 use crate::client_component::{Analysis, Binding, refuse};
 
-/// The name a `useLive` field's server answer is read through: `<prefix><field>` resolves to the
-/// seeded `{ data, error, loading }` ([`Compiler::client_live_seed`]).
 pub(super) const LIVE_SEED: &str = "__sp_live_";
 
-/// The name a `useMutation` field's initial server state is read through: `{ pending: false, error: undefined }`.
 pub(super) const MUTATION_SEED: &str = "__sp_mutation_";
 
-/// The client component being compiled: its analysis, and whether the root element is still to come.
 pub(super) struct ClientCtx {
     pub analysis: Analysis,
     pub root_pending: bool,
-    /// Inside a `<template>` a reactive list or conditional renders from: values the browser
-    /// computes are left out (their directives fill them), and nothing reads a list item in PHP.
     pub template: bool,
 }
 
 impl Compiler<'_, '_> {
-    /// The server body of a client component: `useState` initial values as consts; everything
-    /// that only runs in the browser left out.
     pub(super) fn client_server_body(stmts: &[Stmt], analysis: &Analysis) -> Vec<Stmt> {
         let mut out = Vec::new();
         for s in stmts {
@@ -56,8 +37,6 @@ impl Compiler<'_, '_> {
                         });
                     }
                 }
-                // `useQuery` / `useLive`: the server answers the initial read synchronously as the
-                // visitor, and the browser hydrates from that answer without flash.
                 Stmt::Decl {
                     pat: Pat::Id(name, nspan),
                     span,
@@ -74,7 +53,6 @@ impl Compiler<'_, '_> {
                         span: *span,
                     });
                 }
-                // `useMutation`: initial reactive `{ pending: false, error: undefined }` state on the server.
                 Stmt::Decl {
                     pat: Pat::Id(name, nspan),
                     span,
@@ -101,8 +79,6 @@ impl Compiler<'_, '_> {
         out
     }
 
-    /// Directive attributes for one intrinsic element of a client component: `entries` already
-    /// holds the element's PHP attributes; `jsx` is its source. Returns extra PHP entries.
     pub(super) fn client_directives(&mut self, jsx: &Jsx) -> Result<Vec<String>> {
         let Some(ctx) = self.client.as_mut() else {
             return Ok(Vec::new());
@@ -110,8 +86,6 @@ impl Compiler<'_, '_> {
         let mut extra = Vec::new();
         if std::mem::take(&mut ctx.root_pending) {
             extra.push(format!("'data-wp-interactive' => {}", php_str(&ctx.analysis.namespace)));
-            // The context: each useState value, each `useLive` answer and each prop, as the browser
-            // starts from them.
             let mut fields = Vec::new();
             for (name, _) in &ctx.analysis.state {
                 fields.push(name.clone());
@@ -220,8 +194,6 @@ impl Compiler<'_, '_> {
                 ));
                 continue;
             }
-            // `ref={box}` names the element to its `useRef()`: the store finds it by this
-            // attribute, inside the component's own root.
             if name == "ref" {
                 let attached = match &value.kind {
                     ExprKind::Ident(n) if ctx.analysis.bindings.get(n) == Some(&Binding::Ref) => n.clone(),
@@ -244,8 +216,6 @@ impl Compiler<'_, '_> {
                 extra.push(format!("'data-sp-ref' => {}", php_str(&attached)));
                 continue;
             }
-            // `key` keys React's reconciliation and never reaches the HTML; a list's key goes to
-            // its template's `data-wp-each-key`.
             if name == "key" {
                 continue;
             }
@@ -314,8 +284,6 @@ impl Compiler<'_, '_> {
         Ok(extra)
     }
 
-    /// A reactive markup expression as one directive reference: a bare state/prop/derived name
-    /// reads directly; anything else becomes a generated derived getter.
     pub(super) fn client_reference(&mut self, value: &Expr) -> Result<String> {
         let ctx = self.client.as_mut().expect("client");
         if let ExprKind::Ident(n) = &value.kind
@@ -328,9 +296,6 @@ impl Compiler<'_, '_> {
         Ok(format!("state.{name}"))
     }
 
-    /// A child expression of a client element: dynamic text gets `data-wp-text`. When it shares
-    /// its parent with other children, it is wrapped in a `<span>` that carries only the directive
-    /// (the record's rule), so the browser can replace exactly that text.
     pub(super) fn client_text(&mut self, child: &Expr, php: String, alone: bool) -> Result<(String, Option<String>)> {
         let Some(ctx) = self.client.as_ref() else {
             return Ok((php, None));
@@ -343,7 +308,6 @@ impl Compiler<'_, '_> {
         if alone {
             return Ok((php, Some(r)));
         }
-        // `data-sp-text` marks the span as the compiler's, not the author's.
         Ok((
             format!(
                 "\\SpacePress\\Html::element('span', ['data-wp-text' => {}, 'data-sp-text' => ''], {php})",
@@ -379,18 +343,13 @@ fn clone_stmt(s: &Stmt) -> Stmt {
     }
 }
 
-/// A list or conditional child of a client element that the browser re-renders when the state it
-/// reads changes (rendering.md §4.1): `items.map((item) => <li>…</li>)`, `cond && <el/>`,
-/// `cond ? <a/> : <b/>`.
 pub(super) enum Reactive<'e> {
-    /// `list.map((name) => <el/>)`: one `<el>` per item, keyed by its `key` attribute.
     List {
         list: &'e Expr,
         item: &'e str,
         item_span: Span,
         body: &'e Expr,
     },
-    /// `cond && <el/>`, `cond ? <a/> : <b/>` (an absent branch renders nothing).
     Cond {
         test: &'e Expr,
         yes: Option<&'e Expr>,
@@ -398,7 +357,6 @@ pub(super) enum Reactive<'e> {
     },
 }
 
-/// The element a branch or a list item renders: one intrinsic JSX element, else None.
 fn element(e: &Expr) -> Option<&Jsx> {
     match &e.kind {
         ExprKind::Jsx(j) if matches!(j.kind, JsxKind::Intrinsic(_)) => Some(j),
@@ -407,21 +365,17 @@ fn element(e: &Expr) -> Option<&Jsx> {
     }
 }
 
-/// Whether an expression holds JSX anywhere.
 fn has_jsx(e: &Expr) -> bool {
     let mut found = false;
     crate::client_component::visit(e, &mut |x| found |= matches!(x.kind, ExprKind::Jsx(_)));
     found
 }
 
-/// A branch that renders nothing: `null`, `undefined` or `false`.
 fn nothing(e: &Expr) -> bool {
     matches!(e.kind, ExprKind::Null | ExprKind::Undefined | ExprKind::Bool(false))
 }
 
 impl Compiler<'_, '_> {
-    /// Whether a child of a client element is a list or conditional the browser must re-render,
-    /// and its parts. Lists and conditionals that read nothing reactive render once, on the server.
     pub(super) fn client_reactive<'e>(&self, child: &'e Expr) -> Result<Option<Reactive<'e>>> {
         let Some(ctx) = self.client.as_ref() else {
             return Ok(None);
@@ -487,7 +441,6 @@ impl Compiler<'_, '_> {
                         "return one element per item, e.g. `<li key={item.id}>…</li>`",
                     ));
                 }
-                // Another list's item of the same name is fine: each template binds its own.
                 if a.bindings.get(item).is_some_and(|b| !matches!(b, Binding::Item)) {
                     return Err(refuse(
                         f.span,
@@ -502,7 +455,6 @@ impl Compiler<'_, '_> {
                     body,
                 }))
             }
-            // Only markup makes a conditional structural; `{on ? "on" : "off"}` is reactive text.
             ExprKind::Logical(LogOp::And, test, yes) if a.reactive(test) && has_jsx(yes) => {
                 if element(yes).is_none() {
                     return Err(refuse(
@@ -541,11 +493,6 @@ impl Compiler<'_, '_> {
         }
     }
 
-    /// The PHP for a reactive list or conditional: what the server renders now, each top-level
-    /// element marked `data-wp-each-child`, followed by the `<template>` the browser renders from.
-    ///
-    /// A conditional is a list of zero or one items: `state.valueN` is `[1]` while it shows and
-    /// `[]` while it doesn't, so one directive covers both. A `?:` is two such lists.
     pub(super) fn client_reactive_php(&mut self, child: &Expr, reactive: Reactive<'_>) -> Result<String> {
         match reactive {
             Reactive::List {
@@ -567,9 +514,6 @@ impl Compiler<'_, '_> {
                     ));
                 };
                 let path = self.client_reference(list)?;
-                // The key, as the browser evaluates it: an expression on `context.<item>`.
-                // The item stays bound for the rest of the component: derived getters that read it
-                // (`state.value3` for `book.title`) are written into the store after the markup.
                 let ctx = self.client.as_mut().expect("client");
                 ctx.analysis.bindings.insert(item.to_string(), Binding::Item);
                 let key_ref = self.client_reference(key)?;
@@ -604,8 +548,6 @@ impl Compiler<'_, '_> {
                         span: test.span,
                     };
                     let path = self.client_reference(&shown)?;
-                    // The server renders the branch the condition picks now, as the expression
-                    // would; inside another template the browser picks it.
                     let inner = self.client.as_ref().expect("client").template;
                     let php_test = if inner {
                         "false".to_string()
@@ -635,17 +577,12 @@ impl Compiler<'_, '_> {
         }
     }
 
-    /// The `<template>` content for a list item or a branch: the element compiled with every value
-    /// the browser computes left to its directive. `item` is the list item's name, bound for the
-    /// directives (`context.<item>`) while the template compiles.
     fn client_template(&mut self, body: &Expr, item: Option<(&str, Ty, Span)>) -> Result<String> {
         let ctx = self.client.as_mut().expect("client");
         let was = std::mem::replace(&mut ctx.template, true);
         if let Some((name, _, _)) = &item {
             ctx.analysis.bindings.insert(name.to_string(), Binding::Item);
         }
-        // The item is a PHP local of the list's element type, never read: every value that reads
-        // it is the browser's, so the template leaves it empty.
         self.fx().scopes.push(HashMap::new());
         let prelude = match &item {
             Some((name, ty, span)) => format!(
@@ -666,15 +603,12 @@ impl Compiler<'_, '_> {
         })
     }
 
-    /// A reactive list: the server renders every item now, marked as the template's children,
-    /// then the template.
     fn client_each(
         &mut self,
         child: &Expr,
         (path, key): (&str, &str),
         (list, item, item_span, body): (&Expr, &str, Span, &Expr),
     ) -> Result<String> {
-        // Inside another template (a list in a list item) the browser renders the items too.
         let inner = self.client.as_ref().expect("client").template;
         let rendered = if inner {
             "null".to_string()
@@ -717,10 +651,6 @@ impl Compiler<'_, '_> {
         ))
     }
 
-    /// A `useLive` field's first value: the read answered now, as the visitor, through the same
-    /// evaluation the subscription endpoint runs (`SpacePress\Live\Module::evaluate`), with the read's
-    /// descriptor and token beside it for the browser's subscription. Typed `{ data, error,
-    /// loading }`, with `data` as the kind query API types the read.
     pub(super) fn client_live_seed(&mut self, field: &str, span: Span) -> Result<Out> {
         let live_query = {
             let ctx = self.client.as_ref().expect("client");
@@ -785,7 +715,6 @@ impl Compiler<'_, '_> {
         Ok(Out::atom(php_call, Ty::Obj(state)))
     }
 
-    /// A `useMutation` field's initial state on first server render: `{ pending: false, error: undefined }`.
     pub(super) fn client_mutation_seed(&mut self) -> Result<Out> {
         let mut error = IndexMap::new();
         error.insert("code".to_string(), (Ty::Str, false));

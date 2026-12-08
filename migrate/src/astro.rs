@@ -153,7 +153,6 @@ fn candidate(
                         }
                         (dir.join("page.md"), markdown_page(&text, &at)?, "Markdown")
                     } else if native_route(&directory, false) && static_astro(&text) {
-                        // Preserve entities and inter-element whitespace in author literals.
                         let literal = serde_json::to_string(&text).expect("serializable markup");
                         (
                             dir.join("page.tsx"),
@@ -223,7 +222,6 @@ fn candidate(
     Ok(assets)
 }
 
-/// Recognize literal Astro configs whose request handling needs no integration review.
 fn middleware_free_config(text: &str) -> bool {
     let arena = Allocator::default();
     let parsed = Parser::new(&arena, text, SourceType::ts()).parse();
@@ -291,7 +289,6 @@ fn page_directory(route: &Path) -> PathBuf {
     }
 }
 
-/// A literal Astro URL that WordPress and SpacePress don't reserve, hide or reinterpret.
 fn native_route(directory: &Path, allow_parameter: bool) -> bool {
     let mut segments = directory.iter().map(|s| s.to_str().expect("UTF-8 page path"));
     if segments
@@ -313,8 +310,6 @@ fn native_route(directory: &Path, allow_parameter: bool) -> bool {
     })
 }
 
-/// Astro's static content subset also parses as JSX. Inspect every node before emitting a
-/// literal. Unrecognized Astro syntax, components and document-level behavior stay for review.
 fn static_astro(text: &str) -> bool {
     if text.trim_start_matches('\u{feff}').trim_start().starts_with("---") || text.contains(['{', '}']) {
         return false;

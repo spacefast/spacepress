@@ -4,55 +4,16 @@ declare(strict_types=1);
 
 namespace SpacePress\RuntimeSchema;
 
-/**
- * A runtime change set (spec §2.10) resolved against the schema a site runs: the changes in stored
- * form, and the site's schema state after them. Nothing is stored here;
- * {@see \SpacePress\Wp\SchemaVersions} stores the result as a numbered version.
- *
- * A change set is `{ "format": 1, "changes": [ … ] }`. The operations:
- *
- *   addField        { kind, field, definition }      a field on a collection
- *   addGlobalField  { global, field, definition }    a field on a global
- *   addCollection   { kind, definition }             { label?, access?, fields } with a required text `title`
- *   addGlobal       { global, definition }           { label?, access?, fields }
- *   setLabel        { kind | global, label }         null takes a runtime label off again
- *   setFieldUi      { kind | global, field, ui }     label, help, placeholder, width; null takes it off
- *   removeField     { kind | global, field }         a field added at runtime: hidden, its data kept
- *   removeCollection { kind } / removeGlobal { global }   a kind added at runtime: hidden, its data kept
- *
- * Field and kind rules are the compiler's ({@see Validator}, {@see Kinds}). The rules below are the
- * running site's own; a build can't hit them, so they have their own problem codes.
- *
- * The state ({@see fold()}) holds what was added (`collections`, `globals`, `added`), labels and
- * presentation (`overrides`), what was removed (`removed`: name and stored type, so a later add
- * can't give old values another meaning), and `compiled`: the added kinds as `schema.php` arrays,
- * kept so a request only has to add them.
- */
 final class Changes {
 
-	/** The resolved state is one autoloaded option; past this it is time to `spacepress pull` and build. */
 	public const MAX_STATE_BYTES = 65536;
 	public const MAX_CHANGES     = 50;
 	/** WordPress keeps meta keys in 255 characters and cuts longer ones off without an error. */
 	public const MAX_NAME = 64;
 
-	/**
-	 * Names spec §2.4 gives every kind, which a runtime field may not take before the build does,
-	 * and `system` and `staged`: their reference keys `_sp_system` and `_sp_staged` are where
-	 * SpacePress keeps a revision's snapshot and a post's staged version.
-	 */
 	private const RESERVED = array( 'id', 'author', 'createdAt', 'updatedAt', 'deletedAt', 'deletedBy', 'deletedGroup', '_live', 'status', 'publishedAt', 'url', 'terms', 'uid', 'locale', 'translations', 'system', 'staged' );
-	/** Kinds every site has (spec §2.1), and the names the API serves beside them. */
 	public const BUILTIN_KINDS = array( 'users', 'comments', 'posts', 'pages', 'media', 'categories', 'tags', 'menus', 'settings', 'me', 'actions', 'globals', 'files', 'services', 'auth' );
 
-	/**
-	 * @param array $compiled the build's `schema.php` ({@see Loader::compiled()})
-	 * @param array $state the site's newest version ({@see Loader::state()})
-	 * @param ?array $references the build's references index ({@see Loader::references()})
-	 * @param array $declared the stored types every build on the site declared ({@see Loader::declared()})
-	 * @return array{changes: list<array>, state: array} the changes in stored form and the state after them
-	 * @throws Refused
-	 */
 	public static function resolve( array $compiled, array $state, mixed $changeSet, ?array $references = null, array $declared = array() ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		if ( ! is_array( $changeSet ) || ( $changeSet['format'] ?? null ) !== Loader::FORMAT ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			throw new Refused( 'schema_format', 'A change set is { "format": ' . Loader::FORMAT . ', "changes": [...] }; this runtime reads format ' . Loader::FORMAT, null, '/format' );
@@ -76,7 +37,6 @@ final class Changes {
 			try {
 				$one = self::one( Loader::apply( $compiled, $state, $references ), $compiled, $state, $change, $pointer, $references, $declared );
 			} catch ( Refused $refused ) {
-				// A rule from the validator has no pointer of its own: it is about this change's definition.
 				throw null !== $refused->pointer ? $refused : new Refused( $refused->errorCode, $refused->getMessage(), $refused->diagnostic, "$pointer/definition" ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			}
 			$resolved[] = $one;
@@ -92,18 +52,12 @@ final class Changes {
 		);
 	}
 
-	/**
-	 * One change in stored form.
-	 *
-	 * @param array $schema the schema as it stands before this change: the build plus the state
-	 */
 	private static function one( array $schema, array $compiled, array $state, array $change, string $pointer, ?array $references, array $declared ): array {
 		$shape = static function ( array $keys ) use ( $change, $pointer ): void {
 			if ( array_diff( array_keys( $change ), array( 'op', ...$keys ) ) !== array() || array_diff( $keys, array_keys( $change ) ) !== array() ) {
 				throw new Refused( 'schema_format', "{$change['op']} is { \"op\", \"" . implode( '", "', $keys ) . '" }', null, $pointer );
 			}
 		};
-		// `kind` names a collection, `global` a global; an operation that works on both takes either.
 		$target = static function ( bool $either ) use ( $change, $shape, $pointer ): array {
 			$global = array_key_exists( 'global', $change );
 			if ( $global && ( ! $either || array_key_exists( 'kind', $change ) ) ) {
@@ -155,8 +109,6 @@ final class Changes {
 				$stored = $global ? Kinds::global( $kind, $change['definition'] ) : Kinds::collection( $kind, $change['definition'] );
 				foreach ( array( 'collections', 'globals', 'actions', 'jobs' ) as $section ) {
 					if ( isset( $schema[ $section ][ $kind ] ) ) {
-						// The same sort of thing under the name is a redefinition (F3001); anything else is
-						// one name for two things (F1221, spec §1.1). A table() is not a collection.
 						$same = $global ? 'globals' === $section : 'collections' === $section && ( $schema[ $section ][ $kind ]['editor'] ?? false );
 						throw new Refused( 'schema_invalid', "$kind: `$kind` already names one of the app's " . ( 'collections' === $section && ! $same ? 'kinds' : $section ), $same ? 'F3001' : 'F1221', "$pointer/$key" );
 					}
@@ -164,14 +116,11 @@ final class Changes {
 				if ( in_array( $kind, self::BUILTIN_KINDS, true ) ) {
 					throw new Refused( 'schema_reserved', "$kind: `$kind` is a kind every site has or a name the API serves (docs/spec/spec.md §2.1); choose another name", null, "$pointer/$key" );
 				}
-				// A removed kind keeps its items under its storage name; the same name means the same fields' types.
 				foreach ( ( $state['removed'][ $global ? 'globals' : 'collections' ][ $kind ]['fields'] ?? array() ) as $field => $type ) {
 					if ( isset( $stored['fields'][ $field ] ) && $stored['fields'][ $field ]['type'] !== $type ) {
 						throw new Refused( 'schema_retype', "$kind.$field: `$kind` was removed with `$field` stored as $type, and its values are still there. Add `$field` as $type again, or give the field another name", null, "$pointer/definition/fields/$field/type" );
 					}
 				}
-				// A build that ran here declared this kind and stored its fields; the same name means
-				// the same stored types.
 				foreach ( ( $declared[ $global ? 'globals' : 'collections' ][ $kind ] ?? array() ) as $field => $type ) {
 					if ( isset( $stored['fields'][ $field ] ) && $stored['fields'][ $field ]['type'] !== $type ) {
 						throw new Refused( 'schema_retype', "$kind.$field: a build that ran on this site stores `$field` of `$kind` as $type. Add it as $type, or give the field another name", null, "$pointer/definition/fields/$field/type" );
@@ -207,7 +156,6 @@ final class Changes {
 				[$global, $kind] = $target( true );
 				$shape( array( $global ? 'global' : 'kind', 'label' ) );
 				$label = $change['label'];
-				// A table() kind is build-only; taking off a label stored before that rule is allowed.
 				self::declared( $schema, $global, $kind, $pointer, null === $label );
 				if ( null !== $label && ( ! is_string( $label ) || '' === $label || strlen( $label ) > 120 ) ) {
 					throw new Refused( 'schema_format', '`label` is a string of at most 120 characters, or null to take the runtime label off', null, "$pointer/label" );
@@ -287,10 +235,6 @@ final class Changes {
 		}
 	}
 
-	/**
-	 * The compiled-plus-runtime kind, or the compiler's refusal for a name that isn't one. A table()
-	 * kind is build-only, its label and presentation included (the decision record's scope).
-	 */
 	private static function declared( array $schema, bool $global, string $kind, string $pointer, bool $clearing = false ): array { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.globalFound -- Preserve the existing PHP parameter name.
 		$spec = $schema[ $global ? 'globals' : 'collections' ][ $kind ]
 			?? throw new Refused( 'schema_invalid', "$kind: this app declares no " . ( $global ? 'global' : 'collection' ) . ' with that name', 'F3001', $pointer . ( $global ? '/global' : '/kind' ) );
@@ -301,20 +245,15 @@ final class Changes {
 		return $spec;
 	}
 
-	/** The running site's own rules for a field joining a kind that exists. */
 	private static function addable( array $schema, array $compiled, array $state, bool $global, string $kind, string $field, array $stored, string $pointer, array $declared ): void { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.globalFound -- Preserve the existing PHP parameter name.
 		[$section, $inner] = $global ? array( 'globals', 'fields' ) : array( 'collections', 'columns' );
 		$spec              = $schema[ $section ][ $kind ];
 		if ( isset( $spec[ $inner ][ $field ] ) ) {
-			// The compiler's refusal for a lock field the source declares differently.
 			throw new Refused( 'schema_invalid', "$kind.$field: `$field` is already a field of `$kind`", 'F3001', "$pointer/field" );
 		}
 		if ( isset( $spec['relations'][ $field ] ) ) {
 			throw new Refused( 'schema_invalid', "$kind.$field: `$field` is already a relation of `$kind`", 'F3001', "$pointer/field" );
 		}
-		// Not verified for these kinds yet, so refused rather than guessed: a translated kind's fields
-		// are copied or translated per the build's wpml-config.xml, and a synced kind's fields come
-		// from content files in the project.
 		foreach ( array(
 			'localized' => 'translated',
 			'sync'      => 'synced from content files',
@@ -331,8 +270,6 @@ final class Changes {
 		}
 		$other = $declared[ $section ][ $kind ][ $field ] ?? null;
 		if ( null !== $other && $other !== $stored['type'] ) {
-			// Another build on this site (one the host still serves, or an older one) stores this
-			// field as another type; giving it a second meaning would garble values for one of them.
 			throw new Refused( 'schema_retype', "$kind.$field: a build that ran on this site stores `$field` as $other. Add it as $other, or give the field another name", null, "$pointer/definition/type" );
 		}
 		if ( ! $global && ( $stored['notNull'] ?? false ) && ! isset( $stored['default'] ) ) {
@@ -340,16 +277,6 @@ final class Changes {
 		}
 	}
 
-	/**
-	 * New fields store under keys no other field uses (the compiler's rule, `storage_collision` in
-	 * src/runtime_schema.rs): a collection's fields share its posts' meta, and every global's options
-	 * share one name space, `sp_global_<global>_<field>`. Checked among the new fields themselves
-	 * and against every field whose values may still be stored: the kind as the build and the state
-	 * declare it, the build's fields the site hid, fields a version removed, and fields of every
-	 * build that ran on the site. A name the new field shares exactly is the retype rules' to judge.
-	 *
-	 * @param array<string, array> $fields the new fields, by name
-	 */
 	private static function storable( array $schema, array $compiled, array $state, array $declared, bool $global, string $kind, array $fields, string $pointer ): void { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.globalFound -- Preserve the existing PHP parameter name.
 		$existing = array();
 		$known    = static function ( string $owner, string $field, array $keys ) use ( &$existing, $fields, $kind ): void {
@@ -383,7 +310,6 @@ final class Changes {
 			$by_type = ( $state['removed']['collections'][ $kind ]['fields'] ?? array() ) + ( $declared['collections'][ $kind ] ?? array() );
 			$own     = $schema['collections'][ $kind ] ?? $compiled['collections'][ $kind ] ?? array( 'columns' => array() );
 			foreach ( $by_type as $field => $type ) {
-				// The post's own columns (its title, body, status) were never meta.
 				if ( ! isset( $own['columns'][ $field ] ) || self::meta( $own, (string) $field, $own['columns'][ $field ] ) ) {
 					$known( $kind, (string) $field, StorageKeys::ofType( (string) $field, $type ) );
 				}
@@ -403,22 +329,18 @@ final class Changes {
 		}
 	}
 
-	/** @param list<list<?string|true>> $keys */
 	public static function prefixed( string $prefix, array $keys ): array {
 		return array_map( static fn ( array $key ): array => is_string( $key[0] ) ? array( $prefix . $key[0], ...array_slice( $key, 1 ) ) : array( $prefix, ...$key ), $keys );
 	}
 
-	/** Whether a collection column is stored as post meta (PostMeta::fields' rule). */
 	public static function meta( array $spec, string $field, array $definition ): bool {
 		return ! in_array( $field, array( $spec['primaryKey'] ?? 'id', $spec['title'] ?? null, $spec['content'] ?? null, $spec['slug'] ?? null, $spec['excerpt'] ?? null ), true ) && ! ( $definition['system'] ?? false );
 	}
 
-	/** Whether a runtime field may have this name ({@see named()}'s rule, as a yes or no). */
 	public static function nameable( string $field, array $allowed ): bool {
 		return strlen( $field ) <= self::MAX_NAME && ( ! in_array( $field, self::RESERVED, true ) || in_array( $field, $allowed, true ) );
 	}
 
-	/** A field name the site can store and that no kind will get from a build. `$allowed`: built-in names this place may use. */
 	private static function named( string $kind, string $field, array $allowed, string $pointer ): void {
 		if ( strlen( $field ) > self::MAX_NAME ) {
 			throw new Refused( 'schema_name', "$kind.$field: a field added at runtime has a name of at most " . self::MAX_NAME . ' characters; it is stored under that name as a meta key or an option', null, $pointer );
@@ -428,20 +350,12 @@ final class Changes {
 		}
 	}
 
-	/** Removing something a version didn't add: the build's, or nothing at all. */
 	private static function source_owned( string $what, bool $compiled, string $pointer ): Refused {
 		return $compiled
 			? new Refused( 'schema_build_only', "$what is declared in the project's source, and compiled code may use it: remove it there, then build and deploy. Its data is checked against live rows at deploy", null, $pointer )
 			: new Refused( 'schema_invalid', "$what: no runtime change added that", 'F3001', $pointer );
 	}
 
-	/**
-	 * The state after stored changes, which are already in resolved form: what {@see resolve()}
-	 * returned when each version was applied. Replaying every version from {@see Loader::EMPTY}
-	 * gives the site's active state again, so the option {@see Loader} reads is a copy, never the record.
-	 *
-	 * @param list<array> $changes
-	 */
 	public static function fold( array $state, array $changes ): array {
 		foreach ( $changes as $change ) {
 			$global            = isset( $change['global'] );
@@ -483,13 +397,7 @@ final class Changes {
 		return self::tidy( $state );
 	}
 
-	/**
-	 * A state as `sp/_generated/runtime-schema.json`: what the compiler reads
-	 * (src/runtime_schema.rs). `removed` and `compiled` are the site's own and stay there.
-	 */
 	public static function lock( array $state, ?array $compiled = null ): array {
-		// A table() kind's label or presentation (stored before that was refused) is the site's own:
-		// the compiler refuses an override on a table(), so the lock leaves it out.
 		foreach ( array_keys( $state['overrides']['collections'] ?? array() ) as $kind ) {
 			if ( null !== $compiled && isset( $compiled['collections'][ $kind ] ) && ! isset( $compiled['collections'][ $kind ]['wp']['postType'] ) ) {
 				unset( $state['overrides']['collections'][ $kind ] );
@@ -512,11 +420,9 @@ final class Changes {
 			);
 	}
 
-	/** No empty maps or null overrides: two states that mean the same are the same bytes. */
 	private static function tidy( array $value, bool $top = true ): array {
 		foreach ( $value as $key => $item ) {
 			if ( $top && 'compiled' === $key ) {
-				// `schema.php` arrays: kept as the compiler writes them, nulls and empty lists included.
 				$item = array_filter( $item, static fn ( array $kinds ): bool => array() !== $kinds );
 			} elseif ( is_array( $item ) ) {
 				$item = self::tidy( $item, false );
@@ -531,14 +437,6 @@ final class Changes {
 		return $value;
 	}
 
-	/**
-	 * The changes that undo stored ones, newest first: what a rollback version holds. `$before` is
-	 * the state the changes were applied to. A removal is undone by adding the same thing back; its
-	 * data never left.
-	 *
-	 * @param list<array> $changes
-	 * @return list<array>
-	 */
 	public static function reverse( array $before, array $changes ): array {
 		$states = array( $before );
 		foreach ( $changes as $change ) {
@@ -587,8 +485,6 @@ final class Changes {
 					'definition' => $was['added'][ $section ][ $kind ],
 				),
 			};
-			// What a removal took with it comes back with it: fields added to the kind after it was
-			// created, its runtime label, and the presentation of the fields that return.
 			$overrides = $was['overrides'][ $section ][ $kind ] ?? array();
 			if ( 'removeCollection' === $change['op'] || 'removeGlobal' === $change['op'] ) {
 				foreach ( $was[ $section ][ $kind ][ $inner ] ?? array() as $field => $definition ) {
@@ -627,7 +523,6 @@ final class Changes {
 		return $out;
 	}
 
-	/** An operation only a build can make, with the source edit that makes it. */
 	private static function build_only( string $op, string $pointer ): Refused {
 		$edit = match ( $op ) {
 			'renameField', 'changeField', 'retypeField' => 'edit the field in the project\'s schema file',

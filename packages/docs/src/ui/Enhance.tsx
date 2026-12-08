@@ -85,7 +85,6 @@ export function DocsEnhancements({
             anchor.classList.add("is-copied");
             setTimeout(() => anchor.classList.remove("is-copied"), 1400);
           } catch {
-            // The link still navigates to the heading when clipboard access is blocked.
           }
         }, { signal });
         heading.append(anchor);

@@ -1,5 +1,3 @@
-//! `spacepress login <site-url> [project-dir] [--no-browser]` and `spacepress logout <site-url>`.
-//!
 //! Signing in uses WordPress's own Authorize Application screen: the site's owner approves an
 //! application password in the browser, and WordPress sends it to this command on 127.0.0.1 (core
 //! allows that redirect without HTTPS). The password is kept in first's config directory with
@@ -66,7 +64,6 @@ fn logout(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// 128 bits from the OS-seeded keys of two `RandomState`s: a one-time value the redirect must carry.
 fn state() -> String {
     use std::hash::{BuildHasher as _, Hasher as _};
     (0..2)
@@ -112,7 +109,6 @@ fn login(args: &[String]) -> Result<(), String> {
         }
     }
     let site = remote::normalize(&site.ok_or(USAGE)?)?;
-    // The project's own dev site runs no deploy receiver to approve a login, and needs none.
     let dir = project.clone().unwrap_or_else(|| PathBuf::from("."));
     if super::dev::url(&dir).is_ok_and(|dev| remote::normalize(&dev).is_ok_and(|dev| dev == site)) {
         println!(
@@ -177,8 +173,6 @@ fn login(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Wait for WordPress's redirect to the callback and answer the browser. Other requests to the
-/// port (a favicon, a wrong state) are answered and ignored.
 fn wait(listener: &TcpListener, state: &str) -> Result<(String, String), String> {
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let deadline = Instant::now() + WAIT;

@@ -1,7 +1,3 @@
-//! `spacepress danger`: local inspection of retired columns/tables from `sp/_generated/migrations/*/ops.json`
-//! (`spacepress danger plan [dir] [--json]`), plus forwarding live destructive commands (`status`,
-//! `drop-column`, `drop-table`, `purge-deleted`, `raw-sql`) to `wp spacepress danger`.
-
 use crate::commands::site;
 use crate::migrate;
 use serde_json::{Value as Json, json};
@@ -28,8 +24,6 @@ pub(crate) fn cli(rest: &[String]) -> ExitCode {
     }
 }
 
-/// Inspects `sp/_generated/migrations/*/ops.json` locally and reports whether the app opted into
-/// `spacepress/danger`, along with retired columns and tables eligible for phase-2 cleanup.
 pub(crate) fn local_plan(rest: &[String]) -> ExitCode {
     let mut project = PathBuf::from(".");
     let mut as_json = false;
@@ -163,7 +157,6 @@ pub(crate) fn inspect_project(project: &Path) -> Result<Json, String> {
         }));
     }
 
-    // Check whether the project's spacepress.config.ts opted into destructive-migrations.
     let enabled = compile_project(project)
         .map(|built| {
             built
@@ -229,7 +222,6 @@ export default defineConfig({
             "{php}"
         );
 
-        // Local plan reports enabled=true and lists retired columns from ops.json.
         let m1 = root.join("sp/_generated/migrations/20261121180000_aaaaaa_init");
         let m2 = root.join("sp/_generated/migrations/20261121180001_bbbbbb_retire_old");
         std::fs::create_dir_all(&m1).unwrap();

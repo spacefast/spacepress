@@ -43,7 +43,6 @@ final class CartHandoff {
 					self::settle( self::$checkout_order ); }
 			}
 		);
-		// AppRouter serves the checkout page at priority 1.
 		add_action( 'template_redirect', self::settle_receipt( ... ), 0 );
 	}
 
@@ -71,7 +70,6 @@ final class CartHandoff {
 		return array_intersect_key( array_diff_key( $_GET, $checkout ), array_flip( $routing ) ) === array();
 	}
 
-	/** Leave Woo's input in place only when its built-in guest clone can safely run. */
 	private static function prepare( Plugin $plugin ): void {
 		if ( ! array_key_exists( 'session', $_GET ) ) {
 			return; }
@@ -139,7 +137,6 @@ final class CartHandoff {
 		exit;
 	}
 
-	/** Woo cart keys identify the product, variation and custom item data. */
 	private static function revision( mixed $cart ): ?string {
 		$cart = maybe_unserialize( $cart );
 		if ( ! is_array( $cart ) || array() === $cart ) {
@@ -181,8 +178,6 @@ final class CartHandoff {
 		$value = $wpdb->get_var( $wpdb->prepare( 'SELECT session_value FROM %i WHERE session_key = %s', $table, $source ) );
 		$data  = maybe_unserialize( $value );
 		if ( self::revision( $data['cart'] ?? null ) === $link['revision'] ) {
-			// Compare the whole stored value byte for byte. A token write between the read and
-			// this update wins, and the session row and its customer data remain intact.
 			unset( $data['cart'], $data['cart_totals'], $data['removed_cart_contents'], $data['store_api_draft_order'], $data['order_awaiting_payment'] );
 			$updated = $wpdb->query(
 				$wpdb->prepare(
@@ -197,7 +192,6 @@ final class CartHandoff {
 				return; }
 			self::forget_cached_session( $source );
 		}
-		// A later visit to the same receipt cannot clear a new cart with the same lines.
 		$order->update_meta_data( self::LINK, $link + array( 'settled' => true ) );
 		$order->save_meta_data();
 		if ( WC()->session?->get( self::LINK ) === $link ) {

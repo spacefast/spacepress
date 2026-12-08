@@ -1,5 +1,3 @@
-// JSX types for SpacePress's TSX (`"jsxImportSource": "spacepress"` in tsconfig): components compile to PHP
-// that renders React's HTML (docs/decisions/2026-11-08-tsx-to-php.md). Types only.
 export namespace JSX {
   /** Rendered HTML: what a component returns. */
   interface Element {

@@ -10,20 +10,13 @@ use SpacePress\HttpError;
 use SpacePress\Schema;
 use SpacePress\Viewer;
 
-/**
- * The app bootstrap (§4.9). Runtime::app constructs it after compatibility checks;
- * the App (Db pipeline + stores) is booted lazily, the first time a request or an editor save needs it.
- */
 final class Plugin {
 
 	public const MIN_WP = Platform::WORDPRESS;
-	/** What callers outside wp-admin's notices see while storage is behind; the detail is for admins. */
 	public const UNAVAILABLE = 'Storage is being upgraded; try again shortly';
 	public const MIN_SCF     = Platform::PLUGINS['secure-custom-fields']['version'];
-	/** Action Scheduler hook for batched member default/role backfill. */
 	public const BACKFILL_HOOK       = 'sp_backfill_members_batch';
 	public const BACKFILL_BATCH_SIZE = 200;
-	/** Stock WP-Cron hook that promotes due scheduled rows in table-backed drafts collections. */
 	public const PROMOTE_DUE_HOOK = 'sp_promote_due';
 
 	private static ?self $instance   = null;
@@ -32,28 +25,17 @@ final class Plugin {
 	private ?App $app = null;
 	private string $mainFile; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 	private ?Connection $connection = null;
-	/** Why storage is behind this build (a failed or contended upgrade); SpacePress's REST refuses meanwhile. */
 	private ?string $unavailable = null;
-	/** @var array<int, ?array> post id → row before an editor update (null = treat as create) */
 	private array $before = array();
-	/** @var array<int, array{string, array}> post id → [collection, row] captured before an editor delete */
 	private array $deleting = array();
-	/** @var array<int, true> posts WP cron is publishing right now (`publish_future_post`) */
 	private array $promoting = array();
-	/** @var array<int, list<string>> post id → columns fillEditorDefaults generated in this save */
 	private array $filled = array();
-	/** @var array<string, int> `--drop` confirmations for this process's migration (SchemaCheck) */
 	private array $drops = array();
-	/** @var array<string, list<int>> Pending post IDs captured before `delete_post_meta_by_key()` deletes rows. */
 	private array $pending_bulk_meta_deletes = array();
-	/** @var array<int, array{post_id: int, original_key: string, target_key: string}> Pending key renames captured before `update_metadata_by_mid()` runs. */
 	private array $pending_mid_renames = array();
-	/** Re-entrancy guard while wrapping direct `add_post_meta`/`update_post_meta` in a transaction. */
 	private bool $wrapping_shadow_meta = false;
-	/** Re-entrancy guard while wrapping direct `update_metadata_by_mid('post', ...)` in a transaction. */
 	private ?int $wrapping_shadow_meta_mid = null;
 
-	/** A standalone deploy can replace schema.php mid-request. A managed build's files are immutable. */
 	private ?string $loadedHash       = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 	private ?string $loadedSchemaHash = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 
@@ -78,7 +60,6 @@ final class Plugin {
 			add_action( 'acf/init', fn () => WpUserStore::registerFields( $this->schema ), 5 );
 			add_action( self::BACKFILL_HOOK, array( $this, 'backfillMembersBatch' ), 10, 3 );
 			WpUserStore::trackRoles();
-			// Users created outside SpacePress become members with the collection's defaults.
 			add_action(
 				'user_register',
 				function ( int $userId ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -98,8 +79,6 @@ final class Plugin {
 		}
 		IdentityBridge::hook( $this );
 		add_action( 'rest_api_init', fn () => TableController::registerAll( $this ) );
-		// While storage is behind, SpacePress collections' posts can't be written by any path (core REST,
-		// wp-admin, other plugins): their hooks would run against tables the build doesn't match.
 		// Last, so no later callback (SCF's `_acf_changed` one returns false) can undo the refusal.
 		add_filter( 'wp_insert_post_empty_content', fn ( $empty, $post ) => $empty || ( $this->unavailable() !== null && $this->touches_collection( $post ) ), PHP_INT_MAX, 2 ); // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.emptyFound -- Preserve the existing PHP parameter name.
 		$refuseDelete = fn ( $check, $post ) => $this->unavailable() !== null && $post instanceof \WP_Post && $this->touches_collection( (array) $post ) ? false : $check; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -129,7 +108,6 @@ final class Plugin {
 			PHP_INT_MAX,
 			2
 		);
-		// The run's last prepared delete, if a later filter declined it, ends with the run.
 		add_action( 'wp_scheduled_delete', array( EditorSave::class, 'abandonPrepared' ), PHP_INT_MAX, 0 );
 		add_filter( 'pre_trash_post', $refuseDelete, PHP_INT_MAX, 2 ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		// wp_untrash_post deletes the trash metadata before its update; refuse before that.
@@ -156,7 +134,6 @@ final class Plugin {
 			PHP_INT_MAX,
 			2
 		);
-		// Keep SpacePress soft-delete metadata and shadow index `_live` in sync when a post is trashed or untrashed via wp-admin or core REST.
 		add_action(
 			'trashed_post',
 			function ( int $postId ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -233,10 +210,6 @@ final class Plugin {
 			},
 			PHP_INT_MIN
 		);
-		// A scheduled SpacePress post that falls due while storage is behind publishes once it has caught
-		// up: put its cron event back a minute instead of letting core publish it now.
-		// Core's callback is unhooked for this one event and restored right after it, so other posts
-		// in the same cron run still publish.
 		add_action(
 			'publish_future_post',
 			function ( int $id ): void {
@@ -277,15 +250,12 @@ final class Plugin {
 		\SpacePress\Render\Prebuilt::boot( $this );
 		PublicFiles::register( $this );
 		Comments::register( $this );
-		// Code blocks: highlighted with their title and marked lines, grouped into tabs (no script).
 		add_filter( 'render_block_core/code', array( \SpacePress\Content\Code::class, 'render' ), 10, 2 );
 		add_filter( 'the_content', array( \SpacePress\Content\Code::class, 'groups' ), 20 );
-		// Components content may use as blocks (sp/components: `export const blocks`).
 		add_action( 'init', array( \SpacePress\Content\Blocks::class, 'register' ), 5 );
 		ContentPages::register( $this );
 		RoutePages::register( $this );
 		KindUrls::register( $this );
-		// Before the twins: `/.well-known/agent-skills/<slug>/SKILL.md` is a skill, never a twin path.
 		$skills = $this->schema->raw()['agentSkills'] ?? null;
 		if ( is_string( $skills ) && $this->schema->hasCollection( $skills ) ) {
 			AgentSkills::register( $skills );
@@ -296,7 +266,6 @@ final class Plugin {
 		Purges::register( $this );
 		Staged::register( $this );
 		add_filter( 'rest_pre_dispatch', array( Rev::class, 'restLock' ), 20, 3 );
-		// A build mounted to inspect it (Loader::load `inspect`) runs none of the app's own code.
 		if ( ! Runtime::inspecting() ) {
 			Hooks::register( $this );
 		}
@@ -307,17 +276,13 @@ final class Plugin {
 		// (REST, front end, cron, CLI, admin) applies its pending migrations before SpacePress serves it.
 		add_action( 'init', array( $this, 'maybeMigrate' ), 1 );
 		if ( ! Runtime::managed() && is_file( $this->dir . '/sp/app/seed-version.php' ) ) {
-			// Commerce finishes setting up its kinds at init 20.
 			add_action( 'init', array( $this, 'installSeed' ), 21 );
 		}
 
-		// Editor saves (wp-admin, core /wp/v2/<type>): hooks run after the post and its fields are saved.
-		// Shadow index rows sync at priority 7 before defaults (8), authorization (9), and after hooks (20).
 		add_action( 'pre_post_update', array( $this, 'capturePrevious' ), 10, 1 );
 		add_action( 'wp_after_insert_post', array( $this, 'sync_shadow_post' ), 7, 4 );
 		add_action( 'wp_after_insert_post', array( $this, 'fillEditorDefaults' ), 8, 4 );
 		add_action( 'wp_after_insert_post', array( $this, 'afterEditorSave' ), 20, 4 );
-		// Direct postmeta & post deletion write-through for `{prefix}sp__meta_<kind>` shadow index tables.
 		add_filter( 'add_post_metadata', array( $this, 'wrap_direct_add_meta' ), PHP_INT_MAX, 5 );
 		add_filter( 'update_post_metadata', array( $this, 'wrap_direct_update_meta' ), PHP_INT_MAX, 5 );
 		add_filter( 'update_post_metadata_by_mid', array( $this, 'wrap_direct_update_meta_by_mid' ), PHP_INT_MAX, 4 );
@@ -328,7 +293,6 @@ final class Plugin {
 		add_action( 'updated_post_meta', array( $this, 'sync_shadow_meta' ), 10, 4 );
 		add_action( 'deleted_post_meta', array( $this, 'sync_shadow_meta' ), 10, 4 );
 		add_action( 'delete_post', array( $this, 'delete_shadow_post' ), 10, 1 );
-		// Action Scheduler / WP-Cron batched backfill for `{prefix}sp__meta_<kind>` shadow index tables.
 		add_action(
 			PostMetaShadow::BACKFILL_HOOK,
 			function ( string $collection, int $after_id = 0, int $batch_size = PostMetaShadow::DEFAULT_BATCH_SIZE, ?string $signature = null ): void {
@@ -342,7 +306,6 @@ final class Plugin {
 			10,
 			4
 		);
-		// §6.3: WP cron's scheduled publish is promotion, not an edit: no hooks, no generated values, no revision.
 		add_action( 'publish_future_post', array( $this, 'promoting' ), 9, 1 );
 		add_action( 'publish_future_post', array( $this, 'promoted' ), 11, 1 );
 		add_action(
@@ -367,15 +330,12 @@ final class Plugin {
 		// nested writes) without reacting to unrelated clean_post_cache() events from metadata hooks.
 		add_action( 'transition_post_status', array( EditorSave::class, 'transitioned' ), PHP_INT_MIN, 3 );
 		add_action( 'wp_insert_post', array( EditorSave::class, 'inserted' ), PHP_INT_MIN, 3 );
-		// After fillEditorDefaults (8) and core's revision (9), before SpacePress's after hooks (20).
 		add_action( 'wp_after_insert_post', array( EditorSave::class, 'check' ), 9, 1 );
 		add_action( 'wp_after_insert_post', array( EditorSave::class, 'end' ), PHP_INT_MAX, 1 );
 		add_action( 'check_admin_referer', array( EditorSave::class, 'beginRestore' ), 10, 2 );
-		// A permanent delete: beforeDelete, FK actions, core's delete and afterDelete, all or nothing.
 		add_action( 'before_delete_post', array( EditorSave::class, 'beginDelete' ), 0, 1 );
 		add_action( 'deleted_post', array( EditorSave::class, 'endDelete' ), PHP_INT_MAX, 1 );
 		add_action( 'wp_restore_post_revision', array( EditorSave::class, 'endRestore' ), PHP_INT_MAX, 1 );
-		// Keep the rollback in its original shutdown order without autoloading the editor on reads.
 		register_shutdown_function(
 			static function (): void {
 				if ( class_exists( EditorSave::class, false ) ) {
@@ -385,17 +345,10 @@ final class Plugin {
 		);
 	}
 
-	/**
-	 * `wp spacepress <find|insert|update|delete|action> <name> [json...]` and `wp spacepress migrate`: the
-	 * standalone CLI's trusted surface (no access checks) on WordPress.
-	 *
-	 * @param list<string> $args
-	 */
 	public function cli( array $args, array $assocArgs = array() ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		foreach ( $assocArgs as $name => $value ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			$args[] = '--' . $name . ( true === $value ? '' : '=' . ( false === $value ? 'false' : (string) $value ) );
 		}
-		// (Runtime's `wp spacepress` dispatcher already refused everything but `migrate` while storage is behind.)
 		if ( ( $args[0] ?? '' ) === 'danger' ) {
 			[$code, $out] = DestructiveMigrations::wpCli( $this, array_slice( $args, 1 ), $assocArgs ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		} elseif ( ( $args[0] ?? '' ) === 'backfill-meta' ) {
@@ -423,7 +376,6 @@ final class Plugin {
 				}
 				$applied           = $this->migrate_locked();
 				$this->unavailable = null;
-				// With runtimeSchema: what this build leaves to the site's own schema versions (spec §2.10).
 				$runtime      = SchemaVersions::of( $this )?->deployCheck();
 				[$code, $out] = array( 0, \SpacePress\Js::jsonStringify( array( 'data' => array( 'applied' => $applied ) + ( null === $runtime ? array() : array( 'runtimeSchema' => array_diff_key( $runtime, array( 'refusals' => true ) ) ) ) ) ) );
 			} catch ( \Throwable $e ) {
@@ -438,17 +390,14 @@ final class Plugin {
 		}
 	}
 
-	/** Null when storage matches this build; otherwise why SpacePress operations are refused for now. */
 	public function unavailable(): ?string {
 		return Runtime::unavailable() ?? $this->unavailable;
 	}
 
-	/** A later spacepress-request step (Polylang languages) failed: refuse SpacePress operations for this request too. */
 	public function refuse( string $problem ): void {
 		$this->unavailable ??= $problem;
 	}
 
-	/** rest_pre_dispatch: core /wp/v2 writes to a SpacePress collection get a 503 while storage is behind. */
 	public function refuseCoreWrites( mixed $result, \WP_REST_Server $server, \WP_REST_Request $request ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( null !== $result || $request->get_method() === 'GET' || $this->unavailable() === null ) {
 			return $result;
@@ -464,13 +413,7 @@ final class Plugin {
 		return $result;
 	}
 
-	/**
-	 * A write that touches a SpacePress collection: the incoming post is one (or a revision/autosave of one),
-	 * or it updates a post that is one now (so changing its type can't move it out of the collection).
-	 */
 	private function touches_collection( array $post ): bool {
-		// The incoming post and, for an update, the post as stored: type and parent from both, so
-		// neither a new type nor a new parent can move a post or revision out of a collection.
 		$candidates = array( array( (string) ( $post['post_type'] ?? '' ), (int) ( $post['post_parent'] ?? 0 ) ) );
 		$stored     = (int) ( $post['ID'] ?? 0 ) > 0 ? get_post( (int) $post['ID'] ) : null;
 		if ( $stored instanceof \WP_Post ) {
@@ -519,7 +462,6 @@ final class Plugin {
 		return $this->connection ??= new Connection( $wpdb, $this->requireWritableStorage( ... ) );
 	}
 
-	/** A URL inside the app plugin's directory (its compiled client modules). */
 	public function url( string $path ): string {
 		return plugins_url( $path, $this->mainFile ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 	}
@@ -535,8 +477,6 @@ final class Plugin {
 		return $this->app;
 	}
 
-	// ================================================================ activation
-
 	public function activate(): void {
 		InstallMarker::forget();
 		\SpacePress\Sync\Seed::retry( $this );
@@ -544,26 +484,15 @@ final class Plugin {
 		try {
 			$this->migrate_locked();
 		} catch ( SchemaRefused $refused ) {
-			// The plugin stays active with SpacePress's routes refusing, so `wp spacepress migrate --drop=…` can
-			// confirm what was refused; deactivating would leave no way to run it. Each request
-			// reports the refusal (see maybeMigrate).
 			$this->unavailable = $this->remember( $refused );
 			$this->notice( $this->unavailable );
 		} catch ( \Throwable $error ) {
 			deactivate_plugins( plugin_basename( $this->mainFile ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			wp_die( esc_html( $error->getMessage() ), 'SpacePress', array( 'back_link' => true ) );
 		}
-		// migrateLocked() already provisioned identity and backfilled members.
 		PublicFiles::syncSymlinks( $this );
 	}
 
-	/**
-	 * Existing WordPress users are members too (§6.2): give them the member columns' defaults in
-	 * bounded keyset-paginated batches instead of loading every user at once (`number => -1`).
-	 * Explicit migrations (`$defer_first_batch === false`) drain every batch inline before returning
-	 * success; live-traffic `init` requests (`$defer_first_batch === true`) enqueue async Action Scheduler
-	 * / WP-Cron continuations when more than one batch exists and preserve progress if scheduling fails.
-	 */
 	private function backfill_members( bool $defer_first_batch = false ): void {
 		if ( ( $this->schema->auth()['collection'] ?? null ) === null ) {
 			return;
@@ -603,12 +532,6 @@ final class Plugin {
 		$this->backfillMembersBatch( $after, $schema_hash, self::BACKFILL_BATCH_SIZE );
 	}
 
-	/**
-	 * Backfill one bounded batch of WordPress users (`ID > $afterId`), scheduling the next batch via
-	 * Action Scheduler (or WP-Cron fallback) when more users remain. Ignores jobs enqueued for a
-	 * different schema generation, persists the cursor after every non-final batch so failed or
-	 * interrupted continuations resume automatically on the next request, and throws if scheduling fails.
-	 */
 	public function backfillMembersBatch( int $afterId = 0, ?string $schemaHash = null, int $batchSize = self::BACKFILL_BATCH_SIZE ): int { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP naming style.
 		if ( ( $this->schema->auth()['collection'] ?? null ) === null ) {
 			return 0;
@@ -640,7 +563,6 @@ final class Plugin {
 		return $processed;
 	}
 
-	/** Whether a deferred member backfill cursor for this schema generation is still unfinished. */
 	public function hasPendingBackfill( bool $fresh = false ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name style.
 		if ( ( $this->schema->auth()['collection'] ?? null ) === null ) {
 			return false;
@@ -653,7 +575,6 @@ final class Plugin {
 		return is_array( $saved ) && ( $saved['schema'] ?? null ) === $this->schemaHash();
 	}
 
-	/** Re-enqueue an interrupted or failed deferred member backfill batch from its last saved cursor. */
 	private function ensure_pending_backfill(): void {
 		if ( ( $this->schema->auth()['collection'] ?? null ) === null ) {
 			return;
@@ -667,12 +588,6 @@ final class Plugin {
 		$this->schedule_backfill_batch( $after, $this->schemaHash(), $size );
 	}
 
-	/**
-	 * Processes one keyset-paginated batch of users (`ID > $after_id`), fetching `$limit + 1` rows
-	 * so `$hasMore` accurately reflects whether additional users remain.
-	 *
-	 * @return array{count: int, lastId: int, hasMore: bool}
-	 */
 	private function run_backfill_batch( int $after_id, int $limit ): array {
 		global $wpdb;
 		$fetch = $limit + 1;
@@ -718,7 +633,6 @@ final class Plugin {
 		return 'sp_' . $this->schema->name() . '_backfill_after';
 	}
 
-	/** Enqueue a member backfill batch into Action Scheduler (with WP-Cron fallback). */
 	private function schedule_backfill_batch( int $after_id, string $schema_hash, int $batch_size ): bool {
 		$args  = array( $after_id, $schema_hash, $batch_size );
 		$group = 'spacepress-' . $this->schema->name();
@@ -740,7 +654,6 @@ final class Plugin {
 		return false;
 	}
 
-	/** One-time `sp_role` recomputation on runtime-only upgrades when `WpAuth::map()` changed. */
 	private function maybe_sync_roles(): void {
 		if ( null !== $this->unavailable || ( $this->schema->auth()['collection'] ?? null ) === null || $this->hasPendingBackfill() || WpUserStore::rolesCurrent() ) {
 			return;
@@ -796,9 +709,6 @@ final class Plugin {
 
 			return;
 		}
-		// A schema refusal holds until someone confirms or changes something: this build, or the
-		// ledger (`wp spacepress migrate` records progress there). Requests meanwhile skip the lock and the
-		// row counts and report it, rather than recounting large tables on every page load.
 		$refused = get_option( $this->refusal_option() );
 		if ( is_array( $refused ) && ( $refused['state'] ?? null ) === $this->refusal_state() ) {
 			$this->unavailable = (string) $refused['problem'];
@@ -806,8 +716,6 @@ final class Plugin {
 
 			return;
 		}
-		// Concurrent first requests queue on one lock; whoever gets it after the holder sees the
-		// new hash. A failure or timeout leaves the hash stale, so the next request retries.
 		$this->unavailable = Migrator::upgrade(
 			$this->connection(),
 			$this->schema_option(),
@@ -816,7 +724,6 @@ final class Plugin {
 				try {
 					$this->migrate_now( true );
 				} catch ( SchemaRefused $refused ) {
-					// upgrade() reports it (log and notice) from the message remember() builds.
 					throw new \RuntimeException( $this->remember( $refused ), 0, $refused );
 				}
 			}
@@ -829,7 +736,6 @@ final class Plugin {
 			return;
 		}
 		try {
-			// A refusal an earlier request found for this build: reported, not run again.
 			$problem = \SpacePress\Sync\Seed::install( $this, $this->dir . '/sp/app/seed-version.php' );
 			if ( null === $problem ) {
 				return;
@@ -843,7 +749,6 @@ final class Plugin {
 		$this->notice( $problem );
 	}
 
-	/** Keeps a refusal for this build and ledger, with the command that confirms it; returns the report. */
 	private function remember( SchemaRefused $refused ): string {
 		$drop    = $refused->drops();
 		$problem = 'Schema change refused: ' . $refused->getMessage()
@@ -875,7 +780,6 @@ final class Plugin {
 		return 'sp_' . $this->schema->name() . '_refused';
 	}
 
-	/** This build and the app's ledger rows: either changing means the refusal may no longer hold. */
 	private function refusal_state(): string {
 		$migrator = $this->migrator();
 		$done     = $migrator->hasLedger() ? $migrator->applied() : array();
@@ -883,13 +787,6 @@ final class Plugin {
 		return hash( 'sha256', $this->schemaHash() . "\0" . implode( "\n", $done ) );
 	}
 
-	/**
-	 * Explicit host initialization; failures propagate without wp-admin or activation hooks.
-	 * `$drops` are the deploy's `--drop` confirmations (SchemaCheck::drops); a SchemaRefused carries
-	 * the refusals to report.
-	 *
-	 * @param array<string, int> $drops
-	 */
 	public function initialize( array $drops = array() ): array {
 		$this->drops = SchemaCheck::drops( $drops );
 		$bad         = $this->storageProblems();
@@ -899,15 +796,6 @@ final class Plugin {
 		return $this->migrate_locked();
 	}
 
-	/**
-	 * What {@see initialize()} would do to this site's storage for this build, computed without
-	 * changing anything: the app's pending migrations after the deploy-time schema check with
-	 * `$drops`, and the runtime-schema comparison (read through {@see SchemaVersions::verify()}, which
-	 * never repairs the option). Refusals are returned, all of them at once, not thrown.
-	 *
-	 * @param array<string, int> $drops
-	 * @return array{migrations: list<array{id: string, sql: string, statements: list<int>}>, runtimeSchema: ?array, refusals: list<array>}
-	 */
 	public function inspect( array $drops = array() ): array {
 		$refusals = array();
 		$runtime  = null;
@@ -933,7 +821,6 @@ final class Plugin {
 		} catch ( SchemaRefused $refused ) {
 			array_push( $refusals, ...$refused->refusals );
 		} catch ( \SpacePress\HttpError $e ) {
-			// An existingTable this site may not bind (SpacePress\Wp\Guard), refused before anything is read.
 			$refusals[] = array(
 				'code'    => $e->errorCode, // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 				'message' => $e->getMessage(),
@@ -947,15 +834,12 @@ final class Plugin {
 		);
 	}
 
-	/** `wp spacepress migrate` and activation: the same locked path as the first request. */
 	private function migrate_locked(): array {
 		return Migrator::locked( $this->connection(), $this->schema_option(), fn () => $this->migrate_now() );
 	}
 
 	private function migrate_now( bool $defer_backfill = false ): array {
 		InstallMarker::forget();
-		// A build that reads a runtime field's stored values as another type is refused before any
-		// table changes, with the rest of the deploy's refusals (spec §2.10).
 		$runtime = SchemaVersions::of( $this )?->deployCheck();
 		if ( ( $runtime['refusals'] ?? array() ) !== array() ) {
 			throw new SchemaRefused( array_map( static fn ( array $r ): array => $r + array( 'rows' => 0 ), $runtime['refusals'] ) );
@@ -963,7 +847,6 @@ final class Plugin {
 		$applied = $this->migrator()->migrate();
 		NativePosts::adopt( $this );
 		if ( ( $compiled = \SpacePress\RuntimeSchema\Loader::compiled() ) !== null ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
-			// `runtimeSchema`: runtime changes are checked against the fields of every build that ran here.
 			\SpacePress\RuntimeSchema\Loader::rememberDeclared( $compiled );
 		}
 		delete_option( $this->refusal_option() );
@@ -973,24 +856,15 @@ final class Plugin {
 		NativePosts::rememberPostTypes( $this->schema, $schemaHash ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		update_option( $this->schema_option(), $schemaHash, false ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$this->loadedSchemaHash = $schemaHash; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP property name. Preserve the existing PHP variable name.
-		// A record of a passing storage check let writes reach a table converted to MyISAM outside
-		// SpacePress; none is kept any more, and a site that has one drops it here.
 		delete_option( 'sp_' . $this->schema->name() . '_storage_ok' );
 
 		return $applied;
 	}
 
-	/**
-	 * Storage matches this build: nothing refused or held back, and every migration file of the build
-	 * is in the ledger. A build whose migrations haven't all run (WP-CLI before `spacepress migrate`, a
-	 * refused or held-back build, a ledger rewound by hand) may name tables that don't exist yet.
-	 * One ledger read: call it where something is about to change, not on every request.
-	 */
 	public function migrated(): bool {
 		return $this->unavailable() === null && $this->pendingMigrations() === array();
 	}
 
-	/** Storage matches this build, read past the option cache: what the install marker records. */
 	public function installed(): bool {
 		return $this->current( true ) && ! $this->hasPendingBackfill( true );
 	}
@@ -1019,12 +893,6 @@ final class Plugin {
 		return $this->migrator()->nonInnoDb();
 	}
 
-	/**
-	 * Verify InnoDB + utf8mb4 storage. The connection calls this before the first write or locking
-	 * read of each outer app transaction (nested savepoints share it), so a table converted to MyISAM
-	 * outside SpacePress is refused at the next transaction that writes, whatever ran before in the
-	 * same request, job batch or CLI run, as docs/operations/deploy-self-hosted.md promises.
-	 */
 	public function requireWritableStorage(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$bad = $this->storageProblems();
 		if ( array() !== $bad ) {
@@ -1033,20 +901,10 @@ final class Plugin {
 		}
 	}
 
-	/**
-	 * The named lock a deploy holds while it checks and migrates storage. Applying a runtime schema
-	 * change takes the same lock (spec §2.10), so it never interleaves with a deploy.
-	 */
 	public function schemaLock(): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return $this->schema_option();
 	}
 
-	/**
-	 * Whether the build this request loaded is still the one the site runs: the build hash the last
-	 * deploy recorded (migrateNow), read fresh. On a managed build store a deploy changes which
-	 * build's directory is mounted and never rewrites the file this request loaded, so the recorded
-	 * hash, not the file, says what is live. Also false when a deploy replaced the file in place.
-	 */
 	public function buildIsCurrent(): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		wp_cache_delete( 'alloptions', 'options' );
 		wp_cache_delete( $this->schema_option(), 'options' );
@@ -1073,13 +931,11 @@ final class Plugin {
 		return count( $parts ) === 1 ? $parts[0] : hash( 'sha256', implode( "\n", $parts ) );
 	}
 
-	/** Identifies the compiled schema this request runs: what a runtime schema version was validated on. */
 	public function buildHash(): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Unavailable build files contribute an empty digest.
 		return $this->loadedHash ??= (string) @hash_file( 'sha256', $this->dir . '/sp/app/schema.php' );
 	}
 
-	/** The manifest for this exact immutable app tree, when the build loader mounted it. */
 	public function mountedManifest(): ?array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( ! Runtime::managed() || ! class_exists( \SpacePress\Loader\Loader::class, false ) ) {
 			return null;
@@ -1093,13 +949,9 @@ final class Plugin {
 		return $this->dir === $app ? $manifest : null;
 	}
 
-	// ================================================================ registration
-
 	public function registerPostTypes(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		foreach ( $this->post_backed() as $name => $spec ) {
 			if ( $spec['native'] ?? false ) {
-				// WordPress's own posts (`wp.posts.extend()`): core registers the type; the app's fields
-				// are its post meta, and NativePosts gives core's type SpacePress's REST controller.
 				PostMeta::register( $spec );
 				continue;
 			}
@@ -1128,13 +980,10 @@ final class Plugin {
 					'capabilities'          => array( 'create_posts' => 'create_' . $type ),
 					'map_meta_cap'          => true,
 					'rest_controller_class' => PostsController::class,
-					// A hierarchical kind's items nest (`parent`, `order`), so the editor offers a parent and an order.
 					'hierarchical'          => (bool) ( $spec['hierarchical'] ?? false ),
 					'has_archive'           => false,
 					'rewrite'               => false,
 					'query_var'             => false,
-					// A kind with a `url` has public items: WordPress resolves its URLs (KindUrls) and the
-					// theme renders them; access rules still decide who reads which item.
 					'publicly_queryable'    => is_string( $spec['url'] ?? null ),
 					// Core's content abilities (core/content-query, WordPress 7.2) read a post type's posts
 					// directly, without the kind's access rules or field permissions. A kind's items reach
@@ -1153,13 +1002,6 @@ final class Plugin {
 		$this->register_taxonomies();
 	}
 
-	/**
-	 * `taxonomy()` kinds (docs/decisions/2026-11-11-authoring-surface.md, ruling 25): `sp_<name>` for
-	 * the kinds with its terms field, served by core at `/wp/v2/sp_<name>` ({@see TermsController}),
-	 * its fields as term meta. Every capability is answered from the taxonomy's rules
-	 * ({@see CoreAccess::mapMetaCap()}); a `url` makes it public, so core's sitemap and template
-	 * hierarchy serve its terms ({@see KindUrls}).
-	 */
 	private function register_taxonomies(): void {
 		foreach ( $this->schema->taxonomies() as $name => $spec ) {
 			if ( isset( $spec['commerce'] ) ) {
@@ -1190,7 +1032,6 @@ final class Plugin {
 					'hierarchical'          => (bool) ( $spec['hierarchical'] ?? false ),
 					'rewrite'               => false,
 					'query_var'             => false,
-					// An item's terms keep the order they were written in (ruling 28).
 					'sort'                  => true,
 					'args'                  => array( 'orderby' => 'term_order' ),
 					'capabilities'          => array(
@@ -1210,12 +1051,7 @@ final class Plugin {
 		Scf::registerFilters();
 	}
 
-	/**
-	 * The app's own wp-admin menu: the parent of its globals (SCF options pages) and of SpacePress Admin's
-	 * table screens (runtime/admin/lib/screens.php), so it exists when the app has either.
-	 */
 	public function adminMenu(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		// The kinds SpacePress Admin gives a classic list screen (runtime/admin/lib/screens.php uses the same test).
 		$tables = array_filter(
 			$this->schema->collections(),
 			static fn ( array $c ): bool => ! isset( $c['wp']['postType'] ) && empty( $c['auth'] )
@@ -1226,7 +1062,6 @@ final class Plugin {
 		}
 		$slug = 'spacepress-' . $this->schema->name();
 		$hook = add_menu_page( ucfirst( $this->schema->name() ), ucfirst( $this->schema->name() ), 'edit_others_posts', $slug, static fn () => self::renderAppMenuPage( $slug ), 'dashicons-admin-settings' );
-		// The entry itself has nothing of its own: with SpacePress Admin, it opens the app's collections there.
 		add_action(
 			'load-' . $hook,
 			static function (): void {
@@ -1238,10 +1073,6 @@ final class Plugin {
 		);
 	}
 
-	/**
-	 * The app's own wp-admin page without SpacePress Admin (`admin: false`): a list of the pages under it,
-	 * the app's globals and table screens, so the entry is never an empty page.
-	 */
 	public static function renderAppMenuPage( string $slug ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		echo '<div class="wrap"><h1>' . esc_html( get_admin_page_title() ) . '</h1><ul>';
 		foreach ( $GLOBALS['submenu'][ $slug ] ?? array() as $item ) {
@@ -1253,11 +1084,6 @@ final class Plugin {
 		echo '</ul></div>';
 	}
 
-	/**
-	 * The app's `adminScreen()` exports, compiled into schema.php, declared in SpacePress Admin's one
-	 * registry (runtime/admin/lib/screens.php) like any PHP screen. Without SpacePress Admin
-	 * (`admin: false`) nothing listens for `sp_admin_screens`, and the function is absent.
-	 */
 	public function registerScreens(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( ! function_exists( 'sp_admin_register_screen' ) ) {
 			return;
@@ -1267,9 +1093,6 @@ final class Plugin {
 		}
 	}
 
-	/**
-	 * The app's `adminWidget()` and `adminDashboard()` exports, compiled into schema.php.
-	 */
 	public function registerDashboards(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( function_exists( 'sp_admin_register_declarative_widget' ) ) {
 			foreach ( $this->schema->widgets() as $id => $widget ) {
@@ -1283,21 +1106,17 @@ final class Plugin {
 		}
 	}
 
-	// ================================================================ editor hooks (§4.9)
-
 	public function capturePrevious( int $postId ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
 		$collection = $this->collection_of( $postId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		if ( null === $collection || $this->connection()->busy() || $this->unavailable() !== null ) {
 			return;
 		}
 		$post = get_post( $postId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		// A trashed post is read too: its untrash is an update of a row that exists, never a create.
 		$this->before[ $postId ] = $post instanceof \WP_Post && 'auto-draft' !== $post->post_status // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			? ( 'trash' === $post->post_status ? $this->app()->db->editorRowIncludingTrash( $collection, $postId ) : $this->app()->db->editorRow( $collection, $postId ) ) // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			: null;
 	}
 
-	/** Run $fn with trashed posts readable ({@see WpPostStore::withTrash()}): a move into the trash re-reads the row. */
 	private function withTrash( callable $fn ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP method name. Preserve the existing PHP parameter name.
 		$store = $this->app()->db->store();
 
@@ -1311,10 +1130,6 @@ final class Plugin {
 		}
 		$previous = $this->editor_previous( $postId, $before ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		unset( $this->before[ $postId ] ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		// WordPress's trash is not a delete: the row stays and an untrash brings it back. Into or out of
-		// the trash, the move is reported as the status change it is for visitors (a published item
-		// leaving or entering the published set, as an unpublish or a publish is), and is nothing to
-		// them otherwise. Delete hooks and referential actions run only on a permanent delete.
 		$trash = 'trash' === $post->post_status || 'trash' === $before?->post_status;
 		if ( $trash && ( 'publish' === $before?->post_status ) === ( 'publish' === $post->post_status ) ) {
 			return;
@@ -1328,11 +1143,6 @@ final class Plugin {
 		}
 	}
 
-	/**
-	 * `pre_delete_post` in cron: open the item's own transaction and run its before half (referential
-	 * actions, beforeDelete). Refused or thrown: that item rolls back, is logged, and core skips it
-	 * (false). Passed: before_delete_post finds the half done and doesn't run it again.
-	 */
 	private function prepareDelete( mixed $check, mixed $post ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( null !== $check || ! $post instanceof \WP_Post || ! wp_doing_cron() ) {
 			return $check;
@@ -1356,14 +1166,13 @@ final class Plugin {
 
 	public function beforeEditorDelete( int $postId, ?\WP_Post $post = null, bool $prepared = false ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
 		if ( isset( $this->deleting[ $postId ] ) && ! $prepared ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-			return; // its before half ran at pre_delete_post
+			return;
 		}
 		$collection = $this->collection_of( $postId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		if ( null === $collection || $this->connection()->busy() || $this->unavailable() !== null ) {
 			return;
 		}
 		$db = $this->app()->db;
-		// A post deleted from the trash is still the row it was: the delete runs its lifecycle here, once.
 		$row = $db->editorRowIncludingTrash( $collection, $postId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		if ( null !== $row ) {
 			$this->deleting[ $postId ] = array( $collection, $row ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -1403,13 +1212,11 @@ final class Plugin {
 	public function promoted( mixed $post ): void {
 		$id = (int) ( $post instanceof \WP_Post ? $post->ID : $post );
 		if ( isset( $this->promoting[ $id ] ) && ( $collection = $this->collection_of( $id ) ) !== null ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
-			// Promotion runs no write hooks but `onPublish`; watchers still need to see the row appear.
 			$db = $this->app()->db;
 			$db->current( static fn () => \SpacePress\Realtime\Module::promoted( $collection, array( $id ) ) );
 			try {
 				$db->transaction( static fn () => $db->current( static fn () => $db->afterPromotion( $collection, $id ) ) );
 			} catch ( \Throwable $e ) {
-				// A scheduled publish has no request to refuse: core has published the post already.
 				error_log( '[spacepress] onPublish failed for ' . $collection . ' #' . $id . ': ' . $e->getMessage() );
 			}
 		}
@@ -1420,7 +1227,6 @@ final class Plugin {
 		return isset( $this->promoting[ $post->ID ] ) ? 0 : $keep;
 	}
 
-	/** Every revision of a First post, whoever saved it, carries the full row (§4.7). Autosaves keep their own meta. */
 	public function snapshotRevision( int $revisionId, int $postId ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
 		$collection = $this->collection_of( $postId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		if ( null === $collection || wp_is_post_autosave( $revisionId ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -1497,16 +1303,10 @@ final class Plugin {
 		}
 	}
 
-	/** @return list<string> columns this request's editor save of $postId generated (trusted, not input) */
 	public function editorFilled( int $postId ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
 		return $this->filled[ $postId ] ?? array(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 	}
 
-	/**
-	 * A generated default/onUpdate value in storage form, through the same codec as API writes (a
-	 * bare-date timestamp default becomes full ISO). The post is already saved when this runs, so a
-	 * value the codec refuses is stored raw as before rather than turning the editor save into a 500.
-	 */
 	private static function generated( array $def, mixed $v, string $col ): int|float|string|null {
 		try {
 			return Schema::encode( $def, $v, $col, HttpError::seg( $col ) );
@@ -1515,14 +1315,10 @@ final class Plugin {
 		}
 	}
 
-	/** The row captured before this editor save, or null when the save created the post. */
 	private function editor_previous( int $postId, ?\WP_Post $before ): ?array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		return null === $before || 'auto-draft' === $before->post_status ? null : ( $this->before[ $postId ] ?? null ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 	}
 
-	// ================================================================ helpers
-
-	/** @return array<string, array> post-backed collections */
 	private function post_backed(): array {
 		return array_filter( $this->schema->collections(), static fn ( array $c ) => ( $c['editor'] ?? true ) && ( $c['wp'] ?? null ) !== null );
 	}
@@ -1538,16 +1334,10 @@ final class Plugin {
 		return null;
 	}
 
-	/** 1:1 shadow index coordinator for post-backed collections. */
 	public function post_meta_shadow(): PostMetaShadow {
 		return new PostMetaShadow( $this->connection(), $this->schema );
 	}
 
-	/**
-	 * Wrap direct `add_post_meta()` calls outside an open transaction when writing a shadowed column
-	 * so a shadow SQL `UNIQUE` violation rolls back both `wp_postmeta` and its cache atomically, and
-	 * refuse writes to shadowed columns while storage is unavailable.
-	 */
 	public function wrap_direct_add_meta( mixed $check, mixed $object_id, mixed $meta_key, mixed $meta_value, mixed $unique ): mixed {
 		if ( null !== $check || $this->wrapping_shadow_meta || ! is_string( $meta_key ) ) {
 			return $check;
@@ -1582,11 +1372,6 @@ final class Plugin {
 		}
 	}
 
-	/**
-	 * Wrap direct `update_post_meta()` calls outside an open transaction when writing a shadowed column
-	 * so a shadow SQL `UNIQUE` violation rolls back both `wp_postmeta` and its cache atomically, and
-	 * refuse writes to shadowed columns while storage is unavailable.
-	 */
 	public function wrap_direct_update_meta( mixed $check, mixed $object_id, mixed $meta_key, mixed $meta_value, mixed $prev_value ): mixed {
 		if ( null !== $check || $this->wrapping_shadow_meta || ! is_string( $meta_key ) ) {
 			return $check;
@@ -1621,11 +1406,6 @@ final class Plugin {
 		}
 	}
 
-	/**
-	 * Wrap direct `update_metadata_by_mid('post', ...)` calls so postmeta updates and shadow
-	 * synchronization share one transaction boundary, key renames resync both original and target
-	 * keys, and shadowed mutations are refused while storage is unavailable.
-	 */
 	public function wrap_direct_update_meta_by_mid( mixed $check, mixed $meta_id, mixed $meta_value, mixed $meta_key ): mixed {
 		$mid = is_numeric( $meta_id ) ? (int) $meta_id : 0;
 		if ( null !== $check || $mid <= 0 || $this->wrapping_shadow_meta_mid === $mid ) {
@@ -1687,10 +1467,6 @@ final class Plugin {
 		}
 	}
 
-	/**
-	 * Refuse direct `delete_post_meta()` / `delete_post_meta_by_key()` on shadowed columns while
-	 * storage is unavailable so ready shadow collections cannot diverge from `wp_postmeta`.
-	 */
 	public function refuse_unavailable_delete_meta( mixed $check, mixed $object_id, mixed $meta_key, mixed $meta_value, mixed $delete_all ): mixed {
 		if ( null !== $check || $this->connection()->busy() || null === $this->unavailable() || ! is_string( $meta_key ) ) {
 			return $check;
@@ -1707,10 +1483,6 @@ final class Plugin {
 		return $check;
 	}
 
-	/**
-	 * Refuse direct `delete_metadata_by_mid('post', ...)` on shadowed columns while storage is
-	 * unavailable so ready shadow collections cannot diverge from `wp_postmeta`.
-	 */
 	public function refuse_unavailable_delete_meta_by_mid( mixed $check, mixed $meta_id ): mixed {
 		if ( null !== $check || $this->connection()->busy() || null === $this->unavailable() ) {
 			return $check;
@@ -1763,14 +1535,12 @@ final class Plugin {
 		}
 	}
 
-	/** @param list<int> $meta_ids */
 	private static function bulk_meta_token( array $meta_ids, string $meta_key ): string {
 		sort( $meta_ids, SORT_NUMERIC );
 
 		return $meta_key . "\0" . implode( ',', $meta_ids );
 	}
 
-	/** Write-through sync for `added_post_meta`, `updated_post_meta`, and `deleted_post_meta`. */
 	public function sync_shadow_meta( mixed $meta_id, mixed $object_id, mixed $meta_key, mixed $meta_value = null ): void {
 		if ( $this->connection()->busy() || null !== $this->unavailable() || ! is_string( $meta_key ) ) {
 			return;
@@ -1817,7 +1587,6 @@ final class Plugin {
 		}
 	}
 
-	/** Write-through sync on `wp_after_insert_post` (ensures shadow row + `_live` status match `wp_posts`). */
 	public function sync_shadow_post( int $post_id, \WP_Post $post, bool $update = false, ?\WP_Post $before = null ): void {
 		if ( $this->connection()->busy() || null !== $this->unavailable() ) {
 			return;
@@ -1847,7 +1616,6 @@ final class Plugin {
 		}
 	}
 
-	/** Resolve the SpacePress post-backed collection name for a WordPress `post_type`, or null. */
 	private function collection_for_type( string $type ): ?string {
 		if ( '' === $type ) {
 			return null;
@@ -1861,7 +1629,6 @@ final class Plugin {
 		return null;
 	}
 
-	/** Remove `{prefix}sp__meta_<kind>` row when a post is permanently deleted (`delete_post`). */
 	public function delete_shadow_post( int $post_id ): void {
 		if ( $this->connection()->busy() || null !== $this->unavailable() ) {
 			return;
@@ -1873,7 +1640,6 @@ final class Plugin {
 		$this->post_meta_shadow()->delete_row( $collection, $post_id );
 	}
 
-	/** Db for code that runs outside a First request (WP-CLI helpers, tests). */
 	public function db(): Db {
 		return $this->app()->db;
 	}

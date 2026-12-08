@@ -4,15 +4,10 @@ declare(strict_types=1);
 
 namespace SpacePress;
 
-/** Outbound HTTP for webhook delivery through `wp_safe_remote_post`. */
 final class Http {
 
 	public const TIMEOUT = 15;
 
-	/**
-	 * @param array<string, string> $headers
-	 * @return array{status: int, body: string} status 0 when the request never got a response
-	 */
 	public static function post( string $url, string $body, array $headers ): array {
 		if ( ! function_exists( 'wp_safe_remote_post' ) ) {
 			throw new \LogicException( 'webhook delivery needs WordPress loaded (wp_safe_remote_post)' );

@@ -7,7 +7,6 @@ namespace SpacePress;
 use SpacePress\Node\Buffer;
 use SpacePress\Node\Zlib;
 
-/** Byte-oriented helpers exported by spacepress/server. */
 final class ServerBytes {
 	public static function exports(): array {
 		$exports = array( 'xxHash32' => self::xxhash32( ... ) );

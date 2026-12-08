@@ -8,31 +8,13 @@ use SpacePress\Viewer;
 
 use function SpacePress\db;
 
-/**
- * Public agent skills (agentskills.io discovery 0.2.0) from the one kind `defineConfig({ agentSkills })`
- * names:
- *
- * - `/.well-known/agent-skills/index.json` lists every published item a signed-out visitor may read,
- *   each with the SHA-256 of the exact bytes its URL answers;
- * - `/.well-known/agent-skills/<slug>/SKILL.md` is the item as a skill file: `name` and
- *   `description` front matter, then its content as Markdown;
- * - `/.well-known/agent-skills/<slug>.zip` is the folder, for an item with companion files (its
- *   `files` field, as `spacepress sync` keeps it from `skills/<slug>/`).
- *
- * `/.well-known/skills/` answers in the 0.1 format for older clients: an index whose entries list their
- * `files` (`SKILL.md` first), and each of those files at `/.well-known/skills/<slug>/<path>`. Nothing
- * else is ever listed: drafts, private and password-protected items, other kinds and every non-public
- * field stay out, because each item is read as an anonymous viewer through the kind's own rules.
- */
 final class AgentSkills {
 
 	public const SCHEMA = 'https://schemas.agentskills.io/discovery/0.2.0/schema.json';
-	/** Each discovery prefix, and whether it answers in the 0.1 format. */
 	private const PREFIXES = array(
 		'/.well-known/agent-skills/' => false,
 		'/.well-known/skills/'       => true,
 	);
-	/** Items listed at most; the index is one document. */
 	private const LIMIT = 500;
 	/** Zip timestamps are fixed, so the archive's bytes, and so its digest, depend on its files alone. */
 	private const EPOCH = 315532800;
@@ -41,7 +23,6 @@ final class AgentSkills {
 		add_filter( 'do_parse_request', static fn ( bool $parse ): bool => self::parse( $parse, $kind ), 1 );
 	}
 
-	/** do_parse_request: answer the discovery paths before WordPress parses them. */
 	public static function parse( bool $parse, string $kind ): bool {
 		$method = strtoupper( (string) ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) );
 		if ( ! $parse || is_admin() || ! in_array( $method, array( 'GET', 'HEAD' ), true ) ) {
@@ -59,11 +40,6 @@ final class AgentSkills {
 		return $parse;
 	}
 
-	/**
-	 * What a discovery path answers: status, headers and body.
-	 *
-	 * @return array{0: int, 1: array<string, string>, 2: string}
-	 */
 	public static function answer( string $kind, string $rest, bool $legacy = false ): array {
 		MarkdownTwins::anonymous();
 		if ( 'index.json' === $rest ) {
@@ -106,7 +82,6 @@ final class AgentSkills {
 		return array( 404, array( 'Content-Type' => 'text/plain; charset=UTF-8' ) + self::headers(), "Not found\n" );
 	}
 
-	/** A 0.2.0 index entry: one artifact, `SKILL.md` alone or the folder as a zip, with its digest. */
 	private static function entry( array $skill ): array {
 		$slug = $skill['name'];
 		$zip  = self::zip( $skill );
@@ -120,7 +95,6 @@ final class AgentSkills {
 		);
 	}
 
-	/** A 0.1 index entry: every file the folder serves, `SKILL.md` first. */
 	private static function legacy_entry( array $skill ): array {
 		return array(
 			'name'        => $skill['name'],
@@ -142,7 +116,6 @@ final class AgentSkills {
 		return mb_check_encoding( $bytes, 'UTF-8' ) ? 'text/plain; charset=UTF-8' : 'application/octet-stream';
 	}
 
-	/** Render the requested resource, or yield one index entry's bytes at a time. */
 	private static function skills( string $kind, ?string $requested = null, bool $files = true ): \Generator {
 		$spec  = db()->schema()->collection( $kind );
 		$slug  = (string) ( $spec['slug'] ?? 'slug' );
@@ -153,7 +126,6 @@ final class AgentSkills {
 		$columns = ! $files && isset( $spec['columns']['files'] ) ? array( 'files' => false ) : null;
 		$seen    = array();
 		$viewer  = new Viewer( null );
-		// Rows may themselves contain megabytes of companion data. Read the index in bounded batches.
 		for ( $offset = 0; $offset < self::LIMIT; $offset += 10 ) {
 			$rows = db()->findMany(
 				$kind,
@@ -174,7 +146,6 @@ final class AgentSkills {
 				if ( ( null !== $requested && $name !== $requested ) || strlen( $name ) > 64 || preg_match( '/^[a-z0-9]+(?:-[a-z0-9]+)*$/D', $name ) !== 1 || isset( $seen[ $name ] ) ) {
 					continue;
 				}
-				// MarkdownTwins renders the native post body. Only render it if the signed-out row includes that field.
 				if ( isset( $spec['content'] ) && ! array_key_exists( $spec['content'], $row ) ) {
 					continue;
 				}
@@ -200,7 +171,6 @@ final class AgentSkills {
 		}
 	}
 
-	/** A `description` field, else the excerpt, else the title: one plain line of at most 1024 characters. */
 	private static function description( array $spec, array $row, \WP_Post $post ): string {
 		$given   = ( $spec['columns']['description']['type'] ?? null ) === 'text' ? (string) ( $row['description'] ?? '' ) : '';
 		$excerpt = isset( $spec['excerpt'] ) ? (string) ( $row[ $spec['excerpt'] ] ?? '' ) : $post->post_excerpt;
@@ -210,7 +180,6 @@ final class AgentSkills {
 		return mb_substr( '' === $text ? $post->post_name : $text, 0, 1024 );
 	}
 
-	/** SKILL.md: `name` and `description` front matter, then the content as WordPress shows it. */
 	private static function skill_md( string $name, string $description, \WP_Post $post ): string {
 		$body      = MarkdownTwins::post( $post );
 		$yaml_name = preg_match( '/^(?:null|true|false|yes|no|on|off|~|\d+)$/i', $name ) === 1
@@ -220,14 +189,7 @@ final class AgentSkills {
 		return "---\nname: $yaml_name\ndescription: " . wp_json_encode( $description, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE ) . "\n---\n" . ( '' === $body ? '' : "\n" . $body );
 	}
 
-	/**
-	 * Companion files a bundle keeps: each one's bytes, checked against its SHA-256 and size. Hidden
-	 * files and key files never leave the site, and an entry whose bytes don't match is left out.
-	 *
-	 * @return array<string, string> path → bytes, sorted by path
-	 */
 	private static function companions( mixed $manifest ): array {
-		// Stored JSON reads back as runtime objects: its JSON text is the plain form to walk.
 		$manifest = json_decode( is_string( $manifest ) ? $manifest : (string) \SpacePress\Js::jsonStringify( $manifest ), true );
 		$out      = array();
 		foreach ( is_array( $manifest ) ? $manifest : array() as $path => $entry ) {
@@ -261,10 +223,6 @@ final class AgentSkills {
 		return preg_match( '/\.(pem|key|p12)$|^id_(rsa|ed25519|ecdsa|dsa)/', $name ) !== 1;
 	}
 
-	/**
-	 * The folder as a zip, `SKILL.md` and its companions at the archive root, with fixed timestamps and
-	 * stored entries: the same files give the same bytes. None for a skill without companion files.
-	 */
 	private static function zip( array $skill ): ?string {
 		if ( array() === $skill['files'] || ! class_exists( \ZipArchive::class ) ) {
 			return null;
@@ -291,7 +249,6 @@ final class AgentSkills {
 		return '' === $bytes ? null : $bytes;
 	}
 
-	/** @return array<string, string> */
 	private static function headers(): array {
 		return array(
 			'X-Content-Type-Options'      => 'nosniff',
@@ -300,7 +257,6 @@ final class AgentSkills {
 		);
 	}
 
-	/** @param array{0: int, 1: array<string, string>, 2: string} $answer */
 	private static function emit( array $answer, bool $head ): never {
 		[$status, $headers, $body] = $answer;
 		status_header( $status );

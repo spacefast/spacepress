@@ -8,7 +8,6 @@ use SpacePress\Extensions;
 use SpacePress\HttpError;
 use SpacePress\Js;
 
-/** Feature 3 (§6.1): system tables, the Idempotency-Key wrapper and the `sp__*` job tables. */
 final class Module {
 
 	public const STATES = array( 'pending', 'running', 'done', 'failed', 'dead' );
@@ -18,7 +17,6 @@ final class Module {
 		Storage::register();
 		Extensions::aroundOperation( Receipts::around( ... ) );
 		Extensions::cli( 'jobs', self::cli( ... ) );
-		// `agents: true` jobs become `<app>/job-<name>` abilities (lane F); the ability runs this in a transaction.
 		\SpacePress\Abilities\Module::jobs( static fn ( string $job, array $input ): string => Jobs::enqueue( $job, $input )['id'] );
 		Webhooks::register();
 		if ( function_exists( 'add_action' ) ) {
@@ -26,7 +24,6 @@ final class Module {
 		}
 	}
 
-	/** `wp spacepress jobs …`, inside the CLI transaction. */
 	public static function cli( array $args, array $flags ): mixed {
 		$usage = static fn () => new HttpError( 400, 'invalid_command', self::USAGE );
 		$id    = static fn () => $args[1] ?? throw $usage();
@@ -37,7 +34,6 @@ final class Module {
 			'retry' => self::retry( $id() ),
 			'cancel' => self::cancel( $id() ),
 			'maintain' => self::afterCommit( Runner::maintain( ... ) ),
-			// The host worker's one bounded pass (Tick); its runs commit on their own, after this command's.
 			'tick' => self::afterCommit(
 				static fn (): array => Tick::run(
 					isset( $flags['limit'] ) ? (int) $flags['limit'] : Tick::DEFAULT_LIMIT,
@@ -48,10 +44,6 @@ final class Module {
 		};
 	}
 
-	/**
-	 * Handlers must not run inside the CLI command's transaction: there are no savepoints, so a
-	 * caught handler failure would commit its partial writes. The result is filled in after commit.
-	 */
 	private static function afterCommit( callable $fn ): \JsonSerializable { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP method name. Preserve the existing PHP parameter name.
 		$result = new class() implements \JsonSerializable {
 			public mixed $value = null;
@@ -69,7 +61,6 @@ final class Module {
 		return $result;
 	}
 
-	/** @return list<array<string, mixed>> */
 	public static function list( ?string $state ): array {
 		if ( null !== $state && ! in_array( $state, self::STATES, true ) ) {
 			throw HttpError::invalidInput( 'state must be one of ' . implode( ', ', self::STATES ), '/state' );

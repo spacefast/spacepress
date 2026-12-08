@@ -12,7 +12,6 @@ namespace SpacePress;
  */
 final class QueryString {
 
-	/** @return list<array{string, string}> name/value pairs in order */
 	public static function parse( string $query ): array {
 		$query = str_starts_with( $query, '?' ) ? substr( $query, 1 ) : $query;
 		$pairs = array();
@@ -27,7 +26,6 @@ final class QueryString {
 		return $pairs;
 	}
 
-	/** `+` is a space; a `%` not followed by two hex digits stays as it is; bytes that are not UTF-8 become U+FFFD. */
 	private static function decode( string $part ): string {
 		$bytes = preg_replace_callback( '/%([0-9A-Fa-f]{2})/', static fn ( array $m ): string => chr( (int) hexdec( $m[1] ) ), str_replace( '+', ' ', $part ) );
 
@@ -41,12 +39,6 @@ final class QueryString {
 		}
 	}
 
-	/**
-	 * The compiled `req.query`: `get(name)` (first value or null), `getAll(name)`, `has(name)`
-	 * and `entries()`, closures over the parsed pairs.
-	 *
-	 * @param list<array{string, string}> $pairs
-	 */
 	public static function toJs( array $pairs ): JsObject { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$all = static fn ( mixed $name ): array => array_values(
 			array_map(

@@ -2,12 +2,9 @@
 declare(strict_types=1);
 namespace SpacePress;
 
-/** JavaScript Set: the JsMap slot model with value = key. */
 final class JsSet {
 
-	/** @var list<array{0: mixed}|null> */
 	private array $slots = array();
-	/** @var array<string, int> */
 	private array $index = array();
 	private int $live    = 0;
 
@@ -52,7 +49,6 @@ final class JsSet {
 		}
 	}
 
-	/** @return list<mixed> */
 	public function values(): array {
 		$out = array();
 		foreach ( $this->slots as $slot ) {
@@ -77,7 +73,6 @@ final class JsSet {
 	public function __serialize(): array {
 		return array( 'values' => $this->values() ); }
 
-	/** Also reads receipts written before the index existed (the same public `values` list). */
 	public function __unserialize( array $data ): void {
 		$this->slots = array();
 		$this->index = array();

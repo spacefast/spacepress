@@ -2,21 +2,12 @@
 declare(strict_types=1);
 namespace SpacePress\Wp;
 
-/** Platform policy shared with the compiler and doctor; fixture-guarded. */
 final class Platform {
 
-	/**
-	 * The oldest WordPress SpacePress boots on: 7.1, the release Spacefast runs
-	 * (docs/decisions/2026-11-17-wordpress-7-1-floor.md). Where 7.2 adds an API (entity fields and
-	 * actions, the Secrets API, core's content abilities), SpacePress uses it when present. Compared
-	 * with PHP's version_compare against the whole version string, so 7.1.x, 7.2's pre-releases and
-	 * later pass, and 7.0.x and 7.1's own pre-releases don't.
-	 */
 	public const WORDPRESS = '7.1';
 	public const PHP       = '8.2';
 	public const MYSQL     = '8.0';
 	public const MARIADB   = '10.11';
-	/** The SQLite Database Integration plugin (WordPress Playground, sites without a MySQL server). */
 	public const SQLITE  = '3.1.2';
 	public const PLUGINS = array(
 		'secure-custom-fields' => array(
@@ -40,7 +31,6 @@ final class Platform {
 			'sha256'  => '6a8b939d5209090e33600114f6f6dae03513688856514734118613c5147c68c2',
 		),
 	);
-	/** versions() keys that differ from the plugin slug (also `runtime.wp` in the schema description). */
 	private const KEYS = array(
 		'wordpress'            => 'version',
 		'secure-custom-fields' => 'scf',
@@ -62,8 +52,6 @@ final class Platform {
 
 	public static function versions(): array {
 		return self::required_versions() + array(
-			// Not a platform requirement: spam checks use the Akismet a site sets up through Jetpack, and run
-			// only while it has a key (Jetpack's connection or WPCOM_API_KEY). Without either they fail open.
 			'akismet'  => array(
 				'version'    => defined( 'AKISMET_VERSION' ) ? AKISMET_VERSION : null,
 				'spamChecks' => self::spamChecks(),
@@ -109,17 +97,14 @@ final class Platform {
 		return is_file( $file ) ? get_file_data( $file, array( 'version' => 'Version' ) )['version'] : null;
 	}
 
-	/** True when $version (a `$wp_version`) is at or above the floor. */
 	public static function wordpressSupported( string $version ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return version_compare( $version, self::WORDPRESS, '>=' );
 	}
 
-	/** True when comment creates are spam-checked: Akismet is loaded and has an API key. */
 	public static function spamChecks(): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return class_exists( 'Akismet' ) && method_exists( 'Akismet', 'get_api_key' ) && '' !== (string) \Akismet::get_api_key();
 	}
 
-	/** @return list<string> Every unmet platform row, rather than the first failure. */
 	public static function problems( bool $localized = false ): array {
 		$versions = self::required_versions();
 		$required = array(

@@ -4,16 +4,6 @@ declare(strict_types=1);
 
 namespace SpacePress\Identity;
 
-/**
- * `Authorization: Bearer <access token>` on WordPress: a `determine_current_user` filter at
- * priority 20, after core's cookie and application-password resolvers, with the same checks as
- * UserInfo (signature, issuer, expiry, unrevoked jti and session, active account, enabled app).
- *
- * A presented token that does not resolve is an authentication error, not an anonymous request:
- * `rest_authentication_errors` answers 401 `invalid_token` (403 `suspended` when the signature is
- * ours but the account is suspended or deleted). A consumer that renders its own errors can take
- * the reason through `failure()` and opt out with the `sp_identity_bearer_error` filter.
- */
 final class Bearer {
 
 	private static ?string $failure = null;
@@ -34,7 +24,6 @@ final class Bearer {
 		}
 		if ( '' === $raw ) {
 			self::$failure = 'invalid_token';
-			// Never fall back to a WordPress login cookie when an explicit Bearer header is malformed.
 			return 0;
 		}
 		try {
@@ -45,7 +34,6 @@ final class Bearer {
 					? Plugin::$accounts->status( (int) $claims['sub'] )
 					: 'none';
 				self::$failure = in_array( $status, array( 'suspended', 'deletion_requested', 'deleted' ), true ) ? 'suspended' : 'invalid_token';
-				// Never fall back to a WordPress login cookie when an explicit Bearer failed.
 				return 0;
 			}
 			self::$failure = null;
@@ -61,7 +49,6 @@ final class Bearer {
 		return Plugin::applicationPassword() instanceof \WP_User;
 	}
 
-	/** rest_authentication_errors: a failed Bearer becomes an error unless a consumer handles it. */
 	public static function errors( mixed $error ): mixed {
 		if ( null !== self::$token ) {
 			// Authenticated by its Bearer: answering `true` keeps core's cookie-nonce check
@@ -83,20 +70,14 @@ final class Bearer {
 		return apply_filters( 'sp_identity_bearer_error', $wp_error, self::$failure );
 	}
 
-	/** Why the presented Bearer token failed this request: 'invalid_token', 'suspended' or null. */
 	public static function failure(): ?string {
 		return self::$failure;
 	}
 
-	/** The access token that authenticated this request (null for cookies/app passwords). */
 	public static function token(): ?array {
 		return self::$token;
 	}
 
-	/**
-	 * Extract the presented Bearer token: null when no Bearer header was sent, '' when an explicit
-	 * Bearer header is malformed, or the raw JWT string when syntactically valid.
-	 */
 	private static function header(): ?string {
 		$header = $_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '';
 		if ( ! is_string( $header ) ) {

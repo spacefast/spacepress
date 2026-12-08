@@ -12,38 +12,11 @@ use SpacePress\Schema;
 use SpacePress\Seam;
 use SpacePress\Viewer;
 
-/**
- * Staged versions of post kinds: a change to an item saved beside the live version, which visitors,
- * core REST, the API, Markdown twins, feeds, search and caches keep reading until it is promoted.
- *
- * Storage is one WordPress revision per item ({@see WpPostStore::stagedName()}), shared by everyone
- * who may update the item. It holds the item's whole row as it would be once promoted, and
- * `_sp_staged` names the fields that were staged, who staged last, and a scheduled promote.
- * Only those fields are the staged change: a live write to another field stays, whatever was staged.
- *
- *   stage     the item's update rule with the patch, then the same input checks an update runs
- *             (field write rules, types, rules, references, media); no hook runs and nothing
- *             visible changes
- *   compare   the staged fields that differ from live, both sides through the reader's field masks
- *   promote   the staged fields as an ordinary update by the promoter ({@see Db::update()}), so the
- *             update and field rules, validation, hooks, unique checks, the revision, purges, change
- *             notices and webhooks are an update's, in one transaction with the staged version's end
- *   schedule  a promote at a time, on core's own `publish_future_post` cron event; it runs then as
- *             the user who scheduled it, under the rules as they are then
- *   discard   the staged version ends; the revision stays in the item's history
- *
- * Access: every operation needs the item's update rule. Anyone else gets the 404 a missing item
- * gets, whether or not something is staged, so nothing here says that a staged version exists.
- * A preview token ({@see preview()}) is the one exception: it is signed, expires, names one staged
- * revision, and reads it through an anonymous visitor's field masks.
- */
 final class Staged {
 
 	public const META = '_sp_staged';
-	/** Core's cron hook for scheduled publishing; a staged revision's id is its argument here. */
 	private const CRON         = 'publish_future_post';
 	public const PREVIEW_PARAM = 'sp_preview';
-	/** Who scheduled a promote, besides a user id: a signed-out caller, or the trusted CLI. */
 	private const ANONYMOUS       = 'anonymous';
 	private const SYSTEM          = 'system';
 	private const PREVIEW_TTL     = 3600;
@@ -54,7 +27,6 @@ final class Staged {
 	public static function register( Plugin $plugin ): void {
 		foreach ( $plugin->schema->collections() as $spec ) {
 			if ( self::enabled( $spec ) ) {
-				// After core added its links and CoreAccess stripped the response.
 				add_filter( 'rest_prepare_' . $spec['wp']['postType'], array( self::class, 'restLinks' ), PHP_INT_MAX, 2 );
 			}
 		}
@@ -68,11 +40,9 @@ final class Staged {
 			)
 		);
 		did_action( 'init' ) ? $status() : add_action( 'init', $status, 0 );
-		// A staged ability is listed only to a caller whose update rule may allow something.
 		add_filter( 'wp_get_abilities_item_include', array( self::class, 'listed' ), 10, 2 );
 		add_filter( 'rest_request_after_callbacks', array( self::class, 'abilityItem' ), 10, 3 );
 		add_filter( 'mcp_adapter_tools_list', array( self::class, 'toolList' ), 10, 1 );
-		// After a Markdown twin has answered (on `wp`): a twin never carries a staged version.
 		add_action( 'template_redirect', array( self::class, 'previewPage' ), -10 );
 		if ( ! self::$registered ) {
 			self::$registered = true;
@@ -80,14 +50,10 @@ final class Staged {
 		}
 	}
 
-	/** Post kinds with revisions stage; `staged: false` in a kind's compiled options turns it off. */
 	public static function enabled( array $spec ): bool {
 		return ( $spec['editor'] ?? true ) && ( $spec['wp'] ?? null ) !== null && ( $spec['revisions'] ?? false ) && ( $spec['staged'] ?? true );
 	}
 
-	// ================================================================ operations
-
-	/** The staged version as $viewer reads it: the row once promoted, and what was staged. */
 	public static function get( string $collection, int|string $pk, ?Viewer $viewer ): array {
 		[$db, $posts, $spec] = self::kind( $collection );
 
@@ -100,10 +66,6 @@ final class Staged {
 		);
 	}
 
-	/**
-	 * Save $patch into the item's staged version (created by the first stage). Each call adds to
-	 * what is staged; a field staged again takes the new value.
-	 */
 	public static function stage( string $collection, int|string $pk, mixed $patch, ?Viewer $viewer ): array {
 		[$db, $posts, $spec] = self::kind( $collection );
 		$patch               = Seam::container( $patch );
@@ -128,7 +90,6 @@ final class Staged {
 				Rev::require( $collection, $id, $rev, $takeover, $viewer, staged: true, data: $patch );
 				$state = self::state( $posts, $spec, $collection, $id, $rid );
 				$norm  = self::checked( $db, $spec, $collection, $patch, $live, array_replace( $live, $state['values'] ?? array() ), $viewer );
-				// Every staged field in storage form, in schema order: what was staged before, then this patch over it.
 				$stored = $state['stored'] ?? array();
 				foreach ( $norm as $name => $value ) {
 					$stored[ $name ] = Schema::store( $spec['columns'][ $name ], $value );
@@ -145,7 +106,6 @@ final class Staged {
 		);
 	}
 
-	/** The staged fields whose value differs from live, in schema order, as $viewer may read each side. */
 	public static function compare( string $collection, int|string $pk, ?Viewer $viewer ): array {
 		[$db, $posts, $spec] = self::kind( $collection );
 
@@ -157,7 +117,6 @@ final class Staged {
 				$after          = self::masked( $spec, $collection, array_replace( $live, $state['values'] ), $viewer );
 				$changes        = array();
 				foreach ( $state['fields'] as $name ) {
-					// A field hidden from the reader on either side is absent, changed or not.
 					if ( array_key_exists( $name, $before ) && array_key_exists( $name, $after ) && ! Js::sameJson( $before[ $name ], $after[ $name ] ) ) {
 						$changes[] = array(
 							'field'  => $name,
@@ -175,7 +134,6 @@ final class Staged {
 		);
 	}
 
-	/** End the staged version without promoting it. Its revision stays in the item's history. */
 	public static function discard( string $collection, int|string $pk, ?Viewer $viewer, mixed $rev = null, bool $takeover = false ): array {
 		[$db, $posts, $spec] = self::kind( $collection );
 
@@ -191,10 +149,6 @@ final class Staged {
 		);
 	}
 
-	/**
-	 * Make the staged version live: its staged fields are an update of the item by $viewer, and the
-	 * staged version ends in the same transaction. Returns the updated row as $viewer reads it.
-	 */
 	public static function promote( string $collection, int|string $pk, ?Viewer $viewer, mixed $rev = null, bool $takeover = false ): array {
 		[$db, $posts, $spec] = self::kind( $collection );
 
@@ -210,7 +164,7 @@ final class Staged {
 				$db->setActor( $viewer?->user );
 				try {
 					$row = $db->update( $collection, $patch, array( $spec['primaryKey'] => $id ), true, $viewer )[0]
-					?? throw self::missing( $spec, $collection, $pk ); // the update rule, given the staged data, doesn't cover the row
+					?? throw self::missing( $spec, $collection, $pk );
 					self::rest_hooks( $spec, $id, $patch );
 				} finally {
 					$db->setActor( $previous );
@@ -223,10 +177,6 @@ final class Staged {
 		);
 	}
 
-	/**
-	 * Promote at $at (ISO-8601, in the future), or with null cancel a scheduled promote. $viewer
-	 * must be able to promote now; the promote itself is decided again when it runs ({@see due()}).
-	 */
 	public static function schedule( string $collection, int|string $pk, mixed $at, ?Viewer $viewer, mixed $rev = null, bool $takeover = false ): array {
 		[$db, $posts, $spec] = self::kind( $collection );
 		$time                = null;
@@ -275,12 +225,6 @@ final class Staged {
 		);
 	}
 
-	/**
-	 * A signed link to the staged version that works without signing in until it expires, the staged
-	 * version is promoted or discarded, or the site's keys change.
-	 *
-	 * @return array{token: string, expiresAt: string, api: string, url: ?string}
-	 */
 	public static function preview( string $collection, int|string $pk, mixed $ttl, ?Viewer $viewer ): array {
 		[$db, $posts, $spec] = self::kind( $collection );
 		if ( null !== $ttl && ( ! is_int( $ttl ) || $ttl < 60 || $ttl > self::PREVIEW_MAX_TTL ) ) {
@@ -295,8 +239,6 @@ final class Staged {
 				$expires   = self::now() + ( $ttl ?? self::PREVIEW_TTL );
 				$payload   = self::base64( (string) json_encode( array( $collection, $id, $rid, $expires ) ) );
 				$token     = $payload . '.' . self::sign( $payload );
-				// The item's own page shows the staged version only where the theme renders it: not with
-				// `frontend: false` (no pages), and not where a `sp/app` page answers the URL.
 				$public = Plugin::instance()?->schema->frontend() !== false && is_post_publicly_viewable( $id ) ? get_permalink( $id ) : false;
 				if ( is_string( $public ) && AppRouter::instance()?->serves( $public ) ) {
 					$public = false;
@@ -312,7 +254,6 @@ final class Staged {
 		);
 	}
 
-	/** The staged version a preview token names, through an anonymous visitor's field masks. */
 	public static function previewed( string $collection, int|string $pk, string $token ): ?array {
 		$claim = self::redeem( $token );
 		if ( null === $claim || $claim['collection'] !== $collection || (string) $claim['id'] !== (string) $pk ) {
@@ -337,17 +278,8 @@ final class Staged {
 		);
 	}
 
-	// ================================================================ HTTP and CLI
-
-	/**
-	 * `/<kind>/<id>/staged[/compare|/promote|/preview]` below the API prefix, as the signed-in user.
-	 *
-	 * @param list<string> $rest the path after `staged`
-	 * @return array{int, mixed} status and `data`
-	 */
 	public static function route( string $collection, int|string $pk, string $method, array $rest, array $query, array $body ): array {
 		$viewer = CoreAccess::viewer() ?? throw new HttpError( 403, 'suspended', 'This account is suspended' );
-		// Rows in the API's wire form (`{}` in a json() value stays an object), as its item reads.
 		$wire   = static fn ( array $row ): array => PostMeta::values( $collection, $row, array_map( 'strval', array_keys( $row ) ) );
 		$staged = static fn ( array $view ): array => array( 'row' => $wire( $view['row'] ) ) + $view;
 		switch ( implode( '/', $rest ) ) {
@@ -394,14 +326,6 @@ final class Staged {
 		throw HttpError::notFound( 'No such staged route' );
 	}
 
-	/**
-	 * `wp spacepress staged list [<kind>] | show|compare|promote|discard <kind> <id> | stage <kind> <id> <json>`,
-	 * as the trusted CLI: no access rule and no field mask. `promote --at=<ISO>` schedules a promote and
-	 * `promote --cancel` cancels one.
-	 *
-	 * @param list<string> $args
-	 * @param array<string, string|true> $flags
-	 */
 	public static function cli( array $args, array $flags ): mixed {
 		$usage   = new HttpError( 400, 'invalid_command', 'Usage: wp spacepress staged list [<kind>] | show|compare|promote|discard <kind> <id> | stage <kind> <id> <json> (each write takes --rev=<token>; promote takes --at=<ISO time> or --cancel)' );
 		$command = $args[0] ?? '';
@@ -426,7 +350,6 @@ final class Staged {
 			return $out;
 		}
 		[$collection, $pk] = array( $args[1] ?? throw $usage, $args[2] ?? throw $usage );
-		// `--rev=<token>` refuses the write when the item changed since that read, as on the API.
 		$rev = is_string( $flags['rev'] ?? null ) ? $flags['rev'] : null;
 
 		return match ( $command ) {
@@ -451,13 +374,6 @@ final class Staged {
 		};
 	}
 
-	// ================================================================ WordPress hooks
-
-	/**
-	 * `publish_future_post` for a staged revision: its scheduled promote is due. It runs as the user
-	 * who scheduled it, as a request of theirs would now. A promote that is refused or fails is not
-	 * retried: the reason is kept on the staged version for its editors to read.
-	 */
 	public static function due( mixed $revision ): void {
 		$plugin = Plugin::instance();
 		$post   = get_post( is_object( $revision ) ? $revision : (int) $revision );
@@ -473,14 +389,12 @@ final class Staged {
 			return;
 		}
 		if ( $at > self::now() || $plugin->unavailable() !== null ) {
-			wp_schedule_single_event( max( $at, time() + 60 ), self::CRON, array( $post->ID ) ); // early, or storage is behind
+			wp_schedule_single_event( max( $at, time() + 60 ), self::CRON, array( $post->ID ) );
 			return;
 		}
 		$by       = $meta['promoteBy'] ?? null;
 		$previous = get_current_user_id();
 		try {
-			// The promote runs as exactly who scheduled it. Only the trusted CLI's own schedule
-			// promotes trusted; anything else unrecognised is refused, never promoted as the system.
 			if ( is_int( $by ) && $by > 0 ) {
 				if ( ! get_userdata( $by ) instanceof \WP_User ) {
 					throw new HttpError( 403, 'forbidden', 'The user who scheduled this promote no longer exists' );
@@ -491,7 +405,7 @@ final class Staged {
 				wp_set_current_user( 0 );
 				$viewer = new Viewer( null );
 			} elseif ( self::SYSTEM === $by ) {
-				$viewer = null; // `wp spacepress staged promote --at`, the trusted CLI
+				$viewer = null;
 			} else {
 				throw new HttpError( 403, 'forbidden', 'This scheduled promote names no one who may make it' );
 			}
@@ -566,13 +480,6 @@ final class Staged {
 		return $response;
 	}
 
-	/**
-	 * The item's own page with a valid preview token in `?sp_preview=`: the theme renders the
-	 * staged title, content and fields for this request, as it renders an editor's own preview, and
-	 * no cache stores the response. A page rendered another way (`sp/app`, an external frontend)
-	 * reads the staged row from the token's `api` URL instead ({@see preview()} gives no page URL
-	 * for a `sp/app` page).
-	 */
 	public static function previewPage(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		global $wp_query, $post;
 		$token    = $_GET[ self::PREVIEW_PARAM ] ?? null;
@@ -587,15 +494,12 @@ final class Staged {
 		if ( null === $plugin || null === $collection ) {
 			return;
 		}
-		// Only what was staged comes from the revision, and only the staged fields an anonymous
-		// visitor may read there, as the preview API's `row` gives them; every other field is live.
 		$spec = $plugin->schema->collection( $collection );
 		$view = self::previewed( $collection, $claim['id'], wp_unslash( $token ) );
 		if ( null === $view ) {
 			return;
 		}
 		$fields = $view['fields'];
-		// Fields an anonymous visitor may not read: absent from the row, so blank on the page too.
 		$masked = array_values( array_diff( array_map( 'strval', array_keys( $spec['columns'] ) ), array_keys( $view['row'] ) ) );
 		$staged = clone $shown;
 		foreach ( array(
@@ -611,8 +515,6 @@ final class Staged {
 		[$id, $rid, $prefix] = array( $claim['id'], $claim['revision'], (string) $spec['wp']['metaPrefix'] );
 		$columns             = array_map( 'strval', array_keys( $spec['columns'] ) );
 		usort( $columns, static fn ( string $a, string $b ): int => strlen( $b ) <=> strlen( $a ) );
-		// A field's meta lives under `<prefix><field>`, SCF's reference under `_<prefix><field>`, and a
-		// structured field's parts under `<prefix><field>_…`: the longest field name that fits owns the key.
 		add_filter(
 			'get_post_metadata',
 			static function ( mixed $value, mixed $object, mixed $key ) use ( $id, $rid, $prefix, $columns, $fields, $masked ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.objectFound -- Preserve the existing PHP parameter name.
@@ -644,7 +546,7 @@ final class Staged {
 		nocache_headers();
 		if ( ! headers_sent() ) {
 			header( 'X-Robots-Tag: noindex, nofollow' );
-			header( 'Referrer-Policy: no-referrer' ); // the token is in this page's URL
+			header( 'Referrer-Policy: no-referrer' );
 		}
 	}
 
@@ -658,7 +560,6 @@ final class Staged {
 		return $include && $ability instanceof \WP_Ability && get_current_user_id() !== 0 ? self::offered( $ability->get_name() ) : $include;
 	}
 
-	/** One ability's description (`GET /wp-abilities/v1/abilities/<name>`): the same rule, as a 404. */
 	public static function abilityItem( mixed $response, mixed $handler, mixed $request ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( $response instanceof \WP_REST_Response && ! $response->is_error() && $request instanceof \WP_REST_Request && $request->get_method() === 'GET'
 			&& preg_match( '#^/wp-abilities/v1/abilities/(.+)$#', $request->get_route(), $m ) && ! str_ends_with( $m[1], '/run' ) && ! self::offered( urldecode( $m[1] ) ) ) {
@@ -668,7 +569,6 @@ final class Staged {
 		return $response;
 	}
 
-	/** `mcp_adapter_tools_list`: the same rule for the app's MCP tools. */
 	public static function toolList( mixed $tools ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( ! is_array( $tools ) ) {
 			return $tools;
@@ -691,7 +591,6 @@ final class Staged {
 		);
 	}
 
-	/** Is ability $name one this caller is offered: not staged, or on a kind whose update rule may allow them something? */
 	private static function offered( string $name ): bool {
 		foreach ( \SpacePress\Wp\Abilities\Register::operations() as $op ) {
 			if ( $op['name'] !== $name ) {
@@ -706,24 +605,20 @@ final class Staged {
 			if ( null === $plugin || null === $viewer || null === $viewer->user || ! $plugin->schema->hasCollection( $collection ) ) {
 				return false;
 			}
-			$plugin->app(); // rule functions live in the app's functions.php
+			$plugin->app();
 			$spec = $plugin->schema->collection( $collection );
 			$rule = \SpacePress\Access::collectionRules( $spec )['update'];
 			try {
 				$r = $plugin->db()->current( static fn () => \SpacePress\Access::evaluate( $rule, $viewer, 'update', null, $spec['columns'], $collection ) );
 			} catch ( \Throwable ) {
-				return true; // a rule that needs the write's data to answer: offered, and each run decides
+				return true;
 			}
-			// Offered when the rule allows outright, or its filter covers at least one row now.
 			return true === $r || ( is_array( $r ) && CoreAccess::hasAny( $collection, 'update', $viewer ) );
 		}
 
 		return true;
 	}
 
-	// ================================================================ internals
-
-	/** @return array{Db, WpPostStore, array} */
 	private static function kind( string $collection ): array {
 		$plugin = Plugin::instance() ?? throw new \LogicException( 'No SpacePress app' );
 		$db     = $plugin->db();
@@ -736,26 +631,16 @@ final class Staged {
 		return array( $db, $store->posts, $spec );
 	}
 
-	/** The item's stored row, or the 404 of a missing item. */
 	private static function item( Db $db, array $spec, string $collection, int|string $pk ): array {
 		$row = is_int( $pk ) || preg_match( '/^\d{1,18}$/D', $pk ) ? $db->editorRow( $collection, (int) $pk ) : null;
 
 		return $row ?? throw self::missing( $spec, $collection, $pk );
 	}
 
-	/**
-	 * The item's stored row and its staged version (or null), for a viewer whose update rule covers
-	 * the item: as the rule answers without data, or given the staged data, as a promote would ask
-	 * it. Anyone else gets the 404 of a missing item, whatever is staged.
-	 *
-	 * @return array{array, ?array}
-	 */
 	private static function open( Db $db, WpPostStore $posts, array $spec, string $collection, int|string $pk, ?Viewer $viewer ): array {
 		$live  = self::item( $db, $spec, $collection, $pk );
 		$id    = (int) $pk;
 		$state = self::state( $posts, $spec, $collection, $id, $posts->stagedId( $id ) );
-		// Whatever is staged, a caller the rule doesn't cover gets the same 404, even from a rule
-		// that throws on the staged data.
 		$permits = static function ( ?array $data ) use ( $db, $collection, $id, $viewer ): bool {
 			try {
 				return $db->permits( $collection, 'update', $id, $viewer, $data );
@@ -766,7 +651,6 @@ final class Staged {
 		if ( null !== $viewer && ! $permits( null ) && ( null === $state || ! $permits( $state['values'] ) ) ) {
 			throw self::missing( $spec, $collection, $pk );
 		}
-		// WordPress's own posts: staging is editing, so core's edit_post decides first.
 		if ( ( $spec['native'] ?? false ) && ! NativePosts::allows( $viewer, 'update', $id ) ) {
 			throw self::missing( $spec, $collection, $pk );
 		}
@@ -782,12 +666,6 @@ final class Staged {
 		return HttpError::notFound( "Nothing is staged for $collection $pk" );
 	}
 
-	/**
-	 * The staged version behind revision $rid: the staged fields, their values in storage form
-	 * (`stored`) and decoded (`values`), and its record.
-	 *
-	 * @return ?array{id: int, fields: list<string>, stored: array, values: array, meta: array, at: string, userId: ?int}
-	 */
 	private static function state( WpPostStore $posts, array $spec, string $collection, int $id, ?int $rid ): ?array {
 		$revision = null === $rid ? null : $posts->revision( $collection, $id, $rid );
 		if ( null === $revision || get_post( $rid )?->post_name !== WpPostStore::stagedName( $id ) ) {
@@ -819,7 +697,6 @@ final class Staged {
 			+ self::who( $state ) + array( Rev::FIELD => Rev::staged( $collection, (int) $live[ $spec['primaryKey'] ] ) );
 	}
 
-	/** Who staged last and when, and the scheduled promote (or why it did not run). */
 	private static function who( array $state ): array {
 		$user = null === $state['userId'] ? false : get_userdata( $state['userId'] );
 
@@ -833,7 +710,6 @@ final class Staged {
 		) + ( is_array( $state['meta']['error'] ?? null ) ? array( 'error' => $state['meta']['error'] ) : array() );
 	}
 
-	/** A stored row as $viewer reads it: every read extension (field masks first), as an API read. */
 	private static function masked( array $spec, string $collection, array $row, ?Viewer $viewer ): array {
 		Extensions::lookup( $collection, array( $row[ $spec['primaryKey'] ] ) );
 		$row = Extensions::read( array( $row ), $collection, $viewer )[0] ?? throw self::missing( $spec, $collection, $row[ $spec['primaryKey'] ] );
@@ -841,16 +717,6 @@ final class Staged {
 		return array_diff_key( $row, array_filter( $spec['columns'], static fn ( array $def ): bool => (bool) ( $def['hidden'] ?? false ) ) );
 	}
 
-	/**
-	 * The staged fields as $viewer's update of the item, for a promote. A staged field holds the
-	 * whole value it would store. Where part of a group, repeater or blocks value is hidden from
-	 * the promoter, the patch is the part they see, so the update keeps the hidden part as it is
-	 * live, exactly as an update they sent themselves would. When that would not store the staged
-	 * value (the hidden part was staged by someone who may set it, or changed live since), the
-	 * promote is refused rather than made without it.
-	 *
-	 * @return array<string, mixed>
-	 */
 	private static function patch( array $spec, string $collection, array $state, array $live, ?Viewer $viewer ): array {
 		$patch = $state['values'];
 		if ( null === $viewer ) {
@@ -860,9 +726,8 @@ final class Staged {
 		foreach ( $patch as $name => $value ) {
 			$def = $spec['columns'][ $name ];
 			if ( ! in_array( $def['type'], array( 'group', 'repeater', 'blocks' ), true ) || ! array_key_exists( $name, $seen ) || Js::sameJson( $seen[ $name ], $value ) ) {
-				continue; // a plain value, or one the promoter sees whole (or not at all: the field rules decide)
+				continue;
 			}
-			// What an update with the visible part would store: field access resolves it against the live row.
 			$resolved = array( $name => $seen[ $name ] );
 			\SpacePress\FieldAccess::checkWrite( 'update', $collection, $resolved, $live, $viewer, $resolved );
 			$pointer = HttpError::seg( (string) $name );
@@ -875,13 +740,6 @@ final class Staged {
 		return $patch;
 	}
 
-	/**
-	 * $patch as an update of $existing would accept it from $viewer, normalized: the write extensions
-	 * (field write rules, immutable and virtual input), types, rules ($data: the item as the rules'
-	 * validators see it), media and references. Nothing is written and no hook of the kind runs.
-	 *
-	 * @return array<string, mixed>
-	 */
 	private static function checked( Db $db, array $spec, string $collection, array $patch, array $existing, array $data, ?Viewer $viewer ): array {
 		$columns  = $spec['columns'];
 		$refuse   = static function ( array $patch ) use ( $spec, $columns ): void {
@@ -914,7 +772,6 @@ final class Staged {
 		return $norm;
 	}
 
-	/** The staged revision becomes an ordinary one, recorded as promoted or discarded and by whom. */
 	private static function retire( WpPostStore $posts, int $id, int $rid, string $how, ?Viewer $viewer ): void {
 		$meta = self::read_meta( $rid );
 		self::reschedule( $rid, array() );
@@ -949,20 +806,18 @@ final class Staged {
 		update_metadata( 'post', $rid, self::META, wp_slash( (string) Js::jsonStringify( $meta ) ) );
 	}
 
-	/** One cron event per staged revision: at `promoteAt`, or none. */
 	private static function reschedule( int $rid, array $meta ): void {
 		$at = is_string( $meta['promoteAt'] ?? null ) ? strtotime( $meta['promoteAt'] ) : false;
 		if ( false === $at && wp_next_scheduled( self::CRON, array( $rid ) ) === false ) {
 			return;
 		}
-		Plugin::instance()?->connection()->touchOption( 'cron' ); // a rollback must not leave the cached schedule behind
+		Plugin::instance()?->connection()->touchOption( 'cron' );
 		wp_clear_scheduled_hook( self::CRON, array( $rid ) );
 		if ( false !== $at ) {
 			wp_schedule_single_event( $at, self::CRON, array( $rid ) );
 		}
 	}
 
-	/** @return ?array{collection: string, id: int, revision: int} what a valid, unexpired token names, while it is still staged */
 	private static function redeem( string $token ): ?array {
 		[$payload, $signature] = array_pad( explode( '.', $token, 2 ), 2, '' );
 		if ( '' === $payload || ! hash_equals( self::sign( $payload ), $signature ) ) {
@@ -984,13 +839,6 @@ final class Staged {
 		);
 	}
 
-	/**
-	 * What the API's update fires around its registered fields, in the same transaction
-	 * ({@see PostsController}): `rest_insert_{type}` and `rest_after_insert_{type}`, with the update
-	 * a client would have sent the core route. A plugin hooked there sees a promote as the update it
-	 * is. (Registered REST fields update only when a request names them; a promote names SpacePress's
-	 * fields only, so none would run.)
-	 */
 	private static function rest_hooks( array $spec, int $id, array $patch ): void {
 		$type    = (string) $spec['wp']['postType'];
 		$request = new \WP_REST_Request( 'POST', '/wp/v2/' . ( get_post_type_object( $type )?->rest_base ?: $type ) . '/' . $id ); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
@@ -1011,12 +859,10 @@ final class Staged {
 		do_action( "rest_after_insert_$type", get_post( $id ), $request, false );
 	}
 
-	/** Who $viewer is, as a scheduled promote records it: a user id, `anonymous`, or `system` (no viewer: trusted). */
 	private static function actor( ?Viewer $viewer ): int|string {
 		return null === $viewer ? self::SYSTEM : ( $viewer->user['id'] ?? self::ANONYMOUS );
 	}
 
-	/** Now in epoch seconds, on the runtime's clock (`SP_NOW` pins it in tests). */
 	private static function now(): int {
 		return intdiv( Js::now(), 1000 );
 	}

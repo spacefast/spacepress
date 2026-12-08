@@ -14,7 +14,6 @@ namespace SpacePressPlugin;
 defined( 'ABSPATH' ) || exit;
 
 define( 'SP_PLUGIN_VERSION', '{{spVersion}}' );
-// The plugin's files, by content: `spacepress push` replaces a plugin that isn't the one it carries.
 define( 'SP_PLUGIN_HASH', '{{pluginHash}}' );
 define( 'SP_PLUGIN_FILE', __FILE__ );
 

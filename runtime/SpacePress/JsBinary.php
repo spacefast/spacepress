@@ -2,7 +2,6 @@
 declare(strict_types=1);
 namespace SpacePress;
 
-/** Checked-JavaScript dispatch for byte values: buffers, views, text codecs, Blob and File. */
 final class JsBinary {
 
 	public const GLOBALS = array(
@@ -70,7 +69,6 @@ final class JsBinary {
 		throw new JsError( $owner . '.' . $method . ' is not supported', 'TypeError' );
 	}
 
-	/** `value instanceof constructor` when the right side is a runtime value. */
 	public static function instanceOfValue( mixed $value, mixed $constructor ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( $constructor instanceof JsConstructor ) {
 			return self::instanceOf( $value, $constructor->name ); }
@@ -153,7 +151,6 @@ final class JsBinary {
 		return JsUndefined::Value;
 	}
 
-	/** One function value per family and name, like a prototype method; calls check their receiver. */
 	private static function method( object $value, string $name ): \Closure {
 		$family = $value instanceof JsTypedArray ? 'TypedArray' : self::tag( $value );
 		$key    = $family . ':' . $name;
@@ -195,7 +192,6 @@ final class JsBinary {
 		throw new JsError( 'Cannot add property ' . $key . ' to a ' . self::tag( $value ) . ' in compiled code', 'TypeError' );
 	}
 
-	/** Own enumerable keys: a typed array's indexes; the others have none. */
 	public static function keys( object $value ): array {
 		return $value instanceof JsTypedArray && $value->length > 0 ? array_map( 'strval', range( 0, $value->length - 1 ) ) : array();
 	}
@@ -206,7 +202,6 @@ final class JsBinary {
 		throw new JsError( self::tag( $value ) . ' is not iterable', 'TypeError' );
 	}
 
-	/** JSON.stringify exposes Buffer data and indexes of other typed arrays. */
 	public static function json( object $value ): \stdClass {
 		if ( $value instanceof JsTypedArray && $value->node_buffer ) {
 			return Node\Buffer::json( $value );
@@ -220,7 +215,6 @@ final class JsBinary {
 		return $out;
 	}
 
-	/** structuredClone: buffers and views copy their bytes; Blob and File are immutable. */
 	public static function copy( object $value, \SplObjectStorage $seen ): object {
 		if ( $seen->offsetExists( $value ) ) {
 			return $seen[ $value ]; }
@@ -235,10 +229,6 @@ final class JsBinary {
 		return $copy;
 	}
 
-	/**
-	 * Action and ability results are JSON. JSON has no byte type, and JSON.stringify's object of
-	 * indexes is not a wire contract a client can rely on, so byte values are refused there.
-	 */
 	public static function refuseWire( mixed $value, string $where ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		self::find_bytes( $value, $where, '', new \SplObjectStorage() );
 		return $value;
@@ -274,7 +264,6 @@ final class JsBinary {
 		return base64_encode( $text );
 	}
 
-	/** WHATWG forgiving-base64 decode; the result is a Latin-1 string. */
 	public static function atob( mixed $value ): string {
 		$text = preg_replace( '/[\t\n\f\r ]+/', '', Js::str( $value ) );
 		if ( 0 === strlen( $text ) % 4 && preg_match( '/==?$/', $text ) ) {

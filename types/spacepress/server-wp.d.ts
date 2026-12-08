@@ -1,10 +1,3 @@
-/**
- * `"spacepress/server/wp"`: WordPress core from a SpacePress app.
- *
- * `spacepress build` augments `Abilities` in `<dir>/_generated/db.d.ts` with the app's own abilities
- * and those locked in `<dir>/_generated/abilities.json` (`spacepress abilities pull --site <url>`).
- */
-
 /** Ability name → `{ input; output }`, generated into `sp/_generated/db.d.ts`. */
 export interface Abilities {}
 
@@ -27,11 +20,6 @@ export declare const abilities: {
     ...input: {} extends AbilityInput<N> ? [input?: AbilityInput<N>] : [input: AbilityInput<N>]
   ): Promise<AbilityOutput<N>>;
 };
-
-// ---------------------------------------------------------------------------
-// WordPress hooks: `sp/wp-hooks/<hook>.ts` or `sp/wp-hooks/<hook>/<file>.ts`, each default-exporting a
-// handler. Files of one hook run in file-name order; `export const priority = 20` moves one.
-// ---------------------------------------------------------------------------
 
 export type HookName = keyof Hooks;
 

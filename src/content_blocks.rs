@@ -98,8 +98,6 @@ pub fn block(app: &str, component: &str, props: &Ty, span: Span) -> Result<Block
     })
 }
 
-/// One prop (or a field of an object prop, or a list's item) as its attribute schema and its editor
-/// field. `path` is where it sits, for the error; `parents` the names of the props around it.
 fn prop(path: &str, parents: &[&str], ty: &Ty) -> Result<(Value, Value), (String, Ty)> {
     let name = path.rsplit(['.', '[']).next().unwrap_or(path);
     let label = label(name);
@@ -164,8 +162,6 @@ fn prop(path: &str, parents: &[&str], ty: &Ty) -> Result<(Value, Value), (String
                 properties.insert(key.clone(), schema);
                 fields.insert(key.clone(), field);
             }
-            // The attribute schema lists the fields a stored object must have (`Blocks::fits` and core's
-            // REST validation check it); an object with none required has no `required`.
             let mut schema = json!({ "type": "object", "properties": properties });
             if !required.is_empty() {
                 schema["required"] = Value::Array(required.clone());
@@ -179,7 +175,6 @@ fn prop(path: &str, parents: &[&str], ty: &Ty) -> Result<(Value, Value), (String
     })
 }
 
-/// `ctaHref` → `["cta", "href"]`, `image_url` → `["image", "url"]`.
 fn words(name: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut word = String::new();
@@ -200,7 +195,6 @@ fn words(name: &str) -> Vec<String> {
     out
 }
 
-/// `ctaHref` → `Cta href`: the field's label in the sidebar.
 fn label(name: &str) -> String {
     let mut out = words(name).join(" ");
     if let Some(first) = out.get_mut(..1) {
@@ -226,7 +220,6 @@ const MEDIA: &[&str] = &[
 ];
 const LINK: &[&str] = &["href", "url", "link", "uri", "to"];
 
-/// How a text prop is edited, by its name: `media` (a URL from the Media Library), `url`, or `text`.
 fn text_kind(name: &str, parents: &[&str]) -> &'static str {
     let own = words(name);
     let Some(last) = own.last() else { return "text" };
@@ -234,7 +227,6 @@ fn text_kind(name: &str, parents: &[&str]) -> &'static str {
         return "media";
     }
     if LINK.contains(&last.as_str()) {
-        // `imageUrl`, or the `url` of an `image: { url, alt }`.
         let around = own[..own.len() - 1]
             .iter()
             .cloned()
@@ -250,7 +242,6 @@ fn text_kind(name: &str, parents: &[&str]) -> &'static str {
     "text"
 }
 
-/// `T | null | undefined` → (T, true).
 fn split_nullable(ty: &Ty) -> (Ty, bool) {
     match ty {
         Ty::Union(items) => {
@@ -340,7 +331,6 @@ mod tests {
                 "featured": { "type": "boolean" },
             }, "required": ["name", "price"] } })
         );
-        // An object with nothing required has no `required` in its schema.
         assert!(b.attributes["image"].get("required").is_some());
         let optional = obj(&[("settings", obj(&[("dense", Ty::Bool, true)]), true)]);
         let o = block("acme", "sp/components/x.tsx#X", &optional, span()).unwrap();
@@ -357,7 +347,6 @@ mod tests {
         assert_eq!(tiers["item"]["fields"]["features"]["item"]["kind"], "text");
         assert_eq!(b.fields["cta"]["fields"]["href"]["kind"], "url");
         assert_eq!(b.fields["cta"]["fields"]["label"]["kind"], "text");
-        // The `url` of an `image` object is a picture, its `alt` text.
         assert_eq!(b.fields["image"]["fields"]["url"]["kind"], "media");
         assert_eq!(b.fields["image"]["fields"]["alt"]["kind"], "text");
     }

@@ -10,12 +10,6 @@ use SpacePress\Schema;
 use SpacePress\Source;
 use SpacePress\Store;
 
-/**
- * The plugin's Store (§4.9): routes each collection to WpPostStore (`editor: true`) or WpTableStore
- * (`editor: false`), and each taxonomy to WpTermStore. All share one Connection, so one transaction
- * spans posts, terms, meta, custom tables and options. Globals always go to the options-backed
- * WpTableStore.
- */
 final class CompositeStore implements Store, Links {
 
 	private ?\SpacePress\Commerce\Store $commerce = null;
@@ -50,7 +44,6 @@ final class CompositeStore implements Store, Links {
 	}
 
 	private function for( string $collection ): Store {
-		// The auth collection's rows are WordPress users (§6.2).
 		if ( null !== $this->users && $collection === ( $this->schema->auth()['collection'] ?? null ) ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
 			return $this->users;
 		}
@@ -80,7 +73,6 @@ final class CompositeStore implements Store, Links {
 		return $this->for( $collection )->select( $collection, $q );
 	}
 
-	/** The post or native Woo store reads its just-trashed row for the update lifecycle. */
 	public function withTrash( string $collection, callable $fn ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP parameter name.
 		$store = $this->for( $collection );
 		return method_exists( $store, 'withTrash' ) ? $store->withTrash( $fn ) : $fn();
@@ -170,9 +162,6 @@ final class CompositeStore implements Store, Links {
 	public function mapError( \Throwable $e ): \Throwable {
 		return $this->tables->mapError( $e );
 	}
-
-	// Join tables are SpacePress's own tables, whatever stores their two sides; a `terms` field's links
-	// (`term:<taxonomy>`) are core's term relationships.
 
 	private function links_for( string $join ): Links {
 		return str_starts_with( $join, 'term:' ) ? ( $this->terms ?? throw new \LogicException( 'No term store' ) ) : $this->tables;

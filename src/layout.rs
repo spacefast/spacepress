@@ -97,7 +97,6 @@ impl Layout {
             })
             .parse();
         if !parsed.diagnostics.is_empty() {
-            // Let the main loader report syntax errors with full diagnostics.
             return Ok(Self::default());
         }
         let file = diag::register_file(path, source);
@@ -570,7 +569,6 @@ fn find_default_config_object<'a>(body: &'a [Statement<'a>]) -> Option<&'a Expre
             return Some(unwrapped);
         }
         if let Expression::Identifier(ident) = unwrapped {
-            // Look up `const config = defineConfig({ ... }); export default config;`
             for s in body {
                 if let Statement::VariableDeclaration(var) = s {
                     for d in &var.declarations {
@@ -591,8 +589,6 @@ fn find_default_config_object<'a>(body: &'a [Statement<'a>]) -> Option<&'a Expre
     None
 }
 
-/// Committed files a live checkout may still have at their place before `sp/_generated/`: (old,
-/// new, what goes wrong if it is left there). Refuse these paths before loading sources so stale generated files cannot be used.
 const OLD_IN_CHECKOUT: &[(&str, &str, &str)] = &[
     (
         "sp/plugins.lock.json",

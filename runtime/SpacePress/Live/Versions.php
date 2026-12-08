@@ -11,24 +11,6 @@ use SpacePress\Wp\Connection;
 
 use function SpacePress\db;
 
-/**
- * Change counters for reactive queries (docs/decisions/2026-11-13-reactive-queries.md), in one
- * table, `sp__versions`. Each kind has up to two:
- *
- * - `all` counts every committed transaction that wrote a row of the kind;
- * - `published` (kinds with drafts) counts only those that wrote a row which is published before
- *   or after the write, so a visitor who reads published rows only never has a counter that moves
- *   for a draft.
- *
- * Every pipeline write reports through Extensions::onWritten inside its transaction: API and
- * action writes, hooks, jobs, the CLI, wp-admin and core REST saves. The counters are written as
- * that transaction's last statements, just before COMMIT. They commit or roll back with the
- * write, and a kind's counter row is locked only while the commit runs, so a slow handler never
- * makes other writers of the kind wait. Kinds are taken in name order, so transactions that wrote
- * the same kinds can't deadlock on their counters.
- *
- * The numbers never leave the server in the clear: Token seals them.
- */
 final class Versions {
 
 	public const ALL         = 'all';
@@ -36,11 +18,9 @@ final class Versions {
 	public const CACHE_GROUP = 'sp_live_revisions';
 	public const CACHE_TTL   = 3600;
 
-	/** @var array<string, bool> collection => whether its `published` counter moves too */
 	private static array $pending = array();
 	private static bool $armed    = false;
 
-	/** @var array<string, int> "kind\0scope" => committed revision bumped during this HTTP request */
 	private static array $request_bumps = array();
 
 	public static function register(): void {
@@ -59,7 +39,6 @@ final class Versions {
 		}
 	}
 
-	/** `transition_post_status`: a post of a SpacePress kind moved into or out of the trash. */
 	public static function trashed( string $new, string $old, \WP_Post $post ): void { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.newFound -- Preserve the existing PHP parameter name.
 		if ( $new === $old || ( 'trash' !== $new && 'trash' !== $old ) ) {
 			return;
@@ -72,7 +51,6 @@ final class Versions {
 		self::touch( $store->db, $collection, 'publish' === $new || 'publish' === $old );
 	}
 
-	/** Extensions::onWritten: inside the write's transaction. */
 	public static function written( string $op, string $collection, array $row, ?array $previous ): void {
 		$db    = db();
 		$spec  = $db->schema()->collections()[ $collection ] ?? null;
@@ -80,18 +58,10 @@ final class Versions {
 		if ( null === $spec || ! $store instanceof CompositeStore ) {
 			return;
 		}
-		// Published before or after. A row whose status can't be told counts as published: a
-		// counter may move once too often, never once too rarely. A kind without drafts has no
-		// `published` counter.
 		$draft = static fn ( ?array $r ): bool => null === $r || ( array_key_exists( 'status', $r ) && 'published' !== $r['status'] );
 		self::touch( $store->db, $collection, ( $spec['drafts'] ?? false ) && ( ! $draft( $row ) || ! $draft( $previous ) ) );
 	}
 
-	/**
-	 * Counts one change to $collection in $connection's open transaction, or at once when none is
-	 * open; $published also moves the `published` counter of a kind with drafts. For writes that
-	 * don't pass the write pipeline (scheduled promotion).
-	 */
 	public static function touch( Connection $connection, string $collection, bool $published = false ): void {
 		self::$pending[ $collection ] = ( $published || ( self::$pending[ $collection ] ?? false ) );
 		if ( self::$armed ) {
@@ -131,12 +101,6 @@ final class Versions {
 		);
 	}
 
-	/**
-	 * The committing transaction's last statements: bump each touched counter and read back its
-	 * exact committed version while still holding the row lock.
-	 *
-	 * @return list<array{string, string, int}> committed [kind, scope, version] tuples
-	 */
 	private static function flush( Connection $connection ): array {
 		$pending       = self::$pending;
 		self::$pending = array();
@@ -159,13 +123,6 @@ final class Versions {
 		return $committed;
 	}
 
-	/**
-	 * Record committed DB revisions for response piggybacking and invalidate cached revision
-	 * entries by atomically advancing each counter's cache generation. Failures in the cache layer
-	 * are logged and never alter the outcome of an already-committed write.
-	 *
-	 * @param list<array{string, string, int}> $committed [kind, scope, version]
-	 */
 	private static function publish_committed( array $committed ): void {
 		if ( array() === $committed ) {
 			return;
@@ -266,10 +223,6 @@ final class Versions {
 		return array_values( $out );
 	}
 
-	/**
-	 * Read the currently cached revision for `($kind, $scope)` without hitting the database, or
-	 * `null` on a cache miss.
-	 */
 	public static function cached_version( string $kind, string $scope, bool $force = false ): ?int {
 		if ( ! function_exists( 'wp_cache_get' ) ) {
 			return null;
@@ -285,47 +238,28 @@ final class Versions {
 		return $v_found && is_numeric( $val ) ? (int) $val : null;
 	}
 
-	/**
-	 * Committed topic bumps observed during this PHP request (`"kind\0scope" => version`).
-	 *
-	 * @return array<string, int>
-	 */
 	public static function request_bumps(): array {
 		return self::$request_bumps;
 	}
 
-	/**
-	 * Merge previously captured per-request bumps back into the current ledger (for nested dispatches).
-	 *
-	 * @param array<string, int> $bumps
-	 */
 	public static function merge_request_bumps( array $bumps ): void {
 		foreach ( $bumps as $key => $version ) {
 			self::$request_bumps[ $key ] = max( (int) ( self::$request_bumps[ $key ] ?? 0 ), (int) $version );
 		}
 	}
 
-	/** Reset the per-request committed bump ledger (used between isolated requests and tests). */
 	public static function reset_request_bumps(): void {
 		self::$request_bumps = array();
 	}
 
-	/** Object-cache generation key for one `(kind, scope)` invalidation epoch. */
 	public static function gen_key( string $kind, string $scope ): string {
 		return 'gen:' . $kind . ':' . $scope;
 	}
 
-	/** Object-cache key for one `(kind, scope)` cached revision value. */
 	public static function cache_key( string $kind, string $scope, ?int $gen = null ): string {
 		return null === $gen ? 'rev:' . $kind . ':' . $scope : 'rev:' . $kind . ':' . $scope . ':' . $gen;
 	}
 
-	/**
-	 * The counters of $pairs as they stand now, 0 for one never written, in $pairs' order.
-	 *
-	 * @param list<array{string, string}> $pairs [kind, scope]
-	 * @return list<int>
-	 */
 	public static function read( Connection $connection, array $pairs ): array {
 		if ( array() === $pairs ) {
 			return array();

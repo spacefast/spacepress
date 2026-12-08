@@ -1,4 +1,3 @@
-// "spacepress/admin": SpacePress Admin screens, dashboard widgets, and dashboards.
 import type { Action, AnyAction } from "./index.d.ts";
 
 declare const screenBrand: unique symbol;
@@ -21,7 +20,6 @@ export interface ScreenField {
 
 type ScreenFields<F extends string> = { [K in F]: ScreenField };
 type ActionInputOf<A> = A extends Action<infer I, any> ? I : never;
-/** An action's input where any value may also be `item("field")`. */
 type WithItems<T> =
   | ItemRef
   | (T extends readonly (infer E)[] ? readonly WithItems<E>[] : T extends object ? { [K in keyof T]: WithItems<T[K]> } : T);

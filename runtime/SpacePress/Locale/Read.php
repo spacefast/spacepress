@@ -10,21 +10,12 @@ use SpacePress\Viewer;
 
 use function SpacePress\db;
 
-/**
- * Localized reads (§7.3). `locale` becomes a Locale\Filter under `where` (compiled by Sql); `*` reads
- * every row. API list reads default to locales.default. A read pinned to one primary key names that
- * row: without `locale` it is returned as is; with `locale` its group's row in that locale is. Trusted
- * reads (hooks, CLI, the write pipeline) see rows as stored, every locale, unless they pass `locale`.
- * `with`: a `one` relation resolves the stored id; a `many` relation resolves to each localized parent
- * row's own locale (Db::attach, with the same per-group fallback), and follows an explicit query locale
- * under a non-localized parent.
- */
 final class Read {
 
 	public static function query( string $collection, array &$opts, ?Viewer $viewer, string $ptr ): void {
 		$schema = db()->schema();
 		if ( $schema->locales() === null || ! $schema->hasCollection( $collection ) ) {
-			return; // nothing is localized here: a `locale` option stays unknown and Db rejects it
+			return;
 		}
 		$has    = array_key_exists( 'locale', $opts );
 		$locale = $opts['locale'] ?? null;
@@ -45,9 +36,6 @@ final class Read {
 					|| ( is_array( $nested ) && array_key_exists( 'locale', $nested ) ) ) {
 					continue;
 				}
-				// `one` stores a specific row's id. Under a localized parent, `many` children are read
-				// in each parent row's own locale by Db::attach (a page may mix locales through
-				// fallback); under a non-localized parent they follow an explicit query locale.
 				if ( 'many' === $rel['kind'] && $localized ) {
 					continue;
 				}
@@ -73,7 +61,6 @@ final class Read {
 		$opts['where'] = null !== $pinned || ! isset( $opts['where'] ) ? array( 'locale' => $filter ) : array( 'AND' => array( $opts['where'], array( 'locale' => $filter ) ) );
 	}
 
-	/** `translations` (locale => id, a JSON object) in locales.all order; API viewers never see the hidden `translationGroup`. */
 	public static function read( array $rows, string $collection, ?Viewer $viewer ): array {
 		if ( array() === $rows || ! Module::localized( $collection ) ) {
 			return $rows;
@@ -85,8 +72,6 @@ final class Read {
 			if ( ! array_key_exists( 'locale', $row ) ) {
 				continue;
 			}
-			// Current membership for every row, revision snapshots included (§7.3: one query per page),
-			// resolved through the row's primary key, so a snapshot taken before its row had a group counts.
 			$members = null === $current ? Module::members( $row, $pk ) : ( $current[ Js::str( $row[ $pk ] ) ] ?? array( $row['locale'] => $row[ $pk ] ) );
 			uksort( $members, static fn ( $a, $b ) => ( $order[ $a ] ?? PHP_INT_MAX ) <=> ( $order[ $b ] ?? PHP_INT_MAX ) );
 			$row['translations'] = $members;
@@ -99,12 +84,6 @@ final class Read {
 		return $rows;
 	}
 
-	/**
-	 * pk => [locale => pk] of each row's current group (the row's stored group, not a snapshot's),
-	 * from two queries on the store.
-	 *
-	 * @return array<string, array<string, int|string>>
-	 */
 	private static function groups( string $collection, array $rows, string $pk ): array {
 		$ids = array_values( array_unique( array_column( $rows, $pk ) ) );
 		if ( array() === $ids ) {
@@ -112,7 +91,7 @@ final class Read {
 		}
 		$select   = static fn ( array $where ) => db()->store()->select( $collection, \SpacePress\Sql::select( db()->schema(), db()->store(), $collection, array( 'where' => $where ) ) );
 		$pk_col   = db()->schema()->collection( $collection )['columns'][ $pk ];
-		$key      = static fn ( mixed $v ) => \SpacePress\Schema::decode( $pk_col, $v ); // the column's own type: text ids stay text
+		$key      = static fn ( mixed $v ) => \SpacePress\Schema::decode( $pk_col, $v );
 		$group_of = array();
 		foreach ( $select( array( $pk => array( 'in' => $ids ) ) ) as $raw ) {
 			$group_of[ Js::str( $key( $raw[ $pk ] ) ) ] = $raw['translationGroup'];

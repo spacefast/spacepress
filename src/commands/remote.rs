@@ -1,18 +1,11 @@
-//! A WordPress site running the SpacePress plugin, over HTTP: finding its REST API, the credential
-//! every remote command signs in with ([`sign_in`]), and its deploy receiver
-//! (`/wp-json/spacepress-deploy/v1`, served by runtime/spacepress-plugin/src/Receiver.php).
 use crate::sync::client::Credential;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// The deploy protocol this command speaks (`Site::PROTOCOL` in the plugin).
 pub(crate) const PROTOCOL: u64 = 1;
 const NAMESPACE: &str = "spacepress-deploy/v1";
 
-/// A site's URL as it is stored and compared: scheme, host, port and path, no trailing slash. An
-/// address that carries a user or password is refused without being repeated: it would land in the
-/// terminal's scrollback and in logs.
 pub(crate) fn normalize(site: &str) -> Result<String, String> {
     let url = url::Url::parse(site).map_err(|e| match site.contains('@') {
         true => format!("a site is an http(s) URL without a user or password, like https://example.com ({e})"),
@@ -45,19 +38,14 @@ fn agent(seconds: u64) -> ureq::Agent {
         .into()
 }
 
-/// What WordPress's REST index says about a site, signed out.
 pub(crate) struct Discovered {
     /// The REST root that answered: `<site>/wp-json`, or `<site>/?rest_route=` without pretty permalinks.
     pub(crate) rest: String,
     pub(crate) name: String,
-    /// Core's Authorize Application screen, when the site accepts application passwords.
     pub(crate) authorize: Option<String>,
-    /// The SpacePress plugin is active.
     pub(crate) plugin: bool,
 }
 
-/// Read the site's REST index. Redirects are reported, never followed: a credential is only ever
-/// sent to the address the user typed.
 pub(crate) fn discover(site: &str) -> Result<Discovered, String> {
     let agent = agent(30);
     let mut last = String::new();
@@ -101,8 +89,6 @@ pub(crate) fn discover(site: &str) -> Result<Discovered, String> {
     Err(format!("{site} does not look like a WordPress site: {last}"))
 }
 
-/// Where `spacepress login` keeps credentials: `SP_CONFIG_DIR`, else `$XDG_CONFIG_HOME/sp`, else
-/// `~/.config/sp`.
 fn config_dir() -> Result<PathBuf, String> {
     let env = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
     env("SP_CONFIG_DIR")
@@ -132,7 +118,6 @@ fn read_sites() -> Result<serde_json::Map<String, Value>, String> {
     }
 }
 
-/// Written by rename with owner-only permissions: the file holds application passwords.
 fn write_sites(sites: serde_json::Map<String, Value>) -> Result<(), String> {
     let path = sites_file()?;
     let dir = path.parent().expect("sites.json has a directory");
@@ -152,7 +137,6 @@ fn write_sites(sites: serde_json::Map<String, Value>) -> Result<(), String> {
     Ok(())
 }
 
-/// Keep `user:application-password` for `site`, with the REST root that answered.
 pub(crate) fn store(site: &str, rest: &str, user: &str, password: &str) -> Result<PathBuf, String> {
     let mut sites = read_sites()?;
     sites.insert(
@@ -163,14 +147,12 @@ pub(crate) fn store(site: &str, rest: &str, user: &str, password: &str) -> Resul
     sites_file()
 }
 
-/// Stored local credential entry for one site in `sites.json`.
 pub(crate) struct StoredSite {
     pub(crate) rest: String,
     pub(crate) user: String,
     pub(crate) password: String,
 }
 
-/// Outcome of attempting to revoke a stored WordPress Application Password remotely.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum RevokeStatus {
     Revoked,
@@ -178,7 +160,6 @@ pub(crate) enum RevokeStatus {
     Failed(String),
 }
 
-/// Read the stored credential for `site` without modifying `sites.json`.
 pub(crate) fn stored(site: &str) -> Result<Option<StoredSite>, String> {
     let sites = read_sites()?;
     let Some(entry) = sites.get(site) else {
@@ -292,7 +273,6 @@ pub(crate) fn revoke_app_password(site: &str, stored: &StoredSite) -> RevokeStat
     }
 }
 
-/// Forget `site`'s credential here. True when there was one.
 pub(crate) fn forget(site: &str) -> Result<bool, String> {
     let mut sites = read_sites()?;
     let had = sites.remove(site).is_some();
@@ -305,24 +285,14 @@ pub(crate) fn forget(site: &str) -> Result<bool, String> {
 const PASSWORD_ENV: &str = "SP_APP_PASSWORD";
 const TOKEN_ENV: &str = "SP_TOKEN";
 
-/// The usage line of every command that talks to a site and takes either credential.
 pub(crate) const SIGN_IN: &str = "       sign in first with: spacepress login <site-url>   (in CI: SP_APP_PASSWORD=user:application-password or SP_TOKEN=<bearer token>)";
 
-/// A credential for one site, and where it came from.
 pub(crate) struct SignIn {
     pub(crate) credential: Credential,
-    /// The REST root that answered `spacepress login`, when this is the credential it stored.
     pub(crate) rest: Option<String>,
 }
 
-/// The one way every remote command (push, sync, pull, export, abilities pull, doctor) gets its
-/// credential for `site`. `SP_APP_PASSWORD` (`user:application-password`) or `SP_TOKEN` (a bearer
-/// token from the identity plugin) in the environment is an explicit override, for CI and scripts
-/// where nobody runs `spacepress login`; setting both is an error. Otherwise the credential
-/// `spacepress login` stored for this site. `Ok(None)` when there is neither.
 pub(crate) fn sign_in(site: &str) -> Result<Option<SignIn>, String> {
-    // An address that carries a user or password is refused here, without repeating it, before any
-    // message could name it.
     let key = normalize(site)?;
     let env = |name: &str| std::env::var(name).ok().filter(|s| !s.is_empty());
     match (env(PASSWORD_ENV), env(TOKEN_ENV)) {
@@ -344,7 +314,6 @@ pub(crate) fn sign_in(site: &str) -> Result<Option<SignIn>, String> {
         }
         (None, None) => {}
     }
-    // Stored under the address `spacepress login` was given, normalized the same way.
     let sites = read_sites()?;
     let Some(entry) = sites.get(&key) else {
         return Ok(None);
@@ -364,13 +333,11 @@ pub(crate) fn sign_in(site: &str) -> Result<Option<SignIn>, String> {
     }))
 }
 
-/// [`sign_in`], for a command that can't work signed out.
 pub(crate) fn require(site: &str) -> Result<SignIn, String> {
     let site = normalize(site)?;
     sign_in(&site)?.ok_or_else(|| format!("not signed in to {site}. Run: spacepress login {site}"))
 }
 
-/// The site a project deploys to (`.sp/site.json`, written by `spacepress login` inside a project).
 pub(crate) fn linked(project: &Path) -> Option<String> {
     let bytes = std::fs::read(project.join(".sp/site.json")).ok()?;
     serde_json::from_slice::<Value>(&bytes).ok()?["site"]
@@ -385,7 +352,6 @@ pub(crate) fn link(project: &Path, site: &str) -> Result<(), String> {
     )
 }
 
-/// A refused or failed call to the receiver: WordPress's error code and message, and its `data`.
 #[derive(Debug)]
 pub(crate) struct Refused {
     pub(crate) code: String,
@@ -399,7 +365,6 @@ impl std::fmt::Display for Refused {
     }
 }
 
-/// The deploy receiver of one site, signed in.
 pub(crate) struct Api {
     agent: ureq::Agent,
     rest: String,
@@ -408,7 +373,6 @@ pub(crate) struct Api {
 }
 
 impl Api {
-    /// `credential` is `user:application-password`.
     pub(crate) fn new(site: &str, rest: &str, credential: &str) -> Api {
         Api {
             agent: agent(600),
@@ -418,8 +382,6 @@ impl Api {
         }
     }
 
-    /// The receiver for `site`, signed in as [`sign_in`] says. Deploying takes an application
-    /// password: the plugin loads a deployment's code only for a request that signed in with one.
     pub(crate) fn connect(site: &str) -> Result<Api, String> {
         let signed = require(site)?;
         let Credential::AppPassword(password) = &signed.credential else {
@@ -440,7 +402,6 @@ impl Api {
         Ok(Api::new(site, &rest, password))
     }
 
-    /// `<rest>/spacepress-deploy/v1<path>` with query pairs, on either REST root form.
     fn url(&self, path: &str, query: &[(&str, &str)]) -> String {
         let mut url = format!("{}/{NAMESPACE}{path}", self.rest);
         let mut separator = if url.contains('?') { '&' } else { '?' };
@@ -594,7 +555,6 @@ mod tests {
             pretty.url("/plugin", &[("sha256", "ab")]),
             "https://example.test/wp-json/spacepress-deploy/v1/plugin?sha256=ab"
         );
-        // Without pretty permalinks the route is itself a query value, so further pairs follow `&`.
         let plain = Api::new("https://example.test", "https://example.test/?rest_route=", "u:p");
         assert_eq!(
             plain.url("/deployments/1/trees/app", &[("index", "0"), ("total", "2")]),
@@ -654,7 +614,6 @@ mod tests {
         use std::io::{BufRead as _, BufReader, Write as _};
         use std::net::TcpListener;
 
-        // Non-loopback HTTP destination is rejected BEFORE making any network call.
         let unencrypted = StoredSite {
             rest: "http://example.invalid/wp-json".into(),
             user: "admin".into(),
@@ -666,7 +625,6 @@ mod tests {
             "{refused:?}"
         );
 
-        // Introspect succeeds (200) but DELETE returns 403 Forbidden -> must report Failed, not AlreadyInvalid.
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let addr = listener.local_addr().unwrap();
         let handle = std::thread::spawn(move || {

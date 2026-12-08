@@ -1,9 +1,3 @@
-// The components Markdown pages write as tags. Re-export this file from one of the app's
-// sp/components/ files to make them blocks:
-//
-//     // sp/components/docs.tsx
-//     import "@spacepress/docs/docs.css";
-//     export * from "@spacepress/docs/blocks";
 export {
   Accordion,
   AccordionItem,

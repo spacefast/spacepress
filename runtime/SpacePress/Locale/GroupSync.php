@@ -11,25 +11,14 @@ use SpacePress\Viewer;
 
 use function SpacePress\db;
 
-/**
- * Translation groups on write (§7.3). Create: `locale` defaults to locales.default; `translationOf`
- * joins that row's group (at most one row per locale) and pre-fills every synced column, refusing a
- * payload value that differs. Update: `locale` is immutable; a write that changes synced columns
- * applies them to every other row of the group through the update pipeline (hooks and revisions per
- * row). A viewer-bound update requires read access to the siblings before it can propagate. A row
- * that joins a group outside the API (Polylang's "+" in wp-admin) adopts the values of the group's
- * oldest row. Delete removes only that row, so the group shrinks.
- */
 final class GroupSync {
 
-	/** @var array<string, true> translation groups whose synced values are being propagated right now */
 	private static array $active = array();
-	/** @var list<array{string, string, int|string, list<string>}> [collection, locale, source pk, supplied synced columns] of API translation creates awaiting persistence */
 	private static array $joining = array();
 
 	public static function normalize( string $op, string $collection, array &$data, ?array $existing, ?Viewer $viewer, array $provided ): void {
 		if ( ! Module::localized( $collection ) ) {
-			return; // `translationOf` stays an unknown field there
+			return;
 		}
 		foreach ( array( 'translations', 'translationGroup' ) as $system ) {
 			if ( array_key_exists( $system, $data ) ) {
@@ -45,18 +34,11 @@ final class GroupSync {
 		unset( $data['translationOf'] );
 	}
 
-	/**
-	 * Prepares a create's group membership without persisting it (operations may replay before
-	 * persistence): one row per locale is enforced where the row is stored, by the
-	 * (translationGroup, locale) index on tables and under a group lock in Wp\Polylang::assign.
-	 */
 	public static function write( string $op, string $collection, array &$data, ?array $existing, ?Viewer $viewer, array $provided ): void {
 		if ( ! Module::localized( $collection ) ) {
 			return;
 		}
 		if ( 'update' === $op ) {
-			// Group sync compares this write with the row as this request read it, so that read must
-			// be current: a write based on a stale row (another request changed the group) is a 409.
 			Lock::unchanged( $collection, $existing[ db()->schema()->collection( $collection )['primaryKey'] ] );
 
 			return;
@@ -86,31 +68,22 @@ final class GroupSync {
 			),
 			$v
 		);
-		// The caller must be able to read the source. Values are copied from storage, not from the
-		// caller's (possibly field-filtered) view; but a supplied synced value is compared only with
-		// what the caller can see, so the check never reveals a hidden value.
 		$visible = null === $viewer ? null : $find( $viewer );
 		if ( ( null !== $viewer && null === $visible ) || ( $source = $find( null ) ) === null ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
 			throw HttpError::invalidInput( "No $collection row with $pk " . Js::str( $of ), '/translationOf' );
 		}
 		$visible ??= $source;
-		// Copy every synced column the caller left out. A supplied one is kept and compared with the
-		// group once persisted (the persistence continuation, after any idempotent replay), except a
-		// column the caller can't read: that is refused here, whatever its value, so nothing leaks.
 		$supplied = array();
 		foreach ( Module::synced( $spec ) as $col ) {
 			if ( ! array_key_exists( $col, $provided ) ) {
 				$data[ $col ] = $source[ $col ];
 			} elseif ( ! array_key_exists( $col, $visible ) || ! Module::same( $visible[ $col ], $source[ $col ] ) ) {
-				// Not fully readable by the caller (the column, or a sub-field of it, is hidden).
 				throw self::synced( $col );
 			} else {
 				$supplied[] = $col;
 			}
 		}
 		if ( array() === self::$joining ) {
-			// Entries live for one transaction: a create that replays a receipt never persists, so
-			// its entry must not survive to match a later create.
 			db()->store()->afterCommit(
 				static function (): void {
 					self::$joining = array();
@@ -128,9 +101,9 @@ final class GroupSync {
 		}
 		self::$joining[] = array( $collection, $data['locale'], $source[ $pk ], $supplied );
 		if ( Module::polylang( $collection ) ) {
-			$data['translations'] = Module::members( $source, $pk ); // the group WpPostStore::insert joins
+			$data['translations'] = Module::members( $source, $pk );
 		} else {
-			if ( null === $source['translationGroup'] ) { // a row from before the collection was localized
+			if ( null === $source['translationGroup'] ) {
 				$source['translationGroup'] = self::uuid();
 				db()->store()->update( $collection, $source[ $pk ], array( 'translationGroup' => $source['translationGroup'] ) );
 			}
@@ -138,7 +111,6 @@ final class GroupSync {
 		}
 	}
 
-	/** Check the final patch (including beforeUpdate changes) before the source row is written. */
 	public static function requireReadableSiblings( string $collection, array $row, array $previous, ?Viewer $viewer ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( null === $viewer || ! Module::localized( $collection ) ) {
 			return;
@@ -156,11 +128,11 @@ final class GroupSync {
 		}
 		$spec = db()->schema()->collection( $collection );
 		$pk   = $spec['primaryKey'];
-		if ( null !== $previous && $row['locale'] !== $previous['locale'] ) { // also after hooks, also inside group writes
+		if ( null !== $previous && $row['locale'] !== $previous['locale'] ) {
 			throw HttpError::invalidInput( 'locale cannot be changed; create a translation instead', '/locale' );
 		}
 		if ( isset( self::$active[ self::key( $collection, $row, $pk ) ] ) ) {
-			return; // this row is being given its group's values; the outer write checks the group
+			return;
 		}
 		if ( null === $previous ) {
 			$members = Module::members( $row, $pk );
@@ -173,7 +145,7 @@ final class GroupSync {
 				}
 			}
 			null === $join
-				? self::adopt( $collection, $row ) // a row that joined a group outside the API (wp-admin "+")
+				? self::adopt( $collection, $row )
 				: self::joined( $collection, $row, $join[2], $join[3] );
 		} elseif ( ( $changed = self::synced_changes( $spec, $row, $previous ) ) !== array() ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
 			$siblings = self::siblings( $collection, $row, $pk );
@@ -191,12 +163,9 @@ final class GroupSync {
 						if ( array() === $patch ) {
 							continue;
 						}
-						// Hooks on the source or an earlier sibling can change this sibling's read scope.
 						if ( null !== $viewer ) {
 							db()->requireReadableTranslations( $collection, array( $sibling[ $pk ] ), $viewer );
 						}
-						// A sibling the same bulk update covers is written now, once, with that update's
-						// own patch plus the group's values (its hooks then don't run a second time).
 						if ( ! db()->updateWithin( $collection, $row[ $pk ], $sibling[ $pk ], $patch ) ) {
 							db()->update( $collection, $patch, array( $pk => $sibling[ $pk ] ) );
 						}
@@ -218,20 +187,12 @@ final class GroupSync {
 		return $changed;
 	}
 
-	/** Lock current membership so a translation created concurrently cannot be missed. */
 	private static function siblings( string $collection, array $row, string $pk ): array {
 		$members = Lock::members( $collection, $row, Module::members( $row, $pk ) );
 
 		return array_values( array_filter( $members, static fn ( $id ) => $id !== $row[ $pk ] ) );
 	}
 
-	/**
-	 * An API translation, now stored: the group is locked (joins serialize), the source must still
-	 * be the committed version, and every synced value must equal the source's (422 for a value the
-	 * caller supplied, 409 when the copied one went stale).
-	 *
-	 * @param list<string> $supplied
-	 */
 	private static function joined( string $collection, array $row, int|string $source, array $supplied ): void {
 		$pk = db()->schema()->collection( $collection )['primaryKey'];
 		Lock::members( $collection, $row, Module::members( $row, $pk ) );
@@ -256,12 +217,6 @@ final class GroupSync {
 		return HttpError::invalidInput( "$col is synced across translations; change it on any row to change all", HttpError::seg( $col ) );
 	}
 
-	/**
-	 * The group invariant, checked after every write to a localized row once its group writes are
-	 * done: every current member (re-read now, so members that hooks created count) agrees on every
-	 * synced column. Hooks run per row and may write anything; a divergent group fails the whole
-	 * write with 409 conflict.
-	 */
 	private static function agrees( string $collection, int|string $id ): void {
 		$spec = db()->schema()->collection( $collection );
 		$pk   = $spec['primaryKey'];
@@ -292,12 +247,6 @@ final class GroupSync {
 		}
 	}
 
-	/**
-	 * Every row of $rows (one intended group, oldest first) takes the oldest row's synced values;
-	 * the rows must then agree on every synced column (hooks run per row), or 409 conflict.
-	 *
-	 * @param non-empty-list<array> $rows
-	 */
 	public static function adoptAll( string $collection, array $rows ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$spec   = db()->schema()->collection( $collection );
 		$pk     = $spec['primaryKey'];
@@ -314,10 +263,9 @@ final class GroupSync {
 				self::quietly( self::key( $collection, $row, $pk ), static fn () => db()->update( $collection, $patch, array( $pk => $row[ $pk ] ) ) );
 			}
 		}
-		self::agrees( $collection, $source[ $pk ] ); // the group as it is now, members hooks created included
+		self::agrees( $collection, $source[ $pk ] );
 	}
 
-	/** Give $row (decoded, `translations` filled) the synced values of its group's oldest row, unless it is that row. */
 	public static function adopt( string $collection, array $row ): void {
 		$spec   = db()->schema()->collection( $collection );
 		$pk     = $spec['primaryKey'];
@@ -341,18 +289,16 @@ final class GroupSync {
 		}
 		if ( array() !== $patch ) {
 			self::quietly( self::key( $collection, $row, $pk ), static fn () => db()->update( $collection, $patch, array( $pk => $row[ $pk ] ) ) );
-			self::agrees( $collection, $row[ $pk ] ); // the adopting row's hooks may have rewritten what it adopted
+			self::agrees( $collection, $row[ $pk ] );
 		}
 	}
 
-	/** A translation group's identity while its members don't change: its oldest member. */
 	private static function key( string $collection, array $row, string $pk ): string {
 		$ids = array_values( Module::members( $row, $pk ) );
 
 		return $collection . ':' . Js::str( array() === $ids ? $row[ $pk ] : min( $ids ) );
 	}
 
-	/** Propagation writes are trusted pipeline updates that must not re-propagate within the same group. */
 	private static function quietly( string $group, callable $fn ): void { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP parameter name.
 		$was                    = self::$active[ $group ] ?? null;
 		self::$active[ $group ] = true;

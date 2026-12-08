@@ -1,22 +1,4 @@
 #!/usr/bin/env node
-// Census of live Zero 0.8 Spaces against `spacepress-migrate --from zero app`.
-//
-//   node migrate/zero/census/census.mjs --data <dir> --zero <label>=<binary> [--zero ...]
-//        [--users] [--jobs N] [--json <summary.json>] [--per-space <detail.json>]
-//
-// <dir> holds one `<version_id>.json` finalize payload per Space. When the source is
-// recovered, put it at `<dir>/sources/<version_id>/`; every file in the payload's
-// `artifact.sourceManifest.files` must match its recorded SHA-256 there, or it is not used.
-//
-// For each Space and each binary, the outcome is exactly one of:
-//   accepted        source recovered and verified, and the dry run exits 0 with status "dry-run"
-//   refused         at least one converter error is a refusal (classify.mjs), from the source run
-//                   or, without source, from the run over the capsule rebuilt from the payload
-//   not recoverable no refusal, and no verified source: what remains needs the original source
-// Every census rule beyond the converter's own errors is listed in RULES below.
-//
-// The summary printed to stdout and written by --json has counts only. --per-space writes version
-// ids; keep that file with the data, never in a repository.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -28,7 +10,6 @@ import { classify, SOURCE_NOT_RECOVERABLE } from "./classify.mjs";
 import { clientFacts } from "./extract.mjs";
 import { writeCapsule } from "./reconstruct.mjs";
 
-/** Census rules on the payload itself, applied before the converter runs. */
 export const RULES = {
   // The source would draw `ImageResponse` with JSX, which the converter refuses on the server.
   // The bundle has that JSX compiled away, so the census reads the SDK import instead; esbuild
@@ -71,7 +52,6 @@ function args(argv) {
   return out;
 }
 
-/** True when every recorded source file is under `dir` with its recorded hash. */
 export function verifySource(artifact, dir) {
   const files = artifact?.sourceManifest?.files ?? [];
   if (files.length === 0 || !fs.existsSync(dir)) return false;
@@ -89,21 +69,11 @@ export function verifySource(artifact, dir) {
   return true;
 }
 
-/**
- * A client app without pages (0.8 served `client/` as a single-page app when a capsule had no pages)
- * converts to v2 static files with a bridge for `@spacefast/zero/client` (migrate/src/zero/client.rs).
- * Its body is not in the payload, so the census decides only what the uploaded `client.js` shows: the
- * platform modules it imports and the SDK names it uses. Each label matches a Z08_CLIENT_* code.
- */
-// The 0.8 client names the bridge provides (BRIDGED in app/client.rs).
 const BRIDGED = new Set(["useQuery", "useMutation", "useAction", "usePaginatedQuery", "queryOptions", "createClient", "useAuth", "signOut", "Router", "Routes", "Route", "Link", "navigate", "useLocation", "useNavigate", "useParams"]);
 const SIGN_IN = ["SignInWithGoogle", "SignInWithGravatar", "SignInWithSpacefast", "signInWithGoogle", "signInWithGravatar", "signInWithSpacefast", "getIdentity", "getCurrentUser", "retryAuth", "canAccessApp"];
 const CONNECTORS = ["useConnectorState", "useConnectorRoleState", "retryConnectorQueries"];
-// What the 0.8 import map answered (`platform()` in app/client.rs); anything else bare is a package.
 const PLATFORM = /^(?:@spacefast\/zero\/(?:client|kit|charts)|(?:@spacefast\/compat-lakebed|lakebed)\/client|preact(?:\/.*)?|react(?:\/.*)?|react-dom(?:\/.*)?|react-is|lucide-react|recharts)$/;
 
-// The labels match classify.mjs's client rules, so a census refusal and a converter refusal of the
-// same thing count as one reason.
 export const CLIENT_RULES = [
   ["client: kit components", (c) => c.modules.has("@spacefast/zero/kit")],
   ["client: charts", (c) => c.modules.has("@spacefast/zero/charts") || c.modules.has("recharts")],
@@ -112,27 +82,19 @@ export const CLIENT_RULES = [
   ["client: connector state", (c) => CONNECTORS.some((n) => c.zero.has(n))],
   ["client: content reads", (c) => c.zero.has("contentQueryOptions")],
   ["client: 0.8 sign-in", (c) => SIGN_IN.some((n) => c.zero.has(n))],
-  // Any other name the 0.8 SDK module gives that the bridge lacks.
   ["client: other 0.8 client API", (c) => [...c.zero].some((n) => !BRIDGED.has(n) && n !== "storage" && n !== "authenticatedFetch" && n !== "contentQueryOptions" && !SIGN_IN.includes(n) && !CONNECTORS.includes(n))],
-  // client.js leaves only platform modules external, so a bare import that isn't one is a package
-  // 0.8's import map answered (lucide-react) or the client bundled; both need a prebuilt bundle.
   ["client: npm package", (c) => [...c.modules].some((m) => !m.startsWith(".") && !m.startsWith("/") && (!PLATFORM.test(m) || m === "lucide-react"))],
   ["client: import outside the capsule", (c) => [...c.modules].some((m) => m.startsWith("/") || m.startsWith("../"))],
   ["client: dynamic import", (c) => c.dynamicImport],
   ["client: non-script import", (c) => [...c.modules].some((m) => /\.(svg|png|jpe?g|gif|webp|woff2?|json|wasm)$/i.test(m))],
 ];
 
-/** True for a capsule 0.8 served as a single-page client app. */
 export function standaloneClient(artifact) {
   const files = new Set((artifact?.sourceManifest?.files ?? []).map((f) => f.path));
   const client = artifact?.sourceManifest?.entries?.client;
   return (artifact?.pages ?? []).length === 0 && Boolean(client) && files.has(client);
 }
 
-/**
- * What the payload decides before any converter runs: census-rule refusals, and what only the
- * source can settle. `ts` reads the uploaded `client.js` when the payload kept it.
- */
 export function payloadCensus(ts, finalize) {
   const artifact = finalize?.artifact ?? finalize;
   const out = { refusals: [], missing: [] };
@@ -143,11 +105,6 @@ export function payloadCensus(ts, finalize) {
   return out;
 }
 
-/**
- * A converter run's report, or null when the run is a tool failure: a signal or an exit code other
- * than 0 (written) and 1 (refused), output that is not one complete JSON report, or a status that
- * contradicts the exit code. A failure is never a census outcome; it invalidates the run.
- */
 export function converterReport({ code, signal, stdout }) {
   if (signal || (code !== 0 && code !== 1)) return null;
   let report;
@@ -174,11 +131,9 @@ function run(bin, input, out, users) {
   });
 }
 
-/** One Space's outcome for one binary. */
 export function outcome({ verified, report, census, missing: unrecorded = [] }) {
   const errors = (report?.errors ?? []).map(classify);
   const refusals = [...new Set([...census, ...errors.filter((e) => e.kind === "refusal").map((e) => e.label)])].sort();
-  // The converter's own stable codes (Z08_*), whatever their kind; a report without codes adds none.
   const codes = [...new Set((report?.errors ?? []).map((e) => e.code).filter(Boolean))].sort();
   const missing = [...new Set(errors.filter((e) => e.kind === "source").map((e) => e.label))].sort();
   if (verified && report?.status === "dry-run" && census.length === 0) return { outcome: "accepted", refusals, missing, codes };
@@ -187,7 +142,6 @@ export function outcome({ verified, report, census, missing: unrecorded = [] }) 
     const all = [...new Set([...missing, ...unrecorded])].sort();
     return { outcome: "not recoverable", refusals, missing: all.length ? all : ["stored payload only"], codes };
   }
-  // Verified source whose only errors are source-kind still did not convert.
   return { outcome: "refused", refusals: ["converter error on recovered source"], missing, codes };
 }
 
@@ -236,7 +190,6 @@ export function summarize(label, perSpace) {
     notRecoverable,
     share: { accepted: share(accepted), refused: share(refused), notRecoverable: share(notRecoverable) },
     refusedBy: rank(refusedBy),
-    // Spaces whose converter report carries each code (a Space counts once per code).
     codes: rank(codedBy).map(({ reason, spaces }) => ({ code: reason, spaces })),
     soleRefusal: rank(onlyRefusal),
     notRecoverableBy: rank(missingBy),
@@ -252,7 +205,6 @@ async function main() {
     .sort();
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "census-08-"));
   try {
-    // Rebuild each capsule once; every binary reads the same input.
     const spaces = files.map((f, i) => {
       const version = f.slice(0, -5);
       const finalize = JSON.parse(fs.readFileSync(path.join(opts.data, f), "utf8"));
@@ -278,7 +230,6 @@ async function main() {
         }
         return { version: s.version, verified: s.verified, ...outcome({ verified: s.verified, report, census: s.census, missing: s.missing }) };
       });
-      // A crashing or truncating binary must not look like an improvement: stop instead of counting.
       if (failures.length > 0) {
         throw new Error(`${label}: the converter failed on ${failures.length} space(s); no census was counted\n  ${failures.sort().join("\n  ")}`);
       }

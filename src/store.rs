@@ -91,7 +91,6 @@ pub fn valid_id(id: &str) -> bool {
     id.len() == 64 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// Paths and bytes, in path order: the same digest for the same tree wherever it is written.
 fn digest<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> String {
     let mut sorted: Vec<_> = files.into_iter().collect();
     sorted.sort_by(|a, b| a.0.cmp(b.0));
@@ -136,7 +135,6 @@ fn tree_digest(root: &Path) -> std::io::Result<String> {
     Ok(digest(files.iter().map(|(p, b)| (p.as_str(), b.as_slice()))))
 }
 
-/// The revision of the resolved PHP runtime tree.
 pub(crate) fn try_runtime_revision() -> std::io::Result<String> {
     let tree = crate::emit::runtime_tree()?;
     Ok(digest(tree.iter().map(|(p, b)| (p.as_str(), b.as_slice()))))
@@ -170,7 +168,6 @@ impl Store {
         })
     }
 
-    /// A fresh private directory name below `.tmp/`.
     fn staging(&self, purpose: &str) -> PathBuf {
         use std::sync::atomic::{AtomicU64, Ordering};
         static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -185,7 +182,6 @@ impl Store {
         ))
     }
 
-    /// Rename `staged` to `target` unless `target` exists; a staged duplicate is removed.
     fn publish(&self, staged: &Path, target: &Path) -> Result<(), Diag> {
         if target.exists() {
             remove(staged).map_err(io("remove duplicate"))?;
@@ -266,9 +262,6 @@ pub fn compile_to_store(
     )
 }
 
-/// [`compile_to_store`] against a baseline that is not in this store: `baseline` is the previous
-/// build's ID and a directory holding its `snapshot.json` and `migrations/`. For a store that is not
-/// the one the site serves from (`spacepress push` compiles locally against what the site sent).
 #[cfg(feature = "cli")]
 pub(crate) fn compile_to_store_against(
     sources: &Path,
@@ -339,8 +332,6 @@ fn compile_in(
     })
 }
 
-/// `baseline/<build>/`: the app tree's snapshot, migrations and storage description, and
-/// `hashes.json` mapping each of those paths to its SHA-256. Written once, like everything else.
 fn write_baseline(store: &Store, build_id: &str, app: &Path) -> Result<(), Diag> {
     let target = store.root.join("baseline").join(build_id);
     if target.is_dir() {
@@ -385,7 +376,6 @@ pub fn store_gc(root: &Path, keep: &[&str], dry_run: bool) -> Result<Vec<PathBuf
     let mut runtimes = BTreeSet::new();
     let mut apps = BTreeSet::new();
     for id in &kept {
-        // An unknown kept ID is a caller mistake; collecting around it could delete a live build.
         let manifest = store.manifest(id)?;
         runtimes.insert(manifest.runtime);
         apps.insert(manifest.app);
@@ -405,12 +395,10 @@ pub fn store_gc(root: &Path, keep: &[&str], dry_run: bool) -> Result<Vec<PathBuf
     }
     if !dry_run {
         for path in &doomed {
-            // Rename out of the store first: a reader sees the whole directory or none of it.
             let trash = store.staging("gc");
             fs::rename(path, &trash).map_err(io("collect"))?;
             remove(&trash).map_err(io("collect"))?;
         }
-        // Staging left by an interrupted writer; every live writer holds the lock we hold.
         for entry in fs::read_dir(root.join(".tmp")).map_err(io("list staging"))? {
             remove(&entry.map_err(io("list staging"))?.path()).map_err(io("clear staging"))?;
         }

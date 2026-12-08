@@ -1,37 +1,20 @@
-//! `spacepress add <module> [dir]`: adds an optional part of SpacePress to a project as ordinary files the
-//! author then owns. A module is a row in [`MODULES`]: its name, what it is, and the files it
-//! writes. A new module is one more row and its files under `add/<name>/`.
-//!
-//! The command only ever creates files. One that is already there is kept as it is, so running it
-//! again adds whatever is missing and changes nothing else. The project is compiled in memory
-//! before the first write and again after the last: a project that doesn't compile is left alone,
-//! and files that would break one that did (an export name the app already uses) are taken out
-//! again.
-
 use crate::diag::{self, Diag};
 use crate::schema::Schema;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-/// When a file belongs in the project, beyond its path being free.
 enum When {
     Always,
-    /// An example of the module's own kinds: only for a project that has no `table()` yet, so an
-    /// author who moved or renamed the example doesn't get it back.
     NoTables,
     NoStore,
     Shop,
-    /// Code that calls these tables: only when the project has them.
     Tables(&'static [&'static str]),
 }
 
 struct File {
-    /// Relative to the project root, with `/` separators.
     path: &'static str,
     content: &'static str,
-    /// For a project with `output: "static"`: text put in after the line that starts with the
-    /// first string, and the import names the second adds to the import from `spacepress/app`.
     static_output: Option<StaticOutput>,
     what: &'static str,
     when: When,
@@ -47,7 +30,6 @@ struct Module {
     name: &'static str,
     summary: &'static str,
     files: &'static [File],
-    /// What to do next, one line each.
     next: &'static [&'static str],
 }
 
@@ -98,9 +80,6 @@ const MODULES: &[Module] = &[
             File {
                 path: "sp/app/api/[tag]/[operation]/page.tsx",
                 content: include_str!("add/api-reference/operation.tsx"),
-                // A static site prebuilds every page, so the dynamic one lists its URLs. A site that
-                // renders per request gets none: `staticParams` would make the page prebuilt, which
-                // a guarded layout above /api refuses.
                 static_output: Some(StaticOutput {
                     after: "import { ApiFields }",
                     insert: include_str!("add/api-reference/static-params.tsx"),
@@ -239,7 +218,6 @@ const MODULES: &[Module] = &[
     },
 ];
 
-/// The modules, one line each, for usage errors and `spacepress help add`.
 pub(crate) fn modules() -> String {
     let width = MODULES.iter().map(|m| m.name.len()).max().unwrap_or(0);
     let mut out = String::from("modules:\n");
@@ -254,7 +232,6 @@ fn usage(message: &str) -> ExitCode {
     ExitCode::from(2)
 }
 
-/// Whether anything at all is at `path`: a file, a directory, or a link that points nowhere.
 fn occupied(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok()
 }
@@ -296,7 +273,6 @@ fn rewrite_dir(content: &str, layout: &crate::layout::Layout) -> String {
         .replace("\"sp/**/*.ts\"", &format!("\"{}\"", layout.rel("**/*.ts")))
 }
 
-/// Why `file` doesn't belong in a project with this schema, or None when it does.
 fn skip(file: &File, schema: &Schema, project: &Path, layout: &crate::layout::Layout) -> Option<String> {
     let shop_ts = layout.rel("shop.ts");
     match file.when {
@@ -330,7 +306,6 @@ fn with_static_output(content: &str, extra: &StaticOutput) -> String {
     }
 }
 
-/// What a run created, in order, so a failed run can take all of it out again.
 #[derive(Default)]
 struct Created {
     files: Vec<String>,
@@ -338,9 +313,6 @@ struct Created {
 }
 
 impl Created {
-    /// Creates `path` with `content`, and the directories it needs. Fails when something is
-    /// already there, so a file that appeared since [`occupied`] looked is never replaced. A file
-    /// that could not be written whole is removed.
     fn file(&mut self, project: &Path, path: String, content: &str) -> std::io::Result<()> {
         let full = project.join(&path);
         let mut missing: Vec<PathBuf> = full
@@ -363,7 +335,6 @@ impl Created {
         for file in &self.files {
             let _ = std::fs::remove_file(project.join(file));
         }
-        // Only a directory this run made, and only while it is empty.
         for directory in self.directories.iter().rev() {
             let _ = std::fs::remove_dir(directory);
         }
@@ -409,8 +380,6 @@ pub(crate) fn cli(args: &[String]) -> ExitCode {
         Err(problem) => return refuse(&problem, "the project has to compile first. Nothing was added."),
     };
     let mut created = Created::default();
-    // Each file is judged against the project as it is with the files before it, so a file that
-    // calls the example's tables sees them once they are written.
     let mut compiled = 0;
     let mut report = Vec::new();
     for file in module.files {

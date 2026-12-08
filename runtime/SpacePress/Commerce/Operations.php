@@ -9,7 +9,6 @@ use SpacePress\Wp\AgentScope;
 use SpacePress\Wp\Functions;
 use SpacePress\Wp\Plugin;
 
-/** Inventory and fulfilment operations over Woo's own records. */
 final class Operations {
 
 	public static function register( Plugin $plugin ): void {

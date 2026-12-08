@@ -10,7 +10,6 @@ use SpacePress\Wp\Runtime;
 
 final class Email {
 
-	/** @return array{html: string, text: string}|null */
 	public static function invitation( string $siteName, string $identityUrl, string $invitationCode ): ?array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$plugin = Runtime::plugin();
 		$name   = $plugin?->schema->components()['emails/identity/organization-invite.tsx'] ?? null;
@@ -31,16 +30,13 @@ final class Email {
 		);
 	}
 
-	/** `mail.render(Template, props)`: `{ html, text }` to pass to `mail.send()`. */
 	public static function message( string $template, mixed $props ): JsObject {
 		return new JsObject( self::render( $template, $props ) );
 	}
 
-	/** @return array{html: string, text: string} */
 	public static function render( string $template, mixed $props ): array {
 		$html = Html::child( $template( $props ) );
 
-		// Preserve paragraphs, line breaks and link destinations in the plain-text alternative.
 		$text = preg_replace_callback(
 			'/(<a\b[^>]*>)(.*?)<\/a>/is',
 			static function ( array $match ): string { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.matchFound -- Preserve the existing PHP parameter name.
@@ -67,7 +63,6 @@ final class Email {
 		return Html::component(
 			static function ( mixed $children ) use ( $name, $attribute, $attr ): Html {
 				$body = Html::child( $children );
-				// Default markup from React Email 6.11.16. Keep the preview and the PHP output in parity.
 				return Html::raw(
 					match ( $name ) {
 						'EmailHtml' => '<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">'

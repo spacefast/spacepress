@@ -3,7 +3,6 @@ declare(strict_types=1);
 
 namespace SpacePressPlugin;
 
-/** The SpacePress screen in wp-admin: what the site needs, how to deploy to it, and what has been deployed. */
 final class Setup {
 
 	public const PAGE    = 'spacepress-setup';
@@ -29,11 +28,6 @@ final class Setup {
 		return admin_url( 'admin.php?page=' . self::PAGE );
 	}
 
-	/**
-	 * Activating SpacePress installs the plugins it depends on: they are not a choice. A failure here
-	 * (no network, a host that blocks file changes) never stops the activation; the SpacePress screen
-	 * shows what is still missing and its button tries again.
-	 */
 	public static function activated( bool $network = false ): void {
 		// Installing plugins is for whoever may deploy (on a network, its super admins: a subsite's
 		// administrator activating SpacePress there installs nothing) and for WP-CLI, which is a shell.
@@ -56,7 +50,6 @@ final class Setup {
 		set_transient( 'sp_setup_notice_' . get_current_user_id(), $notice, 300 );
 	}
 
-	/** The screen's two buttons: install the plugins SpacePress needs, and make an earlier build live. */
 	public static function handle(): void {
 		if ( ! Site::mayDeploy() ) {
 			wp_die( esc_html( 'You are not allowed to change SpacePress on this site.' ), 'SpacePress', array( 'response' => 403 ) );

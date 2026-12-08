@@ -7,10 +7,6 @@ export interface SearchEntry {
   description: string;
 }
 
-/**
- * Every page of a docs tree as a search entry, its section the top-level group it sits in.
- * `descriptions` maps a page's href to the line shown under its title.
- */
 export function searchEntries(tree: NavItem[], descriptions: Record<string, string> = {}): SearchEntry[] {
   const out: SearchEntry[] = [];
   const walk = (items: NavItem[], section: string): void => {

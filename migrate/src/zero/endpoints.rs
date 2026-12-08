@@ -1,9 +1,3 @@
-//! 0.8 `endpoints` become `sp/app/**/route.ts` handlers at the same method and path.
-//!
-//! The request is rewritten call by call (`await req.text()` → `req.body`) in the handler pass, and
-//! every return passes through `__z08EndpointValue`, which applies 0.8's result rules: a
-//! `json`/`text`/`empty`/`redirect` response keeps its status and headers, `null` answers 204, a
-//! scalar answers text and anything else JSON. Anything else is refused with a pointer.
 use crate::config::{Failure, fail, pointer};
 use spacepress::diag::Span;
 use spacepress::ir::{FnBody, Func, Pat, Stmt};
@@ -12,16 +6,11 @@ pub(super) struct Route {
     pub method: String,
     pub path: String,
     pub writes: bool,
-    /// For a `:splat` route, the bare prefix 0.8 also answered (with an empty splat).
     pub prefix: Option<String>,
 }
 
-/// Why a writing GET that reads the visitor is refused: v2 authenticates GET routes by cookie
-/// without a nonce. One that never reads the visitor converts (`transform::app` decides once its
-/// helpers are known): a cross-site link can then do only what an anonymous request already can.
 pub(super) const WRITING_GET: &str = "a writing GET endpoint that reads the visitor needs a manual port: v2 authenticates GET routes by cookie without a nonce, so a cross-site link could write as the visitor";
 
-/// Checks the literal route options; returns the v2 method, path and write mode.
 pub(super) fn route(method: &str, path: &str, read_only: Option<bool>, at: &str) -> Result<Route, Failure> {
     let method = method.to_ascii_uppercase();
     if !["GET", "POST", "PUT", "PATCH", "DELETE"].contains(&method.as_str()) {
@@ -56,7 +45,6 @@ pub(super) fn route(method: &str, path: &str, read_only: Option<bool>, at: &str)
             v2.push("*splat".to_string());
             continue;
         }
-        // A literal is a `sp/app/` folder name: lowercase, and not a private (`_`, `.`) folder.
         let ok = if let Some(name) = s.strip_prefix(':') {
             ident(name)
         } else {
@@ -82,7 +70,6 @@ pub(super) fn route(method: &str, path: &str, read_only: Option<bool>, at: &str)
             ),
         ));
     }
-    // 0.8 derived the mode the same way: readOnly wins, otherwise GET and HEAD read.
     let writes = match read_only {
         Some(r) => !r,
         None => method != "GET",
@@ -97,7 +84,6 @@ pub(super) fn route(method: &str, path: &str, read_only: Option<bool>, at: &str)
     })
 }
 
-/// The handler's request parameter name, if any; destructuring is refused.
 pub(super) fn request_name<'a>(f: &'a Func, at: &str) -> Result<Option<&'a str>, Failure> {
     match f.params.get(1) {
         None => Ok(None),
@@ -111,8 +97,6 @@ pub(super) fn request_name<'a>(f: &'a Func, at: &str) -> Result<Option<&'a str>,
     }
 }
 
-/// The handler's own returns (not nested functions'): each `return <e>`'s value span, each bare
-/// `return`'s statement span, and an expression body.
 pub(super) fn returns(f: &Func) -> Vec<Span> {
     fn walk(stmts: &[Stmt], out: &mut Vec<Span>) {
         for s in stmts {
@@ -156,8 +140,6 @@ pub(super) fn returns(f: &Func) -> Vec<Span> {
     out
 }
 
-/// The 0.8 response helpers and result rules, in the v2 subset. `__z08EndpointValue` applies
-/// 0.8's own test (`result.kind === "response"`), so helper-built responses keep their status.
 pub(super) const PRELUDE: &str = r#"type __z08EndpointResponse = { kind: "response"; status: number; headers: Record<string, string>; body: string };
 type __z08ResponseOptions = { status?: number; headers?: Record<string, string> };
 type __z08RouteResult = { status: number; headers: Record<string, string>; body: string };
@@ -192,7 +174,6 @@ function __z08EndpointValue(value: unknown): __z08RouteResult {
 }
 "#;
 
-/// The 0.8 response helper each server import names, as a v2 prelude function.
 pub(super) fn helper(local: &str, imported: &str) -> Option<String> {
     Some(match imported {
         "json" => format!(

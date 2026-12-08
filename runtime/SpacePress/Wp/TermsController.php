@@ -6,18 +6,6 @@ namespace SpacePress\Wp;
 
 use SpacePress\HttpError;
 
-/**
- * Core `/wp/v2/sp_<name>` for a `taxonomy()` kind (docs/decisions/2026-11-11-authoring-surface.md,
- * rulings 25 and 29): core's terms controller, with SpacePress's rules on top of the per-taxonomy
- * capabilities it already checks ({@see CoreAccess::mapMetaCap()} answers those from the same rules).
- *
- * - Reads: a read rule that denies is 401/403; SpacePress's `where`, `orderBy` and `with` (as on a post
- *   kind's route) select and attach through SpacePress's read pipeline, so access rules and field masks
- *   decide as they do for `topics.list()`. `meta` carries the authored fields this viewer may read.
- * - Writes: create, update and delete run through SpacePress's write pipeline as the viewer, in one
- *   transaction (validation, field rules, the taxonomy's create/update/delete rule), so a core client
- *   and the API get the same answer. The response is core's item shape.
- */
 final class TermsController extends \WP_REST_Terms_Controller {
 
 	private string $collection;
@@ -103,7 +91,6 @@ final class TermsController extends \WP_REST_Terms_Controller {
 		}
 	}
 
-	/** Fallback when custom `onRead` extensions may exclude terms in PHP: evaluate membership before pagination/counting. */
 	private function get_items_filtered( \WP_REST_Request $request, \SpacePress\Viewer $viewer ) {
 		try {
 			$query = SpacePressQuery::keys( $this->collection, $request, $viewer, false, has_sp_params: $has_sp_params, force: true );
@@ -143,7 +130,6 @@ final class TermsController extends \WP_REST_Terms_Controller {
 		return null === $viewer ? parent::get_item( $request ) : SpacePressQuery::attach( $this->collection, $request, $viewer, parent::get_item( $request ) );
 	}
 
-	/** A term row: core's, with `url` as SpacePress builds it and SpacePress's own row for the facade. */
 	public function prepare_item_for_response( $item, $request ) {
 		$response = parent::prepare_item_for_response( $item, $request );
 		if ( Facade::dispatching() && $response instanceof \WP_REST_Response && is_array( $data = $response->get_data() ) // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
@@ -157,8 +143,6 @@ final class TermsController extends \WP_REST_Terms_Controller {
 		return $response;
 	}
 
-	// ================================================================ writes through SpacePress's pipeline
-
 	public function create_item_permissions_check( $request ) {
 		return $this->write_denial( 'create' ) ?? parent::create_item_permissions_check( $request );
 	}
@@ -171,7 +155,6 @@ final class TermsController extends \WP_REST_Terms_Controller {
 		return $this->write_denial( 'delete' ) ?? parent::delete_item_permissions_check( $request );
 	}
 
-	/** A suspended account, or a kind whose $op rule refuses this viewer outright. */
 	private function write_denial( string $op ): ?\WP_Error {
 		$viewer = CoreAccess::viewer();
 		if ( null === $viewer ) {
@@ -202,7 +185,7 @@ final class TermsController extends \WP_REST_Terms_Controller {
 			return $term;
 		}
 		if ( ! ( $request['force'] ?? false ) && ! Facade::dispatching() ) {
-			return parent::delete_item( $request ); // core's answer: terms aren't trashed
+			return parent::delete_item( $request );
 		}
 		$request->set_param( 'context', 'view' );
 		$previous = $this->prepare_item_for_response( $term, $request );
@@ -225,7 +208,6 @@ final class TermsController extends \WP_REST_Terms_Controller {
 		return $response;
 	}
 
-	/** A create or update as SpacePress's write: core's term fields and `meta`, or the API's own body. */
 	private function write( \WP_REST_Request $request, ?int $id ): mixed {
 		$data = array();
 		// Only what the request sent: core fills its own defaults into params it never received.
@@ -243,7 +225,6 @@ final class TermsController extends \WP_REST_Terms_Controller {
 		if ( is_array( $meta ) ) {
 			$data += array_intersect_key( $meta, TermMeta::fields( $spec ) );
 		}
-		// The API's other fields (one the kind doesn't have, a read-only one): SpacePress refuses them.
 		if ( is_array( $extra = \SpacePress\Seam::container( $sent['spacepress'] ?? null ) ) ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
 			$data += $extra;
 		}
@@ -271,7 +252,6 @@ final class TermsController extends \WP_REST_Terms_Controller {
 		return $response;
 	}
 
-	/** One write as the viewer in one transaction; SpacePress's refusals as core's errors. */
 	private function pipeline( callable $fn ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP parameter name.
 		$plugin = Plugin::instance() ?? throw new \LogicException( 'No SpacePress app' );
 		if ( $plugin->unavailable() !== null ) {

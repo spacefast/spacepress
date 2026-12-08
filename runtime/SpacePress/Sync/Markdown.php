@@ -10,24 +10,8 @@ use SpacePress\Vendor\WordPress\Markdown\MarkdownConsumer;
 use SpacePress\Vendor\WordPress\Markdown\MarkdownProducer;
 use WP_HTML_Tag_Processor as Tags;
 
-/**
- * Markdown ⇄ Gutenberg blocks on the bundled WordPress php-toolkit (§5.2), whose HTML processing is core's
- * HTML API. Nothing here parses Markdown.
- *
- * Two measured properties shape it:
- *
- * 1. Markdown → blocks → Markdown is a fixed point, not an identity: the first pass may normalise, every
- *    later pass is byte-stable. Pull therefore returns the canonical Markdown, so a no-op sync stays one.
- * 2. Markdown can't carry every block. Before blocks flow out as Markdown they must survive the round trip
- *    as the same document (key()), else the record is refused rather than silently flattened.
- *
- * "The same document" is what the block editor reads, not the same bytes (key()). Heading ids are derived
- * from heading text, never stored, so editing a heading never strands a stale anchor. A fence language is
- * stored as the editor spells it (a `language-<x>` class), images as the editor writes the figure.
- */
 final class Markdown {
 
-	/** Blocks MarkdownProducer writes as Markdown syntax (table included; the round trip then judges it). */
 	private const MARKDOWN_BLOCKS = array(
 		'core/paragraph',
 		'core/heading',
@@ -40,10 +24,6 @@ final class Markdown {
 		'core/separator',
 	);
 
-	/**
-	 * Core container blocks whose inner blocks convert recursively to editable Markdown while preserving
-	 * their outer wrapper markup and block attributes losslessly.
-	 */
 	private const CONTAINER_BLOCKS = array(
 		'core/columns',
 		'core/column',
@@ -61,11 +41,7 @@ final class Markdown {
 			return '';
 		}
 
-		// Native serialized blocks (including core container blocks, core/html, core/embed, core/button,
-		// styled blocks, and third-party/plugin blocks) already carry their editor delimiters.
-		// Convert free Markdown around them and inside blank-line-delimited core container blocks.
 		if ( str_contains( $markdown, '<!-- wp:' ) ) {
-			// Examples inside code fences are text.
 			$marker = '[spacepress-code-' . hash( 'sha256', $markdown ) . ']';
 			$lines  = explode( "\n", $markdown );
 			$fence  = null;
@@ -92,8 +68,6 @@ final class Markdown {
 			}
 		}
 
-		// A component tag (`<Callout>`) is the app's block; everything else is the toolkit's. A code
-		// fence's words after its language (`title="…" {2,4}`) become its block's attributes.
 		return \SpacePress\Content\Blocks::toBlocks(
 			$markdown,
 			static function ( string $md ): string {
@@ -108,27 +82,13 @@ final class Markdown {
 		);
 	}
 
-	/**
-	 * Stored blocks → lossless Markdown.
-	 *
-	 * Plain prose blocks convert to Markdown; core container blocks (`core/columns`, `core/column`,
-	 * `core/buttons`, `core/cover`, `core/gallery`, `core/group`, `core/details`, `core/media-text`)
-	 * preserve their wrapper markup/attributes while converting their inner blocks to editable Markdown;
-	 * `core/button`, `core/embed`, `core/html`, unknown/third-party blocks, and any block whose extra
-	 * attributes would be lost by pure Markdown syntax are preserved losslessly as verbatim
-	 * `<!-- wp:... -->` blocks.
-	 */
 	public static function fromBlocks( string $blocks ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( trim( $blocks ) === '' ) {
 			return '';
 		}
 		$parsed = Blocks::parse( $blocks );
 		if ( \SpacePress\Content\Blocks::has( $parsed ) ) {
-			// Component blocks are tags; the Markdown around and inside them is written as usual,
-			// each run of other blocks through this same lossless conversion.
 			$markdown = \SpacePress\Content\Blocks::fromBlocks( $parsed, static fn ( string $run ): string => self::fromBlocks( $run ) );
-			// Compared with the blocks as written back: a required field a block saved before it was
-			// required lacks is filled with its empty value, which is no loss.
 			$expected = Blocks::serialize( \SpacePress\Content\Blocks::completed( $parsed ) );
 			$lost     = self::first_loss( self::key( self::toBlocks( $markdown ) ), self::key( self::normalize_toolkit_markup( $expected ) ) );
 			if ( null !== $lost ) {
@@ -137,8 +97,6 @@ final class Markdown {
 
 			return $markdown;
 		}
-		// Fast path: when every block is a plain Markdown block and the whole document round-trips
-		// losslessly, return the exact pure-Markdown output.
 		if ( self::unsupported( $parsed ) === null ) {
 			$candidate = self::try_pure_markdown( $blocks );
 			if ( null !== $candidate ) {
@@ -146,8 +104,6 @@ final class Markdown {
 			}
 		}
 
-		// Mixed / rich / lossless path: convert plain Markdown blocks to Markdown, recurse into core
-		// container blocks' inner blocks, and preserve styled or unknown blocks verbatim.
 		$pieces = array();
 		foreach ( $parsed as $block ) {
 			$name = $block['blockName'] ?? null;
@@ -171,7 +127,6 @@ final class Markdown {
 				$pieces[] = self::container_to_markdown( $block );
 				continue;
 			}
-			// core/button, core/embed, core/html, and any unknown or third-party Gutenberg block.
 			$pieces[] = trim( serialize_block( $block ) );
 		}
 
@@ -181,7 +136,6 @@ final class Markdown {
 		$markdown = implode( "\n\n", $pieces ) . "\n";
 		$reparsed = self::key( self::toBlocks( $markdown ) );
 		if ( ! self::is_lossless( $reparsed, $blocks ) ) {
-			// Fall back to verbatim serialization only if it passes the same losslessness check.
 			$verbatim_pieces = array();
 			foreach ( $parsed as $block ) {
 				if ( null === ( $block['blockName'] ?? null ) && trim( (string) ( $block['innerHTML'] ?? '' ) ) === '' ) {
@@ -201,10 +155,6 @@ final class Markdown {
 		return $markdown;
 	}
 
-	/**
-	 * True when `$reparsed` preserves every block, attribute, and HTML token of `$original_blocks`
-	 * (either directly against the stored blocks, or after respelling toolkit-format code/image blocks).
-	 */
 	private static function is_lossless( array $reparsed, string $original_blocks ): bool {
 		if ( self::first_loss( $reparsed, self::key( $original_blocks ) ) === null ) {
 			return true;
@@ -213,14 +163,8 @@ final class Markdown {
 		return self::first_loss( $reparsed, self::key( self::normalize_toolkit_markup( $original_blocks ) ) ) === null;
 	}
 
-	/**
-	 * Attempts to produce pure Markdown for `$blocks`, returning the canonical Markdown string only
-	 * when the round trip through {@see toBlocks()} preserves every block, attribute, and HTML token.
-	 */
 	private static function try_pure_markdown( string $blocks ): ?string {
 		try {
-			// The producer ends on a blank line; a file ends on one newline. Both read back as the same blocks.
-			// The producer also closes every quote with empty `> ` lines; the gate below proves dropping them is lossless.
 			$markdown = rtrim( (string) preg_replace( '/(?:^>[> ]*\n)+(?=\n|\z)/m', '', self::produce( $blocks ) ), "\n" ) . "\n";
 			$reparsed = self::key( self::toBlocks( $markdown ) );
 			if ( self::is_lossless( $reparsed, $blocks ) ) {
@@ -233,11 +177,6 @@ final class Markdown {
 		return null;
 	}
 
-	/**
-	 * Converts a core container block (`core/group`, `core/columns`, `core/column`, `core/buttons`,
-	 * `core/cover`, `core/gallery`, `core/details`, `core/media-text`) into a lossless hybrid block
-	 * whose outer wrapper stays intact and whose inner blocks are editable Markdown.
-	 */
 	private static function container_to_markdown( array $block ): string {
 		$verbatim = trim( serialize_block( $block ) );
 		$inner    = $block['innerBlocks'] ?? array();
@@ -255,7 +194,6 @@ final class Markdown {
 		if ( false === $first_null || null === $last_null ) {
 			return $verbatim;
 		}
-		// Any non-whitespace HTML between inner blocks cannot be safely folded into one Markdown run.
 		for ( $i = $first_null + 1; $i < $last_null; $i++ ) {
 			if ( is_string( $content[ $i ] ) && trim( $content[ $i ] ) !== '' ) {
 				return $verbatim;
@@ -275,7 +213,6 @@ final class Markdown {
 		$attrs     = is_array( $block['attrs'] ?? null ) ? $block['attrs'] : array();
 		$attr_json = array() === $attrs ? '' : ' ' . serialize_block_attributes( $attrs );
 		$candidate = "<!-- wp:{$short}{$attr_json} -->\n{$open}\n\n{$inner_md}\n\n{$close}\n<!-- /wp:{$short} -->";
-		// Verify this container representation round-trips losslessly; otherwise fall back verbatim.
 		$reparsed = self::key( self::toBlocks( $candidate ) );
 		if ( ! self::is_lossless( $reparsed, $verbatim ) ) {
 			return $verbatim;
@@ -284,16 +221,11 @@ final class Markdown {
 		return $candidate;
 	}
 
-	/**
-	 * Restores masked code-comment markers inside a parsed native block and hydrates any blank-line-
-	 * delimited Markdown inside supported core container blocks back into Gutenberg `innerBlocks`.
-	 */
 	private static function hydrate_native_block( array $block, string $marker ): array {
 		$name = $block['blockName'] ?? null;
 		if ( ! is_string( $name ) || ! in_array( $name, self::CONTAINER_BLOCKS, true ) ) {
 			return self::restore_marker_recursive( $block, $marker );
 		}
-		// Recursively hydrate existing nested blocks inside supported containers.
 		$existing_inner = array();
 		foreach ( $block['innerBlocks'] ?? array() as $child ) {
 			$existing_inner[] = self::hydrate_native_block( $child, $marker );
@@ -321,7 +253,6 @@ final class Markdown {
 			$is_first = 0 === $idx;
 			$is_last  = $idx === $total_chunks - 1;
 			if ( $is_first && $is_last ) {
-				// No nested <!-- wp:... --> blocks were present; split wrapper-open + \n\n + Markdown + \n\n + wrapper-close.
 				if ( preg_match( $open_re, $chunk, $om ) === 1 ) {
 					$after_open = substr( $chunk, strlen( $om[1] ) );
 					if ( str_starts_with( $after_open, "\n\n" ) && preg_match( $close_re, $after_open, $cm, PREG_OFFSET_CAPTURE ) === 1 ) {
@@ -402,7 +333,6 @@ final class Markdown {
 				$new_content[] = str_replace( $marker, '<!--', $chunk );
 				continue;
 			}
-			// Middle chunk between two nested native blocks: require blank lines on both sides.
 			if ( str_starts_with( $chunk, "\n\n" ) && str_ends_with( $chunk, "\n\n" ) ) {
 				$md_body = trim( $chunk, "\n" );
 				if ( '' !== trim( $md_body ) ) {
@@ -435,7 +365,6 @@ final class Markdown {
 		return $block;
 	}
 
-	/** Restores `$marker` back to `<!--` recursively inside an opaque block subtree without hydrating Markdown. */
 	private static function restore_marker_recursive( array $block, string $marker ): array {
 		$inner = array();
 		foreach ( $block['innerBlocks'] ?? array() as $child ) {
@@ -445,7 +374,6 @@ final class Markdown {
 		return self::restore_marker_in_block( $block, $inner, $marker );
 	}
 
-	/** Restores `$marker` back to `<!--` inside a block's HTML strings without altering structure. */
 	private static function restore_marker_in_block( array $block, array $inner_blocks, string $marker ): array {
 		$block['innerBlocks'] = $inner_blocks;
 		if ( is_string( $block['innerHTML'] ?? null ) ) {
@@ -461,12 +389,6 @@ final class Markdown {
 		return $block;
 	}
 
-	/**
-	 * Converts an inner Markdown string to parsed Gutenberg blocks, omitting whitespace-only freeform
-	 * separators.
-	 *
-	 * @return list<array>
-	 */
 	private static function parse_inner_markdown( string $markdown ): array {
 		$serialized = self::toBlocks( $markdown );
 		if ( '' === trim( $serialized ) ) {
@@ -481,12 +403,6 @@ final class Markdown {
 		);
 	}
 
-	/**
-	 * Returns `[openRegex, closeRegex]` capturing the opening and closing wrapper HTML of a core
-	 * container block so inner Markdown sits strictly between them.
-	 *
-	 * @return array{0: string, 1: string}
-	 */
 	private static function container_wrapper_patterns( string $name ): array {
 		$attrs = '(?:[^>"\']|"[^"]*"|\'[^\']*\')*';
 
@@ -514,18 +430,6 @@ final class Markdown {
 		};
 	}
 
-	/**
-	 * A post's content as Markdown for reading, exactly as WordPress shows it: the post is set up
-	 * (setup_postdata), so get_the_ID() and every per-post check see it; then the whole the_content
-	 * filter runs (blocks, shortcodes, embeds, and the filters membership and paywall plugins use to
-	 * replace content for visitors who may not read it), and its HTML becomes Markdown. If anything
-	 * in that rendering throws, the post shows nothing (never a partial or unfiltered body). The
-	 * global post is restored afterwards.
-	 *
-	 * No HTML reaches the output: a `<` that would start a tag outside code is escaped, whether it
-	 * came from markup (a custom HTML block) or from text (`&lt;script&gt;`). This is for reading;
-	 * fromBlocks() is the sync format, written from stored markup and refusing what it can't carry.
-	 */
 	public static function renderPost( \WP_Post $subject ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		Blocks::boot();
 		global $post;
@@ -549,20 +453,12 @@ final class Markdown {
 		return '' === $markdown ? '' : self::escape_tags( $markdown ) . "\n";
 	}
 
-	/**
-	 * Rendered HTML (a `sp/app/` page's own output) as Markdown for reading, with the same rule
-	 * as renderPost(): no raw HTML reaches the output.
-	 */
 	public static function fromRenderedHtml( string $html ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$markdown = trim( HtmlMarkdown::convert( $html ) );
 
 		return '' === $markdown ? '' : self::escape_tags( $markdown ) . "\n";
 	}
 
-	/**
-	 * `\<` for every `<` that a Markdown renderer could read as the start of raw HTML (a tag, a
-	 * comment, a declaration), outside fenced code and code spans, where it is shown as written.
-	 */
 	private static function escape_tags( string $markdown ): string {
 		$out   = array();
 		$fence = null;
@@ -595,10 +491,6 @@ final class Markdown {
 		return implode( "\n", $out );
 	}
 
-	/**
-	 * The first block Markdown has no syntax for. The producer would fence such a block's raw markup
-	 * (```block), which reads back but is not Markdown anyone can edit.
-	 */
 	private static function unsupported( array $blocks ): ?string {
 		foreach ( $blocks as $block ) {
 			$name = $block['blockName'] ?? null;
@@ -613,7 +505,6 @@ final class Markdown {
 		return null;
 	}
 
-	/** The toolkit's own markup, derived heading ids included. */
 	private static function consume( string $markdown ): string {
 		Blocks::boot();
 		try {
@@ -635,8 +526,6 @@ final class Markdown {
 		}
 	}
 
-	// ================================================================ the editor's spelling
-
 	private static function as_stored( string $blocks ): string {
 		if ( ! preg_match( '/<!-- wp:(heading|code|image)[ \n]/', $blocks ) ) {
 			return $blocks;
@@ -645,7 +534,6 @@ final class Markdown {
 		return Blocks::serialize( array_map( static fn ( array $b ): array => self::store_block( $b, true ), Blocks::parse( $blocks ) ) );
 	}
 
-	/** Code/image blocks in the toolkit's own spelling, respelled as stored; one document either way. */
 	private static function normalize_toolkit_markup( string $blocks ): string {
 		if ( ! preg_match( '/<!-- wp:(code|image)[ \n]/', $blocks ) ) {
 			return $blocks;
@@ -710,7 +598,6 @@ final class Markdown {
 		return $block;
 	}
 
-	/** The figure on one line, extra classes as `className`, an `alt` even when empty. */
 	private static function store_image( array $block ): array {
 		if ( ! is_string( $block['innerContent'][0] ?? null ) ) {
 			return $block;
@@ -751,16 +638,6 @@ final class Markdown {
 		return $block;
 	}
 
-	// ================================================================ document key
-
-	/**
-	 * A block document as the editor reads it: two markups with the same key are one document. Left out is
-	 * only what the editor treats as spelling: whitespace between delimiters, attribute order and text
-	 * escaping, an `anchor` equal to the root id, a heading id equal to the derived one, `<b>`/`<strong>`
-	 * and `<i>`/`<em>`, and in code `<br>` vs newline plus the one trailing newline a fence implies.
-	 *
-	 * @return list<array>
-	 */
 	public static function key( string $blocks ): array {
 		Blocks::boot();
 		$key = array();
@@ -797,7 +674,6 @@ final class Markdown {
 			);
 		}
 		$attrs = is_array( $block['attrs'] ?? null ) ? $block['attrs'] : array();
-		// A component block's empty prop is an unset one (the editor stores a cleared field as "").
 		if ( isset( \SpacePress\Content\Blocks::all()[ $name ] ) ) {
 			$attrs = array_filter( $attrs, static fn ( mixed $value ): bool => '' !== $value && null !== $value );
 		}
@@ -826,7 +702,6 @@ final class Markdown {
 		);
 	}
 
-	/** @param list<array> $tokens */
 	private static function code_lines( array $tokens ): array {
 		$lines = array();
 		foreach ( $tokens as $token ) {
@@ -853,7 +728,6 @@ final class Markdown {
 		return $lines;
 	}
 
-	/** @return list<array> one chunk of a block's own HTML as tokens */
 	private static function html_key( string $html ): array {
 		$html = trim( $html );
 		if ( '' === $html ) {
@@ -939,11 +813,6 @@ final class Markdown {
 		return '';
 	}
 
-	/**
-	 * The first block whose meaning the round trip lost, as "core/table", or null when everything the
-	 * original says survives. Attributes compare one way: the round trip may spell out a default the
-	 * original left implicit, never drop or change what it says.
-	 */
 	private static function first_loss( array $reparsed, array $original ): ?string {
 		$context = null;
 		foreach ( $original as $position => $node ) {

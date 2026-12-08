@@ -54,7 +54,6 @@ fn png(node: Node, width: u32, height: u32, images: Vec<(String, Vec<u8>)>) -> R
     Ok(out)
 }
 
-/// A color takumi can read: the style's `#hex` value, or a neutral one for other syntaxes.
 fn color(value: &str, fallback: &str) -> String {
     if crate::style::luminance(value).is_some() {
         value.to_string()
@@ -67,7 +66,6 @@ fn color(value: &str, fallback: &str) -> String {
 /// AVIF, ICO) is left off the card rather than failing the build.
 const DRAWABLE: &[&str] = &[".png", ".svg"];
 
-/// The site's logo as the cards can draw it: an asset in a format the renderer decodes.
 fn drawable_logo(meta: &Meta) -> Option<(&str, &[u8])> {
     match &meta.logo {
         Some(Image::Asset { file, bytes }) if DRAWABLE.iter().any(|ext| file.to_ascii_lowercase().ends_with(ext)) => {
@@ -98,7 +96,6 @@ pub fn render_default_og_card(meta: &Meta, style: &Style) -> Result<Vec<u8>> {
             "height: 96px; width: auto; align-self: flex-start; margin-bottom: 48px;",
         )?));
     }
-    // Long titles step down so a card stays two or three lines.
     let size = match title.chars().count() {
         0..=28 => 88,
         29..=56 => 72,
@@ -313,7 +310,6 @@ impl Scope<'_> {
             }
         }
         flush(&mut text, &mut children);
-        // An element holding only text is a text node with the element's style.
         if children.len() == 1 && children[0]["type"] == "text" && tag != "div" {
             let mut only = children.remove(0);
             if let Some(style) = node.remove("style") {
@@ -341,7 +337,6 @@ impl Scope<'_> {
         Ok(serde_json::Value::Object(out))
     }
 
-    /// A literal, a template with values, or one of the card's values.
     fn value(&self, expression: &oxc_ast::ast::Expression<'_>) -> Result<serde_json::Value> {
         use oxc_ast::ast as a;
         Ok(match expression.get_inner_expression() {
@@ -640,13 +635,11 @@ mod tests {
                 (WIDTH, HEIGHT),
                 "{file}"
             );
-            // An opengraph-image.tsx that doesn't draw the logo still renders.
             let png = card(&logo, &style, "sp", |p| {
                 (p == "opengraph-image.tsx").then(|| "export default (m) => <div>{m.title}</div>;".into())
             });
             assert!(png.unwrap().is_some(), "{file}");
         }
-        // Drawing a logo the card can't decode, or one that isn't a project file, names why.
         for logo in [
             Image::Asset {
                 file: "meta-logo-0.jpg".into(),

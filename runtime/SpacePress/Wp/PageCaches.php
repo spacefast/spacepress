@@ -40,7 +40,6 @@ final class PageCaches {
 
 	public static function register(): void {
 		add_action( 'set_current_user', array( self::class, 'private' ), 0, 0 );
-		// A plugin that loaded first may have signed the request in already (the deploy plugin does).
 		if ( did_action( 'set_current_user' ) > 0 ) {
 			self::private();
 		}
@@ -61,7 +60,6 @@ final class PageCaches {
 		}
 	}
 
-	/** set_current_user: a response this request makes as a signed-in user is never Batcache's to keep. */
 	public static function private(): void {
 		// Read without resolving the user: this can run while plugins load, before every sign-in
 		// check is registered (the deploy plugin unsets the user for exactly that reason).
@@ -71,7 +69,6 @@ final class PageCaches {
 		}
 	}
 
-	/** @return list<string> the page caches loaded on this site */
 	private static function present(): array {
 		return array_keys(
 			array_filter(
@@ -85,12 +82,10 @@ final class PageCaches {
 		);
 	}
 
-	/** @param list<string>|null $urls absolute URLs for the WP Cloud edge, or null for the whole domain */
 	private static function purge_edge( ?array $urls ): void {
 		null === $urls ? do_action( 'edge_cache_purge_domain' ) : do_action( 'edge_cache_purge_uris', $urls );
 	}
 
-	/** @param list<string> $paths root-relative paths with their query, as `sp_purge_urls` gives them */
 	public static function purge( array $paths ): void {
 		$origin  = self::origin();
 		$home    = (string) ( wp_parse_url( home_url( '/' ), PHP_URL_PATH ) ?: '/' ); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
@@ -121,7 +116,6 @@ final class PageCaches {
 			}
 			$edge[] = $url;
 		}
-		// One call for every URL: the platform sends them to the edge in one purge request.
 		if ( array() !== $edge && ! in_array( '/*', $paths, true ) ) {
 			self::purge_edge( $edge );
 		}
@@ -131,7 +125,6 @@ final class PageCaches {
 		return function_exists( 'batcache_clear_url' ) && isset( $GLOBALS['batcache'] ) && is_object( $GLOBALS['batcache'] );
 	}
 
-	/** `https://example.com` (with its port): what a root-relative path is joined to. */
 	private static function origin(): string {
 		$home = (array) wp_parse_url( home_url( '/' ) );
 		$port = isset( $home['port'] ) ? ':' . $home['port'] : '';

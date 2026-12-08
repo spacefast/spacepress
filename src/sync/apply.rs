@@ -22,30 +22,20 @@ pub struct Options {
     pub adopt: bool,
 }
 
-/// A synced collection, as the facade's schema (`GET /wp-json/spacepress/v1`) describes it.
 struct Collection {
     name: String,
     dir: PathBuf,
     format: String,
     slug: Option<String>,
-    /// The collection designates a content column: the file's body (`body` key in JSON) is the record body.
     content: bool,
-    /// A catalog file is a definition, not an instruction to retire a native Woo product or term.
     commerce: bool,
-    /// Columns a record's `fields` carries, in schema order.
     fields: Vec<String>,
     references: Vec<String>,
-    /// `content/docs/**/*.md` on a hierarchical kind: a file's folders are its parent chain and its
-    /// name its slug (`crate::sync::files::tree_place`), so neither is written in its front matter.
     nested: bool,
-    /// How the kind's files sit on disk: a flat folder, a folder tree, one file, or a folder per record.
     shape: Shape,
-    /// A folder tree's records as this run knows them, uid → (slug, parent uid): where each file
-    /// belongs depends on its ancestors, so the tree is kept whole and updated as records land.
     tree: std::cell::RefCell<IndexMap<String, (String, Option<String>)>>,
 }
 
-/// Collections that sync, targets of references first (a cycle keeps config order).
 fn collections(schema: &Value, project: &Path, only: &Option<Vec<String>>) -> Result<Vec<Collection>, String> {
     let all = schema["kinds"].as_object().ok_or(
         "the site's schema (GET /wp-json/spacepress/v1) has no kinds; deploy this SpacePress version to the site",
@@ -57,8 +47,6 @@ fn collections(schema: &Value, project: &Path, only: &Option<Vec<String>>) -> Re
             continue;
         }
         let content = spec["content"].as_str();
-        // A JSON file's `body` key is the content column; an ordinary column named `body` beside one
-        // would have no key of its own.
         if sync["format"] == "json" && content.is_some_and(|c| c != "body") && spec["columns"].get("body").is_some() {
             return Err(format!(
                 "{name}: syncs as JSON with a content column, so it can't also have a column named body; rename that column"
@@ -117,14 +105,10 @@ fn collections(schema: &Value, project: &Path, only: &Option<Vec<String>>) -> Re
     Ok(ordered)
 }
 
-/// A file read from a sync directory.
 struct File {
     path: PathBuf,
     item: Item,
-    /// sha256 of the bytes read: before replacing, moving or deleting the file, it must still hold them.
     bytes: String,
-    /// A folder-per-record bundle's other files as read (path, sha256): they too must be unchanged
-    /// before anything replaces, moves or deletes them.
     companions: Vec<(PathBuf, String)>,
 }
 
@@ -155,7 +139,6 @@ fn bytes_digest(bytes: &[u8]) -> String {
     crate::hex(Sha256::digest(bytes))
 }
 
-/// Existing components below the project must be real paths, including a dangling final link.
 fn check_sync_path(project: &Path, path: &Path) -> std::io::Result<()> {
     use std::io::{Error, ErrorKind};
     let mut at = project.to_path_buf();
@@ -175,7 +158,6 @@ fn check_sync_path(project: &Path, path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// The file still holds what this run read (or, with None, there is still no file).
 fn unchanged(path: &Path, read: Option<&str>) -> bool {
     match (std::fs::read(path), read) {
         (Ok(now), Some(read)) => bytes_digest(&now) == read,
@@ -184,8 +166,6 @@ fn unchanged(path: &Path, read: Option<&str>) -> bool {
     }
 }
 
-/// A record without its body: content the user can't read (field access) arrives that way, and a file
-/// can't carry what it never received, so local records are compared and pushed without one too.
 fn without_body(item: &Item) -> Item {
     let mut record = item.record.clone();
     if let Some(r) = record.as_object_mut() {
@@ -194,7 +174,6 @@ fn without_body(item: &Item) -> Item {
     Item::new(record)
 }
 
-/// Every record file of a collection by uid; files without a uid get one written in first.
 fn read_files(c: &Collection, report: &mut Report, check: bool) -> (IndexMap<String, File>, bool) {
     match &c.shape {
         Shape::File(name) => return read_single(c, name, report),
@@ -205,9 +184,7 @@ fn read_files(c: &Collection, report: &mut Report, check: bool) -> (IndexMap<Str
     let mut clean = true;
     let entries = match std::fs::read_dir(&c.dir) {
         Ok(entries) => entries,
-        // No directory yet: genuinely no files (spacepress pull creates it).
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (out, true),
-        // Anything else would look like every file was deleted: report it and infer no deletions.
         Err(e) => {
             report.fail(format!("{}: {e}", report.rel(&c.dir)));
             return (out, false);
@@ -218,7 +195,6 @@ fn read_files(c: &Collection, report: &mut Report, check: bool) -> (IndexMap<Str
     while let Some(entries) = pending.pop() {
         for entry in entries {
             match entry {
-                // A folder tree's subfolders are read too; a symlink never is.
                 Ok(entry) if c.nested && entry.file_type().is_ok_and(|t| t.is_dir()) => {
                     match std::fs::read_dir(entry.path()) {
                         Ok(more) => pending.push(more),
@@ -238,7 +214,6 @@ fn read_files(c: &Collection, report: &mut Report, check: bool) -> (IndexMap<Str
     }
     paths.retain(|p| p.extension().and_then(|e| e.to_str()) == Some(c.format.as_str()));
     paths.sort();
-    // A folder tree: (uid, the file holding its parent), turned into parent uids once all are read.
     let mut parents: Vec<(String, Option<String>)> = Vec::new();
     let mut by_path: IndexMap<String, String> = IndexMap::new();
     for path in paths {
@@ -312,13 +287,11 @@ fn read_files(c: &Collection, report: &mut Report, check: bool) -> (IndexMap<Str
                 } else {
                     for_file(&c.name, &path.file_name().unwrap_or_default().to_string_lossy())
                 };
-                // The slug stays out of a folder-tree file: its name is the slug.
                 let mut written = front.clone();
                 if c.nested {
                     written.shift_remove(c.slug.as_deref().unwrap_or("slug"));
                 }
                 let text = render(c, &uid, &written, body.as_deref());
-                // Never write over an edit (or recreate a deletion) made since the file was read.
                 if !unchanged(&path, Some(&bytes)) {
                     report.fail(format!(
                         "{rel}: changed while spacepress sync ran; left as it is, run spacepress sync again"
@@ -370,7 +343,6 @@ fn read_files(c: &Collection, report: &mut Report, check: bool) -> (IndexMap<Str
             },
         );
     }
-    // Each file's parent is its folder's index file, by uid, as the site stores it.
     for (uid, parent) in parents {
         let value = match parent {
             None => Value::Null,
@@ -393,11 +365,9 @@ fn read_files(c: &Collection, report: &mut Report, check: bool) -> (IndexMap<Str
     (out, clean)
 }
 
-/// The file for a record, its fields in the collection's order.
 fn render(c: &Collection, uid: &str, fields: &Map<String, Value>, body: Option<&str>) -> String {
     let mut ordered = Map::new();
     let derived = derived_uid(c, fields);
-    // A bundle's folder name is its slug and its other files are its manifest: neither is repeated.
     let fields = &{
         let mut f = fields.clone();
         if matches!(c.shape, Shape::Bundle(_)) {
@@ -406,7 +376,6 @@ fn render(c: &Collection, uid: &str, fields: &Map<String, Value>, body: Option<&
         }
         f
     };
-    // A folder-tree file's path says its slug and parent; its front matter doesn't repeat them.
     let fields = &{
         let mut f = fields.clone();
         if c.nested {
@@ -440,7 +409,6 @@ fn render(c: &Collection, uid: &str, fields: &Map<String, Value>, body: Option<&
     }
 }
 
-/// The uid a single file or a bundle folder stands for when its front matter names none.
 fn derived_uid(c: &Collection, fields: &Map<String, Value>) -> Option<String> {
     match &c.shape {
         Shape::File(name) => Some(for_file(&c.name, name)),
@@ -454,8 +422,6 @@ fn derived_uid(c: &Collection, fields: &Map<String, Value>) -> Option<String> {
     }
 }
 
-/// The record a single file or a bundle's entry file holds, its uid derived from its place when
-/// its front matter names none. Nothing is written: the file keeps the shape its author gave it.
 fn place_record(
     c: &Collection,
     path: &Path,
@@ -479,7 +445,6 @@ fn place_record(
     Ok((uid.clone(), json!({"uid": uid, "fields": front, "body": body})))
 }
 
-/// `AGENTS.md`: the one record a single-file sync holds.
 fn read_single(c: &Collection, name: &str, report: &mut Report) -> (IndexMap<String, File>, bool) {
     let mut out = IndexMap::new();
     let path = c.dir.join(name);
@@ -528,8 +493,6 @@ fn read_single(c: &Collection, name: &str, report: &mut Report) -> (IndexMap<Str
     }
 }
 
-/// A bundle folder's other files below `dir`, by path relative to it: hidden files and symlinks
-/// are never read.
 fn companions(dir: &Path, entry: &str) -> Result<Vec<(String, PathBuf)>, String> {
     let mut out = Vec::new();
     let mut pending = vec![dir.to_path_buf()];
@@ -558,8 +521,6 @@ fn companions(dir: &Path, entry: &str) -> Result<Vec<(String, PathBuf)>, String>
     Ok(out)
 }
 
-/// A path below a bundle folder as its manifest key: its parts joined with `/`. A name the manifest
-/// can't hold as it is (not UTF-8, or with a `\` in it) is refused, never folded into another file's key.
 fn manifest_key(below: &Path) -> Result<String, String> {
     let mut parts = Vec::new();
     for part in below.components() {
@@ -574,8 +535,6 @@ fn manifest_key(below: &Path) -> Result<String, String> {
     Ok(parts.join("/"))
 }
 
-/// `skills/*/SKILL.md`: each folder holding the entry file is one record, slugged by the folder,
-/// its other files carried in the record's `files` manifest.
 fn read_bundles(c: &Collection, entry: &str, report: &mut Report) -> (IndexMap<String, File>, bool) {
     let mut out = IndexMap::new();
     let mut clean = true;
@@ -609,7 +568,6 @@ fn read_bundles(c: &Collection, entry: &str, report: &mut Report) -> (IndexMap<S
         let rel = report.rel(&path);
         let raw = match check_sync_path(report.project(), &path).and_then(|()| std::fs::read(&path)) {
             Ok(b) => b,
-            // A folder without the entry file holds no record.
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => {
                 report.fail(format!("{rel}: {e}"));
@@ -712,7 +670,6 @@ fn read_bundles(c: &Collection, entry: &str, report: &mut Report) -> (IndexMap<S
     (out, clean)
 }
 
-/// `<slug>.md` when the collection has a slug and the record a usable one, else `<uid>.md`.
 fn file_name(c: &Collection, record: &Value, current: Option<&Path>) -> String {
     match &c.shape {
         Shape::Tree => return tree_file(c, record, current),
@@ -738,7 +695,6 @@ fn file_name(c: &Collection, record: &Value, current: Option<&Path>) -> String {
     )
 }
 
-/// Remember where a record sits in a folder tree, so its children's files follow it.
 fn note_tree(c: &Collection, record: &Value) {
     if !c.nested {
         return;
@@ -754,14 +710,10 @@ fn note_tree(c: &Collection, record: &Value) {
     c.tree.borrow_mut().insert(uid.to_string(), (slug.to_string(), parent));
 }
 
-/// A folder-tree record's file below the sync folder: its ancestors' slugs are its folders, and a
-/// record with children is its own folder's `index` file.
 fn tree_file(c: &Collection, record: &Value, current: Option<&Path>) -> String {
     note_tree(c, record);
     let tree = c.tree.borrow();
     let uid = record["uid"].as_str().unwrap_or_default();
-    // A draft started on the site has no slug yet: its file is named by its uid until it has one,
-    // so the file is read back next run (`.md` alone would be skipped, then taken for a deletion).
     let slug = c
         .slug
         .as_ref()
@@ -771,7 +723,6 @@ fn tree_file(c: &Collection, record: &Value, current: Option<&Path>) -> String {
         .to_string();
     let mut ancestors = Vec::new();
     let mut at = record["fields"]["parent"].as_str().map(String::from);
-    // A cycle (a record that is its own ancestor) stops at the first repeat.
     let mut seen = std::collections::HashSet::from([uid.to_string()]);
     while let Some(parent) = at {
         if !seen.insert(parent.clone()) {
@@ -783,15 +734,12 @@ fn tree_file(c: &Collection, record: &Value, current: Option<&Path>) -> String {
     }
     ancestors.reverse();
     let names: Vec<&str> = ancestors.iter().map(String::as_str).collect();
-    // A folder's index file stays one while it has no children yet: the author made the folder.
     let index = tree_path(&names, &slug, true, &c.format);
     let is_index = current.is_some_and(|p| p == c.dir.join(&index));
     let has_children = tree.values().any(|(_, p)| p.as_deref() == Some(uid));
     tree_path(&names, &slug, has_children || is_index, &c.format)
 }
 
-/// The site's records of a collection, all pages. Absence from this inventory means "deleted on the
-/// site", so every page and entry is validated before anything is concluded from it.
 fn pull(client: &Client, c: &Collection) -> Result<IndexMap<String, Remote>, Problem> {
     let invalid = |why: String| Problem {
         status: 200,
@@ -827,7 +775,6 @@ fn pull(client: &Client, c: &Collection) -> Result<IndexMap<String, Remote>, Pro
     }
 }
 
-/// One entry of a records page: trashed, refused or a live record with its digest.
 fn entry(item: &Value) -> Result<(String, Remote), String> {
     let digest_ok =
         |d: &str| d.len() == 71 && d.starts_with("sha256:") && d[7..].bytes().all(|b| b.is_ascii_hexdigit());
@@ -860,12 +807,10 @@ fn entry(item: &Value) -> Result<(String, Remote), String> {
         .as_str()
         .filter(|d| digest_ok(d))
         .ok_or_else(|| format!("{uid} has no valid digest"))?;
-    // `body` is absent when this user can't read the content (field access); present, it's text or null.
     let body_ok = record.get("body").is_none_or(|b| b.is_null() || b.is_string());
     if !record["fields"].is_object() || !body_ok {
         return Err(format!("{uid} is not a record"));
     }
-    // The digest is what the next write expects and what the base remembers: it must be this record's.
     if crate::sync::canon::digest(record) != digest {
         return Err(format!("{uid}'s digest doesn't match its record"));
     }
@@ -905,8 +850,6 @@ pub fn run(project: &Path, client: &Client, options: &Options, report: &mut Repo
         report.note("spacepress sync with this site: records are matched, nothing is deleted".into());
     }
     let all = collections(&schema, project, &options.only)?;
-    // Every base change is made only after both sides landed, so whatever the run did is recorded
-    // even when a later step fails: a run that stops early never leaves an older base behind.
     let outcome = run_collections(client, &all, &site, known, &mut bases, options, report);
     if !options.check {
         bases.touch(&site);
@@ -930,9 +873,6 @@ fn run_collections(
     for c in all {
         collection(client, c, site, known, bases, options, report, None)?;
     }
-    // Records whose references weren't on the site yet (cycles, self-references): once more, now that
-    // every collection's records have been pushed. Their bases only move when they land.
-    // Records waiting on references: pass again while each pass lands something, then report the rest.
     loop {
         let deferred = std::mem::take(&mut report.deferred);
         if deferred.is_empty() {
@@ -949,8 +889,6 @@ fn run_collections(
                 collection(client, c, site, known, bases, options, report, Some(&records))?;
             }
         }
-        // Progress is anything the site gained this pass: a record completing, or an identity created
-        // (the next pass may need it). The same records waiting on the same state means nothing can move.
         let state = |ds: &[Deferred]| {
             let mut s: Vec<(String, String, String)> = ds
                 .iter()
@@ -978,7 +916,6 @@ fn collection(
     bases: &mut Bases,
     options: &Options,
     report: &mut Report,
-    // A later pass: exactly these uids, each with the record planned earlier and the digest it expects.
     only: Option<&IndexMap<String, Deferred>>,
 ) -> Result<(), String> {
     let (files, clean) = read_files(c, report, options.check || options.adopt);
@@ -999,9 +936,6 @@ fn collection(
         }
     }
     let base_entries = bases.collection(site, &c.name);
-    // A folder tree: the site's records place each other's files. A file's own place counts for a
-    // record only the files hold, and for one the file changed since the last sync: that change is
-    // what this run pushes, so a moved folder's children follow it instead of moving back.
     for r in remote.values() {
         if let Remote::Live(item) = r {
             note_tree(c, &item.record);
@@ -1025,8 +959,6 @@ fn collection(
     if let Some(only) = only {
         uids.retain(|u| only.contains_key(u));
     }
-    // A folder tree: parents before their children, so a child's parent exists on the site when the
-    // child is pushed, and its file lands below its parent's folder.
     if c.nested {
         let tree = c.tree.borrow();
         let depth = |uid: &str| {
@@ -1035,7 +967,7 @@ fn collection(
             while let Some(p) = at {
                 n += 1;
                 if n > tree.len() {
-                    break; // a cycle
+                    break;
                 }
                 at = tree.get(&p).and_then(|(_, up)| up.clone());
             }
@@ -1043,7 +975,6 @@ fn collection(
         };
         uids.sort_by_key(|u| depth(u));
     }
-    // Bodies both sides changed are merged on the server, in batches.
     let mut merges: Vec<(String, plan::BodyMerge)> = Vec::new();
     let base_of = |uid: &str| {
         base_entries.get(uid).map(|b| Item {
@@ -1073,8 +1004,6 @@ fn collection(
     for uid in &uids {
         let mut r = remote.shift_remove(uid).unwrap_or(Remote::Gone);
         let base = base_of(uid);
-        // Content this user can't read (field access) has no body on the site, so neither in the base nor
-        // in the comparison: the file's record is compared and pushed without one.
         let hidden_body = match &r {
             Remote::Live(item) => item.record.get("body").is_none(),
             _ => base.as_ref().is_some_and(|b| b.record.get("body").is_none()),
@@ -1094,10 +1023,6 @@ fn collection(
         };
         let mut retried = false;
         loop {
-            // A later pass sends the record the first pass planned (merged, if it was), expecting exactly the
-            // state it was planned against (or its identity push created). If the site changed since, the
-            // push is stale and the record is planned again against what is there now.
-            // ...unless the file changed while it waited: then the edit is planned like any other.
             let waiting = only.and_then(|o| o.get(uid));
             let forced = (!retried)
                 .then_some(waiting)
@@ -1108,15 +1033,11 @@ fn collection(
                     expect: d.expect.clone(),
                 });
             let action = forced.unwrap_or_else(|| match waiting {
-                // An identity this run created is provisional: nobody agreed on it. Its file changed, so
-                // plan the file against the site as it was before the identity existed (absent, no base):
-                // an edit is pushed whole over the identity, a deletion trashes it.
                 Some(d) if d.identity && remote_digest(&r) == Some(d.expect.as_str()) => match file {
                     Some(f) => Action::Push {
                         record: f.item.record.clone(),
                         expect: d.expect.clone(),
                     },
-                    // An unreadable file is skipped, never read as a deletion (§5.4 step 2).
                     None if clean => Action::TrashRemote {
                         expect: d.expect.clone(),
                     },
@@ -1146,13 +1067,11 @@ fn collection(
             ) {
                 Ok(()) => break,
                 Err(Stale) if !retried => {
-                    // Re-plan once against what the site holds now.
                     retried = true;
                     r = pull(client, c)
                         .map_err(|p| report.problem(&c.name, &p))?
                         .shift_remove(uid)
                         .unwrap_or(Remote::Gone);
-                    // The body merge was against the old remote body: merge against the new one, or none.
                     merged.shift_remove(uid);
                     if let Some((b, o, t)) = plan::body_merge(file.map(|f| &f.item), &r, base.as_ref()) {
                         let answer = client
@@ -1192,13 +1111,11 @@ fn perform(
     bases: &mut Bases,
     options: &Options,
     report: &mut Report,
-    // The record waits as an identity this run created (a later pass): it stays provisional.
     only_identity: bool,
 ) -> Result<(), Stale> {
     let name = &c.name;
     let pending = |report: &mut Report, what: &str| report.pending(format!("{name}/{uid}: {what}"));
     if options.adopt {
-        // Agreement only: a record that sits where its slug puts it becomes the base; nothing moves.
         if let Action::Adopt(item) = action
             && file.is_none_or(|f| f.path == c.dir.join(file_name(c, &item.record, Some(&f.path))))
         {
@@ -1207,7 +1124,6 @@ fn perform(
         return Ok(());
     }
     match action {
-        // Both sides agree; a file whose slug changed on both sides alike still moves.
         Action::Nothing => {
             if let Some(f) = file.filter(|f| f.path != c.dir.join(file_name(c, &f.item.record, Some(&f.path)))) {
                 if options.check {
@@ -1220,8 +1136,6 @@ fn perform(
         Action::Skip(why) => report.note(format!("{name}/{uid}: {why}")),
         Action::Refused(message) => report.refused(message),
         Action::Adopt(item) => {
-            // Both sides already agree; a slug both changed alike still moves the file, and the base
-            // moves once the file is where it belongs.
             let misplaced = file.filter(|f| f.path != c.dir.join(file_name(c, &item.record, Some(&f.path))));
             if options.check {
                 if misplaced.is_some() {
@@ -1271,7 +1185,6 @@ fn perform(
                         .cloned()
                         .unwrap_or_else(|| record.clone());
                     let digest = answer["digest"].as_str().unwrap_or_default().to_string();
-                    // The file already holds the stored record unless the server reshaped it or its slug moved it.
                     let in_place = file.is_some_and(|f| {
                         f.item.digest == digest
                             && f.path == c.dir.join(file_name(c, &stored, Some(&f.path)))
@@ -1284,24 +1197,15 @@ fn perform(
                     }
                 }
                 Err(p) if p.code() == "sync_stale" => return Err(Stale),
-                // A reference to a record a later collection (or this one) pushes this run: retry once
-                // after every collection's first pass (§5.4's identity-then-fields order for cycles).
-                // Only field-target refusals carry a pointer; incoming-constraint errors surface directly.
                 Err(p) if p.code() == "reference_violation" && p.body["pointer"].as_str().is_some() => {
-                    // A reference to a record not on the site yet (a later collection's, this one's, a cycle):
-                    // the record waits for another pass. A new record is created first without the
-                    // references the site names as missing (identity first), so records that point at each
-                    // other can all exist. Its base doesn't move until the whole record lands.
                     let mut expect_next = expect.clone();
-                    // Still provisional from an earlier pass, or created now.
                     let mut identity = only_identity;
-                    if expect == "absent" {
-                        // When its own required references aren't there yet either, it is retried after others land.
-                        if let Ok(digest) = identity_push(client, name, &record, &p) {
-                            expect_next = digest;
-                            identity = true;
-                            report.identities += 1;
-                        }
+                    if expect == "absent"
+                        && let Ok(digest) = identity_push(client, name, &record, &p)
+                    {
+                        expect_next = digest;
+                        identity = true;
+                        report.identities += 1;
                     }
                     report.defer(Deferred {
                         collection: name.clone(),
@@ -1327,8 +1231,6 @@ fn perform(
                 pending(report, "trash on the site (its file was deleted)");
                 return Ok(());
             }
-            // The file was read as missing before the site was pulled: if it came back meanwhile, or
-            // the directory can't be told apart from that now, trash nothing (the next run sees it).
             match reappeared(c, uid) {
                 Ok(None) => {}
                 Ok(Some(back)) => {
@@ -1345,9 +1247,6 @@ fn perform(
             }
             match client.post(&format!("/sync/{name}/trash"), &json!({"uid": uid, "expect": expect})) {
                 Ok(_) => {
-                    // The record is in the site's trash. Whether or not the file came back during the
-                    // request, the base goes: a returned file then reads as new and is pushed again
-                    // (which restores it from the trash), instead of matching the base and being deleted.
                     bases.remove(site, name, uid);
                     match reappeared(c, uid) {
                         Ok(None) => report.applied(),
@@ -1411,10 +1310,6 @@ fn perform(
                         record: theirs.map(|t| &t.record),
                     },
                 });
-                // An existing draft is the user's, edited or not: never rewrite what they wrote. If
-                // either side moved since it was written, `resolve` says so (its header digests no
-                // longer match), and deleting the draft makes the next run write a fresh one. A draft
-                // that lost its header gets the current one back above the user's text.
                 let kept = match std::fs::read(&path) {
                     Ok(bytes) => Some(bytes),
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -1429,8 +1324,6 @@ fn perform(
                         .ok()
                         .and_then(|draft| conflict::with_header(draft, &text)),
                 };
-                // A draft saved again since it was read is newer than what was read: keep it, and let
-                // the next run put the header back.
                 let read = kept.as_deref().map(bytes_digest);
                 if let Some(write) = write.filter(|_| unchanged(&path, read.as_deref()))
                     && let Err(e) = write_atomic(&path, write.as_bytes())
@@ -1445,10 +1338,6 @@ fn perform(
     Ok(())
 }
 
-/// A file in the collection's directory holding this uid (a deletion that was undone), if any.
-/// Whether a record file holding this uid (top-level `uid`) is in the collection's directory now.
-/// `Err` when that can't be told (a directory or file that can't be read or parsed): never treat
-/// that as absence.
 fn reappeared(c: &Collection, uid: &str) -> Result<Option<PathBuf>, String> {
     if matches!(c.shape, Shape::File(_) | Shape::Bundle(_)) {
         let mut scratch = Report::new(&c.dir);
@@ -1497,9 +1386,6 @@ fn remote_digest(r: &Remote) -> Option<&str> {
     }
 }
 
-/// Create a record's identity with refused references set to null, one at a time as the site's generic
-/// `reference_violation` pointer names them (`/<column>`). Missing and unreadable targets receive the
-/// same treatment; no retry bypasses access checks. Returns the digest for the full push to expect.
 fn identity_push(client: &Client, name: &str, record: &Value, first: &Problem) -> Result<String, Problem> {
     let mut identity = record.clone();
     let mut problem = Problem {
@@ -1529,7 +1415,6 @@ fn identity_push(client: &Client, name: &str, record: &Value, first: &Problem) -
     }
 }
 
-/// Write a record's file where it belongs, moving it when its slug changed. True when it landed.
 fn write_record(c: &Collection, current: Option<&File>, record: &Value, report: &mut Report) -> bool {
     let empty = Map::new();
     let uid = record["uid"].as_str().unwrap_or_default();
@@ -1540,8 +1425,6 @@ fn write_record(c: &Collection, current: Option<&File>, record: &Value, report: 
         report.fail(format!("{}: {e}", report.rel(&target)));
         return false;
     }
-    // Someone may have edited or removed the file since it was read: never write over that. The edit
-    // stays, the base doesn't move, and the next run plans it.
     let changed = match current {
         Some(f) => !f.unchanged(),
         None => !unchanged(&target, None),
@@ -1577,7 +1460,6 @@ fn write_record(c: &Collection, current: Option<&File>, record: &Value, report: 
     }
     report.written(&target);
     if let Some(old) = current.filter(|old| *old != target.as_path()) {
-        // Two files with one uid would make the next run read either: don't call this landed.
         if let Err(e) = std::fs::remove_file(old) {
             report.fail(format!(
                 "{}: moved to {} but couldn't remove the old file: {e}",
@@ -1592,8 +1474,6 @@ fn write_record(c: &Collection, current: Option<&File>, record: &Value, report: 
     true
 }
 
-/// A bundle folder: its entry file and every companion file the record lists; companion files the
-/// record no longer lists go, and a moved folder leaves nothing behind.
 fn write_bundle(c: &Collection, current: Option<&File>, target: &Path, record: &Value, report: &mut Report) -> bool {
     let empty = Map::new();
     let uid = record["uid"].as_str().unwrap_or_default();
@@ -1614,7 +1494,6 @@ fn write_bundle(c: &Collection, current: Option<&File>, target: &Path, record: &
         return false;
     }
     let read: Vec<&(PathBuf, String)> = current.map(|f| f.companions.iter().collect()).unwrap_or_default();
-    // A companion file that appeared since the folder was read is someone's edit: never write over it.
     for (rel, _) in &files {
         let path = folder.join(rel);
         let first = rel.split('/').next().unwrap_or_default();
@@ -1643,7 +1522,6 @@ fn write_bundle(c: &Collection, current: Option<&File>, target: &Path, record: &
         record["fields"].as_object().unwrap_or(&empty),
         record["body"].as_str(),
     );
-    // The entry file goes last: a folder holds a record only once every companion file is in place.
     let mut writes: Vec<(PathBuf, &[u8])> = files
         .iter()
         .map(|(rel, bytes)| (folder.join(rel), bytes.as_slice()))
@@ -1660,7 +1538,6 @@ fn write_bundle(c: &Collection, current: Option<&File>, target: &Path, record: &
             return false;
         }
     }
-    // What was read but is no longer listed (or everything, when the folder moved) goes.
     let keep: Vec<PathBuf> = if moved {
         Vec::new()
     } else {
@@ -1690,9 +1567,6 @@ fn write_bundle(c: &Collection, current: Option<&File>, target: &Path, record: &
     true
 }
 
-/// What a bundle write has changed so far: each path, the bytes it held before (None: no file) and
-/// the digest of what it holds now (None: removed). A step that fails puts the folder back as it was,
-/// so a half-written or half-moved bundle never reads as a record (or two) on the next run.
 #[derive(Default)]
 struct Undo(Vec<(PathBuf, Option<Vec<u8>>, Option<String>)>);
 
@@ -1719,7 +1593,6 @@ impl Undo {
         Ok(())
     }
 
-    /// Newest change first. A file changed again since (someone's edit) is left as it is.
     fn roll_back(self, dir: &Path, report: &mut Report) {
         for (path, before, now) in self.0.into_iter().rev() {
             if !unchanged(&path, now.as_deref()) {
@@ -1742,8 +1615,6 @@ impl Undo {
     }
 }
 
-/// The entry can already be gone after an interrupted deletion. Remove only companions still
-/// matching the agreed record, and never touch a folder that now belongs to another entry.
 fn finish_bundle_deletion(
     c: &Collection,
     entry: &str,
@@ -1777,7 +1648,6 @@ fn finish_bundle_deletion(
     Ok(())
 }
 
-/// Remove the folders a removed file leaves empty, up to (never including) the kind's folder.
 fn remove_empty_parents(path: &Path, stop: &Path) {
     let mut at = path.parent();
     while let Some(dir) = at {
@@ -1811,7 +1681,6 @@ pub fn resolve(project: &Path, client: &Client, uid: &str, report: &mut Report) 
         if in_files.is_none() && on_site.is_none() && bases.get(&site, &c.name, uid).is_none() {
             continue;
         }
-        // The same projection the run that wrote the conflict used: no body where the site has none.
         let base = bases.get(&site, &c.name, uid).map(|b| b["record"].clone());
         let hidden_body = match on_site {
             Some(Remote::Live(i)) => i.record.get("body").is_none(),
@@ -1833,7 +1702,6 @@ pub fn resolve(project: &Path, client: &Client, uid: &str, report: &mut Report) 
                 "{uid} changed since the conflict was written; delete .sp/conflicts/{uid}.md and run spacepress sync to write a fresh one"
             ));
         }
-        // Keeping the deleted side: the draft below its header is exactly `(deleted)`. Both sides go.
         if resolved.trim() == "(deleted)" {
             if let Some(f) = in_files
                 && !f.unchanged()
@@ -1851,9 +1719,7 @@ pub fn resolve(project: &Path, client: &Client, uid: &str, report: &mut Report) 
                     )
                     .map_err(|p| report.problem("site", &p))?;
             }
-            // Keep an edit made during the trash request: with no base it will be pushed next time.
             let edited = in_files.is_some_and(|f| !f.unchanged());
-            // If companion removal stops halfway, the next sync needs their agreed digests.
             let bundle = in_files.filter(|f| !edited && !f.companions.is_empty());
             if let Some(f) = bundle {
                 bases.set(&site, &c.name, uid, &f.item.digest, &f.item.record);
@@ -1926,9 +1792,7 @@ pub fn resolve(project: &Path, client: &Client, uid: &str, report: &mut Report) 
             report.written(bases.path());
         }
         report.applied();
-        // The draft may have been edited while resolve ran: keep that edit rather than delete it.
         if !unchanged(&path, Some(&draft)) {
-            // Point the kept draft at the state just applied, so `resolve` can apply it in turn.
             let now = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
             let local = if hidden_body {
                 without_body(&Item::new(stored.clone())).digest
@@ -1981,7 +1845,6 @@ mod tests {
         }
     }
 
-    /// A bundle folder as the last run read it.
     fn read_bundle(c: &Collection, slug: &str, files: &[(&str, &str)]) -> File {
         let folder = c.dir.join(slug);
         let mut companions = Vec::new();
@@ -2014,7 +1877,6 @@ mod tests {
         })
     }
 
-    /// A folder this process can't write into; None when it can anyway (running as root).
     #[cfg(unix)]
     fn read_only(dir: &Path) -> Option<()> {
         use std::os::unix::fs::PermissionsExt;
@@ -2069,7 +1931,6 @@ mod tests {
         let mut report = Report::new(project.path());
         assert!(!write_bundle(&c, Some(&current), &target, &record, &mut report));
         writable(&ro);
-        // One folder holds the record, as before: the next run can try the move again.
         assert!(current.unchanged(), "{:?}", report.failures);
         assert!(!c.dir.join("new").exists());
         assert!(
@@ -2107,7 +1968,6 @@ mod tests {
         let record = json!({"uid": "zr_00000000000000000000", "fields": {}, "body": null});
         let live = json!({"record": record, "digest": crate::sync::canon::digest(&record), "trashed": false});
         assert!(matches!(entry(&live), Ok((_, Remote::Live(_)))));
-        // No body key: content this user can't read (field access), still a live record.
         let hidden = json!({"uid": "zr_00000000000000000000", "fields": {}});
         assert!(matches!(
             entry(&json!({"record": hidden, "digest": crate::sync::canon::digest(&hidden), "trashed": false})),

@@ -19,7 +19,6 @@ final class AuthCode {
 
 	public function __construct( private DB $db ) {}
 
-	/** @param array{wp_user_id: int, session_id: string, client_id: string, redirect_uri: string, code_challenge: string, scope: string, nonce: string, auth_time: int} $grant */
 	public function issue( array $grant ): string {
 		$code = Security::token( 32 );
 		$this->db->insert(
@@ -32,17 +31,11 @@ final class AuthCode {
 		return $code;
 	}
 
-	/**
-	 * Consume a code for a token request. Returns the grant row, or an OAuth error code when the
-	 * request must fail; a replay also revokes the family minted from the first redemption.
-	 */
 	public function redeem( string $code, string $clientId, string $redirectUri, string $verifier ): array|string { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$row = $this->db->row(
 			"SELECT * FROM {$this->db->prefix}codes WHERE id=%s FOR UPDATE",
 			self::digest( $code ),
 		);
-		// Nothing changes unless the request carries the code's own bindings: another client or
-		// a guessed verifier can neither burn a live code nor revoke the family it produced.
 		if (
 			! $row ||
 			! hash_equals( $row['client_id'], $clientId ) || // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -53,7 +46,6 @@ final class AuthCode {
 			return 'invalid_grant';
 		}
 		if ( (int) $row['revoked'] ) {
-			// The legitimate holder redeemed it before: the code leaked, so its tokens end too.
 			if ( null !== $row['family'] ) {
 				$this->db->run(
 					"UPDATE {$this->db->prefix}tokens SET revoked=1 WHERE family=%s",
@@ -72,7 +64,6 @@ final class AuthCode {
 		return $row;
 	}
 
-	/** Record which token family a code produced, so a later replay can revoke it. */
 	public function bind( string $codeId, string $family ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$this->db->run(
 			"UPDATE {$this->db->prefix}codes SET family=%s WHERE id=%s",
@@ -89,7 +80,6 @@ final class AuthCode {
 		return hash( 'sha256', $code );
 	}
 
-	/** @throws Failure */
 	public static function requireChallenge( mixed $challenge, mixed $method ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( 'S256' !== $method || ! is_string( $challenge ) || ! preg_match( '/^[A-Za-z0-9_-]{43}$/D', $challenge ) ) {
 			throw new Failure(

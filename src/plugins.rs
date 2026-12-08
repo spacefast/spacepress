@@ -23,18 +23,10 @@ pub const KINDS: &[(&str, &str)] = &[
     ("mail", "sends mail with"),
     ("connectors", "calls connectors with"),
     ("jobs", "enqueues the job"),
-    // `setTimeout` and `AbortSignal.timeout`: request-scoped `SpacePress\Timers` entries that wait.
     ("timers", "sets timers with"),
-    // WordPress from TypeScript (`Compiler::use_wordpress`): `abilities.call` from "php/wordpress",
-    // and handlers registered on WordPress actions and filters.
     ("abilities", "calls the ability"),
     ("wpHooks", "registers the WordPress hook"),
-    // PHP functions imported from "php/wordpress" (later "php/<slug>" or "php"), recorded as
-    // `<source>:<function>`.
     ("php", "calls the PHP function"),
-    // `"use client"` modules the plugin's package ships, as `<package>/<path>@sha256-<hex>`.
-    // Browser code runs outside the compiler's capability checks, so each island, and each change
-    // to its code, is a lock entry the owner reviews.
     ("browser", "ships the browser island"),
 ];
 
@@ -95,9 +87,6 @@ pub fn grant_json(grant: &Grant) -> Json {
     )
 }
 
-/// Whether the locked grant covers one inferred use. `write: ["posts.*"]` covers every field, and a
-/// runtime-built fetch URL (`http: "*"`) is allowed at build time under any host list: the generated
-/// PHP checks each request against the locked hosts.
 fn covers(locked: &Grant, kind: &str, value: &str) -> bool {
     let Some(set) = locked.get(kind) else { return false };
     set.contains(value)
@@ -258,10 +247,6 @@ pub fn isolate(program: &Program, plugins: &mut [Plugin]) -> Result<()> {
             })
             .collect();
         files.sort();
-        // Each island by `<package>/<path in package>` and a hash of its browser code (the island and
-        // what it imports), so a package update that changes an approved island is a lock change
-        // too. Neither depends on where the package sits on disk: a linked or hoisted package
-        // resolves outside the project.
         plugins[i].islands = files
             .iter()
             .filter(|(_, m)| program.modules[*m].is_browser_component())
@@ -291,16 +276,12 @@ pub fn isolate(program: &Program, plugins: &mut [Plugin]) -> Result<()> {
             }
             hash
         };
-        // A prior compiler used paths relative to the project. Recognize that digest so
-        // upgrading the compiler alone can't reset an owner's narrowed grant.
         if plugins[i].islands.is_empty() {
             let mut legacy: Vec<_> = seen.iter().map(|&m| (relative_name(m), m)).collect();
             legacy.sort();
             plugins[i].legacy_integrity = Some(format!("sha256-{}", crate::hex(hash_files(legacy, true).finalize())));
         }
         let mut hash = hash_files(files, false);
-        // An island's browser code reaches files that aren't modules (a stylesheet's `@import`s,
-        // its `url()` assets): a change to one is a change to the package, not an owner's edit.
         for (island, _) in &plugins[i].islands {
             hash.update(island.as_bytes());
             hash.update([0]);
@@ -310,7 +291,6 @@ pub fn isolate(program: &Program, plugins: &mut [Plugin]) -> Result<()> {
     Ok(())
 }
 
-/// `<package>/<path in package>` for a file in an installed package, named by its own manifest.
 pub(crate) fn package_path(program: &Program, path: &Path) -> Option<String> {
     let root = package_root(program, path)?;
     let name = program
@@ -325,9 +305,6 @@ pub(crate) fn package_path(program: &Program, path: &Path) -> Option<String> {
     Some(format!("{name}/{}", rest.to_string_lossy().replace('\\', "/")))
 }
 
-/// `sha256-<hex>` over a `"use client"` module and every module it imports, each named as
-/// [`package_path`] names it (the file name alone otherwise). A stylesheet counts as its bundled
-/// output, so the files it `@import`s and the assets its `url()`s name count too.
 fn browser_digest(program: &Program, island: usize) -> String {
     let mut reached = BTreeSet::from([island]);
     let mut queue = vec![island];
@@ -369,9 +346,6 @@ fn browser_digest(program: &Program, island: usize) -> String {
     format!("sha256-{}", crate::hex(hash.finalize()))
 }
 
-/// Covers every relative file and npm package bundled by Vite/Rolldown for a Tier 3 React island
-/// (which `program.resolved` skips outside `import type`), so any dependency update invalidates
-/// the plugin's browser approval digest.
 fn hash_react_island_dependencies(program: &Program, island: usize, hash: &mut Sha256) {
     use crate::ir::Stmt;
     use std::collections::BTreeMap;
@@ -488,7 +462,6 @@ fn hash_react_island_dependencies(program: &Program, island: usize, hash: &mut S
         out: &mut BTreeMap<String, Vec<u8>>,
     ) {
         let Ok(mut entries) = fs.read_dir(dir) else {
-            // Fallback when directory listing is unavailable (e.g. minimal virtual FS): hash package.json + main.
             let manifest_path = pkg_root.join("package.json");
             if let Ok(bytes) = fs.read(&manifest_path) {
                 out.insert(format!("npm:{pkg_name}/package.json"), bytes.clone());
@@ -574,7 +547,6 @@ fn hash_react_island_dependencies(program: &Program, island: usize, hash: &mut S
                         pkg_queue.push((pkg_name, pkg_dir));
                     }
                 } else {
-                    // Record unresolved bare specifiers deterministically so changing them changes the digest.
                     hashed_inputs.insert(format!("unresolved:{spec}"), Vec::new());
                 }
             }
@@ -653,7 +625,6 @@ fn diff(before: &Grant, after: &Grant) -> Vec<String> {
     lines
 }
 
-/// Handlers that both read data and send something out: a report, never a refusal.
 fn flows(uses: &[Use], plugin: usize, functions: &[(String, BTreeSet<String>)]) -> Json {
     let mut out = Vec::new();
     for (handler, reached) in functions {
@@ -686,7 +657,6 @@ pub fn settle(
         Some(lock) => parse_lock(lock)?,
         None => BTreeMap::new(),
     };
-    // Islands are uses registration implies: granted like any other, never part of a handler's flow.
     let uses: Vec<Use> = uses
         .iter()
         .cloned()
@@ -763,8 +733,6 @@ pub fn settle(
                         }));
                     }
                     Some(_) => {
-                        // A new package source: the entry becomes what it uses now, shown as a
-                        // diff. A host list the owner wrote in place of `*` stays.
                         let mut next = inferred.clone();
                         if !granted["http"].contains("*") && !granted["http"].is_empty() {
                             next.get_mut("http").expect("every kind").remove("*");
@@ -784,7 +752,6 @@ pub fn settle(
             p.name.clone(),
             (!any_host).then(|| approved["http"].iter().cloned().collect()),
         ));
-        // A narrowed entry stays as the owner wrote it; a changed source records what it now is.
         let integrity = match (status, entry) {
             ("locked", Some((integrity, ..))) if frozen => integrity.clone(),
             _ => p.integrity.clone(),
@@ -843,11 +810,9 @@ mod tests {
             span: Span::NONE,
         };
         let handler = vec![("hook".to_string(), BTreeSet::from(["hook".to_string()]))];
-        // Registration's implicit read (no function) plus a constant send: nothing to report.
         let uses = vec![at("", "read", "posts"), at("hook", "http", "api.example.com")];
         assert_eq!(flows(&uses, 0, &handler), json!([]));
         assert!(grant_of(&uses, 0)["read"].contains("posts"));
-        // A read the handler makes itself is reported.
         let uses = vec![at("hook", "read", "users"), at("hook", "http", "api.example.com")];
         assert_eq!(
             flows(&uses, 0, &handler),

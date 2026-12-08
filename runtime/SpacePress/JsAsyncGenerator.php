@@ -19,7 +19,6 @@ final class JsAsyncGenerator {
 
 	private int $state             = self::START;
 	private bool $generatorStarted = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
-	/** @var list<array{string, mixed, JsPromise}> */
 	private array $queue = array();
 
 	public function __construct( private readonly \Generator $generator ) {}
@@ -40,7 +39,6 @@ final class JsAsyncGenerator {
 		return $promise;
 	}
 
-	/** AsyncGeneratorResumeNext / AsyncGeneratorDrainQueue. */
 	private function drain(): void {
 		while ( array() !== $this->queue && self::EXECUTING !== $this->state && self::AWAITING_RETURN !== $this->state ) {
 			[$kind, $value, $promise] = $this->queue[0];
@@ -80,7 +78,6 @@ final class JsAsyncGenerator {
 		$rejected ? $promise->reject( $value ) : $promise->resolve( $value );
 	}
 
-	/** One resumption, on its own Fiber: run the body to its next `yield`, `return` or throw. */
 	private function resume( string $kind, mixed $value ): JsUndefined {
 		try {
 			if ( 'next' === $kind ) {
@@ -116,7 +113,6 @@ final class JsAsyncGenerator {
 			$this->state = self::YIELD;
 			$this->complete( JsGenerator::result( $this->generator->current(), false ), false );
 		} else {
-			// Still executing while the return value is awaited, so no other request completes first.
 			try {
 				$result      = JsJobs::await( $this->generator->getReturn() );
 				$this->state = self::COMPLETED;

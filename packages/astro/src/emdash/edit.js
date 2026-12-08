@@ -1,4 +1,3 @@
-// EmDash field annotations for a row returned by WordPress's signed preview endpoint.
 const metadata = Symbol.for("__emdash");
 const annotation = (ref) => ({ "data-emdash-ref": JSON.stringify(ref) });
 

@@ -15,25 +15,10 @@ use SpacePress\Source;
 use SpacePress\Sql;
 use SpacePress\Store;
 
-/**
- * The built-in media collection on WordPress (§4.6): attachments. Upload = wp_handle_sideload +
- * wp_insert_attachment + wp_generate_attachment_metadata, inside the request transaction (the file
- * is removed again if it rolls back). `GET /media?where=` compiles through Sql against a Source that
- * maps the media row fields onto wp_posts/wp_postmeta.
- *
- * Named sizes (phase 2 §7.2) are registered as core image sizes `sp_<name>` (so themes and
- * wp_get_attachment_image_src know them) but rendered by SpacePress through wp_get_image_editor: core's own
- * sub-size pass skips them, and wp_generate_attachment_metadata adds them with the focal crop from
- * `_sp_focal`. Every rendering gets a fresh file `<original>-sp_<name>-<random>.<ext>`: a new
- * focal point writes new files inside the transaction, a rollback removes only those, a commit
- * removes only the files they replaced, and no other size ever shares or changes a SpacePress file.
- */
 final class WpMedia implements Media {
 
 	public const FOCAL = '_sp_focal';
-	/** @var list<string> sizes that failed to render during the last metadata pass */
 	private static array $failed = array();
-	/** @var array<int, array<string, string>> attachment → SpacePress rendition files core's full pass is about to forget */
 	private static array $replaced = array();
 
 	private const TABLE   = '__sp_media';
@@ -93,13 +78,11 @@ final class WpMedia implements Media {
 		$this->view   = new MediaView( $dialect, $source );
 	}
 
-	/** Register the sizes on every request, so wp-admin and core REST uploads get them too. */
 	public static function boot(): void {
 		\SpacePress\Wp\Media\Rest::boot();
 		add_action(
 			'init',
 			static function (): void {
-				// After Runtime::app's description hook (plugins_loaded), which reports platform versions.
 				\SpacePress\Extensions::schemaDescribe(
 					static function ( array $description ): array {
 						if ( isset( $description['runtime']['wp'] ) ) {
@@ -145,8 +128,6 @@ final class WpMedia implements Media {
 			10,
 			3
 		);
-		// On a fresh pass ('create') every size is rendered and the renditions it replaces are removed
-		// after commit; on core's missing-sizes pass ('update') only absent SpacePress sizes are filled in.
 		// Core's full pass first saves metadata without sizes: remember the renditions it drops.
 		add_filter(
 			'wp_update_attachment_metadata',
@@ -183,18 +164,10 @@ final class WpMedia implements Media {
 		);
 	}
 
-	/** @return array<string, array{width: int, height: ?int, fit: string}> */
 	private static function sizes(): array {
 		return Runtime::plugin()?->schema->media()['sizes'] ?? array();
 	}
 
-	/**
-	 * Render SpacePress sizes into $meta outside SpacePress's own API paths. New files are removed if the
-	 * surrounding transaction rolls back; the renditions they replace go after commit (at once
-	 * when no transaction is open).
-	 *
-	 * @param ?callable(string $name, bool $cover): bool $which
-	 */
 	private static function fill( int $id, array $meta, ?callable $which ): array {
 		$previous = wp_get_attachment_metadata( $id );
 		$previous = is_array( $previous ) ? ( $previous['sizes'] ?? array() ) : array();
@@ -224,14 +197,6 @@ final class WpMedia implements Media {
 		return $meta;
 	}
 
-	/**
-	 * Render configured sizes for an attachment with wp_get_image_editor ($which picks sizes by
-	 * name and fit; null = all). A size the original already fits maps to null: the original serves
-	 * it, and a rendition left from an earlier configuration must go.
-	 *
-	 * @param ?callable(string $name, bool $cover): bool $which
-	 * @return array<string, ?array{file: string, width: int, height: int, mime-type: string, filesize: int}>
-	 */
 	private static function render( int $id, array $meta, ?array $focal, ?callable $which = null ): array {
 		$file = (string) get_attached_file( $id );
 		$mime = (string) get_post_mime_type( $id );
@@ -246,7 +211,7 @@ final class WpMedia implements Media {
 			}
 			$dims = Images::dimensions( (int) $meta['width'], (int) $meta['height'], (int) $size['width'], isset( $size['height'] ) ? (int) $size['height'] : null, $cover, $focal );
 			if ( null === $dims ) {
-				$out[ $name ] = null; // the original fits: no rendition; any previous one goes
+				$out[ $name ] = null;
 				continue;
 			}
 			[, , $x, $y, $w, $h, $sw, $sh] = $dims;
@@ -271,7 +236,6 @@ final class WpMedia implements Media {
 		return $out;
 	}
 
-	/** The attachment's focal point, or null (core REST's `sp_focal`). */
 	public static function focal( int $id ): ?array {
 		return self::focalOf( $id );
 	}
@@ -286,7 +250,6 @@ final class WpMedia implements Media {
 		) : null;
 	}
 
-	/** API writes refuse a partial set of sizes (the transaction rolls back and can be retried). */
 	public static function requireRendered(): void {
 		if ( array() !== self::$failed ) {
 			$failed       = self::$failed;
@@ -372,7 +335,6 @@ final class WpMedia implements Media {
 
 		$ids = array_map( 'intval', array_column( $rows, 'id' ) );
 		if ( count( $ids ) > 1 && ! $this->db->inTransaction() ) {
-			// row() uses core attachment and metadata APIs. Warm both caches in bulk.
 			_prime_post_caches( $ids, false, true );
 		}
 		return array_map( $this->row( ... ), $ids );
@@ -391,7 +353,6 @@ final class WpMedia implements Media {
 			$meta = wp_get_attachment_metadata( $id );
 			if ( is_array( $meta ) && isset( $meta['width'], $meta['height'] ) && ! ImageCdn::active() ) {
 				require_once ABSPATH . 'wp-admin/includes/image.php';
-				// Cover sizes follow the focal point; sizes configured after the upload are filled in.
 				self::$failed = array();
 				$fresh        = self::render( $id, $meta, $patch['focal'], static fn ( string $name, bool $cover ) => $cover || ! isset( $meta['sizes'][ 'sp_' . $name ] ) );
 				$dir          = dirname( (string) get_attached_file( $id ) );
@@ -425,7 +386,6 @@ final class WpMedia implements Media {
 			Uploads::deleted( $id );
 		}
 		$meta = wp_get_attachment_metadata( $id );
-		// Rows only now; files go once the transaction commits (a rollback keeps them in place).
 		$this->db->run( 'DELETE FROM `' . $this->db->wpdb()->postmeta . '` WHERE post_id = ?', array( $id ) );
 		$this->db->run( 'DELETE FROM `' . $this->db->wpdb()->posts . '` WHERE ID = ?', array( $id ) );
 		$this->db->afterCommit(
@@ -441,7 +401,6 @@ final class WpMedia implements Media {
 		);
 	}
 
-	/** media row: { id, url, mime, size, width, height, alt, filename, createdAt, sizes, focal, author, caption } */
 	private function row( int $id ): array {
 		$post     = get_post( $id );
 		$meta     = wp_get_attachment_metadata( $id ) ?: array(); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
@@ -490,14 +449,12 @@ final class WpMedia implements Media {
 			'createdAt' => str_replace( ' ', 'T', (string) $post?->post_date_gmt ) . '.000Z',
 			'sizes'     => array() === $sizes ? new \stdClass() : $sizes,
 			'focal'     => $focal,
-			// spec §2.1's media fields beyond SpacePress's own: who uploaded it, and its caption.
 			'author'    => (int) $post?->post_author > 0 ? (int) $post->post_author : null,
 			'caption'   => (string) $post?->post_excerpt,
 		);
 	}
 }
 
-/** @internal Answers dialect()/source() for compiling media queries; never stores. */
 // phpcs:ignore Generic.Files.OneObjectStructurePerFile.MultipleFound -- Keep the existing autoload and declaration layout.
 final class MediaView implements Store {
 

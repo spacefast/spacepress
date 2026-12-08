@@ -2,36 +2,16 @@
 declare(strict_types=1);
 namespace SpacePress\Wp;
 
-/**
- * The opinionated WordPress (spec.md §6): what SpacePress turns off and configures on a site that runs a SpacePress
- * app. Only the active app's Plugin calls apply(), so WordPress without a SpacePress app, or with the runtime
- * plugin alone, keeps each of these as WordPress ships it. Nothing here writes wp-config, mu-plugins or
- * files: every switch is a hook that exists while the app is active. Settings SpacePress configures answer
- * through `pre_option_*`/`option_*` filters, so deactivating the app leaves the owner's stored values.
- *
- * Each switch is one named method; the hardening lane (tests/wp/hardening) proves each against real
- * WordPress, and that each is gone again without the app. XML-RPC is turned off by default unless the
- * config explicitly enables it (`xmlrpc: true`, in which case {@see CoreAccess} still strips hidden
- * fields from XML-RPC post and user payloads). Pingbacks/trackbacks stay as WordPress ships them, the
- * site's Discussion settings included, unless the config turns them off (`pings: false`).
- */
 final class Hardening {
 
-	/** SpacePress's minimal block theme (runtime/SpacePress/theme/spacepress-default), used when no installed theme is active. */
 	public const THEME = 'spacepress-default';
-	/** Pretty permalinks: the structure SpacePress's URL patterns assume. */
 	public const PERMALINKS = '/%postname%/';
-	/** The host variable naming the Space's IANA timezone, such as `Europe/Berlin`. */
 	public const TIMEZONE = 'SP_SITE_TIMEZONE';
-	/** Fingerprint of the rewrite rules SpacePress built for PERMALINKS (see permalinks()). */
 	private const RULES = 'sp_rewrite_rules';
 
-	/** In the order spec.md §6 lists them. */
 	public const SWITCHES = array( 'xmlrpc', 'pings', 'emoji', 'adminBar', 'fileEditors', 'pluginAndThemeInstalls', 'autoUpdates', 'customizer', 'comments', 'authors', 'schemaLock', 'loginErrors', 'permalinks', 'timezone', 'blockTheme' );
 
-	/** Error codes that differ between an account that exists and one that doesn't (other plugins' sign-ins add them too). */
 	private const ACCOUNT_CODES = array( 'invalid_username', 'invalid_email', 'incorrect_password', 'invalidcombo' );
-	/** Lost-password errors that only an unknown account, or only a known one, produces. */
 	private const RESET_CODES = array( 'invalid_email', 'invalidcombo', 'no_password_reset', 'retrieve_password_email_failure' );
 
 	private static bool $applied = false;
@@ -47,13 +27,6 @@ final class Hardening {
 		}
 	}
 
-	/**
-	 * The switches this app applies, in SWITCHES order: `xmlrpc` is on by default (disabled only when
-	 * the config sets `xmlrpc: true`), and `pings` applies when the config sets `pings: false`.
-	 * `GET /wp-json/spacepress/v1` lists these under `runtime.wp.hardening`.
-	 *
-	 * @return list<string>
-	 */
 	public static function switches( \SpacePress\Schema $schema ): array {
 		return array_values(
 			array_filter(
@@ -67,15 +40,6 @@ final class Hardening {
 		);
 	}
 
-	// ================================================================ off when the config says so
-
-	/**
-	 * `xmlrpc: false`. XML-RPC answers nothing, `system.*` and `?rsd` included; no EditURI link or X-Pingback header. One
-	 * narrow exception: WordPress.com reaches a site's Jetpack connection over XML-RPC (`?for=jetpack`, on
-	 * xmlrpc.php or Jetpack's own `?jetpack=comms` endpoint), and spam checks use the Akismet that connection
-	 * sets up. While Jetpack's connection is loaded, such a request gets Jetpack's `jetpack.*` methods and
-	 * nothing else; Jetpack decides which of them a request may call and checks its signature or secret.
-	 */
 	private static function xmlrpc(): void {
 		add_filter( 'xmlrpc_enabled', '__return_false' );
 		add_filter(
@@ -121,10 +85,6 @@ final class Hardening {
 		return ( $_GET['for'] ?? null ) === 'jetpack' && did_action( 'jetpack_feature_connection_enabled' ) > 0;
 	}
 
-	/**
-	 * `pings: false`. No pingbacks or trackbacks, in or out, whatever the Discussion settings say. With
-	 * XML-RPC on, its `pingback.ping` method is gone too.
-	 */
 	private static function pings(): void {
 		add_filter( 'pings_open', '__return_false', PHP_INT_MAX );
 		add_filter( 'pre_option_default_ping_status', static fn (): string => 'closed' );
@@ -137,13 +97,9 @@ final class Hardening {
 			},
 			PHP_INT_MAX
 		);
-		// A publish still queues `do_pings`; nothing it would send leaves the site.
 		remove_action( 'do_pings', 'do_all_pings', 10 );
 	}
 
-	// ================================================================ always disabled
-
-	/** No emoji detection script or styles on the front end, wp-admin or embeds, and no emoji images in feeds or mail. */
 	private static function emoji(): void {
 		remove_action( 'wp_head', 'print_emoji_detection_script', 7 );
 		remove_action( 'embed_head', 'print_emoji_detection_script' );
@@ -165,26 +121,19 @@ final class Hardening {
 		remove_filter( 'wp_mail', 'wp_staticize_emoji_for_email' );
 	}
 
-	/** No frontend admin bar for signed-in visitors; classic wp-admin keeps its toolbar. */
 	private static function admin_bar(): void {
 		add_filter( 'show_admin_bar', '__return_false' );
 	}
 
-	/** The plugin and theme file editors are gone for everyone, administrators included. */
 	private static function file_editors(): void {
 		self::refuse( array( 'edit_files', 'edit_plugins', 'edit_themes' ) );
 	}
 
-	/**
-	 * Nobody installs, uploads, updates or deletes plugins, themes or core from wp-admin or REST: SpacePress's
-	 * release pins the plugins. Activating installed plugins and installing translations stay.
-	 */
 	private static function plugin_and_theme_installs(): void {
 		self::refuse( array( 'install_plugins', 'upload_plugins', 'update_plugins', 'delete_plugins', 'install_themes', 'upload_themes', 'update_themes', 'delete_themes', 'update_core' ) );
 		add_filter( 'file_mod_allowed', static fn ( bool $allowed, string $context ): bool => $allowed && in_array( $context, array( 'download_language_pack', 'can_install_language_pack' ), true ), PHP_INT_MAX, 2 );
 	}
 
-	/** No automatic core, plugin or theme updates: SpacePress's release decides what runs. */
 	private static function auto_updates(): void {
 		add_filter( 'automatic_updater_disabled', '__return_true', PHP_INT_MAX );
 		foreach ( array( 'auto_update_core', 'auto_update_plugin', 'auto_update_theme', 'plugins_auto_update_enabled', 'themes_auto_update_enabled' ) as $filter ) {
@@ -192,16 +141,10 @@ final class Hardening {
 		}
 	}
 
-	/** No Customizer: refusing `customize` removes customize.php, its menu entry and the admin-bar link. */
 	private static function customizer(): void {
 		self::refuse( array( 'customize' ) );
 	}
 
-	/**
-	 * Comments are closed on every post type except the app's collections declared with `comments: true`
-	 * (spec.md §2.3). Core's comment form, wp-comments-post.php and REST all ask comments_open(). Core posts
-	 * and pages stay closed until the built-in kinds take `comments` (build-plan.md §3).
-	 */
 	private static function comments( \SpacePress\Schema $schema ): void {
 		$open = array();
 		foreach ( $schema->collections() as $collection ) {
@@ -218,7 +161,6 @@ final class Hardening {
 			PHP_INT_MAX,
 			2
 		);
-		// A new post's ping status stays core's (`trackbacks` support and default_ping_status), or the pings switch's.
 		add_filter(
 			'get_default_comment_status',
 			static function ( string $status, string $type, string $comment_type ) use ( $open ): string {
@@ -229,18 +171,10 @@ final class Hardening {
 		);
 	}
 
-	/**
-	 * The app's schema is changed in `spacepress.config.ts` and nowhere on the site: what SpacePress generates
-	 * (field groups, post types, taxonomies, meta, roles) is refused to every user ({@see SchemaLock}).
-	 */
 	private static function schema_lock( \SpacePress\Schema $schema ): void {
 		SchemaLock::apply( $schema );
 	}
 
-	/**
-	 * The site's users aren't listed to the public: core's user routes, author archives, the users
-	 * sitemap and oEmbed's author fields, unless the app makes authors public ({@see Authors}).
-	 */
 	private static function authors( \SpacePress\Schema $schema ): void {
 		Authors::apply( $schema );
 	}
@@ -252,25 +186,17 @@ final class Hardening {
 	 * timing and application-password parts are SpacePress's.
 	 */
 
-	/**
-	 * Signing in doesn't tell a visitor which accounts exist. An unknown username or email is a wrong
-	 * password (`incorrect_password`, one message, the typed username kept) and costs one password
-	 * hash, as a known one does; lost-password answers "check your email" whether or not the account
-	 * exists; and a REST application password for an unknown user gets the wrong-password error.
-	 */
 	private static function login_errors(): void {
 		add_filter(
 			'login_errors',
 			static function ( mixed $message ): string {
-				$errors = $GLOBALS['errors'] ?? null; // wp-login.php's own
+				$errors = $GLOBALS['errors'] ?? null;
 				return $errors instanceof \WP_Error && array_intersect( $errors->get_error_codes(), self::ACCOUNT_CODES ) !== array()
-				// Core's own wording (wp_authenticate()), which its translations already carry.
 				? __( '<strong>Error:</strong> Invalid username, email address or incorrect password.' )
 				: (string) $message;
 			},
 			99
 		);
-		// Before wp-login.php renders the form: answer as a request for a known account would.
 		add_action(
 			'lost_password',
 			static function ( mixed $errors ): void {
@@ -281,7 +207,6 @@ final class Hardening {
 				foreach ( $leaks as $code ) {
 					$errors->remove( $code );
 				}
-				// Other errors (an empty field, a plugin's captcha) don't depend on the account and still
 				// show. wp-login.php adds `?error=` link errors after the request; a known account never sees them.
 				if ( array() === $leaks || array_diff( $errors->get_error_codes(), array( 'invalidkey', 'expiredkey' ) ) !== array() || headers_sent() ) {
 					return;
@@ -321,7 +246,6 @@ final class Hardening {
 			20,
 			3
 		);
-		// In core's order: the email check before the application-password one.
 		if ( remove_filter( 'authenticate', 'wp_authenticate_application_password', 20 ) ) {
 			add_filter( 'authenticate', 'wp_authenticate_application_password', 20, 3 );
 		}
@@ -368,8 +292,6 @@ final class Hardening {
 		);
 	}
 
-	// ================================================================ always configured
-
 	/**
 	 * Pretty permalinks. Core caches rewrite rules in `rewrite_rules` for whatever structure was active
 	 * when they were built; SpacePress records a fingerprint of the rules it built, and treats any other cached
@@ -405,10 +327,6 @@ final class Hardening {
 		add_action( 'shutdown', $drop, PHP_INT_MAX );
 	}
 
-	/**
-	 * Whether the stored rewrite rules are ones SpacePress built: core would otherwise rebuild them on the
-	 * next request. Read past the option filter that hides stale rules, without writing anything.
-	 */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Keep the existing runtime method name.
 	public static function rulesCurrent(): bool {
 		global $wpdb;
@@ -422,21 +340,14 @@ final class Hardening {
 		return self::PERMALINKS . ':' . md5( serialize( $rules ) );
 	}
 
-	/** The Space's timezone, when the host sets SP_SITE_TIMEZONE; the owner's setting otherwise. */
 	private static function timezone(): void {
 		$zone = \SpacePress\Env::get( self::TIMEZONE );
 		if ( null === $zone || ! in_array( $zone, \DateTimeZone::listIdentifiers(), true ) ) {
 			return;
 		}
-		// Core derives gmt_offset from timezone_string (wp_timezone_override_offset).
 		add_filter( 'pre_option_timezone_string', static fn (): string => $zone );
 	}
 
-	/**
-	 * A block theme always renders. While the active theme is installed, it stays: choosing one is the
-	 * owner's. When none is (a fresh box, a deleted theme), WordPress renders with SpacePress's minimal block
-	 * theme, registered from the runtime's own directory. The stored theme options are never rewritten.
-	 */
 	private static function block_theme(): void {
 		$root = dirname( __DIR__ ) . '/theme';
 		register_theme_directory( $root );
@@ -453,7 +364,6 @@ final class Hardening {
 			}
 			return $missing;
 		};
-		// A theme switched in this request (WP-CLI, a REST call) is the active one from then on.
 		add_action(
 			'update_option_stylesheet',
 			static function () use ( &$missing ): void {
@@ -478,7 +388,6 @@ final class Hardening {
 		}
 	}
 
-	/** @param list<string> $caps refused for every user, whatever their role grants */
 	private static function refuse( array $caps ): void {
 		$caps = array_fill_keys( $caps, true );
 		add_filter( 'map_meta_cap', static fn ( array $required, string $cap ): array => isset( $caps[ $cap ] ) ? array( 'do_not_allow' ) : $required, PHP_INT_MAX, 2 );

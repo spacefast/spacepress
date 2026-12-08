@@ -2,7 +2,6 @@
 declare(strict_types=1);
 namespace SpacePress\Wp;
 
-/** The single runtime and app registry; optional features attach to existing seams. */
 final class Runtime {
 
 	public const SERIES              = \SpacePress\Schema::SERIES;
@@ -10,12 +9,9 @@ final class Runtime {
 	private static ?Plugin $plugin   = null;
 	private static ?string $app_file = null;
 	private static bool $booted      = false;
-	/** The runtime plugin's main file, for URLs of the runtime's own browser modules. */
 	private static ?string $runtime_file = null;
 	private static bool $managed         = false;
-	/** @var array<string, callable> `wp spacepress` commands other SpacePress plugins register (identity) */
 	private static array $commands = array();
-	/** Why the shared system tables are behind this runtime (failed or contended upgrade), else null. */
 	private static ?string $unavailable = null;
 
 	public static function boot( string $runtimeFile ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -32,15 +28,11 @@ final class Runtime {
 		AgentScope::trackCookie();
 		// Application passwords sign in where core accepts them and nowhere else: on a request WordPress
 		// itself has made a REST request (`REST_REQUEST`), never one a URL only appears to name.
-		// A scoped application password signs in only where an active app enforces its scope.
 		add_action( 'wp_authenticate_application_password_errors', array( AgentScope::class, 'authenticating' ), 10, 3 );
 		add_filter( 'rest_authentication_errors', array( AgentScope::class, 'booted' ), 0 );
 		add_filter( 'rest_authentication_errors', array( AgentScope::class, 'unenforced' ), 95 );
 		register_activation_hook( $runtimeFile, array( self::class, 'activate' ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		PageCaches::register();
-		// As with app migrations: a runtime updated by copying files in sets up its tables on the
-		// first request of any kind, once, under a lock — unless the site opts out of live-traffic
-		// init auto-migrations (SP_DISABLE_AUTO_MIGRATE / `sp_auto_migrate_on_init` filter).
 		add_action(
 			'init',
 			static function (): void {
@@ -68,7 +60,6 @@ final class Runtime {
 						\WP_CLI::line( self::help() );
 						return;
 					}
-					// Commands of other SpacePress plugins (identity) don't need an app.
 					if ( isset( self::$commands[ $args[0] ] ) ) {
 						$code = ( self::$commands[ $args[0] ] )( array_slice( $args, 1 ), $flags );
 						0 === $code || \WP_CLI::halt( $code );
@@ -77,7 +68,6 @@ final class Runtime {
 					if ( null === self::$plugin ) {
 						\WP_CLI::error( 'No compatible SpacePress app is active.' );
 					}
-					// While storage is behind, only `migrate` can run.
 					if ( ( $args[0] ?? '' ) !== 'migrate' && self::$plugin->unavailable() !== null ) {
 						\WP_CLI::line( (string) \SpacePress\Js::jsonStringify( array( 'error' => \SpacePress\App::problem( new \SpacePress\HttpError( 503, 'unavailable', (string) self::$plugin->unavailable() ) ) ) ) );
 						\WP_CLI::halt( 1 );
@@ -94,11 +84,6 @@ final class Runtime {
 		do_action( 'sp_runtime_loaded' );
 	}
 
-	/**
-	 * A `wp spacepress <name>` command owned by another SpacePress plugin; it runs without an app transaction.
-	 *
-	 * @param callable(list<string> $args, array<string, string|true> $flags): int $fn prints its own JSON; returns the exit code
-	 */
 	public static function command( string $name, callable $fn ): void { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP parameter name.
 		if ( '' === $name || isset( self::$commands[ $name ] ) ) {
 			throw new \LogicException( "Invalid or duplicate wp spacepress command '$name'" );
@@ -106,7 +91,6 @@ final class Runtime {
 		self::$commands[ $name ] = $fn;
 	}
 
-	/** `wp spacepress help`: the site commands of the table `spacepress help` prints (Cli/commands.json). */
 	private static function help(): string {
 		$table = json_decode( (string) file_get_contents( dirname( __DIR__ ) . '/Cli/commands.json' ), true, 8, JSON_THROW_ON_ERROR );
 		$rows  = array_values( array_filter( $table['site'], static fn ( array $row ): bool => ( $row['via'] ?? null ) !== 'wp' ) );
@@ -119,7 +103,6 @@ final class Runtime {
 		return implode( "\n", $lines );
 	}
 
-	/** Mount exactly one version after platform plugins load. Visitors never migrate managed apps. */
 	public static function mount( string $runtimeFile, string $appDir, array $variables = array(), ?\SpacePress\Schema $schema = null ): Plugin { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		if ( self::$booted && ! self::$managed ) {
 			throw new \RuntimeException( 'A site-wide SpacePress runtime is already loaded' );
@@ -138,19 +121,10 @@ final class Runtime {
 		return self::$managed;
 	}
 
-	/**
-	 * Whether this request runs the install checks: a plugin-installed site whose install marker
-	 * doesn't match this build ({@see InstallMarker}). A managed build installs only from initialize().
-	 */
 	public static function installs(): bool {
 		return ! self::$managed && ! InstallMarker::current();
 	}
 
-	/**
-	 * Whether live-traffic `init` requests may run automatic migrations. Sites that execute
-	 * `wp spacepress migrate` explicitly during deployment can opt out by defining
-	 * `SP_DISABLE_AUTO_MIGRATE` (true), `SP_AUTO_MIGRATE` (false), or filtering `sp_auto_migrate_on_init`.
-	 */
 	public static function autoMigrates(): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name style.
 		$enabled = ! ( defined( 'SP_DISABLE_AUTO_MIGRATE' ) && SP_DISABLE_AUTO_MIGRATE )
 			&& ! ( defined( 'SP_AUTO_MIGRATE' ) && false === SP_AUTO_MIGRATE );
@@ -158,13 +132,6 @@ final class Runtime {
 		return (bool) apply_filters( 'sp_auto_migrate_on_init', $enabled );
 	}
 
-	/**
-	 * The host calls this on the candidate before exposing its immutable URL. `$drops` are the
-	 * publisher's `--drop` confirmations (`['likes' => 1204]`); a refused schema change throws
-	 * SchemaRefused with every refusal and its fix, before any table changes.
-	 *
-	 * @param array<string, int> $drops
-	 */
 	public static function initialize( array $drops = array() ): array {
 		if ( ! self::$managed || null === self::$plugin ) {
 			throw new \LogicException( 'Mount a managed app before initializing it' );
@@ -181,10 +148,6 @@ final class Runtime {
 		return $applied;
 	}
 
-	/**
-	 * What a plugin-installed site installs on requests and a managed build installs only here, once
-	 * storage matches the build: each step is idempotent and checks whether it is already done.
-	 */
 	private static function install(): void {
 		\SpacePress\RuntimeSchema\Surfaces::grant();
 		Uploads::install();
@@ -200,18 +163,12 @@ final class Runtime {
 		RoutePages::install();
 		\SpacePress\Search\Index::reindexChanged();
 		self::installRewrites();
-		// The Pages log and swallow a failure on a request (the next one retries); initialize's
-		// receipt must mean everything is installed, so what is still to do is a failure here.
 		$left = self::installPlan();
 		if ( array() !== $left ) {
 			throw new \RuntimeException( 'SpacePress could not install ' . implode( ', ', array_column( $left, 'id' ) ) . '; see the PHP error log' );
 		}
 	}
 
-	/**
-	 * Whether the stored rewrite rules need rebuilding for this build: kind URL patterns other than the
-	 * ones recorded, rules SpacePress didn't build (or none), or SpacePress Admin's rule not recorded for its version.
-	 */
 	private static function rewrites_behind(): bool {
 		return ! KindUrls::recorded() || ! Hardening::rulesCurrent()
 			|| ( function_exists( 'sp_admin_rewrite_recorded' ) && ! sp_admin_rewrite_recorded() );
@@ -232,7 +189,6 @@ final class Runtime {
 				'htaccess' => null,
 			);
 		}
-		// The rules this build registers on `init`, which has run: KindUrls, SpacePress Admin's.
 		if ( function_exists( 'sp_admin_add_rewrite_rule' ) ) {
 			sp_admin_add_rewrite_rule();
 		}
@@ -248,15 +204,6 @@ final class Runtime {
 		);
 	}
 
-	/**
-	 * One step of a plan: `kind` says what it does (`page.create`, `rewrite-rules`, …; the set is open:
-	 * a reader must accept kinds it doesn't know, data migrations among the expected ones), `id` names
-	 * it uniquely within the plan, and `state` is `pending` until a deployment records its progress.
-	 * Anything else is the kind's own detail.
-	 *
-	 * @param array<string, mixed> $detail
-	 * @return array{kind: string, id: string, state: string}
-	 */
 	public static function step( string $kind, string $id, array $detail = array() ): array {
 		return array(
 			'kind'  => $kind,
@@ -265,13 +212,6 @@ final class Runtime {
 		) + $detail;
 	}
 
-	/**
-	 * The install steps {@see install()} would run for this build, computed without writing: Pages
-	 * (each created, changed, adopted, hidden, restored or trashed), the front-page options, and one
-	 * rebuild of the rewrite rules. An empty list means installing changes nothing.
-	 *
-	 * @return list<array>
-	 */
 	public static function installPlan(): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$steps = array( ...ContentPages::plan(), ...RoutePages::plan() );
 		if ( null !== self::$plugin ) {
@@ -286,21 +226,11 @@ final class Runtime {
 		return $steps;
 	}
 
-	/**
-	 * What {@see initialize()} would run on this site for the mounted managed build, computed without
-	 * writing anything: the shared system tables, the identity schema, the app's migrations and the runtime-schema
-	 * comparison. Refusals (platform, schema check with `$drops`, runtime schema) are listed, all at
-	 * once; nothing is thrown for them.
-	 *
-	 * @param array<string, int> $drops
-	 * @return array{steps: list<array{kind: string, id: string, state: string}>, platform: list<string>, systemTables: ?array{from: mixed, to: string, steps: array<string, list<string>>}, identitySchema: ?array{from: int, to: int}, migrations: list<array>, install: list<array>, runtimeSchema: ?array, refusals: list<array>}
-	 */
 	public static function inspect( array $drops = array() ): array {
 		if ( ! self::$managed || null === self::$plugin ) {
 			throw new \LogicException( 'Mount a managed app before inspecting it' );
 		}
 		global $wpdb;
-		// Read past the object cache: another process may have written since this request started.
 		$option   = static function ( string $name ) use ( $wpdb ): mixed {
 			$value = $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", $name ) );
 
@@ -318,8 +248,6 @@ final class Runtime {
 		}
 		$app     = self::$plugin->inspect( $drops );
 		$install = self::installPlan();
-		// Every step initialize would run, in order, as one open set: whatever reads it (the deployment
-		// that decides whether a plan is empty) counts kinds it doesn't know too.
 		$steps = array();
 		if ( $recorded !== self::tablesVersion() ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
 			$steps[] = self::step( 'system-tables', 'system-tables', array( 'to' => self::tablesVersion() ) );
@@ -361,7 +289,6 @@ final class Runtime {
 		if ( array() !== $problems ) {
 			wp_die( esc_html( 'SpacePress: ' . implode( '; ', $problems ) ), 'SpacePress', array( 'back_link' => true ) );
 		}
-		// A site still under the pre-release name installs once its app registers and moves it.
 		if ( BrandUpgrade::pending() ) {
 			return;
 		}
@@ -370,7 +297,6 @@ final class Runtime {
 		Migrator::locked( new Connection( $wpdb ), 'sp_runtime_tables', array( self::class, 'applySystemTables' ) );
 	}
 
-	/** Shared system tables (jobs, receipts, …): idempotent DDL, recorded by tablesVersion(). */
 	public static function applySystemTables(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		global $wpdb;
 		$schema = new \SpacePress\Schema(
@@ -380,14 +306,12 @@ final class Runtime {
 			)
 		);
 		\SpacePress\SystemTables::apply( CompositeStore::create( $schema, new Connection( $wpdb ) ) );
-		// Features finish their own install here (private files write their deny rules and probe).
 		do_action( 'sp_runtime_tables_installed' );
 		update_option( 'sp_runtime_tables', self::tablesVersion(), false );
 		self::$unavailable = null;
 		InstallMarker::forget();
 	}
 
-	/** `<series>+<fingerprint>`: a runtime that registers another system table or step upgrades sites. */
 	public static function tablesVersion(): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return self::SERIES . '+' . \SpacePress\SystemTables::fingerprint();
 	}
@@ -405,11 +329,8 @@ final class Runtime {
 			if ( array() !== $problems ) {
 				throw new \RuntimeException( implode( '; ', $problems ) );
 			}
-			// A plugin-installed site moves storage it kept under the pre-release name before the app
-			// reads any of it; a managed build does it when the host initializes it.
 			if ( ! self::$managed && BrandUpgrade::pending() ) {
 				BrandUpgrade::ensure( $schema );
-				// Identity waited for the move to install its storage.
 				class_exists( \SpacePress\Identity\Plugin::class, false ) && \SpacePress\Identity\Plugin::install();
 			}
 			self::$plugin   = new Plugin( $dir, $mainFile, $schema ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -419,8 +340,6 @@ final class Runtime {
 					$description['runtime']['wp']                  = Platform::versions();
 					$description['runtime']['wp']['hardening']     = Hardening::switches( self::$plugin->schema );
 					$description['runtime']['wp']['publicAuthors'] = Authors::public( self::$plugin->schema );
-					// The names of what is loaded are for the site's administrators (and `spacepress doctor`
-					// signed in as one); anyone else learns only whether the site is sealed.
 					$sealed = Sealed::report();
 					if ( null !== $sealed ) {
 						$description['runtime']['wp']['sealed'] = current_user_can( 'activate_plugins' ) ? $sealed : array( 'enforced' => $sealed['enforced'] );
@@ -440,7 +359,6 @@ final class Runtime {
 		}
 	}
 
-	/** The runtime plugin's main file (`spacepress-runtime/spacepress-runtime.php`, or the build store's mount). */
 	public static function file(): string {
 		return self::$runtime_file ?? dirname( __DIR__, 2 ) . '/spacepress-runtime.php';
 	}
@@ -461,10 +379,6 @@ final class Runtime {
 		return self::$plugin;
 	}
 
-	/**
-	 * Whether this request mounted its build to inspect it (`inspect` in the loader): the app's own
-	 * code doesn't run, and nothing that boots it schedules work or writes to the site.
-	 */
 	public static function inspecting(): bool {
 		return class_exists( \SpacePress\Loader\Loader::class, false ) && \SpacePress\Loader\Loader::inspecting();
 	}

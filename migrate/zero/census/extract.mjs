@@ -1,9 +1,5 @@
-// Facts about one live 0.8 Space, from its stored finalize payload. features.mjs turns them into
-// feature usage. Nothing here keeps a name, path or value from the Space beyond the call.
 import { readPayload, serverImports } from "./reconstruct.mjs";
 
-// SpacePress path segments the converter treats as owned by WordPress or SpacePress
-// (`RESERVED` in migrate/src/zero/endpoints.rs), plus every `wp-*`.
 export const RESERVED_SEGMENTS = new Set([
   "wp-admin", "wp-json", "wp-content", "wp-includes", "wp-login.php", "wp-signup.php", "wp-cron.php",
   "xmlrpc.php", "wp-sitemap.xml", "feed", "comments", "search", "author", "category", "tag", "page",
@@ -19,7 +15,6 @@ function reserved(p) {
   return RESERVED_SEGMENTS.has(first) || first.startsWith("wp-");
 }
 
-/** Facts for one finalize payload. `ts` is the TypeScript module. */
 export function extract(ts, finalize) {
   const { artifact, bundle, error } = readPayload(finalize);
   if (error) return null;
@@ -100,7 +95,6 @@ function emptyServer() {
   };
 }
 
-/** Server facts from the bundle: SDK imports, capsule options, and what handlers do with ctx. */
 export function serverFacts(ts, text, optionalFields = new Map()) {
   const out = emptyServer();
   if (!text) return out;
@@ -108,7 +102,6 @@ export function serverFacts(ts, text, optionalFields = new Map()) {
   const imports = serverImports(ts, sf);
   out.imports = new Set(imports.keys());
   const local = new Map([...imports].map(([exported, name]) => [name, exported]));
-  // Top-level functions by name, so ctx and request can be followed into helpers.
   const functions = new Map();
   for (const st of sf.statements) {
     if (ts.isFunctionDeclaration(st) && st.name) functions.set(st.name.text, st);
@@ -150,7 +143,7 @@ export function serverFacts(ts, text, optionalFields = new Map()) {
   };
   const follow = (body, name, role) => {
     if (!body) return;
-    const aliases = new Map(); // a local bound to ctx.<member>, e.g. `const db = ctx.db`
+    const aliases = new Map();
     const visit = (node) => {
       if (ts.isIdentifier(node) && node.text === name && !isDeclarationName(ts, node)) use(node, role);
       else if (ts.isIdentifier(node) && aliases.has(node.text) && !isDeclarationName(ts, node)) member(node, aliases.get(node.text));
@@ -174,7 +167,6 @@ export function serverFacts(ts, text, optionalFields = new Map()) {
       ts.forEachChild(node, visit);
     };
     const member = (node, prop) => {
-      // node is an alias of ctx.<prop>
       const p = node.parent;
       if (ts.isPropertyAccessExpression(p) && p.expression === node) serviceUse(prop, p);
     };
@@ -194,7 +186,6 @@ export function serverFacts(ts, text, optionalFields = new Map()) {
         }
         return;
       }
-      // Passed to a local helper: follow the helper's matching parameter.
       if (ts.isCallExpression(p) && p.arguments.includes(node) && ts.isIdentifier(p.expression) && functions.has(p.expression.text)) {
         const roles = [];
         roles[p.arguments.indexOf(node)] = r;
@@ -205,14 +196,12 @@ export function serverFacts(ts, text, optionalFields = new Map()) {
     };
     visit(body);
   };
-  // `ctx.<service>.<x>` or an alias of ctx.<service> read as `.x`.
   const serviceUse = (service, access) => {
     if (service === "auth") out.auth.add(access.name.text);
     if (service === "db") dbChain(access);
   };
   const dbChain = (tableAccess) => {
     const table = tableAccess.name.text;
-    // Walk up the method chain from ctx.db.<table>.
     let node = tableAccess;
     while (node.parent && (ts.isPropertyAccessExpression(node.parent) || ts.isCallExpression(node.parent))) {
       const parent = node.parent;
@@ -284,7 +273,6 @@ function isDeclarationName(ts, node) {
   return (ts.isParameter(p) || ts.isVariableDeclaration(p) || ts.isBindingElement(p) || ts.isFunctionDeclaration(p)) && p.name === node;
 }
 
-/** Client facts from the uploaded `client.js`, when the payload kept its bytes. */
 export function clientFacts(ts, finalize, pages, clientEntry) {
   const present = pages.some((p) => p.render === "client") || (pages.length === 0 && clientEntry);
   const file = (finalize.staticFiles ?? []).find((f) => f?.path === CLIENT_BUNDLE && f.contentBase64);
@@ -292,8 +280,6 @@ export function clientFacts(ts, finalize, pages, clientEntry) {
   return { present, measured: true, ...clientBundleFacts(ts, Buffer.from(file.contentBase64, "base64").toString("utf8")) };
 }
 
-// SDK names whose bundled definition survives in client.js when imported from
-// `@spacefast/zero/react` (bundled) instead of `@spacefast/zero/client` (external).
 const CLIENT_NAMES = [
   "useQuery", "useMutation", "useAction", "useAuth", "usePaginatedQuery", "Link", "navigate", "Router",
   "Routes", "Route", "useNavigate", "useLocation", "useParams", "usePageParams", "storage",
@@ -305,7 +291,6 @@ const CLIENT_NAMES = [
 const HOOK_NAMES = new Set(["useState", "useEffect", "useReducer", "useRef", "useMemo", "useCallback", "useLayoutEffect", "useContext"]);
 const ZERO_CLIENT_MODULES = new Set(["@spacefast/zero/client", "lakebed/client", "@spacefast/compat-lakebed/client"]);
 
-/** Imports `client.js` leaves to the platform import map, and SDK functions it bundled. */
 export function clientBundleFacts(ts, text) {
   const sf = ts.createSourceFile("client.js", text, ts.ScriptTarget.ES2022, false, ts.ScriptKind.JS);
   const zero = new Set();

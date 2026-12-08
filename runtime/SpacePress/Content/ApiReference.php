@@ -9,29 +9,12 @@ use SpacePress\JsObject;
 use SpacePress\OpenApi;
 use SpacePress\Wp\Plugin;
 
-/**
- * `apiReference(source?)` from "spacepress/content": an OpenAPI 3.1 document as the data an API
- * reference page renders, flat enough for TSX to map over.
- *
- * The type system has no recursive types, so a page can't walk a JSON Schema itself. This reads
- * the document once per request and returns tags, each with its operations, each with its
- * parameters, request body and responses as lists of fields. A field's `depth` says how far it
- * is nested (a property of an object inside an array is depth 1), so a page indents it.
- *
- * The document is the app's own (`spacepress build` writes it from the schema, and the site serves it
- * at `/wp-json/spacepress/v1/openapi.json`), or a JSON file in the app's `public/` folder when a page
- * names one: `apiReference("partner-api.json")`. Descriptions are Markdown in OpenAPI; they come
- * back as HTML, for `<Html value>`.
- */
 final class ApiReference {
 
-	/** How deep fields are listed below a parameter, body or response. */
 	private const DEPTH = 4;
-	/** The blocks Markdown makes, rendered from their saved HTML alone. */
 	private const STATIC_BLOCKS = array( 'core/paragraph', 'core/heading', 'core/list', 'core/list-item', 'core/quote', 'core/code', 'core/table', 'core/separator', 'core/preformatted' );
 	private const METHODS       = array( 'get', 'post', 'put', 'patch', 'delete', 'head', 'options', 'trace' );
 
-	/** @var array<string, JsObject> per source, per request */
 	private static array $read = array();
 
 	public static function build( ?string $source = null ): JsObject {
@@ -40,8 +23,6 @@ final class ApiReference {
 			return self::$read[ $key ];
 		}
 		$document = ( null === $source ? self::own() : self::file( $source ) ) ?? array();
-		// Converting every description's Markdown is the costly part. The result depends on the
-		// document and on this code only, so it is kept until either changes.
 		static $code = null;
 		$code      ??= (string) md5_file( __FILE__ );
 		$cache       = 'sp_api_reference_' . md5( (string) json_encode( $document ) . "\0" . $code );
@@ -54,14 +35,12 @@ final class ApiReference {
 		return self::$read[ $key ] = self::js( $reference ); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
 	}
 
-	/** The app's own document, with this site as its server. */
 	private static function own(): ?array {
 		$document = OpenApi::document();
 
 		return null === $document ? null : json_decode( (string) json_encode( $document ), true );
 	}
 
-	/** A JSON document in the app's `public/` folder, by its path there. */
 	private static function file( string $source ): ?array {
 		$plugin   = Plugin::instance();
 		$relative = ltrim( str_replace( '\\', '/', $source ), '/' );
@@ -77,7 +56,6 @@ final class ApiReference {
 		return is_array( $document ) ? $document : null;
 	}
 
-	/** @param array<string, mixed> $doc */
 	private static function reference( array $doc ): array {
 		$info   = is_array( $doc['info'] ?? null ) ? $doc['info'] : array();
 		$server = is_string( $doc['servers'][0]['url'] ?? null ) ? rtrim( $doc['servers'][0]['url'], '/' ) : '';
@@ -113,8 +91,6 @@ final class ApiReference {
 			}
 		}
 
-		// Slugs are URL segments: two tags, or two operations of one tag, never share one. A later
-		// one gets `-2`, `-3`, … in the document's order, so a page per slug reaches each.
 		$taken = array();
 		foreach ( $tags as $name => $tag ) {
 			$tags[ $name ]['slug'] = self::unique( $tag['slug'], $taken );
@@ -133,11 +109,6 @@ final class ApiReference {
 		);
 	}
 
-	/**
-	 * @param array<string, mixed> $doc
-	 * @param array<string, mixed> $op
-	 * @param list<mixed> $shared
-	 */
 	private static function operation( array $doc, string $path, string $method, array $op, array $shared, string $server ): array {
 		$id = is_string( $op['operationId'] ?? null ) ? $op['operationId'] : $method . ' ' . $path;
 		// An operation's parameter replaces the path's with the same name and place (OpenAPI 3.1 §4.8.9).
@@ -197,15 +168,6 @@ final class ApiReference {
 		);
 	}
 
-	/**
-	 * The properties of an object schema (or of the objects an array holds), as fields, each
-	 * followed by its own properties one level deeper.
-	 *
-	 * @param array<string, mixed> $doc
-	 * @param array<string, mixed> $schema
-	 * @param array<string, true> $seen component names already open above, so a cycle stops
-	 * @return list<array>
-	 */
 	private static function fields( array $doc, array $schema, int $depth, array $seen ): array {
 		if ( $depth >= self::DEPTH ) {
 			return array();
@@ -226,13 +188,6 @@ final class ApiReference {
 		return $out;
 	}
 
-	/**
-	 * The object schema whose properties to list: the schema itself, the item schema of an array,
-	 * or the one object variant of a nullable `anyOf`. Null when there is none, or when it is a
-	 * component already open above (a cycle).
-	 *
-	 * @return array{?array, array<string, true>}
-	 */
 	private static function object_of( array $doc, array $schema, array $seen ): array {
 		for ( $i = 0; $i < 8; $i++ ) {
 			if ( is_string( $schema['$ref'] ?? null ) ) {
@@ -263,7 +218,6 @@ final class ApiReference {
 				return array( null, $seen );
 			}
 			if ( count( $variants ) > 1 ) {
-				// Several shapes: every property any of them has, required only where all require it.
 				$merged = array(
 					'type'       => 'object',
 					'properties' => array(),
@@ -288,15 +242,6 @@ final class ApiReference {
 		return array( null, $seen );
 	}
 
-	/**
-	 * The fields below a property: its object's properties; or, when it is a choice between
-	 * shapes (`integer | Author`, `Post | object`, or an array of one), a `one of` row per object
-	 * shape with that shape's fields under it. A scalar choice (the id beside a related row) is in
-	 * the type already.
-	 *
-	 * @param array<string, true> $seen
-	 * @return list<array>
-	 */
 	private static function below( array $doc, array $schema, int $depth, array $seen ): array {
 		$variants = self::variants( $doc, $schema );
 		if ( count( $variants ) < 2 ) {
@@ -323,7 +268,6 @@ final class ApiReference {
 		return $out;
 	}
 
-	/** @return list<array> the shapes other than null a schema chooses between (through an array's items), or [] */
 	private static function variants( array $doc, array $schema ): array {
 		for ( $i = 0; $i < 4; $i++ ) {
 			if ( is_string( $schema['$ref'] ?? null ) || ( is_array( $schema['properties'] ?? null ) && array() !== $schema['properties'] ) ) {
@@ -343,12 +287,6 @@ final class ApiReference {
 		return array();
 	}
 
-	/**
-	 * An `allOf` schema as one object: the properties and `required` of every member, `$ref`s
-	 * followed (a member already open above is skipped).
-	 *
-	 * @param array<string, true> $seen
-	 */
 	private static function merged( array $doc, array $schema, array $seen ): array {
 		$out = $schema;
 		unset( $out['allOf'] );
@@ -379,10 +317,8 @@ final class ApiReference {
 		return $out;
 	}
 
-	/** @param array<string, mixed> $schema */
 	private static function field( array $doc, string $name, array $schema, bool $required, int $depth, mixed $description ): array {
 		$type = self::type( $doc, $schema );
-		// The constraints and description of a field that names another schema are that schema's.
 		if ( is_string( $schema['$ref'] ?? null ) ) {
 			$schema = self::deref( $doc, $schema ) + array_diff_key( $schema, array( '$ref' => true ) );
 		}
@@ -426,7 +362,6 @@ final class ApiReference {
 		);
 	}
 
-	/** A schema's type as a reader says it: `string | null`, `Post[]`, `integer | Author`. */
 	private static function type( array $doc, array $schema, int $level = 0 ): string {
 		if ( $level > 4 ) {
 			return 'object';
@@ -462,7 +397,6 @@ final class ApiReference {
 		return array() === $out ? 'any' : implode( ' | ', $out );
 	}
 
-	/** A JSON body a reader can start from: each required property (or every one, when none is required) with a placeholder of its type. */
 	private static function example( array $doc, array $schema, int $level ): mixed {
 		if ( $level > 3 ) {
 			return null;
@@ -525,7 +459,6 @@ final class ApiReference {
 		return implode( " \\\n", $lines );
 	}
 
-	/** A shell word in single quotes, whatever it holds. */
 	private static function shell( string $word ): string {
 		return "'" . str_replace( "'", "'\\''", $word ) . "'";
 	}
@@ -543,7 +476,6 @@ final class ApiReference {
 		return 'const response = await fetch(' . json_encode( $url, JSON_UNESCAPED_SLASHES ) . ", {\n  method: \"$method\",\n  headers: { " . implode( ', ', $headers ) . " },$body\n});\nconst data = await response.json();";
 	}
 
-	/** A `$ref` to `#/components/...`, followed; anything else as it is. */
 	private static function deref( array $doc, mixed $value ): array {
 		for ( $i = 0; $i < 8 && is_array( $value ) && is_string( $value['$ref'] ?? null ); $i++ ) {
 			$target = $doc;
@@ -557,7 +489,6 @@ final class ApiReference {
 		return is_array( $value ) ? $value : array();
 	}
 
-	/** @param array<string, true> $taken */
 	private static function unique( string $slug, array &$taken ): string {
 		$out = $slug;
 		for ( $n = 2; isset( $taken[ $out ] ); $n++ ) {
@@ -568,7 +499,6 @@ final class ApiReference {
 		return $out;
 	}
 
-	/** `WordPress` → `word-press`, `actions-approveComment` → `actions-approve-comment`. */
 	public static function slug( string $name ): string {
 		$kebab = (string) preg_replace( '/(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/', '-', remove_accents( $name ) );
 
@@ -576,7 +506,6 @@ final class ApiReference {
 		return $slug ? $slug : 'api';
 	}
 
-	/** OpenAPI's Markdown, as HTML. */
 	private static function markdown( mixed $text ): string {
 		if ( ! is_string( $text ) || trim( $text ) === '' ) {
 			return '';
@@ -622,7 +551,6 @@ final class ApiReference {
 		return $out;
 	}
 
-	/** PHP arrays to the values compiled code reads: a list is an array, a map an object. */
 	private static function js( mixed $value ): mixed {
 		if ( ! is_array( $value ) ) {
 			return $value;

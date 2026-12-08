@@ -11,7 +11,6 @@ final class Failure extends \RuntimeException {
 	}
 }
 
-/** Restricted local filesystem boundary, shared by artifact inspection and backup archives. */
 // phpcs:ignore Generic.Files.OneObjectStructurePerFile.MultipleFound -- Keep the existing autoload and declaration layout.
 final class Files {
 
@@ -68,7 +67,6 @@ final class Files {
 		return $value;
 	}
 
-	/** @return array<string, array{size: int, sha256: string}> */
 	public static function inventory( string $root ): array {
 		$root     = self::directory( $root );
 		$files    = array();
@@ -119,7 +117,6 @@ final class Files {
 		}
 	}
 
-	/** Call only for a newly created operation-owned scratch directory. */
 	public static function remove( string $path ): void {
 		if ( ! is_dir( $path ) || is_link( $path ) ) {
 			return;
@@ -132,7 +129,6 @@ final class Files {
 	}
 }
 
-/** Inspects bytes and compiler-emitted literal env references, without evaluating uploaded PHP. */
 // phpcs:ignore Generic.Files.OneObjectStructurePerFile.MultipleFound -- Keep the existing autoload and declaration layout.
 final class Artifact {
 
@@ -230,7 +226,6 @@ final class Artifact {
 		);
 	}
 
-	/** Token parsing never includes/evals artifact PHP or interpolates literal values. */
 	private static function environment( string $source ): array {
 		$tokens = array_values(
 			array_filter(

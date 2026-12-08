@@ -4,26 +4,17 @@ declare(strict_types=1);
 
 namespace SpacePress;
 
-/**
- * JavaScript semantics in PHP. See docs/runtime-contract.md ("class Js").
- *
- * Strings use UTF-8 storage and UTF-16 indexes. Arrays and objects retain handle
- * identity; explicit undefined has a sentinel.
- */
 final class Js {
 
 	use JsDynamic;
 	use JsAsync;
 
-	/** JS WhiteSpace + LineTerminator, as a PCRE class body. */
 	public const WS = '\x{9}-\x{D}\x{20}\x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}';
 
 	private const JSON_FLAGS = JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE
 		| JSON_UNESCAPED_LINE_TERMINATORS | JSON_INVALID_UTF8_SUBSTITUTE;
 
 	private const MAX_TIME = 8.64e15;
-
-	// ---------------------------------------------------------------- conversions
 
 	public static function str( mixed $v ): string {
 		return match ( true ) {
@@ -120,19 +111,12 @@ final class Js {
 		return $sign . $mantissa . 'e' . ( $exp < 0 ? '-' : '+' ) . abs( $exp );
 	}
 
-	/**
-	 * Shortest round-tripping decimal digits of a positive finite float, as
-	 * [digits, point] meaning 0.digits × 10^point (JS's s, n with k = strlen(s)).
-	 *
-	 * @return array{string, int}
-	 */
 	private static function shortestDigits( float $x ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		for ( $p = 0; $p < 17; $p++ ) {
 			$s                = sprintf( '%.' . $p . 'e', $x );
 			[$mantissa, $exp] = explode( 'e', $s );
 			$nearest          = (int) str_replace( '.', '', $mantissa );
 			$power            = (int) $exp - $p;
-			// Binary boundaries have asymmetric rounding intervals.
 			foreach ( array( $nearest, $nearest - 1, $nearest + 1 ) as $candidate ) {
 				if ( (float) ( $candidate . 'e' . $power ) === $x ) {
 					$digits = (string) $candidate;
@@ -143,7 +127,6 @@ final class Js {
 		throw new \LogicException( 'Finite double has no round-tripping decimal' );
 	}
 
-	/** `Number(value)`: like ToNumber, except a BigInt converts to its nearest double. */
 	public static function number( mixed $v ): int|float {
 		$v = $v instanceof JsObject || $v instanceof JsArray || $v instanceof JsArguments ? self::dynamicPrimitive( $v, 'number' ) : $v;
 		return $v instanceof JsBigInt ? $v->toNumber() : self::toNumber( $v );
@@ -231,7 +214,7 @@ final class Js {
 			throw new JsError( 'parseInt with this radix requires a safe integer result', 'RangeError' );
 		}
 		if ( 10 === $r && $used > 15 ) {
-			$value = (float) substr( $s, 0, $used ); // correctly rounded, like V8
+			$value = (float) substr( $s, 0, $used );
 		}
 		if ( $sign < 0 ) {
 			return 0.0 === (float) $value ? -0.0 : self::num( - (float) $value );
@@ -254,11 +237,6 @@ final class Js {
 		return self::num( (float) $t );
 	}
 
-	/**
-	 * Longest prefix of $s made of digits valid in $radix.
-	 *
-	 * @return array{int|float, int} [value, number of bytes consumed]
-	 */
 	private static function parseDigits( string $s, int $radix ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$value = 0;
 		$width = match ( $radix ) {
@@ -302,11 +280,6 @@ final class Js {
 		return array( $value, $i );
 	}
 
-	/** Integral finite floats within int range become ints (except -0). */
-	/**
-	 * A float result as SpacePress's number: an int when it is a safe integer (|n| <= 2^53, not -0), else
-	 * the float. Ints beyond 2^53 would do exact arithmetic JS numbers can't (see n()).
-	 */
 	private static function num( float $f ): int|float {
 		if ( is_finite( $f ) && floor( $f ) === $f && abs( $f ) <= self::MAX_EXACT && ! ( 0.0 === $f && fdiv( 1, $f ) < 0 ) ) {
 			return (int) $f;
@@ -315,7 +288,7 @@ final class Js {
 		return $f;
 	}
 
-	private const MAX_EXACT = 9007199254740992.0; // 2^53
+	private const MAX_EXACT = 9007199254740992.0;
 
 	/**
 	 * An integer arithmetic result as a JS number: PHP ints are exact to 2^63, JS numbers are doubles,
@@ -326,12 +299,6 @@ final class Js {
 		return is_int( $r ) && ( $r > 9007199254740992 || $r < -9007199254740992 ) ? (float) $r : $r;
 	}
 
-	/**
-	 * Compiled `a + b`, `a - b`, `a * b` and unary `-a` on numbers: each operand as the JS number it
-	 * is (an exact int past ±2^53, read from storage or input, as the nearest double), then the
-	 * result through n(). So arithmetic matches JS on every operand, while the operands themselves,
-	 * and any id compiled code passes on, keep their exact stored value.
-	 */
 	public static function add( int|float|JsBigInt $a, int|float|JsBigInt $b ): int|float|JsBigInt {
 		if ( $a instanceof JsBigInt || $b instanceof JsBigInt ) {
 			return self::dynamicBinary( '+', $a, $b ); }
@@ -359,7 +326,6 @@ final class Js {
 		return - (float) self::toNumber( $a );
 	}
 
-	/** Postfix `x++` / `x--` (`$step` 1 or -1): steps the place like add() and returns the old value. */
 	public static function postStep( int|float &$x, int $step ): int|float { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$old = self::n( $x );
 		$x   = self::add( $old, $step );
@@ -367,7 +333,6 @@ final class Js {
 		return $old;
 	}
 
-	/** Prefix `++x` / `--x`: the place is evaluated once (an index with side effects runs once). */
 	public static function preStep( int|float &$x, int $step ): int|float { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return $x = self::add( $x, $step ); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
 	}
@@ -529,7 +494,6 @@ final class Js {
 		throw new JsError( 'Unsupported Math method ' . $method, 'TypeError' );
 	}
 
-	/** Math.atan2(y, x) with ECMA-262 NaN/±0/±Infinity guards. */
 	public static function atan2( int|float $y, int|float $x ): int|float {
 		$y = (float) self::n( $y );
 		$x = (float) self::n( $x );
@@ -576,7 +540,6 @@ final class Js {
 		return $max * sqrt( $sum );
 	}
 
-	/** Math.imul(a, b): 32-bit signed integer multiplication per ECMA-262 21.3.2.19. */
 	public static function imul( int|float $a, int|float $b ): int {
 		$ua   = self::toUint32( self::n( $a ) );
 		$ub   = self::toUint32( self::n( $b ) );
@@ -588,13 +551,11 @@ final class Js {
 		return $prod >= 0x80000000 ? $prod - 0x100000000 : $prod;
 	}
 
-	/** Math.clz32(x): count leading zero bits in 32-bit unsigned integer per ECMA-262 21.3.2.11. */
 	public static function clz32( int|float $x ): int {
 		$n = self::toUint32( self::n( $x ) );
 		return 0 === $n ? 32 : 32 - strlen( decbin( $n ) );
 	}
 
-	/** Math.pow(a, b) and `a ** b` with ECMA-262 NaN/±0/±Infinity guards, delegating to PHP libm. */
 	public static function pow( int|float|JsBigInt $a, int|float|JsBigInt $b ): int|float|JsBigInt {
 		if ( $a instanceof JsBigInt || $b instanceof JsBigInt ) {
 			return self::dynamicBinary( '**', $a, $b ); }
@@ -646,7 +607,6 @@ final class Js {
 		return $v;
 	}
 
-	/** Truncate toward zero, keeping float type (and -0). */
 	public static function trunc( int|float $f ): float {
 		$f = (float) self::n( $f );
 		return $f < 0 ? ceil( $f ) : floor( $f );
@@ -674,7 +634,6 @@ final class Js {
 		};
 	}
 
-	/** Compiled `~a`: ToInt32, then the complement, a signed 32-bit result. */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the method name used by compiled PHP.
 	public static function bitNot( mixed $a ): int|JsBigInt {
 		$a = self::dynamicPrimitive( $a, 'number' );
@@ -700,7 +659,6 @@ final class Js {
 		return self::toInt32( $n ) & 0xFFFFFFFF;
 	}
 
-	/** ToIntegerOrInfinity: NaN → 0, truncation toward zero. */
 	public static function toInteger( int|float $n ): int|float { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( is_int( $n ) ) {
 			return $n;
@@ -715,7 +673,6 @@ final class Js {
 		return self::num( self::trunc( $n ) ) + 0;
 	}
 
-	/** Resolve a relative index (slice/at semantics) against a length. */
 	private static function relIndex( int|float $i, int $len ): int { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$i = self::toInteger( $i );
 		if ( $i < 0 ) {
@@ -752,7 +709,6 @@ final class Js {
 		};
 	}
 
-	/** Check a typed assertion on an imported JavaScript value. */
 	public static function dynamicAs( mixed $value, string $type ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Called by compiled PHP.
 		$actual = self::typeOf( $value );
 		if ( $actual !== $type ) {
@@ -797,7 +753,6 @@ final class Js {
 		return is_int( $v ) || ( is_float( $v ) && is_finite( $v ) );
 	}
 
-	/** The global `Boolean` as a value: ToBoolean of the first argument, one shared closure. */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the method name used by compiled PHP.
 	public static function booleanFunction(): \Closure {
 		static $function;
@@ -832,7 +787,7 @@ final class Js {
 		[$int, $frac] = self::exactDecimal( abs( $n ) );
 		$frac         = str_pad( $frac, $digits + 1, '0' );
 		$kept         = $int . substr( $frac, 0, $digits );
-		if ( $frac[ $digits ] >= '5' ) { // ties round up (the larger n), exact value decides
+		if ( $frac[ $digits ] >= '5' ) {
 			$kept = self::incrementDecimal( $kept );
 		}
 		$int_len = strlen( $kept ) - $digits;
@@ -841,11 +796,6 @@ final class Js {
 		return $sign . $out;
 	}
 
-	/**
-	 * Exact decimal expansion of a non-negative finite float.
-	 *
-	 * @return array{string, string} [integer digits, fraction digits]
-	 */
 	private static function exactDecimal( float $x ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$bits = unpack( 'J', pack( 'E', $x ) )[1];
 		$exp  = ( $bits >> 52 ) & 0x7FF;
@@ -863,9 +813,8 @@ final class Js {
 		for ( $m = $mant; $m > 0; $m = intdiv( $m, 1000000000 ) ) {
 			$limbs[] = $m % 1000000000;
 		}
-		// value = mant × 2^e = (mant × 5^-e) / 10^-e when e < 0
 		[$factor, $times] = $e >= 0 ? array( 2, $e ) : array( 5, -$e );
-		$chunk            = 2 === $factor ? 30 : 13; // 2^30, 5^13 keep limb × factor < 2^63
+		$chunk            = 2 === $factor ? 30 : 13;
 		for ( ; $times > 0; $times -= $chunk ) {
 			$step  = min( $chunk, $times );
 			$mul   = $factor ** $step;
@@ -906,12 +855,9 @@ final class Js {
 		return '1' . $digits;
 	}
 
-	// ---------------------------------------------------------------- strings
-
 	// Every string index and length counts UTF-16 code units, as in JS: the helpers below
 	// work on the UTF-16LE form (2 bytes per unit) and convert results back to UTF-8.
 
-	/** UTF-8 → UTF-16LE. */
 	private static function units( string $s ): string {
 		return (string) mb_convert_encoding( $s, 'UTF-16LE', 'UTF-8' );
 	}
@@ -923,7 +869,6 @@ final class Js {
 	 */
 	private static function fromUnits( string $u ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$n = strlen( $u );
-		// The input is a contiguous slice of well-formed UTF-16; only its boundaries can split a pair.
 		if ( $n >= 2 ) {
 			$first = ord( $u[0] ) | ( ord( $u[1] ) << 8 );
 			$last  = ord( $u[ $n - 2 ] ) | ( ord( $u[ $n - 1 ] ) << 8 );
@@ -935,11 +880,6 @@ final class Js {
 		return (string) mb_convert_encoding( $u, 'UTF-8', 'UTF-16LE' );
 	}
 
-	/**
-	 * `String.fromCharCode(...codes)`: each code ToUint16, read as one UTF-16 code unit. A result
-	 * that pairs every surrogate is the JavaScript string; one that leaves a lone surrogate throws,
-	 * as slicing one does (see fromUnits).
-	 */
 	public static function fromCharCode( mixed ...$codes ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$u = '';
 		foreach ( $codes as $code ) {
@@ -950,7 +890,6 @@ final class Js {
 		return self::wellFormed( $u );
 	}
 
-	/** `String.fromCodePoint(...points)`: a RangeError for anything but an integer 0..0x10FFFF. */
 	public static function fromCodePoint( mixed ...$points ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$u = '';
 		foreach ( $points as $point ) {
@@ -964,7 +903,6 @@ final class Js {
 		return self::wellFormed( $u );
 	}
 
-	/** UTF-16LE units to UTF-8, refusing any unpaired surrogate anywhere in them. */
 	private static function wellFormed( string $u ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$n = intdiv( strlen( $u ), 2 );
 		for ( $i = 0; $i < $n; $i++ ) {
@@ -981,7 +919,6 @@ final class Js {
 		return (string) mb_convert_encoding( $u, 'UTF-8', 'UTF-16LE' );
 	}
 
-	/** A result would hold a lone surrogate: see loneSurrogate(). */
 	public static function splitsPair(): never { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		self::loneSurrogate();
 	}
@@ -990,7 +927,6 @@ final class Js {
 		throw new JsError( 'This splits a character in two (a lone UTF-16 surrogate), which compiled code can\'t represent; slice at character boundaries, for example with Array.from(s)', 'RangeError' );
 	}
 
-	/** Units [$from, $to) of a UTF-16LE string, as UTF-8. */
 	private static function unitSlice( string $u, int $from, int $to ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return $from >= $to ? '' : self::fromUnits( substr( $u, 2 * $from, 2 * ( $to - $from ) ) );
 	}
@@ -1022,12 +958,10 @@ final class Js {
 		return JsUndefined::Value === $value ? '' : $value;
 	}
 
-	/** `String.prototype.length`: UTF-16 code units (astral characters count twice). */
 	public static function length( string $s ): int {
 		return intdiv( strlen( self::units( $s ) ), 2 );
 	}
 
-	/** `s.at(i)` and `s[i]`: one code unit, relative indexes allowed. */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the method name used by compiled PHP.
 	public static function strAt( string $s, mixed $i = 0 ): string|JsUndefined {
 		$i   = self::toNumber( $i );
@@ -1042,7 +976,6 @@ final class Js {
 		return self::unitSlice( $u, (int) $i, (int) $i + 1 );
 	}
 
-	/** Numeric bracket access names a property, so only nonnegative integer indexes exist. */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the method name used by compiled PHP.
 	public static function strIndex( string $s, int|float $i ): string|JsUndefined {
 		if ( ! is_finite( $i ) || $i < 0 || floor( $i ) !== (float) $i ) {
@@ -1052,7 +985,6 @@ final class Js {
 		return self::strAt( $s, $i );
 	}
 
-	/** String.prototype.indexOf for strings, Array.prototype.indexOf for lists. */
 	public static function indexOf( string|JsArray $s, mixed $needle, mixed $from = 0 ): int { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( $s instanceof JsArray ) {
 			$len = count( $s->a );
@@ -1070,7 +1002,6 @@ final class Js {
 		$u    = self::units( $s );
 		$n    = self::units( self::str( $needle ) );
 		$from = self::toNumber( $from );
-		// A byte match at an odd offset straddles two units; keep looking.
 		for ( $at = 2 * self::clampIndex( $from, intdiv( strlen( $u ), 2 ) ); ( $found = strpos( $u, $n, $at ) ) !== false; $at = $found + 1 ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
 			if ( 0 === $found % 2 ) {
 				return intdiv( $found, 2 );
@@ -1080,7 +1011,6 @@ final class Js {
 		return -1;
 	}
 
-	/** String.prototype.lastIndexOf for strings, Array.prototype.lastIndexOf for lists. */
 	/**
 	 * An omitted `fromIndex` searches from the end; a given one (even `null`, which JS turns
 	 * into 0) is a number. Omission is the default argument, never `null`.
@@ -1091,10 +1021,8 @@ final class Js {
 			if ( 0 === $len ) {
 				return -1; }
 			$from = array() === $fromArg ? null : self::toNumber( $fromArg[0] ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-			// fromIndex: relative to the end when negative, clamped to the last element.
 			$last = $len - 1;
 			if ( null !== $from ) {
-				// Clamp before the cast: -Infinity or -1e20 must search nothing, not index 0.
 				$f    = self::toInteger( $from );
 				$last = (int) ( $f < 0 ? max( $len + $f, -1 ) : min( $f, $last ) );
 			}
@@ -1114,7 +1042,6 @@ final class Js {
 		if ( '' === $n ) {
 			return $start;
 		}
-		// Walk the original buffer once, retaining the last aligned match within the bound.
 		$last = -1;
 		for ( $at = 0; ( $found = strpos( $u, $n, $at ) ) !== false && $found <= 2 * $start; $at = $found + 1 ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
 			if ( 0 === $found % 2 ) {
@@ -1125,7 +1052,6 @@ final class Js {
 		return $last;
 	}
 
-	/** @return list<?string> */
 	public static function split( string $s, string|RegExp $sep, int|float|null $limit = null ): JsArray {
 		$lim = null === $limit ? 0xFFFFFFFF : self::toUint32( $limit );
 		if ( 0 === $lim ) {
@@ -1180,7 +1106,6 @@ final class Js {
 		return new JsArray( $out );
 	}
 
-	/** Byte length of the UTF-8 character starting at byte $i (1 at end of string). */
 	public static function charLenAt( string $s, int $i ): int { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( $i >= strlen( $s ) ) {
 			return 1;
@@ -1272,17 +1197,11 @@ final class Js {
 		return self::applyReplacements( $s, $matches, $replacement, false );
 	}
 
-	/**
-	 * @param iterable<array{int, int, list<?string>, array<string, ?string>}> $matches byte ranges + captures
-	 */
 	private static function applyReplacements( string $s, iterable $matches, string|\Closure $replacement, bool $named ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$out  = '';
 		$last = 0;
 		foreach ( $matches as $match ) {
 			[$start, $end, $groups, $names] = $match;
-			// An empty match between the two halves of a surrogate pair (see RegExp::insidePair),
-			// one unit past the character's start: anything inserted there splits the pair. A
-			// template's `` $` `` and `$'` would carry a half too.
 			$between = $match[4] ?? false;
 			$matched = substr( $s, $start, $end - $start );
 			if ( is_string( $replacement ) ) {
@@ -1304,12 +1223,6 @@ final class Js {
 		return $out . substr( $s, $last );
 	}
 
-	/**
-	 * GetSubstitution: $$, $&, $`, $', $n / $nn, $<name>.
-	 *
-	 * @param list<?string> $groups
-	 * @param ?array<string, ?string> $names null when the pattern has no named groups
-	 */
 	private static function expandReplacement( string $tpl, string $s, int $start, int $end, array $groups, ?array $names, bool $between = false ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( ! str_contains( $tpl, '$' ) ) {
 			return $tpl;
@@ -1333,7 +1246,6 @@ final class Js {
 		);
 	}
 
-	/** @param list<?string> $groups */
 	private static function numberedGroup( string $digits, array $groups, int $m ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$two = (int) $digits;
 		if ( strlen( $digits ) === 2 && $two >= 1 && $two <= $m ) {
@@ -1378,7 +1290,6 @@ final class Js {
 		return self::n( $value - $floor < 0.5 ? $floor : $floor + 1 );
 	}
 
-	/** @return ?list<?string> */
 	public static function strMatch( string $s, RegExp $re ): ?JsArray { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( $re->global ) {
 			$re->lastIndex = 0; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
@@ -1392,13 +1303,9 @@ final class Js {
 		return self::dynamicRegExpExec( $re, $s );
 	}
 
-	// ---------------------------------------------------------------- regexp
-
 	public static function re( string $source, string $flags ): RegExp {
 		return new RegExp( $source, $flags );
 	}
-
-	// ---------------------------------------------------------------- arrays
 
 	public static function index( int|float $i ): ?int {
 		return self::isInteger( $i ) && $i >= 0 && $i <= 4294967294 ? (int) $i : null;
@@ -1465,7 +1372,6 @@ final class Js {
 		return $o->write_data( $key, $value );
 	}
 
-	/** Snapshot presence before a compound assignment evaluates its right side. */
 	public static function has( JsArray|JsObject|JsClass $o, mixed $key ): bool {
 		if ( $o instanceof JsArray ) {
 			$index = self::index( $key );
@@ -1476,7 +1382,6 @@ final class Js {
 		return array_key_exists( self::key( $key ), $o->p );
 	}
 
-	/** Own string property names of the built-in prototypes (ECMAScript 2025, as Node reports them). */
 	private const PROTOTYPE_NAMES = array(
 		'Object'   => array( 'constructor', '__defineGetter__', '__defineSetter__', 'hasOwnProperty', '__lookupGetter__', '__lookupSetter__', 'isPrototypeOf', 'propertyIsEnumerable', 'toString', 'valueOf', '__proto__', 'toLocaleString' ),
 		'Array'    => array( 'length', 'constructor', 'at', 'concat', 'copyWithin', 'fill', 'find', 'findIndex', 'findLast', 'findLastIndex', 'lastIndexOf', 'pop', 'push', 'reverse', 'shift', 'unshift', 'slice', 'sort', 'splice', 'includes', 'indexOf', 'join', 'keys', 'entries', 'values', 'forEach', 'filter', 'flat', 'flatMap', 'map', 'every', 'some', 'reduce', 'reduceRight', 'toReversed', 'toSorted', 'toSpliced', 'with', 'toLocaleString', 'toString' ),
@@ -1494,19 +1399,6 @@ final class Js {
 			|| ( 'Object' !== $prototype && in_array( $key, self::PROTOTYPE_NAMES['Object'], true ) );
 	}
 
-	/**
-	 * Compiled `key in object` (ECMAScript 13.10.1): the object must not be a primitive, then the
-	 * key goes through ToPropertyKey and own properties are checked before the fixed prototype
-	 * chain of each runtime value (class methods, the built-in prototype, Object.prototype). A
-	 * null-prototype object has only its own properties. Arrays are dense, so an index is present
-	 * exactly when it is below the length.
-	 */
-	/**
-	 * [[Get]] of a symbol key: the property's value, or JsClass::absent() when nothing on the
-	 * prototype chain has it. Plain objects inherit no symbol keys, and class prototypes are
-	 * modeled exactly (JsClass::symbolGet). Native crypto keys inherit a tag from their
-	 * prototype. An unmodeled well-known symbol on a built-in throws.
-	 */
 	public static function symbolLookup( mixed $object, JsSymbol $key ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.objectFound -- Preserve the existing PHP method name. Preserve the existing PHP parameter name.
 		if ( $object instanceof JsObject ) {
 			if ( $object->hasSymbol( $key ) ) {
@@ -1582,16 +1474,6 @@ final class Js {
 		return self::prototypeHas( $prototype, $key );
 	}
 
-	/**
-	 * Compiled `delete object[key]` in strict mode (ECMAScript 13.5.1). Configurable properties
-	 * are removed and the result is true, also when the property is absent. Removing an own
-	 * object key keeps the order of the others. Deleting an array element would leave a hole and
-	 * keep `length`; SpacePress arrays are dense, so an in-range index throws RangeError instead of
-	 * silently changing `length` (use `splice`). Out-of-range indexes and named array properties
-	 * are removed like object keys. Non-configurable properties (array and string `length` and
-	 * string indexes, regex `lastIndex`, class and function `prototype`, arguments `callee`, Math
-	 * constants) throw JavaScript's TypeError.
-	 */
 	public static function delete( mixed $object, mixed $key ): bool { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.objectFound -- Preserve the existing PHP parameter name.
 		if ( self::isNullish( $object ) ) {
 			throw new JsError( 'Cannot convert undefined or null to object', 'TypeError' ); }
@@ -1668,15 +1550,12 @@ final class Js {
 			$object->deleteMessage();
 			return true;
 		}
-		// Other own properties of built-in values are not modeled as deletable; inherited ones are
-		// absent, so deleting them is a successful no-op as in JavaScript.
 		if ( is_object( $object ) && ! $object instanceof JsUndefined && Js::hasProperty( $key, $object ) && ! self::prototypeProperty( $object, $key ) ) {
 			throw new JsError( 'Deleting built-in properties is not supported', 'TypeError' );
 		}
 		return true;
 	}
 
-	/** Whether a present key of a built-in value is inherited (so `delete` is a no-op). */
 	private static function prototypeProperty( object $object, string $key ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.objectFound -- Preserve the existing PHP method name. Preserve the existing PHP parameter name.
 		if ( $object instanceof JsMap || $object instanceof JsSet || $object instanceof JsDate || $object instanceof \Closure && ! in_array( $key, array( 'length', 'name' ), true ) ) {
 			return true; }
@@ -1708,7 +1587,6 @@ final class Js {
 		return $sites[ $site ];
 	}
 
-	/** `strings.raw` on a TemplateStringsArray; any other string array has no `raw`. */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the method name used by compiled PHP.
 	public static function templateRaw( JsArray $strings ): JsArray {
 		$raw = $strings->p['raw'] ?? null;
@@ -1717,10 +1595,6 @@ final class Js {
 		return $raw;
 	}
 
-	/**
-	 * `String.raw(template, ...substitutions)`: the template's `raw` strings interleaved with the
-	 * substitutions converted to strings; only as many substitutions as there are gaps are read.
-	 */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the method name used by compiled PHP.
 	public static function stringRaw( mixed $template, mixed ...$substitutions ): string {
 		$raw    = self::dynamicGet( self::requirePresent( $template ), 'raw' );
@@ -1739,12 +1613,10 @@ final class Js {
 		return $n <= 0 ? 0 : (int) min( $n, 9007199254740991 );
 	}
 
-	/** += needs the actual primitive types, including an absent old property. */
 	public static function plus( mixed $a, mixed $b, bool $missing ): mixed {
 		return self::dynamicBinary( '+', $missing ? JsUndefined::Value : $a, $b );
 	}
 
-	/** A fixed-length walk may read only elements that still exist. */
 	private static function element( JsArray $a, int $index ): mixed {
 		if ( $index >= count( $a->a ) ) {
 			throw new JsError( 'Array shrank while being iterated', 'RangeError' );
@@ -1880,7 +1752,6 @@ final class Js {
 		return $i >= 0 && $i < $len && array_key_exists( (int) $i, $a->a ) ? $a->a[ (int) $i ] : JsUndefined::Value;
 	}
 
-	/** Strict-mode writes to a frozen array throw. */
 	public static function writable( JsArray $a ): JsArray {
 		if ( $a->frozen ) {
 			throw new JsError( 'Cannot assign to read only property of a frozen array', 'TypeError' ); }
@@ -1970,10 +1841,6 @@ final class Js {
 
 	private static ?\WeakMap $sortComparators = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 
-	/**
-	 * Marks a compiled comparator that is a numeric difference of the two parameters or of the
-	 * same property path on each, so sorting can read each key once instead of calling it.
-	 */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the method name used by compiled PHP.
 	public static function sortComparator( \Closure $callback, array $keys, bool $descending ): \Closure {
 		self::$sortComparators            ??= new \WeakMap(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
@@ -2029,15 +1896,6 @@ final class Js {
 		return new JsArray( array( ...JsSort::sort( $items, static fn ( mixed $x, mixed $y ): bool => strcmp( $utf16( $x ), $utf16( $y ) ) < 0 ), ...$tail ) );
 	}
 
-	/**
-	 * The fast path for a marked key-difference comparator: when every key is a finite number,
-	 * string, boolean or null read from an own plain-object property, the comparator is a
-	 * consistent total order without effects, and any stable sort returns V8's order. Otherwise
-	 * null, and the comparator runs.
-	 *
-	 * @param list<mixed> $items
-	 * @return list<mixed>|null
-	 */
 	private static function sortedByKeys( array $items, \Closure $cmp ): ?array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( ! isset( self::$sortComparators[ $cmp ] ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			return null; }
@@ -2165,16 +2023,12 @@ final class Js {
 		return new JsArray( $out );
 	}
 
-	// ---------------------------------------------------------------- objects
-
-	/** `{ __proto__: null, ... }`: the fresh literal inherits nothing from Object.prototype. */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.objectFound -- Preserve the method name used by compiled PHP.
 	public static function nullPrototype( JsObject $object ): JsObject {
 		$object->nullPrototype = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		return $object;
 	}
 
-	/** Structural equality that tells `{}` from `[]` (two separately decoded `{}` handles are equal). */
 	public static function obj( array ...$parts ): JsObject {
 		$out = new JsObject();
 		foreach ( $parts as $part ) {
@@ -2329,7 +2183,6 @@ final class Js {
 		return $value;
 	}
 
-	/** The JSON value tree shared by SpacePress's encoder and foreign encoders. */
 	public static function jsonTree( mixed $value ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return self::jsonValueTree( self::jsonClassValue( $value, '' ), new \SplObjectStorage() );
 	}
@@ -2479,8 +2332,6 @@ final class Js {
 			try {
 				$gap = self::unitSlice( $u, 0, 10 );
 			} catch ( JsError $e ) {
-				// If the result doesn't depend on the gap, it's never written and the cut doesn't
-				// matter: compare two encodes with different stand-in gaps.
 				$plain = self::encode( $v, '', '' );
 				if ( $plain !== self::encode( $v, ' ', '' ) ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
 					throw $e;
@@ -2556,7 +2407,6 @@ final class Js {
 		for ( $i = 0; $i < $length; $i++ ) {
 			$c = $s[ $i ];
 			if ( '"' === $c ) {
-				// Skip the string literal, honoring escapes.
 				for ( $i++; $i < $length && '"' !== $s[ $i ]; $i++ ) {
 					if ( '\\' === $s[ $i ] ) {
 						++$i;
@@ -2577,11 +2427,6 @@ final class Js {
 		return 0 === $from ? $s : $out . substr( $s, $from );
 	}
 
-	/**
-	 * JSON text → handles, preserving object/list shape at every depth.
-	 * Integers stay exact: request bodies and stored json() values
-	 * may carry ids. Throws \JsonException.
-	 */
 	public static function decodeJson( string $s, int $depth = 512 ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$s = self::markNegativeZero( $s );
 		try {
@@ -2589,8 +2434,6 @@ final class Js {
 		} catch ( \JsonException $e ) {
 			// PHP objects can't hold a property named "\u0000…". Such valid JSON is decoded with a
 			// placeholder for that one byte in keys, then restored, so `{}` elsewhere keeps its shape.
-			// Only a real \u0000 escape (an odd run of backslashes before `u0000`) is replaced; the
-			// placeholder is a fresh random token that can't occur in the document.
 			if ( ! preg_match( '/(?<!\\\\)(?:\\\\\\\\)*\\\\u0000/', $s ) ) {
 				throw $e;
 			}
@@ -2630,7 +2473,6 @@ final class Js {
 
 	public static function jsonParse( string $s ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		try {
-			// Compiled JSON.parse: `{}` stays an object, and integers past ±2^53 are the doubles JS parses.
 			return self::jsNumbers( self::decodeJson( $s, 4096 ) );
 		} catch ( \JsonException $e ) {
 			throw new JsError( 'Unexpected token in JSON: ' . $e->getMessage(), 'SyntaxError' );
@@ -2647,19 +2489,8 @@ final class Js {
 		return $c;
 	}
 
-	// ---------------------------------------------------------------- misc
-
 	private static ?int $instant = null;
 
-	/**
-	 * Run $fn with now() fixed to one instant (the current one, unless already inside an instant).
-	 * A write runs its defaults, onUpdate values and draft dates inside one, so every `now` of a
-	 * row, nested fields included, is the same millisecond.
-	 *
-	 * @template T
-	 * @param callable(): T $fn
-	 * @return T
-	 */
 	public static function atInstant( callable $fn ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP method name. Preserve the existing PHP parameter name.
 		if ( null !== self::$instant ) {
 			return $fn();
@@ -2672,18 +2503,10 @@ final class Js {
 		}
 	}
 
-	/**
-	 * Epoch ms. `SP_NOW` (ISO string or epoch ms) pins the clock for time-travel tests (§9.1);
-	 * it is read on every call so an in-process test can move it. With `SP_NOW_STEP` (ms) set too,
-	 * every read advances the pinned clock by that step: a test-only seam that makes "two reads see two
-	 * instants" deterministic. Inside atInstant() it is that one instant.
-	 */
-	/** Typed `new Map(entries?)`: entries are [key, value] arrays already checked by the compiler. */
 	public static function newMap( mixed $entries = JsUndefined::Value ): JsMap { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return self::dynamicConstruct( 'Map', new JsArray( JsUndefined::Value === $entries ? array() : array( $entries ) ) );
 	}
 
-	/** Typed `new Set(values?)`. */
 	public static function newSet( mixed $values = JsUndefined::Value ): JsSet { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return self::dynamicConstruct( 'Set', new JsArray( JsUndefined::Value === $values ? array() : array( $values ) ) );
 	}
@@ -2710,12 +2533,10 @@ final class Js {
 		};
 	}
 
-	/** Typed iteration over Map, Set, iterators, arrays and strings, live as in JavaScript. */
 	public static function iter( mixed $value ): \Generator {
 		return self::dynamicIterator( $value );
 	}
 
-	/** Typed spread / Array.from of a Map, Set or iterator. */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the method name used by compiled PHP.
 	public static function iterArray( mixed $value, ?\Closure $mapper = null ): JsArray {
 		$out = new JsArray();
@@ -2746,7 +2567,6 @@ final class Js {
 		return (int) floor( microtime( true ) * 1000 );
 	}
 
-	/** new Date(v).getTime() */
 	public static function date( mixed $v ): int|float {
 		if ( $v instanceof JsDate ) {
 			return $v->milliseconds; }
@@ -2760,17 +2580,14 @@ final class Js {
 		return is_string( $v ) ? JsDate::parse( $v ) : NAN;
 	}
 
-	/** Date.UTC(...) */
 	public static function dateUTC( mixed ...$args ): int|float { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the method name used by compiled PHP.
 		return JsDate::utc( ...$args );
 	}
 
-	/** Date.parse(s) */
 	public static function dateParse( mixed $v ): int|float { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the method name used by compiled PHP.
 		return JsDate::parse( self::str( $v ) );
 	}
 
-	/** Number/BigInt/Array/Date.prototype.toLocaleString */
 	public static function toLocaleString( mixed $v, mixed $locales = JsUndefined::Value, mixed $options = JsUndefined::Value ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the method name used by compiled PHP.
 		if ( is_int( $v ) || is_float( $v ) || $v instanceof JsBigInt ) {
 			return JsIntl::format_number_locale( $v, $locales, $options );
@@ -2792,7 +2609,6 @@ final class Js {
 		return JsDate::time_clip( $t );
 	}
 
-	/** @return array{int, int, int} */
 	private static function civilFromDays( int $z ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$z  += 719468;
 		$era = intdiv( $z >= 0 ? $z : $z - 146096, 146097 );
@@ -2811,7 +2627,6 @@ final class Js {
 		return is_finite( (float) $ms ) ? self::iso( $ms ) : null;
 	}
 
-	/** Date.prototype.toISOString */
 	public static function iso( int|float $ms ): string {
 		$t = self::timeClip( (float) $ms );
 		if ( is_float( $t ) ) {

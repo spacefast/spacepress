@@ -9,7 +9,6 @@ use crate::schema::{ColType, Collection, Column};
 use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 
-/// Every JSON type: a `json()` value is anything.
 const ANY: [&str; 7] = ["object", "array", "string", "number", "integer", "boolean", "null"];
 
 /// `Schema::isRequired`: a create must receive the column (no default, not generated).
@@ -36,7 +35,6 @@ pub fn column(c: &Column, output: bool) -> Value {
         }
     };
     let mut s = match c.ty {
-        // A `ref()` column, as the runtime's ability output: `with` loads the related row in its place.
         ColType::Integer if output && c.references.is_some() => json!({ "type": ["integer", "string", "object"] }),
         ColType::Integer => json!({ "type": "integer" }),
         ColType::Real => json!({ "type": "number" }),
@@ -46,7 +44,6 @@ pub fn column(c: &Column, output: bool) -> Value {
         ColType::Slug => json!({ "type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$", "maxLength": 200 }),
         ColType::Boolean => json!({ "type": "boolean" }),
         ColType::Timestamp if output => json!({ "type": "string", "format": "date-time" }),
-        // The API also accepts epoch milliseconds and any date string SpacePress parses.
         ColType::Timestamp => json!({ "type": ["string", "integer"] }),
         // No `format: date`, as the runtime's ability schemas: `@wordpress/abilities` validates with
         // ajv, which knows date-time, email, hostname, ipv4, ipv6, uri and uuid, and refuses others.
@@ -54,7 +51,6 @@ pub fn column(c: &Column, output: bool) -> Value {
         ColType::Json => c.shape.clone().unwrap_or_else(|| json!({ "type": ANY })),
         ColType::Media | ColType::File => media(),
         ColType::MediaList => json!({ "type": "array", "items": media() }),
-        // `ref(kind).many()`: target ids; a `with` load puts the rows in their place.
         ColType::RefList => json!({ "type": "array", "items": media(), "uniqueItems": true }),
         ColType::Select => json!({
             "type": "array",
@@ -88,8 +84,6 @@ pub fn column(c: &Column, output: bool) -> Value {
             s[max] = number(n);
         }
     }
-    // A `pattern` rule is a JavaScript regular expression, which a JSON Schema validator may read
-    // differently; SpacePress checks it.
     if c.not_null { s } else { nullable(s) }
 }
 
@@ -119,7 +113,6 @@ pub fn row(c: &Collection) -> Value {
         .map(|col| {
             let mut schema = column(col, true);
             if c.editor && c.slug.as_deref() == Some(col.name.as_str()) {
-                // A native post name follows WordPress's rules, including empty draft slugs.
                 let fields = schema.as_object_mut().expect("column returns a schema object");
                 fields.remove("pattern");
                 fields.remove("minLength");
@@ -128,8 +121,6 @@ pub fn row(c: &Collection) -> Value {
         })
         .collect();
     let mut row = json!({ "type": "object", "properties": props });
-    // A kind with `_rev` optimistic concurrency (post kinds with staged versions, or SQL tables with
-    // revisions): every row the API and abilities give out carries its `_rev`, matching `Wp\Abilities\Register`.
     let has_table = !c.editor && !c.auth && c.taxonomy.is_none();
     if (c.editor && c.revisions && c.staged) || (has_table && c.revisions) {
         row["properties"]["_rev"] = json!({ "type": "string" });
@@ -137,7 +128,6 @@ pub fn row(c: &Collection) -> Value {
     row
 }
 
-/// The columns a write may set: on an update, not the primary key or the generated `uid`.
 fn writable(c: &Collection, create: bool) -> impl Iterator<Item = &Column> {
     c.columns.values().filter(move |col| {
         !(col.hidden
@@ -213,7 +203,6 @@ pub fn global_patch(fields: &IndexMap<String, Column>) -> Value {
     )
 }
 
-/// A top-level input object. `properties` and `required` are left out when empty.
 fn input(props: Map<String, Value>, required_names: Vec<String>) -> Value {
     let mut s = json!({ "type": "object" });
     if !props.is_empty() {
@@ -239,7 +228,6 @@ fn object(fields: Option<&IndexMap<String, Column>>, output: bool, with_required
     )
 }
 
-/// One variant per layout, told apart by its `layout`.
 fn blocks(layouts: Option<&IndexMap<String, IndexMap<String, Column>>>, output: bool) -> Value {
     let variants: Vec<Value> = layouts
         .into_iter()

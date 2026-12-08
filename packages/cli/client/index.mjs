@@ -1,6 +1,3 @@
-// Generated from runtime/client/index.ts by packages/client/scripts/sync.mjs.
-// @spacepress/client: zero-dependency fetch client supporting WordPress Abilities and SpacePress REST.
-
 function registry() {
     const g = globalThis;
     return g.__spRealtime ??= {

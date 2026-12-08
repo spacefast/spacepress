@@ -4,10 +4,6 @@ namespace SpacePress;
 
 use SpacePress\Vendor\Rowbot\URL\URL as WhatwgUrl;
 
-/**
- * WHATWG `URL`, backed by the bundled rowbot/url (MIT), which implements the URL Standard parser.
- * See docs/decisions/2026-11-07-stdlib-objects.md. Parse failures are JavaScript TypeErrors.
- */
 final class JsUrl implements \Stringable {
 
 	public const PROPERTIES = array( 'href', 'origin', 'protocol', 'username', 'password', 'host', 'hostname', 'port', 'pathname', 'search', 'hash' );
@@ -67,7 +63,6 @@ final class JsUrl implements \Stringable {
 	public function __toString(): string {
 		return $this->url->href; }
 
-	/** USVString conversion: a JavaScript value to text, lone surrogates already replaced by PHP's UTF-8. */
 	private static function text( mixed $value ): string {
 		return $value instanceof self ? $value->url->href : Js::str( $value );
 	}

@@ -616,7 +616,6 @@ pub const LOGIN_FONTS: &[&str] = &[
 
 const LOGIN_CDN: &str = "https://fonts-api.wp.com/css2";
 
-/// The first family of a font stack, unquoted: `"Source Sans 3", sans-serif` is `Source Sans 3`.
 fn first_family(stack: &str) -> &str {
     stack.split(',').next().unwrap_or("").trim().trim_matches(['"', '\''])
 }
@@ -642,7 +641,6 @@ pub fn login_fonts(style: &Resolved) -> Value {
                 if !stylesheets.contains(&url) {
                     stylesheets.push(url);
                 }
-                // A heading set in a sans family falls back to the sans stack, not Georgia.
                 let serif = stack.contains("serif") && !stack.contains("sans-serif");
                 let fallback = if slot == "heading" && !serif {
                     "system-ui, -apple-system, sans-serif"
@@ -725,7 +723,6 @@ mod tests {
         assert_eq!(style.content_width, "44rem");
         assert_eq!(style.wide_width, "64rem");
         assert_eq!(style.extra["sidebar"], "#f8fafc");
-        // An explicit foreground is kept as written.
         let set = config(json!({ "colors": { "light": { "primary": "#facc15", "primaryForeground": "#ffffff" } } }))
             .resolve();
         assert_eq!(set.light["primary-foreground"], "#ffffff");
@@ -832,7 +829,6 @@ mod tests {
         let system = login_fonts(&Config::default().resolve());
         assert_eq!(system["stylesheets"], json!([]));
         assert_eq!(system["families"]["sans"], "system-ui, -apple-system, sans-serif");
-        // The same family in two slots loads once.
         let inter = login_fonts(&config(json!({ "fonts": { "sans": "Inter", "heading": "Inter" } })).resolve());
         assert_eq!(inter["stylesheets"].as_array().unwrap().len(), 1);
         assert_eq!(

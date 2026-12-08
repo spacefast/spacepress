@@ -4,22 +4,14 @@ declare(strict_types=1);
 
 namespace SpacePress;
 
-/**
- * The server's operating system under Node's names, for `process.platform` and
- * `navigator.platform` in compiled code. The values are read when PHP runs, never decided on the
- * build machine. See docs/decisions/2026-11-14-host-platform-detection.md.
- */
 final class Host {
 
-	/** @var array{0: string, 1: string}|null [process.platform, navigator.platform] for this request. */
 	private static ?array $names = null;
 
-	/** `process.platform`: `linux`, `darwin`, `win32`, `freebsd`, ... */
 	public static function platform(): string {
 		return self::current()[0];
 	}
 
-	/** `navigator.platform`: `Linux x86_64`, `MacIntel`, `Win32`, ... */
 	public static function navigatorPlatform(): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return self::current()[1];
 	}
@@ -44,7 +36,6 @@ final class Host {
 		return array( $platform, self::navigator( $platform, $arch ) );
 	}
 
-	/** @return array{0: string, 1: string} */
 	private static function current(): array {
 		if ( null === self::$names ) {
 			$machine     = function_exists( 'php_uname' ) ? php_uname( 'm' ) : '';
@@ -54,7 +45,6 @@ final class Host {
 		return self::$names;
 	}
 
-	/** Node's `process.arch` for a `php_uname('m')` machine name. */
 	private static function arch( string $machine ): string {
 		$m = strtolower( $machine );
 
@@ -69,7 +59,6 @@ final class Host {
 		};
 	}
 
-	/** Node's getNavigatorPlatform(arch, platform) (lib/internal/navigator.js). */
 	private static function navigator( string $platform, string $arch ): string {
 		return match ( $platform ) {
 			'darwin' => 'MacIntel',

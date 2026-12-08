@@ -130,7 +130,6 @@ pub fn valid_name(name: &str) -> bool {
 /// become `unknown` and push `pointer: reason` onto `warnings`.
 pub fn schema_ty(s: &Value, warnings: &mut Vec<String>, at: &str) -> Ty {
     let Some(o) = s.as_object() else {
-        // `true`, `{}` or a missing schema accept anything.
         return Ty::Unknown;
     };
     if o.is_empty() {
@@ -171,7 +170,6 @@ pub fn schema_ty(s: &Value, warnings: &mut Vec<String>, at: &str) -> Ty {
     let types: Vec<&str> = match o.get("type") {
         Some(Value::String(t)) => vec![t.as_str()],
         Some(Value::Array(ts)) => ts.iter().filter_map(Value::as_str).collect(),
-        // Properties without a type still describe an object.
         None if o.contains_key("properties") => vec!["object"],
         None => return Ty::Unknown,
         Some(_) => {
@@ -216,16 +214,13 @@ pub fn input_schema(t: &Ty) -> Option<Value> {
 
 fn schema_of(t: &Ty, input: bool) -> Option<Value> {
     use serde_json::json;
-    const MAX_SAFE: f64 = 9_007_199_254_740_992.0; // 2^53
+    const MAX_SAFE: f64 = 9_007_199_254_740_992.0;
     let ty_schema = |t: &Ty| schema_of(t, input);
     let t = types::json_wire_type(t);
     Some(match &t {
         Ty::Instance(_, fields) => return ty_schema(fields),
         Ty::Num | Ty::FreshNumLit(_) if input => json!({ "type": "number" }),
-        // A computed number may be NaN or ±Infinity, which the wire encodes as null.
         Ty::Num | Ty::FreshNumLit(_) => json!({ "type": ["number", "null"] }),
-        // An integer literal is an `integer` only where the cast is exact (|n| <= 2^53); beyond that
-        // the literal itself stays in the enum, as the number the wire carries.
         Ty::NumLit(n) if n.fract() == 0.0 && n.abs() <= MAX_SAFE => json!({ "type": "integer", "enum": [*n as i64] }),
         Ty::NumLit(n) => json!({ "type": "number", "enum": [n] }),
         Ty::Str => json!({ "type": "string" }),
@@ -258,7 +253,6 @@ fn schema_of(t: &Ty, input: bool) -> Option<Value> {
         }
         Ty::Map(v) => json!({ "type": "object", "additionalProperties": ty_schema(v)? }),
         Ty::Union(items) => {
-            // Scalars (and null) merge into one `type` list; anything structured has no single shape.
             let mut kinds: Vec<Value> = Vec::new();
             let mut values: Vec<Value> = Vec::new();
             let mut literal_only = true;
@@ -286,7 +280,6 @@ fn schema_of(t: &Ty, input: bool) -> Option<Value> {
                     }
                 }
             }
-            // `integer` is a subset of `number`: listed beside it, it adds nothing.
             if kinds.contains(&Value::String("number".into())) {
                 kinds.retain(|k| k != "integer");
             }
@@ -303,7 +296,6 @@ fn schema_of(t: &Ty, input: bool) -> Option<Value> {
 fn object(o: &serde_json::Map<String, Value>, warnings: &mut Vec<String>, at: &str) -> Ty {
     let props = o.get("properties").and_then(Value::as_object);
     if props.is_none_or(|p| p.is_empty()) {
-        // No listed properties: a record of whatever additionalProperties allows.
         return Ty::Map(Box::new(match o.get("additionalProperties") {
             Some(extra @ Value::Object(_)) => schema_ty(extra, warnings, &format!("{at}/additionalProperties")),
             _ => Ty::Unknown,
@@ -351,8 +343,6 @@ fn escape(key: &str) -> String {
     key.replace('~', "~0").replace('/', "~1")
 }
 
-/// The app's own abilities that only read, as `Register` annotates them `readonly`: kind and media
-/// reads, revisions, staged reads, sync reads, global reads, and every `query()`.
 fn own_readonly(schema: &Schema) -> Vec<String> {
     const READS: &[&str] = &[
         "-list",
@@ -384,10 +374,6 @@ fn own_readonly(schema: &Schema) -> Vec<String> {
         .collect()
 }
 
-/// The app's own abilities, typed from the schema: one entry per operation
-/// `runtime/SpacePress/Wp/Abilities/Register::build` registers, with the same names and input properties
-/// (`wordpress_own_abilities_match_the_registered_ones` in tests/compiler_contracts.rs runs both and
-/// compares them). Results the runtime publishes no output schema for are `unknown`.
 fn own(schema: &Schema) -> Own {
     let app = kebab(&schema.name);
     let mut out: Vec<(String, (Ty, Ty))> = Vec::new();
@@ -410,10 +396,8 @@ fn own(schema: &Schema) -> Own {
         fields.extend(extra.iter().cloned());
         opt(&fields)
     };
-    // Taxonomies have no abilities yet (docs/decisions/2026-11-11-authoring-surface.md, deferrals).
     for c in schema.collections.values().filter(|c| c.taxonomy.is_none()) {
         let first = out.len();
-        // As Register::collection: `with` when there is something to load, `locale` when localized.
         let mut extra = Vec::new();
         if !c.relations.is_empty()
             || c.columns
@@ -444,7 +428,6 @@ fn own(schema: &Schema) -> Own {
         if c.api.create {
             out.push((format!("{app}/{k}-create"), (create_input(schema, c), row.clone())));
         }
-        // As Register::collection: kinds with staged versions or table revisions take `_rev` (and `takeover` for posts).
         let staged = c.editor && c.revisions && c.staged;
         let has_rev = staged || (!c.editor && !c.auth && c.revisions);
         let conditions = |mut fields: Vec<(&'static str, Ty, bool)>| {
@@ -487,7 +470,6 @@ fn own(schema: &Schema) -> Own {
                 (id(), opt(&[("revisions", Ty::Array(Box::new(revision)), false)])),
             ));
         }
-        // As Register::staged: one ability per step of a post kind's staged version.
         if c.editor && c.revisions && c.staged && c.api.update {
             let patch = types::partial(types::insert_with(schema, &c.table, &types::json_ty));
             let user = opt(&[("id", Ty::Num, false), ("name", Ty::Str, false)]).nullable();
@@ -521,7 +503,6 @@ fn own(schema: &Schema) -> Own {
             ));
             out.push((format!("{app}/{k}-staged-get"), (id(), version)));
             out.push((format!("{app}/{k}-staged-compare"), (id(), opt(&comparison))));
-            // The promoted row, or the staged version when `at` schedules or cancels.
             out.push((
                 format!("{app}/{k}-staged-promote"),
                 (
@@ -620,8 +601,6 @@ fn own(schema: &Schema) -> Own {
     }
 }
 
-/// The app's own abilities: each one's name, input and output, and the names that need the
-/// `personal` grant ([`Catalog::personal`]).
 struct Own {
     abilities: Vec<(String, (Ty, Ty))>,
     personal: BTreeSet<String>,
@@ -650,14 +629,10 @@ pub fn commerce_operations(schema: &Schema) -> Vec<(String, Value)> {
         .collect()
 }
 
-/// `Schema::isRequired`: a NOT NULL column without a default or auto-increment, that a typed input
-/// doesn't mark optional.
 fn required(col: &crate::schema::Column) -> bool {
     (col.not_null || col.required) && col.default.is_none() && !col.auto_increment && !col.omit
 }
 
-/// An action's or job's input as `JsonSchema::input` publishes it: every field, required ones as
-/// `Schema::isRequired` says, optional ones nullable.
 fn fields_input(fields: &indexmap::IndexMap<String, crate::schema::Column>) -> Ty {
     let Ty::Obj(types) = types::action_input(fields, &types::json_ty) else {
         unreachable!()
@@ -673,9 +648,6 @@ fn fields_input(fields: &indexmap::IndexMap<String, crate::schema::Column>) -> T
     )
 }
 
-/// The create input `JsonSchema::insert` publishes: writable columns (not hidden, derived or
-/// auto-increment), required as the pipeline requires them before hooks (not filled by a
-/// before-create hook, not the generated slug), plus Register::collection's virtual inputs.
 fn create_input(schema: &Schema, c: &crate::schema::Collection) -> Ty {
     let Ty::Obj(mut all) = types::insert_with(schema, &c.table, &types::json_ty) else {
         unreachable!()
@@ -692,7 +664,6 @@ fn create_input(schema: &Schema, c: &crate::schema::Collection) -> Ty {
             !required(col) || c.before_create_fills.contains(&col.name) || c.slug.as_deref() == Some(col.name.as_str());
         fields.insert(col.name.clone(), (t, optional));
     }
-    // translationOf (localized) is already in the insert type; keep it.
     if let Some(t) = all.shift_remove("translationOf") {
         fields.insert("translationOf".into(), t);
     }
@@ -765,7 +736,6 @@ mod tests {
             ty_schema(&Ty::Promise(Box::new(row.clone()))).or_else(|| ty_schema(&row)),
             Some(json!({
                 "type": "object",
-                // A computed number may be NaN or Infinity, which the wire carries as null.
                 "properties": { "id": { "type": ["number", "null"] }, "note": { "type": ["string", "null"] } },
                 "required": ["id"],
             }))
@@ -774,7 +744,6 @@ mod tests {
             ty_schema(&Ty::union([Ty::Num, Ty::Str])),
             Some(json!({ "type": ["number", "null", "string"] }))
         );
-        // Integer literals: exact up to 2^53; beyond it the literal number itself, never a saturated i64.
         assert_eq!(
             ty_schema(&Ty::NumLit(42.0)),
             Some(json!({ "type": "integer", "enum": [42] }))
@@ -799,9 +768,7 @@ mod tests {
             ty_schema(&Ty::Map(Box::new(Ty::Num))),
             Some(json!({ "type": "object", "additionalProperties": { "type": ["number", "null"] } }))
         );
-        // Undefined and void results are null on the wire.
         assert_eq!(ty_schema(&Ty::Void), Some(json!({ "type": "null" })));
-        // No single JSON shape: no output schema, so core never refuses what the types allow.
         assert_eq!(ty_schema(&Ty::Unknown), None);
         assert_eq!(ty_schema(&Ty::union([row, Ty::Num])), None);
     }

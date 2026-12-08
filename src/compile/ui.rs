@@ -1,10 +1,6 @@
-//! `"spacepress/ui"` and `"@spacepress/ui"` compiled in Server TSX:
-//! zero-React interactive UI primitives (`Tabs`, `Disclosure`, `Modal`, `CopyButton`, `ThemeToggle`)
-//! that emit SSR HTML + `@wordpress/interactivity` directives via `\SpacePress\Render\Ui`.
 use super::*;
 
 impl Compiler<'_, '_> {
-    /// The `"spacepress/ui"` / `"@spacepress/ui"` export an identifier names, if it does.
     pub(super) fn ui_builtin(&mut self, e: &Expr) -> Result<Option<&'static str>> {
         let ExprKind::Ident(n) = &e.kind else { return Ok(None) };
         Ok(match self.resolve(n, e.span)? {
@@ -13,8 +9,6 @@ impl Compiler<'_, '_> {
         })
     }
 
-    /// Compiles a built-in UI primitive JSX element (`<Tabs>`, `<Disclosure>`, `<Modal>`,
-    /// `<CopyButton>`, `<ThemeToggle>`) to its `\SpacePress\Render\Ui::*` PHP call.
     pub(super) fn ui_component(&mut self, name: &str, props: &Expr, span: Span) -> Result<Out> {
         let ExprKind::Object(fields) = &props.kind else {
             unreachable!("lowering builds a props object literal")

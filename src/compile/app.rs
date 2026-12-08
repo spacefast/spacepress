@@ -1,12 +1,6 @@
-//! `"spacepress/app"` in compiled code (docs/spec/rendering.md §2–§4): `notFound()`, `redirect()`, and
-//! the components `<Content>`, `<Html>` and `<Link>`. Pages call them; the app router
-//! (`runtime/SpacePress/Wp/AppRouter.php`) catches what `notFound()` and `redirect()` throw.
 use super::*;
 
 impl Compiler<'_, '_> {
-    /// The props the router passes a route file's default export (and its `metadata` function):
-    /// `params` from the folder names above it, `search` from its `search` export, and for a
-    /// layout, `children`.
     pub(super) fn app_props(&self, file: &str) -> Ty {
         let mut params = IndexMap::new();
         for (name, many) in crate::app::params_of(file) {
@@ -25,7 +19,6 @@ impl Compiler<'_, '_> {
         if file.ends_with("layout.tsx") {
             props.insert("children".to_string(), (Ty::Html, false));
         }
-        // `login.tsx`: what wp-login.php's sign-in view knows (SpacePress\Render\LoginView::props).
         if file == "app/login.tsx" {
             let strings = Ty::Array(Box::new(Ty::Str));
             props.insert("errors".to_string(), (strings.clone(), false));
@@ -42,7 +35,6 @@ impl Compiler<'_, '_> {
         Ty::Obj(props)
     }
 
-    /// Whether `ann` names a props type `"spacepress/app"` or generated `"./$types"` exports.
     pub(super) fn app_props_annotation(&self, ann: &TyAnn, module: usize) -> bool {
         let TyAnn::Ref(name, _, _) = ann else { return false };
         self.ev_program().modules[module].body.iter().any(|stmt| match stmt {
@@ -58,7 +50,6 @@ impl Compiler<'_, '_> {
         })
     }
 
-    /// The `"spacepress/app"` export an identifier names, if it does.
     pub(super) fn app_builtin(&mut self, e: &Expr) -> Result<Option<&'static str>> {
         let ExprKind::Ident(n) = &e.kind else { return Ok(None) };
         Ok(match self.resolve(n, e.span)? {
@@ -67,15 +58,12 @@ impl Compiler<'_, '_> {
         })
     }
 
-    /// The registered name of the action `e` names (`subscribe` imported from `sp/server.ts`), if
-    /// it names one.
     pub(super) fn action_named(&mut self, e: &Expr) -> Result<Option<String>> {
         let ExprKind::Ident(n) = &e.kind else { return Ok(None) };
         let name = match self.resolve(n, e.span)? {
             Resolved::Value(Value::Action(a), _) => self.action_values.get(&(Rc::as_ptr(&a) as usize)).cloned(),
             _ => None,
         };
-        // A form posts a write: a query reads, so it is no form's action.
         if let Some(name) = &name
             && self.schema.actions[name].query
         {
@@ -88,8 +76,6 @@ impl Compiler<'_, '_> {
         Ok(name)
     }
 
-    /// `useFormState(subscribe)`: what the last submit of that action's form left for
-    /// this page (docs/spec/rendering.md §4.2), read once.
     fn use_form_state(&mut self, args: &[ArrEl], span: Span) -> Result<Out> {
         let help = "pass the action the form posts to: `useFormState(subscribe)`";
         let [ArrEl::Item(arg)] = args else {
@@ -103,8 +89,6 @@ impl Compiler<'_, '_> {
             );
         };
         let result = self.action_results.get(&action).cloned().unwrap_or(Ty::Unknown);
-        // `error.fields` and `values` are keyed by the action's input fields: a name it doesn't
-        // take is a build error where it is read, not a value that is never there.
         let by_field = Ty::Obj(
             self.schema.actions[&action]
                 .input
@@ -127,9 +111,6 @@ impl Compiler<'_, '_> {
         ))
     }
 
-    /// `<Comments for={item} />`: the item's thread, read as the visitor, and a form that posts a
-    /// comment without JavaScript (docs/decisions/2026-11-14-comments.md). The item's kind is the one
-    /// whose row type it has; that kind must turn `comments` on, where its policy lives.
     fn comments_component(&mut self, item: Option<&Expr>, class: Option<&Expr>, span: Span) -> Result<Out> {
         let Some(item) = item else {
             return err_help(
@@ -187,9 +168,6 @@ impl Compiler<'_, '_> {
         ))
     }
 
-    /// `<Search>` (the form) and `<SearchResults>` (the visitor's matches): docs/decisions/2026-11-14-search.md.
-    /// `kind` is a literal naming a collection with a URL to link results to; without it the search
-    /// is site-wide. Nothing about what is searchable is a prop: that is each kind's own fields.
     fn search_component(&mut self, name: &str, named: &[(&str, &Expr)], span: Span) -> Result<Out> {
         let get = |k: &str| named.iter().find(|(n, _)| *n == k).map(|(_, v)| *v);
         let optional_string = Ty::union([Ty::Str, Ty::Null, Ty::Undefined]);
@@ -289,7 +267,6 @@ impl Compiler<'_, '_> {
         ))
     }
 
-    /// `notFound()` and `redirect(url, status?)`: they never return.
     pub(super) fn app_call(&mut self, name: &str, args: &[ArrEl], span: Span) -> Result<Out> {
         if !matches!(name, "notFound" | "headings" | "apiReference") {
             self.route_opaque(name);
@@ -359,7 +336,6 @@ impl Compiler<'_, '_> {
         }
     }
 
-    /// `<Content value>`, `<Html value>` and `<Link href>`: the props object is the JSX's.
     pub(super) fn app_component(&mut self, name: &str, props: &Expr, span: Span) -> Result<Out> {
         if name == "LoginForm" {
             self.route_private();
@@ -470,8 +446,6 @@ impl Compiler<'_, '_> {
             }
             "Comments" => self.comments_component(get("for"), get("className"), span),
             "Live" => {
-                // The id names the region to the subscription endpoint, so it is written in the
-                // source: stable across renders and builds, whatever else in the file moves.
                 let help = "write `<Live id=\"comments\">…</Live>` with an id of lowercase letters, digits and dashes";
                 let id = match get("id") {
                     Some(Expr {
@@ -505,8 +479,6 @@ impl Compiler<'_, '_> {
                     }
                     None => "null".into(),
                 };
-                // The children render inside the region's closure, so the endpoint can render the
-                // region alone and record only its reads.
                 Ok(Out::atom(
                     format!(
                         "\\SpacePress\\Render\\Live::region({}, fn () => {children})",
@@ -649,7 +621,6 @@ impl Compiler<'_, '_> {
                         format!("write `<{name} value={{…}} />`"),
                     );
                 };
-                // A literal is the author's own markup; anything else is data and goes through kses.
                 let trusted = name == "Html" && matches!(value.kind, ExprKind::Str(_) | ExprKind::Template(..));
                 let v = self.expr(value)?;
                 let v = self.finish_value(v, value.span)?;

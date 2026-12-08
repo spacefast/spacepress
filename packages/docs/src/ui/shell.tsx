@@ -1,5 +1,3 @@
-// The site around the docs: a sticky header with the brand, top links, search, the GitHub link and
-// the theme switch; the page; and a footer. Use it as the root layout's markup.
 import { Link, type ReactNode } from "spacepress/app";
 import { Icon } from "./Icon";
 import { DocsEnhancements } from "./Enhance";
@@ -20,14 +18,10 @@ export function DocsShell({
   footer,
   children,
 }: {
-  /** The site's name, beside the mark. */
   title: string;
-  /** One or two characters in the square before the name. */
   mark?: string;
   links?: HeaderLink[];
-  /** `owner/name` on GitHub. */
   github?: string;
-  /** Every page search can find; without it the header has no search. */
   search?: unknown;
   footer?: ReactNode;
   children?: ReactNode;

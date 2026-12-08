@@ -26,9 +26,6 @@ pub fn bytes(schema: &Schema) -> Vec<u8> {
 }
 
 pub fn describe(schema: &Schema) -> Json {
-    // `migrate::snapshot`, not the build's `snapshot_with`: without the columns compiled queries name,
-    // so indexes the compiler infers from queries (`<field>_queried`) are not storage. They follow the
-    // code, like the page read index, and code that changes only its queries stores the same.
     let snapshot = crate::migrate::snapshot(schema);
     let mut kinds = Map::new();
     for c in schema.collections.values() {
@@ -80,7 +77,6 @@ fn kind(c: &Collection, snapshot: &Json) -> Json {
     let table = c.existing_table.clone().unwrap_or_else(|| format!("sp_{}", c.table));
     let mut fields = Map::new();
     for (name, col) in &c.columns {
-        // Computed on read, never stored.
         if col.derived {
             continue;
         }
@@ -104,7 +100,6 @@ fn kind(c: &Collection, snapshot: &Json) -> Json {
     out
 }
 
-/// Where one top-level field's value lives.
 fn at(c: &Collection, place: &str, table: &str, name: &str, col: &Column) -> Json {
     match place {
         "table" if col.ty == ColType::RefList => {
@@ -164,7 +159,6 @@ fn at(c: &Collection, place: &str, table: &str, name: &str, col: &Column) -> Jso
     }
 }
 
-/// A field's stored shape: never its rules beyond what storage enforces, its UI or its access.
 fn field(col: &Column, at: Json) -> Json {
     let mut out = shape(col);
     out["at"] = at;
@@ -187,7 +181,6 @@ fn field(col: &Column, at: Json) -> Json {
     out
 }
 
-/// Type, required, choices, SQL default, the length storage keeps, and sub-fields.
 fn shape(col: &Column) -> Json {
     let mut out = json!({ "type": col.ty.name(), "required": col.not_null });
     if let Some(choices) = &col.enum_values {
@@ -230,7 +223,6 @@ fn sub(fields: &IndexMap<String, Column>) -> Json {
         .into()
 }
 
-/// A SQL table's indexes and foreign keys, as the migrations create them.
 fn indexes(key: &str, snapshot: &Json) -> Json {
     let report = crate::migrate::index_report(snapshot);
     Json::Array(
@@ -244,7 +236,6 @@ fn indexes(key: &str, snapshot: &Json) -> Json {
     )
 }
 
-/// Every object's keys sorted, at every depth; arrays keep their order.
 fn sorted(value: Json) -> Json {
     match value {
         Json::Object(map) => {

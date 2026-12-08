@@ -13,16 +13,6 @@ final class Providers {
 		private Accounts $accounts,
 		private Sessions $sessions,
 	) {}
-	/**
-	 * The OpenID Connect providers this site offers: Google (`SP_IDENTITY_GOOGLE_CLIENT_ID`,
-	 * `SP_IDENTITY_GOOGLE_CLIENT_SECRET`), one custom issuer (`SP_IDENTITY_OIDC_ISSUER`,
-	 * `SP_IDENTITY_OIDC_CLIENT_ID`, `SP_IDENTITY_OIDC_CLIENT_SECRET`, and `SP_IDENTITY_OIDC_NAME`,
-	 * default `oidc`), then whatever `sp_identity_providers` adds (a host adds Sign in with Spacefast
-	 * there). Each value is a wp-config constant, an environment variable, or on a managed site the
-	 * app's own variables. A provider is `issuer`, `client_id`, `secret` (empty for a public client),
-	 * optional `discovery` entries that override the issuer's discovery document, and `alg` (`RS256`
-	 * default, or `EdDSA`). Every provider's redirect URI is on this site ({@see callbackUrl()}).
-	 */
 	public static function config(): array {
 		$providers = array();
 		$google    = self::variable( 'SP_IDENTITY_GOOGLE_CLIENT_ID' );
@@ -37,7 +27,6 @@ final class Providers {
 		$issuer = self::variable( 'SP_IDENTITY_OIDC_ISSUER' );
 		$client = self::variable( 'SP_IDENTITY_OIDC_CLIENT_ID' );
 		$name   = sanitize_key( self::variable( 'SP_IDENTITY_OIDC_NAME' ) );
-		// Checked as written, not resolved: the provider's HTTP client validates every fetch.
 		if ( '' !== $client && 'https' === wp_parse_url( $issuer, PHP_URL_SCHEME ) && '' !== (string) wp_parse_url( $issuer, PHP_URL_HOST ) ) {
 			$providers[ '' !== $name ? $name : 'oidc' ] = array(
 				'issuer'    => $issuer,
@@ -48,10 +37,6 @@ final class Providers {
 		return apply_filters( 'sp_identity_providers', $providers );
 	}
 
-	/**
-	 * A provider setting: the app's variable through the runtime when it runs (on a managed site, the
-	 * host's variables for the app), else a wp-config constant, else the environment.
-	 */
 	private static function variable( string $name ): string {
 		$value = class_exists( \SpacePress\Env::class ) ? \SpacePress\Env::get( $name ) : null;
 		if ( null === $value && defined( $name ) && is_scalar( constant( $name ) ) ) {
@@ -95,7 +80,6 @@ final class Providers {
 		$filtered = apply_filters( 'sp_identity_callback_url', $query, $name, $path );
 		return is_string( $filtered ) && '' !== $filtered ? $filtered : $query;
 	}
-	/** The provider a callback route names: `/callback/<name>`, or `/provider/callback` with `?provider=`. */
 	public static function callbackProvider( string $route, array $query ): ?string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( '/provider/callback' === $route ) {
 			return sanitize_key( is_string( $query['provider'] ?? null ) ? $query['provider'] : '' );
@@ -105,7 +89,6 @@ final class Providers {
 		}
 		return null;
 	}
-	/** Where the hosted screen may continue after sign-in (issuer-relative): a pending authorization, nothing else. */
 	public static function continuation( mixed $target ): string {
 		return is_string( $target ) && str_starts_with( $target, '/authorize?' ) && strlen( $target ) <= 4096
 			? $target
@@ -143,7 +126,6 @@ final class Providers {
 		);
 		return $request['url'];
 	}
-	/** @return array{uid: int, return_to: string} */
 	public function callback( string $name ): array {
 		[$id, $binding] = array_pad(
 			explode( '.', (string) ( $_COOKIE[ Sessions::cookieName( 'zi_oidc' ) ] ?? '' ), 2 ),

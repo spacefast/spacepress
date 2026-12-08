@@ -19,14 +19,6 @@ const ALIGN_CLASS_MAP: Record<string, AlignClassName> = {
 	justify: "has-text-align-justify",
 };
 
-/**
- * Returns the CSS class for a textAlign value, or `undefined` when no class
- * should be emitted (default left, missing, or unknown values).
- *
- * Allowlist-only by design: arbitrary strings are rejected so a hand-edited
- * or imported Portable Text block cannot inject attacker-controlled class
- * names into the rendered HTML.
- */
 export function textAlignClassName(value: string | undefined): AlignClassName | undefined {
 	if (value === undefined) return undefined;
 	// `Object.hasOwn` (not `in`) so prototype keys like "toString" or

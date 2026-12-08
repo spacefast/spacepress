@@ -1,5 +1,3 @@
-//! Move a component's directly slotted children into named JSX props, working from the
-//! innermost call out. Edits stay anchored to the original AST even when components nest.
 use oxc_allocator::Allocator;
 use oxc_ast::{AstKind, ast::*};
 use oxc_parser::Parser;
@@ -43,8 +41,6 @@ fn render(source: &str, span: Span, edits: &mut Vec<(Span, String)>) -> String {
 }
 
 pub(super) fn calls(source: &str) -> Result<String, String> {
-    // The common case only needs the shared TSX parse in the caller. Expression children of a
-    // default slot are checked too, so a template with any `{` still parses.
     if !source.contains("slot") && !source.contains('{') {
         return Ok(source.into());
     }
@@ -150,8 +146,6 @@ pub(super) fn calls(source: &str) -> Result<String, String> {
                 edits.push((attr.span, String::new()));
             }
             let value = render(source, child.span, &mut edits);
-            // Forwarding registers a slot even when the caller supplies no content. The
-            // fragment also keeps the inner slot in JSX child position for its rewrite.
             let value = if matches!(&open.name, JSXElementName::Identifier(tag) if tag.name == "slot") {
                 format!("<>{value}</>")
             } else {
@@ -174,8 +168,6 @@ pub(super) fn calls(source: &str) -> Result<String, String> {
     Ok(render(source, parsed.program.span, &mut edits))
 }
 
-/// A call whose result or effect differs between two evaluations: mutating array and iterator
-/// methods, and the common sources of fresh values.
 fn has_side_effects(callee: &Expression<'_>) -> bool {
     let Expression::StaticMemberExpression(member) = callee.get_inner_expression() else {
         return false;

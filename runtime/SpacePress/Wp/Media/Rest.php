@@ -14,23 +14,14 @@ use SpacePress\Wp\Runtime;
 use SpacePress\Wp\WpAuth;
 use SpacePress\Wp\WpMedia;
 
-/** Additional SpacePress authority around core's media controller, after WP's own permission checks. */
 final class Rest {
 
 	public static function boot(): void {
 		add_filter( 'rest_dispatch_request', array( self::class, 'dispatch' ), 10, 4 );
 		add_action( 'rest_api_init', array( self::class, 'fields' ) );
-		// Media reads need core's check (an attachment of a post the caller can't read is a 404,
-		// as on /wp/v2/media) and SpacePress's media read rule on top of it.
 		add_filter( 'rest_request_before_callbacks', array( self::class, 'readable' ), 10, 3 );
 	}
 
-	/**
-	 * rest_request_before_callbacks: a media item read runs core's permission check first (its parent
-	 * post's read check, as core does for an attached item), then SpacePress's media read rule. SpacePress's
-	 * rule only narrows: the API never shows a media item core REST hides from the same caller. Core
-	 * runs its own check again after this one allows: both read the same state.
-	 */
 	public static function readable( mixed $response, mixed $handler, mixed $request ): mixed {
 		if ( null !== $response || ! $request instanceof \WP_REST_Request || ! self::reads( $handler )
 			|| preg_match( '#^/wp/v2/media/(\d+)$#i', $request->get_route() ) !== 1 ) {
@@ -58,7 +49,6 @@ final class Rest {
 		return $response;
 	}
 
-	/** Whether a route handler is one that answers GET (and so HEAD) and has a permission check. */
 	public static function reads( mixed $handler ): bool {
 		if ( ! is_array( $handler ) || ! is_callable( $handler['permission_callback'] ?? null ) ) {
 			return false;
@@ -68,11 +58,6 @@ final class Rest {
 		return is_array( $methods ) ? isset( $methods['GET'] ) : str_contains( (string) $methods, 'GET' );
 	}
 
-	/**
-	 * `sp_focal` on core's attachments: the focal point (`{ x, y }` from the top-left, 0..1, or null).
-	 * Writing it re-renders the cover sizes, inside {@see dispatch()}'s transaction and under SpacePress's
-	 * media `update` rule, so the facade's `PATCH /media/<id> { focal }` is a core media update.
-	 */
 	public static function fields(): void {
 		register_rest_field(
 			'attachment',
@@ -130,7 +115,7 @@ final class Rest {
 				'DELETE' === $method => 'delete',
 				null === $id, in_array( $endpoint, array( 'post-process', 'sideload', 'finalize' ), true ) => 'create',
 				$request->has_param( 'alt_text' ), $request->has_param( 'sp_focal' ), 'edit' === $endpoint => 'update',
-				default => null, // Caption/title and other core fields retain WP's permissions.
+				default => null,
 			};
 			if ( null !== $operation ) {
 				Access::require( Access::MEDIA[ $operation ], $viewer, $operation, null, "$operation media" );
@@ -141,15 +126,11 @@ final class Rest {
 			try {
 				return $db->transaction(
 					static function () use ( $plugin, $db, $viewer, $id, $endpoint, $method, $request, $handler ) {
-						// Keep core's file validation (multipart AND raw uploads), metadata, additional
-						// REST fields, plugin hooks, response links and status; never reconstruct them.
 						$run = static fn () => self::native( $plugin, $handler, $request );
 						if ( null !== $id ) {
 							$plugin->connection()->touchPost( $id );
 						}
 						if ( 'DELETE' === $method && null !== $id ) {
-							// Shared authorization + reference writes (including hooks/revisions) finish
-							// before core removes the attachment. A native failure rolls those back.
 							$response = null;
 							$db->mediaDelete(
 								$id,
@@ -177,13 +158,10 @@ final class Rest {
 		}
 	}
 
-	/** Keep native local-file effects within the same commit/rollback boundary as SpacePress's writes. */
 	private static function native( Plugin $plugin, array $handler, \WP_REST_Request $request ): mixed {
 		$connection  = $plugin->connection();
 		$directories = array();
 		$owned       = array();
-		// Observe destination contents before core writes. Metadata may mention files belonging
-		// to an older attachment, so it cannot establish ownership of a rollback deletion.
 		$remember = static function ( string $directory ) use ( &$directories ): void {
 			$directory = wp_normalize_path( $directory );
 			if ( ! isset( $directories[ $directory ] ) ) {
@@ -247,7 +225,6 @@ final class Rest {
 		try {
 			$response = call_user_func( $handler['callback'], $request );
 			if ( is_wp_error( $response ) ) {
-				// The storage refused the file: SpacePress's 503 (retry later), not core's generic 500.
 				if ( \SpacePress\Wp\Uploads::storageFailed() ) {
 					throw \SpacePress\Media\S3::unavailable();
 				}
@@ -267,7 +244,6 @@ final class Rest {
 	}
 }
 
-/** Preserve core's original error object while using a throwable to roll back the operation. */
 // phpcs:ignore Generic.Files.OneObjectStructurePerFile.MultipleFound -- Keep the existing autoload and declaration layout.
 final class Refused extends \RuntimeException {
 

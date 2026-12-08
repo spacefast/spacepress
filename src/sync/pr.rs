@@ -70,7 +70,6 @@ fn git_env(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<String, St
     Ok(String::from_utf8_lossy(&out.stdout).trim_end_matches('\n').to_string())
 }
 
-/// A path in the repository: the project's relative directory joined with `path`.
 fn in_repo(rel: &str, path: &str) -> String {
     if rel.is_empty() {
         path.to_string()
@@ -79,8 +78,6 @@ fn in_repo(rel: &str, path: &str) -> String {
     }
 }
 
-/// The branch name segment for a site: its host and port, and for a site below a path
-/// (`https://example.test/blog`) the path as well, so two sites on one host never share a branch.
 fn site_segment(site: &str) -> String {
     let path = url::Url::parse(site)
         .ok()
@@ -97,7 +94,6 @@ fn site_segment(site: &str) -> String {
     format!("{host}/{}", path.trim_matches('-'))
 }
 
-/// The site's host as a branch name segment: `docs.example.test`, `127.0.0.1-8080`.
 fn host_segment(site: &str) -> String {
     let url = url::Url::parse(site).ok();
     let host = url.as_ref().and_then(|u| u.host_str()).unwrap_or("site");
@@ -120,7 +116,6 @@ fn host_segment(site: &str) -> String {
         .to_string()
 }
 
-/// The temporary worktree, removed however the run ends.
 struct Worktree {
     repo: PathBuf,
     path: PathBuf,
@@ -138,7 +133,6 @@ impl Drop for Worktree {
     }
 }
 
-/// path → blob id (None: deleted) for every file that differs between two trees.
 fn changes(repo: &Path, from: &str, to: &str) -> Result<BTreeMap<String, Option<String>>, String> {
     let raw = git(repo, &["diff-tree", "-r", "--no-renames", "-z", from, to])?;
     let mut out = BTreeMap::new();
@@ -192,8 +186,6 @@ pub fn run(
         .or_else(|| env("GITHUB_REPOSITORY"))
         .or_else(|| repo_from_remote(&remote))
         .ok_or("--pr needs the GitHub repository: --repo owner/name, or GITHUB_REPOSITORY")?;
-    // The push goes to origin with git's own credentials; the pull request names the repository. A
-    // GitHub origin that is another repository (a fork) would push where no pull request can come from.
     if let Some(pushed) = repo_from_remote(&remote)
         && !pushed.eq_ignore_ascii_case(&repo)
     {
@@ -207,7 +199,6 @@ pub fn run(
         Some(b) => b.clone(),
         None => gh.default_branch()?,
     };
-    // The timestamp follows the last `/`: `spacepress-sync/<host>[/<path>]/<unix time>`.
     let prefix = format!("spacepress-sync/{}/", site_segment(&settings.site));
     let open = gh.open_pull(&base, &prefix)?;
 
@@ -232,8 +223,6 @@ pub fn run(
         None => None,
     };
     if let (Some(pull), Some(head)) = (&open, &head_sha) {
-        // Commits of someone else's on the branch are theirs: rebuilding the branch would drop them.
-        // Merges (GitHub's "Update branch", and this command's own) only bring the default branch in.
         let foreign = git(
             &root,
             &["log", "--no-merges", "--format=%h %s", head, "--not", &base_sha],
@@ -262,7 +251,6 @@ pub fn run(
     } else {
         worktree.path.join(&rel)
     };
-    // Conflict files are rewritten from this run: a tracked one from an earlier merge is stale.
     git(
         &worktree.path,
         &["rm", "-q", "-r", "--ignore-unmatch", "--", &in_repo(&rel, CONFLICTS)],
@@ -331,15 +319,12 @@ fn publish(
             ignored.join(", ")
         ));
     }
-    // Both are under the ignored `.sp/`: the base is committed, and conflicts go in the pull request.
     for path in [BASE_FILE, CONFLICTS] {
         if wt.join(in_repo(rel, path)).exists() {
             git(wt, &["add", "-A", "-f", "--", &in_repo(rel, path)])?;
         }
     }
     let tree = git(wt, &["write-tree"])?;
-    // The sync base counts as a change even alone: it records what both sides agreed on, and without it
-    // a later edit of the same field in git and on the site would read as a conflict.
     let diff = changes(wt, base_sha, &tree)?;
     let listed: Vec<String> = diff
         .iter()
@@ -373,8 +358,6 @@ fn publish(
     if let (Some(pull), Some(head)) = (&open, &head_sha) {
         let fork = git(wt, &["merge-base", head, base_sha])?;
         if changes(wt, &fork, head)? == diff {
-            // Nothing to push. A run that pushed and then failed to describe it left the description or
-            // the conflict comment behind: write them now.
             let body = description(site, base, &listed, report, &conflicts);
             if pull.body != body {
                 gh.update_pull(pull.number, &body)?;
@@ -410,7 +393,6 @@ fn publish(
     for p in &parents {
         args.extend(["-p", p]);
     }
-    // In GitHub Actions, without an identity configured: the Actions bot's.
     let identity =
         git(wt, &["config", "user.email"]).is_err() && std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true");
     let bot = [
@@ -427,17 +409,12 @@ fn publish(
     ];
     let commit = git_env(wt, &args, if identity { &bot } else { &[] })?;
 
-    if bookkeeping {
-        // Only the sync base moved (a file change reached the site): nothing to review, and leaving it
-        // behind would turn the next edit of those fields on both sides into a conflict. A fast-forward
-        // of the default branch; where that is refused (a protected branch, or it moved), a pull request.
-        if git(root, &["push", "-q", "origin", &format!("{commit}:refs/heads/{base}")]).is_ok() {
-            return Ok(Outcome {
-                action: "base",
-                pull: None,
-                changes: listed,
-            });
-        }
+    if bookkeeping && git(root, &["push", "-q", "origin", &format!("{commit}:refs/heads/{base}")]).is_ok() {
+        return Ok(Outcome {
+            action: "base",
+            pull: None,
+            changes: listed,
+        });
     }
     let branch = match &open {
         Some(pull) => pull.head.clone(),
@@ -471,8 +448,6 @@ fn publish(
             match created {
                 Ok(pull) => ("opened", pull),
                 Err(e) => {
-                    // No pull request holds the branch, so no later run finds it: take it away again
-                    // rather than leave one more behind on every run.
                     let cleanup = gh
                         .delete_branch(&branch)
                         .err()
@@ -492,7 +467,6 @@ fn publish(
     })
 }
 
-/// The pull request's description: what changed, the conflicts, and how the branch is kept.
 fn description(site: &str, base: &str, listed: &[String], report: &Report, conflicts: &[String]) -> String {
     let mut s = format!("Content from {site} that `{base}` doesn't have yet, written by `spacepress sync --pr`.\n\n");
     s.push_str("| Change | File |\n|---|---|\n");
@@ -518,8 +492,6 @@ fn description(site: &str, base: &str, listed: &[String], report: &Report, confl
     s
 }
 
-/// The comment listing the conflicts: the same text for the same set, so a run can tell whether it
-/// was posted.
 fn conflict_comment(files: &[String]) -> String {
     if files.is_empty() {
         return "**No conflicts left.** Every record this pull request carries agrees with the site now.".into();

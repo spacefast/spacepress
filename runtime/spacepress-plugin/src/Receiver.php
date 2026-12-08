@@ -3,28 +3,11 @@ declare(strict_types=1);
 
 namespace SpacePressPlugin;
 
-/**
- * The deploy receiver `spacepress push` talks to, under /wp-json/spacepress-deploy/v1. Callers sign in the way
- * core accepts for REST (an application password from `spacepress login`).
- *
- *   GET  /site                              what this site is and runs
- *   GET  /builds/<build>/baseline           the live build's schema snapshot and migrations
- *   POST /requirements                      install the pinned plugins the site lacks
- *   POST /plugin                            replace this plugin with the one the command line carries
- *   POST /deployments                       register a build; says which trees to upload
- *   POST /deployments/<id>/trees/<kind>     one part of a tree's ZIP
- *   GET  /deployments/<id>/plan             what making it live would install (mounted to inspect)
- *   POST /deployments/<id>/activate         install it and make it live
- *   POST /live                              make an earlier, initialized build live again
- */
 final class Receiver {
 
 	private const PART = 1048576;
-	/** The most a part may be: the part size the site advertises is at most {@see PART}. */
 	private const PART_LIMIT = 16 * 1048576;
-	/** A tree's ZIP, all parts together. SpacePress's own runtime tree is about 60 MB unpacked. */
 	private const ZIP_LIMIT = 256 * 1048576;
-	/** Seconds to wait for the site-wide `deploy` lock when publishing an assembled tree archive. */
 	private static int $publish_lock_wait = 30;
 
 	public static function routes(): void {
@@ -64,20 +47,9 @@ final class Receiver {
 		$route( '/live', 'POST', array( self::class, 'live' ), $write );
 	}
 
-	/**
-	 * `spacepress login` asks for its credential on WordPress's Authorize Application screen. A running
-	 * SpacePress app scopes what that screen creates for an agent (read-only, no personal data) and adds its
-	 * scope form there; the command line is not an agent, and a scoped credential can't deploy. So for
-	 * this one `app_id` the form gets no scope choices, and the credential is left as WordPress makes
-	 * it: everything its user can do. The screen says so.
-	 */
 	public static function authorizeCli(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		// Only for someone who may deploy: anyone else approving this link gets the scoped
-		// credential every other approval gets, and the receiver turns it away.
 		$callback = wp_parse_url( (string) wp_unslash( $_REQUEST['success_url'] ?? '' ) );
 		if ( ( $GLOBALS['pagenow'] ?? '' ) !== 'authorize-application.php' || ( $_REQUEST['app_id'] ?? null ) !== Site::CLI || ! Site::mayDeploy()
-			// The command line listens on this machine. A link that names it and sends the
-			// credential anywhere else keeps the scope form.
 			|| ( $callback['scheme'] ?? '' ) !== 'http' || ( $callback['host'] ?? '' ) !== '127.0.0.1' ) {
 			return;
 		}
@@ -90,7 +62,6 @@ final class Receiver {
 		);
 	}
 
-	/** The CLI approval runs after the app has scoped a newly created credential. */
 	public static function createdPassword( mixed $user, mixed $item, mixed $password, mixed $args ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( ! is_array( $item ) || ! is_array( $args ) || ( $args['app_id'] ?? null ) !== Site::CLI || array_key_exists( 'sp_scope', $args ) || ! Site::deployer( (int) $user ) ) {
 			return;
@@ -104,12 +75,6 @@ final class Receiver {
 		}
 	}
 
-	/**
-	 * Whether this request may use the receiver: every route's permission check, and what {@see Mount}
-	 * asks before it loads a deployment's uploaded code. It runs before WordPress initializes there, so
-	 * it uses nothing a build supplies.
-	 */
-	/** The application password this request signed in with (its UUID), or null: a cookie, or nobody. */
 	public static function password(): ?string {
 		// Resolves the user first; core records the password it accepted while doing so.
 		if ( get_current_user_id() === 0 || ! function_exists( 'rest_get_authenticated_app_password' ) ) {
@@ -130,8 +95,6 @@ final class Receiver {
 				array( 'status' => rest_authorization_required_code() )
 			);
 		}
-		// A credential SpacePress scoped for an agent (`wp spacepress identity agent add`) is narrower than its
-		// user on purpose. Deploying installs code, which would be a way out of any scope.
 		$uuid = function_exists( 'rest_get_authenticated_app_password' ) ? rest_get_authenticated_app_password() : null;
 		if ( is_string( $uuid ) ) {
 			$password = \WP_Application_Passwords::get_user_application_password( get_current_user_id(), $uuid );
@@ -159,8 +122,6 @@ final class Receiver {
 			'protocol'     => Site::PROTOCOL,
 			'plugin'       => SP_PLUGIN_VERSION,
 			'pluginHash'   => SP_PLUGIN_HASH,
-			// This receiver runs no app code on its own requests and publishes nothing before a
-			// build is made live, so `spacepress push --dry-run` may upload to it and plan.
 			'dryRun'       => true,
 			'home'         => untrailingslashit( home_url() ),
 			'name'         => get_bloginfo( 'name' ),
@@ -190,12 +151,10 @@ final class Receiver {
 		);
 	}
 
-	/** What the next compile diffs against: the build's schema snapshot and its migration ledger. */
 	public static function baseline( \WP_REST_Request $request ): array {
 		$manifest = Site::manifest( $request['build'] );
 		$app      = null === $manifest ? null : Site::root() . '/app/' . $manifest['app'];
 		if ( null === $app || ! is_file( $app . '/snapshot.json' ) ) {
-			// Never an older build instead: the database is at this one's schema.
 			throw new Refusal(
 				'sp_unknown_build',
 				$request['build'] === Site::baseline() // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
@@ -227,7 +186,6 @@ final class Receiver {
 		);
 	}
 
-	/** Install the plugins a build needs: `pins` maps each slug to the version and SHA-256 to install. */
 	public static function requirements( \WP_REST_Request $request ): array {
 		$pins = $request->get_json_params()['pins'] ?? null;
 		if ( ! is_array( $pins ) || array() === $pins ) {
@@ -245,11 +203,6 @@ final class Receiver {
 		);
 	}
 
-	/**
-	 * Replace this plugin with the uploaded one (`spacepress.zip`, as `spacepress plugin` writes it). A live SpacePress
-	 * app turns off plugin uploads in wp-admin, so the command line that deploys also keeps the plugin
-	 * current. Whoever may deploy may already install PHP here.
-	 */
 	public static function plugin( \WP_REST_Request $request ): array {
 		$body = $request->get_body();
 		if ( '' === $body || strlen( $body ) > 8 * 1048576 || ! hash_equals( (string) $request->get_param( 'sha256' ), hash( 'sha256', $body ) ) ) {
@@ -285,7 +238,6 @@ final class Receiver {
 		return array( 'updated' => true );
 	}
 
-	/** Register a build by its manifest. Answers with a deployment ID, its token, and the trees to send. */
 	public static function create( \WP_REST_Request $request ): array {
 		$bytes = $request->get_json_params()['manifest'] ?? null;
 		if ( ! is_string( $bytes ) || strlen( $bytes ) > 65536 ) {
@@ -301,19 +253,15 @@ final class Receiver {
 		}
 		$live    = Site::live();
 		$running = null === $live ? null : Site::manifest( $live );
-		// A pre-release build named a renamed app for the earlier brand; a current one names it as it is.
 		if ( null !== $running && ( Legacy::build( $running ) ? Legacy::appName( $running['name'] ) : $running['name'] ) !== $manifest['name'] ) {
 			throw new Refusal( 'sp_other_app', "This site runs the app \"{$running['name']}\". A site runs one SpacePress app; this build is \"{$manifest['name']}\".", 409 );
 		}
 		$build = hash( 'sha256', $bytes );
 		self::current( $manifest, $build );
-		// The first build a site takes names its store.
 		$root = Site::store();
 		Trees::prepare( $root );
 		$id    = bin2hex( random_bytes( 16 ) );
 		$token = bin2hex( random_bytes( 32 ) );
-		// Coordinate manifest writes, baseline/prepared checks, and pending registration under the
-		// deployment lock so GC cannot collect a newly written manifest before it is marked pending.
 		Site::locked(
 			static function () use ( $root, $bytes, $manifest, $id, $token, $build ): void {
 				self::current( $manifest, $build );
@@ -342,11 +290,6 @@ final class Receiver {
 		);
 	}
 
-	/**
-	 * A build carries the migrations from the build it was compiled against. It installs only on top
-	 * of that build: when another deployment went live in between, its migrations would be numbered
-	 * and planned against a schema the database no longer has.
-	 */
 	private static function current( array $manifest, ?string $build = null ): void {
 		$baseline = Site::baseline();
 		if ( ( $manifest['baseline'] ?? null ) !== $baseline ) {
@@ -373,7 +316,6 @@ final class Receiver {
 		}
 	}
 
-	/** @return array{build: string, manifest: array} */
 	private static function deployment( string $id ): array {
 		$record = Site::pending()[ $id ] ?? null;
 		if ( ! is_array( $record ) || (int) ( $record['expires'] ?? 0 ) <= time() ) {
@@ -390,16 +332,8 @@ final class Receiver {
 		);
 	}
 
-	/** Default number of recent builds retained by automatic garbage collection after activation. */
 	public const RETAIN_BUILDS = 5;
 
-	/**
-	 * One part of a tree's ZIP: `index` of `total`, and the whole ZIP's `sha256`. Parts are staged in
-	 * `{prefix}sp__deploy_parts` rather than container-local temp files so multi-node PHP behind load
-	 * balancers (Pressable, Spacefast) never loses parts across containers. The last part streams them
-	 * back in order, checks the checksum, and publishes the tree if its contents match the build manifest.
-	 * Nothing of it is public until the build is made live ({@see activate()}).
-	 */
 	public static function part( \WP_REST_Request $request ): array {
 		$id         = (string) $request['id'];
 		$deployment = self::deployment( $id );
@@ -424,8 +358,6 @@ final class Receiver {
 		$root = Site::store();
 		Trees::prepare( $root );
 
-		// Coordinate part staging for this deployment tree via an atomic DB lease row in sp__locks
-		// instead of container-local flock().
 		return Site::locked(
 			static fn (): array => self::store( $root, $id, $deployment, $kind, $index, $total, $sha, $body ),
 			"deploy_part:$id:$kind",
@@ -465,7 +397,6 @@ final class Receiver {
 		return min( self::PART_LIMIT, intdiv( $packet - $headroom, 4 ) * 3 );
 	}
 
-	/** Ensure the shared DB staging table for multipart deployment uploads exists. */
 	private static function parts_table(): string {
 		global $wpdb;
 		$table = $wpdb->prefix . 'sp__deploy_parts';
@@ -479,12 +410,10 @@ final class Receiver {
 		return $table;
 	}
 
-	/** Store one part in `{prefix}sp__deploy_parts`, and with the last one join, check and publish the tree. */
 	private static function store( string $root, string $id, array $deployment, string $kind, int $index, int $total, string $sha, string $body ): array {
 		global $wpdb;
 		$table = self::parts_table();
 		$now   = time();
-		// Prune expired staging chunks from abandoned uploads.
 		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name is derived from $wpdb->prefix.
 		$wpdb->query( $wpdb->prepare( "DELETE FROM `$table` WHERE `expires_at` <= %d", $now ) );
 		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name is derived from $wpdb->prefix.
@@ -560,9 +489,6 @@ final class Receiver {
 			if ( ! hash_equals( $sha, (string) hash_file( 'sha256', $zip ) ) ) {
 				throw new Refusal( 'sp_invalid', "The $kind tree did not arrive whole; send it again.", 409 );
 			}
-			// Archive checksum is verified: keep staged parts on transient lock contention so a retry
-			// of the final part can succeed without re-uploading earlier parts; clean up after publication
-			// or a confirmed invalid archive.
 			$cleanup_parts = false;
 			try {
 				Site::locked(
@@ -595,7 +521,6 @@ final class Receiver {
 		);
 	}
 
-	/** The mounted build must be this deployment's, mounted the way the route needs it. */
 	private static function mounted( string $id, array $deployment, string $mode ): void {
 		$mounted = Mount::mounted();
 		if ( null === $mounted || $mounted['deployment'] !== $id || $mounted['build'] !== $deployment['build'] || $mounted['mode'] !== $mode ) {
@@ -603,7 +528,6 @@ final class Receiver {
 		}
 	}
 
-	/** What making this build live would run on this site. Reads only; none of the app's code runs. */
 	public static function plan( \WP_REST_Request $request ): array {
 		$deployment = self::deployment( $request['id'] );
 		self::mounted( $request['id'], $deployment, 'inspect' );
@@ -617,12 +541,6 @@ final class Receiver {
 		);
 	}
 
-	/**
-	 * Install the build (tables, migrations, pages, schedules, seed) and make it the live one.
-	 * Supports resumable staged phases via optional `phase` (`prepare`, `finalize`, or default `all`),
-	 * offloads heavy seeding to Action Scheduler when available, and runs Store::gc() retaining the
-	 * last 5 builds once the new build is live.
-	 */
 	public static function activate( \WP_REST_Request $request ): array {
 		$deployment = self::deployment( $request['id'] );
 		self::mounted( $request['id'], $deployment, 'activate' );
@@ -637,18 +555,13 @@ final class Receiver {
 		}
 		$root  = Site::store();
 		$build = $deployment['build'];
-		// A build's browser files are made public here, when it goes live, and not when its trees
-		// are uploaded: a dry run uploads them too.
 		foreach ( array( 'runtime', 'app' ) as $kind ) {
 			Trees::mirror( $root, Site::assets(), $kind, $deployment['manifest'][ $kind ] );
 		}
 		$id = (string) $request['id'];
 		try {
-			// One deployment installs at a time. The baseline is read again inside the lock: two pushes
-			// compiled against the same build can't both install.
 			$receipt = Site::locked(
 				static function () use ( $root, $build, $deployment, $id, $phase ): array {
-					// Recheck admission under the deployment lock so concurrent changes cannot bypass checks.
 					self::deployment( $id );
 					Site::checkCommerce( $deployment['manifest'] );
 					self::current( $deployment['manifest'], $build );
@@ -658,8 +571,6 @@ final class Receiver {
 					}
 					$already_prepared = Site::prepared() === $build;
 					if ( 'prepare' === $phase && ! $already_prepared ) {
-						// Persist the schema reservation BEFORE running migrations so an interruption mid-DDL
-						// still blocks competing builds compiled against the old baseline.
 						Site::reservePrepared( $build );
 					}
 					$init_options = array(
@@ -671,7 +582,6 @@ final class Receiver {
 							? \SpacePress\Loader\Loader::initialize( $root, $build, $init_options )
 							: \SpacePress\Loader\Loader::initialize( $root, $build );
 					} catch ( \SpacePress\Wp\SchemaRefused $refused ) {
-						// SchemaRefused is thrown before any DDL executes; release a freshly created reservation.
 						if ( 'prepare' === $phase && ! $already_prepared && ! is_file( "$root/ready/$build.progress.json" ) && Site::prepared() === $build ) {
 							delete_option( Site::PREPARED );
 						}
@@ -716,8 +626,6 @@ final class Receiver {
 			);
 		}
 
-		// Collect old builds outside Site::locked() so Store::gc()'s own store lock never deadlocks
-		// and a GC failure never fails an already-live deployment.
 		try {
 			self::gc( self::RETAIN_BUILDS );
 		} catch ( \Throwable $gc_error ) {
@@ -733,21 +641,11 @@ final class Receiver {
 		);
 	}
 
-	/**
-	 * Run Store::gc() retaining the last `$retain` valid builds (plus live, baseline, prepared, and
-	 * active pending builds), and prune unreferenced public asset trees on single-site installs.
-	 * Serialized under the deployment DB lock (and the store flock once) so retention selection and
-	 * deletion are atomic with manifest writes, activation, and rollback.
-	 *
-	 * @return list<string> removed store and asset paths
-	 */
 	public static function gc( int $retain = self::RETAIN_BUILDS ): array {
 		if ( null === Site::root() ) {
 			return array();
 		}
 
-		// Hold the site-wide DB deployment lock without pre-acquiring the store flock here so
-		// Store::locked() / Store::gc() acquires the local flock at most once in the same order.
 		return Site::locked(
 			static function () use ( $retain ): array {
 				$root = Site::root();
@@ -773,7 +671,6 @@ final class Receiver {
 					$removed = $supports_prelocked
 						? \SpacePress\Loader\Store::gc( $root, $keep, false, true )
 						: \SpacePress\Loader\Store::gc( $root, $keep );
-					// On multisite, Site::assets() is shared across sites in the network; only prune on single-site.
 					if ( ! is_multisite() ) {
 						$kept_trees = array(
 							'runtime' => array(),
@@ -816,7 +713,6 @@ final class Receiver {
 		);
 	}
 
-	/** Make an earlier build live again. It must have been initialized here; nothing is installed. */
 	public static function live( \WP_REST_Request $request ): array {
 		$build = $request->get_json_params()['build'] ?? null;
 		try {
@@ -829,7 +725,6 @@ final class Receiver {
 	}
 
 	public static function rollback( string $build ): void {
-		// Behind the same lock as a deployment, so neither loses the other's entry in the history.
 		Site::locked(
 			static function () use ( $build ): void {
 				$manifest = Site::manifest( $build );
@@ -865,7 +760,6 @@ final class Receiver {
 	}
 }
 
-/** A deploy request the site refuses, as a REST error with a status. */
 // phpcs:ignore Generic.Files.OneObjectStructurePerFile.MultipleFound -- Keep the existing autoload and declaration layout.
 final class Refusal extends \RuntimeException {
 

@@ -1,9 +1,3 @@
-//! 0.8 pages that are static markup become `sp/app/` pages at the same URL.
-//!
-//! A `sp/app/` page compiles to PHP and renders on each request, so a page whose output never
-//! depends on the browser maps mechanically: no hooks, no `@spacefast/zero/*`
-//! component or client import, no event handlers, and no imports other than relative TypeScript
-//! data modules. Everything else is refused with what it uses and where to port it.
 use crate::config::{Failure, fail, pointer};
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{Declaration, ImportDeclarationSpecifier, ImportOrExportKind, Statement};
@@ -11,14 +5,12 @@ use oxc_parser::Parser;
 use oxc_span::SourceType;
 use std::path::Path;
 
-/// A converted page: its v2 file and source, and the app modules it imports (capsule-relative).
 pub(super) struct Page {
     pub file: String,
     pub source: String,
     pub imports: Vec<String>,
 }
 
-/// Maps `pages/<path>.tsx` to `sp/app/<path>/page.tsx`, or explains the refusal.
 pub(super) fn page(relative: &Path, text: &str, at: &str) -> Result<Page, Failure> {
     let name = relative.to_string_lossy().replace('\\', "/");
     let Some(stem) = name.strip_prefix("pages/").and_then(|n| n.strip_suffix(".tsx")) else {
@@ -49,7 +41,6 @@ pub(super) fn page(relative: &Path, text: &str, at: &str) -> Result<Page, Failur
     } else {
         format!("{APP}/{}", segments.join("/"))
     };
-    // `pages/a/index.tsx` stays in its directory; `pages/a/b.tsx` moves one level down.
     let moved = usize::from(relative.file_stem().is_some_and(|s| s != "index"));
     Ok(Page {
         file: format!("{dir}/page.tsx"),
@@ -58,10 +49,8 @@ pub(super) fn page(relative: &Path, text: &str, at: &str) -> Result<Page, Failur
     })
 }
 
-/// Where converted pages go in the candidate.
 pub(super) const APP: &str = "sp/app";
 
-/// `client/index.tsx`'s `Layout` becomes `sp/app/layout.tsx` when it is static markup.
 pub(super) fn layout(text: &str, at: &str) -> Result<Option<String>, Failure> {
     let arena = Allocator::default();
     let parsed = Parser::new(&arena, text, SourceType::tsx()).parse();
@@ -102,8 +91,6 @@ pub(super) fn layout(text: &str, at: &str) -> Result<Option<String>, Failure> {
     if body.contains("ComponentChildren") || body.contains("preact") {
         return Err(fail(at, reason(text, "a 0.8 layout with Preact types")));
     }
-    // A 0.8 layout drew the whole page, so it keeps doing so: the blank block template, without the
-    // theme's header and footer around it (docs/pages.md "Block templates").
     let body = format!(
         "{}\n// The 0.8 layout draws the whole page: no theme header or footer around it.\nexport const template = \"blank\";\n",
         body.trim_end()
@@ -111,7 +98,6 @@ pub(super) fn layout(text: &str, at: &str) -> Result<Option<String>, Failure> {
     Ok(Some(relocate(&body, 0)))
 }
 
-/// Resolves `a/../b` without touching the filesystem; `None` when it climbs out of the capsule.
 fn normalize(path: &Path) -> Option<String> {
     let mut out: Vec<String> = vec![];
     for c in path.components() {
@@ -132,8 +118,6 @@ fn normalize(path: &Path) -> Option<String> {
     })
 }
 
-/// Refuses anything whose output could depend on the browser or the 0.8 runtime; returns the
-/// relative data modules the page imports.
 fn static_markup(text: &str, at: &str) -> Result<Vec<String>, Failure> {
     let arena = Allocator::default();
     let parsed = Parser::new(&arena, text, SourceType::tsx()).parse();
@@ -172,12 +156,9 @@ fn static_markup(text: &str, at: &str) -> Result<Vec<String>, Failure> {
         };
         imports.push(source.to_string());
     }
-    // A "use client" page hydrated in 0.8, but one with no handlers, hooks or browser reads
-    // hydrates to the markup it already rendered, so it moves like a document page.
     if handler_attribute(text) {
         return Err(fail(at, reason(text, "a 0.8 page")));
     }
-    // Hooks and browser globals decide output after render.
     for needle in [
         "use(",
         "useState",
@@ -207,7 +188,6 @@ fn static_markup(text: &str, at: &str) -> Result<Vec<String>, Failure> {
     Ok(imports)
 }
 
-/// Any JSX event attribute (`onClick=`, `onKeyDown=`, ...): an `on` + capital letter followed by `=`.
 fn handler_attribute(text: &str) -> bool {
     let bytes = text.as_bytes();
     (0..bytes.len().saturating_sub(3)).any(|i| {
@@ -229,10 +209,6 @@ fn strip_directive(text: &str) -> String {
     text.to_string()
 }
 
-/// Rewrites the source of every import declaration and re-export (`export … from`,
-/// `export * from`) in `text` with `map` (`None` keeps it), from parsed specifier spans only: a
-/// string, comment or JSX text that merely looks like an import is never touched. Side-effect
-/// imports (`import "../shared/setup"`) are declarations too.
 fn rewrite_imports(text: &str, map: impl Fn(&str) -> Option<String>) -> String {
     let arena = Allocator::default();
     let parsed = Parser::new(&arena, text, SourceType::tsx()).parse();
@@ -266,8 +242,6 @@ fn rewrite_imports(text: &str, map: impl Fn(&str) -> Option<String>) -> String {
     out
 }
 
-/// A page moves one directory deeper (`pages/about.tsx` → `pages/about/page.tsx`); relative
-/// imports of the app's own modules gain the same depth.
 fn relocate(text: &str, extra: usize) -> String {
     if extra == 0 {
         return text.to_string();
@@ -282,7 +256,6 @@ fn relocate(text: &str, extra: usize) -> String {
     })
 }
 
-/// Why a page needs a manual port: what it uses, and what replaces it on v2.
 pub(super) fn reason(text: &str, kind: &str) -> String {
     let client = text.trim_start().starts_with("\"use client\"") || text.trim_start().starts_with("'use client'");
     let mut uses = vec![];
@@ -325,7 +298,6 @@ pub(super) fn reason(text: &str, kind: &str) -> String {
     }
 }
 
-/// The pointer for a page file.
 pub(super) fn at(relative: &Path) -> String {
     let mut at = String::new();
     for part in relative.iter() {

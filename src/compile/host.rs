@@ -1,33 +1,16 @@
-//! Standard host globals, lowered onto the PHP runtime: the global `fetch` (`SpacePress\Fetch`),
-//! `Response`/`Headers`/`URLSearchParams`, `process.env.NAME` (`SpacePress\Env`), `process.platform` and
-//! `navigator.platform` (`SpacePress\Host`), the global `crypto`,
-//! and the Node built-in modules and global `Buffer` (`SpacePress\Node\Module`), which are checked
-//! JavaScript values in typed TypeScript as in imported JavaScript.
-//!
-//! Every outbound call, crypto call and environment read is reported to [`Compiler::host_use`]
-//! before its PHP is emitted, so one function sees all of them. Forms that cannot be lowered
-//! soundly are refused here with a location and a fix.
 use super::*;
 use crate::builtins::BuiltinModule;
 use crate::types::HostTy;
 
-/// What a host lowering reaches outside the handler.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HostUse<'n> {
-    /// An outbound HTTP request (`fetch`), to the URL's static host when the source names one.
     Fetch(Option<&'n str>),
-    /// A Node built-in module or Web Crypto function, by its standard name.
     Crypto(&'static str),
-    /// A runtime variable read (`process.env.NAME`, or a `createHmac` key read from it).
     EnvRead(&'n str),
-    /// The server's operating system, read when PHP runs: `process.platform` or `navigator.platform`.
     Platform(&'static str),
 }
 
 impl Compiler<'_, '_> {
-    /// The one place every host effect passes through, before its PHP is emitted. A plugin's
-    /// effects are recorded here as capabilities (`plugins::KINDS`): `http` with the static host
-    /// (`*` when the URL is built at runtime) and `env` with the variable name.
     pub(super) fn host_use(&mut self, what: HostUse<'_>, span: Span) -> Result<()> {
         match what {
             HostUse::Fetch(host) => {
@@ -46,15 +29,11 @@ impl Compiler<'_, '_> {
                 }
                 self.uses("env", name, span)
             }
-            // Hashing, random values and the platform name reach nothing outside the handler; no
-            // capability.
             HostUse::Crypto(_) | HostUse::Platform(_) => {}
         }
         Ok(())
     }
 
-    /// A plugin's fetches are checked against its locked hosts on every hop, so a runtime-built
-    /// URL or a redirect can't leave the grant. A lock holding `*` answers null: any public host.
     fn fetch_hosts(&self) -> String {
         match &self.plugin {
             Some((i, _)) => format!(", \\SpacePressApp\\{}()", self.host_functions[*i]),
@@ -74,7 +53,6 @@ impl Compiler<'_, '_> {
         }
     }
 
-    /// `process.env.NAME` or `process.env["NAME"]`, possibly asserted (`!`, `as string`).
     fn env_name(&mut self, e: &Expr) -> Option<String> {
         match &e.kind {
             ExprKind::NonNull(x) | ExprKind::As(x, _) => self.env_name(x),
@@ -98,7 +76,6 @@ impl Compiler<'_, '_> {
         ))
     }
 
-    /// The Node built-in export `e` names: an imported binding, or a member of a module namespace.
     fn node_export(&mut self, e: &Expr) -> Result<Option<(BuiltinModule, &'static str)>> {
         match &e.kind {
             ExprKind::Ident(n) => Ok(match self.resolve(n, e.span) {
@@ -130,7 +107,6 @@ impl Compiler<'_, '_> {
         }
     }
 
-    /// A Node built-in module, or one of its exports, as a run-time value.
     pub(super) fn node_value(&self, module: BuiltinModule, export: Option<&str>) -> Out {
         let get = format!("\\SpacePress\\Node\\Module::get({})", php_str(module.name()));
         Out::atom(
@@ -142,13 +118,10 @@ impl Compiler<'_, '_> {
         )
     }
 
-    /// The global `Buffer`: `node:buffer`'s `Buffer`, as Node defines it.
     pub(super) fn buffer_value(&self) -> Out {
         self.node_value(BuiltinModule::Buffer, Some("Buffer"))
     }
 
-    /// `process.platform` / `navigator.platform`: Node's names for the server's operating system,
-    /// computed by PHP when it runs, never decided on the build machine.
     fn platform_read(&mut self, g: &'static str, span: Span) -> Result<Out> {
         let (what, method) = match g {
             "process" => ("process.platform", "platform"),
@@ -158,7 +131,6 @@ impl Compiler<'_, '_> {
         Ok(Out::atom(format!("\\SpacePress\\Host::{method}()"), Ty::Str))
     }
 
-    /// Host reads and source diagnostics for unsupported members.
     pub(super) fn host_member(&mut self, obj: &Expr, prop: &str, prop_span: Span) -> Result<Option<Out>> {
         if self.is_process_env(obj) {
             return self.env_read(prop, prop_span).map(Some);
@@ -225,7 +197,6 @@ impl Compiler<'_, '_> {
         Ok(None)
     }
 
-    /// `process.env["NAME"]`; every other computed host read is refused.
     pub(super) fn host_index(&mut self, obj: &Expr, index: &Expr) -> Result<Option<Out>> {
         if self.is_process_env(obj) {
             return match &index.kind {
@@ -255,7 +226,6 @@ impl Compiler<'_, '_> {
         Ok(None)
     }
 
-    /// Writes to `process.env` and other host objects.
     pub(super) fn host_place(&mut self, target: &Expr) -> Result<()> {
         if let ExprKind::Member { obj, .. } | ExprKind::Index { obj, .. } = &target.kind
             && (self.is_process_env(obj)
@@ -272,8 +242,6 @@ impl Compiler<'_, '_> {
         Ok(())
     }
 
-    /// Calls: `fetch`, `crypto.*`, Node built-in exports, `Buffer.*`, and refusals for `require`
-    /// and `process.*`. None for every other call.
     pub(super) fn host_call(&mut self, callee: &Expr, args: &[ArrEl], span: Span) -> Result<Option<Out>> {
         if let Some((module, f)) = self.node_export(callee)? {
             return self.node_call(module, f, args, span).map(Some);
@@ -346,8 +314,6 @@ impl Compiler<'_, '_> {
         }
     }
 
-    /// Existing typed hash, HMAC, and random-byte chains still return strings when their
-    /// terminal encoding makes the result known. Intermediate objects use checked dispatch.
     fn node_text_result(&mut self, receiver: &Expr, method: &str, args: &[ArrEl]) -> Result<bool> {
         let mut value = receiver;
         if method == "digest" {
@@ -375,8 +341,6 @@ impl Compiler<'_, '_> {
         ))
     }
 
-    /// Fuse only a fresh built-in Hash with exactly one update and a literal digest encoding.
-    /// Streaming, input encodings, spreads and user-defined methods keep their ordinary dispatch.
     fn single_hash(&mut self, receiver: &Expr, digest_args: &[ArrEl]) -> Result<Option<Out>> {
         let ExprKind::Call {
             callee,
@@ -435,8 +399,6 @@ impl Compiler<'_, '_> {
         Ok(self.finish_value(value, arg.span)?.php)
     }
 
-    /// A call of a Node built-in export, dispatched by the runtime module. A `createHmac` key
-    /// read from `process.env.NAME` keeps the documented rule: trimmed, and refused when blank.
     fn node_call(&mut self, module: BuiltinModule, f: &'static str, args: &[ArrEl], span: Span) -> Result<Out> {
         if module == BuiltinModule::ServerBytes && args.iter().all(|arg| matches!(arg, ArrEl::Item(_))) {
             let max = if f == "xxHash32" { 2 } else { 1 };
@@ -497,8 +459,6 @@ impl Compiler<'_, '_> {
         ))
     }
 
-    /// `new Headers(init)`. `URL`, `URLSearchParams` and `AbortController` are standard objects
-    /// (`compile.rs`); other web constructors are refused.
     pub(super) fn host_new(&mut self, callee: &Expr, args: &[ArrEl], span: Span) -> Result<Option<Out>> {
         if let Some((module, export)) = self.node_export(callee)?
             && matches!(
@@ -573,7 +533,6 @@ impl Compiler<'_, '_> {
         )))
     }
 
-    /// `Response.json(data, init?)`: returns a `Response` carrying JSON body + `content-type: application/json`.
     fn response_static_call(&mut self, prop: &str, args: &[ArrEl], prop_span: Span, span: Span) -> Result<Out> {
         if prop != "json" {
             return err_help(
@@ -599,7 +558,6 @@ impl Compiler<'_, '_> {
         ))
     }
 
-    /// `new Response(body?, init?)`: builds a `Response` for route handlers.
     fn response_new(&mut self, args: &[ArrEl], span: Span) -> Result<Out> {
         if args.len() > 2 {
             return err_help(
@@ -675,7 +633,6 @@ impl Compiler<'_, '_> {
         Ok(v.php)
     }
 
-    /// `fetch(url, init?)`, the standard signature, → `Promise<Response>`.
     fn fetch_call(&mut self, args: &[ArrEl], span: Span) -> Result<Out> {
         self.route_opaque("fetch");
         if args.is_empty() || args.len() > 2 {
@@ -697,7 +654,6 @@ impl Compiler<'_, '_> {
                 "pass the URL as a string or a URL; Request objects aren't available in SpacePress code",
             );
         }
-        // A WHATWG URL is fetch input as its href.
         let url_php = if url.ty == Ty::Url {
             format!("((string) {})", url.wrapped())
         } else {
@@ -707,8 +663,6 @@ impl Compiler<'_, '_> {
             None => "null".to_string(),
             Some(_) => {
                 let init_expr = self.arg(args, 1, span, "init")?;
-                // Only a GET or HEAD written out as such reads; any other method may change something
-                // on the other side, so a query can't send it.
                 let reads = match &init_expr.kind {
                     ExprKind::Object(props) => props.iter().all(|p| match p {
                         Prop::KV(PropKey::Static(k), v) if k == "method" => {
@@ -741,7 +695,6 @@ impl Compiler<'_, '_> {
                 let init = self.finish_value(init, init_expr.span)?;
                 self.mark_uses_jobs();
                 if init.ty == Ty::Dynamic {
-                    // Checked JavaScript: SpacePress\Fetch::call refuses other keys and values at runtime.
                     return Ok(Out::atom(
                         format!(
                             "\\SpacePress\\Fetch::call({url_php}, {}{})",
@@ -821,7 +774,6 @@ impl Compiler<'_, '_> {
             .collect()
     }
 
-    /// Property reads on `Response`, `Headers` and `URLSearchParams`.
     pub(super) fn host_property(&mut self, h: &HostTy, o: &Out, prop: &str, span: Span) -> Result<Out> {
         let field = |name: &str, ty: Ty| Ok(Out::atom(format!("{}->{name}", o.wrapped()), ty));
         match (h, prop) {
@@ -862,7 +814,6 @@ impl Compiler<'_, '_> {
         }
     }
 
-    /// Method calls on `Response`, `Headers` and `URLSearchParams`.
     pub(super) fn host_method(
         &mut self,
         h: &HostTy,
@@ -949,7 +900,6 @@ fn host_methods(h: &HostTy) -> &'static [&'static str] {
     }
 }
 
-/// A `RequestInit` key SpacePress lowers, or a located refusal with a fix.
 fn init_key(key: &str, span: Span) -> Result<()> {
     match key {
         "method" | "headers" | "body" | "redirect" | "signal" => Ok(()),
@@ -1005,7 +955,6 @@ fn init_value(key: &str, t: &Ty, span: Span) -> Result<()> {
     )
 }
 
-/// A string, or a checked-JavaScript value the runtime classes validate (they throw TypeError).
 fn text(t: &Ty) -> bool {
     *t == Ty::Dynamic || t.is_str() && !t.is_nullable()
 }

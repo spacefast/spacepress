@@ -652,7 +652,6 @@ impl JsBigInt {
         out
     }
 
-    /// Requires |a| >= |b|.
     fn sub_mag(a: &[u32], b: &[u32]) -> Vec<u32> {
         let mut out = Vec::with_capacity(a.len());
         let mut borrow = 0i64;
@@ -820,7 +819,6 @@ impl JsBigInt {
             if (m + 1).saturating_mul(n) > MAX_DIV_LIMB_OPS {
                 return Err(BigIntDivError::WorkLimitExceeded);
             }
-            // Knuth Algorithm D (TAOCP Vol. 2, §4.3.1) in base 2^32.
             const BASE: u128 = 1u128 << 32;
             let s = v[n - 1].leading_zeros();
             let mut vn = vec![0u32; n];
@@ -940,7 +938,6 @@ impl JsBigInt {
     }
 
     pub fn bit_not(&self) -> Self {
-        // ~x === -(x + 1)
         self.add(&Self::from_i128(1)).neg()
     }
 
@@ -1028,7 +1025,6 @@ impl JsBigInt {
         if !self.neg {
             return Some(self.shr_mag(bits));
         }
-        // Floor division by 2^bits: -((-self - 1) >> bits) - 1
         let minus_one = self.neg().sub(&Self::from_i128(1));
         Some(minus_one.shr_mag(bits).add(&Self::from_i128(1)).neg())
     }
@@ -1121,7 +1117,6 @@ mod tests {
 
     #[test]
     fn bigint_div_rem_matches_truncation_and_bounds_excessive_work() {
-        // Multi-limb exact division and signed remainder truncation toward zero.
         let a = JsBigInt::parse_str("1234567890123456789012345678901234567890").unwrap();
         let b = JsBigInt::parse_str("98765432109876543210987654321").unwrap();
         let (q, r) = a.div_rem(&b).unwrap();
@@ -1129,7 +1124,6 @@ mod tests {
         assert_eq!(q.to_string(), "12499999886");
         assert_eq!(r.to_string(), "9259259400925925941327160484");
 
-        // Negative dividend/divisor sign rules.
         let (qn, rn) = a.neg().div_rem(&b).unwrap();
         assert_eq!(qn, q.neg());
         assert_eq!(rn, r.neg());
@@ -1140,14 +1134,11 @@ mod tests {
         assert_eq!(qnn, q);
         assert_eq!(rnn, r.neg());
 
-        // Single-limb divisor fast path.
         let (qs, rs) = a.div_rem(&JsBigInt::from_i128(97)).unwrap();
         assert_eq!(qs.mul(&JsBigInt::from_i128(97)).add(&rs), a);
 
-        // Division by zero.
         assert_eq!(a.div_rem(&JsBigInt::zero()), Err(BigIntDivError::DivisionByZero));
 
-        // Million-bit dividend / half-million-bit divisor hits the work limit instead of hanging.
         let million = JsBigInt::from_i128(1).shl(&JsBigInt::from_i128(1_000_000)).unwrap();
         let half_million = JsBigInt::from_i128(1)
             .shl(&JsBigInt::from_i128(500_000))

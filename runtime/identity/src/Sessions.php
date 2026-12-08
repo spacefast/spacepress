@@ -7,7 +7,6 @@ namespace SpacePress\Identity;
 final class Sessions {
 
 	public const COOKIE = 'zi_session';
-	/** Seconds a reopened session's previous secret stays valid ({@see reopen()}). */
 	public const REOPEN_GRACE = 60;
 	/**
 	 * Sibling hosts under a shared parent domain can plant Domain-scoped cookies; the __Host-
@@ -18,24 +17,17 @@ final class Sessions {
 		return is_ssl() ? '__Host-' . $name : $name;
 	}
 	public function __construct( private DB $db, private Security $security ) {
-		// Session cookies on the scoped REST surface are opt-in: a host serving its own frontend
-		// (`sp_identity_rest_cookie_auth`).
 		add_filter(
 			'rest_authentication_errors',
 			function ( $result ) {
 				if ( is_wp_error( $result ) || is_user_logged_in() || ( null !== $result && true !== $result )
 				|| ! self::rest_cookie_auth() ) {
 					return $result; }
-				// SpacePress's API, the REST namespace spacepress/v1 (identity loads without SpacePress, so
-				// the namespace is literal), and any route the app names as its own
-				// (`sp_identity_rest_cookie_route`: the runtime adds its abilities' run routes).
 				$route = untrailingslashit( (string) ( $GLOBALS['wp']->query_vars['rest_route'] ?? '' ) );
 				$path  = strtolower( $route );
 				$api   = '/spacepress/v1' === $path || str_starts_with( $path, '/spacepress/v1/' );
 				if ( ! (bool) apply_filters( 'sp_identity_rest_cookie_route', $api, $route ) ) {
 					return $result; }
-				// The cookie is ambient: it lends no identity to another origin's request (a sibling
-				// host under the same site), a cross-site fetch, or a JSONP script include.
 				$origin = (string) ( $_SERVER['HTTP_ORIGIN'] ?? '' );
 				if ( ( '' !== $origin && $origin !== self::site_origin() ) || isset( $_GET['_jsonp'] ) // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
 				|| ! in_array( (string) ( $_SERVER['HTTP_SEC_FETCH_SITE'] ?? '' ), array( '', 'same-origin', 'none' ), true ) ) {
@@ -49,7 +41,6 @@ final class Sessions {
 				}
 				if ( ! $session ) {
 					return $result; }
-				// A write proves intent by coming from the site's own pages or by the session's CSRF token.
 				// WordPress applies `?_method=` and X-HTTP-Method-Override after authentication: a request
 				// is a read only when its method and every override it carries are reads.
 				$methods = array_map( static fn ( $m ) => strtoupper( (string) $m ), array_filter( array( $_SERVER['REQUEST_METHOD'] ?? 'GET', $_GET['_method'] ?? null, $_SERVER['HTTP_X_HTTP_METHOD_OVERRIDE'] ?? null ), static fn ( $m ) => is_string( $m ) && '' !== $m ) );
@@ -65,7 +56,6 @@ final class Sessions {
 			},
 			110
 		);
-		// A response to a request carrying the session cookie is that user's: never a shared copy.
 		add_filter(
 			'rest_send_nocache_headers',
 			static fn ( $send ) => $send
@@ -91,12 +81,6 @@ final class Sessions {
 		$home = wp_parse_url( home_url() );
 		return $home['scheme'] . '://' . $home['host'] . ( isset( $home['port'] ) ? ':' . $home['port'] : '' );
 	}
-	/**
-	 * A new identity session for $uid. A session opened from a WordPress sign-in
-	 * ({@see Plugin::browserSession}) passes that WordPress session's verifier as `$wpToken`, when
-	 * its sign-in happened as `$verifiedAt` and when it ends as `$until`: it is never fresher, nor
-	 * longer-lived, than what it came from, and it ends when that WordPress session ends.
-	 */
 	public function create( int $uid, ?int $verifiedAt = null, ?int $until = null, ?string $wpToken = null ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		return $this->db->transaction(
 			function () use ( $uid, $verifiedAt, $until, $wpToken ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -140,8 +124,6 @@ final class Sessions {
 		if ( preg_match( '/\\A[A-Za-z0-9_]{1,56}\\z/', $this->db->prefix ) !== 1 ) {
 			throw new \InvalidArgumentException( 'Invalid identity table prefix' );
 		}
-		// A session a pre-release build opened stored its secret's digest under that build's domain:
-		// found by it, it is kept signed in, and its row takes the current digest from then on.
 		$digest  = self::digest( $secret );
 		$earlier = Legacy::sessionDigest( $secret );
 		$session = $this->db->row(
@@ -156,8 +138,6 @@ final class Sessions {
 		} elseif ( $session && ! hash_equals( (string) $session['secret_hash'], $digest ) ) {
 			$session = null;
 		}
-		// A secret {@see reopen()} replaced a moment ago (parallel first requests of one browser),
-		// under either digest: a pre-release build's reopen, or one of a session it opened.
 		if ( ! $session ) {
 			$session = $this->db->row(
 				"SELECT s.* FROM {$this->db->prefix}sessions s JOIN {$this->db->prefix}accounts a ON a.wp_user_id=s.wp_user_id WHERE s.previous_secret_hash IN (%s, %s) AND s.previous_until>%d AND s.revoked_at IS NULL AND s.expires_at>%d AND a.status='active'",
@@ -170,7 +150,6 @@ final class Sessions {
 				$session = null;
 			}
 		}
-		// Opened from a WordPress sign-in: it ends with that WordPress session.
 		if ( $session && ! self::linked( $session ) ) {
 			$this->db->run( "UPDATE {$this->db->prefix}sessions SET revoked_at=%d WHERE id=%s AND revoked_at IS NULL", time(), $session['id'] );
 			$this->db->run( "UPDATE {$this->db->prefix}tokens SET revoked=1 WHERE session_id=%s", $session['id'] );
@@ -178,15 +157,6 @@ final class Sessions {
 		}
 		return $session;
 	}
-	/**
-	 * Whether a session opened from a WordPress sign-in still has it: the WordPress session exists
-	 * (WordPress drops it at its own expiry). Every other session is its own.
-	 *
-	 * The identity session's 24-hour expiry is not part of this: it bounds the browser's cookie
-	 * ({@see find()} reads only unexpired sessions), not the application families started from it,
-	 * which live until they are revoked, as they do for a session made by Identity's own sign-in.
-	 * A family started through wp-login.php ends when its WordPress session does.
-	 */
 	public static function linked( array $session ): bool {
 		$verifier = $session['wp_token'] ?? null;
 		if ( ! is_string( $verifier ) || '' === $verifier ) {
@@ -194,10 +164,6 @@ final class Sessions {
 		}
 		return WordPressSessions::find( (int) $session['wp_user_id'], $verifier ) !== null;
 	}
-	/**
-	 * The open session this browser already has for a WordPress session, given a new secret so a
-	 * browser that lost its identity cookie gets the same row back instead of a new one.
-	 */
 	public function reopen( int $uid, string $verifier ): ?array {
 		if ( ! Schema::ready() ) {
 			return null;
@@ -214,9 +180,6 @@ final class Sessions {
 				if ( ! $row ) {
 					return null;
 				}
-				// The row's secret isn't stored, only its digest, so the browser gets a new one. Parallel
-				// first requests each do this: the session keeps the digest it had until the replacement
-				// was made, for a short grace, so a cookie set a moment ago keeps working.
 				$secret = Security::token();
 				$this->db->run(
 					"UPDATE {$this->db->prefix}sessions SET previous_secret_hash=secret_hash, previous_until=%d, secret_hash=%s WHERE id=%s",
@@ -232,11 +195,6 @@ final class Sessions {
 		);
 	}
 	public function require( ?string $csrf = null ): array {
-		// This browser's session as the hosted screens see it ({@see Plugin::browserSession}): one
-		// whose user isn't the browser's WordPress user gives way to the WordPress sign-in. Only a
-		// request from this site's own pages opens one from the WordPress cookie: an application
-		// origin (CORS with credentials, a same-site subdomain) needs the identity cookie itself,
-		// or a WordPress sign-in alone would hand it the account's CSRF token.
 		$session = Plugin::browserSession( self::fromSite() );
 		if ( ! $session ) {
 			throw new Failure( 'unauthenticated', 'Sign in to continue.', 401 );
@@ -287,12 +245,6 @@ final class Sessions {
 			}
 		);
 	}
-	/**
-	 * Revokes one session ($id) or all of a user's. One session opened from a WordPress sign-in also
-	 * ends that WordPress session, unless `$withWordPress` is false: a request that may end the
-	 * identity session but has no say over the browser's WordPress sign-in (an RP logout from a
-	 * client holding no cookie of this site).
-	 */
 	public function revoke( int $uid, ?string $id = null, bool $withWordPress = true ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$linked = $this->db->transaction(
 			function () use ( $uid, $id ) {
@@ -306,8 +258,6 @@ final class Sessions {
 					...null === $id ? array( time(), $uid ) : array( time(), $uid, $id ),
 				);
 				if ( null === $id ) {
-					// Sign-ins waiting on a second factor started before this revocation end too,
-					// including one whose challenge was just consumed and is waiting on this lock.
 					$this->db->run(
 						"UPDATE {$this->db->prefix}challenges SET expires_at=0 WHERE wp_user_id=%d AND purpose='mfa' AND expires_at>0",
 						$uid,
@@ -320,7 +270,6 @@ final class Sessions {
 		if ( null === $id ) {
 			\WP_Session_Tokens::get_instance( $uid )->destroy_all();
 		} elseif ( $withWordPress && is_string( $linked ) && '' !== $linked ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-			// One sign-in: the WordPress session this one was opened from ends with it.
 			WordPressSessions::end( $uid, $linked );
 		}
 		$this->security->event(

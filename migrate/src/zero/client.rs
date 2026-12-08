@@ -1,20 +1,3 @@
-//! A 0.8 client app without pages becomes static files in the candidate's `public/`.
-//!
-//! 0.8 served such a capsule as a single-page app: its compiler bundled `client/index.tsx`, mounted
-//! the exported `App` into `#root`, and resolved `@spacefast/zero/client`, Preact and the React
-//! names through an import map. v2 publishes `public/` as it is, so the converter does the same
-//! work once, ahead of time:
-//!
-//! - every module the client entry reaches is compiled from TypeScript/TSX to a browser module
-//!   under `public/app/`, with JSX on Preact's automatic runtime;
-//! - `@spacefast/zero/client` (and its `lakebed` aliases) resolve to `public/sp/client.js`, a
-//!   compatibility module that runs each 0.8 query, mutation and action as the v2 action the
-//!   converter generated for it, at `/wp-json/spacepress/v1/actions/<name>`;
-//! - `preact`, `react` and `react-dom` resolve to a vendored Preact under `public/sp/preact/`;
-//! - `public/index.html` and `public/sp/main.js` mount `App` as 0.8 did.
-//!
-//! Nothing here changes a deployed 0.8 Space: only the converted v2 candidate carries the bridge.
-//! Anything the client needs that has no v2 counterpart is refused with a coded diagnostic.
 use crate::config::{Entry, Failure, entry, fail};
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{ImportDeclarationSpecifier, ModuleExportName, Statement, StringLiteral};
@@ -24,7 +7,6 @@ use spacepress::loader::Fs;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-/// The compatibility module and the Preact build it runs on, written under `public/sp/`.
 const RUNTIME: &[(&str, &str)] = &[
     ("client.js", include_str!("client08/zero-client.js")),
     ("preact/preact.js", include_str!("client08/preact/preact.js")),
@@ -38,7 +20,6 @@ const RUNTIME: &[(&str, &str)] = &[
     ("preact/LICENSE", include_str!("client08/preact/LICENSE")),
 ];
 
-/// What the 0.8 import map answered, and where the candidate answers it (under `public/`).
 fn platform(spec: &str) -> Option<&'static str> {
     Some(match spec {
         "@spacefast/zero/client" | "lakebed/client" | "@spacefast/compat-lakebed/client" => "sp/client.js",
@@ -53,7 +34,6 @@ fn platform(spec: &str) -> Option<&'static str> {
     })
 }
 
-/// The 0.8 client names the compatibility module provides.
 const BRIDGED: &[&str] = &[
     "useQuery",
     "useMutation",
@@ -73,8 +53,6 @@ const BRIDGED: &[&str] = &[
     "useParams",
 ];
 
-// Fixed reason prefixes; each is claimed by one `Z08_CLIENT_*` rule in `codes.rs`, which supplies
-// the code, feature, v2 equivalent and fix. Changing one changes the rule it matches.
 pub(super) const TAG_STORAGE: &str = "0.8 client storage uploads";
 pub(super) const TAG_FETCH: &str = "0.8 authenticatedFetch";
 pub(super) const TAG_CONNECTORS: &str = "0.8 client connector state";
@@ -92,10 +70,8 @@ pub(super) const TAG_PUBLIC: &str = "client app over an existing public/";
 pub(super) const TAG_UNREADABLE: &str = "client module that cannot be read";
 pub(super) const TAG_STYLES: &str = "client app without its 0.8 zero.css";
 
-/// Where 0.8 served the generated utility stylesheet, and where the candidate serves it.
 pub(super) const ZERO_CSS: &str = "zero.css";
 
-/// The refusal tag for a 0.8 client name the bridge does not provide.
 fn unbridged(name: &str) -> &'static str {
     match name {
         "storage" => TAG_STORAGE,
@@ -116,12 +92,10 @@ fn unbridged(name: &str) -> &'static str {
     }
 }
 
-/// Converted client files (paths under the candidate root) and the client's entries.
 pub(super) struct Converted {
     pub files: BTreeMap<String, String>,
 }
 
-/// `(line, column)`, both 1-based, of byte `offset` in `text`; columns count UTF-16 units.
 fn position(text: &str, offset: u32) -> (usize, usize) {
     let before = &text[..(offset as usize).min(text.len())];
     let line = before.matches('\n').count() + 1;
@@ -138,8 +112,6 @@ struct Walk<'f> {
 }
 
 impl Walk<'_> {
-    /// A coded client refusal: `reason` starts with the tag its `Z08_CLIENT_*` rule in `codes.rs`
-    /// matches, and the refusal is located at `offset` in `file`.
     fn refuse(&mut self, file: &Path, text: &str, offset: u32, tag: &str, detail: String) {
         let name = file.to_string_lossy().replace('\\', "/");
         let (line, column) = position(text, offset);
@@ -148,7 +120,6 @@ impl Walk<'_> {
             .push(fail(&at, format!("{tag}: {detail}")).located(name, line, column));
     }
 
-    /// The capsule file a relative import names, trying 0.8's resolution order.
     fn resolve(&self, from: &Path, spec: &str) -> Option<PathBuf> {
         let base = from.parent().unwrap_or(Path::new("")).join(spec);
         let base = normalize(&base)?;
@@ -167,7 +138,6 @@ impl Walk<'_> {
             .find(|c| !c.as_os_str().is_empty() && self.fs.is_file(&self.root.join(c)))
     }
 
-    /// Compiles `relative` and every module it reaches; returns its path under `public/`.
     fn module(&mut self, relative: &Path) -> String {
         let target = format!("app/{}", js_name(relative));
         if !self.seen.insert(relative.to_path_buf()) {
@@ -187,9 +157,6 @@ impl Walk<'_> {
         };
         let ext = relative.extension().and_then(|e| e.to_str()).unwrap_or("");
         if ext == "css" {
-            // A CSS import is a stylesheet the 0.8 bundler injected; the shell links it instead.
-            // The candidate carries text files only, so a relative `url(...)` (an image or font the
-            // bundler copied next to it) can't come along: refuse it at the reference.
             for (offset, url) in css_files(&text) {
                 self.refuse(
                     relative,
@@ -223,7 +190,6 @@ impl Walk<'_> {
         for import in &parsed.module_record.dynamic_imports {
             self.refuse(relative, &text, import.span.start, TAG_DYNAMIC, "import()".into());
         }
-        // Resolve every specifier first, then rewrite the AST with the answers.
         let depth = target.matches('/').count();
         let up = "../".repeat(depth);
         let mut rewrites: BTreeMap<String, String> = BTreeMap::new();
@@ -301,7 +267,6 @@ impl Walk<'_> {
                 self.refuse(relative, &text, offset, tag, source.clone());
             }
         }
-        // A stylesheet import was the 0.8 bundler's to inject; the shell links the file instead.
         program
             .body
             .retain(|s| !matches!(s, Statement::ImportDeclaration(d) if d.source.value.ends_with(".css")));
@@ -335,8 +300,6 @@ impl Walk<'_> {
     }
 }
 
-/// The browser module for a rewritten program: TypeScript stripped, JSX on Preact's automatic
-/// runtime. The native CLI and the browser build run the same transform.
 fn emit<'a>(
     arena: &'a Allocator,
     relative: &Path,
@@ -361,16 +324,12 @@ fn emit<'a>(
     if let Some(e) = transformed.diagnostics.first() {
         return Err((e.labels.first().map_or(0, |l| l.offset()), e.to_string()));
     }
-    // The JSX transform's own import, added after the specifier rewrite.
     Ok(Codegen::new().build(program).code.replace(
         "from \"preact/jsx-runtime\"",
         &format!("from \"{up}sp/preact/jsx-runtime.js\""),
     ))
 }
 
-/// Each `url(...)` in a stylesheet that names a file next to it: `(byte offset, url)`. Data URIs,
-/// absolute URLs, root paths and fragment references need no file, so they are left out; so are
-/// comments.
 fn css_files(css: &str) -> Vec<(u32, String)> {
     let mut out = vec![];
     let lower = css.to_ascii_lowercase();
@@ -378,7 +337,6 @@ fn css_files(css: &str) -> Vec<(u32, String)> {
     while let Some(found) = lower[from..].find("url(") {
         let start = from + found;
         from = start + 4;
-        // Inside a comment: skip.
         let before = &css[..start];
         if before
             .rfind("/*")
@@ -412,12 +370,10 @@ fn export_name(name: &ModuleExportName) -> String {
     }
 }
 
-/// `client/App.tsx` → `client/App.js`.
 fn js_name(path: &Path) -> String {
     path.with_extension("js").to_string_lossy().replace('\\', "/")
 }
 
-/// The URL from module `from` to module `to`, both relative to `public/`.
 fn relative_url(from: &str, to: &str) -> String {
     let from: Vec<&str> = from.split('/').collect();
     let to: Vec<&str> = to.split('/').collect();
@@ -431,7 +387,6 @@ fn relative_url(from: &str, to: &str) -> String {
     out
 }
 
-/// Resolves `a/../b` without touching the filesystem; `None` when it climbs out of the capsule.
 fn normalize(path: &Path) -> Option<PathBuf> {
     let mut out = PathBuf::new();
     for c in path.components() {
@@ -449,8 +404,6 @@ fn normalize(path: &Path) -> Option<PathBuf> {
     Some(out)
 }
 
-/// The shell 0.8 generated around the client: `zero.css` first, as 0.8 linked it, then the
-/// bundle's stylesheets.
 fn shell(title: &str, styles: &[String]) -> String {
     let title = title.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
     let links: String = styles
@@ -462,7 +415,6 @@ fn shell(title: &str, styles: &[String]) -> String {
     )
 }
 
-/// `{ name: { inputs, rest, pagination } }` for the compatibility module.
 fn handlers(handlers: &[super::transform::ClientHandler]) -> String {
     let map: serde_json::Map<String, serde_json::Value> = handlers
         .iter()
@@ -482,17 +434,12 @@ fn handlers(handlers: &[super::transform::ClientHandler]) -> String {
     )
 }
 
-/// What the server conversion and the caller supply to the client conversion.
 pub(super) struct App<'a> {
-    /// The shell's `<title>`.
     pub title: &'a str,
-    /// The `zero.css` 0.8 generated for this source; `None` refuses the app.
     pub zero_css: Option<&'a str>,
-    /// Each converted handler's v2 inputs, for the bridge.
     pub handlers: &'a [super::transform::ClientHandler],
 }
 
-/// Converts the client app at `entry` (capsule-relative). Errors are coded refusals.
 pub(super) fn convert(
     fs: &dyn Fs,
     root: &Path,
@@ -517,8 +464,6 @@ pub(super) fn convert(
     let main = format!(
         "// Mounts the converted 0.8 client app as 0.8 did: its App (or default export) in #root.\nimport {{ h, render }} from \"./preact/preact.js\";\nimport * as Client from \"../{module}\";\n\nconst App = Client.App ?? Client.default;\nif (!App) throw new Error(\"The client entry must export App.\");\nrender(h(App, {{}}), document.getElementById(\"root\"));\n"
     );
-    // 0.8 compiled the Tailwind utilities every client class used into `zero.css` and linked it
-    // from the shell. The converter can't regenerate it, so the caller supplies the one 0.8 built.
     match zero_css {
         Some(css) => {
             walk.out.insert(format!("public/{ZERO_CSS}"), css.to_string());

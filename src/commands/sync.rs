@@ -1,26 +1,3 @@
-//! `spacepress sync` (design §5.4).
-//!
-//! ```text
-//! spacepress sync [dir] [--site <url>] [--only c1,c2] [--check] [--no-commit] [--json]
-//! spacepress sync --pr [dir] [--site <url>] [--repo owner/name] [--base branch]
-//! spacepress sync status [dir] --site …     what a sync would do; writes nothing
-//! spacepress sync resolve <uid> [dir] --site …
-//! ```
-//!
-//! Without `--site`, the project's running dev site. The credential is the one `spacepress login`
-//! stored for the site, or `SP_APP_PASSWORD` / `SP_TOKEN` in the environment (`remote::sign_in`); the
-//! dev site needs neither: an administrator's application password is minted for it (`dev::credential`).
-//!
-//! `--adopt` only records a base where a file and its record already agree (`spacepress dev` runs it
-//! once the site is up, so seeded records start out agreed on); it changes no file and nothing on the site.
-//!
-//! `--pr` runs on a fresh worktree of the default branch and opens or updates one pull request with
-//! the result (see `sync::pr`); it needs `GITHUB_TOKEN`.
-//!
-//! Exit status is 0 for success, 1 for sync errors, 2 for pending changes or conflicts under
-//! `--check`, 3 for usage or setup errors, 4 for authentication failures, and 5 for unresolved
-//! conflicts after applying a local sync (`--pr` reports them in its pull request and exits 0).
-
 use crate::sync::apply::{self, Options};
 use crate::sync::client::{Client, Credential};
 use crate::sync::{Report, git, pr};
@@ -133,8 +110,6 @@ fn parse(args: &[String]) -> Result<Flags, String> {
         );
     }
     if flags.pr && flags.only.is_some() {
-        // The pull request is rebuilt from every synced kind; with some left out, their changes would
-        // drop out of it.
         return Err("--pr syncs every kind; it takes no --only".into());
     }
     if flags.adopt && (flags.check || flags.pr || !matches!(flags.mode, Mode::Sync)) {
@@ -158,8 +133,6 @@ struct FileStamp {
     modified: Option<SystemTime>,
 }
 
-/// Captures a lightweight snapshot of local files under `dirs` so `--watch` can trigger an
-/// immediate sync pass when any synced file is created, edited, or deleted.
 fn snapshot_dirs(dirs: &[PathBuf]) -> BTreeMap<PathBuf, FileStamp> {
     let mut out = BTreeMap::new();
     for dir in dirs {
@@ -334,7 +307,6 @@ fn run_watch(project: &Path, site: &str, client: &Client, flags: &Flags, options
         if !local_changed && !remote_due {
             continue;
         }
-        // Small debounce after a local filesystem edit so multi-file saves settle before syncing.
         if local_changed {
             std::thread::sleep(Duration::from_millis(150));
         }
@@ -378,13 +350,11 @@ pub fn run(args: &[String]) -> ExitCode {
         },
     };
     let project = flags.project.canonicalize().unwrap_or(flags.project.clone());
-    // The project's own dev site needs no `spacepress login`: one is minted for it on first use.
     let dev_site = flags.site.is_none();
     if dev_site && let Err(e) = super::dev::secure(&site) {
         eprintln!("{e}");
         return ExitCode::from(3);
     }
-    // Only a missing credential falls back to minting; a misconfigured one (both env vars set) is reported.
     let stored = match super::remote::sign_in(&site) {
         Ok(Some(signed)) => Some(signed.credential),
         Ok(None) if dev_site => None,
@@ -413,8 +383,6 @@ pub fn run(args: &[String]) -> ExitCode {
             return ExitCode::from(3);
         }
     };
-    // A minted password outlives a dev site that was deleted and created again: mint a new one once.
-    // An anonymous answer is a refused credential too.
     if minted
         && match client.get("/me") {
             Err(p) => matches!(p.status, 401 | 403),
@@ -429,7 +397,6 @@ pub fn run(args: &[String]) -> ExitCode {
             }
         };
     }
-    // Fail on credentials before touching any file; an anonymous answer from /me is a wrong credential.
     match client.get("/me") {
         Err(p) if matches!(p.status, 401 | 403) => {
             eprintln!("{site}: {}", p.message());
@@ -473,7 +440,6 @@ pub fn run(args: &[String]) -> ExitCode {
             _ if report.denied => 4,
             Err(_) => 1,
             _ if !report.failures.is_empty() => 1,
-            // `--pr` delivers conflicts as drafts in its pull request, so a scheduled run stays green.
             _ => 0,
         };
         render_output(&flags, check, &report, &result, None, pr_outcome.as_ref(), code);

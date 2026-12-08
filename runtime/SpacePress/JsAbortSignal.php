@@ -12,11 +12,8 @@ final class JsAbortSignal {
 	public bool $aborted       = false;
 	public mixed $reason       = JsUndefined::Value;
 	private ?\Closure $onabort = null;
-	/** @var list<array{0: \Closure, 1: bool}|null> listener, once */
 	private array $listeners = array();
-	/** Dependents of AbortSignal.any: aborted with this signal's reason. */
 	private array $dependents = array();
-	/** For a composite (AbortSignal.any) signal: the non-composite signals it follows. */
 	private ?array $sources = null;
 
 	public function onabort(): ?\Closure {
@@ -51,7 +48,6 @@ final class JsAbortSignal {
 		return $signal;
 	}
 
-	/** @param iterable<mixed> $signals */
 	public static function any( iterable $signals ): self {
 		$signals = is_array( $signals ) ? $signals : iterator_to_array( $signals, false );
 		$result  = new self();
@@ -84,7 +80,6 @@ final class JsAbortSignal {
 		return JsUndefined::Value;
 	}
 
-	/** `throw reason`: SpacePress throws only errors, so a non-error reason is refused rather than wrapped. */
 	public static function thrown( mixed $reason ): \Throwable {
 		return $reason instanceof \Throwable ? $reason : new JsError( 'Throwing a non-Error abort reason is not supported; abort with an Error', 'TypeError' );
 	}
@@ -158,7 +153,6 @@ final class JsAbortSignal {
 			)
 		);
 		$error = null;
-		// Listeners added during dispatch don't run; removed ones don't run either.
 		$count = count( $this->listeners );
 		for ( $i = 0; $i < $count; $i++ ) {
 			$entry = $this->listeners[ $i ];
@@ -177,7 +171,6 @@ final class JsAbortSignal {
 
 	private static ?\Closure $handler_marker = null;
 
-	/** An event handler attribute keeps the listener slot of its first non-null assignment. */
 	public function setOnabort( mixed $handler ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		self::$handler_marker ??= static function (): void {};
 		$handler                = $handler instanceof \Closure ? $handler : null;

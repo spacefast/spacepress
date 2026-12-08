@@ -1,20 +1,3 @@
-// Rebuilds a 0.8 capsule directory from a stored finalize payload, so `spacepress-migrate --from zero app` can read
-// what a live 0.8 version kept. Nothing here decides acceptance: the stored server bundle has no
-// TypeScript types, so the census never counts a rebuilt capsule as accepted.
-//
-// What the payload keeps, and what the rebuild makes of it:
-// - `bundles[0]` is 0.8's `server.qjs.mjs`: esbuild's ESM bundle of the server entry with every
-//   local module inlined, whitespace removed and identifiers kept (`createRuntimeBundle` in
-//   spacefast/monorepo legacy/zero-0.8/packages/zero-compile/src/compile.ts). It becomes
-//   `server/index.ts` after undoing three things esbuild did: `var x = capsule(...)` plus
-//   `export { x as default }` becomes `export default capsule(...)`, top-level `var X = class`
-//   becomes `class X`, and each untyped query, mutation or action input gets the placeholder
-//   type `__Census08Erased` (so the converter reads the handler body instead of stopping at the
-//   missing annotation).
-// - `artifact.pages[]` lists each page's file and render mode, not its source. A `.md` or `.html`
-//   document page becomes an empty file of that name (the converter refuses those by extension).
-//   Every TSX page becomes a stub that imports `census:source-not-recoverable`, which the
-//   converter refuses as a page it cannot render; the census counts that as missing source.
 import fs from "node:fs";
 import path from "node:path";
 
@@ -23,7 +6,6 @@ export const PAGE_MARKER = "census:source-not-recoverable";
 
 const HANDLER_KINDS = { queries: "query", mutations: "mutation", actions: "action" };
 
-/** The finalize payload's artifact and stored server bundle text, or a reason it has none. */
 export function readPayload(finalize) {
   const artifact = finalize?.artifact;
   if (!artifact || artifact.format !== "stattic.zero.capsule.v1") return { error: "not a 0.8 capsule artifact" };
@@ -34,7 +16,6 @@ export function readPayload(finalize) {
   };
 }
 
-/** The `@spacefast/zero/server` names the bundle imports, by their exported name. */
 export function serverImports(ts, sf) {
   const names = new Map();
   for (const st of sf.statements) {
@@ -46,7 +27,6 @@ export function serverImports(ts, sf) {
   return names;
 }
 
-/** `server/index.ts` source rebuilt from the bundle text. */
 export function serverSource(ts, text) {
   const sf = ts.createSourceFile("index.js", text, ts.ScriptTarget.ES2022, true, ts.ScriptKind.JS);
   const imports = serverImports(ts, sf);
@@ -60,7 +40,6 @@ export function serverSource(ts, text) {
       for (const el of st.exportClause.elements) {
         if (el.name.text === "default") exported = (el.propertyName ?? el.name).text;
       }
-      // Named exports only served other modules, which the bundle already inlined.
       edits.push([at(st), st.end, ""]);
       continue;
     }
@@ -80,7 +59,6 @@ export function serverSource(ts, text) {
       edits.push([at(st), at(decl.initializer), "export default "]);
       capsuleCall = decl.initializer;
     } else if (ts.isClassExpression(decl.initializer)) {
-      // esbuild writes `class X {}` as `var X = class {}`, or `class _X {}` when the body names it.
       const cls = decl.initializer;
       const inner = cls.name?.text;
       edits.push([at(st), at(cls), ""]);
@@ -127,12 +105,10 @@ function annotateHandlers(ts, sf, call, imports, edits) {
   }
 }
 
-/** A page stub for `page` (the `index`th), or null when its file cannot be placed in a capsule. */
 export function pageStub(page, index) {
   let file = String(page?.file ?? "");
   const parts = file.split("/");
   if (!file || path.isAbsolute(file) || parts.some((p) => p === "" || p === "." || p === "..")) return null;
-  // A document page bound to content (`content/<dir>/<name>.md`) is still a document page.
   if (!file.startsWith("pages/") && /\.(md|html)$/.test(file)) file = `pages/census-document-${index}.md`;
   if (!file.startsWith("pages/")) return null;
   if (/\.(md|html)$/.test(file)) return { file, text: "" };
@@ -143,7 +119,6 @@ export function pageStub(page, index) {
   };
 }
 
-/** Writes the rebuilt capsule under `dir`; returns what the rebuild found. */
 export function writeCapsule(ts, finalize, dir) {
   const { artifact, bundle, error } = readPayload(finalize);
   if (error) return { error };

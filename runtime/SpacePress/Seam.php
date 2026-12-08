@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace SpacePress;
 
-/** Owns conversions between compiled handles, schema-shaped runtime arrays, and wire values. */
 final class Seam {
 
 	public static function container( mixed $value ): mixed {
@@ -82,7 +81,6 @@ final class Seam {
 		};
 	}
 
-	/** Only a json() shape can infer native PHP JSON containers; free empty arrays have no shape. */
 	private static function json_js( mixed $value ): mixed {
 		if ( $value instanceof JsObject || $value instanceof JsArray ) {
 			return $value; }
@@ -107,7 +105,6 @@ final class Seam {
 		return self::js_value( $value, $shape, false );
 	}
 
-	/** Input can still contain invalid or unknown fields; retain them for normal validation. */
 	public static function inputToJs( mixed $value, ?array $shape ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return self::js_value( $value, $shape, true );
 	}
@@ -134,7 +131,6 @@ final class Seam {
 			return Js::detach( self::json_js( $value ) ); }
 		if ( 'media' === $type && is_array( $value ) ) {
 			return self::media( $value ); }
-		// A populated file({ bucket }) column is a FileRef: plain JSON (id, bucket, url, ...).
 		if ( 'file' === $type && ( is_array( $value ) || $value instanceof \stdClass ) ) {
 			return Js::detach( self::json_js( $value ) ); }
 		if ( ! is_array( $value ) && ! $value instanceof \stdClass ) {
@@ -196,14 +192,11 @@ final class Seam {
 			return self::media( $row ); }
 		$spec   = $schema->collection( $collection );
 		$fields = $spec['columns'];
-		// Compiled app rows follow the authored model. Internal PHP stores keep
-		// hidden metadata (for example translationGroup) for their own work.
 		foreach ( $fields as $name => $column ) {
 			if ( $column['hidden'] ?? false ) {
 				unset( $row[ $name ] ); }
 		}
 		foreach ( $spec['relations'] ?? array() as $name => $relation ) {
-			// A `ref()` field is its id (a many-ref its ids) until `with` loads the row(s) in its place.
 			$loaded = is_array( $row[ $name ] ?? null ) && ( ( $fields[ $name ]['type'] ?? null ) !== 'refList' || is_array( $row[ $name ][0] ?? null ) );
 			if ( isset( $fields[ $name ] ) && ! $loaded ) {
 				continue; }
@@ -241,7 +234,6 @@ final class Seam {
 		return self::toPhp( JsUndefined::Value === $value ? null : $value, $col ); }
 	public static function toWire( mixed $value ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$tree = Js::jsonTree( JsBinary::refuseWire( $value, 'this operation' ) );
-		// MCP consumes object operation envelopes as arrays before it invokes its JSON encoder.
 		if ( $tree instanceof \stdClass ) {
 			$members = get_object_vars( $tree );
 			if ( array() !== $members && ! array_is_list( $members ) ) {
@@ -250,21 +242,12 @@ final class Seam {
 		return $tree;
 	}
 
-	/** Who compiled reads run as: null (trusted) unless a caller bound a visitor with asViewer(). */
 	private static ?Viewer $viewer = null;
 
-	/** The viewer compiled reads run as right now; null is trusted (spec §3). */
 	public static function viewer(): ?Viewer {
 		return self::$viewer;
 	}
 
-	/**
-	 * Runs $fn with compiled reads bound to $viewer (null: trusted), then restores the viewer that
-	 * was bound before, also when $fn throws. A page render binds the visitor here, so drafts and
-	 * hidden fields never reach its HTML. Async bodies, promise reactions and timers keep the viewer
-	 * bound where they were started or registered (JsJobs::async, JsPromise::then, Timers::set).
-	 * Only reads are bound: writes from code a render calls stay trusted.
-	 */
 	public static function asViewer( ?Viewer $viewer, callable $fn ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP method name. Preserve the existing PHP parameter name.
 		$previous     = self::$viewer;
 		$fiber        = \Fiber::getCurrent();
@@ -301,22 +284,12 @@ final class Seam {
 		$rows = Db::instance()->delete( $collection, $where, $returning );
 		return null === $rows ? null : new JsArray( array_map( static fn ( $row ) => self::rowToJs( $collection, $row ), $rows ) );
 	}
-	/**
-	 * The kind query API (spec §3): `posts.list/paginate/get/count/create/update/delete` from
-	 * `"spacepress:db"`, as the visitor the request runs as (access rules, field masks, draft visibility),
-	 * or trusted for `posts.system.*` and where no visitor is bound (jobs, signed webhooks).
-	 */
 	private static function as( bool $trusted ): ?Viewer {
 		return $trusted ? null : ( self::$viewer ?? self::$visitor );
 	}
 
-	/** Who the kind API runs as outside a render: the caller of an action or route; null is the system. */
 	private static ?Viewer $visitor = null;
 
-	/**
-	 * Runs $fn with the kind API bound to $visitor (an action's or a route's caller; `new Viewer(null)`
-	 * is an anonymous one), then restores the binding before. Unlike asViewer(), `db.*` stays trusted.
-	 */
 	public static function asVisitor( ?Viewer $visitor, callable $fn ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP method name. Preserve the existing PHP parameter name.
 		$previous      = self::$visitor;
 		self::$visitor = $visitor;
@@ -335,7 +308,6 @@ final class Seam {
 		return new JsArray( array_map( static fn ( $row ) => self::rowToJs( $collection, $row ), Db::instance()->findMany( $collection, $opts, $viewer ) ) );
 	}
 
-	/** `{ rows, cursor }`: `limit` rows (20 by default, at most 100) after `cursor`; `cursor` is null on the last page. */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the method name used by compiled PHP.
 	public static function kindPaginate( string $collection, mixed $opts, bool $trusted ): JsObject {
 		$viewer = self::as( $trusted );
@@ -354,7 +326,6 @@ final class Seam {
 			$offset = $decoded['offset'];
 		}
 		unset( $opts['cursor'] );
-		// One row past the page says whether another page follows.
 		$rows = Db::instance()->findMany(
 			$collection,
 			array(
@@ -393,14 +364,12 @@ final class Seam {
 		);
 	}
 
-	/** Lookups shared by metadata and page rendering within the active request. */
 	private static array $get_cache = array();
 
 	public static function clear_cache(): void {
 		self::$get_cache = array();
 	}
 
-	/** Fetch a readable row by id, by filter, or by hierarchical path. */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the method name used by compiled PHP.
 	public static function kindGet( string $collection, array $selector, mixed $opts, bool $trusted ): ?JsObject {
 		$db     = Db::instance();
@@ -436,7 +405,6 @@ final class Seam {
 		return null === $row ? null : self::rowToJs( $collection, $row );
 	}
 
-	/** Resolve a slash-delimited path or an array of slugs through the parent relation. */
 	private static function kind_get_by_path( Db $db, string $collection, mixed $path, array $opts, ?Viewer $viewer ): ?array {
 		$raw      = self::toPhp( $path );
 		$segments = array_values( array_filter( is_array( $raw ) ? $raw : explode( '/', (string) $raw ), static fn ( $segment ): bool => '' !== $segment ) );
@@ -463,7 +431,6 @@ final class Seam {
 		return self::rowToJs( $collection, Db::instance()->insert( $collection, $values, true, self::as( $trusted ) )[0] );
 	}
 
-	/** The updated row; a 404 when no row has that id or the visitor's update rule doesn't cover it. */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the method name used by compiled PHP.
 	public static function kindUpdate( string $collection, mixed $id, mixed $patch, bool $trusted ): JsObject {
 		$db  = Db::instance();
@@ -473,7 +440,6 @@ final class Seam {
 		return self::rowToJs( $collection, $row ?? throw HttpError::notFound( "No $collection row with $pk " . Js::str( $id ) ) );
 	}
 
-	/** The deleted row; a 404 when no row has that id or the visitor's delete rule doesn't cover it. */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the method name used by compiled PHP.
 	public static function kindDelete( string $collection, mixed $id, bool $trusted ): JsObject {
 		$db  = Db::instance();
@@ -483,7 +449,6 @@ final class Seam {
 		return self::rowToJs( $collection, $row ?? throw HttpError::notFound( "No $collection row with $pk " . Js::str( $id ) ) );
 	}
 
-	/** Restores a soft-deleted row (and any cascade-deleted children sharing its deletedGroup). */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the method name used by compiled PHP.
 	public static function kindRestore( string $collection, mixed $id, bool $trusted ): JsObject {
 		$db  = Db::instance();
@@ -493,7 +458,6 @@ final class Seam {
 		return self::rowToJs( $collection, $row ?? throw HttpError::notFound( "No deleted $collection row with $pk " . Js::str( $id ) ) );
 	}
 
-	/** Permanently deletes a row (active or soft-deleted). Default access is "system". */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the method name used by compiled PHP.
 	public static function kindPurge( string $collection, mixed $id, bool $trusted ): JsObject {
 		$db  = Db::instance();
@@ -503,7 +467,6 @@ final class Seam {
 		return self::rowToJs( $collection, $row ?? throw HttpError::notFound( "No $collection row with $pk " . Js::str( $id ) ) );
 	}
 
-	/** Lists saved revisions of a row, newest first. */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the method name used by compiled PHP.
 	public static function kindRevisionsList( string $collection, mixed $id, bool $trusted ): JsArray {
 		$db   = Db::instance();
@@ -542,7 +505,6 @@ final class Seam {
 		);
 	}
 
-	/** Reads a single revision snapshot by version number. */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the method name used by compiled PHP.
 	public static function kindRevisionsGet( string $collection, mixed $id, mixed $version, bool $trusted ): JsObject {
 		$ver = is_int( $version ) || is_float( $version ) ? (int) $version : throw HttpError::invalidInput( 'version must be an integer' );
@@ -550,7 +512,6 @@ final class Seam {
 		return self::rowToJs( $collection, Db::instance()->revision( $collection, self::toPhp( $id ), $ver, self::as( $trusted ), byVersion: true ) );
 	}
 
-	/** Diffs two revisions of a row by version number. */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the method name used by compiled PHP.
 	public static function kindRevisionsDiff( string $collection, mixed $id, mixed $fromVersion, mixed $toVersion, bool $trusted ): JsObject {
 		$from = is_int( $fromVersion ) || is_float( $fromVersion ) ? (int) $fromVersion : throw HttpError::invalidInput( 'fromVersion must be an integer' ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -577,7 +538,6 @@ final class Seam {
 		);
 	}
 
-	/** Restores a row to a prior revision by version number. */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the method name used by compiled PHP.
 	public static function kindRevisionsRestore( string $collection, mixed $id, mixed $version, bool $trusted ): JsObject {
 		$ver = is_int( $version ) || is_float( $version ) ? (int) $version : throw HttpError::invalidInput( 'version must be an integer' );
@@ -611,7 +571,6 @@ final class Seam {
 		return self::toJs( $result, array( 'id' => array( 'type' => 'text' ) ) );
 	}
 
-	/** Sync grammar unwraps only envelopes; field values follow their column shape. */
 	public static function sync( string $collection, mixed $input ): array {
 		$input = self::container( $input );
 		if ( ! is_array( $input ) ) {
@@ -636,7 +595,6 @@ final class Seam {
 		return $input;
 	}
 
-	/** Query options as plain arrays, except a json() column's filter operands (`{ meta: { eq: {} } }`). */
 	public static function query( string $collection, mixed $opts, ?Schema $schema = null ): mixed {
 		$schema ??= Db::instance()->schema();
 		$opts     = self::container( $opts );
@@ -647,7 +605,6 @@ final class Seam {
 		foreach ( $opts as $k => $v ) {
 			$opts[ $k ] = match ( (string) $k ) {
 				'where' => self::filter( $collection, $v, $schema ),
-				// Nested relation options are queries on the related collection.
 				'with' => is_array( $v ) || $v instanceof JsObject ? self::with( $relations, $v, $schema ) : self::toPhp( $v ),
 				default => self::toPhp( $v ),
 			};
@@ -667,10 +624,6 @@ final class Seam {
 		return $with;
 	}
 
-	/**
-	 * A filter as plain arrays, walking OR/AND/NOT and relations, but leaving a json() column's
-	 * operands as given: `{}` and `[]` are different values to compare against.
-	 */
 	public static function filter( string $collection, mixed $where, ?Schema $schema = null ): mixed {
 		$schema ??= Db::instance()->schema();
 		$where    = self::container( $where );
@@ -692,10 +645,6 @@ final class Seam {
 		return $where;
 	}
 
-	/**
-	 * A field filter: an operator object (`{ eq: v, OR: [...] }`) maps its operands by the column's
-	 * schema; a bare value is itself the operand. Each operand keeps `{}` only inside json() values.
-	 */
 	private static function plain_operand( array $col, mixed $v ): mixed {
 		$ops      = array( 'eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'in', 'notIn', 'like', 'notLike', 'ilike', 'notIlike', 'isNull', 'isNotNull', 'has', 'NOT', 'OR', 'AND' );
 		$original = $v;

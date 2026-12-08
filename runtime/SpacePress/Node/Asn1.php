@@ -42,7 +42,6 @@ final class Asn1 {
 		return ( $is_private ? self::ED_PRIVATE : self::ED_PUBLIC ) . $raw;
 	}
 
-	/** @return array{string, bool}|null The 32-byte seed or public key and its private/public flag. */
 	public static function ed_raw( string $der ): ?array {
 		foreach ( array( self::ED_PRIVATE, self::ED_PUBLIC ) as $prefix ) {
 			if ( strlen( $der ) === strlen( $prefix ) + 32 && str_starts_with( $der, $prefix ) ) {
@@ -119,7 +118,6 @@ final class Asn1 {
 		return self::element( 0x30, self::integer( substr( $signature, 0, $size ) ) . self::integer( substr( $signature, $size ) ) );
 	}
 
-	/** @return array{string, string} PKCS#8 version element (empty for SPKI) and key payload. */
 	private static function asymmetric_parts( string $der, bool $is_private ): array {
 		$offset   = 0;
 		$sequence = self::read( $der, $offset, 0x30 );

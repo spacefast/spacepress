@@ -8,15 +8,6 @@ use SpacePress\Identity\Failure;
 use SpacePress\Identity\Vendor\Firebase\JWT\JWK;
 use SpacePress\Identity\Vendor\Firebase\JWT\JWT;
 
-/**
- * An OpenID Connect relying party for one external provider: discovery, an authorization request
- * with state, nonce and S256 PKCE, the code exchange, ID token verification (RS256, or EdDSA over
- * Ed25519) against the provider's JWKS (issuer, audience/azp, nonce, expiry, at_hash), and
- * UserInfo. `$discovery` overrides single metadata entries; the rest come from the issuer's
- * discovery document, fetched only when an entry is needed. An empty secret is a public client:
- * the code exchange sends no client_secret. Transport is WordPress HTTP; nothing is kept in a PHP
- * session (the caller stores `start()`'s state).
- */
 final class OidcClient {
 
 	private ?array $metadata = null;
@@ -34,7 +25,6 @@ final class OidcClient {
 		}
 	}
 
-	/** @return array{url: string, store: array{state: string, nonce: string, verifier: string}} */
 	public function start( array $extra = array() ): array {
 		$store    = array(
 			'state'    => self::random(),
@@ -58,12 +48,6 @@ final class OidcClient {
 		);
 	}
 
-	/**
-	 * Complete the callback: the returned state must match the stored one, then the code is
-	 * exchanged, the ID token verified and UserInfo fetched (its `sub` must match).
-	 *
-	 * @return array{claims: array, info: array}
-	 */
 	public function finish( array $store, array $query ): array {
 		if ( ! is_string( $query['state'] ?? null ) || ! hash_equals( $store['state'], $query['state'] ) ) {
 			throw new Failure( 'invalid_state', 'The provider sign-in expired or is invalid.' );

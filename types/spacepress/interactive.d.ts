@@ -1,6 +1,3 @@
-// "spacepress/interactive": explicit zero-React signal hooks for `"use interactive"` components
-// compiled to the WordPress Interactivity API (`@wordpress/interactivity`).
-
 export interface LiveQueryRef<T = unknown> {
   readonly __sp: "query";
   readonly kind: string;

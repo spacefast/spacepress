@@ -28,21 +28,14 @@ use SpacePress\Sync\Markdown;
 final class MarkdownTwins {
 
 	public const CONTENT_TYPE = 'text/markdown; charset=UTF-8';
-	/** contentsignals.org: may be indexed and used to answer questions, not used for training. */
 	public const CONTENT_SIGNAL = 'search=yes, ai-input=yes, ai-train=no';
-	/** Entries per kind in /llms.txt; each kind's archive link reaches the rest. */
 	public const LLMS_LIMIT = 100;
-	/** Inspect at most 300 published candidates per post type. Guards can leave a shorter listing. */
 	private const LLMS_BATCHES = 3;
 
-	/** The `.md` URI this request asked for, while WordPress parses it as its HTML URL. */
 	private static ?string $twin = null;
-	/** false outside negotiate(); null while it runs; then the answer `wp` built for it. */
 	private static array|false|null $negotiated = false;
 
-	/** @param string $mainFile the app plugin's main file, which names it to WordPress/ai */
 	public static function register( string $mainFile ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		// After the app router's handlers (0): a first/app/ route at a `.md` path or `/llms.txt` is the app's.
 		add_filter( 'do_parse_request', array( self::class, 'parseRequest' ), 1 );
 		add_action( 'parse_request', array( self::class, 'parsed' ), PHP_INT_MAX );
 		add_action( 'wp', array( self::class, 'answer' ), PHP_INT_MIN );
@@ -72,12 +65,6 @@ final class MarkdownTwins {
 		return $plugins;
 	}
 
-	// ================================================================ public API
-
-	/**
-	 * The twin of a URL or root-relative path: `/x/` and `/x` → `/x.md`, the home URL → `/index.md`,
-	 * scheme, host and query string kept. Purges use the same rule for each URL's `.md` twin.
-	 */
 	public static function twin( string $url ): string {
 		$parts    = wp_parse_url( $url );
 		$parts    = is_array( $parts ) ? $parts : array();
@@ -90,11 +77,6 @@ final class MarkdownTwins {
 		return $origin . $base . ( '' === $relative ? '/index' : $relative ) . '.md' . ( '' !== $query ? '?' . $query : '' );
 	}
 
-	/**
-	 * One post as Markdown: `# Title`, then its content as WordPress shows it ({@see Markdown::renderPost()}).
-	 * A password-protected post gives its title and a note, never its body. Nothing else is checked:
-	 * the caller decides who may read the post (the twin URLs, `?format=md`).
-	 */
 	public static function post( \WP_Post $post ): string {
 		$title    = self::plain( $post->post_title );
 		$body     = post_password_required( $post ) ? "This content is password protected.\n" : Markdown::renderPost( $post );
@@ -143,7 +125,6 @@ final class MarkdownTwins {
 			'Vary'             => 'Accept',
 			'Content-Location' => $twin,
 		);
-		// SpacePress, so that whatever a hook does from here (an exit included) leaves no shared copy.
 		if ( ! headers_sent() ) {
 			foreach ( $private as $name => $value ) {
 				header( "$name: $value" );
@@ -152,7 +133,6 @@ final class MarkdownTwins {
 		self::anonymous();
 		self::$twin       = $twin;
 		self::$negotiated = null;
-		// WordPress's own headers are for the HTML page; the returned headers are the whole answer.
 		$none = static fn (): array => array();
 		add_filter( 'wp_headers', $none, PHP_INT_MAX );
 		add_filter( 'nocache_headers', $none, PHP_INT_MAX );
@@ -170,12 +150,10 @@ final class MarkdownTwins {
 		return $answer;
 	}
 
-	/** Whether a Markdown negotiation (negotiate()) is running its main query in this process. */
 	public static function negotiating(): bool {
 		return false !== self::$negotiated;
 	}
 
-	/** `/llms.txt` (llmstxt.org): the site, then each public kind's newest entries and terms, linking twins. */
 	public static function llms(): string {
 		self::anonymous();
 		$lines   = array( '# ' . self::plain( (string) get_bloginfo( 'name' ) ), '' );
@@ -227,7 +205,6 @@ final class MarkdownTwins {
 			}
 			self::section( $lines, (string) $type->labels->name, (string) $type->description, $entries );
 		}
-		// The app's own pages (`sp/app/`): every page route without parameters or a guard.
 		$pages = array();
 		foreach ( AppRouter::instance()?->pages() ?? array() as [$path, $title] ) {
 			$pages[] = '- ' . self::link( self::plain( $title ), self::twin( home_url( $path ) ) );
@@ -266,19 +243,8 @@ final class MarkdownTwins {
 		return rtrim( implode( "\n", $lines ), "\n" ) . "\n";
 	}
 
-	/** Pages per `/markdown-export.json` answer. */
 	public const EXPORT_PAGE = 50;
 
-	/**
-	 * `/markdown-export.json?after=<id>`: every page a twin shows, oldest id first, a page of them at
-	 * a time, for indexers that keep their own copy of the site's Markdown. Each entry carries its
-	 * twin's exact Markdown and that text's SHA-256, so an indexer can tell what changed and build a
-	 * complete generation before switching to it; `next` is the cursor for the rest, null at the end.
-	 * It lists what the twins already show anyone and nothing more: published, publicly viewable,
-	 * unguarded items of public kinds, read as a signed-out visitor.
-	 *
-	 * @return array{version: int, pages: list<array<string, mixed>>, next: ?int}
-	 */
 	public static function export( int $after = 0 ): array {
 		self::anonymous();
 		$types = array_values( array_diff( get_post_types( array( 'public' => true ) ), array( 'attachment' ) ) );
@@ -332,14 +298,10 @@ final class MarkdownTwins {
 		return $where;
 	}
 
-	/** The `Content-Signal` value (contentsignals.org); the `sp_content_signal` filter changes it, '' sends none. */
 	public static function contentSignal(): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return (string) apply_filters( 'sp_content_signal', self::CONTENT_SIGNAL );
 	}
 
-	// ================================================================ hooks
-
-	/** do_parse_request: `/llms.txt` answers here; a `.md` URI is parsed as its HTML URL. */
 	public static function parseRequest( bool $parse ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( ! $parse || false !== self::$negotiated || is_admin() || ! in_array( self::method(), array( 'GET', 'HEAD' ), true ) ) {
 			return $parse;
@@ -383,13 +345,11 @@ final class MarkdownTwins {
 		}
 	}
 
-	/** wp: a `.md` request gets its twin; an HTML page with one advertises it. */
 	public static function answer(): void {
 		if ( is_admin() ) {
 			return;
 		}
 		if ( null !== self::$twin ) {
-			// A `sp/app/` page renders its own twin, from its compiled output (rendering.md §5).
 			$app             = AppRouter::instance()?->twin( self::html_url(), $reads, $also, $search );
 			[$status, $body] = $app ?? self::document();
 			$headers         = self::headers();
@@ -405,9 +365,6 @@ final class MarkdownTwins {
 
 				return;
 			}
-			// A `.md` URL's twin is shared like an anonymous page (it is rendered as one): what it
-			// read decides which writes purge it, as for the page (rendering.md §6.2). Recorded under
-			// the twin's own URL: the page's layouts read more than the twin, and keep their record.
 			// A twin URL that can't be recorded (a query parameter its page doesn't declare) can't be
 			// purged: Batcache, which keeps a response whatever its headers, is told to drop it.
 			if ( null !== $app && 200 === $status && ! \SpacePress\Render\Cache::record( self::$twin, $reads, $also, $search ) ) {
@@ -416,7 +373,6 @@ final class MarkdownTwins {
 				if ( function_exists( 'batcache_cancel' ) ) {
 					batcache_cancel();
 				}
-				// Nor a prebuilt twin file, which no write would know to rebuild.
 				\SpacePress\Render\Prebuilt::unrecorded();
 			}
 			self::emit( $status, $headers, $body );
@@ -424,11 +380,7 @@ final class MarkdownTwins {
 		if ( headers_sent() ) {
 			return;
 		}
-		// The route table answers for a `sp/app/` page without a read; only a URL the theme renders
-		// asks whether its item has a twin, which reads the kind's rule for a signed-out visitor.
 		if ( AppRouter::instance()?->serves( self::html_url() ) || self::kind() !== null ) {
-			// Sent before the router untags the request (AppRouter::untag): a tagged link's page is
-			// shared as the untagged one, so this header must not carry one visitor's tags either.
 			$url = AppRouter::instance()?->untagged( self::html_url() ) ?? self::html_url();
 			header( 'Link: <' . self::twin( $url ) . '>; rel="alternate"; type="text/markdown"', false );
 		}
@@ -451,11 +403,6 @@ final class MarkdownTwins {
 		return $response;
 	}
 
-	/**
-	 * The post a REST route is that post's own item route for (`/<rest_namespace>/<rest_base>/<id>`
-	 * of a REST post type), or null. Only that route had core check this post; another collection
-	 * answering the same numeric id (a category, a user) checked a different object.
-	 */
 	private static function item_route_post( \WP_REST_Request $request ): ?\WP_Post {
 		if ( preg_match( '#/(\d+)$#', $request->get_route(), $m ) !== 1 ) {
 			return null;
@@ -485,7 +432,6 @@ final class MarkdownTwins {
 		}
 		$data = $result->get_data();
 		$id   = is_array( $data ) ? (int) ( $data['id'] ?? 0 ) : 0;
-		// Only the post's own item route: core already ran its permission check for this post there.
 		$post = self::item_route_post( $request );
 		if ( null === $post || $post->ID !== $id ) {
 			return $served;
@@ -517,14 +463,12 @@ final class MarkdownTwins {
 		return true;
 	}
 
-	/** robots_txt: the same signal for crawlers that read it there (contentsignals.org). */
 	public static function robots( string $output ): string {
 		$signal = self::contentSignal();
 
 		return '' === $signal ? $output : rtrim( $output, "\n" ) . "\n\nUser-agent: *\nContent-Signal: " . $signal . "\n";
 	}
 
-	/** wp_head: the `<link rel="alternate" type="text/markdown">` matching the `Link` header. */
 	public static function linkTag(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( ! AppRouter::instance()?->serves( self::html_url() ) && self::kind() === null ) {
 			return;
@@ -532,9 +476,6 @@ final class MarkdownTwins {
 		printf( '<link rel="alternate" type="text/markdown" href="%s" />' . "\n", esc_url( self::twin( self::html_url() ) ) );
 	}
 
-	// ================================================================ documents
-
-	/** @return array{int, string} the status and twin of the main query */
 	private static function document(): array {
 		$kind = self::kind();
 		if ( null === $kind ) {
@@ -550,7 +491,6 @@ final class MarkdownTwins {
 		return array( 200, self::listing() );
 	}
 
-	/** What the main query shows: 'singular', 'listing', or null when it has no twin. */
 	private static function kind(): ?string {
 		if ( is_404() || is_feed() || is_robots() || is_favicon() || is_trackback() || is_embed() || is_preview() ) {
 			return null;
@@ -559,7 +499,6 @@ final class MarkdownTwins {
 		$router = AppRouter::instance();
 		if ( null !== $router ) {
 			$path = self::relative( (string) wp_parse_url( self::request_uri(), PHP_URL_PATH ) );
-			// The home route owns the front page. WordPress still owns queries such as /?p=123 or /?s=term.
 			if ( ( '/' !== $path || is_home() || is_front_page() ) && $router->guarded( $path, $post instanceof \WP_Post ? $post->post_type : '' ) ) {
 				return null;
 			}
@@ -571,7 +510,6 @@ final class MarkdownTwins {
 		return is_home() || is_archive() || is_search() ? 'listing' : null;
 	}
 
-	/** An archive, the blog index or search results: title, description, entries, page links. */
 	private static function listing(): string {
 		global $wp_query;
 		$lines = array( '# ' . self::listing_title(), '' );
@@ -616,7 +554,6 @@ final class MarkdownTwins {
 		return self::plain( (string) get_the_archive_title() );
 	}
 
-	/** `- [Title](twin): summary`; a password-protected post shows its title only. */
 	private static function entry( \WP_Post $post ): ?string {
 		if ( ! self::has_twin( $post ) ) {
 			return null;
@@ -629,18 +566,12 @@ final class MarkdownTwins {
 		if ( '' !== $post->post_password ) {
 			return $line;
 		}
-		// From what the post's twin shows (rendered blocks, so a block that hides content hides it
-		// here too), never from its raw markup; a hand-written excerpt is plain text already.
 		$source  = '' !== $post->post_excerpt ? $post->post_excerpt : self::summary_text( Markdown::renderPost( $post ) );
 		$summary = self::plain( wp_trim_words( $source, 30, '…' ) );
 
 		return $line . ( '' !== $summary ? ': ' . $summary : '' );
 	}
 
-	/**
-	 * Rendered Markdown as running text for a one-line summary: link, image and emphasis syntax
-	 * dropped, headings and list markers too, the visible words kept.
-	 */
 	private static function summary_text( string $markdown ): string {
 		$text = (string) preg_replace(
 			array( '/!\[([^\]]*)\]\([^)]*\)/', '/\[([^\]]*)\]\([^)]*\)/', '/^\s{0,3}(#{1,6}|[-*+>]|\d+\.)\s+/m', '/(\*\*|\*|~~|`+)/', '/\\\\(?=[<\[\]\\\\])/' ),
@@ -651,7 +582,6 @@ final class MarkdownTwins {
 		return $text;
 	}
 
-	/** @param list<string> $lines @param list<string> $entries */
 	private static function section( array &$lines, string $label, string $description, array $entries ): void {
 		if ( array() === $entries ) {
 			return;
@@ -675,13 +605,6 @@ final class MarkdownTwins {
 		return $page > 0 ? (string) get_permalink( $page ) : null;
 	}
 
-	// ================================================================ helpers
-
-	/**
-	 * HTML or stored text as one plain line: tags dropped, entities decoded, whitespace collapsed. A
-	 * `<` that would start a tag (one spelled `&lt;b&gt;` decodes to it) stays `&lt;`, so no HTML
-	 * reaches a listing or /llms.txt.
-	 */
 	private static function plain( string $text ): string {
 		$text = html_entity_decode( wp_strip_all_tags( $text ), ENT_QUOTES | ENT_HTML5, 'UTF-8' );
 
@@ -692,14 +615,12 @@ final class MarkdownTwins {
 		return '[' . str_replace( array( '\\', '[', ']' ), array( '\\\\', '\\[', '\\]' ), $text ) . '](' . str_replace( array( ' ', '(', ')' ), array( '%20', '%28', '%29' ), $url ) . ')';
 	}
 
-	/** @return array<string, string> headers every twin and /llms.txt carries */
 	private static function headers(): array {
 		$headers = array(
 			'Content-Type'           => self::CONTENT_TYPE,
 			'X-Content-Type-Options' => 'nosniff',
 		);
 		if ( \SpacePress\Render\Prebuilt::prerendering() ) {
-			// Rendered for the prebuild, which writes a twin file only from such an answer.
 			$headers['X-SpacePress-Prerendered'] = '1';
 			$headers['Cache-Control']            = 'private, no-store, max-age=0';
 		}
@@ -711,24 +632,16 @@ final class MarkdownTwins {
 		return $headers;
 	}
 
-	/** Whether an app guard covers this WordPress URL, including kind items listed by /llms.txt. */
 	private static function guarded( string $url, string $postType = '' ): bool { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$router = AppRouter::instance();
 		$path   = self::relative( (string) wp_parse_url( $url, PHP_URL_PATH ) );
 		return null !== $router && ( '/' !== $path || ! AppRouter::wordPressHomeQuery( $url ) ) && $router->guarded( $path, $postType ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 	}
 
-	/**
-	 * Whether a post has a twin, so whether anything may link one: publicly viewable, and not refused
-	 * by `sp_markdown_twin`, which lets a plugin that renders the URL itself (the pages add-on's code
-	 * Pages) say the stored post is not what the URL shows.
-	 */
 	private static function has_twin( \WP_Post $post ): bool {
 		if ( ! is_post_publicly_viewable( $post ) || ! apply_filters( 'sp_markdown_twin', true, $post ) ) {
 			return false;
 		}
-		// An item of a SpacePress kind: as a signed-out visitor reads it, through the kind's read rule,
-		// and never under a page that isn't published.
 		$kind = CoreAccess::collection( $post->post_type );
 		if ( null !== $kind ) {
 			return CoreAccess::covers( $kind, 'read', $post->ID, new \SpacePress\Viewer( null ) ) && KindUrls::published( $post );
@@ -758,7 +671,6 @@ final class MarkdownTwins {
 		);
 	}
 
-	/** REQUEST_URI and, when the server sets it, PATH_INFO for the HTML URI WordPress should parse. */
 	private static function rewrite( string $uri ): void {
 		$_SERVER['REQUEST_URI'] = $uri;
 		$info                   = $_SERVER['PATH_INFO'] ?? null;
@@ -768,7 +680,6 @@ final class MarkdownTwins {
 		}
 	}
 
-	/** The HTML path a twin path stands for (`/x.md` → `/x`, `/index.md` → `/`), or null for any other path. */
 	private static function html_path( string $path ): ?string {
 		$base = self::base();
 		if ( ! str_ends_with( $path, '.md' ) || ( '' !== $base && ! str_starts_with( $path, $base . '/' ) ) ) {
@@ -782,12 +693,10 @@ final class MarkdownTwins {
 		return $base . ( '/index' === $stem ? '/' : $stem );
 	}
 
-	/** The URL WordPress parsed, absolute: for a twin request, the HTML URL it stands for. */
 	private static function html_url(): string {
 		return home_url( self::relative( self::request_uri() ) );
 	}
 
-	/** The HTML page a twin stands for, as WordPress spells it (permalink, trailing slash). */
 	private static function canonical(): string {
 		if ( is_singular() && ( $object = get_queried_object() ) instanceof \WP_Post ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
 			return (string) get_permalink( $object );
@@ -799,19 +708,16 @@ final class MarkdownTwins {
 		return home_url( '/' === $path ? '/' : user_trailingslashit( $path ) ) . ( '' !== $query ? '?' . $query : '' );
 	}
 
-	/** The URI WordPress parsed: for a twin request, its HTML URI. */
 	private static function request_uri(): string {
 		return (string) ( $_SERVER['REQUEST_URI'] ?? '/' );
 	}
 
-	/** A request URI below the home path, for home_url(). */
 	private static function relative( string $uri ): string {
 		$base = self::base();
 
 		return '' !== $base && str_starts_with( $uri, $base ) ? ( substr( $uri, strlen( $base ) ) ?: '/' ) : $uri; // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
 	}
 
-	/** The home URL's path without its trailing slash ('' at the domain root). */
 	private static function base(): string {
 		return rtrim( (string) ( wp_parse_url( home_url( '/' ), PHP_URL_PATH ) ?? '/' ), '/' );
 	}
@@ -820,7 +726,6 @@ final class MarkdownTwins {
 		return strtoupper( (string) ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) );
 	}
 
-	/** @param array<string, string> $headers */
 	private static function emit( int $status, array $headers, string $body ): never {
 		status_header( $status );
 		foreach ( $headers as $name => $value ) {

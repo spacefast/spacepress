@@ -1,12 +1,3 @@
-//! `spacepress styles pull [dir] [--site <dir | @alias>] [--check]`: what was designed in a site's Styles
-//! screen or Site Editor becomes the project's `sp/theme.json`
-//! (docs/decisions/2026-11-15-styles-from-wordpress.md).
-//!
-//! The site answers `wp spacepress styles export`: the project's shipped file with the owner's Global
-//! Styles merged over it. This writes that document to `sp/theme.json` and compiles the project
-//! once, so `sp/_generated/theme.css` follows. Without `--site` it reads the project's dev site.
-//! It never runs on its own: the owner's edits reach code only when the author pulls and commits them.
-
 use super::site::Site;
 use serde_json::Value;
 use std::path::PathBuf;
@@ -24,7 +15,6 @@ pub fn cli(args: &[String]) -> ExitCode {
     }
 }
 
-/// The file as the project commits it: tabs, as WordPress's own theme.json files, and a newline.
 pub(crate) fn render(theme: &Value) -> String {
     let mut out = Vec::new();
     let mut writer =
@@ -95,8 +85,6 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
         return Ok(ExitCode::from(1));
     }
     crate::sync::write_atomic(&path, text.as_bytes())?;
-    // Compile once with the new file, so <dir>/_generated/theme.css follows; a project that does not
-    // compile keeps its old file.
     if let Err(diagnostic) = super::build::refresh(&project) {
         match &current {
             Some(old) => crate::sync::write_atomic(&path, old.as_bytes())?,

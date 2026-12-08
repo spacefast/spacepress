@@ -1,11 +1,3 @@
-// Publishes the packed SpacePress CLI npm tarballs from an assembled release directory
-// in dependency order: per-platform @spacepress/cli-* packages first, then spacepress,
-// then create-spacepress.
-//
-// In CI this runs under npm Trusted Publishing (GitHub Actions OIDC, id-token: write)
-// with no stored NPM_TOKEN. Already-published versions are skipped so reruns resume cleanly.
-//
-//   node scripts/release/publish-npm.mjs <release dir> [expected version] [--tag <tag>] [--dry-run] [--registry <url>]
 import { spawnSync } from 'node:child_process';
 import { access } from 'node:fs/promises';
 import { join, resolve } from 'node:path';

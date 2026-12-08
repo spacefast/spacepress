@@ -1,5 +1,3 @@
-// An icon from the bundled Lucide set (icons.css), drawn as a CSS mask so it takes the text color
-// and needs no script. An unknown name renders nothing.
 import "../icons.css";
 import { ICON_NAMES } from "../icons";
 
@@ -14,7 +12,6 @@ export function Icon({ name, size = 16, label }: { name: string; size?: number; 
   );
 }
 
-/** Whether the bundled set has an icon by this name. */
 export function hasIcon(name: string): boolean {
   return NAMES.includes(name);
 }

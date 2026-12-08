@@ -12,14 +12,8 @@ use SpacePress\Schema;
 use SpacePress\Source;
 use SpacePress\Store;
 
-/**
- * `editor: false` collections (§4.2): real `{prefix}sp_<table>` tables in the §3.4 storage form,
- * plus the custom-table halves of the Store surface: `{prefix}sp__revisions`, globals as SCF
- * options (§4.5), and lazy scheduled promotion.
- */
 final class WpTableStore implements Store, Links {
 
-	/** @var array<string, Source> */
 	private array $sources = array();
 
 	public function __construct(
@@ -134,7 +128,6 @@ final class WpTableStore implements Store, Links {
 		}
 	}
 
-	/** Schedule stock WP-Cron to promote a scheduled table-backed draft at its `publishedAt` timestamp. */
 	private function schedule_due_promotion( string $collection, array $values ): void {
 		$spec = $this->schema->collection( $collection );
 		if ( ! ( $spec['drafts'] ?? false ) || ( $values['status'] ?? null ) !== 'scheduled' || ! is_string( $values['publishedAt'] ?? null ) || ! function_exists( 'wp_schedule_single_event' ) ) {
@@ -182,8 +175,6 @@ final class WpTableStore implements Store, Links {
 		);
 	}
 
-	// ================================================================ many-ref links
-
 	public function linkTable( string $join ): string {
 		return $this->dialect->quote( $this->db->prefix() . 'sp__join_' . $join );
 	}
@@ -229,12 +220,6 @@ final class WpTableStore implements Store, Links {
 		$this->db->run( 'DELETE FROM ' . $this->linkTable( $join ) . " WHERE `$by` = ?", array( (int) $id ) );
 	}
 
-	// ================================================================ globals (§4.5): SCF options
-
-	/**
-	 * Encoded values keyed by field, read through SCF (`get_field($field, 'sp_global_<name>', false)`)
-	 * so repeater/group option layouts decode the same way wp-admin wrote them. Null when never written.
-	 */
 	public function globalRead( string $name ): ?array {
 		$g      = $this->schema->global( $name );
 		$postId = $g['wp']['postId']; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -261,8 +246,6 @@ final class WpTableStore implements Store, Links {
 			$this->db->core( static fn () => update_field( $field_key, Scf::toScf( $col, $stored, $field_key ), $postId ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		}
 	}
-
-	// ================================================================ revisions (§4.7, custom tables)
 
 	public function hasRevisionsTable(): bool {
 		// On the writer an open transaction uses: a replica may not have the table yet.
@@ -356,8 +339,6 @@ final class WpTableStore implements Store, Links {
 		return $pks;
 	}
 
-	// ================================================================ errors
-
 	public function mapError( \Throwable $e ): \Throwable {
 		if ( ! $e instanceof DbError ) {
 			return $e;
@@ -378,9 +359,8 @@ final class WpTableStore implements Store, Links {
 		return $e;
 	}
 
-	/** Index names emitted by the compiler: `<col>_unique`, `<col>__live` (SQLite soft-delete unique), or the column itself. */
 	private static function unique_column( string $key ): ?string {
-		if ( 'translationGroup_locale' === $key ) { // §7.3: one row per locale per group
+		if ( 'translationGroup_locale' === $key ) {
 			return 'locale';
 		}
 		if ( str_ends_with( $key, '__live' ) ) {

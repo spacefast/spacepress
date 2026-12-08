@@ -9,10 +9,8 @@ use SpacePress\Vendor\WordPress\Merge\Merge\LineMerger;
 use SpacePress\Vendor\WordPress\Merge\Merge\MergeConflict;
 use SpacePress\Vendor\WordPress\Merge\MergeStrategy;
 
-/** Three-way body merge by line on the bundled php-toolkit, so the CLI and the runtime share one merger. */
 final class Merge {
 
-	/** @return array{merged: ?string, conflicts: list<array{ours: string, theirs: string, line: int}>} */
 	public static function bodies( string $base, string $ours, string $theirs ): array {
 		if ( $ours === $theirs || $theirs === $base ) {
 			return array(
@@ -28,7 +26,6 @@ final class Merge {
 		}
 		$result = ( new MergeStrategy( new LineDiffer(), new LineMerger() ) )->merge( $base, $ours, $theirs );
 		if ( ! $result->has_conflicts() ) {
-			// LineDiffer terminates every split line, so the merge gains one trailing newline.
 			$merged = $result->get_merged_content();
 
 			return array(

@@ -1,13 +1,7 @@
-//! SpacePress's own documentation, embedded at build time (`build.rs`) from `www/content/docs/`.
-//! Searching and reading it here answers from the same revision as the binary, which a web search
-//! cannot promise.
-
 use crate::docs_files::DOCS;
 use serde_json::{Value, json};
 
-/// The scheme of a page's resource URI: `spacepress-docs:///www/content/docs/operations/mcp-and-agents.md`.
 const SCHEME: &str = "spacepress-docs:///";
-/// A page longer than this is answered as its outline; a section is read by name.
 const WHOLE_PAGE: usize = 24_000;
 const SNIPPET: usize = 320;
 
@@ -15,13 +9,11 @@ pub(super) fn uri(path: &str) -> String {
     format!("{SCHEME}{path}")
 }
 
-/// The page a resource URI or a path names.
 pub(super) fn find(name: &str) -> Option<(&'static str, &'static str)> {
     let path = name.strip_prefix(SCHEME).unwrap_or(name).trim_start_matches("./");
     DOCS.iter().copied().find(|(doc, _)| *doc == path)
 }
 
-/// A page without its front matter, and the front matter's `title` and `description`.
 fn parts(text: &'static str) -> (&'static str, Option<&'static str>, Option<&'static str>) {
     let Some(rest) = text.strip_prefix("---\n") else {
         return (text, None, None);
@@ -39,7 +31,6 @@ fn parts(text: &'static str) -> (&'static str, Option<&'static str>, Option<&'st
     (rest[end + 5..].trim_start(), value("title"), value("description"))
 }
 
-/// A heading line's level and text. Lines inside a code fence are never headings; the caller tracks that.
 fn heading(line: &str) -> Option<(usize, &str)> {
     let level = line.bytes().take_while(|b| *b == b'#').count();
     (1..=6)
@@ -52,13 +43,10 @@ fn heading(line: &str) -> Option<(usize, &str)> {
 struct Section<'a> {
     level: usize,
     heading: &'a str,
-    /// From the heading line to the next heading of any level.
     body: &'a str,
-    /// Byte offset of the heading line in the page body.
     start: usize,
 }
 
-/// The page split at its headings. The text before the first heading is a section with no heading.
 fn sections(body: &str) -> Vec<Section<'_>> {
     let mut out: Vec<Section> = Vec::new();
     let (mut at, mut fenced) = (0, false);
@@ -101,7 +89,6 @@ fn title(path: &str, body: &str, front: Option<&str>) -> String {
         .to_string()
 }
 
-/// Every page, for `resources/list`.
 pub(super) fn pages() -> Vec<Value> {
     DOCS.iter()
         .map(|(path, text)| {
@@ -128,7 +115,6 @@ fn words(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// `text` cut to about [`SNIPPET`] bytes around its first match of any term, on character boundaries.
 fn snippet(text: &str, terms: &[String]) -> String {
     let lower = text.to_lowercase();
     let hit = terms
@@ -154,7 +140,6 @@ fn snippet(text: &str, terms: &[String]) -> String {
     )
 }
 
-/// Sections ranked for `query` by which of its words they hold and where.
 pub(super) fn search(query: &str, limit: usize) -> Vec<Value> {
     let terms = {
         let mut terms = words(query);
@@ -172,16 +157,12 @@ pub(super) fn search(query: &str, limit: usize) -> Vec<Value> {
         let page_words = words(&format!("{path} {page_title}"));
         for section in sections(body) {
             let heading_words = words(section.heading);
-            // Whole words, so `access` does not match `accessors`; a plural or a possessive still
-            // matches (`rules` for `rule`, `site's` for `site`).
             let text_words = words(section.body);
             let same = |word: &String, term: &String| {
                 word == term
                     || word.strip_suffix('s').is_some_and(|stem| stem == term)
                     || term.strip_suffix('s').is_some_and(|stem| stem == word)
             };
-            // Each word of the query found counts, a heading most, the page's title next; mentions
-            // in the text count less with each repeat, so a long section does not win by length.
             let mut score = 0.0;
             for term in &terms {
                 let in_heading = heading_words.iter().filter(|word| same(word, term)).count();
@@ -198,20 +179,16 @@ pub(super) fn search(query: &str, limit: usize) -> Vec<Value> {
                         "path": path,
                         "title": page_title,
                         "section": section.heading,
-                        // The heading is already in `section`; the snippet is the text under it.
                         "snippet": snippet(section.body.split_once('\n').map_or("", |(_, text)| text), &terms),
                     }),
                 ));
             }
         }
     }
-    // Stable: ties keep page order.
     hits.sort_by(|a, b| b.0.total_cmp(&a.0));
     hits.into_iter().take(limit).map(|(_, hit)| hit).collect()
 }
 
-/// One page with its outline, or one section of it with its subsections. A long page read whole
-/// answers with its opening only, so a reader picks a section instead of receiving all of it.
 pub(super) fn read(name: &str, section: Option<&str>) -> Result<Value, String> {
     let (path, text) = find(name).ok_or_else(|| {
         format!("no documentation page {name}; docs_search finds pages, and resources/list names every one")
@@ -247,8 +224,6 @@ pub(super) fn read(name: &str, section: Option<&str>) -> Result<Value, String> {
         if text.len() <= WHOLE_PAGE {
             out["text"] = json!(text);
         } else {
-            // A section as long as a page (the page's own title, or one long list): its opening,
-            // and the subsections to read next.
             let mut cut = all[at + 1..]
                 .iter()
                 .find(|s| s.start < all[at].start + text.len())
@@ -271,8 +246,6 @@ pub(super) fn read(name: &str, section: Option<&str>) -> Result<Value, String> {
     } else if body.len() <= WHOLE_PAGE {
         out["text"] = json!(body);
     } else {
-        // The opening: the page up to its first subsection (the second heading when the page
-        // starts with its title, the first otherwise).
         let opening = all
             .iter()
             .filter(|s| s.level > 0)

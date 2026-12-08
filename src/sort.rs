@@ -23,7 +23,6 @@ pub fn timsort<T: Clone, E>(items: &mut [T], less: impl FnMut(&T, &T) -> Result<
 
 struct Sort<'a, T, F> {
     work: &'a mut [T],
-    /// Pending runs as (base, length).
     runs: Vec<(isize, isize)>,
     min_gallop: isize,
     less: F,
@@ -37,7 +36,6 @@ fn set<T: Clone>(items: &mut [T], index: isize, value: T) {
     items[usize::try_from(index).expect("sort index")] = value;
 }
 
-/// Copies `length` elements inside one array, from the back when the ranges overlap that way.
 fn move_within<T: Clone>(items: &mut [T], src: isize, dst: isize, length: isize) {
     if src < dst {
         for offset in (0..length).rev() {
@@ -56,8 +54,6 @@ fn copy_into<T: Clone>(source: &[T], src: isize, target: &mut [T], dst: isize, l
     }
 }
 
-/// Where `key` belongs in the sorted `items[base..base + length]`: before the leftmost element
-/// equal to it. `hint` is where the search starts.
 fn gallop_left<T, E>(
     less: &mut impl FnMut(&T, &T) -> Result<bool, E>,
     items: &[T],
@@ -110,7 +106,6 @@ fn gallop_left<T, E>(
     Ok(offset)
 }
 
-/// Like [`gallop_left`], but after the rightmost element equal to `key`.
 fn gallop_right<T, E>(
     less: &mut impl FnMut(&T, &T) -> Result<bool, E>,
     items: &[T],
@@ -206,7 +201,6 @@ impl<T: Clone, E, F: FnMut(&T, &T) -> Result<bool, E>> Sort<'_, T, F> {
         Ok(())
     }
 
-    /// Sorts `[low, high)` by binary insertion, given that `[low, start)` is sorted.
     fn binary_insertion_sort(&mut self, low: isize, start: isize, high: isize) -> Result<(), E> {
         let mut start = if low == start { start + 1 } else { start };
         while start < high {
@@ -231,8 +225,6 @@ impl<T: Clone, E, F: FnMut(&T, &T) -> Result<bool, E>> Sort<'_, T, F> {
         Ok(())
     }
 
-    /// The length of the run starting at `low`: the longest nondescending or strictly
-    /// descending sequence. A descending run is reversed in place.
     fn count_and_make_run(&mut self, low_start: isize, high: isize) -> Result<isize, E> {
         let low = low_start + 1;
         if low == high {
@@ -278,7 +270,6 @@ impl<T: Clone, E, F: FnMut(&T, &T) -> Result<bool, E>> Sort<'_, T, F> {
         Ok(())
     }
 
-    /// Merges pending runs `i` and `i + 1`.
     fn merge_at(&mut self, i: usize) -> Result<(), E> {
         let (mut base_a, mut length_a) = self.runs[i];
         let (base_b, mut length_b) = self.runs[i + 1];
@@ -306,7 +297,6 @@ impl<T: Clone, E, F: FnMut(&T, &T) -> Result<bool, E>> Sort<'_, T, F> {
         }
     }
 
-    /// Merges two adjacent runs, `a` (the shorter) before `b`, copying `a` out first.
     fn merge_low(&mut self, base_a: isize, mut length_a: isize, base_b: isize, mut length_b: isize) -> Result<(), E> {
         let temp: Vec<T> = self.work[usize::try_from(base_a).expect("sort index")..][..length_a as usize].to_vec();
         let mut dest = base_a;
@@ -420,8 +410,6 @@ impl<T: Clone, E, F: FnMut(&T, &T) -> Result<bool, E>> Sort<'_, T, F> {
         Ok(())
     }
 
-    /// Merges two adjacent runs, `a` before `b` (the shorter), copying `b` out and merging
-    /// from the end.
     fn merge_high(&mut self, base_a: isize, mut length_a: isize, base_b: isize, mut length_b: isize) -> Result<(), E> {
         let temp: Vec<T> = self.work[usize::try_from(base_b).expect("sort index")..][..length_b as usize].to_vec();
         let mut dest = base_b + length_b - 1;
@@ -544,7 +532,6 @@ impl<T: Clone, E, F: FnMut(&T, &T) -> Result<bool, E>> Sort<'_, T, F> {
 mod tests {
     use super::timsort;
 
-    /// Sorting by key with an index tiebreak checks stability over long runs that gallop.
     #[test]
     fn sorts_stably_through_galloping_merges() {
         let mut seed = 0x2545_f491_u64;
@@ -554,7 +541,6 @@ mod tests {
                     seed ^= seed << 13;
                     seed ^= seed >> 7;
                     seed ^= seed << 17;
-                    // Few distinct keys and long presorted stretches exercise both galloping modes.
                     let key = if index % 97 < 50 { index as u64 / 3 } else { seed % 5 };
                     (key, index)
                 })

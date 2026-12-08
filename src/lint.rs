@@ -145,17 +145,11 @@ impl<'a> CapitalPDangitVisitor<'a> {
 }
 
 impl<'a> Visit<'a> for CapitalPDangitVisitor<'_> {
-    fn visit_import_declaration(&mut self, _it: &ImportDeclaration<'a>) {
-        // Module specifiers are paths/package identifiers, never user-facing copy.
-    }
+    fn visit_import_declaration(&mut self, _it: &ImportDeclaration<'a>) {}
 
-    fn visit_export_all_declaration(&mut self, _it: &ExportAllDeclaration<'a>) {
-        // Re-export module specifiers are paths, never user-facing copy.
-    }
+    fn visit_export_all_declaration(&mut self, _it: &ExportAllDeclaration<'a>) {}
 
-    fn visit_export_from_declaration(&mut self, _it: &ExportFromDeclaration<'a>) {
-        // Re-export module specifiers are paths, never user-facing copy.
-    }
+    fn visit_export_from_declaration(&mut self, _it: &ExportFromDeclaration<'a>) {}
 
     fn visit_object_property(&mut self, it: &ObjectProperty<'a>) {
         if it.key.is_computed() {
@@ -243,8 +237,6 @@ fn has_clean_boundaries(slice: &str, start: usize, end: usize) -> bool {
         if next.is_alphanumeric() || matches!(next, '_' | '-' | '/') {
             return false;
         }
-        // Skip domain/member access like `Wordpress.org` or `Wordpress.com`,
-        // while still catching sentence-ending punctuation like `Built on Wordpress.`
         if next == '.'
             && after[next.len_utf8()..]
                 .chars()

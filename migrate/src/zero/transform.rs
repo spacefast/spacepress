@@ -17,7 +17,6 @@ pub(super) fn parse(path: &Path, text: &str) -> Result<Vec<Stmt>, Failure> {
     let arena = Allocator::default();
     let parsed = Parser::new(&arena, text, SourceType::ts()).parse();
     if let Some(d) = parsed.diagnostics.errors().next() {
-        // JSX in server code drew 0.8 ImageResponse elements; v2 server code is plain TypeScript.
         if path.extension().is_some_and(|e| e == "tsx")
             && Parser::new(&arena, text, SourceType::tsx())
                 .parse()
@@ -191,7 +190,6 @@ impl Field {
 }
 struct Table {
     name: String,
-    /// The 0.8 table this adopts (`sf_<space>_<table>_<hash>`), or None for a new v2 table.
     physical: Option<String>,
     fields: Vec<Field>,
     indexes: BTreeMap<String, Vec<String>>,
@@ -283,8 +281,6 @@ fn table(e: &Expr, name: &str, tables: super::Tables, aliases: &BTreeMap<String,
                         }
                     }
                 }
-                // Without a table mode the table still converts as fresh, so handlers check
-                // against it; `app` reports the one SPACE_REQUIRED refusal for the schema.
                 let physical = match tables {
                     super::Tables::Adopt { space, prefix } => Some(imported_table(prefix, space, name)),
                     super::Tables::Fresh | super::Tables::Unset => None,
@@ -314,10 +310,6 @@ fn physical(space: &str, name: &str) -> String {
     format!("{}_{:.10}", &base[..base.len().min(53)], digest)
 }
 
-/// Every v2 user projects as a member whose hidden `spacefastSubject` holds the 0.8 Space
-/// subject (`usr_<64 hex>` for Space Users) copied by
-/// `spacepress-migrate --from zero wordpress spacefast`. Users created after the migration answer
-/// `wp:<id>`, which no 0.8 subject can equal.
 const IDENTITY: &str = r#"const __z08Members = __z08Extend("users", { fields: { name: __z08F.text(), spacefastSubject: __z08F.text().max(191).optional().access({ read: false, create: false, update: false }) } });
 type __z08User = { id: number; name: string; role: "guest" | "subscriber" | "author" | "editor" | "admin" };
 async function __z08Subject(user: __z08User | null): Promise<string | null> {
@@ -341,10 +333,8 @@ function __z08RequireIdentity(user: __z08User | null, subject: string | null) {
 }
 "#;
 
-/// The profile fields a 0.8 Space Users session left unset, typed as 0.8 typed them (optional).
 const ABSENT_PROFILE: &str = "function __z08AbsentText(): string | undefined { return undefined; }\nfunction __z08AbsentFlag(): boolean | undefined { return undefined; }\nfunction __z08AbsentList(): string[] | undefined { return undefined; }\n";
 
-/// The 0.8 `ctx.auth` profile fields (`AuthProfile` plus `provider`).
 const PROFILE: &[&str] = &[
     "email",
     "emailVerified",
@@ -354,18 +344,13 @@ const PROFILE: &[&str] = &[
     "provider",
 ];
 
-/// v2 compiles `console.*` to the PHP error log; the declaration types it for editors.
-/// The 401 a writing handler answers without a caller when it (or a helper) reads the subject.
 const SUBJECT_GATE: &str =
     "if (__z08ctx.user === null) throw new __z08HttpError(401, \"unauthorized\", \"Sign in to continue.\");\n";
-/// Where a writing handler's gate goes until its helpers are converted (`/*__z08gate<id>*/`).
 const GATE_MARK: &str = "/*__z08gate";
 
-/// A helper's writing read of the caller's subject: 401 without a caller, as the handler gate does.
 const SUBJECT_REQUIRED: &str = "async function __z08SubjectRequired(user: __z08User | null): Promise<string> {\n  if (user === null) throw new __z08HttpError(401, \"unauthorized\", \"Sign in to continue.\");\n  return (await __z08Subject(user)) ?? \"\";\n}\n";
 const LOG: &str = "declare const console: { debug(...values: unknown[]): void; info(...values: unknown[]): void; warn(...values: unknown[]): void; error(...values: unknown[]): void };\n";
 
-/// Index ranges keep 0.8's null rule: comparing against null is refused.
 const RANGE: &str = r#"function __z08PageOptions(options: { numItems: number; cursor?: string | null }): { numItems: number; cursor: string | null } { return { numItems: options.numItems, cursor: options.cursor ?? null }; }
 function __z08RangeText(value: string | null | undefined): string { if (value == null) throw new Error("Zero DB range filters cannot compare against null."); return value; }
 function __z08RangeReal(value: number | null | undefined): number { if (value == null) throw new Error("Zero DB range filters cannot compare against null."); return value; }
@@ -379,26 +364,17 @@ fn imported_table(prefix: &str, space: &str, name: &str) -> String {
 
 pub(super) struct Transformed {
     pub table_imports: BTreeMap<String, String>,
-    /// The 0.8 display name, else the v2 app name.
     pub title: String,
     pub config: String,
     pub content_config: Option<String>,
     pub connector_roles: Value,
-    /// Where each role in `connector_roles` is declared, for refusals that point at it.
     pub connector_spans: BTreeMap<String, Span>,
-    /// Each converted query, mutation and action, as the client bridge calls it.
     pub handlers: Vec<ClientHandler>,
-    /// The capsule declared `collections.posts` itself, so 0.8 built no posts from content/posts/
-    /// (zero-compile skips its structural default for a declared collection).
     pub declares_posts: bool,
-    /// The 0.8 path of each GET endpoint the candidate serves as a route at the same path: what an
-    /// sf.jsonc cron can keep calling.
     pub get_paths: BTreeSet<String>,
-    /// `sp/app/**/route.ts` for the converted endpoints, by path below `sp/`.
     pub routes: BTreeMap<PathBuf, String>,
 }
 
-/// The v2 input names `handler` gives a 0.8 handler's parameters after the context, in order.
 fn input_names(f: &Func, aliases: &BTreeMap<String, String>) -> ClientHandler {
     let mut names = vec![];
     for (position, p) in f.params.iter().skip(1).enumerate() {
@@ -411,8 +387,6 @@ fn input_names(f: &Func, aliases: &BTreeMap<String, String>) -> ClientHandler {
             Pat::Obj { .. } | Pat::Arr { .. } => format!("arg{}", position + 1),
         });
     }
-    // The parameter typed with 0.8's `PaginationOptions` (under any local alias) receives
-    // `usePaginatedQuery`'s `{ numItems, cursor }`.
     let paginated = f.params.iter().skip(1).position(|p| {
         matches!(&p.ann, Some(TyAnn::Ref(n, _, _)) if aliases.get(n).map(String::as_str) == Some("PaginationOptions"))
     });
@@ -425,16 +399,11 @@ fn input_names(f: &Func, aliases: &BTreeMap<String, String>) -> ClientHandler {
     }
 }
 
-/// What the client bridge needs to call one converted handler.
 pub(super) struct ClientHandler {
     pub name: String,
-    /// The v2 input names, in 0.8's positional order.
     pub inputs: Vec<String>,
-    /// The last input collects the rest arguments.
     pub rest: bool,
-    /// The input `usePaginatedQuery`'s `{ numItems, cursor }` goes to.
     pub pagination: Option<String>,
-    /// The v2 action name when it isn't the 0.8 name (a handler named like a table).
     pub action: Option<String>,
 }
 
@@ -452,7 +421,6 @@ pub(super) fn app(
     let mut aliases = BTreeMap::new();
     let mut prelude = String::new();
     let mut root = None;
-    // `export` on a helper changes nothing in the generated module; the helper itself is copied.
     let body: Vec<&Stmt> = body
         .iter()
         .map(|s| match s {
@@ -483,10 +451,7 @@ pub(super) fn app(
                     if s.local.starts_with("__z08") || s.local == "InferSelectModel" {
                         return Err(fail("", "reserved generated import binding"));
                     }
-                    // Structural 0.8 types the migrated handlers still name.
                     if let Some(shape) = legacy_type(name) {
-                        // 0.8's `Id<"table">` names its table; v2 ids are strings, and the parameter
-                        // stays so every `Id<...>` in the source still type-checks.
                         let params = if name == "Id" {
                             "<_Table extends string = string>"
                         } else {
@@ -527,7 +492,6 @@ pub(super) fn app(
                 if names.iter().any(|(n, _)| n.starts_with("__z08")) {
                     return Err(fail("", "__z08 names are reserved for generated bindings"));
                 }
-                // Class declarations already include their keyword; variable spans start at the binding.
                 let class_declaration = init
                     .as_ref()
                     .is_some_and(|e| matches!(e.kind, E::Class(_)) && e.span == *span);
@@ -554,7 +518,6 @@ pub(super) fn app(
             }
         }
     }
-    // Type aliases have no statement span in IR; parse their source bounds with oxc instead.
     prelude.push_str(&type_aliases(source));
     let root = root.ok_or_else(|| fail("", "expected default export capsule({...})"))?;
     let (callee, a) = args(root)?;
@@ -563,7 +526,6 @@ pub(super) fn app(
     }
     let root = obj(a[0], "")?;
     let title = root.get("name").map(|e| string(e, "/name")).transpose()?;
-    // 0.8 names are display titles; v2 needs the plugin slug.
     let name = title
         .as_deref()
         .map(spacepress::extract::slugify_name)
@@ -596,8 +558,6 @@ pub(super) fn app(
             }
         }
     }
-    // Capsule roles, normalized (`owner` is `personal`). `app.rs` writes them into the candidate's
-    // Spacefast config, where the Space serves them as before (see `connector_config`).
     let mut connector_roles = serde_json::Map::new();
     let mut connector_spans = BTreeMap::new();
     if let Some(connectors) = root.get("connectors") {
@@ -692,8 +652,6 @@ pub(super) fn app(
             }
         }
     }
-    // 0.8 type-checked `favicon` and nothing else: no 0.8 compiler, engine or runner revision read
-    // it, so a 0.8 Space's browser icon was always its published `/favicon.ico` (or the shell's).
     if root.contains_key("favicon") {
         entries.push(entry(
             "/favicon",
@@ -745,11 +703,9 @@ pub(super) fn app(
             .get("auth")
             .is_some_and(|auth| !matches!(literal(auth), Ok(Value::Bool(false))));
     let mut handlers = Vec::new();
-    // Each handler's 0.8 name, its group ("query", "mutation" or "action"), pointer and span.
     let mut handler_names: Vec<(String, &'static str, String, Span)> = Vec::new();
     let mut client_handlers = Vec::new();
     let mut names = BTreeSet::new();
-    // Helpers a handler may pass the context to: function declarations and `const f = (...) =>`.
     let module_functions: BTreeMap<String, &Func> = body
         .iter()
         .filter_map(|stmt| match stmt {
@@ -763,10 +719,8 @@ pub(super) fn app(
             _ => None,
         })
         .collect();
-    // Each module function by name, with whether it is async (a call to it needs `await`).
     let functions: BTreeMap<String, bool> = module_functions.iter().map(|(n, f)| (n.clone(), f.is_async)).collect();
     let mut calls: Vec<CtxCall> = Vec::new();
-    // Rewritten helpers replace their copied source in the prelude.
     let mut ctx_helpers: BTreeMap<String, String> = BTreeMap::new();
     for section in ["queries", "mutations", "actions"] {
         if let Some(group) = root.get(section) {
@@ -828,12 +782,9 @@ pub(super) fn app(
             }
         }
     }
-    // Each endpoint's handler, exported from the server module; `served` says which method and
-    // path calls which handler, and becomes the `sp/app/**/route.ts` files.
     let mut endpoints: Vec<String> = Vec::new();
     let mut served: Vec<(String, String, String)> = Vec::new();
     let mut prefixes: Vec<(String, String, String, String)> = Vec::new();
-    // Writing GET endpoints, by index in `endpoints`: refused if they turn out to read the visitor.
     let mut writing_gets: Vec<(usize, String, Span)> = Vec::new();
     let mut get_paths: BTreeSet<String> = BTreeSet::new();
     let mut seen = BTreeSet::new();
@@ -875,7 +826,6 @@ pub(super) fn app(
                 if !seen.insert((route.method.clone(), shape.clone())) {
                     return Err(fail(&at, "two endpoints share a method and path shape"));
                 }
-                // One `sp/app/` folder serves every method at a path, so its parameters have one name.
                 if let Some(other) = paths.get(&shape).filter(|p| **p != route.path) {
                     return Err(fail(
                         &at,
@@ -948,14 +898,9 @@ pub(super) fn app(
             }
         }
     }
-    // Helpers that receive the context are rewritten like handlers, following calls between them.
-    // A helper takes the strictest mode of its callers: writes and sends only when every caller
-    // could, so a query never reaches a write through a helper.
     let mut helper_modes: BTreeMap<(String, HelperArgs), (bool, bool, Span)> = BTreeMap::new();
     let mut converted_helpers: BTreeMap<(String, HelperArgs), (bool, bool)> = BTreeMap::new();
     let mut ctx_helper_errors = Vec::new();
-    // For the 401 gates: which helpers each writing handler reaches, which helpers call which,
-    // and which read the subject themselves.
     let mut gate_calls: BTreeMap<u32, BTreeSet<String>> = BTreeMap::new();
     let mut callees: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut reads_subject: BTreeSet<String> = BTreeSet::new();
@@ -977,8 +922,6 @@ pub(super) fn app(
             if converted_helpers.get(&key) == Some(&(*writes, *sends)) {
                 continue;
             }
-            // One function has one signature: a helper reached with the context or request at
-            // different argument positions would need two rewrites of one source.
             if converted_helpers
                 .keys()
                 .any(|(f, args)| f == function && args != position)
@@ -1015,7 +958,6 @@ pub(super) fn app(
         }
     }
     errors.extend(ctx_helper_errors);
-    // A helper reads the subject if it does or any helper it calls does.
     loop {
         let more: Vec<String> = callees
             .iter()
@@ -1027,8 +969,6 @@ pub(super) fn app(
         }
         reads_subject.extend(more);
     }
-    // A writing handler that reaches a subject read through a helper answers 401 without a
-    // caller, as it does when it reads the subject itself; otherwise its marker goes.
     let settle = |code: &str| -> String {
         let mut code = code.to_string();
         for (gate, called) in &gate_calls {
@@ -1047,8 +987,6 @@ pub(super) fn app(
     for code in &mut endpoints {
         *code = settle(code);
     }
-    // Once the 401 gates are settled, a writing GET reads the visitor exactly when its code names
-    // the user or subject (a helper's read brings the subject gate along).
     for (index, at, span) in writing_gets {
         let code = &endpoints[index];
         if ["__z08ctx.user", "__z08subject", "__z08Subject"]
@@ -1075,7 +1013,6 @@ pub(super) fn app(
             },
         ));
     }
-    // An exact endpoint at the prefix wins over the splat in 0.8 (exact paths are served first).
     for (method, prefix, at, function) in prefixes {
         if seen.insert((method.clone(), route_shape(&prefix))) {
             entries.push(entry(
@@ -1109,7 +1046,6 @@ pub(super) fn app(
             "ctx.crypto becomes node:crypto: createHash and createHmac give the same lowercase-hex SHA-256 and HMAC-SHA-256 over UTF-8, a key named by a variable is read from process.env (trimmed, refused when unset), and timingSafeEqual compares in constant time; calls are synchronous",
         ));
     }
-    // A helper the context was passed to can send too.
     if handlers
         .iter()
         .chain(endpoints.iter())
@@ -1147,7 +1083,6 @@ pub(super) fn app(
             Some(text) => text,
             None => continue,
         };
-        // The declaration keeps its binding; only the function inside it is replaced.
         let replaced = original.replacen(raw(source, f.span), code, 1);
         prelude = prelude.replacen(&original, &replaced, 1);
     }
@@ -1185,10 +1120,6 @@ pub(super) fn app(
     for code in &endpoints {
         config.push_str(code);
     }
-    // Every kind and action registers by its export name (docs/spec/spec.md §1.1). Generated
-    // bindings stay prefixed and are exported by specifier, so a helper in the copied 0.8 source
-    // named like a table can't collide with them. Content collections export themselves from
-    // server/__z08-content.ts.
     let mut kinds: Vec<(String, String)> = tables.keys().map(|n| (n.clone(), format!("__z08_{n}"))).collect();
     if native_posts.is_some() {
         kinds.push(("posts".into(), "__z08Posts".into()));
@@ -1208,9 +1139,6 @@ pub(super) fn app(
         .unwrap_or_default();
     let mut taken: BTreeSet<String> = kinds.iter().map(|(n, _)| n.clone()).chain(content_kinds).collect();
     let mut exports: Vec<String> = kinds.iter().map(|(name, local)| format!("{local} as {name}")).collect();
-    // 0.8 kept handlers and tables in separate namespaces; v2 has one. A handler named like a kind
-    // keeps the kind's name for the kind (its storage and ledger follow it) and is exported as
-    // `<name>Query`, `<name>Mutation` or `<name>Action`, which the converted client calls.
     let handler_names_taken: BTreeSet<String> = handler_names.iter().map(|(n, ..)| n.clone()).collect();
     for ((name, kind, at, span), code) in handler_names.iter().zip(&handlers) {
         if name == "default" {
@@ -1284,12 +1212,10 @@ pub(super) fn app(
     })
 }
 
-/// `x.json()` / `x.text()` with no arguments: a fetch body read, which returns a promise.
 fn returns_body_read(e: &Expr) -> bool {
     match &e.kind {
         E::Call { callee, args, .. } => match &callee.kind {
             E::Member { prop, .. } if args.is_empty() => prop == "json" || prop == "text",
-            // `return request.json().catch(() => null)`: the same promise, with a fallback.
             E::Member { obj, prop, .. } if prop == "catch" => returns_body_read(obj),
             _ => false,
         },
@@ -1297,11 +1223,6 @@ fn returns_body_read(e: &Expr) -> bool {
     }
 }
 
-/// ctx.crypto's three functions over node:crypto, with 0.8's results: SHA-256 and HMAC-SHA-256 as
-/// lowercase hex over UTF-8, a named key read from the environment (trimmed, refused when unset;
-/// the compiler lowers `createHmac(alg, process.env.NAME)` that way) or `{ value }` used as given
-/// (also when the value is `ctx.env.X`),
-/// and a comparison that answers false for inputs of different byte lengths, where Node throws.
 const CRYPTO_PRELUDE: &str = r#"import { createHash as __z08Hash, createHmac as __z08Hmac, timingSafeEqual as __z08Equal } from "node:crypto";
 function __z08Sha256(data: string): string {
   return __z08Hash("sha256").update(data).digest("hex") as string;
@@ -1315,11 +1236,6 @@ function __z08TimingSafeEqual(a: string, b: string): boolean {
 }
 "#;
 
-/// 0.8's `ctx.gravatar` (`makeGravatar` in the monorepo's runtime-services.ts and
-/// `gravatar_profile` in stattic-zero-runner's services.rs): the same hash rule (trim, lower-case,
-/// SHA-256), the same option checks and query order, and the same projected public profile. A
-/// refused input answers 422 `service_payload_invalid` with the 0.8 message, as 0.8's service
-/// error did; an upstream failure answers where 0.8's broker refused.
 const GRAVATAR: &str = r#"function __z08GravatarId(email: string): string {
   if (typeof email !== "string" || email.trim() === "") throw new __z08HttpError(422, "service_payload_invalid", "An email address is required.");
   return __z08GravatarHash("sha256").update(email.trim().toLowerCase()).digest("hex") as string;
@@ -1375,7 +1291,6 @@ async function __z08GravatarProfile(email: string): Promise<__z08GravatarProfile
 }
 "#;
 
-/// A route path with parameter names erased, so two routes v2 would refuse as ambiguous compare equal.
 fn route_shape(path: &str) -> String {
     path.split('/')
         .map(|s| {
@@ -1391,7 +1306,6 @@ fn route_shape(path: &str) -> String {
         .join("/")
 }
 
-/// Names declared with `declare const|let|var` at module level.
 fn ambient_globals(source: &str) -> Vec<String> {
     use oxc_ast::ast::{BindingPattern, Declaration, Statement};
     let arena = Allocator::default();
@@ -1452,11 +1366,7 @@ fn table_code(t: &Table) -> String {
         .as_deref()
         .map(|p| format!("existingTable: {}, ", q(p)))
         .unwrap_or_default();
-    // 0.8 deleted rows outright and kept no history: no Trash and no revisions, so a delete leaves
-    // nothing of the row behind, as it did.
     out.push_str(&format!("}}, {{ {existing}softDelete: false, revisions: false, api: {{ list:false, get:false, create:false, update:false, delete:false }}, agents:false }});\n"));
-    // The table has no soft-delete fields (`softDelete: false`), which the editor types still list.
-    // A 0.8 field may itself be named `deletedAt` or `deletedBy`; that one stays.
     let reserved: Vec<String> = ["deletedAt", "deletedBy"]
         .into_iter()
         .filter(|name| !t.fields.iter().any(|f| f.name == *name))
@@ -1563,7 +1473,6 @@ fn table_code(t: &Table) -> String {
     out
 }
 
-/// 0.8 SDK types with a structural v2 meaning.
 fn legacy_type(name: &str) -> Option<&'static str> {
     Some(match name {
         "PaginationOptions" => "{ numItems: number; cursor: string | null }",
@@ -1572,7 +1481,6 @@ fn legacy_type(name: &str) -> Option<&'static str> {
     })
 }
 
-/// The default expressions inside a binding pattern (`{ a = x }`, `[b = y]`).
 fn pattern_defaults<'a>(pattern: &'a Pat, out: &mut Vec<&'a Expr>) {
     match pattern {
         Pat::Id(..) => {}
@@ -1585,8 +1493,6 @@ fn pattern_defaults<'a>(pattern: &'a Pat, out: &mut Vec<&'a Expr>) {
     }
 }
 
-/// A destructured parameter's source text split into its pattern and its type annotation,
-/// without a `= default`. Uses the parser, so object types and nested patterns are read exactly.
 fn destructured_parameter(text: &str) -> Option<(String, String)> {
     use oxc_span::GetSpan;
     let arena = Allocator::default();
@@ -1604,8 +1510,6 @@ fn destructured_parameter(text: &str) -> Option<(String, String)> {
     Some((pattern.to_string(), ty.to_string()))
 }
 
-/// One input property of the handler's parameter type: `name: T`, or `name?: T | null` for one the
-/// caller may leave out or send as null (what 0.8 delivered for a missing argument).
 fn input_property(name: &str, ty: &TyAnn, source_ty: &str, optional: bool, at: &str) -> Result<String, Failure> {
     let (base, nullable) = match ty {
         TyAnn::Str => ("string".to_string(), false),
@@ -1640,22 +1544,15 @@ fn input_property(name: &str, ty: &TyAnn, source_ty: &str, optional: bool, at: &
     })
 }
 
-/// A converted handler: its generated code, the module helpers it needs, and its context calls.
 type Converted = (String, Vec<String>, Vec<CtxCall>);
 
-/// How a generated action runs: its write mode and identity sources.
 #[derive(Clone, Copy)]
 struct Mode<'a> {
     writes: bool,
     signed_in: bool,
     subjects: bool,
-    /// 0.8 gave every handler but a read (`query`, readOnly endpoint) `ctx.email`; reads could be
-    /// replayed, so their send rejected.
     sends: bool,
-    /// Set for a 0.8 endpoint, which becomes a v2 route at the same method and path.
     route: Option<&'a super::endpoints::Route>,
-    /// Functions declared at the top of the module, and whether each is async; passing the
-    /// context to one is followed.
     functions: &'a BTreeMap<String, bool>,
 }
 
@@ -1678,7 +1575,6 @@ fn handler(
     if route.is_some() {
         return endpoint(source, f, tables, at, name, mode);
     }
-    // A handler that ignores its context may omit it; no input then follows.
     let ctx = match f.params.first().map(|p| &p.pat) {
         None => "__z08unused",
         Some(Pat::Id(ctx, _)) => ctx.as_str(),
@@ -1687,8 +1583,6 @@ fn handler(
     let mut input = vec![];
     let mut bindings = String::new();
     for (position, p) in f.params.iter().skip(1).enumerate() {
-        // A default runs in the handler's bindings, where the 0.8 context parameter no longer
-        // exists (it became `__z08ctx`); a default that reads it needs a manual port.
         let mut defaults: Vec<&Expr> = p.default.iter().collect();
         pattern_defaults(&p.pat, &mut defaults);
         if ctx != "__z08unused" && defaults.iter().any(|d| spacepress::lower::reads_identifier(d, ctx)) {
@@ -1697,9 +1591,6 @@ fn handler(
                 "rest and default parameters need a manual input schema when a default reads the context",
             ));
         }
-        // 0.8 called `handler(ctx, ...args)` with the client's positional arguments; each
-        // parameter becomes one named v2 input. A destructured parameter becomes one JSON input
-        // named after its position, destructured in the handler exactly as 0.8 did.
         let destructured = match &p.pat {
             Pat::Obj { .. } | Pat::Arr { .. } => true,
             Pat::Default(inner, _) => matches!(&**inner, Pat::Obj { .. } | Pat::Arr { .. }),
@@ -1763,7 +1654,6 @@ fn handler(
             .as_ref()
             .ok_or_else(|| fail(at, "handler parameters require explicit types"))?;
         let text = raw(source, p.span);
-        // The annotation text, without a `...` or a `= default` around it.
         let ty = text
             .split_once(':')
             .map(|(_, s)| s.trim())
@@ -1776,7 +1666,6 @@ fn handler(
             None => ty,
         };
         if p.rest {
-            // `...xs: T[]` received the trailing positional arguments: one JSON array input.
             if !matches!(ann, TyAnn::Array(_)) && !ty.ends_with("[]") {
                 return Err(fail(
                     at,
@@ -1790,11 +1679,7 @@ fn handler(
         let optional = p.optional || p.default.is_some();
         input.push(input_property(&n, ann, ty, optional, at)?);
         match &p.default {
-            // 0.8 applied a default only to a missing argument. A v2 optional input reads a missing
-            // value as null, so `??` is exact when the declared type excludes null; when it admits
-            // null, an explicit null and a missing argument can no longer be told apart.
             Some(default) => {
-                // A named type may alias a nullable one; without resolving it, refuse.
                 if matches!(ann, TyAnn::Null | TyAnn::Unknown | TyAnn::Any(_) | TyAnn::Ref(..))
                     || matches!(ann, TyAnn::Union(xs) if xs.iter().any(|x| matches!(x, TyAnn::Null | TyAnn::Ref(..))))
                 {
@@ -1829,7 +1714,6 @@ fn handler(
         logs: false,
         helpers: vec![],
         sends,
-        // Every return of the handler itself, through its control flow but not nested functions.
         returned: super::endpoints::returns(f),
         edits: vec![],
         functions: mode.functions,
@@ -1843,7 +1727,6 @@ fn handler(
     let body = match &f.body {
         FnBody::Expr(e) => {
             r.expr(e)?;
-            // `async () => response.json()` returned the promise and JavaScript awaited it.
             let text = r.apply(e.span);
             format!(
                 "return {};",
@@ -1858,7 +1741,6 @@ fn handler(
             for s in stmts {
                 r.stmt(s)?;
             }
-            // Locate the body through the parser, including functions with object-shaped types.
             let arena = Allocator::default();
             let expression = Parser::new(&arena, raw(source, f.span), SourceType::ts())
                 .parse_expression()
@@ -1880,15 +1762,12 @@ fn handler(
     let gate = if signed_in {
         "if (__z08ctx.user === null || String(__z08ctx.user.role) === \"guest\") throw new __z08HttpError(401, \"unauthorized\", \"Sign in to continue.\");\n".to_string()
     } else if r.uses_subject && writes {
-        // 0.8 gave every visitor a guest identity; a v2 client starts a guest session on this 401.
         SUBJECT_GATE.to_string()
     } else if writes && !r.calls.is_empty() {
-        // A helper may read the subject; `transform::app` settles this once helpers are converted.
         r.gate_marker(f.span.start)
     } else {
         String::new()
     };
-    // Writes run behind the 401 gate below, so their subject is never null.
     let subject = match (r.uses_subject, writes || signed_in) {
         (false, _) => "",
         (true, false) => "const __z08subject = await __z08Subject(__z08ctx.user);\n",
@@ -1897,7 +1776,6 @@ fn handler(
     if r.logs {
         r.helpers.push(LOG.into());
     }
-    // A 0.8 query reads; mutations and actions may write. The input is the handler's parameter type.
     let builder = if writes || sends { "__z08Mutation" } else { "__z08Query" };
     let code = format!(
         "{builder}({{ access: \"anyone\", agents: false, rateLimit: false }}, async (__z08ctx, __z08input: {{ {} }}) => {{\n{gate}{subject}{bindings}{body}\n}})",
@@ -1906,11 +1784,6 @@ fn handler(
     Ok((code, r.helpers, r.calls))
 }
 
-/// A module function that a handler passes the context or its route request to, rewritten to take
-/// them at `position`: the context parameter becomes `__z08ctx: HookCtx`, the request parameter a
-/// `RouteRequest` under its own name, and the body goes through the same service and request
-/// rewrites as a handler's. Returns the function's new source, its generated helpers and the calls
-/// it makes with either in turn.
 #[allow(clippy::too_many_arguments)]
 fn ctx_helper(
     source: &str,
@@ -1940,16 +1813,11 @@ fn ctx_helper(
                     "unsupported context service, alias or dynamic use: a rest or defaulted context parameter needs a manual port",
                 ));
             }
-            // The parameter, with its 0.8 type annotation, becomes the typed v2 context. Queries
-            // and mutations both pass theirs: a helper that sends mail takes the writing context
-            // (only writing callers reach it), any other the part every context has.
             let ty = if sends { "__z08HookCtx" } else { "__z08ReadCtx" };
             edits.push((param.span, format!("__z08ctx: {ty}")));
             ctx.as_str()
         }
     };
-    // The request parameter keeps its name, so its uses rewrite as in an endpoint handler; a
-    // parameter the converter can't name (destructured, defaulted, rest, optional) is refused.
     let request = match position.1 {
         None => None,
         Some(position) => {
@@ -2001,13 +1869,10 @@ fn ctx_helper(
     if r.logs {
         r.helpers.push(LOG.into());
     }
-    // `ctx` itself is now `__z08ctx`; the remaining reads were rewritten as services and request reads.
     let text = r.apply(f.span);
     Ok(((text, r.helpers, r.calls), r.reads_subject))
 }
 
-/// A 0.8 endpoint as a v2 route: `(ctx, req)` becomes `(req, __z08ctx)` and every return goes
-/// through 0.8's result rules.
 fn endpoint(
     source: &str,
     f: &Func,
@@ -2061,7 +1926,6 @@ fn endpoint(
     let body = match &f.body {
         FnBody::Expr(e) => {
             r.expr(e)?;
-            // `async () => response.json()` returned the promise and 0.8 awaited it, as handlers do.
             let await_body = if returns_body_read(e) { "await " } else { "" };
             format!("return __z08EndpointValue({await_body}{});", r.apply(e.span))
         }
@@ -2080,7 +1944,6 @@ fn endpoint(
                 _ => None,
             }
             .ok_or_else(|| fail(at, "expected handler body"))?;
-            // A block that falls off the end returned undefined: 0.8 answered 204.
             let falls_off = !matches!(stmts.last(), Some(Stmt::Return(..) | Stmt::Throw(_)));
             format!(
                 "{}{}",
@@ -2100,14 +1963,12 @@ fn endpoint(
     let gate = if mode.signed_in {
         "if (__z08ctx.user === null || String(__z08ctx.user.role) === \"guest\") throw new __z08HttpError(401, \"unauthorized\", \"Sign in to continue.\");\n".to_string()
     } else if r.uses_subject && route.writes {
-        // As for actions: 0.8 gave every visitor a guest identity; a v2 client starts one on this 401.
         SUBJECT_GATE.to_string()
     } else if route.writes && !r.calls.is_empty() {
         r.gate_marker(f.span.start)
     } else {
         String::new()
     };
-    // A writing route runs behind the gate above, so its subject is never null, as for actions.
     let subject = match (r.uses_subject, route.writes || mode.signed_in) {
         (false, _) => "",
         (true, false) => "const __z08subject = await __z08Subject(__z08ctx.user);\n",
@@ -2117,9 +1978,6 @@ fn endpoint(
     if r.logs {
         r.helpers.push(LOG.into());
     }
-    // Exported for the generated `sp/app/**/route.ts`, which serves it at the 0.8 method and
-    // path. 0.8's `/a/:splat` answered `/a` too; v2's `[...splat]` needs a segment, so the caller
-    // may serve the same function at the bare prefix, where `params.splat` reads "".
     let code = format!(
         "export async function {}({req}: __z08RouteRequest, __z08ctx: __z08HookCtx): Promise<__z08RouteResult> {{\n{gate}{subject}{body}\n}}\n",
         endpoint_function(name)
@@ -2127,8 +1985,6 @@ fn endpoint(
     Ok((code, r.helpers, r.calls))
 }
 
-/// 0.8's `request.json()` and `request.text()` as promises, for reads a handler doesn't await on
-/// the spot: an empty body is null, invalid JSON rejects.
 const READ_JSON: &str = r#"async function __z08ReadJson(body: string): Promise<unknown> {
   return JSON.parse(body === "" ? "null" : body) as unknown;
 }
@@ -2137,7 +1993,6 @@ const READ_TEXT: &str = r#"async function __z08ReadText(body: string): Promise<s
   return body;
 }
 "#;
-/// `request.json().catch(onRejected)`: the parse error goes to `onRejected`, as 0.8's rejection did.
 const JSON_OR: &str = r#"async function __z08JsonOr(body: string, onRejected: (error: unknown) => unknown): Promise<unknown> {
   try {
     return JSON.parse(body === "" ? "null" : body) as unknown;
@@ -2147,7 +2002,6 @@ const JSON_OR: &str = r#"async function __z08JsonOr(body: string, onRejected: (e
 }
 "#;
 
-/// `req.json()` or `req.text()` with no arguments: which of the two.
 fn body_read<'e>(e: &'e Expr, req: &str) -> Option<&'e str> {
     let E::Call {
         callee,
@@ -2171,16 +2025,12 @@ fn body_read<'e>(e: &'e Expr, req: &str) -> Option<&'e str> {
         .then_some(prop.as_str())
 }
 
-/// The refusal for a request use with no faithful v2 route form (`Z08_ENDPOINT_REQUEST_API`).
 const REQUEST_API: &str = "this request API has no v2 route equivalent; port it explicitly";
 
-/// The exported server-module function that serves the 0.8 endpoint `name`.
 fn endpoint_function(name: &str) -> String {
     format!("__z08Endpoint_{name}")
 }
 
-/// The `sp/app/` route files that serve each converted endpoint at its 0.8 method and path,
-/// keyed by their path below `sp/`: `/api/notes/:id` is `app/api/notes/[id]/route.ts`.
 fn route_files(served: &[(String, String, String)]) -> BTreeMap<PathBuf, String> {
     let mut by_path: BTreeMap<&str, Vec<(&str, &str)>> = BTreeMap::new();
     for (method, path, function) in served {
@@ -2219,63 +2069,39 @@ struct Rewrite<'a> {
     tables: &'a BTreeMap<String, Table>,
     at: &'a str,
     writes: bool,
-    /// A `members` projection carries each user's 0.8 Space subject.
     subjects: bool,
     uses_subject: bool,
-    /// The generated action's name, which keeps helper names and cursor sites unique.
     action: &'a str,
-    /// An endpoint handler's request parameter, rewritten to the v2 route request.
     request: Option<&'a str>,
-    /// Return-expression spans of an endpoint body, wrapped in 0.8's result rules.
     returns: Vec<Span>,
-    /// The endpoint path's `:name` parameters.
     params: Vec<String>,
-    /// `ctx.log` became `console.*`, which v2 compiles to the PHP error log.
     logs: bool,
-    /// Module-level helpers generated for this handler (one per paginated call site).
     helpers: Vec<String>,
-    /// Whether 0.8 gave this handler `ctx.email`.
     sends: bool,
-    /// Spans of values the handler returns directly (an expression body or `return <e>`).
     returned: Vec<Span>,
     edits: Vec<(Span, String)>,
-    /// Functions declared at the top of the module, which may take the context, and whether each
-    /// is async.
     functions: &'a BTreeMap<String, bool>,
-    /// Names bound to the context itself (`const c = ctx`).
     aliases: Vec<String>,
-    /// Names bound to one context service (`const { db } = ctx`, `const auth = ctx.auth`).
     services: BTreeMap<String, String>,
-    /// Calls that pass the context to a module function.
     calls: Vec<CtxCall>,
-    /// In a helper, the Space Users subject is looked up where it is read (`Some(async)`); in a
-    /// handler it is `__z08subject`, computed once behind the handler's gate (`None`).
     inline_subject: Option<bool>,
-    /// A helper read the caller's subject, so a writing caller needs the 401 gate.
     reads_subject: bool,
-    /// Inside a `try` where awaiting a returned promise could change rejection handling or when
-    /// `finally` runs.
     protected_try: u32,
 }
 
-/// A call that passes the context, the route request or both to a module function, at these
-/// argument positions.
 pub(super) struct CtxCall {
     function: String,
     position: HelperArgs,
     writes: bool,
     sends: bool,
     span: Span,
-    /// The writing handler whose 401 gate depends on what this helper reads (its gate marker).
     gate: Option<u32>,
 }
 
-/// Where a helper receives the context and the route request: `(ctx, request)` argument positions.
 type HelperArgs = (Option<usize>, Option<usize>);
 
 const DESTRUCTURE: &str = "context destructuring needs plain service names (`const { db, auth } = ctx`); nested patterns, defaults and rest need a manual port";
 
-/// `{ db, auth: a }` as (service, binding) pairs, or None for a pattern the converter can't follow.
 fn services_pattern(pat: &Pat) -> Option<Vec<(String, String)>> {
     let Pat::Obj { props, rest: None, .. } = pat else {
         return None;
@@ -2289,7 +2115,6 @@ fn services_pattern(pat: &Pat) -> Option<Vec<(String, String)>> {
         .collect()
 }
 
-/// Tracks expressions whose value can be passed through a return without awaiting it.
 fn returned_values(e: &Expr, spans: &mut Vec<Span>) {
     spans.push(e.span);
     match &e.kind {
@@ -2312,7 +2137,6 @@ fn returned_values(e: &Expr, spans: &mut Vec<Span>) {
 }
 
 impl Rewrite<'_> {
-    /// A placeholder for a writing handler's 401 gate, tied to the helpers it passes ctx to.
     fn gate_marker(&mut self, id: u32) -> String {
         for call in &mut self.calls {
             call.gate = Some(id);
@@ -2320,7 +2144,6 @@ impl Rewrite<'_> {
         format!("{GATE_MARK}{id}*/")
     }
 
-    /// The caller's 0.8 Space Users subject, as an expression.
     fn subject(&mut self) -> Result<String, Failure> {
         match self.inline_subject {
             None => {
@@ -2331,7 +2154,6 @@ impl Rewrite<'_> {
                 &pointer(&pointer(self.at, "ctx"), "auth"),
                 "unsupported context service, alias or dynamic use: ctx.auth in a helper that isn't async needs a manual port; make the helper async",
             )),
-            // A write answers 401 without a caller, as its handler would; a read sees null.
             Some(true) if self.writes => {
                 self.reads_subject = true;
                 self.helpers.push(SUBJECT_REQUIRED.into());
@@ -2344,12 +2166,10 @@ impl Rewrite<'_> {
         }
     }
 
-    /// The context itself, or a name bound to it.
     fn is_ctx(&self, name: &str) -> bool {
         name == self.ctx || self.aliases.iter().any(|a| a == name)
     }
 
-    /// A binding a nested function or declaration would shadow.
     fn is_bound(&self, name: &str) -> bool {
         self.is_ctx(name) || self.services.contains_key(name) || Some(name) == self.request
     }
@@ -2358,13 +2178,10 @@ impl Rewrite<'_> {
         matches!(&e.kind, E::Ident(n) if self.is_ctx(n))
     }
 
-    /// A value this function returns directly, which a return of a promise awaits.
     fn returned_here(&self, span: Span) -> bool {
         self.returned.contains(&span) || self.returns.contains(&span)
     }
 
-    /// A returned promise the conversion may await: not inside a `try` whose `catch` or `finally`
-    /// the awaited rejection would reach, where 0.8's unawaited promise escaped them.
     fn returned_unprotected(&self, span: Span) -> bool {
         self.returned_here(span) && self.protected_try == 0
     }
@@ -2379,12 +2196,10 @@ impl Rewrite<'_> {
         Ok(())
     }
 
-    /// The route request parameter itself.
     fn is_request_expr(&self, e: &Expr) -> bool {
         matches!(&e.kind, E::Ident(n) if Some(n.as_str()) == self.request)
     }
 
-    /// The context service `e` names: `ctx.db`, `ctx["db"]`, or a name bound to it.
     fn service_of<'e>(&'e self, e: &'e Expr) -> Option<&'e str> {
         match &e.kind {
             E::Member { obj, prop, .. } if self.is_ctx_expr(obj) => Some(prop.as_str()),
@@ -2404,17 +2219,12 @@ impl Rewrite<'_> {
             .iter()
             .filter(|(s, _)| s.start >= span.start && s.end <= span.end)
             .collect::<Vec<_>>();
-        // Right to left; at one offset, a replacement before a zero-width insertion there, so the
-        // insertion lands in front of the replaced text.
         edits.sort_by_key(|(s, _)| (std::cmp::Reverse(s.start), s.end == s.start));
         for (s, text) in edits {
             out.replace_range((s.start - span.start) as usize..(s.end - span.start) as usize, text);
         }
         out
     }
-    /// `ctx.crypto.hmacSha256({ key, data })`: a literal variable name becomes
-    /// `process.env["NAME"]`, so the compiler applies 0.8's trimmed, required key; `{ value }`
-    /// is the key as given.
     fn hmac(&mut self, args: &[ArrEl]) -> Result<String, Failure> {
         let at = pointer(&pointer(self.at, "ctx"), "crypto");
         let manual = || {
@@ -2451,8 +2261,6 @@ impl Rewrite<'_> {
                 format!("process.env[{}]!", q(name))
             }
             E::Object(kv) => match kv.as_slice() {
-                // Used exactly as given, as 0.8 did: the helper keeps a `ctx.env.X` value off the
-                // compiler's trimmed, required `createHmac(alg, process.env.X)` path.
                 [Prop::KV(PropKey::Static(k), value)] if k == "value" => {
                     format!("__z08InlineKey({})", self.render(value)?)
                 }
@@ -2473,7 +2281,6 @@ impl Rewrite<'_> {
         self.edits = old;
         Ok(text)
     }
-    /// Rewrites one expression; a refusal inside it is located at the innermost expression.
     fn expr(&mut self, e: &Expr) -> Result<(), Failure> {
         self.expr_at(e).map_err(|f| f.spanned(e.span, Path::new("")))
     }
@@ -2487,8 +2294,6 @@ impl Rewrite<'_> {
         if self.request.is_some() && self.request_use(e)? {
             return Ok(());
         }
-        // `ctx.invalidate(...)` named the live queries a mutation refreshed. v2 announces every
-        // committed write by table, so the call has no work left; it becomes a no-op.
         if let E::Call { callee, .. } = &e.kind
             && let E::Member { obj, prop, .. } = &callee.kind
             && prop == "invalidate"
@@ -2509,7 +2314,6 @@ impl Rewrite<'_> {
             self.edits.push((e.span, text));
             return Ok(());
         }
-        // ctx.crypto returned promises; v2's crypto is synchronous with the same output.
         let (call, awaited) = match &e.kind {
             E::Await(inner) => (inner.as_ref(), true),
             _ => (e, false),
@@ -2544,15 +2348,9 @@ impl Rewrite<'_> {
                 "sha256" => format!("__z08Sha256({})", rendered.join(", ")),
                 _ => format!("__z08TimingSafeEqual({})", rendered.join(", ")),
             };
-            // An unawaited call is returned or awaited later in 0.8 code; the value stands in for
-            // its promise either way. Storing it unawaited (`const p = ctx.crypto...`) and then
-            // awaiting it is refused by the v2 compiler's await check, which is the port pointer.
             self.edits.push((e.span, format!("({text})")));
             return Ok(());
         }
-        // ctx.gravatar.avatarUrl(email, options?) and ctx.gravatar.profile(email): 0.8's client
-        // code ported to v2 (the URL is pure; the profile is Gravatar's public document, fetched
-        // and projected as 0.8's broker did).
         if let E::Call {
             callee,
             args,
@@ -2577,8 +2375,6 @@ impl Rewrite<'_> {
                 .collect::<Result<Vec<_>, _>>()?;
             self.helpers.push(GRAVATAR.into());
             let text = format!("{helper}({})", rendered.join(", "));
-            // avatarUrl is synchronous in both. profile fetches: a returned promise was awaited by
-            // the 0.8 runtime, so it's awaited here; one stored for later needs a port.
             let text = if prop == "profile" {
                 if !awaited {
                     self.check_promise_return(e.span, &at)?;
@@ -2596,8 +2392,6 @@ impl Rewrite<'_> {
             self.edits.push((e.span, format!("({text})")));
             return Ok(());
         }
-        // ctx.email.send(message) → mail.send(message): the same EmailMessage, queued in the
-        // handler's transaction and handed to the site's transport after commit, as 0.8's outbox did.
         if let E::Call {
             callee,
             args,
@@ -2621,9 +2415,7 @@ impl Rewrite<'_> {
                 return Err(fail(&at, "ctx.email.send takes one message"));
             };
             let message = self.render(message)?;
-            // 0.8 resolved to true on transport acceptance; v2 resolves once the message is queued.
             let send = format!("(await __z08ctx.mail.send({message}), true)");
-            // A returned promise was awaited by the 0.8 runtime; one left floating raced the response.
             if !awaited {
                 self.check_promise_return(e.span, &at)?;
                 if !self.returned_here(e.span) {
@@ -2649,9 +2441,6 @@ impl Rewrite<'_> {
                     "(__z08ctx.user === null ? \"Signed out\" : String(__z08ctx.user.role) === \"guest\" ? \"Guest\" : __z08ctx.user?.name ?? \"Signed out\")"
                 }
                 "userId" if self.subjects => &self.subject()?,
-                // A Space Users session gave 0.8 only userId and displayName, with provider
-                // "space-users"; email, picture, subject and aliases were never set for it, and a
-                // guest or signed-out caller had none either.
                 "provider" if self.subjects => {
                     "(__z08ctx.user === null ? null : String(__z08ctx.user.role) === \"guest\" ? \"guest\" : \"space-users\")"
                 }
@@ -2679,7 +2468,6 @@ impl Rewrite<'_> {
             self.edits.push((e.span, text.into()));
             return Ok(());
         }
-        // requireSignedIn() and requireIdentity() keep their 0.8 refusal and return the auth value.
         if let E::Call {
             callee,
             args,
@@ -2729,9 +2517,6 @@ impl Rewrite<'_> {
             };
             return Err(fail(&pointer(&pointer(self.at, "ctx"), service), why));
         }
-        // `helper(ctx, ...)` or `helper(req, ...)` for a function of this module: the helper takes
-        // the v2 context or route request there and its body is rewritten like a handler's
-        // (`transform::app` follows the calls).
         if let E::Call { callee, args, .. } = &e.kind
             && let E::Ident(function) = &callee.kind
             && let Some(&callee_async) = self.functions.get(function)
@@ -2739,14 +2524,9 @@ impl Rewrite<'_> {
                 .iter()
                 .any(|a| matches!(a, ArrEl::Item(x) if self.is_ctx_expr(x) || self.is_request_expr(x)))
         {
-            // 0.8 awaited a promise the handler returned; v2 needs the await written out. Inside a
-            // protected `try` the awaited rejection would reach its catch, which 0.8's didn't.
             let passes_request = args
                 .iter()
                 .any(|a| matches!(a, ArrEl::Item(x) if self.is_request_expr(x)));
-            // A sync helper can't await. Returning a sync helper's value needs none; returning an
-            // async one's promise, which 0.8's caller awaited later, has no v2 form, since Zero
-            // awaits every async call where it is made.
             let sync_caller = self.inline_subject == Some(false);
             if callee_async && self.returned_here(e.span) {
                 if passes_request && (sync_caller || !self.returned_unprotected(e.span)) {
@@ -2799,7 +2579,6 @@ impl Rewrite<'_> {
             for a in args {
                 match a {
                     ArrEl::Item(x) if self.is_ctx_expr(x) => self.edits.push((x.span, "__z08ctx".into())),
-                    // The route request keeps its name; the helper's parameter becomes a RouteRequest.
                     ArrEl::Item(x) if self.is_request_expr(x) => {}
                     a => self.arr(a)?,
                 }
@@ -2904,8 +2683,6 @@ impl Rewrite<'_> {
                 if ns.iter().any(|(n, _)| self.is_bound(n) || n.starts_with("__z08")) {
                     return Err(fail(self.at, "reserved or shadowed binding"));
                 }
-                // `const c = ctx` and `const { db, auth } = ctx` name the context or its services;
-                // `const auth = ctx.auth` names one service.
                 if let (Some(e), Pat::Id(binding, _)) = (init, pat)
                     && !self.is_ctx_expr(e)
                     && let Some(service) = self.service_of(e).map(str::to_owned)
@@ -2947,8 +2724,6 @@ impl Rewrite<'_> {
                 let rewritten = self.expr(e);
                 self.returned.truncate(previously_returned);
                 rewritten?;
-                // `return response.json()` returned a promise the 0.8 runtime awaited; an endpoint's
-                // return then passes through 0.8's result rules.
                 let body_read = returns_body_read(e);
                 if body_read || self.returns.contains(&e.span) {
                     let text = self.apply(e.span);
@@ -3038,7 +2813,6 @@ impl Rewrite<'_> {
                 {
                     return Err(fail(self.at, "shadowed context or reserved catch binding"));
                 }
-                // The block is protected by a catch or finally, the catch block by a finally.
                 for (ss, protected) in [
                     (Some(block), handler.is_some() || finalizer.is_some()),
                     (handler.as_ref(), finalizer.is_some()),
@@ -3067,10 +2841,6 @@ impl Rewrite<'_> {
         }
         Ok(())
     }
-    /// `.paginate({ numItems, cursor })` keeps 0.8's keyset contract: the index order, then
-    /// `createdAt` and `id`; `numItems` clamped to 1..1000; `{ page, isDone, continueCursor }`; and
-    /// a cursor that only this call site accepts. The helper takes every range value as a
-    /// parameter, so it captures nothing from the handler.
     #[allow(clippy::too_many_arguments)]
     fn paginate(
         &mut self,
@@ -3092,7 +2862,6 @@ impl Rewrite<'_> {
         let name = &t.name;
         let helper = format!("__z08page_{}_{}", self.action, self.page_sites());
         let site = format!("{}:{}:{name}:{index}:{direction}", self.action, self.page_sites());
-        // Cursor keys: one per ordered column, encoded as strings so the cursor stays plain text.
         let kinds: Vec<&str> = columns
             .iter()
             .map(|c| match field(c).map(Field::ty) {
@@ -3175,7 +2944,6 @@ impl Rewrite<'_> {
             .join(", ");
         let mut sig = vec!["options: { numItems: number; cursor: string | null }".to_string()];
         sig.extend(signature);
-        // Columns read from the last raw row are typed by the table, so `last.<c>` is defined.
         self.helpers.push(format!(
             "async function {helper}({}) {{
   const size = Math.max(1, Math.min(1000, Number(options.numItems) || 0));
@@ -3220,8 +2988,6 @@ impl Rewrite<'_> {
         Ok(format!("(await {helper}({}))", call.join(", ")))
     }
 
-    /// 0.8's request API on a v2 route request (`{ method, path, params, query, headers, body }`).
-    /// Returns `true` when `e` was rewritten as a whole.
     fn request_use(&mut self, e: &Expr) -> Result<bool, Failure> {
         let req = self.request.expect("request");
         let is_req = |e: &Expr| matches!(&e.kind, E::Ident(n) if n == req);
@@ -3231,8 +2997,6 @@ impl Rewrite<'_> {
             E::Await(inner) => (inner.as_ref(), true),
             _ => (e, false),
         };
-        // `req.json().catch(fn)`: 0.8's json() rejected on invalid JSON and `fn` answered instead;
-        // text() never rejected, so its catch never ran.
         if let E::Call {
             callee,
             args,
@@ -3287,8 +3051,6 @@ impl Rewrite<'_> {
                     ("json", true, true) => {
                         format!("(JSON.parse({req}.body === \"\" ? \"null\" : {req}.body) as unknown)")
                     }
-                    // Returned unawaited: the promise 0.8 awaited, which the return now awaits. A
-                    // promise held anywhere else has no v2 form (Zero awaits every async call).
                     ("text" | "json", true, false) if !self.returned_unprotected(e.span) => return refuse(prop),
                     ("text", true, false) => {
                         self.helpers.push(READ_TEXT.into());
@@ -3310,7 +3072,6 @@ impl Rewrite<'_> {
                 && (part == "headers" || part == "query")
                 && !awaited
             {
-                // `req.query` is a URLSearchParams-like RouteQuery: 0.8's calls map one to one.
                 if part == "query" {
                     if !["get", "getAll", "has"].contains(&prop.as_str()) {
                         return refuse(&format!("query.{prop}"));
@@ -3334,7 +3095,6 @@ impl Rewrite<'_> {
                 return Ok(true);
             }
         }
-        // `req.params.<name>`: decoded on both sides, and always present once the route matched.
         if let E::Member { obj, prop: param, .. } = &e.kind
             && let E::Member { obj, prop, .. } = &obj.kind
             && is_req(obj)
@@ -3351,10 +3111,7 @@ impl Rewrite<'_> {
             && is_req(obj)
         {
             return match prop.as_str() {
-                // Uppercase on both sides.
                 "method" => Ok(true),
-                // 0.8's URL: https, the normalized host and the URI with share-link secrets
-                // redacted, which v2 builds the same way (SpacePress\Wp\RouteRequest::url).
                 "url" => Ok(true),
                 other => refuse(other),
             };
@@ -3365,12 +3122,6 @@ impl Rewrite<'_> {
         Ok(false)
     }
 
-    /// Context services with a direct v2 counterpart:
-    /// - `ctx.env.NAME` / `ctx.env["NAME"]` → `process.env["NAME"]`, the same process or wp-config value
-    ///   (0.8 withheld secret variables named as signing keys; v2 has no such keys to withhold);
-    /// - `ctx.log.info|warn|error|debug(...)` → `console.*`, written to the PHP error log.
-    ///
-    /// `ctx.invalidate` belongs to the realtime mapping.
     fn service(&mut self, e: &Expr) -> Result<Option<String>, Failure> {
         let is = |e: &Expr, name: &str| self.service_of(e) == Some(name);
         match &e.kind {
@@ -3560,15 +3311,12 @@ impl Rewrite<'_> {
                         } else {
                             range_field = Some(field.clone());
                         }
-                        // 0.8 compared a null equality as IS NULL and refused null ranges.
                         let (kind, ty) = match t.fields.iter().find(|f| f.name == field).map(|f| f.ty()) {
                             Some("number") => ("Real", "number"),
                             Some("boolean") => ("Boolean", "boolean"),
                             _ if field == "id" => ("Real", "number"),
                             _ => ("Text", "string"),
                         };
-                        // The runtime compares `eq: null` as IS NULL, as 0.8 did; the cast only
-                        // states that to TypeScript. Ranges refuse null like 0.8's runner.
                         filters.push(if op == "eq" {
                             format!("{{ {}: {{ eq: ({value}) as {ty} }} }}", q(&field))
                         } else {

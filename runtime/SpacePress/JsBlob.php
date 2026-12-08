@@ -11,7 +11,6 @@ namespace SpacePress;
  */
 final class JsBlob {
 
-	/** @param list<int> $parts */
 	public function __construct( public readonly string $bytes, public readonly string $type = '', public readonly ?string $name = null, public readonly int|float $lastModified = 0, public readonly array $parts = array() ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		assert( array_sum( $parts ) === strlen( $bytes ) );
 	}
@@ -67,7 +66,6 @@ final class JsBlob {
 		return new self( $bytes, $type, Js::str( $a[1] ), $lastModified, $parts ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 	}
 
-	/** The part lengths that cover bytes [$from, $to). */
 	private function parts_in( int $from, int $to ): array {
 		$out   = array();
 		$start = 0;
@@ -89,7 +87,6 @@ final class JsBlob {
 		};
 	}
 
-	/** The type is lowercased; any character outside U+0020..U+007E makes it empty. */
 	private static function normal_type( string $type ): string {
 		return preg_match( '/^[\x20-\x7E]*$/D', $type ) ? strtolower( $type ) : '';
 	}
@@ -120,7 +117,6 @@ final class JsBlob {
 				$bytes = $this->bytes;
 				$parts = $this->parts;
 				$at    = 0;
-				// One chunk per pull, so a reader that cancels early never copies the rest.
 				return new JsReadableStream(
 					new JsObject(
 						array(

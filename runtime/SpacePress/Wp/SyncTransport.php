@@ -13,19 +13,6 @@ use SpacePress\Live\Versions;
 use SpacePress\Seam;
 use SpacePress\Viewer;
 
-/**
- * Progressive sync transports for reactive client queries and `<Live>` regions:
- *
- * - **Pressable / stateless PHP default (`GET /wp-json/spacepress/v1/_sync?topics=tasks:14,buckets:3`):**
- *   Checks viewer-authorized monotonic topic revisions (from WP object cache with DB fallback).
- *   Answers `304 Not Modified` when every subscribed topic is unchanged, or `200 OK` with changed
- *   topic revisions (and optional batched query results) when any topic bumped.
- *
- * - **Spacefast SSE opt-in (`GET /wp-json/spacepress/v1/_events?topics=...`, gated by `SP_SSE_ENABLED`):**
- *   Streams `text/event-stream` invalidation frames whenever a subscribed topic revision increments,
- *   with a bounded stream duration so PHP workers never pin indefinitely and browsers reconnect via
- *   `EventSource` / `Last-Event-ID` or fall back to `_sync`.
- */
 final class SyncTransport {
 
 	public const ROUTE_SYNC              = '_sync';
@@ -36,7 +23,6 @@ final class SyncTransport {
 	public const MAX_SSE_SECONDS         = 55;
 	public const DEFAULT_SSE_INTERVAL_MS = 250;
 
-	/** Whether Server-Sent Events (`/_events`) are enabled for this host. */
 	public static function sse_enabled(): bool {
 		$enabled = ( defined( 'SP_SSE_ENABLED' ) && (bool) SP_SSE_ENABLED )
 			|| in_array( strtolower( (string) getenv( 'SP_SSE_ENABLED' ) ), array( '1', 'true', 'yes', 'on' ), true );
@@ -47,12 +33,6 @@ final class SyncTransport {
 		return $enabled;
 	}
 
-	/**
-	 * Parse a `topics` query value like `"tasks:14,buckets:3"` (or `"tasks,buckets:3"`) into a
-	 * sorted map `topic => last_seen_revision`.
-	 *
-	 * @return array<string, int>
-	 */
 	public static function parse_topics( string $raw ): array {
 		$trimmed = trim( $raw );
 		if ( '' === $trimmed ) {
@@ -66,7 +46,6 @@ final class SyncTransport {
 				continue;
 			}
 			$colon = strrpos( $item, ':' );
-			// Support `wp:comments` (no revision) and `wp:comments:5` (with revision).
 			if ( false !== $colon && preg_match( '/^\d{1,18}$/', substr( $item, $colon + 1 ) ) === 1 ) {
 				$name = substr( $item, 0, $colon );
 				$rev  = (int) substr( $item, $colon + 1 );
@@ -90,11 +69,6 @@ final class SyncTransport {
 		return $topics;
 	}
 
-	/**
-	 * Format a `topic => revision` map into the compact wire header (`buckets:4,tasks:15`).
-	 *
-	 * @param array<string, int> $revisions
-	 */
 	public static function format_revisions_header( array $revisions ): string {
 		if ( array() === $revisions ) {
 			return '';
@@ -108,11 +82,6 @@ final class SyncTransport {
 		return implode( ',', $parts );
 	}
 
-	/**
-	 * Format one Server-Sent Events frame (`id`, `event`, `data`).
-	 *
-	 * @param array<string, mixed> $data
-	 */
 	public static function format_sse_event( string $event, array $data, ?string $id = null ): string {
 		$frame = '';
 		if ( null !== $id && '' !== $id ) {
@@ -125,16 +94,6 @@ final class SyncTransport {
 		return $frame;
 	}
 
-	/**
-	 * Resolve and authorize every requested topic for `$viewer`, returning their current revisions.
-	 *
-	 * Throws `401`/`403` if `$viewer` may not read any requested topic, or `404` for unknown topics.
-	 * Collections with row-level filters or field masks (where a shared counter would leak writes
-	 * to unreadable rows) are listed under `uncached` instead of exposing their raw counter.
-	 *
-	 * @param list<string> $topics
-	 * @return array{revisions: array<string, int>, uncached: list<string>}
-	 */
 	public static function viewer_revisions( Db $db, Viewer $viewer, array $topics, bool $bypass_local_cache = false ): array {
 		$store = $db->store();
 		if ( ! $store instanceof CompositeStore ) {
@@ -157,7 +116,6 @@ final class SyncTransport {
 			if ( ! ( $spec['api']['list'] ?? false ) && ! ( $spec['api']['get'] ?? false ) ) {
 				throw new HttpError( 405, 'method_not_allowed', "Subscriptions are disabled for '$topic'", '/topics' );
 			}
-			// Throws 401/403 when the viewer is denied read access to the collection.
 			$scope = LiveModule::scope_for_viewer( $db, $viewer, $collection );
 			if ( null === $scope ) {
 				$uncached[] = $topic;
@@ -182,10 +140,6 @@ final class SyncTransport {
 		);
 	}
 
-	/**
-	 * Build the piggybacked `X-SpacePress-Revisions` header value for topic revisions bumped during
-	 * the current request that `$viewer` is authorized to observe, or `null` when none apply.
-	 */
 	public static function viewer_bumps_header( Db $db, ?Viewer $viewer ): ?string {
 		$bumps = Versions::request_bumps();
 		if ( array() === $bumps || null === $viewer ) {
@@ -227,15 +181,6 @@ final class SyncTransport {
 		return self::format_revisions_header( $visible );
 	}
 
-	/**
-	 * `GET`/`HEAD`/`POST /wp-json/spacepress/v1/_sync?topics=tasks:14,buckets:3`
-	 *
-	 * Returns `304 Not Modified` when all subscribed topics are unchanged (zero query execution),
-	 * or `200 OK` JSON with updated topic revisions (and optional batched query results).
-	 *
-	 * @param array<string, mixed> $query
-	 * @return array{int, array<string, string>, string}
-	 */
 	public static function serve_sync( Plugin $plugin, string $method, array $query, string $body ): array {
 		App::allow( $method, array( 'GET', 'HEAD', 'POST' ) );
 		$viewer  = CoreAccess::viewer() ?? throw new HttpError( 403, 'suspended', 'This account is suspended' );
@@ -309,7 +254,6 @@ final class SyncTransport {
 			$headers[ self::HEADER_REVISIONS ] = $rev_header;
 		}
 
-		// Lightweight 304 fast path when all requested topics match their known revisions.
 		$if_none_match = isset( $_SERVER['HTTP_IF_NONE_MATCH'] ) && is_string( $_SERVER['HTTP_IF_NONE_MATCH'] )
 			? trim( $_SERVER['HTTP_IF_NONE_MATCH'] )
 			: '';
@@ -358,15 +302,6 @@ final class SyncTransport {
 		);
 	}
 
-	/**
-	 * `GET /wp-json/spacepress/v1/_events?topics=tasks:14,buckets:3`
-	 *
-	 * Spacefast opt-in Server-Sent Events invalidation stream. Enforces viewer authorization before
-	 * opening the stream and bounds stream lifetime cleanly so browsers reconnect via `EventSource`.
-	 *
-	 * @param array<string, mixed> $query
-	 * @return array{int, array<string, string>, string|\Closure}
-	 */
 	public static function serve_events( Plugin $plugin, string $method, array $query ): array {
 		App::allow( $method, array( 'GET', 'HEAD' ) );
 		if ( ! self::sse_enabled() ) {
@@ -389,11 +324,9 @@ final class SyncTransport {
 					}
 				}
 			} catch ( HttpError ) {
-				// Ignore malformed Last-Event-ID and use query topics.
 			}
 		}
 
-		// Authorize every topic BEFORE switching to text/event-stream.
 		$initial = self::viewer_revisions( $db, $viewer, array_keys( $wanted ), true );
 
 		$max_seconds = defined( 'SP_SSE_MAX_SECONDS' ) ? (int) SP_SSE_MAX_SECONDS : self::DEFAULT_SSE_MAX_SECONDS;
@@ -503,10 +436,6 @@ final class SyncTransport {
 		return array( 200, $headers, $stream );
 	}
 
-	/**
-	 * @param mixed $raw String `"tasks:14"` or associative array `['tasks' => 14]`
-	 * @return array<string, int>
-	 */
 	private static function topics_from_input( mixed $raw ): array {
 		$raw = Seam::container( $raw );
 		if ( is_string( $raw ) ) {
@@ -534,12 +463,6 @@ final class SyncTransport {
 		return $out;
 	}
 
-	/**
-	 * @param array<string, int> $known
-	 * @param array<string, int> $current
-	 * @param list<string>       $uncached
-	 * @return list<string>
-	 */
 	private static function diff_revisions( array $known, array $current, array $uncached ): array {
 		$changed = $uncached;
 		foreach ( $current as $topic => $rev ) {

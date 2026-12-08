@@ -1,15 +1,3 @@
-/**
- * The content tree a `.tsx` file compiles to.
- *
- * This is not a vdom. The compiler executes the authored module once at build
- * time, walks the tree it returned, and serializes it to Gutenberg block
- * markup. Three node kinds are enough: an HTML element as the author wrote it
- * (before the mapper decides whether it becomes a block or folds into rich
- * text), a block by name, and a run of text. Every element and block carries
- * the source location the JSX transform handed the runtime, which is what
- * lets a diagnostic say `templates/index.tsx:14:9`.
- */
-
 /** Where in the author's file a node was written. 1-based line and column. */
 export interface SourceLocation {
   file: string;
@@ -62,11 +50,6 @@ export interface TextNode {
 
 export type ContentNode = ElementNode | BlockNode | TextNode;
 
-/**
- * Whether a value is a well-formed content node, all the way down. Values
- * cross from authored code, so each kind's required fields are checked at
- * every depth, not just the tag at the top.
- */
 /** A dense array of content nodes: `every()` would skip a hole, and a hole is not content. */
 function isContentList(value: unknown): value is ContentNode[] {
   return Array.isArray(value) && Array.from(value).every(isContentNode);

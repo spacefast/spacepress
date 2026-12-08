@@ -55,8 +55,6 @@ pub(super) fn run(args: &Args) -> ExitCode {
             ),
         }
     }
-    // Signed in as every remote command is (`remote::sign_in`), or signed out without a credential.
-    // A refused address or credential is the site check's answer; nothing is sent to it.
     let (site, credential) = match args.site.as_deref().map(|site| (site, super::remote::sign_in(site))) {
         Some((_, Err(error))) => {
             check(&mut checks, "site", false, error);
@@ -163,7 +161,6 @@ fn remote(
             "site must be the site's URL without a query (https://example.test or https://example.test/blog)".into(),
         );
     }
-    // The facade's schema (spec §3a): `GET /wp-json/spacepress/v1`, below the site's path.
     let path = url.path().trim_end_matches('/').to_string();
     let api = crate::sync::client::API;
     url.set_path(&if path.ends_with(api) {
@@ -240,7 +237,6 @@ fn remote(
                 format!("{found}; requires {}+", plugin.version),
             );
         }
-        // Spam checks fail open: this line reports them and never fails doctor.
         let akismet = &versions["akismet"];
         check(
             checks,
@@ -255,9 +251,6 @@ fn remote(
                 "off: Akismet is not active (set it up through Jetpack); comments are not spam-checked".to_string()
             },
         );
-        // Sealed mode (docs/sealed.md). An active plugin the config doesn't list fails doctor. Must-use
-        // plugins, drop-ins and theme PHP can't be listed in any config (a host's own are among
-        // them), so they are shown and never fail. The site reports; SpacePress stops and removes nothing.
         let sealed = &versions["sealed"];
         let names = |key: &str| -> Option<Vec<String>> {
             sealed[key]
@@ -362,8 +355,6 @@ fn remote(
     Ok(())
 }
 
-/// With `runtimeSchema`: whether the site serves its newest schema version. A version table whose
-/// chain doesn't check out, or an option written outside apply, makes it serve less, and says why.
 fn runtime_schema(description: &Value, checks: &mut Vec<Value>) {
     let Some(runtime) = description.get("runtimeSchema") else {
         return;
@@ -380,7 +371,6 @@ fn runtime_schema(description: &Value, checks: &mut Vec<Value>) {
     }
 }
 
-/// Locales as Polylang stores them: lowercase slugs (`pt-BR` → `pt-br`), sorted for comparison.
 fn language_slugs(list: &[Value]) -> Vec<String> {
     let mut out: Vec<String> = list.iter().map(|l| l.as_str().unwrap_or("").to_lowercase()).collect();
     out.sort();

@@ -6,19 +6,14 @@ use crate::{diag, layout, loader, platform, wp_plugins};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-/// Compiles the project and writes nothing: the schema, for a command that only needs to know it.
 pub(super) fn compile(project: &Path) -> Result<crate::schema::Schema, Diag> {
     build(project, false).map(|built| built.schema).map_err(first)
 }
 
-/// Runs the whole pipeline in memory.
 pub(super) fn build(project: &Path, frozen: bool) -> Result<Built, Vec<Diag>> {
     build_with(project, frozen, false)
 }
 
-/// [`build`] for a command that writes the site (`build`, `export`): every stylesheet
-/// `@spacepress/frontend` builds must be in `public/`. `check`, `init` and `add` compile without
-/// them, so a fresh clone checks before its first frontend build.
 pub(super) fn build_site(project: &Path, frozen: bool) -> Result<Built, Vec<Diag>> {
     build_with(project, frozen, true)
 }
@@ -32,8 +27,6 @@ fn build_with(project: &Path, frozen: bool, site: bool) -> Result<Built, Vec<Dia
     build_program(project, &program, &generated, frozen)
 }
 
-/// The project's program: its `spacepress.config.ts`, or the site SpacePress writes for a folder of
-/// Markdown files with none (`crate::markdown_site`), with the paths it wrote.
 fn load(project: &Path) -> Result<(loader::Program, std::collections::BTreeSet<PathBuf>), Vec<Diag>> {
     crate::markdown_site::load(std::rc::Rc::new(loader::Disk), project)
 }
@@ -42,8 +35,6 @@ fn first(diagnostics: Vec<Diag>) -> Diag {
     diagnostics.into_iter().next().expect("failed load has diagnostics")
 }
 
-/// The in-memory pipeline over this project's last snapshot, migration numbering and plugin lock.
-/// `generated` files are SpacePress's own, never on disk: no lint warning (or `--fix`) names them.
 fn build_program(
     project: &Path,
     program: &loader::Program,
@@ -64,9 +55,6 @@ fn build_program(
     Ok(built)
 }
 
-/// A build that ships its synced files as the seed checks them, so a file the seed would refuse
-/// on the site is a diagnostic at that file. Only `build` and `check` run it: commands that compile
-/// for another reason (`add`, `pull`, `styles`, `init`) aren't blocked by a content typo.
 fn check_seed(project: &Path, built: &Built) -> Result<(), Diag> {
     if built.schema.ships_seed() {
         crate::bundle::seed_records(&loader::Disk, project, &built.schema, true)?;
@@ -78,8 +66,6 @@ fn migrations_dir(project: &Path, layout: &layout::Layout) -> PathBuf {
     project.join(layout.migrations())
 }
 
-/// Reads all committed `<id>/ops.json` migration folders in `<dir>/_generated/migrations/` and folds
-/// them into the baseline schema state.
 fn read_previous(project: &Path, layout: &layout::Layout) -> Result<pipeline::Previous, Diag> {
     if !layout.is_root() && project.join(layout.old_ledger()).exists() {
         return Err(pipeline::moved_ledger_for(layout));
@@ -89,7 +75,6 @@ fn read_previous(project: &Path, layout: &layout::Layout) -> Result<pipeline::Pr
     read_migrations_dir_with_label(&root, &migrations_dir(project, layout), &layout.migrations())
 }
 
-/// The ledger at `dir`, read inside `root`: a migration folder linked from elsewhere is refused.
 pub(crate) fn read_migrations_dir_with_label(
     root: &crate::project_root::ProjectRoot,
     dir: &Path,
@@ -167,9 +152,6 @@ pub(crate) fn read_migrations_dir_with_label(
     pipeline::Previous::from_entries(ops_entries)
 }
 
-/// Writes a file that must not exist yet. A migration is numbered from the files beside it, so one
-/// that would land on an existing name is a numbering error and fails here rather than replacing the
-/// file.
 fn write_new(path: &Path, content: impl AsRef<[u8]>) -> std::io::Result<()> {
     use std::io::Write as _;
     if let Some(dir) = path.parent() {
@@ -183,17 +165,12 @@ fn write_new(path: &Path, content: impl AsRef<[u8]>) -> std::io::Result<()> {
     file.write_all(content.as_ref())
 }
 
-/// Compiles the project and writes `sp/_generated/` only: what `spacepress pull` runs after it
-/// changes the runtime schema lock, so the types and the typed client follow the lock. The error
-/// is the rendered diagnostic.
 pub(super) fn refresh(project: &Path) -> Result<(), String> {
     let built =
         build(project, false).map_err(|ds| ds.iter().map(|d| diag::render(d, project)).collect::<Vec<_>>().join(""))?;
     emit_project(project, &built).map_err(|e| e.to_string())
 }
 
-/// Writes `sp/_generated/` (committed): immutable `<id>/{ops.json,migration.sql}` folders,
-/// `db.d.ts`, locks, typed client, and `openapi.json`. No global `snapshot.json` is written.
 pub(super) fn emit_project(project: &Path, built: &Built) -> std::io::Result<()> {
     let layout = &built.layout;
     let migrations = migrations_dir(project, layout);
@@ -206,8 +183,6 @@ pub(super) fn emit_project(project: &Path, built: &Built) -> std::io::Result<()>
             ));
         }
         std::fs::create_dir_all(&migrations)?;
-        // Stage both files in a sibling directory and atomically rename into place so an
-        // interrupted write never leaves an orphaned `ops.json` without `migration.sql`.
         let tmp = migrations.join(format!(".tmp_{}_{}", entry.id, std::process::id()));
         if tmp.exists() {
             let _ = std::fs::remove_dir_all(&tmp);
@@ -268,10 +243,7 @@ fn zip_plugin(directory: &Path) -> std::io::Result<()> {
     let name = directory.file_name().unwrap().to_string_lossy();
     let mut files = Vec::new();
     listing(directory, directory, &mut files)?;
-    // Each directory's entries by name, a directory's contents where its name sorts: `a/b` before
-    // `a.txt`, as the archive has always listed them.
     files.sort_by(|a, b| a.0.split('/').cmp(b.0.split('/')));
-    // A new file, never one truncated in place: the stage's old ZIP may be a link to the published one.
     let archive = directory.with_extension("zip");
     if std::fs::symlink_metadata(&archive).is_ok() {
         std::fs::remove_file(&archive)?;
@@ -290,7 +262,6 @@ fn zip_plugin(directory: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Stage the complete artifact, publish it, then persist the sole dependency lock.
 pub(super) fn emit_wp_content(project: &Path, root: &Path, built: &Built) -> std::io::Result<PathBuf> {
     let empty = wp_plugins::Config { plugins: Vec::new() };
     let config = built.plugins.as_ref().unwrap_or(&empty);
@@ -334,9 +305,6 @@ pub(super) fn emit_wp_content(project: &Path, root: &Path, built: &Built) -> std
     }
     let lock = project.join(built.layout.wp_plugins_lock());
     std::fs::create_dir_all(lock.parent().unwrap())?;
-    // Serialize the project lockfile and publication to a shared output root. The guard lives in
-    // the SpacePress root, which no output may contain (checked above), so publication never renames it
-    // away while a build holds it.
     let _project_guard = guard(built.layout.root_path(project).join(".wp-plugins.build.lock"))?;
     let _output_guard = guard(parent.join(format!(
         ".{}.spacepress-build.lock",
@@ -345,9 +313,6 @@ pub(super) fn emit_wp_content(project: &Path, root: &Path, built: &Built) -> std
     let mut prepared = wp_plugins::Prepared::acquire(&plan, &lock, &platform::cache(project))?;
     let temp = tempfile::tempdir_in(&parent)?;
     let stage = temp.path().join("wp-content");
-    // The stage starts as the published output, its files hard links to the published ones (copies
-    // where links aren't possible). Every write below replaces a file rather than writing into it,
-    // so the published output is unchanged until the stage takes its place.
     if std::fs::symlink_metadata(&root).is_ok() {
         if !std::fs::symlink_metadata(&root)?.is_dir() {
             return Err(std::io::Error::other("output root must be a real directory"));
@@ -376,7 +341,6 @@ pub(super) fn emit_wp_content(project: &Path, root: &Path, built: &Built) -> std
         .ok()
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
         .and_then(|manifest| manifest["runtimeRevision"].as_str().map(str::to_string));
-    // Admin is also owned here when its opt-in is removed.
     if !built.schema.admin {
         remove_plugin(&plugins.join("spacepress-admin"))?;
     }
@@ -386,10 +350,6 @@ pub(super) fn emit_wp_content(project: &Path, root: &Path, built: &Built) -> std
         let directory = plugins.join(&slug);
         if slug.starts_with("spacepress-app-") {
             let changed = write_app_plugin(&plugins, &directory, &app)?;
-            // The app plugin is generated from the project: its changed PHP files are linted. SpacePress's
-            // own plugins are the same bytes for every app (embedded from runtime/);
-            // tests/php/runtime_lint.php lints those once, so a build doesn't run `php -l` on
-            // hundreds of unchanged files.
             php_lint(&changed).map_err(std::io::Error::other)?;
             if !changed.is_empty() || !directory.with_extension("zip").is_file() {
                 zip_plugin(&directory)?;
@@ -401,9 +361,6 @@ pub(super) fn emit_wp_content(project: &Path, root: &Path, built: &Built) -> std
                 .1;
             versions.insert(slug, format!("{}+{hash}", env!("CARGO_PKG_VERSION")).into());
         } else {
-            // A runtime plugin is the same for every build of this compiler: the previous one is kept
-            // when it was written by a compiler with the same runtime revision and still holds the
-            // files it wrote (docs/runtime-contract.md, "Build output reuse").
             if previous_revision.as_deref() != Some(revision.as_str()) || !runtime_plugin_intact(&directory, &slug)? {
                 remove_plugin(&directory)?;
                 emit_runtime(&plugins, &[&slug])?;
@@ -424,7 +381,6 @@ pub(super) fn emit_wp_content(project: &Path, root: &Path, built: &Built) -> std
     if built.schema.store.is_some() {
         manifest["maxTablePrefix"] = serde_json::json!(20);
     }
-    // The Space's look and public identity for a host's own UI and sign-in screen: no key without one.
     if let Some(style) = &built.schema.style {
         let sheet = format!("spacepress-app-{}/{}", built.schema.name, crate::theme::HOST_SHIPPED);
         manifest["style"] = crate::theme::summary(style, &built.light_palette(), &sheet);
@@ -432,8 +388,6 @@ pub(super) fn emit_wp_content(project: &Path, root: &Path, built: &Built) -> std
     if let Some(meta) = &built.schema.meta {
         manifest["meta"] = meta.json();
     }
-    // Sealed mode (docs/sealed.md): the plugin slugs this site runs, for a host to enforce. No key
-    // when the app isn't sealed.
     if let Some(sealed) = crate::bundle::sealed_plugins(&built.schema, crate::app_plugin::sp_plugins(&built.schema)) {
         manifest["sealed"] = sealed.into();
     }
@@ -488,7 +442,7 @@ fn php_lint(files: &[PathBuf]) -> Result<(), String> {
                 .spawn();
             match child {
                 Ok(child) => children.push(child),
-                Err(_) => return Ok(()), // no PHP on this machine: skip the lint
+                Err(_) => return Ok(()),
             }
         }
         let mut failure = None;
@@ -509,7 +463,6 @@ fn php_lint(files: &[PathBuf]) -> Result<(), String> {
     Ok(())
 }
 
-/// Removes a generated plugin's folder and ZIP, if there.
 fn remove_plugin(directory: &Path) -> std::io::Result<()> {
     if directory.exists() {
         std::fs::remove_dir_all(directory)?;
@@ -521,8 +474,6 @@ fn remove_plugin(directory: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Whether a runtime plugin's folder holds exactly the paths, and the sizes, this compiler writes,
-/// and its ZIP is there. A cheap check: an edit that keeps a file's size is not seen.
 fn runtime_plugin_intact(directory: &Path, slug: &str) -> std::io::Result<bool> {
     if !directory.is_dir() || !directory.with_extension("zip").is_file() {
         return Ok(false);
@@ -545,8 +496,6 @@ fn runtime_plugin_intact(directory: &Path, slug: &str) -> std::io::Result<bool> 
     Ok(found == expected)
 }
 
-/// Every regular file below `dir` as (`/`-separated path below `root`, size). A symlink or special
-/// file is an error.
 fn listing(root: &Path, dir: &Path, out: &mut Vec<(String, u64)>) -> std::io::Result<()> {
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
@@ -571,16 +520,12 @@ fn listing(root: &Path, dir: &Path, out: &mut Vec<(String, u64)>) -> std::io::Re
     Ok(())
 }
 
-/// Brings the app plugin's folder to exactly `files` (paths below the plugins directory): a file
-/// with the same bytes stays, a changed one is written, one no longer generated is removed. Returns
-/// the files written; any removal also counts as a change (an empty entry), so the ZIP is redone.
 fn write_app_plugin(plugins: &Path, directory: &Path, files: &[(String, Vec<u8>)]) -> std::io::Result<Vec<PathBuf>> {
     let wanted: std::collections::BTreeSet<PathBuf> = files.iter().map(|(rel, _)| plugins.join(rel)).collect();
     let mut changed = Vec::new();
     if directory.exists() {
         let mut existing = Vec::new();
         if listing(directory, directory, &mut existing).is_err() {
-            // Not a tree SpacePress wrote: start it again.
             std::fs::remove_dir_all(directory)?;
         } else {
             for (rel, _) in existing {
@@ -593,7 +538,6 @@ fn write_app_plugin(plugins: &Path, directory: &Path, files: &[(String, Vec<u8>)
             remove_empty_dirs(directory)?;
         }
     }
-    // The migrations directory exists even when the ledger has no SQL yet, as it always has.
     std::fs::create_dir_all(directory.join("sp/app/migrations"))?;
     for (rel, bytes) in files {
         let path = plugins.join(rel);
@@ -617,9 +561,6 @@ fn remove_empty_dirs(dir: &Path) -> std::io::Result<bool> {
     Ok(empty)
 }
 
-/// What `spacepress check --json` answers: the `spacepress-diagnostics` envelope, and the build when it has
-/// no diagnostics. Compiles in memory and writes nothing. With `types`, a project that compiles is also
-/// type-checked: its type errors are `typeDiagnostics` and make `ok` false.
 pub(crate) fn check(project: &Path, frozen: bool, types: bool) -> (serde_json::Value, Option<Built>) {
     let built = match load(project) {
         Err(diagnostics) => Err(diagnostics),
@@ -631,7 +572,6 @@ pub(crate) fn check(project: &Path, frozen: bool, types: bool) -> (serde_json::V
         envelope = envelope.with_indexes(&built.snapshot);
     }
     let mut envelope = serde_json::to_value(envelope).expect("diagnostic envelope serializes");
-    // Each plugin's package, source integrity, locked and inferred grant, and read→send flows.
     if let Ok(built) = &built
         && built.plugin_report.as_array().is_some_and(|p| !p.is_empty())
     {
@@ -681,7 +621,6 @@ fn emit_lint_warnings(warnings: &[crate::lint::Warning]) {
     }
 }
 
-/// CI never approves a plugin grant: the committed lock is the only one.
 pub(crate) fn frozen(flag: bool) -> bool {
     flag || std::env::var_os("CI").is_some_and(|v| !v.is_empty() && v != "false")
 }
@@ -703,9 +642,6 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
         };
     }
     let started = std::time::Instant::now();
-    // `--diagnostics-file` (spacepress dev's): the compile's envelope, written whether it compiled or
-    // not. A failure after the compile (a refused migration, a file that can't be written) is no
-    // compiler diagnostic and stays on stderr alone.
     let report = |diagnostics: &[diag::Diag]| {
         if let Some(path) = &args.diagnostics_file {
             let bytes =
@@ -736,7 +672,6 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
         Ok(b) => b,
         Err(diagnostics) => {
             report(&diagnostics);
-            // `build` names the code in the heading; `check` keeps the plain `error:` others match on.
             let render = if args.command == "build" {
                 diag::render_with_code
             } else {
@@ -790,7 +725,6 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
             "warning: `seed: true` imports the files of synced kinds, and no kind has `sync`: nothing is seeded. Add `sync: \"content/<kind>/*.md\"` to a kind, or remove `seed`."
         );
     }
-    // A project that ran `spacepress init`: its agent files follow the config and the compiler.
     let agent_files = (!args.quiet)
         .then(|| super::init::stale_hint(&project, &built.schema))
         .flatten();
@@ -816,8 +750,6 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    // Dev supplies its last successfully applied snapshot. Check the exact candidate before
-    // emitting either a migration or a snapshot, so a rejected save cannot poison the next build.
     if let Some(path) = &args.preserve_data {
         let previous =
             match std::fs::read(path).and_then(|bytes| serde_json::from_slice(&bytes).map_err(std::io::Error::other)) {
@@ -841,7 +773,6 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
         eprintln!("error: couldn't write migrations or the client: {e}");
         return ExitCode::from(1);
     }
-    // A project that syncs commits its sync bases, and nothing else under .sp (design §5.4).
     if built.schema.collections.values().any(|c| c.sync.is_some())
         && let Err(e) = crate::sync::git::ignore_build_output(&project)
     {
@@ -855,7 +786,6 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
     let out = match emit_wp_content(&project, &root, &built) {
         Ok(directory) => directory,
         Err(error) => {
-            // Some I/O errors display as an empty string; their debug form still names the cause.
             let message = error.to_string();
             if message.is_empty() {
                 eprintln!("error: couldn't write wp-content: {error:?}");
@@ -901,7 +831,6 @@ mod tests {
             .join(crate::pipeline::LEDGER)
             .join("20261121180000_7k9m2x_init");
         std::fs::create_dir_all(&folder).unwrap();
-        // Missing ops.json inside a migration folder is an error.
         let error = read_previous(project.path(), &crate::layout::Layout::default()).unwrap_err();
         assert!(
             error
@@ -913,7 +842,6 @@ mod tests {
     }
 
     #[test]
-    // APFS rejects this fixture at creation; Linux permits the filename the reader must refuse.
     #[cfg(target_os = "linux")]
     fn a_migration_file_name_that_is_not_utf8_is_an_error_not_skipped() {
         use std::os::unix::ffi::OsStrExt as _;
@@ -945,18 +873,15 @@ mod tests {
         let error = read_previous(project.path(), &crate::layout::Layout::default()).unwrap_err();
         assert_eq!(error.message, "sp/migrations/ moved to sp/_generated/migrations/");
 
-        // Custom subdirectories still refuse a legacy `<dir>/migrations/` ledger.
         std::fs::create_dir_all(project.path().join("cms/migrations")).unwrap();
         let cms_err = read_previous(project.path(), &crate::layout::Layout::new("cms").unwrap()).unwrap_err();
         assert_eq!(cms_err.message, "cms/migrations/ moved to cms/_generated/migrations/");
 
-        // Root-dir layout (`dir: "."`) never had a legacy SpacePress ledger, so a root `migrations/` dir is ignored.
         std::fs::create_dir_all(project.path().join("migrations")).unwrap();
         let root_prev = read_previous(project.path(), &crate::layout::Layout::new(".").unwrap()).unwrap();
         assert!(root_prev.ids.is_empty());
     }
 
-    /// Every changed file is linted, not only the first: a syntax error anywhere fails the build.
     #[test]
     fn php_lint_reports_a_syntax_error_in_any_file() {
         if std::process::Command::new("php").arg("-v").output().is_err() {

@@ -75,7 +75,6 @@ pub mod host_contract;
 pub mod runtime_assets;
 #[cfg(feature = "host")]
 pub mod store;
-// The front matter reader is part of the core: `page.md` routes parse with it in every build.
 pub mod sync;
 pub mod theme;
 #[cfg(target_arch = "wasm32")]
@@ -87,7 +86,6 @@ mod docs_files {
     include!(concat!(env!("OUT_DIR"), "/skills_files.rs"));
 }
 
-/// Lowercase hexadecimal of `bytes`.
 pub(crate) fn hex(bytes: impl AsRef<[u8]>) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let bytes = bytes.as_ref();

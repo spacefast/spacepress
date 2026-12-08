@@ -1,10 +1,3 @@
-// The `emdash` module for EmDash's official Astro templates, over a SpacePress site's API
-// (`/wp-json/spacepress/v1`). spEmdash() points `emdash` here, so a template's
-// `import { getEmDashCollection } from "emdash"` reads SpacePress kinds with no code in the template.
-//
-// The SpacePress app is expected to declare what the templates read: `posts` and `pages` collections
-// (title, body, excerpt, cover, seoTitle, seoDescription), `category`, `tag` and `credits`
-// taxonomies on posts, and a `widgets` global. Missing pieces read as empty.
 import { annotatePreview } from "./edit.js";
 export { getEditMeta } from "./edit.js";
 import { parseHTML } from "linkedom";
@@ -29,10 +22,7 @@ export function backendUrl() {
 }
 
 let connection;
-// Always as an anonymous visitor: the pages this renders are public, whatever credentials the
-// server's environment holds for builds (SP_APP_PASSWORD would show drafts to everyone).
 const site = () => (connection ??= connect({ site: backendUrl(), anonymous: true }));
-// Only site chrome (settings, menus, media refs, widget areas) uses this helper.
 function get(path) {
   const reads = requestContext.getStore()?.reads;
   const pending = reads?.get(path);
@@ -46,7 +36,6 @@ function get(path) {
 }
 const kinds = async () => (await site().describe()).kinds ?? {};
 const has = async (name) => Boolean((await kinds())[name]);
-/** The kind's slug field, or null: then an entry's id is its row id. */
 const slugField = async (kind) => (await kinds())[kind]?.slug ?? null;
 
 const query = (q) => {
@@ -56,15 +45,6 @@ const query = (q) => {
   return s ? `?${s}` : "";
 };
 
-// ------------------------------------------------------------------------------------------------
-// Blocks and entries
-
-/**
- * WordPress's rendered HTML as the Portable Text view the templates read: one block per top-level
- * node (an element, or a run of text), its text for reading time and headings, and `_html` for
- * <PortableText> to render as is. Parsed as HTML, so nesting, void elements and entities are
- * WordPress's own.
- */
 const renderedBlocks = new WeakMap();
 export const wordpressBlockHtml = (block) => renderedBlocks.get(block);
 export function blocksFromHtml(html) {
@@ -108,8 +88,6 @@ async function rendered(kind, ids) {
   return out;
 }
 
-/** Use the attachment's full image plus smaller renditions of the same composition.
- * SpacePress media.sizes may also include hard crops intended for different layouts. */
 function contentImage(cover) {
   if (!cover || typeof cover !== "object") return null;
   if (cover.src) return cover;
@@ -212,7 +190,6 @@ async function entries(kind, list, renderBodies) {
   return shaped.map((row) => entry(spec, row, html.get(row.id), taxonomies));
 }
 
-/** A month (`2026-03`) as a publishedAt range. */
 function monthRange(month) {
   const m = /^(\d{4})-(\d{2})$/.exec(month ?? "");
   if (!m || Number(m[2]) < 1 || Number(m[2]) > 12) return null;
@@ -226,9 +203,6 @@ const and = (...parts) => {
   return p.length === 0 ? undefined : p.length === 1 ? p[0] : { AND: p };
 };
 
-// ------------------------------------------------------------------------------------------------
-// Collections
-
 const fieldName = (name) => ({ published_at: "publishedAt", created_at: "createdAt", updated_at: "updatedAt" })[name] ?? name;
 
 export async function getEmDashCollection(collection, options = {}) {
@@ -237,7 +211,6 @@ export async function getEmDashCollection(collection, options = {}) {
   const bounded = Number.isSafeInteger(options.limit) && options.limit > 0;
   const empty = { entries: [], total: 0, hasMore: bounded ? false : undefined, cacheHint: noCache };
   if (!spec?.columns || (options.status && options.status !== "published")) return empty;
-  // Older adapter cursors are decimal offsets. Keep existing archive URLs readable.
   const start = options.cursor === undefined ? options.offset : options.cursor;
   const offset = /^\d{1,9}$/.test(String(start ?? "")) ? Number(start) : 0;
   const filters = [];
@@ -298,14 +271,12 @@ export async function getEmDashEntry(collection, slug, options = {}) {
   if (staged) {
     annotatePreview(result, collection);
     if (all[collection]?.type === "post") {
-      // The read-only preview can link to the native editor. WordPress authenticates the edit.
       requestContext.getStore().editorUrl = `${backendUrl()}/wp-admin/post.php?post=${encodeURIComponent(row.id)}&action=edit`;
     }
   }
   return { entry: result, isPreview: Boolean(staged), cacheHint: noCache };
 }
 
-/** A draft through a signed preview link: SpacePress's staged-version preview, for the item the token names. */
 async function previewed(collection, slug, token) {
   const [, payload] = /^([^.]+)\./.exec(token) ?? [];
   let claim;
@@ -318,7 +289,6 @@ async function previewed(collection, slug, token) {
   const staged = await site().request("GET", `${API}/${collection}/${claim[1]}/staged?preview=${encodeURIComponent(token)}`).then((r) => r.data).catch(() => null);
   const field = await slugField(collection);
   if (!staged?.row || String((field ? staged.row[field] : staged.row.id) ?? "") !== slug) return null;
-  // A staged version isn't rendered by WordPress: its block markup is shown as saved.
   return { ...staged.row, __html: staged.row.body ?? "" };
 }
 
@@ -356,9 +326,6 @@ export async function getTaxonomyTermsWithCacheHint(taxonomy, options = {}) {
   }
   return { data: roots, cacheHint: noCache };
 }
-
-// ------------------------------------------------------------------------------------------------
-// Site
 
 const mediaRef = async (id) => {
   if (!id) return undefined;
@@ -422,9 +389,6 @@ export async function getSession() {
   return { user: null };
 }
 
-// ------------------------------------------------------------------------------------------------
-// Search and comments
-
 const escapeHtml = (v) => v.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
 function highlight(title, q) {
   const words = q.split(/\s+/).filter(Boolean).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
@@ -476,9 +440,6 @@ export async function getComments(id) {
   };
 }
 
-// ------------------------------------------------------------------------------------------------
-// The rest of the `emdash` surface the templates use
-
 export function decodeSlug(slug) {
   try {
     return slug ? decodeURIComponent(slug) : undefined;
@@ -497,7 +458,7 @@ export async function pageFragments(page) {
   try {
     return (await get(path)) ?? {};
   } catch (error) {
-    if (error.status === 404) return {}; // A site running an earlier SpacePress runtime.
+    if (error.status === 404) return {};
     throw error;
   }
 }
@@ -523,5 +484,4 @@ export function emdashLoader() {
   };
 }
 
-// Native links, rich-text marks, and template CTA helpers use the same allowlist.
 export { sanitizeHref } from "./href.js";

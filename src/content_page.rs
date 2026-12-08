@@ -27,7 +27,6 @@ use sha2::{Digest, Sha256};
 /// The route file name of a content-owned page.
 pub const FILE: &str = "page.md";
 
-/// The front matter keys a `page.md` reads.
 pub(crate) const KEYS: &[&str] = &["title", "description", "status", "canonical", "robots", "id"];
 
 /// One `page.md`, as the build read it.
@@ -80,7 +79,6 @@ fn stem(file: &str) -> String {
     out.trim_matches('_').to_string()
 }
 
-/// The byte offset of 1-based `line` in `text`.
 fn offset(text: &str, line: usize) -> u32 {
     text.split_inclusive('\n')
         .take(line.saturating_sub(1))
@@ -88,7 +86,6 @@ fn offset(text: &str, line: usize) -> u32 {
         .sum::<usize>() as u32
 }
 
-/// The line a top-level front matter key is on, for diagnostics.
 fn key_line(text: &str, key: &str) -> usize {
     text.lines()
         .position(|l| {
@@ -98,7 +95,6 @@ fn key_line(text: &str, key: &str) -> usize {
         .map_or(1, |i| i + 1)
 }
 
-/// A body that opens with `# Heading`: the heading's text, and the body after it.
 pub(crate) fn leading_heading(body: &str) -> Option<(String, String)> {
     let trimmed = body.trim_start_matches('\n');
     let (first, rest) = trimmed.split_once('\n').unwrap_or((trimmed, ""));
@@ -116,7 +112,6 @@ pub(crate) fn leading_heading(body: &str) -> Option<(String, String)> {
 pub fn register(program: &loader::Program, ext: &mut extract::Extracted) -> Result<(), Diag> {
     let first = program.layout.root_path(&program.root);
     let mut pages = Vec::new();
-    // One id space: the page.tsx `route` exports already in the table, then each page.md's `id:`.
     let mut ids: Vec<(String, String, Span)> = ext
         .schema
         .app
@@ -143,7 +138,6 @@ pub fn register(program: &loader::Program, ext: &mut extract::Extracted) -> Resu
                 end: start,
             }
         };
-        // One Page has one URL: a dynamic segment would give it many.
         if let Some(dynamic) = route.segments.iter().find(|s| !matches!(s, Segment::Literal(_))) {
             let name = match dynamic {
                 Segment::Param(n) => format!("[{n}]"),
@@ -184,7 +178,6 @@ pub fn register(program: &loader::Program, ext: &mut extract::Extracted) -> Resu
             }
         };
         let (title, body) = match (text_key("title")?, leading_heading(&body)) {
-            // The same heading in both places is shown once, as the Page title.
             (Some(title), Some((heading, rest))) if heading == title => (title, rest),
             (Some(title), _) => (title, body),
             (None, Some((heading, rest))) => (heading, rest),
@@ -226,7 +219,6 @@ pub fn register(program: &loader::Program, ext: &mut extract::Extracted) -> Resu
             }
         }
         let description = text_key("description")?;
-        // `id: notes.colophon` keeps the Page when the file moves to another URL.
         let id = match text_key("id")? {
             None => None,
             Some(id)
@@ -248,15 +240,11 @@ pub fn register(program: &loader::Program, ext: &mut extract::Extracted) -> Resu
             Some(Segment::Literal(l)) => l.clone(),
             _ => "home".into(),
         };
-        // `a-b/` and `a_b/` spell one stem; the path's hash keeps their functions apart.
         let stem = format!(
             "{}_{}",
             stem(&route.file),
             crate::hex(&Sha256::digest(route.file.as_bytes())[..4])
         );
-        // Keyed by URL, or by its `id`: the Page stands for the address, so moving the file between
-        // route groups (`(site)/guide` → `(docs)/guide`) keeps its Page, and an `id` keeps it when
-        // the address changes too.
         let key = match &id {
             Some((id, span)) => {
                 if let Some(other) = ids.iter().find(|(i, _, _)| i == id) {

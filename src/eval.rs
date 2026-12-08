@@ -27,7 +27,6 @@ pub enum Ctl {
 }
 
 impl Ctl {
-    /// The same control result again, for a later import of a module that ended with it.
     fn replay(&self) -> Ctl {
         match self {
             Ctl::Err(d) => Ctl::Err(d.clone()),
@@ -92,8 +91,6 @@ impl ValueIterator {
     }
 }
 
-/// Where a destructuring-assignment leaf reads its value: already read (array elements, rests)
-/// or a property read that runs after the leaf resolves its target.
 enum PatternSource {
     Value(Value),
     Property(Value, String),
@@ -107,14 +104,10 @@ enum ValuePlace {
 enum Flow {
     Normal,
     Return(Value),
-    /// `break` or `break label`.
     Break(Option<String>),
-    /// `continue` or `continue label`.
     Continue(Option<String>),
 }
 
-/// What a loop does with the flow its body ended with. `labels` are the labels directly on the
-/// loop statement: a labeled `continue` naming one of them continues this loop.
 enum LoopStep {
     Next,
     Exit,
@@ -198,8 +191,6 @@ fn require_callable(value: &Value, span: Span) -> R<()> {
     }
 }
 
-/// A byte object built at module scope. Its arguments must be plain data; compiled code rebuilds
-/// it once per request through the same runtime constructor.
 fn native_value(constructor: &'static str, method: Option<Rc<str>>, args: Vec<Value>, span: Span) -> R<Value> {
     fn plain(value: &Value, seen: &mut HashSet<usize>) -> bool {
         match value {
@@ -223,7 +214,6 @@ fn native_value(constructor: &'static str, method: Option<Rc<str>>, args: Vec<Va
     })))
 }
 
-/// Runtime tokens may be carried through config composition, but never consumed as build-time data.
 fn require_static_data(value: &Value, span: Span) -> R<()> {
     let mut seen = HashSet::new();
     let mut stack = vec![value.clone()];
@@ -248,7 +238,6 @@ fn require_static_data(value: &Value, span: Span) -> R<()> {
     Ok(())
 }
 
-/// Pure conversions do not execute user-defined ToPrimitive hooks.
 fn require_static_coercion(value: &Value, span: Span) -> R<()> {
     require_static_data(value, span)?;
     let mut seen = HashSet::new();
@@ -342,7 +331,6 @@ pub const SERVER_EXPORTS: &[&str] = &[
     "parseMinorUnits",
     "formatMinorUnits",
 ];
-/// Type-only exports of `"spacepress/server"`: importable, erased.
 const SERVER_TYPES: &[&str] = &[
     "Db",
     "ReadOnlyDb",
@@ -380,7 +368,6 @@ const SERVER_TYPES: &[&str] = &[
     "EnqueueOptions",
     "FileRule",
 ];
-/// Type-only exports of `"first"`: importable, erased.
 const SP_TYPES: &[&str] = &[
     "InferSelectModel",
     "InferInsertModel",
@@ -498,7 +485,6 @@ const GLOBALS: &[&str] = &[
     "FormData",
     "Blob",
     "AbortController",
-    // Bytes and text encoding (runtime/SpacePress/JsBinary.php).
     "ArrayBuffer",
     "SharedArrayBuffer",
     "DataView",
@@ -549,8 +535,6 @@ pub const BINARY_GLOBALS: &[&str] = &[
 /// JavaScript.
 pub const TYPED_BINARY_GLOBALS: &[&str] = &["ArrayBuffer", "Uint8Array", "TextEncoder", "TextDecoder", "Blob"];
 
-/// `globalThis` members that host-globals work owns. Detecting them stays refused
-/// until that work defines what SpacePress provides.
 const HOST_GLOBALS: &[&str] = &[
     "fetch",
     "process",
@@ -624,7 +608,6 @@ pub fn global_member(name: &str) -> GlobalMember {
 /// Host objects whose `typeof` is the constant `"object"`, also through `globalThis.`.
 pub const HOST_OBJECTS: &[&str] = &["navigator", "process"];
 
-/// The product token exposed to package code in both the evaluator and generated PHP.
 pub(crate) const NAVIGATOR_USER_AGENT: &str = "SpacePress";
 
 /// `typeof` of a provided global, matching JavaScript.
@@ -665,24 +648,17 @@ pub struct Evaluator<'p> {
     exports: Vec<IndexMap<String, Value>>,
     namespaces: Vec<Option<Value>>,
     evaluating: Vec<bool>,
-    /// How a module's evaluation failed, by id: importing it again ends the same way, not as a cycle.
     failed_modules: Vec<Option<Ctl>>,
     steps: u64,
     depth: usize,
     /// Span of each property in an object literal: (allocation, key).
     pub key_spans: HashMap<(usize, String), Span>,
-    // Retain collided objects so allocation identities cannot be reused.
     duplicate_keys: HashMap<usize, (Value, Vec<(String, Span)>)>,
-    /// Labels directly on the statement being executed, taken by the loop they label.
     pending_labels: Vec<String>,
     /// Allocations of module namespace objects. Node binds such a namespace as `this`
     /// for `ns.f()`, and it's frozen and holds live bindings, which a copy can't reproduce.
     pub namespace_imports: HashSet<usize>,
-    /// `import { x } from "spacepress:db"` bindings, filled once every app module has registered
-    /// (see [`Evaluator::bind_db`]): (scope, local name, kind name, span).
     db_imports: Vec<(Rc<Scope>, String, String, Span)>,
-    /// The registered kinds, once [`Evaluator::bind_db`] has run: later `"spacepress:db"` imports (the
-    /// `sp/wp-hooks/` modules) bind on the spot.
     db_kinds: Option<IndexMap<String, Value>>,
     /// The object literal that defines each method reading `this`, keyed by the closure's
     /// allocation. The compiler types that method's `this` as its object and compiles it only as
@@ -950,7 +926,6 @@ impl<'p> Evaluator<'p> {
         }
         let fresh = self.module_scopes[id].is_none();
         match self.eval_module_once(id) {
-            // Any failure, a catchable throw included, ends this evaluation: it is no longer in progress.
             Err(ctl) if fresh => {
                 self.evaluating[id] = false;
                 self.failed_modules[id] = Some(ctl.replay());
@@ -971,8 +946,6 @@ impl<'p> Evaluator<'p> {
         let module = self.program.modules[id].clone();
         let scope = Scope::new(None, id);
         self.module_scopes[id] = Some(scope.clone());
-        // A stylesheet or image import (`crate::assets`): no code. A CSS module's default export is
-        // its class map, an image's is its URL, and a plain stylesheet exports nothing.
         if let Some(asset) = self.program.assets.get(&id) {
             let default = match asset.kind {
                 crate::assets::Kind::CssModule => Some(Value::object(
@@ -1007,7 +980,6 @@ impl<'p> Evaluator<'p> {
             declare(&scope, crate::lower::COMMONJS_THIS, exports.clone(), false);
             (wrapper, names)
         });
-        // Dependencies first, like ESM. A CommonJS module loads its `require` targets lazily.
         for stmt in &module.body {
             // A type-only import is erased, as TypeScript does: it never runs its target, so a
             // `import type { X } from "../index.js"` back edge is not an evaluation cycle.
@@ -1036,8 +1008,6 @@ impl<'p> Evaluator<'p> {
             }
         }
         if import_failed {
-            // Each failure is recorded as it happens, in source order. The last diagnostic goes
-            // back as the module's error, which callers report after the recorded ones.
             let last = self.diagnostics.pop().expect("a failed import records its error");
             return Err(Ctl::Err(last));
         }
@@ -1107,8 +1077,6 @@ impl<'p> Evaluator<'p> {
                         .filter(|(k, _)| *k != "default")
                         .map(|(k, v)| (k.clone(), v.clone()))
                         .collect();
-                    // A module's own exports win over `export *` wherever they sit, and the first
-                    // star that has a name keeps it, as `import_ann` reads them.
                     let own = own_exports(&self.program.modules[id].body);
                     for (k, v) in all {
                         if !own.contains(&k) {
@@ -1149,7 +1117,6 @@ impl<'p> Evaluator<'p> {
         let [Value::Str(spec)] = args else {
             return err(span, "require() needs one string literal");
         };
-        // Node built-ins resolve through the same lookup as `import` (`builtins::module`).
         if let Some(module) = crate::builtins::module(spec) {
             return Ok(node_default(module));
         }
@@ -1171,7 +1138,6 @@ impl<'p> Evaluator<'p> {
         Ok(self.exports[target].get("default").cloned().unwrap_or(Value::Undef))
     }
 
-    /// Whether `name` is a type that a dynamic module erased, directly or through re-exports.
     fn erased_type_export(&self, module: usize, name: &str, depth: usize) -> bool {
         let m = &self.program.modules[module];
         if depth > 64 || !m.dynamic || self.exports[module].contains_key(name) {
@@ -1214,17 +1180,12 @@ impl<'p> Evaluator<'p> {
             })
     }
 
-    /// The declared type of `name` as `source` exports it (`export const ICONS: Record<string,
-    /// string> = …`), so compiled code reading the import types it as its module declared it.
-    /// Follows `export { x }`, `export { x } from` and `export * from` through other modules, and
-    /// a re-exported import keeps the annotation its own import carried.
     fn import_ann(&self, from: usize, source: &str, name: &str) -> Option<(TyAnn, usize)> {
         let mut seen = HashSet::new();
         let mut target = *self.program.resolved.get(&(from, source.to_string()))?;
         let mut name = name.to_string();
         while seen.insert((target, name.clone())) {
             let module = &self.program.modules[target];
-            // The local name `name` is exported under: itself, or `export { local as name }`.
             let mut local = name.clone();
             let mut next = None;
             // A local export wins over `export *`, as in ESM.
@@ -1330,8 +1291,6 @@ impl<'p> Evaluator<'p> {
             };
         }
         if self.program.modules[from].react_island {
-            // Tier 3 React islands only run their stub metadata exports at build time;
-            // browser imports are bundled directly by Vite/Rolldown.
             if let Some(&target) = self.program.resolved.get(&(from, source.to_string()))
                 && let Some(v) = self.exports[target].get(name)
             {
@@ -1454,8 +1413,6 @@ impl<'p> Evaluator<'p> {
         Ok(namespace)
     }
 
-    /// Binds one import statement's names. Each name that fails is recorded at once, with the
-    /// diagnostics resolving a name records, and sets `failed`; the others still bind.
     fn bind_imports(
         &mut self,
         id: usize,
@@ -1550,7 +1507,6 @@ impl<'p> Evaluator<'p> {
                     | Builtin::NodeModule(module @ crate::builtins::BuiltinModule::Events, Some("EventEmitter")),
                 ) = &value
                 {
-                    // `const { createHash } = require("node:crypto")`: each name is that export.
                     if rest.is_some() {
                         return err(
                             *span,
@@ -1568,7 +1524,6 @@ impl<'p> Evaluator<'p> {
                 }
                 let obj: &ObjCell = match &value {
                     Value::Object(obj) => obj,
-                    // A function's own properties (`const { types } = require("ret")`).
                     Value::Closure(c) => &c.props,
                     _ => return err(*span, format!("can't destructure {} as an object", value.describe())),
                 };
@@ -1738,7 +1693,6 @@ impl<'p> Evaluator<'p> {
     }
 
     fn exec(&mut self, stmt: &Stmt, scope: &Rc<Scope>) -> R<Flow> {
-        // Labels apply to this statement only; a loop keeps them for `continue label`.
         let labels = std::mem::take(&mut self.pending_labels);
         match stmt {
             Stmt::Decl {
@@ -2381,7 +2335,6 @@ impl<'p> Evaluator<'p> {
                 };
                 self.record_duplicates(&v, duplicates);
                 if let Value::Object(o) = &v {
-                    // A method written in this literal that reads `this` and still holds its key.
                     let mut home = false;
                     for p in props {
                         if let Prop::KV(PropKey::Static(k), value) = p
@@ -2394,8 +2347,6 @@ impl<'p> Evaluator<'p> {
                             self.method_homes.insert(Rc::as_ptr(c) as usize, (c.clone(), o.clone()));
                         }
                     }
-                    // A field whose value is its own last `key: value as T` property is declared
-                    // `T`; a key a later property or spread wrote again keeps its value's type.
                     if home {
                         let last = |k: &str| spans.iter().rev().find(|(key, _)| key == k).map(|(_, span)| *span);
                         for p in props {
@@ -2417,8 +2368,6 @@ impl<'p> Evaluator<'p> {
             }
             ExprKind::Func(f) => Value::Closure(Rc::new(Closure::new(f.clone(), scope.clone()))),
             ExprKind::Unary(op, x) => {
-                // `typeof globalThis.process` / `typeof globalThis.navigator`: the host objects are
-                // detectable, though reading them through `globalThis` is refused.
                 if *op == UnOp::TypeOf
                     && let ExprKind::Member { obj, prop, .. } = &x.kind
                     && HOST_OBJECTS.contains(&prop.as_str())
@@ -2554,7 +2503,6 @@ impl<'p> Evaluator<'p> {
                             return Err(Ctl::Short);
                         }
                         if matches!(recv, Value::Column(_)) {
-                            // Column modifiers point at `.max(...)`, not at the start of the chain.
                             call_span = Span {
                                 start: prop_span.start,
                                 ..e.span
@@ -2584,7 +2532,6 @@ impl<'p> Evaluator<'p> {
                     return Err(Ctl::Short);
                 }
                 let argv = self.eval_args(args, scope)?;
-                // `json<T>()`: the type argument types the field.
                 if matches!(f, Value::Builtin(Builtin::Column(ColType::Json))) && !type_args.is_empty() {
                     if type_args.len() != 1 {
                         return err_help(
@@ -2605,7 +2552,6 @@ impl<'p> Evaluator<'p> {
                 {
                     self.call_method(receiver, method, argv, call_span)?
                 } else if let (Some(receiver), Value::Closure(c)) = (receiver, &f) {
-                    // `o.m(...)`: an ordinary function that reads `this` receives `o`.
                     self.call_with_this(c, receiver, argv, call_span)?
                 } else {
                     self.call(&f, argv, call_span)?
@@ -2643,7 +2589,6 @@ impl<'p> Evaluator<'p> {
                         );
                     }
                     Value::Builtin(Builtin::Global(g @ ("Map" | "Set"))) => {
-                        // Module constants like `new Set([404])`: build-time contents, one runtime collection.
                         let set = g == "Set";
                         let mut entries: Vec<(Value, Value)> = Vec::new();
                         if let Some(source) = argv
@@ -2878,8 +2823,6 @@ impl<'p> Evaluator<'p> {
             if surface == "column"
                 && let Some((message, fix)) = removed_modifier(prop)
             {
-                // Calling `.notNull()` records its diagnostic and returns the column, so the chain
-                // and the rest of the config are still checked (`call_method`).
                 if prop == "notNull" {
                     return Ok(Value::Bound(Rc::new(v.clone()), Rc::from(prop)));
                 }
@@ -2932,7 +2875,6 @@ impl<'p> Evaluator<'p> {
             Value::Regex(p, _) if prop == "source" => Ok(Value::str(&crate::builtins::regex_source(p))),
             Value::Regex(_, f) if prop == "flags" => Ok(Value::str(f)),
             Value::Num(_) | Value::Column(_) | Value::Regex(..) => bound(),
-            // `kind.on({ ... })`: the hooks method, never a field (spec §2.8).
             Value::Collection(c) if prop == "on" && !c.columns.contains_key(prop) => {
                 Ok(Value::Bound(Rc::new(v.clone()), Rc::from(prop)))
             }
@@ -2963,9 +2905,7 @@ impl<'p> Evaluator<'p> {
                 span,
                 "`db` only works inside handlers and components, which run in PHP at request time",
             ),
-            // `f.*`: field builders namespace (`f.text()`, `f.integer()`, `f.ref()`, ...).
             Value::Builtin(Builtin::FieldNamespace) => field_export(prop, span),
-            // `wp.action(...)` / `wp.filter(...)` from `"spacepress/server/wp"`.
             Value::Builtin(Builtin::WpServer) if matches!(prop, "action" | "filter") => {
                 Ok(Value::Bound(Rc::new(v.clone()), Rc::from(prop)))
             }
@@ -3074,8 +3014,6 @@ impl<'p> Evaluator<'p> {
         }
     }
 
-    /// Calls `f` with `this` bound to `receiver`. Only an ordinary function that reads `this`
-    /// takes it, as its hidden first parameter (`Func::receives_this`); others ignore it.
     fn call_with_this(&mut self, f: &Rc<Closure>, receiver: Value, mut args: Vec<Value>, span: Span) -> R<Value> {
         if f.func.receives_this && !f.func.is_arrow {
             args.insert(0, receiver);
@@ -3091,8 +3029,6 @@ impl<'p> Evaluator<'p> {
         self.call_closure_raw(f, args, span)
     }
 
-    /// An accessor property's getter, called with the object it was read from as `this`.
-    /// A property with only a setter reads as `undefined`.
     fn call_getter(&mut self, accessor: &AccessorVal, receiver: &Value, span: Span) -> R<Value> {
         match &accessor.get {
             Value::Undef => Ok(Value::Undef),
@@ -3169,9 +3105,6 @@ impl<'p> Evaluator<'p> {
         }
     }
 
-    /// An array method's callback: a global builtin (`.filter(Boolean)`, `Array.from(xs, Number)`)
-    /// receives only the arguments its contract takes, as JavaScript ignores the extra index and
-    /// array; `parseInt` keeps the index as its radix, as in JavaScript.
     fn callback(&mut self, f: &Value, mut args: Vec<Value>, span: Span) -> R<Value> {
         if let Value::Builtin(Builtin::Global(g)) = f
             && let Some(max) = crate::builtins::contract("global", g)
@@ -3196,7 +3129,6 @@ impl<'p> Evaluator<'p> {
         }
     }
 
-    /// `extend("posts" | "pages" | "users", options?)`: extends a built-in WordPress entity.
     fn extend_builtin(&mut self, args: Vec<Value>, span: Span) -> R<Value> {
         let mut args = args.into_iter();
         let target = match args.next() {
@@ -3236,7 +3168,6 @@ impl<'p> Evaluator<'p> {
                 );
             }
         };
-        // Split optional `fields` out of options into the columns map, passing remaining keys as options.
         let (columns, options) = match options_arg {
             None => (IndexMap::new(), None),
             Some(ref opts_val) => {
@@ -3336,7 +3267,6 @@ impl<'p> Evaluator<'p> {
         Ok(value)
     }
 
-    /// `wp.action(hook, [options,] handler)` and `wp.filter(hook, [options,] handler)` from `"spacepress/server/wp"`.
     fn wp_hook(&mut self, m: &str, args: Vec<Value>, span: Span) -> R<Value> {
         crate::builtins::check("wp", m, args.len(), crate::builtins::Phase::Evaluator, span).map_err(Ctl::Err)?;
         let filter = m == "filter";
@@ -3477,7 +3407,6 @@ impl<'p> Evaluator<'p> {
                 Ok(value)
             }
             Builtin::Collection(kind) => {
-                // `taxonomy(fields?, options)`: a taxonomy may declare no fields of its own.
                 let cols_val = match arg(0) {
                     Value::Object(options) if *kind == StorageKind::Product => options
                         .borrow()
@@ -3506,7 +3435,6 @@ impl<'p> Evaluator<'p> {
                         }
                     }
                 }
-                // Every kind with rows has the integer `id`; declaration and reference evaluation see the same one.
                 if let Some(authored) = columns.get("id") {
                     return err_help(
                         authored.span,
@@ -3541,7 +3469,6 @@ impl<'p> Evaluator<'p> {
             Builtin::Column(ty) => self.make_column(ty.name(), &args, span),
             Builtin::Field(name) => self.make_column(name, &args, span),
             Builtin::DefineGlobal => {
-                // `global(fields, options?)`: the export names it.
                 if let Value::Str(name) = arg(0) {
                     return err_help(
                         span,
@@ -3600,7 +3527,6 @@ impl<'p> Evaluator<'p> {
                     k @ Value::Collection(_) if matches!(&k, Value::Collection(c) if c.kind.term()) => {
                         RefTarget::Kind(k)
                     }
-                    // A taxonomy declared later: checked once every kind is registered.
                     Value::Closure(f) => RefTarget::Thunk(f),
                     other => {
                         let what = match &other {
@@ -3662,7 +3588,6 @@ impl<'p> Evaluator<'p> {
                     "pass the dashboard as an object literal: `export const ops = adminDashboard({ title: \"Operations\", widgets: [...] })`",
                 ),
             },
-            // The placeholder SpacePress Admin fills from the item (runtime/admin/apps/packages/screens).
             Builtin::Item => match arg(0) {
                 Value::Str(path)
                     if !path.is_empty()
@@ -3755,7 +3680,6 @@ impl<'p> Evaluator<'p> {
                 ),
             },
             Builtin::Files => {
-                // `files(options)`: the export names the bucket.
                 let options = arg(0);
                 if let Value::Str(name) = &options {
                     return err_help(
@@ -3883,9 +3807,7 @@ impl<'p> Evaluator<'p> {
             Builtin::Static(g, m) => self.call_static(g, m, args, span),
             Builtin::Require(from) => self.require(*from, &args, span),
             Builtin::ObjectPrototype => err(span, "Object.prototype isn't a function"),
-            // Called plainly, `this` is undefined, which every modeled method rejects.
             Builtin::ObjectPrototypeMethod(m) => self.object_prototype_method(m, &Value::Undef, &args, span),
-            // `export const cart = sharedState({ items: [] })`: the value is its initial state.
             Builtin::Client("sharedState") => Ok(args.into_iter().next().unwrap_or(Value::Undef)),
             Builtin::Client(name) => err_help(
                 span,
@@ -3910,7 +3832,6 @@ impl<'p> Evaluator<'p> {
         }
     }
 
-    /// An object of column builders (collection columns, sub-fields, layouts, global fields).
     fn fields_object(&self, v: &Value, span: Span, what: &str) -> R<IndexMap<String, Rc<ColBuilder>>> {
         let Value::Object(o) = v else {
             return err(span, what.to_string());
@@ -3933,7 +3854,6 @@ impl<'p> Evaluator<'p> {
         Ok(out)
     }
 
-    /// `text()`, `email()`, `select(["a", "b"])`, `group({ title: text() })`, ...
     fn make_column(&self, builder: &'static str, args: &[Value], span: Span) -> R<Value> {
         if let Some((message, fix)) = removed_builder(builder) {
             return err_help(span, message, fix);
@@ -3963,7 +3883,6 @@ impl<'p> Evaluator<'p> {
         let mut c = ColBuilder::new(ty, span);
         let opts_val = args.first().cloned().unwrap_or(Value::Undef);
         match builder {
-            // `file(decks)`: the exported `files()` value (ruling 12).
             "file" => match &opts_val {
                 Value::FileBucket(b) => {
                     c.bucket = Some(b.clone());
@@ -4095,7 +4014,6 @@ impl<'p> Evaluator<'p> {
         Ok(Value::Column(Rc::new(c)))
     }
 
-    /// `select(["a", "b"])`: the options, in order.
     fn select_options(&self, v: &Value, span: Span) -> R<Vec<String>> {
         let items = match v {
             Value::Array(items) => items,
@@ -4157,7 +4075,6 @@ impl<'p> Evaluator<'p> {
                 require_static_data(value, span)?;
             }
         }
-        // hasOwn reads an object's keys only; env() tokens among its values are carried, not consumed.
         if g == "Symbol" {
             crate::builtins::check(g, m, args.len(), crate::builtins::Phase::Evaluator, span).map_err(Ctl::Err)?;
             return match (m, args.first()) {
@@ -4569,7 +4486,6 @@ impl<'p> Evaluator<'p> {
         })
     }
 
-    /// `Object.prototype.<m>.call(this, ...args)` for the modeled methods.
     fn object_prototype_method(&mut self, m: &str, this: &Value, args: &[Value], span: Span) -> R<Value> {
         if matches!(this, Value::Undef | Value::Null) && m != "toString" {
             return err(
@@ -4604,8 +4520,6 @@ impl<'p> Evaluator<'p> {
         }
     }
 
-    /// `Object.defineProperty(target, key, descriptor)` at build time, on a plain object or a
-    /// function (its own properties). See docs/decisions/2026-11-12-commonjs-interop-helpers.md.
     fn define_property(&mut self, args: &[Value], span: Span) -> R<Value> {
         let target = args.first().cloned().unwrap_or(Value::Undef);
         if self.is_module_namespace(&target) {
@@ -4669,8 +4583,6 @@ impl<'p> Evaluator<'p> {
             && matches!(&target, Value::Object(o) if !o.null_prototype())
             && !cell.borrow().contains_key(&key)
         {
-            // defineProperty creates an own `__proto__` data property; SpacePress's objects can't hold
-            // one beside the prototype accessor.
             return err_help(
                 span,
                 "defining an own `__proto__` property isn't supported",
@@ -4701,7 +4613,6 @@ impl<'p> Evaluator<'p> {
             }))
         } else {
             match &existing {
-                // A generic descriptor ({ enumerable }) keeps an accessor an accessor.
                 Some(Value::Accessor(a)) if descriptor.value.is_none() && descriptor.writable.is_none() => {
                     Value::Accessor(a.clone())
                 }
@@ -4788,7 +4699,6 @@ impl<'p> Evaluator<'p> {
             }
             Value::Column(c) => column_method(c, m, &args, span),
             Value::Builtin(Builtin::WpServer) => self.wp_hook(m, args, span),
-            // `.on({ beforeCreate, ... })` (spec §2.8, ruling 18): handlers in call order; returns the kind.
             Value::Collection(c) if m == "on" => {
                 let extra = args.len() > 1;
                 let handlers = args.into_iter().next().unwrap_or(Value::Undef);
@@ -4799,7 +4709,6 @@ impl<'p> Evaluator<'p> {
                         "write `.on({ beforeCreate({ data, user, db }) { ... } })`",
                     );
                 }
-                // Ruling 18: hooks belong to the declaration, so another file can't add them.
                 if span.file != c.span.file {
                     return err_help(
                         span,
@@ -5227,8 +5136,6 @@ fn admin_export(name: &str, span: Span) -> R<Value> {
     }))
 }
 
-/// `"spacepress/styles"`: each starter is a fresh plain object, so a config that changes its copy
-/// changes nothing another import sees; `defineStyle` returns what it's given, typed.
 fn styles_export(name: &str, span: Span) -> R<Value> {
     if name == "defineStyle" {
         return Ok(Value::Builtin(Builtin::DefineStyle));
@@ -5253,7 +5160,6 @@ fn styles_export(name: &str, span: Span) -> R<Value> {
     }
 }
 
-/// A JSON value as the evaluator's plain data.
 fn from_json(value: &serde_json::Value) -> Value {
     use serde_json::Value as J;
     match value {
@@ -5615,7 +5521,6 @@ fn node_export(module: crate::builtins::BuiltinModule, name: &str, span: Span) -
 
 /// Names exported by `"spacepress/server/wp"`.
 pub const WORDPRESS_EXPORTS: &[&str] = &["wp", "abilities"];
-/// Type-only exports of `"spacepress/server/wp"`: importable, erased.
 const WORDPRESS_TYPES: &[&str] = &[
     "Abilities",
     "AbilityName",
@@ -5657,7 +5562,6 @@ fn wordpress_export(name: &str, span: Span) -> R<Value> {
     }))
 }
 
-/// Functions are ready immediately; lexical names are reserved until initialized.
 fn hoist(body: &[Stmt], scope: &Rc<Scope>) {
     let module_level = scope.is_module_scope();
     for stmt in body {
@@ -5689,7 +5593,6 @@ fn hoist(body: &[Stmt], scope: &Rc<Scope>) {
 /// `var` belongs to the nearest function or module, even when its declaration
 /// sits in a branch that never executes. Do not traverse nested functions.
 fn hoist_vars(body: &[Stmt], scope: &Rc<Scope>) {
-    // Only `var x: T` types its binding: in `var { a }: { a: T }` the type is the whole pattern's.
     fn binding(pat: &Pat, ann: &Option<TyAnn>, scope: &Rc<Scope>) {
         let ann = &ann.as_ref().filter(|_| matches!(pat, Pat::Id(..))).cloned();
         let mut names = Vec::new();
@@ -6224,7 +6127,6 @@ impl Evaluator<'_> {
     }
 }
 
-/// A builder the authoring surface deleted: (message, fix).
 fn removed_builder(builder: &str) -> Option<(&'static str, &'static str)> {
     match builder {
         "real" => Some((
@@ -6235,7 +6137,6 @@ fn removed_builder(builder: &str) -> Option<(&'static str, &'static str)> {
     }
 }
 
-/// A builder option the authoring surface deleted: (message, fix).
 fn removed_option(builder: &str, option: &str) -> Option<(&'static str, &'static str)> {
     match (builder, option) {
         ("text", "enum") => Some((
@@ -6250,7 +6151,6 @@ fn removed_option(builder: &str, option: &str) -> Option<(&'static str, &'static
     }
 }
 
-/// `group({ fields: { ... } })` and `blocks({ layouts: { ... } })`, the deleted wrappers.
 fn refuse_wrapped(builder: &str, v: &Value, key: &str, span: Span) -> R<()> {
     let Value::Object(o) = v else { return Ok(()) };
     let o = o.borrow();
@@ -6522,7 +6422,6 @@ const MODIFIERS: &[&str] = &[
     "alias",
 ];
 
-/// A modifier the authoring surface deleted: (message, fix).
 fn removed_modifier(m: &str) -> Option<(&'static str, &'static str)> {
     Some(match m {
         "references" => (
@@ -6564,7 +6463,6 @@ pub fn kind_phrase(ty: ColType) -> String {
     format!("{article} {n} column")
 }
 
-/// The §1.2 table: which modifiers each column kind accepts. Returns (message, fix).
 fn modifier_invalid(c: &ColBuilder, m: &str) -> Option<(String, String)> {
     use ColType as T;
     let ty = c.ty;
@@ -6650,7 +6548,6 @@ impl ColBuilder {
     }
 }
 
-/// `() => new Date()` on a timestamp column means "now"; no compiled function needed.
 fn returns_new_date(f: &Func) -> bool {
     let body = match &f.body {
         FnBody::Expr(e) => e,
@@ -6796,7 +6693,6 @@ fn slice_bounds(len: f64, start: &Value, end: &Value) -> (usize, usize) {
     (clamp(start, 0.0), clamp(end, len))
 }
 
-/// Own string names of Object.prototype and Array.prototype, as Node reports them.
 const OBJECT_PROTOTYPE: &[&str] = &[
     "constructor",
     "__defineGetter__",
@@ -6854,10 +6750,6 @@ const ARRAY_PROTOTYPE: &[&str] = &[
     "toString",
 ];
 
-/// `key in object` during configuration evaluation, for the plain data values the evaluator
-/// models. Runtime `Js::hasProperty` covers every runtime value.
-/// `Object.defineProperty(C.prototype, symbol, { value, ... })` while the module is evaluated:
-/// the class descriptor records the data property, and compiled code sees it on the prototype.
 fn define_prototype_symbol(class: &Rc<ClassValue>, args: &[Value], span: Span) -> R<Value> {
     let help = "brand the prototype with a symbol key and a data descriptor, as in Object.defineProperty(C.prototype, Symbol.for(\"brand\"), { value: true })";
     let Some(Value::Symbol(key)) = args.get(1) else {
@@ -6972,7 +6864,6 @@ fn same_value(a: &Value, b: &Value) -> bool {
     }
 }
 
-/// The `[object <Tag>]` name `Object.prototype.toString` gives a build-time value.
 fn object_tag(value: &Value) -> &'static str {
     match value {
         Value::Undef => "Undefined",
@@ -6993,7 +6884,6 @@ fn object_tag(value: &Value) -> &'static str {
     }
 }
 
-/// An own string-keyed property of a build-time value and its attributes, or `None`.
 fn own_property(value: &Value, key: &str, span: Span) -> R<Option<(Value, Attrs)>> {
     let index_in = |length: usize| key.parse::<usize>().is_ok_and(|i| i.to_string() == key && i < length);
     let fixed = |enumerable: bool, writable: bool| Attrs {
@@ -7067,7 +6957,6 @@ fn own_property(value: &Value, key: &str, span: Span) -> R<Option<(Value, Attrs)
     })
 }
 
-/// `Object.getOwnPropertyDescriptor(value, key)`: a fresh descriptor object, or `undefined`.
 fn own_property_descriptor(ev: &Evaluator<'_>, args: &[Value], span: Span) -> R<Value> {
     let target = args.first().cloned().unwrap_or(Value::Undef);
     let key = args.get(1).cloned().unwrap_or(Value::Undef);
@@ -7107,8 +6996,6 @@ fn own_property_descriptor(ev: &Evaluator<'_>, args: &[Value], span: Span) -> R<
     Ok(Value::object(map))
 }
 
-/// `Object.create(null)` or `Object.create(Object.prototype)`: a new empty object. Other
-/// prototypes and the second (properties) argument are refused.
 fn object_create(args: &[Value], span: Span) -> R<Value> {
     let help = "SpacePress models `Object.create(null)` and `Object.create(Object.prototype)`; use an object literal for others";
     if args.len() > 1 && !matches!(args[1], Value::Undef) {
@@ -7724,7 +7611,6 @@ pub fn to_json(v: &Value) -> Option<serde_json::Value> {
     })
 }
 
-/// The implicit integer primary key of every kind with rows.
 fn implicit_id(span: Span) -> ColBuilder {
     let mut id = ColBuilder::new(ColType::Integer, span);
     id.primary_key = true;
@@ -7734,7 +7620,6 @@ fn implicit_id(span: Span) -> ColBuilder {
 
 #[cfg(test)]
 mod tests {
-    /// env() takes a name of letters, digits and `_` that doesn't start with a digit.
     #[test]
     fn env_takes_an_identifier_name() {
         let tmp = tempfile::tempdir().unwrap();
@@ -7788,7 +7673,6 @@ mod tests {
         .unwrap();
         let program = crate::loader::load(&entry).unwrap();
         let result = super::Evaluator::new(&program).run().unwrap();
-        // Node prints the same for these expressions; parseInt keeps the index as its radix.
         assert_eq!(
             super::to_json(&result).unwrap(),
             serde_json::json!([[1, 2], [1, 2.5], [10, null, 2], ["a", ""], false, [1, null]])
@@ -7809,7 +7693,6 @@ export default [values.map(truth), applyEach(Boolean, values), values.filter(glo
         .unwrap();
         let program = crate::loader::load(&entry).unwrap();
         let result = super::Evaluator::new(&program).run().unwrap();
-        // Node prints the same for these expressions.
         let truthiness = [
             false, false, false, false, false, false, false, true, true, true, true, true,
         ];
@@ -7847,7 +7730,6 @@ export default [values.map(truth), applyEach(Boolean, values), values.filter(glo
         .unwrap();
         let program = crate::loader::load(&entry).unwrap();
         let result = super::Evaluator::new(&program).run().unwrap();
-        // Node prints the same for these expressions.
         assert_eq!(
             super::to_json(&result).unwrap(),
             serde_json::json!([
@@ -7857,7 +7739,6 @@ export default [values.map(truth), applyEach(Boolean, values), values.filter(glo
                 "function"
             ])
         );
-        // Error constructors construct build-time Error values with name, message, stack, and instanceof.
         std::fs::write(
             &entry,
             "const err = new SyntaxError('x');\nexport default [err.name, err.message, err.stack, String(err), err instanceof SyntaxError, err instanceof Error, err instanceof TypeError];",
@@ -8025,7 +7906,6 @@ export default {
             })
         );
 
-        // Deeply nested JSON input returns a build diagnostic without stack overflow.
         std::fs::write(
             &entry,
             r#"
@@ -8039,7 +7919,6 @@ export default JSON.stringify(deep);
         let err = super::Evaluator::new(&program).run().unwrap_err();
         assert!(err.message.contains("nesting depth"), "got: {}", err.message);
 
-        // Exponential acyclic alias expansion returns a build diagnostic before OOM.
         std::fs::write(
             &entry,
             r#"
@@ -8053,7 +7932,6 @@ export default JSON.stringify(v);
         let err = super::Evaluator::new(&program).run().unwrap_err();
         assert!(err.message.contains("size limit"), "got: {}", err.message);
 
-        // Getter-backed toJSON is detected and refused.
         std::fs::write(
             &entry,
             r#"
@@ -8071,7 +7949,6 @@ export default JSON.stringify(o);
     #[test]
     fn missing_default_export_points_to_the_current_file_after_repeated_loads() {
         let tmp = tempfile::tempdir().unwrap();
-        // The loader and CLI keep canonical project paths (macOS aliases /var to /private/var).
         let root = tmp.path().canonicalize().unwrap();
         for name in ["first.ts", "second.ts"] {
             let entry = root.join(name);

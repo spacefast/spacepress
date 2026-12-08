@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace SpacePress\Sync;
 
-/** Stable record identity across sites and files: `zr_` + 20 lowercase hex (§5.3). */
 final class Uid {
 
 	public const PATTERN = '/^zr_[0-9a-f]{20}$/D';

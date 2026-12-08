@@ -29,18 +29,9 @@ use SpacePress\Schema;
  */
 final class Sealed {
 
-	/**
-	 * Plugins a sealed site never runs, whatever the list says: each serves stored content around
-	 * SpacePress's read rules. The Block Data API answers a post's raw `post_content` after an item-level
-	 * check only, which shows a rich text field that a field rule hides; the decoupled bundle ships
-	 * that API and WPGraphQL. The compiler refuses a sealed config that declares one (the same list,
-	 * `SEALED_DENIED`); this is for a list written some other way, and for the report.
-	 */
 	public const DENIED = array( 'vip-block-data-api', 'vip-decoupled-bundle' );
 
-	/** @var ?array<string, true> plugin directory slugs that may run: the list the build wrote */
 	private static ?array $allowed = null;
-	/** @var array<string, true> the plugins the app can't run without: SpacePress's own and the platform's */
 	private static array $required = array();
 
 	public static function apply( Schema $schema ): void {
@@ -48,11 +39,7 @@ final class Sealed {
 		if ( null === $listed ) {
 			return;
 		}
-		// The list is the build's (schema.php, the same one its manifests carry): nothing is added here.
 		self::$allowed = self::listed( $listed );
-		// What the app can't run without: the runtime, the app itself, identity and the platform pins.
-		// SpacePress's admin is SpacePress's own and always listed, but the site runs without it (classic
-		// wp-admin stays), so it deactivates like any declared plugin.
 		self::$required = array_fill_keys(
 			array_filter(
 				$listed,
@@ -73,12 +60,6 @@ final class Sealed {
 		add_action( 'network_admin_notices', array( self::class, 'notice' ) );
 	}
 
-	/**
-	 * The slugs that may run, from a list: never one of {@see DENIED}, whoever wrote the list.
-	 *
-	 * @param list<string> $listed
-	 * @return array<string, true>
-	 */
 	public static function listed( array $listed ): array {
 		return array_diff_key( array_fill_keys( $listed, true ), array_fill_keys( self::DENIED, true ) );
 	}
@@ -105,16 +86,10 @@ final class Sealed {
 		return $refused ? array( 'do_not_allow' ) : $caps;
 	}
 
-	/** A plugin file is allowed when it is a listed plugin's main file: `<slug>/<file>.php`. */
 	public static function allows( string $plugin ): bool {
 		return null === self::$allowed || isset( self::$allowed[ self::slug( $plugin ) ] );
 	}
 
-	/**
-	 * The listed-plugin slug a plugin file belongs to: the directory of `<slug>/<file>.php`. Anything
-	 * else has none: a single file in the plugins directory (`hello.php`, even one named after a listed
-	 * directory), a file deeper inside a plugin, a path with `..`.
-	 */
 	private static function slug( string $plugin ): string {
 		$plugin = plugin_basename( $plugin );
 
@@ -139,10 +114,6 @@ final class Sealed {
 		return "Refused: this site is sealed (sealed: true in spacepress.config.ts), and $plugin isn't one of the plugins it runs. Declare it under `plugins` in spacepress.config.ts and deploy, or turn sealed mode off.";
 	}
 
-	/**
-	 * @param array<string, string> $links
-	 * @return array<string, string>
-	 */
 	public static function actionLinks( mixed $links, mixed $plugin ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( ! is_array( $links ) || ! is_string( $plugin ) ) {
 			return $links;
@@ -158,10 +129,6 @@ final class Sealed {
 		return $links;
 	}
 
-	/**
-	 * wp-admin, for administrators: plugins that are active and not on the list. Those are what the
-	 * owner can act on from here; must-use plugins, drop-ins and theme PHP are in the report only.
-	 */
 	public static function notice(): void {
 		$report   = self::report();
 		$unlisted = null === $report ? array() : array( ...$report['plugins'], ...$report['networkPlugins'] );
@@ -172,14 +139,6 @@ final class Sealed {
 			. esc_html( implode( ', ', $unlisted ) ) . '. SpacePress doesn\'t stop or remove them. Deactivate them, or declare them under <code>plugins</code> in spacepress.config.ts and deploy.</p></div>';
 	}
 
-	/**
-	 * What is loaded in this request, or null when the site isn't sealed. `plugins` and
-	 * `networkPlugins` are the active plugins that aren't on the list: a sealed site has none. The
-	 * rest is everything of its kind that WordPress loads, listed so the owner sees it; no config can
-	 * list a must-use plugin, a drop-in or a theme, and a host's own are among them.
-	 *
-	 * @return ?array{plugins: list<string>, networkPlugins: list<string>, muPlugins: list<string>, dropins: list<string>, theme: list<string>, enforced: string}
-	 */
 	public static function report(): ?array {
 		if ( null === self::$allowed ) {
 			return null;
@@ -193,12 +152,10 @@ final class Sealed {
 			'muPlugins'      => array_values( array_map( 'basename', wp_get_mu_plugins() ) ),
 			'dropins'        => self::dropins(),
 			'theme'          => self::theme(),
-			// A host says so by defining the constant when it filters the plugin list ({@see \SpacePress\Loader\Loader::allowedPlugins}).
 			'enforced'       => defined( 'SP_SEALED_ENFORCED' ) && SP_SEALED_ENFORCED ? 'host' : 'report',
 		);
 	}
 
-	/** Drop-ins present in wp-content (core loads each in its own case: cache, database, errors). */
 	private static function dropins(): array {
 		if ( ! function_exists( '_get_dropins' ) ) {
 			require_once ABSPATH . 'wp-admin/includes/plugin.php';
@@ -213,13 +170,6 @@ final class Sealed {
 		return $found;
 	}
 
-	/**
-	 * The active theme's PHP: `functions.php` (WordPress includes it on every request) and, for a
-	 * block theme, its PHP pattern files (included to render each pattern), as `<theme>/functions.php`
-	 * and `<theme>/patterns/*.php (<count>)`. SpacePress's own block theme ships neither and isn't listed.
-	 *
-	 * @return list<string>
-	 */
 	private static function theme(): array {
 		$found = array();
 		foreach ( array_unique( array( get_stylesheet_directory(), get_template_directory() ) ) as $dir ) {

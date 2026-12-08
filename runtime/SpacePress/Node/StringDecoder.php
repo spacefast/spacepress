@@ -6,7 +6,6 @@ use SpacePress\Js;
 use SpacePress\JsError;
 use SpacePress\JsUndefined;
 
-/** Buffers the trailing bytes of an incomplete UTF or base64 group until the next write. */
 final class StringDecoder implements Dispatch {
 	private string $pending = '';
 	private readonly string $encoding;

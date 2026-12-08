@@ -14,7 +14,6 @@ use SpacePress\HttpError;
  */
 final class Html {
 
-	/** Core blocks whose saved markup is their whole output (WordPress 7.1). */
 	private const STATIC_CORE = array(
 		'core/paragraph',
 		'core/heading',
@@ -63,11 +62,6 @@ final class Html {
 		return str_replace( array( "\r\n", "\r" ), "\n", $html );
 	}
 
-	/**
-	 * A block is static when its saved markup is its whole output. WordPress knows from the block
-	 * registry (a block without a render callback); without WordPress only core blocks known to save
-	 * their full output count, and anything else is refused rather than guessed.
-	 */
 	private static function require_static( array $block ): void {
 		$name = $block['blockName'] ?? null;
 		if ( is_string( $name ) && ! self::isStatic( $name ) ) {

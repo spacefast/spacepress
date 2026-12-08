@@ -1,8 +1,3 @@
-// Packages the GPL-2.0-or-later WordPress PHP runtime plugins into a deterministic,
-// versioned, SHA-256-pinned archive (`spacepress-runtime-v<version>.tar.gz` + `.sha256`),
-// separate from the MIT-licensed Rust compiler binary.
-//
-//   node scripts/release/runtime-archive.mjs <output-directory> <source-revision> [--working-tree]
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdir, open, readFile, readdir, rm, writeFile } from 'node:fs/promises';
@@ -14,7 +9,6 @@ import { releaseVersion, root } from './version.mjs';
 
 const exec = promisify(execFile);
 
-/** Top-level directories under `runtime/` that belong to the GPL-2.0-or-later PHP runtime. */
 export const RUNTIME_DIRS = Object.freeze([
   'SpacePress',
   'admin',
@@ -32,7 +26,6 @@ export function runtimeAssetName({ version }) {
 
 const NOTICE_FILE = /^(?:LICEN[CS]E|COPYING|NOTICE|COPYRIGHT|AUTHORS)(?:[.-].*)?$/i;
 
-/** Matches `src/runtime_assets.rs::should_skip` identically so archive & checkout produce the same tree. */
 export function shouldSkip(relPosix, name) {
   const vendor = relPosix.split('/').includes('vendor-prefixed');
   if (name.startsWith('.') && name !== '.manifest.json') return true;
@@ -106,7 +99,6 @@ function pad512(buf) {
   return rem === 0 ? buf : Buffer.concat([buf, Buffer.alloc(512 - rem, 0)]);
 }
 
-/** Deterministic POSIX ustar + PAX tar.gz archive (identical bytes across OSes and runs). */
 function buildDeterministicTarGz(entries) {
   const sorted = [...entries].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   const chunks = [];

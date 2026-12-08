@@ -1,6 +1,3 @@
-// spEmdash(): runs an official EmDash Astro template on a SpacePress site, with no code in the
-// template. `emdash`, `emdash/ui`, `emdash/page` and `emdash/runtime` resolve to this package, and
-// the middleware handles admin links, comment posts, the session and previews.
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
@@ -11,12 +8,10 @@ export function spEmdash(options = {}) {
   return {
     name: "@spacepress/astro/emdash",
     hooks: {
-      // The `emdash` modules' types, so a template type-checks with no EmDash package installed.
       "astro:config:done": ({ injectTypes }) => {
         injectTypes({ filename: "emdash.d.ts", content: readFileSync(here("./emdash.d.ts"), "utf8") });
       },
       "astro:config:setup": ({ config, updateConfig, addMiddleware, injectRoute }) => {
-        // The live search's endpoint, wherever the site has a server to answer it.
         if (config.output === "server" || config.adapter) {
           injectRoute({ pattern: "/api/search", entrypoint: here("./search-route.js"), prerender: false });
           for (const pattern of ["/_emdash/api/search", "/_emdash/api/search/suggest"]) {

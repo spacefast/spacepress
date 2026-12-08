@@ -7,22 +7,12 @@ namespace SpacePress\Wp;
 use SpacePress\Auth;
 use SpacePress\HttpError;
 
-/**
- * WP identity (§5.1, §6.2): whoever WordPress authenticated for this request: cookie + nonce,
- * application password, or a spacepress-identity Bearer access token (resolved by spacepress-identity's
- * `determine_current_user` filter, after core's). SpacePress maps capabilities onto the role ladder,
- * `sp_guest` onto `guest`, and refuses suspended accounts on every channel.
- */
 final class WpAuth implements Auth {
 
 	public function resolve( array $headers ): ?array {
 		return self::current();
 	}
 
-	/**
-	 * The WordPress user of this request, for every SpacePress channel (REST, abilities, MCP, editor
-	 * hooks). A suspended account is refused here, so no channel can act for it.
-	 */
 	public static function current(): ?array {
 		$user = wp_get_current_user();
 		if ( IdentityBridge::available() ) {
@@ -56,7 +46,6 @@ final class WpAuth implements Auth {
 		return $user instanceof \WP_User ? self::map( $user ) : null;
 	}
 
-	/** @return array{id: int, name: string, role: string} */
 	public static function map( \WP_User $user ): array {
 		$role = match ( true ) {
 			$user->has_cap( 'manage_options' ) => 'admin',

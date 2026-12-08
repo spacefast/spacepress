@@ -1,10 +1,3 @@
-//! Minifies the browser modules the runtime and app plugins ship. The typed client, user-authored
-//! stores and runtime source stay readable. Only the files placed in plugin artifacts are minified.
-
-/// `source`, an ES module, minified: whitespace and comments removed, local names shortened,
-/// expressions compressed. Exports, imports and top-level names a module exposes keep their names;
-/// function and class names are kept too, since the client reads `error.name`-style values. A source
-/// that doesn't parse is returned unchanged (the build would have refused it already).
 pub fn module(source: &str) -> String {
     use oxc_allocator::Allocator;
     use oxc_codegen::{Codegen, CodegenOptions};

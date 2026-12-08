@@ -1,8 +1,3 @@
-//! `spacepress plugin [--out <file>]`: write the SpacePress WordPress plugin as a ZIP to upload in wp-admin.
-//!
-//! The plugin (runtime/spacepress-plugin/) is the same for every app: it checks and installs what SpacePress
-//! needs, receives deployments from `spacepress push`, and mounts the live build through SpacePress's loader.
-//! Its version and platform pins are this compiler's.
 use crate::app_plugin::substitute;
 use crate::platform;
 use std::io::Write as _;
@@ -10,11 +5,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: spacepress plugin [--out <file.zip>]";
-/// The plugin's directory in wp-content/plugins.
 pub(crate) const SLUG: &str = "spacepress";
 
-/// The plugin files by content, with this compiler's version and pins: the same plugin
-/// has the same hash wherever it is written.
 pub(crate) fn hash() -> std::io::Result<String> {
     use sha2::Digest as _;
     let mut hash = sha2::Sha256::new();
@@ -31,7 +23,6 @@ pub(crate) fn hash() -> std::io::Result<String> {
     Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// The plugin's files, as (path below the plugins directory, bytes).
 pub(crate) fn files() -> std::io::Result<Vec<(String, Vec<u8>)>> {
     let vars = [
         ("spVersion", env!("CARGO_PKG_VERSION").to_string()),
@@ -65,13 +56,11 @@ pub(crate) fn files() -> std::io::Result<Vec<(String, Vec<u8>)>> {
     Ok(files)
 }
 
-/// The plugin as the ZIP wp-admin's Upload Plugin takes.
 pub(crate) fn archive() -> std::io::Result<Vec<u8>> {
     let files = files()?;
     zip(files.iter().map(|(p, b)| (p.as_str(), b.as_slice())), true)
 }
 
-/// Seconds since the Unix epoch as a UTC date and time (Howard Hinnant's civil-from-days).
 fn civil(seconds: u64) -> (i64, u8, u8, u8, u8, u8) {
     let (days, rest) = ((seconds / 86_400) as i64, seconds % 86_400);
     let z = days + 719_468;
@@ -108,8 +97,6 @@ fn now() -> Option<zip::DateTime> {
     zip::DateTime::from_date_and_time(u16::try_from(year).ok()?, month, day, hour, minute, second).ok()
 }
 
-/// A ZIP of `files` (paths with `/`). `stamped` gives every entry the current time; without it they
-/// carry the format's fixed default, so the same files make the same archive.
 pub(crate) fn zip<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>, stamped: bool) -> std::io::Result<Vec<u8>> {
     let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     let mut options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
@@ -204,7 +191,6 @@ mod tests {
             year(zip([("a.txt", b"a".as_slice())], false).unwrap()).map(i64::from),
             Some(this_year)
         );
-        // The same files make the same unstamped archive: a tree's upload can be resumed by checksum.
         assert_eq!(
             zip([("a.txt", b"a".as_slice())], false).unwrap(),
             zip([("a.txt", b"a".as_slice())], false).unwrap()

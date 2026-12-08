@@ -5,13 +5,10 @@ use super::{Entry, Failure, Source, entry, fail, pointer};
 
 type Object = Map<String, Value>;
 
-/// JavaScript's Number.MAX_SAFE_INTEGER.
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 /// Payload's `defaultMaxTextLength` default; the importer accepts no root override.
 const PAYLOAD_DEFAULT_MAX_TEXT_LENGTH: u32 = 40000;
-/// What timestamp() accepts (runtime/SpacePress/Schema.php `isIsoTimestamp`), stated once for reports.
 const TIMESTAMP_GRAMMAR: &str = "Zero timestamps accept exactly YYYY-MM-DD, or YYYY-MM-DDTHH:MM[:SS[.fraction]] with Z or ±HH:MM, with real calendar and clock values (UTC years 0000-9999), or epoch milliseconds; nothing else.";
-/// How timestamp() keeps a value, unlike sources that stored the given text.
 const TIMESTAMP_STORAGE: &str = "Values are stored as UTC with millisecond precision (finer fractions are truncated); on WordPress post-backed collections they keep whole seconds.";
 /// Payload's email validator (`fields/validations.ts`, pinned commit in docs/spacepress-compatibility.md).
 /// Zero's email() accepts quoted local parts and address literals that Payload rejects.
@@ -136,7 +133,6 @@ pub(crate) fn config(input: Value, source: Source, report: &mut Vec<Entry>) -> R
         String::from("import { collection, table, defineConfig, f, type AnyCollection } from \"spacepress\";\n\n");
     let mut content = Vec::new();
     let mut tables = Vec::new();
-    // Reference targets may be declared after the field that names them.
     let targets: HashMap<&str, usize> = collections
         .iter()
         .enumerate()
@@ -173,8 +169,6 @@ pub(crate) fn config(input: Value, source: Source, report: &mut Vec<Entry>) -> R
             format!("collection {slug}; new data requires a separate import and ID mapping"),
         ));
     }
-    // Each kind registers by its export name (docs/spec/spec.md §1.1); the bindings stay prefixed,
-    // so no source name can collide with them.
     let exported: Vec<String> = content.into_iter().chain(tables).collect();
     if !exported.is_empty() {
         code.push_str(&format!("export {{ {} }};\n\n", exported.join(", ")));
@@ -272,7 +266,6 @@ fn collection(
         editor |= name == "title" && title;
         fields.push_str(&format!("  {}: {builder},\n", q(name)));
     }
-    // A reference column is named `<field>Id`; it must not shadow a declared field.
     for (name, def, path) in &defs {
         if def.get("kind").and_then(Value::as_str) == Some("reference") && !names.insert(format!("{name}Id")) {
             return Err(fail(
@@ -376,8 +369,6 @@ fn reference(
     let required = boolean(o, "required", at)?.unwrap_or(false);
     let column = format!("{name}Id");
     ident(&column, at)?;
-    // `ref()` defaults to restrict when required and set null when optional. A thunk, because the
-    // target may be declared later or be this collection.
     let mut builder = format!("f.ref((): AnyCollection => imported{target})");
     if !required {
         builder.push_str(".optional()");
@@ -484,7 +475,6 @@ fn field(
         "email" if matches!(source, Source::Payload) => format!("f.email().pattern({PAYLOAD_EMAIL})"),
         "email" => "f.email()".into(),
         "json" => "f.json()".into(),
-        // Original Zero media fields hold attachment ids with no type restriction.
         "media" if matches!(source, Source::Zero) => {
             allowed.push("multiple");
             if boolean(o, "multiple", at)?.unwrap_or(false) {
@@ -594,8 +584,6 @@ fn field(
                 // Payload measures JavaScript string length, whereas the text
                 // builder's max rule measures Unicode characters.
                 if kind != "textarea" || n.as_f64() != Some(0.0) {
-                    // UTF-16 bounds also imply this looser character bound;
-                    // keep it for storage sizing and unique-text validation.
                     if n.as_f64().is_some_and(|n| n >= 0.0) {
                         builder.push_str(&format!(".max({n})"));
                     }
@@ -624,8 +612,6 @@ fn field(
     if matches!(source, Source::Emdash) && kind == "boolean" {
         report.push(entry(at, "review", "EmDash stores booleans as 0/1 and accepts 0/1 back; Zero's boolean() accepts only true/false. Send booleans from clients that round-tripped EmDash's stored values."));
     }
-    // timestamp() takes strict ISO 8601 with real calendar dates (no 02-30), or epoch milliseconds,
-    // and stores normalized UTC. Each source's own rule differs at the edges; say where.
     if matches!(source, Source::Emdash) && kind == "datetime" {
         report.push(entry(at, "review", format!("{TIMESTAMP_GRAMMAR} Unlike EmDash, a date alone and epoch milliseconds are accepted, and values whose UTC time falls outside years 0000-9999 are refused. {TIMESTAMP_STORAGE}")));
     }

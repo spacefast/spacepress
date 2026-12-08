@@ -12,10 +12,8 @@ pub fn commit(project: &Path, paths: &[PathBuf], message: &str) -> Result<bool, 
         .arg(project)
         .args(["rev-parse", "--is-inside-work-tree"])
         .output();
-    // Conflict files are the user's working files under the ignored .sp/; only the bases are committed.
     let conflicts = project.join(".sp/conflicts");
     let paths: Vec<PathBuf> = paths.iter().filter(|p| !p.starts_with(&conflicts)).cloned().collect();
-    // A path that's gone and was never tracked (written and moved within the run) isn't a change.
     let tracked = |p: &PathBuf| {
         Command::new("git")
             .arg("-C")
@@ -40,9 +38,6 @@ pub fn commit(project: &Path, paths: &[PathBuf], message: &str) -> Result<bool, 
             .output()
             .map_err(|e| e.to_string())
     };
-    // `-A` stages deletions and renames too. The base lives under `.sp/`, which an ignore file of the
-    // repository around the project (`.sp/` at its root, say) may hide whatever the project's own
-    // `.gitignore` re-includes: it is the one path added with `-f`, as `--pr` adds it.
     let base = project.join(".sp/sync-base.json");
     let (forced, plain): (Vec<PathBuf>, Vec<PathBuf>) = paths.iter().cloned().partition(|p| *p == base);
     for (args, paths) in [(&["add", "-A"][..], &plain), (&["add", "-A", "-f"][..], &forced)] {

@@ -12,37 +12,25 @@ use SpacePress\JsObject;
 use SpacePress\JsUndefined;
 use SpacePress\Wp\Runtime;
 
-/**
- * Dual-target `@spacepress/ui` / `spacepress/ui` primitives rendered in Server TSX:
- * zero-React SSR HTML + `@wordpress/interactivity` directives for Tabs, Disclosure,
- * Modal, CopyButton, and ThemeToggle.
- */
 final class Ui {
 
-	/** Interactivity store namespace shared by all built-in UI primitives. */
 	public const NAMESPACE = 'spacepress/ui';
 
-	/** Script module id registered for the UI interactivity store. */
 	public const MODULE = '@spacepress/ui-interactivity';
 
-	/** Whether this request rendered at least one built-in UI primitive. */
 	private static bool $used = false;
 
-	/** Monotonic counter for deterministic per-request element IDs. */
 	private static int $seq = 0;
 
-	/** Resets per-request state (used by tests). */
 	public static function reset(): void {
 		self::$used = false;
 		self::$seq  = 0;
 	}
 
-	/** Whether this request rendered any built-in UI primitive. */
 	public static function used(): bool {
 		return self::$used;
 	}
 
-	/** Marks the UI runtime as needed and registers a footer fallback for non-AppRouter pages. */
 	private static function mark_used(): void {
 		self::$used    = true;
 		static $hooked = false;
@@ -52,7 +40,6 @@ final class Ui {
 		}
 	}
 
-	/** Enqueues the zero-React `@wordpress/interactivity` UI store when any primitive rendered. */
 	public static function enqueue(): void {
 		if ( ! self::$used || ! function_exists( 'wp_register_script_module' ) ) {
 			return;
@@ -111,9 +98,6 @@ final class Ui {
 		return (string) Js::jsonStringify( new JsObject( $data ) );
 	}
 
-	/**
-	 * Reads a field off a JsObject, stdClass, or PHP associative array.
-	 */
 	private static function field( mixed $obj, string $key ): mixed {
 		if ( $obj instanceof JsObject ) {
 			return $obj->p[ $key ] ?? null;
@@ -128,11 +112,6 @@ final class Ui {
 		return null;
 	}
 
-	/**
-	 * `<Tabs items={[{ id, label, content }]} defaultTab? label? id? className? />`.
-	 *
-	 * @param array<string, mixed> $props
-	 */
 	public static function tabs( array $props ): Html {
 		self::mark_used();
 		$raw_items = $props['items'] ?? array();
@@ -226,11 +205,6 @@ final class Ui {
 		);
 	}
 
-	/**
-	 * `<Disclosure summary={...} defaultOpen? id? className?>{children}</Disclosure>`.
-	 *
-	 * @param array<string, mixed> $props
-	 */
 	public static function disclosure( array $props ): Html {
 		self::mark_used();
 		$base_id  = self::next_id( 'disclosure', self::opt_str( $props['id'] ?? null ) );
@@ -270,11 +244,6 @@ final class Ui {
 		);
 	}
 
-	/**
-	 * `<Modal trigger={...} title? defaultOpen? closeLabel? id? className?>{children}</Modal>`.
-	 *
-	 * @param array<string, mixed> $props
-	 */
 	public static function modal( array $props ): Html {
 		self::mark_used();
 		$base_id     = self::next_id( 'modal', self::opt_str( $props['id'] ?? null ) );
@@ -359,11 +328,6 @@ final class Ui {
 		);
 	}
 
-	/**
-	 * `<CopyButton text="..." label? copiedLabel? timeout? id? className? />`.
-	 *
-	 * @param array<string, mixed> $props
-	 */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches the compiled PHP method name.
 	public static function copyButton( array $props ): Html {
 		self::mark_used();
@@ -409,11 +373,6 @@ final class Ui {
 		);
 	}
 
-	/**
-	 * `<ThemeToggle defaultTheme? storageKey? lightLabel? darkLabel? label? id? className? />`.
-	 *
-	 * @param array<string, mixed> $props
-	 */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches the compiled PHP method name.
 	public static function themeToggle( array $props ): Html {
 		self::mark_used();

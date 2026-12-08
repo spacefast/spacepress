@@ -27,7 +27,6 @@ impl GitHub {
     /// `repo` is `owner/name`.
     pub fn new(api: &str, repo: &str, token: &str) -> Result<GitHub, String> {
         let parsed = url::Url::parse(api).map_err(|e| format!("GITHUB_API_URL: {e}"))?;
-        // The token goes in a header: plain http only to this machine (a test or a local proxy).
         let local = matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
         if !(parsed.scheme() == "https" || parsed.scheme() == "http" && local) || !parsed.username().is_empty() {
             return Err("GITHUB_API_URL must be an https URL without credentials".into());

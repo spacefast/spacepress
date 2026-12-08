@@ -2,7 +2,6 @@
 declare(strict_types=1);
 namespace SpacePress;
 
-/** A built-in constructor used as a value (`typeof Blob`, `x instanceof Uint8Array`, `const C = File`). */
 final class JsConstructor {
 
 	private static array $all = array();

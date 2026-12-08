@@ -989,6 +989,9 @@ impl Graph {
         if self.javascript_modules.contains(&f.module) {
             self.javascript_functions.insert(owner);
         }
+        if f.is_generator || f.is_async {
+            self.non_primitive_return.insert(owner);
+        }
         if f.ret.as_ref().is_some_and(scalar_return_annotation) {
             self.scalar_functions.insert(owner);
         }
@@ -1846,7 +1849,9 @@ impl Graph {
                         "filter" | "sort" | "toSorted" | "reverse" | "toReversed" | "slice" | "splice" | "fill" => {
                             self.copy(element, Some(value.at(Step::Index)), owner)
                         }
-                        "find" | "findLast" | "at" | "pop" | "shift" => self.copy(element, Some(value.clone()), owner),
+                        "find" | "findLast" | "at" | "pop" | "shift" | "get" => {
+                            self.copy(element, Some(value.clone()), owner)
+                        }
                         "concat" => {
                             self.copy(element, Some(value.at(Step::Index)), owner);
                             for arg in &argv {
@@ -2815,9 +2820,10 @@ impl Graph {
                 }
                 let call = &self.calls[index];
                 let impure = impure_functions.contains(&function);
+                let js_caller = self.javascript_functions.contains(&call.owner);
                 for (arg, param) in self.call_bindings(call, function) {
                     if let Some(arg) = arg
-                        && (impure || !self.scalar_params.contains(&param.binding))
+                        && (impure || js_caller || !self.scalar_params.contains(&param.binding))
                     {
                         linked.push((arg, param, call.owner));
                     }

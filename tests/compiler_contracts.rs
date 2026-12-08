@@ -4934,7 +4934,7 @@ echo \SpacePress\Js::jsonStringify($handler(new \SpacePress\JsObject(), new \Spa
         long_chain.push_str(&format!("  const v{i} = v{};\n", i - 1));
     }
     long_chain.push_str("  return { inner: v1100 };\n}\n");
-    let rejected_cases: [(&str, String); 33] = [
+    let rejected_cases: [(&str, String); 36] = [
         (
             "aliased-two-args",
             r#"import { defineConfig, mutation } from "spacepress";
@@ -5545,6 +5545,60 @@ export default defineConfig({ name: "s31" });
 "#
             .to_string(),
         ),
+        (
+            "generator-yield-return-alias",
+            r#"import { defineConfig, mutation } from "spacepress";
+import { go } from "./sp/gen.mjs";
+type Cell = { n: 0 | 1 };
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const c: Cell = { n: 1 };
+  go(c);
+  return c.n;
+});
+export default defineConfig({ name: "s32" });
+"#
+            .to_string(),
+        ),
+        (
+            "js-predicate-scalar-param-map-alias",
+            r#"import { defineConfig, mutation } from "spacepress";
+import { test } from "./sp/pred.mjs";
+type Cell = { n: 0 | 1 };
+function present(x: number | undefined): boolean { return x !== undefined; }
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const map = new Map<string, Cell>([["a", { n: 1 }]]);
+  const a = map.get("a")!;
+  const b = map.get("a")!;
+  if (test(present, a, b)) {
+    const wide: { n: number } = a;
+    wide.n++;
+    return b.n;
+  }
+  return 0;
+});
+export default defineConfig({ name: "s33" });
+"#
+            .to_string(),
+        ),
+        (
+            "compound-assign-map-get-alias",
+            r#"import { defineConfig, mutation } from "spacepress";
+type Cell = { n: 0 | 1 };
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const map = new Map<string, Cell>([["a", { n: 1 }]]);
+  const a = map.get("a")!;
+  const b = map.get("a")!;
+  let s = "";
+  s += String(a);
+  s += String(b);
+  const wide: { n: number } = a;
+  wide.n++;
+  return b.n;
+});
+export default defineConfig({ name: "s34" });
+"#
+            .to_string(),
+        ),
     ];
     for (label, source) in rejected_cases {
         let dir = tempfile::tempdir().unwrap();
@@ -5608,6 +5662,20 @@ export default defineConfig({ name: "s31" });
             write_app(
                 dir.path().join("sp/relay.mjs"),
                 "export function relay(fn, value) { fn(value).n++; }\n",
+            )
+            .unwrap();
+        }
+        if label == "generator-yield-return-alias" {
+            write_app(
+                dir.path().join("sp/gen.mjs"),
+                "function* iter(b) { yield b; }\nexport function go(c) {\n  const b = { v: null };\n  for (const x of iter(b)) x.v = c;\n  for (const y of iter(b)) y.v.n++;\n}\n",
+            )
+            .unwrap();
+        }
+        if label == "js-predicate-scalar-param-map-alias" {
+            write_app(
+                dir.path().join("sp/pred.mjs"),
+                "export function test(fn, a, b) { return fn(a) && fn(b); }\n",
             )
             .unwrap();
         }

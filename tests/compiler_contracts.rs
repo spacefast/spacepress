@@ -4934,7 +4934,7 @@ echo \SpacePress\Js::jsonStringify($handler(new \SpacePress\JsObject(), new \Spa
         long_chain.push_str(&format!("  const v{i} = v{};\n", i - 1));
     }
     long_chain.push_str("  return { inner: v1100 };\n}\n");
-    let rejected_cases: [(&str, String); 28] = [
+    let rejected_cases: [(&str, String); 29] = [
         (
             "aliased-two-args",
             r#"import { defineConfig, mutation } from "spacepress";
@@ -5444,6 +5444,26 @@ export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
   return x.n;
 });
 export default defineConfig({ name: "s26" });
+"#
+            .to_string(),
+        ),
+        (
+            "writable-ts-alias-scalar-param",
+            r#"import { defineConfig, mutation } from "spacepress";
+type Cell = { n: 0 | 1 };
+function identity(v: number | string): unknown { return v; }
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const x: Cell = { n: 1 };
+  const box = { v: 0 };
+  const wide: { v: number | Cell } = box;
+  wide.v = x;
+  const v = identity(box.v);
+  if (typeof v === "object" && v !== null && "n" in v && typeof v.n === "number") {
+    v.n++;
+  }
+  return x.n;
+});
+export default defineConfig({ name: "s27" });
 "#
             .to_string(),
         ),

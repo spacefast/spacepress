@@ -4886,6 +4886,60 @@ function step(x: number): number { return x + 1; }
         );
     }
 
+    // Doubling pure helper calls within a single owner must also stay linear in solver facts.
+    let single_owner = |call_count: usize| -> String {
+        let mut source = String::from(
+            r#"import { defineConfig, mutation } from "spacepress";
+function step(x: number): number { return x + 1; }
+export const run = mutation({ access: "admin" }, async (_ctx, { n }: { n: number }) => {
+  const x0 = n;
+"#,
+        );
+        for i in 1..=call_count {
+            source.push_str(&format!("  const x{i} = step(x{});\n", i - 1));
+        }
+        source.push_str(&format!(
+            "  return {{ total: x{call_count} }};\n}});\nexport default defineConfig({{ name: \"single-owner\" }});\n"
+        ));
+        source
+    };
+    let measure_single_owner = |call_count: usize| -> (u64, u64) {
+        let project = tempfile::tempdir().unwrap();
+        let work = project.path().join("work.txt");
+        write_app(project.path().join("spacepress.config.ts"), single_owner(call_count)).unwrap();
+        let out = first()
+            .args(["check", "--json"])
+            .arg(project.path())
+            .env("SP_DEBUG_EFFECTS_WORK", &work)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+        if cfg!(debug_assertions) {
+            let text = std::fs::read_to_string(&work).expect("debug builds record solver work");
+            let field = |name: &str| -> u64 {
+                text.split_whitespace()
+                    .find_map(|part| part.strip_prefix(name)?.strip_prefix('='))
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or_else(|| panic!("{name} in {text:?}"))
+            };
+            (field("projections"), field("facts"))
+        } else {
+            (0, 0)
+        }
+    };
+    let (single_proj_100, single_facts_100) = measure_single_owner(100);
+    let (single_proj_200, single_facts_200) = measure_single_owner(200);
+    if cfg!(debug_assertions) {
+        assert!(
+            single_facts_200 < 20_000 && single_proj_200 < 20_000,
+            "single-owner chained calls blew up: 200 calls used {single_proj_200} projections and {single_facts_200} facts"
+        );
+        assert!(
+            single_facts_200 <= 3 * single_facts_100.max(1) && single_proj_200 <= 3 * single_proj_100.max(1),
+            "single-owner chained calls grew superlinearly: 100=({single_proj_100}, {single_facts_100}) vs 200=({single_proj_200}, {single_facts_200})"
+        );
+    }
+
     // Soundness check: a helper that returns or stores a parameter still propagates mutations
     // back to the caller's argument.
     let sound = tempfile::tempdir().unwrap();
@@ -5814,6 +5868,33 @@ export const m = mutation({ access: "admin" }, async (): Promise<number> => read
 export default defineConfig({ name: "inv4" });
 "#,
         ),
+        (
+            "getter-side-effect-invalidates-narrowed-field",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null };
+class C {
+  box: Box = { v: 2 };
+  get side(): number {
+    this.box.v = null;
+    return 0;
+  }
+}
+function go(c: C): number {
+  return c.side;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const c = new C();
+  const b = c.box;
+  if (b.v !== null) {
+    go(c);
+    return b.v;
+  }
+  return 0;
+});
+export default defineConfig({ name: "inv5" });
+"#,
+        ),
     ];
     for (label, helper, source) in invalidation_cases {
         let dir = tempfile::tempdir().unwrap();
@@ -5827,7 +5908,53 @@ export default defineConfig({ name: "inv4" });
             Some(1),
             "{label}: expected narrowed field read after mutating call to be rejected: {report}"
         );
+        let return_line = source
+            .lines()
+            .enumerate()
+            .find_map(|(idx, line)| line.trim_start().starts_with("return b.v").then_some((idx + 1) as u64))
+            .unwrap_or_else(|| panic!("{label}: missing `return b.v` line"));
+        let diagnostics = report["diagnostics"].as_array().unwrap();
+        assert!(
+            !diagnostics.is_empty()
+                && diagnostics
+                    .iter()
+                    .all(|d| d["location"]["file"].as_str() == Some("spacepress.config.ts")),
+            "{label}: expected diagnostics only in spacepress.config.ts (not helper), got: {report}"
+        );
+        assert!(
+            diagnostics
+                .iter()
+                .any(|d| d["location"]["line"].as_u64() == Some(return_line)),
+            "{label}: expected diagnostic at post-call return line {return_line}, got: {report}"
+        );
     }
+
+    // Writing to one module-level object must not invalidate a narrowed field on an unrelated one.
+    let unrelated_globals = tempfile::tempdir().unwrap();
+    write_app(
+        unrelated_globals.path().join("spacepress.config.ts"),
+        r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null };
+const left: Box = { v: 2 };
+const right: Box = { v: 0 };
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const b: Box = left;
+  if (b.v !== null) {
+    right.v = 0;
+    return b.v;
+  }
+  return 0;
+});
+export default defineConfig({ name: "unrelated-globals" });
+"#,
+    )
+    .unwrap();
+    let (out, report) = checked(unrelated_globals.path());
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "writing to an unrelated module object should not invalidate left's narrowed field: {report}"
+    );
 
     // A user-defined `.get()` method returning a fresh object must not alias receiver fields.
     let custom_get = tempfile::tempdir().unwrap();

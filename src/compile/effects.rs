@@ -903,6 +903,8 @@ struct Graph {
     /// Direct calls to immutable compiled functions, deferred from `call_events` / `escaped`
     /// unless the callee transitively invokes an unknown call.
     known_direct_calls: IndexMap<Span, (Span, Span, Vec<Place>)>,
+    /// Functions that read object/array properties or iterate/spread values (which may invoke getters or iterators).
+    property_read_functions: IndexSet<Span>,
     classes: IndexSet<usize>,
     class_bases: IndexMap<Span, Span>,
     class_origins: IndexMap<Span, IndexSet<(Vec<Step>, ClassOrigin)>>,
@@ -1191,6 +1193,7 @@ impl Graph {
             Pat::Id(_, span) => self.copy(src, Some(Place::new(*span)), owner),
             Pat::Default(p, _) => self.bind_value(p, src, owner),
             Pat::Obj { props, rest, .. } => {
+                self.property_read_functions.insert(owner);
                 for (key, p) in props {
                     self.bind_value(p, src.as_ref().map(|p| p.at(Step::Field(key.clone()))), owner);
                 }
@@ -1199,6 +1202,7 @@ impl Graph {
                 }
             }
             Pat::Arr { elems, rest, .. } => {
+                self.property_read_functions.insert(owner);
                 for p in elems.iter().flatten() {
                     self.bind_value(p, src.as_ref().map(|p| p.at(Step::Index)), owner);
                 }
@@ -1498,6 +1502,7 @@ impl Graph {
                 return Some(self.function(f, names, env));
             }
             ExprKind::Member { obj, prop, .. } => {
+                self.property_read_functions.insert(owner);
                 if let Some(value) = self.static_member(e, names, env) {
                     return self.value_place(&value);
                 }
@@ -1527,6 +1532,7 @@ impl Graph {
                 return member;
             }
             ExprKind::Index { obj, index, .. } => {
+                self.property_read_functions.insert(owner);
                 let obj = self.expr(obj, names, env, owner);
                 self.expr(index, names, env, owner);
                 let step = match &index.kind {
@@ -1605,7 +1611,10 @@ impl Graph {
                     .iter()
                     .map(|arg| match arg {
                         ArrEl::Item(expr) => self.expr(expr, names, env, owner),
-                        ArrEl::Spread(expr) => self.expr(expr, names, env, owner).map(|value| value.at(Step::Index)),
+                        ArrEl::Spread(expr) => {
+                            self.property_read_functions.insert(owner);
+                            self.expr(expr, names, env, owner).map(|value| value.at(Step::Index))
+                        }
                     })
                     .collect();
                 let spreads: IndexSet<_> = args
@@ -1724,7 +1733,6 @@ impl Graph {
                 let fresh_result = matches!(&callee.kind, ExprKind::Member { prop, .. } if matches!(prop.as_str(), "map" | "filter" | "reduce" | "concat" | "slice" | "flat" | "flatMap" | "toReversed" | "toSorted" | "split" | "match" | "keys" | "values" | "entries" | "from" | "fromEntries" | "replace" | "replaceAll" | "trim" | "trimStart" | "trimEnd" | "toUpperCase" | "toLowerCase"));
                 if !fresh_result {
                     self.external.insert(value.binding);
-                    self.bindings.insert(value.binding, owner);
                 }
                 let borrowed_call = match &callee.kind {
                     ExprKind::Member { prop, .. } => matches!(prop.as_str(), "call" | "apply"),
@@ -1969,6 +1977,7 @@ impl Graph {
                     let (ArrEl::Item(e) | ArrEl::Spread(e)) = item;
                     let src = self.expr(e, names, env, owner);
                     let src = if matches!(item, ArrEl::Spread(_)) {
+                        self.property_read_functions.insert(owner);
                         src.map(|p| p.at(Step::Index))
                     } else {
                         src
@@ -1991,6 +2000,7 @@ impl Graph {
                             self.copy(src, Some(value.at(step)), owner);
                         }
                         Prop::Spread(e) => {
+                            self.property_read_functions.insert(owner);
                             let src = self.expr(e, names, env, owner);
                             self.copy_members(src, Some(value.clone()), owner, ClassCopyKind::Shallow);
                         }
@@ -2154,6 +2164,7 @@ impl Graph {
                 span,
                 ..
             } => {
+                self.property_read_functions.insert(owner);
                 let src = self.expr(iter, names, env, owner).map(|p| p.at(Step::Index));
                 let first_call = self.calls.len();
                 let before = self.history.get(&owner).cloned().unwrap_or_default();
@@ -2181,6 +2192,7 @@ impl Graph {
                 body,
                 span,
             } => {
+                self.property_read_functions.insert(owner);
                 self.expr(iter, names, env, owner);
                 let first_call = self.calls.len();
                 let before = self.history.get(&owner).cloned().unwrap_or_default();
@@ -2750,15 +2762,17 @@ impl Graph {
         for (binding, view) in &self.parameter_views {
             views.entry(view.binding).or_default().push((*binding, view.clone()));
         }
-        let mut external_by_owner: IndexMap<Option<Span>, Vec<Span>> = IndexMap::new();
+        let mut external_by_owner: IndexMap<Span, Vec<Span>> = IndexMap::new();
         for &binding in &self.external {
-            let owner = self.bindings.get(&binding).copied();
-            external_by_owner.entry(owner).or_default().push(binding);
+            if let Some(&owner) = self.bindings.get(&binding) {
+                external_by_owner.entry(owner).or_default().push(binding);
+            }
         }
-        // Direct calls to immutable compiled TypeScript functions that perform no writes and
-        // never invoke unknown code or constructors (directly or transitively) cannot mutate
-        // state or leak their arguments.
+        // Direct calls to immutable compiled TypeScript functions that perform no writes,
+        // property/iterator reads, unknown calls, or constructors (directly or transitively)
+        // cannot mutate state or leak their arguments.
         let mut may_call_unknown: IndexSet<Span> = self.call_events.values().copied().collect();
+        may_call_unknown.extend(self.property_read_functions.iter().copied());
         for (&owner, set) in self.function_writes.iter().chain(&self.function_numeric) {
             if !set.order.is_empty() {
                 may_call_unknown.insert(owner);
@@ -2967,13 +2981,8 @@ impl Graph {
                         .any(|p| !p.path.is_empty() && escaped(p, escapes_seen));
                 if changes_external {
                     if let Some(owner) = self.event_owners.get(event)
-                        && let Some(bindings) = external_by_owner.get(&Some(*owner))
+                        && let Some(bindings) = external_by_owner.get(owner)
                     {
-                        for &binding in bindings {
-                            paths.insert(intern(places, Place::new(binding).at(Step::Descendants)));
-                        }
-                    }
-                    if let Some(bindings) = external_by_owner.get(&None) {
                         for &binding in bindings {
                             paths.insert(intern(places, Place::new(binding).at(Step::Descendants)));
                         }

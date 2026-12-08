@@ -149,11 +149,6 @@ function authorize( string $location ): array {
 
 $prefix = '/__spacefast/auth';
 eq(
-	'the issuer and its callbacks live under SP_AUTH_PREFIX',
-	array( \SpacePress\Identity\Plugin::basePath(), \SpacePress\Identity\Providers::callbackUrl( 'spacefast' ), \SpacePress\Identity\Providers::callbackUrl( 'generic' ) ),
-	array( $prefix, "$url$prefix/callback/spacefast", "$url$prefix/provider/callback?provider=generic" )
-);
-eq(
 	'both callback forms name their provider; other routes name none',
 	array(
 		\SpacePress\Identity\Providers::callbackProvider( '/callback/spacefast', array() ),

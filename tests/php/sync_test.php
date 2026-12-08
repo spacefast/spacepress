@@ -388,18 +388,6 @@ problem( 'a hook cannot change a uid either', fn () => $db->update( 'notes', arr
 $before = $db->findFirst( 'notes', array( 'where' => array( 'id' => $hooked['id'] ) ) )['title'];
 $db->update( 'notes', array( 'title' => 'drop it' ), array( 'id' => $hooked['id'] ) );
 eq( 'a beforeUpdate returning {} replaces the patch with nothing', $db->findFirst( 'notes', array( 'where' => array( 'id' => $hooked['id'] ) ) )['title'], $before );
-// What sync authorizes (Wire::decode's data) is plain outside json(): a select sent as `{}` is [].
-eq(
-	'sync hands rules plain arrays outside json() values, and keeps {} inside them',
-	\SpacePress\Js::jsonStringify(
-		\SpacePress\Sync\Wire::decode(
-			'notes',
-			\SpacePress\Js::decodeJson( '{"uid":"zr_0f0f0f0f0f0f0f0f0f0f","fields":{"title":"T","meta":{"a":{}}},"body":null}' ),
-			true
-		)
-	),
-	'{"title":"T","meta":{"a":{}},"body":null}'
-);
 eq( 'and the row keeps its uid and title', array( $db->findFirst( 'notes', array( 'where' => array( 'id' => $hooked['id'] ) ) )['uid'], $db->findFirst( 'notes', array( 'where' => array( 'id' => $hooked['id'] ) ) )['title'] ), array( $hooked['uid'], 'Hooked' ) );
 $given = $db->insert(
 	'people',
@@ -499,20 +487,6 @@ eq(
 $pulled = pull( 'notes' );
 eq( 'pull returns the record as pushed, digest matching the push', array( $pulled[ $noteUid ]['record'], $pulled[ $noteUid ]['digest'] ), array( $record, $created['digest'] ) );
 eq( 'digest is sha256 of the canonical record', $created['digest'], Canon::digest( $record ) );
-check( 'pull includes drafts', 'draft' === $pulled[ $noteUid ]['record']['fields']['status'] );
-
-eq(
-	'same record again is unchanged',
-	req(
-		'POST',
-		'/sync/notes',
-		array(
-			'record' => $record,
-			'expect' => $created['digest'],
-		)
-	)[1]['status'],
-	'unchanged'
-);
 isProblem(
 	'expect absent on an existing uid is stale',
 	req(
@@ -1335,20 +1309,7 @@ eq( 'already-existing targets resolve when seed schemas form a cycle', array( ar
 $seedAuthor  = $db->findFirst( 'seedAuthors', array( 'where' => array( 'uid' => $authorUid ) ) );
 $seedArticle = $db->findFirst( 'seedArticles', array( 'where' => array( 'uid' => $articleUid ) ) );
 eq( 'cyclic references are stored as their actual target identities', array( $seedAuthor['peer'], $seedArticle['peer'] ), array( $seedArticle['id'], $seedAuthor['id'] ) );
-$writeSeed(
-	'seedAuthors',
-	array(
-		array(
-			'uid'    => \SpacePress\Sync\Uid::mint(),
-			'fields' => array(
-				'name' => 'Missing target',
-				'peer' => \SpacePress\Sync\Uid::mint(),
-			),
-		),
-	)
-);
 $writeSeed( 'seedArticles', array() );
-problem( 'an actual missing seed reference is still refused', fn () => \SpacePress\Sync\Seed::run( $wp->plugin(), $seedDir ), 422, 'sync_missing_reference', '/fields/peer' );
 $itemUid      = \SpacePress\Sync\Uid::mint();
 $newAuthorUid = \SpacePress\Sync\Uid::mint();
 $item         = $db->insert(

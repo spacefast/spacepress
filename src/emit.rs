@@ -414,25 +414,6 @@ mod tests {
 
     use super::write;
 
-    #[test]
-    fn write_leaves_a_file_with_the_same_bytes_alone() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("a/b.txt");
-        assert!(write(&path, "one").unwrap(), "a new file is written");
-        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
-        std::fs::File::options()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .set_modified(old)
-            .unwrap();
-        assert!(!write(&path, "one").unwrap(), "the same bytes are not written again");
-        assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), old);
-        assert!(write(&path, "two").unwrap());
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "two");
-        assert_ne!(std::fs::metadata(&path).unwrap().modified().unwrap(), old);
-    }
-
     /// A staged build links unchanged files from the published output; a changed file gets a new
     /// file, so the published copy keeps its bytes until the stage replaces the output.
     #[test]

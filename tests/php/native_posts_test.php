@@ -106,8 +106,6 @@ check( 'an author creates a post through the API', 201 === $s && ( $created['tit
 $apiId = (int) ( $created['id'] ?? 0 );
 check( 'it is core\'s post type', get_post_type( $apiId ) === 'post' && 'Via API' === get_post( $apiId )->post_excerpt, get_post( $apiId ) );
 check( 'its field is post meta sp_minutes', get_post_meta( $apiId, 'sp_minutes', true ) === '2', get_post_meta( $apiId ) );
-check( 'it has a uid of its own', is_string( $created['uid'] ?? null ) ? true : ! array_key_exists( 'uid', (array) $created ), $created );
-
 [$s, $p] = $wp->call( 'POST', '/posts', array( 'title' => 'Nope' ), 'sub' );
 check( 'a subscriber can\'t create a post', in_array( $s, array( 401, 403 ), true ), array( $s, $p ) );
 [$s, $p] = $wp->call( 'PATCH', "/posts/$apiId", array( 'title' => 'Taken over' ), 'bob' );

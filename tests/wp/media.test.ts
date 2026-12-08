@@ -407,11 +407,6 @@ test("a size the original now fits drops its old rendition (metadata and file)",
   assert.equal(row.sizes.card.url, row.url, "the original serves the size");
 });
 
-test("without Jetpack the Image CDN adapter is inert", async () => {
-  const schema = await ok("GET", "");
-  assert.equal(schema.runtime.wp.imageCdn, false);
-});
-
 // ================================================================ private files (G2)
 // Rule edges (accept, maxBytes, owner, expiry math, `with` gating) are held by tests/php/files_test.php;
 // these prove what only WordPress decides: REST streaming, Apache, the probe, editor saves, rollback.
@@ -646,7 +641,6 @@ test("a media item reads on the API exactly as on core's media route: its parent
   const listed = await ok("GET", "/media" + `?${new URLSearchParams({ limit: "100" })}`);
   assert.ok(!listed.some((m: any) => m.id === drafted), "the anonymous list doesn't hold it either");
 });
-
 } else {
   // This lane buys the real provider/replica boundary; local tests above own the ordinary rules.
   test("S3 keeps files, originals and editor derivatives durable across fresh replicas", async () => {

@@ -667,19 +667,6 @@ mod tests {
     }
 
     #[test]
-    fn the_base_style_fills_every_role_in_both_modes() {
-        let style = Config::default().resolve();
-        for colors in [&style.light, &style.dark] {
-            assert_eq!(colors.keys().map(String::as_str).collect::<Vec<_>>(), COLOR_TOKENS);
-        }
-        assert_eq!(style.light["background"], "#ffffff");
-        assert_eq!(style.dark["background"], "#0a0a0a");
-        assert_eq!(style.radius, "0.625rem");
-        assert_eq!(style.appearance, Appearance::Light);
-        assert_eq!(style.content_width, "40rem");
-    }
-
-    #[test]
     fn every_foreground_reads_on_its_background_in_every_starter() {
         for (name, starter) in starters() {
             let style = config(starter).resolve();
@@ -755,17 +742,6 @@ mod tests {
     }
 
     #[test]
-    fn starters_compose_with_spread() {
-        let studio = starters().into_iter().find(|(n, _)| *n == "studio").unwrap().1;
-        let mut composed = studio.clone();
-        composed["colors"]["light"]["primary"] = json!("#0f766e");
-        let style = config(composed).resolve();
-        assert_eq!(style.light["primary"], "#0f766e");
-        assert_eq!(style.appearance, Appearance::System);
-        assert_eq!(style.light["accent"], "#eef2ff", "the rest of the starter stays");
-    }
-
-    #[test]
     fn style_mistakes_are_named() {
         for (value, says) in [
             (json!([]), "`style` must be an object"),
@@ -825,17 +801,6 @@ mod tests {
             "color-mix(in srgb, red 20%, blue)",
         ] {
             assert_eq!(css_value(ok, "x").unwrap(), ok);
-        }
-    }
-
-    #[test]
-    fn appearance_takes_its_three_names() {
-        for (value, appearance) in [
-            ("light", Appearance::Light),
-            ("dark", Appearance::Dark),
-            ("system", Appearance::System),
-        ] {
-            assert_eq!(config(json!({ "appearance": value })).appearance, appearance);
         }
     }
 

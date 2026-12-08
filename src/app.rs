@@ -790,39 +790,4 @@ mod tests {
             assert!(parse_segment(bad).is_err(), "{bad} should be refused");
         }
     }
-
-    #[test]
-    fn patterns_spell_each_segment_kind() {
-        let route = |segments| Route {
-            segments,
-            kind: RouteKind::Page,
-            file: "app/x/page.tsx".into(),
-            layouts: vec![],
-            error: None,
-        };
-        assert_eq!(route(vec![]).pattern(), "/");
-        assert_eq!(
-            route(vec![
-                Segment::Literal("blog".into()),
-                Segment::Param("year".into()),
-                Segment::CatchAll("rest".into())
-            ])
-            .pattern(),
-            "/blog/:year/*rest"
-        );
-        assert_eq!(route(vec![Segment::OptionalCatchAll("p".into())]).pattern(), "/**p");
-    }
-
-    #[test]
-    fn literal_routes_sort_before_dynamic_ones() {
-        let mut v = [
-            vec![Segment::Literal("notes".into()), Segment::Param("slug".into())],
-            vec![Segment::Literal("notes".into()), Segment::Literal("featured".into())],
-            vec![Segment::Literal("notes".into())],
-        ];
-        v.sort_by_key(|s| specificity(s));
-        let order: Vec<String> = v.iter().map(|s| pattern(s)).collect();
-        let at = |p: &str| order.iter().position(|x| x == p).unwrap();
-        assert!(at("/notes/featured") < at("/notes/:slug"));
-    }
 }

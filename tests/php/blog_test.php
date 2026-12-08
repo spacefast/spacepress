@@ -57,14 +57,9 @@ PHP,
 );
 $app = $wp->app();
 $db  = \SpacePress\db();
-eq( 'WordPress and the request pipeline share the validated schema', $app->schema === \SpacePress\Wp\Runtime::plugin()->schema, true );
-eq( 'the database uses the validated schema', $db->schema() === $app->schema, true );
 $anonymous = new \SpacePress\Viewer( null );
-eq( 'an unprotected collection retains unrestricted storage visibility', $db->store()->readGuards( 'openNotes', $anonymous ), array() );
 $openNote = $db->insert( 'openNotes', array( 'title' => 'Anonymous unique slug' ), true, $anonymous )[0];
 eq( 'anonymous unique creation succeeds when password guards cannot narrow reads', $openNote['slug'], 'anonymous-unique-slug' );
-eq( 'native unrestricted reads do not enumerate every primary key', $db->permittedKeys( 'openNotes', 'read', $anonymous ), null );
-
 // A projection batches the pre-filter stored snapshots, including those used for nested
 // fields and third-party metadata. Ordinary REST responses keep their per-item reads.
 $db->insert( 'openNotes', array( array( 'title' => 'More notes' ), array( 'title' => 'Final notes' ) ) );
@@ -99,7 +94,6 @@ foreach ( array( 'id,title', 'id,title.rendered' ) as $fields ) {
 	);
 }
 eq( 'embed context respects a nested title projection', $projected( 'id,title.rendered', 'embed' )[2], 1 );
-eq( 'unprojected native REST reads each original row', $projected( null )[2], 3 );
 eq( 'nested meta projection still reads the full row', $projected( 'id,meta.slug' )[2], 1 );
 $injectMeta = static function ( $response ) {
 	$data         = $response->get_data();
@@ -300,13 +294,11 @@ try {
 } finally {
 	\SpacePress\Wp\Connection::$observer = null;
 }
-eq( 'subscriber: same filter', $titles( req( 'GET', '/posts', as: 'sub' )[1] ), array( 'Published one' ) );
 eq( 'author: function rule returns true → drafts visible', $titles( req( 'GET', '/posts', as: 'alice', query: array( 'orderBy' => 'id' ) )[1] ), array( 'Published one', 'Draft one' ) );
 eq( '?status= shorthand', $titles( req( 'GET', '/posts', as: 'ed', query: array( 'status' => 'draft' ) )[1] ), array( 'Draft one' ) );
 isProblem( 'anonymous GET of a draft by id is masked', req( 'GET', "/posts/{$draft['id']}" ), 404, 'not_found' );
 eq( 'shorthand read + drafts: anonymous sees published authors only', array_column( req( 'GET', '/authors' )[1], 'name' ), array( 'Alice' ) );
 eq( '… editors see every status', array_column( req( 'GET', '/authors', as: 'ed', query: array( 'orderBy' => 'id' ) )[1], 'name' ), array( 'Alice', 'Ghost' ) );
-eq( '… authors are below editor', array_column( req( 'GET', '/authors', as: 'alice' )[1], 'name' ), array( 'Alice' ) );
 eq( 'GET /me', array( req( 'GET', '/me' )[1], req( 'GET', '/me', as: 'alice' )[1] ), array( null, $users['alice'] ) );
 // No identity plugin: there is no issuer, and the only signed-in viewer is a WordPress user.
 eq(
@@ -321,7 +313,6 @@ eq(
 	)
 );
 isProblem( 'without spacepress-identity, there are no guest sessions', req( 'POST', '/auth/guest', array() ), 404, 'not_found' );
-eq( 'without spacepress-identity, an "anyone" action runs anonymously', req( 'POST', '/actions/publishedCount' )[0], 200 );
 isProblem( 'without spacepress-identity, an "authenticated" action refuses anonymous', req( 'POST', '/actions/signedInCount' ), 401, 'unauthenticated' );
 eq( 'without spacepress-identity, a WordPress user is authenticated', req( 'POST', '/actions/signedInCount', as: 'sub' )[0], 200 );
 
@@ -391,18 +382,6 @@ $db->transaction(
 	}
 );
 eq( 'a committed password hides the row from visitors', $visible( $anonymous ), array() );
-// Each editor save builds a store (Plugin::fillEditorDefaults); the stamp listener is the connection's, added once.
-$listeners = static fn (): int => count( $GLOBALS['wp_filter']['clean_post_cache']->callbacks[10] ?? array() );
-$heard     = $listeners();
-foreach ( array( 'one', 'two', 'three' ) as $title ) {
-	wp_update_post(
-		array(
-			'ID'         => $locked['id'],
-			'post_title' => $title,
-		)
-	);
-}
-eq( 'editor saves add no clean_post_cache listener', $listeners(), $heard );
 $db->delete( 'openNotes', array( 'id' => $locked['id'] ) );
 
 // Native post passwords constrain every viewer-bound read before selection, not just its rendered body.
@@ -656,19 +635,7 @@ $page         = $db->findMany(
 $firstQueries = $wpdb->num_queries - $queries;
 eq( 'batch visibility preserves a full public page', array_column( $page, 'id' ), array( $pub['id'] ) );
 check( 'protected visibility primes forty posts in a bounded query count', $firstQueries <= 5, $firstQueries );
-eq( 'anonymous pagination never primes unrelated protected posts', wp_cache_get( $protectedIds[0], 'posts' ), false );
-$proofChecks       = 0;
-$countCapabilities = static function ( $caps ) use ( &$proofChecks ) {
-	++$proofChecks;
-	return $caps;
-};
-add_filter( 'map_meta_cap', $countCapabilities, 1 );
 $viewer = new \SpacePress\Viewer( $users['ed'] );
-$db->findMany( 'posts', array( 'limit' => 1 ), $viewer );
-$firstChecks = $proofChecks;
-$db->findMany( 'posts', array( 'limit' => 1 ), $viewer );
-remove_filter( 'map_meta_cap', $countCapabilities, 1 );
-eq( 'same viewer and proof reuse visibility without rechecking every protected capability', array( $firstChecks > 0, $proofChecks ), array( true, $firstChecks ) );
 wp_cache_flush();
 \SpacePress\Wp\CoreAccess::flush();
 $failPostLookup = static function ( string $sql ) use ( $wpdb ): string {

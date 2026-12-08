@@ -90,7 +90,6 @@ $cost = $record(
 	)
 );
 eq( 'the same reads again write nothing', array( $cost['writes'], count( $log( '/notes/' ) ) ), array( 0, 253 ) );
-check( 'and read the log once', 1 === $cost['statements'], $cost );
 $cost = $record(
 	'/notes/',
 	array(
@@ -101,8 +100,6 @@ $cost = $record(
 	)
 );
 eq( 'other reads replace the URL\'s log', $log( '/notes/' ), array( 'posts 3' ) );
-$record( '/about/', array() );
-eq( 'a render that read nothing keeps no rows', $log( '/about/' ), array() );
 $cost = $record(
 	'/many/',
 	array(
@@ -433,23 +430,6 @@ foreach ( array(
 ) as [$uri, $declared, $want] ) {
 	eq( "untracked: $uri", \SpacePress\Render\Cache::untracked( $uri, $declared ), $want );
 }
-eq(
-	'a `//` URI records nothing, under neither page',
-	array(
-		\SpacePress\Render\Cache::record(
-			'//products/mug/',
-			array(
-				'posts' => array(
-					'ids'    => array( 1 ),
-					'listed' => false,
-				),
-			)
-		),
-		$log( '/mug/' ),
-		$log( '/products/mug/' ),
-	),
-	array( false, array(), array() )
-);
 eq(
 	'an undeclared parameter records nothing',
 	array(

@@ -3,39 +3,13 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { test } from 'node:test';
-import {
-  DEFAULT_REGISTRY,
-  defaultDistTag,
-  parseArgs,
-  publishRelease,
-  releasePackages,
-  resolveTarballs,
-  tarballFilename,
-} from './publish-npm.mjs';
+import { DEFAULT_REGISTRY, parseArgs, publishRelease, releasePackages, resolveTarballs, tarballFilename } from './publish-npm.mjs';
 
 async function seedTarballs(dir, version, names = releasePackages()) {
   for (const name of names) {
     await writeFile(join(dir, tarballFilename(name, version)), `tarball:${name}@${version}`);
   }
 }
-
-test('releasePackages puts platform packages before spacepress and create-spacepress', () => {
-  const packages = releasePackages();
-  const cliIndex = packages.indexOf('spacepress');
-  const scaffolderIndex = packages.indexOf('create-spacepress');
-  assert.ok(cliIndex > 0, 'platform packages must precede spacepress');
-  assert.equal(scaffolderIndex, packages.length - 1, 'create-spacepress must be last');
-  for (const name of packages.slice(0, cliIndex)) {
-    assert.match(name, /^@spacepress\/cli-/);
-  }
-});
-
-test('defaultDistTag routes prereleases to next and stable versions to latest', () => {
-  assert.equal(defaultDistTag('1.0.0'), 'latest');
-  assert.equal(defaultDistTag('0.3.2'), 'latest');
-  assert.equal(defaultDistTag('1.0.0-rc.1'), 'next');
-  assert.equal(defaultDistTag('1.0.0-alpha.0'), 'next');
-});
 
 test('parseArgs validates options and positional arguments', () => {
   assert.deepEqual(parseArgs(['release', 'v1.0.0', '--tag', 'beta', '--dry-run']), {

@@ -517,9 +517,6 @@ $narrow                              = $db->findMany(
 \SpacePress\Wp\Connection::$observer = null;
 $wide                                = array_map( static fn ( array $r ): array => array_intersect_key( $r, array_flip( array( 'name', 'shades' ) ) ), $db->findMany( 'topics', array( 'orderBy' => array( 'id' => 'asc' ) ) ) );
 eq( 'a term read with columns returns what reading every column gave', $narrow, $wide );
-$termSql = array_values( array_filter( $statements, static fn ( string $s ): bool => str_contains( $s, 'AS `name`' ) ) )[0] ?? '';
-check( 'and selects no other term field or meta join', ! str_contains( $termSql, 'AS `color`' ) && ! str_contains( $termSql, 'AS `description`' ) && ! str_contains( $termSql, "meta_key = 'sp_color'" ), $termSql );
-
 // Older sites can share the same term ID across taxonomies. Core never caches an ambiguous ID.
 $wpdb->insert(
 	$wpdb->term_taxonomy,

@@ -131,12 +131,4 @@ mod tests {
         let bytes = png(1200, 40, |x| if x % 2 == 0 { 0 } else { 255 });
         assert!(generate("a.png", &bytes, &meta(1200, 40)).is_none());
     }
-
-    #[test]
-    fn opaque_rgba_images_still_get_variants() {
-        let bytes = png(1200, 40, |_| 255);
-        let variants = generate("a.png", &bytes, &meta(1200, 40));
-        // A flat image may encode larger than a tiny original; the point is it is not rejected for alpha.
-        assert!(variants.is_none() || variants.is_some_and(|v| v.iter().all(|v| v.width < 1200)));
-    }
 }

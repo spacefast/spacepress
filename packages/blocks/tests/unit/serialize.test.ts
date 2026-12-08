@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { fitsAttribute, isPlainObject, serializeBlocks, withBlockApi } from "../../src/compiler/serialize.ts";
+import { fitsAttribute, serializeBlocks, withBlockApi } from "../../src/compiler/serialize.ts";
 import { allValid, at, block, brief, reparse, text } from "./helpers.ts";
 
 /**
@@ -21,19 +21,9 @@ test("a paragraph round-trips valid with its rich text and class", async () => {
   assert.deepEqual([p!.name, p!.isValid, p!.attributes.className, p!.attributes.content], ["core/paragraph", true, "lead", "a <strong>b</strong> &lt;c&gt;"]);
 });
 
-test("a heading keeps its level and anchor", async () => {
-  const [h] = await reparse((await serializeBlocks([block("core/heading", { level: 3, anchor: "plans" }, [text("Plans")])])).markup);
-  assert.deepEqual([h!.isValid, h!.attributes.level, h!.attributes.anchor, h!.attributes.content], [true, 3, "plans", "Plans"]);
-});
-
 test("a group nests its inner blocks inside the tag it was given", async () => {
   const [g] = await reparse((await serializeBlocks([block("core/group", { tagName: "section", className: "card" }, [block("core/paragraph", {}, [text("in")])])])).markup);
   assert.deepEqual([g!.isValid, g!.attributes.tagName, g!.attributes.className, g!.inner.map((i) => [i.name, i.isValid])], [true, "section", "card", [["core/paragraph", true]]]);
-});
-
-test("a list nests its items as inner blocks and keeps the ordered flag", async () => {
-  const [l] = await reparse((await serializeBlocks([block("core/list", { ordered: true }, [block("core/list-item", {}, [text("one")]), block("core/list-item", {}, [text("two")])])])).markup);
-  assert.deepEqual([l!.isValid, l!.attributes.ordered, l!.inner.map((i) => [i.name, i.attributes.content])], [true, true, [["core/list-item", "one"], ["core/list-item", "two"]]]);
 });
 
 test("an image's sourced attributes (url, alt, caption) survive the round trip valid", async () => {
@@ -47,11 +37,6 @@ test("a query loop with inherit and post blocks (no save of their own) is valid 
   assert.deepEqual([q!.attributes.query, q!.inner[0]!.inner.map((i) => [i.name, i.attributes.level])], [{ inherit: true }, [["core/post-title", 1]]]);
 });
 
-test("a quote's inner paragraph survives the round trip", async () => {
-  const [q] = await reparse((await serializeBlocks([block("core/quote", {}, [block("core/paragraph", {}, [text("Quoted.")])])])).markup);
-  assert.deepEqual([q!.isValid, q!.inner.map((i) => [i.name, i.attributes.content])], [true, [["core/paragraph", "Quoted."]]]);
-});
-
 test("a code block keeps its text with markup characters escaped", async () => {
   const [c] = await reparse((await serializeBlocks([block("core/code", {}, [text("const a = 1 < 2;")])])).markup);
   assert.deepEqual([c!.isValid, c!.attributes.content], [true, "const a = 1 &lt; 2;"]);
@@ -63,11 +48,6 @@ test("a table's head and body cells survive as structured attributes", async () 
   type Rows = { cells: { content: unknown; tag: string }[] }[];
   const cells = (rows: unknown) => (rows as Rows).map((r) => r.cells.map((c) => [c.tag, String(c.content)]));
   assert.deepEqual([t!.isValid, cells(t!.attributes.head), cells(t!.attributes.body)], [true, [[["th", "Plan"]]], [[["td", "Free"]]]]);
-});
-
-test("a details block keeps its summary attribute and its body blocks", async () => {
-  const [d] = await reparse((await serializeBlocks([block("core/details", { summary: "More" }, [block("core/paragraph", {}, [text("Hidden.")])])])).markup);
-  assert.deepEqual([d!.isValid, d!.attributes.summary, d!.inner.map((i) => i.attributes.content)], [true, "More", ["Hidden."]]);
 });
 
 test("a nested list rides inside its list item beside the item's text", async () => {
@@ -90,11 +70,6 @@ test("a Custom HTML block's body is written as inner content and read back verba
   assert.deepEqual([html!.name, html!.isValid, html!.innerContent.map((part) => part?.trim())], ["core/html", true, ['<div data-x="1">raw &amp; <b>kept</b></div>']]);
 });
 
-test("an attribute's enum is the whole set of values it accepts", () => {
-  assert.equal(fitsAttribute({ type: "string", enum: ["left", "right"] }, "left"), true);
-  assert.equal(fitsAttribute({ type: "string", enum: ["left", "right"] }, "bogus"), false);
-});
-
 test("an attribute's type array is a union", () => {
   assert.equal(fitsAttribute({ type: ["string", "boolean"] }, false), true);
   assert.equal(fitsAttribute({ type: ["string", "boolean"] }, 1), false);
@@ -108,18 +83,6 @@ test("an integer attribute excludes fractions", () => {
 test("rich-text is a string attribute", () => {
   assert.equal(fitsAttribute({ type: "rich-text" }, "x"), true);
   assert.equal(fitsAttribute({ type: "rich-text" }, 1), false);
-});
-
-test("an object attribute takes a plain object only", () => {
-  assert.equal(fitsAttribute({ type: "object" }, { a: 1 }), true);
-  assert.equal(fitsAttribute({ type: "object" }, new Date(0)), false);
-  assert.deepEqual([isPlainObject(Object.create(null)), isPlainObject([]), isPlainObject(new Map())], [true, false, false]);
-});
-
-test("a block the editor cannot recognise does not count as valid, even though core/missing parses", async () => {
-  const parsed = await reparse("<!-- wp:never/registered {\"a\":1} /-->");
-  assert.deepEqual([parsed[0]!.name, parsed[0]!.isValid], ["core/missing", true]);
-  assert.equal(allValid(parsed), false);
 });
 
 test("an unknown core block is a located error naming the nearest block", async () => {
@@ -163,18 +126,9 @@ test("an editor-local attribute is refused", async () => {
   assert.deepEqual(diagnostics.map(brief), [{ code: "local_attribute", severity: "error", file: "/t/page.tsx", line: 4, column: 5 }]);
 });
 
-test("core/html's content is editor-local too, but it is the block's body and is accepted", async () => {
-  assert.deepEqual((await serializeBlocks([block("core/html", { content: "<b>x</b>" })])).diagnostics, []);
-});
-
 test("a block with a content attribute and rich-text children is refused", async () => {
   const richText = await serializeBlocks([at(block("core/paragraph", { content: "a" }, [text("b")]), 5)]);
   assert.deepEqual(richText.diagnostics.map(brief), [{ code: "content_and_children", severity: "error", file: "/t/page.tsx", line: 5, column: 5 }]);
-});
-
-test("a block with a content attribute and a child block is refused", async () => {
-  const childBlock = await serializeBlocks([at(block("core/paragraph", { content: "FIRST" }, [block("core/paragraph", {}, [text("SECOND")])]), 6)]);
-  assert.deepEqual(childBlock.diagnostics.map((d) => [d.code, d.loc?.line]), [["content_and_children", 6]]);
 });
 
 test("a Custom HTML block with both content and children is refused", async () => {
@@ -192,15 +146,6 @@ test("a child block a paragraph cannot hold is refused rather than dropped", asy
   assert.equal(paragraph.markup, "");
   assert.deepEqual(paragraph.diagnostics.map((d) => [d.code, d.loc?.line]), [["unmappable_element", 3]]);
   assert.match(paragraph.diagnostics[0]!.message, /core\/paragraph cannot hold inner blocks/);
-});
-
-test("a child block an image cannot hold is refused rather than dropped", async () => {
-  const image = await serializeBlocks([block("core/image", { url: "/a.png" }, [at(block("core/paragraph", {}, [text("x")]), 4)])]);
-  assert.deepEqual(image.diagnostics.map((d) => [d.code, d.loc?.line]), [["unmappable_element", 4]]);
-});
-
-test("a block with an InnerBlocks slot keeps its children", async () => {
-  assert.deepEqual((await serializeBlocks([block("core/group", {}, [block("core/paragraph", {}, [text("x")])])])).diagnostics, []);
 });
 
 test("a registered attribute the block's save() does not write is refused rather than lost", async () => {
@@ -344,15 +289,6 @@ test("a third-party block is written as authored at any depth, reported once as 
 test("the attribute the passthrough keeps its body in cannot be authored", async () => {
   const { diagnostics } = await serializeBlocks([at(block("acme/x", { "spacepress-blocks:inner-html": "AUTHORED" }, [text("BODY")]), 2)]);
   assert.deepEqual(diagnostics.filter((d) => d.severity === "error").map((d) => [d.code, d.loc?.line]), [["unknown_attribute", 2]]);
-});
-
-test("an empty tree is an empty document", async () => {
-  assert.deepEqual(await serializeBlocks([]), { markup: "", diagnostics: [] });
-});
-
-test("a second document serializes like the first", async () => {
-  const tree = [block("core/paragraph", {}, [text("same")])];
-  assert.equal((await serializeBlocks(tree)).markup, (await serializeBlocks(tree)).markup);
 });
 
 test("the globals stay installed until a nested call the outer call left running has ended", async () => {

@@ -322,8 +322,6 @@ try {
 }
 eq( 'a rolled-back save queues nothing', count( $pending() ), 0 );
 
-$stdin = static fn ( string $token ) => fopen( 'data://text/plain,' . rawurlencode( $token ), 'r' );
-
 // A Secrets API without a token in it: the dispatch fails loudly (and retries); nothing reaches GitHub.
 $asEditor(
 	static fn () => wp_update_post(

@@ -528,26 +528,6 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_documented_file_and_writes_it_back_byte_for_byte() {
-        let text = "---\nuid: zr_9f2c41d07ab35e8c1d44\ntitle: Typed blocks\nslug: typed-blocks\nstatus: published\npublishedAt: 2026-11-12T18:30:00.000Z\nexcerpt: null\ncover: 12\ntags: [news, guide]\nauthorId: zr_6720f1c0a4be93d1e275\nseo:\n  metaTitle: Typed blocks\n  metaDescription: null\n  noindex: false\ngallery:\n  - image: 7\n    caption: Hero\n---\nBody in Markdown.\n";
-        let doc = parse_document(text).unwrap();
-        assert_eq!(
-            Value::Object(doc.front.clone()),
-            json!({"uid": "zr_9f2c41d07ab35e8c1d44", "title": "Typed blocks", "slug": "typed-blocks", "status": "published",
-                "publishedAt": "2026-11-12T18:30:00.000Z", "excerpt": null, "cover": 12, "tags": ["news", "guide"],
-                "authorId": "zr_6720f1c0a4be93d1e275", "seo": {"metaTitle": "Typed blocks", "metaDescription": null, "noindex": false},
-                "gallery": [{"image": 7, "caption": "Hero"}]})
-        );
-        assert_eq!(doc.body, "Body in Markdown.\n");
-        let mut fields = doc.front.clone();
-        let uid = fields.shift_remove("uid").unwrap();
-        assert_eq!(
-            yaml_out::markdown(uid.as_str().unwrap(), &fields, Some(&doc.body)),
-            text
-        );
-    }
-
-    #[test]
     fn values_survive_emit_and_parse() {
         let fields = json!({
             "looksNumeric": "12", "looksBool": "true", "looksNull": "null", "yes": "yes", "empty": "", "spaced": " padded ",

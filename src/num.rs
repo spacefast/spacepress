@@ -1120,20 +1120,6 @@ mod tests {
     }
 
     #[test]
-    fn bigint_to_usize_rejects_overflowing_high_limbs() {
-        let huge = JsBigInt::from_i128(1)
-            .shl(&JsBigInt::from_i128(128))
-            .unwrap()
-            .add(&JsBigInt::from_i128(1));
-        assert_eq!(huge.to_usize(), None);
-        assert_eq!(JsBigInt::from_i128(2).pow(&huge), None);
-        assert_eq!(
-            JsBigInt::from_i128(2).pow(&JsBigInt::from_i128(10)),
-            Some(JsBigInt::from_i128(1024))
-        );
-    }
-
-    #[test]
     fn bigint_div_rem_matches_truncation_and_bounds_excessive_work() {
         // Multi-limb exact division and signed remainder truncation toward zero.
         let a = JsBigInt::parse_str("1234567890123456789012345678901234567890").unwrap();

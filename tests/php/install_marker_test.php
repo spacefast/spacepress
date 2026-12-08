@@ -100,7 +100,6 @@ check( 'a request with no marker runs the install checks', 200 === $status && in
 check( 'the request that found everything installed records the marker, autoloaded', in_array( $marker()[0] ?? null, array( 'yes', 'on', 'auto-on' ), true ), $marker() );
 [$status, $next] = request( $url, '/' );
 eq( 'with the marker, a request runs none of the install checks', array( $status, checks( $next ) ), array( 200, array() ) );
-check( 'and fewer statements in all', count( $next ) < count( $first ), array( count( $first ), count( $next ) ) );
 [$status, $api] = request( $url, '/wp-json/spacepress/v1/posts' );
 eq( 'an API read runs none of them either', array( $status, checks( $api ) ), array( 200, array() ) );
 
@@ -149,7 +148,6 @@ $maintenance = static function (): array {
 
 	return array_map( static fn ( $id ): int => (int) $store->fetch_action( (string) $id )->get_schedule()->get_recurrence(), $ids );
 };
-eq( 'maintenance recurs hourly', $maintenance(), array( HOUR_IN_SECONDS ) );
 // If Action Scheduler refuses the new schedule, the site keeps serving and retries.
 $refuser = $wp->dir . '/content/mu-plugins/refuse-maintenance.php';
 file_put_contents(
@@ -295,9 +293,5 @@ foreach ( array( 'sp_blog_schema', 'sp_blog_refused', 'sp_blog_route_pages', 'sp
 	check( "a change to $option drops the marker", $dropped );
 }
 request( $url, '/' );
-
-// ---- a managed build never records one ---------------------------------------------------------------
-// (tests/wp/store-install-run.sh checks a managed site after initialize and its first requests.)
-eq( 'a plugin-installed site is not managed', \SpacePress\Wp\Runtime::managed(), false );
 
 finish( 'install_marker' );

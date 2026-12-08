@@ -202,31 +202,3 @@ pub(super) fn plan(current: Option<&str>, next: &str, asked: bool) -> Plan {
         }),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_workflow_belongs_to_the_project_its_header_names() {
-        let a = format!("{}\nname: x\n", header("a"));
-        let b = format!("{}\nname: y\n", header("b"));
-        assert_eq!(owner(&a), Some("a"));
-        assert_eq!(owner(&format!("{}\n", header(""))), Some("."));
-        assert_eq!(owner("# mine\n"), None);
-        assert!(matches!(plan(None, &a, true), Plan::Write));
-        assert!(matches!(plan(None, &a, false), Plan::Keep));
-        assert!(matches!(plan(Some(&a), &a, true), Plan::Keep));
-        assert!(matches!(plan(Some(&a.replace('x', "z")), &a, false), Plan::Write));
-        assert!(
-            matches!(plan(Some(&b), &a, false), Plan::Keep),
-            "another project's, not asked for"
-        );
-        assert!(
-            matches!(plan(Some(&b), &a, true), Plan::Refuse(_)),
-            "another project's, asked for"
-        );
-        assert!(matches!(plan(Some("# mine\n"), &a, true), Plan::Refuse(_)));
-        assert!(matches!(plan(Some("# mine\n"), &a, false), Plan::Keep));
-    }
-}

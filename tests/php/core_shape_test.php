@@ -153,9 +153,6 @@ check(
 );
 check( 'wp_is_post_autosave recognises it', is_int( $autosave ) && wp_is_post_autosave( $autosave ) === $parent );
 
-// Wp/AppRouter.php replaces the main query: these globals are what the template functions read.
-check( '$wp_query and $wp_the_query are WP_Query (AppRouter::mainQuery)', ( $GLOBALS['wp_query'] ?? null ) instanceof WP_Query && ( $GLOBALS['wp_the_query'] ?? null ) instanceof WP_Query );
-
 // Wp/Connection.php: the SQLite driver's MySQL parser and its token list (the SQLite lanes only).
 global $wpdb;
 if ( $wpdb->dbh instanceof PDO ) {

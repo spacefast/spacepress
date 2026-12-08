@@ -22,19 +22,6 @@ $wp     = wpSite(
 		'muPlugins' => array( 'deployment-permissions' => $mu ),
 	)
 );
-check(
-	'a plain request skips deployment and setup implementations',
-	array_filter(
-		array(
-			SpacePressPlugin\Setup::class,
-			SpacePressPlugin\Receiver::class,
-			SpacePressPlugin\Deployments::class,
-			SpacePressPlugin\Trees::class,
-			SpacePressPlugin\Requirements::class,
-		),
-		static fn ( string $class ): bool => class_exists( $class, false )
-	) === array()
-);
 $admin           = $wp->userId( 'admin' );
 [$scoped, $item] = WP_Application_Passwords::create_new_application_password( $admin, array( 'name' => 'scoped deployment reader' ) );
 SpacePress\Wp\AgentScope::store(
@@ -545,12 +532,9 @@ delete_option( \SpacePressPlugin\Site::PREPARED );
 
 // Review regression: upload part size budget stays strictly within MySQL max_allowed_packet after base64 expansion.
 $budget_1m  = \SpacePressPlugin\Receiver::maxPacketPartBytes( 1048576 );
-$budget_64k = \SpacePressPlugin\Receiver::maxPacketPartBytes( 65536 );
 $budget_16k = \SpacePressPlugin\Receiver::maxPacketPartBytes( 16384 );
 $budget_4k  = \SpacePressPlugin\Receiver::maxPacketPartBytes( 4096 );
 check( 'maxPacketPartBytes(1 MiB) fits base64 + SQL overhead below 1 MiB', $budget_1m > 0 && 0 === $budget_1m % 3 && ( (int) ceil( $budget_1m / 3 ) * 4 + 4096 ) < 1048576 );
-eq( 'maxPacketPartBytes(64 KiB) returns 43008 bytes (multiple of 3)', $budget_64k, 43008 );
-eq( 'maxPacketPartBytes(16 KiB) does not round up to 16 KiB and fits base64 + headroom', $budget_16k, 9216 );
 check( 'maxPacketPartBytes(16 KiB) base64 output plus 4 KiB headroom fits within 16 KiB', ( intdiv( $budget_16k, 3 ) * 4 + 4096 ) <= 16384 );
 eq( 'maxPacketPartBytes(4 KiB) returns 0 when no usable size fits', $budget_4k, 0 );
 

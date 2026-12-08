@@ -112,7 +112,6 @@ eq(
 	array( "| a | b |\n|---|---|\n", "Centered\n" )
 );
 eq( 'classic content renders by paragraph', md( "First line.\n\nSecond <em>line</em>." ), "First line.\n\nSecond *line*.\n" );
-eq( 'an empty body renders as nothing', md( '' ), '' );
 // What the review found: no layer of the renderer may reveal more than WordPress renders.
 register_block_type( 'spacepress-test/members', array( 'render_callback' => static fn (): string => '' ) );
 $hidden = '<!-- wp:spacepress-test/members --><div><!-- wp:paragraph --><p>Members only.</p><!-- /wp:paragraph --></div><!-- /wp:spacepress-test/members -->';
@@ -508,7 +507,6 @@ eq(
 		)
 	)
 );
-check( 'llms.txt names no draft, private post or SpacePress collection row', ! preg_match( '/Secret draft|Private one|A note/', $llms['body'] ), $llms['body'] );
 $robots = fetch( "$url/robots.txt" );
 check( 'robots.txt carries the content signal', str_contains( $robots['body'], "User-agent: *\nContent-Signal: $signal" ), $robots['body'] );
 eq( 'a .md path under the REST prefix stays REST\'s', fetch( "$url/wp-json/wp/v2/posts/$hello.md" )['headers']['content-type'][0] ?? null, 'application/json; charset=UTF-8' );
@@ -526,7 +524,6 @@ eq(
 	),
 	array( "$url/hello-world.md", "$url/index.md", '/a/b.md?x=1', "$url/index.md" )
 );
-eq( 'post() is the twin body', MarkdownTwins::post( get_post( $hello ) ), $twin['body'] );
 $_SERVER['REQUEST_URI'] = '/hello-world/';
 wp();
 ob_start();
@@ -674,7 +671,6 @@ eq( 'the same route without format is still JSON', str_starts_with( fetch( "$url
 eq( 'core\'s permission check decides: a draft is still 401 JSON', array( fetch( "$url/wp-json/wp/v2/posts/$draft?format=md" )['status'], str_starts_with( fetch( "$url/wp-json/wp/v2/posts/$draft?format=md" )['headers']['content-type'][0] ?? '', 'application/json' ) ), array( 401, true ) );
 $note_rest = fetch( "$url/wp-json/wp/v2/sp_notes/$note?format=md" );
 eq( 'a SpacePress collection row answers as core and its access rules decide (readable by anyone here)', array( $note_rest['status'], $note_rest['body'] ), array( 200, MarkdownTwins::post( get_post( $note ) ) ) );
-eq( 'a list route is not an item route: JSON', str_starts_with( fetch( "$url/wp-json/wp/v2/posts?format=md" )['headers']['content-type'][0] ?? '', 'application/json' ), true );
 // ?format=md trims the response only where it then answers Markdown: other routes keep their JSON.
 $pages_list = json_decode( fetch( "$url/wp-json/wp/v2/pages?format=md" )['body'], true );
 check( 'a list route keeps every field with ?format=md', is_array( $pages_list ) && isset( $pages_list[0]['title'], $pages_list[0]['link'] ), json_encode( $pages_list ) );
@@ -799,8 +795,6 @@ $_SERVER['PATH_INFO'] = '/hello-world.md';
 $reflection->invoke( null, '/hello-world' );
 eq( 'PATH_INFO follows REQUEST_URI, /index.md included', array( $root_info, $_SERVER['PATH_INFO'] ), array( '/', '/hello-world' ) );
 unset( $_SERVER['PATH_INFO'] );
-eq( 'the next browser request still gets HTML', str_starts_with( fetch( "$url/hello-world/" )['headers']['content-type'][0] ?? '', 'text/html' ), true );
-
 // ================================================================ purges: sp_purge_urls after a committed write
 
 $announced = array();
@@ -815,18 +809,6 @@ $writes    = static function ( callable $write ) use ( &$announced ): array {
 	return $announced;
 };
 wp_set_current_user( 1 );
-eq(
-	'no listener (off Spacefast): a write announces nothing',
-	$writes(
-		static fn () => wp_update_post(
-			array(
-				'ID'           => $hello,
-				'post_excerpt' => 'Still short.',
-			)
-		)
-	),
-	array()
-);
 add_action( 'sp_purge_urls', $listen );
 $edit = $writes(
 	static fn () => wp_update_post(

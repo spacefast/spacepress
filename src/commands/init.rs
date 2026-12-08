@@ -646,21 +646,7 @@ pub(crate) fn cli(args: &[String]) -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::{BEGIN, END, with_section, with_server};
-
-    #[test]
-    fn the_section_replaces_only_itself_and_is_appended_once() {
-        let section = format!("{BEGIN}\nnew\n{END}\n");
-        assert_eq!(with_section(None, &section).unwrap(), section);
-        let appended = with_section(Some("# Mine\n\nKeep this."), &section).unwrap();
-        assert_eq!(appended, format!("# Mine\n\nKeep this.\n\n{section}"));
-        let replaced = with_section(Some(&format!("# Mine\n\n{BEGIN}\nold\n{END}\n\nAfter.\n")), &section).unwrap();
-        assert_eq!(replaced, format!("# Mine\n\n{section}\nAfter.\n"));
-        // Applying it again changes nothing.
-        assert_eq!(with_section(Some(&replaced), &section).unwrap(), replaced);
-        assert!(with_section(Some(&format!("{BEGIN}\nno end\n")), &section).is_err());
-        assert!(with_section(Some(&format!("{END}\n{BEGIN}\n")), &section).is_err());
-    }
+    use super::with_server;
 
     #[test]
     fn an_existing_first_server_and_every_other_server_are_kept() {

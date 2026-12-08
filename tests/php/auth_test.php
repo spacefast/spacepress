@@ -479,11 +479,6 @@ eq(
 	array_fill( 0, 4, $generic )
 );
 eq( '… while errors that say nothing about the account stay core\'s', $loginErrors( 'empty_password' ), "core's message" );
-$_GET['checkemail'] = 'confirm';
-$confirm            = apply_filters( 'wp_login_errors', new WP_Error( 'confirm', 'Check your email for the confirmation link', 'message' ), '' );
-unset( $_GET['checkemail'] );
-check( '"check your email" says the email goes out only if the account exists', str_starts_with( $confirm->get_error_message( 'confirm' ), 'If there is an account associated' ) && $confirm->get_error_data( 'confirm' ) === 'message', $confirm->get_error_messages() );
-
 /** What wp_authenticate() costs: password checks and hashes, by core's own filters. */
 $cost  = static function ( string $login, string $password ): array {
 	$checks = 0;

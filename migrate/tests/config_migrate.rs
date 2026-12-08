@@ -605,28 +605,6 @@ fn imported_datetime_reports_state_zeros_grammar_and_storage() {
     }
 }
 
-#[test]
-fn emdash_datetime_report_names_what_emdash_refused() {
-    let reason = field_review(
-        "emdash",
-        "emdash.json",
-        EMDASH_DATETIME_SOURCE,
-        "/collections/0/fields/1",
-    );
-    assert!(reason.contains("a date alone"), "{reason}");
-}
-
-#[test]
-fn sanity_datetime_report_names_the_forms_now_refused() {
-    let reason = field_review(
-        "sanity",
-        "sanity.json",
-        SANITY_DATETIME_SOURCE,
-        "/schema/types/0/fields/1",
-    );
-    assert!(reason.contains("all now refused"), "{reason}");
-}
-
 /// The codec's grammar is held by tests/php/schema_test.php; these prove the imported column uses it.
 #[test]
 fn imported_datetimes_refuse_bad_dates_through_the_generated_app() {

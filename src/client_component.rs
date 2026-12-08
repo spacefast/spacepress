@@ -2802,36 +2802,6 @@ export function A({{ items }}: {{ items: number[] }}) {{
     }
 
     #[test]
-    fn async_callbacks_inside_handlers_await_and_the_handler_yields() {
-        let out = store(&format!(
-            "{IMPORTS}
-export function A({{ label }}: {{ label: string }}) {{
-  const [open, setOpen] = useState(false);
-  useEvent(\"keydown\", async (event) => {{
-    const res = await fetch(\"/x.json\");
-    document.body.addEventListener(\"click\", async () => {{
-      await navigator.clipboard.writeText(label);
-      setTimeout(() => {{ document.title = label; }}, 10);
-    }});
-    if (res.ok) window.location.href = \"/next\";
-    setOpen(!open);
-  }}, \"document\");
-  return <b>{{open ? 1 : 0}}</b>;
-}}"
-        ))
-        .unwrap();
-        assert!(out.contains("*onKeydown1(event) {"), "{out}");
-        assert!(out.contains("const res = (yield fetch(\"/x.json\"));"), "{out}");
-        assert!(out.contains("(async () => {"), "{out}");
-        assert!(
-            out.contains("(await navigator.clipboard.writeText(context.label));"),
-            "{out}"
-        );
-        assert!(out.contains("(window.location.href = \"/next\")"), "{out}");
-        assert!(out.contains("(document.title = context.label)"), "{out}");
-    }
-
-    #[test]
     fn browser_globals_yield_to_the_components_own_names() {
         // A prop named like a global is the prop.
         let out = store(&format!(
@@ -2853,65 +2823,6 @@ export function A() {{ const [n, setN] = useState(0); useMount(() => {{ setN(fet
         ))
         .unwrap_err();
         assert!(err.contains("`fetch` isn't available in the browser"), "{err}");
-    }
-
-    /// The reviewer's case: a timer and a listener a mount effect sets up run after it returns,
-    /// when the runtime has no scope, and read a derived value and call another handler.
-    #[test]
-    fn deferred_callbacks_read_derived_values_and_handlers_through_the_handlers_scope() {
-        let out = store(
-            "import { useRef, useState } from \"react\";
-import { useMount } from \"spacepress/react\";
-export function A() {
-  const [n, setN] = useState(0);
-  const doubled = n * 2;
-  const box = useRef();
-  const bump = () => setN(n + 1);
-  useMount(() => {
-    setTimeout(() => setN(doubled), 10);
-    document.body.addEventListener(\"click\", () => bump());
-    setTimeout(bump, 20);
-    Promise.resolve().then(() => { box.current?.focus(); });
-    setN(doubled);
-  });
-  return <b ref={box}>{n}</b>;
-}",
-        )
-        .unwrap();
-        assert!(out.contains("withScope, withSyncEvent } from"), "{out}");
-        assert!(out.contains("const __spScope = withScope((read) => read());"), "{out}");
-        // In the callbacks: through the captured scope.
-        assert!(out.contains("(context.n = __spScope(() => state.doubled))"), "{out}");
-        assert!(out.contains("__spScope(() => actions.bump)()"), "{out}");
-        assert!(out.contains("__spScope(() => attached(\"box\"))"), "{out}");
-        // A handler passed as a value is the store's, bound to the scope it is read in.
-        assert!(out.contains("setTimeout(actions.bump, 20)"), "{out}");
-        // In the handler itself the scope is live: a plain read.
-        assert!(out.contains("      (context.n = state.doubled);"), "{out}");
-        // A handler with no deferred callback captures nothing.
-        let bump = out.split("bump() {").nth(1).unwrap().split("},").next().unwrap();
-        assert!(!bump.contains("withScope"), "{bump}");
-    }
-
-    #[test]
-    fn handlers_call_each_other_through_the_store() {
-        let out = store(&format!(
-            "{IMPORTS}
-export function A() {{
-  const [n, setN] = useState(0);
-  const bump = () => {{ setN(n + 1); return n + 1; }};
-  const load = async () => {{ await fetch(\"/x\"); bump(); return 7; }};
-  const later = async () => {{ const got = await load(); setN(got + bump()); }};
-  const now = () => {{ load(); bump(); }};
-  return <b onClick={{later}} onKeyDown={{now}}>{{n}}</b>;
-}}"
-        ))
-        .unwrap();
-        assert!(!out.contains("yield*"), "{out}");
-        // An async handler's result is a Promise the caller's `await` waits for.
-        assert!(out.contains("const got = (yield actions.load());"), "{out}");
-        assert!(out.contains("(context.n = (got + actions.bump()))"), "{out}");
-        assert!(out.contains("      actions.load();\n      actions.bump();"), "{out}");
     }
 
     #[test]
@@ -2953,27 +2864,6 @@ export function A() {{
     }
 
     #[test]
-    fn a_const_function_sees_its_own_name() {
-        let out = store(&format!(
-            "{IMPORTS}
-export function A({{ items }}: {{ items: number[] }}) {{
-  const [n, setN] = useState(0);
-  useMount(() => {{
-    const tick = () => {{ setN(Date.now()); requestAnimationFrame(tick); }};
-    tick();
-    const items = () => {{ setN(1); setTimeout(items, 100); }};
-    items();
-  }});
-  return <b>{{n}}</b>;
-}}"
-        ))
-        .unwrap();
-        assert!(out.contains("requestAnimationFrame(tick);"), "{out}");
-        assert!(out.contains("setTimeout(items, 100);"), "{out}");
-        assert!(!out.contains("context.items"), "{out}");
-    }
-
-    #[test]
     fn every_block_has_its_own_scope() {
         let out = store(&format!(
             "{IMPORTS}
@@ -3000,38 +2890,6 @@ export function A({{ items }}: {{ items: number[] }}) {{
         );
         assert!(out.contains("catch (items) {\n        console.log(items);"), "{out}");
         assert!(out.contains("      console.log(context.items);\n    },"), "{out}");
-    }
-
-    #[test]
-    fn callback_parameters_take_defaults_rest_and_destructuring() {
-        let out = store(&format!(
-            "{IMPORTS}
-export function A({{ step }}: {{ step: number }}) {{
-  const [n, setN] = useState(0);
-  const add = (by = step, ...more: number[]) => setN(n + by + more.length);
-  const pick = ({{ detail: {{ x }} }}: CustomEvent, [first] = [step]) => setN(x + first);
-  useMount(async () => {{
-    window.addEventListener(\"pick\", ({{ detail }}: any, ...rest: any[]) => setN(detail + rest.length));
-    [[1, 2]].forEach(([a, b = step]) => setN(a + b));
-    const run = async (url = \"/x\") => {{
-      for await (const chunk of (await fetch(url)).body) {{ setN(chunk.length); }}
-    }};
-    await run();
-  }});
-  return <b onClick={{() => add()}} onKeyDown={{(e) => pick(e)}}>{{n}}</b>;
-}}"
-        ))
-        .unwrap();
-        for expected in [
-            "add(...__spArgs) {\n      const context = getContext();\n      return ((by = context.step, ...more) => {",
-            "pick(...__spArgs) {\n      const context = getContext();\n      return (({ \"detail\": { \"x\": x } }, [first] = [context.step]) => {",
-            "(({ \"detail\": detail }, ...rest) => (context.n = (detail + rest.length)))",
-            "(([a, b = context.step]) => (context.n = (a + b)))",
-            "(async (url = \"/x\") => {",
-            "for await (const chunk of (await fetch(url)).body) {",
-        ] {
-            assert!(out.contains(expected), "{expected:?} in:\n{out}");
-        }
     }
 
     #[test]

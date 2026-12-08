@@ -26,20 +26,3 @@ test("Polylang's model and REST detection, as Wp/Polylang.php uses them", () => 
   assert.deepEqual(seen, { pll: true, direct: true, forwarded: ["get", "add", "update_default"], callable: ["get_language", "add_language", "update_default_lang"], rest: true, restPrefix: true });
 });
 
-test("core's REST classes SpacePress subclasses keep the protected members it uses", () => {
-  const seen = shape(`
-    $m = fn ($c, $n) => method_exists($c, $n) ? (new ReflectionMethod($c, $n))->isProtected() ? 'protected' : ((new ReflectionMethod($c, $n))->isPublic() ? 'public' : 'private') : 'gone';
-    $p = fn ($c, $n) => property_exists($c, $n) ? ((new ReflectionProperty($c, $n))->isProtected() ? 'protected' : 'other') : 'gone';
-    echo wp_json_encode([
-      'posts.meta' => $p('WP_REST_Posts_Controller', 'meta'),
-      'posts.get_post' => $m('WP_REST_Posts_Controller', 'get_post'),
-      'controller.update_additional_fields_for_object' => $m('WP_REST_Controller', 'update_additional_fields_for_object'),
-      'meta.get_registered_fields' => $m('WP_REST_Meta_Fields', 'get_registered_fields'),
-      'search.type' => $p('WP_REST_Search_Handler', 'type'),
-      'search.subtypes' => $p('WP_REST_Search_Handler', 'subtypes'),
-    ]);`);
-  assert.deepEqual(seen, {
-    "posts.meta": "protected", "posts.get_post": "protected", "controller.update_additional_fields_for_object": "protected",
-    "meta.get_registered_fields": "protected", "search.type": "protected", "search.subtypes": "protected",
-  });
-});

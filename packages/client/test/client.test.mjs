@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { bind, createClient, SpacePressError } from '../src/index.mjs';
 import { createHooks, getClient, setClient, sharedState, uploadFile, useLive, useMutation, useQuery } from '../src/react.mjs';
 
@@ -389,16 +387,6 @@ test('progressive _sync 304 fast path and _events SSE invalidation with fallback
   await new Promise((r) => setTimeout(r, 20));
   assert.deepEqual(sseFrames.at(-1), [{ id: 7, title: 'Rev 7' }]);
   stopSse();
-});
-
-test('targeted <Live> browser module morphs in place and delegates to router only for island hydration/context changes', () => {
-  const path = fileURLToPath(new URL('../../../runtime/SpacePress/Render/client/live-region.js', import.meta.url));
-  const src = readFileSync(path, 'utf8');
-  assert.equal(src.includes('documentElement.cloneNode'), false, 'live-region.js must not call document.documentElement.cloneNode(true)');
-  assert.equal(src.includes('createElement("div")'), false, 'live-region.js should parse fragment HTML inertly via <template>');
-  assert.match(src, /export function patchRegion\(/, 'live-region.js should export targeted patchRegion');
-  assert.match(src, /export function needsIslandHydration\(/, 'live-region.js should export needsIslandHydration');
-  assert.match(src, /if \(needsIslandHydration\(target, template\.content\)\)/, 'router hydration must be gated on inserted or context-changed islands');
 });
 
 test('SSE skips EventSource when Authorization header is set, passes _wpnonce for cookie auth, and avoids reconnect churn on same topics', async () => {

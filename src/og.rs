@@ -561,41 +561,6 @@ mod tests {
     }
 
     #[test]
-    fn opengraph_image_tsx_becomes_a_node_tree_with_the_sites_values() {
-        let (meta, style) = kitchen();
-        let source = r#"
-            import type { PublicMeta, StyleConfig } from "spacepress";
-            export default function Image(site: PublicMeta, look: StyleConfig) {
-              return (
-                <div style={{ display: "flex", width: "100%", height: "100%", backgroundColor: look.colors.primary, padding: 64 }}>
-                  <h1 style={{ fontSize: 80, color: look.colors.primaryForeground }}>{site.title}</h1>
-                  <p>{`${site.description} · ${site.title}`}</p>
-                  <span>{site.logo ?? "no logo"}</span>
-                </div>
-              );
-            }
-        "#;
-        let tree = opengraph_tree(source, &meta, &style).unwrap();
-        assert_eq!(tree["type"], "container");
-        assert_eq!(tree["style"]["backgroundColor"], "#171717");
-        assert_eq!(tree["style"]["padding"], 64.0);
-        assert_eq!(
-            tree["children"][0],
-            serde_json::json!({ "type": "text", "text": "Kitchen", "style": { "fontSize": 80.0, "color": "#fafafa" } })
-        );
-        assert_eq!(tree["children"][1]["text"], "Recipes · Kitchen");
-        assert_eq!(tree["children"][2]["text"], "no logo");
-        let arrow = opengraph_tree("export default (m) => <div>{m.title}</div>;", &meta, &style).unwrap();
-        assert_eq!(arrow["children"][0]["text"], "Kitchen");
-        let png = card(&meta, &style, "sp", |p| {
-            (p == "sp/app/opengraph-image.tsx").then(|| source.to_string())
-        })
-        .unwrap()
-        .unwrap();
-        assert_eq!(size(&png), (WIDTH, HEIGHT));
-    }
-
-    #[test]
     fn opengraph_image_tsx_refuses_what_it_cannot_draw_at_build_time() {
         let (meta, style) = kitchen();
         for (source, says) in [

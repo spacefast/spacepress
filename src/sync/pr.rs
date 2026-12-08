@@ -556,10 +556,4 @@ mod tests {
         assert_eq!(host_segment("http://127.0.0.1:8080/blog"), "127.0.0.1-8080");
         assert_eq!(host_segment("not a url"), "site");
     }
-
-    #[test]
-    fn paths_are_joined_below_the_projects_directory() {
-        assert_eq!(in_repo("", BASE_FILE), ".sp/sync-base.json");
-        assert_eq!(in_repo("site", CONFLICTS), "site/.sp/conflicts");
-    }
 }

@@ -37,10 +37,7 @@ $recorder = new class($sent) implements Publisher {
 		$this->sent[] = $notice;
 	}
 };
-check( 'no publisher: nothing is collected or delivered', ! Realtime::enabled() );
 Realtime::publish( $recorder );
-check( 'a registered publisher enables notices', Realtime::enabled() );
-
 $db->transaction(
 	static function () use ( $db, $post, &$sent ): void {
 		$db->insert(

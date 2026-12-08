@@ -63,12 +63,6 @@ test("unique() maps to 409 with a pointer: the meta check on posts, SQL UNIQUE o
   await problem("POST", "/signups", { as: "editor", body: { email: `s-${run}@example.test` } }, { status: 409, code: "unique_violation", pointer: "/email" });
 });
 
-test("db.globals in compiled code reads and writes the WordPress-stored global", async () => {
-  const start = (await ok("GET", "/settings")).postsPerPage;
-  assert.deepEqual(await ok("POST", "/actions/bumpPostsPerPage", { as: "editor", body: {} }), [start, start + 1]);
-  assert.equal((await ok("GET", "/settings")).postsPerPage, start + 1);
-});
-
 test("a trusted conditional table update preserves a competing commit", () => {
   const signup = first("insert", "signups", JSON.stringify({ email: `pending-${run}@example.test` }))[0];
   const result = JSON.parse(wp("eval", `

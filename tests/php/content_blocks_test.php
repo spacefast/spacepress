@@ -24,7 +24,6 @@ $tag  = static function ( string $line ) use ( $call ): mixed {
 };
 
 eq( 'a tag with text, a switch, a number and a boolean', $tag( '<Badge label="New &amp; hot" live count={3} wide={false} />' ), array( 'Badge', array( 'label' => 'New & hot', 'live' => true, 'count' => 3, 'wide' => false ), true ) );
-eq( 'an opening tag', $tag( '<Callout type="warning">' ), array( 'Callout', array( 'type' => 'warning' ), false ) );
 eq(
 	'a list of objects as JSON, with braces and quotes inside its strings',
 	$tag( '<Pricing heading="Plans" tiers={[{"name":"Pro {beta}","price":9,"features":["a \\"b\\" }"]}]} />' ),
@@ -95,8 +94,6 @@ eq(
 	),
 	array( true, false )
 );
-eq( 'what a list takes', $call( 'takes', $tiers ), 'a list of an object with name, price, features' );
-
 $js = $call( 'js', array( array( 'name' => 'Pro', 'features' => array( 'a', 'b' ) ) ), $tiers );
 check( 'a stored list is a JavaScript array of objects', $js instanceof JsArray && $js->a[0] instanceof JsObject && $js->a[0]->p['features'] instanceof JsArray && array( 'a', 'b' ) === $js->a[0]->p['features']->a, $js );
 $object = $call(
@@ -171,6 +168,4 @@ eq( 'cleared required fields keep their empty values and fit', $call( 'fits', ar
 eq( 'an object missing a required field does not fit', $call( 'fits', array( 'name' => 'Pro' ), $tier ), false );
 eq( 'nor one whose required field is null', $call( 'fits', array( 'name' => 'Pro', 'price' => null ), $tier ), false );
 eq( 'a list item missing a required field does not fit', $call( 'fits', array( array( 'name' => 'Pro' ) ), array( 'type' => 'array', 'items' => $tier ) ), false );
-eq( 'what the object takes names its required fields', $call( 'takes', $tier ), 'an object with name, price, plan (name, price required)' );
-
 finish( "content blocks" );

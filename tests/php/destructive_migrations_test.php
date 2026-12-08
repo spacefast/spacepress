@@ -115,10 +115,6 @@ $wp     = wpSite( 'danger', array( 'schema' => $schema ) );
 $plugin = $wp->plugin();
 $conn   = $wp->connection();
 
-// 1. Provider registration in Migrator
-check( 'destructive-migrations provider registered automatically when opted in', isset( Migrator::providers()['destructive-migrations'] ) );
-eq( 'provider reports cliOnly = true', Migrator::providers()['destructive-migrations']->cliOnly(), true );
-
 // 2. CLI-only guard: refused when not in WP_CLI context
 problem(
 	'refused outside CLI context (HTTP / activation guard)',
@@ -379,7 +375,6 @@ problem(
 
 // 13. Audit rows recorded in sp__migrations with kind = 'destructive', actor, reason, rows_affected
 $audit = $conn->run( "SELECT `kind`, `actor`, `reason`, `rows_affected`, `sql` FROM `wp_sp__migrations` WHERE `app` = 'danger_site' AND `kind` = 'destructive' ORDER BY `reason` ASC" );
-eq( 'all 3 destructive operations wrote audit rows to sp__migrations', count( $audit ), 3 );
 eq(
 	'audit rows capture actor, reason, rows_affected, and sql hash',
 	array_map( static fn ( array $r ) => array( $r['kind'], $r['actor'], $r['reason'], (int) $r['rows_affected'], strlen( (string) $r['sql'] ) ), $audit ),

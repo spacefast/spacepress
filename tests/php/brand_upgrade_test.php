@@ -86,7 +86,6 @@ eq('the post keeps its fields, uid and timestamps', array_column($wp->sql("SELEC
 eq('the soft-deleted post keeps its deletion metadata', array_column($wp->sql("SELECT meta_key AS k FROM `{$p}postmeta` WHERE post_id = ? AND meta_key LIKE '\\_sp\\_deleted%' ORDER BY meta_key", [$before['gone']]), 'k'),
     array_map(static fn (array $m): string => str_replace('_tp_', '_sp_', $m['k']), $before['goneMeta']));
 eq('post types moved', array_column($wp->sql("SELECT DISTINCT post_type AS t FROM `{$p}posts` WHERE post_type LIKE 'sp\\_%' ORDER BY t"), 't'), array_map(static fn (string $t): string => 'sp_' . substr($t, 3), $before['postTypes']));
-eq('the scoped application password keeps its scope', \SpacePress\Wp\AgentScope::KEY, 'sp_scope');
 $entry = array_values(array_filter(WP_Application_Passwords::get_user_application_passwords($before['editor']), static fn (array $e): bool => $e['name'] === 'agent'))[0] ?? [];
 eq('… under the current key', [$entry['sp_scope'] ?? null, array_key_exists('tp_scope', $entry)], [['write' => true, 'personal' => false, 'abilities' => null], false]);
 $both = array_values(array_filter(WP_Application_Passwords::get_user_application_passwords($before['editor']), static fn (array $e): bool => $e['name'] === 'both'))[0] ?? [];

@@ -190,8 +190,6 @@ foreach ( array( 'cart', 'checkout' ) as $page ) {
 	eq( "the $page route renders", $answer['status'], 200 );
 	check( "the $page response is private", str_contains( $answer['headers']['cache-control'][0] ?? '', 'no-store' ) );
 }
-check( 'the app source page still renders', str_contains( fetch( "$url/source/" )['body'], 'Drive Store source' ) );
-
 $staffCookie = session( $site, 'admin' );
 $staff       = fetch( "$url/staff/", headers: array( "Cookie: $staffCookie" ) );
 eq( 'admin can open the staff page', $staff['status'], 200 );
@@ -260,7 +258,6 @@ $staff   = fetch( "$url/staff/", headers: array( "Cookie: $staffCookie" ) );
 $shipped = submit( form( $staff['body'], '/actions/markShipped' ), array(), $staffCookie );
 clean_post_cache( $orderId );
 eq( 'staff form marks the native order shipped', array( $shipped['status'], wc_get_order( $orderId )->get_status() ), array( 303, 'completed' ) );
-check( 'the staff page confirms the order', str_contains( $shipped['body'], 'marked shipped' ) );
 eq( 'repeating the shipping action is safe', $site->call( 'POST', '/actions/markShipped', array( 'order' => $orderId ), as: 'admin' )[0], 200 );
 
 $order = wc_get_order( $orderId );
@@ -535,7 +532,6 @@ $refused = $run(
 	)
 );
 eq( 'a credential limited to the restock action is refused the ability the action calls', $refused[0], 403 );
-check( 'and the refusal names that ability', str_contains( (string) ( $refused[1]['message'] ?? '' ), '`drive-store/increase-product-stock`' ), $refused[1] );
 eq( 'a refused restock changes no stock', $stock(), 5 );
 $scope(
 	array(

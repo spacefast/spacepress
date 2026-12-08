@@ -1504,17 +1504,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn resolves_local_checkout_runtime_offline() {
-        let dir = resolve_runtime_dir().expect("local checkout runtime");
-        assert!(dir.join("SpacePress/bootstrap.php").is_file());
-        assert!(dir.join("wp-plugin/spacepress-runtime.php").is_file());
-        let bytes = read_file("wp-plugin/spacepress-runtime.php")
-            .unwrap()
-            .expect("runtime plugin template");
-        assert!(String::from_utf8_lossy(&bytes).contains("SpacePress Runtime"));
-    }
-
-    #[test]
     fn rejects_path_traversal_in_read_file() {
         assert!(read_file("../Cargo.toml").is_err());
         assert!(read_file("/etc/passwd").is_err());

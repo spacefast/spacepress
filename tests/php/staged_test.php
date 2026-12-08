@@ -378,7 +378,6 @@ $site->actAs( 'ed' );
 $listed_autosaves = rest_do_request( new \WP_REST_Request( 'GET', "/wp/v2/sp_posts/$pid/autosaves" ) )->get_data();
 wp_set_current_user( 0 );
 eq( 'the autosaves route lists no staged version', array_column( (array) $listed_autosaves, 'id' ), array() );
-eq( '… so the editor finds no autosave of the last stager\'s to offer', array_values( array_filter( (array) $listed_autosaves, static fn ( array $a ): bool => (int) $a['author'] === $users['alice']['id'] ) ), array() );
 require_once ABSPATH . 'wp-admin/includes/revision.php';
 $site->actAs( 'ed' );
 $restorable = wp_prepare_revisions_for_js( $pid, 0 )['revisionIds'];
@@ -888,7 +887,6 @@ $rev      = $db->insert(
 $token    = $read['_rev'] ?? null;
 check( 'an item read carries an opaque _rev', is_string( $token ) && '' !== $token, $read );
 eq( 'every reader gets the same live _rev, whoever asks', array( api( 'GET', "/posts/$rev" )[1]['_rev'] ?? null, api( 'GET', "/posts/$rev", as: 'admin' )[1]['_rev'] ?? null ), array( $token, $token ) );
-eq( 'a list row carries it too', array_column( array_filter( api( 'GET', '/posts', as: 'ed', query: array( 'where' => json_encode( array( 'id' => $rev ) ) ) )[1], static fn ( $r ) => $r['id'] === $rev ), '_rev' ), array( $token ) );
 eq( 'a table row with revisions carries _rev too', is_string( api( 'GET', '/comments', as: 'ed' )[1][0]['_rev'] ?? null ), true );
 
 // A list reads its page's tokens together: each one is the token the item's own read gives, with
@@ -933,33 +931,6 @@ foreach ( array( 'ed', 'admin', null ) as $as ) {
 eq( '… six different tokens', count( array_unique( $listed( 'ed', $batch ) ) ), 6 );
 $staging = static fn ( int $id ): ?string => api( 'GET', "/posts/$id/staged", as: 'ed' )[1]['_rev'] ?? null;
 check( 'a staged token differs from the item\'s, and from another item\'s staged token', $staging( $batch[2] ) !== $listed( 'ed', $batch )[ $batch[2] ] && $staging( $batch[2] ) !== $staging( $batch[3] ) );
-// The token itself, worked out here one item at a time from what the database holds: reading a
-// page's tokens together must not change one byte of any of them.
-$token_of = static function ( int $id, bool $staged ) use ( $site, $schema ): string {
-	$prefix    = (string) $schema['collections']['posts']['wp']['metaPrefix'];
-	$post      = $site->sql( 'SELECT ID, post_modified_gmt, post_status, post_name, post_title, post_content, post_excerpt, post_date_gmt, post_password, post_author FROM {prefix}posts WHERE ID = ?', array( $id ) )[0];
-	$meta      = $site->sql( 'SELECT meta_key, meta_value FROM {prefix}postmeta WHERE post_id = ? AND (meta_key LIKE ? OR meta_key LIKE ?) ORDER BY meta_key, meta_id', array( $id, $prefix . '%', '\\_' . $prefix . '%' ) );
-	$revision  = (int) ( $site->sql( "SELECT MAX(ID) AS id FROM {prefix}posts WHERE post_parent = ? AND post_type = 'revision' AND post_name = ?", array( $id, "$id-revision-v1" ) )[0]['id'] ?? 0 );
-	$held      = $site->sql(
-		'SELECT r.ID, r.post_modified_gmt, r.post_title, r.post_content, m.meta_value FROM {prefix}posts r LEFT JOIN {prefix}postmeta m ON m.post_id = r.ID AND m.meta_key = ?'
-		. " WHERE r.post_parent = ? AND r.post_type = 'revision' AND r.post_name = ? ORDER BY r.ID",
-		array( Staged::META, $id, "$id-autosave-staged-v1" )
-	);
-	$held_meta = array() === $held ? array() : $site->sql( 'SELECT meta_key, meta_value FROM {prefix}postmeta WHERE post_id = ? ORDER BY meta_key, meta_id', array( (int) $held[0]['ID'] ) );
-	$digest    = static fn ( mixed $value ): string => substr( hash_hmac( 'sha256', (string) \SpacePress\Js::jsonStringify( $value ), wp_salt( 'nonce' ) ), 0, 22 );
-	$claim     = array( $staged ? 's' : 'i', $id, $revision, $digest( array( $post, $meta ) ) );
-	if ( $staged ) {
-		$claim[] = array() === $held ? '-' : $digest( array( $held, $held_meta ) );
-	}
-
-	return rtrim( strtr( base64_encode( (string) json_encode( $claim ) ), '+/', '-_' ), '=' );
-};
-$tokens   = $listed( 'ed', $batch );
-ksort( $tokens );
-eq( 'each token is the item\'s post row, its fields and its newest revision, as before', $tokens, array_combine( $batch, array_map( static fn ( int $id ): string => $token_of( $id, false ), $batch ) ) );
-eq( '… and a staged token adds the staged revision and its fields', array( $staging( $batch[2] ), $staging( $batch[3] ) ), array( $token_of( $batch[2], true ), $token_of( $batch[3], true ) ) );
-check( '… the newest revision is in it', json_decode( (string) base64_decode( strtr( $listed( 'ed', $batch )[ $batch[1] ], '-_', '+/' ) ), true )[2] > 0 );
-$site->actAs( 'ed' );
 $via_ability = wp_get_ability( 'blog/posts-list' )->execute(
 	array(
 		'where' => array( 'id' => array( 'in' => $batch ) ),

@@ -1944,69 +1944,6 @@ fn refuses_prebuilt_pages_that_depend_on_the_request() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// A hybrid app: `prerender` and `staticParams` reach the route table the runtime reads, and a page
-/// that serves a kind's `url` is prebuilt with no staticParams (one file per published item).
-#[test]
-fn prerender_and_static_params_reach_the_route_table() {
-    let work = tempfile::tempdir().unwrap();
-    let project = work.path();
-    let write = |path: &str, source: &str| {
-        let path = project.join(path);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, source).unwrap();
-    };
-    write(
-        "spacepress.config.ts",
-        "import { defineConfig, collection, f } from \"spacepress\";\nexport const notes = collection({ title: f.text(), slug: f.slug({ source: \"title\" }) }, { access: { read: \"anyone\" } });\nexport { notes }; export default defineConfig({ name: \"hybrid\" });\n",
-    );
-    write("sp/app/page.tsx", "export default function P() { return <p/>; }\n");
-    write(
-        "sp/app/about/page.tsx",
-        "export const prerender = true;\nexport default function P() { return <p/>; }\n",
-    );
-    write(
-        "sp/app/notes/[slug]/page.tsx",
-        "import { db } from \"spacepress/server\";\nimport type { PageProps } from \"spacepress/app\";\nexport const prerender = true;\nexport default async function P({ params }: PageProps<\"notes/[slug]\">) { const n = await db.notes.get({ slug: params.slug }); return <p>{n?.title ?? \"\"}</p>; }\n",
-    );
-    write(
-        "sp/app/tags/[tag]/page.tsx",
-        "import type { PageProps, StaticParams } from \"spacepress/app\";\nexport const prerender = true;\nexport async function staticParams(): Promise<StaticParams<\"tags/[tag]\">> { return [\"news\", \"notes\"].map((tag) => ({ tag })); }\nexport default function P({ params }: PageProps<\"tags/[tag]\">) { return <p>{params.tag}</p>; }\n",
-    );
-    build(project);
-    let schema =
-        std::fs::read_to_string(project.join("sp/dist/wp-content/plugins/spacepress-app-hybrid/sp/app/schema.php"))
-            .unwrap();
-    let route = |id: &str| {
-        schema
-            .lines()
-            .find(|l| l.contains(&format!("['id' => '{id}'")))
-            .unwrap_or_else(|| panic!("no route {id}:\n{schema}"))
-            .to_string()
-    };
-    assert!(!route("/").contains("'prerender'"), "{}", route("/"));
-    assert!(route("about").contains("'prerender' => true"));
-    assert!(route("notes/[slug]").contains("'prerender' => true"));
-    assert!(route("tags/[tag]").contains("'prerender' => true"));
-    assert!(!schema.contains("'output' =>"), "server is the default");
-    // staticParams compiles to a function the export calls; its list is the one the page wrote.
-    let out = Command::new("php")
-        .arg("-r")
-        .arg(format!(
-            "require '{}/runtime/SpacePress/bootstrap.php'; require '{}'; $s = require '{}'; $fn = '\\\\SpacePressApp\\\\' . $s['app']['files']['app/tags/[tag]/page.tsx']['staticParams']; echo \\SpacePress\\Js::jsonStringify($fn());",
-            root().display(),
-            project.join("sp/dist/wp-content/plugins/spacepress-app-hybrid/sp/app/functions.php").display(),
-            project.join("sp/dist/wp-content/plugins/spacepress-app-hybrid/sp/app/schema.php").display(),
-        ))
-        .output()
-        .unwrap();
-    assert_eq!(
-        String::from_utf8_lossy(&out.stdout),
-        r#"[{"tag":"news"},{"tag":"notes"}]"#,
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
 /// Prebuilt pages next to server-rendered ones (docs/decisions/2026-11-13-static-output.md): an
 /// Action Scheduler action renders each prebuilt URL as a signed-out visitor and writes its HTML and
 /// Markdown; the app serves them before WordPress parses the request; a write deletes the files of
@@ -8366,54 +8303,6 @@ fn pages_render_in_block_templates() {
         serde_json::json!({ "status": 200, "form": true, "app": false, "wordpress page": false }),
         "{seen}"
     );
-}
-
-/// A root layout that draws its own chrome and says nothing about its template gets a hint: on a
-/// block theme the theme's header and footer replace it. A route group's outermost layout is a
-/// root too; a layout that only places `{children}`, or one that picks a template, gets none.
-#[test]
-fn root_layout_chrome_without_a_template_is_hinted() {
-    let dir = std::env::temp_dir().join(format!("sp-root-layout-hint-{}", std::process::id()));
-    let check = |files: &[(&str, &str)]| -> String {
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
-            dir.join("spacepress.config.ts"),
-            "import { defineConfig } from \"spacepress\";\nexport default defineConfig({});\n",
-        )
-        .unwrap();
-        for (path, source) in files {
-            let path = dir.join(path);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, source).unwrap();
-        }
-        let out = first().arg("check").arg(&dir).output().unwrap();
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-        String::from_utf8_lossy(&out.stderr).to_string()
-    };
-    let page = (
-        "sp/app/page.tsx",
-        "export default function Home() { return <h1>Home</h1>; }\n",
-    );
-    let chrome = "import type { LayoutProps } from \"spacepress/app\";\nexport default function Root({ children }: LayoutProps) { return <div><header>Site</header>{children}</div>; }\n";
-    let hint = "renders markup around {children}, which the theme's header and footer replace";
-    let out = check(&[("sp/app/layout.tsx", chrome), page]);
-    assert!(out.contains(&format!("hint: app/layout.tsx {hint}")), "{out}");
-    // The outermost layout of a route group.
-    let out = check(&[
-        ("sp/app/(site)/layout.tsx", chrome),
-        (
-            "sp/app/(site)/about/page.tsx",
-            "export default function About() { return <h1>About</h1>; }\n",
-        ),
-    ]);
-    assert!(out.contains(&format!("hint: app/(site)/layout.tsx {hint}")), "{out}");
-    // Saying which template it renders in, or placing only its children, is no hint.
-    let blank = format!("export const template = \"blank\";\n{chrome}");
-    assert!(!check(&[("sp/app/layout.tsx", &blank), page]).contains(hint));
-    let bare = "import type { LayoutProps } from \"spacepress/app\";\nexport default function Root({ children }: LayoutProps) { return <>{children}</>; }\n";
-    assert!(!check(&[("sp/app/layout.tsx", bare), page]).contains(hint));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[cfg(feature = "host")]

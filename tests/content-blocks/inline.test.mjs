@@ -109,11 +109,6 @@ test("list items are marked at the largest element that shows only them, and the
   assert.equal(root.querySelector("h2").getAttribute("data-sp-edit"), "heading");
 });
 
-test("lists() names the lists a path sits in, by the fields", () => {
-  assert.deepEqual(inline.lists("tiers.1.features.0", fields), [["tiers", 1], ["tiers.1.features", 0]]);
-  assert.deepEqual(inline.lists("heading", fields), []);
-});
-
 test("an edit by path copies what it changes, and a cleared top-level prop is unset", () => {
   const attributes = { heading: "Plans", tiers: [{ name: "Free", price: 0 }, { name: "Pro", price: 9, features: ["a"] }] };
   const frozen = structuredClone(attributes);

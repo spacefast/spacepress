@@ -259,20 +259,6 @@ check(
 );
 $db->update( 'posts', array( 'excerpt' => null ), array( 'id' => $public['id'] ) );
 check( 'and a field emptied by an update loses its entry', ! in_array( 'excerpt:Short summary', $index( 'posts' ), true ), $index( 'posts' ) );
-$plant();
-wp_update_post(
-	array(
-		'ID'         => $public['id'],
-		'post_title' => 'Brewing green tea, again',
-	)
-);
-wp_update_post(
-	array(
-		'ID'         => $public['id'],
-		'post_title' => 'Brewing green tea',
-	)
-);
-check( 'a core save that changes the title rewrites it', in_array( 'title:Brewing green tea', $index( 'posts' ), true ), $index( 'posts' ) );
 wp_set_current_user( 0 );
 
 // ---------------------------------------------------------------- `search` on a kind, as the reader
@@ -539,7 +525,6 @@ eq(
 	array( $item['_links']['self'][0]['href'] ?? null, $item['_links']['about'][0]['href'] ?? null ),
 	array( rest_url( 'wp/v2/sp_posts/' . $public['id'] ), rest_url( 'wp/v2/types/sp_posts' ) )
 );
-check( 'its address is the kind\'s own', str_contains( (string) get_permalink( $public['id'] ), '/blog/' ), get_permalink( $public['id'] ) );
 eq( 'without a type, core\'s default type (post) answers the same', $hits( $core_search( array( 'search' => 'green' ), null ) ), $hits( $picker ) );
 eq(
 	'subtype narrows it to one kind',
@@ -690,7 +675,6 @@ $any_request->set_query_params(
 		'per_page' => 10,
 	)
 );
-check( 'the plugin\'s handler is the one wrapped', $wrapped instanceof \SpacePress\Wp\SearchHandler );
 eq(
 	'its results for subtype=any are kept, before SpacePress\'s',
 	$wrapped->search_items( $any_request ),

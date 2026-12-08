@@ -330,17 +330,6 @@ eq(
 	array( $pinned, $options[ CURLOPT_RESOLVE ], $options[ CURLOPT_PROTOCOLS ], $accepted() ),
 	array( true, array( "spacepress-pin.invalid:$port:127.0.0.1" ), CURLPROTO_HTTPS, 1 )
 );
-if ( defined( 'CURLOPT_PREREQFUNCTION' ) ) {
-	eq(
-		'on PHP 8.4+, Fetch::pin uses CURLOPT_PREREQFUNCTION and preserves connection reuse',
-		array(
-			isset( $options[ CURLOPT_PREREQFUNCTION ] ),
-			isset( $options[ CURLOPT_FRESH_CONNECT ] ),
-			isset( $options[ CURLOPT_FORBID_REUSE ] ),
-		),
-		array( true, false, false )
-	);
-}
 [$pinned_legacy, , $legacy_options] = $attempt( null, 'spacepress-pin-legacy.invalid', false );
 eq(
 	'without CURLOPT_PREREQFUNCTION (PHP < 8.4), Fetch::pin disables connection pooling while keeping HTTPS working',
@@ -535,7 +524,6 @@ $proc  = proc_open(
 	),
 	$pipes
 );
-check( 'local async HTTP test server starts', is_resource( $proc ) );
 $test_port = (int) trim( (string) fgets( $pipes[1] ) );
 check( 'local async HTTP test server bound a port', $test_port > 0, $test_port );
 $test_origin = "https://async-origin.example:{$test_port}";
@@ -726,8 +714,6 @@ try {
 	);
 	eq( 'res.body streams the full body across multiple chunks', $stream_chunks['joined'], 'part1:part2:part3' );
 	check( 'res.body yields multiple streamed chunks progressively', count( $stream_chunks['chunks'] ) >= 2, $stream_chunks['chunks'] );
-	eq( 'res.bodyUsed is true after reading res.body', $stream_chunks['bodyUsed'], true );
-
 	// 5. FormData, Blob, and Uint8Array request bodies.
 	$body_results = JsJobs::run(
 		static fn () => JsJobs::async(

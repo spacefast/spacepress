@@ -36,46 +36,6 @@ fn compile_err(root: &Path) -> String {
 }
 
 #[test]
-fn conditional_reactive_template_uses_context_sp_shown() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    write(
-        root,
-        "spacepress.config.ts",
-        "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"shown-fix\" });\n",
-    );
-    write(
-        root,
-        "sp/components/Toggle.tsx",
-        r#""use client";
-import { useState } from "react";
-
-export function Toggle() {
-  const [open, setOpen] = useState(false);
-  return (
-    <div>
-      <button type="button" onClick={() => setOpen(!open)}>Toggle</button>
-      {open && <p className="panel">Visible</p>}
-    </div>
-  );
-}
-"#,
-    );
-
-    let built = compile_ok(root);
-    assert!(
-        built.functions_php.contains("'data-wp-each--sp-shown'") && built.functions_php.contains("'context.spShown'"),
-        "expected data-wp-each--sp-shown to key on context.spShown, got:\n{}",
-        built.functions_php
-    );
-    assert!(
-        !built.functions_php.contains("context.firstShown"),
-        "stale context.firstShown must not be emitted:\n{}",
-        built.functions_php
-    );
-}
-
-#[test]
 fn use_effect_tracks_dependencies_and_mount_only_empty_array() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

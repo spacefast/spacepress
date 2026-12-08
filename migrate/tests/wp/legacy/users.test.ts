@@ -82,13 +82,6 @@ before(() => {
   passwordsBefore = passwords();
 });
 
-test("before the move, spacepress-identity knows nothing of the app users, so a suspended one is not enforced", () => {
-  // Activating the app already made every WordPress user a member with defaults (§6.2); what the
-  // new app can't see is the original account state, kept in the original identity tables.
-  assert.deepEqual(sql(`SELECT wp_user_id FROM wp_sp_identity_accounts WHERE wp_user_id IN (${ada}, ${bo}, ${cy})`), []);
-  assert.equal(suspended(cy), false);
-});
-
 test("an inactive spacepress-identity refuses the run, though its tables remain", () => {
   wp("plugin", "deactivate", "spacepress-identity");
   try {

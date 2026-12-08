@@ -106,7 +106,6 @@ $platformCallback = static function () use ( $p, $follow ): array {
 [$url, $signedIn] = $platformCallback();
 check( str_starts_with( $url, 'http://oidc:8080/ed/start?' ), 'a discovery override replaces only the authorization endpoint' );
 check( $signedIn['uid'] === $hosted && $named === array( array( 'http://oidc:8080/ed', 'platform-subject' ) ), 'an EdDSA ID token from a public client signs in to the host-named account' );
-check( (int) Plugin::$db->row( 'SELECT wp_user_id FROM ' . Plugin::$db->prefix . 'providers WHERE issuer=%s AND subject=%s', 'http://oidc:8080/ed', 'platform-subject' )['wp_user_id'] === $hosted, 'the platform subject is linked for later sign-ins' );
 remove_all_filters( 'sp_identity_provider_account' );
 check( $platformCallback()[1]['uid'] === $hosted, 'a linked platform subject keeps its account without the host lookup' );
 

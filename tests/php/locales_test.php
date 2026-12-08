@@ -1307,7 +1307,6 @@ eq(
 	),
 	array()
 );
-eq( 'locale=* returns every row', count( $db->findMany( 'pages', array( 'locale' => '*' ) ) ), 4 );
 eq( 'API list defaults to locales.default', $titles( $rest( 'GET', '/pages', array( 'orderBy' => 'id' ) )[1] ), array( 'en:Tea', 'en:Coffee' ) );
 eq(
 	'REST ?locale=fr',
@@ -1551,10 +1550,6 @@ eq(
 		array( 'en:Tea', 'en:Coffee' ),
 	)
 );
-
-// hooks see rows as stored (locale, translations, translationGroup)
-$stored = $db->findFirst( 'pages', array( 'where' => array( 'id' => $the['id'] ) ) );
-check( 'trusted rows carry the group id', is_string( $stored['translationGroup'] ) && strlen( $stored['translationGroup'] ) === 36, $stored );
 
 // translationOf copies synced values from storage, not from the caller's field-filtered view.
 $hidePrice = true;

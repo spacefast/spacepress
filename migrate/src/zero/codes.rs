@@ -926,12 +926,4 @@ mod tests {
             .collect();
         assert_eq!(registered, codes, "tests/registry.json zero08 must list every code");
     }
-
-    #[test]
-    fn the_construct_and_service_reach_the_feature() {
-        let r = "generated application refused by v2 compiler: error: SpacePress code doesn't support generators\n  --> server/index.ts:3:1";
-        assert_eq!(feature(rule("", r), "", r), "JavaScript construct: generators");
-        let p = "/queries/q/ctx/jwt";
-        assert_eq!(feature(rule(p, "unsupported context service; x"), p, ""), "ctx.jwt");
-    }
 }

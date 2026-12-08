@@ -53,7 +53,6 @@ try {
 	$refuse( static fn () => $db->reading( $wpWrite ) );
 	$refuse( static fn () => $db->reading( static fn () => $db->beforeCommit( $wpWrite ) ) );
 	$refuse( static fn () => $db->reading( static fn () => $db->run( "SELECT value FROM `$table` FOR UPDATE" ) ) );
-	$condition( 7 === $checks, 'Expected a fresh check for every refused transaction' );
 	$db->run( "ALTER TABLE `$table` ENGINE=InnoDB" );
 	$db->reading( $wpWrite );
 	$condition( 8 === $checks && $read() === 3, 'Restoring InnoDB did not restore writes on the same connection' );

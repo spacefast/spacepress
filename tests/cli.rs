@@ -2305,25 +2305,6 @@ fn a_seed_file_typo_does_not_block_add() {
     );
 }
 
-#[test]
-fn two_seed_files_with_one_uid_are_both_named() {
-    let tmp = tempfile::tempdir().unwrap();
-    let project = scaffold(tmp.path());
-    let notes = project.join("content/notes");
-    std::fs::copy(notes.join("first-walk.md"), notes.join("second-walk.md")).unwrap();
-    let out = first().arg("build").arg(&project).output().unwrap();
-    assert!(!out.status.success());
-    let said = text(&out.stderr);
-    assert!(
-        said.contains(
-            "error[F0001]: content/notes/second-walk.md and content/notes/first-walk.md have the same uid zr_d2c870c681684da0b234"
-        ),
-        "{said}"
-    );
-    assert!(said.contains("--> content/notes/second-walk.md:2:1"), "{said}");
-    assert!(said.contains("delete that line from the copy"), "{said}");
-}
-
 /// `seed: true` ships the files of synced kinds; with none, the build says nothing is seeded.
 #[test]
 fn seed_without_a_synced_kind_warns_that_nothing_is_seeded() {

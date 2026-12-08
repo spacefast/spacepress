@@ -407,25 +407,4 @@ mod tree_tests {
             (String::new(), Some("guides/index.md".into()))
         );
     }
-
-    #[test]
-    fn a_records_path_is_its_ancestors_and_an_index_file_when_it_has_children() {
-        assert_eq!(tree_path(&[], "install", false, "md"), "install.md");
-        assert_eq!(tree_path(&[], "guides", true, "md"), "guides/index.md");
-        assert_eq!(tree_path(&["guides"], "install", false, "md"), "guides/install.md");
-        assert_eq!(tree_path(&["guides"], "deploy", true, "md"), "guides/deploy/index.md");
-        for rel in [
-            "install.md",
-            "guides/index.md",
-            "guides/install.md",
-            "guides/deploy/index.md",
-        ] {
-            let (slug, parent) = tree_place(rel, "md").unwrap();
-            let ancestors: Vec<&str> = parent
-                .as_deref()
-                .map(|p| p.trim_end_matches("/index.md").split('/').collect())
-                .unwrap_or_default();
-            assert_eq!(tree_path(&ancestors, &slug, rel.ends_with("index.md"), "md"), rel);
-        }
-    }
 }

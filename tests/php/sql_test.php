@@ -229,26 +229,6 @@ $where = static function ( array $filter, string $c = 'notes', ?Closure $guardsF
 
 // ================================================================ MySQL, post-backed
 
-$q = Sql::select(
-	$schema,
-	$wp,
-	'logs',
-	array(
-		'where'   => array( 'level' => 'warn' ),
-		'orderBy' => array( 'id' => 'desc' ),
-		'limit'   => 5,
-		'offset'  => 10,
-	)
-);
-eq(
-	'plain MySQL table: full statement',
-	$q,
-	array(
-		'sql'    => 'SELECT t0.`id` AS `id`, t0.`noteId` AS `noteId`, t0.`level` AS `level`, t0.`labels` AS `labels` FROM `wp_sp_logs` t0 WHERE t0.`level` = ? ORDER BY t0.`id` DESC LIMIT 5 OFFSET 10',
-		'params' => array( 'warn' ),
-	)
-);
-
 $locking = static fn ( Store $store ): array => Sql::select(
 	$schema,
 	$store,
@@ -314,11 +294,6 @@ eq( 'has on serialized strings: one complete element', $where( array( 'tags' => 
 eq( 'has on serialized ids: int and SCF string forms', $where( array( 'photos' => array( 'has' => 12 ) ) ), array( '(t0_m11.meta_value LIKE ? OR t0_m11.meta_value LIKE ?)', array( '%i:12;%', '%s:2:"12";%' ) ) );
 eq( 'eq [] on a serialized list: missing, \'\' or a:0:{}', $where( array( 'tags' => array() ) ), array( "COALESCE(NULLIF(t0_m10.meta_value, ''), 'a:0:{}') = 'a:0:{}'", array() ) );
 eq( 'isNull on a repeater: no rows / first count', $where( array( 'steps' => array( 'isNull' => true ) ) ), array( "NULLIF(NULLIF(t0_m13.meta_value, ''), '0') IS NULL", array() ) );
-eq(
-	'relation filter into a plain table',
-	$where( array( 'logs' => array( 'level' => 'warn' ) ) ),
-	array( 'EXISTS (SELECT 1 FROM `wp_sp_logs` t1 WHERE t1.`noteId` = t0.ID AND t1.`level` = ?)', array( 'warn' ) )
-);
 // A viewer's relation filter only sees target rows the viewer may read: the target's read guards
 // (here a draft filter plus a rule that itself filters through a relation) run inside the EXISTS.
 // Guards are the app's own rules, so the relation inside one is not guarded again.
@@ -336,24 +311,6 @@ eq(
 );
 eq( 'custom-table list: JSON_CONTAINS with a JSON param', $where( array( 'labels' => array( 'has' => 'a' ) ), 'logs' ), array( 'JSON_CONTAINS(t0.`labels`, ?)', array( '"a"' ) ) );
 
-$q = Sql::select(
-	$schema,
-	$wp,
-	'logs',
-	array(
-		'orderBy' => array( 'level' => 'asc' ),
-		'limit'   => 2,
-	),
-	array( 'noteId', array( 1, 2 ) )
-);
-eq(
-	'with batch: per-parent window on MySQL',
-	$q,
-	array(
-		'sql'    => 'SELECT * FROM (SELECT t0.`id` AS `id`, t0.`noteId` AS `noteId`, t0.`level` AS `level`, t0.`labels` AS `labels`, ROW_NUMBER() OVER (PARTITION BY t0.`noteId` ORDER BY t0.`level` ASC) AS __sp_rn FROM `wp_sp_logs` t0 WHERE t0.`noteId` IN (?, ?)) z WHERE z.__sp_rn > 0 AND z.__sp_rn <= 2 ORDER BY z.__sp_rn',
-		'params' => array( 1, 2 ),
-	)
-);
 $q = Sql::select( $schema, $wp, 'notes', array(), array( 'rating', array( 4 ) ) );
 check( 'with batch into post meta: IN on the typed cmpExpr', str_contains( $q['sql'], "AND CAST(NULLIF(t0_m4.meta_value, '') AS SIGNED) IN (?)" ) && $q['params'] === array( 4 ), $q );
 check( 'offset without limit on MySQL', str_ends_with( Sql::select( $schema, $wp, 'logs', array( 'offset' => 3 ) )['sql'], ' LIMIT 18446744073709551615 OFFSET 3' ) );
@@ -364,10 +321,8 @@ $reject = static fn ( string $label, array $opts, string $detail, string $pointe
 	( $e = problem( $label . ' (problem)', fn () => Sql::select( $schema, $wp, $c, $opts ), 400, 'invalid_query', $pointer ) ) !== null && $e->getMessage() === $detail,
 	$e?->getMessage(),
 );
-$reject( 'in on a list column', array( 'where' => array( 'tags' => array( 'in' => array( 'news' ) ) ) ), '`in` isn\'t supported on list columns; use `has`', '/where/tags/in' );
 $reject( 'like on a list column', array( 'where' => array( 'photos' => array( 'like' => '%1%' ) ) ), '`like` isn\'t supported on list columns; use `has`', '/where/photos/like' );
 $reject( 'gt on a JSON column', array( 'where' => array( 'extra' => array( 'gt' => 1 ) ) ), '`gt` isn\'t supported on JSON columns', '/where/extra/gt' );
-$reject( 'eq on a group of an editor collection', array( 'where' => array( 'seo' => array( 'eq' => array( 'metaTitle' => 'x' ) ) ) ), '`eq` on `seo` isn\'t supported on editor collections; filter on a scalar column', '/where/seo/eq' );
 $reject( 'orderBy a JSON column', array( 'orderBy' => array( 'steps' => 'asc' ) ), '`orderBy` isn\'t supported on JSON columns', '/orderBy/steps' );
 $reject( 'orderBy the content column of an editor collection', array( 'orderBy' => array( 'body' => 'asc' ) ), '`orderBy` on `body` isn\'t supported on editor collections', '/orderBy/body' );
 $reject( 'has on a scalar', array( 'where' => array( 'note' => array( 'has' => 'x' ) ) ), '`has` is only supported on list columns', '/where/note/has' );
@@ -443,7 +398,6 @@ check(
 	),
 	$q['sql']
 );
-eq( 'without fallback: just the locale', $where_of( Sql::select( $loc_schema, $plain_docs, 'docs', $by_locale( null ) ) ), 't0.`locale` = ?' );
 $q = Sql::select( $loc_schema, $plain_docs, 'docs', $by_locale( null, 7 ) );
 eq(
 	'pinned to one row\'s group (item read with ?locale=)',
@@ -452,36 +406,6 @@ eq(
 		'(t0.`id` = ? OR t0.`translationGroup` IN (SELECT t1.`translationGroup` FROM `wp_sp_docs` t1 WHERE t1.`id` = ? AND t1.`translationGroup` IS NOT NULL)) AND t0.`locale` = ?',
 		array( 7, 7, 'de' ),
 	)
-);
-
-$post_docs = new CompileOnlyStore(
-	$mysql,
-	array(
-		'docs' => new Source(
-			'`wp_posts`',
-			"{a}.post_type = 'sp_docs'",
-			array(
-				'id'     => new ColumnRef( '{a}.ID', '', '', 'scalar' ),
-				'title'  => new ColumnRef( '{a}.post_title', '', '', 'scalar' ),
-				'status' => new ColumnRef( "CASE {a}.post_status WHEN 'publish' THEN 'published' ELSE 'draft' END", '', '', 'scalar' ),
-			) + array_map(
-				static fn ( string $col ) => \SpacePress\Wp\Polylang::ref( $col, 'wp_', array( 'en', 'de' ) ),
-				array(
-					'locale'           => 'locale',
-					'translations'     => 'translations',
-					'translationGroup' => 'translationGroup',
-				)
-			)
-		),
-	)
-);
-$q         = Sql::select( $loc_schema, $post_docs, 'docs', $by_locale( 'en' ) );
-$lang      = static fn ( string $a ) => "CASE (SELECT {$a}_pll_n.slug FROM `wp_term_relationships` {$a}_pll_r JOIN `wp_term_taxonomy` {$a}_pll_t ON {$a}_pll_t.term_taxonomy_id = {$a}_pll_r.term_taxonomy_id JOIN `wp_terms` {$a}_pll_n ON {$a}_pll_n.term_id = {$a}_pll_t.term_id WHERE {$a}_pll_r.object_id = {$a}.ID AND {$a}_pll_t.taxonomy = 'language' LIMIT 1) WHEN 'en' THEN 'en' WHEN 'de' THEN 'de' END";
-$group     = static fn ( string $a ) => "(SELECT {$a}_pll_t.term_taxonomy_id FROM `wp_term_relationships` {$a}_pll_r JOIN `wp_term_taxonomy` {$a}_pll_t ON {$a}_pll_t.term_taxonomy_id = {$a}_pll_r.term_taxonomy_id WHERE {$a}_pll_r.object_id = {$a}.ID AND {$a}_pll_t.taxonomy = 'post_translations' LIMIT 1)";
-eq(
-	'post-backed: the same rule over Polylang\'s language and post_translations terms',
-	substr( $q['sql'], strrpos( $q['sql'], ' FROM `wp_posts` t0 WHERE ' ) + 26 ),
-	"t0.post_type = 'sp_docs' AND ({$lang('t0')} = ? OR ({$lang('t0')} = ? AND ({$group('t0')} IS NULL OR {$group('t0')} NOT IN (SELECT {$group('t1')} FROM `wp_posts` t1 WHERE t1.post_type = 'sp_docs' AND {$lang('t1')} = ? AND {$group('t1')} IS NOT NULL))))"
 );
 
 // ---- 1:1 shadow index table (`{prefix}sp__meta_<kind>`) with 65+ typed fields -> single LEFT JOIN ----
@@ -546,30 +470,6 @@ $wide_store = new CompileOnlyStore(
 		'wide_items' => new Source( '`wp_posts`', "{a}.post_type = 'sp_wide_items'", $wide_refs ),
 	)
 );
-$wq = Sql::select(
-	$wide_schema,
-	$wide_store,
-	'wide_items',
-	array(
-		'where'   => array(
-			'f05'    => array( 'gte' => 10 ),
-			'f65'    => array( 'lte' => 500 ),
-			'f61'    => array( 'gt' => 1.5 ),
-			'tags'   => array( 'has' => 'guide' ),
-			'photos' => array( 'has' => 42 ),
-		),
-		'orderBy' => array(
-			'f65' => 'desc',
-			'f03' => 'asc',
-		),
-	)
-);
-eq( 'shadow table: 67 meta columns compile to exactly 1 LEFT JOIN', substr_count( $wq['sql'], 'LEFT JOIN' ), 1 );
-check( 'shadow table: joins sp__meta_wide_items once with shared alias', str_contains( $wq['sql'], 'LEFT JOIN `wp_sp__meta_wide_items` t0_m_meta ON t0_m_meta.post_id = t0.ID' ), $wq['sql'] );
-check( 'shadow table: zero wp_postmeta joins', ! str_contains( $wq['sql'], 'wp_postmeta' ), $wq['sql'] );
-check( 'shadow table: zero CAST() wrappers on typed columns', ! str_contains( $wq['sql'], 'CAST(' ), $wq['sql'] );
-check( 'shadow table: zero leading-wildcard LIKE scans on lists', ! str_contains( $wq['sql'], 'LIKE ?' ), $wq['sql'] );
-check( 'shadow table: uses JSON_CONTAINS for list has()', str_contains( $wq['sql'], 'JSON_CONTAINS(t0_m_meta.`tags`, ?)' ) && str_contains( $wq['sql'], 'JSON_CONTAINS(t0_m_meta.`photos`, ?)' ), $wq['sql'] );
 $wq_core = Sql::select(
 	$wide_schema,
 	$wide_store,

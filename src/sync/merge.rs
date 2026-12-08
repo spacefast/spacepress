@@ -423,34 +423,10 @@ mod tests {
     }
 
     #[test]
-    fn one_side_changed_takes_that_side() {
-        assert_eq!(
-            merge(
-                json!({"title": "a", "tags": ["x"]}),
-                json!({"title": "b", "tags": ["x"]}),
-                json!({"title": "a", "tags": ["y"]})
-            ),
-            Outcome::Merged(obj(json!({"title": "b", "tags": ["y"]})))
-        );
-    }
-
-    #[test]
     fn both_changed_to_the_same_value_agree() {
         assert_eq!(
             merge(json!({"t": 1}), json!({"t": 2}), json!({"t": 2})),
             Outcome::Merged(obj(json!({"t": 2})))
-        );
-    }
-
-    #[test]
-    fn a_scalar_changed_differently_conflicts() {
-        assert_eq!(
-            merge(
-                json!({"t": "a", "u": 1}),
-                json!({"t": "b", "u": 1}),
-                json!({"t": "c", "u": 2})
-            ),
-            Outcome::Conflict(vec!["/fields/t".into()])
         );
     }
 

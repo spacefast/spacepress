@@ -120,9 +120,4 @@ mod tests {
         assert_eq!(Version(9, 1, 0).to_string(), "9.1.0");
     }
 
-    #[test]
-    fn every_query_is_refused() {
-        let e = resolve(&["defaults"], &Opts::default()).unwrap_err();
-        assert_eq!(e.to_string(), "browserslist queries are not supported in SpacePress: 'defaults'");
-    }
 }

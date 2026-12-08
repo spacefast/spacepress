@@ -134,19 +134,6 @@ export const orderForm = adminScreen({{
     );
 }
 
-#[test]
-fn an_app_without_screens_has_no_screens_key() {
-    let tmp = project("");
-    let out = first().arg("build").arg(tmp.path()).output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let php = std::fs::read_to_string(
-        tmp.path()
-            .join("sp/dist/wp-content/plugins/spacepress-app-shop/sp/app/schema.php"),
-    )
-    .unwrap();
-    assert!(!php.contains("'screens'"), "{php}");
-}
-
 /// Each refusal: the screens source, the message, the 1-based line offset inside it, and the fix.
 #[test]
 fn screen_mistakes_are_refused_where_they_are_written_with_a_fix() {

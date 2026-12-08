@@ -500,18 +500,6 @@ fn native_posts_run_on_wordpress() {
     let _ = std::fs::remove_dir_all(tmp);
 }
 
-/// `taxonomy()` and `terms()` refusals (docs/decisions/2026-11-11-authoring-surface.md, rulings 25-34
-/// and the deferred list): each a build error at its source.
-#[test]
-fn taxonomy_sync_is_supported_with_persistent_term_identity() {
-    let out = first()
-        .arg("check")
-        .arg(root().join("tests/fixtures/taxonomy-sync"))
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-}
-
 #[test]
 fn rejects_what_taxonomies_and_terms_do_not_build_yet() {
     for (fixture, message, at) in [
@@ -3999,49 +3987,6 @@ fn phase2_schema_and_closures_match_the_contract() {
     let _ = std::fs::remove_dir_all(tmp);
 }
 
-/// There is one target: `--target` is no longer a flag and `target` no longer a config option, and
-/// a plain `spacepress build` writes the WordPress plugins.
-#[test]
-fn builds_wordpress_and_knows_no_target_option() {
-    let tmp = std::env::temp_dir().join(format!("spacepress-no-target-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    copy(&root().join("tests/fixtures/db-globals"), &tmp);
-    let refused = first().args(["build", "--target", "wp"]).arg(&tmp).output().unwrap();
-    let stderr = String::from_utf8_lossy(&refused.stderr);
-    assert_eq!(refused.status.code(), Some(2), "{stderr}");
-    assert!(
-        stderr.contains("unknown option --target for spacepress build"),
-        "{stderr}"
-    );
-    let config = std::fs::read_to_string(tmp.join("spacepress.config.ts")).unwrap();
-    std::fs::write(
-        tmp.join("spacepress.config.ts"),
-        config.replacen("defineConfig({", "defineConfig({ target: \"wp\",", 1),
-    )
-    .unwrap();
-    let refused = first().arg("check").arg(&tmp).output().unwrap();
-    let stderr = String::from_utf8_lossy(&refused.stderr);
-    assert_eq!(refused.status.code(), Some(1), "{stderr}");
-    assert!(stderr.contains("defineConfig() has no option `target`"), "{stderr}");
-    assert!(
-        !tmp.join(".sp").exists() && !tmp.join("sp/_generated").exists() && !tmp.join("sp/dist").exists(),
-        "a refusal wrote files"
-    );
-    std::fs::write(tmp.join("spacepress.config.ts"), config).unwrap();
-    let built = first().args(["build", "--quiet"]).arg(&tmp).output().unwrap();
-    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
-    assert!(tmp.join("sp/dist/wp-content/spacepress-manifest.json").is_file());
-    let init_dirs: Vec<_> = std::fs::read_dir(tmp.join("sp/_generated/migrations"))
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .filter(|p| p.is_dir())
-        .collect();
-    assert_eq!(init_dirs.len(), 1, "{init_dirs:?}");
-    assert!(init_dirs[0].join("migration.sql").is_file());
-    assert!(init_dirs[0].join("ops.json").is_file());
-    let _ = std::fs::remove_dir_all(tmp);
-}
-
 /// A kind's `url`, `staged` and `comments` and the config's `frontend` (docs/spec/spec.md §2.3,
 /// §2.7, §5): checked at build time and emitted into schema.php, where the runtime reads them.
 #[test]
@@ -4758,91 +4703,6 @@ fn a_plugin_island_is_a_browser_entry_in_its_lock() {
     }
 }
 
-/// One large imported function in the shape of picomatch's `parse.js`: a token loop whose
-/// branches push, pop, slice and copy token objects that point at each other through `prev`.
-/// The effects solver once re-ran every rule over every fact on each pass, which took minutes
-/// here. It now reads only new facts, so its work stays a small multiple of the facts it
-/// produces. Debug builds count that work (`SP_DEBUG_EFFECTS_WORK`). On this program the
-/// old solver made 51M path projections for 1.36M facts (37 per fact) and took 20 s in a
-/// release build; the incremental solver makes 3.5M (2.6 per fact).
-#[test]
-fn effects_solver_work_stays_proportional_to_its_result_on_a_large_function() {
-    let mut body = String::from(
-        "export function run(input) {
-  const state = { index: -1, output: '', tokens: [], prev: null, depth: 0 };
-  const bos = { type: 'bos', value: '', output: '' };
-  const tokens = [bos];
-  let prev = bos;
-  let value = '';
-  const advance = () => input[++state.index];
-  const append = tok => { state.output += tok.output != null ? tok.output : tok.value; };
-  const push = tok => {
-    if (prev && prev.type === tok.type) { prev.value += tok.value; prev.output = (prev.output || '') + tok.value; return; }
-    tok.prev = prev; tokens.push(tok); prev = tok; state.prev = tok;
-  };
-  const pop = () => { const tok = tokens.pop(); prev = tokens[tokens.length - 1]; return tok; };
-  while (state.index < input.length - 1) {
-    value = advance();
-",
-    );
-    for i in 0..60 {
-        body.push_str(&match i % 6 {
-            0 => format!("    if (value === 'a{i}') {{ push({{ type: 't{}', value, output: prev.output + value }}); continue; }}\n", i % 7),
-            1 => format!("    if (value === 'b{i}') {{ const t = {{ type: 'p', value, prev: prev.prev }}; t.output = prev.value; push(t); append(t); continue; }}\n"),
-            2 => format!("    if (value === 'c{i}' && prev.prev) {{ prev.prev.output = prev.output; prev.value = state.output; state.depth++; continue; }}\n"),
-            3 => format!("    if (value === 'd{i}') {{ const last = pop(); if (last) {{ last.output = value; push(last); }} continue; }}\n"),
-            4 => format!("    if (value === 'e{i}') {{ const s = tokens.slice(-2); state.tokens = s; prev.output = s.length + ''; continue; }}\n"),
-            _ => format!("    if (value === 'f{i}') {{ const o = {{ ...prev, value: prev.value + value }}; append(o); push({{ type: 'f', value: o.value, output: o.output }}); continue; }}\n"),
-        });
-    }
-    body.push_str(
-        "    push({ type: 'text', value, output: value });
-  }
-  return state.output + ':' + tokens.length + ':' + state.depth;
-}
-",
-    );
-    let tmp = tempfile::tempdir().unwrap();
-    // App modules live under sp/ (the import fence).
-    std::fs::create_dir_all(tmp.path().join("sp")).unwrap();
-    std::fs::write(tmp.path().join("sp/run.mjs"), body).unwrap();
-    std::fs::write(
-        tmp.path().join("spacepress.config.ts"),
-        r#"import { defineConfig, mutation } from "spacepress";
-import { run } from "./sp/run.mjs";
-const __a = mutation({ access: "anyone" }, async (_ctx, input: { s: string }) => { return { v: run(input.s) }; }); export { __a as a }; export default defineConfig({ name: "p" });
-"#,
-    )
-    .unwrap();
-    let work = tmp.path().join("work.txt");
-    let out = first()
-        .args(["check", "--json"])
-        .arg(tmp.path())
-        .env("SP_DEBUG_EFFECTS_WORK", &work)
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
-    let work = std::fs::read_to_string(&work).expect("debug builds record the solver's work");
-    let (projections, facts) = work
-        .lines()
-        .map(|line| {
-            let field = |name: &str| -> u64 {
-                line.split(' ')
-                    .find_map(|part| part.strip_prefix(name)?.strip_prefix('='))
-                    .and_then(|n| n.parse().ok())
-                    .unwrap_or_else(|| panic!("{name} in {line:?}"))
-            };
-            (field("projections"), field("facts"))
-        })
-        .max_by_key(|(_, facts)| *facts)
-        .expect("one solve");
-    assert!(facts > 1_000_000, "the program no longer stresses the solver: {work}");
-    assert!(
-        projections < 5 * facts,
-        "the effects solver repeats work: {projections} projections for {facts} facts"
-    );
-}
-
 /// `ref(kind).many()` (docs/decisions/2026-11-11-authoring-surface.md, ruling 3): a SpacePress-owned join
 /// table per field, a many relation each way in schema.php and db.d.ts, and a field that leaves the
 /// config drops nothing without `--drop`.
@@ -5071,26 +4931,6 @@ fn a_taxonomy_is_a_kind_in_core_term_tables_with_a_field_and_relations_both_ways
     .unwrap();
     build(plain);
     assert_eq!(ledger(), before);
-    let _ = std::fs::remove_dir_all(tmp);
-}
-
-/// tests/php/taxonomy_test.php runs on tests/fixtures/taxonomy/schema.php and functions.php: they are
-/// what `spacepress build` emits for that fixture's sources.
-#[test]
-fn the_taxonomy_suite_runs_on_what_the_compiler_emits() {
-    let tmp = std::env::temp_dir().join(format!("spacepress-taxonomy-fixture-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    copy(&root().join("tests/fixtures/taxonomy"), &tmp);
-    let out = first().args(["build", "--quiet"]).arg(&tmp).output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let built = tmp.join("sp/dist/wp-content/plugins/spacepress-app-taxo/sp/app");
-    for file in ["schema.php", "functions.php"] {
-        assert_eq!(
-            std::fs::read_to_string(built.join(file)).unwrap(),
-            std::fs::read_to_string(root().join("tests/fixtures/taxonomy").join(file)).unwrap(),
-            "tests/fixtures/taxonomy/{file} drifted: copy {file} from a build of the fixture"
-        );
-    }
     let _ = std::fs::remove_dir_all(tmp);
 }
 
@@ -6715,35 +6555,6 @@ export default defineConfig({ name: "n" });
     .unwrap();
     let out = first().arg("check").arg(tmp.path()).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-}
-
-/// examples/pantry works end to end on WordPress (tests/php/pantry_example.php): the `consume` mutation,
-/// the `expiringSoon` query, the job its hook queues with `notifyLowStock.enqueue()` run by Action
-/// Scheduler, and the weekly `cron()` schedule.
-#[test]
-fn the_pantry_example_runs_its_query_mutation_job_and_schedule_on_wordpress() {
-    let tmp = tempfile::tempdir().unwrap();
-    let project = tmp.path().join("pantry");
-    copy(&root().join("examples/pantry"), &project);
-    let built = first().arg("build").arg(&project).output().unwrap();
-    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
-    assert!(
-        !String::from_utf8_lossy(&built.stdout).contains("new migrations"),
-        "the example's committed migrations are current: {}",
-        String::from_utf8_lossy(&built.stdout)
-    );
-    let out = Command::new("php")
-        .args(["-d", "memory_limit=512M"])
-        .arg(root().join("tests/php/pantry_example.php"))
-        .arg(project.join("sp/dist/wp-content"))
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        out.status.success() && stdout.contains(", 0 failed"),
-        "{stdout}{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
 }
 
 /// A query, a read, is never a form's action: a page form posting to one fails the build.

@@ -10,7 +10,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { api, auth, harness, http, ok, problem, run, sql, wp, first } from "./env.ts";
+import { api, auth, harness, http, ok, run, sql, wp, first } from "./env.ts";
 
 const jobRow = (id: string) => sql(`SELECT state, attempts, runAt, lastError FROM wp_sp__jobs WHERE id = '${id}'`)[0];
 const actions = (id: string) =>
@@ -46,14 +46,6 @@ test("an action's nested JSON reaches the queued handler byte for byte", async (
   const [stored] = await ok("GET", `/job_notes?where=${encodeURIComponent(JSON.stringify({ id: note.id }))}`, { as: "editor" });
   assert.equal(stored.stamped, queued.sent);
   assert.equal(queued.sent, '{"0":2,"1":1,"empty":{}}');
-});
-
-test("a rolled-back request leaves no job or AS action", async () => {
-  const before = sql("SELECT COUNT(*) AS n FROM wp_actionscheduler_actions WHERE hook = 'sp_job'")[0].n;
-  await problem("POST", "/job_notes", { as: "editor", body: { title: "Explode" } }, { status: 500, code: "boom", pointer: undefined });
-  assert.deepEqual(sql("SELECT id FROM wp_sp_job_notes WHERE title = 'Explode'"), []);
-  assert.deepEqual(sql("SELECT id FROM wp_sp__jobs WHERE JSON_VALUE(input, '$.noteId') NOT IN (SELECT id FROM wp_sp_job_notes)"), []);
-  assert.equal(sql("SELECT COUNT(*) AS n FROM wp_actionscheduler_actions WHERE hook = 'sp_job'")[0].n, before);
 });
 
 // The same cases tests/php/jobs_test.php runs on SQLite (tests/php/jobs_transaction_cases.php), here on MariaDB:

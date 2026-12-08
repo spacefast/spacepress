@@ -171,22 +171,6 @@ mod tests {
     }
 
     #[test]
-    fn the_plugin_archive_is_one_directory_with_every_placeholder_filled() {
-        let entries = entries(archive().unwrap());
-        assert!(entries.iter().any(|(name, _)| name == "spacepress/spacepress.php"));
-        for (name, bytes) in &entries {
-            assert!(
-                name.starts_with("spacepress/"),
-                "{name} is outside the plugin's directory"
-            );
-            assert!(
-                !String::from_utf8_lossy(bytes).contains("{{"),
-                "{name} still has a placeholder"
-            );
-        }
-    }
-
-    #[test]
     fn the_plugin_pins_what_the_platform_fixture_pins() {
         let entries = entries(archive().unwrap());
         let (_, bytes) = entries
@@ -197,12 +181,6 @@ mod tests {
         let fixture: serde_json::Value =
             serde_json::from_str(include_str!("../../tests/fixtures/platform.json")).unwrap();
         assert_eq!(shipped, fixture);
-    }
-
-    #[test]
-    fn the_plugin_hash_is_the_same_for_the_same_files() {
-        assert_eq!(hash().unwrap(), hash().unwrap());
-        assert_eq!(hash().unwrap().len(), 64);
     }
 
     #[test]

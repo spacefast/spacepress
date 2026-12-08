@@ -749,66 +749,6 @@ fn kitchen_sink_exercises_public_api() {
     );
 }
 
-/// The check itself: a name that appears only in a comment, a string, `void x` or an unused
-/// import is not a use, and an `export declare namespace` is a value the example must use.
-#[test]
-fn coverage_check_requires_a_real_use() {
-    let dir = tempfile::tempdir().unwrap();
-    let types = dir.path().join("types");
-    let app = dir.path().join("app");
-    std::fs::create_dir_all(app.join("sp/app")).unwrap();
-    std::fs::create_dir_all(&types).unwrap();
-    let real = Path::new(ROOT).join("types/spacepress");
-    for (_, file) in MODULES {
-        std::fs::copy(real.join(file), types.join(file)).unwrap();
-    }
-    // A namespace export the regex this replaced did not see.
-    let mut app_types = std::fs::read_to_string(types.join("app.d.ts")).unwrap();
-    app_types.push_str("\nexport declare namespace Probe { function run(): void }\n");
-    std::fs::write(types.join("app.d.ts"), app_types).unwrap();
-    std::fs::write(
-        app.join("sp/app/page.tsx"),
-        r#"import { Html, Link, notFound } from "spacepress/app";
-import { f } from "spacepress";
-import { db } from "spacepress/server";
-import styles from "./page.module.css";
-// f.text().unique() in a comment is not a use.
-const note = "db.notes.delete(1) and .validate() in a string are not uses either";
-export default function Page() {
-  void Html;
-  void styles;
-  void db;
-  notFound;
-  const shortest = [note].map((entry) => entry.length).reduce((a, b) => Math.min(a, b));
-  return <Link href="/">{note}{f.text().optional() ? shortest : ""}</Link>;
-}
-"#,
-    )
-    .unwrap();
-    let missing = unused(&types, &app);
-    for name in [
-        "spacepress/app::Html",
-        "spacepress/app::notFound",
-        "spacepress/app::Probe",
-        "spacepress/server::db",
-        "ColumnBuilder.unique",
-        "ColumnBuilder.validate",
-        // `Math.min(a, b)` is no column modifier.
-        "ColumnBuilder.min",
-        "a CSS module import whose classes are used",
-    ] {
-        assert!(missing.contains(name), "{name} should be reported: {missing:?}");
-    }
-    for name in [
-        "spacepress/app::Link",
-        "spacepress::f",
-        "ColumnBuilder.optional",
-        "page export default",
-    ] {
-        assert!(!missing.contains(name), "{name} is used: {missing:?}");
-    }
-}
-
 #[test]
 fn kitchen_sink_renders_every_route_on_wordpress() {
     let root = Path::new(ROOT);

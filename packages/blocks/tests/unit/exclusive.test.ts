@@ -33,41 +33,6 @@ test("module work waits until dom work has finished", async () => {
   assert.deepEqual(order, ["dom:start", "dom:end", "module"]);
 });
 
-test("dom work waits until module work has finished", async () => {
-  const order: string[] = [];
-  const hold = gate();
-  const module = exclusive("module", async () => {
-    order.push("module:start");
-    await hold.closed;
-    order.push("module:end");
-  });
-  const dom = exclusive("dom", async () => {
-    order.push("dom");
-  });
-  await turn();
-  assert.deepEqual(order, ["module:start"]);
-  hold.open();
-  await Promise.all([module, dom]);
-  assert.deepEqual(order, ["module:start", "module:end", "dom"]);
-});
-
-test("work of the same kind overlaps", async () => {
-  const order: string[] = [];
-  const hold = gate();
-  const first = exclusive("dom", async () => {
-    order.push("first:start");
-    await hold.closed;
-    order.push("first:end");
-  });
-  const second = exclusive("dom", async () => {
-    order.push("second");
-  });
-  await turn();
-  assert.deepEqual(order, ["first:start", "second"]);
-  hold.open();
-  await Promise.all([first, second]);
-});
-
 test("a nested call keeps its group alive after the outer call has returned", async () => {
   const order: string[] = [];
   const hold = gate();

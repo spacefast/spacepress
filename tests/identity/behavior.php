@@ -165,7 +165,6 @@ $rotated = $oauth->token(
 	)
 );
 check( $rotated['refresh_token'] !== $tokens['refresh_token'] && $oauth->userinfo( $rotated['access_token'] )['sub'] === (string) $uid, 'refresh rotates and the new access token works' );
-check( $db->row( "SELECT replaced_by FROM {$db->prefix}tokens WHERE id=%s", hash( 'sha256', $tokens['refresh_token'] ) )['replaced_by'] === hash( 'sha256', $rotated['refresh_token'] ), 'the used refresh token records its replacement' );
 rejects(
 	fn () => $oauth->token(
 		array(

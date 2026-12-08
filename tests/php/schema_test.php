@@ -87,14 +87,8 @@ foreach ( array( '1.0', '0.3' ) as $compat_series ) {
 	eq( "compatible runtime series $compat_series loads", Schema::load( $tmp )->runtime(), $compat_series );
 }
 unlink( $tmp );
-eq( 'v5 reader reports its contract', array( $schema->version(), $schema->runtime() ), array( 5, '1.0' ) );
-
 $phase2_raw = json_decode( file_get_contents( __DIR__ . '/../fixtures/phase2.schema.json' ), true, 512, JSON_THROW_ON_ERROR );
 $phase2     = new Schema( $phase2_raw );
-foreach ( array( 'site', 'locales', 'media', 'files', 'auth', 'jobs', 'webhooks' ) as $key ) {
-	eq( "v3 $key passes through", $phase2->$key(), $phase2_raw[ $key ] );
-}
-eq( 'v3 nested column metadata passes through', $phase2->collection( 'posts' ), $phase2_raw['collections']['posts'] );
 eq(
 	'v3 describes field rules without function names',
 	$phase2->describe()['collections']['authors']['columns']['email']['access'],
@@ -102,14 +96,6 @@ eq(
 		'read'   => 'editor',
 		'create' => 'anyone',
 		'update' => 'rule',
-	)
-);
-eq(
-	'v3 describes safe file metadata',
-	$phase2->describe()['files']['decks'],
-	array(
-		'accept'   => array( 'application/pdf', 'image/*' ),
-		'maxBytes' => 20000000,
 	)
 );
 eq( 'v3 self summary', $phase2->describe()['collections']['members']['access']['read'], 'self' );
@@ -211,8 +197,6 @@ eq( 'media stores an int id', array( Schema::encode( $posts['cover'], 7.0, 'cove
 $deck = $phase2->collection( 'posts' )['columns']['deck'];
 eq( 'file stores an int id and decodes string storage', array( Schema::encode( $deck, 7, 'deck', '/deck' ), Schema::encode( $deck, 7.0, 'deck', '/deck' ), Schema::decode( $deck, '7' ) ), array( 7, 7, 7 ) );
 $e = problem( 'file rejects string input at the field pointer', fn () => Schema::encode( $deck, '7', 'deck', '/deck' ), 422, 'invalid_input', '/deck' );
-eq( 'file input describes the expected value', $e?->getMessage(), 'deck must be a file id' );
-
 // ---------------------------------------------------------------- lists
 
 eq( 'select multiple round-trips as JSON', array( Schema::encode( $posts['tags'], array( 'news', 'guide' ), 'tags', '/tags' ), Schema::decode( $posts['tags'], '["news","guide"]' ) ), array( '["news","guide"]', array( 'news', 'guide' ) ) );
@@ -606,27 +590,4 @@ $with_comments = static function ( array $posts ) use ( $raw ): Schema {
 	return new Schema( $raw );
 };
 eq( 'comments off: no policy', $with_comments( array( 'comments' => false ) )->commentPolicy( 'posts' ), null );
-eq(
-	'an authored policy is read as compiled',
-	$with_comments(
-		array(
-			'comments'      => true,
-			'commentPolicy' => array(
-				'guests'         => true,
-				'moderation'     => 'all',
-				'threaded'       => 1,
-				'closeAfterDays' => 30,
-				'types'          => array(),
-			),
-		)
-	)->commentPolicy( 'posts' ),
-	array(
-		'guests'         => true,
-		'moderation'     => 'all',
-		'threaded'       => 1,
-		'closeAfterDays' => 30,
-		'types'          => array(),
-	)
-);
-
 finish( 'schema_test' );

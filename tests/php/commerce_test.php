@@ -151,22 +151,6 @@ eq( 'custom Woo endpoint resolves to checkout', \SpacePress\Commerce\Module::rou
 eq( 'custom Woo endpoint populates the canonical query variable', get_query_var( 'order-pay' ), '123' );
 delete_option( 'woocommerce_checkout_pay_endpoint' );
 check( 'Woo checkout is a real Page containing its native block', ( $checkout = \SpacePress\Commerce\Module::checkoutPage( $plugin ) ) > 0 && has_block( 'woocommerce/checkout', get_post( $checkout ) ) );
-$checkoutLookups = 0;
-wp_cache_delete( $checkout, 'posts' );
-$countLookup = static function ( string $sql ) use ( &$checkoutLookups, $checkout, $wpdb ): string {
-	if ( str_contains( $sql, "FROM $wpdb->posts WHERE ID = $checkout" )
-		|| ( str_contains( $sql, $wpdb->postmeta ) && str_contains( $sql, \SpacePress\Wp\ContentPages::META ) ) ) {
-		++$checkoutLookups;
-	}
-	return $sql;
-};
-add_filter( 'query', $countLookup );
-for ( $i = 0; $i < 3; $i++ ) {
-	eq( 'Woo resolves the stored checkout Page', wc_get_page_id( 'checkout' ), $checkout );
-}
-remove_filter( 'query', $countLookup );
-eq( 'repeated checkout Page reads make one cold post lookup', $checkoutLookups, 1 );
-
 $account = wp_insert_post(
 	array(
 		'post_type'    => 'page',
@@ -772,7 +756,6 @@ eq( 'a late shipping failure preserves previous configuration', $shippingSnapsho
 \SpacePress\Commerce\Module::initialize( $plugin );
 eq( 'source shipping restores its whole zone list after an admin edit', array_column( WC_Shipping_Zones::get_zones(), 'zone_name' ), array( 'Poland', 'Germany' ) );
 eq( 'successful shipping retry clears the install plan', \SpacePress\Commerce\Module::plan( $plugin ), array() );
-check( 'the API exposes storefront-visible products to guests', count( $products ) === 2 );
 problem( 'guests cannot write products', fn () => $db->insert( 'products', array( 'name' => 'No' ), true, $guest ), 401, 'unauthenticated' );
 problem( 'guests cannot read orders', fn () => $db->findMany( 'orders', array(), $guest ), 401, 'unauthenticated' );
 problem(

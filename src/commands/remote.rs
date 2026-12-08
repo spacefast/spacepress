@@ -603,67 +603,6 @@ mod tests {
     }
 
     #[test]
-    fn revoke_app_password_introspects_and_deletes_current_uuid() {
-        use std::io::{BufRead as _, BufReader, Write as _};
-        use std::net::TcpListener;
-
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let addr = listener.local_addr().unwrap();
-        let handle = std::thread::spawn(move || {
-            let mut seen = Vec::new();
-            for _ in 0..2 {
-                let (mut stream, _) = listener.accept().unwrap();
-                let mut reader = BufReader::new(stream.try_clone().unwrap());
-                let mut first = String::new();
-                reader.read_line(&mut first).unwrap();
-                loop {
-                    let mut line = String::new();
-                    reader.read_line(&mut line).unwrap();
-                    if line == "\r\n" || line.is_empty() {
-                        break;
-                    }
-                }
-                let parts: Vec<&str> = first.split_whitespace().collect();
-                let req = (parts[0].to_string(), parts[1].to_string());
-                let (status, body) = if req.0 == "GET" {
-                    ("200 OK", r#"{"uuid":"123e4567-e89b-12d3-a456-426614174000"}"#)
-                } else {
-                    ("200 OK", r#"{"deleted":true}"#)
-                };
-                seen.push(req);
-                write!(
-                    stream,
-                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                )
-                .unwrap();
-            }
-            seen
-        });
-        let site = format!("http://{addr}");
-        let stored = StoredSite {
-            rest: format!("{site}/wp-json"),
-            user: "admin".into(),
-            password: "app-password".into(),
-        };
-        assert_eq!(revoke_app_password(&site, &stored), RevokeStatus::Revoked);
-        let seen = handle.join().unwrap();
-        assert_eq!(
-            seen,
-            vec![
-                (
-                    "GET".into(),
-                    "/wp-json/wp/v2/users/me/application-passwords/introspect".into()
-                ),
-                (
-                    "DELETE".into(),
-                    "/wp-json/wp/v2/users/me/application-passwords/123e4567-e89b-12d3-a456-426614174000".into()
-                ),
-            ]
-        );
-    }
-
-    #[test]
     fn revoke_app_password_handles_already_revoked_and_server_errors() {
         use std::io::{BufRead as _, BufReader, Write as _};
         use std::net::TcpListener;

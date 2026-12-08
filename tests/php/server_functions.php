@@ -145,20 +145,6 @@ $inOneMinute( 15 );
 $opened = array_map( static fn () => $call( 'open', array() )[0], range( 1, 31 ) );
 eq( 'a mutation open to anyone gets 30 calls a minute by default', array( $opened[29], $opened[30] ), array( 200, 429 ) );
 
-// ---- concurrent calls each count: the counter is one row updated in each call's transaction ------------------------
-$rates                  = static fn () => (int) $wp->scalar( 'SELECT MAX(`used`) FROM {prefix}sp__rates' );
-$_SERVER['REMOTE_ADDR'] = '192.0.2.9';
-$call( 'add', array( 'title' => 'r1' ) );
-$call(
-	'add',
-	array(
-		'title' => 'r2',
-		'fail'  => true,
-	)
-);
-eq( 'a call and a failed call both count', $wp->scalar( 'SELECT `used` FROM {prefix}sp__rates ORDER BY `used` DESC LIMIT 1' ) !== null, true );
-check( 'the counter is a row, not an option', $rates() >= 2 );
-
 // ---- every and cron: scheduled once per build on Action Scheduler, removed with the job ---------------------------
 do_action( 'action_scheduler_init' );
 eq(

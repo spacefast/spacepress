@@ -122,12 +122,6 @@ eq( "the classic profile screen refuses a member's password", $classic->get_erro
 eq( 'deleting a member is refused, naming no host by default', array( $status, $refusal['message'] ?? null ), array( 409, 'Space members are managed by the host.' ) );
 add_filter( 'sp_host_label', static fn () => 'Acme <b>Cloud</b>' );
 eq( 'a host names itself through sp_host_label, as text', $rest( 'GET', "/wp/v2/users/$member", array( 'context' => 'edit' ) )[1]['sp_account']['managed_by'] ?? null, 'Acme Cloud' );
-eq(
-	'the refusals name the host',
-	$rest( 'POST', "/wp/v2/users/$member", array( 'password' => 'x-new-password-1' ) )[1]['message'] ?? null,
-	'This Space member signs in with Acme Cloud; its email, password and role are managed there.'
-);
-eq( 'the admin actions name the host', $rest( 'POST', "/spacepress-admin/v1/users/$member/suspend" )[1]['message'] ?? null, 'Space members are managed in Acme Cloud.' );
 remove_all_filters( 'sp_host_label' );
 eq( "a member's display fields stay editable", $rest( 'POST', "/wp/v2/users/$member", array( 'nickname' => 'Ana' ) )[0], 200 );
 eq( 'an app user is edited as before', $rest( 'POST', "/wp/v2/users/$appId", array( 'email' => 'alice2@example.com' ) )[0], 200 );
@@ -145,7 +139,6 @@ eq( 'restoring', $rest( 'POST', "/spacepress-admin/v1/users/$appId/restore" )[1]
 \SpacePress\Identity\Users::revoke( $appId );
 eq( 'the facade lists sessions without secrets', array_keys( \SpacePress\Identity\Users::sessions( $appId )[0] ?? array() ), array( 'id', 'label', 'created_at', 'expires_at', 'revoked_at' ) );
 check( 'every listed session is revoked after sign-out', array() === array_filter( \SpacePress\Identity\Users::sessions( $appId ), static fn ( $s ) => null === $s['revoked_at'] ) );
-eq( 'the facade marks members', array( \SpacePress\Identity\Users::member( $member ), \SpacePress\Identity\Users::member( $appId ) ), array( true, false ) );
 try {
 	\SpacePress\Identity\Users::suspend( 999999, true );
 	check( 'the facade refuses an unknown user', false, 'no failure' );

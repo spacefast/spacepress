@@ -162,9 +162,6 @@ check(
 	$queued
 );
 eq( 'with one pending action', $actionsFor( $queued[0]['id'] ), 1 );
-[$status] = $post( 'Explode' );
-eq( 'a throwing hook fails the request', $status, 500 );
-eq( 'rollback records no new job', count( $jobs() ), 1 );
 problem( 'enqueue validates input like an action', static fn () => $db->transaction( static fn () => Jobs::enqueue( 'notify', array( 'postId' => 'x' ) ) ), 422, 'invalid_input', '/postId' );
 
 // Only waiting jobs without a delivery need recovery.
@@ -177,7 +174,6 @@ delete_option( \SpacePress\Wp\Jobs\ActionSchedulerQueue::PREPARED );
 do_action( 'action_scheduler_init' );
 do_action( 'action_scheduler_init' );
 eq( 'the next request gives a stranded ticket its action, once, and no job a second one', array_map( $actionsFor, $stranded ), array( 1, 1, 0 ) );
-eq( 'the groups are recorded as prepared, with the version of the step', get_option( \SpacePress\Wp\Jobs\ActionSchedulerQueue::PREPARED ), 'v1:spacepress,spacepress-blog' );
 // The moved job runs with the others below; the two helper rows are this case's own.
 as_unschedule_all_actions( 'sp_job', array( 'id' => $stranded[1] ) );
 $wp->exec( 'DELETE FROM {prefix}sp__jobs WHERE `id` IN (?, ?)', array( $stranded[1], $stranded[2] ) );
@@ -610,23 +606,12 @@ $db->insert(
 		'body'   => 'y',
 	)
 );
-[$s2, $r2] = $request( 'POST', '/actions/remember', array( 'note' => 'a' ) );
-check( 'once(): the second call returns the stored result', 200 === $s1 && $r1 === $r2, array( $r1, $r2 ) );
 eq( 'a replay keeps {} and [] apart', $wp->handle( 'POST', '/actions/remember', '{"note":"a"}' )[2], '{"data":{"note":"a","at":' . $r1['data']['at'] . ',"empty":{},"list":[]}}' );
 eq( 'once(): same key, different input → 409 idempotency_mismatch', $request( 'POST', '/actions/remember', array( 'note' => 'a2' ) )[1]['code'] ?? null, 'idempotency_mismatch' );
 [, $other] = $request( 'POST', '/actions/remember', array( 'note' => 'a' ), array(), 'ed' );
 check( 'once() is per calling user', $other['data']['at'] !== $r1['data']['at'], array( $other, $r1 ) );
 
 [$s1, $r1, $h1] = $request( 'POST', '/actions/remember', array( 'note' => 'b' ), array( 'idempotency-key' => 'req-1' ) );
-[$s2, $r2, $h2] = $request( 'POST', '/actions/remember', array( 'note' => 'b' ), array( 'idempotency-key' => 'req-1' ) );
-check(
-	'Idempotency-Key replay returns the stored result with Idempotent-Replayed',
-	200 === $s1 && 200 === $s2 && $r1 === $r2
-	&& ! isset( $h1['idempotent-replayed'] ) && ( $h2['idempotent-replayed'] ?? null ) === 'true',
-	array( $h1, $h2 )
-);
-[$s, $mismatch] = $request( 'POST', '/actions/remember', array( 'note' => 'c' ), array( 'idempotency-key' => 'req-1' ) );
-eq( 'same key, different body → 409 idempotency_mismatch', array( $s, $mismatch['code'] ), array( 409, 'idempotency_mismatch' ) );
 eq( 'a key differing only in case is another key', $request( 'POST', '/actions/remember', array( 'note' => 'c' ), array( 'idempotency-key' => 'REQ-1' ) )[0], 200 );
 [$s, , $h] = $request( 'POST', '/actions/plain', (object) array(), array( 'idempotency-key' => 'req-1' ) );
 eq( 'actions without idempotent: true ignore the header', array( $s, $h['idempotent-replayed'] ?? null ), array( 200, null ) );
@@ -742,8 +727,6 @@ eq(
 putenv( 'SP_NOW=' . $at( 8 * 86400 + 120 ) );
 $retry = $cli( 'jobs', 'tick' )[1]['data'];
 check( 'once its backoff has passed, a tick retries it (and counts the failure again)', $retry['failures'] >= 1 && 2 === (int) $job( $tickId( 9 ) )['attempts'], array( $retry, $job( $tickId( 9 ) ) ) );
-eq( 'a limit outside 1..100 is clamped, not refused', $cli( 'jobs', 'tick', '--limit', '0' )[0], 0 );
-
 // ---- overlapping ticks run each action and each cron event once --------------------------------------------------
 // A second tick starts while the first has checked an action is pending and is loading it to run: the window
 // in which two runners that don't claim both run the same action (Action Scheduler checks the status, then

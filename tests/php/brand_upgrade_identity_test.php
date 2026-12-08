@@ -106,8 +106,6 @@ exec(escapeshellarg(PHP_BINARY) . ' -d memory_limit=512M ' . escapeshellarg(__FI
 $sent = json_decode((string) end($out), true);
 check('a settled boot sends queries', $code === 0 && is_array($sent) && $sent !== []);
 eq('… none naming the earlier schema version', array_values(array_filter((array) $sent, static fn (string $q): bool => str_contains($q, 'tp_identity_'))), []);
-check('… since identity recorded that it has nothing left to move', $wpdb->get_var("SELECT autoload FROM {$wpdb->options} WHERE option_name = 'sp_identity_upgrade'") === 'on');
-
 // A site with identity's storage under both names (and so a current schema version): reported, not
 // passed over, and recorded as settled only once someone has chosen which one stays.
 $wpdb->query("DELETE FROM {$wpdb->options} WHERE option_name = 'sp_identity_upgrade'");

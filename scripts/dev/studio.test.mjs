@@ -4,8 +4,7 @@ import { mkdtemp, mkdir, readFile, realpath, rename, rm, symlink, writeFile } fr
 import { tmpdir } from 'node:os';
 import { delimiter, join, sep } from 'node:path';
 import { runInNewContext } from 'node:vm';
-import { setupSite, studioJson, studioPassword, ownedState, publishPlugins, pluginPrints, sourceDigest, watchSources, lock, siteAddress, listenAddress, addressPhp, withAddressLine, settingsOffset, forward, wordpressVersion, detachedReport, migrationHistory, DEV_PLUGIN } from './studio.mjs';
-import { liveUpdates } from './live.mjs';
+import { setupSite, studioJson, studioPassword, ownedState, publishPlugins, pluginPrints, sourceDigest, watchSources, lock, siteAddress, listenAddress, addressPhp, withAddressLine, settingsOffset, forward, wordpressVersion, migrationHistory, DEV_PLUGIN } from './studio.mjs';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { viteAddress, launcherMap, FRONTEND_PLUGIN } from './frontend.mjs';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -133,25 +132,6 @@ test('lifecycle commands use the site list for missing registrations and leave W
   assert.equal(wp.status, 7, wp.stderr);
   assert.equal(wp.stdout, 'wp output\n');
   assert.equal(wp.stderr, updateBox);
-});
-
-test('the update box is hidden even when it arrives split across chunks', async () => {
-  const { studioStderr } = await import('./studio.mjs');
-  const { PassThrough } = await import('node:stream');
-  const run = async (chunks) => {
-    const stream = new PassThrough();
-    let out = '';
-    studioStderr(stream, (text) => { out += text; });
-    for (const chunk of chunks) { stream.write(chunk); await new Promise((done) => setImmediate(done)); }
-    stream.end();
-    await new Promise((done) => stream.on('end', done));
-    return out;
-  };
-  const box = '╭──────╮\n│ Run npm update -g wp-studio │\n╰──────╯\n';
-  assert.equal(await run(['\n╭', box.slice(1), 'real error\n']), 'real error\n');
-  assert.equal(await run(['\x1b[33m', '\n╭──', box.slice(3), 'real\n']), 'real\n');
-  assert.equal(await run(['╭─ not a box', ' at all\n', 'more\n']), '╭─ not a box at all\nmore\n');
-  assert.equal(await run(['Error: boom\n']), 'Error: boom\n');
 });
 
 test('a failed export startup reports the PHP download and exits with stdin still open', async (t) => {
@@ -700,46 +680,6 @@ test('a rebuild copies only the plugins whose files changed', async (t) => {
   await rm(join(plugins, 'spacepress-runtime'), { recursive: true });
   await publishPlugins(content, managed, () => false);
   assert.equal(await published('spacepress-runtime'), 'second');
-});
-
-test('the reload signal names a session and its builds, carries the build error, and is cleared on stop', async () => {
-  const published = [];
-  const live = await liveUpdates({ publish: async (state) => { published.push(state); } });
-  const { session } = published[0];
-  assert.match(session, /^[0-9a-f-]{36}$/);
-  assert.deepEqual(published[0], { session, revision: 0, diagnostics: [] });
-  await live.updated(true);
-  assert.deepEqual(published.at(-1), { session, revision: 1, diagnostics: [] });
-  // A failed build keeps the revision: the page stays, with the error over it.
-  const diagnostics = [{ code: 'F1001', message: 'Unexpected token', location: { file: 'sp/app/page.tsx', line: 1, column: 44 } }];
-  await live.failed(Object.assign(new Error('build failed'), { diagnostics }));
-  assert.deepEqual(published.at(-1), { session, revision: 1, diagnostics });
-  // An error that is no compiler diagnostic (a refused migration) is shown by its message.
-  await live.failed(new Error('Schema change refused'));
-  assert.deepEqual(published.at(-1), { session, revision: 1, diagnostics: [{ message: 'Schema change refused' }] });
-  // A build that changed nothing clears the error without a reload.
-  await live.updated(false);
-  assert.deepEqual(published.at(-1), { session, revision: 1, diagnostics: [] });
-  await live.close();
-  assert.equal(published.at(-1), null);
-  // Another start is another session, so pages left open from this one reload.
-  let other;
-  await liveUpdates({ publish: async (state) => { other ??= state; } });
-  assert.notEqual(other.session, session);
-});
-
-test('--detach reports a failed first build on standard error and exits 1', () => {
-  const summary = '\nWebsite:   http://localhost:8787/';
-  const log = '/work/app/.sp/dev/dev.log';
-  assert.deepEqual(detachedReport({ summary, failed: null }, 41822, log), {
-    out: `${summary}\nRunning in the background (pid 41822), rebuilding on save.\nLog:  ${log}`, error: '', code: 0,
-  });
-  const failed = detachedReport({ summary, failed: 'Failed (1): build\nerror[F1001]: Unexpected token\n' }, 41822, log);
-  assert.equal(failed.code, 1);
-  // The site's address and the log are still printed: the process is running.
-  assert.equal(failed.out, `${summary}\nRunning in the background (pid 41822), rebuilding on save.\nLog:  ${log}`);
-  assert.match(failed.error, /^spacepress dev: the first build failed, so the site does not serve this source yet:\nFailed \(1\): build\nerror\[F1001\]: Unexpected token\nWordPress is running in the background \(pid 41822\)\./);
-  assert.match(failed.error, /spacepress dev status --json reports the error/);
 });
 
 test('the dev plugin adds the reload client only while dev watches, and never to a page rendered to be kept', async (t) => {

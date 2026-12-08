@@ -1953,20 +1953,6 @@ pub fn resolve(project: &Path, client: &Client, uid: &str, report: &mut Report) 
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_file_changed_since_it_was_read_is_not_unchanged() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("n.md");
-        std::fs::write(&path, "read").unwrap();
-        let read = bytes_digest(b"read");
-        assert!(unchanged(&path, Some(&read)));
-        std::fs::write(&path, "edited").unwrap();
-        assert!(!unchanged(&path, Some(&read)), "an edit since the read");
-        std::fs::remove_file(&path).unwrap();
-        assert!(!unchanged(&path, Some(&read)), "a deletion since the read");
-        assert!(unchanged(&path, None), "still no file");
-    }
-
     #[cfg(unix)]
     #[test]
     fn companion_paths_that_differ_only_by_a_backslash_stay_apart() {

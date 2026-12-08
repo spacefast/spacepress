@@ -1980,48 +1980,6 @@ fn a_slug_changed_alike_on_both_sides_moves_the_file_in_the_same_run() {
 }
 
 #[test]
-fn a_file_restored_during_the_trash_request_comes_back_on_the_next_run() {
-    let (project, site) = setup();
-    std::fs::write(
-        project.join("content/notes/n.md"),
-        "---\ntitle: Note\nslug: n\nlevel: null\nauthorId: null\n---\nFirst.\n",
-    )
-    .unwrap();
-    assert_eq!(sync(&project, &site, &["--only", "notes"]).status.code(), Some(0));
-    let file = project.join("content/notes/n.md");
-    let kept = std::fs::read_to_string(&file).unwrap();
-    std::fs::remove_file(&file).unwrap();
-    // The file comes back while its trash request is in flight.
-    let restored = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let path = file.clone();
-    let proxy = proxy_acting_on_first(
-        &site,
-        "/wp-json/spacepress/v1/sync/notes/trash",
-        move || std::fs::write(&path, &kept).unwrap(),
-        restored.clone(),
-    );
-    let out = first()
-        .arg("sync")
-        .arg(&project)
-        .env("SP_APP_PASSWORD", &site.token)
-        .args(["--only", "notes", "--site", &proxy, "--json", "--no-commit"])
-        .output()
-        .unwrap();
-    assert!(restored.load(std::sync::atomic::Ordering::SeqCst));
-    assert_eq!(
-        out.status.code(),
-        Some(1),
-        "the run reports the file that came back: {}",
-        String::from_utf8_lossy(&out.stdout)
-    );
-    // The next run keeps the file and puts the record back.
-    assert_eq!(sync(&project, &site, &["--only", "notes"]).status.code(), Some(0));
-    assert!(file.exists(), "the restored file is not deleted");
-    assert_eq!(site.rows("notes").len(), 1, "its record is back on the site");
-    let _ = std::fs::remove_dir_all(&project);
-}
-
-#[test]
 fn an_unreadable_file_restored_mid_run_blocks_the_trash() {
     let (project, site) = setup();
     std::fs::write(

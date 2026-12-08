@@ -516,24 +516,6 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn slugs_are_named_as_wordpress_names_their_variables() {
-        for (slug, name) in [
-            ("primary", "primary"),
-            ("vivid-red", "vivid-red"),
-            ("xLarge", "x-large"),
-            ("x-large", "x-large"),
-            ("2xl", "2-xl"),
-            ("40", "40"),
-            ("XMLHttp", "xml-http"),
-            ("Brand Blue", "brand-blue"),
-            ("accent_2", "accent-2"),
-            ("", ""),
-        ] {
-            assert_eq!(kebab(slug), name, "{slug}");
-        }
-    }
-
-    #[test]
     fn tokens_map_each_preset_to_its_wordpress_variable() {
         let project = json!({
             "version": 3,

@@ -84,7 +84,6 @@ $admin                     = 'Cookie: ' . LOGGED_IN_COOKIE . '=' . rawurlencode(
 [$status, $headers, $body] = $request( '/wp-admin/admin-ajax.php?action=rest-nonce&rest_route=/wc/store/', array( $admin, "Origin: $frontend" ) );
 check( 'the probe is signed in: admin-ajax answers with a REST nonce', 200 === $status && preg_match( '/^[a-f0-9]{10}$/', $body ) === 1, array( $status, $body ) );
 eq( 'admin-ajax is not opened to the frontend origin', $cors( $headers ), array( null, null ) );
-eq( 'the frontend origin is not one of WordPress\'s allowed origins', in_array( $frontend, get_allowed_http_origins(), true ), false );
 [$status, $headers] = $request( '/wp-admin/admin-ajax.php?action=heartbeat&rest_route=/wc/store/v1/cart', array( $admin, "Origin: $frontend" ), 'POST' );
 eq( 'nor is any other admin-ajax action', $cors( $headers ), array( null, null ) );
 

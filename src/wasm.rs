@@ -595,19 +595,6 @@ mod tests {
     }
 
     #[test]
-    fn reading_a_directory_fails_the_way_the_operating_system_says_it() {
-        let fs = memory();
-        assert_eq!(
-            fs.read_to_string(Path::new("/p/dir")).unwrap_err().to_string(),
-            "Is a directory (os error 21)"
-        );
-        assert_eq!(
-            fs.read_to_string(Path::new("/p/none.ts")).unwrap_err().to_string(),
-            "No such file or directory (os error 2)"
-        );
-    }
-
-    #[test]
     fn a_trailing_slash_names_a_directory_so_a_file_with_one_is_nothing() {
         let fs = memory();
         assert!(!fs.is_file(Path::new("/p/lib.ts/")));

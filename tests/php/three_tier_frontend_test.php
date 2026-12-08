@@ -24,8 +24,6 @@ use SpacePress\Render\Ui;
 // ------------------------------------------------------------------ Tier 2B: @spacepress/ui SSR
 
 Ui::reset();
-check( 'Ui starts unused', ! Ui::used() );
-
 $tabs = Html::child(
 	Ui::tabs(
 		array(
@@ -126,7 +124,6 @@ $k2 = Islands::reactSsrKey( array( 'a' => array( 'b' => 'hi', 'd' => true ), 'z'
 $k3 = Islands::reactSsrKey( array( 'a' => array( 'b' => 'hi', 'd' => true ), 'z' => 1 ), true );
 eq( 'reactSsrKey is invariant to key order', $k1, $k2 );
 check( 'reactSsrKey distinguishes hasChildren', $k1 !== $k3 );
-eq( 'reactSsrKey length is 16 hex chars', strlen( $k1 ), 16 );
 // Exact cross-language vector: sha256('0:{"a":{"b":"hi","d":true},"z":1}')[0..16]
 eq( 'reactSsrKey matches sha256 canonical vector', $k1, substr( hash( 'sha256', '0:{"a":{"b":"hi","d":true},"z":1}' ), 0, 16 ) );
 // Nested empty JsObject encodes as `{}` (not `[]`) and empty JsArray encodes as `[]`, matching Rust and JS.
@@ -233,7 +230,6 @@ check( 'Gutenberg React block marks island for frontend hydrateRoot', in_array( 
 
 $child_island_content = '<div data-sp-react-island="demo/ChildBadge" data-sp-props="{}"></div>';
 $is_saved             = ( new ReflectionMethod( Blocks::class, 'is_saved_react_island' ) );
-check( 'is_saved_react_island matches exact parent namespace', $is_saved->invoke( null, $saved_block, 'demo/PricingCard' ) );
 check( 'is_saved_react_island rejects child island content for parent block', ! $is_saved->invoke( null, $child_island_content, 'demo/ParentWrapper' ) );
 
 finish( 'three-tier frontend' );

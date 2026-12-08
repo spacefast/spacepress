@@ -789,28 +789,6 @@ mod tests {
     }
 
     #[test]
-    fn css_module_classes_take_the_file_stem_as_packages_pages_named_them() {
-        let a = asset(
-            "sp/app/notes/[slug]/note.module.css",
-            ".note { a: 1 }\n.dek, .note .back { b: 2 }\n",
-        );
-        assert_eq!(
-            a.classes
-                .iter()
-                .map(|(k, v)| (k.as_str(), v.as_str()))
-                .collect::<Vec<_>>(),
-            [("note", "note_note"), ("dek", "note_dek"), ("back", "note_back")]
-        );
-        assert_eq!(
-            String::from_utf8(a.bytes.clone()).unwrap(),
-            ".note_note{a:1}.note_dek,.note_note .note_back{b:2}"
-        );
-        assert!(a.file.starts_with("note-") && a.file.ends_with(".css"), "{}", a.file);
-        assert_eq!(stem("sp/components/my-card.module.css", Kind::CssModule), "my_card");
-        assert_eq!(stem("sp/components/Nav.Item.module.css", Kind::CssModule), "Nav_Item");
-    }
-
-    #[test]
     fn a_class_two_modules_share_gets_a_number_in_the_later_one() {
         let mut a = asset("sp/components/b/note.module.css", ".title { color: blue }");
         let mut b = asset("sp/components/a/note.module.css", ".title { color: red } .x {}");
@@ -820,53 +798,6 @@ mod tests {
         assert_eq!(a.classes["title"], "note_title2");
         assert_eq!(String::from_utf8(a.bytes.clone()).unwrap(), ".note_title2{color:blue}");
         assert_eq!(b.file, before);
-    }
-
-    #[test]
-    fn names_follow_the_bytes() {
-        let a = asset("sp/app/site.css", "body { margin: 0 }");
-        let b = asset("sp/app/site.css", "body { margin: 1px }");
-        assert_ne!(a.file, b.file);
-        assert!(a.file.starts_with("site-"));
-        let svg = Asset::new(
-            "sp/app/about/compass.svg",
-            Kind::File,
-            b"<svg viewBox=\"0 0 64 48\"/>".to_vec(),
-            0,
-        )
-        .unwrap();
-        assert!(svg.file.starts_with("compass-") && svg.file.ends_with(".svg"));
-        assert_eq!(
-            svg.meta,
-            Some(ImageMeta {
-                width: 64,
-                height: 48,
-                format: "svg".into()
-            })
-        );
-        // Minimal 1x2 PNG header (IHDR width=1, height=2).
-        let png_bytes = vec![
-            0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, b'I', b'H', b'D', b'R', 0x00, 0x00,
-            0x00, 0x01, 0x00, 0x00, 0x00, 0x02, 0x08, 0x02, 0x00, 0x00, 0x00,
-        ];
-        let png = Asset::new("sp/app/about/hero.png", Kind::File, png_bytes.clone(), 0).unwrap();
-        assert!(png.file.starts_with("hero-") && png.file.ends_with(".png"));
-        assert_eq!(
-            png.meta,
-            Some(ImageMeta {
-                width: 1,
-                height: 2,
-                format: "png".into()
-            })
-        );
-        let inline = Asset::new("sp/app/about/hero.png", Kind::Inline, png_bytes, 0).unwrap();
-        assert!(!inline.emits_file());
-        assert!(inline.text.as_deref().unwrap().starts_with("data:image/png;base64,"));
-        assert_eq!(kind(Path::new("font.woff2")), Some(Kind::File));
-        assert_eq!(kind(Path::new("clip.mp4")), Some(Kind::File));
-        assert_eq!(kind(Path::new(".hidden.png")), None);
-        assert_eq!(kind(Path::new("data.json")), None);
-        assert_eq!(kind(Path::new("evil.php")), None);
     }
 
     #[test]

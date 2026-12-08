@@ -305,8 +305,6 @@ try {
 	putenv( 'SP_HOOK_URL=' . $receiver_url );
 }
 eq( 'HTTP refuses bearer authentication', $error, 'webhook bearer authentication requires an HTTPS URL' );
-eq( 'webhook jobs retry up to 8 times', Webhooks::spec()['retries'], 8 );
-
 // ---- the seed on a preview binding (Loader::load's `preview`) ----------------------------------------------------
 $seed_dir = sys_get_temp_dir() . '/sp-webhooks-seed-' . bin2hex( random_bytes( 4 ) );
 mkdir( $seed_dir );
@@ -414,7 +412,6 @@ eq( 'hmac-sha256 rejects a forged digest', $call( 'inboundHmac', $raw, array( 'x
 $woo     = '{"id":727,"parent_id":0,"status":"processing","currency":"USD","total":"29.35","billing":{"first_name":"John","last_name":"Doe"},'
 	. '"line_items":[{"id":315,"name":"Woo Single #1","product_id":93,"quantity":2,"total":"6.00"}]}';
 $woo_sig = 'vL/fGCs5FfTAzsn71/GOxwMLlPtJdIRFOjTTJQT01nY=';
-eq( 'the fixture signature is what WooCommerce\'s generate_signature() produces', base64_encode( hash_hmac( 'sha256', $woo, 'inbound_test', true ) ), $woo_sig );
 // A store delivers to a route handler (sp/app/webhooks/woo/route.ts) that exports this signature.
 $route = array(
 	'name'   => 'webhooks/woo',

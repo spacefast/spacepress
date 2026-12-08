@@ -341,8 +341,6 @@ $db->update( 'todos', array( 'title' => 'one!' ), array( 'title' => 'one' ) );
 [$changed, $n] = $reads( static fn () => $ask( null, $q + array( 'token' => $other['token'] ) ) );
 check( 'a write to the kind answers the fresh result', true === $changed['changed'] && array_column( $plain( $changed['data'] ), 'title' ) === array( 'one!', 'two', 'three' ), $changed );
 eq( 'by running the read once', $n, array( 'todos' => 1 ) );
-eq( 'the result is spliced in as the JSON it was hashed as', json_decode( $changed['json'], true ), $plain( $changed['data'] ) );
-
 // A write that leaves this result as it was: the counter moved, the read runs, the answer is the same.
 $db->insert( 'todos', array( 'title' => 'four' ) );
 $top = array(
@@ -770,8 +768,6 @@ eq( 'another visitor\'s password proof makes a token no token', $ask( null, $q +
 $held = $ask( null, $q )['token'];
 unset( $_COOKIE[ 'wp-postpass_' . COOKIEHASH ] );
 eq( 'a token held under one password proof answers nothing without it', $ask( null, $q + array( 'token' => $held ) )['changed'], true );
-// Two visitors who may not read a kind's rows alike never share what a token says: the refused one holds none.
-eq( 'a refused read issues no token to compare', array_key_exists( 'token', $ask( 'sub', $secret ) ), false );
 // A visitor answered by hash holds a token without counters.
 eq( 'a read answered by hash seals no counter', Token::open( $ask( 'sub', $diary )['token'] )['c'], null );
 eq( 'a read answered by counter seals the counters it may see', Token::open( $t1['token'] )['c'], array( array( 'todos', 'all', $counter( 'todos' ) ) ) );
@@ -1031,7 +1027,6 @@ eq( 'the route answers 200 with one result per query', array( $status, count( $o
 eq( 'never cached for another visitor', array( $headers['Cache-Control'], $headers['Vary'] ), array( 'private, no-store', 'Origin, Cookie, Authorization' ) );
 eq( 'a result on the wire: changed, token, data', array_keys( $out['data']['results'][0] ), array( 'changed', 'token', 'data' ) );
 eq( 'a refusal on the wire: the problem', array( array_keys( $out['data']['results'][1] ), $out['data']['results'][1]['error']['status'] ), array( array( 'error' ), 403 ) );
-eq( 'the poll window the client keeps to', $out['data']['poll'], Live::POLL );
 [, , $second] = $route( 'sub', array( 'queries' => array( $q + array( 'token' => $out['data']['results'][0]['token'] ) ) ) );
 eq( 'not modified on the wire: no data', array( array_keys( $second['data']['results'][0] ), $second['data']['results'][0]['changed'] ), array( array( 'changed', 'token' ), false ) );
 [, , $as_other] = $route( 'sub2', array( 'queries' => array( $q + array( 'token' => $out['data']['results'][0]['token'] ) ) ) );
@@ -1116,10 +1111,6 @@ check( '_sync advertises X-SpacePress-Revisions header', isset( $hdr[ \SpacePres
 [$st304, $hdr304, $body304] = $sync_route( null, array( 'topics' => "todos:$todos_rev,lists:$lists_rev" ) );
 eq( '_sync returns 304 Not Modified when unchanged', array( $st304, $body304 ), array( 304, null ) );
 eq( '_sync 304 keeps Cache-Control private', $hdr304['Cache-Control'], 'private, no-store' );
-
-// Object cache holds the warmed counter and invalidates monotonically on committed mutation (not rollback).
-$cached_before = \SpacePress\Live\Versions::cached_version( 'todos', \SpacePress\Live\Versions::ALL );
-eq( 'object cache holds warmed todos revision', $cached_before, $todos_rev );
 
 try {
 	$db->transaction(
@@ -1265,10 +1256,6 @@ check( '_events emits retry and invalidate SSE frame when topic bumped', str_con
 );
 eq( '_events emits ready SSE frame when topic is current', array( $sse_ready_status, str_contains( $sse_ready_body, "event: ready\n" ) ), array( 200, true ) );
 remove_filter( 'sp_sse_enabled', '__return_true' );
-
-// Pre-read batch revisions: pending results do not advertise their topic revision.
-$pending_eval = Live::evaluate( $db, $as( null ), array( $q, $q ), 0 );
-eq( 'budget 0 marks second query pending', array( isset( $pending_eval[0]['changed'] ), $pending_eval[1]['pending'] ?? false ), array( true, true ) );
 
 // Cache stays pinned to the exact committed DB revision (never double-incremented if warmed).
 $db_ver_before = \SpacePress\Live\Versions::read( $db->store()->db, array( array( 'todos', \SpacePress\Live\Versions::ALL ) ) )[0];

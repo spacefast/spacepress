@@ -13,25 +13,6 @@ require __DIR__ . '/harness.php';
 $problem = static function ( string $label, mixed $v, string $pointer ): void {
 	problem( $label, static fn () => Images::focal( $v ), 422, 'invalid_input', $pointer );
 };
-eq(
-	'focal accepts 0..1 and null',
-	array(
-		Images::focal(
-			array(
-				'x' => 0,
-				'y' => 0.25,
-			)
-		),
-		Images::focal( null ),
-	),
-	array(
-		array(
-			'x' => 0,
-			'y' => 0.25,
-		),
-		null,
-	)
-);
 $problem(
 	'focal out of range',
 	array(

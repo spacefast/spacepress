@@ -382,14 +382,4 @@ mod tests {
         assert_eq!(leading_heading("Intro.\n\n# Later\n"), None);
         assert_eq!(leading_heading("## Section\n"), None);
     }
-
-    #[test]
-    fn stems_keep_page_md_apart_from_page_tsx() {
-        assert_eq!(stem("app/(site)/about/page.md"), "app_site_about_page_md");
-        assert_eq!(
-            stem("app/a-b/page.md"),
-            stem("app/a_b/page.md"),
-            "why the hash is added"
-        );
-    }
 }

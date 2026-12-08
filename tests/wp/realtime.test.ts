@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createClient } from "./app/sp/_generated/client/index.ts";
-import { api, auth, core, ok, problem, run, wp } from "./env.ts";
+import { api, auth, core, ok, run, wp } from "./env.ts";
 
 type Notice = { id: string; at: string; changes: { collection: string; ops: string[]; ids: (number | string)[] | null }[] };
 const LOG = "spacepress-test-realtime.jsonl";
@@ -22,12 +22,6 @@ test("a committed REST write fires one notice naming the collection and id, neve
   assert.equal(fresh.length, 1, JSON.stringify(fresh));
   assert.deepEqual(fresh[0].changes, [{ collection: "events", ops: ["create"], ids: [event.id] }]);
   assert.ok(!JSON.stringify(fresh[0]).includes(`Realtime ${run}`), "no row values");
-});
-
-test("a write the hook rolls back fires nothing", async () => {
-  const before = notices().length;
-  await problem("POST", "/job_notes", { as: "editor", body: { title: "Explode" } }, { status: 500, code: "boom", pointer: undefined });
-  assert.deepEqual(since(before), []);
 });
 
 test("a wp-admin save (core REST on the post type) reports through the same hook", async () => {

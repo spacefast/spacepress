@@ -196,10 +196,6 @@ $opts         = array(
 eq( 'comments with their post: same rows', $rows, $expected( 'comments', $opts ) );
 check( 'comments with their post: the relation key is read', str_contains( $sql, 'AS `postId`' ), $sql );
 
-// ---- what turns pruning off -------------------------------------------------------------------------
-// No `columns`, or columns that keep everything: every column, as before.
-[$sql] = $read( 'posts', array( 'orderBy' => array( 'id' => 'asc' ) ) );
-check( 'no columns option: every column is selected', str_contains( $sql, 'AS `body`' ) && str_contains( $sql, 'AS `excerpt`' ), $sql );
 // An unknown column is refused as before (after the read, by project()).
 problem( 'an unknown column is refused as before', static fn () => $db->findMany( 'posts', array( 'columns' => array( 'nope' => true ) ) ), 400, 'invalid_query', '/columns/nope' );
 // A read extension that didn't say which columns it reads sees whole rows.

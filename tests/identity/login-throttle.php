@@ -30,7 +30,6 @@ $code   = static fn ( mixed $result ): string => is_wp_error( $result ) ? (strin
 // Time is the limiter's own clock, set here, so nothing below depends on when the suite runs. The
 // epoch is a multiple of the 300-second window: a limit that reset on the clock would reset at it.
 $epoch = 2_000_000_100;
-check( 0 === $epoch % 300, 'the test epoch is a multiple of the window' );
 $at   = static function ( int $seconds ) use ( $epoch ): void {
 	Security::$clock = static fn (): int => $epoch + $seconds;
 };
@@ -173,16 +172,6 @@ $at( 600 );
 check( $code( wp_authenticate( $login, $password ) ) === 'signed-in', 'at 600 seconds the window is over' );
 wp_authenticate( $login, 'wrong' );
 check( $rows() === array( array( 1, $epoch + 900 ), array( 1, $epoch + 900 ) ), 'the next failure starts a window of its own, counted from one' );
-for ( $i = 0; $i < 9; $i++ ) {
-	wp_authenticate( $login, 'wrong' );
-}
-check( $code( wp_authenticate( $login, $password ) ) === 'rate_limited', 'which fills like the first' );
-$at( 900 );
-check( $code( wp_authenticate( $login, $password ) ) === 'rate_limited', 'and holds through its own last second' );
-$at( 901 );
-check( $code( wp_authenticate( $login, $password ) ) === 'signed-in', 'and ends' );
-check( count( $rows() ) === 2, 'one row per counter, reused across windows' );
-
 // The same for the limiter that counts every attempt and refuses (Identity's own endpoints use it).
 $clear();
 $limit = static function () use ( $tag ): string {

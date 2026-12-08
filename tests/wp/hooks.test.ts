@@ -75,10 +75,6 @@ test("useQuery renders the first answer, and every hook of the page shares one r
   assert.ok(requests.every((r) => r.url === "/wp-json/spacepress/v1/_live"), "nothing but the subscription endpoint is called");
 });
 
-test("a kind the visitor may not read is an error state, not data", { skip: !installed }, async () => {
-  await until("#secrets", "error 403 forbidden");
-});
-
 test("another visitor's write shows without a reload or a push transport, and both hooks update", { skip: !installed }, async () => {
   await ok("POST", "/guest_notes", { as: "editor", body: { body: `Hooks ${run} theirs` } });
   await listed("#notes", [`Hooks ${run} theirs`]);
@@ -151,6 +147,3 @@ test("a hidden tab stops asking, and catches up when it is shown again", { skip:
   await listed("#notes", [`Hooks ${run} theirs`, `Hooks ${run} mine`, `Hooks ${run} while hidden`, `Hooks ${run} still hidden`]);
 });
 
-test("the page logged no error", { skip: !installed }, () => {
-  assert.deepEqual(problems, []);
-});

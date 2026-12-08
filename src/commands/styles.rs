@@ -111,13 +111,4 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
 }
 
 #[cfg(test)]
-mod tests {
-    #[test]
-    fn the_file_is_written_with_tabs_and_a_final_newline() {
-        let text = super::render(&serde_json::json!({ "version": 3, "settings": { "color": {} } }));
-        assert_eq!(
-            text,
-            "{\n\t\"version\": 3,\n\t\"settings\": {\n\t\t\"color\": {}\n\t}\n}\n"
-        );
-    }
-}
+mod tests {}

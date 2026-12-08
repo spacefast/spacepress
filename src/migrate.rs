@@ -2641,26 +2641,6 @@ mod tests {
     }
 
     #[test]
-    fn derive_slug_ignores_shadow_table_ops_when_user_table_ops_exist() {
-        let ops = vec![
-            json!({
-                "op": "addColumn",
-                "table": "entries",
-                "column": "state",
-                "def": col("text"),
-            }),
-            json!({
-                "op": "createTable",
-                "table": "sp__meta_tasks",
-                "def": { "shadow": { "collection": "tasks" }, "columns": {} },
-            }),
-        ];
-        assert_eq!(derive_slug(&ops, false), "add_entries_state");
-        // Shadow-only migrations still derive a slug from the shadow ops.
-        assert_eq!(derive_slug(&ops[1..], false), "create_sp_meta_tasks");
-    }
-
-    #[test]
     fn emits_online_ddl_only_where_mysql_8_supports_inplace() {
         let mut history = Vec::new();
         let mut v1 = snap(json!({

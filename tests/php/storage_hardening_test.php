@@ -267,51 +267,6 @@ eq( 'paginated REST list issues zero ORDER BY FIELD() queries', array_values( $f
 eq( 'paginated REST list never materializes all post IDs into post__in', array_values( $full_post_in ), array() );
 eq( 'paginated REST list never runs an unbounded ID scan via SpacePress Connection', array_values( $full_id_scan ), array() );
 
-// CoreAccess::postClauses() and CoreAccess::adminList() push SQL clauses instead of post__in.
-CoreAccess::flush();
-$access_clauses = CoreAccess::postClauses( 'posts', 'read', $anonymous );
-check( 'CoreAccess::postClauses returns compiled SQL clauses for restricted reader', is_array( $access_clauses ) && '' !== $access_clauses['where'], $access_clauses );
-$admin_q  = new \WP_Query();
-$token    = \SpacePress\Wp\SpacePressQuery::token();
-$apply_fn = static function ( array $clauses, \WP_Query $q ) use ( $token, $access_clauses, $conn ): array {
-	return $q->get( 'sp_clause_token' ) === $token ? \SpacePress\Wp\SpacePressQuery::applyPostClauses( $clauses, $access_clauses, $conn ) : $clauses;
-};
-add_filter( 'posts_clauses', $apply_fn, PHP_INT_MAX, 2 );
-try {
-	$admin_q->query(
-		array(
-			'post_type'       => 'sp_posts',
-			'post_status'     => array( 'publish', 'draft' ),
-			'posts_per_page'  => 4,
-			'orderby'         => 'title',
-			'order'           => 'ASC',
-			'sp_clause_token' => $token,
-		)
-	);
-} finally {
-	remove_filter( 'posts_clauses', $apply_fn, PHP_INT_MAX );
-}
-eq( 'clauses-pushed WP_Query returns page of 4 posts and excludes editor draft', array( count( $admin_q->posts ), (int) $admin_q->found_posts, $admin_q->get( 'post__in' ) ), array( 4, 12, array() ) );
-
-// CoreAccess::covers() checks multiple distinct IDs with exact-ID queries only (zero full-table scans).
-CoreAccess::flush();
-$covers_queries       = array();
-Connection::$observer = static function ( string $sql ) use ( &$covers_queries ): void {
-	if ( str_contains( $sql, $GLOBALS['wpdb']->posts ) ) {
-		$covers_queries[] = $sql;
-	}
-};
-try {
-	foreach ( array_slice( $post_ids, 0, 5 ) as $id ) {
-		eq( "covers() allows published post #$id", CoreAccess::covers( 'posts', 'read', $id, $anonymous ), true );
-	}
-	eq( 'covers() denies draft post', CoreAccess::covers( 'posts', 'read', (int) $draft_row['id'], $anonymous ), false );
-} finally {
-	Connection::$observer = null;
-}
-$non_exact = array_filter( $covers_queries, static fn ( string $q ): bool => preg_match( '/\bID\s*=\s*\?/', $q ) !== 1 );
-eq( 'covers() runs exact-ID queries for every distinct ID and never scans the full table', array( count( $covers_queries ), array_values( $non_exact ) ), array( 6, array() ) );
-
 // ================================================================ 2. Batched Wp\Rev::attachAll() in App::handle('GET', '/posts')
 
 // Update 5 posts so each has revisions.

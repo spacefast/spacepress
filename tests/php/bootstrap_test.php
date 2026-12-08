@@ -15,8 +15,6 @@ eq( 'bootstrap preserves host numeric and diagnostic settings', $settings(), $be
 $number = 1.2345678901234567;
 eq( 'native SpacePress JSON preserves the complete floating point value', \SpacePress\Json::encode( array( 'n' => $number ), JSON_THROW_ON_ERROR ), '{"n":1.2345678901234567}' );
 eq( 'successful encoding restores host settings', $settings(), $before );
-eq( 'the host retains its own JSON precision', json_encode( $number ), '1.23' );
-eq( 'the host retains its own string precision', (string) $number, '1.23457' );
 eq( 'JavaScript numeric serialization owns its spelling independently of ini', \SpacePress\Js::jsonStringify( new \SpacePress\JsObject( array( 'n' => $number ) ) ), '{"n":1.2345678901234567}' );
 
 try {

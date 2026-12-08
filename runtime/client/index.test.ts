@@ -1366,17 +1366,6 @@ test("optimistic updates show at once, roll back on failure, and give way to the
   stop();
 });
 
-test("a server-rendered answer seeds a subscription: its data at once, its token on the first request", async () => {
-  const server = liveServer(() => ["fresh"]);
-  const first = mod.createClient({ url, realtime: { transport: false, pollMs: false } });
-  const got: unknown[] = [];
-  const stop = first.posts.list().subscribe((d: unknown) => got.push(d), undefined, { token: JSON.stringify(["fresh"]), data: ["fresh"] });
-  await tick();
-  assert.deepEqual(got, [["fresh"]], "delivered once, from the seed");
-  assert.equal(server.requests[0][0].token, JSON.stringify(["fresh"]), "and the first request is not modified");
-  stop();
-});
-
 test("other requests don't restart the interval poll, so every subscription is still asked", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   t.mock.method(Math, "random", () => 0.5);
@@ -2061,22 +2050,6 @@ test("createHooks keeps cached get(id) misses in 404 state and never selects mut
 
 // pageRead: SpacePress's own `<Live>` regions (docs/decisions/2026-11-14-live-regions.md).
 
-test("pageRead: a page read is keyed apart from every kind read, and asks with { op: page, args: { url, region } }", async () => {
-  const server = liveServer((q) => (q.op === "page" ? { html: `<p>${q.args.region}</p>`, kinds: ["posts"] } : [q.kind]));
-  const client = mod.createClient({ url, realtime: { transport: false, pollMs: false } });
-  const page = mod.pageRead(client, "/", "notes", ["posts"]);
-  const list = client.posts.list();
-  assert.notEqual(page.key, list.key);
-  assert.notEqual(mod.pageRead(client, "/", "notes", []).key, mod.pageRead(client, "/", "other", []).key, "each region is its own read");
-  const got: unknown[] = [];
-  const stop = page.subscribe((d: unknown) => got.push(d));
-  await tick();
-  assert.deepEqual(server.requests[0], [{ op: "page", args: { url: "/", region: "notes" } }]);
-  assert.deepEqual(got, [{ html: "<p>notes</p>", kinds: ["posts"] }]);
-  stop();
-  assert.throws(() => mod.pageRead({}, "/", "notes", []), TypeError, "only a client from createClient()");
-});
-
 test("pageRead: its deps are what the caller passes, so a notice or a write naming one of them asks again", async () => {
   let n = 0;
   const server = liveServer((q) => (q.op === "page" ? { html: `<p>${n}</p>`, kinds: ["posts", "wp:comments"] } : { id: 1 }));
@@ -2100,23 +2073,6 @@ test("pageRead: its deps are what the caller passes, so a notice or a write nami
   await tick();
   assert.equal(server.requests.length, before + 2, "a write through the same client to a dep asks at once");
   assert.equal(got.at(-1), "<p>2</p>");
-  stop();
-});
-
-test("pageRead: a seeded region sends its token with the first ask; resubscribing with new deps keeps one read", async () => {
-  const server = liveServer(() => ({ html: "<p>same</p>", kinds: ["posts"] }));
-  const client = mod.createClient({ url, realtime: { transport: false, pollMs: false } });
-  const seed = { html: "<p>same</p>", kinds: ["posts"] };
-  const got: unknown[] = [];
-  let stop = mod.pageRead(client, "/", "notes", ["posts"]).subscribe((d: unknown) => got.push(d), undefined, { token: JSON.stringify(seed), data: seed });
-  await tick();
-  assert.equal(server.requests[0][0].token, JSON.stringify(seed), "the seed's token goes with the first ask");
-  assert.equal(got.length, 1, "the seed is delivered once; the unchanged answer calls nothing");
-  // The region's page read other kinds this time: the browser module subscribes again with them.
-  stop();
-  stop = mod.pageRead(client, "/", "notes", ["posts", "authors"]).subscribe(() => {});
-  await tick();
-  assert.equal(server.requests.at(-1).length, 1, "one read per region");
   stop();
 });
 

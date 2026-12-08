@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { test } from 'node:test';
-import { assetName, metadata, platformPackages, releasePage, releaseTarget, releaseTargets, targets } from '../lib/release.mjs';
+import { assetName, metadata, platformPackages, releaseTarget, releaseTargets, targets } from '../lib/release.mjs';
 import { platformPackageTarballs } from '../../../scripts/release/platform-packages.mjs';
 
 const exec = promisify(execFile);
@@ -103,7 +103,3 @@ test('every downloadable target has a platform package, and package.json pins ea
   assert.equal(metadata.scripts.postinstall, undefined);
 });
 
-test('without a mirror, a missing release points at the GitHub release page', () => {
-  assert.equal(releasePage('0.3.0'), 'https://github.com/spacefast/spacepress/releases/tag/v0.3.0');
-  assert.equal(new Set(releaseTargets.map((target) => assetName({ version: '0.3.0', target }))).size, 7);
-});

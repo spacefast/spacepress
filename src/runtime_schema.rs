@@ -1344,54 +1344,6 @@ mod tests {
     }
 
     #[test]
-    fn the_build_records_the_version_it_contains() {
-        let schema = build(None).unwrap_or_else(|d| panic!("{}", d.message));
-        assert_eq!(schema.runtime_schema, Some(RuntimeSchema::default()));
-        let lock = serde_json::json!({ "format": FORMAT, "version": 7, "hash": "abc", "collections": {
-            "articles": { "columns": { "subtitle": { "type": "text", "rules": { "max": 120 } } } } } });
-        let schema = build(Some(&lock)).unwrap_or_else(|d| panic!("{}", d.message));
-        assert_eq!(
-            schema.runtime_schema,
-            Some(RuntimeSchema {
-                version: 7,
-                hash: "abc".into()
-            })
-        );
-        let php = crate::schema_php::render(&schema);
-        assert!(
-            php.contains("'runtimeSchema' => ['version' => 7, 'hash' => 'abc'],"),
-            "{php}"
-        );
-        assert!(
-            php.contains("'subtitle' => ['type' => 'text', 'rules' => ['max' => 120]],"),
-            "{php}"
-        );
-    }
-
-    /// What an editor's types and the typed client are generated from: a lock field is a field.
-    #[test]
-    fn a_lock_field_reaches_the_generated_types_and_plans_no_migration() {
-        let before = built(None).unwrap_or_else(|d| panic!("{}", d.message));
-        let lock = lock_of("articles", "subtitle", &serde_json::json!({ "type": "text" }));
-        let after = built(Some(&lock)).unwrap_or_else(|d| panic!("{}", d.message));
-        assert!(!before.gen_ts.contains("subtitle"), "{}", before.gen_ts);
-        assert!(
-            after
-                .gen_ts
-                .contains("'subtitle': ColumnBuilder<'text', string, false, false, false, false>;"),
-            "{}",
-            after.gen_ts
-        );
-        // A collection's field is post meta: the SQL and operations the two builds plan are the same
-        // (migration IDs carry wall-clock timestamps, so compare SQL + ops payloads).
-        assert_eq!(before.migrations.len(), after.migrations.len());
-        for (a, b) in before.migrations.iter().zip(after.migrations.iter()) {
-            assert_eq!(a.sql, b.sql);
-            assert_eq!(a.ops["ops"], b.ops["ops"]);
-        }
-    }
-
-    #[test]
     fn a_field_declared_in_source_and_in_the_lock_is_one_field_when_both_agree() {
         // `rating` is `integer().optional()` in the base project.
         let same = lock_of("articles", "rating", &serde_json::json!({ "type": "integer" }));

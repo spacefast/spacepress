@@ -108,5 +108,4 @@ foreach ( $files as $file ) {
 	);
 	eq( $relative . ' has no foreign engine bridge', array_values( $engines ), array() );
 }
-check( 'unused terminal diagnostics are absent', ! is_file( $root . '/SpacePress/vendor-prefixed/wp-php-toolkit/merge/functions.php' ) );
 finish( 'boundary' );

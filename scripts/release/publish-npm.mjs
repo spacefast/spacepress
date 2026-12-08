@@ -33,7 +33,7 @@ export function tarballFilename(name, version) {
   return `${name.replace(/^@/, '').replace('/', '-')}-${version}.tgz`;
 }
 
-export function defaultDistTag(version) {
+function defaultDistTag(version) {
   return version.includes('-') ? 'next' : 'latest';
 }
 

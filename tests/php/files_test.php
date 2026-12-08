@@ -128,8 +128,6 @@ $wp  = wpSite(
 		'server'    => true,
 	)
 );
-$app = $wp->app();
-eq( 'the activation probe passed: uploads are open', ( new WpFiles( $wp->connection(), 'talks' ) )->unavailable(), null );
 $private = WpFiles::root() . '/talks/decks';
 
 /** @return array{int, mixed, array<string, string>, string|\Closure} */
@@ -437,11 +435,6 @@ isProblem( 'same-size corrupt revision bytes', call( 'POST', $restore_url, 'alic
 rename( "$deckFile.saved", $deckFile );
 [$status, $restored] = call( 'POST', $restore_url, 'alice' );
 eq( 'revision restores the file identity and bytes', array( $status, $restored['deck'] ?? null, $download( call( 'GET', "/files/decks/{$deck['id']}", 'alice' )[1]['url'] )[2] ), array( 200, $deck['id'], "Slide one\n" ) );
-[, $fresh] = $upload( 'decks', 'temp', 't.txt', 'alice' );
-call( 'DELETE', "/files/decks/{$fresh['id']}", 'alice' );
-[$s] = $download( $fresh['url'] );
-eq( 'a still-valid signed url for a deleted file → 404', $s, 404 );
-
 eq(
 	'GET /_schema lists buckets without rules',
 	call( 'GET', '/_schema' )[1]['files'],

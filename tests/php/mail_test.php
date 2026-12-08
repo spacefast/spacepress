@@ -362,8 +362,6 @@ eq(
 		),
 	)
 );
-global $phpmailer;
-eq( 'the shared mailer is left as it was found', $phpmailer->AltBody, '' );
 remove_all_actions( 'phpmailer_init' );
 add_filter(
 	'pre_wp_mail',

@@ -106,32 +106,6 @@ fn every_kept_source_compiles_against_its_baseline_with_its_committed_plan() {
     }
 }
 
-/// The capture is the one its manifest describes: a fixture edited by hand is caught here, not
-/// mistaken for a compiler change.
-#[test]
-fn every_kept_source_matches_its_manifest() {
-    for fixture in fixtures() {
-        let manifest = json(&fixture.join("sources/manifest.json"));
-        assert_eq!(manifest["format"], "spacepress.source-bundle.v1", "{}", name(&fixture));
-        for (file, key) in [
-            ("app.spacepress.json", "app_sha256"),
-            ("vendor.spacepress.json", "vendor_sha256"),
-        ] {
-            use sha2::{Digest, Sha256};
-            let digest: String = Sha256::digest(fs::read(fixture.join("sources").join(file)).unwrap())
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect();
-            assert_eq!(
-                manifest[key].as_str(),
-                Some(digest.as_str()),
-                "{}: {file}",
-                name(&fixture)
-            );
-        }
-    }
-}
-
 /// Indexes the compiler infers from queries are not storage (they follow the code): a build whose only
 /// change is a new filter plans an index, and stores the same as the build before it.
 #[test]

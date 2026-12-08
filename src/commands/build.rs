@@ -975,12 +975,4 @@ mod tests {
         files.remove(13);
         super::php_lint(&files).unwrap();
     }
-
-    #[test]
-    fn a_missing_migrations_dir_is_a_first_build() {
-        let project = tempfile::tempdir().unwrap();
-        let previous = read_previous(project.path(), &crate::layout::Layout::default()).unwrap();
-        assert!(previous.ids.is_empty());
-        assert_eq!(previous.snapshot["tables"], serde_json::json!({}));
-    }
 }

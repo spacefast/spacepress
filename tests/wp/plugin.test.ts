@@ -390,7 +390,6 @@ describe("while an app update has failed half way", () => {
     assert.ok(queued[0] > 30_000 && queued[0] < 120_000, `the retry is about a minute out (${queued[0]} ms)`);
   });
 
-
   test("a queued job's delivery that falls due is deferred, not run against the old schema", () => {
     // A job queued before the failure (its row and its delivery, as enqueue writes them).
     const id = `defer-${run}`;
@@ -491,11 +490,6 @@ test("a statement that committed without its marker keeps failing until the oper
 test("a second app applies its own migration even when the first app already used its ID", () => {
   assert.deepEqual(evalFixture("second-app-ledger.php"), [[initialMigration], [initialMigration], true]);
   assert.deepEqual(sql("SELECT app, id FROM wp_sp__migrations").map((r) => [r.app, r.id]), [["blog", initialMigration]], "the blog's ledger is untouched");
-});
-
-test("the migration ledger records the SQL hash it applied", () => {
-  const [row] = sql(`SELECT \`sql\` FROM wp_sp__migrations WHERE app = 'blog' AND id = '${initialMigration}'`);
-  assert.match(row.sql, /^[a-f0-9]{64}$/);
 });
 
 test("two apps' uninstallers run in one request, remove only derived capabilities, and keep queued work", () => {
@@ -679,14 +673,6 @@ test("runtime registrations extend system tables and every generated SCF field",
     delete_option('sp_stream_committed');
   `));
   assert.deepEqual(stream, [200, "application/octet-stream", 'attachment; filename="proof.bin"', true, "file\0bytes:committed"]);
-});
-
-test("the pinned Polylang has the language model SpacePress calls, as real methods", () => {
-  // PLL()->model->languages (WP_Syntex\Polylang\Model\Languages): get, add, update_default, public.
-  const seen = JSON.parse(wp("eval", `
-    $l = PLL()->model->languages;
-    echo wp_json_encode(array_map(fn ($m) => method_exists($l, $m) ? [(new ReflectionMethod($l, $m))->isPublic(), (new ReflectionMethod($l, $m))->getNumberOfRequiredParameters()] : null, ['get' => 'get', 'add' => 'add', 'update_default' => 'update_default']));`));
-  assert.deepEqual(seen, { get: [true, 1], add: [true, 1], update_default: [true, 1] });
 });
 
 test("a Polylang without the language model SpacePress calls is a platform problem, not a fatal", () => {

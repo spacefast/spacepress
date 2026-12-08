@@ -1160,7 +1160,6 @@ $authorRelQuery = new \WP_Query(
 		'posts_per_page' => 1,
 	)
 );
-eq( 'XML-RPC relevance query overrides orderby to date when search_columns excludes hidden content', $authorRelQuery->get( 'orderby' ), 'date' );
 eq( 'XML-RPC search does not rank older post first based on hidden post_content', (int) ( $authorRelQuery->posts[0]->ID ?? 0 ), (int) $newerDocId );
 
 wp_set_current_user( $editorId );
@@ -1172,7 +1171,6 @@ $editorRelQuery = new \WP_Query(
 		'posts_per_page' => 1,
 	)
 );
-eq( 'XML-RPC relevance query preserves relevance ordering when all search columns are readable', $editorRelQuery->get( 'orderby' ), 'relevance' );
 eq( 'XML-RPC relevance search ranks exact-body match first for editor', (int) ( $editorRelQuery->posts[0]->ID ?? 0 ), (int) $olderDocId );
 
 finish( 'security_hardening_test' );

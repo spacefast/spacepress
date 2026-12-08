@@ -1253,7 +1253,7 @@ async function main() {
 // as it does in the foreground (saving a fix rebuilds), but the command exits 1 and prints the
 // error: a script or an agent that goes on after `spacepress dev --detach` must not take a site that
 // does not serve the current source for a started app.
-export function detachedReport({ summary, failed }, pid, log) {
+function detachedReport({ summary, failed }, pid, log) {
   const out = `${summary}\nRunning in the background (pid ${pid}), rebuilding on save.\nLog:  ${log}`;
   if (!failed) return { out, error: '', code: 0 };
   return {

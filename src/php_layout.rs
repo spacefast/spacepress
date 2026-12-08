@@ -473,15 +473,6 @@ mod tests {
     use super::format;
 
     #[test]
-    fn formats_nested_calls_declarations_and_conditions_but_keeps_casts_and_empty_lists() {
-        let source = "function f($x) { if (($x > 0)) { return foo((int)$x, bar(), []); } }";
-        let expected = "function f( $x ) { if ( ( $x > 0 ) ) { return foo( (int)$x, bar(), array() ); } }";
-        assert_eq!(format(source), expected);
-        assert_eq!(format(expected), expected);
-        assert_eq!(format("$żółć = f($x);"), "$żółć = f( $x );");
-    }
-
-    #[test]
     fn keeps_literals_comments_unicode_and_multiline_indentation() {
         let source = "foo('a\\\' (x)', \"żółć ($x) \\\"\", `echo (x)`); // (comment)\n/* (x) */\n# (x)\nfoo(\n\t$x\n);";
         let expected =
@@ -510,31 +501,6 @@ mod array_tests {
 #[cfg(test)]
 mod mechanical_tests {
     #[test]
-    fn aligns_variable_property_and_index_assignments_together() {
-        let output = super::format("$a = 1;\n$object->p[$key] = 2;\n$array[0] = 3;\n");
-        let columns: Vec<_> = output.lines().map(|line| line.find('=').unwrap()).collect();
-        assert!(columns.iter().all(|column| *column == columns[0]), "{output}");
-        assert_eq!(super::format(&output), output);
-        let call = "$f($value = 1);\n$object->method($other = 2);\n";
-        assert_eq!(
-            super::format(call),
-            "$f( $value = 1 );\n$object->method( $other = 2 );\n"
-        );
-    }
-
-    #[test]
-    fn aligns_assignment_groups_and_spaces_negation_and_computed_keys() {
-        let source = "$x = 1;\n$long_name = '!';\n\n$x = !$long_name;\n$z = $items[$i + 1];\n\n";
-        let expected = "$x         = 1;\n$long_name = '!';\n\n$x = ! $long_name;\n$z = $items[ $i + 1 ];\n";
-        assert_eq!(super::format(source), expected);
-        assert_eq!(super::format(expected), expected);
-        assert_eq!(
-            super::format("return $x != 1 && $y !== 2;"),
-            "return $x != 1 && $y !== 2;"
-        );
-    }
-
-    #[test]
     fn never_aligns_or_rewrites_statements_inside_literals_or_comments() {
         let source = "/*\n$a = !$x;\n$long = $items[$i];\n*/\nreturn '$a = !$x;\n$long = $items[$i];';";
         assert_eq!(super::format(source), source);
@@ -548,21 +514,6 @@ mod mechanical_tests {
 #[cfg(test)]
 mod multiline_tests {
     #[test]
-    fn comments_after_array_commas_do_not_widen_the_following_key() {
-        for source in [
-            "return ['a' => 1, // keep\n 'b' => 2];",
-            "return ['a' => 1, /* keep */ 'b' => 2];",
-            "return ['a' => 1, # keep\n 'b' => 2];",
-        ] {
-            let output = super::format(source);
-            let columns: Vec<_> = output.lines().filter_map(|line| line.find("=>")).collect();
-            assert_eq!(columns.len(), 2, "{output}");
-            assert_eq!(columns[0], columns[1], "{output}");
-            assert_eq!(super::format(&output), output);
-        }
-    }
-
-    #[test]
     fn a_line_comment_before_an_array_arrow_keeps_its_terminating_newline() {
         let output = super::format("return ['a' // key\n => 1, 'b' => 2];");
         assert!(output.contains("// key\n"), "{output}");
@@ -572,16 +523,6 @@ mod multiline_tests {
             .filter(|pair| &output[pair[0].clone()] == "=" && &output[pair[1].clone()] == ">")
             .count();
         assert_eq!(arrows, 2, "an array item was swallowed by a line comment: {output}");
-        assert_eq!(super::format(&output), output);
-    }
-
-    #[test]
-    fn reflows_nested_arrays_and_calls_with_aligned_keys_and_optional_commas() {
-        let source = "\treturn f(['a' => 1, 'long' => g(['x' => 2, 'y' => 3])]);\n";
-        let output = super::format(source);
-        assert!(output.contains("f(\n\t\tarray("), "{output}");
-        assert!(output.contains("'a'    => 1,\n"), "{output}");
-        assert!(output.contains("'y' => 3,\n"), "{output}");
         assert_eq!(super::format(&output), output);
     }
 

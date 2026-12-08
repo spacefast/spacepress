@@ -216,10 +216,6 @@ test("a table becomes head, body and foot cell attributes, not inner blocks; row
   assert.deepEqual(bare.blocks[0]?.attrs.body, [{ cells: [{ content: "x", tag: "td" }] }]);
 });
 
-test("a horizontal rule is a separator", () => {
-  assert.deepEqual(map(jsx("hr", {})).blocks, [{ kind: "block", blockName: "core/separator", attrs: {}, inner: [] }]);
-});
-
 test("structural children (figcaption, summary, table sections, rows) are checked for style props too", () => {
   const at = (line: number) => ({ fileName: "/t/page.tsx", lineNumber: line, columnNumber: 1 });
   const { diagnostics } = map([

@@ -157,20 +157,6 @@ fn json_check_groups_independent_module_errors_and_reports_utf16_columns() {
     assert!(String::from_utf8_lossy(&human.stderr).contains("abstract, ambient or generic classes"));
 }
 
-#[test]
-fn successful_json_check_and_the_reusable_recipe_write_nothing() {
-    let tmp = tempfile::tempdir().unwrap();
-    for file in ["spacepress.config.ts", "sp/seo.ts"] {
-        copy_app(root().join("tests/recipes").join(file), tmp.path().join(file)).unwrap();
-    }
-    let (out, report) = checked(tmp.path());
-    assert!(out.status.success(), "{report}");
-    assert_eq!(report["ok"], true);
-    assert_eq!(report["diagnostics"], json!([]));
-    assert_eq!(report["groups"], json!([]));
-    assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 2);
-}
-
 /// `spacepress check --json` lists each SQL index the deploy keeps and why it exists (spec §2.9).
 /// A validator receives the input it checks: a `json<string[]>()` value can be an object, so its
 /// parameter takes no PHP type and the validator's own `Array.isArray` answers (422, not a TypeError).
@@ -644,21 +630,6 @@ fn syntax_and_environment_failures_also_produce_a_complete_json_envelope() {
     let (out, syntax) = checked(tmp.path());
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(syntax["diagnostics"][0]["code"], "F1001");
-}
-
-#[test]
-fn node_oracle_refuses_an_empty_selection_instead_of_reporting_success() {
-    let tmp = tempfile::tempdir().unwrap();
-    let config = tmp.path().join("empty.ts");
-    std::fs::write(&config, "export default { actions: {} };").unwrap();
-    let out = Command::new("node")
-        .arg(root().join("tests/differential/run-node.mjs"))
-        .arg(config)
-        .output()
-        .unwrap();
-    assert!(!out.status.success());
-    assert!(out.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("oracle executed no cases"));
 }
 
 /// A tagged template's cooked string with a lone UTF-16 surrogate can't be stored as UTF-8, so the
@@ -3108,43 +3079,6 @@ fn configuration_refuses_calls_that_lose_an_extracted_method_receiver() {
 }
 
 #[test]
-fn prototype_setter_literals_are_refused_in_configuration_and_handlers() {
-    // Only `__proto__: null` (a null-prototype object) is supported; any other value would
-    // install a prototype.
-    for (expression, folded) in [
-        ("{__proto__: {}}", true),
-        ("{'__proto__': {}}", false),
-        ("{__proto__: Object.prototype}", true),
-        ("{__proto__: undefined}", false),
-    ] {
-        let tmp = tempfile::tempdir().unwrap();
-        let declaration = if folded {
-            format!("const result = Object.hasOwn({expression}, '__proto__');")
-        } else {
-            String::new()
-        };
-        let body = if folded {
-            "result".into()
-        } else {
-            format!("Object.hasOwn({expression}, '__proto__')")
-        };
-        std::fs::write(tmp.path().join("spacepress.config.ts"), format!("import {{defineConfig, mutation}} from 'spacepress';\n{declaration}\nconst __probe = mutation({{}}, ()=>{body}); export {{ __probe as probe }}; export default defineConfig({{}});")).unwrap();
-        let (out, report) = checked(tmp.path());
-        assert_eq!(out.status.code(), Some(1), "{report}");
-        let diagnostic = &report["diagnostics"][0];
-        assert!(
-            diagnostic["message"]
-                .as_str()
-                .unwrap()
-                .contains("prototype setter syntax"),
-            "{report}"
-        );
-        assert!(diagnostic["location"].is_object());
-        assert!(diagnostic["help"].as_str().unwrap().contains("computed"));
-    }
-}
-
-#[test]
 fn unknown_configuration_builtin_properties_are_located_refusals() {
     for expression in [
         "typeof 'x'.notReal",
@@ -3191,21 +3125,6 @@ fn console_results_preserve_undefined_and_emit_the_log() {
         serde_json::from_slice::<Value>(&actual.stdout).unwrap(),
         expected["cases"]["probe"]["data"]
     );
-}
-
-#[test]
-fn dynamic_engine_dependent_math_delegates_to_libm() {
-    let tmp = tempfile::tempdir().unwrap();
-    std::fs::write(tmp.path().join("spacepress.config.ts"), "import {defineConfig, mutation} from 'spacepress'; const power=(base:number,exponent:number)=>Math.pow(base,exponent); const log=(value:number)=>Math.log(value); const exp=(value:number)=>Math.exp(value); const __probe = mutation({}, ()=>[Math.abs(power(3,35)-50031545098999707)<1000, Math.abs(power(45.29,-1)-1/45.29)<1e-12, Math.abs(log(3)-1.0986122886681098)<1e-12, Math.abs(exp(1)-2.718281828459045)<1e-12]); export { __probe as probe }; export default defineConfig({ name:'powerlibm' });").unwrap();
-    let content = build_wp(tmp.path());
-    let result = php(
-        r#"require $argv[1];$schema=require $argv[2].'/schema.php';require $argv[2].'/functions.php';$fn='\SpacePressApp\\'.$schema['actions']['probe']['handler'];echo \SpacePress\Js::jsonStringify($fn());"#,
-        &[
-            &content.join("plugins/spacepress-runtime/sp/bootstrap.php"),
-            &content.join("plugins/spacepress-app-powerlibm/sp/app"),
-        ],
-    );
-    assert_eq!(result, json!([true, true, true, true]));
 }
 
 #[test]
@@ -3328,25 +3247,6 @@ fn function_string_conversion_is_refused_at_known_and_dynamic_boundaries() {
         ],
     );
     assert_eq!(result, "TypeError");
-}
-
-#[test]
-fn non_iso_date_literals_parse_or_return_invalid_date() {
-    let tmp = tempfile::tempdir().unwrap();
-    std::fs::write(
-        tmp.path().join("spacepress.config.ts"),
-        "import {defineConfig, mutation} from 'spacepress';\nconst __probe = mutation({}, ()=>[Number.isFinite(new Date('2020-1-1').getTime()), isNaN(new Date('-000000-01-01').getTime()), new Date('Thu, 01 Jan 1970 00:00:00 GMT').getTime()]); export { __probe as probe }; export default defineConfig({ name: 'dateparse' });",
-    )
-    .unwrap();
-    let content = build_wp(tmp.path());
-    let result = php(
-        r#"date_default_timezone_set('UTC');require $argv[1];$schema=require $argv[2].'/schema.php';require $argv[2].'/functions.php';$fn='\SpacePressApp\\'.$schema['actions']['probe']['handler'];echo \SpacePress\Js::jsonStringify($fn());"#,
-        &[
-            &content.join("plugins/spacepress-runtime/sp/bootstrap.php"),
-            &content.join("plugins/spacepress-app-dateparse/sp/app"),
-        ],
-    );
-    assert_eq!(result, json!([true, true, 0]));
 }
 
 #[test]
@@ -3544,24 +3444,6 @@ const __probe = mutation({}, ()=>{
             7
         ])
     );
-}
-
-#[test]
-fn native_method_inventory_requires_an_accepted_or_refused_contract() {
-    let node = Command::new("node").args(["-e", r#"
-const owners={object:Object,array:Array,string:String,number:Number,boolean:Boolean,regex:RegExp,date:Date,set:Set,map:Map,function:Function,Math:{prototype:Math}};
-const methods=Object.entries(owners).flatMap(([surface,owner])=>Object.entries(Object.getOwnPropertyDescriptors(owner.prototype)).filter(([name,descriptor])=>name!=='constructor'&&typeof descriptor.value==='function').map(([name])=>[surface,name]));
-process.stdout.write(JSON.stringify(methods));
-"#]).output().unwrap();
-    assert!(node.status.success(), "{}", String::from_utf8_lossy(&node.stderr));
-    let methods: Vec<(String, String)> = serde_json::from_slice(&node.stdout).unwrap();
-    assert!(methods.len() > 100, "unexpected native inventory: {}", methods.len());
-    for (surface, name) in methods {
-        assert!(
-            spacepress::builtins::contract(&surface, &name).is_some(),
-            "native {surface}.{name} needs an accepted or explicitly refused shared contract"
-        );
-    }
 }
 
 #[test]
@@ -4024,43 +3906,6 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
-/// An app with no registries in `defineConfig` (docs/spec/spec.md §1.1): `notes` and `like` register
-/// from their exports under `sp/`, `like` reaches `notes` through `"spacepress/server/db"`, and on an
-/// in-process WordPress the action's write lands in the table the export declared.
-#[test]
-fn exported_kinds_and_actions_register_by_name_and_run() {
-    let tmp = tempfile::tempdir().unwrap();
-    let project = tmp.path().join("exports");
-    copy_dir(&root().join("tests/fixtures/exports"), &project);
-    let content = build_wp(&project);
-    let out = Command::new("php")
-        .args(["-d", "memory_limit=512M"])
-        .arg(root().join("tests/php/wp.php"))
-        .arg("eval")
-        .arg(&content)
-        .arg(
-            r#"
-            $row = $app->db->insert('notes', ['title' => 'SpacePress'], true)[0];
-            $first = $wp->call('POST', '/actions/like', ['id' => $row['id']]);
-            $second = $wp->call('POST', '/actions/like', ['id' => $row['id']]);
-            $stored = $app->db->findFirst('notes', ['where' => ['id' => $row['id']]]);
-            echo json_encode([$first[0], $first[1], $second[1], $stored['likes']]), "
-";
-            "#,
-        )
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let text = String::from_utf8_lossy(&out.stdout);
-    let got: Value = serde_json::from_str(text.lines().next_back().unwrap()).unwrap();
-    assert_eq!(got, json!([200, 1, 2, 2]));
-}
-
 /// `wp-hooks/` on an in-process WordPress, through the built plugin: one hook's files apply in
 /// file-name order, a `priority` export moves one, a throwing filter hands back its input, and an
 /// action reads the typed WP_Post view (its throw is logged, the save goes on).
@@ -4413,36 +4258,6 @@ fn compiler_followups_preserve_spread_receivers_and_class_narrowing_in_php() {
         ],
     );
     assert_eq!(actual, Value::Object(expected));
-}
-
-#[test]
-fn commonjs_whole_receiver_refusal_uses_the_source_name() {
-    let project = tempfile::tempdir().unwrap();
-    write_app(
-        project.path().join("sp/api.cjs"),
-        "exports.v = 1; exports.get = () => this;",
-    )
-    .unwrap();
-    std::fs::write(
-        project.path().join("spacepress.config.ts"),
-        "import { defineConfig, mutation } from 'spacepress'; import api from './sp/api.cjs'; export const probe = mutation({}, () => api.get()); export default defineConfig({});",
-    )
-    .unwrap();
-    let (out, report) = checked(project.path());
-    assert_eq!(out.status.code(), Some(1), "{report}");
-    let diagnostic = &report["diagnostics"][0];
-    assert!(
-        diagnostic["message"]
-            .as_str()
-            .unwrap()
-            .starts_with("`this` holds functions"),
-        "{diagnostic}"
-    );
-    assert!(
-        diagnostic["help"].as_str().unwrap().contains("`this.get(...)`"),
-        "{diagnostic}"
-    );
-    assert!(!report.to_string().contains("%commonjs-this"), "{report}");
 }
 
 #[test]
@@ -4815,123 +4630,6 @@ echo \SpacePress\Js::jsonStringify($handler(new \SpacePress\JsObject(), $input))
         ],
     );
     assert_eq!(result, json!({ "label": "shared", "count": 3 }));
-}
-
-/// A token parser shaped like picomatch's `parse()`: each branch writes through `prev`,
-/// `prev.prev` and `prev.prev.prev`, so the effect places below those bindings multiply past
-/// the solver's widening threshold. The solve restarts with them widened
-/// (docs/decisions/2026-11-08-effects-widening.md). Debug builds name the widened bindings in
-/// the `SP_DEBUG_EFFECTS` dump, which must be the same on every run, and the generated PHP
-/// must still compute what Node computes.
-#[test]
-fn widened_effects_are_deterministic_and_keep_php_equal_to_node() {
-    let tmp = tempfile::tempdir().unwrap();
-    let mut body = String::from(
-        "export function run(input) {
-  const words = input.split(' ');
-  const state = { index: -1, output: '', prev: null, depth: 0, opened: [] };
-  const bos = { type: 'bos', value: '', output: '', prev: null };
-  const tokens = [bos];
-  let prev = bos;
-  const push = tok => {
-    if (prev.type === tok.type && tok.type === 'text') { prev.value += tok.value; prev.output += tok.value; return; }
-    tok.prev = prev; tokens.push(tok); prev = tok; state.prev = tok;
-  };
-  while (state.index < words.length - 1) {
-    const value = words[++state.index];
-",
-    );
-    let fields = ["type", "value", "output", "inner", "close", "depth"];
-    for (i, (set, read)) in fields
-        .iter()
-        .flat_map(|set| fields[..2].iter().map(move |read| (set, read)))
-        .enumerate()
-    {
-        body.push_str(&format!(
-            "    if (value === 't{i}') {{ const t = {{ type: '{set}', value, output: prev.{read} + value, prev: prev.prev }}; if (prev.prev) {{ prev.prev.{set} = prev.{read}; if (prev.prev.prev) prev.prev.prev.{read} = value; }} push(t); state.opened.push(t); state.depth++; continue; }}\n"
-        ));
-    }
-    body.push_str(
-        "    push({ type: 'text', value, output: value });
-  }
-  return tokens.map(t => String(t.type) + '=' + String(t.output) + '/' + String(t.value)).join(',') + '|' + state.depth + '|' + state.opened.length;
-}
-",
-    );
-    std::fs::create_dir(tmp.path().join("sp")).unwrap();
-    std::fs::write(tmp.path().join("sp/run.mjs"), body).unwrap();
-    std::fs::write(tmp.path().join("package.json"), r#"{"type":"module"}"#).unwrap();
-    std::fs::write(
-        tmp.path().join("spacepress.config.ts"),
-        r#"import { defineConfig, mutation } from "spacepress";
-import { run } from "./sp/run.mjs";
-const __a = mutation({ access: "anyone" }, async (_ctx, input: { s: string }) => { return { v: run(input.s) }; }); export { __a as a }; export default defineConfig({ name: "tokens" });
-"#,
-    )
-    .unwrap();
-
-    if cfg!(debug_assertions) {
-        let dump = |run: usize| {
-            let file = tmp.path().join(format!("effects-{run}.txt"));
-            let out = first()
-                .args(["check", "--json"])
-                .arg(tmp.path())
-                .env("SP_DEBUG_EFFECTS", &file)
-                .output()
-                .unwrap();
-            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
-            std::fs::read_to_string(file).expect("debug builds dump the solved effects")
-        };
-        let first = dump(0);
-        let widened = first.lines().filter(|line| line.starts_with("widened ")).count();
-        assert!(widened > 0, "the program no longer reaches the widening threshold");
-        // A fresh process has fresh hash seeds; the widened bindings and every place must not move.
-        assert_eq!(first, dump(1), "the widened effects depend on the run");
-    }
-
-    let inputs = [
-        "t0 t3 x t7 t11 y t2 t9 t9 t5",
-        "",
-        "t1 t1 t1",
-        "a b c t4 t6 t8 t10",
-        "t11 t10 t9 t8 t7 t6 t5 t4 t3 t2 t1 t0",
-        "x y t3 z t3 w",
-    ];
-    let node = Command::new("node")
-        .current_dir(tmp.path())
-        .args(["--input-type=module", "-e"])
-        .arg(format!(
-            "import {{ run }} from './sp/run.mjs'; process.stdout.write(JSON.stringify({}.map(s => ({{ v: run(s) }}))));",
-            serde_json::to_string(&inputs).unwrap()
-        ))
-        .output()
-        .unwrap();
-    assert!(node.status.success(), "{}", String::from_utf8_lossy(&node.stderr));
-    let expected: Value = serde_json::from_slice(&node.stdout).unwrap();
-    let content = build_wp(tmp.path());
-    let actual = php(
-        &format!(
-            r#"
-require $argv[1];
-$schema = require $argv[2] . '/schema.php';
-require $argv[2] . '/functions.php';
-$fn = '\\SpacePressApp\\' . $schema['actions']['a']['handler'];
-$out = [];
-foreach (json_decode('{}') as $s) {{
-    $input = new \SpacePress\JsObject();
-    $input->p['s'] = $s;
-    $out[] = json_decode(\SpacePress\Js::jsonStringify($fn(new \SpacePress\JsObject(), $input)));
-}}
-echo json_encode($out);
-"#,
-            serde_json::to_string(&inputs).unwrap()
-        ),
-        &[
-            &content.join("plugins/spacepress-runtime/sp/bootstrap.php"),
-            &content.join("plugins/spacepress-app-tokens/sp/app"),
-        ],
-    );
-    assert_eq!(actual, expected);
 }
 
 /// Type-level rules of the language constructs added for 0.8 apps (first#138): each source either

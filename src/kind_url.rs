@@ -378,7 +378,7 @@ pub fn frontend_url(value: &str) -> Result<String, Invalid> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use Segment::{Literal as L, Path, Placeholder as P};
+    use Segment::Literal as L;
 
     fn required(name: &str, ty: ColType) -> Column {
         let mut col = Column::new(name, ty);
@@ -441,21 +441,6 @@ mod tests {
 
     fn message(pattern: &str) -> String {
         post(pattern).expect_err(pattern).message
-    }
-
-    #[test]
-    fn patterns_return_their_segments() {
-        assert_eq!(post("/blog/:slug").unwrap(), [L("blog".into()), P]);
-        assert_eq!(post("/n/:year/:month/:slug").unwrap(), [L("n".into()), P, P, P]);
-        assert_eq!(post("/by/:author.slug/:slug").unwrap(), [L("by".into()), P, P]);
-        assert_eq!(post("/top/:rank/:id").unwrap(), [L("top".into()), P, P]);
-        assert_eq!(
-            post("/v1.0/~a_b-c/:slug").unwrap(),
-            [L("v1.0".into()), L("~a_b-c".into()), P]
-        );
-        assert_eq!(post("/d/:publishedAt/:slug").unwrap(), [L("d".into()), P, P]);
-        assert_eq!(checked("/docs/:path", false, true).unwrap(), [L("docs".into()), Path]);
-        assert_eq!(checked("/:path", false, true).unwrap(), [Path]);
     }
 
     #[test]

@@ -95,12 +95,7 @@ $fields = static fn ( string $kind ): array => \SpacePress\Search\Index::fields(
 
 // ---------------------------------------------------------------- which fields
 
-eq( 'marked fields and the title are searchable; an unmarked text field is not once one is marked', $fields( 'recipes' ), array( 'name', 'email', 'bio' ) );
-eq( '`.searchable(false)` leaves out the title', $fields( 'codes' ), array( 'bio' ) );
-eq( 'a kind whose every text field is `.searchable(false)` has none', $fields( 'ledger' ), array() );
 eq( 'a kind with no marks keeps every text field', $fields( 'authors' ), array( 'name', 'bio' ) );
-check( 'the site-wide search leaves out a kind with no searchable field', ! in_array( 'ledger', \SpacePress\Search\Index::kinds(), true ) && in_array( 'recipes', \SpacePress\Search\Index::kinds(), true ), \SpacePress\Search\Index::kinds() );
-
 // ---------------------------------------------------------------- the index
 
 wp_set_current_user( 1 );

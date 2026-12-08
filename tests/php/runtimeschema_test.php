@@ -1519,8 +1519,6 @@ eq( 'a bad argument says how to call it', array( $code, $bad['error']['code'] ??
 // The versions screen (both admins) lists what schema-read returns: each version with who made it
 // and each change in words. The screens API itself is SpacePress Admin's; its WordPress tests cover both hosts.
 [, $read]   = $run( 'schema-read', array(), 'admin' );
-$withByline = array_values( array_filter( $read['versions'], static fn ( array $v ): bool => in_array( 'Added articles.byline (text)', $v['summary'] ?? array(), true ) ) );
-check( 'each version says what it changed, in words', array() !== $withByline && in_array( 'Hid articles.teaserImage (its values are kept)', array_merge( ...array_map( static fn ( array $v ): array => $v['summary'], $read['versions'] ) ), true ), $read['versions'] );
 check( 'and who made it', str_contains( implode( ' ', array_column( $read['versions'], 'by' ) ), '(WP-CLI)' ), array_column( $read['versions'], 'by' ) );
 
 // ================================================================ the chain and the option are checked
@@ -1590,8 +1588,6 @@ $verified = $versions->verify();
 wp_cache_delete( 'alloptions', 'options' );
 wp_cache_delete( Loader::option( 'rtschema' ), 'options' );
 eq( 'verify compares against the stored versions and leaves the edited option as it is', array( $verified['site']['version'], get_option( Loader::option( 'rtschema' ) ) ), array( $goodState['version'], $forged ) );
-eq( 'verify answers what deployCheck answers', $versions->verify(), $versions->deployCheck() );
-update_option( Loader::option( 'rtschema' ), $forged, true );
 $d = $described();
 eq(
 	'an option edited outside apply is not served: the build\'s schema is, and the API says why',

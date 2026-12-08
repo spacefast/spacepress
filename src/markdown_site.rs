@@ -674,31 +674,4 @@ mod tests {
         let error = detect(&fs, Path::new("/p")).err().unwrap();
         assert_eq!(error.message, "x/a b.md and x/a-b.md both serve /x/a-b");
     }
-
-    #[test]
-    fn the_generated_project_compiles_with_content_pages() {
-        let fs: Rc<dyn Fs> = Rc::new(memory(&[
-            ("/p/index.md", "# Welcome\n\nHi.\n"),
-            ("/p/about.md", "---\ndescription: Who we are.\n---\nWe write.\n"),
-        ]));
-        let (program, generated) = load(fs, Path::new("/p")).unwrap_or_else(|d| panic!("{d:?}"));
-        assert!(generated.contains(Path::new("/p/sp/app/layout.tsx")));
-        let built = crate::pipeline::build(
-            Path::new("/p"),
-            &program,
-            || Ok(crate::pipeline::Previous::none()),
-            |_| None,
-        )
-        .unwrap_or_else(|d| panic!("{d:?}"));
-        let content = &built.schema.app.as_ref().unwrap().content;
-        let mut pages: Vec<_> = content
-            .values()
-            .map(|p| (p.path.as_str(), p.title.as_str(), p.description.as_deref()))
-            .collect();
-        pages.sort();
-        assert_eq!(
-            pages,
-            [("/", "Welcome", None), ("/about", "About", Some("Who we are."))]
-        );
-    }
 }

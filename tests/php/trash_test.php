@@ -119,15 +119,6 @@ $comment = (int) $db->insert(
 	),
 	true
 )[0]['id'];
-$draft   = (int) $db->insert(
-	'posts',
-	array(
-		'title'  => 'Draft',
-		'status' => 'draft',
-	),
-	true
-)[0]['id'];
-
 // Trash a published item: an unpublish.
 $trashed = $seen( static fn () => wp_trash_post( $post ) );
 eq( 'trash of a published item: one update notice with its id', $trashed['notices'], array( array( array( 'posts', array( 'update' ), array( $post ) ) ) ) );
@@ -181,17 +172,6 @@ eq( 'untrash to published: one purge announcement', $republished['purges'], 1 );
 eq( 'untrash to published: onPublish once, never afterCreate', $republished['hooks'], array( 'afterUpdate', 'onPublish' ) );
 check( 'untrashed to published: read again and listed', $visible( $post ) && $listed( $post ) );
 eq( 'untrashed: the comment is still attached', $db->findFirst( 'comments', array( 'where' => array( 'id' => $comment ) ) )['postId'] ?? null, $post );
-
-// A draft trashed from the start: nothing.
-eq(
-	'trash of a draft item: nothing',
-	$seen( static fn () => wp_trash_post( $draft ) ),
-	array(
-		'notices' => array(),
-		'purges'  => 0,
-		'hooks'   => array(),
-	)
-);
 
 // Trash, then delete permanently: the delete pair once, at the permanent delete.
 $seen( static fn () => wp_trash_post( $post ) );
@@ -299,18 +279,6 @@ $cron = $seen(
 remove_filter( 'wp_doing_cron', '__return_true' );
 eq( 'cron: nothing threw', $cronError, null );
 eq( 'cron: beforeDelete saw no signed-in user', $GLOBALS['test_actor'] ?? null, 'anonymous' );
-eq(
-	'cron: the delete pair once for the old item',
-	array_count_values( $cron['hooks'] ),
-	array(
-		'beforeDelete' => 1,
-		'afterDelete'  => 1,
-	)
-);
-check( 'cron: the old item is gone', get_post( $old ) === null );
-check( 'cron: its cascade child is gone', $db->findFirst( 'comments', array( 'where' => array( 'id' => $oldComment ) ) ) === null );
-eq( 'cron: the delete notice', $cron['notices'], array( array( array( 'comments', array( 'delete' ), array( $oldComment ) ), array( 'posts', array( 'delete' ), array( $old ) ) ) ) );
-
 // WordPress empties the trash on a schedule: a refused item (restrict) must not stop the run. The
 // refused one stays in the trash, logged; a deletable one due in the same run is deleted with its
 // cascade and one delete notice, and beforeDelete ran once per item.

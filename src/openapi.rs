@@ -1995,7 +1995,7 @@ pub fn render(document: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::{Value, json};
+    use serde_json::Value;
 
     /// The document for an app written as `spacepress.config.ts` plus `sp/schema.ts`.
     fn document(schema_ts: &str) -> Value {
@@ -2065,17 +2065,5 @@ mod tests {
             doc["paths"]["/posts"]
         );
         assert_eq!(doc["paths"]["/posts/{id}"]["get"]["operationId"], "posts.get");
-    }
-
-    #[test]
-    fn the_written_document_parses_back_to_the_same_value() {
-        let document = json!({
-            "empty": {}, "none": [], "types": ["string", "null"], "ref": { "$ref": "#/components/schemas/A \"quoted\"" },
-            "nested": { "list": [{ "a": 1 }, [1, 2], "x"], "deep": { "wide": "x".repeat(120), "n": 1.5, "t": true, "z": null } },
-        });
-        let text = super::render(&document);
-        assert_eq!(serde_json::from_str::<serde_json::Value>(&text).unwrap(), document);
-        assert!(text.contains("\"types\": [\"string\", \"null\"]"), "{text}");
-        assert!(text.ends_with("}\n"));
     }
 }

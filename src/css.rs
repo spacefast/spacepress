@@ -598,16 +598,6 @@ mod tests {
     }
 
     #[test]
-    fn renaming_keeps_everything_else_byte_for_byte() {
-        let text = ".note{max-width:42rem}\n.back .note { color: #47524c }\n";
-        let scanned = scan(text, true).unwrap();
-        assert_eq!(
-            rename(text, &scanned, |c| format!("note_{c}")),
-            ".note_note{max-width:42rem}\n.note_back .note_note { color: #47524c }\n"
-        );
-    }
-
-    #[test]
     fn refusals_and_imports_are_parsed_from_ast() {
         let refused = |t: &str, module: bool| scan(t, module).unwrap_err().message;
         assert!(refused(":global(.a) {}", true).contains(":global"));

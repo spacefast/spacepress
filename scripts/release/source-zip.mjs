@@ -98,7 +98,7 @@ export function includeSourcePath(name) {
 }
 
 /** Remove the root `[workspace]` section so the crate can join a downstream Cargo workspace. */
-export function stripCargoWorkspace(manifest) {
+function stripCargoWorkspace(manifest) {
   return manifest.replace(/^\[workspace\]\n(?:(?!\[)[^\n]*\n)*/m, '');
 }
 

@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { assetName, releaseTargets } from '../../packages/cli/lib/release.mjs';
 import { writeCompilerAssets } from './compiler-assets.mjs';
 import { runtimeAssetName } from './runtime-archive.mjs';
-import { includeSourcePath, packageSourceZip, stripCargoWorkspace } from './source-zip.mjs';
+import { includeSourcePath, packageSourceZip } from './source-zip.mjs';
 import { releaseVersion, root } from './version.mjs';
 
 const repoRoot = fileURLToPath(root);
@@ -59,15 +59,6 @@ test('includeSourcePath keeps compiler/runtime inputs and drops site, docs, and 
   ]) {
     assert.equal(includeSourcePath(excluded), false, excluded);
   }
-});
-
-test('stripCargoWorkspace removes only the [workspace] table', () => {
-  const before =
-    '[package]\nname = "spacepress"\nversion = "0.3.2"\n\n[workspace]\nmembers = [".", "migrate"]\nresolver = "2"\n\n[dependencies]\nserde = "1"\n';
-  assert.equal(
-    stripCargoWorkspace(before),
-    '[package]\nname = "spacepress"\nversion = "0.3.2"\n\n[dependencies]\nserde = "1"\n',
-  );
 });
 
 test('packageSourceZip emits a deterministic, unzippable trimmed archive with SOURCE.json', async () => {

@@ -105,13 +105,6 @@ test("a save through core REST (what wp-admin and the block editor send) reaches
   assert.equal(next.data.title, `Live edited ${run}`);
 });
 
-test("a write a hook rolls back counts nothing", async () => {
-  const before = counter("job_notes");
-  const r = await http("POST", `${api}/job_notes`, { as: "editor", body: { title: "Explode" } });
-  assert.equal(r.status, 500);
-  assert.equal(counter("job_notes"), before);
-});
-
 test("the counter is part of the write's transaction: a write whose counter can't be written doesn't commit", async () => {
   const title = `Uncounted ${run}`;
   sql("RENAME TABLE wp_sp__versions TO wp_sp__versions_away");

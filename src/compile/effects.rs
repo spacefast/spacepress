@@ -2928,16 +2928,17 @@ impl Graph {
     }
 
     /// Maps one endpoint of `function`'s alias summary to caller places for `call`.
-    /// Each entry is `(caller_place, extra_other_suffix)`: when a rest parameter or `arguments`
-    /// is returned whole (empty path), `extra_other_suffix` carries `[Step::Index]` to attach
-    /// to the opposite endpoint (`call.result[Index] <-> arg`).
+    /// Returns `(mapped, overflowed)`: each entry is `(caller_place, extra_other_suffix)` where
+    /// `extra_other_suffix` carries `[Step::Index]` when a rest parameter or `arguments` is
+    /// returned whole (empty path). `overflowed` is true whenever any mapped place exceeds
+    /// `max_depth`, so the caller activates `fallback_aliases` instead of dropping the alias.
     fn map_summary_place(
         &self,
         call: &Call,
         function: Span,
         bindings: &[(Option<Place>, Place)],
         place: &Place,
-    ) -> Vec<(Place, Vec<Step>)> {
+    ) -> (Vec<(Place, Vec<Step>)>, bool) {
         let max_depth = self.max_depth;
         if place.binding == function {
             if let Some(suffix) = place.path.strip_prefix(&[Step::Result]) {
@@ -2946,45 +2947,47 @@ impl Graph {
                     .get(&function)
                     .map_or_else(|| call.result.clone(), |field| call.result.at(field.clone()));
                 target.path.extend_from_slice(suffix);
-                if target.path.len() <= max_depth {
-                    return vec![(target, Vec::new())];
+                if target.path.len() > max_depth {
+                    return (Vec::new(), true);
                 }
+                return (vec![(target, Vec::new())], false);
             }
-            return Vec::new();
+            return (Vec::new(), false);
         }
         if self
             .argument_values
             .get(&function)
             .is_some_and(|args| args.binding == place.binding)
         {
+            let mut mapped = Vec::new();
+            let mut overflowed = false;
             if let Some(suffix) = place.path.strip_prefix(&[Step::Index]) {
-                return call
-                    .args
-                    .iter()
-                    .flatten()
-                    .filter_map(|arg| {
-                        let mut target = arg.clone();
-                        target.path.extend_from_slice(suffix);
-                        (target.path.len() <= max_depth).then_some((target, Vec::new()))
-                    })
-                    .collect();
+                for arg in call.args.iter().flatten() {
+                    let mut target = arg.clone();
+                    target.path.extend_from_slice(suffix);
+                    if target.path.len() > max_depth {
+                        overflowed = true;
+                    } else {
+                        mapped.push((target, Vec::new()));
+                    }
+                }
+            } else if place.path.is_empty() {
+                for arg in call.args.iter().flatten() {
+                    if arg.path.len() > max_depth {
+                        overflowed = true;
+                    } else {
+                        mapped.push((arg.clone(), vec![Step::Index]));
+                    }
+                }
             }
-            if place.path.is_empty() {
-                return call
-                    .args
-                    .iter()
-                    .flatten()
-                    .filter(|arg| arg.path.len() <= max_depth)
-                    .map(|arg| (arg.clone(), vec![Step::Index]))
-                    .collect();
-            }
-            return Vec::new();
+            return (mapped, overflowed);
         }
         if self.functions[&function]
             .iter()
             .any(|param| param.binding == place.binding)
         {
             let mut mapped = Vec::new();
+            let mut overflowed = false;
             for (argument, parameter) in bindings {
                 if parameter.binding != place.binding {
                     continue;
@@ -2993,21 +2996,25 @@ impl Graph {
                 if let Some(suffix) = projected_suffix(&place.path, &parameter.path) {
                     let mut target = arg.clone();
                     target.path.extend_from_slice(suffix);
-                    if target.path.len() <= max_depth {
+                    if target.path.len() > max_depth {
+                        overflowed = true;
+                    } else {
                         mapped.push((target, Vec::new()));
                     }
-                } else if let Some(extra) = projected_suffix(&parameter.path, &place.path)
-                    && arg.path.len() <= max_depth
-                {
-                    mapped.push((arg.clone(), extra.to_vec()));
+                } else if let Some(extra) = projected_suffix(&parameter.path, &place.path) {
+                    if arg.path.len() > max_depth {
+                        overflowed = true;
+                    } else {
+                        mapped.push((arg.clone(), extra.to_vec()));
+                    }
                 }
             }
-            return mapped;
+            return (mapped, overflowed);
         }
         if self.bindings.get(&place.binding) != Some(&function) || self.captured.contains(&place.binding) {
-            return vec![(place.clone(), Vec::new())];
+            return (vec![(place.clone(), Vec::new())], false);
         }
-        Vec::new()
+        (Vec::new(), false)
     }
 
     /// Applies every rule until none adds a fact. Each rule only adds facts, and adds more when
@@ -3101,6 +3108,11 @@ impl Graph {
                     .get(&function)
                     .filter(|arguments| self.argument_reads.contains(&arguments.binding))
                 {
+                    // Inside a function that reads `arguments`, `arguments[Index]` aliases each
+                    // formal parameter locally without merging unrelated callers.
+                    for param in &self.functions[&function] {
+                        captured_call_aliases.push((param.clone(), arguments.at(Step::Index), function));
+                    }
                     let args_captured = self.captured.contains(&arguments.binding);
                     for argument in call.args.iter().flatten() {
                         if args_captured || self.captured.contains(&argument.binding) {
@@ -3257,6 +3269,15 @@ impl Graph {
                                 truncated = true;
                                 break;
                             }
+                            if self.captured.contains(&cur.binding) {
+                                let mut left = p1.clone();
+                                left.path.extend_from_slice(&src_suffix);
+                                if left.path.len() > max_depth || cur.path.len() > max_depth {
+                                    truncated = true;
+                                } else if left != cur {
+                                    summary_copies.push((left, cur.clone(), call.owner));
+                                }
+                            }
                             for (offset, (arg2, p2)) in bindings[i..].iter().enumerate() {
                                 let Some(arg2) = arg2 else { continue };
                                 if cur.binding != arg2.binding {
@@ -3349,11 +3370,13 @@ impl Graph {
                     let cursor = solved.edge_summaries.entry((index, function)).or_default();
                     let mut overflowed = false;
                     for (left, right) in unread(summary, *cursor, summary.len()) {
-                        let lefts = self.map_summary_place(call, function, &bindings, left);
+                        let (lefts, left_overflow) = self.map_summary_place(call, function, &bindings, left);
+                        overflowed |= left_overflow;
                         if lefts.is_empty() {
                             continue;
                         }
-                        let rights = self.map_summary_place(call, function, &bindings, right);
+                        let (rights, right_overflow) = self.map_summary_place(call, function, &bindings, right);
+                        overflowed |= right_overflow;
                         for (ml, extra_r) in &lefts {
                             for (mr, extra_l) in &rights {
                                 let mut a = ml.clone();

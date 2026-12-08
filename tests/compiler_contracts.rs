@@ -4934,7 +4934,7 @@ echo \SpacePress\Js::jsonStringify($handler(new \SpacePress\JsObject(), new \Spa
         long_chain.push_str(&format!("  const v{i} = v{};\n", i - 1));
     }
     long_chain.push_str("  return { inner: v1100 };\n}\n");
-    let rejected_cases: [(&str, String); 7] = [
+    let rejected_cases: [(&str, String); 10] = [
         (
             "aliased-two-args",
             r#"import { defineConfig, mutation } from "spacepress";
@@ -5049,6 +5049,51 @@ export default defineConfig({ name: "s6" });
 "#
             .to_string(),
         ),
+        (
+            "caller-side-field-projection",
+            r#"import { defineConfig, mutation } from "spacepress";
+function un(p: { v: { v: { count: number } } }): { count: number } {
+  const a = p.v;
+  return a.v;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const arg = { v: { v: { v: { count: 1 } } } };
+  const leaf = un(arg.v);
+  leaf.count++;
+  return arg.v.v.v.count;
+});
+export default defineConfig({ name: "s7" });
+"#
+            .to_string(),
+        ),
+        (
+            "captured-via-copied-arg",
+            r#"import { defineConfig, mutation } from "spacepress";
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const x: { count: 0 | 1 } = { count: 1 };
+  const q = x;
+  const run = (p: { count: 0 | 1 }): 0 | 1 => {
+    x.count++;
+    return p.count;
+  };
+  return run(q);
+});
+export default defineConfig({ name: "s8" });
+"#
+            .to_string(),
+        ),
+        (
+            "arguments-aliases-named-param",
+            r#"import { defineConfig, mutation } from "spacepress";
+import { bumpViaArguments } from "./sp/args.mjs";
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const o: { count: 0 | 1 } = { count: 1 };
+  return bumpViaArguments(o);
+});
+export default defineConfig({ name: "s9" });
+"#
+            .to_string(),
+        ),
     ];
     for (label, source) in rejected_cases {
         let dir = tempfile::tempdir().unwrap();
@@ -5056,6 +5101,13 @@ export default defineConfig({ name: "s6" });
             write_app(
                 dir.path().join("sp/wrap.mjs"),
                 "export function wrapArgs() { return arguments; }\n",
+            )
+            .unwrap();
+        }
+        if label == "arguments-aliases-named-param" {
+            write_app(
+                dir.path().join("sp/args.mjs"),
+                "export function bumpViaArguments(p) { arguments[0].count++; return p.count; }\n",
             )
             .unwrap();
         }

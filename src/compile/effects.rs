@@ -2937,23 +2937,42 @@ impl Graph {
             solved.numeric_incoming = end;
             self.call_summaries(&mut solved);
             if !deferred_by_owner.is_empty() {
-                let mut promoted = Vec::new();
-                for (&owner, events) in &deferred_by_owner {
-                    let has_field_write = self
-                        .function_writes
-                        .get(&owner)
-                        .into_iter()
-                        .chain(self.function_numeric.get(&owner))
-                        .any(|set| set.order.iter().any(|&id| !self.places[id as usize].path.is_empty()));
-                    if has_field_write {
-                        for &event in events {
-                            self.call_events.insert(event, owner);
-                        }
-                        promoted.push(owner);
+                let mut tainted: IndexSet<Span> = IndexSet::new();
+                for (&owner, set) in self.function_writes.iter().chain(&self.function_numeric) {
+                    if set.order.iter().any(|&id| !self.places[id as usize].path.is_empty()) {
+                        tainted.insert(owner);
                     }
                 }
-                for owner in promoted {
-                    deferred_by_owner.swap_remove(&owner);
+                if !tainted.is_empty() {
+                    let edges = self.call_edges();
+                    loop {
+                        let before = tainted.len();
+                        for &(index, function) in &edges {
+                            if tainted.contains(&function) {
+                                tainted.insert(self.calls[index].owner);
+                            }
+                        }
+                        for (&child, &parent) in &self.created_by {
+                            if tainted.contains(&child) {
+                                tainted.insert(parent);
+                            }
+                        }
+                        if tainted.len() == before {
+                            break;
+                        }
+                    }
+                    let mut promoted = Vec::new();
+                    for (&owner, events) in &deferred_by_owner {
+                        if tainted.contains(&owner) {
+                            for &event in events {
+                                self.call_events.insert(event, owner);
+                            }
+                            promoted.push(owner);
+                        }
+                    }
+                    for owner in promoted {
+                        deferred_by_owner.swap_remove(&owner);
+                    }
                 }
             }
             let mut escaped_by_binding: IndexMap<Span, Vec<&Place>> = IndexMap::new();
@@ -3337,11 +3356,9 @@ fn is_pure_call_arg(e: &Expr) -> bool {
         | ExprKind::Bool(_)
         | ExprKind::Null
         | ExprKind::Undefined => true,
-        ExprKind::NonNull(inner)
-        | ExprKind::As(inner, _)
-        | ExprKind::Chain(inner)
-        | ExprKind::IsNullish(inner, _)
-        | ExprKind::Unary(_, inner) => is_pure_call_arg(inner),
+        ExprKind::NonNull(inner) | ExprKind::As(inner, _) | ExprKind::Chain(inner) | ExprKind::IsNullish(inner, _) => {
+            is_pure_call_arg(inner)
+        }
         ExprKind::Binary(_, a, b) | ExprKind::Logical(_, a, b) => is_pure_call_arg(a) && is_pure_call_arg(b),
         ExprKind::Cond(t, a, b) => is_pure_call_arg(t) && is_pure_call_arg(a) && is_pure_call_arg(b),
         _ => false,

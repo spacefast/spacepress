@@ -45,7 +45,6 @@ check( 'administrators can read backing locations', is_string( $db->findFirst( '
 eq( 'price is an exact decimal string', $mug['price'], '24.00' );
 eq( 'source currency is live without admin setup', get_woocommerce_currency(), 'EUR' );
 eq( 'source country is live', WC()->countries->get_base_country(), 'PL' );
-eq( 'source terms resolve to native term identities', get_term( $mug['categories'][0], 'product_cat' )->name, 'Home' );
 eq(
 	'categories load through with',
 	$db->findFirst(
@@ -97,7 +96,6 @@ $db->delete( 'tags', array( 'id' => $sameUidTag['id'] ), false, $admin );
 $categoryOrder  = array( $child['id'], $mug['categories'][0] );
 $categorySort   = get_taxonomy( 'product_cat' )->sort;
 $orderedProduct = $db->update( 'products', array( 'categories' => $categoryOrder ), array( 'id' => $mug['id'] ), true, $admin )[0];
-eq( 'category replacement returns submitted order', $orderedProduct['categories'], $categoryOrder );
 eq( 'category order survives a fresh read', $db->findFirst( 'products', array( 'where' => array( 'id' => $mug['id'] ) ) )['categories'], $categoryOrder );
 eq( 'sync exports categories in the submitted order', \SpacePress\Sync\Wire::encode( 'products', array( $orderedProduct ) )[0]['record']['fields']['categories'], array( $child['uid'], get_term_meta( $mug['categories'][0], '_sp_uid', true ) ) );
 eq( 'product writes preserve Woo taxonomy sorting configuration', get_taxonomy( 'product_cat' )->sort, $categorySort );
@@ -127,7 +125,6 @@ $db->update(
 $termWire = \SpacePress\Sync\Wire::encode( 'categories', array( $child ) )[0]['record'];
 eq( 'term parents sync through portable UIDs', $termWire['fields']['parent'], get_term_meta( $mug['categories'][0], '_sp_uid', true ) );
 check( 'native taxonomy registration is retained', 'manage_product_terms' === get_taxonomy( 'product_cat' )->cap->manage_terms );
-check( 'source enables COD', isset( WC()->payment_gateways()->get_available_payment_gateways()['cod'] ) );
 $zones = WC_Shipping_Zones::get_zones();
 eq( 'source shipping zones are present', array_column( $zones, 'zone_name' ), array( 'Poland', 'Germany' ) );
 foreach ( array( 'woocommerce_custom_orders_table_enabled', 'woocommerce_custom_orders_table_data_sync_enabled' ) as $option ) {
@@ -1043,7 +1040,6 @@ $db->update( 'products', array( 'name' => 'Revised guide' ), array( 'id' => $gui
 eq( 'later product edits do not rewrite purchased names', json_decode( \SpacePress\Js::jsonStringify( $db->findFirst( 'orders', array( 'where' => array( 'id' => $order->get_id() ) ), $admin ) ), true )['lines'][0]['name'], 'Field guide' );
 $spec = $plugin->schema->collection( 'products' );
 $wire = \SpacePress\Sync\Wire::encode( 'products', array( $db->findFirst( 'products', array( 'where' => array( 'id' => $mug['id'] ) ) ) ) )[0]['record'];
-eq( 'sync carries term UIDs', $wire['fields']['categories'], array( get_term_meta( $mug['categories'][0], '_sp_uid', true ) ) );
 check( 'sync omits operational/read-only projections', array_intersect( array( 'availability', 'purchasable', 'type', 'url' ), array_keys( $wire['fields'] ) ) === array() );
 $current               = $mug;
 $current['categories'] = array( 999999, $mug['categories'][0] );

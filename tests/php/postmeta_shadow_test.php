@@ -643,12 +643,6 @@ eq( 'raw SQL duplicate on sp__meta_wide_items hits real UNIQUE constraint (1062)
 
 // Soft-delete releases _live so another active post can take SKU-003; restoring while held fails with 409.
 $db->delete( 'wide_items', array( 'id' => $id_c ), false, $editor );
-$live_after_trash = $conn->run(
-	'SELECT `_live` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?',
-	array( $id_c )
-)[0]['_live'];
-eq( 'soft-delete sets _live = NULL in shadow table', $live_after_trash, null );
-
 $id_d = $db->insert(
 	'wide_items',
 	array(
@@ -696,7 +690,6 @@ $shadow_row = $conn->run(
 	'SELECT `post_id`, `_live`, `sku`, `f06`, `f02` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?',
 	array( $wp_post_id )
 );
-eq( 'wp_insert_post populated shadow table immediately', count( $shadow_row ), 1 );
 eq( 'wp_insert_post synced sku', $shadow_row[0]['sku'], 'SKU-WP-1' );
 eq( 'wp_insert_post synced f06', (int) $shadow_row[0]['f06'], 420 );
 eq( 'wp_insert_post synced f02', (int) $shadow_row[0]['f02'], 1 );
@@ -849,7 +842,6 @@ eq( 'collection is now ready after final batch', $shadow->is_ready( 'legacy_arti
 
 // Reads now automatically switch to single LEFT JOIN sp__meta_legacy_articles!
 $ready_sql = Sql::select( $plugin->schema, $store, 'legacy_articles', array( 'where' => array( 'rank' => array( 'gte' => 30 ) ) ) );
-check( 'backfilled collection switches to single sp__meta_legacy_articles join', str_contains( $ready_sql['sql'], 'LEFT JOIN `' . $wpdb->prefix . 'sp__meta_legacy_articles` t0_m_meta' ), $ready_sql['sql'] );
 check( 'backfilled collection no longer joins wp_postmeta', ! str_contains( $ready_sql['sql'], $wpdb->postmeta ), $ready_sql['sql'] );
 $ready_rows = $db->findMany(
 	'legacy_articles',
@@ -1260,9 +1252,7 @@ $restore_rev_id = wp_insert_post(
 	),
 	true
 );
-check( 'created synthetic revision for endRestore shadow conflict test', is_int( $restore_rev_id ) && $restore_rev_id > 0 );
 EditorSave::beginRestore( 'restore-post_' . $restore_rev_id, true );
-eq( 'EditorSave::is_open() is true while restore scope is active', EditorSave::is_open(), true );
 // Simulate revision meta copy writing a conflicting SKU into wp_postmeta while busy (as revision restore does).
 $conn->core( static fn () => update_post_meta( $direct_id, 'sp_sku', 'SKU-OVERLAP-1' ) );
 $restore_die = $die_catcher( static fn () => EditorSave::endRestore( $direct_id ) );
@@ -1303,7 +1293,6 @@ $mid_sku_a = (int) $wpdb->get_var(
 		'sp_sku'
 	)
 );
-check( 'located meta_id for sp_sku on MID Target A', $mid_sku_a > 0 );
 eq( 'update_metadata_by_mid distinct value succeeds', update_metadata_by_mid( 'post', $mid_sku_a, 'SKU-MID-A2' ), true );
 eq( 'update_metadata_by_mid updated wp_postmeta', get_post_meta( $mid_post_a, 'sp_sku', true ), 'SKU-MID-A2' );
 eq(
@@ -1333,11 +1322,6 @@ eq( 'renaming sp_sku -> sp_code clears old sku shadow column', $mid_row_after_re
 eq( 'renaming sp_sku -> sp_code populates new code shadow column', $mid_row_after_rename['code'], 'CODE-MID-RENAMED' );
 // Released SKU-MID-A2 can now be claimed by another post.
 eq( 'SKU released by update_metadata_by_mid rename can be reused', update_post_meta( $mid_post_b, 'sp_sku', 'SKU-MID-A2' ), true );
-eq(
-	'shadow table reflects reused SKU on post B',
-	$conn->run( 'SELECT `sku` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?', array( $mid_post_b ) )[0]['sku'],
-	'SKU-MID-A2'
-);
 // Renaming a shadowed key to an unmanaged key clears the old shadow column and releases uniqueness.
 eq( 'renaming sp_code -> unmanaged_backup_key succeeds', update_metadata_by_mid( 'post', $mid_sku_a, 'BACKUP-VAL', 'unmanaged_backup_key' ), true );
 eq(

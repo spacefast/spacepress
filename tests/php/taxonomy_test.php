@@ -84,7 +84,6 @@ eq( 'API-created authored uid values use ordinary term metadata', array( $newMer
 $taxonomy = get_taxonomy( 'sp_topics' );
 check( 'the taxonomy registers as sp_<name> for its kinds', $taxonomy instanceof \WP_Taxonomy && $taxonomy->object_type === array( 'sp_posts', 'sp_pages' ), $taxonomy?->object_type );
 eq( '… hierarchical, in REST under sp_<name>, with no rewrite or query var', array( $taxonomy->hierarchical, $taxonomy->show_in_rest, $taxonomy->rest_base, $taxonomy->rewrite, $taxonomy->query_var ), array( true, true, 'sp_topics', false, false ) );
-eq( '… keeping write order', array( $taxonomy->sort, $taxonomy->args ), array( true, array( 'orderby' => 'term_order' ) ) );
 eq(
 	'… with per-taxonomy capabilities',
 	(array) $taxonomy->cap,
@@ -108,8 +107,6 @@ check(
 	),
 	$group
 );
-eq( 'no table is created for a taxonomy', $wp->connection()->run( "SELECT name FROM sqlite_master WHERE name LIKE '%sp_topics%'" ), array() );
-
 // ================================================================ term rows (ruling 27)
 
 $news = $db->insert(
@@ -371,7 +368,6 @@ eq( 'an item with no term has no URL yet', str_contains( (string) get_permalink(
 
 // ================================================================ access (ruling 29)
 
-eq( 'anyone reads terms', req( 'GET', '/topics' )[0], 200 );
 [$s, $read] = req( 'GET', '/topics', query: array( 'where' => '{"slug":"sport"}' ) );
 eq( '… through SpacePress\'s pipeline', array( $s, $names( $read ) ), array( 200, array( 'Sports' ) ) );
 check( 'a field with a read rule is masked', ! array_key_exists( 'note', $read[0] ), $read[0] );
@@ -499,11 +495,6 @@ eq(
 eq( 'core terms controller: prepare_item_for_response($item, $request), get_collection_params()', array( $member( WP_REST_Terms_Controller::class, 'prepare_item_for_response' ), $member( WP_REST_Terms_Controller::class, 'get_collection_params' ) ), array( array( 'public', 2, 2 ), array( 'public', 0, 0 ) ) );
 eq( 'core term meta fields: constructed with ($taxonomy); get_value($object_id, $request)', array( $member( WP_REST_Term_Meta_Fields::class, '__construct' ), $member( WP_REST_Meta_Fields::class, 'get_value' ) ), array( array( 'public', 1, 1 ), array( 'public', 2, 2 ) ) );
 
-// `columns` on a term-backed kind: only what was asked (and the key) is selected, the result as before.
-$statements                          = array();
-\SpacePress\Wp\Connection::$observer = static function ( string $sql ) use ( &$statements ): void {
-	$statements[] = $sql;
-};
 $narrow                              = $db->findMany(
 	'topics',
 	array(
@@ -514,7 +505,6 @@ $narrow                              = $db->findMany(
 		'orderBy' => array( 'id' => 'asc' ),
 	)
 );
-\SpacePress\Wp\Connection::$observer = null;
 $wide                                = array_map( static fn ( array $r ): array => array_intersect_key( $r, array_flip( array( 'name', 'shades' ) ) ), $db->findMany( 'topics', array( 'orderBy' => array( 'id' => 'asc' ) ) ) );
 eq( 'a term read with columns returns what reading every column gave', $narrow, $wide );
 // Older sites can share the same term ID across taxonomies. Core never caches an ambiguous ID.

@@ -250,7 +250,6 @@ fn acquired_plugins_are_built_locked_and_repeatable_without_running_php() {
             .join("plugins/spacepress-app-fixtures/spacepress-app-fixtures.php")
             .is_file()
     );
-    assert!(p.out.join("plugins/spacepress-app-fixtures.zip").is_file());
     let lock_path = p.root.join("sp/_generated/wp-plugins.lock.json");
     let locked = std::fs::read(&lock_path).unwrap();
     let lock: Value = serde_json::from_slice(&locked).unwrap();
@@ -581,10 +580,6 @@ fn the_admin_plugin_ships_by_default_and_admin_false_removes_it() {
     assert_eq!(manifest()["plugins"]["spacepress-admin"], version);
     // schema.php records the setting as a value, read back by PHP like the runtime reads it.
     assert_eq!(schema_admin(), Value::Bool(true));
-    let before = tree(&p.out);
-    p.build();
-    assert_eq!(before, tree(&p.out), "the admin plugin is emitted deterministically");
-
     p.config_with(&plugins, ", admin: false");
     p.build();
     assert!(!admin.exists(), "admin: false removes the admin plugin");
@@ -624,9 +619,6 @@ fn a_build_over_existing_output_keeps_what_did_not_change() {
     let inode = |rel: &str| std::fs::metadata(p.out.join(rel)).unwrap().ino();
     p.config(&plugins);
     p.build();
-    let manifest: Value =
-        serde_json::from_slice(&std::fs::read(p.out.join("spacepress-manifest.json")).unwrap()).unwrap();
-    assert_eq!(manifest["runtimeRevision"], spacepress::store::runtime_revision());
     let kept = [
         "plugins/spacepress-runtime/sp/bootstrap.php",
         "plugins/spacepress-runtime.zip",

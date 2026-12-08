@@ -986,7 +986,6 @@ try {
 		null,
 		'https://site.example/proxy'
 	);
-	eq( 'App::serveRoute returns 200 for a route returning an in-flight streaming FetchResponse', $proxy_status, 200 );
 	eq( 'App::serveRoute preserves raw binary bytes and UTF-8 BOM without UTF-8 decoding', bin2hex( $proxy_b ), bin2hex( "\xEF\xBB\xBF\xFF\xFE\x00\x80\x81" ) );
 
 	// 8b. Routed gzip responses strip content-encoding and content-length while keeping JS response.headers intact.

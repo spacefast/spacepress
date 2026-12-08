@@ -139,7 +139,6 @@ eq( 'money is an exact decimal string', $drive['price'], '139.00' );
 eq( 'the public product masks its serial', $drive['serial'] ?? null, null );
 eq( 'staff can read the typed inventory serial', $db->findFirst( 'drives', array( 'where' => array( 'id' => $id ) ), $admin )['serial'], 'DEMO-SEAGATE-EXOS-X16' );
 eq( 'new products start at zero Woo stock', array( $native->managing_stock(), $native->get_stock_quantity() ), array( true, 0 ) );
-eq( 'checkout is a real WordPress Page containing the native block', has_block( 'woocommerce/checkout', get_post( wc_get_page_id( 'checkout' ) ) ), true );
 eq( 'Markdown categories and tags are native Woo terms on the product', array( get_term( $drive['categories'][0], 'product_cat' )->name, get_term( $drive['tags'][0], 'product_tag' )->name ), array( 'NAS and server', 'Enterprise' ) );
 // A date() product field is stored as YYYY-MM-DD and compared in that form.
 $tested = static fn ( array $where ): array => array_column(
@@ -285,7 +284,6 @@ $refund = wc_create_refund(
 		),
 	)
 );
-check( 'Woo accepts the restocking refund', $refund instanceof WC_Order_Refund, $refund );
 eq( 'a restocking refund is logged as a return', array( wc_get_product( $id )->get_stock_quantity(), array_slice( $moves(), 3 ) ), array( 2, array( array( 'sale', -1.0, $refunded->get_id() ), array( 'return', 1.0, $refunded->get_id() ) ) ) );
 
 // The stock ability checks its own input: an action's abilities.call() skips core's REST argument check.

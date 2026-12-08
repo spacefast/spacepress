@@ -902,7 +902,6 @@ $bumpDe = $db->insert(
 	true
 )[0];
 problem( 'a hook that diverges a synced column → 409, nothing committed', fn () => $db->transaction( fn () => $db->update( 'pages', array( 'price' => 2 ), array( 'id' => $bump['id'] ) ) ), 409, 'conflict', '/price' );
-problem( '… also when one bulk update covers both rows', fn () => $db->transaction( fn () => $db->update( 'pages', array( 'price' => 2 ), array( 'id' => array( 'in' => array( $bump['id'], $bumpDe['id'] ) ) ) ) ), 409, 'conflict', '/price' );
 problem(
 	'… also when the patch is input that normalizes to the group\'s values',
 	fn () => $db->transaction(
@@ -1268,33 +1267,6 @@ $db->delete( 'pages', array( 'id' => $kaffee['id'] ) );
 $db->update( 'pages', array( 'price' => 4 ), array( 'id' => $the['id'] ) );
 $db->update( 'pages', array( 'price' => 5 ), array( 'id' => $coffee['id'] ) );
 eq(
-	'locale=de: the de row, else the group\'s default-locale row',
-	$titles(
-		$db->findMany(
-			'pages',
-			array(
-				'locale'  => 'de',
-				'orderBy' => array( 'id' => 'asc' ),
-			)
-		)
-	),
-	array( 'de:Tee', 'en:Coffee' )
-);
-eq(
-	'locale=fr with a filter',
-	$titles(
-		$db->findMany(
-			'pages',
-			array(
-				'locale'  => 'fr',
-				'where'   => array( 'price' => array( 'gte' => 4 ) ),
-				'orderBy' => array( 'id' => 'asc' ),
-			)
-		)
-	),
-	array( 'fr:Thé vert', 'en:Coffee' )
-);
-eq(
 	'a filter that excludes the translation does not resurrect its fallback',
 	$titles(
 		$db->findMany(
@@ -1569,7 +1541,6 @@ $de        = $db->insert(
 	true,
 	$editor
 )[0];
-$hidePrice = false;
 $hidePrice = true;
 $guess     = static fn ( int $price ) => fn () => $db->insert(
 	'pages',

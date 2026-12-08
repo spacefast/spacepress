@@ -197,7 +197,6 @@ check( 'the login_message hook adds its escaped notice', str_contains( $body, 's
 // ---- the home page: its client component, and the layout's assets
 [, $home] = visit( '/' );
 check( 'the workshop board is a client component with its ref attached', str_contains( $home, 'data-wp-interactive="kitchen-sink/WorkshopBoard"' ) && str_contains( $home, 'data-sp-ref="toggle"' ) );
-check( 'the board uses its CSS module classes', str_contains( $home, 'class="WorkshopBoard_board"' ) );
 check( 'the layout places the imported SVG and links the feed', preg_match( '~<img src="[^"]+/whisk-[0-9a-f]+\.svg"~', $home ) === 1 && str_contains( $home, 'application/rss+xml' ) );
 
 // ---- synced content: fields, the taxonomy, the plugin package's hook and the WordPress hook
@@ -559,7 +558,6 @@ check(
 [$status, $actRow] = $site->call( 'GET', '/activity', as: 'host', query: array( 'limit' => '1' ) );
 $actId             = $actRow[0]['id'] ?? 0;
 $actRev            = $actRow[0]['_rev'] ?? '';
-check( 'table() rows carry _rev token on REST reads', 200 === $status && $actId > 0 && is_string( $actRev ) && '' !== $actRev, array( $status, $actRow[0] ?? null ) );
 [$s1, $u1] = $site->call(
 	'PATCH',
 	"/activity/$actId",

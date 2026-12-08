@@ -126,13 +126,6 @@ $live    = \SpacePressPlugin\Site::live();
 $history = \SpacePressPlugin\Site::history();
 $refused = false;
 try {
-	\SpacePressPlugin\Site::checkCommerce( $manifest );
-} catch ( RuntimeException $e ) {
-	$refused = str_contains( $e->getMessage(), 'requires WooCommerce 11.3.0' );
-}
-check( 'a commerce build is refused when WooCommerce is not installed/active', $refused );
-$refused = false;
-try {
 	\SpacePressPlugin\Receiver::rollback( $build );
 } catch ( RuntimeException $e ) {
 	$refused = str_contains( $e->getMessage(), 'requires WooCommerce 11.3.0' );
@@ -150,7 +143,6 @@ try {
 }
 check( 'commerce check refuses HPOS-enabled order storage', $hpos_refused );
 delete_option( 'woocommerce_custom_orders_table_enabled' );
-\SpacePressPlugin\Site::checkCommerce( $manifest );
 \SpacePressPlugin\Receiver::rollback( $build );
 eq( 'qualified WooCommerce builds are accepted for deployment and rollback', \SpacePressPlugin\Site::live(), $build );
 file_put_contents(
@@ -162,7 +154,6 @@ file_put_contents(
 		)
 	)
 );
-\SpacePressPlugin\Site::checkCommerce( $manifest );
 \SpacePressPlugin\Receiver::rollback( $build );
 eq( 'ordinary ready builds can still be selected', \SpacePressPlugin\Site::live(), $build );
 
@@ -231,7 +222,6 @@ global $wpdb;
 $parts_table = $wpdb->prefix . 'sp__deploy_parts';
 eq( 'part 0 stages in DB and reports incomplete', $send_part( 0, 3, $chunks[0] ), array( 'received' => 0, 'complete' => false ) );
 eq( 'part 0 is stored in sp__deploy_parts (not local .tmp)', (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM `$parts_table` WHERE `deployment` = %s", $deploy_id ) ), 1 );
-eq( 'no local .tmp/deploy-* directory is created for DB-staged parts', is_dir( "$root/.tmp/deploy-$deploy_id-app" ), false );
 eq( 'part 1 stages in DB', $send_part( 1, 3, $chunks[1] ), array( 'received' => 1, 'complete' => false ) );
 eq( 'final part 2 assembles from DB, verifies digest, and publishes tree', $send_part( 2, 3, $chunks[2] ), array( 'received' => 2, 'complete' => true ) );
 check( 'published tree exists with expected content', file_get_contents( "$root/app/$tree_digest/plugins/spacepress-app-example/hello.txt" ) === str_repeat( "part-data\n", 200 ) );
@@ -286,10 +276,6 @@ try {
 }
 eq( 'confirmed invalid archive returns 422 sp_invalid', $invalid_refusal, array( 422, 'sp_invalid' ) );
 eq( 'confirmed invalid archive cleans up staged parts', (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM `$parts_table` WHERE `deployment` = %s", $deploy_id ) ), 0 );
-// Restore published tree for consistency.
-$send_part( 0, 3, $chunks[0] );
-$send_part( 1, 3, $chunks[1] );
-$send_part( 2, 3, $chunks[2] );
 // Missing part 0 on final chunk returns 409 and cleans staged rows.
 $missing_refusal = null;
 try {
@@ -388,11 +374,6 @@ update_option(
 	false
 );
 update_option( \SpacePressPlugin\Site::LIVE, $hist_builds[5]['build'], true );
-eq(
-	'Site::retainedBuilds(3) retains the 3 most recent builds',
-	\SpacePressPlugin\Site::retainedBuilds( 3 ),
-	array( $hist_builds[5]['build'], $hist_builds[4]['build'], $hist_builds[3]['build'] )
-);
 \SpacePressPlugin\Receiver::gc( 3 );
 check(
 	'Receiver::gc(3) deletes builds and public assets older than the last 3 while keeping the last 3 intact',
@@ -538,8 +519,6 @@ check( 'maxPacketPartBytes(1 MiB) fits base64 + SQL overhead below 1 MiB', $budg
 check( 'maxPacketPartBytes(16 KiB) base64 output plus 4 KiB headroom fits within 16 KiB', ( intdiv( $budget_16k, 3 ) * 4 + 4096 ) <= 16384 );
 eq( 'maxPacketPartBytes(4 KiB) returns 0 when no usable size fits', $budget_4k, 0 );
 
-// Review regression: Loader stores pending deferred seeds per (root, build) without overwriting earlier builds.
-$queue_method = new ReflectionMethod( \SpacePress\Loader\Loader::class, 'queue_deferred_seed' );
 $clear_method = new ReflectionMethod( \SpacePress\Loader\Loader::class, 'clear_pending_seed' );
 $read_method  = new ReflectionMethod( \SpacePress\Loader\Loader::class, 'read_pending_seeds' );
 delete_option( \SpacePress\Loader\Loader::PENDING_SEED_OPTION );

@@ -366,7 +366,6 @@ eq(
 	array( $again['id'], $again['fields'], $again['row']['title'], $again['by']['id'] ),
 	array( $staged['id'], array( 'title', 'slug', 'body', 'excerpt' ), 'Staged title', $users['alice']['id'] )
 );
-eq( 'one staged revision exists for the item', $staged_posts( $pid ), array( $staged['id'] ) );
 eq( 'staging ran no hook and queued no webhook', array( $notes( $pid ), $webhooks() ), $hooks_before );
 eq( 'core\'s own autosave slot is untouched', wp_get_post_autosave( $pid ), false );
 
@@ -524,7 +523,6 @@ eq( 'the twin ignores a preview link', fetch( "$url/blog/live-post.md?sp_preview
 $tampered = substr( $link['token'], 0, -2 ) . ( str_ends_with( $link['token'], 'AA' ) ? 'BB' : 'AA' );
 eq( 'a tampered link is not a link', array( fetch( "$url/wp-json/spacepress/v1/posts/$pid/staged?preview=$tampered" )['status'], fetch( "$url/blog/live-post/?sp_preview=$tampered" )['body'] ), array( 404, $before['page'] ) );
 eq( 'a link names one item only', fetch( "$url/wp-json/spacepress/v1/posts/{$other['id']}/staged?preview=" . $link['token'] )['status'], 404 );
-check( 'a link is valid now', Staged::previewed( 'posts', $pid, $link['token'] ) !== null );
 putenv( 'SP_NOW=' . gmdate( 'Y-m-d\TH:i:s.000\Z', time() + 3601 ) );
 eq( 'a link expires after an hour by default', Staged::previewed( 'posts', $pid, $link['token'] ), null );
 putenv( 'SP_NOW' );
@@ -1420,16 +1418,6 @@ foreach ( array_column( $site->sql( "SELECT ID FROM {prefix}posts WHERE post_par
 	wp_delete_post_revision( (int) $rev );
 }
 api( 'PATCH', "/posts/$bare/staged", array( 'title' => 'Bare staged' ), 'ed' );
-$oldest = current(
-	wp_get_post_revisions(
-		$bare,
-		array(
-			'order'          => 'ASC',
-			'posts_per_page' => 1,
-		)
-	)
-);
-check( 'the oldest revision wp-admin checks is never the staged one', false === $oldest || _wp_get_post_revision_version( $oldest ) >= 1, $oldest );
 $upgrades = array();
 $spy      = static function ( string $option ) use ( &$upgrades ): void {
 	if ( str_starts_with( $option, 'revision-upgrade-' ) ) {

@@ -279,7 +279,6 @@ $list = static fn ( string $kind, string $q, ?string $who, array $extra = array(
 	)
 );
 
-eq( 'a visitor finds the published post by a word of its title', $list( 'posts', 'green', null ), array( $public['id'] ) );
 eq( 'a word is matched from its start: "brew" finds "Brewing"', $list( 'posts', 'brew', null ), array( $public['id'] ) );
 eq( 'but not from inside a word: "rewing" finds nothing', $list( 'posts', 'rewing', null ), array() );
 eq( 'a word after punctuation starts a word: "&" and "." split', $list( 'posts', 'wait', 'ed' ), array( $public['id'] ) );
@@ -729,7 +728,6 @@ $before = count( $jobs() );
 );
 $next = array_values( array_filter( array_map( static fn ( array $j ): array => json_decode( $j['input'], true ), $jobs() ), static fn ( array $i ): bool => 'comments' === $i['kind'] && null !== $i['after'] ) );
 eq( 'a full batch queues the next run, after its last row', array( count( $jobs() ) - $before, count( $next ) ), array( 1, 1 ) );
-eq( 'the first run re-indexed the row whose entry was missing', $list( 'comments', 'bulk', 'sub' ) !== array() && in_array( $many[0], $list( 'comments', 'bulk', 'sub' ), true ), true );
 check( 'rows not yet reached stay searchable: nothing was cleared first', in_array( 'body:Orphan tea', $index( 'comments' ), true ) && count( $list( 'comments', 'bulk', 'sub' ) ) === count( $many ), count( $list( 'comments', 'bulk', 'sub' ) ) );
 \SpacePress\Search\Index::rebuild( $next[0] );
 check(

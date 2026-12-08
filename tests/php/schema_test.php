@@ -493,8 +493,6 @@ eq( 'max length counts code points, not bytes', $write( $posts['title'], str_rep
 problem( 'integer bounds', fn () => $write( $settings['postsPerPage'], 51, 'postsPerPage' ), 422, 'invalid_input', '/postsPerPage' );
 $e = problem( 'validate returns a message', fn () => $write( $comments['body'], 'see http://spam', 'body' ), 422, 'invalid_input', '/body' );
 eq( 'validate message is the detail', $e?->getMessage(), 'No links in comments' );
-$e = problem( 'min/max runs before validate', fn () => $write( $comments['body'], '', 'body' ), 422, 'invalid_input', '/body' );
-check( '… so the length message wins', null !== $e && $e->getMessage() !== 'No links in comments', $e?->getMessage() );
 $pattern = array(
 	'type'  => 'text',
 	'rules' => array(

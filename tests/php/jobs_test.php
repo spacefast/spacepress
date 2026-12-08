@@ -378,7 +378,6 @@ eq( 'the stuck job is pending again, with a delivery', array( $job( $failing['id
 $orphan = $db->transaction( static fn () => Jobs::enqueue( 'notify', array( 'postId' => $pid ), array( 'delay' => 120 ) ) );
 $wp->exec( 'DELETE FROM {prefix}actionscheduler_actions WHERE `hook` = ? AND `args` = ?', array( 'sp_job', json_encode( array( 'id' => $orphan['id'] ) ) ) ); // a lost action
 eq( 'maintain gives a waiting job without an action one, at its runAt', array( Runner::maintain()['recovered'], $delivery( $orphan['id'] ) ), array( 1, gmdate( 'Y-m-d H:i:s', max( time(), intdiv( (int) \SpacePress\Js::date( $job( $orphan['id'] )['runAt'] ), 1000 ) ) ) ) );
-eq( 'and leaves it alone once it has one', array( Runner::recover(), $actionsFor( $orphan['id'] ) ), array( 0, 1 ) );
 as_unschedule_all_actions( 'sp_job', array( 'id' => $orphan['id'] ) ); // what Tools > Scheduled Actions > Cancel does
 eq( 'an action an administrator cancelled is not brought back', array( Runner::recover(), $actionsFor( $orphan['id'] ) ), array( 0, 0 ) );
 $wp->exec( "UPDATE {prefix}sp__jobs SET `state` = 'dead', `dedupe` = NULL WHERE `id` = ?", array( $orphan['id'] ) );

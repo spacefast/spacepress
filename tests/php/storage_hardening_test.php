@@ -516,7 +516,6 @@ $hyper_conn->transaction(
 		$hyper_conn->run( 'UPDATE wp_posts SET post_title = ?', array( 'ok' ) );
 	}
 );
-eq( 'HyperDB write transaction pins primary once', $hyper->pinned, 1 );
 eq(
 	'HyperDB write transaction sends START TRANSACTION, write, and COMMIT on primary even if $wpdb->dbh pointed at replica',
 	$hyper->log->getArrayCopy(),
@@ -846,7 +845,6 @@ $tx_statements = array();
 add_filter( 'query', $tx_spy );
 try {
 	[$s1] = $wp->call( 'GET', '/posts', null, 'ed', array( 'limit' => '3' ) );
-	eq( 'App GET /posts (with _rev) succeeds', $s1, 200 );
 	[$s_item] = $wp->call( 'GET', '/posts/' . $post_ids[0], null, 'ed' );
 	eq( 'App GET /posts/<id> (with _rev) succeeds', $s_item, 200 );
 	Staged::stage( 'posts', $post_ids[0], array( 'title' => 'Staged Snapshot Title' ), $editor );

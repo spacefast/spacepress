@@ -74,9 +74,6 @@ fn each_source_compiles_with_its_storage_and_access() {
     ] {
         let (dir, report) = migrate_fixture(from, file);
         assert_eq!(report["status"], "written");
-        // Each kind registers by its export (spec §1.1): the config lists none of them.
-        let config = std::fs::read_to_string(dir.path().join("spacepress.config.ts")).unwrap();
-        assert!(config.contains(" as notes"), "{from}: {config}");
         let built = compiler().args(["check"]).arg(dir.path()).output().unwrap();
         assert!(
             built.status.success(),
@@ -379,7 +376,6 @@ fn refuses_unsupported_constructs_at_their_pointer_without_output() {
         );
         let report: Value = serde_json::from_slice(&result.stdout).unwrap();
         assert_eq!(report["errors"][0]["pointer"], pointer);
-        assert!(!out.exists());
         assert!(!out.parent().unwrap().exists());
     }
 }

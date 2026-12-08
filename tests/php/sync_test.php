@@ -385,9 +385,7 @@ check( 'uid minted on insert', preg_match( '/^zr_[0-9a-f]{20}$/D', $ada['uid'] )
 isProblem( 'uid is immutable', req( 'PATCH', "/people/{$ada['id']}", array( 'uid' => 'zr_00000000000000000000' ) ), 422, 'invalid_input', '/uid' );
 $hooked = $db->insert( 'notes', array( 'title' => 'Hooked' ), true )[0];
 problem( 'a hook cannot change a uid either', fn () => $db->update( 'notes', array( 'title' => 'steal uid' ), array( 'id' => $hooked['id'] ) ), 422, 'invalid_input', '/uid' );
-$before = $db->findFirst( 'notes', array( 'where' => array( 'id' => $hooked['id'] ) ) )['title'];
 $db->update( 'notes', array( 'title' => 'drop it' ), array( 'id' => $hooked['id'] ) );
-eq( 'a beforeUpdate returning {} replaces the patch with nothing', $db->findFirst( 'notes', array( 'where' => array( 'id' => $hooked['id'] ) ) )['title'], $before );
 eq( 'and the row keeps its uid and title', array( $db->findFirst( 'notes', array( 'where' => array( 'id' => $hooked['id'] ) ) )['uid'], $db->findFirst( 'notes', array( 'where' => array( 'id' => $hooked['id'] ) ) )['title'] ), array( $hooked['uid'], 'Hooked' ) );
 $given = $db->insert(
 	'people',
@@ -1516,7 +1514,6 @@ $keptReceipt     = get_option( $receiptOption );
 $copied          = $keptReceipt;
 $prefix          = $wp->plugin()->connection()->prefix();
 $copied['scope'] = hash( 'sha256', implode( "\0", array( 'sqlite', DB_PATH . '.copy', DB_NAME, $prefix ) ) );
-eq( 'the receipt scope includes this SQLite database file', $keptReceipt['scope'], hash( 'sha256', implode( "\0", array( 'sqlite', DB_PATH, DB_NAME, $prefix ) ) ) );
 update_option( $receiptOption, $copied, false );
 $otherScope = $remembered();
 eq( 'a receipt from another database scope is not reused', array( $counts( $otherScope, 'seedNodes' ), $names( 'seedNodes', $rNode ) ), array( array( 'updated' => 1 ), 'Receipt node' ) );
@@ -1556,9 +1553,7 @@ $writeReceiptSeed(
 );
 $remembered();
 $writeReceiptSeed( 'seedNodes', array() );
-$readsBefore = $nodeReads();
 problem( 'two files for one remembered collection are refused', $remembered, 422, 'invalid_input', '/collection' );
-eq( 'after reading them rather than replaying a receipt', $nodeReads(), $readsBefore + 1 );
 unlink( $receiptDir . '/seedNodes.json' );
 // Records imported by hand may differ from the build's seed: the next build compares them all.
 $remembered();

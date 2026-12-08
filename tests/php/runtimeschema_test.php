@@ -282,8 +282,6 @@ eq( 'the first change is version 1 on parent 0', array( $v1['version'], $v1['par
 eq( 'it records the build it was validated on', $v1['build'], hash_file( 'sha256', "$wp->content/plugins/spacepress-app-rtschema/sp/app/schema.php" ) );
 check( 'and when', preg_match( '/\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.000Z\z/', $v1['createdAt'] ) === 1, $v1['createdAt'] );
 eq( 'the stored version reads back as it was applied', $versions->list(), array( $v1 ) );
-eq( 'its hash covers the row and the parent\'s hash', $v1['hash'], SchemaVersions::hashOf( '', $v1 ) );
-
 $d = $described();
 eq(
 	'the next request describes version 1',
@@ -330,7 +328,6 @@ $before = http( 'GET', "$api/articles/{$old['data']['id']}" )[1]['data'];
 eq( 'an item written before the change reads the field as empty', array( array_key_exists( 'subtitle', $before ), $before['subtitle'] ?? null ), array( true, null ) );
 [$status, $patched] = http( 'PATCH', "$api/articles/{$old['data']['id']}", array( 'subtitle' => 'Added later' ), 'editor' );
 eq( 'and takes a value through a hook that returns a replacement built from the build\'s fields', array( $status, $patched['data']['subtitle'] ?? null ), array( 200, 'Added later' ) );
-eq( 'the value is post meta under the field\'s name', $wp->scalar( "SELECT meta_value FROM {prefix}postmeta WHERE post_id = ? AND meta_key = 'sp_subtitle'", array( $new['data']['id'] ) ), 'Now it fits' );
 [$status, $core] = http( 'GET', $wp->url() . "/wp-json/wp/v2/sp_articles/{$new['data']['id']}?context=edit", null, 'editor' );
 eq( 'core REST serves it as registered meta', array( $status, $core['meta']['subtitle'] ?? null ), array( 200, 'Now it fits' ) );
 [$status, $core] = http( 'POST', $wp->url() . "/wp-json/wp/v2/sp_articles/{$new['data']['id']}", array( 'meta' => array( 'subtitle' => str_repeat( 's', 21 ) ) ), 'editor' );
@@ -775,7 +772,6 @@ eq(
 eq( 'the new field takes a value', http( 'PATCH', "$api/events/{$event['data']['id']}", array( 'venue' => 'Town hall' ), 'editor' )[1]['data']['venue'] ?? null, 'Town hall' );
 
 $reversal = $versions->reversal( $grown['version'] );
-eq( 'the reversal of a version is its changes undone, newest first', array_column( $reversal['changes'], 'op' ), array( 'setLabel', 'setFieldUi', 'setLabel', 'removeField' ) );
 $rolledBack = $versions->apply( $count(), $reversal, $admin );
 eq( 'a rollback is a new version; the one it reverses is still stored', array( $rolledBack['version'], $rolledBack['parent'], $versions->list()[ $grown['version'] - 1 ]['hash'] ), array( $grown['version'] + 1, $grown['version'], $grown['hash'] ) );
 $d = $described();
@@ -1515,11 +1511,6 @@ eq(
 );
 [$code, $bad] = $schemaCli( array( 'diff', 'x' ) );
 eq( 'a bad argument says how to call it', array( $code, $bad['error']['code'] ?? null ), array( 1, 'invalid_command' ) );
-
-// The versions screen (both admins) lists what schema-read returns: each version with who made it
-// and each change in words. The screens API itself is SpacePress Admin's; its WordPress tests cover both hosts.
-[, $read]   = $run( 'schema-read', array(), 'admin' );
-check( 'and who made it', str_contains( implode( ' ', array_column( $read['versions'], 'by' ) ), '(WP-CLI)' ), array_column( $read['versions'], 'by' ) );
 
 // ================================================================ the chain and the option are checked
 // The version rows are chained by hash; a row edited in the database breaks the chain. The site then

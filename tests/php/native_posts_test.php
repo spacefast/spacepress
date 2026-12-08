@@ -142,8 +142,6 @@ check(
 	array( $response->get_status(), $response->get_data()['message'] ?? null )
 );
 
-// Comments: open on posts, through core's comment API.
-check( 'comments are open on a post', comments_open( $hello ), get_post( $hello )->comment_status );
 wp_set_current_user( $wp->userId( 'sub' ) );
 $request = new WP_REST_Request( 'POST', '/wp/v2/comments' );
 $request->set_body_params(

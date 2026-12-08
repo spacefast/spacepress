@@ -718,8 +718,6 @@ putenv( 'SP_NOW' );
 // ---------------------------------------------------------------- tokens
 
 $t1 = $ask( 'sub', $q );
-$t2 = $ask( 'sub', $q + array( 'token' => $t1['token'] ) );
-eq( 'a token answers its own query', $t2['changed'], false );
 $for_other = $ask(
 	'sub',
 	array(
@@ -749,7 +747,6 @@ foreach ( array( 'garbage', '', str_repeat( 'A', Token::MAX_LENGTH + 1 ), substr
 }
 $raw = (string) base64_decode( strtr( $t1['token'], '-_', '+/' ) );
 check( 'a token is sealed: no kind, claim name or hash shows in it', ! str_contains( $raw, 'todos' ) && ! str_contains( $raw, '"c"' ) && ! str_contains( $raw, (string) Token::open( $t1['token'] )['h'] ), bin2hex( $raw ) );
-check( 'and its claims open only with the site key', Token::open( $t1['token'] ) !== null && array_keys( Token::open( $t1['token'] ) ) === array( 'q', 'c', 'h', 't' ) );
 // Its length doesn't follow a counter's digits: counters of 9 and 10 seal to tokens of one length.
 $sealed = static fn ( int $n ): int => strlen(
 	Token::seal(

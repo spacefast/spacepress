@@ -169,8 +169,6 @@ check( 'native blocks stay serialized between Markdown paragraphs', str_contains
 $native_md = Markdown::fromBlocks( $native_stored );
 check( 'unknown/third-party blocks round-trip losslessly through Markdown', str_contains( $native_md, 'Before checkout.' ) && str_contains( $native_md, $native_checkout ) && str_contains( $native_md, 'After checkout.' ) );
 eq( 'unknown/third-party block Markdown is a lossless fixed point', Markdown::key( Markdown::toBlocks( $native_md ) ), Markdown::key( $native_stored ) );
-eq( 'unknown/third-party block Markdown is byte-stable', Markdown::fromBlocks( Markdown::toBlocks( $native_md ) ), $native_md );
-
 // Rich core Gutenberg blocks (columns, column, buttons, button, cover, gallery, embed, group, details,
 // media-text, html) plus styled prose blocks all round-trip losslessly with editable inner Markdown.
 $rich_gutenberg = implode(

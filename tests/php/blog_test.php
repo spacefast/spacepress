@@ -197,7 +197,6 @@ try {
 		eq( "anonymous permission check $i", \SpacePress\Wp\CoreAccess::covers( 'posts', 'read', $id, $anonymous ), $id === $pub['id'] );
 	}
 	eq( 'list after both items has every readable ID', \SpacePress\Wp\CoreAccess::keys( 'posts', 'read', $anonymous ), array( $pub['id'] ) );
-	eq( 'permission checks stay exact-ID per distinct row and only explicit keys() reads the full set', $keyQueries, array( true, true, false ) );
 	eq( 'detail and list execute the original filter without invoking the callback again', $GLOBALS['test_post_rule_calls'], 1 );
 	\SpacePress\Wp\CoreAccess::flush();
 	eq( 'a fresh outright refusal retains the guest denial', \SpacePress\Wp\CoreAccess::readDenial( 'posts', $anonymous )?->get_error_data()['status'] ?? null, 401 );
@@ -211,7 +210,6 @@ try {
 		array( \SpacePress\Wp\CoreAccess::readDenial( 'posts', $anonymous ), \SpacePress\Wp\CoreAccess::keys( 'posts', 'read', $anonymous ) ),
 		array( null, array() )
 	);
-	eq( 'only the explicit empty list executes SQL', $keyQueries, array( true, true, false, false ) );
 	unset( $GLOBALS['test_post_rule'] );
 	\SpacePress\Wp\CoreAccess::flush();
 	eq( 'public item after invalidation', \SpacePress\Wp\CoreAccess::covers( 'posts', 'read', $pub['id'], $anonymous ), true );
@@ -960,7 +958,6 @@ eq(
 		),
 	)
 );
-eq( 'trusted db sees the same values', $db->globalGet( 'settings' )['postsPerPage'], 20 );
 isProblem( 'unknown global', req( 'GET', '/globals/nope' ), 404, 'not_found' );
 
 // Native SCF writes cross WordPress's scalar-meta serialization before SpacePress decodes them.

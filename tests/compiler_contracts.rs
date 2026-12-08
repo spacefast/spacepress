@@ -4817,6 +4817,116 @@ echo \SpacePress\Js::jsonStringify($handler(new \SpacePress\JsObject(), $input))
     assert_eq!(result, json!({ "label": "shared", "count": 3 }));
 }
 
+/// Chained calls passing bare identifiers to a shared helper used to merge every caller's
+/// arguments into one undirected alias clique and mark every call as an unknown call, growing
+/// effect facts quadratically (`total_calls * bare_ident_args`) and exhausting wasm32's 4 GiB
+/// memory ceiling. Per-function alias summaries and known-callee tracking must keep both facts
+/// and projections linear in the number of functions while preserving mutation effects through
+/// helpers that return or store an aliased parameter.
+#[test]
+fn chained_bare_identifier_calls_stay_linear_and_preserve_helper_aliases() {
+    let chained = |num_fns: usize, chain_len: usize| -> String {
+        let mut source = String::from(
+            r#"import { defineConfig, mutation } from "spacepress";
+function step(x: number): number { return x + 1; }
+"#,
+        );
+        for i in 0..num_fns {
+            source.push_str(&format!("function fn{i}(x0: number): number {{\n"));
+            for j in 1..=chain_len {
+                source.push_str(&format!("  const x{j} = step(x{});\n", j - 1));
+            }
+            source.push_str(&format!("  return x{chain_len};\n}}\n"));
+        }
+        source.push_str(
+            "export const run = mutation({ access: \"admin\" }, async (_ctx, { n }: { n: number }) => {\n  let total = 0;\n",
+        );
+        for i in 0..num_fns {
+            source.push_str(&format!("  total += fn{i}(n + {i});\n"));
+        }
+        source.push_str("  return { total };\n});\nexport default defineConfig({ name: \"chained-calls\" });\n");
+        source
+    };
+
+    let measure = |num_fns: usize| -> (u64, u64) {
+        let project = tempfile::tempdir().unwrap();
+        let work = project.path().join("work.txt");
+        write_app(project.path().join("spacepress.config.ts"), chained(num_fns, 8)).unwrap();
+        let out = first()
+            .args(["check", "--json"])
+            .arg(project.path())
+            .env("SP_DEBUG_EFFECTS_WORK", &work)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+        if cfg!(debug_assertions) {
+            let text = std::fs::read_to_string(&work).expect("debug builds record solver work");
+            let field = |name: &str| -> u64 {
+                text.split_whitespace()
+                    .find_map(|part| part.strip_prefix(name)?.strip_prefix('='))
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or_else(|| panic!("{name} in {text:?}"))
+            };
+            (field("projections"), field("facts"))
+        } else {
+            (0, 0)
+        }
+    };
+
+    let (proj_200, facts_200) = measure(200);
+    let (proj_400, facts_400) = measure(400);
+    if cfg!(debug_assertions) {
+        assert!(
+            facts_400 < 20_000 && proj_400 < 100_000,
+            "chained bare-identifier calls blew up: 400x8 used {proj_400} projections and {facts_400} facts"
+        );
+        assert!(
+            facts_400 <= 3 * facts_200 && proj_400 <= 3 * proj_200,
+            "chained bare-identifier calls grew superlinearly: 200x8=({proj_200}, {facts_200}) vs 400x8=({proj_400}, {facts_400})"
+        );
+    }
+
+    // Soundness check: a helper that returns or stores a parameter still propagates mutations
+    // back to the caller's argument.
+    let sound = tempfile::tempdir().unwrap();
+    write_app(
+        sound.path().join("spacepress.config.ts"),
+        r#"import { defineConfig, mutation } from "spacepress";
+function id(p: { count: number }): { count: number } { return p; }
+function store(p: { count: number }, box: { v: { count: number } | null }): void { box.v = p; }
+export const aliases = mutation({ access: "admin" }, async () => {
+  const a = { count: 1 };
+  const b = id(a);
+  b.count += 2;
+  const c = { count: 10 };
+  const box: { v: { count: number } | null } = { v: null };
+  store(c, box);
+  if (box.v !== null) {
+    box.v.count += 5;
+  }
+  return { a: a.count, c: c.count };
+});
+export default defineConfig({ name: "helper-aliases" });
+"#,
+    )
+    .unwrap();
+    let content = build_wp(sound.path());
+    let result = php(
+        r#"
+require $argv[1];
+$schema = require $argv[2] . '/schema.php';
+require $argv[2] . '/functions.php';
+$handler = '\\SpacePressApp\\' . $schema['actions']['aliases']['handler'];
+echo \SpacePress\Js::jsonStringify($handler(new \SpacePress\JsObject(), new \SpacePress\JsObject()));
+"#,
+        &[
+            &content.join("plugins/spacepress-runtime/sp/bootstrap.php"),
+            &content.join("plugins/spacepress-app-helper-aliases/sp/app"),
+        ],
+    );
+    assert_eq!(result, json!({ "a": 3, "c": 15 }));
+}
+
 /// A token parser shaped like picomatch's `parse()`: each branch writes through `prev`,
 /// `prev.prev` and `prev.prev.prev`, so the effect places below those bindings multiply past
 /// the solver's widening threshold. The solve restarts with them widened

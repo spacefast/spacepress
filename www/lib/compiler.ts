@@ -127,11 +127,23 @@ export class Compiler {
   compileToJson(request: Request): string {
     const { memory, sp_alloc, sp_compile, sp_free } = this.#exports;
     const bytes = new TextEncoder().encode(JSON.stringify(request));
-    // Pointers cross the boundary as i32; addresses past 2 GiB come back negative.
-    const input = sp_alloc(bytes.length) >>> 0;
-    new Uint8Array(memory.buffer, input, bytes.length).set(bytes);
-    // sp_compile takes ownership of the request buffer.
-    const output = sp_compile(input, bytes.length) >>> 0;
+    let output: number;
+    try {
+      // Pointers cross the boundary as i32; addresses past 2 GiB come back negative.
+      const input = sp_alloc(bytes.length) >>> 0;
+      new Uint8Array(memory.buffer, input, bytes.length).set(bytes);
+      // sp_compile takes ownership of the request buffer.
+      output = sp_compile(input, bytes.length) >>> 0;
+    } catch (error) {
+      if (error instanceof WebAssembly.RuntimeError && /unreachable/i.test(error.message)) {
+        const mib = Math.round(memory.buffer.byteLength / (1024 * 1024));
+        const hint = mib >= 3072
+          ? ` (likely hit the 4096 MiB wasm32 memory ceiling at ${mib} MiB)`
+          : ` (wasm32 memory at ${mib} MiB)`;
+        throw new Error(`SpacePress wasm compiler trapped: ${error.message}${hint}`, { cause: error });
+      }
+      throw error;
+    }
     const length = new DataView(memory.buffer, output, 4).getUint32(0, true);
     const text = new TextDecoder().decode(new Uint8Array(memory.buffer, output + 4, length));
     sp_free(output, 4 + length);

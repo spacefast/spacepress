@@ -118,3 +118,29 @@ export default defineConfig({ name: 'ns' });
     } finally { fs.rmSync(temp, { recursive: true, force: true }); }
   }
 });
+
+test('wasm check compiles 800 functions with 8 chained bare-identifier calls well below the wasm32 memory ceiling', () => {
+  const lines = [
+    `import { defineConfig, mutation } from 'spacepress';`,
+    `function step(x: number): number { return x + 1; }`,
+  ];
+  for (let i = 0; i < 800; i++) {
+    lines.push(`function fn${i}(x0: number): number {`);
+    for (let j = 1; j <= 8; j++) {
+      lines.push(`  const x${j} = step(x${j - 1});`);
+    }
+    lines.push(`  return x8; }`);
+  }
+  lines.push(`export const run = mutation({ access: 'admin' }, async (_ctx, { n }: { n: number }) => { let total = 0;`);
+  for (let i = 0; i < 800; i++) {
+    lines.push(`  total += fn${i}(n + ${i});`);
+  }
+  lines.push(`  return { total }; }); export default defineConfig({ name: 'wasm-chained' });`);
+  const result = call(exports, 'sp_check', {
+    project: '/project',
+    files: { 'spacepress.config.ts': lines.join('\n') + '\n' },
+  });
+  assert.deepEqual(result.check.diagnostics, []);
+  const mib = exports.memory.buffer.byteLength / (1024 * 1024);
+  assert.ok(mib < 256, `expected wasm32 memory < 256 MiB, got ${mib.toFixed(1)} MiB`);
+});

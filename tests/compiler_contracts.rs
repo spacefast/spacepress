@@ -4934,7 +4934,7 @@ echo \SpacePress\Js::jsonStringify($handler(new \SpacePress\JsObject(), new \Spa
         long_chain.push_str(&format!("  const v{i} = v{};\n", i - 1));
     }
     long_chain.push_str("  return { inner: v1100 };\n}\n");
-    let rejected_cases: [(&str, String); 10] = [
+    let rejected_cases: [(&str, String); 11] = [
         (
             "aliased-two-args",
             r#"import { defineConfig, mutation } from "spacepress";
@@ -5050,6 +5050,22 @@ export default defineConfig({ name: "s6" });
             .to_string(),
         ),
         (
+            "factory-internal-return-alias",
+            r#"import { defineConfig, mutation } from "spacepress";
+function makePair(): { a: { count: number }; b: { count: 0 | 1 } } {
+  const x: { count: 0 | 1 } = { count: 1 };
+  return { a: x, b: x };
+}
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const pair = makePair();
+  pair.a.count++;
+  return pair.b.count;
+});
+export default defineConfig({ name: "s6b" });
+"#
+            .to_string(),
+        ),
+        (
             "caller-side-field-projection",
             r#"import { defineConfig, mutation } from "spacepress";
 function un(p: { v: { v: { count: number } } }): { count: number } {
@@ -5057,10 +5073,11 @@ function un(p: { v: { v: { count: number } } }): { count: number } {
   return a.v;
 }
 export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
-  const arg = { v: { v: { v: { count: 1 } } } };
+  const x: { count: 0 | 1 } = { count: 1 };
+  const arg = { v: { v: { v: x } } };
   const leaf = un(arg.v);
   leaf.count++;
-  return arg.v.v.v.count;
+  return x.count;
 });
 export default defineConfig({ name: "s7" });
 "#
@@ -5150,6 +5167,37 @@ export default defineConfig({ name: "valid-earlier" });
         out.status.code(),
         Some(0),
         "later write to captured binding rejected valid earlier call: {report}"
+    );
+
+    // Reading `arguments.length` in a method must not alias `this` to formal arguments.
+    let method_args = tempfile::tempdir().unwrap();
+    write_app(
+        method_args.path().join("spacepress.config.ts"),
+        r#"import { defineConfig, mutation } from "spacepress";
+class Box {
+  count: 0 | 1 = 1;
+  bumpOther(p: { count: number }): 0 | 1 {
+    const n = arguments.length;
+    if (n > 0) {
+      p.count++;
+    }
+    return this.count;
+  }
+}
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const box = new Box();
+  const other = { count: 1 };
+  return box.bumpOther(other);
+});
+export default defineConfig({ name: "method-arguments-this" });
+"#,
+    )
+    .unwrap();
+    let (out, report) = checked(method_args.path());
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "method reading arguments.length wrongly aliased `this` to formal parameters: {report}"
     );
 }
 

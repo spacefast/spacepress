@@ -60,7 +60,10 @@ fn projected_suffix<'a>(path: &'a [Step], prefix: &[Step]) -> Option<&'a [Step]>
             return Some(&[]);
         }
         let actual = path.get(i)?;
-        if matches!(actual, Step::TypedDescendants(_) | Step::DynamicDescendants) {
+        if matches!(
+            actual,
+            Step::Descendants | Step::TypedDescendants(_) | Step::DynamicDescendants
+        ) {
             return Some(&path[i..]);
         }
         if actual != step
@@ -2827,28 +2830,38 @@ impl Graph {
             binding_adj.entry(b.binding).or_default().push(a.binding);
         }
         // Fast binding-level connected-component filter: skip interface bindings that cannot
-        // reach any other interface binding and have degree <= 1 (cannot self-alias).
+        // reach any other interface binding and sit in an acyclic (tree) component — a cycle
+        // inside a component (e.g. a factory returning `{ a: x, b: x }`) can alias two fields of
+        // the same interface binding even when it has degree 1.
         let mut comp_id: IndexMap<Span, usize> = IndexMap::new();
         let mut comp_interfaces: Vec<Vec<Span>> = Vec::new();
+        let mut comp_has_cycle: Vec<bool> = Vec::new();
         for &b in binding_adj.keys() {
             if comp_id.contains_key(&b) {
                 continue;
             }
             let cid = comp_interfaces.len();
             let mut ifaces = Vec::new();
+            let mut nodes = 0usize;
+            let mut degree_sum = 0usize;
             let mut stack = vec![b];
             comp_id.insert(b, cid);
             while let Some(cur) = stack.pop() {
+                nodes += 1;
                 if interface.contains(&cur) {
                     ifaces.push(cur);
                 }
-                for &next in binding_adj.get(&cur).into_iter().flatten() {
-                    if comp_id.insert(next, cid).is_none() {
-                        stack.push(next);
+                if let Some(neighbors) = binding_adj.get(&cur) {
+                    degree_sum += neighbors.len();
+                    for &next in neighbors {
+                        if comp_id.insert(next, cid).is_none() {
+                            stack.push(next);
+                        }
                     }
                 }
             }
             comp_interfaces.push(ifaces);
+            comp_has_cycle.push(degree_sum / 2 >= nodes);
         }
         let max_depth = self.max_depth;
         let mut needs_fallback = false;
@@ -2856,8 +2869,7 @@ impl Graph {
             let Some(&cid) = comp_id.get(&start_binding) else {
                 continue;
             };
-            let deg = adj.get(&start_binding).map_or(0, Vec::len);
-            if comp_interfaces[cid].len() < 2 && deg <= 1 {
+            if comp_interfaces[cid].len() < 2 && !comp_has_cycle[cid] {
                 continue;
             }
             let start_place = if start_binding == function {
@@ -3109,8 +3121,10 @@ impl Graph {
                     .filter(|arguments| self.argument_reads.contains(&arguments.binding))
                 {
                     // Inside a function that reads `arguments`, `arguments[Index]` aliases each
-                    // formal parameter locally without merging unrelated callers.
-                    for param in &self.functions[&function] {
+                    // formal parameter locally without merging unrelated callers. Skip the
+                    // synthetic `this` receiver on methods, which is excluded from `arguments`.
+                    let first_arg = usize::from(self.methods.contains(&function));
+                    for param in self.functions[&function].iter().skip(first_arg) {
                         captured_call_aliases.push((param.clone(), arguments.at(Step::Index), function));
                     }
                     let args_captured = self.captured.contains(&arguments.binding);

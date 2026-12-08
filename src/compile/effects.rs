@@ -753,6 +753,10 @@ struct Solved {
     numeric_incoming: usize,
     /// Escaped places already indexed into `escaped_by_owner` / `global_escaped`.
     escaped_indexed: usize,
+    /// Indices into `Graph::escaped` grouped by binding, maintained up to `escaped_indexed`.
+    escaped_by_binding: IndexMap<Span, Vec<usize>>,
+    /// `Graph::escaped.len()` at the end of the previous pass.
+    prev_escaped_len: usize,
     /// Alias closure of ownerless (`None`) escaped `Descendants` places, computed once globally.
     global_escaped: IdSet,
     /// Entries of `global_escaped` already bucketed into `escaped_by_owner`.
@@ -766,6 +770,12 @@ struct Solved {
     external_added: IndexSet<Span>,
     /// Write events known to touch an external binding through a non-local alias.
     external_touched: IndexSet<Span>,
+    /// Write events that visited a hidden non-empty-path alias not yet known to be external or escaped.
+    has_hidden_alias: IndexSet<Span>,
+    /// Functions whose `function_writes` contains a non-local external or escaped write.
+    function_writes_external: IndexSet<Span>,
+    /// Places and escapes a function's `function_writes` was checked against without changing an external value.
+    function_external_checked: IndexMap<Span, (usize, usize)>,
     /// Places and escapes a write event was checked against without changing an external value.
     external_checked: IndexMap<Span, (usize, usize)>,
     /// Scratch visited set reused across owner-filtered `expand_aliases` calls.
@@ -2419,18 +2429,20 @@ impl Graph {
 
     /// Closes one set under aliases, starting from `pending`. When `owner_filter` is `Some(owner)`,
     /// traversal still walks the full alias graph so transitive paths through other functions are
-    /// preserved, but only places visible to `owner` are stored in `set`. Returns `true` if any
-    /// visited non-empty-path alias belongs to `self.external`.
+    /// preserved, but only places visible to `owner` are stored in `set`. When `check_hidden_escapes`
+    /// is true, returns `(touched_external, saw_hidden)` for non-visible non-empty-path aliases.
     fn expand_aliases(
         &mut self,
         set: &mut IdSet,
         mut pending: Vec<Id>,
         owner_filter: Option<Span>,
+        check_hidden_escapes: bool,
         solved: &mut Solved,
         runaway: &mut IndexMap<Span, Widening>,
-    ) -> bool {
+    ) -> (bool, bool) {
         let mut groups: IndexMap<Span, usize> = IndexMap::new();
         let mut touched_external = false;
+        let mut saw_hidden = false;
         if let Some(owner) = owner_filter {
             let mut visited = std::mem::take(&mut solved.scratch_visited);
             for &id in &pending {
@@ -2443,11 +2455,19 @@ impl Graph {
                     }
                     pending.push(alias);
                     let p = &self.places[alias as usize];
-                    if !p.path.is_empty() && self.external.contains(&p.binding) {
-                        touched_external = true;
-                    }
                     if self.visible_to_owner(alias, owner) {
                         set.insert(alias);
+                    } else if check_hidden_escapes && !p.path.is_empty() {
+                        let is_escaped = solved.escaped_by_binding.get(&p.binding).is_some_and(|escapes| {
+                            escapes
+                                .iter()
+                                .any(|&index| projected_suffix(&p.path, &self.escaped[index].path).is_some())
+                        });
+                        if self.external.contains(&p.binding) || is_escaped {
+                            touched_external = true;
+                        } else {
+                            saw_hidden = true;
+                        }
                     }
                     if p.path.len() > 1 && !self.widened.contains_key(&p.binding) {
                         let size = groups.entry(p.binding).or_default();
@@ -2471,7 +2491,7 @@ impl Graph {
             }
             visited.order.clear();
             solved.scratch_visited = visited;
-            return touched_external;
+            return (touched_external, saw_hidden);
         }
         while let Some(place) = pending.pop() {
             for &alias in self.alias_targets(place, solved).iter() {
@@ -2498,7 +2518,7 @@ impl Graph {
                 }
             }
         }
-        touched_external
+        (touched_external, saw_hidden)
     }
 
     /// A binding owned by imported JavaScript, or the span of such a function.
@@ -3117,6 +3137,7 @@ impl Graph {
             }
             let mut runaway = IndexMap::new();
             let end = self.escaped.len();
+            let escapes_grew = end > solved.prev_escaped_len;
             let mut global_pending: Vec<Id> = if !aliased.is_empty() {
                 solved
                     .global_escaped
@@ -3128,7 +3149,9 @@ impl Graph {
             } else {
                 Vec::new()
             };
-            for p in unread(&self.escaped, solved.escaped_indexed, end) {
+            for (offset, p) in unread(&self.escaped, solved.escaped_indexed, end).enumerate() {
+                let index = solved.escaped_indexed + offset;
+                solved.escaped_by_binding.entry(p.binding).or_default().push(index);
                 let binding_owner = self.bindings.get(&p.binding).copied();
                 let id = intern(&mut self.places, coarsened(p.at(Step::Descendants), &self.widened));
                 if let Some(owner) = binding_owner {
@@ -3140,7 +3163,14 @@ impl Graph {
             solved.escaped_indexed = end;
             if !global_pending.is_empty() {
                 let mut global_escaped = std::mem::take(&mut solved.global_escaped);
-                self.expand_aliases(&mut global_escaped, global_pending, None, &mut solved, &mut runaway);
+                self.expand_aliases(
+                    &mut global_escaped,
+                    global_pending,
+                    None,
+                    false,
+                    &mut solved,
+                    &mut runaway,
+                );
                 solved.global_escaped = global_escaped;
             }
             let global_end = solved.global_escaped.len();
@@ -3178,17 +3208,45 @@ impl Graph {
                     solved.external_touched.insert(event);
                 }
             }
-            let mut by_binding: IndexMap<Span, Vec<(usize, &Place)>> = IndexMap::new();
-            for (index, e) in self.escaped.iter().enumerate() {
-                by_binding.entry(e.binding).or_default().push((index, e));
-            }
             let escaped = |p: &Place, from: usize| {
-                by_binding.get(&p.binding).is_some_and(|escapes| {
+                solved.escaped_by_binding.get(&p.binding).is_some_and(|escapes| {
                     escapes
                         .iter()
-                        .any(|(index, e)| *index >= from && projected_suffix(&p.path, &e.path).is_some())
+                        .any(|&index| index >= from && projected_suffix(&p.path, &self.escaped[index].path).is_some())
                 })
             };
+            for (function, paths) in &self.function_writes {
+                if solved.function_writes_external.contains(function) {
+                    continue;
+                }
+                let (places_seen, escapes_seen) = solved
+                    .function_external_checked
+                    .get(function)
+                    .copied()
+                    .unwrap_or_default();
+                let place = |id: &Id| &self.places[*id as usize];
+                let changes_external = paths.unread(places_seen, paths.len()).iter().map(place).any(|p| {
+                    !p.path.is_empty()
+                        && self.bindings.get(&p.binding) != Some(function)
+                        && (self.external.contains(&p.binding) || escaped(p, 0))
+                }) || paths.unread(0, places_seen).iter().map(place).any(|p| {
+                    !p.path.is_empty() && self.bindings.get(&p.binding) != Some(function) && escaped(p, escapes_seen)
+                });
+                if changes_external {
+                    solved.function_writes_external.insert(*function);
+                } else {
+                    solved.function_external_checked.insert(*function, (paths.len(), end));
+                }
+            }
+            for &(index, function) in solved.edges.keys() {
+                if solved.function_writes_external.contains(&function) {
+                    let span = self.calls[index].span;
+                    if !solved.external_added.contains(&span) {
+                        self.write_events.entry(span).or_default();
+                        solved.external_touched.insert(span);
+                    }
+                }
+            }
             let places = &mut self.places;
             for (event, paths) in &mut self.write_events {
                 if solved.external_added.contains(event) {
@@ -3217,6 +3275,7 @@ impl Graph {
                         }
                     }
                     solved.external_added.insert(*event);
+                    solved.has_hidden_alias.swap_remove(event);
                 } else {
                     solved.external_checked.insert(*event, (paths.len(), end));
                 }
@@ -3235,6 +3294,7 @@ impl Graph {
                 };
                 let mut taken = std::mem::take(sets);
                 let is_event_set = matches!(set, EffectSet::Events | EffectSet::WriteEvents);
+                let is_write_events = matches!(set, EffectSet::WriteEvents);
                 for (key, paths) in taken.iter_mut() {
                     let owner_filter = if is_event_set {
                         self.event_owners.get(key).copied()
@@ -3243,9 +3303,10 @@ impl Graph {
                     };
                     // Places seen before are closed under the aliases seen before.
                     let seen = solved.expanded[set as usize].get(key).copied().unwrap_or_default();
-                    let is_call_write_event =
-                        matches!(set, EffectSet::WriteEvents) && self.call_events.contains_key(key);
-                    let pending: Vec<Id> = if owner_filter.is_some() && !aliased.is_empty() {
+                    let is_call_write_event = is_write_events && self.call_events.contains_key(key);
+                    let check_hidden_escapes = is_write_events && !solved.external_added.contains(key);
+                    let recheck_hidden = check_hidden_escapes && escapes_grew && solved.has_hidden_alias.contains(key);
+                    let pending: Vec<Id> = if owner_filter.is_some() && (!aliased.is_empty() || recheck_hidden) {
                         paths
                             .unread(0, paths.len())
                             .iter()
@@ -3266,11 +3327,31 @@ impl Graph {
                             .filter(|&id| !(is_call_write_event && solved.global_escaped.contains(id)))
                             .collect()
                     };
-                    let touched_external = self.expand_aliases(paths, pending, owner_filter, &mut solved, &mut runaway);
-                    if touched_external && matches!(set, EffectSet::WriteEvents) {
-                        solved.external_touched.insert(*key);
+                    let (touched_external, saw_hidden) = self.expand_aliases(
+                        paths,
+                        pending,
+                        owner_filter,
+                        check_hidden_escapes,
+                        &mut solved,
+                        &mut runaway,
+                    );
+                    let expanded_len = paths.len();
+                    if check_hidden_escapes {
+                        if touched_external {
+                            if let Some(owner) = owner_filter
+                                && let Some(bindings) = external_by_owner.get(&owner)
+                            {
+                                for &binding in bindings {
+                                    paths.insert(intern(&mut self.places, Place::new(binding).at(Step::Descendants)));
+                                }
+                            }
+                            solved.external_added.insert(*key);
+                            solved.has_hidden_alias.swap_remove(key);
+                        } else if saw_hidden {
+                            solved.has_hidden_alias.insert(*key);
+                        }
                     }
-                    solved.expanded[set as usize].insert(*key, paths.len());
+                    solved.expanded[set as usize].insert(*key, expanded_len);
                 }
                 *match set {
                     EffectSet::FunctionNumeric => &mut self.function_numeric,
@@ -3279,6 +3360,7 @@ impl Graph {
                     EffectSet::WriteEvents => &mut self.write_events,
                 } = taken;
             }
+            solved.prev_escaped_len = end;
             // Entry views only flow from a caller's prior events into that
             // invocation. Expanding them back through callback aliases would
             // move writes performed inside a function before its own entry.

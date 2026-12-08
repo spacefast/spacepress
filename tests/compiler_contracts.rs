@@ -5939,6 +5939,54 @@ export default defineConfig({ name: "inv4" });
 "#,
         ),
         (
+            "escaped-callback-local-invalidates-map-alias",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null };
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const map = new Map<string, Box>();
+  const arr = [0].map(() => {
+    const box: Box = { v: 1 };
+    map.set("k", box);
+    return box;
+  });
+  const b = map.get("k")!;
+  if (b.v !== null) {
+    arr[0]!.v = null;
+    return b.v;
+  }
+  return 0;
+});
+export default defineConfig({ name: "inv4b" });
+"#,
+        ),
+        (
+            "escaped-callback-local-module-map-loop-invalidates",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null };
+const map: Map<string, Box> = new Map([["init", { v: null }]]);
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const arr = [0].map(() => {
+    const box: Box = { v: 1 };
+    map.set("k", box);
+    return box;
+  });
+  const b = map.get("k")!;
+  if (b.v !== null) {
+    for (let i = 0; i < 2; i++) {
+      if (i === 1) {
+        return b.v;
+      }
+      arr[0]!.v = null;
+    }
+  }
+  return 0;
+});
+export default defineConfig({ name: "inv4c" });
+"#,
+        ),
+        (
             "getter-side-effect-invalidates-narrowed-field",
             None,
             r#"import { defineConfig, mutation } from "spacepress";

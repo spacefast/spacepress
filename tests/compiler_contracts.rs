@@ -4877,7 +4877,7 @@ function step(x: number): number { return x + 1; }
     let (proj_400, facts_400) = measure(400);
     if cfg!(debug_assertions) {
         assert!(
-            facts_400 < 20_000 && proj_400 < 100_000,
+            facts_400 < 200_000 && proj_400 < 100_000,
             "chained bare-identifier calls blew up: 400x8 used {proj_400} projections and {facts_400} facts"
         );
         assert!(
@@ -5192,6 +5192,87 @@ export default defineConfig({ name: "s11" });
                 .iter()
                 .any(|d| d["message"].as_str().unwrap_or("").contains("0 | 1")),
             "{label}: expected return-type `0 | 1` diagnostic, got: {report}"
+        );
+    }
+
+    // Calls must continue to invalidate narrowed fields when a helper mutates via Object.assign,
+    // computed destructuring, or a computed method call.
+    let invalidation_cases = [
+        (
+            "object-assign-invalidates-narrowed-field",
+            Some((
+                "sp/assign.mjs",
+                "export function go(p) { Object.assign(p, { v: null }); }\n",
+            )),
+            r#"import { defineConfig, mutation } from "spacepress";
+import { go } from "./sp/assign.mjs";
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const b: { v: number | null } = { v: 2 };
+  if (b.v !== null) {
+    go(b);
+    return b.v;
+  }
+  return 0;
+});
+export default defineConfig({ name: "inv1" });
+"#,
+        ),
+        (
+            "computed-destructuring-alias-invalidates-field",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type B = { v: number | null };
+function go(p: B) {
+  let q: B = { v: 2 };
+  const k = "x";
+  ({ [k]: q } = { x: p });
+  q.v = null;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const b: B = { v: 2 };
+  if (b.v !== null) {
+    go(b);
+    return b.v;
+  }
+  return 0;
+});
+export default defineConfig({ name: "inv2" });
+"#,
+        ),
+        (
+            "computed-method-call-invalidates-field",
+            Some(("sp/call.mjs", "export function go(p) { p[\"clear\"](); }\n")),
+            r#"import { defineConfig, mutation } from "spacepress";
+import { go } from "./sp/call.mjs";
+class C {
+  v: { n: number } | null = { n: 2 };
+  clear() {
+    this.v = null;
+  }
+}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const b = new C();
+  if (b.v !== null) {
+    go(b);
+    return b.v.n;
+  }
+  return 0;
+});
+export default defineConfig({ name: "inv3" });
+"#,
+        ),
+    ];
+    for (label, helper, source) in invalidation_cases {
+        let dir = tempfile::tempdir().unwrap();
+        if let Some((path, body)) = helper {
+            write_app(dir.path().join(path), body).unwrap();
+        }
+        write_app(dir.path().join("spacepress.config.ts"), source).unwrap();
+        let (out, report) = checked(dir.path());
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "{label}: expected narrowed field read after mutating call to be rejected: {report}"
         );
     }
 

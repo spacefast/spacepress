@@ -373,6 +373,9 @@ fn invalidate_paths<'a>(
     paths.filter(|p| p.binding == binding).fold(ty.clone(), |ty, p| {
         match projected_suffix(&p.path, view) {
             // A summary above the view can replace the viewed value itself.
+            Some(path @ [Step::Descendants, ..]) if p.path.len() - path.len() < view.len() => {
+                restore_constraint(&ty, constraint)
+            }
             Some(path @ [Step::TypedDescendants(name), ..])
                 if summary_may_replace(name.as_deref(), view.get(p.path.len() - path.len()..)) =>
             {
@@ -750,18 +753,12 @@ struct Solved {
     numeric_from: IndexMap<Span, usize>,
     writes_from: IndexMap<Span, usize>,
     numeric_incoming: usize,
-    /// Reachable calls already known to target an unknown/uncompiled callee.
-    unknown_calls: IndexSet<usize>,
-    /// Functions that directly or transitively call an unknown/uncompiled callee.
-    calls_unknown: IndexSet<Span>,
-    /// Call events (event -> owner) that may invoke unknown/uncompiled code.
-    unknown_events: IndexMap<Span, Span>,
     /// Escaped places already indexed into `escaped_by_owner`.
     escaped_indexed: usize,
     /// Escaped `Descendants` place IDs grouped by `binding_owner` (`None` = global/module data).
     escaped_by_owner: IndexMap<Option<Span>, Vec<Id>>,
     /// How many entries of `escaped_by_owner[Some(owner)]` and `escaped_by_owner[None]`
-    /// each unknown call event has already received.
+    /// each call event has already received.
     invalidated_events: IndexMap<Span, (usize, usize)>,
     /// Write events that already received their owner's external `Descendants` places.
     external_added: IndexSet<Span>,
@@ -857,7 +854,6 @@ struct Call {
     owner: Span,
     span: Span,
     prior: IndexSet<Span>,
-    builtin: bool,
 }
 
 impl Call {
@@ -957,9 +953,6 @@ struct Graph {
     /// Used only by `solved.aliases` (and nested alias summaries), never by directed
     /// `values`, `slice_methods`, `link_class_origins`, or `escaped`.
     summary_copies: IndexSet<(Place, Place, Span)>,
-    /// Bindings directly reassigned (`x = ...`, `x++`, etc.), used to tell whether a function
-    /// binding is guaranteed to refer only to its compiled function.
-    direct_writes: IndexSet<Span>,
     class_copy_kinds: IndexMap<(Place, Place, Span), ClassCopyKind>,
     captured_data: IndexMap<(u8, usize), Place>,
     external: IndexSet<Span>,
@@ -1005,9 +998,6 @@ type Names = Vec<IndexMap<String, Place>>;
 impl Graph {
     /// Adds a place to one of the numbered effect sets.
     fn record(&mut self, set: EffectSet, key: Span, place: Place) {
-        if matches!(set, EffectSet::WriteEvents) && place.path.is_empty() {
-            self.direct_writes.insert(place.binding);
-        }
         let id = intern(&mut self.places, place);
         let sets = match set {
             EffectSet::Events => &mut self.events,
@@ -1615,7 +1605,9 @@ impl Graph {
                         self.record(EffectSet::FunctionNumeric, owner, p.clone());
                     }
                 }
-                self.copy(src, target.clone(), owner);
+                if !matches!(op, Some(AssignOp::Bin(_))) {
+                    self.copy(src, target.clone(), owner);
+                }
                 self.history.entry(owner).or_default().insert(e.span);
                 return target;
             }
@@ -1666,7 +1658,6 @@ impl Graph {
                         owner,
                         span: e.span,
                         prior: self.history.get(&owner).cloned().unwrap_or_default(),
-                        builtin: true,
                     });
                     self.history.entry(owner).or_default().insert(e.span);
                     return Some(value);
@@ -1685,7 +1676,6 @@ impl Graph {
                         owner,
                         span: e.span,
                         prior: prior.clone(),
-                        builtin: true,
                     });
                     self.calls.push(Call {
                         receiver: Some(value.clone()),
@@ -1697,7 +1687,6 @@ impl Graph {
                         owner,
                         span: e.span,
                         prior,
-                        builtin: true,
                     });
                     self.history.entry(owner).or_default().insert(e.span);
                     return Some(value);
@@ -1733,7 +1722,7 @@ impl Graph {
                     || matches!(&callee.kind, ExprKind::Member { prop, .. } if prop == "match")
                     || matches!(&callee.kind, ExprKind::Member { obj, prop, .. } if prop == "from" && argv.len() == 1 && matches!(&obj.kind, ExprKind::Ident(n) if n == "Array"))
                     || matches!(&callee.kind, ExprKind::Member { prop, .. } if matches!(prop.as_str(), "replace" | "replaceAll") && matches!(args.get(1), Some(ArrEl::Item(Expr { kind: ExprKind::Str(_), .. }))));
-                if !builtin && callee_value.is_none() {
+                if !builtin {
                     self.call_events.insert(e.span, owner);
                     self.escaped.extend(argv.iter().flatten().cloned());
                 }
@@ -1847,7 +1836,6 @@ impl Graph {
                                     .copied()
                                     .chain(std::iter::once(e.span))
                                     .collect(),
-                                builtin: true,
                             });
                         }
                         self.calls.push(Call {
@@ -1867,7 +1855,6 @@ impl Graph {
                                 .copied()
                                 .chain(std::iter::once(e.span))
                                 .collect(),
-                            builtin: true,
                         });
                     }
                     match prop.as_str() {
@@ -1981,7 +1968,6 @@ impl Graph {
                         owner,
                         span: e.span,
                         prior: self.history.get(&owner).cloned().unwrap_or_default(),
-                        builtin,
                     });
                 }
                 self.history.entry(owner).or_default().insert(e.span);
@@ -2748,51 +2734,6 @@ impl Graph {
         over
     }
 
-    /// Bindings guaranteed to hold only compiled functions from `self.functions` (never reassigned
-    /// and not external). Used to avoid treating calls to known compiled functions as unknown calls.
-    fn known_function_bindings(&self) -> IndexSet<Span> {
-        let mut known: IndexSet<Span> = self
-            .functions
-            .keys()
-            .copied()
-            .filter(|f| !self.direct_writes.contains(f) && !self.external.contains(f))
-            .collect();
-        let mut incoming: IndexMap<Span, Vec<&Place>> = IndexMap::new();
-        for (src, dest, _) in &self.copies {
-            if dest.path.is_empty() {
-                incoming.entry(dest.binding).or_default().push(src);
-            }
-        }
-        loop {
-            let before = known.len();
-            for (&binding, sources) in &incoming {
-                if known.contains(&binding) || self.direct_writes.contains(&binding) || self.external.contains(&binding)
-                {
-                    continue;
-                }
-                if !sources.is_empty()
-                    && sources
-                        .iter()
-                        .all(|src| src.path.is_empty() && known.contains(&src.binding))
-                {
-                    known.insert(binding);
-                }
-            }
-            if known.len() == before {
-                break;
-            }
-        }
-        known
-    }
-
-    fn is_known_compiled_call(&self, call: &Call, known_fn_bindings: &IndexSet<Span>) -> bool {
-        if call.construction.is_some() {
-            self.constructor_classes(&call.callee).next().is_some()
-        } else {
-            call.callee.path.is_empty() && known_fn_bindings.contains(&call.callee.binding)
-        }
-    }
-
     /// Computes caller-visible alias pairs between interface places of `function` (parameters,
     /// `arguments`, return `Result`, captured, and non-local bindings) using only copies owned by
     /// `function`. Returns `(summary, needs_fallback)`: if exploration exceeds `RUNAWAY_ABOVE`
@@ -3088,7 +3029,6 @@ impl Graph {
         for (binding, view) in &self.parameter_views {
             views.entry(view.binding).or_default().push((*binding, view.clone()));
         }
-        let known_fn_bindings = self.known_function_bindings();
         let mut external_by_owner: IndexMap<Span, Vec<Span>> = IndexMap::new();
         for &binding in &self.external {
             if let Some(&owner) = self.bindings.get(&binding) {
@@ -3096,10 +3036,6 @@ impl Graph {
             }
         }
         let mut solved = Solved::default();
-        for (&event, &owner) in &self.call_events {
-            solved.unknown_events.insert(event, owner);
-            solved.calls_unknown.insert(owner);
-        }
         loop {
             let before = self.sizes();
             let fallback_before = solved.fallback_aliases.len();
@@ -3424,25 +3360,6 @@ impl Graph {
                 }
             }
             self.summary_copies.extend(summary_copies);
-            // Identify unknown/uncompiled calls and functions that transitively call them.
-            for (index, call) in self.calls.iter().enumerate() {
-                if !call.builtin
-                    && self.reachable.contains(&call.owner)
-                    && !self.is_known_compiled_call(call, &known_fn_bindings)
-                    && solved.unknown_calls.insert(index)
-                {
-                    solved.unknown_events.insert(call.span, call.owner);
-                    solved.calls_unknown.insert(call.owner);
-                    self.escaped.extend(call.args.iter().flatten().cloned());
-                }
-            }
-            for &(index, function) in &call_edges {
-                if solved.calls_unknown.contains(&function) {
-                    let call = &self.calls[index];
-                    solved.calls_unknown.insert(call.owner);
-                    solved.unknown_events.insert(call.span, call.owner);
-                }
-            }
             let mut escaped_by_binding: IndexMap<Span, Vec<&Place>> = IndexMap::new();
             for e in &self.escaped {
                 escaped_by_binding.entry(e.binding).or_default().push(e);
@@ -3460,15 +3377,15 @@ impl Graph {
             self.escaped.extend(escaped);
             let end = self.escaped.len();
             for p in unread(&self.escaped, solved.escaped_indexed, end) {
-                if p.path.contains(&Step::Result) {
+                let binding_owner = self.bindings.get(&p.binding).copied();
+                if binding_owner.is_none() && p.path.contains(&Step::Result) {
                     continue;
                 }
                 let id = intern(&mut self.places, coarsened(p.at(Step::Descendants), &self.widened));
-                let binding_owner = self.bindings.get(&p.binding).copied();
                 solved.escaped_by_owner.entry(binding_owner).or_default().push(id);
             }
             solved.escaped_indexed = end;
-            for (&event, &owner) in &solved.unknown_events {
+            for (&event, &owner) in &self.call_events {
                 let (local_seen, global_seen) = solved.invalidated_events.entry(event).or_default();
                 let set = self.write_events.entry(event).or_default();
                 if let Some(local_ids) = solved.escaped_by_owner.get(&Some(owner)) {

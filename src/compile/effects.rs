@@ -906,8 +906,8 @@ struct Graph {
     /// Functions that read object/array properties or run operations that can invoke user hooks
     /// (getters, iterators, `Symbol.hasInstance`, `then`, string coercion).
     property_read_functions: IndexSet<Span>,
-    /// True if any function performs a non-builtin member/index call (e.g. `Object.assign`, `map.set`).
-    has_unknown_member_call: bool,
+    /// True if any function performs a non-builtin member/index call or a `for..of` reassignment.
+    has_potential_mutation: bool,
     classes: IndexSet<usize>,
     class_bases: IndexMap<Span, Span>,
     class_origins: IndexMap<Span, IndexSet<(Vec<Step>, ClassOrigin)>>,
@@ -1740,7 +1740,7 @@ impl Graph {
                     } else {
                         self.call_events.insert(e.span, owner);
                         if matches!(callee.kind, ExprKind::Member { .. } | ExprKind::Index { .. }) {
-                            self.has_unknown_member_call = true;
+                            self.has_potential_mutation = true;
                         }
                     }
                 }
@@ -2200,6 +2200,7 @@ impl Graph {
                 if *kind == DeclKind::Var
                     && let Pat::Id(name, _) = pat
                 {
+                    self.has_potential_mutation = true;
                     let target = self.ident(name, names, env);
                     self.copy(src, target, owner);
                 } else {
@@ -2820,7 +2821,7 @@ impl Graph {
             }
         }
         let may_have_getters =
-            !self.classes.is_empty() || !self.javascript_modules.is_empty() || self.has_unknown_member_call;
+            !self.classes.is_empty() || !self.javascript_modules.is_empty() || self.has_potential_mutation;
         let mut deferred_by_owner: IndexMap<Span, Vec<Span>> = IndexMap::new();
         for (&event, &(owner, target)) in &self.known_direct_calls {
             if may_call_unknown.contains(&target) || (may_have_getters && self.property_read_functions.contains(&owner))

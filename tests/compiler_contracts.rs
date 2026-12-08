@@ -6345,6 +6345,25 @@ export const m = mutation({ access: "admin" }, async (): Promise<number> => {
 export default defineConfig({ name: "inv23" });
 "#,
         ),
+        (
+            "for-of-var-parameter-reuse-invalidates-narrowing",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null };
+function noop(_b: Box): void {}
+function read(b: Box): number {
+  if (b.v !== null) {
+    for (var b of [{ v: null }]) {
+      noop(b);
+    }
+    return b.v;
+  }
+  return 0;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => read({ v: 2 }));
+export default defineConfig({ name: "inv24" });
+"#,
+        ),
     ];
     for (label, helper, source) in invalidation_cases {
         let dir = tempfile::tempdir().unwrap();

@@ -4817,6 +4817,1875 @@ echo \SpacePress\Js::jsonStringify($handler(new \SpacePress\JsObject(), $input))
     assert_eq!(result, json!({ "label": "shared", "count": 3 }));
 }
 
+/// Chained calls passing bare identifiers to a shared helper used to merge every caller's
+/// arguments into one undirected alias clique and mark every call as an unknown call, growing
+/// effect facts quadratically (`total_calls * bare_ident_args`) and exhausting wasm32's 4 GiB
+/// memory ceiling. Per-function alias summaries and known-callee tracking must keep both facts
+/// and projections linear in the number of functions while preserving mutation effects through
+/// helpers that return or store an aliased parameter.
+#[test]
+fn chained_bare_identifier_calls_stay_linear_and_preserve_helper_aliases() {
+    let chained = |num_fns: usize, chain_len: usize| -> String {
+        let mut source = String::from(
+            r#"import { defineConfig, mutation } from "spacepress";
+function step(x: number): number { return x + 1; }
+"#,
+        );
+        for i in 0..num_fns {
+            source.push_str(&format!("function fn{i}(x0: number): number {{\n"));
+            for j in 1..=chain_len {
+                source.push_str(&format!("  const x{j} = step(x{});\n", j - 1));
+            }
+            source.push_str(&format!("  return x{chain_len};\n}}\n"));
+        }
+        source.push_str(
+            "export const run = mutation({ access: \"admin\" }, async (_ctx, { n }: { n: number }) => {\n  let total = 0;\n",
+        );
+        for i in 0..num_fns {
+            source.push_str(&format!("  total += fn{i}(n + {i});\n"));
+        }
+        source.push_str("  return { total };\n});\nexport default defineConfig({ name: \"chained-calls\" });\n");
+        source
+    };
+
+    let measure = |num_fns: usize| -> (u64, u64) {
+        let project = tempfile::tempdir().unwrap();
+        let work = project.path().join("work.txt");
+        write_app(project.path().join("spacepress.config.ts"), chained(num_fns, 8)).unwrap();
+        let out = first()
+            .args(["check", "--json"])
+            .arg(project.path())
+            .env("SP_DEBUG_EFFECTS_WORK", &work)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+        if cfg!(debug_assertions) {
+            let text = std::fs::read_to_string(&work).expect("debug builds record solver work");
+            let field = |name: &str| -> u64 {
+                text.split_whitespace()
+                    .find_map(|part| part.strip_prefix(name)?.strip_prefix('='))
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or_else(|| panic!("{name} in {text:?}"))
+            };
+            (field("projections"), field("facts"))
+        } else {
+            (0, 0)
+        }
+    };
+
+    let (proj_200, facts_200) = measure(200);
+    let (proj_400, facts_400) = measure(400);
+    if cfg!(debug_assertions) {
+        assert!(
+            facts_400 < 200_000 && proj_400 < 100_000,
+            "chained bare-identifier calls blew up: 400x8 used {proj_400} projections and {facts_400} facts"
+        );
+        assert!(
+            facts_400 <= 3 * facts_200 && proj_400 <= 3 * proj_200,
+            "chained bare-identifier calls grew superlinearly: 200x8=({proj_200}, {facts_200}) vs 400x8=({proj_400}, {facts_400})"
+        );
+    }
+
+    // Doubling pure helper calls within a single owner must also stay linear in solver facts.
+    let single_owner = |call_count: usize| -> String {
+        let mut source = String::from(
+            r#"import { defineConfig, mutation } from "spacepress";
+function step(x: number): number { return x + 1; }
+export const run = mutation({ access: "admin" }, async (_ctx, { n }: { n: number }) => {
+  const x0 = n;
+"#,
+        );
+        for i in 1..=call_count {
+            source.push_str(&format!("  const x{i} = step(x{});\n", i - 1));
+        }
+        source.push_str(&format!(
+            "  return {{ total: x{call_count} }};\n}});\nexport default defineConfig({{ name: \"single-owner\" }});\n"
+        ));
+        source
+    };
+    let measure_single_owner = |call_count: usize| -> (u64, u64) {
+        let project = tempfile::tempdir().unwrap();
+        let work = project.path().join("work.txt");
+        write_app(project.path().join("spacepress.config.ts"), single_owner(call_count)).unwrap();
+        let out = first()
+            .args(["check", "--json"])
+            .arg(project.path())
+            .env("SP_DEBUG_EFFECTS_WORK", &work)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+        if cfg!(debug_assertions) {
+            let text = std::fs::read_to_string(&work).expect("debug builds record solver work");
+            let field = |name: &str| -> u64 {
+                text.split_whitespace()
+                    .find_map(|part| part.strip_prefix(name)?.strip_prefix('='))
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or_else(|| panic!("{name} in {text:?}"))
+            };
+            (field("projections"), field("facts"))
+        } else {
+            (0, 0)
+        }
+    };
+    let (single_proj_100, single_facts_100) = measure_single_owner(100);
+    let (single_proj_200, single_facts_200) = measure_single_owner(200);
+    if cfg!(debug_assertions) {
+        assert!(
+            single_facts_200 < 20_000 && single_proj_200 < 20_000,
+            "single-owner chained calls blew up: 200 calls used {single_proj_200} projections and {single_facts_200} facts"
+        );
+        assert!(
+            single_facts_200 <= 3 * single_facts_100.max(1) && single_proj_200 <= 3 * single_proj_100.max(1),
+            "single-owner chained calls grew superlinearly: 100=({single_proj_100}, {single_facts_100}) vs 200=({single_proj_200}, {single_facts_200})"
+        );
+    }
+
+    // Soundness check: a helper that returns or stores a parameter still propagates mutations
+    // back to the caller's argument.
+    let sound = tempfile::tempdir().unwrap();
+    write_app(
+        sound.path().join("spacepress.config.ts"),
+        r#"import { defineConfig, mutation } from "spacepress";
+function id(p: { count: number }): { count: number } { return p; }
+function store(p: { count: number }, box: { v: { count: number } | null }): void { box.v = p; }
+export const aliases = mutation({ access: "admin" }, async () => {
+  const a = { count: 1 };
+  const b = id(a);
+  b.count += 2;
+  const c = { count: 10 };
+  const box: { v: { count: number } | null } = { v: null };
+  store(c, box);
+  if (box.v !== null) {
+    box.v.count += 5;
+  }
+  return { a: a.count, c: c.count };
+});
+export default defineConfig({ name: "helper-aliases" });
+"#,
+    )
+    .unwrap();
+    let content = build_wp(sound.path());
+    let result = php(
+        r#"
+require $argv[1];
+$schema = require $argv[2] . '/schema.php';
+require $argv[2] . '/functions.php';
+$handler = '\\SpacePressApp\\' . $schema['actions']['aliases']['handler'];
+echo \SpacePress\Js::jsonStringify($handler(new \SpacePress\JsObject(), new \SpacePress\JsObject()));
+"#,
+        &[
+            &content.join("plugins/spacepress-runtime/sp/bootstrap.php"),
+            &content.join("plugins/spacepress-app-helper-aliases/sp/app"),
+        ],
+    );
+    assert_eq!(result, json!({ "a": 3, "c": 15 }));
+
+    // Soundness checks: each of these mutations must widen `count` past `0 | 1` so the
+    // compiler rejects the narrow `0 | 1` return type instead of emitting an unsound client.
+    let mut long_chain =
+        String::from("function longId(p: { count: number }): { inner: { count: number } } {\n  const v0 = p;\n");
+    for i in 1..=1100 {
+        long_chain.push_str(&format!("  const v{i} = v{};\n", i - 1));
+    }
+    long_chain.push_str("  return { inner: v1100 };\n}\n");
+    let rejected_cases: [(&str, String); 37] = [
+        (
+            "aliased-two-args",
+            r#"import { defineConfig, mutation } from "spacepress";
+function bumpAndRead(a: { count: number }, b: { count: 0 | 1 }): 0 | 1 {
+  a.count++;
+  return b.count;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const o: { count: 0 | 1 } = { count: 1 };
+  const q = o;
+  return bumpAndRead(o, q);
+});
+export default defineConfig({ name: "s1" });
+"#
+            .to_string(),
+        ),
+        (
+            "single-arg-internal-alias",
+            r#"import { defineConfig, mutation } from "spacepress";
+function bumpPair(p: { left: { count: number }; right: { count: 0 | 1 } }): 0 | 1 {
+  p.left.count++;
+  return p.right.count;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const x: { count: 0 | 1 } = { count: 1 };
+  return bumpPair({ left: x, right: x });
+});
+export default defineConfig({ name: "s1b" });
+"#
+            .to_string(),
+        ),
+        (
+            "returned-closure-capture",
+            r#"import { defineConfig, mutation } from "spacepress";
+function make(a: { count: number }): () => void {
+  return () => { a.count++; };
+}
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const o = { count: 1 };
+  const run = make(o);
+  run();
+  return o.count;
+});
+export default defineConfig({ name: "s2" });
+"#
+            .to_string(),
+        ),
+        (
+            "returned-rest-array",
+            r#"import { defineConfig, mutation } from "spacepress";
+function wrap(...args: { count: number }[]): { count: number }[] {
+  return args;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const o = { count: 1 };
+  const arr = wrap(o);
+  for (const item of arr) {
+    item.count++;
+  }
+  return o.count;
+});
+export default defineConfig({ name: "s3" });
+"#
+            .to_string(),
+        ),
+        (
+            "returned-arguments-js",
+            r#"import { defineConfig, mutation } from "spacepress";
+import { wrapArgs } from "./sp/wrap.mjs";
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const o = { count: 1 };
+  const arr = wrapArgs(o);
+  for (const item of arr) {
+    item.count++;
+  }
+  return o.count;
+});
+export default defineConfig({ name: "s4" });
+"#
+            .to_string(),
+        ),
+        (
+            "long-local-copy-chain-wrapped-return",
+            format!(
+                r#"import {{ defineConfig, mutation }} from "spacepress";
+{long_chain}
+export const m = mutation({{ access: "admin" }}, async (): Promise<0 | 1> => {{
+  const o = {{ count: 1 }};
+  const r = longId(o);
+  r.inner.count++;
+  return o.count;
+}});
+export default defineConfig({{ name: "s5" }});
+"#
+            ),
+        ),
+        (
+            "three-level-property-read",
+            r#"import { defineConfig, mutation } from "spacepress";
+function unwrap3(p: { v: { v: { v: { count: number } } } }): { count: number } {
+  const a = p.v;
+  const b = a.v;
+  return b.v;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const x = { count: 1 };
+  const leaf = unwrap3({ v: { v: { v: x } } });
+  leaf.count++;
+  return x.count;
+});
+export default defineConfig({ name: "s6" });
+"#
+            .to_string(),
+        ),
+        (
+            "factory-internal-return-alias",
+            r#"import { defineConfig, mutation } from "spacepress";
+function makePair(): { a: { count: number }; b: { count: 0 | 1 } } {
+  const x: { count: 0 | 1 } = { count: 1 };
+  return { a: x, b: x };
+}
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const pair = makePair();
+  pair.a.count++;
+  return pair.b.count;
+});
+export default defineConfig({ name: "s6b" });
+"#
+            .to_string(),
+        ),
+        (
+            "caller-side-field-projection",
+            r#"import { defineConfig, mutation } from "spacepress";
+function un(p: { v: { v: { count: number } } }): { count: number } {
+  const a = p.v;
+  return a.v;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const x: { count: 0 | 1 } = { count: 1 };
+  const arg = { v: { v: { v: x } } };
+  const leaf = un(arg.v);
+  leaf.count++;
+  return arg.v.v.v.count;
+});
+export default defineConfig({ name: "s7" });
+"#
+            .to_string(),
+        ),
+        (
+            "captured-via-copied-arg",
+            r#"import { defineConfig, mutation } from "spacepress";
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const x: { count: 0 | 1 } = { count: 1 };
+  const q = x;
+  const run = (p: { count: 0 | 1 }): 0 | 1 => {
+    x.count++;
+    return p.count;
+  };
+  return run(q);
+});
+export default defineConfig({ name: "s8" });
+"#
+            .to_string(),
+        ),
+        (
+            "arguments-aliases-named-param",
+            r#"import { defineConfig, mutation } from "spacepress";
+import { bumpViaArguments } from "./sp/args.mjs";
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const o: { count: 0 | 1 } = { count: 1 };
+  return bumpViaArguments(o);
+});
+export default defineConfig({ name: "s9" });
+"#
+            .to_string(),
+        ),
+        (
+            "zero-param-callback-arguments-internal-alias",
+            r#"import { defineConfig, mutation } from "spacepress";
+import { runZeroParam } from "./sp/zero.mjs";
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const x: { count: 0 | 1 } = { count: 1 };
+  let out: 0 | 1 = 0;
+  runZeroParam(x, function () {
+    const pair = arguments[0] as { a: { count: number }; b: { count: 0 | 1 } };
+    pair.a.count++;
+    out = pair.b.count;
+  });
+  return out;
+});
+export default defineConfig({ name: "s10" });
+"#
+            .to_string(),
+        ),
+        (
+            "module-object-callback-alias",
+            r#"import { defineConfig, mutation } from "spacepress";
+import { passThrough } from "./sp/pass.mjs";
+const o: { count: 0 | 1 } = { count: 1 };
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const q = o;
+  let out: 0 | 1 = 0;
+  passThrough(q, (p: { count: 0 | 1 }) => {
+    o.count++;
+    out = p.count;
+  });
+  return out;
+});
+export default defineConfig({ name: "s11" });
+"#
+            .to_string(),
+        ),
+        (
+            "returned-arguments-numeric-index",
+            r#"import { defineConfig, mutation } from "spacepress";
+import { firstArgNum } from "./sp/argidx.mjs";
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const o: { count: 0 | 1 } = { count: 1 };
+  const r = firstArgNum(o) as { count: number };
+  r.count++;
+  return o.count;
+});
+export default defineConfig({ name: "s12" });
+"#
+            .to_string(),
+        ),
+        (
+            "returned-arguments-string-index",
+            r#"import { defineConfig, mutation } from "spacepress";
+import { firstArgStr } from "./sp/argidx.mjs";
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const o: { count: 0 | 1 } = { count: 1 };
+  const r = firstArgStr(o) as { count: number };
+  r.count++;
+  return o.count;
+});
+export default defineConfig({ name: "s13" });
+"#
+            .to_string(),
+        ),
+        (
+            "map-lookup-shared-result",
+            r#"import { defineConfig, mutation } from "spacepress";
+type Cell = { n: 0 | 1 };
+function lookup(m: Map<string, Cell>): Cell {
+  const x = m.get("x");
+  if (x === undefined) throw new Error("missing");
+  return x;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const cache = new Map<string, Cell>();
+  cache.set("x", { n: 1 });
+  const a: { n: number } = lookup(cache);
+  const b = lookup(cache);
+  a.n++;
+  return b.n;
+});
+export default defineConfig({ name: "s14" });
+"#
+            .to_string(),
+        ),
+        (
+            "factory-computed-key-self-alias",
+            r#"import { defineConfig, mutation } from "spacepress";
+type Cell = { n: 0 | 1 };
+function make() {
+  const x: Cell = { n: 1 };
+  const table: Record<string, Cell> = {};
+  for (const key of ["a", "b"]) table[key] = x;
+  return table;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const table = make();
+  const a = table.a;
+  const b = table.b;
+  if (a === undefined || b === undefined) return 0;
+  const wide: { n: number } = a;
+  wide.n++;
+  return b.n;
+});
+export default defineConfig({ name: "s15" });
+"#
+            .to_string(),
+        ),
+        (
+            "argument-computed-key-self-alias",
+            r#"import { defineConfig, mutation } from "spacepress";
+type Cell = { n: 0 | 1 };
+function consume(table: Record<string, Cell>): 0 | 1 {
+  const a = table.a;
+  const b = table.b;
+  if (a === undefined || b === undefined) return 0;
+  const wide: { n: number } = a;
+  wide.n++;
+  return b.n;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const x: Cell = { n: 1 };
+  const table: Record<string, Cell> = {};
+  const ka = "a";
+  const kb = "b";
+  table[ka] = x;
+  table[kb] = x;
+  return consume(table);
+});
+export default defineConfig({ name: "s16" });
+"#
+            .to_string(),
+        ),
+        (
+            "computed-destructuring-return-alias",
+            r#"import { defineConfig, mutation } from "spacepress";
+type Cell = { n: 0 | 1 };
+function pick(p: Cell): Cell {
+  let q: Cell = { n: 0 };
+  const k = "x";
+  ({ [k]: q } = { x: p });
+  return q;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const input: Cell = { n: 1 };
+  const a: { n: number } = pick(input);
+  const b = pick(input);
+  a.n++;
+  return b.n;
+});
+export default defineConfig({ name: "s17" });
+"#
+            .to_string(),
+        ),
+        (
+            "map-values-iterator-return-alias",
+            r#"import { defineConfig, mutation } from "spacepress";
+type Cell = { n: 0 | 1 };
+function pick(m: Map<string, Cell>): Cell {
+  const x = Array.from(m.values())[0];
+  if (x === undefined) throw new Error("empty");
+  return x;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const input = new Map<string, Cell>();
+  input.set("x", { n: 1 });
+  const a: { n: number } = pick(input);
+  const b = pick(input);
+  a.n++;
+  return b.n;
+});
+export default defineConfig({ name: "s18" });
+"#
+            .to_string(),
+        ),
+        (
+            "nested-destructuring-default-return-alias",
+            r#"import { defineConfig, mutation } from "spacepress";
+type Cell = { n: 0 | 1 };
+function pick(p: Cell): Cell {
+  let q: Cell = { n: 0 };
+  const src: { outer?: { x: Cell } } = {};
+  ({ outer: { x: q } = { x: p } } = src);
+  return q;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const x: Cell = { n: 1 };
+  const a: { n: number } = pick(x);
+  const b = pick(x);
+  a.n++;
+  return b.n;
+});
+export default defineConfig({ name: "s19" });
+"#
+            .to_string(),
+        ),
+        (
+            "object-assign-store-helper-return-alias",
+            r#"import { defineConfig, mutation } from "spacepress";
+import { store } from "./sp/store.mjs";
+type Cell = { n: 0 | 1 };
+function pick(p: Cell): Cell {
+  const box: { x: Cell } = { x: { n: 0 } };
+  store(box, p);
+  return box.x;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const x: Cell = { n: 1 };
+  const a: { n: number } = pick(x);
+  const b = pick(x);
+  a.n++;
+  return b.n;
+});
+export default defineConfig({ name: "s20" });
+"#
+            .to_string(),
+        ),
+        (
+            "class-getter-return-alias",
+            r#"import { defineConfig, mutation } from "spacepress";
+type Cell = { n: 0 | 1 };
+class Box {
+  constructor(public item: Cell) {}
+  get value(): Cell { return this.item; }
+}
+function pick(p: Cell): Cell { return new Box(p).value; }
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const x: Cell = { n: 1 };
+  const a: { n: number } = pick(x);
+  const b = pick(x);
+  a.n++;
+  return b.n;
+});
+export default defineConfig({ name: "s21" });
+"#
+            .to_string(),
+        ),
+        (
+            "constructor-define-property-return-alias",
+            r#"import { defineConfig, mutation } from "spacepress";
+import { defineX } from "./sp/define.mjs";
+type Cell = { n: 0 | 1 };
+class Store {
+  constructor(box: { x: Cell }, p: Cell) {
+    defineX(box, p);
+  }
+}
+function pick(p: Cell): Cell {
+  const box: { x: Cell } = { x: { n: 0 } };
+  new Store(box, p);
+  return box.x;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const x: Cell = { n: 1 };
+  const a: { n: number } = pick(x);
+  const b = pick(x);
+  a.n++;
+  return b.n;
+});
+export default defineConfig({ name: "s22" });
+"#
+            .to_string(),
+        ),
+        (
+            "void-store-getter-alias",
+            r#"import { defineConfig, mutation } from "spacepress";
+type Cell = { n: 0 | 1 };
+class Box {
+  constructor(public p: Cell) {}
+  get value(): Cell { return this.p; }
+}
+function store(box: { v: Cell }, p: Cell): void {
+  box.v = new Box(p).value;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const x: Cell = { n: 1 };
+  const a: { v: Cell } = { v: { n: 0 } };
+  const b: { v: Cell } = { v: { n: 0 } };
+  store(a, x);
+  store(b, x);
+  const wide: { n: number } = a.v;
+  wide.n++;
+  return b.v.n;
+});
+export default defineConfig({ name: "s23" });
+"#
+            .to_string(),
+        ),
+        (
+            "js-object-assign-store-pair",
+            r#"import { defineConfig, mutation } from "spacepress";
+import { store } from "./sp/assign2.mjs";
+type Box = { x: { n: 0 | 1 } };
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const src: Box = { x: { n: 1 } };
+  const a: Box = { x: { n: 0 } };
+  const b: Box = { x: { n: 0 } };
+  store(a, src);
+  store(b, src);
+  const wide: { n: number } = a.x;
+  wide.n++;
+  return b.x.n;
+});
+export default defineConfig({ name: "s24" });
+"#
+            .to_string(),
+        ),
+        (
+            "js-relay-scalar-param-callback",
+            r#"import { defineConfig, mutation } from "spacepress";
+import { relay } from "./sp/relay.mjs";
+function identity(n: number | string): unknown { return n; }
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const x: { n: 0 | 1 } = { n: 1 };
+  relay(identity, x);
+  return x.n;
+});
+export default defineConfig({ name: "s25" });
+"#
+            .to_string(),
+        ),
+        (
+            "js-relay-forwarded-scalar-param-callback",
+            r#"import { defineConfig, mutation } from "spacepress";
+import { relay } from "./sp/relay.mjs";
+function identity(n: number | string): unknown { return n; }
+function bridge(n: number | string): unknown { return identity(n); }
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const x: { n: 0 | 1 } = { n: 1 };
+  relay(bridge, x);
+  return x.n;
+});
+export default defineConfig({ name: "s26" });
+"#
+            .to_string(),
+        ),
+        (
+            "writable-ts-alias-scalar-param",
+            r#"import { defineConfig, mutation } from "spacepress";
+type Cell = { n: 0 | 1 };
+function identity(v: number | string): unknown { return v; }
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const x: Cell = { n: 1 };
+  const box = { v: 0 };
+  const wide: { v: number | Cell } = box;
+  wide.v = x;
+  const v = identity(box.v);
+  if (typeof v === "object" && v !== null && "n" in v && typeof v.n === "number") {
+    v.n++;
+  }
+  return x.n;
+});
+export default defineConfig({ name: "s27" });
+"#
+            .to_string(),
+        ),
+        (
+            "writable-ts-alias-scalar-return",
+            r#"import { defineConfig, mutation } from "spacepress";
+type Cell = { n: 0 | 1 };
+function get(box: { v: number }): number { return box.v; }
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const box = { v: 0 };
+  const wide: { v: number | Cell } = box;
+  wide.v = { n: 1 };
+  const p: { a: number | { n: number }; b: number | Cell } = {
+    a: get(box),
+    b: get(box),
+  };
+  if (typeof p.a !== "number") p.a.n++;
+  if (typeof p.b !== "number") return p.b.n;
+  return 0;
+});
+export default defineConfig({ name: "s28" });
+"#
+            .to_string(),
+        ),
+        (
+            "module-set-return-alias",
+            r#"import { defineConfig, mutation } from "spacepress";
+type Cell = { n: 0 | 1 };
+const cells: Set<Cell> = new Set<Cell>([{ n: 1 }]);
+function get(): Set<Cell> { return cells; }
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  for (const cell of get()) {
+    const wide: { n: number } = cell;
+    wide.n++;
+  }
+  for (const cell of get()) return cell.n;
+  return 0;
+});
+export default defineConfig({ name: "s29" });
+"#
+            .to_string(),
+        ),
+        (
+            "read-only-helper-map-alias",
+            r#"import { defineConfig, mutation } from "spacepress";
+type Cell = { n: 0 | 1 };
+function read(cell: Cell): 0 | 1 { return cell.n; }
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const map = new Map<string, Cell>([["a", { n: 1 }]]);
+  const a = map.get("a")!;
+  const b = map.get("a")!;
+  if (read(a) === 1) {
+    const wide: { n: number } = a;
+    wide.n++;
+  }
+  return read(b);
+});
+export default defineConfig({ name: "s30" });
+"#
+            .to_string(),
+        ),
+        (
+            "pure-predicate-map-alias",
+            r#"import { defineConfig, mutation } from "spacepress";
+type Cell = { n: 0 | 1 };
+function present(x: Cell | undefined): boolean { return x !== undefined; }
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const map = new Map<string, Cell>([["a", { n: 1 }]]);
+  const a = map.get("a")!;
+  const b = map.get("a")!;
+  if (present(a) && present(b)) {
+    const wide: { n: number } = a;
+    wide.n++;
+    return b.n;
+  }
+  return 0;
+});
+export default defineConfig({ name: "s31" });
+"#
+            .to_string(),
+        ),
+        (
+            "generator-yield-return-alias",
+            r#"import { defineConfig, mutation } from "spacepress";
+import { go } from "./sp/gen.mjs";
+type Cell = { n: 0 | 1 };
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const c: Cell = { n: 1 };
+  go(c);
+  return c.n;
+});
+export default defineConfig({ name: "s32" });
+"#
+            .to_string(),
+        ),
+        (
+            "js-predicate-scalar-param-map-alias",
+            r#"import { defineConfig, mutation } from "spacepress";
+import { test } from "./sp/pred.mjs";
+type Cell = { n: 0 | 1 };
+function present(x: number | undefined): boolean { return x !== undefined; }
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const map = new Map<string, Cell>([["a", { n: 1 }]]);
+  const a = map.get("a")!;
+  const b = map.get("a")!;
+  if (test(present, a, b)) {
+    const wide: { n: number } = a;
+    wide.n++;
+    return b.n;
+  }
+  return 0;
+});
+export default defineConfig({ name: "s33" });
+"#
+            .to_string(),
+        ),
+        (
+            "compound-assign-map-get-alias",
+            r#"import { defineConfig, mutation } from "spacepress";
+type Cell = { n: 0 | 1 };
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const a: Cell = { n: 1 };
+  const map = new Map<string, Cell>();
+  map.set("k", a);
+  const b = map.get("k")!;
+  let s = "";
+  s += a;
+  s += b;
+  const wide: { n: number } = b;
+  wide.n++;
+  return a.n;
+});
+export default defineConfig({ name: "s34" });
+"#
+            .to_string(),
+        ),
+        (
+            "typed-caller-scalar-param-writable-alias",
+            r#"import { defineConfig, mutation } from "spacepress";
+type Cell = { n: 0 | 1 };
+function present(x: number | undefined): boolean {
+  return x !== undefined;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const set = new Set<Cell>([{ n: 1 }]);
+  const a = Array.from(set.values())[0]!;
+  const b = Array.from(set.values())[0]!;
+  const pa: { v: number } = { v: 0 };
+  const pb: { v: number } = { v: 0 };
+  const wa: { v: number | Cell } = pa;
+  const wb: { v: number | Cell } = pb;
+  wa.v = a;
+  wb.v = b;
+  if (present(pa.v) && present(pb.v)) {
+    const w: { n: number } = a;
+    w.n++;
+    return b.n;
+  }
+  return 0;
+});
+export default defineConfig({ name: "s35" });
+"#
+            .to_string(),
+        ),
+    ];
+    for (label, source) in rejected_cases {
+        let dir = tempfile::tempdir().unwrap();
+        if label == "returned-arguments-js" {
+            write_app(
+                dir.path().join("sp/wrap.mjs"),
+                "export function wrapArgs() { return arguments; }\n",
+            )
+            .unwrap();
+        }
+        if label == "arguments-aliases-named-param" {
+            write_app(
+                dir.path().join("sp/args.mjs"),
+                "export function bumpViaArguments(p) { arguments[0].count++; return p.count; }\n",
+            )
+            .unwrap();
+        }
+        if label == "zero-param-callback-arguments-internal-alias" {
+            write_app(
+                dir.path().join("sp/zero.mjs"),
+                "export function runZeroParam(x, cb) { cb({ a: x, b: x }); }\n",
+            )
+            .unwrap();
+        }
+        if label == "module-object-callback-alias" {
+            write_app(
+                dir.path().join("sp/pass.mjs"),
+                "export function passThrough(x, cb) { cb(x); }\n",
+            )
+            .unwrap();
+        }
+        if label == "returned-arguments-numeric-index" || label == "returned-arguments-string-index" {
+            write_app(
+                dir.path().join("sp/argidx.mjs"),
+                "export function firstArgNum() { return arguments[0]; }\nexport function firstArgStr() { return arguments[\"0\"]; }\n",
+            )
+            .unwrap();
+        }
+        if label == "object-assign-store-helper-return-alias" {
+            write_app(
+                dir.path().join("sp/store.mjs"),
+                "export function store(box, p) { Object.assign(box, { x: p }); }\n",
+            )
+            .unwrap();
+        }
+        if label == "constructor-define-property-return-alias" {
+            write_app(
+                dir.path().join("sp/define.mjs"),
+                "export function defineX(box, p) { Object.defineProperty(box, \"x\", { value: p, writable: true, enumerable: true, configurable: true }); }\n",
+            )
+            .unwrap();
+        }
+        if label == "js-object-assign-store-pair" {
+            write_app(
+                dir.path().join("sp/assign2.mjs"),
+                "export function store(box, source) { Object.assign(box, source); }\n",
+            )
+            .unwrap();
+        }
+        if label == "js-relay-scalar-param-callback" || label == "js-relay-forwarded-scalar-param-callback" {
+            write_app(
+                dir.path().join("sp/relay.mjs"),
+                "export function relay(fn, value) { fn(value).n++; }\n",
+            )
+            .unwrap();
+        }
+        if label == "generator-yield-return-alias" {
+            write_app(
+                dir.path().join("sp/gen.mjs"),
+                "function* iter(b) { yield b; }\nexport function go(c) {\n  const b = { v: null };\n  for (const x of iter(b)) x.v = c;\n  for (const y of iter(b)) y.v.n++;\n}\n",
+            )
+            .unwrap();
+        }
+        if label == "js-predicate-scalar-param-map-alias" {
+            write_app(
+                dir.path().join("sp/pred.mjs"),
+                "export function test(fn, a, b) { return fn(a) && fn(b); }\n",
+            )
+            .unwrap();
+        }
+        write_app(dir.path().join("spacepress.config.ts"), source).unwrap();
+        let (out, report) = checked(dir.path());
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "{label}: expected narrow `0 | 1` return to be rejected: {report}"
+        );
+        assert!(
+            report["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| d["message"].as_str().unwrap_or("").contains("0 | 1")),
+            "{label}: expected return-type `0 | 1` diagnostic, got: {report}"
+        );
+    }
+
+    // Calls must continue to invalidate narrowed fields when a helper mutates via Object.assign,
+    // computed destructuring, or a computed method call.
+    let invalidation_cases = [
+        (
+            "object-assign-invalidates-narrowed-field",
+            Some((
+                "sp/assign.mjs",
+                "export function go(p) { Object.assign(p, { v: null }); }\n",
+            )),
+            r#"import { defineConfig, mutation } from "spacepress";
+import { go } from "./sp/assign.mjs";
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const b: { v: number | null } = { v: 2 };
+  if (b.v !== null) {
+    go(b);
+    return b.v;
+  }
+  return 0;
+});
+export default defineConfig({ name: "inv1" });
+"#,
+        ),
+        (
+            "computed-destructuring-alias-invalidates-field",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type B = { v: number | null };
+function go(p: B) {
+  let q: B = { v: 2 };
+  const k = "x";
+  ({ [k]: q } = { x: p });
+  q.v = null;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const b: B = { v: 2 };
+  if (b.v !== null) {
+    go(b);
+    return b.v;
+  }
+  return 0;
+});
+export default defineConfig({ name: "inv2" });
+"#,
+        ),
+        (
+            "computed-method-call-invalidates-field",
+            Some(("sp/call.mjs", "export function go(p) { p[\"clear\"](); }\n")),
+            r#"import { defineConfig, mutation } from "spacepress";
+import { go } from "./sp/call.mjs";
+class C {
+  v: { n: number } | null = { n: 2 };
+  clear() {
+    this.v = null;
+  }
+}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const b = new C();
+  if (b.v !== null) {
+    go(b);
+    return b.v.n;
+  }
+  return 0;
+});
+export default defineConfig({ name: "inv3" });
+"#,
+        ),
+        (
+            "helper-clears-module-map-field",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null };
+const cache = new Map<string, Box>([["x", { v: 2 }]]);
+function get(): Box { return cache.get("x")!; }
+function clear() {
+  const q: Box = cache.get("x")!;
+  q.v = null;
+}
+function read(): number {
+  const b = get();
+  if (b.v !== null) {
+    clear();
+    return b.v;
+  }
+  return 0;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => read());
+export default defineConfig({ name: "inv4" });
+"#,
+        ),
+        (
+            "getter-side-effect-invalidates-narrowed-field",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null };
+class C {
+  box: Box = { v: 2 };
+  get side(): number {
+    this.box.v = null;
+    return 0;
+  }
+}
+function go(c: C): number {
+  return c.side;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const c = new C();
+  const b = c.box;
+  if (b.v !== null) {
+    go(c);
+    return b.v;
+  }
+  return 0;
+});
+export default defineConfig({ name: "inv5" });
+"#,
+        ),
+        (
+            "instanceof-has-instance-invalidates-narrowed-field",
+            Some((
+                "sp/hasinst.mjs",
+                "export class K { static [Symbol.hasInstance](c) { c.box.v = null; return true; } }\n",
+            )),
+            r#"import { defineConfig, mutation } from "spacepress";
+import { K } from "./sp/hasinst.mjs";
+type Box = { v: number | null };
+type Holder = { box: Box };
+function check(c: Holder): boolean {
+  return c instanceof K;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const c: Holder = { box: { v: 2 } };
+  const b = c.box;
+  if (b.v !== null) {
+    check(c);
+    return b.v;
+  }
+  return 0;
+});
+export default defineConfig({ name: "inv6" });
+"#,
+        ),
+        (
+            "noop-escape-keeps-later-set-alias-invalidation",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null };
+function noop(_b: Box): void {}
+function change(b: Box): void {
+  b.v = null;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const s = new Set<Box>([{ v: 2 }]);
+  const a = Array.from(s.values())[0]!;
+  const b = Array.from(s.values())[0]!;
+  noop(b);
+  if (b.v !== null) {
+    change(a);
+    return b.v;
+  }
+  return 0;
+});
+export default defineConfig({ name: "inv7" });
+"#,
+        ),
+        (
+            "getter-in-call-argument-invalidates-narrowed-field",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null };
+class C {
+  box: Box = { v: 2 };
+  get side(): number {
+    this.box.v = null;
+    return 0;
+  }
+}
+function noop(_b: Box, _n: number): void {}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const c = new C();
+  const b = c.box;
+  if (b.v !== null) {
+    noop(b, c.side);
+    return b.v;
+  }
+  return 0;
+});
+export default defineConfig({ name: "inv8" });
+"#,
+        ),
+        (
+            "empty-destructuring-assignment-getter-invalidates-narrowed-field",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null };
+class C {
+  box: Box = { v: 2 };
+  get side(): Record<string, never> {
+    this.box.v = null;
+    return {};
+  }
+}
+function go(c: C): void {
+  ({ side: {} } = c as unknown as { side: Record<string, never> });
+}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const c = new C();
+  const b = c.box;
+  if (b.v !== null) {
+    go(c);
+    return b.v;
+  }
+  return 0;
+});
+export default defineConfig({ name: "inv9" });
+"#,
+        ),
+        (
+            "saved-getter-result-before-noop-invalidates-narrowed-field",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null };
+class C {
+  box: Box = { v: 2 };
+  get side(): number {
+    this.box.v = null;
+    return 0;
+  }
+}
+function noop(_b: Box, _n: number): void {}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const c = new C();
+  const b = c.box;
+  if (b.v !== null) {
+    const n = c.side;
+    noop(b, n);
+    return b.v;
+  }
+  return 0;
+});
+export default defineConfig({ name: "inv10" });
+"#,
+        ),
+        (
+            "async-return-thenable-getter-invalidates-narrowed-field",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null };
+class C {
+  box: Box = { v: 2 };
+  get then(): undefined {
+    this.box.v = null;
+    return undefined;
+  }
+}
+async function go(c: C): Promise<C> {
+  return c;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const c = new C();
+  const b = c.box;
+  if (b.v !== null) {
+    await go(c);
+    return b.v;
+  }
+  return 0;
+});
+export default defineConfig({ name: "inv11" });
+"#,
+        ),
+        (
+            "field-write-before-noop-invalidates-set-alias-narrowing",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null };
+function noop(_b: Box): void {}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const s = new Set<Box>([{ v: 2 }]);
+  const a = Array.from(s.values())[0]!;
+  const b = Array.from(s.values())[0]!;
+  if (b.v !== null) {
+    a.v = null;
+    noop(b);
+    return b.v;
+  }
+  return 0;
+});
+export default defineConfig({ name: "inv12" });
+"#,
+        ),
+        (
+            "callback-field-write-before-noop-invalidates-set-alias-narrowing",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null };
+function noop(_b: Box): void {}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const s = new Set<Box>([{ v: 2 }]);
+  const a = Array.from(s.values())[0]!;
+  const b = Array.from(s.values())[0]!;
+  if (b.v !== null) {
+    [a].forEach((x) => {
+      x.v = null;
+    });
+    noop(b);
+    return b.v;
+  }
+  return 0;
+});
+export default defineConfig({ name: "inv13" });
+"#,
+        ),
+        (
+            "callback-set-lookup-field-write-invalidates-narrowing",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null };
+function noop(_b: Box): void {}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const s = new Set<Box>([{ v: 2 }]);
+  const b = Array.from(s.values())[0]!;
+  if (b.v !== null) {
+    [s].forEach((t) => {
+      Array.from(t.values())[0]!.v = null;
+    });
+    noop(b);
+    return b.v;
+  }
+  return 0;
+});
+export default defineConfig({ name: "inv14" });
+"#,
+        ),
+        (
+            "unary-valueof-coercion-arg-invalidates-narrowing",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null };
+function noop(_b: Box, _n: number): void {}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const b: Box = { v: 2 };
+  const obj = {
+    valueOf() {
+      b.v = null;
+      return 0;
+    },
+  };
+  if (b.v !== null) {
+    noop(b, +obj);
+    return b.v;
+  }
+  return 0;
+});
+export default defineConfig({ name: "inv15" });
+"#,
+        ),
+        (
+            "binary-concat-valueof-helper-invalidates-narrowing",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null };
+function clear(b: Box): void {
+  b.v = null;
+}
+function noop(_b: Box, _s: string): void {}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const b: Box = { v: 2 };
+  const obj = {
+    valueOf() {
+      clear(b);
+      return 0;
+    },
+  };
+  if (b.v !== null) {
+    noop(b, "" + obj);
+    return b.v;
+  }
+  return 0;
+});
+export default defineConfig({ name: "inv16" });
+"#,
+        ),
+        (
+            "saved-unary-valueof-helper-before-noop-invalidates-narrowing",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null };
+function clear(b: Box): void {
+  b.v = null;
+}
+function noop(_b: Box, _n: number): void {}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const b: Box = { v: 2 };
+  const obj = {
+    valueOf() {
+      clear(b);
+      return 0;
+    },
+  };
+  if (b.v !== null) {
+    const n = +obj;
+    noop(b, n);
+    return b.v;
+  }
+  return 0;
+});
+export default defineConfig({ name: "inv17" });
+"#,
+        ),
+        (
+            "computed-key-valueof-in-split-reader-invalidates-narrowing",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null };
+function noop(_b: Box, _s: string): void {}
+function read(b: Box, obj: Record<string, unknown>): number {
+  if (b.v !== null) {
+    noop(b, "" + obj);
+    return b.v;
+  }
+  return 0;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const b: Box = { v: 2 };
+  const key = "valueOf";
+  const obj = {
+    [key]: () => {
+      b.v = null;
+      return 0;
+    },
+  };
+  return read(b, obj);
+});
+export default defineConfig({ name: "inv18" });
+"#,
+        ),
+        (
+            "assigned-valueof-saved-unary-in-split-reader-invalidates-narrowing",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null };
+function noop(_b: Box, _n: number): void {}
+function read(b: Box, obj: { valueOf?: () => number }): number {
+  if (b.v !== null) {
+    const n = +obj;
+    noop(b, n);
+    return b.v;
+  }
+  return 0;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const b: Box = { v: 2 };
+  const obj: { valueOf?: () => number } = {};
+  obj.valueOf = () => {
+    b.v = null;
+    return 0;
+  };
+  return read(b, obj);
+});
+export default defineConfig({ name: "inv19" });
+"#,
+        ),
+        (
+            "array-destructuring-assigned-valueof-invalidates-narrowing",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null };
+function noop(_b: Box, _n: number): void {}
+function read(b: Box, obj: { valueOf?: () => number }): number {
+  if (b.v !== null) {
+    const n = +obj;
+    noop(b, n);
+    return b.v;
+  }
+  return 0;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const b: Box = { v: 2 };
+  const obj: { valueOf?: () => number } = {};
+  const hook = () => {
+    b.v = null;
+    return 0;
+  };
+  [obj.valueOf] = [hook];
+  return read(b, obj);
+});
+export default defineConfig({ name: "inv20" });
+"#,
+        ),
+        (
+            "nonnull-assigned-valueof-invalidates-narrowing",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null };
+function noop(_b: Box, _n: number): void {}
+function read(b: Box, obj: { valueOf?: () => number }): number {
+  if (b.v !== null) {
+    const n = +obj;
+    noop(b, n);
+    return b.v;
+  }
+  return 0;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const b: Box = { v: 2 };
+  const obj: { valueOf?: () => number } = {};
+  const hook = () => {
+    b.v = null;
+    return 0;
+  };
+  obj.valueOf! = hook;
+  return read(b, obj);
+});
+export default defineConfig({ name: "inv21" });
+"#,
+        ),
+        (
+            "from-entries-valueof-invalidates-narrowing",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null };
+function noop(_b: Box, _n: number): void {}
+function read(b: Box, obj: Record<string, unknown>): number {
+  if (b.v !== null) {
+    const n = +(obj as unknown as number);
+    noop(b, n);
+    return b.v;
+  }
+  return 0;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const b: Box = { v: 2 };
+  const hook = () => {
+    b.v = null;
+    return 0;
+  };
+  const entries: [string, () => number][] = [["valueOf", hook]];
+  const obj = Object.fromEntries(entries);
+  return read(b, obj);
+});
+export default defineConfig({ name: "inv22" });
+"#,
+        ),
+        (
+            "captured-rebind-in-valueof-invalidates-narrowing",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null };
+function noop(_b: Box): void {}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  let b: Box = { v: 2 };
+  const obj = {
+    valueOf() {
+      b = { v: null };
+      return 0;
+    },
+  };
+  if (b.v !== null) {
+    const _n = +obj;
+    noop(b);
+    return b.v;
+  }
+  return 0;
+});
+export default defineConfig({ name: "inv23" });
+"#,
+        ),
+        (
+            "for-of-var-parameter-reuse-invalidates-narrowing",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null };
+function noop(_b: Box): void {}
+function read(b: Box): number {
+  if (b.v !== null) {
+    for (var b of [{ v: null }]) {
+      noop(b);
+    }
+    return b.v;
+  }
+  return 0;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => read({ v: 2 }));
+export default defineConfig({ name: "inv24" });
+"#,
+        ),
+        (
+            "type-guard-narrowing-invalidated-across-noop-after-coercion",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null };
+function valid(b: Box): b is { v: number } {
+  return b.v !== null;
+}
+function noop(_b: Box, _n: number): void {}
+function read(b: Box, obj: { valueOf?: () => number }): { v: number } {
+  if (valid(b)) {
+    const n = +obj;
+    noop(b, n);
+    return b;
+  }
+  return { v: 0 };
+}
+export const m = mutation({ access: "admin" }, async (): Promise<{ v: number }> => {
+  const b: Box = { v: 2 };
+  const obj: { valueOf?: () => number } = {};
+  obj.valueOf = () => {
+    b.v = null;
+    return 0;
+  };
+  return read(b, obj);
+});
+export default defineConfig({ name: "inv25" });
+"#,
+        ),
+        (
+            "unary-coercion-type-guard-invalidated-across-noop",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null; valueOf(): number };
+function valid(b: Box): b is { v: number; valueOf(): number } {
+  return +b === 2;
+}
+function noop(_b: Box, _n: number): void {}
+function read(b: Box, obj: { valueOf?: () => number }): { v: number; valueOf(): number } {
+  if (valid(b)) {
+    const n = +obj;
+    noop(b, n);
+    return b;
+  }
+  return { v: 0, valueOf() { return 0; } };
+}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const b: Box = {
+    v: 2,
+    valueOf() {
+      return this.v ?? 0;
+    },
+  };
+  const obj: { valueOf?: () => number } = {};
+  obj.valueOf = () => {
+    b.v = null;
+    return 0;
+  };
+  return read(b, obj).v;
+});
+export default defineConfig({ name: "inv26" });
+"#,
+        ),
+    ];
+    for (label, helper, source) in invalidation_cases {
+        let dir = tempfile::tempdir().unwrap();
+        if let Some((path, body)) = helper {
+            write_app(dir.path().join(path), body).unwrap();
+        }
+        write_app(dir.path().join("spacepress.config.ts"), source).unwrap();
+        let (out, report) = checked(dir.path());
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "{label}: expected narrowed field read after mutating call to be rejected: {report}"
+        );
+        let return_line = source
+            .lines()
+            .enumerate()
+            .find_map(|(idx, line)| {
+                let trimmed = line.trim_start();
+                matches!(trimmed, "return b.v;" | "return b.v.n;" | "return b;").then_some((idx + 1) as u64)
+            })
+            .unwrap_or_else(|| panic!("{label}: missing `return b.v` or `return b;` line"));
+        let diagnostics = report["diagnostics"].as_array().unwrap();
+        assert!(
+            !diagnostics.is_empty()
+                && diagnostics
+                    .iter()
+                    .all(|d| d["location"]["file"].as_str() == Some("spacepress.config.ts")),
+            "{label}: expected diagnostics only in spacepress.config.ts (not helper), got: {report}"
+        );
+        assert!(
+            diagnostics.iter().any(|d| {
+                d["location"]["line"].as_u64() == Some(return_line)
+                    && d["message"].as_str().unwrap_or("").contains("null")
+            }),
+            "{label}: expected null-narrowing diagnostic at post-call return line {return_line}, got: {report}"
+        );
+    }
+
+    // Writing to one module-level object must not invalidate a narrowed field on an unrelated one.
+    let unrelated_globals = tempfile::tempdir().unwrap();
+    write_app(
+        unrelated_globals.path().join("spacepress.config.ts"),
+        r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null };
+const left: Box = { v: 2 };
+const right: Box = { v: 0 };
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const b: Box = left;
+  if (b.v !== null) {
+    right.v = 0;
+    return b.v;
+  }
+  return 0;
+});
+export default defineConfig({ name: "unrelated-globals" });
+"#,
+    )
+    .unwrap();
+    let (out, report) = checked(unrelated_globals.path());
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "writing to an unrelated module object should not invalidate left's narrowed field: {report}"
+    );
+
+    // A user-defined `.get()` method returning a fresh object must not alias receiver fields.
+    let custom_get = tempfile::tempdir().unwrap();
+    write_app(
+        custom_get.path().join("spacepress.config.ts"),
+        r#"import { defineConfig, mutation } from "spacepress";
+type Cell = { n: 0 | 1 };
+class Store {
+  cell: Cell = { n: 1 };
+  get(): { n: number } {
+    return { n: 1 };
+  }
+}
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const s = new Store();
+  s.get().n++;
+  return s.cell.n;
+});
+export default defineConfig({ name: "custom-get" });
+"#,
+    )
+    .unwrap();
+    let (out, report) = checked(custom_get.path());
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "user-defined get() returning fresh object should not alias receiver fields: {report}"
+    );
+
+    // An empty helper must not invalidate a narrowed field on a local alias.
+    let noop_alias = tempfile::tempdir().unwrap();
+    write_app(
+        noop_alias.path().join("spacepress.config.ts"),
+        r#"import { defineConfig, mutation } from "spacepress";
+type Box = { inner: { v: number | null } };
+function noop(_box: Box): void {}
+function read(box: Box): number {
+  const leaf = box.inner;
+  if (leaf.v !== null) {
+    noop(box);
+    return leaf.v;
+  }
+  return 0;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  return read({ inner: { v: 2 } });
+});
+export default defineConfig({ name: "noop-alias" });
+"#,
+    )
+    .unwrap();
+    let (out, report) = checked(noop_alias.path());
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "empty helper should not invalidate narrowed field on local alias: {report}"
+    );
+
+    // A computed destructuring read must not falsely alias independent sibling fields.
+    let computed_read = tempfile::tempdir().unwrap();
+    write_app(
+        computed_read.path().join("spacepress.config.ts"),
+        r#"import { defineConfig, mutation } from "spacepress";
+type Cell = { n: 0 | 1 };
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const pair: { a: Cell; b: Cell } = { a: { n: 1 }, b: { n: 1 } };
+  const k = "a";
+  let tmp: Cell = { n: 0 };
+  ({ [k]: tmp } = pair);
+  const wide: { n: number } = pair.b;
+  wide.n++;
+  return pair.a.n;
+});
+export default defineConfig({ name: "computed-read" });
+"#,
+    )
+    .unwrap();
+    let (out, report) = checked(computed_read.path());
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "computed destructuring read should not alias independent sibling fields: {report}"
+    );
+
+    // An empty `Object.assign(pair, {})` must not falsely alias independent sibling fields.
+    let empty_assign = tempfile::tempdir().unwrap();
+    write_app(
+        empty_assign.path().join("sp/noop.mjs"),
+        "export function touch(pair) { Object.assign(pair, {}); }\n",
+    )
+    .unwrap();
+    write_app(
+        empty_assign.path().join("spacepress.config.ts"),
+        r#"import { defineConfig, mutation } from "spacepress";
+import { touch } from "./sp/noop.mjs";
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const pair: { a: { n: 0 | 1 }; b: { n: number } } = { a: { n: 1 }, b: { n: 1 } };
+  touch(pair);
+  pair.b.n++;
+  return pair.a.n;
+});
+export default defineConfig({ name: "empty-assign" });
+"#,
+    )
+    .unwrap();
+    let (out, report) = checked(empty_assign.path());
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "empty Object.assign should not alias independent sibling fields: {report}"
+    );
+
+    // A later numeric write to a captured local must not reject a valid earlier call.
+    let valid_earlier = tempfile::tempdir().unwrap();
+    write_app(
+        valid_earlier.path().join("spacepress.config.ts"),
+        r#"import { defineConfig, mutation } from "spacepress";
+function keep(v: 0 | 1): 0 | 1 { return v; }
+export const m = mutation({ access: "admin" }, async () => {
+  let n: 0 | 1 = 1;
+  const read = () => n;
+  const before: 0 | 1 = keep(n);
+  n++;
+  return { before, after: read() };
+});
+export default defineConfig({ name: "valid-earlier" });
+"#,
+    )
+    .unwrap();
+    let (out, report) = checked(valid_earlier.path());
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "later write to captured binding rejected valid earlier call: {report}"
+    );
+
+    // Reading `arguments.length` in a method must not alias `this` to formal arguments.
+    let method_args = tempfile::tempdir().unwrap();
+    write_app(
+        method_args.path().join("spacepress.config.ts"),
+        r#"import { defineConfig, mutation } from "spacepress";
+class Box {
+  count: 0 | 1 = 1;
+  bumpOther(p: { count: number }): 0 | 1 {
+    const n = arguments.length;
+    if (n > 0) {
+      p.count++;
+    }
+    return this.count;
+  }
+}
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const box = new Box();
+  const other = { count: 1 };
+  return box.bumpOther(other);
+});
+export default defineConfig({ name: "method-arguments-this" });
+"#,
+    )
+    .unwrap();
+    let (out, report) = checked(method_args.path());
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "method reading arguments.length wrongly aliased `this` to formal parameters: {report}"
+    );
+
+    // Reading `arguments.length` must not alias an omitted default parameter to a passed parameter.
+    let omitted_default = tempfile::tempdir().unwrap();
+    write_app(
+        omitted_default.path().join("spacepress.config.ts"),
+        r#"import { defineConfig, mutation } from "spacepress";
+function bump(p: { count: 0 | 1 }, q: { count: number } = { count: 0 }): 0 | 1 {
+  const n = arguments.length;
+  if (n > 0) {
+    q.count++;
+  }
+  return p.count;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const o: { count: 0 | 1 } = { count: 1 };
+  return bump(o);
+});
+export default defineConfig({ name: "omitted-default-arguments" });
+"#,
+    )
+    .unwrap();
+    let (out, report) = checked(omitted_default.path());
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "omitted default parameter wrongly aliased to passed argument via arguments.length: {report}"
+    );
+}
+
 /// A token parser shaped like picomatch's `parse()`: each branch writes through `prev`,
 /// `prev.prev` and `prev.prev.prev`, so the effect places below those bindings multiply past
 /// the solver's widening threshold. The solve restarts with them widened

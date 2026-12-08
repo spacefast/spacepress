@@ -747,8 +747,13 @@ struct Solved {
     numeric_from: IndexMap<Span, usize>,
     writes_from: IndexMap<Span, usize>,
     numeric_incoming: usize,
-    /// Escaped places already turned into `Descendants` writes at unknown calls.
-    invalidated: usize,
+    /// Escaped places already indexed into `escaped_by_owner`.
+    escaped_indexed: usize,
+    /// Escaped `Descendants` place IDs grouped by `binding_owner` (`None` = global/module data).
+    escaped_by_owner: IndexMap<Option<Span>, Vec<Id>>,
+    /// How many entries of `escaped_by_owner[Some(owner)]` and `escaped_by_owner[None]`
+    /// each call event has already received.
+    invalidated_events: IndexMap<Span, (usize, usize)>,
     /// Write events that already received their owner's external `Descendants` places.
     external_added: IndexSet<Span>,
     /// Places and escapes a write event was checked against without changing an external value.
@@ -895,6 +900,14 @@ struct Graph {
     javascript_modules: IndexSet<usize>,
     javascript_functions: IndexSet<Span>,
     scalar_functions: IndexSet<Span>,
+    /// Direct calls to immutable compiled functions, deferred from `call_events`
+    /// unless the callee transitively invokes an unknown call or side effect.
+    known_direct_calls: IndexMap<Span, (Span, Span)>,
+    /// Functions that read object/array properties or run operations that can invoke user hooks
+    /// (getters, iterators, `Symbol.hasInstance`, `then`, string coercion).
+    property_read_functions: IndexSet<Span>,
+    /// True if any function performs a non-builtin member/index call or a `for..of` reassignment.
+    has_potential_mutation: bool,
     classes: IndexSet<usize>,
     class_bases: IndexMap<Span, Span>,
     class_origins: IndexMap<Span, IndexSet<(Vec<Step>, ClassOrigin)>>,
@@ -977,6 +990,15 @@ impl Graph {
         let owner = f.span;
         if self.javascript_modules.contains(&f.module) {
             self.javascript_functions.insert(owner);
+        }
+        if f.is_async || f.is_generator {
+            self.property_read_functions.insert(owner);
+        }
+        if f.params
+            .iter()
+            .any(|p| p.rest || !p.ann.as_ref().is_some_and(scalar_return_annotation))
+        {
+            self.property_read_functions.insert(owner);
         }
         if f.ret.as_ref().is_some_and(scalar_return_annotation) {
             self.scalar_functions.insert(owner);
@@ -1146,6 +1168,7 @@ impl Graph {
                 }
             }
             AssignPat::Obj { props, rest, .. } => {
+                self.property_read_functions.insert(owner);
                 for (key, p) in props {
                     let step = match key {
                         PropKey::Static(k) => Some(Step::Field(k.clone())),
@@ -1167,6 +1190,7 @@ impl Graph {
                 }
             }
             AssignPat::Arr { elems, rest, .. } => {
+                self.property_read_functions.insert(owner);
                 for p in elems.iter().flatten() {
                     let part = src.as_ref().map(|s| s.at(Step::Index));
                     self.assign_pattern(p, (part, false), names, env, owner, event);
@@ -1183,6 +1207,7 @@ impl Graph {
             Pat::Id(_, span) => self.copy(src, Some(Place::new(*span)), owner),
             Pat::Default(p, _) => self.bind_value(p, src, owner),
             Pat::Obj { props, rest, .. } => {
+                self.property_read_functions.insert(owner);
                 for (key, p) in props {
                     self.bind_value(p, src.as_ref().map(|p| p.at(Step::Field(key.clone()))), owner);
                 }
@@ -1191,6 +1216,7 @@ impl Graph {
                 }
             }
             Pat::Arr { elems, rest, .. } => {
+                self.property_read_functions.insert(owner);
                 for p in elems.iter().flatten() {
                     self.bind_value(p, src.as_ref().map(|p| p.at(Step::Index)), owner);
                 }
@@ -1458,6 +1484,7 @@ impl Graph {
         }
         match &e.kind {
             ExprKind::Jsx(jsx) => {
+                self.property_read_functions.insert(owner);
                 for x in jsx.exprs() {
                     self.expr(x, names, env, owner);
                 }
@@ -1490,6 +1517,7 @@ impl Graph {
                 return Some(self.function(f, names, env));
             }
             ExprKind::Member { obj, prop, .. } => {
+                self.property_read_functions.insert(owner);
                 if let Some(value) = self.static_member(e, names, env) {
                     return self.value_place(&value);
                 }
@@ -1519,6 +1547,7 @@ impl Graph {
                 return member;
             }
             ExprKind::Index { obj, index, .. } => {
+                self.property_read_functions.insert(owner);
                 let obj = self.expr(obj, names, env, owner);
                 self.expr(index, names, env, owner);
                 let step = match &index.kind {
@@ -1533,14 +1562,16 @@ impl Graph {
                 }
                 return member;
             }
-            ExprKind::NonNull(e)
-            | ExprKind::As(e, _)
-            | ExprKind::Chain(e)
-            | ExprKind::Await(e)
-            | ExprKind::Yield { arg: Some(e), .. } => {
+            ExprKind::NonNull(e) | ExprKind::As(e, _) | ExprKind::Chain(e) => {
                 return self.expr(e, names, env, owner);
             }
-            ExprKind::Yield { arg: None, .. } => {}
+            ExprKind::Await(e) | ExprKind::Yield { arg: Some(e), .. } => {
+                self.property_read_functions.insert(owner);
+                return self.expr(e, names, env, owner);
+            }
+            ExprKind::Yield { arg: None, .. } => {
+                self.property_read_functions.insert(owner);
+            }
             ExprKind::Update { target, .. } => {
                 if let Some(p) = self.expr(target, names, env, owner) {
                     self.record(EffectSet::WriteEvents, e.span, p.clone());
@@ -1597,7 +1628,10 @@ impl Graph {
                     .iter()
                     .map(|arg| match arg {
                         ArrEl::Item(expr) => self.expr(expr, names, env, owner),
-                        ArrEl::Spread(expr) => self.expr(expr, names, env, owner).map(|value| value.at(Step::Index)),
+                        ArrEl::Spread(expr) => {
+                            self.property_read_functions.insert(owner);
+                            self.expr(expr, names, env, owner).map(|value| value.at(Step::Index))
+                        }
                     })
                     .collect();
                 let spreads: IndexSet<_> = args
@@ -1685,9 +1719,36 @@ impl Graph {
                     || matches!(&callee.kind, ExprKind::Member { prop, .. } if prop == "match")
                     || matches!(&callee.kind, ExprKind::Member { obj, prop, .. } if prop == "from" && argv.len() == 1 && matches!(&obj.kind, ExprKind::Ident(n) if n == "Array"))
                     || matches!(&callee.kind, ExprKind::Member { prop, .. } if matches!(prop.as_str(), "replace" | "replaceAll") && matches!(args.get(1), Some(ArrEl::Item(Expr { kind: ExprKind::Str(_), .. }))));
+                let known_callee = match &callee.kind {
+                    ExprKind::Ident(name) if !names.iter().rev().any(|s| s.contains_key(name)) => {
+                        env.lookup_with_scope(name).and_then(|(binding, scope)| {
+                            if binding.mutable
+                                || (self.javascript_modules.contains(&env.module)
+                                    && super::module_binding_cell(name, &binding, scope, env.module).is_some())
+                            {
+                                return None;
+                            }
+                            match &binding.value {
+                                Value::Closure(c) if !self.javascript_modules.contains(&c.func.module) => {
+                                    Some(c.func.span)
+                                }
+                                _ => None,
+                            }
+                        })
+                    }
+                    _ => None,
+                };
                 if !builtin {
-                    self.call_events.insert(e.span, owner);
                     self.escaped.extend(argv.iter().flatten().cloned());
+                    let pure_args = args.iter().all(|a| matches!(a, ArrEl::Item(e) if is_pure_call_arg(e)));
+                    if let Some(target) = known_callee.filter(|_| pure_args) {
+                        self.known_direct_calls.insert(e.span, (owner, target));
+                    } else {
+                        self.call_events.insert(e.span, owner);
+                        if matches!(callee.kind, ExprKind::Member { .. } | ExprKind::Index { .. }) {
+                            self.has_potential_mutation = true;
+                        }
+                    }
                 }
                 let fresh_result = matches!(&callee.kind, ExprKind::Member { prop, .. } if matches!(prop.as_str(), "map" | "filter" | "reduce" | "concat" | "slice" | "flat" | "flatMap" | "toReversed" | "toSorted" | "split" | "match" | "keys" | "values" | "entries" | "from" | "fromEntries" | "replace" | "replaceAll" | "trim" | "trimStart" | "trimEnd" | "toUpperCase" | "toLowerCase"));
                 if !fresh_result {
@@ -1936,6 +1997,7 @@ impl Graph {
                     let (ArrEl::Item(e) | ArrEl::Spread(e)) = item;
                     let src = self.expr(e, names, env, owner);
                     let src = if matches!(item, ArrEl::Spread(_)) {
+                        self.property_read_functions.insert(owner);
                         src.map(|p| p.at(Step::Index))
                     } else {
                         src
@@ -1951,6 +2013,7 @@ impl Graph {
                             let step = match key {
                                 PropKey::Static(k) => Step::Field(k.clone()),
                                 PropKey::Computed(e) => {
+                                    self.property_read_functions.insert(owner);
                                     self.expr(e, names, env, owner);
                                     Step::Index
                                 }
@@ -1958,6 +2021,7 @@ impl Graph {
                             self.copy(src, Some(value.at(step)), owner);
                         }
                         Prop::Spread(e) => {
+                            self.property_read_functions.insert(owner);
                             let src = self.expr(e, names, env, owner);
                             self.copy_members(src, Some(value.clone()), owner, ClassCopyKind::Shallow);
                         }
@@ -1978,16 +2042,28 @@ impl Graph {
                     self.copy(src, Some(value.clone()), owner);
                 }
             }
-            ExprKind::Binary(_, a, b) | ExprKind::Instanceof(a, b) | ExprKind::In(a, b) => {
+            ExprKind::Binary(_, a, b) => {
                 self.expr(a, names, env, owner);
                 self.expr(b, names, env, owner);
                 return None;
             }
-            ExprKind::Unary(_, e) | ExprKind::IsNullish(e, _) => {
+            ExprKind::Instanceof(a, b) | ExprKind::In(a, b) => {
+                self.property_read_functions.insert(owner);
+                self.expr(a, names, env, owner);
+                self.expr(b, names, env, owner);
+                return None;
+            }
+            ExprKind::Unary(_, e) => {
+                self.property_read_functions.insert(owner);
+                self.expr(e, names, env, owner);
+                return None;
+            }
+            ExprKind::IsNullish(e, _) => {
                 self.expr(e, names, env, owner);
                 return None;
             }
             ExprKind::Template(_, exprs) => {
+                self.property_read_functions.insert(owner);
                 for e in exprs {
                     self.expr(e, names, env, owner);
                 }
@@ -2001,7 +2077,10 @@ impl Graph {
             | ExprKind::Undefined => {
                 return None;
             }
-            ExprKind::Class(_) | ExprKind::Regex { .. } | ExprKind::TemplateStrings { .. } => {}
+            ExprKind::Class(_) => {
+                self.property_read_functions.insert(owner);
+            }
+            ExprKind::Regex { .. } | ExprKind::TemplateStrings { .. } => {}
         }
         Some(value)
     }
@@ -2121,6 +2200,7 @@ impl Graph {
                 span,
                 ..
             } => {
+                self.property_read_functions.insert(owner);
                 let src = self.expr(iter, names, env, owner).map(|p| p.at(Step::Index));
                 let first_call = self.calls.len();
                 let before = self.history.get(&owner).cloned().unwrap_or_default();
@@ -2131,6 +2211,7 @@ impl Graph {
                 if *kind == DeclKind::Var
                     && let Pat::Id(name, _) = pat
                 {
+                    self.has_potential_mutation = true;
                     let target = self.ident(name, names, env);
                     self.copy(src, target, owner);
                 } else {
@@ -2148,6 +2229,7 @@ impl Graph {
                 body,
                 span,
             } => {
+                self.property_read_functions.insert(owner);
                 self.expr(iter, names, env, owner);
                 let first_call = self.calls.len();
                 let before = self.history.get(&owner).cloned().unwrap_or_default();
@@ -2717,6 +2799,48 @@ impl Graph {
         for (binding, view) in &self.parameter_views {
             views.entry(view.binding).or_default().push((*binding, view.clone()));
         }
+        let mut external_by_owner: IndexMap<Span, Vec<Span>> = IndexMap::new();
+        for &binding in &self.external {
+            if let Some(&owner) = self.bindings.get(&binding) {
+                external_by_owner.entry(owner).or_default().push(binding);
+            }
+        }
+        // Direct calls to immutable compiled TypeScript functions that perform no writes,
+        // property/iterator reads, unknown calls, or constructors (directly or transitively)
+        // cannot mutate state or leak their arguments.
+        let mut may_call_unknown: IndexSet<Span> = self.call_events.values().copied().collect();
+        may_call_unknown.extend(self.property_read_functions.iter().copied());
+        for (&owner, set) in self.function_writes.iter().chain(&self.function_numeric) {
+            if !set.order.is_empty() {
+                may_call_unknown.insert(owner);
+            }
+        }
+        for call in &self.calls {
+            if call.construction.is_some() {
+                may_call_unknown.insert(call.owner);
+            }
+        }
+        loop {
+            let before = may_call_unknown.len();
+            for &(owner, target) in self.known_direct_calls.values() {
+                if may_call_unknown.contains(&target) {
+                    may_call_unknown.insert(owner);
+                }
+            }
+            if may_call_unknown.len() == before {
+                break;
+            }
+        }
+        let may_have_getters =
+            !self.classes.is_empty() || !self.javascript_modules.is_empty() || self.has_potential_mutation;
+        let mut deferred_by_owner: IndexMap<Span, Vec<Span>> = IndexMap::new();
+        for (&event, &(owner, target)) in &self.known_direct_calls {
+            if may_call_unknown.contains(&target) || (may_have_getters && may_call_unknown.contains(&owner)) {
+                self.call_events.insert(event, owner);
+            } else {
+                deferred_by_owner.entry(owner).or_default().push(event);
+            }
+        }
         let mut solved = Solved::default();
         loop {
             let before = self.sizes();
@@ -2829,34 +2953,93 @@ impl Graph {
                 .extend(unread(&self.incoming, solved.numeric_incoming, end).cloned());
             solved.numeric_incoming = end;
             self.call_summaries(&mut solved);
+            if !deferred_by_owner.is_empty() {
+                let mut tainted: IndexSet<Span> = IndexSet::new();
+                for (&owner, set) in self.function_writes.iter().chain(&self.function_numeric) {
+                    if set.order.iter().any(|&id| {
+                        let place = &self.places[id as usize];
+                        !place.path.is_empty()
+                            || self.captured.contains(&place.binding)
+                            || self.bindings.get(&place.binding) != Some(&owner)
+                    }) {
+                        tainted.insert(owner);
+                    }
+                }
+                if !tainted.is_empty() {
+                    let edges = self.call_edges();
+                    loop {
+                        let before = tainted.len();
+                        for &(index, function) in &edges {
+                            if tainted.contains(&function) {
+                                tainted.insert(self.calls[index].owner);
+                            }
+                        }
+                        for &(owner, target) in self.known_direct_calls.values() {
+                            if tainted.contains(&target) {
+                                tainted.insert(owner);
+                            }
+                        }
+                        for (&child, &parent) in &self.created_by {
+                            if tainted.contains(&child) {
+                                tainted.insert(parent);
+                            }
+                        }
+                        if tainted.len() == before {
+                            break;
+                        }
+                    }
+                    let mut promoted = Vec::new();
+                    for (&owner, events) in &deferred_by_owner {
+                        if tainted.contains(&owner) || may_call_unknown.contains(&owner) {
+                            for &event in events {
+                                self.call_events.insert(event, owner);
+                            }
+                            promoted.push(owner);
+                        }
+                    }
+                    for owner in promoted {
+                        deferred_by_owner.swap_remove(&owner);
+                    }
+                }
+            }
+            let mut escaped_by_binding: IndexMap<Span, Vec<&Place>> = IndexMap::new();
+            for e in &self.escaped {
+                escaped_by_binding.entry(e.binding).or_default().push(e);
+            }
             let mut escaped = Vec::new();
             for (src, dest, owner) in &self.copies {
                 if self.reachable.contains(owner)
-                    && self
-                        .escaped
-                        .iter()
-                        .any(|e| e.binding == dest.binding && projected_suffix(&dest.path, &e.path).is_some())
+                    && escaped_by_binding
+                        .get(&dest.binding)
+                        .is_some_and(|escapes| escapes.iter().any(|e| projected_suffix(&dest.path, &e.path).is_some()))
                 {
                     escaped.push(src.clone());
                 }
             }
             self.escaped.extend(escaped);
             let end = self.escaped.len();
-            let invalidated: Vec<(Option<Span>, Id)> = unread(&self.escaped, solved.invalidated, end)
-                .map(|p| {
-                    let id = intern(&mut self.places, coarsened(p.at(Step::Descendants), &self.widened));
-                    (self.bindings.get(&p.binding).copied(), id)
-                })
-                .collect();
-            for (event, owner) in &self.call_events {
-                let set = self.write_events.entry(*event).or_default();
-                for (binding_owner, id) in &invalidated {
-                    if binding_owner.is_none_or(|binding_owner| binding_owner == *owner) {
-                        set.insert(*id);
+            for p in unread(&self.escaped, solved.escaped_indexed, end) {
+                let binding_owner = self.bindings.get(&p.binding).copied();
+                let id = intern(&mut self.places, coarsened(p.at(Step::Descendants), &self.widened));
+                solved.escaped_by_owner.entry(binding_owner).or_default().push(id);
+            }
+            solved.escaped_indexed = end;
+            for (&event, &owner) in &self.call_events {
+                let (local_seen, global_seen) = solved.invalidated_events.entry(event).or_default();
+                let set = self.write_events.entry(event).or_default();
+                if let Some(local_ids) = solved.escaped_by_owner.get(&Some(owner)) {
+                    for &id in local_ids.get(*local_seen..).unwrap_or_default() {
+                        set.insert(id);
                     }
+                    *local_seen = local_ids.len();
+                }
+                if let Some(global_ids) = solved.escaped_by_owner.get(&None) {
+                    for &id in global_ids.get(*global_seen..).unwrap_or_default() {
+                        set.insert(id);
+                    }
+                    *global_seen = global_ids.len();
                 }
             }
-            solved.invalidated = end;
             let mut by_binding: IndexMap<Span, Vec<(usize, &Place)>> = IndexMap::new();
             for (index, e) in self.escaped.iter().enumerate() {
                 by_binding.entry(e.binding).or_default().push((index, e));
@@ -2887,10 +3070,11 @@ impl Graph {
                         .map(place)
                         .any(|p| !p.path.is_empty() && escaped(p, escapes_seen));
                 if changes_external {
-                    let owner = self.event_owners.get(event);
-                    for binding in &self.external {
-                        if owner.is_some() && self.bindings.get(binding) == owner {
-                            paths.insert(intern(places, Place::new(*binding).at(Step::Descendants)));
+                    if let Some(owner) = self.event_owners.get(event)
+                        && let Some(bindings) = external_by_owner.get(owner)
+                    {
+                        for &binding in bindings {
+                            paths.insert(intern(places, Place::new(binding).at(Step::Descendants)));
                         }
                     }
                     solved.external_added.insert(*event);
@@ -2969,58 +3153,6 @@ impl Graph {
             }
         }
         drop(solved);
-        let mut entry_history: IndexMap<Span, IndexSet<Span>> = IndexMap::new();
-        // Call targets are fixed now. Both history passes use the same ordered targets.
-        let mut callees: IndexMap<usize, Vec<Span>> = IndexMap::new();
-        for (call, function) in self.call_edges() {
-            callees.entry(call).or_default().push(function);
-        }
-        loop {
-            let before = entry_history.values().map(IndexSet::len).sum::<usize>();
-            for (&index, targets) in &callees {
-                let call = &self.calls[index];
-                let mut prior = entry_history.get(&call.owner).cloned().unwrap_or_default();
-                prior.extend(&call.prior);
-                for &function in targets {
-                    entry_history.entry(function).or_default().extend(&prior);
-                }
-            }
-            if before == entry_history.values().map(IndexSet::len).sum::<usize>() {
-                break;
-            }
-        }
-        // Possible entry events invalidate reads. Only events preceding every
-        // entry may be discounted at creation: two calls can create different
-        // instances of the same lexical closure. Loop events may repeat after
-        // creation, so they are never creation predecessors.
-        let repeating: IndexSet<_> = self.loop_events.values().flatten().copied().collect();
-        let mut creation_entries = entry_history.clone();
-        for events in creation_entries.values_mut() {
-            events.retain(|event| !repeating.contains(event));
-        }
-        for root in &self.roots {
-            creation_entries.insert(*root, IndexSet::new());
-        }
-        loop {
-            let mut next: IndexMap<Span, IndexSet<Span>> =
-                self.roots.iter().map(|root| (*root, IndexSet::new())).collect();
-            for (&index, targets) in &callees {
-                let call = &self.calls[index];
-                let mut prior = creation_entries.get(&call.owner).cloned().unwrap_or_default();
-                prior.extend(call.prior.difference(&repeating));
-                for &function in targets {
-                    next.entry(function)
-                        .and_modify(|events| events.retain(|event| prior.contains(event)))
-                        .or_insert_with(|| prior.clone());
-                }
-            }
-            if next == creation_entries {
-                break;
-            }
-            creation_entries = next;
-        }
-        // Event histories share most of their events; union them by place number, with one
-        // membership bitset reused (and cleared) across every result set.
         let mut seen = IdSet::default();
         let mut union = |start: &[Id], events: &mut dyn Iterator<Item = &Span>| -> Vec<Id> {
             let sets = events.filter_map(|event| self.write_events.get(event));
@@ -3032,21 +3164,74 @@ impl Graph {
             }
             std::mem::take(&mut seen.order)
         };
-        let mut capture_writes: IndexMap<Span, Vec<Id>> = self
-            .function_writes
-            .iter()
-            .map(|(function, set)| (*function, set.order.clone()))
-            .collect();
-        for (function, prior) in &entry_history {
-            let mut created = self.created_prior.get(function).cloned().unwrap_or_default();
-            created.retain(|event| !repeating.contains(event));
-            if let Some(owner) = self.created_by.get(function) {
-                created.extend(creation_entries.get(owner).into_iter().flatten());
+        let mut capture_writes: IndexMap<Span, Vec<Id>> = IndexMap::new();
+        if !self.captured.is_empty() {
+            let mut entry_history: IndexMap<Span, IndexSet<Span>> = IndexMap::new();
+            // Call targets are fixed now. Both history passes use the same ordered targets.
+            let mut callees: IndexMap<usize, Vec<Span>> = IndexMap::new();
+            for (call, function) in self.call_edges() {
+                callees.entry(call).or_default().push(function);
             }
-            let mut events = prior.difference(&created).peekable();
-            if events.peek().is_some() {
-                let places = capture_writes.entry(*function).or_default();
-                *places = union(places, &mut events);
+            loop {
+                let before = entry_history.values().map(IndexSet::len).sum::<usize>();
+                for (&index, targets) in &callees {
+                    let call = &self.calls[index];
+                    let mut prior = entry_history.get(&call.owner).cloned().unwrap_or_default();
+                    prior.extend(&call.prior);
+                    for &function in targets {
+                        entry_history.entry(function).or_default().extend(&prior);
+                    }
+                }
+                if before == entry_history.values().map(IndexSet::len).sum::<usize>() {
+                    break;
+                }
+            }
+            // Possible entry events invalidate reads. Only events preceding every
+            // entry may be discounted at creation: two calls can create different
+            // instances of the same lexical closure. Loop events may repeat after
+            // creation, so they are never creation predecessors.
+            let repeating: IndexSet<_> = self.loop_events.values().flatten().copied().collect();
+            let mut creation_entries = entry_history.clone();
+            for events in creation_entries.values_mut() {
+                events.retain(|event| !repeating.contains(event));
+            }
+            for root in &self.roots {
+                creation_entries.insert(*root, IndexSet::new());
+            }
+            loop {
+                let mut next: IndexMap<Span, IndexSet<Span>> =
+                    self.roots.iter().map(|root| (*root, IndexSet::new())).collect();
+                for (&index, targets) in &callees {
+                    let call = &self.calls[index];
+                    let mut prior = creation_entries.get(&call.owner).cloned().unwrap_or_default();
+                    prior.extend(call.prior.difference(&repeating));
+                    for &function in targets {
+                        next.entry(function)
+                            .and_modify(|events| events.retain(|event| prior.contains(event)))
+                            .or_insert_with(|| prior.clone());
+                    }
+                }
+                if next == creation_entries {
+                    break;
+                }
+                creation_entries = next;
+            }
+            capture_writes = self
+                .function_writes
+                .iter()
+                .map(|(function, set)| (*function, set.order.clone()))
+                .collect();
+            for (function, prior) in &entry_history {
+                let mut created = self.created_prior.get(function).cloned().unwrap_or_default();
+                created.retain(|event| !repeating.contains(event));
+                if let Some(owner) = self.created_by.get(function) {
+                    created.extend(creation_entries.get(owner).into_iter().flatten());
+                }
+                let mut events = prior.difference(&created).peekable();
+                if events.peek().is_some() {
+                    let places = capture_writes.entry(*function).or_default();
+                    *places = union(places, &mut events);
+                }
             }
         }
         let mut summaries = |histories: &IndexMap<Span, IndexSet<Span>>| {
@@ -3186,6 +3371,24 @@ fn debug_dump(effects: &Effects, projections: u64, widened: &IndexMap<Span, Wide
     writeln!(file, "== effects ({} facts)", lines.len()).unwrap();
     for line in lines {
         writeln!(file, "{line}").unwrap();
+    }
+}
+
+fn is_pure_call_arg(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Ident(_)
+        | ExprKind::Num(_)
+        | ExprKind::BigInt(_)
+        | ExprKind::Str(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Null
+        | ExprKind::Undefined => true,
+        ExprKind::NonNull(inner) | ExprKind::As(inner, _) | ExprKind::Chain(inner) | ExprKind::IsNullish(inner, _) => {
+            is_pure_call_arg(inner)
+        }
+        ExprKind::Binary(_, a, b) | ExprKind::Logical(_, a, b) => is_pure_call_arg(a) && is_pure_call_arg(b),
+        ExprKind::Cond(t, a, b) => is_pure_call_arg(t) && is_pure_call_arg(a) && is_pure_call_arg(b),
+        _ => false,
     }
 }
 

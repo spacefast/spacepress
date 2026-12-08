@@ -5895,6 +5895,54 @@ export const m = mutation({ access: "admin" }, async (): Promise<number> => {
 export default defineConfig({ name: "inv5" });
 "#,
         ),
+        (
+            "instanceof-has-instance-invalidates-narrowed-field",
+            Some((
+                "sp/hasinst.mjs",
+                "export class K { static [Symbol.hasInstance](c) { c.box.v = null; return true; } }\n",
+            )),
+            r#"import { defineConfig, mutation } from "spacepress";
+import { K } from "./sp/hasinst.mjs";
+type Box = { v: number | null };
+type Holder = { box: Box };
+function check(c: Holder): boolean {
+  return c instanceof K;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const c: Holder = { box: { v: 2 } };
+  const b = c.box;
+  if (b.v !== null) {
+    check(c);
+    return b.v;
+  }
+  return 0;
+});
+export default defineConfig({ name: "inv6" });
+"#,
+        ),
+        (
+            "noop-escape-keeps-later-set-alias-invalidation",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null };
+function noop(_b: Box): void {}
+function change(b: Box): void {
+  b.v = null;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const s = new Set<Box>([{ v: 2 }]);
+  const a = Array.from(s.values())[0]!;
+  const b = Array.from(s.values())[0]!;
+  noop(b);
+  if (b.v !== null) {
+    change(a);
+    return b.v;
+  }
+  return 0;
+});
+export default defineConfig({ name: "inv7" });
+"#,
+        ),
     ];
     for (label, helper, source) in invalidation_cases {
         let dir = tempfile::tempdir().unwrap();
@@ -5922,10 +5970,11 @@ export default defineConfig({ name: "inv5" });
             "{label}: expected diagnostics only in spacepress.config.ts (not helper), got: {report}"
         );
         assert!(
-            diagnostics
-                .iter()
-                .any(|d| d["location"]["line"].as_u64() == Some(return_line)),
-            "{label}: expected diagnostic at post-call return line {return_line}, got: {report}"
+            diagnostics.iter().any(|d| {
+                d["location"]["line"].as_u64() == Some(return_line)
+                    && d["message"].as_str().unwrap_or("").contains("null")
+            }),
+            "{label}: expected null-narrowing diagnostic at post-call return line {return_line}, got: {report}"
         );
     }
 

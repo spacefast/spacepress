@@ -900,10 +900,11 @@ struct Graph {
     javascript_modules: IndexSet<usize>,
     javascript_functions: IndexSet<Span>,
     scalar_functions: IndexSet<Span>,
-    /// Direct calls to immutable compiled functions, deferred from `call_events` / `escaped`
-    /// unless the callee transitively invokes an unknown call.
-    known_direct_calls: IndexMap<Span, (Span, Span, Vec<Place>)>,
-    /// Functions that read object/array properties or iterate/spread values (which may invoke getters or iterators).
+    /// Direct calls to immutable compiled functions, deferred from `call_events`
+    /// unless the callee transitively invokes an unknown call or side effect.
+    known_direct_calls: IndexMap<Span, (Span, Span)>,
+    /// Functions that read object/array properties or run operations that can invoke user hooks
+    /// (getters, iterators, `Symbol.hasInstance`, `then`, string coercion).
     property_read_functions: IndexSet<Span>,
     classes: IndexSet<usize>,
     class_bases: IndexMap<Span, Span>,
@@ -1547,14 +1548,16 @@ impl Graph {
                 }
                 return member;
             }
-            ExprKind::NonNull(e)
-            | ExprKind::As(e, _)
-            | ExprKind::Chain(e)
-            | ExprKind::Await(e)
-            | ExprKind::Yield { arg: Some(e), .. } => {
+            ExprKind::NonNull(e) | ExprKind::As(e, _) | ExprKind::Chain(e) => {
                 return self.expr(e, names, env, owner);
             }
-            ExprKind::Yield { arg: None, .. } => {}
+            ExprKind::Await(e) | ExprKind::Yield { arg: Some(e), .. } => {
+                self.property_read_functions.insert(owner);
+                return self.expr(e, names, env, owner);
+            }
+            ExprKind::Yield { arg: None, .. } => {
+                self.property_read_functions.insert(owner);
+            }
             ExprKind::Update { target, .. } => {
                 if let Some(p) = self.expr(target, names, env, owner) {
                     self.record(EffectSet::WriteEvents, e.span, p.clone());
@@ -1722,12 +1725,11 @@ impl Graph {
                     _ => None,
                 };
                 if !builtin {
+                    self.escaped.extend(argv.iter().flatten().cloned());
                     if let Some(target) = known_callee {
-                        self.known_direct_calls
-                            .insert(e.span, (owner, target, argv.iter().flatten().cloned().collect()));
+                        self.known_direct_calls.insert(e.span, (owner, target));
                     } else {
                         self.call_events.insert(e.span, owner);
-                        self.escaped.extend(argv.iter().flatten().cloned());
                     }
                 }
                 let fresh_result = matches!(&callee.kind, ExprKind::Member { prop, .. } if matches!(prop.as_str(), "map" | "filter" | "reduce" | "concat" | "slice" | "flat" | "flatMap" | "toReversed" | "toSorted" | "split" | "match" | "keys" | "values" | "entries" | "from" | "fromEntries" | "replace" | "replaceAll" | "trim" | "trimStart" | "trimEnd" | "toUpperCase" | "toLowerCase"));
@@ -2021,7 +2023,13 @@ impl Graph {
                     self.copy(src, Some(value.clone()), owner);
                 }
             }
-            ExprKind::Binary(_, a, b) | ExprKind::Instanceof(a, b) | ExprKind::In(a, b) => {
+            ExprKind::Binary(_, a, b) => {
+                self.expr(a, names, env, owner);
+                self.expr(b, names, env, owner);
+                return None;
+            }
+            ExprKind::Instanceof(a, b) | ExprKind::In(a, b) => {
+                self.property_read_functions.insert(owner);
                 self.expr(a, names, env, owner);
                 self.expr(b, names, env, owner);
                 return None;
@@ -2031,6 +2039,7 @@ impl Graph {
                 return None;
             }
             ExprKind::Template(_, exprs) => {
+                self.property_read_functions.insert(owner);
                 for e in exprs {
                     self.expr(e, names, env, owner);
                 }
@@ -2785,7 +2794,7 @@ impl Graph {
         }
         loop {
             let before = may_call_unknown.len();
-            for &(owner, target, _) in self.known_direct_calls.values() {
+            for &(owner, target) in self.known_direct_calls.values() {
                 if may_call_unknown.contains(&target) {
                     may_call_unknown.insert(owner);
                 }
@@ -2794,10 +2803,9 @@ impl Graph {
                 break;
             }
         }
-        for (&event, (owner, target, args)) in &self.known_direct_calls {
-            if may_call_unknown.contains(target) {
-                self.call_events.insert(event, *owner);
-                self.escaped.extend(args.iter().cloned());
+        for (&event, &(owner, target)) in &self.known_direct_calls {
+            if may_call_unknown.contains(&target) {
+                self.call_events.insert(event, owner);
             }
         }
         let mut solved = Solved::default();

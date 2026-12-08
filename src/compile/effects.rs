@@ -2781,10 +2781,11 @@ impl Graph {
                 }
                 let call = &self.calls[index];
                 let impure = impure_functions.contains(&function);
+                let js_caller = self.javascript_functions.contains(&call.owner);
                 for (arg, param) in self.call_bindings(call, function) {
                     if let Some(arg) = arg
                         && impure
-                        && !self.scalar_params.contains(&param.binding)
+                        && (js_caller || !self.scalar_params.contains(&param.binding))
                     {
                         linked.push((arg, param, call.owner));
                     }

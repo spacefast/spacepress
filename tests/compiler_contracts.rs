@@ -4934,7 +4934,7 @@ echo \SpacePress\Js::jsonStringify($handler(new \SpacePress\JsObject(), new \Spa
         long_chain.push_str(&format!("  const v{i} = v{};\n", i - 1));
     }
     long_chain.push_str("  return { inner: v1100 };\n}\n");
-    let rejected_cases: [(&str, String); 26] = [
+    let rejected_cases: [(&str, String); 27] = [
         (
             "aliased-two-args",
             r#"import { defineConfig, mutation } from "spacepress";
@@ -5418,6 +5418,20 @@ export default defineConfig({ name: "s24" });
 "#
             .to_string(),
         ),
+        (
+            "js-relay-scalar-param-callback",
+            r#"import { defineConfig, mutation } from "spacepress";
+import { relay } from "./sp/relay.mjs";
+function identity(n: number | string): unknown { return n; }
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const x: { n: 0 | 1 } = { n: 1 };
+  relay(identity, x);
+  return x.n;
+});
+export default defineConfig({ name: "s25" });
+"#
+            .to_string(),
+        ),
     ];
     for (label, source) in rejected_cases {
         let dir = tempfile::tempdir().unwrap();
@@ -5474,6 +5488,13 @@ export default defineConfig({ name: "s24" });
             write_app(
                 dir.path().join("sp/assign2.mjs"),
                 "export function store(box, source) { Object.assign(box, source); }\n",
+            )
+            .unwrap();
+        }
+        if label == "js-relay-scalar-param-callback" {
+            write_app(
+                dir.path().join("sp/relay.mjs"),
+                "export function relay(fn, value) { fn(value).n++; }\n",
             )
             .unwrap();
         }

@@ -6015,6 +6015,37 @@ export default defineConfig({ name: "inv4d" });
 "#,
         ),
         (
+            "callback-reentering-enclosing-function-depth-clamped-wrapper",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null };
+const boxes: Map<string, Box> = new Map([["k", { v: 1 }]]);
+function getBox(): Box {
+  return boxes.get("k")!;
+}
+function makeReader(): () => number {
+  const leaf = getBox();
+  const t0 = { item: leaf };
+  const t1 = { item: t0 };
+  const b = { item: t1 };
+  leaf.v = null;
+  return (): number => {
+    if (b.item.item.item.v !== null) {
+      [0].forEach(makeReader);
+      return b.item.item.item.v;
+    }
+    return 0;
+  };
+}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const read = makeReader();
+  boxes.get("k")!.v = 1;
+  return read();
+});
+export default defineConfig({ name: "inv4e" });
+"#,
+        ),
+        (
             "getter-side-effect-invalidates-narrowed-field",
             None,
             r#"import { defineConfig, mutation } from "spacepress";
@@ -6591,7 +6622,11 @@ export default defineConfig({ name: "inv26" });
             .enumerate()
             .find_map(|(idx, line)| {
                 let trimmed = line.trim_start();
-                matches!(trimmed, "return b.v;" | "return b.v.n;" | "return b;").then_some((idx + 1) as u64)
+                matches!(
+                    trimmed,
+                    "return b.v;" | "return b.v.n;" | "return b.item.item.item.v;" | "return b;"
+                )
+                .then_some((idx + 1) as u64)
             })
             .unwrap_or_else(|| panic!("{label}: missing `return b.v` or `return b;` line"));
         let diagnostics = report["diagnostics"].as_array().unwrap();

@@ -2815,18 +2815,13 @@ impl Graph {
             }
         }
         let may_have_getters = !self.classes.is_empty() || !self.javascript_modules.is_empty();
-        let mut owners_with_field_writes: IndexSet<Span> = IndexSet::new();
-        for (&owner, set) in self.function_writes.iter().chain(&self.function_numeric) {
-            if set.order.iter().any(|&id| !self.places[id as usize].path.is_empty()) {
-                owners_with_field_writes.insert(owner);
-            }
-        }
+        let mut deferred_by_owner: IndexMap<Span, Vec<Span>> = IndexMap::new();
         for (&event, &(owner, target)) in &self.known_direct_calls {
-            if may_call_unknown.contains(&target)
-                || owners_with_field_writes.contains(&owner)
-                || (may_have_getters && self.property_read_functions.contains(&owner))
+            if may_call_unknown.contains(&target) || (may_have_getters && self.property_read_functions.contains(&owner))
             {
                 self.call_events.insert(event, owner);
+            } else {
+                deferred_by_owner.entry(owner).or_default().push(event);
             }
         }
         let mut solved = Solved::default();
@@ -2941,6 +2936,26 @@ impl Graph {
                 .extend(unread(&self.incoming, solved.numeric_incoming, end).cloned());
             solved.numeric_incoming = end;
             self.call_summaries(&mut solved);
+            if !deferred_by_owner.is_empty() {
+                let mut promoted = Vec::new();
+                for (&owner, events) in &deferred_by_owner {
+                    let has_field_write = self
+                        .function_writes
+                        .get(&owner)
+                        .into_iter()
+                        .chain(self.function_numeric.get(&owner))
+                        .any(|set| set.order.iter().any(|&id| !self.places[id as usize].path.is_empty()));
+                    if has_field_write {
+                        for &event in events {
+                            self.call_events.insert(event, owner);
+                        }
+                        promoted.push(owner);
+                    }
+                }
+                for owner in promoted {
+                    deferred_by_owner.swap_remove(&owner);
+                }
+            }
             let mut escaped_by_binding: IndexMap<Span, Vec<&Place>> = IndexMap::new();
             for e in &self.escaped {
                 escaped_by_binding.entry(e.binding).or_default().push(e);

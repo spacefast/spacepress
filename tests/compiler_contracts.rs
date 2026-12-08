@@ -6068,6 +6068,28 @@ export const m = mutation({ access: "admin" }, async (): Promise<number> => {
 export default defineConfig({ name: "inv12" });
 "#,
         ),
+        (
+            "callback-field-write-before-noop-invalidates-set-alias-narrowing",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null };
+function noop(_b: Box): void {}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const s = new Set<Box>([{ v: 2 }]);
+  const a = Array.from(s.values())[0]!;
+  const b = Array.from(s.values())[0]!;
+  if (b.v !== null) {
+    [a].forEach((x) => {
+      x.v = null;
+    });
+    noop(b);
+    return b.v;
+  }
+  return 0;
+});
+export default defineConfig({ name: "inv13" });
+"#,
+        ),
     ];
     for (label, helper, source) in invalidation_cases {
         let dir = tempfile::tempdir().unwrap();

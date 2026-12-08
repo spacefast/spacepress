@@ -1385,6 +1385,9 @@ impl Graph {
             },
         );
         for (name, is_static, f) in &class.class.methods {
+            if matches!(name.as_str(), "valueOf" | "toString") {
+                self.has_coercion_hook = true;
+            }
             self.methods.insert(f.span);
             let method_env = Scope::new(Some(env.clone()), env.module);
             method_env.vars.borrow_mut().insert(
@@ -1577,6 +1580,11 @@ impl Graph {
                 self.history.entry(owner).or_default().insert(e.span);
             }
             ExprKind::Assign { target, value, op } => {
+                if matches!(&target.kind, ExprKind::Index { .. })
+                    || matches!(&target.kind, ExprKind::Member { prop, .. } if matches!(prop.as_str(), "valueOf" | "toString"))
+                {
+                    self.has_coercion_hook = true;
+                }
                 let target = self.expr(target, names, env, owner);
                 let src = self.expr(value, names, env, owner);
                 if let Some(p) = &target {
@@ -2009,6 +2017,7 @@ impl Graph {
                                     Step::Field(k.clone())
                                 }
                                 PropKey::Computed(e) => {
+                                    self.has_coercion_hook = true;
                                     self.property_read_functions.insert(owner);
                                     self.expr(e, names, env, owner);
                                     Step::Index

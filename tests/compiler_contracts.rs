@@ -6187,6 +6187,59 @@ export const m = mutation({ access: "admin" }, async (): Promise<number> => {
 export default defineConfig({ name: "inv17" });
 "#,
         ),
+        (
+            "computed-key-valueof-in-split-reader-invalidates-narrowing",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null };
+function noop(_b: Box, _s: string): void {}
+function read(b: Box, obj: Record<string, unknown>): number {
+  if (b.v !== null) {
+    noop(b, "" + obj);
+    return b.v;
+  }
+  return 0;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const b: Box = { v: 2 };
+  const key = "valueOf";
+  const obj = {
+    [key]: () => {
+      b.v = null;
+      return 0;
+    },
+  };
+  return read(b, obj);
+});
+export default defineConfig({ name: "inv18" });
+"#,
+        ),
+        (
+            "assigned-valueof-saved-unary-in-split-reader-invalidates-narrowing",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null };
+function noop(_b: Box, _n: number): void {}
+function read(b: Box, obj: { valueOf?: () => number }): number {
+  if (b.v !== null) {
+    const n = +obj;
+    noop(b, n);
+    return b.v;
+  }
+  return 0;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const b: Box = { v: 2 };
+  const obj: { valueOf?: () => number } = {};
+  obj.valueOf = () => {
+    b.v = null;
+    return 0;
+  };
+  return read(b, obj);
+});
+export default defineConfig({ name: "inv19" });
+"#,
+        ),
     ];
     for (label, helper, source) in invalidation_cases {
         let dir = tempfile::tempdir().unwrap();

@@ -4934,7 +4934,7 @@ echo \SpacePress\Js::jsonStringify($handler(new \SpacePress\JsObject(), new \Spa
         long_chain.push_str(&format!("  const v{i} = v{};\n", i - 1));
     }
     long_chain.push_str("  return { inner: v1100 };\n}\n");
-    let rejected_cases: [(&str, String); 25] = [
+    let rejected_cases: [(&str, String); 26] = [
         (
             "aliased-two-args",
             r#"import { defineConfig, mutation } from "spacepress";
@@ -5077,7 +5077,7 @@ export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
   const arg = { v: { v: { v: x } } };
   const leaf = un(arg.v);
   leaf.count++;
-  return x.count;
+  return arg.v.v.v.count;
 });
 export default defineConfig({ name: "s7" });
 "#
@@ -5399,6 +5399,25 @@ export default defineConfig({ name: "s23" });
 "#
             .to_string(),
         ),
+        (
+            "js-object-assign-store-pair",
+            r#"import { defineConfig, mutation } from "spacepress";
+import { store } from "./sp/assign2.mjs";
+type Box = { x: { n: 0 | 1 } };
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const src: Box = { x: { n: 1 } };
+  const a: Box = { x: { n: 0 } };
+  const b: Box = { x: { n: 0 } };
+  store(a, src);
+  store(b, src);
+  const wide: { n: number } = a.x;
+  wide.n++;
+  return b.x.n;
+});
+export default defineConfig({ name: "s24" });
+"#
+            .to_string(),
+        ),
     ];
     for (label, source) in rejected_cases {
         let dir = tempfile::tempdir().unwrap();
@@ -5448,6 +5467,13 @@ export default defineConfig({ name: "s23" });
             write_app(
                 dir.path().join("sp/define.mjs"),
                 "export function defineX(box, p) { Object.defineProperty(box, \"x\", { value: p, writable: true, enumerable: true, configurable: true }); }\n",
+            )
+            .unwrap();
+        }
+        if label == "js-object-assign-store-pair" {
+            write_app(
+                dir.path().join("sp/assign2.mjs"),
+                "export function store(box, source) { Object.assign(box, source); }\n",
             )
             .unwrap();
         }
@@ -5548,6 +5574,35 @@ export default defineConfig({ name: "inv3" });
             "{label}: expected narrowed field read after mutating call to be rejected: {report}"
         );
     }
+
+    // An empty helper must not invalidate a narrowed field on a local alias.
+    let noop_alias = tempfile::tempdir().unwrap();
+    write_app(
+        noop_alias.path().join("spacepress.config.ts"),
+        r#"import { defineConfig, mutation } from "spacepress";
+type Box = { inner: { v: number | null } };
+function noop(_box: Box): void {}
+function read(box: Box): number {
+  const leaf = box.inner;
+  if (leaf.v !== null) {
+    noop(box);
+    return leaf.v;
+  }
+  return 0;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  return read({ inner: { v: 2 } });
+});
+export default defineConfig({ name: "noop-alias" });
+"#,
+    )
+    .unwrap();
+    let (out, report) = checked(noop_alias.path());
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "empty helper should not invalidate narrowed field on local alias: {report}"
+    );
 
     // A computed destructuring read must not falsely alias independent sibling fields.
     let computed_read = tempfile::tempdir().unwrap();

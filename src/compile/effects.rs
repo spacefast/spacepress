@@ -60,10 +60,7 @@ fn projected_suffix<'a>(path: &'a [Step], prefix: &[Step]) -> Option<&'a [Step]>
             return Some(&[]);
         }
         let actual = path.get(i)?;
-        if matches!(
-            actual,
-            Step::Descendants | Step::TypedDescendants(_) | Step::DynamicDescendants
-        ) {
+        if matches!(actual, Step::TypedDescendants(_) | Step::DynamicDescendants) {
             return Some(&path[i..]);
         }
         if actual != step
@@ -373,9 +370,6 @@ fn invalidate_paths<'a>(
     paths.filter(|p| p.binding == binding).fold(ty.clone(), |ty, p| {
         match projected_suffix(&p.path, view) {
             // A summary above the view can replace the viewed value itself.
-            Some(path @ [Step::Descendants, ..]) if p.path.len() - path.len() < view.len() => {
-                restore_constraint(&ty, constraint)
-            }
             Some(path @ [Step::TypedDescendants(name), ..])
                 if summary_may_replace(name.as_deref(), view.get(p.path.len() - path.len()..)) =>
             {
@@ -2761,6 +2755,10 @@ impl Graph {
         }
         for call in &self.calls {
             impure_functions.insert(call.owner);
+        }
+        impure_functions.extend(self.call_events.values().copied());
+        for (_, _, _, owner) in &self.borrowed_slices {
+            impure_functions.insert(*owner);
         }
         for &binding in &self.captured {
             if let Some(&owner) = self.bindings.get(&binding) {

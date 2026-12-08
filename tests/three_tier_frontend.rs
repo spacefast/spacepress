@@ -820,3 +820,182 @@ export function Widget({ text }: { text: string }) {
         "changing an npm dependency of a plugin React island must change the plugin browser approval digest"
     );
 }
+
+#[test]
+fn reactive_list_template_handles_inline_filter_callbacks_without_null_item_crash() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(
+        root,
+        "spacepress.config.ts",
+        "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"checklist-repro\" });\n",
+    );
+    write(
+        root,
+        "sp/components/Checklist.tsx",
+        r#""use client";
+import { useState } from "react";
+
+type Item = { key: string; label: string };
+type Group = { key: string; title: string; items: Item[] };
+type DoneRow = { id: number; itemKey: string; stamp: string };
+
+export function Checklist({ groups, rows }: { groups: Group[]; rows: DoneRow[] }) {
+  const [doneKeys, setDoneKeys] = useState<string[]>(["a-1"]);
+  return (
+    <div className="cl">
+      {groups.map((g) => (
+        <section key={g.key} className="grp">
+          <h3>{g.title}</h3>
+          <span className="gc">
+            {g.items.filter((it) => doneKeys.includes(it.key)).length}/{g.items.length}
+          </span>
+          <ul>
+            {g.items.map((it) => (
+              <li key={it.key}>
+                <span>{it.label}</span>
+                {rows
+                  .filter((c) => c.itemKey === it.key && !!c.stamp)
+                  .map((c) => (
+                    <span key={c.id} className="st">
+                      Done {c.stamp}
+                    </span>
+                  ))}
+              </li>
+            ))}
+          </ul>
+          <button type="button" onClick={() => setDoneKeys([...doneKeys])}>
+            Refresh
+          </button>
+        </section>
+      ))}
+    </div>
+  );
+}
+"#,
+    );
+    write(
+        root,
+        "sp/app/page.tsx",
+        r#"import { Checklist } from "../components/Checklist";
+
+const GROUPS = [
+  {
+    key: "g1",
+    title: "Group 1",
+    items: [
+      { key: "a-1", label: "First" },
+      { key: "a-2", label: "Second" },
+    ],
+  },
+];
+
+const ROWS = [{ id: 1, itemKey: "a-1", stamp: "Dec 8, 2026" }];
+
+export default function Home() {
+  return <Checklist groups={GROUPS} rows={ROWS} />;
+}
+"#,
+    );
+
+    let built = compile_ok(root);
+
+    // Execute the compiled PHP directly against the SpacePress runtime to prove rendering `/`
+    // does not throw `SpacePress\JsError: Cannot read properties of null or undefined`.
+    let functions_path = root.join("functions.php");
+    fs::write(&functions_path, &built.functions_php).unwrap();
+    let runtime_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime");
+    let driver = r#"
+$runtime = $argv[1];
+$functions = $argv[2];
+spl_autoload_register(static function (string $class) use ($runtime): void {
+    if (!str_starts_with($class, 'SpacePress\\')) return;
+    $rel = str_replace('\\', '/', $class) . '.php';
+    $path = $runtime . '/' . $rel;
+    if (is_file($path)) require_once $path;
+});
+require_once $functions;
+$node = \SpacePressApp\app_page__default();
+echo $node->html();
+"#;
+    let out = std::process::Command::new("php")
+        .arg("-r")
+        .arg(driver)
+        .arg(&runtime_dir)
+        .arg(&functions_path)
+        .output()
+        .expect("php must be available to run render test");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "compiled PHP threw during render:\nstderr:\n{stderr}\nstdout:\n{stdout}\nfunctions.php:\n{}",
+        built.functions_php
+    );
+    assert!(
+        stdout.contains(">1</span>/<span") && stdout.contains(">2</span>"),
+        "expected rendered group count 1/2 in HTML:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("Done ") && stdout.contains("Dec 8, 2026"),
+        "expected rendered nested filtered stamp in HTML:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("data-wp-each--c="),
+        "expected nested filtered .map() to lower to a reactive data-wp-each--c list:\n{stdout}"
+    );
+
+    // Verify the generated JS store keeps the `.filter((it) => ...)` parameter shadowed rather
+    // than rewriting it to `context.it`.
+    let client_js = &built
+        .schema
+        .islands
+        .get("checklist-repro/Checklist")
+        .expect("expected compiled Checklist island")
+        .source;
+    assert!(
+        client_js.contains("context.g.items.filter(((it) => context.doneKeys.includes(it.key))).length"),
+        "expected reactive getter for group count with shadowed `it` param:\n{client_js}"
+    );
+    assert!(
+        client_js.contains("context.rows.filter(((c) => ((c.itemKey === context.it.key) && (!(!c.stamp)))))"),
+        "expected reactive getter for nested filtered rows:\n{client_js}"
+    );
+}
+
+#[test]
+fn server_only_expression_reading_reactive_list_item_is_refused_at_compile_time() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(
+        root,
+        "spacepress.config.ts",
+        "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"item-refuse\" });\n",
+    );
+    write(
+        root,
+        "sp/components/BadList.tsx",
+        r#""use client";
+
+type Group = { key: string; title: string };
+
+export function BadList({ groups }: { groups: Group[] }) {
+  return (
+    <div>
+      {groups.map((g) => (
+        <div key={g.key} title={String([g.title].map(async (t) => t).length)}>
+          {g.title}
+        </div>
+      ))}
+    </div>
+  );
+}
+"#,
+    );
+
+    let err = compile_err(root);
+    assert!(
+        err.contains("`g` is a reactive list item"),
+        "expected compile-time refusal when server-only expression reads list item `g`, got:\n{err}"
+    );
+}

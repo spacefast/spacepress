@@ -8328,6 +8328,18 @@ impl<'a, 'p> Compiler<'a, 'p> {
                             }
                             _ => continue,
                         },
+                        Some(ctx) if ctx.template => {
+                            if let Some(item) = ctx.analysis.reads_item(value) {
+                                return Err(crate::client_component::refuse(
+                                    value.span,
+                                    format!(
+                                        "`{item}` is a reactive list item and can't be read in a server-only attribute"
+                                    ),
+                                    "use plain expressions on state, props and the list item, or compute the value before the JSX",
+                                ));
+                            }
+                            value
+                        }
                         _ => value,
                     };
                     if name == "key" && self.client.is_some() {
@@ -8344,6 +8356,16 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     entries.push(format!("{} => {}", php_str(name), php));
                 }
                 JsxAttr::Spread(value) => {
+                    if let Some(ctx) = self.client.as_ref()
+                        && ctx.template
+                        && let Some(item) = ctx.analysis.reads_item(value)
+                    {
+                        return Err(crate::client_component::refuse(
+                            value.span,
+                            format!("`{item}` is a reactive list item and can't be spread in a list template"),
+                            "write the attributes out directly so the browser can bind each one",
+                        ));
+                    }
                     let v = self.expr(value)?;
                     let v = self.finish_value(v, value.span)?;
                     // Only a spread with a closed set of keys: each key meets the rules as if written out.
@@ -8426,6 +8448,17 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 if let Some(reactive) = self.client_reactive(child)? {
                     out.push(self.client_reactive_php(child, reactive)?);
                     continue;
+                }
+                if let Some(ctx) = self.client.as_ref()
+                    && ctx.template
+                    && !ctx.analysis.reactive(child)
+                    && let Some(item) = ctx.analysis.reads_item(child)
+                {
+                    return Err(crate::client_component::refuse(
+                        child.span,
+                        format!("`{item}` is a reactive list item and can't be read in a server-only expression"),
+                        "use plain expressions on state, props and the list item, or compute the value before the JSX",
+                    ));
                 }
                 let v = self.expr(child)?;
                 let v = self.finish_value(v, child.span)?;

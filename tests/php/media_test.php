@@ -376,4 +376,145 @@ eq( 'bulk reads preserve each attachment', array_map( static fn ( $id ) => $batc
 update_post_meta( $batch_ids[0], '_wp_attachment_image_alt', 'updated' );
 eq( 'a core write invalidates the primed attachment metadata', \SpacePress\db()->media()->getMany( $batch_ids )[ $batch_ids[0] ]['alt'], 'updated' );
 
+// ---- the S3 uploads backend's egress ------------------------------------------------------------------------------
+// The endpoint comes from the app's config, so the S3 client gets fetch()'s address policy: a loopback,
+// private or link-local endpoint is refused before any connection, the checked address is the one
+// connected to, and no redirect is followed. A local store stands in for S3: it logs each request
+// line and answers with $store/status (200 unless told otherwise) and $store/location.
+$store = sys_get_temp_dir() . '/spacepress-s3-store-' . bin2hex( random_bytes( 4 ) );
+@mkdir( $store );
+file_put_contents(
+	"$store/serve.php",
+	<<<'PHP'
+<?php
+[, $dir] = $argv;
+while ($conn = stream_socket_accept(STDIN, -1)) {
+    stream_set_timeout($conn, 5);
+    do {
+        $head = '';
+        while (!str_contains($head, "\r\n\r\n") && ($c = fread($conn, 1)) !== false && $c !== '') {
+            $head .= $c;
+        }
+        if ($head === '') {
+            break;
+        }
+        file_put_contents("$dir/log", strtok($head, "\r\n") . "\n", FILE_APPEND);
+        $status = (int) (@file_get_contents("$dir/status") ?: 200);
+        $location = @file_get_contents("$dir/location");
+        $keep = is_file("$dir/keepalive");
+        $body = 'stored-bytes';
+        fwrite($conn, "HTTP/1.1 $status X\r\n" . ($location ? "Location: $location\r\n" : '') . "Content-Type: text/plain\r\nContent-Length: " . strlen($body) . "\r\nConnection: " . ($keep ? 'keep-alive' : 'close') . "\r\n\r\n$body");
+    } while ($keep);
+    fclose($conn);
+}
+PHP
+);
+$serve   = static function ( string $address ) use ( $store ): int {
+	$listener = stream_socket_server( "tcp://$address:0" );
+	$port     = (int) substr( strrchr( stream_socket_get_name( $listener, false ), ':' ), 1 );
+	$server   = proc_open(
+		array( PHP_BINARY, "$store/serve.php", $store ),
+		array(
+			0 => $listener,
+			2 => array( 'file', '/dev/null', 'w' ),
+		),
+		$pipes
+	);
+	fclose( $listener );
+	register_shutdown_function( static fn () => proc_terminate( $server ) );
+	return $port;
+};
+$port    = $serve( '127.0.0.1' );
+register_shutdown_function( static fn () => exec( 'rm -rf ' . escapeshellarg( $store ) ) );
+$requests = static fn (): array => is_file( "$store/log" ) ? file( "$store/log", FILE_IGNORE_NEW_LINES ) : array();
+$s3       = static fn ( string $endpoint ): \SpacePress\Media\S3 => new \SpacePress\Media\S3(
+	array(
+		'bucket'      => 'bucket',
+		'endpoint'    => $endpoint,
+		'pathStyle'   => true,
+		'credentials' => array(
+			'accessKeyId'     => 'test-key',
+			'secretAccessKey' => 'test-secret',
+		),
+	)
+);
+$read     = static function ( \SpacePress\Media\S3 $client, string $key ): string {
+	try {
+		ob_start();
+		( $client->stream( $key ) )();
+		return ob_get_clean();
+	} catch ( \SpacePress\HttpError $e ) {
+		ob_end_clean();
+		return $e->errorCode;
+	}
+};
+$refused = array();
+foreach ( array( "http://127.0.0.1:$port", "http://[::1]:$port", 'http://10.0.0.5:9000', 'http://169.254.169.254', 'https://uploads.space.fast' ) as $endpoint ) {
+	$refused[] = $read( $s3( $endpoint ), 'k' );
+	try {
+		$s3( $endpoint )->delete( 'k' );
+		$refused[] = 'deleted';
+	} catch ( \SpacePress\HttpError $e ) {
+		$refused[] = $e->errorCode;
+	}
+}
+eq( 'an S3 endpoint on a loopback, private, link-local or platform address is refused', array_unique( $refused ), array( 'uploads_unavailable' ) );
+eq( '…before any request reaches it', $requests(), array() );
+
+// A site plugin opens one named store, as for fetch(): `storage.test` has no DNS answer, so a
+// successful read proves the client connected to the checked address it was pinned to.
+add_filter( 'sp_fetch_resolve', static fn ( $answer, $host ) => 'storage.test' === $host ? array( '127.0.0.1' ) : $answer, 10, 2 );
+add_filter( 'sp_fetch_allow_address', static fn ( $open, $address, $host ) => $open || ( 'storage.test' === $host && '127.0.0.1' === $address ), 10, 3 );
+eq( 'a permitted S3 endpoint streams the object', $read( $s3( "http://storage.test:$port" ), 'k' ), 'stored-bytes' );
+eq( '…through one pinned GET', $requests(), array( 'GET /bucket/k HTTP/1.1' ) );
+file_put_contents( "$store/status", '302' );
+file_put_contents( "$store/location", "http://127.0.0.1:$port/bucket/elsewhere" );
+eq( 'an S3 redirect is not followed', $read( $s3( "http://storage.test:$port" ), 'k' ), 'uploads_unavailable' );
+eq( '…the store saw only the first request', count( $requests() ), 2 );
+unlink( "$store/status" );
+unlink( "$store/location" );
+unlink( "$store/log" );
+
+// One client keeps its connection to the store open across requests, as S3 does. Its host is
+// resolved and checked once: a later answer (S3 rotates its addresses) neither moves the pin away
+// from the open connection nor fails the next request.
+touch( "$store/keepalive" );
+$answers = 0;
+add_filter(
+	'sp_fetch_resolve',
+	static function ( $answer, $host ) use ( &$answers ) {
+		return 'rotating.test' === $host ? array( 0 === $answers++ % 2 ? '127.0.0.1' : '127.0.0.2' ) : $answer;
+	},
+	10,
+	2
+);
+add_filter( 'sp_fetch_allow_address', static fn ( $open, $address, $host ) => $open || ( 'rotating.test' === $host && in_array( $address, array( '127.0.0.1', '127.0.0.2' ), true ) ), 10, 3 );
+$client = $s3( "http://rotating.test:$port" );
+eq( 'a client reading through a kept-alive connection survives a rotating DNS answer', array( $read( $client, 'a' ), $read( $client, 'b' ), $read( $client, 'c' ) ), array( 'stored-bytes', 'stored-bytes', 'stored-bytes' ) );
+eq( '…resolving its host once', $answers, 1 );
+unset( $client );
+unlink( "$store/keepalive" );
+unlink( "$store/log" );
+
+// An endpoint given as a public IPv6 literal connects to that address (nothing to resolve); `::1`
+// stands in for a public address, opened as above.
+$port6 = $serve( '[::1]' );
+add_filter( 'sp_fetch_allow_address', static fn ( $open, $address, $host ) => $open || ( '::1' === $host && '::1' === $address ), 10, 3 );
+eq( 'an IPv6-literal S3 endpoint streams the object', $read( $s3( "http://[::1]:$port6" ), 'k' ), 'stored-bytes' );
+eq( '…through one GET', $requests(), array( 'GET /bucket/k HTTP/1.1' ) );
+// The client is handed no resolve entry for an IP literal (libcurl can't parse an IPv6 literal as a
+// CURLOPT_RESOLVE host and fails the request), and a pinned name for a host name.
+$handed = array();
+$egress = new \SpacePress\Media\S3Egress(
+	new \SpacePress\Vendor\Symfony\Component\HttpClient\MockHttpClient(
+		static function ( string $method, string $url, array $options ) use ( &$handed ) {
+			$handed[] = $options['resolve'] ?? null;
+			return new \SpacePress\Vendor\Symfony\Component\HttpClient\Response\MockResponse( 'ok' );
+		}
+	)
+);
+$egress->request( 'GET', 'http://[::1]/bucket/k' )->getContent();
+$egress->request( 'GET', 'http://storage.test/bucket/k' )->getContent();
+eq( 'S3 egress pins a host name but hands an IP literal no resolve entry', $handed, array( null, array( 'storage.test' => '127.0.0.1' ) ) );
+
 finish( 'media_test' );

@@ -4940,6 +4940,76 @@ export const run = mutation({ access: "admin" }, async (_ctx, { n }: { n: number
         );
     }
 
+    // Realistic app shape with classes, field writes, property reads, shared object helpers,
+    // and method calls must also scale linearly in solver facts (not quadratically across handlers).
+    let realistic = |num_handlers: usize, num_helpers: usize| -> String {
+        let mut source = String::from(
+            r#"import { defineConfig, mutation } from "spacepress";
+type Item = { id: number; label: string; count: number | null };
+class Logger { prefix = "app"; format(s: string) { return this.prefix + ":" + s; } }
+"#,
+        );
+        for h in 0..num_helpers {
+            source.push_str(&format!(
+                "function helper{h}(x: Item): Item {{ return {{ id: x.id + {h}, label: x.label, count: x.count }}; }}\n"
+            ));
+        }
+        for i in 0..num_handlers {
+            let h0 = i % num_helpers;
+            let h1 = (i + 1) % num_helpers;
+            source.push_str(&format!(
+                r#"export const action{i} = mutation({{ access: "admin" }}, async (_ctx, {{ id, label }}: {{ id: number; label: string }}) => {{
+  const logger = new Logger();
+  const base: Item = {{ id, label, count: 1 }};
+  const a = helper{h0}(base);
+  const b = helper{h1}(a);
+  b.count = 2;
+  const tag = logger.format(b.label);
+  return {{ id: b.id, tag, count: b.count }};
+}});
+"#
+            ));
+        }
+        source.push_str("export default defineConfig({ name: \"realistic-handlers\" });\n");
+        source
+    };
+    let measure_realistic = |num_handlers: usize| -> (u64, u64) {
+        let project = tempfile::tempdir().unwrap();
+        let work = project.path().join("work.txt");
+        write_app(project.path().join("spacepress.config.ts"), realistic(num_handlers, 10)).unwrap();
+        let out = first()
+            .args(["check", "--json"])
+            .arg(project.path())
+            .env("SP_DEBUG_EFFECTS_WORK", &work)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+        if cfg!(debug_assertions) {
+            let text = std::fs::read_to_string(&work).expect("debug builds record solver work");
+            let field = |name: &str| -> u64 {
+                text.split_whitespace()
+                    .find_map(|part| part.strip_prefix(name)?.strip_prefix('='))
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or_else(|| panic!("{name} in {text:?}"))
+            };
+            (field("projections"), field("facts"))
+        } else {
+            (0, 0)
+        }
+    };
+    let (real_proj_50, real_facts_50) = measure_realistic(50);
+    let (real_proj_100, real_facts_100) = measure_realistic(100);
+    if cfg!(debug_assertions) {
+        assert!(
+            real_facts_100 < 100_000 && real_proj_100 < 100_000,
+            "realistic app blew up: 100 handlers used {real_proj_100} projections and {real_facts_100} facts"
+        );
+        assert!(
+            real_facts_100 <= 3 * real_facts_50.max(1) && real_proj_100 <= 3 * real_proj_50.max(1),
+            "realistic app grew superlinearly: 50=({real_proj_50}, {real_facts_50}) vs 100=({real_proj_100}, {real_facts_100})"
+        );
+    }
+
     // Soundness check: a helper that returns or stores a parameter still propagates mutations
     // back to the caller's argument.
     let sound = tempfile::tempdir().unwrap();
@@ -5869,6 +5939,135 @@ export default defineConfig({ name: "inv4" });
 "#,
         ),
         (
+            "escaped-callback-local-invalidates-map-alias",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null };
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const map = new Map<string, Box>();
+  const arr = [0].map(() => {
+    const box: Box = { v: 1 };
+    map.set("k", box);
+    return box;
+  });
+  const b = map.get("k")!;
+  if (b.v !== null) {
+    arr[0]!.v = null;
+    return b.v;
+  }
+  return 0;
+});
+export default defineConfig({ name: "inv4b" });
+"#,
+        ),
+        (
+            "escaped-callback-local-module-map-loop-invalidates",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null };
+const map: Map<string, Box> = new Map([["init", { v: null }]]);
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const arr = [0].map(() => {
+    const box: Box = { v: 1 };
+    map.set("k", box);
+    return box;
+  });
+  const b = map.get("k")!;
+  if (b.v !== null) {
+    for (let i = 0; i < 2; i++) {
+      if (i === 1) {
+        return b.v;
+      }
+      arr[0]!.v = null;
+    }
+  }
+  return 0;
+});
+export default defineConfig({ name: "inv4c" });
+"#,
+        ),
+        (
+            "callback-reentering-enclosing-function-invalidates-captured-box",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null };
+const boxes: Map<string, Box> = new Map([["k", { v: 1 }]]);
+function getBox(): Box {
+  return boxes.get("k")!;
+}
+function makeReader(): () => number {
+  const b = getBox();
+  b.v = null;
+  return (): number => {
+    if (b.v !== null) {
+      [0].forEach(makeReader);
+      return b.v;
+    }
+    return 0;
+  };
+}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const read = makeReader();
+  boxes.get("k")!.v = 1;
+  return read();
+});
+export default defineConfig({ name: "inv4d" });
+"#,
+        ),
+        (
+            "callback-reentering-enclosing-function-depth-clamped-wrapper",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null };
+const boxes: Map<string, Box> = new Map([["k", { v: 1 }]]);
+function getBox(): Box {
+  return boxes.get("k")!;
+}
+function makeReader(): () => number {
+  const leaf = getBox();
+  const t0 = { item: leaf };
+  const t1 = { item: t0 };
+  const b = { item: t1 };
+  leaf.v = null;
+  return (): number => {
+    if (b.item.item.item.v !== null) {
+      [0].forEach(makeReader);
+      return b.item.item.item.v;
+    }
+    return 0;
+  };
+}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const read = makeReader();
+  boxes.get("k")!.v = 1;
+  return read();
+});
+export default defineConfig({ name: "inv4e" });
+"#,
+        ),
+        (
+            "array-filter-callback-mutating-module-map-invalidates-narrowing",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null };
+const boxes: Map<string, Box> = new Map([["k", { v: 1 }]]);
+function clear() {
+  const box = boxes.get("k")!;
+  box.v = null;
+  return box;
+}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const b = boxes.get("k")!;
+  if (b.v !== null) {
+    [0].filter(clear);
+    return b.v;
+  }
+  return 0;
+});
+export default defineConfig({ name: "inv4f" });
+"#,
+        ),
+        (
             "getter-side-effect-invalidates-narrowed-field",
             None,
             r#"import { defineConfig, mutation } from "spacepress";
@@ -6445,7 +6644,11 @@ export default defineConfig({ name: "inv26" });
             .enumerate()
             .find_map(|(idx, line)| {
                 let trimmed = line.trim_start();
-                matches!(trimmed, "return b.v;" | "return b.v.n;" | "return b;").then_some((idx + 1) as u64)
+                matches!(
+                    trimmed,
+                    "return b.v;" | "return b.v.n;" | "return b.item.item.item.v;" | "return b;"
+                )
+                .then_some((idx + 1) as u64)
             })
             .unwrap_or_else(|| panic!("{label}: missing `return b.v` or `return b;` line"));
         let diagnostics = report["diagnostics"].as_array().unwrap();

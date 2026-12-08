@@ -6134,6 +6134,59 @@ export const m = mutation({ access: "admin" }, async (): Promise<number> => {
 export default defineConfig({ name: "inv15" });
 "#,
         ),
+        (
+            "binary-concat-valueof-helper-invalidates-narrowing",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null };
+function clear(b: Box): void {
+  b.v = null;
+}
+function noop(_b: Box, _s: string): void {}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const b: Box = { v: 2 };
+  const obj = {
+    valueOf() {
+      clear(b);
+      return 0;
+    },
+  };
+  if (b.v !== null) {
+    noop(b, "" + obj);
+    return b.v;
+  }
+  return 0;
+});
+export default defineConfig({ name: "inv16" });
+"#,
+        ),
+        (
+            "saved-unary-valueof-helper-before-noop-invalidates-narrowing",
+            None,
+            r#"import { defineConfig, mutation } from "spacepress";
+type Box = { v: number | null };
+function clear(b: Box): void {
+  b.v = null;
+}
+function noop(_b: Box, _n: number): void {}
+export const m = mutation({ access: "admin" }, async (): Promise<number> => {
+  const b: Box = { v: 2 };
+  const obj = {
+    valueOf() {
+      clear(b);
+      return 0;
+    },
+  };
+  if (b.v !== null) {
+    const n = +obj;
+    noop(b, n);
+    return b.v;
+  }
+  return 0;
+});
+export default defineConfig({ name: "inv17" });
+"#,
+        ),
     ];
     for (label, helper, source) in invalidation_cases {
         let dir = tempfile::tempdir().unwrap();

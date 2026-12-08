@@ -906,6 +906,8 @@ struct Graph {
     /// Functions that read object/array properties or run operations that can invoke user hooks
     /// (getters, iterators, `Symbol.hasInstance`, `then`, string coercion).
     property_read_functions: IndexSet<Span>,
+    /// True if any object literal defines a `valueOf` or `toString` coercion hook.
+    has_coercion_hook: bool,
     classes: IndexSet<usize>,
     class_bases: IndexMap<Span, Span>,
     class_origins: IndexMap<Span, IndexSet<(Vec<Step>, ClassOrigin)>>,
@@ -2000,7 +2002,12 @@ impl Graph {
                         Prop::KV(key, e) => {
                             let src = self.expr(e, names, env, owner);
                             let step = match key {
-                                PropKey::Static(k) => Step::Field(k.clone()),
+                                PropKey::Static(k) => {
+                                    if matches!(k.as_str(), "valueOf" | "toString") {
+                                        self.has_coercion_hook = true;
+                                    }
+                                    Step::Field(k.clone())
+                                }
                                 PropKey::Computed(e) => {
                                     self.property_read_functions.insert(owner);
                                     self.expr(e, names, env, owner);
@@ -2814,10 +2821,13 @@ impl Graph {
                 break;
             }
         }
-        let may_have_getters = !self.classes.is_empty() || !self.javascript_modules.is_empty();
+        let may_have_getters =
+            !self.classes.is_empty() || !self.javascript_modules.is_empty() || self.has_coercion_hook;
         let mut deferred_by_owner: IndexMap<Span, Vec<Span>> = IndexMap::new();
         for (&event, &(owner, target)) in &self.known_direct_calls {
-            if may_call_unknown.contains(&target) || (may_have_getters && self.property_read_functions.contains(&owner))
+            if may_call_unknown.contains(&target)
+                || self.has_coercion_hook
+                || (may_have_getters && self.property_read_functions.contains(&owner))
             {
                 self.call_events.insert(event, owner);
             } else {
@@ -2950,6 +2960,11 @@ impl Graph {
                         for &(index, function) in &edges {
                             if tainted.contains(&function) {
                                 tainted.insert(self.calls[index].owner);
+                            }
+                        }
+                        for &(owner, target) in self.known_direct_calls.values() {
+                            if tainted.contains(&target) {
+                                tainted.insert(owner);
                             }
                         }
                         for (&child, &parent) in &self.created_by {

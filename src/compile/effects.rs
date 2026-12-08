@@ -2815,8 +2815,16 @@ impl Graph {
             }
         }
         let may_have_getters = !self.classes.is_empty() || !self.javascript_modules.is_empty();
+        let mut owners_with_field_writes: IndexSet<Span> = IndexSet::new();
+        for (&owner, set) in self.function_writes.iter().chain(&self.function_numeric) {
+            if set.order.iter().any(|&id| !self.places[id as usize].path.is_empty()) {
+                owners_with_field_writes.insert(owner);
+            }
+        }
         for (&event, &(owner, target)) in &self.known_direct_calls {
-            if may_call_unknown.contains(&target) || (may_have_getters && self.property_read_functions.contains(&owner))
+            if may_call_unknown.contains(&target)
+                || owners_with_field_writes.contains(&owner)
+                || (may_have_getters && self.property_read_functions.contains(&owner))
             {
                 self.call_events.insert(event, owner);
             }

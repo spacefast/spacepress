@@ -4633,6 +4633,123 @@ echo \SpacePress\Js::jsonStringify($fn());
     assert_eq!(result, json!([["SpacePress", false], "SpacePress", true]));
 }
 
+/// Many routes that pass their own records through the same few helpers. Each helper's
+/// parameters alias every caller's arguments, so one alias group spans every route, and every
+/// write event used to list a place for every route's locals: the listed places grew with
+/// routes × group size, and a 170-route app needed 5.8 GB, past wasm32's 4 GiB. A write event
+/// now lists only places its own code can name (`Visibility` in src/compile/effects.rs), so
+/// doubling the routes about doubles the listed places. The PHP must still compute what Node
+/// computes, including a helper's write the caller sees through its argument.
+#[test]
+fn shared_helpers_keep_event_write_sets_linear_in_routes_and_php_equal_to_node() {
+    let source = |routes: usize| {
+        let mut source = String::from(
+            r#"import { defineConfig, mutation } from "spacepress";
+type Rec = { id: string; name: string | null; tags: string[]; meta: { note: string | null } };
+type Ctx = { cache: { [k: string]: Rec } };
+function load(ctx: Ctx, id: string): Rec {
+  const found = ctx.cache[id];
+  if (found) return found;
+  const rec: Rec = { id, name: null, tags: [], meta: { note: null } };
+  ctx.cache[id] = rec;
+  return rec;
+}
+function label(r: Rec): string { return r.name ?? r.id; }
+function tag(r: Rec, t: string): Rec { r.tags.push(t); return r; }
+function note(r: Rec, s: string): void { r.meta.note = s; }
+function merge(a: Rec, b: Rec): Rec { for (const t of b.tags) a.tags.push(t); if (b.name !== null) a.name = b.name; return a; }
+"#,
+        );
+        for i in 0..routes {
+            source.push_str(&format!(
+                r#"export const r{i} = mutation({{ access: "anyone" }}, async (_ctx, {{ id }}: {{ id: string }}) => {{
+  const ctx: Ctx = {{ cache: {{}} }};
+  const a = load(ctx, id);
+  const b = load(ctx, id + "{i}");
+  tag(a, "x{i}");
+  note(b, "n{i}");
+  const m = merge(a, b);
+  return {{ v: label(m), t: m.tags.length, n: m.meta.note ?? "none", a: a.meta.note ?? "none" }};
+}});
+"#
+            ));
+        }
+        source.push_str("export default defineConfig({ name: \"shared\" });\n");
+        source
+    };
+    if cfg!(debug_assertions) {
+        let listed = |routes: usize| -> usize {
+            let tmp = tempfile::tempdir().unwrap();
+            write_app(tmp.path().join("spacepress.config.ts"), source(routes)).unwrap();
+            let dump = tmp.path().join("effects.txt");
+            let out = first()
+                .args(["check", "--json"])
+                .arg(tmp.path())
+                .env("SP_DEBUG_EFFECTS", &dump)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+            // `write_events <event> <count>` gives each event's listed places.
+            std::fs::read_to_string(dump)
+                .expect("debug builds dump the solved effects")
+                .lines()
+                .filter_map(|line| line.strip_prefix("write_events "))
+                .filter_map(|rest| rest.split_once(' ')?.1.parse::<usize>().ok())
+                .sum()
+        };
+        let (small, large) = (listed(20), listed(40));
+        // Listing every place an alias reaches took 254,849 places at 20 routes and 982,269 at
+        // 40 (3.9×); listing what the event's code can name takes 11,738 and 23,438 (2.0×).
+        assert!(
+            large <= 5 * small / 2,
+            "event write sets grow faster than routes: {small} places at 20 routes, {large} at 40"
+        );
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    write_app(tmp.path().join("spacepress.config.ts"), source(3)).unwrap();
+    let content = build_wp(tmp.path());
+    let actual = php(
+        r#"
+require $argv[1];
+$schema = require $argv[2] . '/schema.php';
+require $argv[2] . '/functions.php';
+$out = [];
+foreach (['r0', 'r1', 'r2'] as $name) {
+    $input = new \SpacePress\JsObject();
+    $input->p['id'] = 'k';
+    $fn = '\\SpacePressApp\\' . $schema['actions'][$name]['handler'];
+    $out[] = json_decode(\SpacePress\Js::jsonStringify($fn(new \SpacePress\JsObject(), $input)));
+}
+echo json_encode($out);
+"#,
+        &[
+            &content.join("plugins/spacepress-runtime/sp/bootstrap.php"),
+            &content.join("plugins/spacepress-app-shared/sp/app"),
+        ],
+    );
+    // Node runs the same routes: the config with its types stripped, in plain JavaScript.
+    let javascript = format!(
+        "const mutation = (_options, handler) => handler; const defineConfig = (config) => config;\n{}\nconst routes = [r0, r1, r2]; const results = []; for (const route of routes) results.push(await route({{}}, {{ id: 'k' }})); process.stdout.write(JSON.stringify(results));",
+        source(3)
+            .lines()
+            .filter(|line| !line.starts_with("import ")
+                && !line.starts_with("type ")
+                && !line.starts_with("export default"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            .replace("export const", "const")
+    );
+    let node = Command::new("node")
+        .args(["--experimental-strip-types", "--input-type=module-typescript", "-e"])
+        .arg(&javascript)
+        .output()
+        .unwrap();
+    assert!(node.status.success(), "{}", String::from_utf8_lossy(&node.stderr));
+    let expected: Value = serde_json::from_slice(&node.stdout).unwrap();
+    assert_eq!(actual, expected);
+}
+
 /// Twelve objects that point at each other through six fields, then twelve member writes through
 /// them. Every write reaches every object below every short field path, and alias expansion
 /// within one pass once grew an event's place set to millions of places before the end-of-pass

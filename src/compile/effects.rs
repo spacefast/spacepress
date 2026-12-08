@@ -86,14 +86,25 @@ type Id = u32;
 
 /// An insertion-ordered set of place numbers: the order for the solver's read cursors, and one
 /// bit per place number for membership.
+///
+/// A write event's set can also hold hidden members: places its readers can't name (see
+/// `Visibility`). They take part in the solve like any member (alias expansion goes through
+/// them, the external-value and widening rules see them), but `order`, the list readers get,
+/// leaves them out. They are listed in `hidden` instead, in the order they were added.
 #[derive(Clone, Default)]
 struct IdSet {
     order: Vec<Id>,
     bits: Vec<u64>,
+    hidden: Vec<Id>,
 }
 
 impl IdSet {
     fn insert(&mut self, id: Id) -> bool {
+        self.add(id, true)
+    }
+    /// Adds a member, listed in `order` when `listed` and in `hidden` otherwise. Returns
+    /// whether it is new.
+    fn add(&mut self, id: Id, listed: bool) -> bool {
         let (word, bit) = (id as usize / 64, 1u64 << (id % 64));
         if word >= self.bits.len() {
             self.bits.resize(word + 1, 0);
@@ -102,11 +113,24 @@ impl IdSet {
             return false;
         }
         self.bits[word] |= bit;
-        self.order.push(id);
+        if listed {
+            self.order.push(id);
+        } else {
+            self.hidden.push(id);
+        }
         true
+    }
+    fn contains(&self, id: Id) -> bool {
+        self.bits
+            .get(id as usize / 64)
+            .is_some_and(|word| word & (1u64 << (id % 64)) != 0)
     }
     fn len(&self) -> usize {
         self.order.len()
+    }
+    /// How many members, listed or hidden.
+    fn members(&self) -> usize {
+        self.order.len() + self.hidden.len()
     }
     /// The numbers from position `from` up to `to`, in insertion order.
     fn unread(&self, from: usize, to: usize) -> &[Id] {
@@ -751,13 +775,15 @@ struct Solved {
     invalidated: usize,
     /// Write events that already received their owner's external `Descendants` places.
     external_added: IndexSet<Span>,
-    /// Places and escapes a write event was checked against without changing an external value.
-    external_checked: IndexMap<Span, (usize, usize)>,
+    /// Listed and hidden places and escapes a write event was checked against without changing
+    /// an external value.
+    external_checked: IndexMap<Span, (usize, usize, usize)>,
     /// Reachable copies already in `aliases`, by position in `copies`.
     aliased: IndexSet<usize>,
     aliases: IndexMap<Span, Vec<(Place, Place)>>,
-    /// Places of each numbered set already closed under aliases, by `EffectSet` and key.
-    expanded: [IndexMap<Span, usize>; 4],
+    /// Listed and hidden places of each numbered set already closed under aliases, by
+    /// `EffectSet` and key.
+    expanded: [IndexMap<Span, (usize, usize)>; 4],
     edges: IndexMap<(usize, Span), EdgeRead>,
     /// `events` and `write_events`, each event's places by binding.
     event_bindings: [IndexMap<Span, ByBinding>; 2],
@@ -770,10 +796,12 @@ struct Solved {
     plain_groups: [Groups; 4],
 }
 
-/// The size of each group in one set, counted up to position `read`.
+/// The size of each group in one set, counted up to position `read` (and `hidden_read` of its
+/// set's hidden members that count).
 #[derive(Default)]
 struct Groups {
     read: usize,
+    hidden_read: usize,
     sizes: IndexMap<Span, usize>,
 }
 
@@ -940,6 +968,109 @@ struct Graph {
     /// that alias expansion adds a binding whose group runs away within a pass (`RUNAWAY_ABOVE`);
     /// that solve then ends with the binding among those to widen.
     widened: IndexMap<Span, Widening>,
+    /// Which places each write event lists, fixed for one solve. See `Visibility`.
+    visibility: Visibility,
+}
+
+/// What a write event's readers can name. The compiler reads an event's set (`invalidate`,
+/// `write_type`) for the locals in scope where the event is: its owner's bindings and those of
+/// the functions lexically around it. A call that precedes it reads the event's places below
+/// the call's arguments (`call_summaries`), and a loop, expression or closure reads the union of
+/// its events' sets in the same scope. Module data, classes and other bindings without an owner
+/// are visible everywhere. A place of any other function's binding is never read through this
+/// event, yet aliases through a shared helper put one in nearly every event, so on a large app
+/// they were 97% of every set and the sets outgrew wasm32's 4 GiB.
+/// A captured binding stays visible: a closure's `capture_writes` take the write sets of events
+/// in other functions that run before it. Such a place is a hidden member: it still joins the
+/// set, so alias expansion goes through it and the external-value and widening rules count it,
+/// but no reader is given it.
+#[derive(Clone, Default)]
+struct Visibility {
+    /// Per event, the bindings of other functions its readers can name: captured bindings and
+    /// the arguments and receivers of the calls it precedes.
+    named: IndexMap<Span, IndexSet<Span>>,
+    /// The functions lexically around each event's owner, itself included, by event. An event
+    /// missing here (none in practice) lists every place.
+    scopes: IndexMap<Span, Rc<IndexSet<Span>>>,
+    /// The function each binding belongs to, by binding.
+    owners: IndexMap<Span, Span>,
+    /// The function each nested function is created in, by function.
+    creators: IndexMap<Span, Span>,
+    /// Every function, by span. A function's span is the binding of its value and result.
+    functions: IndexSet<Span>,
+    /// Bindings a nested function reads.
+    captured: IndexSet<Span>,
+    /// Per place number: whether every reader can name it, and otherwise its binding's owner
+    /// (`None` when no compiled local can hold it), looked up once.
+    place_owner: Vec<Option<(bool, Option<Span>)>>,
+}
+
+impl Visibility {
+    fn new(graph: &Graph) -> Self {
+        let mut around: IndexMap<Span, Rc<IndexSet<Span>>> = IndexMap::new();
+        for function in graph.functions.keys() {
+            let mut chain = IndexSet::new();
+            let mut current = Some(*function);
+            while let Some(f) = current {
+                if !chain.insert(f) {
+                    break;
+                }
+                current = graph.created_by.get(&f).copied();
+            }
+            around.insert(*function, Rc::new(chain));
+        }
+        let mut scopes = IndexMap::new();
+        for (owner, events) in &graph.history {
+            let chain = around
+                .get(owner)
+                .cloned()
+                .unwrap_or_else(|| Rc::new(IndexSet::from([*owner])));
+            for event in events {
+                scopes.insert(*event, chain.clone());
+            }
+        }
+        let mut named: IndexMap<Span, IndexSet<Span>> = IndexMap::new();
+        for call in &graph.calls {
+            let read = call.args.iter().flatten().chain(&call.receiver).map(|p| p.binding);
+            for event in &call.prior {
+                named.entry(*event).or_default().extend(read.clone());
+            }
+        }
+        Self {
+            named,
+            scopes,
+            owners: graph.bindings.clone(),
+            creators: graph.created_by.clone(),
+            functions: graph.functions.keys().copied().collect(),
+            captured: graph.captured.clone(),
+            place_owner: Vec::new(),
+        }
+    }
+
+    /// Whether a reader of `event` can name `place`. A place with no path is always listed:
+    /// `Effects::reassigned` reads those from every set. A function's value belongs to the
+    /// function it is created in; a function created in none (a module-level function or a
+    /// route) is never a compiled local, so only a call that passes it names it.
+    fn visible(&mut self, event: Span, place: Id, places: &IndexSet<Place>) -> bool {
+        let index = place as usize;
+        if self.place_owner.len() <= index {
+            self.place_owner.resize(places.len().max(index + 1), None);
+        }
+        let (everyone, owner) = *self.place_owner[index].get_or_insert_with(|| {
+            let p = &places[index];
+            let owner = self.owners.get(&p.binding).or_else(|| self.creators.get(&p.binding));
+            let everyone = p.path.is_empty()
+                || self.captured.contains(&p.binding)
+                || owner.is_none() && !self.functions.contains(&p.binding);
+            (everyone, owner.copied())
+        });
+        everyone
+            || owner.is_some_and(|owner| self.scopes.get(&event).is_none_or(|around| around.contains(&owner)))
+            || self
+                .named
+                .get(&event)
+                .is_some_and(|named| named.contains(&places[index].binding))
+    }
 }
 
 /// What a callee's summary place means to a caller.
@@ -2317,9 +2448,12 @@ impl Graph {
     /// in this set grows past `RUNAWAY_ABOVE` here is widened on the spot, so one pass can't run away
     /// before the end-of-pass check sees it. The places it already added stay, and the solve ends
     /// with the binding among those to widen, so the restart computes the result without them.
+    /// `event` is the write event the set belongs to, whose readers' visibility decides which
+    /// new members are listed; other sets list every member.
     fn expand_aliases(
         &mut self,
         set: &mut IdSet,
+        event: Option<Span>,
         mut pending: Vec<Id>,
         solved: &mut Solved,
         runaway: &mut IndexMap<Span, Widening>,
@@ -2327,9 +2461,11 @@ impl Graph {
         let mut groups: IndexMap<Span, usize> = IndexMap::new();
         while let Some(place) = pending.pop() {
             for &alias in self.alias_targets(place, solved).iter() {
-                if !set.insert(alias) {
+                if set.contains(alias) {
                     continue;
                 }
+                let listed = event.is_none_or(|event| self.visibility.visible(event, alias, &self.places));
+                set.add(alias, listed);
                 pending.push(alias);
                 let p = &self.places[alias as usize];
                 if p.path.len() > 1 && !self.widened.contains_key(&p.binding) {
@@ -2589,14 +2725,23 @@ impl Graph {
                 self.numeric.insert(self.places[id as usize].clone());
             }
             for id in writes {
-                self.write_events.entry(span).or_default().insert(id);
+                let listed = self.visibility.visible(span, id, &self.places);
+                self.write_events.entry(span).or_default().add(id, listed);
                 self.function_writes.entry(owner).or_default().insert(id);
             }
         }
     }
 
+    /// Adds a place to a write event's set: listed when the event's readers can name it,
+    /// hidden otherwise (see `Visibility`).
+    fn add_write(&mut self, event: Span, id: Id) {
+        let listed = self.visibility.visible(event, id, &self.places);
+        self.write_events.entry(event).or_default().add(id, listed);
+    }
+
     fn sizes(&self) -> [usize; 14] {
-        let total = |sets: &IndexMap<Span, IdSet>| sets.values().map(IdSet::len).sum::<usize>();
+        // Hidden members count: a pass that only adds them has still changed the solve.
+        let total = |sets: &IndexMap<Span, IdSet>| sets.values().map(IdSet::members).sum::<usize>();
         [
             self.reachable.len(),
             self.incoming.len(),
@@ -2642,11 +2787,16 @@ impl Graph {
         {
             for (key, set) in sets {
                 let groups = solved.groups.entry((kind, *key)).or_default();
-                let read = groups.read;
+                let (read, hidden_read) = (groups.read, groups.hidden_read);
                 groups.read = set.len();
+                groups.hidden_read = set.hidden.len();
                 count(
                     groups,
-                    &mut set.unread(read, set.len()).iter().map(|id| &self.places[*id as usize]),
+                    &mut set
+                        .unread(read, set.len())
+                        .iter()
+                        .chain(&set.hidden[hidden_read..])
+                        .map(|id| &self.places[*id as usize]),
                 );
             }
         }
@@ -2710,6 +2860,7 @@ impl Graph {
                 coarsen(set);
             }
         }
+        self.visibility = Visibility::new(&self);
         // `numeric` is the reachable functions' numeric places plus the incoming views, rebuilt
         // below. Construction also put every place it holds in its function's `function_numeric`.
         self.numeric.clear();
@@ -2848,11 +2999,10 @@ impl Graph {
                     (self.bindings.get(&p.binding).copied(), id)
                 })
                 .collect();
-            for (event, owner) in &self.call_events {
-                let set = self.write_events.entry(*event).or_default();
+            for (event, owner) in self.call_events.clone() {
                 for (binding_owner, id) in &invalidated {
-                    if binding_owner.is_none_or(|binding_owner| binding_owner == *owner) {
-                        set.insert(*id);
+                    if binding_owner.is_none_or(|binding_owner| binding_owner == owner) {
+                        self.add_write(event, *id);
                     }
                 }
             }
@@ -2873,20 +3023,22 @@ impl Graph {
                 if solved.external_added.contains(event) {
                     continue;
                 }
-                // Earlier passes checked the places they saw against the escapes they saw.
-                let (places_seen, escapes_seen) = solved.external_checked.get(event).copied().unwrap_or_default();
+                // Earlier passes checked the members they saw, listed and hidden, against the
+                // escapes they saw.
+                let (listed_seen, hidden_seen, escapes_seen) =
+                    solved.external_checked.get(event).copied().unwrap_or_default();
                 let place = |id: &Id| &places[*id as usize];
-                let changes_external = paths
-                    .unread(places_seen, paths.len())
+                let new = paths
+                    .unread(listed_seen, paths.len())
                     .iter()
+                    .chain(&paths.hidden[hidden_seen..]);
+                let old = paths.unread(0, listed_seen).iter().chain(&paths.hidden[..hidden_seen]);
+                let changes_external = new
                     .map(place)
                     .any(|p| !p.path.is_empty() && (self.external.contains(&p.binding) || escaped(p, 0)))
-                    || paths
-                        .unread(0, places_seen)
-                        .iter()
-                        .map(place)
-                        .any(|p| !p.path.is_empty() && escaped(p, escapes_seen));
+                    || old.map(place).any(|p| !p.path.is_empty() && escaped(p, escapes_seen));
                 if changes_external {
+                    // The event's own external values: visible to its readers, so listed.
                     let owner = self.event_owners.get(event);
                     for binding in &self.external {
                         if owner.is_some() && self.bindings.get(binding) == owner {
@@ -2895,7 +3047,9 @@ impl Graph {
                     }
                     solved.external_added.insert(*event);
                 } else {
-                    solved.external_checked.insert(*event, (paths.len(), end));
+                    solved
+                        .external_checked
+                        .insert(*event, (paths.len(), paths.hidden.len(), end));
                 }
             }
             let mut aliased = IndexSet::new();
@@ -2933,21 +3087,21 @@ impl Graph {
                 };
                 let mut taken = std::mem::take(sets);
                 for (key, paths) in taken.iter_mut() {
-                    // Places seen before are closed under the aliases seen before.
-                    let seen = solved.expanded[set as usize].get(key).copied().unwrap_or_default();
-                    let pending = paths
+                    // Members seen before, listed or hidden, are closed under the aliases seen
+                    // before.
+                    let (seen, hidden_seen) = solved.expanded[set as usize].get(key).copied().unwrap_or_default();
+                    let new = paths
                         .unread(seen, paths.len())
                         .iter()
-                        .chain(
-                            paths
-                                .unread(0, seen)
-                                .iter()
-                                .filter(|id| aliased.contains(&self.places[**id as usize].binding)),
-                        )
+                        .chain(&paths.hidden[hidden_seen..]);
+                    let old = paths.unread(0, seen).iter().chain(&paths.hidden[..hidden_seen]);
+                    let pending = new
+                        .chain(old.filter(|id| aliased.contains(&self.places[**id as usize].binding)))
                         .copied()
                         .collect();
-                    self.expand_aliases(paths, pending, &mut solved, &mut runaway);
-                    solved.expanded[set as usize].insert(*key, paths.len());
+                    let event = matches!(set, EffectSet::WriteEvents).then_some(*key);
+                    self.expand_aliases(paths, event, pending, &mut solved, &mut runaway);
+                    solved.expanded[set as usize].insert(*key, (paths.len(), paths.hidden.len()));
                 }
                 *match set {
                     EffectSet::FunctionNumeric => &mut self.function_numeric,

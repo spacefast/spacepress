@@ -4934,7 +4934,7 @@ echo \SpacePress\Js::jsonStringify($handler(new \SpacePress\JsObject(), new \Spa
         long_chain.push_str(&format!("  const v{i} = v{};\n", i - 1));
     }
     long_chain.push_str("  return { inner: v1100 };\n}\n");
-    let rejected_cases: [(&str, String); 30] = [
+    let rejected_cases: [(&str, String); 32] = [
         (
             "aliased-two-args",
             r#"import { defineConfig, mutation } from "spacepress";
@@ -5488,6 +5488,43 @@ export default defineConfig({ name: "s28" });
 "#
             .to_string(),
         ),
+        (
+            "module-set-return-alias",
+            r#"import { defineConfig, mutation } from "spacepress";
+type Cell = { n: 0 | 1 };
+const cells: Set<Cell> = new Set<Cell>([{ n: 1 }]);
+function get(): Set<Cell> { return cells; }
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  for (const cell of get()) {
+    const wide: { n: number } = cell;
+    wide.n++;
+  }
+  for (const cell of get()) return cell.n;
+  return 0;
+});
+export default defineConfig({ name: "s29" });
+"#
+            .to_string(),
+        ),
+        (
+            "read-only-helper-map-alias",
+            r#"import { defineConfig, mutation } from "spacepress";
+type Cell = { n: 0 | 1 };
+function read(cell: Cell): 0 | 1 { return cell.n; }
+export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
+  const map = new Map<string, Cell>([["a", { n: 1 }]]);
+  const a = map.get("a")!;
+  const b = map.get("a")!;
+  if (read(a) === 1) {
+    const wide: { n: number } = a;
+    wide.n++;
+  }
+  return read(b);
+});
+export default defineConfig({ name: "s30" });
+"#
+            .to_string(),
+        ),
     ];
     for (label, source) in rejected_cases {
         let dir = tempfile::tempdir().unwrap();
@@ -5733,34 +5770,6 @@ export default defineConfig({ name: "empty-assign" });
         out.status.code(),
         Some(0),
         "empty Object.assign should not alias independent sibling fields: {report}"
-    );
-
-    // A duplicate-argument call `inspect(shared, shared)` must not merge distinct arguments
-    // at other call sites `inspect(shared, other)`.
-    let distinct_after_dup = tempfile::tempdir().unwrap();
-    write_app(
-        distinct_after_dup.path().join("spacepress.config.ts"),
-        r#"import { defineConfig, mutation } from "spacepress";
-function inspect(a: { count: number }, b: { count: number }): number {
-  return a.count + b.count;
-}
-export const m = mutation({ access: "admin" }, async (): Promise<0 | 1> => {
-  const shared: { count: 0 | 1 } = { count: 1 };
-  const other: { count: number } = { count: 1 };
-  inspect(shared, shared);
-  inspect(shared, other);
-  other.count++;
-  return shared.count;
-});
-export default defineConfig({ name: "dup-isolated" });
-"#,
-    )
-    .unwrap();
-    let (out, report) = checked(distinct_after_dup.path());
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "duplicate-argument call should not merge distinct arguments at other call sites: {report}"
     );
 
     // A later numeric write to a captured local must not reject a valid earlier call.

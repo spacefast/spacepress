@@ -900,8 +900,10 @@ struct Graph {
     javascript_modules: IndexSet<usize>,
     javascript_functions: IndexSet<Span>,
     scalar_functions: IndexSet<Span>,
-    /// Functions with at least one return expression that can evaluate to a non-primitive place.
+    /// Functions with at least one return expression that is not a guaranteed runtime primitive.
     non_primitive_return: IndexSet<Span>,
+    /// Functions that read any object/array member (`obj.prop` or `obj[idx]`).
+    member_read_functions: IndexSet<Span>,
     classes: IndexSet<usize>,
     class_bases: IndexMap<Span, Span>,
     class_origins: IndexMap<Span, IndexSet<(Vec<Step>, ClassOrigin)>>,
@@ -1049,7 +1051,7 @@ impl Graph {
         match &f.body {
             FnBody::Expr(e) => {
                 let result = self.expr(e, &mut names, env, f.span);
-                if result.is_some() {
+                if !is_guaranteed_primitive_expr(e) {
                     self.non_primitive_return.insert(owner);
                 }
                 if !self.scalar_functions.contains(&owner) {
@@ -1500,6 +1502,7 @@ impl Graph {
                 return Some(self.function(f, names, env));
             }
             ExprKind::Member { obj, prop, .. } => {
+                self.member_read_functions.insert(owner);
                 if let Some(value) = self.static_member(e, names, env) {
                     return self.value_place(&value);
                 }
@@ -1529,6 +1532,7 @@ impl Graph {
                 return member;
             }
             ExprKind::Index { obj, index, .. } => {
+                self.member_read_functions.insert(owner);
                 let obj = self.expr(obj, names, env, owner);
                 self.expr(index, names, env, owner);
                 let step = match &index.kind {
@@ -2073,7 +2077,7 @@ impl Graph {
             }
             Stmt::Return(Some(e), _) => {
                 let src = self.expr(e, names, env, owner);
-                if src.is_some() {
+                if !is_guaranteed_primitive_expr(e) {
                     self.non_primitive_return.insert(owner);
                 }
                 if !self.scalar_functions.contains(&owner) {
@@ -2781,6 +2785,7 @@ impl Graph {
             impure_functions.insert(call.owner);
         }
         impure_functions.extend(self.call_events.values().copied());
+        impure_functions.extend(self.member_read_functions.iter().copied());
         for (_, _, _, owner) in &self.borrowed_slices {
             impure_functions.insert(*owner);
         }
@@ -3283,6 +3288,25 @@ fn debug_dump(effects: &Effects, projections: u64, widened: &IndexMap<Span, Wide
     for line in lines {
         writeln!(file, "{line}").unwrap();
     }
+}
+
+fn is_guaranteed_primitive_expr(e: &Expr) -> bool {
+    matches!(
+        &e.kind,
+        ExprKind::Num(_)
+            | ExprKind::BigInt(_)
+            | ExprKind::Str(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Null
+            | ExprKind::Undefined
+            | ExprKind::Binary(_, _, _)
+            | ExprKind::Unary(_, _)
+            | ExprKind::Instanceof(_, _)
+            | ExprKind::In(_, _)
+            | ExprKind::IsNullish(_, _)
+            | ExprKind::Template(_, _)
+            | ExprKind::Delete(_)
+    )
 }
 
 fn scalar_return_annotation(annotation: &TyAnn) -> bool {

@@ -90,7 +90,7 @@ jobs:
           tar czf - -C www/public . \
             | ssh -i "$key_file" -o BatchMode=yes -o StrictHostKeyChecking=accept-new \
               "${PRESSABLE_SSH_USER}@${PRESSABLE_SSH_HOST}" \
-              'tar xzf - --no-same-permissions --no-overwrite-dir -C /srv/htdocs && wp cache flush'
+              'tar xzf - --no-same-permissions --no-overwrite-dir -C /srv/htdocs && wp cache flush && wp edge-cache purge --domain --yes'
 
       - name: Seed featured examples
         working-directory: www

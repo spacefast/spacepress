@@ -351,6 +351,22 @@ fn unique_indexes_reject_unbounded_or_overlong_text_and_emit_when_bounded() {
     assert!(!out.status.success(), "{report}");
     assert_eq!(report["diagnostics"][0]["code"], "F3001", "{report}");
 
+    // Taxonomy collections also reject unique `.index()` instead of silently dropping it.
+    write_app(
+        tmp.path().join("sp/schema.ts"),
+        "import { taxonomy, f } from \"spacepress\";\nexport const topics = taxonomy({ code: f.text().max(64) }).index([\"code\"], { unique: true });\n",
+    )
+    .unwrap();
+    let (out, report) = checked(tmp.path());
+    assert!(!out.status.success(), "{report}");
+    assert_eq!(report["diagnostics"][0]["code"], "F3001", "{report}");
+    assert!(
+        report["diagnostics"][0]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("taxonomy")),
+        "{report}"
+    );
+
     // Valid bounded text (<= 191 chars) and single-select enum columns succeed and emit UNIQUE KEY DDL.
     write_app(
         tmp.path().join("sp/schema.ts"),

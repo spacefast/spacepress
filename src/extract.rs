@@ -301,6 +301,10 @@ fn validate_unique_indexes(coll: &Collection, indexes: &[(Vec<String>, bool, Spa
             return Err(Diag::new(*span, "unique `.index()` on a taxonomy isn't supported")
                 .help("remove `{ unique: true }` or declare a `table()` for custom unique keys"));
         }
+        if coll.commerce.is_some() {
+            return Err(Diag::new(*span, "unique `.index()` on a commerce kind isn't supported")
+                .help("remove `{ unique: true }` or declare a `table()` for custom unique keys"));
+        }
         let shadow_backed =
             coll.editor && !coll.runtime_added && coll.taxonomy.is_none() && coll.commerce.is_none() && !coll.auth;
         for field in fields {
@@ -836,10 +840,13 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
                 }
                 url_shapes.push((format!("`{}`", kind.key), shape, c.span));
             }
+            validate_unique_indexes(kind, &c.indexes.borrow())?;
             continue;
         }
         if c.kind == StorageKind::Taxonomy {
             taxonomy_kind(&c, ev, &mut out, &mut url_shapes)?;
+            let coll = &out.schema.collections[c.table()];
+            validate_unique_indexes(coll, &c.indexes.borrow())?;
             continue;
         }
         let owner = Owner::Collection(c.table().to_string());

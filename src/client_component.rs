@@ -1318,6 +1318,223 @@ impl Analysis {
         }
     }
 
+    /// Component-level derived `const`s whose value depends (directly or transitively) on
+    /// mutable/live state (`useState`, `useLive`/`useQuery`, `useMutation`, `sharedState`).
+    /// Derived values built solely from props and literals are excluded.
+    pub fn dynamic_derived(&self) -> BTreeSet<String> {
+        let mut dynamic = BTreeSet::new();
+        let no_items = BTreeSet::new();
+        for d in &self.derived {
+            if self.bindings.get(&d.name) != Some(&Binding::Derived) {
+                continue;
+            }
+            if self.reads_dynamic(&d.expr, &no_items, &dynamic) {
+                dynamic.insert(d.name.clone());
+            }
+        }
+        dynamic
+    }
+
+    /// Whether `e` reads a value that can change in the browser or is `null` in a `<template>`:
+    /// `useState`, `useLive`/`useQuery`, `useMutation`, `sharedState`, an active list item, or a
+    /// derived value built from any of them. Immutable props and literals return `false`.
+    pub fn is_dynamic(&self, e: &Expr, items: &BTreeSet<String>) -> bool {
+        let dynamic = self.dynamic_derived();
+        self.reads_dynamic(e, items, &dynamic)
+    }
+
+    fn reads_dynamic(&self, e: &Expr, items: &BTreeSet<String>, dynamic_derived: &BTreeSet<String>) -> bool {
+        self.expr_reads_any(e, &BTreeSet::new(), &|n| {
+            items.contains(n)
+                || dynamic_derived.contains(n)
+                || matches!(
+                    self.bindings.get(n),
+                    Some(Binding::State { .. } | Binding::Mutation(_) | Binding::Shared)
+                )
+        })
+    }
+
+    fn expr_reads_any(&self, e: &Expr, locals: &BTreeSet<String>, pred: &dyn Fn(&str) -> bool) -> bool {
+        let mut found = false;
+        match &e.kind {
+            ExprKind::Ident(n) => return !locals.contains(n) && pred(n),
+            ExprKind::Func(f) => return self.func_reads_any(f, locals, pred),
+            _ => {
+                visit_direct_children(e, &mut |child| {
+                    if !found {
+                        found = self.expr_reads_any(child, locals, pred);
+                    }
+                });
+            }
+        }
+        found
+    }
+
+    fn func_reads_any(&self, f: &Func, outer: &BTreeSet<String>, pred: &dyn Fn(&str) -> bool) -> bool {
+        let mut inner = outer.clone();
+        if !f.is_arrow
+            && let Some(name) = &f.name
+        {
+            inner.insert(name.clone());
+        }
+        for p in &f.params {
+            let mut names = Vec::new();
+            p.pat.bindings(&mut names);
+            inner.extend(names.into_iter().map(|(n, _)| n.to_string()));
+        }
+        for p in &f.params {
+            let mut hit = false;
+            pattern_defaults(&p.pat, &mut |d| {
+                if !hit {
+                    hit = self.expr_reads_any(d, &inner, pred);
+                }
+            });
+            if hit || p.default.as_ref().is_some_and(|d| self.expr_reads_any(d, &inner, pred)) {
+                return true;
+            }
+        }
+        match &f.body {
+            FnBody::Expr(b) => self.expr_reads_any(b, &inner, pred),
+            FnBody::Block(stmts) => self.stmts_reads_any(stmts, &inner, pred),
+        }
+    }
+
+    fn stmts_reads_any(&self, stmts: &[Stmt], outer: &BTreeSet<String>, pred: &dyn Fn(&str) -> bool) -> bool {
+        let mut locals = outer.clone();
+        for s in stmts {
+            match s {
+                Stmt::Func(f) => locals.extend(f.name.clone()),
+                Stmt::Decl { pat, .. } => {
+                    let mut names = Vec::new();
+                    pat.bindings(&mut names);
+                    locals.extend(names.into_iter().map(|(n, _)| n.to_string()));
+                }
+                _ => {}
+            }
+        }
+        stmts.iter().any(|s| match s {
+            Stmt::Expr(e) | Stmt::Return(Some(e), _) | Stmt::Throw(e) => self.expr_reads_any(e, &locals, pred),
+            Stmt::Decl { pat, init, .. } => {
+                let mut hit = false;
+                pattern_defaults(pat, &mut |d| {
+                    if !hit {
+                        hit = self.expr_reads_any(d, &locals, pred);
+                    }
+                });
+                hit || init.as_ref().is_some_and(|e| self.expr_reads_any(e, &locals, pred))
+            }
+            Stmt::If(c, t, e) => {
+                self.expr_reads_any(c, &locals, pred)
+                    || self.stmts_reads_any(t, &locals, pred)
+                    || e.as_ref().is_some_and(|b| self.stmts_reads_any(b, &locals, pred))
+            }
+            Stmt::For {
+                init,
+                test,
+                update,
+                body,
+                ..
+            } => {
+                let mut inner = locals.clone();
+                if let Some(Stmt::Decl { pat, .. }) = init.as_deref() {
+                    let mut names = Vec::new();
+                    pat.bindings(&mut names);
+                    inner.extend(names.into_iter().map(|(n, _)| n.to_string()));
+                }
+                init.as_deref()
+                    .is_some_and(|i| self.stmts_reads_any(std::slice::from_ref(i), &inner, pred))
+                    || test.as_ref().is_some_and(|t| self.expr_reads_any(t, &inner, pred))
+                    || update.as_ref().is_some_and(|u| self.expr_reads_any(u, &inner, pred))
+                    || self.stmts_reads_any(body, &inner, pred)
+            }
+            Stmt::ForOf { pat, iter, body, .. } => {
+                if self.expr_reads_any(iter, &locals, pred) {
+                    return true;
+                }
+                let mut inner = locals.clone();
+                let mut names = Vec::new();
+                pat.bindings(&mut names);
+                inner.extend(names.into_iter().map(|(n, _)| n.to_string()));
+                let mut hit = false;
+                pattern_defaults(pat, &mut |d| {
+                    if !hit {
+                        hit = self.expr_reads_any(d, &inner, pred);
+                    }
+                });
+                hit || self.stmts_reads_any(body, &inner, pred)
+            }
+            Stmt::ForIn {
+                kind,
+                target,
+                iter,
+                body,
+                ..
+            } => {
+                if self.expr_reads_any(iter, &locals, pred) {
+                    return true;
+                }
+                let mut inner = locals.clone();
+                if kind.is_some() {
+                    if let ExprKind::Ident(n) = &target.kind {
+                        inner.insert(n.clone());
+                    }
+                } else if self.expr_reads_any(target, &inner, pred) {
+                    return true;
+                }
+                self.stmts_reads_any(body, &inner, pred)
+            }
+            Stmt::While(t, b) | Stmt::DoWhile(b, t) => {
+                self.expr_reads_any(t, &locals, pred) || self.stmts_reads_any(b, &locals, pred)
+            }
+            Stmt::Labeled(_, b, _) => self.stmts_reads_any(std::slice::from_ref(b), &locals, pred),
+            Stmt::Switch { disc, cases, .. } => {
+                if self.expr_reads_any(disc, &locals, pred) {
+                    return true;
+                }
+                let mut inner = locals.clone();
+                for (test, body) in cases {
+                    if test.as_ref().is_some_and(|t| self.expr_reads_any(t, &inner, pred)) {
+                        return true;
+                    }
+                    for s in body {
+                        if let Stmt::Func(f) = s {
+                            inner.extend(f.name.clone());
+                        }
+                    }
+                    if self.stmts_reads_any(body, &inner, pred) {
+                        return true;
+                    }
+                }
+                false
+            }
+            Stmt::Try {
+                block,
+                param,
+                handler,
+                finalizer,
+            } => {
+                if self.stmts_reads_any(block, &locals, pred) {
+                    return true;
+                }
+                if let Some(h) = handler {
+                    let mut inner = locals.clone();
+                    if let Some((n, _)) = param {
+                        inner.insert(n.clone());
+                    }
+                    if self.stmts_reads_any(h, &inner, pred) {
+                        return true;
+                    }
+                }
+                finalizer
+                    .as_ref()
+                    .is_some_and(|f| self.stmts_reads_any(f, &locals, pred))
+            }
+            Stmt::Block(b) => self.stmts_reads_any(b, &locals, pred),
+            Stmt::Func(f) => self.func_reads_any(f, &locals, pred),
+            _ => false,
+        })
+    }
+
     /// Whether an expression only reads things the client can recompute: state, props, derived
     /// values, shared state, active list items and literals, including through synchronous
     /// callbacks such as `items.filter((it) => done.includes(it.key))` or `.reduce(...)`.
@@ -1536,10 +1753,15 @@ impl Analysis {
             }
             Stmt::Switch { disc, cases, .. } => {
                 reads |= self.reads(disc, items, Some(locals))?;
-                let inner = locals.clone();
+                let mut inner = locals.clone();
                 for (test, body) in cases {
                     if let Some(t) = test {
                         reads |= self.reads(t, items, Some(&inner))?;
+                    }
+                    for s in body {
+                        if let Stmt::Func(f) = s {
+                            inner.extend(f.name.clone());
+                        }
                     }
                     reads |= self.reads_stmts(body, items, &inner)?;
                 }

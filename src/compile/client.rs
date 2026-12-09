@@ -47,6 +47,10 @@ impl ClientCtx {
     pub(super) fn reactive(&self, e: &Expr) -> bool {
         self.analysis.reactive(e, &self.item_set())
     }
+
+    pub(super) fn is_dynamic(&self, e: &Expr) -> bool {
+        self.analysis.is_dynamic(e, &self.item_set())
+    }
 }
 
 impl Compiler<'_, '_> {
@@ -147,8 +151,8 @@ impl Compiler<'_, '_> {
                 fields.push(m.field.clone());
                 reactive_names.push(m.field.clone());
             }
-            for d in &ctx.analysis.derived {
-                reactive_names.push(d.name.clone());
+            for name in ctx.analysis.dynamic_derived() {
+                reactive_names.push(name);
             }
             for name in &ctx.analysis.props {
                 if !fields.contains(name) {
@@ -237,7 +241,7 @@ impl Compiler<'_, '_> {
         for attr in &jsx.attrs {
             let JsxAttr::Named { name, value, span } = attr else {
                 if let JsxAttr::Spread(value) = attr
-                    && self.client.as_ref().expect("client").reactive(value)
+                    && self.client.as_ref().expect("client").is_dynamic(value)
                 {
                     return Err(refuse(
                         value.span,
@@ -312,34 +316,34 @@ impl Compiler<'_, '_> {
                                     php_str(&r)
                                 ));
                             }
-                            Prop::Spread(v) if self.client.as_ref().expect("client").reactive(v) => {
+                            Prop::Spread(v) => {
                                 return Err(refuse(
                                     v.span,
-                                    "spreading reactive classes isn't supported in client components",
+                                    "spreading into an object `className` isn't supported in client components",
                                     "write each class condition out or build a `className` string",
                                 ));
                             }
-                            Prop::KV(PropKey::Computed(k), v)
-                                if self.client.as_ref().expect("client").reactive(k)
-                                    || self.client.as_ref().expect("client").reactive(v) =>
-                            {
+                            Prop::KV(PropKey::Computed(k), _) => {
                                 return Err(refuse(
                                     k.span,
-                                    "computed reactive class keys aren't supported in client components",
+                                    "computed keys in an object `className` aren't supported in client components",
                                     "write each class name literally or build a `className` string",
                                 ));
                             }
-                            _ => {}
+                            Prop::NullPrototype => {}
                         }
                     }
                 }
                 "style" => {
                     let ExprKind::Object(props) = &value.kind else {
-                        return Err(refuse(
-                            value.span,
-                            "reactive `style` must be an object literal",
-                            "write `style={{ color: ... }}` so the browser can bind each CSS property",
-                        ));
+                        if self.client.as_ref().expect("client").is_dynamic(value) {
+                            return Err(refuse(
+                                value.span,
+                                "reactive `style` must be an object literal",
+                                "write `style={{ color: ... }}` so the browser can bind each CSS property",
+                            ));
+                        }
+                        continue;
                     };
                     for p in props {
                         match p {
@@ -363,7 +367,7 @@ impl Compiler<'_, '_> {
                                     php_str(&r)
                                 ));
                             }
-                            Prop::Spread(v) if self.client.as_ref().expect("client").reactive(v) => {
+                            Prop::Spread(v) if self.client.as_ref().expect("client").is_dynamic(v) => {
                                 return Err(refuse(
                                     v.span,
                                     "spreading reactive styles isn't supported in client components",
@@ -371,8 +375,8 @@ impl Compiler<'_, '_> {
                                 ));
                             }
                             Prop::KV(PropKey::Computed(k), v)
-                                if self.client.as_ref().expect("client").reactive(k)
-                                    || self.client.as_ref().expect("client").reactive(v) =>
+                                if self.client.as_ref().expect("client").is_dynamic(k)
+                                    || self.client.as_ref().expect("client").is_dynamic(v) =>
                             {
                                 return Err(refuse(
                                     k.span,

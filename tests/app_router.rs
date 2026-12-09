@@ -2931,6 +2931,28 @@ fn refuses_client_code_outside_the_subset() {
         "`check` isn't available in the browser",
         "sp/components/A.tsx:4:",
     );
+    rejects(
+        &dir,
+        &[(
+            "sp/components/A.tsx",
+            &component(
+                "const C = \"base\";\nexport function A() { const [xs] = useState([{ id: 1, on: true }]); return <ul>{xs.map((x) => <li key={x.id} className={{ [C]: true, active: x.on }}>{x.id}</li>)}</ul>; }",
+            ),
+        )],
+        "computed keys in an object `className` aren't supported",
+        "sp/components/A.tsx:4:",
+    );
+    rejects(
+        &dir,
+        &[(
+            "sp/components/A.tsx",
+            &component(
+                "const B = { base: true };\nexport function A() { const [xs] = useState([{ id: 1, on: true }]); return <ul>{xs.map((x) => <li key={x.id} className={{ ...B, active: x.on }}>{x.id}</li>)}</ul>; }",
+            ),
+        )],
+        "spreading into an object `className` isn't supported",
+        "sp/components/A.tsx:4:",
+    );
     // `useLive` / `useQuery`: typed queries from `_generated/api` (no function/await in args, no string kind, no `seed`).
     let live = |body: &str| {
         component(&format!(

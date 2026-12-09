@@ -1105,3 +1105,63 @@ export function Board({ groups }: { groups: Group[] }) {
         built.functions_php
     );
 }
+
+#[test]
+fn prop_derived_values_and_prop_spreads_stay_allowed_in_client_components_and_templates() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(
+        root,
+        "spacepress.config.ts",
+        "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"prop-derived\" });\n",
+    );
+    write(
+        root,
+        "sp/components/Card.tsx",
+        r#""use client";
+import { useState } from "react";
+
+function Badge({ label }: { label: string }) {
+  return <span>{label}</span>;
+}
+
+export function Card({
+  kind,
+  attrs,
+  boxStyle,
+}: {
+  kind: string;
+  attrs: { name: string };
+  boxStyle: { color: string };
+}) {
+  const [on, setOn] = useState(false);
+  const literalLabel = "Hi";
+  const propTitle = kind.toUpperCase();
+  return (
+    <div style={boxStyle}>
+      <input {...attrs} />
+      <button onClick={() => setOn(!on)}>toggle</button>
+      {on && (
+        <p style={{ ...boxStyle, opacity: on ? 1 : 0.5 }}>
+          <Badge label={literalLabel} />
+          <Badge label={propTitle} />
+        </p>
+      )}
+    </div>
+  );
+}
+"#,
+    );
+
+    let built = compile_ok(root);
+    assert!(
+        !built.functions_php.contains("data-wp-bind--style"),
+        "immutable prop `style={{boxStyle}}` must render on server without bogus data-wp-bind--style:\n{}",
+        built.functions_php
+    );
+    assert!(
+        built.functions_php.contains("'data-wp-style--opacity'"),
+        "expected dynamic style property directive alongside prop style spread:\n{}",
+        built.functions_php
+    );
+}

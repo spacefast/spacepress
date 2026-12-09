@@ -8209,7 +8209,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             }
             out.push(php);
         }
-        Ok((out, text_directive))
+        Ok((merge_static(out), text_directive))
     }
 
     fn jsx_children(&mut self, children: &[Expr]) -> Result<Vec<String>> {
@@ -8383,7 +8383,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                             ExprKind::Object(props) if name.eq_ignore_ascii_case("style") => {
                                 let fixed: Vec<Prop> = props
                                     .iter()
-                                    .filter(|p| !matches!(p, Prop::KV(_, v) if ctx.reactive(v)))
+                                    .filter(|p| !matches!(p, Prop::KV(PropKey::Static(_), v) if ctx.reactive(v)))
                                     .cloned()
                                     .collect();
                                 &Expr {
@@ -8391,6 +8391,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
                                     span: value.span,
                                 }
                             }
+                            // Non-literal `style={propStyle}` never changes on the client when it
+                            // reads only props/literals; keep it in PHP instead of skipping it.
+                            _ if name.eq_ignore_ascii_case("style") && !ctx.is_dynamic(value) => value,
                             _ => continue,
                         },
                         _ => value,

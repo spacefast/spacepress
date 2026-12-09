@@ -168,7 +168,7 @@ final class DestructiveMigrations implements MigrationProvider {
 						unset( $retiredColumns[ "$t.$c" ] ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 						break;
 					case 'retireTable':
-						if ( '' !== $t ) {
+						if ( '' !== $t && 'sp__revisions' !== $t ) {
 							if ( is_string( $op['physicalTable'] ?? null ) && '' !== $op['physicalTable'] ) {
 								$physical_names[ $t ] = $op['physicalTable'];
 							}

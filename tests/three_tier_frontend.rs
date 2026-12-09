@@ -1176,8 +1176,9 @@ export function Card({
     );
     assert!(
         !built.functions_php.contains("'data-wp-text' => 'context.slot'")
-            && !built.functions_php.contains("'data-wp-text' => 'context.children'"),
-        "ReactNode slots must never be bound to data-wp-text (would overwrite DOM on hydration):\n{}",
+            && !built.functions_php.contains("'data-wp-text' => 'context.children'")
+            && !built.functions_php.contains("'data-wp-text' => 'state.value"),
+        "ReactNode slots and text arrays must never be bound to data-wp-text (would overwrite DOM on hydration):\n{}",
         built.functions_php
     );
 }

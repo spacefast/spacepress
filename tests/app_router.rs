@@ -2957,6 +2957,28 @@ fn refuses_client_code_outside_the_subset() {
         "spreading into an object `className` isn't supported",
         "sp/components/A.tsx:4:",
     );
+    rejects(
+        &dir,
+        &[(
+            "sp/components/A.tsx",
+            &component(
+                "const renderRow = (x: { id: number; t: string }) => <li key={x.id}>{x.t}</li>;\nexport function A() { const [xs] = useState([{ id: 1, t: \"a\" }]); return <ul>{xs.map(renderRow)}</ul>; }",
+            ),
+        )],
+        "a list's `map` callback is an arrow written in place",
+        "sp/components/A.tsx:4:",
+    );
+    rejects(
+        &dir,
+        &[(
+            "sp/components/A.tsx",
+            &component(
+                "import { sharedState } from \"spacepress/react\";\nexport const settings = sharedState({ label: \"hi\" });\nfunction Badge({ label }: { label: string }) { return <span>{label}</span>; }\nexport function A() { const [on] = useState(false); return <div>{on && <p><Badge label={settings.label} /></p>}</div>; }",
+            ),
+        )],
+        "`settings` can't be evaluated on the server inside a reactive template",
+        "sp/components/A.tsx:6:",
+    );
     // `useLive` / `useQuery`: typed queries from `_generated/api` (no function/await in args, no string kind, no `seed`).
     let live = |body: &str| {
         component(&format!(

@@ -574,10 +574,17 @@ impl Compiler<'_, '_> {
                 if prop != "map" || (*member_optional && !chained) {
                     return Ok(None);
                 }
-                // `reactive` looks through `?.`, so test before building the chained list. Only
-                // markup-producing maps are structural lists; plain-text maps such as
-                // `names?.map((n) => n.toUpperCase())` stay on the child-text path.
-                if !ctx.reactive(obj) || !args.iter().any(|arg| matches!(arg, ArrEl::Item(e) if has_jsx(e))) {
+                // `reactive` looks through `?.`, so test before building the chained list. Inline
+                // callbacks that produce no JSX (e.g. `names?.map((n) => n.toUpperCase())`) are
+                // plain-text maps, not keyed lists; non-inline callbacks (`rows.map(renderRow)`)
+                // still fall through to the refusal below.
+                if !ctx.reactive(obj) {
+                    return Ok(None);
+                }
+                if let [ArrEl::Item(arg)] = args.as_slice()
+                    && matches!(arg.kind, ExprKind::Func(_))
+                    && !has_jsx(arg)
+                {
                     return Ok(None);
                 }
                 let list = if chained {

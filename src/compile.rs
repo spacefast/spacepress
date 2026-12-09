@@ -2439,6 +2439,13 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 );
             }
             let module = fx.module;
+            if let Some(ctx) = self.client.as_mut()
+                && ctx.template
+                && ctx.template_read.is_none()
+                && ctx.analysis.bindings.get(name) == Some(&crate::client_component::Binding::Shared)
+            {
+                ctx.template_read = Some((name.to_string(), span, false));
+            }
             if self.ev.program().modules[module].dynamic
                 && let Some(cell) = module_binding_cell(name, &b, scope, module)
                 && self.effects.module_binding_reassigned(&cell, name)
@@ -8185,7 +8192,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 out.push(v.php);
                 continue;
             };
-            let reactive = !ty_contains_html(&v.ty) && ctx.reactive(child);
+            let reactive = !ty_non_scalar_child(&v.ty) && ctx.reactive(child);
             // Reactive text inside a template prints `''`, so the PHP that read its value never runs.
             if !(reactive && ctx.template) && ctx.template_read.is_none() {
                 ctx.template_read = read;
@@ -15454,14 +15461,15 @@ fn merge_static(parts: Vec<String>) -> Vec<String> {
     out
 }
 
-/// Whether `ty` may hold rendered HTML (`JSX.Element` / `ReactNode`): `data-wp-text` sets plain
-/// `textContent` and would wipe out server-rendered child elements on hydration.
-fn ty_contains_html(ty: &Ty) -> bool {
-    !ty.all(|t| match t {
-        Ty::Html => false,
-        Ty::Array(inner) | Ty::NonEmptyArray(inner) => !ty_contains_html(inner),
-        Ty::Tuple(items) | Ty::ArrayLiteral(items) => items.iter().all(|t| !ty_contains_html(t)),
-        _ => true,
+/// Whether `ty` may hold rendered HTML (`JSX.Element` / `ReactNode`) or an array/tuple:
+/// `data-wp-text` sets plain `textContent` and discards object/array results, which would wipe
+/// out server-rendered child elements or concatenated text arrays on hydration.
+fn ty_non_scalar_child(ty: &Ty) -> bool {
+    !ty.all(|t| {
+        !matches!(
+            t,
+            Ty::Html | Ty::Array(_) | Ty::NonEmptyArray(_) | Ty::Tuple(_) | Ty::ArrayLiteral(_)
+        )
     })
 }
 

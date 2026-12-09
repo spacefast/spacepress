@@ -152,6 +152,8 @@ pub struct Analysis {
     pub state: Vec<(String, Expr)>,
     /// Derived consts and markup getters in source order.
     pub derived: Vec<Derived>,
+    /// The derived consts whose value can change in the browser ([`Analysis::dynamic_derived`]).
+    pub dynamic: BTreeSet<String>,
     /// Named and inline handler functions (`const inc = () => …` / `function inc() {…}`).
     pub actions: Vec<Action>,
     /// Inline handlers in JSX get a generated name: span → name.
@@ -393,11 +395,7 @@ pub fn analyse(
             s => s,
         };
         match stmt {
-            Stmt::Decl { pat, .. } => {
-                let mut names = Vec::new();
-                pat.bindings(&mut names);
-                a.module_names.extend(names.into_iter().map(|(n, _)| n.to_string()));
-            }
+            Stmt::Decl { pat, .. } => bind_names(pat, &mut a.module_names),
             Stmt::Func(func) => a.module_names.extend(func.name.clone()),
             Stmt::Import { specs, .. } => a.module_names.extend(specs.iter().map(|s| s.local.clone())),
             _ => {}
@@ -811,10 +809,9 @@ pub fn analyse(
                                     "pass state, props, derived values, or plain objects/literals as query arguments",
                                 ));
                             }
-                            let empty_items = BTreeSet::new();
-                            let reactive = a.reactive(&query, &empty_items)
-                                || a.reactive(&enabled, &empty_items)
-                                || id_expr.as_ref().is_some_and(|id| a.reactive(id, &empty_items));
+                            let reactive = a.reactive(&query, &[])
+                                || a.reactive(&enabled, &[])
+                                || id_expr.as_ref().is_some_and(|id| a.reactive(id, &[]));
                             a.live.push(LiveQuery {
                                 field: name.clone(),
                                 kind,
@@ -1259,6 +1256,7 @@ pub fn analyse(
     }
     a.server_actions = called;
     a.file_uploads = uploads;
+    a.dynamic = a.dynamic_derived();
     Ok(a)
 }
 
@@ -1279,8 +1277,8 @@ impl Analysis {
     }
 
     /// The directive reference for an identifier used in markup: `context.count`, `state.label`.
-    pub fn reference(&self, name: &str, items: &BTreeSet<String>) -> Option<String> {
-        if items.contains(name) {
+    pub fn reference(&self, name: &str, items: &[String]) -> Option<String> {
+        if items.iter().any(|i| i == name) {
             return Some(format!("context.{name}"));
         }
         match self.bindings.get(name)? {
@@ -1293,7 +1291,7 @@ impl Analysis {
 
     /// The name of the action for a handler expression in markup: a named handler, or a generated
     /// name for an inline arrow (recorded so the store defines it).
-    pub fn handler(&mut self, value: &Expr, event: &str, items: &BTreeSet<String>) -> Result<String> {
+    pub fn handler(&mut self, value: &Expr, event: &str, items: &[String]) -> Result<String> {
         match &value.kind {
             ExprKind::Ident(n) if self.bindings.get(n) == Some(&Binding::Action) => Ok(n.clone()),
             ExprKind::Func(f) => {
@@ -1306,7 +1304,7 @@ impl Analysis {
                 self.actions.push(Action {
                     name: name.clone(),
                     func: f.clone(),
-                    items: items.clone(),
+                    items: items.iter().cloned().collect(),
                 });
                 Ok(name)
             }
@@ -1321,14 +1319,12 @@ impl Analysis {
     /// Component-level derived `const`s whose value depends (directly or transitively) on
     /// mutable/live state (`useState`, `useLive`/`useQuery`, `useMutation`, `sharedState`).
     /// Derived values built solely from props and literals are excluded.
-    pub fn dynamic_derived(&self) -> BTreeSet<String> {
+    fn dynamic_derived(&self) -> BTreeSet<String> {
         let mut dynamic = BTreeSet::new();
-        let no_items = BTreeSet::new();
         for d in &self.derived {
-            if self.bindings.get(&d.name) != Some(&Binding::Derived) {
-                continue;
-            }
-            if self.reads_dynamic(&d.expr, &no_items, &dynamic) {
+            if self.bindings.get(&d.name) == Some(&Binding::Derived)
+                && self.read_walk(&d.expr, &[], ReadMode::Dynamic(&dynamic)).reads
+            {
                 dynamic.insert(d.name.clone());
             }
         }
@@ -1338,461 +1334,32 @@ impl Analysis {
     /// Whether `e` reads a value that can change in the browser or is `null` in a `<template>`:
     /// `useState`, `useLive`/`useQuery`, `useMutation`, `sharedState`, an active list item, or a
     /// derived value built from any of them. Immutable props and literals return `false`.
-    pub fn is_dynamic(&self, e: &Expr, items: &BTreeSet<String>) -> bool {
-        let dynamic = self.dynamic_derived();
-        self.reads_dynamic(e, items, &dynamic)
-    }
-
-    fn reads_dynamic(&self, e: &Expr, items: &BTreeSet<String>, dynamic_derived: &BTreeSet<String>) -> bool {
-        self.expr_reads_any(e, &BTreeSet::new(), &|n| {
-            items.contains(n)
-                || dynamic_derived.contains(n)
-                || matches!(
-                    self.bindings.get(n),
-                    Some(Binding::State { .. } | Binding::Mutation(_) | Binding::Shared)
-                )
-        })
-    }
-
-    fn expr_reads_any(&self, e: &Expr, locals: &BTreeSet<String>, pred: &dyn Fn(&str) -> bool) -> bool {
-        let mut found = false;
-        match &e.kind {
-            ExprKind::Ident(n) => return !locals.contains(n) && pred(n),
-            ExprKind::Func(f) => return self.func_reads_any(f, locals, pred),
-            _ => {
-                visit_direct_children(e, &mut |child| {
-                    if !found {
-                        found = self.expr_reads_any(child, locals, pred);
-                    }
-                });
-            }
-        }
-        found
-    }
-
-    fn func_reads_any(&self, f: &Func, outer: &BTreeSet<String>, pred: &dyn Fn(&str) -> bool) -> bool {
-        let mut inner = outer.clone();
-        if !f.is_arrow
-            && let Some(name) = &f.name
-        {
-            inner.insert(name.clone());
-        }
-        for p in &f.params {
-            let mut names = Vec::new();
-            p.pat.bindings(&mut names);
-            inner.extend(names.into_iter().map(|(n, _)| n.to_string()));
-        }
-        for p in &f.params {
-            let mut hit = false;
-            pattern_defaults(&p.pat, &mut |d| {
-                if !hit {
-                    hit = self.expr_reads_any(d, &inner, pred);
-                }
-            });
-            if hit || p.default.as_ref().is_some_and(|d| self.expr_reads_any(d, &inner, pred)) {
-                return true;
-            }
-        }
-        match &f.body {
-            FnBody::Expr(b) => self.expr_reads_any(b, &inner, pred),
-            FnBody::Block(stmts) => self.stmts_reads_any(stmts, &inner, pred),
-        }
-    }
-
-    fn stmts_reads_any(&self, stmts: &[Stmt], outer: &BTreeSet<String>, pred: &dyn Fn(&str) -> bool) -> bool {
-        let mut locals = outer.clone();
-        for s in stmts {
-            match s {
-                Stmt::Func(f) => locals.extend(f.name.clone()),
-                Stmt::Decl { pat, .. } => {
-                    let mut names = Vec::new();
-                    pat.bindings(&mut names);
-                    locals.extend(names.into_iter().map(|(n, _)| n.to_string()));
-                }
-                _ => {}
-            }
-        }
-        stmts.iter().any(|s| match s {
-            Stmt::Expr(e) | Stmt::Return(Some(e), _) | Stmt::Throw(e) => self.expr_reads_any(e, &locals, pred),
-            Stmt::Decl { pat, init, .. } => {
-                let mut hit = false;
-                pattern_defaults(pat, &mut |d| {
-                    if !hit {
-                        hit = self.expr_reads_any(d, &locals, pred);
-                    }
-                });
-                hit || init.as_ref().is_some_and(|e| self.expr_reads_any(e, &locals, pred))
-            }
-            Stmt::If(c, t, e) => {
-                self.expr_reads_any(c, &locals, pred)
-                    || self.stmts_reads_any(t, &locals, pred)
-                    || e.as_ref().is_some_and(|b| self.stmts_reads_any(b, &locals, pred))
-            }
-            Stmt::For {
-                init,
-                test,
-                update,
-                body,
-                ..
-            } => {
-                let mut inner = locals.clone();
-                if let Some(Stmt::Decl { pat, .. }) = init.as_deref() {
-                    let mut names = Vec::new();
-                    pat.bindings(&mut names);
-                    inner.extend(names.into_iter().map(|(n, _)| n.to_string()));
-                }
-                init.as_deref()
-                    .is_some_and(|i| self.stmts_reads_any(std::slice::from_ref(i), &inner, pred))
-                    || test.as_ref().is_some_and(|t| self.expr_reads_any(t, &inner, pred))
-                    || update.as_ref().is_some_and(|u| self.expr_reads_any(u, &inner, pred))
-                    || self.stmts_reads_any(body, &inner, pred)
-            }
-            Stmt::ForOf { pat, iter, body, .. } => {
-                if self.expr_reads_any(iter, &locals, pred) {
-                    return true;
-                }
-                let mut inner = locals.clone();
-                let mut names = Vec::new();
-                pat.bindings(&mut names);
-                inner.extend(names.into_iter().map(|(n, _)| n.to_string()));
-                let mut hit = false;
-                pattern_defaults(pat, &mut |d| {
-                    if !hit {
-                        hit = self.expr_reads_any(d, &inner, pred);
-                    }
-                });
-                hit || self.stmts_reads_any(body, &inner, pred)
-            }
-            Stmt::ForIn {
-                kind,
-                target,
-                iter,
-                body,
-                ..
-            } => {
-                if self.expr_reads_any(iter, &locals, pred) {
-                    return true;
-                }
-                let mut inner = locals.clone();
-                if kind.is_some() {
-                    if let ExprKind::Ident(n) = &target.kind {
-                        inner.insert(n.clone());
-                    }
-                } else if self.expr_reads_any(target, &inner, pred) {
-                    return true;
-                }
-                self.stmts_reads_any(body, &inner, pred)
-            }
-            Stmt::While(t, b) | Stmt::DoWhile(b, t) => {
-                self.expr_reads_any(t, &locals, pred) || self.stmts_reads_any(b, &locals, pred)
-            }
-            Stmt::Labeled(_, b, _) => self.stmts_reads_any(std::slice::from_ref(b), &locals, pred),
-            Stmt::Switch { disc, cases, .. } => {
-                if self.expr_reads_any(disc, &locals, pred) {
-                    return true;
-                }
-                let mut inner = locals.clone();
-                for (test, body) in cases {
-                    if test.as_ref().is_some_and(|t| self.expr_reads_any(t, &inner, pred)) {
-                        return true;
-                    }
-                    for s in body {
-                        if let Stmt::Func(f) = s {
-                            inner.extend(f.name.clone());
-                        }
-                    }
-                    if self.stmts_reads_any(body, &inner, pred) {
-                        return true;
-                    }
-                }
-                false
-            }
-            Stmt::Try {
-                block,
-                param,
-                handler,
-                finalizer,
-            } => {
-                if self.stmts_reads_any(block, &locals, pred) {
-                    return true;
-                }
-                if let Some(h) = handler {
-                    let mut inner = locals.clone();
-                    if let Some((n, _)) = param {
-                        inner.insert(n.clone());
-                    }
-                    if self.stmts_reads_any(h, &inner, pred) {
-                        return true;
-                    }
-                }
-                finalizer
-                    .as_ref()
-                    .is_some_and(|f| self.stmts_reads_any(f, &locals, pred))
-            }
-            Stmt::Block(b) => self.stmts_reads_any(b, &locals, pred),
-            Stmt::Func(f) => self.func_reads_any(f, &locals, pred),
-            _ => false,
-        })
+    pub fn is_dynamic(&self, e: &Expr, items: &[String]) -> bool {
+        self.read_walk(e, items, ReadMode::Dynamic(&self.dynamic)).reads
     }
 
     /// Whether an expression only reads things the client can recompute: state, props, derived
     /// values, shared state, active list items and literals, including through synchronous
     /// callbacks such as `items.filter((it) => done.includes(it.key))` or `.reduce(...)`.
     /// Directives bind such expressions; anything else is server-only and rendered once.
-    pub fn reactive(&self, e: &Expr, items: &BTreeSet<String>) -> bool {
-        !matches!(e.kind, ExprKind::Func(_)) && self.reads(e, items, None) == Some(true)
+    pub fn reactive(&self, e: &Expr, items: &[String]) -> bool {
+        if matches!(e.kind, ExprKind::Func(_)) {
+            return false;
+        }
+        let walk = self.read_walk(e, items, ReadMode::Browser);
+        walk.reads && !walk.refused
     }
 
-    /// Whether `e` reads something reactive, or None when the browser can't compute it. `items`
-    /// are the enclosing reactive `.map()` item names; `locals` are the parameters and local
-    /// declarations of any callbacks `e` sits in.
-    fn reads(&self, e: &Expr, items: &BTreeSet<String>, locals: Option<&BTreeSet<String>>) -> Option<bool> {
-        let mut reads = false;
-        let mut ok = true;
-        visit(e, &mut |x| match &x.kind {
-            ExprKind::Ident(n) if n == "this" || n == "arguments" => ok = false,
-            ExprKind::Ident(n) if locals.is_some_and(|l| l.contains(n)) => {}
-            ExprKind::Ident(n) if items.contains(n) => reads = true,
-            ExprKind::Ident(n) => match self.bindings.get(n) {
-                Some(
-                    Binding::State { .. } | Binding::Mutation(_) | Binding::Prop | Binding::Derived | Binding::Shared,
-                ) => reads = true,
-                // A class map is inlined into the store; an unbound name is either a browser
-                // global (valid in JS) or a module helper (which `js()` refuses when the whole
-                // expression is reactive, and stays server-only when `reads` is false).
-                Some(Binding::Static(_)) | None => {}
-                Some(_) => ok = false,
-            },
-            ExprKind::Func(f) => match self.reads_func(f, items, locals) {
-                Some(r) => reads |= r,
-                None => ok = false,
-            },
-            ExprKind::Jsx(_)
-            | ExprKind::Await(_)
-            | ExprKind::Yield { .. }
-            | ExprKind::Class(_)
-            | ExprKind::Delete(_)
-            | ExprKind::AssignPattern(..)
-            | ExprKind::BigInt(_)
-            | ExprKind::TemplateStrings { .. } => ok = false,
-            _ => {}
-        });
-        ok.then_some(reads)
-    }
-
-    /// Synchronous arrow or `function` callback computable in the browser (mirrors [`Self::callback`]).
-    fn reads_func(&self, f: &Func, items: &BTreeSet<String>, locals: Option<&BTreeSet<String>>) -> Option<bool> {
-        if f.is_async || f.is_generator || f.receives_this {
-            return None;
-        }
-        let mut reads = false;
-        let mut inner = locals.cloned().unwrap_or_default();
-        if !f.is_arrow
-            && let Some(name) = &f.name
-        {
-            inner.insert(name.clone());
-        }
-        for p in &f.params {
-            let mut names = Vec::new();
-            p.pat.bindings(&mut names);
-            inner.extend(names.into_iter().map(|(n, _)| n.to_string()));
-        }
-        for p in &f.params {
-            let mut ok = true;
-            pattern_defaults(&p.pat, &mut |d| match self.reads(d, items, Some(&inner)) {
-                Some(r) => reads |= r,
-                None => ok = false,
-            });
-            if !ok {
-                return None;
-            }
-            if let Some(d) = &p.default {
-                reads |= self.reads(d, items, Some(&inner))?;
-            }
-        }
-        match &f.body {
-            FnBody::Expr(body) => reads |= self.reads(body, items, Some(&inner))?,
-            FnBody::Block(stmts) => reads |= self.reads_stmts(stmts, items, &inner)?,
-        }
-        Some(reads)
-    }
-
-    /// Statements inside a synchronous callback body (mirrors [`Self::stmts`] / [`Self::stmt`]).
-    fn reads_stmts(&self, stmts: &[Stmt], items: &BTreeSet<String>, outer: &BTreeSet<String>) -> Option<bool> {
-        let mut locals = outer.clone();
-        for s in stmts {
-            match s {
-                Stmt::Func(f) => locals.extend(f.name.clone()),
-                Stmt::Decl { pat, .. } => {
-                    let mut names = Vec::new();
-                    pat.bindings(&mut names);
-                    locals.extend(names.into_iter().map(|(n, _)| n.to_string()));
-                }
-                _ => {}
-            }
-        }
-        let mut reads = false;
-        for s in stmts {
-            reads |= self.reads_stmt(s, items, &mut locals)?;
-        }
-        Some(reads)
-    }
-
-    fn reads_stmt(&self, s: &Stmt, items: &BTreeSet<String>, locals: &mut BTreeSet<String>) -> Option<bool> {
-        let mut reads = false;
-        match s {
-            Stmt::Expr(e) | Stmt::Return(Some(e), _) | Stmt::Throw(e) => {
-                reads |= self.reads(e, items, Some(locals))?;
-            }
-            Stmt::Return(None, _) | Stmt::Break(..) | Stmt::Continue(..) => {}
-            Stmt::Decl { kind, pat, init, .. } => {
-                if *kind == DeclKind::Var {
-                    return None;
-                }
-                let mut names = Vec::new();
-                pat.bindings(&mut names);
-                locals.extend(names.into_iter().map(|(n, _)| n.to_string()));
-                let mut ok = true;
-                pattern_defaults(pat, &mut |d| match self.reads(d, items, Some(locals)) {
-                    Some(r) => reads |= r,
-                    None => ok = false,
-                });
-                if !ok {
-                    return None;
-                }
-                if let Some(e) = init {
-                    reads |= self.reads(e, items, Some(locals))?;
-                }
-            }
-            Stmt::If(c, t, e) => {
-                reads |= self.reads(c, items, Some(locals))?;
-                reads |= self.reads_stmts(t, items, locals)?;
-                if let Some(e) = e {
-                    reads |= self.reads_stmts(e, items, locals)?;
-                }
-            }
-            Stmt::For {
-                init,
-                test,
-                update,
-                body,
-                ..
-            } => {
-                let mut inner = locals.clone();
-                if let Some(init) = init.as_deref() {
-                    if matches!(init, Stmt::Block(_)) {
-                        return None;
-                    }
-                    reads |= self.reads_stmt(init, items, &mut inner)?;
-                }
-                if let Some(t) = test {
-                    reads |= self.reads(t, items, Some(&inner))?;
-                }
-                if let Some(u) = update {
-                    reads |= self.reads(u, items, Some(&inner))?;
-                }
-                reads |= self.reads_stmts(body, items, &inner)?;
-            }
-            Stmt::ForOf {
-                is_await,
-                kind,
-                pat,
-                iter,
-                body,
-                ..
-            } => {
-                if *is_await || *kind == DeclKind::Var {
-                    return None;
-                }
-                reads |= self.reads(iter, items, Some(locals))?;
-                let mut inner = locals.clone();
-                let mut names = Vec::new();
-                pat.bindings(&mut names);
-                inner.extend(names.into_iter().map(|(n, _)| n.to_string()));
-                let mut ok = true;
-                pattern_defaults(pat, &mut |d| match self.reads(d, items, Some(&inner)) {
-                    Some(r) => reads |= r,
-                    None => ok = false,
-                });
-                if !ok {
-                    return None;
-                }
-                reads |= self.reads_stmts(body, items, &inner)?;
-            }
-            Stmt::ForIn {
-                kind,
-                target,
-                iter,
-                body,
-                ..
-            } => {
-                if matches!(kind, Some(DeclKind::Var)) {
-                    return None;
-                }
-                reads |= self.reads(iter, items, Some(locals))?;
-                let mut inner = locals.clone();
-                match kind {
-                    Some(_) => {
-                        let ExprKind::Ident(n) = &target.kind else {
-                            return None;
-                        };
-                        inner.insert(n.clone());
-                    }
-                    None => {
-                        reads |= self.reads(target, items, Some(&inner))?;
-                    }
-                }
-                reads |= self.reads_stmts(body, items, &inner)?;
-            }
-            Stmt::While(test, body) | Stmt::DoWhile(body, test) => {
-                reads |= self.reads(test, items, Some(locals))?;
-                reads |= self.reads_stmts(body, items, locals)?;
-            }
-            Stmt::Labeled(_, body, _) => {
-                reads |= self.reads_stmt(body, items, locals)?;
-            }
-            Stmt::Switch { disc, cases, .. } => {
-                reads |= self.reads(disc, items, Some(locals))?;
-                let mut inner = locals.clone();
-                for (test, body) in cases {
-                    if let Some(t) = test {
-                        reads |= self.reads(t, items, Some(&inner))?;
-                    }
-                    for s in body {
-                        if let Stmt::Func(f) = s {
-                            inner.extend(f.name.clone());
-                        }
-                    }
-                    reads |= self.reads_stmts(body, items, &inner)?;
-                }
-            }
-            Stmt::Try {
-                block,
-                param,
-                handler,
-                finalizer,
-            } => {
-                reads |= self.reads_stmts(block, items, locals)?;
-                if let Some(h) = handler {
-                    let mut inner = locals.clone();
-                    if let Some((n, _)) = param {
-                        inner.insert(n.clone());
-                    }
-                    reads |= self.reads_stmts(h, items, &inner)?;
-                }
-                if let Some(f) = finalizer {
-                    reads |= self.reads_stmts(f, items, locals)?;
-                }
-            }
-            Stmt::Block(b) => {
-                reads |= self.reads_stmts(b, items, locals)?;
-            }
-            Stmt::Func(f) => {
-                reads |= self.reads_func(f, items, Some(locals))?;
-            }
-            _ => return None,
-        }
-        Some(reads)
+    fn read_walk<'a>(&'a self, e: &Expr, items: &'a [String], mode: ReadMode<'a>) -> ReadWalk<'a> {
+        let mut walk = ReadWalk {
+            analysis: self,
+            items,
+            mode,
+            reads: false,
+            refused: false,
+        };
+        walk.expr(e, &BTreeSet::new());
+        walk
     }
 
     fn needs_eager_bindings(&self, component: &Func) -> bool {
@@ -2114,13 +1681,7 @@ impl Analysis {
     /// Statements at `pad`. A binding belongs to the whole block, even before its declaration.
     /// JavaScript itself checks whether a lexical binding has been initialized when it is read.
     fn stmts(&self, stmts: &[Stmt], scope: &mut Scope, pad: &str) -> Result<String> {
-        for s in stmts {
-            match s {
-                Stmt::Func(f) => scope.locals.extend(f.name.clone()),
-                Stmt::Decl { pat, .. } => scope.bind_pattern(pat),
-                _ => {}
-            }
-        }
+        hoist(stmts, &mut scope.locals);
         let mut o = String::new();
         for s in stmts {
             o.push_str(&self.stmt(s, scope, pad)?);
@@ -2919,6 +2480,279 @@ impl Analysis {
     }
 }
 
+/// What [`ReadWalk`] looks for.
+#[derive(Clone, Copy)]
+enum ReadMode<'a> {
+    /// [`Analysis::reactive`]: reads of anything the browser holds, refusing what it can't compute.
+    Browser,
+    /// [`Analysis::is_dynamic`]: reads of values that change in the browser (these derived names
+    /// included); nothing is refused.
+    Dynamic(&'a BTreeSet<String>),
+}
+
+/// One walk over an expression, its synchronous callbacks and their statements, with JavaScript's
+/// lexical scoping: callback parameters and block declarations shadow component names.
+struct ReadWalk<'a> {
+    analysis: &'a Analysis,
+    /// The enclosing reactive `.map()` item names.
+    items: &'a [String],
+    mode: ReadMode<'a>,
+    reads: bool,
+    /// In [`ReadMode::Browser`], the browser can't compute the expression.
+    refused: bool,
+}
+
+impl ReadWalk<'_> {
+    fn done(&self) -> bool {
+        match self.mode {
+            ReadMode::Browser => self.refused,
+            ReadMode::Dynamic(_) => self.reads,
+        }
+    }
+
+    fn refuse(&mut self) {
+        if matches!(self.mode, ReadMode::Browser) {
+            self.refused = true;
+        }
+    }
+
+    fn ident(&mut self, n: &str, locals: &BTreeSet<String>) {
+        if n == "this" || n == "arguments" {
+            return self.refuse();
+        }
+        if locals.contains(n) {
+            return;
+        }
+        if self.items.iter().any(|i| i == n) {
+            self.reads = true;
+            return;
+        }
+        let binding = self.analysis.bindings.get(n);
+        match self.mode {
+            ReadMode::Browser => match binding {
+                Some(
+                    Binding::State { .. } | Binding::Mutation(_) | Binding::Prop | Binding::Derived | Binding::Shared,
+                ) => self.reads = true,
+                // A class map is inlined into the store; an unbound name is either a browser
+                // global (valid in JS) or a module helper (which `js()` refuses when the whole
+                // expression is reactive, and stays server-only when `reads` is false).
+                Some(Binding::Static(_)) | None => {}
+                Some(_) => self.refuse(),
+            },
+            ReadMode::Dynamic(derived) => {
+                self.reads |= derived.contains(n)
+                    || matches!(
+                        binding,
+                        Some(Binding::State { .. } | Binding::Mutation(_) | Binding::Shared)
+                    );
+            }
+        }
+    }
+
+    fn expr(&mut self, e: &Expr, locals: &BTreeSet<String>) {
+        if self.done() {
+            return;
+        }
+        match &e.kind {
+            ExprKind::Ident(n) => return self.ident(n, locals),
+            ExprKind::Func(f) => return self.func(f, locals),
+            ExprKind::Jsx(_)
+            | ExprKind::Await(_)
+            | ExprKind::Yield { .. }
+            | ExprKind::Class(_)
+            | ExprKind::Delete(_)
+            | ExprKind::AssignPattern(..)
+            | ExprKind::BigInt(_)
+            | ExprKind::TemplateStrings { .. } => self.refuse(),
+            _ => {}
+        }
+        visit_direct_children(e, &mut |child| self.expr(child, locals));
+    }
+
+    fn pattern(&mut self, pat: &Pat, locals: &BTreeSet<String>) {
+        pattern_defaults(pat, &mut |d| self.expr(d, locals));
+    }
+
+    /// A synchronous arrow or `function` callback (mirrors [`Analysis::callback`]).
+    fn func(&mut self, f: &Func, outer: &BTreeSet<String>) {
+        if f.is_async || f.is_generator || f.receives_this {
+            self.refuse();
+        }
+        if self.done() {
+            return;
+        }
+        let mut inner = outer.clone();
+        if !f.is_arrow
+            && let Some(name) = &f.name
+        {
+            inner.insert(name.clone());
+        }
+        for p in &f.params {
+            bind_names(&p.pat, &mut inner);
+        }
+        for p in &f.params {
+            self.pattern(&p.pat, &inner);
+            if let Some(d) = &p.default {
+                self.expr(d, &inner);
+            }
+        }
+        match &f.body {
+            FnBody::Expr(body) => self.expr(body, &inner),
+            FnBody::Block(stmts) => self.stmts(stmts, &inner),
+        }
+    }
+
+    /// A block (mirrors [`Analysis::stmts`]): its declarations belong to the whole block.
+    fn stmts(&mut self, stmts: &[Stmt], outer: &BTreeSet<String>) {
+        let mut locals = outer.clone();
+        hoist(stmts, &mut locals);
+        for s in stmts {
+            self.stmt(s, &mut locals);
+        }
+    }
+
+    /// One statement (mirrors [`Analysis::stmt`]).
+    fn stmt(&mut self, s: &Stmt, locals: &mut BTreeSet<String>) {
+        if self.done() {
+            return;
+        }
+        match s {
+            Stmt::Expr(e) | Stmt::Return(Some(e), _) | Stmt::Throw(e) => self.expr(e, locals),
+            Stmt::Return(None, _) | Stmt::Break(..) | Stmt::Continue(..) => {}
+            Stmt::Decl { kind, pat, init, .. } => {
+                if *kind == DeclKind::Var {
+                    self.refuse();
+                }
+                bind_names(pat, locals);
+                self.pattern(pat, locals);
+                if let Some(e) = init {
+                    self.expr(e, locals);
+                }
+            }
+            Stmt::If(c, t, e) => {
+                self.expr(c, locals);
+                self.stmts(t, locals);
+                if let Some(e) = e {
+                    self.stmts(e, locals);
+                }
+            }
+            Stmt::For {
+                init,
+                test,
+                update,
+                body,
+                ..
+            } => {
+                let mut inner = locals.clone();
+                if let Some(init) = init.as_deref() {
+                    if matches!(init, Stmt::Block(_)) {
+                        self.refuse();
+                    }
+                    self.stmt(init, &mut inner);
+                }
+                for e in test.iter().chain(update) {
+                    self.expr(e, &inner);
+                }
+                self.stmts(body, &inner);
+            }
+            Stmt::ForOf {
+                is_await,
+                kind,
+                pat,
+                iter,
+                body,
+                ..
+            } => {
+                if *is_await || *kind == DeclKind::Var {
+                    self.refuse();
+                }
+                self.expr(iter, locals);
+                let mut inner = locals.clone();
+                bind_names(pat, &mut inner);
+                self.pattern(pat, &inner);
+                self.stmts(body, &inner);
+            }
+            Stmt::ForIn {
+                kind,
+                target,
+                iter,
+                body,
+                ..
+            } => {
+                if matches!(kind, Some(DeclKind::Var)) {
+                    self.refuse();
+                }
+                self.expr(iter, locals);
+                let mut inner = locals.clone();
+                match (kind, &target.kind) {
+                    (Some(_), ExprKind::Ident(n)) => {
+                        inner.insert(n.clone());
+                    }
+                    (Some(_), _) => self.refuse(),
+                    (None, _) => self.expr(target, &inner),
+                }
+                self.stmts(body, &inner);
+            }
+            Stmt::While(test, body) | Stmt::DoWhile(body, test) => {
+                self.expr(test, locals);
+                self.stmts(body, locals);
+            }
+            Stmt::Labeled(_, body, _) => self.stmt(body, locals),
+            Stmt::Switch { disc, cases, .. } => {
+                self.expr(disc, locals);
+                let mut inner = locals.clone();
+                for (test, body) in cases {
+                    if let Some(t) = test {
+                        self.expr(t, &inner);
+                    }
+                    inner.extend(body.iter().filter_map(|s| match s {
+                        Stmt::Func(f) => f.name.clone(),
+                        _ => None,
+                    }));
+                    self.stmts(body, &inner);
+                }
+            }
+            Stmt::Try {
+                block,
+                param,
+                handler,
+                finalizer,
+            } => {
+                self.stmts(block, locals);
+                if let Some(h) = handler {
+                    let mut inner = locals.clone();
+                    inner.extend(param.iter().map(|(n, _)| n.clone()));
+                    self.stmts(h, &inner);
+                }
+                if let Some(f) = finalizer {
+                    self.stmts(f, locals);
+                }
+            }
+            Stmt::Block(b) => self.stmts(b, locals),
+            Stmt::Func(f) => self.func(f, locals),
+            _ => self.refuse(),
+        }
+    }
+}
+
+/// Every name a binding pattern declares.
+fn bind_names(pat: &Pat, out: &mut BTreeSet<String>) {
+    let mut names = Vec::new();
+    pat.bindings(&mut names);
+    out.extend(names.into_iter().map(|(n, _)| n.to_string()));
+}
+
+/// A block's declarations, which belong to the whole block, even before they are declared.
+fn hoist(stmts: &[Stmt], locals: &mut BTreeSet<String>) {
+    for s in stmts {
+        match s {
+            Stmt::Func(f) => locals.extend(f.name.clone()),
+            Stmt::Decl { pat, .. } => bind_names(pat, locals),
+            _ => {}
+        }
+    }
+}
+
 /// Locals declared inside a handler, active reactive list items, and what `await` compiles to.
 #[derive(Debug, Default, Clone)]
 pub struct Scope {
@@ -2934,9 +2768,7 @@ const SCOPED: &str = "__spScope";
 
 impl Scope {
     fn bind_pattern(&mut self, pat: &Pat) {
-        let mut names = Vec::new();
-        pat.bindings(&mut names);
-        self.locals.extend(names.into_iter().map(|(name, _)| name.to_string()));
+        bind_names(pat, &mut self.locals);
     }
 
     /// An expression that calls `getContext()` or `getElement()` when it runs (a derived value,

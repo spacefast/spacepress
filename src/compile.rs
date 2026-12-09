@@ -2221,7 +2221,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 let _ = writeln!(body, "\treturn {};", v.php);
             }
             FnBody::Block(stmts) if self.client.is_some() => {
-                let rewritten = Self::client_server_body(stmts, &self.client.as_ref().expect("client").analysis);
+                let rewritten = Self::client_server_body(stmts, &self.client().analysis);
                 body.push_str(&self.block(&rewritten, 1)?);
                 if self.note_fallthrough(&rewritten, f.span)? {
                     body.push_str("\treturn \\SpacePress\\JsUndefined::Value;\n");
@@ -2366,15 +2366,8 @@ impl<'a, 'p> Compiler<'a, 'p> {
             if let Some(l) = s.get(name) {
                 require_initialized_local(name, l, span)?;
                 let l = l.clone();
-                if let Some(ctx) = self.client.as_mut()
-                    && ctx.template
-                    && ctx.template_read.is_none()
-                {
-                    if ctx.template_nulls.iter().any(|p| p == &l.php) {
-                        ctx.template_read = Some((name.to_string(), span, true));
-                    } else if ctx.template_reactive.iter().any(|p| p == &l.php) {
-                        ctx.template_read = Some((name.to_string(), span, false));
-                    }
+                if let Some(ctx) = self.client.as_mut() {
+                    ctx.note_template_read(name, span, &l.php);
                 }
                 return Ok(Resolved::Local(l));
             }
@@ -2432,15 +2425,8 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 }
                 cur = c.outer.as_deref_mut();
             }
-            if let Some(ctx) = self.client.as_mut()
-                && ctx.template
-                && ctx.template_read.is_none()
-            {
-                if ctx.template_nulls.iter().any(|p| p == &l.php) {
-                    ctx.template_read = Some((name.to_string(), span, true));
-                } else if ctx.template_reactive.iter().any(|p| p == &l.php) {
-                    ctx.template_read = Some((name.to_string(), span, false));
-                }
+            if let Some(ctx) = self.client.as_mut() {
+                ctx.note_template_read(name, span, &l.php);
             }
             return Ok(Resolved::Local(l));
         }
@@ -8165,17 +8151,15 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 ))
             }
             JsxKind::Fragment => {
-                let children = if self.client.is_some() {
-                    self.jsx_client_children(&jsx.children, false)?.0
-                } else {
-                    self.jsx_children(&jsx.children)?
-                };
+                let children = self.jsx_client_children(&jsx.children, false)?.0;
                 Ok(Out::atom(self.fold_children(children), Ty::Html))
             }
             JsxKind::Intrinsic(tag) => self.jsx_element(tag, jsx, span),
         }
     }
 
+    /// JSX children, with a client component's reactive lists, conditionals and text bound to
+    /// directives. Also returns the `data-wp-text` reference when the only child is reactive text.
     fn jsx_client_children(&mut self, children: &[Expr], alone: bool) -> Result<(Vec<String>, Option<String>)> {
         let mut out = Vec::new();
         let mut text_directive = None;
@@ -8190,20 +8174,27 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 out.push(self.client_reactive_php(child, reactive)?);
                 continue;
             }
-            let saved_read = self.client.as_mut().and_then(|c| c.template_read.take());
-            let v = self.expr(child)?;
-            let v = self.finish_value(v, child.span)?;
-            self.jsx_child_type(&v.ty, child.span)?;
-            let child_read = self.client.as_mut().and_then(|c| c.template_read.take());
-            let is_reactive = self.client.as_ref().is_some_and(|c| c.reactive(child));
-            let (php, directive) = self.client_text(child, v.php, alone)?;
-            if let Some(c) = self.client.as_mut() {
-                c.template_read = if c.template && is_reactive {
-                    saved_read
-                } else {
-                    saved_read.or(child_read)
-                };
+            let (v, read) = self.own_template_read(|c| {
+                let v = c.expr(child)?;
+                let v = c.finish_value(v, child.span)?;
+                c.jsx_child_type(&v.ty, child.span)?;
+                Ok(v)
+            });
+            let v = v?;
+            let Some(ctx) = self.client.as_mut() else {
+                out.push(v.php);
+                continue;
+            };
+            let reactive = ctx.reactive(child);
+            // Reactive text inside a template prints `''`, so the PHP that read its value never runs.
+            if !(reactive && ctx.template) && ctx.template_read.is_none() {
+                ctx.template_read = read;
             }
+            if !reactive {
+                out.push(v.php);
+                continue;
+            }
+            let (php, directive) = self.client_text(child, v.php, alone)?;
             if let Some(r) = directive {
                 text_directive = Some(r);
             }

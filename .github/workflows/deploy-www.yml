@@ -11,6 +11,7 @@ on:
       - "runtime/**"
       - "Cargo.toml"
       - "Cargo.lock"
+      - "tests/fixtures/platform.json"
       - ".github/workflows/deploy-www.yml"
   workflow_dispatch:
 
@@ -23,7 +24,7 @@ concurrency:
 
 jobs:
   deploy:
-    if: github.repository == 'spacefast/spacepress'
+    if: github.repository == 'spacefast/spacepress' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -68,6 +69,8 @@ jobs:
           key: rust-www-${{ runner.os }}-${{ hashFiles('rust-toolchain', 'Cargo.lock') }}
 
       - name: Build www
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: npm run build --prefix www
 
       - name: Push SpacePress build

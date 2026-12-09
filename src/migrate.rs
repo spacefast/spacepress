@@ -1200,7 +1200,7 @@ pub fn fold(entries: &[(String, Json)]) -> Result<FoldedState, Diag> {
                     if let Some(prev_id) = table_origin.get(&t)
                         && state.tables.contains_key(&t)
                     {
-                        if is_system_table(&def) && state.tables.get(&t).is_some_and(is_system_table) {
+                        if is_system_table(&def) && state.tables.get(&t) == Some(&def) {
                             continue;
                         }
                         return Err(Diag::new(
@@ -1212,7 +1212,7 @@ pub fn fold(entries: &[(String, Json)]) -> Result<FoldedState, Diag> {
                         )
                         .code(Code::Schema));
                     }
-                    if is_system_table(&def) {
+                    if is_system_table(&def) && state.retired_tables.get(&t).is_some_and(is_system_table) {
                         state.retired_tables.shift_remove(&t);
                         state.retired_table_origins.remove(&t);
                     } else if let Some(prev_id) = state.retired_table_origins.get(&t)
@@ -1224,7 +1224,7 @@ pub fn fold(entries: &[(String, Json)]) -> Result<FoldedState, Diag> {
                                 "conflicting parallel migrations: `{prev_id}` retired table `{t}` while `{id}` creates it"
                             ),
                         )
-                        .help("choose a distinct `storageName`, or purge the retired table with `spacepress/danger` (`wp spacepress danger drop-table`) first")
+                        .help("choose a distinct `storageName`, or reconcile the two parallel migrations")
                         .code(Code::Schema));
                     }
                     if let Some(cols) = def["columns"].as_object() {
@@ -1512,7 +1512,7 @@ pub fn plan_forward_only(
     let mut created: Vec<&String> = Vec::new();
     let mut pending: Vec<&String> = next_t.keys().filter(|t| !prev_t.contains_key(*t)).collect();
     for t in &pending {
-        if is_system_table(&next_t[*t]) {
+        if is_system_table(&next_t[*t]) && prev.retired_tables.get(*t).is_some_and(is_system_table) {
             continue;
         }
         if prev.retired_tables.contains_key(*t) {
@@ -1521,16 +1521,20 @@ pub fn plan_forward_only(
                 .get(*t)
                 .map(|id| format!("migration `{id}`"))
                 .unwrap_or_else(|| "an earlier migration".to_string());
+            let rename_hint = if next_t[*t]["join"].is_object() {
+                "rename the `ref().many()` field"
+            } else {
+                "give the new table a distinct `storageName`"
+            };
             return Err(Diag::new(
                 Span::NONE,
                 format!(
                     "table `{t}` was retired in {where_retired} and is still recorded as retired in the migration ledger"
                 ),
             )
-            .help(
-                "this check reads the compiled migration ledger (`ops.json` under your project's `_generated/migrations/` folder locally, or the Space's previous deployed version on Spacefast), not live MySQL tables; give the new table a distinct `storageName` (dropping the table in MySQL or via `wp spacepress danger drop-table` removes the database table without clearing the migration ledger)"
-                    .to_string(),
-            )
+            .help(format!(
+                "this check reads the compiled migration ledger (`ops.json` under your project's `_generated/migrations/` folder locally, or the Space's previous deployed version on Spacefast), not live MySQL tables; {rename_hint} (dropping the table in MySQL or via `wp spacepress danger drop-table` removes the database table without clearing the migration ledger)"
+            ))
             .code(Code::Schema));
         }
     }

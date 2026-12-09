@@ -151,6 +151,9 @@ final class DestructiveMigrations implements MigrationProvider {
 							}
 							if ( ! empty( $def['system'] ) ) {
 								$system_tables[ $t ] = true;
+								if ( 'tp__revisions' === $t ) {
+									$system_tables['sp__revisions'] = true;
+								}
 							} else {
 								unset( $system_tables[ $t ] );
 							}

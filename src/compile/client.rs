@@ -574,8 +574,10 @@ impl Compiler<'_, '_> {
                 if prop != "map" || (*member_optional && !chained) {
                     return Ok(None);
                 }
-                // `reactive` looks through `?.`, so test before building the chained list.
-                if !ctx.reactive(obj) {
+                // `reactive` looks through `?.`, so test before building the chained list. Only
+                // markup-producing maps are structural lists; plain-text maps such as
+                // `names?.map((n) => n.toUpperCase())` stay on the child-text path.
+                if !ctx.reactive(obj) || !args.iter().any(|arg| matches!(arg, ArrEl::Item(e) if has_jsx(e))) {
                     return Ok(None);
                 }
                 let list = if chained {
@@ -646,6 +648,13 @@ impl Compiler<'_, '_> {
                         item_span,
                         format!("the reactive list item `{item}` must start with a lowercase letter"),
                         "HTML directive attributes lowercase the first segment, so write e.g. `item` instead of `Item`",
+                    ));
+                }
+                if !item.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                    return Err(refuse(
+                        item_span,
+                        format!("the reactive list item `{item}` may only use ASCII letters, digits, and `_`"),
+                        "WordPress Interactivity directive suffixes only accept letters, digits, `-`, and `_`",
                     ));
                 }
                 Ok(Some(Reactive::List {

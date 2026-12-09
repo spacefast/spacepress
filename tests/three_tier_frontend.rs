@@ -1129,10 +1129,12 @@ export function Card({
   kind,
   attrs,
   boxStyle,
+  names,
 }: {
   kind: string;
   attrs: { name: string };
   boxStyle: { color: string };
+  names?: string[];
 }) {
   const [on, setOn] = useState(false);
   const literalLabel = "Hi";
@@ -1141,6 +1143,7 @@ export function Card({
     <div style={boxStyle}>
       <input {...attrs} />
       <button onClick={() => setOn(!on)}>toggle</button>
+      <span>{names?.map((n) => n.toUpperCase())}</span>
       {on && (
         <p style={{ ...boxStyle, opacity: on ? 1 : 0.5 }}>
           <Badge label={literalLabel} />

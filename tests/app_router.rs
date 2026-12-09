@@ -2861,6 +2861,10 @@ fn refuses_client_code_outside_the_subset() {
             "must start with a lowercase letter",
         ),
         (
+            "{xs.map((row$) => <li key={row$.id}>{row$.t}</li>)}",
+            "may only use ASCII letters, digits, and `_`",
+        ),
+        (
             "{xs.map((spShown) => <li key={spShown.id}>{spShown.t}</li>)}",
             "`spShown` is reserved",
         ),

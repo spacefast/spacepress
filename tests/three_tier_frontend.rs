@@ -1120,6 +1120,7 @@ fn prop_derived_values_and_prop_spreads_stay_allowed_in_client_components_and_te
         "sp/components/Card.tsx",
         r#""use client";
 import { useState } from "react";
+import type { ReactNode } from "spacepress/app";
 
 function Badge({ label }: { label: string }) {
   return <span>{label}</span>;
@@ -1130,11 +1131,15 @@ export function Card({
   attrs,
   boxStyle,
   names,
+  slot,
+  children,
 }: {
   kind: string;
   attrs: { name: string };
   boxStyle: { color: string };
   names?: string[];
+  slot: ReactNode;
+  children: ReactNode;
 }) {
   const [on, setOn] = useState(false);
   const literalLabel = "Hi";
@@ -1144,6 +1149,8 @@ export function Card({
       <input {...attrs} />
       <button onClick={() => setOn(!on)}>toggle</button>
       <span>{names?.map((n) => n.toUpperCase())}</span>
+      <>{slot}</>
+      <section>{children}</section>
       {on && (
         <p style={{ ...boxStyle, opacity: on ? 1 : 0.5 }}>
           <Badge label={literalLabel} />
@@ -1165,6 +1172,12 @@ export function Card({
     assert!(
         built.functions_php.contains("'data-wp-style--opacity'"),
         "expected dynamic style property directive alongside prop style spread:\n{}",
+        built.functions_php
+    );
+    assert!(
+        !built.functions_php.contains("'data-wp-text' => 'context.slot'")
+            && !built.functions_php.contains("'data-wp-text' => 'context.children'"),
+        "ReactNode slots must never be bound to data-wp-text (would overwrite DOM on hydration):\n{}",
         built.functions_php
     );
 }

@@ -8185,7 +8185,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 out.push(v.php);
                 continue;
             };
-            let reactive = ctx.reactive(child);
+            let reactive = !ty_contains_html(&v.ty) && ctx.reactive(child);
             // Reactive text inside a template prints `''`, so the PHP that read its value never runs.
             if !(reactive && ctx.template) && ctx.template_read.is_none() {
                 ctx.template_read = read;
@@ -15452,6 +15452,17 @@ fn merge_static(parts: Vec<String>) -> Vec<String> {
         out.push(format!("\\SpacePress\\Html::raw({})", php_str(&markup)));
     }
     out
+}
+
+/// Whether `ty` may hold rendered HTML (`JSX.Element` / `ReactNode`): `data-wp-text` sets plain
+/// `textContent` and would wipe out server-rendered child elements on hydration.
+fn ty_contains_html(ty: &Ty) -> bool {
+    !ty.all(|t| match t {
+        Ty::Html => false,
+        Ty::Array(inner) | Ty::NonEmptyArray(inner) => !ty_contains_html(inner),
+        Ty::Tuple(items) | Ty::ArrayLiteral(items) => items.iter().all(|t| !ty_contains_html(t)),
+        _ => true,
+    })
 }
 
 fn jsx_escape(text: &str) -> String {

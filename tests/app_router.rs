@@ -2852,6 +2852,34 @@ fn refuses_client_code_outside_the_subset() {
             "{xs.length > 0 && <><li/><li/></>}",
             "a reactive `&&` renders one element",
         ),
+        (
+            "{xs.length > 0 && xs.map((x) => <li key={x.id}>{x.t}</li>)}",
+            "a reactive `&&` renders one element",
+        ),
+        (
+            "{xs.map((Item) => <li key={Item.id}>{Item.t}</li>)}",
+            "must start with a lowercase letter",
+        ),
+        (
+            "{xs.map((row$) => <li key={row$.id}>{row$.t}</li>)}",
+            "may only use ASCII letters, digits, and `_`",
+        ),
+        (
+            "{xs.map((spShown) => <li key={spShown.id}>{spShown.t}</li>)}",
+            "`spShown` is reserved",
+        ),
+        (
+            "{xs.map((x) => <li key={x.id} {...{ title: x.t }}>{x.t}</li>)}",
+            "spreading reactive attributes isn't supported",
+        ),
+        (
+            "{xs.map((x) => <li key={x.id} style={{ ...{ color: x.t } }}>{x.t}</li>)}",
+            "spreading reactive styles isn't supported",
+        ),
+        (
+            "{xs.map((x) => <li key={x.id}>{x.t ?? <em>empty</em>}</li>)}",
+            "`x` is a reactive list item and can't be evaluated on the server inside a reactive template",
+        ),
     ] {
         rejects(
             &dir,
@@ -2860,6 +2888,97 @@ fn refuses_client_code_outside_the_subset() {
             "sp/components/A.tsx:3:",
         );
     }
+    rejects(
+        &dir,
+        &[(
+            "sp/components/A.tsx",
+            &component(
+                "export function A() { const [on] = useState(false); const box = { color: on ? \"red\" : \"blue\" }; return <div style={box} />; }",
+            ),
+        )],
+        "reactive `style` must be an object literal",
+        "sp/components/A.tsx:3:",
+    );
+    // Non-reactive expressions inside a reactive `<template>` (server child components,
+    // module helpers called from a reactive callback) are refused at build time instead of
+    // crashing PHP with null at render time.
+    rejects(
+        &dir,
+        &[(
+            "sp/components/A.tsx",
+            &component(
+                "function Badge({ label }: { label: string }) { return <span>{label}</span>; }\nexport function A() { const [xs] = useState([{ id: 1, t: \"a\" }]); return <ul>{xs.map((x) => <li key={x.id}><Badge label={x.t} /></li>)}</ul>; }",
+            ),
+        )],
+        "`x` is a reactive list item and can't be evaluated on the server inside a reactive template",
+        "sp/components/A.tsx:4:",
+    );
+    rejects(
+        &dir,
+        &[(
+            "sp/components/A.tsx",
+            &component(
+                "function Badge({ label }: { label: string }) { return <span>{label}</span>; }\nexport function A({ initial }: { initial: { name: string } | null }) { const [user] = useState(initial); return <div>{user && <p><Badge label={user?.name ?? \"\"} /></p>}</div>; }",
+            ),
+        )],
+        "`user` can't be evaluated on the server inside a reactive template",
+        "sp/components/A.tsx:4:",
+    );
+    rejects(
+        &dir,
+        &[(
+            "sp/components/A.tsx",
+            &component(
+                "const check = (s: string) => s.length > 0;\nexport function A() { const [xs] = useState([{ id: 1, tags: [\"a\"] }]); return <ul>{xs.map((x) => <li key={x.id}>{x.tags.filter((t) => check(t)).length}</li>)}</ul>; }",
+            ),
+        )],
+        "`check` isn't available in the browser",
+        "sp/components/A.tsx:4:",
+    );
+    rejects(
+        &dir,
+        &[(
+            "sp/components/A.tsx",
+            &component(
+                "const C = \"base\";\nexport function A() { const [xs] = useState([{ id: 1, on: true }]); return <ul>{xs.map((x) => <li key={x.id} className={{ [C]: true, active: x.on }}>{x.id}</li>)}</ul>; }",
+            ),
+        )],
+        "computed keys in an object `className` aren't supported",
+        "sp/components/A.tsx:4:",
+    );
+    rejects(
+        &dir,
+        &[(
+            "sp/components/A.tsx",
+            &component(
+                "const B = { base: true };\nexport function A() { const [xs] = useState([{ id: 1, on: true }]); return <ul>{xs.map((x) => <li key={x.id} className={{ ...B, active: x.on }}>{x.id}</li>)}</ul>; }",
+            ),
+        )],
+        "spreading into an object `className` isn't supported",
+        "sp/components/A.tsx:4:",
+    );
+    rejects(
+        &dir,
+        &[(
+            "sp/components/A.tsx",
+            &component(
+                "const renderRow = (x: { id: number; t: string }) => <li key={x.id}>{x.t}</li>;\nexport function A() { const [xs] = useState([{ id: 1, t: \"a\" }]); return <ul>{xs.map(renderRow)}</ul>; }",
+            ),
+        )],
+        "a list's `map` callback is an arrow written in place",
+        "sp/components/A.tsx:4:",
+    );
+    rejects(
+        &dir,
+        &[(
+            "sp/components/A.tsx",
+            &component(
+                "import { sharedState } from \"spacepress/react\";\nexport const settings = sharedState({ label: \"hi\" });\nfunction Badge({ label }: { label: string }) { return <span>{label}</span>; }\nexport function A() { const [on] = useState(false); return <div>{on && <p><Badge label={settings.label} /></p>}</div>; }",
+            ),
+        )],
+        "`settings` can't be evaluated on the server inside a reactive template",
+        "sp/components/A.tsx:6:",
+    );
     // `useLive` / `useQuery`: typed queries from `_generated/api` (no function/await in args, no string kind, no `seed`).
     let live = |body: &str| {
         component(&format!(

@@ -999,3 +999,186 @@ export function BadList({ groups }: { groups: Group[] }) {
         "expected compile-time refusal when server-only expression reads list item `g`, got:\n{err}"
     );
 }
+
+#[test]
+fn reactive_list_items_stay_scoped_and_optional_map_fragments_and_callbacks_compile() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(
+        root,
+        "spacepress.config.ts",
+        "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"template-safety\" });\n",
+    );
+    write(
+        root,
+        "sp/components/Board.tsx",
+        r#""use client";
+import { useState } from "react";
+
+const BRAND = "teal";
+const it = "footer-copy";
+
+type Group = { key: string; items?: { key: string; on: boolean }[] };
+
+export function Board({ groups }: { groups: Group[] }) {
+  const [count, setCount] = useState(0);
+  const check = () => {
+    console.log(history.length);
+  };
+  return (
+    <div style={{ color: BRAND, opacity: count > 0 ? 1 : 0.5 }}>
+      <button onClick={check}>check</button>
+      <button onClick={() => setCount(count + 1)}>inc</button>
+      <>{count}</>
+      <ul>
+        {groups.map((history) => (
+          <li key={history.key}>
+            <>
+              <span>
+                {(history.items ?? []).reduce((acc, item) => {
+                  if (item.on) return acc + 1;
+                  return acc;
+                }, 0)}
+              </span>
+              <em>
+                {history.items?.map((it) => (
+                  <b key={it.key}>{it.key}</b>
+                ))}
+              </em>
+            </>
+          </li>
+        ))}
+      </ul>
+      <footer>{it}</footer>
+    </div>
+  );
+}
+"#,
+    );
+
+    let built = compile_ok(root);
+    let island = built.schema.islands.get("template-safety/Board").expect("Board island");
+
+    // A list item named `history` must NOT shadow browser global `history` in component-level handlers.
+    assert!(
+        island.source.contains("console.log(history.length)"),
+        "list item `history` leaked into component handler:\n{}",
+        island.source
+    );
+    assert!(
+        !island.source.contains("console.log(context.history.length)"),
+        "list item `history` poisoned component handler:\n{}",
+        island.source
+    );
+    // Optional `.map()` generates a nullish-coalesced `?? []` array getter and `data-wp-each--it`.
+    assert!(
+        island.source.contains("(context.history.items ?? [])"),
+        "expected optional map to default to []:\n{}",
+        island.source
+    );
+    assert!(
+        built.functions_php.contains("'data-wp-each--it'"),
+        "expected nested optional map directive:\n{}",
+        built.functions_php
+    );
+    // Fragment `<>{count}</>` gets a `data-wp-text` span instead of being silently static.
+    assert!(
+        built.functions_php.contains("'data-wp-text' => 'context.count'"),
+        "expected fragment child to emit data-wp-text:\n{}",
+        built.functions_php
+    );
+    // Mixed static/reactive `style` emits `data-wp-style--opacity` without leaking `BRAND` to JS.
+    assert!(
+        built.functions_php.contains("'data-wp-style--opacity'"),
+        "expected reactive style property directive:\n{}",
+        built.functions_php
+    );
+    assert!(
+        !island.source.contains("BRAND"),
+        "static style property leaked into store:\n{}",
+        island.source
+    );
+    // Module const `it` rendered after the list is static (no `data-wp-text="context.it"`).
+    assert!(
+        !built.functions_php.contains("'data-wp-text' => 'context.it'"),
+        "list item `it` leaked into <footer>{{it}}</footer> after the list:\n{}",
+        built.functions_php
+    );
+}
+
+#[test]
+fn prop_derived_values_and_prop_spreads_stay_allowed_in_client_components_and_templates() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(
+        root,
+        "spacepress.config.ts",
+        "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"prop-derived\" });\n",
+    );
+    write(
+        root,
+        "sp/components/Card.tsx",
+        r#""use client";
+import { useState } from "react";
+import type { ReactNode } from "spacepress/app";
+
+function Badge({ label }: { label: string }) {
+  return <span>{label}</span>;
+}
+
+export function Card({
+  kind,
+  attrs,
+  boxStyle,
+  names,
+  slot,
+  children,
+}: {
+  kind: string;
+  attrs: { name: string };
+  boxStyle: { color: string };
+  names?: string[];
+  slot: ReactNode;
+  children: ReactNode;
+}) {
+  const [on, setOn] = useState(false);
+  const literalLabel = "Hi";
+  const propTitle = kind.toUpperCase();
+  return (
+    <div style={boxStyle}>
+      <input {...attrs} />
+      <button onClick={() => setOn(!on)}>toggle</button>
+      <span>{names?.map((n) => n.toUpperCase())}</span>
+      <>{slot}</>
+      <section>{children}</section>
+      {on && (
+        <p style={{ ...boxStyle, opacity: on ? 1 : 0.5 }}>
+          <Badge label={literalLabel} />
+          <Badge label={propTitle} />
+        </p>
+      )}
+    </div>
+  );
+}
+"#,
+    );
+
+    let built = compile_ok(root);
+    assert!(
+        !built.functions_php.contains("data-wp-bind--style"),
+        "immutable prop `style={{boxStyle}}` must render on server without bogus data-wp-bind--style:\n{}",
+        built.functions_php
+    );
+    assert!(
+        built.functions_php.contains("'data-wp-style--opacity'"),
+        "expected dynamic style property directive alongside prop style spread:\n{}",
+        built.functions_php
+    );
+    assert!(
+        !built.functions_php.contains("'data-wp-text' => 'context.slot'")
+            && !built.functions_php.contains("'data-wp-text' => 'context.children'")
+            && !built.functions_php.contains("'data-wp-text' => 'state.value"),
+        "ReactNode slots and text arrays must never be bound to data-wp-text (would overwrite DOM on hydration):\n{}",
+        built.functions_php
+    );
+}

@@ -10,7 +10,7 @@
 //! event attributes become `data-wp-on--*`. Generator A still prints every value, so the first
 //! render matches React byte for byte once the `data-wp-*` attributes are set aside.
 use super::*;
-use crate::client_component::{Analysis, Binding, refuse};
+use crate::client_component::{Analysis, Binding, Derived, refuse};
 
 /// The name a `useLive` field's server answer is read through: `<prefix><field>` resolves to the
 /// seeded `{ data, error, loading }` ([`Compiler::client_live_seed`]).
@@ -26,9 +26,77 @@ pub(super) struct ClientCtx {
     /// Inside a `<template>` a reactive list or conditional renders from: values the browser
     /// computes are left out (their directives fill them), and nothing reads a list item in PHP.
     pub template: bool,
+    /// Active reactive list item names (`items.map((item) => ...)`), innermost last.
+    pub items: Vec<String>,
+    /// PHP variable names of enclosing `<template>` list items bound to `null` at render time.
+    pub template_nulls: Vec<String>,
+    /// PHP variable names of component-level mutable/derived locals (`useState`, `useLive`,
+    /// `useMutation`, derived `const`) that cannot be evaluated on the server inside a `<template>`.
+    pub template_reactive: Vec<String>,
+    /// First read of a `template_nulls` (`is_item = true`) or `template_reactive` (`is_item = false`)
+    /// variable in PHP that will actually execute inside `<template>`.
+    pub template_read: Option<TemplateRead>,
+}
+
+/// A PHP read inside a `<template>`: the source name, where, and whether it is a list item.
+pub(super) type TemplateRead = (String, Span, bool);
+
+impl ClientCtx {
+    /// Inside a `<template>`, remember the first PHP read of a list item or reactive local.
+    pub(super) fn note_template_read(&mut self, name: &str, span: Span, php: &str) {
+        if !self.template || self.template_read.is_some() {
+            return;
+        }
+        let is_item = self.template_nulls.iter().any(|p| p == php);
+        if is_item || self.template_reactive.iter().any(|p| p == php) {
+            self.template_read = Some((name.to_string(), span, is_item));
+        }
+    }
+
+    pub(super) fn reactive(&self, e: &Expr) -> bool {
+        self.analysis.reactive(e, &self.items)
+    }
+
+    pub(super) fn is_dynamic(&self, e: &Expr) -> bool {
+        self.analysis.is_dynamic(e, &self.items)
+    }
+}
+
+/// `fontSize` → `font-size`, `WebkitTransition` → `-webkit-transition`: a directive suffix.
+fn dashed(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for c in name.chars() {
+        if c.is_ascii_uppercase() {
+            out.push('-');
+            out.push(c.to_ascii_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 impl Compiler<'_, '_> {
+    pub(super) fn client(&self) -> &ClientCtx {
+        self.client.as_ref().expect("client component")
+    }
+
+    pub(super) fn client_mut(&mut self) -> &mut ClientCtx {
+        self.client.as_mut().expect("client component")
+    }
+
+    /// Runs `f` with its own [`ClientCtx::template_read`]: returns `f`'s result and the first read
+    /// it noted, leaving the enclosing read as it was.
+    pub(super) fn own_template_read<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> (T, Option<TemplateRead>) {
+        let outer = self.client.as_mut().and_then(|c| c.template_read.take());
+        let out = f(self);
+        let read = self
+            .client
+            .as_mut()
+            .and_then(|c| std::mem::replace(&mut c.template_read, outer));
+        (out, read)
+    }
+
     /// The server body of a client component: `useState` initial values as consts; everything
     /// that only runs in the browser left out.
     pub(super) fn client_server_body(stmts: &[Stmt], analysis: &Analysis) -> Vec<Stmt> {
@@ -113,15 +181,20 @@ impl Compiler<'_, '_> {
             // The context: each useState value, each `useLive` answer and each prop, as the browser
             // starts from them.
             let mut fields = Vec::new();
+            let mut reactive_names = Vec::new();
             for (name, _) in &ctx.analysis.state {
                 fields.push(name.clone());
+                reactive_names.push(name.clone());
             }
             for q in &ctx.analysis.live {
                 fields.push(q.field.clone());
+                reactive_names.push(q.field.clone());
             }
             for m in &ctx.analysis.mutations {
                 fields.push(m.field.clone());
+                reactive_names.push(m.field.clone());
             }
+            reactive_names.extend(ctx.analysis.dynamic.iter().cloned());
             for name in &ctx.analysis.props {
                 if !fields.contains(name) {
                     fields.push(name.clone());
@@ -135,12 +208,19 @@ impl Compiler<'_, '_> {
                 };
                 parts.push(format!("{} => {local}", php_str(&name)));
             }
+            let mut template_reactive = Vec::new();
+            for name in reactive_names {
+                if let Resolved::Local(l) = self.resolve(&name, Span::NONE)? {
+                    template_reactive.push(l.php);
+                }
+            }
+            self.client_mut().template_reactive = template_reactive;
             extra.push(format!(
                 "'data-wp-context' => \\SpacePress\\Islands::context({}, [{}])",
-                php_str(&self.client.as_ref().expect("client").analysis.namespace),
+                php_str(&self.client().analysis.namespace),
                 parts.join(", ")
             ));
-            let ctx = self.client.as_ref().expect("client");
+            let ctx = self.client();
             if ctx.analysis.deferred() {
                 extra.push("'data-wp-init---sp-defer' => 'deferred.schedule'".into());
                 if !ctx.analysis.watch.is_empty() || ctx.analysis.live.iter().any(|q| q.reactive) {
@@ -201,13 +281,22 @@ impl Compiler<'_, '_> {
         }
         for attr in &jsx.attrs {
             let JsxAttr::Named { name, value, span } = attr else {
+                if let JsxAttr::Spread(value) = attr
+                    && self.client().is_dynamic(value)
+                {
+                    return Err(refuse(
+                        value.span,
+                        "spreading reactive attributes isn't supported in client components",
+                        "write each reactive attribute out so the browser can update it",
+                    ));
+                }
                 continue;
             };
             let folded = name.to_ascii_lowercase();
-            let ctx = self.client.as_mut().expect("client");
+            let ctx = self.client_mut();
             if folded.starts_with("on") && folded.len() > 2 {
                 let event = folded[2..].to_string();
-                let action = ctx.analysis.handler(value, &event)?;
+                let action = ctx.analysis.handler(value, &event, &ctx.items)?;
                 let group = if ctx.analysis.deferred() {
                     "deferred.actions"
                 } else {
@@ -249,54 +338,85 @@ impl Compiler<'_, '_> {
             if name == "key" {
                 continue;
             }
-            if !ctx.analysis.reactive(value) {
+            if !ctx.reactive(value) {
                 continue;
             }
-            let reference = self.client_reference(value)?;
             match name.as_str() {
                 "className" if matches!(value.kind, ExprKind::Object(_)) => {
                     let ExprKind::Object(props) = &value.kind else {
                         unreachable!()
                     };
                     for p in props {
-                        if let Prop::KV(PropKey::Static(class), v) = p {
-                            let r = self.client_reference(v)?;
-                            extra.push(format!(
-                                "{} => {}",
-                                php_str(&format!("data-wp-class--{class}")),
-                                php_str(&r)
-                            ));
+                        match p {
+                            Prop::KV(PropKey::Static(class), v) => {
+                                let r = self.client_reference(v)?;
+                                extra.push(format!(
+                                    "{} => {}",
+                                    php_str(&format!("data-wp-class--{class}")),
+                                    php_str(&r)
+                                ));
+                            }
+                            Prop::Spread(v) => {
+                                return Err(refuse(
+                                    v.span,
+                                    "spreading into an object `className` isn't supported in client components",
+                                    "write each class condition out or build a `className` string",
+                                ));
+                            }
+                            Prop::KV(PropKey::Computed(k), _) => {
+                                return Err(refuse(
+                                    k.span,
+                                    "computed keys in an object `className` aren't supported in client components",
+                                    "write each class name literally or build a `className` string",
+                                ));
+                            }
+                            Prop::NullPrototype => {}
                         }
                     }
                 }
-                "style" if matches!(value.kind, ExprKind::Object(_)) => {
+                "style" => {
                     let ExprKind::Object(props) = &value.kind else {
-                        unreachable!()
+                        if self.client().is_dynamic(value) {
+                            return Err(refuse(
+                                value.span,
+                                "reactive `style` must be an object literal",
+                                "write `style={{ color: ... }}` so the browser can bind each CSS property",
+                            ));
+                        }
+                        continue;
                     };
                     for p in props {
-                        if let Prop::KV(PropKey::Static(property), v) = p
-                            && self.client.as_ref().expect("client").analysis.reactive(v)
-                        {
-                            let css: String = property
-                                .chars()
-                                .flat_map(|c| {
-                                    if c.is_ascii_uppercase() {
-                                        vec!['-', c.to_ascii_lowercase()]
-                                    } else {
-                                        vec![c]
-                                    }
-                                })
-                                .collect();
-                            let r = self.client_reference(v)?;
-                            extra.push(format!(
-                                "{} => {}",
-                                php_str(&format!("data-wp-style--{css}")),
-                                php_str(&r)
-                            ));
+                        match p {
+                            Prop::KV(PropKey::Static(property), v) if self.client().reactive(v) => {
+                                let r = self.client_reference(v)?;
+                                extra.push(format!(
+                                    "{} => {}",
+                                    php_str(&format!("data-wp-style--{}", dashed(property))),
+                                    php_str(&r)
+                                ));
+                            }
+                            Prop::Spread(v) if self.client().is_dynamic(v) => {
+                                return Err(refuse(
+                                    v.span,
+                                    "spreading reactive styles isn't supported in client components",
+                                    "write each reactive style property out, e.g. `style={{ color: ... }}`",
+                                ));
+                            }
+                            Prop::KV(PropKey::Computed(k), v)
+                                if self.client().is_dynamic(k) || self.client().is_dynamic(v) =>
+                            {
+                                return Err(refuse(
+                                    k.span,
+                                    "computed reactive style keys aren't supported in client components",
+                                    "write each reactive style property with a fixed name, e.g. `style={{ color: ... }}`",
+                                ));
+                            }
+                            _ => {}
                         }
                     }
                 }
                 _ => {
+                    let reference = self.client_reference(value)?;
                     let attribute = match name.as_str() {
                         "className" => "class".to_string(),
                         "htmlFor" => "for".to_string(),
@@ -314,31 +434,29 @@ impl Compiler<'_, '_> {
         Ok(extra)
     }
 
-    /// A reactive markup expression as one directive reference: a bare state/prop/derived name
-    /// reads directly; anything else becomes a generated derived getter.
+    /// A reactive markup expression as one directive reference: a bare state/prop/derived/item
+    /// name reads directly; anything else becomes a generated derived getter.
     pub(super) fn client_reference(&mut self, value: &Expr) -> Result<String> {
-        let ctx = self.client.as_mut().expect("client");
+        let ctx = self.client_mut();
         if let ExprKind::Ident(n) = &value.kind
-            && let Some(r) = ctx.analysis.reference(n)
+            && let Some(r) = ctx.analysis.reference(n, &ctx.items)
         {
             return Ok(r);
         }
         let name = format!("value{}", ctx.analysis.derived.len() + 1);
-        ctx.analysis.derived.push((name.clone(), value.clone()));
+        ctx.analysis.derived.push(Derived {
+            name: name.clone(),
+            expr: value.clone(),
+            items: ctx.items.iter().cloned().collect(),
+        });
         Ok(format!("state.{name}"))
     }
 
-    /// A child expression of a client element: dynamic text gets `data-wp-text`. When it shares
-    /// its parent with other children, it is wrapped in a `<span>` that carries only the directive
-    /// (the record's rule), so the browser can replace exactly that text.
+    /// A reactive child expression of a client element: its text gets `data-wp-text`. When it
+    /// shares its parent with other children, it is wrapped in a `<span>` that carries only the
+    /// directive (the record's rule), so the browser can replace exactly that text.
     pub(super) fn client_text(&mut self, child: &Expr, php: String, alone: bool) -> Result<(String, Option<String>)> {
-        let Some(ctx) = self.client.as_ref() else {
-            return Ok((php, None));
-        };
-        if !ctx.analysis.reactive(child) {
-            return Ok((php, None));
-        }
-        let php = if ctx.template { "''".to_string() } else { php };
+        let php = if self.client().template { "''".to_string() } else { php };
         let r = self.client_reference(child)?;
         if alone {
             return Ok((php, Some(r)));
@@ -383,9 +501,11 @@ fn clone_stmt(s: &Stmt) -> Stmt {
 /// reads changes (rendering.md §4.1): `items.map((item) => <li>…</li>)`, `cond && <el/>`,
 /// `cond ? <a/> : <b/>`.
 pub(super) enum Reactive<'e> {
-    /// `list.map((name) => <el/>)`: one `<el>` per item, keyed by its `key` attribute.
+    /// `list.map((name) => <el/>)` or `list?.map((name) => <el/>)`: one `<el>` per item, keyed by
+    /// its `key` attribute.
     List {
-        list: &'e Expr,
+        list: Expr,
+        optional: bool,
         item: &'e str,
         item_span: Span,
         body: &'e Expr,
@@ -407,10 +527,10 @@ fn element(e: &Expr) -> Option<&Jsx> {
     }
 }
 
-/// Whether an expression holds JSX anywhere.
+/// Whether an expression holds JSX anywhere, including inside callbacks (e.g. `items.map(...)`).
 fn has_jsx(e: &Expr) -> bool {
     let mut found = false;
-    crate::client_component::visit(e, &mut |x| found |= matches!(x.kind, ExprKind::Jsx(_)));
+    crate::client_component::visit_deep(e, &mut |x| found |= matches!(x.kind, ExprKind::Jsx(_)));
     found
 }
 
@@ -427,7 +547,15 @@ impl Compiler<'_, '_> {
             return Ok(None);
         };
         let a = &ctx.analysis;
-        match &child.kind {
+        let mut expr = child;
+        while let ExprKind::As(inner, _) | ExprKind::NonNull(inner) = &expr.kind {
+            expr = inner;
+        }
+        let (expr, chained) = match &expr.kind {
+            ExprKind::Chain(inner) => (inner.as_ref(), true),
+            _ => (expr, false),
+        };
+        match &expr.kind {
             ExprKind::Call {
                 callee,
                 args,
@@ -437,15 +565,36 @@ impl Compiler<'_, '_> {
                 let ExprKind::Member {
                     obj,
                     prop,
-                    optional: false,
+                    optional: member_optional,
                     ..
                 } = &callee.kind
                 else {
                     return Ok(None);
                 };
-                if prop != "map" || !a.reactive(obj) {
+                if prop != "map" || (*member_optional && !chained) {
                     return Ok(None);
                 }
+                // `reactive` looks through `?.`, so test before building the chained list. Inline
+                // callbacks that produce no JSX (e.g. `names?.map((n) => n.toUpperCase())`) are
+                // plain-text maps, not keyed lists; non-inline callbacks (`rows.map(renderRow)`)
+                // still fall through to the refusal below.
+                if !ctx.reactive(obj) {
+                    return Ok(None);
+                }
+                if let [ArrEl::Item(arg)] = args.as_slice()
+                    && matches!(arg.kind, ExprKind::Func(_))
+                    && !has_jsx(arg)
+                {
+                    return Ok(None);
+                }
+                let list = if chained {
+                    Expr {
+                        kind: ExprKind::Chain(obj.clone()),
+                        span: obj.span,
+                    }
+                } else {
+                    (**obj).clone()
+                };
                 let [ArrEl::Item(f)] = args.as_slice() else {
                     return Err(refuse(
                         child.span,
@@ -487,28 +636,49 @@ impl Compiler<'_, '_> {
                         "return one element per item, e.g. `<li key={item.id}>…</li>`",
                     ));
                 }
-                // Another list's item of the same name is fine: each template binds its own.
-                if a.bindings.get(item).is_some_and(|b| !matches!(b, Binding::Item)) {
+                if a.bindings.contains_key(item) {
                     return Err(refuse(
                         f.span,
                         format!("the item `{item}` hides a value of the component"),
                         "name the item differently",
                     ));
                 }
+                if item == "spShown" {
+                    return Err(refuse(
+                        item_span,
+                        "`spShown` is reserved for conditional templates",
+                        "name the list item differently, e.g. `item`",
+                    ));
+                }
+                if item.starts_with(|c: char| c.is_ascii_uppercase()) {
+                    return Err(refuse(
+                        item_span,
+                        format!("the reactive list item `{item}` must start with a lowercase letter"),
+                        "HTML directive attributes lowercase the first segment, so write e.g. `item` instead of `Item`",
+                    ));
+                }
+                if !item.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                    return Err(refuse(
+                        item_span,
+                        format!("the reactive list item `{item}` may only use ASCII letters, digits, and `_`"),
+                        "WordPress Interactivity directive suffixes only accept letters, digits, `-`, and `_`",
+                    ));
+                }
                 Ok(Some(Reactive::List {
-                    list: obj,
+                    list,
+                    optional: chained,
                     item,
                     item_span,
                     body,
                 }))
             }
             // Only markup makes a conditional structural; `{on ? "on" : "off"}` is reactive text.
-            ExprKind::Logical(LogOp::And, test, yes) if a.reactive(test) && has_jsx(yes) => {
+            ExprKind::Logical(LogOp::And, test, yes) if !chained && ctx.reactive(test) && has_jsx(yes) => {
                 if element(yes).is_none() {
                     return Err(refuse(
                         yes.span,
                         "a reactive `&&` renders one element",
-                        "write `{open && <p>…</p>}`, or make the condition server-only",
+                        "write `{open && <p>…</p>}`, or wrap a list in an element like `{open && <ul>{items.map(…)}</ul>}`",
                     ));
                 }
                 Ok(Some(Reactive::Cond {
@@ -517,7 +687,7 @@ impl Compiler<'_, '_> {
                     no: None,
                 }))
             }
-            ExprKind::Cond(test, yes, no) if a.reactive(test) && (has_jsx(yes) || has_jsx(no)) => {
+            ExprKind::Cond(test, yes, no) if !chained && ctx.reactive(test) && (has_jsx(yes) || has_jsx(no)) => {
                 let branch = |b: &'e Expr| -> Result<Option<&'e Expr>> {
                     if nothing(b) {
                         return Ok(None);
@@ -550,6 +720,7 @@ impl Compiler<'_, '_> {
         match reactive {
             Reactive::List {
                 list,
+                optional,
                 item,
                 item_span,
                 body,
@@ -566,14 +737,30 @@ impl Compiler<'_, '_> {
                         "write `<li key={item.id}>`: the browser keeps each item's element by its key",
                     ));
                 };
-                let path = self.client_reference(list)?;
-                // The key, as the browser evaluates it: an expression on `context.<item>`.
-                // The item stays bound for the rest of the component: derived getters that read it
-                // (`state.value3` for `book.title`) are written into the store after the markup.
-                let ctx = self.client.as_mut().expect("client");
-                ctx.analysis.bindings.insert(item.to_string(), Binding::Item);
-                let key_ref = self.client_reference(key)?;
-                self.client_each(child, (&path, &key_ref), (list, item, item_span, body))
+                // The browser maps `list ?? []` when the source wrote `list?.map(...)`.
+                let path = if optional {
+                    self.client_reference(&Expr {
+                        kind: ExprKind::Logical(
+                            LogOp::Nullish,
+                            Box::new(list.clone()),
+                            Box::new(Expr {
+                                kind: ExprKind::Array(vec![]),
+                                span: list.span,
+                            }),
+                        ),
+                        span: list.span,
+                    })?
+                } else {
+                    self.client_reference(&list)?
+                };
+                // Scope `item` strictly to this list's key, initial render, and template so it
+                // never leaks into sibling markup, derived getters, or component-level handlers.
+                self.client_mut().items.push(item.to_string());
+                let result = self
+                    .client_reference(key)
+                    .and_then(|key_ref| self.client_each(child, (&path, &key_ref), (&list, item, item_span, body)));
+                self.client_mut().items.pop();
+                result
             }
             Reactive::Cond { test, yes, no } => {
                 let mut out = Vec::new();
@@ -606,7 +793,7 @@ impl Compiler<'_, '_> {
                     let path = self.client_reference(&shown)?;
                     // The server renders the branch the condition picks now, as the expression
                     // would; inside another template the browser picks it.
-                    let inner = self.client.as_ref().expect("client").template;
+                    let inner = self.client().template;
                     let php_test = if inner {
                         "false".to_string()
                     } else {
@@ -625,7 +812,7 @@ impl Compiler<'_, '_> {
                     out.push(format!(
                         "\\SpacePress\\Html::children(({php_test}) ? \\SpacePress\\Islands::eachChild({}, {}) : null, \\SpacePress\\Islands::template({}, {}, {template}, 'context.spShown'))",
                         rendered,
-                        php_str(&format!("{}::{}", self.client.as_ref().expect("client").analysis.namespace, path)),
+                        php_str(&format!("{}::{}", self.client().analysis.namespace, path)),
                         php_str("data-wp-each--sp-shown"),
                         php_str(&path),
                     ));
@@ -636,29 +823,45 @@ impl Compiler<'_, '_> {
     }
 
     /// The `<template>` content for a list item or a branch: the element compiled with every value
-    /// the browser computes left to its directive. `item` is the list item's name, bound for the
-    /// directives (`context.<item>`) while the template compiles.
+    /// the browser computes left to its directive. `item` is the list item's name, bound to `null`
+    /// in PHP; any emitted PHP that actually reads it is refused at compile time.
     fn client_template(&mut self, body: &Expr, item: Option<(&str, Ty, Span)>) -> Result<String> {
-        let ctx = self.client.as_mut().expect("client");
-        let was = std::mem::replace(&mut ctx.template, true);
-        if let Some((name, _, _)) = &item {
-            ctx.analysis.bindings.insert(name.to_string(), Binding::Item);
-        }
+        let was = std::mem::replace(&mut self.client_mut().template, true);
         // The item is a PHP local of the list's element type, never read: every value that reads
         // it is the browser's, so the template leaves it empty.
         self.fx().scopes.push(HashMap::new());
-        let prelude = match &item {
-            Some((name, ty, span)) => format!(
-                "(static fn ({}) => ",
-                self.declare_local(name, ty.clone(), false, *span)
-            ),
+        let declared = item
+            .as_ref()
+            .map(|(name, ty, span)| self.declare_local(name, ty.clone(), false, *span));
+        if let Some(php) = &declared {
+            self.client_mut().template_nulls.push(php.clone());
+        }
+        let prelude = match &declared {
+            Some(php) => format!("(static fn ({php}) => "),
             None => String::new(),
         };
-        let result = self.expr(body).and_then(|v| self.finish_value(v, body.span));
+        let (result, leak) = self.own_template_read(|c| c.expr(body).and_then(|v| c.finish_value(v, body.span)));
         self.fx().scopes.pop();
-        let ctx = self.client.as_mut().expect("client");
+        let ctx = self.client_mut();
+        if declared.is_some() {
+            ctx.template_nulls.pop();
+        }
         ctx.template = was;
         let body = result?.wrapped();
+        if let Some((name, span, is_item)) = leak {
+            let message = if is_item {
+                format!(
+                    "`{name}` is a reactive list item and can't be evaluated on the server inside a reactive template"
+                )
+            } else {
+                format!("`{name}` can't be evaluated on the server inside a reactive template")
+            };
+            return Err(refuse(
+                span,
+                message,
+                "use intrinsic elements and browser-computable expressions inside reactive lists and conditionals, or move this computation outside",
+            ));
+        }
         Ok(if prelude.is_empty() {
             body
         } else {
@@ -675,15 +878,17 @@ impl Compiler<'_, '_> {
         (list, item, item_span, body): (&Expr, &str, Span, &Expr),
     ) -> Result<String> {
         // Inside another template (a list in a list item) the browser renders the items too.
-        let inner = self.client.as_ref().expect("client").template;
+        let inner = self.client().template;
         let rendered = if inner {
             "null".to_string()
         } else {
             let v = self.expr(child)?;
             self.finish_value(v, child.span)?.php
         };
-        let l = self.expr(list)?;
-        let l = self.finish_value(l, list.span)?;
+        // Only `l.ty` is used below (`l.php` is discarded), so reading an outer template item
+        // while inferring `item_ty` does not emit PHP into the template.
+        let (l, _) = self.own_template_read(|c| c.expr(list).and_then(|v| c.finish_value(v, list.span)));
+        let l = l?;
         let item_ty = match l.ty.non_null() {
             Ty::Array(inner) | Ty::NonEmptyArray(inner) => (*inner).clone(),
             Ty::Tuple(items) | Ty::ArrayLiteral(items) => Ty::union(items.clone()),
@@ -696,22 +901,12 @@ impl Compiler<'_, '_> {
             }
         };
         let template = self.client_template(body, Some((item, item_ty, item_span)))?;
-        let namespace = self.client.as_ref().expect("client").analysis.namespace.clone();
-        let item_attr = item
-            .chars()
-            .flat_map(|c| {
-                if c.is_ascii_uppercase() {
-                    vec!['-', c.to_ascii_lowercase()]
-                } else {
-                    vec![c]
-                }
-            })
-            .collect::<String>();
+        let namespace = self.client().analysis.namespace.clone();
         Ok(format!(
             "\\SpacePress\\Html::children(\\SpacePress\\Islands::eachChild({}, {}), \\SpacePress\\Islands::template({}, {}, {template}, {}))",
             rendered,
             php_str(&format!("{namespace}::{path}")),
-            php_str(&format!("data-wp-each--{item_attr}")),
+            php_str(&format!("data-wp-each--{}", dashed(item))),
             php_str(path),
             php_str(key),
         ))
@@ -723,7 +918,7 @@ impl Compiler<'_, '_> {
     /// loading }`, with `data` as the kind query API types the read.
     pub(super) fn client_live_seed(&mut self, field: &str, span: Span) -> Result<Out> {
         let live_query = {
-            let ctx = self.client.as_ref().expect("client");
+            let ctx = self.client();
             ctx.analysis
                 .live
                 .iter()

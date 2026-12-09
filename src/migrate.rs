@@ -81,9 +81,10 @@ fn is_shadow(def: &Json) -> bool {
 }
 
 /// True for SpacePress-owned system tables (such as `sp__revisions`) that are never retired
-/// when user tables come and go.
-pub(crate) fn is_system_table(t: &str, def: &Json) -> bool {
-    t == REVISIONS || def["system"].as_bool() == Some(true)
+/// when user tables come and go. Checks recorded ownership (`system: true`) rather than name
+/// alone so adopted user tables (`existingTable`) are never mistaken for system tables.
+pub(crate) fn is_system_table(def: &Json) -> bool {
+    def["system"].as_bool() == Some(true)
 }
 
 fn table(t: &str, tables: &Map) -> String {
@@ -1038,7 +1039,7 @@ fn create_table_with_fks(
             body.push(fk);
         }
     }
-    let create = if is_system_table(t, def) {
+    let create = if is_system_table(def) {
         "CREATE TABLE IF NOT EXISTS"
     } else {
         "CREATE TABLE"
@@ -1199,6 +1200,9 @@ pub fn fold(entries: &[(String, Json)]) -> Result<FoldedState, Diag> {
                     if let Some(prev_id) = table_origin.get(&t)
                         && state.tables.contains_key(&t)
                     {
+                        if is_system_table(&def) && state.tables.get(&t).is_some_and(is_system_table) {
+                            continue;
+                        }
                         return Err(Diag::new(
                             Span::NONE,
                             format!("conflicting parallel migrations: `{prev_id}` and `{id}` both create table `{t}`"),
@@ -1208,7 +1212,7 @@ pub fn fold(entries: &[(String, Json)]) -> Result<FoldedState, Diag> {
                         )
                         .code(Code::Schema));
                     }
-                    if is_system_table(&t, &def) {
+                    if is_system_table(&def) {
                         state.retired_tables.shift_remove(&t);
                         state.retired_table_origins.remove(&t);
                     } else if let Some(prev_id) = state.retired_table_origins.get(&t)
@@ -1508,7 +1512,7 @@ pub fn plan_forward_only(
     let mut created: Vec<&String> = Vec::new();
     let mut pending: Vec<&String> = next_t.keys().filter(|t| !prev_t.contains_key(*t)).collect();
     for t in &pending {
-        if is_system_table(t, &next_t[*t]) {
+        if is_system_table(&next_t[*t]) {
             continue;
         }
         if prev.retired_tables.contains_key(*t) {
@@ -1524,7 +1528,7 @@ pub fn plan_forward_only(
                 ),
             )
             .help(
-                "this check reads the migration history (`sp/_generated/migrations/*/ops.json` locally, or the Space's previous deployed version), not live MySQL tables; give the new table a distinct `storageName`, or purge the retired table with `spacepress/danger` (`wp spacepress danger drop-table`) so a `purgeRetiredTable` migration clears the record"
+                "this check reads the compiled migration ledger (`ops.json` under your project's `_generated/migrations/` folder locally, or the Space's previous deployed version on Spacefast), not live MySQL tables; give the new table a distinct `storageName` (dropping the table in MySQL or via `wp spacepress danger drop-table` removes the database table without clearing the migration ledger)"
                     .to_string(),
             )
             .code(Code::Schema));
@@ -1835,7 +1839,7 @@ pub fn plan_forward_only(
 
     // 3. Retired SQL tables: NEVER emit DROP TABLE, and never retire system tables like `sp__revisions`.
     for t in prev_t.keys().filter(|t| !next_t.contains_key(*t)) {
-        if is_system_table(t, &prev_t[t]) {
+        if is_system_table(&prev_t[t]) {
             continue;
         }
         ops.push(json!({
@@ -2867,8 +2871,65 @@ mod tests {
             help.contains("ops.json")
                 && help.contains("not live MySQL tables")
                 && help.contains("storageName")
-                && help.contains("purgeRetiredTable"),
+                && help.contains("without clearing the migration ledger"),
             "unexpected help: {help}"
         );
+    }
+
+    #[test]
+    fn adopted_user_table_named_sp_revisions_is_not_treated_as_system_table() {
+        let adopted = json!({
+            "editor": false,
+            "drafts": false,
+            "existingTable": "wp_archive",
+            "columns": { "id": id(), "note": col("text") }
+        });
+        let v1 = snap(json!({ "sp__revisions": adopted }));
+        let mut history = Vec::new();
+        apply_step(&mut history, &v1).unwrap().unwrap();
+
+        // Removing the adopted user table retires it normally rather than skipping it as a system table.
+        let (m2, _) = apply_step(&mut history, &snap(json!({}))).unwrap().unwrap();
+        let ops = m2.ops["ops"].as_array().unwrap();
+        assert_eq!(ops.len(), 1, "{}", m2.ops);
+        assert_eq!(ops[0]["op"], "retireTable");
+        assert_eq!(ops[0]["table"], REVISIONS);
+        assert_eq!(ops[0]["physicalTable"], "wp_archive");
+    }
+
+    #[test]
+    fn parallel_branches_recovering_retired_sp_revisions_fold_without_conflict() {
+        let table = |cols: Json| json!({ "editor": false, "drafts": false, "columns": cols });
+        let v1 = snap(json!({ "spike_rows": table(json!({ "id": id() })) }));
+        let mut base = Vec::new();
+        let (m1, _) = apply_step(&mut base, &v1).unwrap().unwrap();
+
+        // Older compiler migration retired both `spike_rows` and `sp__revisions`.
+        let m2_ops_list = vec![
+            json!({ "op": "retireTable", "table": "spike_rows", "physicalTable": "{prefix}sp_spike_rows" }),
+            json!({ "op": "retireTable", "table": REVISIONS, "physicalTable": "{prefix}sp__revisions" }),
+        ];
+        let m2_id = next_id(&[m1.id], &m2_ops_list, "update");
+        base.push((m2_id.clone(), json!({ "version": 1, "id": m2_id, "ops": m2_ops_list })));
+
+        // Branch A adds `notes` (and recovers `sp__revisions`); Branch B adds `orders` (and recovers `sp__revisions`).
+        let mut hist_a = base.clone();
+        let (ma, _) = apply_step(&mut hist_a, &snap(json!({ "notes": table(json!({ "id": id() })) })))
+            .unwrap()
+            .unwrap();
+
+        let mut hist_b = base.clone();
+        let (mb, _) = apply_step(&mut hist_b, &snap(json!({ "orders": table(json!({ "id": id() })) })))
+            .unwrap()
+            .unwrap();
+
+        let mut merged = base;
+        merged.push((ma.id, ma.ops));
+        merged.push((mb.id, mb.ops));
+        let folded = fold(&merged).unwrap();
+        assert!(folded.tables.contains_key("notes"));
+        assert!(folded.tables.contains_key("orders"));
+        assert!(folded.tables.contains_key(REVISIONS));
+        assert!(!folded.retired_tables.contains_key(REVISIONS));
     }
 }

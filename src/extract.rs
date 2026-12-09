@@ -293,9 +293,28 @@ impl Place {
 /// Validates declared unique `.index(fields, { unique: true })` calls against MySQL's indexability
 /// rules so a unique constraint is never silently omitted during migration planning.
 fn validate_unique_indexes(coll: &Collection, indexes: &[(Vec<String>, bool, Span)]) -> Result<()> {
+    let mut non_unique_names: std::collections::HashSet<String> = std::collections::HashSet::new();
     for (fields, unique, span) in indexes {
+        let physical_name = format!(
+            "idx_{}",
+            fields
+                .iter()
+                .map(|f| { coll.columns.get(f).map_or(f.as_str(), |col| col.physical_name()) })
+                .collect::<Vec<_>>()
+                .join("_")
+        );
         if !*unique {
+            non_unique_names.insert(physical_name);
             continue;
+        }
+        if non_unique_names.contains(&physical_name) {
+            return Err(Diag::new(
+                *span,
+                format!(
+                    "unique `.index()` conflicts with an earlier non-unique `.index()` on the same columns (`{physical_name}`)"
+                ),
+            )
+            .help("remove the non-unique `.index()` call; a unique index already indexes those columns"));
         }
         if coll.taxonomy.is_some() {
             return Err(Diag::new(*span, "unique `.index()` on a taxonomy isn't supported")
@@ -304,6 +323,10 @@ fn validate_unique_indexes(coll: &Collection, indexes: &[(Vec<String>, bool, Spa
         if coll.commerce.is_some() {
             return Err(Diag::new(*span, "unique `.index()` on a commerce kind isn't supported")
                 .help("remove `{ unique: true }` or declare a `table()` for custom unique keys"));
+        }
+        if coll.auth {
+            return Err(Diag::new(*span, "unique `.index()` on `users` isn't supported")
+                .help("remove `{ unique: true }` or store the unique key in a `table()`"));
         }
         let shadow_backed =
             coll.editor && !coll.runtime_added && coll.taxonomy.is_none() && coll.commerce.is_none() && !coll.auth;

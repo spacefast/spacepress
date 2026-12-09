@@ -367,6 +367,38 @@ fn unique_indexes_reject_unbounded_or_overlong_text_and_emit_when_bounded() {
         "{report}"
     );
 
+    // `extend("users", ...)` auth projections reject unique `.index()` instead of silently dropping it.
+    write_app(
+        tmp.path().join("sp/schema.ts"),
+        "import { extend, f } from \"spacepress\";\nexport const users = extend(\"users\", { fields: { badge: f.integer().optional() } }).index([\"badge\"], { unique: true });\n",
+    )
+    .unwrap();
+    let (out, report) = checked(tmp.path());
+    assert!(!out.status.success(), "{report}");
+    assert_eq!(report["diagnostics"][0]["code"], "F3001", "{report}");
+    assert!(
+        report["diagnostics"][0]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("`users`")),
+        "{report}"
+    );
+
+    // An earlier non-unique `.index()` on the same columns cannot shadow a later unique `.index()`.
+    write_app(
+        tmp.path().join("sp/schema.ts"),
+        "import { table, f } from \"spacepress\";\nexport const pairs = table({ a: f.integer(), b: f.integer() }).index([\"a\", \"b\"]).index([\"a\", \"b\"], { unique: true });\n",
+    )
+    .unwrap();
+    let (out, report) = checked(tmp.path());
+    assert!(!out.status.success(), "{report}");
+    assert_eq!(report["diagnostics"][0]["code"], "F3001", "{report}");
+    assert!(
+        report["diagnostics"][0]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("conflicts with an earlier non-unique")),
+        "{report}"
+    );
+
     // Valid bounded text (<= 191 chars) and single-select enum columns succeed and emit UNIQUE KEY DDL.
     write_app(
         tmp.path().join("sp/schema.ts"),

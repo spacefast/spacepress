@@ -249,6 +249,194 @@ fn a_declared_index_is_created_and_listed() {
 }
 
 #[test]
+fn unique_indexes_reject_unbounded_or_overlong_text_and_emit_when_bounded() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_app(
+        tmp.path().join("spacepress.config.ts"),
+        "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"bookings\" });\n",
+    )
+    .unwrap();
+
+    // Compound unique index on unbounded text fails with F3001 and points at `.index(...)`.
+    write_app(
+        tmp.path().join("sp/schema.ts"),
+        "import { table, f } from \"spacepress\";\nexport const bookings = table({ therapist: f.text(), startsAt: f.text() })\n  .index([\"therapist\", \"startsAt\"], { unique: true });\n",
+    )
+    .unwrap();
+    let (out, report) = checked(tmp.path());
+    assert!(!out.status.success(), "{report}");
+    let d = &report["diagnostics"][0];
+    assert_eq!(d["code"], "F3001", "{report}");
+    assert_eq!(d["location"]["file"], "sp/schema.ts", "{report}");
+    assert_eq!(d["location"]["endLine"], 3, "{report}");
+    assert!(
+        d["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("`therapist`") && m.contains("191")),
+        "{report}"
+    );
+    assert!(d["help"].as_str().is_some_and(|h| h.contains(".max(191)")), "{report}");
+
+    // Compound unique index with `.max(192)` (over MySQL's 191-char utf8mb4 limit) fails with F3001.
+    write_app(
+        tmp.path().join("sp/schema.ts"),
+        "import { table, f } from \"spacepress\";\nexport const bookings = table({ therapist: f.text().max(64), startsAt: f.text().max(192) })\n  .index([\"therapist\", \"startsAt\"], { unique: true });\n",
+    )
+    .unwrap();
+    let (out, report) = checked(tmp.path());
+    assert!(!out.status.success(), "{report}");
+    let d = &report["diagnostics"][0];
+    assert_eq!(d["code"], "F3001", "{report}");
+    assert_eq!(d["location"]["endLine"], 3, "{report}");
+    assert!(
+        d["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("`startsAt`") && m.contains("192")),
+        "{report}"
+    );
+    assert!(d["help"].as_str().is_some_and(|h| h.contains(".max(191)")), "{report}");
+
+    // Single-column `.index(..., { unique: true })` on unbounded text fails with F3001.
+    write_app(
+        tmp.path().join("sp/schema.ts"),
+        "import { table, f } from \"spacepress\";\nexport const codes = table({ code: f.text() }).index([\"code\"], { unique: true });\n",
+    )
+    .unwrap();
+    let (out, report) = checked(tmp.path());
+    assert!(!out.status.success(), "{report}");
+    assert_eq!(report["diagnostics"][0]["code"], "F3001", "{report}");
+
+    // Single-column `.unique()` on `.max(192)` also fails with F3001.
+    write_app(
+        tmp.path().join("sp/schema.ts"),
+        "import { table, f } from \"spacepress\";\nexport const codes = table({ code: f.text().max(192).unique() });\n",
+    )
+    .unwrap();
+    let (out, report) = checked(tmp.path());
+    assert!(!out.status.success(), "{report}");
+    assert_eq!(report["diagnostics"][0]["code"], "F3001", "{report}");
+
+    // Non-indexable column type (e.g. json) in a unique index fails with F3001 instead of silent omission.
+    write_app(
+        tmp.path().join("sp/schema.ts"),
+        "import { table, f } from \"spacepress\";\nexport const items = table({ key: f.text().max(64), meta: f.json() }).index([\"key\", \"meta\"], { unique: true });\n",
+    )
+    .unwrap();
+    let (out, report) = checked(tmp.path());
+    assert!(!out.status.success(), "{report}");
+    assert_eq!(report["diagnostics"][0]["code"], "F3001", "{report}");
+    assert!(
+        report["diagnostics"][0]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("`meta`") && m.contains("json")),
+        "{report}"
+    );
+
+    // Post-backed collection rejects unique index on unbounded text and on core post fields.
+    write_app(
+        tmp.path().join("sp/schema.ts"),
+        "import { collection, f } from \"spacepress\";\nexport const bookings = collection({ title: f.text(), therapist: f.text(), startsAt: f.text().max(64) }).index([\"therapist\", \"startsAt\"], { unique: true });\n",
+    )
+    .unwrap();
+    let (out, report) = checked(tmp.path());
+    assert!(!out.status.success(), "{report}");
+    assert_eq!(report["diagnostics"][0]["code"], "F3001", "{report}");
+
+    write_app(
+        tmp.path().join("sp/schema.ts"),
+        "import { collection, f } from \"spacepress\";\nexport const bookings = collection({ title: f.text().max(64), sku: f.text().max(64) }).index([\"title\", \"sku\"], { unique: true });\n",
+    )
+    .unwrap();
+    let (out, report) = checked(tmp.path());
+    assert!(!out.status.success(), "{report}");
+    assert_eq!(report["diagnostics"][0]["code"], "F3001", "{report}");
+
+    // Taxonomy collections also reject unique `.index()` instead of silently dropping it.
+    write_app(
+        tmp.path().join("sp/schema.ts"),
+        "import { taxonomy, f } from \"spacepress\";\nexport const topics = taxonomy({ code: f.text().max(64) }).index([\"code\"], { unique: true });\n",
+    )
+    .unwrap();
+    let (out, report) = checked(tmp.path());
+    assert!(!out.status.success(), "{report}");
+    assert_eq!(report["diagnostics"][0]["code"], "F3001", "{report}");
+    assert!(
+        report["diagnostics"][0]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("taxonomy")),
+        "{report}"
+    );
+
+    // `extend("users", ...)` auth projections reject unique `.index()` instead of silently dropping it.
+    write_app(
+        tmp.path().join("sp/schema.ts"),
+        "import { extend, f } from \"spacepress\";\nexport const users = extend(\"users\", { fields: { badge: f.integer().optional() } }).index([\"badge\"], { unique: true });\n",
+    )
+    .unwrap();
+    let (out, report) = checked(tmp.path());
+    assert!(!out.status.success(), "{report}");
+    assert_eq!(report["diagnostics"][0]["code"], "F3001", "{report}");
+    assert!(
+        report["diagnostics"][0]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("`users`")),
+        "{report}"
+    );
+
+    // An earlier non-unique `.index()` on the same columns cannot shadow a later unique `.index()`.
+    write_app(
+        tmp.path().join("sp/schema.ts"),
+        "import { table, f } from \"spacepress\";\nexport const pairs = table({ a: f.integer(), b: f.integer() }).index([\"a\", \"b\"]).index([\"a\", \"b\"], { unique: true });\n",
+    )
+    .unwrap();
+    let (out, report) = checked(tmp.path());
+    assert!(!out.status.success(), "{report}");
+    assert_eq!(report["diagnostics"][0]["code"], "F3001", "{report}");
+    assert!(
+        report["diagnostics"][0]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("conflicts with an earlier non-unique")),
+        "{report}"
+    );
+
+    // Valid bounded text (<= 191 chars) and single-select enum columns succeed and emit UNIQUE KEY DDL.
+    write_app(
+        tmp.path().join("sp/schema.ts"),
+        "import { table, f } from \"spacepress\";\nexport const bookings = table({ therapist: f.text().max(64), startsAt: f.text().max(191), kind: f.select([\"intake\", \"followup\"]) })\n  .index([\"therapist\", \"startsAt\"], { unique: true })\n  .index([\"therapist\", \"kind\"], { unique: true });\n",
+    )
+    .unwrap();
+    let (out, report) = checked(tmp.path());
+    assert!(out.status.success(), "{report}");
+    let indexes = report["indexes"].as_array().unwrap();
+    assert!(
+        indexes.contains(&json!({
+            "table": "bookings",
+            "name": "idx_therapist_startsAt",
+            "unique": true,
+            "columns": ["therapist", "startsAt", "_live"],
+            "reason": "declared with .index([\"therapist\", \"startsAt\"], { unique: true })"
+        })),
+        "{report}"
+    );
+    let built = first().args(["build", "--quiet"]).arg(tmp.path()).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let init_dir = std::fs::read_dir(tmp.path().join("sp/_generated/migrations"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.is_dir())
+        .expect("init migration folder");
+    let sql = std::fs::read_to_string(init_dir.join("migration.sql")).unwrap();
+    assert!(
+        sql.contains("UNIQUE KEY `idx_therapist_startsAt` (`therapist`, `startsAt`, `_live`)"),
+        "{sql}"
+    );
+    assert!(
+        sql.contains("UNIQUE KEY `idx_therapist_kind` (`therapist`, `kind`, `_live`)"),
+        "{sql}"
+    );
+}
+
+#[test]
 fn json_check_lists_each_index_with_its_reason() {
     let tmp = tempfile::tempdir().unwrap();
     copy_app(

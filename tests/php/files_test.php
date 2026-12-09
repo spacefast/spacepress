@@ -462,11 +462,16 @@ eq(
 // `sp_private_dir`: uploads open without a passing probe and the bytes land there, not under uploads.
 $hostDir       = sys_get_temp_dir() . '/sp-host-private-' . bin2hex( random_bytes( 4 ) );
 $hostDirFilter = static fn () => $hostDir;
+$relDirFilter  = static fn () => 'relative/private';
 update_option( WpFiles::OK, '0', true );
 eq( 'a failed probe closes uploads', is_string( ( new WpFiles( $wp->connection(), 'talks' ) )->unavailable() ), true );
+add_filter( 'sp_private_dir', $relDirFilter );
+eq( 'a relative host directory is ignored', is_string( ( new WpFiles( $wp->connection(), 'talks' ) )->unavailable() ), true );
+remove_filter( 'sp_private_dir', $relDirFilter );
 add_filter( 'sp_private_dir', $hostDirFilter );
 eq( 'the host directory opens uploads without a probe', ( new WpFiles( $wp->connection(), 'talks' ) )->unavailable(), null );
 eq( 'the host directory is the private root', WpFiles::root(), $hostDir );
+eq( 'manual probe returns true without writing sp_runtime_private_ok when hosted', array( WpFiles::probe(), get_option( WpFiles::OK ) ), array( true, '0' ) );
 [$s, $hosted] = $upload( 'decks', 'host bytes', 'h.txt', 'alice' );
 eq( 'upload into the host directory', $s, 201 );
 $hostedFiles = glob( "$hostDir/talks/decks/*" );

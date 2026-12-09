@@ -125,8 +125,18 @@ final class WpFiles implements FileStorage {
 	/** The directory a host keeps private files in, outside anything its web server serves. */
 	private static function hosted(): ?string {
 		$dir = apply_filters( 'sp_private_dir', null );
+		if ( ! is_string( $dir ) ) {
+			return null;
+		}
+		$dir = rtrim( $dir, '/\\' );
+		if ( '' === $dir ) {
+			return null;
+		}
+		if ( ! str_starts_with( $dir, '/' ) && 1 !== preg_match( '/^[A-Za-z]:[\/\\\\]/', $dir ) ) {
+			return null;
+		}
 
-		return is_string( $dir ) && '' !== $dir ? rtrim( $dir, '/' ) : null;
+		return $dir;
 	}
 
 	/**
@@ -163,6 +173,9 @@ final class WpFiles implements FileStorage {
 	 * another status or a failed request leaves uploads closed. Returns the stored verdict.
 	 */
 	public static function probe(): bool {
+		if ( null !== self::hosted() ) {
+			return true;
+		}
 		if ( ! is_dir( self::root() ) && ! wp_mkdir_p( self::root() ) ) {
 			update_option( self::OK, '0', true );
 

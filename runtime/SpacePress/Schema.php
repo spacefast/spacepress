@@ -896,8 +896,8 @@ final class Schema {
 	/**
 	 * Absolute http(s) URL or IRI: starts with http:// or https:// (case-insensitive), contains no
 	 * ASCII control characters (\x00-\x1F, \x7F) or ASCII spaces, and validates once non-ASCII
-	 * UTF-8 bytes in userinfo/path/query/fragment are percent-encoded (and an IDN host is converted
-	 * to ASCII when ext-intl is available).
+	 * UTF-8 bytes in userinfo/path/query/fragment are percent-encoded and IDN hosts are converted
+	 * to ASCII via UTS#46.
 	 */
 	private static function is_url( string $v ): bool {
 		if ( 1 !== preg_match( '//u', $v ) || 1 !== preg_match( '#^https?://#i', $v ) || 1 === preg_match( '/[\x00-\x20\x7F]/', $v ) ) {
@@ -933,14 +933,18 @@ final class Schema {
 				return false;
 			}
 			if ( 1 === preg_match( '/[\x80-\xFF]/', $host ) ) {
-				if ( ! function_exists( 'idn_to_ascii' ) ) {
+				$idna = \SpacePress\Vendor\Rowbot\Idna\Idna::toAscii(
+					$host,
+					array(
+						'UseSTD3ASCIIRules'       => true,
+						'Transitional_Processing' => false,
+						'VerifyDnsLength'         => true,
+					)
+				);
+				if ( $idna->hasErrors() || '' === $idna->getDomain() ) {
 					return false;
 				}
-				$ascii_host = idn_to_ascii( $host, IDNA_DEFAULT, INTL_IDNA_VARIANT_UTS46 );
-				if ( false === $ascii_host || '' === $ascii_host ) {
-					return false;
-				}
-				$host = $ascii_host;
+				$host = $idna->getDomain();
 			}
 			$hostport = $host . $port;
 		}

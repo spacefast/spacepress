@@ -998,6 +998,25 @@ fn is_valid_timestamp(value: &serde_json::Value) -> bool {
 }
 
 fn matches_js_pattern(source: &str, flags: &str, text: &str) -> Option<bool> {
+    // Rust `regex` diverges from JS / PHP `SpacePress\RegExp` on a few constructs:
+    // `\A`/`\z`/`\Z` are text anchors in Rust (literal escapes in JS without `u`),
+    // `m` only breaks on `\n` in Rust (JS also treats `\r`, `\u2028`, `\u2029` as line terminators),
+    // and `\w`/`\W`/`\d`/`\D`/`\b`/`\B`/`\s`/`\S` + `i` are Unicode-aware in Rust (ASCII-only in JS).
+    // Defer those cases to runtime validation rather than risk false positives at check time.
+    if source.contains("\\A") || source.contains("\\z") || source.contains("\\Z") {
+        return None;
+    }
+    if flags.contains('m') && text.chars().any(|c| matches!(c, '\r' | '\u{2028}' | '\u{2029}')) {
+        return None;
+    }
+    if !text.is_ascii()
+        && (flags.contains('i')
+            || ["\\w", "\\W", "\\d", "\\D", "\\b", "\\B", "\\s", "\\S"]
+                .iter()
+                .any(|esc| source.contains(esc)))
+    {
+        return None;
+    }
     let re = regex::RegexBuilder::new(source)
         .case_insensitive(flags.contains('i'))
         .multi_line(flags.contains('m'))
@@ -2986,5 +3005,17 @@ export default defineConfig({ name: "hooks", seed: true });
         .unwrap();
         super::seed_records(&crate::loader::Disk, root, &schema, true)
             .expect("beforeCreate hook carve-out preserves runtime normalization");
+    }
+
+    #[test]
+    fn matches_js_pattern_defers_when_rust_regex_semantics_diverge_from_js() {
+        assert_eq!(super::matches_js_pattern(r"^\W+$", "", "é"), None);
+        assert_eq!(super::matches_js_pattern(r"\bcaf\b", "", "café"), None);
+        assert_eq!(super::matches_js_pattern(r"^bar$", "m", "foo\rbar"), None);
+        assert_eq!(super::matches_js_pattern(r"^\A$", "", "A"), None);
+        assert_eq!(super::matches_js_pattern(r"^\w+$", "", "café"), None);
+        // Plain ASCII regexes still validate deterministically.
+        assert_eq!(super::matches_js_pattern(r"^[a-z0-9-]+$", "", "ok-1"), Some(true));
+        assert_eq!(super::matches_js_pattern(r"^[a-z0-9-]+$", "", "BAD!"), Some(false));
     }
 }

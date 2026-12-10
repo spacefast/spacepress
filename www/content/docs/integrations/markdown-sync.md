@@ -89,7 +89,7 @@ cuisine: [italian]
 Boil the water.
 ```
 
-During `spacepress check` and `spacepress build`, SpacePress resolves target slugs to their canonical `uid`s in the compiled seed data, catches missing or ambiguous slugs at the file and line, and verifies every field type and rule against your schema. When a referenced kind doesn't sync locally or has no `slug` column, write its `uid` (`zr_…`) directly.
+During `spacepress check` and `spacepress build`, SpacePress resolves target slugs to their canonical `uid`s in the compiled seed data, catches missing or ambiguous slugs at the file and line, and verifies every field type and rule against your schema. When a referenced kind doesn't sync locally or has no `slug` column—or when pushing directly with two-way `spacepress sync`—write its `uid` (`zr_…`).
 
 A term's description is its `body`. `spacepress check` refuses terms on a synced kind whose taxonomy doesn't sync, because the record would have no way to name them.
 

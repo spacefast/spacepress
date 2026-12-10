@@ -37,10 +37,10 @@ jobs:
           SP_APP_PASSWORD: ${{ secrets.SP_APP_PASSWORD }}
           PRESSABLE_SSH_HOST: ${{ secrets.PRESSABLE_SSH_HOST }}
           PRESSABLE_SSH_USER: ${{ secrets.PRESSABLE_SSH_USER }}
-          PRESSABLE_SSH_KEY: ${{ secrets.PRESSABLE_SSH_KEY }}
+          PRESSABLE_SSH_PASSWORD: ${{ secrets.PRESSABLE_SSH_PASSWORD }}
         run: |
           missing=()
-          for name in SP_APP_PASSWORD PRESSABLE_SSH_HOST PRESSABLE_SSH_USER PRESSABLE_SSH_KEY; do
+          for name in SP_APP_PASSWORD PRESSABLE_SSH_HOST PRESSABLE_SSH_USER PRESSABLE_SSH_PASSWORD; do
             if [ -z "${!name}" ]; then
               missing+=("$name")
             fi
@@ -83,15 +83,13 @@ jobs:
         env:
           PRESSABLE_SSH_HOST: ${{ secrets.PRESSABLE_SSH_HOST }}
           PRESSABLE_SSH_USER: ${{ secrets.PRESSABLE_SSH_USER }}
-          PRESSABLE_SSH_KEY: ${{ secrets.PRESSABLE_SSH_KEY }}
+          SSHPASS: ${{ secrets.PRESSABLE_SSH_PASSWORD }}
         run: |
           set -euo pipefail
-          key_file=$(mktemp)
-          trap 'rm -f "$key_file"' EXIT
-          chmod 600 "$key_file"
-          printf '%s\n' "$PRESSABLE_SSH_KEY" > "$key_file"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq sshpass
           tar czf - -C www/public . \
-            | ssh -i "$key_file" -o BatchMode=yes -o StrictHostKeyChecking=accept-new \
+            | sshpass -e ssh -o PreferredAuthentications=password -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \
               "${PRESSABLE_SSH_USER}@${PRESSABLE_SSH_HOST}" \
               'tar xzf - --no-same-permissions --no-overwrite-dir -C /srv/htdocs && wp cache flush && wp edge-cache purge --domain --yes'
 

@@ -416,13 +416,13 @@ fn walk(
         if root
             && segments.is_empty()
             && let Some(Segment::Literal(l)) = &segment
-            && RESERVED_SP.contains(&l.as_str())
+            && crate::kind_url::is_app_reserved(l, false)
         {
             diags.push(located(
                 fs,
                 &path,
                 format!("sp/app/{name}/ would shadow /{name}, which WordPress or SpacePress serves"),
-                "rename the folder; wp-admin, login, REST, feeds and SpacePress's own paths stay reachable in every mode",
+                "rename the folder; wp-admin, login, REST and SpacePress's own paths stay reachable in every mode",
             ));
             continue;
         }

@@ -1231,6 +1231,28 @@ pub fn register(
             false
         }
     };
+    let module_of = |file: &str| program.app_files.iter().find(|(p, _)| p == file).map(|(_, m)| *m);
+    if ext.schema.has_native_posts() {
+        for route in &program.app.routes {
+            if let Some(app::Segment::Literal(first)) = route.segments.first()
+                && crate::kind_url::is_app_reserved(first, true)
+                && !crate::kind_url::is_app_reserved(first, false)
+            {
+                let span = module_of(&route.file).map_or(Span::NONE, |m| at(program, m));
+                diagnostics.push(
+                    Diag::new(
+                        span,
+                        format!(
+                            "{} would shadow /{first}, which WordPress serves for native posts",
+                            program.layout.rel(&route.file)
+                        ),
+                    )
+                    .help("rename the folder, or remove the native posts collection to serve /feed yourself")
+                    .phase(crate::diag::Code::Schema),
+                );
+            }
+        }
+    }
     let kinds: Vec<(String, String)> = ext
         .schema
         .collections
@@ -1239,7 +1261,6 @@ pub fn register(
         .collect();
     // A page's stylesheets: what its layouts (root first) and the page itself import, then the
     // block components content may render on it.
-    let module_of = |file: &str| program.app_files.iter().find(|(p, _)| p == file).map(|(_, m)| *m);
     // Which pages serve a kind depends on every kind's `url`, unknown when binding failed.
     if let Err(d) = prebuilt(
         program,

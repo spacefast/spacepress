@@ -841,7 +841,7 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
         let _ = writeln!(
             out,
             "        'reserved' => [{}],",
-            crate::app::RESERVED_SP
+            crate::kind_url::app_reserved_segments(schema.has_native_posts())
                 .iter()
                 .map(|r| php_str(r))
                 .collect::<Vec<_>>()

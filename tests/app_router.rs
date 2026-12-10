@@ -505,6 +505,21 @@ fn app_router_serves_pages_on_wordpress() {
     assert_eq!(seen["rest"], 200);
     assert_eq!(seen["feed"], 200);
     assert_eq!(seen["reserved"], false);
+    assert_eq!(
+        seen["head hygiene"],
+        serde_json::json!({
+            "home has wp feed": false,
+            "home has comments feed": false,
+            "home has rsd": false,
+            "home has shortlink": false,
+            "note has wp feed": false,
+            "note has comments feed": false,
+            "note has rsd": false,
+            "note has shortlink": false,
+        }),
+        "{}",
+        seen["head hygiene"]
+    );
     // A page's head carries WordPress's styles: the theme's presets as `--wp--preset--*` variables,
     // the owner's Global Styles over them, Additional CSS and the site icon (docs/pages.md, "Styles").
     assert_eq!(
@@ -9033,4 +9048,298 @@ export default defineConfig({ name: "legacyassets", admin: false });"#,
             "missingBody": true,
         })
     );
+}
+
+#[test]
+fn app_router_feed_reservation_depends_on_native_posts() {
+    let write_project = |files: &[(&str, &str)]| {
+        let dir = tempfile::tempdir().unwrap();
+        for (rel, content) in files {
+            let path = dir.path().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, content).unwrap();
+        }
+        dir
+    };
+
+    // Custom collections only: sp/app/feed/route.ts and sp/app/feed/page.tsx are both allowed,
+    // and app.reserved omits "feed" while keeping genuine WordPress/SpacePress boundaries.
+    let custom_route = write_project(&[
+        (
+            "spacepress.config.ts",
+            r#"import { collection, defineConfig, f } from "spacepress";
+export const notes = collection({ title: f.text() });
+export default defineConfig({ name: "customfeed", admin: false });"#,
+        ),
+        (
+            "sp/app/page.tsx",
+            r#"export default function Home() { return <main>Home</main>; }"#,
+        ),
+        (
+            "sp/app/feed/route.ts",
+            r#"export const access = "anyone";
+export async function GET() {
+  return { status: 200, headers: { "Content-Type": "application/rss+xml" }, body: "<rss/>" };
+}"#,
+        ),
+    ]);
+    build(custom_route.path());
+    let schema = Command::new("php")
+        .args(["-r", "echo json_encode(require $argv[1]);"])
+        .arg(
+            custom_route
+                .path()
+                .join("sp/dist/wp-content/plugins/spacepress-app-customfeed/sp/app/schema.php"),
+        )
+        .output()
+        .unwrap();
+    assert!(schema.status.success(), "{}", String::from_utf8_lossy(&schema.stderr));
+    let schema: serde_json::Value = serde_json::from_slice(&schema.stdout).unwrap();
+    let reserved: Vec<&str> = schema["app"]["reserved"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert!(!reserved.contains(&"feed"), "{reserved:?}");
+    for boundary in [
+        "wp-admin",
+        "wp-json",
+        "wp-login.php",
+        "identity",
+        "wp-content",
+        "wp-includes",
+    ] {
+        assert!(reserved.contains(&boundary), "missing {boundary} in {reserved:?}");
+    }
+
+    let custom_page = write_project(&[
+        (
+            "spacepress.config.ts",
+            r#"import { collection, defineConfig, f } from "spacepress";
+export const notes = collection({ title: f.text() });
+export default defineConfig({ name: "customfeedpage", admin: false });"#,
+        ),
+        (
+            "sp/app/feed/page.tsx",
+            r#"export default function FeedPage() { return <main>Custom feed page</main>; }"#,
+        ),
+    ]);
+    build(custom_page.path());
+
+    // Explicit native posts (`extend("posts", ...)`): sp/app/feed/route.ts is rejected.
+    let native_explicit = write_project(&[
+        (
+            "spacepress.config.ts",
+            r#"import { defineConfig, extend } from "spacepress";
+export const posts = extend("posts", {});
+export default defineConfig({ name: "nativefeed", admin: false });"#,
+        ),
+        (
+            "sp/app/feed/route.ts",
+            r#"export const access = "anyone";
+export async function GET() { return { status: 200, body: "<rss/>" }; }"#,
+        ),
+    ]);
+    let out = first().arg("build").arg(native_explicit.path()).output().unwrap();
+    assert!(
+        !out.status.success(),
+        "expected sp/app/feed/route.ts to fail with native posts"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("would shadow /feed") && stderr.contains("native posts"),
+        "{stderr}"
+    );
+
+    // Implicit native posts (`db.posts` in a page): sp/app/feed/page.tsx is also rejected.
+    let native_implicit = write_project(&[
+        (
+            "spacepress.config.ts",
+            r#"import { defineConfig } from "spacepress";
+export default defineConfig({ name: "implicitfeed", admin: false });"#,
+        ),
+        (
+            "sp/app/page.tsx",
+            r#"import { db } from "spacepress/server";
+export default async function Home() {
+  const { rows } = await db.posts.list({ limit: 5 });
+  return <main>{rows.length}</main>;
+}"#,
+        ),
+        (
+            "sp/app/feed/page.tsx",
+            r#"export default function FeedPage() { return <main>Feed</main>; }"#,
+        ),
+    ]);
+    let out = first().arg("build").arg(native_implicit.path()).output().unwrap();
+    assert!(
+        !out.status.success(),
+        "expected sp/app/feed/page.tsx to fail with implicit db.posts"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("would shadow /feed") && stderr.contains("native posts"),
+        "{stderr}"
+    );
+
+    // Genuine control boundaries (e.g. wp-admin) stay refused even without native posts.
+    let boundary = write_project(&[
+        (
+            "spacepress.config.ts",
+            r#"import { defineConfig } from "spacepress";
+export default defineConfig({ name: "boundary", admin: false });"#,
+        ),
+        (
+            "sp/app/wp-admin/route.ts",
+            r#"export const access = "anyone";
+export async function GET() { return { status: 200, body: "nope" }; }"#,
+        ),
+    ]);
+    let out = first().arg("build").arg(boundary.path()).output().unwrap();
+    assert!(!out.status.success(), "expected sp/app/wp-admin to be refused");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("would shadow /wp-admin"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn app_router_head_hygiene_and_custom_feed_on_wordpress() {
+    let run_case = |files: &[(&str, &str)]| -> serde_json::Value {
+        let project = tempfile::tempdir().unwrap();
+        for (rel, content) in files {
+            let path = project.path().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, content).unwrap();
+        }
+        build(project.path());
+        let out = Command::new("php")
+            .args(["-d", "memory_limit=512M"])
+            .arg(root().join("tests/php/app_router.php"))
+            .arg(project.path().join("sp/dist/wp-content"))
+            .arg("head-hygiene")
+            .env("SP_WP_THEMES", "1")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stdout)))
+    };
+
+    // 1. Custom collections only (no native posts, no comments) + custom sp/app/feed/route.ts.
+    let custom_route = run_case(&[
+        (
+            "spacepress.config.ts",
+            r#"import { collection, defineConfig, f } from "spacepress";
+export const notes = collection({ title: f.text() });
+export default defineConfig({ name: "headcustom", admin: false });"#,
+        ),
+        (
+            "sp/app/page.tsx",
+            r#"export default function Home() { return <main><h1>Custom Home</h1></main>; }"#,
+        ),
+        (
+            "sp/app/feed/route.ts",
+            r#"export const access = "anyone";
+export async function GET() {
+  return {
+    status: 200,
+    headers: { "Content-Type": "application/rss+xml; charset=utf-8" },
+    body: "<rss><channel><title>Custom Notes Feed</title></channel></rss>",
+  };
+}"#,
+        ),
+    ]);
+    assert_eq!(custom_route["homeStatus"], 200, "{custom_route}");
+    assert_eq!(custom_route["rssHrefs"], serde_json::json!([]), "{custom_route}");
+    assert_eq!(custom_route["hasRsd"], false, "{custom_route}");
+    assert_eq!(custom_route["hasShortlink"], false, "{custom_route}");
+    assert_eq!(custom_route["feedSlash"]["status"], 200, "{custom_route}");
+    assert_eq!(
+        custom_route["feedSlash"]["body"], "<rss><channel><title>Custom Notes Feed</title></channel></rss>",
+        "{custom_route}"
+    );
+    assert_eq!(custom_route["feedBare"]["status"], 200, "{custom_route}");
+    assert_eq!(
+        custom_route["feedBare"]["body"], "<rss><channel><title>Custom Notes Feed</title></channel></rss>",
+        "{custom_route}"
+    );
+
+    // 2. Custom collections only + custom sp/app/feed/page.tsx.
+    let custom_page = run_case(&[
+        (
+            "spacepress.config.ts",
+            r#"import { collection, defineConfig, f } from "spacepress";
+export const notes = collection({ title: f.text() });
+export default defineConfig({ name: "headfeedpage", admin: false });"#,
+        ),
+        (
+            "sp/app/page.tsx",
+            r#"export default function Home() { return <main><h1>Home</h1></main>; }"#,
+        ),
+        (
+            "sp/app/feed/page.tsx",
+            r#"export default function FeedPage() { return <main><h1>Author Feed Page</h1></main>; }"#,
+        ),
+    ]);
+    assert_eq!(custom_page["homeStatus"], 200, "{custom_page}");
+    assert_eq!(custom_page["rssHrefs"], serde_json::json!([]), "{custom_page}");
+    assert_eq!(custom_page["feedSlash"]["status"], 200, "{custom_page}");
+    assert!(
+        custom_page["feedSlash"]["body"]
+            .as_str()
+            .unwrap()
+            .contains("Author Feed Page"),
+        "{custom_page}"
+    );
+
+    // 3. Native posts with comments disabled: emits /feed/ and NO /comments/feed/.
+    let posts_no_comments = run_case(&[
+        (
+            "spacepress.config.ts",
+            r#"import { defineConfig, extend } from "spacepress";
+export const posts = extend("posts", { comments: false });
+export default defineConfig({ name: "headposts", admin: false });"#,
+        ),
+        (
+            "sp/app/page.tsx",
+            r#"export default function Home() { return <main><h1>Blog</h1></main>; }"#,
+        ),
+    ]);
+    assert_eq!(posts_no_comments["homeStatus"], 200, "{posts_no_comments}");
+    assert_eq!(
+        posts_no_comments["rssHrefs"],
+        serde_json::json!(["/feed/"]),
+        "{posts_no_comments}"
+    );
+    assert_eq!(posts_no_comments["hasRsd"], false, "{posts_no_comments}");
+    assert_eq!(posts_no_comments["hasShortlink"], false, "{posts_no_comments}");
+
+    // 4. Native posts with comments enabled: emits both /feed/ and /comments/feed/.
+    let posts_with_comments = run_case(&[
+        (
+            "spacepress.config.ts",
+            r#"import { defineConfig, extend } from "spacepress";
+export const posts = extend("posts", { comments: true });
+export default defineConfig({ name: "headpostscomments", admin: false });"#,
+        ),
+        (
+            "sp/app/page.tsx",
+            r#"export default function Home() { return <main><h1>Blog With Comments</h1></main>; }"#,
+        ),
+    ]);
+    assert_eq!(posts_with_comments["homeStatus"], 200, "{posts_with_comments}");
+    assert_eq!(
+        posts_with_comments["rssHrefs"],
+        serde_json::json!(["/feed/", "/comments/feed/"]),
+        "{posts_with_comments}"
+    );
+    assert_eq!(posts_with_comments["hasRsd"], false, "{posts_with_comments}");
+    assert_eq!(posts_with_comments["hasShortlink"], false, "{posts_with_comments}");
 }

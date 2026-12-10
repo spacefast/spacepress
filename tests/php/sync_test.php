@@ -1610,18 +1610,35 @@ remove_action( 'deleted_option', $probeLock );
 eq( 'a manual import clears receipts under the same seed lock', $lockChecks, array( true, true ) );
 eq( 'an explicit seed import forgets the receipts', array( $cliExit, get_option( $receiptOption ) ), array( 0, false ) );
 $remembered();
-$articleFile = $receiptDir . '/seedArticles.json';
-$nodeFile    = $receiptDir . '/seedNodes.php';
-$articleSeed = file_get_contents( $articleFile );
-$nodeSeed    = file_get_contents( $nodeFile );
+$receiptBefore = get_option( $receiptOption );
+$articleFile   = $receiptDir . '/seedArticles.json';
+$nodeFile      = $receiptDir . '/seedNodes.php';
+$articleSeed   = file_get_contents( $articleFile );
+$nodeSeed      = file_get_contents( $nodeFile );
 $writeReceiptSeed( 'seedArticles', array( array( 'uid' => $rArticle, 'fields' => array( 'name' => 'Manual import' ) ) ) );
 file_put_contents( $nodeFile, '<?php return array();' );
-$cliExit = \SpacePress\Sync\Seed::wpCli( $wp->plugin(), array( 'seed' ), array( 'records' => $receiptDir ) );
-eq( 'a later failure leaves the earlier manual import committed without a stale receipt', array( $cliExit, $names( 'seedArticles', $rArticle ), get_option( $receiptOption ) ), array( 1, 'Manual import', false ) );
+\WP_CLI::$lines = array();
+$cliExit        = \SpacePress\Sync\Seed::wpCli( $wp->plugin(), array( 'seed' ), array( 'records' => $receiptDir ) );
+$cliError       = json_decode( implode( "\n", \WP_CLI::$lines ), true );
+eq(
+	'a later failure rolls back earlier collections in a manual import and keeps the existing receipt',
+	array( $cliExit, $names( 'seedArticles', $rArticle ), get_option( $receiptOption ) ),
+	array( 1, 'Receipt article, renamed', $receiptBefore )
+);
+eq(
+	'a failed wpCli seed prints a structured problem with code, pointer and collection',
+	array(
+		$cliError['error']['status'] ?? null,
+		$cliError['error']['code'] ?? null,
+		$cliError['error']['pointer'] ?? null,
+		$cliError['error']['collection'] ?? null,
+	),
+	array( 422, 'invalid_input', '/collection', 'seedNodes' )
+);
 file_put_contents( $articleFile, $articleSeed );
 file_put_contents( $nodeFile, $nodeSeed );
 $remembered();
-eq( 'the unchanged compiled seed restores a record changed by a partial manual import', $names( 'seedArticles', $rArticle ), 'Receipt article, renamed' );
+eq( 'a subsequent remembered seed stays consistent after a rolled-back manual import', $names( 'seedArticles', $rArticle ), 'Receipt article, renamed' );
 // Activating the plugin again forgets the receipts with the refusal.
 \SpacePress\Sync\Seed::retry( $wp->plugin() );
 eq( 'activation forgets the seed receipts', get_option( $receiptOption ), false );
@@ -1766,6 +1783,455 @@ unlink( $ownDir . '/notes.php' );
 rmdir( $ownDir );
 unlink( $ownVersion );
 delete_option( 'sp_notes_seed' );
+// ---------------------------------------------------------------- atomic multi-collection rollback & SeedRefused
+// Collection 1 (seedArticles) is valid; collection 2 (seedAuthors) fails with a missing ref.
+// The entire multi-collection seed rolls back: 0 rows committed in collection 1, no remembered
+// digest written, and SeedRefused carries filePath, collection, pointer, errorCode, and previous.
+$atomicDir = sys_get_temp_dir() . '/sp-seed-atomic-' . bin2hex( random_bytes( 4 ) );
+mkdir( $atomicDir );
+delete_option( $receiptOption );
+$atomicArticleUid = \SpacePress\Sync\Uid::mint();
+$atomicAuthorUid  = \SpacePress\Sync\Uid::mint();
+$missingPeerUid   = \SpacePress\Sync\Uid::mint();
+file_put_contents(
+	$atomicDir . '/seedArticles.json',
+	wp_json_encode(
+		array(
+			'collection' => 'seedArticles',
+			'format'     => 'json',
+			'records'    => array(
+				array(
+					'uid'    => $atomicArticleUid,
+					'fields' => array( 'name' => 'Atomic article' ),
+					'path'   => 'content/seedArticles/atomic.json',
+				),
+			),
+		)
+	)
+);
+file_put_contents(
+	$atomicDir . '/seedAuthors.json',
+	wp_json_encode(
+		array(
+			'collection' => 'seedAuthors',
+			'format'     => 'json',
+			'records'    => array(
+				array(
+					'uid'    => $atomicAuthorUid,
+					'fields' => array(
+						'name' => 'Broken author',
+						'peer' => $missingPeerUid,
+					),
+					'path'   => 'content/seedAuthors/broken.json',
+				),
+			),
+		)
+	)
+);
+$atomicRefusal = null;
+try {
+	\SpacePress\Sync\Seed::run( $wp->plugin(), $atomicDir, remember: true );
+} catch ( \SpacePress\Sync\SeedRefused $e ) {
+	$atomicRefusal = $e;
+}
+check( 'a multi-collection refusal throws SeedRefused', $atomicRefusal instanceof \SpacePress\Sync\SeedRefused && $atomicRefusal instanceof \SpacePress\HttpError );
+eq(
+	'SeedRefused carries status 422, errorCode, pointer, filePath and collection',
+	array(
+		$atomicRefusal?->status,
+		$atomicRefusal?->errorCode,
+		$atomicRefusal?->pointer,
+		$atomicRefusal?->filePath,
+		$atomicRefusal?->collection,
+		$atomicRefusal?->getPrevious() instanceof \SpacePress\HttpError,
+	),
+	array( 422, 'sync_missing_reference', '/fields/peer', 'content/seedAuthors/broken.json', 'seedAuthors', true )
+);
+check( 'SeedRefused message names the source file', str_starts_with( (string) $atomicRefusal?->getMessage(), 'content/seedAuthors/broken.json: ' ), $atomicRefusal?->getMessage() );
+eq(
+	'App::problem exposes SeedRefused fields for CLI/API callers',
+	\SpacePress\App::problem( $atomicRefusal )['filePath'] ?? null,
+	'content/seedAuthors/broken.json'
+);
+eq( 'a refusal in collection 2 rolls back collection 1 completely', $db->findFirst( 'seedArticles', array( 'where' => array( 'uid' => $atomicArticleUid ) ) ), null );
+eq( 'a refused multi-collection seed remembers no collection digests', get_option( $receiptOption ), false );
+// A JsError thrown by a hook in collection 2 also wraps as SeedRefused and rolls back collection 1.
+unlink( $atomicDir . '/seedAuthors.json' );
+file_put_contents(
+	$atomicDir . '/notes.json',
+	wp_json_encode(
+		array(
+			'collection' => 'notes',
+			'format'     => 'md',
+			'records'    => array(
+				array(
+					'uid'    => \SpacePress\Sync\Uid::mint(),
+					'fields' => array( 'title' => 'forbidden title' ),
+					'body'   => "Hello\n",
+					'path'   => 'content/notes/hook-refusal.md',
+				),
+			),
+		)
+	)
+);
+$hookRefusal = null;
+try {
+	\SpacePress\Sync\Seed::run( $wp->plugin(), $atomicDir, remember: true );
+} catch ( \SpacePress\Sync\SeedRefused $e ) {
+	$hookRefusal = $e;
+}
+check( 'a hook JsError in collection 2 throws SeedRefused', $hookRefusal instanceof \SpacePress\Sync\SeedRefused );
+eq(
+	'hook SeedRefused preserves errorCode, filePath, collection and JsError previous',
+	array(
+		$hookRefusal?->status,
+		$hookRefusal?->errorCode,
+		$hookRefusal?->pointer,
+		$hookRefusal?->filePath,
+		$hookRefusal?->collection,
+		$hookRefusal?->getPrevious() instanceof \SpacePress\JsError,
+	),
+	array( 422, 'rejected', null, 'content/notes/hook-refusal.md', 'notes', true )
+);
+eq( 'a hook JsError in collection 2 rolls back collection 1 completely', $db->findFirst( 'seedArticles', array( 'where' => array( 'uid' => $atomicArticleUid ) ) ), null );
+eq( 'a hook refusal remembers no collection digests', get_option( $receiptOption ), false );
+unlink( $atomicDir . '/notes.json' );
+unlink( $atomicDir . '/seedArticles.json' );
+rmdir( $atomicDir );
+
+// ---------------------------------------------------------------- Loader::initialize() SeedRefused & recovery
+// Boot a clean WordPress site without site-wide SpacePress plugins so Loader::load() +
+// Loader::initialize() run Phase 1-4 against a real store:
+// 1. Build 1 has a valid collection 1 and an invalid collection 2 -> propagates SeedRefused,
+//    rolls back collection 1 (0 rows committed, no remembered digests), and writes NO ready/<build>.json.
+// 2. Build 2 fixes collection 2 -> initializes cleanly, commits both collections, and writes ready/<build>.json.
+$loaderTmp   = sys_get_temp_dir() . '/sp-loader-seed-' . bin2hex( random_bytes( 4 ) );
+$loaderSite  = "$loaderTmp/site";
+$loaderStore = "$loaderTmp/store";
+register_shutdown_function( static fn () => exec( 'rm -rf ' . escapeshellarg( $loaderTmp ) ) );
+foreach ( array( 'content/plugins', 'content/mu-plugins', 'content/themes', 'content/database', 'content/uploads' ) as $d ) {
+	mkdir( "$loaderSite/$d", 0777, true );
+}
+copy( "$wp->content/db.php", "$loaderSite/content/db.php" );
+$origSiteMeta = json_decode( (string) file_get_contents( "$wp->dir/site.json" ), true, 512, JSON_THROW_ON_ERROR );
+$loaderActive = array( 'sqlite-database-integration' );
+wpCopy( "$wp->content/plugins/sqlite-database-integration", "$loaderSite/content/plugins/sqlite-database-integration" );
+foreach ( $origSiteMeta['activate'] as $slug ) {
+	if ( ! str_starts_with( $slug, 'spacepress-' ) && is_dir( "$wp->content/plugins/$slug" ) ) {
+		wpCopy( "$wp->content/plugins/$slug", "$loaderSite/content/plugins/$slug" );
+		$loaderActive[] = $slug;
+	}
+}
+file_put_contents(
+	"$loaderSite/site.json",
+	json_encode(
+		array(
+			'core'     => $origSiteMeta['core'],
+			'activate' => $loaderActive,
+			'users'    => array(),
+			'url'      => $origSiteMeta['url'],
+			'base'     => '',
+		),
+		JSON_THROW_ON_ERROR
+	)
+);
+$installOut = array();
+exec( escapeshellarg( PHP_BINARY ) . ' -d memory_limit=512M ' . escapeshellarg( __DIR__ . '/wp.php' ) . ' install ' . escapeshellarg( $loaderSite ) . ' 2>&1', $installOut, $installCode );
+eq( 'loader test site installs cleanly', $installCode, 0 );
+$rtHash      = hash( 'sha256', 'loader-test-runtime' );
+$appBadHash  = hash( 'sha256', 'loader-test-app-bad' );
+$appGoodHash = hash( 'sha256', 'loader-test-app-good' );
+wpCopy( "$wp->content/plugins/spacepress-runtime", "$loaderStore/runtime/$rtHash/spacepress-runtime" );
+copy( dirname( __DIR__, 2 ) . '/runtime/wp-plugin/spacepress-loader.php', "$loaderStore/runtime/$rtHash/spacepress-loader.php" );
+mkdir( "$loaderStore/build", 0777, true );
+mkdir( "$loaderStore/ready", 0777, true );
+$loaderArticleUid = \SpacePress\Sync\Uid::mint();
+$loaderAuthorUid  = \SpacePress\Sync\Uid::mint();
+$loaderMissingUid = \SpacePress\Sync\Uid::mint();
+$writeLoaderBuild = static function ( string $appHash, array $authorFields, string $authorPath ) use ( $wp, $loaderStore, $rtHash, $loaderArticleUid, $loaderAuthorUid ): string {
+	wpCopy( "$wp->content/plugins/spacepress-app-notes", "$loaderStore/app/$appHash/plugins/spacepress-app-notes" );
+	mkdir( "$loaderStore/app/$appHash/seed", 0777, true );
+	file_put_contents(
+		"$loaderStore/app/$appHash/seed/seedArticles.json",
+		wp_json_encode(
+			array(
+				'collection' => 'seedArticles',
+				'format'     => 'json',
+				'records'    => array(
+					array(
+						'uid'    => $loaderArticleUid,
+						'fields' => array( 'name' => 'Loader article' ),
+						'path'   => 'content/seedArticles/loader.json',
+					),
+				),
+			)
+		)
+	);
+	file_put_contents(
+		"$loaderStore/app/$appHash/seed/seedAuthors.json",
+		wp_json_encode(
+			array(
+				'collection' => 'seedAuthors',
+				'format'     => 'json',
+				'records'    => array(
+					array(
+						'uid'    => $loaderAuthorUid,
+						'fields' => $authorFields,
+						'path'   => $authorPath,
+					),
+				),
+			)
+		)
+	);
+	$manifestBytes = (string) json_encode(
+		array(
+			'format'   => 'spacepress.build.v1',
+			'name'     => 'notes',
+			'runtime'  => $rtHash,
+			'app'      => $appHash,
+			'identity' => false,
+			'admin'    => false,
+		),
+		JSON_THROW_ON_ERROR
+	);
+	$buildId       = hash( 'sha256', $manifestBytes );
+	file_put_contents( "$loaderStore/build/$buildId.json", $manifestBytes );
+	return $buildId;
+};
+$badBuildId  = $writeLoaderBuild(
+	$appBadHash,
+	array(
+		'name' => 'Bad loader author',
+		'peer' => $loaderMissingUid,
+	),
+	'content/seedAuthors/bad-loader.json'
+);
+$goodBuildId = $writeLoaderBuild(
+	$appGoodHash,
+	array(
+		'name' => 'Good loader author',
+		'peer' => $loaderArticleUid,
+	),
+	'content/seedAuthors/good-loader.json'
+);
+file_put_contents(
+	"$loaderSite/content/mu-plugins/load-build.php",
+	"<?php\nrequire_once (string) getenv( 'SP_TEST_LOADER' );\n\\SpacePress\\Loader\\Loader::load( (string) getenv( 'SP_TEST_STORE' ), (string) getenv( 'SP_TEST_BUILD' ) );\n"
+);
+$loaderRunner = "$loaderTmp/run.php";
+file_put_contents(
+	$loaderRunner,
+	<<<'PHP'
+<?php
+declare(strict_types=1);
+require_once $argv[1];
+$siteDir = $argv[2];
+$store   = $argv[3];
+$build   = $argv[4];
+$meta    = json_decode( (string) file_get_contents( "$siteDir/site.json" ), true, 512, JSON_THROW_ON_ERROR );
+wpDefine( $siteDir, $meta['url'] );
+require_once ABSPATH . 'wp-settings.php';
+try {
+	$receipt = \SpacePress\Loader\Loader::initialize( $store, $build );
+	echo json_encode(
+		array(
+			'ok'         => true,
+			'receipt'    => $receipt,
+			'articles'   => \SpacePress\db()->findMany( 'seedArticles' ),
+			'authors'    => \SpacePress\db()->findMany( 'seedAuthors' ),
+			'remembered' => get_option( 'sp_notes_seed_collections' ),
+		)
+	), "\n";
+} catch ( \SpacePress\Sync\SeedRefused $e ) {
+	echo json_encode(
+		array(
+			'ok'         => false,
+			'class'      => $e::class,
+			'status'     => $e->status,
+			'errorCode'  => $e->errorCode,
+			'pointer'    => $e->pointer,
+			'filePath'   => $e->filePath,
+			'collection' => $e->collection,
+			'message'    => $e->getMessage(),
+			'articles'   => \SpacePress\db()->findMany( 'seedArticles' ),
+			'authors'    => \SpacePress\db()->findMany( 'seedAuthors' ),
+			'remembered' => get_option( 'sp_notes_seed_collections' ),
+		)
+	), "\n";
+}
+PHP
+);
+$runLoader = static function ( string $buildId ) use ( $loaderSite, $loaderStore, $rtHash, $loaderRunner ): array {
+	$env = 'SP_TEST_LOADER=' . escapeshellarg( "$loaderStore/runtime/$rtHash/spacepress-loader.php" )
+		. ' SP_TEST_STORE=' . escapeshellarg( $loaderStore )
+		. ' SP_TEST_BUILD=' . escapeshellarg( $buildId );
+	$cmd = $env . ' ' . escapeshellarg( PHP_BINARY ) . ' -d memory_limit=512M ' . escapeshellarg( $loaderRunner )
+		. ' ' . escapeshellarg( __DIR__ . '/wp.php' )
+		. ' ' . escapeshellarg( $loaderSite )
+		. ' ' . escapeshellarg( $loaderStore )
+		. ' ' . escapeshellarg( $buildId ) . ' 2>&1';
+	$out = array();
+	exec( $cmd, $out, $code );
+	if ( 0 !== $code ) {
+		$debug = is_file( "$loaderSite/content/debug.log" ) ? "\n--- debug.log\n" . file_get_contents( "$loaderSite/content/debug.log" ) : '';
+		throw new RuntimeException( "Loader child exited $code:\n" . implode( "\n", $out ) . $debug );
+	}
+	$decoded = json_decode( (string) end( $out ), true );
+	if ( ! is_array( $decoded ) ) {
+		throw new RuntimeException( "Loader child printed non-JSON:\n" . implode( "\n", $out ) );
+	}
+	return $decoded;
+};
+$badInit = $runLoader( $badBuildId );
+eq(
+	'Loader::initialize() propagates SeedRefused with filePath, collection, pointer and errorCode',
+	array(
+		$badInit['ok'],
+		$badInit['class'] ?? null,
+		$badInit['status'] ?? null,
+		$badInit['errorCode'] ?? null,
+		$badInit['pointer'] ?? null,
+		$badInit['filePath'] ?? null,
+		$badInit['collection'] ?? null,
+	),
+	array( false, \SpacePress\Sync\SeedRefused::class, 422, 'sync_missing_reference', '/fields/peer', 'content/seedAuthors/bad-loader.json', 'seedAuthors' )
+);
+eq( 'Loader::initialize() leaves ready/<build>.json unwritten on SeedRefused', is_file( "$loaderStore/ready/$badBuildId.json" ), false );
+eq( 'Loader::initialize() rolls back collection 1 and writes no remembered digests on SeedRefused', array( $badInit['articles'], $badInit['authors'], $badInit['remembered'] ), array( array(), array(), false ) );
+
+// Deferred deploy seed refusal: clears PENDING_SEED_OPTION and records seed.refused in ready/<build>.json
+// so ensureDeferredSeed() never enters an infinite re-enqueue loop on a deterministically invalid build.
+$deferredRunner = "$loaderTmp/run-deferred.php";
+file_put_contents(
+	$deferredRunner,
+	<<<'PHP'
+<?php
+declare(strict_types=1);
+require_once $argv[1];
+$siteDir = $argv[2];
+$store   = $argv[3];
+$build   = $argv[4];
+$rtHash  = $argv[5];
+$meta    = json_decode( (string) file_get_contents( "$siteDir/site.json" ), true, 512, JSON_THROW_ON_ERROR );
+wpDefine( $siteDir, $meta['url'] );
+require_once ABSPATH . 'wp-settings.php';
+update_option( 'sp_live_build', $build, false );
+\SpacePress\Loader\Store::writeJson(
+	$store,
+	'ready/' . $build . '.json',
+	array(
+		'build'         => $build,
+		'initializedAt' => gmdate( 'c' ),
+		'migrations'    => array(),
+		'seed'          => array( 'deferred' => true, 'actionId' => 99 ),
+	)
+);
+$pendingKey = $build . ':' . hash( 'sha256', rtrim( $store, '/' ) );
+update_option(
+	\SpacePress\Loader\Loader::PENDING_SEED_OPTION,
+	array(
+		$pendingKey => array(
+			'root'    => $store,
+			'build'   => $build,
+			'runtime' => $rtHash,
+		),
+	),
+	true
+);
+try {
+	\SpacePress\Loader\Loader::runDeferredSeed( $store, $build, $rtHash );
+	echo json_encode( array( 'ok' => true ) ), "\n";
+} catch ( \SpacePress\Sync\SeedRefused $e ) {
+	echo json_encode(
+		array(
+			'ok'         => false,
+			'class'      => $e::class,
+			'errorCode'  => $e->errorCode,
+			'filePath'   => $e->filePath,
+			'pending'    => get_option( \SpacePress\Loader\Loader::PENDING_SEED_OPTION ),
+			'receipt'    => \SpacePress\Loader\Store::receipt( $store, $build ),
+			'articles'   => \SpacePress\db()->findMany( 'seedArticles' ),
+			'authors'    => \SpacePress\db()->findMany( 'seedAuthors' ),
+		)
+	), "\n";
+}
+PHP
+);
+$deferredCmd = 'SP_TEST_LOADER=' . escapeshellarg( "$loaderStore/runtime/$rtHash/spacepress-loader.php" )
+	. ' SP_TEST_STORE=' . escapeshellarg( $loaderStore )
+	. ' SP_TEST_BUILD=' . escapeshellarg( $badBuildId )
+	. ' ' . escapeshellarg( PHP_BINARY ) . ' -d memory_limit=512M ' . escapeshellarg( $deferredRunner )
+	. ' ' . escapeshellarg( __DIR__ . '/wp.php' )
+	. ' ' . escapeshellarg( $loaderSite )
+	. ' ' . escapeshellarg( $loaderStore )
+	. ' ' . escapeshellarg( $badBuildId )
+	. ' ' . escapeshellarg( $rtHash ) . ' 2>&1';
+$deferredOut = array();
+exec( $deferredCmd, $deferredOut, $deferredCode );
+eq( 'Loader::runDeferredSeed() child exited cleanly', $deferredCode, 0 );
+$deferredRes = json_decode( (string) end( $deferredOut ), true );
+eq(
+	'Loader::runDeferredSeed() rethrows SeedRefused, clears pending seed, rolls back collection 1, and records refusal in ready/<build>.json',
+	array(
+		$deferredRes['ok'] ?? null,
+		$deferredRes['class'] ?? null,
+		$deferredRes['errorCode'] ?? null,
+		$deferredRes['filePath'] ?? null,
+		$deferredRes['pending'] ?? null,
+		$deferredRes['receipt']['seed']['deferred'] ?? null,
+		$deferredRes['receipt']['seed']['refused']['code'] ?? null,
+		$deferredRes['receipt']['seed']['refused']['filePath'] ?? null,
+		$deferredRes['articles'] ?? null,
+		$deferredRes['authors'] ?? null,
+	),
+	array(
+		false,
+		\SpacePress\Sync\SeedRefused::class,
+		'sync_missing_reference',
+		'content/seedAuthors/bad-loader.json',
+		false,
+		null,
+		'sync_missing_reference',
+		'content/seedAuthors/bad-loader.json',
+		array(),
+		array(),
+	)
+);
+// Remove the synthetic deferred receipt before verifying the subsequent good build's ready marker assertion.
+@unlink( "$loaderStore/ready/$badBuildId.json" );
+
+// Non-refusal classification: transient/server errors (5xx, 429, sync_stale, 5xx JsError) pass through unwrapped.
+$refuseMethod = new ReflectionMethod( \SpacePress\Sync\Seed::class, 'refuse' );
+$e500         = new \SpacePress\HttpError( 500, 'internal_error', 'db down' );
+$e429         = new \SpacePress\HttpError( 429, 'rate_limited', 'slow down' );
+$eStale       = new \SpacePress\HttpError( 409, 'sync_stale', 'edited mid-seed' );
+$eJs502       = \SpacePress\JsError::host( 502, 'upstream_failed', 'bad gateway' );
+$e422         = new \SpacePress\HttpError( 422, 'invalid_input', 'bad url', '/fields/link' );
+eq(
+	'Seed::refuse() passes transient and 5xx errors through without wrapping as SeedRefused',
+	array(
+		$refuseMethod->invoke( null, $e500, 'posts', 'a.md' ) === $e500,
+		$refuseMethod->invoke( null, $e429, 'posts', 'a.md' ) === $e429,
+		$refuseMethod->invoke( null, $eStale, 'posts', 'a.md' ) === $eStale,
+		$refuseMethod->invoke( null, $eJs502, 'posts', 'a.md' ) === $eJs502,
+		$refuseMethod->invoke( null, $e422, 'posts', 'a.md' ) instanceof \SpacePress\Sync\SeedRefused,
+	),
+	array( true, true, true, true, true )
+);
+
+$goodInit = $runLoader( $goodBuildId );
+eq( 'a subsequent fixed build initializes cleanly through Loader::initialize()', $goodInit['ok'], true );
+eq( 'the fixed build writes ready/<build>.json and leaves the refused build unready', array( is_file( "$loaderStore/ready/$goodBuildId.json" ), is_file( "$loaderStore/ready/$badBuildId.json" ) ), array( true, false ) );
+eq(
+	'the fixed build commits both collections and links the resolved reference',
+	array(
+		count( $goodInit['articles'] ),
+		count( $goodInit['authors'] ),
+		$goodInit['authors'][0]['peer'] ?? null,
+		array_keys( $goodInit['remembered']['collections'] ?? array() ),
+	),
+	array( 1, 1, $goodInit['articles'][0]['id'] ?? -1, array( 'seedArticles', 'seedAuthors' ) )
+);
 foreach ( array( 'seedAuthors', 'seedArticles', 'aSeedItems', 'seedNodes' ) as $name ) {
 	unlink( $seedDir . '/' . $name . '.json' ); }
 unlink( $seedDir . '/.ignored.json' );

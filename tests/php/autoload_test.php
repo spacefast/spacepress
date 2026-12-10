@@ -41,6 +41,7 @@ $s3 = new \SpacePress\Vendor\AsyncAws\S3\S3Client(
 eq( 'the optional S3 client initializes through the same loader', $s3->getConfiguration()->get( 'region' ), 'us-east-1' );
 eq( 'unknown scoped classes are ordinary misses', class_exists( 'SpacePress\\Vendor\\Absent' ), false );
 eq( 'unknown global classes are ordinary misses', class_exists( 'SpacePress_Vendor_Absent' ), false );
+eq( 'SpacePress\\Sync\\SeedRefused autoloads through the runtime autoloader', class_exists( \SpacePress\Sync\SeedRefused::class ), true );
 $files = $vendor_files();
 class_exists( 'SpacePress\\Vendor\\AbsentAgain' );
 eq( 'misses do not reload vendor function files', $vendor_files(), $files );

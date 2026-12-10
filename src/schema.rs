@@ -819,6 +819,12 @@ impl Schema {
     pub fn ships_seed(&self) -> bool {
         self.seed || self.store.is_some()
     }
+
+    /// Whether this app declares or uses WordPress's native `posts` collection (`extend("posts")`
+    /// or an implicit `db.posts` reference).
+    pub fn has_native_posts(&self) -> bool {
+        self.collections.values().any(|c| c.native && !c.hierarchical)
+    }
 }
 
 impl Default for Schema {

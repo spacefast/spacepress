@@ -37,6 +37,9 @@ Besides `format`, `hostContract`, `compiler` and the platform versions (`wordpre
   and HEAD). Hand any request whose path matches to WordPress, whatever its method, after trimming one
   trailing `/` and treating HEAD as GET. Paths use `:name` for one segment and a final `*name` for the
   rest.
+- `ownsFrontend`: boolean stating whether SpacePress owns the public frontend (`true` when the app defines
+  pages, `not-found.tsx`, or collection `url` patterns without an external/disabled `frontend`; `false` for
+  headless builds).
 - `host`: the names below, as data.
 
 Host contract version: **2** (`hostContract` in the manifest).
@@ -99,6 +102,10 @@ The app API is `/wp-json/spacepress/v1`; actions are `POST /wp-json/spacepress/v
 ### Background work
 
 `wp spacepress jobs tick [--limit=<1..100>] [--budget-ms=<ms>]`
+
+### Frontend ownership
+
+Every hosted manifest carries a boolean `ownsFrontend`. It is `true` when the build owns the public frontend (no external or disabled `frontend` mode, and `sp/app/` defines at least one page or `not-found.tsx`, or any collection defines a frontend `url` pattern), so a host can route pages, 404s and WordPress paths to WordPress. It is `false` for headless builds (no pages, no `not-found.tsx`, no kind frontend URLs, or `frontend: false` / an external `frontend` URL) that serve only APIs, actions or `route.ts` handlers alongside an external frontend.
 
 ### Sealed mode
 

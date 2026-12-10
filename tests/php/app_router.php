@@ -11,6 +11,92 @@ declare(strict_types=1);
 
 require __DIR__ . '/wp.php';
 
+if ( ( $argv[2] ?? null ) === 'head-hygiene' ) {
+	$site = wpSite(
+		'head',
+		array(
+			'wpContent' => $argv[1],
+		)
+	);
+	$site->actAs( null );
+	$site->startServer();
+	$url = $site->url();
+
+	$get = static function ( string $target ): array {
+		$ch  = curl_init( $target );
+		$out = array();
+		curl_setopt_array(
+			$ch,
+			array(
+				CURLOPT_RETURNTRANSFER => true,
+				CURLOPT_TIMEOUT        => 30,
+				CURLOPT_HEADERFUNCTION => static function ( $ch, string $line ) use ( &$out ): int {
+					if ( str_contains( $line, ':' ) ) {
+						[$name, $value]                       = explode( ':', $line, 2 );
+						$out[ strtolower( trim( $name ) ) ][] = trim( $value );
+					}
+					return strlen( $line );
+				},
+			)
+		);
+		$body = (string) curl_exec( $ch );
+		return array(
+			'status'  => (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ),
+			'headers' => $out,
+			'body'    => $body,
+		);
+	};
+
+	$home     = $get( "$url/" );
+	$head     = explode( '</head>', $home['body'] )[0] ?? '';
+	$doc      = new DOMDocument();
+	$doc->loadHTML( $home['body'], LIBXML_NOERROR | LIBXML_NOWARNING );
+	$rss_hrefs = array();
+	$has_rsd   = false;
+	$has_short = false;
+	$head_el   = $doc->getElementsByTagName( 'head' )->item( 0 );
+	if ( null !== $head_el ) {
+		foreach ( $head_el->getElementsByTagName( 'link' ) as $link ) {
+			$rel  = $link->getAttribute( 'rel' );
+			$type = $link->getAttribute( 'type' );
+			$href = $link->getAttribute( 'href' );
+			if ( 'alternate' === $rel && 'application/rss+xml' === $type ) {
+				$rss_hrefs[] = (string) parse_url( $href, PHP_URL_PATH );
+			}
+			if ( 'EditURI' === $rel || str_contains( $href, 'xmlrpc.php?rsd' ) ) {
+				$has_rsd = true;
+			}
+			if ( 'shortlink' === $rel ) {
+				$has_short = true;
+			}
+		}
+	}
+	$feed_slash = $get( "$url/feed/" );
+	$feed_bare  = $get( "$url/feed" );
+	echo json_encode(
+		array(
+			'homeStatus'    => $home['status'],
+			'rssHrefs'      => $rss_hrefs,
+			'hasRsd'        => $has_rsd,
+			'hasShortlink'  => $has_short,
+			'feedSlash'     => array(
+				'status' => $feed_slash['status'],
+				'type'   => $feed_slash['headers']['content-type'][0] ?? null,
+				'body'   => $feed_slash['body'],
+			),
+			'feedBare'      => array(
+				'status'   => $feed_bare['status'],
+				'location' => $feed_bare['headers']['location'][0] ?? null,
+				'body'     => $feed_bare['body'],
+			),
+			'headHasWpFeed' => str_contains( $head, '/feed/' ),
+		),
+		JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT
+	), "\n";
+	$site->destroy();
+	exit( 0 );
+}
+
 // The webhook secret, as a wp-config constant would set it (env() reads constants first).
 $site = wpSite(
 	'app',
@@ -429,6 +515,19 @@ $out  = array(
 	'rest'                => fetch( "$url/wp-json/" )['status'],
 	'feed'                => fetch( "$url/feed/" )['status'],
 	'reserved'            => str_contains( fetch( "$url/wp-content/nothing-here" )['body'], 'No such page' ),
+	// Capability-driven <head>: custom-collection apps omit WordPress's default feeds, RSD and shortlink.
+	'head hygiene'        => ( static function ( string $home_head, string $note_head ): array {
+		return array(
+			'home has wp feed'          => str_contains( $home_head, '/feed/' ),
+			'home has comments feed'    => str_contains( $home_head, '/comments/feed/' ),
+			'home has rsd'              => str_contains( $home_head, 'EditURI' ) || str_contains( $home_head, 'xmlrpc.php?rsd' ),
+			'home has shortlink'        => str_contains( $home_head, 'rel="shortlink"' ) || str_contains( $home_head, "rel='shortlink'" ),
+			'note has wp feed'          => str_contains( $note_head, '/feed/' ),
+			'note has comments feed'    => str_contains( $note_head, '/comments/feed/' ),
+			'note has rsd'              => str_contains( $note_head, 'EditURI' ) || str_contains( $note_head, 'xmlrpc.php?rsd' ),
+			'note has shortlink'        => str_contains( $note_head, 'rel="shortlink"' ) || str_contains( $note_head, "rel='shortlink'" ),
+		);
+	} )( explode( '</head>', $home['body'] )[0], explode( '</head>', fetch( "$url/notes/hello/" )['body'] )[0] ),
 	// The theme's presets as CSS variables, the owner's Global Styles and Additional CSS, the site icon.
 	'styles'              => ( static function ( string $head ): array {
 		return array(

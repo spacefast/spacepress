@@ -86,7 +86,8 @@
 *, *::before, *::after { box-sizing: border-box; }
 [hidden] { display: none !important; }
 
-html {
+html,
+html:root {
   scroll-padding-top: calc(var(--header-h) + 16px);
   background: var(--bg);
   color: var(--ink);
@@ -99,7 +100,8 @@ html {
   html { scroll-behavior: smooth; }
 }
 
-body {
+body,
+body.spacepress-app {
   margin: 0;
   background: var(--bg);
   color: var(--ink);

@@ -38,9 +38,10 @@ jobs:
           PRESSABLE_SSH_HOST: ${{ secrets.PRESSABLE_SSH_HOST }}
           PRESSABLE_SSH_USER: ${{ secrets.PRESSABLE_SSH_USER }}
           PRESSABLE_SSH_PASSWORD: ${{ secrets.PRESSABLE_SSH_PASSWORD }}
+          PRESSABLE_SSH_KNOWN_HOSTS: ${{ secrets.PRESSABLE_SSH_KNOWN_HOSTS }}
         run: |
           missing=()
-          for name in SP_APP_PASSWORD PRESSABLE_SSH_HOST PRESSABLE_SSH_USER PRESSABLE_SSH_PASSWORD; do
+          for name in SP_APP_PASSWORD PRESSABLE_SSH_HOST PRESSABLE_SSH_USER PRESSABLE_SSH_PASSWORD PRESSABLE_SSH_KNOWN_HOSTS; do
             if [ -z "${!name}" ]; then
               missing+=("$name")
             fi
@@ -83,13 +84,19 @@ jobs:
         env:
           PRESSABLE_SSH_HOST: ${{ secrets.PRESSABLE_SSH_HOST }}
           PRESSABLE_SSH_USER: ${{ secrets.PRESSABLE_SSH_USER }}
+          PRESSABLE_SSH_KNOWN_HOSTS: ${{ secrets.PRESSABLE_SSH_KNOWN_HOSTS }}
           SSHPASS: ${{ secrets.PRESSABLE_SSH_PASSWORD }}
         run: |
           set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y -qq sshpass
+          known_hosts=$(mktemp)
+          trap 'rm -f "$known_hosts"' EXIT
+          chmod 600 "$known_hosts"
+          printf '%s\n' "$PRESSABLE_SSH_KNOWN_HOSTS" > "$known_hosts"
           tar czf - -C www/public . \
-            | sshpass -e ssh -o PreferredAuthentications=password -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new \
+            | sshpass -e ssh -o PreferredAuthentications=password -o PubkeyAuthentication=no \
+              -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts" \
               "${PRESSABLE_SSH_USER}@${PRESSABLE_SSH_HOST}" \
               'tar xzf - --no-same-permissions --no-overwrite-dir -C /srv/htdocs && wp cache flush && wp edge-cache purge --domain --yes'
 

@@ -386,7 +386,9 @@ if ( ! class_exists( Store::class, false ) ) {
 		 * A build that is already ready returns its stored receipt and changes nothing.
 		 *
 		 * Progress is checkpointed after each phase in `ready/<build>.progress.json` so an interrupted
-		 * activation resumes cleanly without repeating finished phases.
+		 * activation resumes cleanly without repeating finished phases. A deterministic content or
+		 * schema refusal during seeding rolls back every collection and throws
+		 * {@see \SpacePress\Sync\SeedRefused} without writing `ready/<build>.json`.
 		 *
 		 * Options:
 		 * - `phase` (`'all'` default, `'migrate'`, `'seed'`): run all phases or stop after migrations.

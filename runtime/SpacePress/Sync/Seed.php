@@ -79,11 +79,7 @@ final class Seed {
 					if ( is_dir( $seed ) ) {
 						try {
 							self::apply( $plugin, $seed, false, $version, true, $marker['runtime'] );
-						} catch ( HttpError | JsError $error ) {
-							if ( ( $error instanceof HttpError && ( $error->status >= 500 || 'sync_stale' === $error->errorCode ) ) // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-								|| ( $error instanceof JsError && null !== $error->errorCode && ( $error->httpStatus ?? 502 ) >= 500 ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Match HttpError::$errorCode and JsError::$httpStatus.
-								throw $error;
-							}
+						} catch ( SeedRefused $error ) {
 							$problem = 'Seed refused: ' . $error->getMessage() . '. Fix it and build again: the seed runs on the new build, or when the plugin is activated again.';
 							update_option(
 								$key . '_refused',
@@ -325,7 +321,7 @@ final class Seed {
 		if ( $e instanceof SeedRefused ) {
 			return $e;
 		}
-		if ( $e instanceof HttpError && ( $e->status < 400 || $e->status >= 500 || 'sync_stale' === $e->errorCode ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		if ( $e instanceof HttpError && ( $e->status < 400 || $e->status >= 500 || 429 === $e->status || 'sync_stale' === $e->errorCode ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			return $e;
 		}
 		if ( $e instanceof JsError && null !== $e->errorCode && ( $e->httpStatus ?? 502 ) >= 500 ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Match HttpError::$errorCode and JsError::$httpStatus.

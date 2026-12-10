@@ -2098,6 +2098,127 @@ eq(
 );
 eq( 'Loader::initialize() leaves ready/<build>.json unwritten on SeedRefused', is_file( "$loaderStore/ready/$badBuildId.json" ), false );
 eq( 'Loader::initialize() rolls back collection 1 and writes no remembered digests on SeedRefused', array( $badInit['articles'], $badInit['authors'], $badInit['remembered'] ), array( array(), array(), false ) );
+
+// Deferred deploy seed refusal: clears PENDING_SEED_OPTION and records seed.refused in ready/<build>.json
+// so ensureDeferredSeed() never enters an infinite re-enqueue loop on a deterministically invalid build.
+$deferredRunner = "$loaderTmp/run-deferred.php";
+file_put_contents(
+	$deferredRunner,
+	<<<'PHP'
+<?php
+declare(strict_types=1);
+require_once $argv[1];
+$siteDir = $argv[2];
+$store   = $argv[3];
+$build   = $argv[4];
+$rtHash  = $argv[5];
+$meta    = json_decode( (string) file_get_contents( "$siteDir/site.json" ), true, 512, JSON_THROW_ON_ERROR );
+wpDefine( $siteDir, $meta['url'] );
+require_once ABSPATH . 'wp-settings.php';
+update_option( 'sp_live_build', $build, false );
+\SpacePress\Loader\Store::writeJson(
+	$store,
+	'ready/' . $build . '.json',
+	array(
+		'build'         => $build,
+		'initializedAt' => gmdate( 'c' ),
+		'migrations'    => array(),
+		'seed'          => array( 'deferred' => true, 'actionId' => 99 ),
+	)
+);
+$pendingKey = $build . ':' . hash( 'sha256', rtrim( $store, '/' ) );
+update_option(
+	\SpacePress\Loader\Loader::PENDING_SEED_OPTION,
+	array(
+		$pendingKey => array(
+			'root'    => $store,
+			'build'   => $build,
+			'runtime' => $rtHash,
+		),
+	),
+	true
+);
+try {
+	\SpacePress\Loader\Loader::runDeferredSeed( $store, $build, $rtHash );
+	echo json_encode( array( 'ok' => true ) ), "\n";
+} catch ( \SpacePress\Sync\SeedRefused $e ) {
+	echo json_encode(
+		array(
+			'ok'         => false,
+			'class'      => $e::class,
+			'errorCode'  => $e->errorCode,
+			'filePath'   => $e->filePath,
+			'pending'    => get_option( \SpacePress\Loader\Loader::PENDING_SEED_OPTION ),
+			'receipt'    => \SpacePress\Loader\Store::receipt( $store, $build ),
+			'articles'   => \SpacePress\db()->findMany( 'seedArticles' ),
+			'authors'    => \SpacePress\db()->findMany( 'seedAuthors' ),
+		)
+	), "\n";
+}
+PHP
+);
+$deferredCmd = 'SP_TEST_LOADER=' . escapeshellarg( "$loaderStore/runtime/$rtHash/spacepress-loader.php" )
+	. ' SP_TEST_STORE=' . escapeshellarg( $loaderStore )
+	. ' SP_TEST_BUILD=' . escapeshellarg( $badBuildId )
+	. ' ' . escapeshellarg( PHP_BINARY ) . ' -d memory_limit=512M ' . escapeshellarg( $deferredRunner )
+	. ' ' . escapeshellarg( __DIR__ . '/wp.php' )
+	. ' ' . escapeshellarg( $loaderSite )
+	. ' ' . escapeshellarg( $loaderStore )
+	. ' ' . escapeshellarg( $badBuildId )
+	. ' ' . escapeshellarg( $rtHash ) . ' 2>&1';
+$deferredOut = array();
+exec( $deferredCmd, $deferredOut, $deferredCode );
+eq( 'Loader::runDeferredSeed() child exited cleanly', $deferredCode, 0 );
+$deferredRes = json_decode( (string) end( $deferredOut ), true );
+eq(
+	'Loader::runDeferredSeed() rethrows SeedRefused, clears pending seed, rolls back collection 1, and records refusal in ready/<build>.json',
+	array(
+		$deferredRes['ok'] ?? null,
+		$deferredRes['class'] ?? null,
+		$deferredRes['errorCode'] ?? null,
+		$deferredRes['filePath'] ?? null,
+		$deferredRes['pending'] ?? null,
+		$deferredRes['receipt']['seed']['deferred'] ?? null,
+		$deferredRes['receipt']['seed']['refused']['code'] ?? null,
+		$deferredRes['receipt']['seed']['refused']['filePath'] ?? null,
+		$deferredRes['articles'] ?? null,
+		$deferredRes['authors'] ?? null,
+	),
+	array(
+		false,
+		\SpacePress\Sync\SeedRefused::class,
+		'sync_missing_reference',
+		'content/seedAuthors/bad-loader.json',
+		false,
+		null,
+		'sync_missing_reference',
+		'content/seedAuthors/bad-loader.json',
+		array(),
+		array(),
+	)
+);
+// Remove the synthetic deferred receipt before verifying the subsequent good build's ready marker assertion.
+@unlink( "$loaderStore/ready/$badBuildId.json" );
+
+// Non-refusal classification: transient/server errors (5xx, 429, sync_stale, 5xx JsError) pass through unwrapped.
+$refuseMethod = new ReflectionMethod( \SpacePress\Sync\Seed::class, 'refuse' );
+$e500         = new \SpacePress\HttpError( 500, 'internal_error', 'db down' );
+$e429         = new \SpacePress\HttpError( 429, 'rate_limited', 'slow down' );
+$eStale       = new \SpacePress\HttpError( 409, 'sync_stale', 'edited mid-seed' );
+$eJs502       = \SpacePress\JsError::host( 502, 'upstream_failed', 'bad gateway' );
+$e422         = new \SpacePress\HttpError( 422, 'invalid_input', 'bad url', '/fields/link' );
+eq(
+	'Seed::refuse() passes transient and 5xx errors through without wrapping as SeedRefused',
+	array(
+		$refuseMethod->invoke( null, $e500, 'posts', 'a.md' ) === $e500,
+		$refuseMethod->invoke( null, $e429, 'posts', 'a.md' ) === $e429,
+		$refuseMethod->invoke( null, $eStale, 'posts', 'a.md' ) === $eStale,
+		$refuseMethod->invoke( null, $eJs502, 'posts', 'a.md' ) === $eJs502,
+		$refuseMethod->invoke( null, $e422, 'posts', 'a.md' ) instanceof \SpacePress\Sync\SeedRefused,
+	),
+	array( true, true, true, true, true )
+);
+
 $goodInit = $runLoader( $goodBuildId );
 eq( 'a subsequent fixed build initializes cleanly through Loader::initialize()', $goodInit['ok'], true );
 eq( 'the fixed build writes ready/<build>.json and leaves the refused build unready', array( is_file( "$loaderStore/ready/$goodBuildId.json" ), is_file( "$loaderStore/ready/$badBuildId.json" ) ), array( true, false ) );

@@ -128,6 +128,28 @@ final class Schema {
 		return $this->raw['collections'] ?? array();
 	}
 
+	/** Whether this app declares or uses WordPress's native `posts` collection. */
+	public function has_native_posts(): bool {
+		foreach ( $this->collections() as $collection ) {
+			if ( true === ( $collection['native'] ?? false ) && 'post' === ( $collection['wp']['postType'] ?? null ) ) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/** Whether any collection in this app enables WordPress comments. */
+	public function has_comments(): bool {
+		foreach ( $this->collections() as $collection ) {
+			if ( true === ( $collection['comments'] ?? false ) ) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
 	/**
 	 * `taxonomy()` kinds (docs/decisions/2026-11-11-authoring-surface.md, rulings 25-34): the same kind
 	 * shape as a collection, with `taxonomy => true` and `wp.taxonomy`. They live in core's term tables,

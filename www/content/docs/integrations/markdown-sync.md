@@ -59,24 +59,37 @@ A companion file is at most 1 MiB, and a folder's companion files at most 2 MiB 
 
 `/markdown-export.json?after=<id>` lists every page that has a Markdown twin, 50 at a time and oldest first. Each entry has its URL, twin URL, title, last change, the twin's Markdown and that Markdown's SHA-256. `next` is the cursor for the following page, or `null` at the end. Indexers can build a complete copy before switching to it. The export shows only what a signed-out visitor can read.
 
-A synced kind can carry terms when the taxonomy syncs too. Each term is a file with its own `uid`, and the record lists the terms it has by those uids:
+### References and terms
+
+A synced record can point at another synced kind through `f.ref()` or `f.terms()` using either the target record's `slug` or its `uid` (`zr_…`):
 
 ```ts
 import { collection, f, taxonomy } from "spacepress";
 
-export const recipes = collection({ title: f.text(), body: f.richText().optional() }, {
-  title: "title", content: "body", sync: "content/recipes/*.md",
-});
+export const authors = collection({
+  name: f.text(),
+  slug: f.slug({ source: "name" }),
+}, { title: "name", sync: "content/authors/*.md" });
+
+export const recipes = collection({
+  title: f.text(),
+  author: f.ref(authors),
+  body: f.richText().optional(),
+}, { title: "title", content: "body", sync: "content/recipes/*.md" });
+
 export const cuisine = taxonomy({}, { on: [recipes], sync: "content/cuisines/*.json" });
 ```
 
 ```md
 ---
 title: Pasta
-cuisine: [zr_3f0c9e1a2b4d5e6f7a8b]
+author: ada-lovelace
+cuisine: [italian]
 ---
 Boil the water.
 ```
+
+During `spacepress check` and `spacepress build`, SpacePress resolves target slugs to their canonical `uid`s in the compiled seed data, catches missing or ambiguous slugs at the file and line, and verifies every field type and rule against your schema. When a referenced kind doesn't sync locally or has no `slug` column—or when pushing directly with two-way `spacepress sync`—write its `uid` (`zr_…`).
 
 A term's description is its `body`. `spacepress check` refuses terms on a synced kind whose taxonomy doesn't sync, because the record would have no way to name them.
 

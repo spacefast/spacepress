@@ -1,0 +1,777 @@
+[
+  {
+    "name": "text accepts string",
+    "column": { "type": "text", "notNull": true },
+    "value": "hello world",
+    "valid": true
+  },
+  {
+    "name": "text rejects null when notNull",
+    "column": { "type": "text", "notNull": true },
+    "value": null,
+    "valid": false
+  },
+  {
+    "name": "text accepts null when optional",
+    "column": { "type": "text" },
+    "value": null,
+    "valid": true
+  },
+  {
+    "name": "text rejects number",
+    "column": { "type": "text" },
+    "value": 42,
+    "valid": false
+  },
+  {
+    "name": "text rejects boolean",
+    "column": { "type": "text" },
+    "value": true,
+    "valid": false
+  },
+  {
+    "name": "text enum accepts member",
+    "column": { "type": "text", "enum": ["draft", "published"] },
+    "value": "published",
+    "valid": true
+  },
+  {
+    "name": "text enum rejects outsider",
+    "column": { "type": "text", "enum": ["draft", "published"] },
+    "value": "archived",
+    "valid": false
+  },
+  {
+    "name": "text min and max count UTF-8 characters",
+    "column": { "type": "text", "rules": { "min": 3, "max": 4 } },
+    "value": "café",
+    "valid": true
+  },
+  {
+    "name": "text min rejects too short",
+    "column": { "type": "text", "rules": { "min": 5 } },
+    "value": "café",
+    "valid": false
+  },
+  {
+    "name": "text max rejects too long",
+    "column": { "type": "text", "rules": { "max": 3 } },
+    "value": "café",
+    "valid": false
+  },
+  {
+    "name": "text pattern with case-insensitive flag accepts match",
+    "column": { "type": "text", "rules": { "pattern": { "source": "^sp-[0-9]+$", "flags": "i" } } },
+    "value": "SP-42",
+    "valid": true
+  },
+  {
+    "name": "text pattern rejects mismatch",
+    "column": { "type": "text", "rules": { "pattern": { "source": "^sp-[0-9]+$", "flags": "" } } },
+    "value": "SP-42",
+    "valid": false
+  },
+  {
+    "name": "richText accepts string",
+    "column": { "type": "richText", "rules": { "min": 1, "max": 20 } },
+    "value": "Hello **world**",
+    "valid": true
+  },
+  {
+    "name": "richText rejects number",
+    "column": { "type": "richText" },
+    "value": 123,
+    "valid": false
+  },
+  {
+    "name": "richText rejects over max",
+    "column": { "type": "richText", "rules": { "max": 5 } },
+    "value": "too long",
+    "valid": false
+  },
+  {
+    "name": "email accepts standard address",
+    "column": { "type": "email" },
+    "value": "a.b+tag@sub.example.co.uk",
+    "valid": true
+  },
+  {
+    "name": "email accepts quoted local part",
+    "column": { "type": "email" },
+    "value": "\"quoted\"@example.com",
+    "valid": true
+  },
+  {
+    "name": "email accepts IPv4 literal",
+    "column": { "type": "email" },
+    "value": "user@[127.0.0.1]",
+    "valid": true
+  },
+  {
+    "name": "email rejects plain word",
+    "column": { "type": "email" },
+    "value": "not-an-email",
+    "valid": false
+  },
+  {
+    "name": "email rejects missing TLD",
+    "column": { "type": "email" },
+    "value": "user@localhost",
+    "valid": false
+  },
+  {
+    "name": "email rejects double dot in local part",
+    "column": { "type": "email" },
+    "value": "us..er@example.com",
+    "valid": false
+  },
+  {
+    "name": "email rejects space",
+    "column": { "type": "email" },
+    "value": "user name@example.com",
+    "valid": false
+  },
+  {
+    "name": "email rejects numeric TLD",
+    "column": { "type": "email" },
+    "value": "user@example.123",
+    "valid": false
+  },
+  {
+    "name": "email rejects non-ASCII",
+    "column": { "type": "email" },
+    "value": "café@example.com",
+    "valid": false
+  },
+  {
+    "name": "email rejects non-string",
+    "column": { "type": "email" },
+    "value": 42,
+    "valid": false
+  },
+  {
+    "name": "url accepts https URL",
+    "column": { "type": "url" },
+    "value": "https://example.com/path?a=1#frag",
+    "valid": true
+  },
+  {
+    "name": "url accepts uppercase scheme",
+    "column": { "type": "url" },
+    "value": "HTTP://EXAMPLE.COM/Path",
+    "valid": true
+  },
+  {
+    "name": "url accepts IRI with en-dash",
+    "column": { "type": "url" },
+    "value": "https://example.com/guides/2025–2026-roadmap",
+    "valid": true
+  },
+  {
+    "name": "url accepts IRI with accented path query and fragment",
+    "column": { "type": "url" },
+    "value": "https://example.com/café/naïve?q=résumé#über",
+    "valid": true
+  },
+  {
+    "name": "url accepts IDN host with Unicode path",
+    "column": { "type": "url" },
+    "value": "https://münchen.de/straße",
+    "valid": true
+  },
+  {
+    "name": "url accepts localhost with port",
+    "column": { "type": "url" },
+    "value": "http://localhost:3000/api",
+    "valid": true
+  },
+  {
+    "name": "url accepts IPv6 host",
+    "column": { "type": "url" },
+    "value": "http://[::1]:8080/health",
+    "valid": true
+  },
+  {
+    "name": "url accepts percent-encoded space",
+    "column": { "type": "url" },
+    "value": "https://example.com/hello%20world",
+    "valid": true
+  },
+  {
+    "name": "url rejects raw space",
+    "column": { "type": "url" },
+    "value": "https://example.com/hello world",
+    "valid": false
+  },
+  {
+    "name": "url rejects tab",
+    "column": { "type": "url" },
+    "value": "https://example.com/hello\tworld",
+    "valid": false
+  },
+  {
+    "name": "url rejects newline",
+    "column": { "type": "url" },
+    "value": "https://example.com/hello\nworld",
+    "valid": false
+  },
+  {
+    "name": "url rejects ASCII control character",
+    "column": { "type": "url" },
+    "value": "https://example.com/bad\u0007char",
+    "valid": false
+  },
+  {
+    "name": "url rejects non-http scheme",
+    "column": { "type": "url" },
+    "value": "ftp://example.com/file.zip",
+    "valid": false
+  },
+  {
+    "name": "url rejects relative path",
+    "column": { "type": "url" },
+    "value": "/docs/intro",
+    "valid": false
+  },
+  {
+    "name": "url rejects missing host",
+    "column": { "type": "url" },
+    "value": "https://",
+    "valid": false
+  },
+  {
+    "name": "url rejects underscore in host",
+    "column": { "type": "url" },
+    "value": "https://ex_ample.com/x",
+    "valid": false
+  },
+  {
+    "name": "url rejects leading hyphen in host",
+    "column": { "type": "url" },
+    "value": "https://-bad.example.com",
+    "valid": false
+  },
+  {
+    "name": "url rejects port out of range",
+    "column": { "type": "url" },
+    "value": "https://example.com:99999/x",
+    "valid": false
+  },
+  {
+    "name": "url rejects non-string",
+    "column": { "type": "url" },
+    "value": 123,
+    "valid": false
+  },
+  {
+    "name": "slug accepts lowercase digits and single hyphens",
+    "column": { "type": "slug" },
+    "value": "hello-world-2026",
+    "valid": true
+  },
+  {
+    "name": "slug rejects empty string",
+    "column": { "type": "slug" },
+    "value": "",
+    "valid": false
+  },
+  {
+    "name": "slug rejects uppercase",
+    "column": { "type": "slug" },
+    "value": "Hello-World",
+    "valid": false
+  },
+  {
+    "name": "slug rejects double hyphen",
+    "column": { "type": "slug" },
+    "value": "a--b",
+    "valid": false
+  },
+  {
+    "name": "slug rejects leading hyphen",
+    "column": { "type": "slug" },
+    "value": "-abc",
+    "valid": false
+  },
+  {
+    "name": "slug rejects trailing hyphen",
+    "column": { "type": "slug" },
+    "value": "abc-",
+    "valid": false
+  },
+  {
+    "name": "slug rejects over 200 characters",
+    "column": { "type": "slug" },
+    "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "valid": false
+  },
+  {
+    "name": "boolean accepts true",
+    "column": { "type": "boolean" },
+    "value": true,
+    "valid": true
+  },
+  {
+    "name": "boolean accepts false",
+    "column": { "type": "boolean" },
+    "value": false,
+    "valid": true
+  },
+  {
+    "name": "boolean rejects string true",
+    "column": { "type": "boolean" },
+    "value": "true",
+    "valid": false
+  },
+  {
+    "name": "boolean rejects integer 1",
+    "column": { "type": "boolean" },
+    "value": 1,
+    "valid": false
+  },
+  {
+    "name": "integer accepts negative and zero",
+    "column": { "type": "integer", "rules": { "min": -10, "max": 10 } },
+    "value": -10,
+    "valid": true
+  },
+  {
+    "name": "integer accepts whole float",
+    "column": { "type": "integer" },
+    "value": 7.0,
+    "valid": true
+  },
+  {
+    "name": "integer rejects fractional float",
+    "column": { "type": "integer" },
+    "value": 7.5,
+    "valid": false
+  },
+  {
+    "name": "integer rejects string",
+    "column": { "type": "integer" },
+    "value": "7",
+    "valid": false
+  },
+  {
+    "name": "integer rejects below min",
+    "column": { "type": "integer", "rules": { "min": 1 } },
+    "value": 0,
+    "valid": false
+  },
+  {
+    "name": "integer rejects above max",
+    "column": { "type": "integer", "rules": { "max": 10 } },
+    "value": 11,
+    "valid": false
+  },
+  {
+    "name": "real accepts float and integer",
+    "column": { "type": "real", "rules": { "min": 0.5, "max": 9.5 } },
+    "value": 3.14,
+    "valid": true
+  },
+  {
+    "name": "real accepts integer within bounds",
+    "column": { "type": "real", "rules": { "min": 0.5, "max": 9.5 } },
+    "value": 5,
+    "valid": true
+  },
+  {
+    "name": "real rejects below min",
+    "column": { "type": "real", "rules": { "min": 0.5 } },
+    "value": 0.25,
+    "valid": false
+  },
+  {
+    "name": "real rejects string",
+    "column": { "type": "real" },
+    "value": "3.14",
+    "valid": false
+  },
+  {
+    "name": "date accepts calendar date",
+    "column": { "type": "date" },
+    "value": "2026-01-31",
+    "valid": true
+  },
+  {
+    "name": "date accepts leap day",
+    "column": { "type": "date" },
+    "value": "2024-02-29",
+    "valid": true
+  },
+  {
+    "name": "date accepts proleptic year 0000 leap day",
+    "column": { "type": "date" },
+    "value": "0000-02-29",
+    "valid": true
+  },
+  {
+    "name": "date rejects non-leap Feb 29",
+    "column": { "type": "date" },
+    "value": "2026-02-29",
+    "valid": false
+  },
+  {
+    "name": "date rejects invalid month",
+    "column": { "type": "date" },
+    "value": "2026-13-01",
+    "valid": false
+  },
+  {
+    "name": "date rejects full timestamp",
+    "column": { "type": "date" },
+    "value": "2026-01-31T00:00:00Z",
+    "valid": false
+  },
+  {
+    "name": "date rejects non-string",
+    "column": { "type": "date" },
+    "value": 20260131,
+    "valid": false
+  },
+  {
+    "name": "timestamp accepts ISO-8601 UTC with fractional seconds",
+    "column": { "type": "timestamp" },
+    "value": "2024-02-29T23:59:59.999Z",
+    "valid": true
+  },
+  {
+    "name": "timestamp accepts bare date",
+    "column": { "type": "timestamp" },
+    "value": "2026-01-31",
+    "valid": true
+  },
+  {
+    "name": "timestamp accepts offset without seconds",
+    "column": { "type": "timestamp" },
+    "value": "2026-01-31T12:30+02:00",
+    "valid": true
+  },
+  {
+    "name": "timestamp accepts epoch ms",
+    "column": { "type": "timestamp" },
+    "value": 1700000000000,
+    "valid": true
+  },
+  {
+    "name": "timestamp accepts minimum four-digit year epoch ms",
+    "column": { "type": "timestamp" },
+    "value": -62167219200000,
+    "valid": true
+  },
+  {
+    "name": "timestamp accepts maximum four-digit year epoch ms",
+    "column": { "type": "timestamp" },
+    "value": 253402300799999,
+    "valid": true
+  },
+  {
+    "name": "timestamp rejects missing timezone offset",
+    "column": { "type": "timestamp" },
+    "value": "2026-01-31T12:30:00",
+    "valid": false
+  },
+  {
+    "name": "timestamp rejects hour 24",
+    "column": { "type": "timestamp" },
+    "value": "2026-01-31T24:00:00Z",
+    "valid": false
+  },
+  {
+    "name": "timestamp rejects impossible calendar day",
+    "column": { "type": "timestamp" },
+    "value": "2026-02-30T00:00:00Z",
+    "valid": false
+  },
+  {
+    "name": "timestamp rejects negative offset overflowing year 9999",
+    "column": { "type": "timestamp" },
+    "value": "9999-12-31T23:59:59-00:30",
+    "valid": false
+  },
+  {
+    "name": "timestamp rejects positive offset underflowing year 0000",
+    "column": { "type": "timestamp" },
+    "value": "0000-01-01T00:00:00+00:30",
+    "valid": false
+  },
+  {
+    "name": "timestamp rejects epoch ms overflowing year 9999",
+    "column": { "type": "timestamp" },
+    "value": 253402300800000,
+    "valid": false
+  },
+  {
+    "name": "timestamp rejects fractional epoch ms",
+    "column": { "type": "timestamp" },
+    "value": 1700000000000.5,
+    "valid": false
+  },
+  {
+    "name": "timestamp rejects natural language",
+    "column": { "type": "timestamp" },
+    "value": "now",
+    "valid": false
+  },
+  {
+    "name": "json accepts arbitrary nested JSON",
+    "column": { "type": "json", "notNull": true },
+    "value": { "nested": [1, "two", false, null] },
+    "valid": true
+  },
+  {
+    "name": "json rejects null when notNull",
+    "column": { "type": "json", "notNull": true },
+    "value": null,
+    "valid": false
+  },
+  {
+    "name": "media accepts integer id",
+    "column": { "type": "media" },
+    "value": 42,
+    "valid": true
+  },
+  {
+    "name": "media rejects string id",
+    "column": { "type": "media" },
+    "value": "42",
+    "valid": false
+  },
+  {
+    "name": "file accepts whole float id",
+    "column": { "type": "file" },
+    "value": 7.0,
+    "valid": true
+  },
+  {
+    "name": "file rejects fractional id",
+    "column": { "type": "file" },
+    "value": 7.5,
+    "valid": false
+  },
+  {
+    "name": "mediaList accepts integer ids within max",
+    "column": { "type": "mediaList", "rules": { "min": 1, "max": 3 } },
+    "value": [1, 2.0],
+    "valid": true
+  },
+  {
+    "name": "mediaList rejects string item",
+    "column": { "type": "mediaList" },
+    "value": [1, "2"],
+    "valid": false
+  },
+  {
+    "name": "mediaList rejects exceeding max items",
+    "column": { "type": "mediaList", "rules": { "max": 2 } },
+    "value": [1, 2, 3],
+    "valid": false
+  },
+  {
+    "name": "select accepts unique enum options",
+    "column": { "type": "select", "enum": ["news", "guide", "release"], "rules": { "min": 1, "max": 2 } },
+    "value": ["news", "guide"],
+    "valid": true
+  },
+  {
+    "name": "select rejects unknown option",
+    "column": { "type": "select", "enum": ["news", "guide"] },
+    "value": ["news", "gossip"],
+    "valid": false
+  },
+  {
+    "name": "select rejects duplicate option",
+    "column": { "type": "select", "enum": ["news", "guide"] },
+    "value": ["news", "news"],
+    "valid": false
+  },
+  {
+    "name": "select rejects scalar string",
+    "column": { "type": "select", "enum": ["news", "guide"] },
+    "value": "news",
+    "valid": false
+  },
+  {
+    "name": "refList accepts unique integer ids",
+    "column": { "type": "refList", "rules": { "min": 1, "max": 3 } },
+    "value": [10, 20],
+    "valid": true
+  },
+  {
+    "name": "refList rejects duplicate id",
+    "column": { "type": "refList" },
+    "value": [10, 10],
+    "valid": false
+  },
+  {
+    "name": "refList rejects string item",
+    "column": { "type": "refList" },
+    "value": ["10"],
+    "valid": false
+  },
+  {
+    "name": "refList rejects under min items",
+    "column": { "type": "refList", "rules": { "min": 2 } },
+    "value": [10],
+    "valid": false
+  },
+  {
+    "name": "group accepts valid nested fields with IRI URL",
+    "column": {
+      "type": "group",
+      "fields": {
+        "label": { "type": "text", "notNull": true, "rules": { "max": 20 } },
+        "href": { "type": "url", "notNull": true },
+        "featured": { "type": "boolean", "default": { "value": false } }
+      }
+    },
+    "value": { "label": "Roadmap", "href": "https://example.com/2025–2026" },
+    "valid": true
+  },
+  {
+    "name": "group rejects unknown sub-field",
+    "column": {
+      "type": "group",
+      "fields": {
+        "label": { "type": "text", "notNull": true }
+      }
+    },
+    "value": { "label": "Ok", "extra": 1 },
+    "valid": false
+  },
+  {
+    "name": "group rejects missing required sub-field",
+    "column": {
+      "type": "group",
+      "fields": {
+        "label": { "type": "text", "notNull": true },
+        "href": { "type": "url", "notNull": true }
+      }
+    },
+    "value": { "label": "Missing href" },
+    "valid": false
+  },
+  {
+    "name": "group rejects invalid nested url with space",
+    "column": {
+      "type": "group",
+      "fields": {
+        "href": { "type": "url", "notNull": true }
+      }
+    },
+    "value": { "href": "https://example.com/has space" },
+    "valid": false
+  },
+  {
+    "name": "group rejects nested sub-field rule violation",
+    "column": {
+      "type": "group",
+      "fields": {
+        "label": { "type": "text", "notNull": true, "rules": { "max": 5 } }
+      }
+    },
+    "value": { "label": "too long" },
+    "valid": false
+  },
+  {
+    "name": "repeater accepts valid items within bounds",
+    "column": {
+      "type": "repeater",
+      "rules": { "min": 1, "max": 2 },
+      "fields": {
+        "name": { "type": "text", "notNull": true },
+        "email": { "type": "email" }
+      }
+    },
+    "value": [
+      { "name": "Ada", "email": "ada@example.com" },
+      { "name": "Grace" }
+    ],
+    "valid": true
+  },
+  {
+    "name": "repeater rejects non-array",
+    "column": {
+      "type": "repeater",
+      "fields": { "name": { "type": "text", "notNull": true } }
+    },
+    "value": { "name": "Ada" },
+    "valid": false
+  },
+  {
+    "name": "repeater rejects invalid sub-field in item",
+    "column": {
+      "type": "repeater",
+      "fields": {
+        "name": { "type": "text", "notNull": true },
+        "email": { "type": "email" }
+      }
+    },
+    "value": [
+      { "name": "Ada", "email": "bad-email" }
+    ],
+    "valid": false
+  },
+  {
+    "name": "repeater rejects exceeding max items",
+    "column": {
+      "type": "repeater",
+      "rules": { "max": 1 },
+      "fields": { "name": { "type": "text", "notNull": true } }
+    },
+    "value": [
+      { "name": "Ada" },
+      { "name": "Grace" }
+    ],
+    "valid": false
+  },
+  {
+    "name": "blocks accepts valid layout items",
+    "column": {
+      "type": "blocks",
+      "rules": { "min": 1, "max": 2 },
+      "layouts": {
+        "hero": {
+          "heading": { "type": "text", "notNull": true, "rules": { "max": 40 } },
+          "cta": { "type": "url" }
+        },
+        "note": {
+          "body": { "type": "text", "notNull": true }
+        }
+      }
+    },
+    "value": [
+      { "layout": "hero", "heading": "Welcome", "cta": "https://example.com/start–here" },
+      { "layout": "note", "body": "Ready" }
+    ],
+    "valid": true
+  },
+  {
+    "name": "blocks rejects unknown layout",
+    "column": {
+      "type": "blocks",
+      "layouts": {
+        "hero": { "heading": { "type": "text", "notNull": true } }
+      }
+    },
+    "value": [
+      { "layout": "banner", "heading": "Nope" }
+    ],
+    "valid": false
+  },
+  {
+    "name": "blocks rejects nested rule failure in layout",
+    "column": {
+      "type": "blocks",
+      "layouts": {
+        "hero": { "heading": { "type": "text", "notNull": true, "rules": { "max": 5 } } }
+      }
+    },
+    "value": [
+      { "layout": "hero", "heading": "Too long heading" }
+    ],
+    "valid": false
+  }
+]

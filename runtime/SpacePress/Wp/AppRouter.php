@@ -2067,7 +2067,9 @@ final class AppRouter {
 		// Capability-driven <head>: strip blog/XML-RPC defaults that the app does not declare.
 		$has_native_posts = $this->plugin->schema->has_native_posts();
 		$has_comments     = $this->plugin->schema->has_comments();
-		remove_action( 'wp_head', 'rsd_link' );
+		if ( ! $this->plugin->schema->xmlrpc() ) {
+			remove_action( 'wp_head', 'rsd_link' );
+		}
 		if ( ! $has_native_posts || ! is_singular( 'post' ) ) {
 			remove_action( 'wp_head', 'wp_shortlink_wp_head', 10 );
 		}

@@ -13,7 +13,7 @@ use SpacePress\Wp\LockBusy;
 use SpacePress\Wp\Migrator;
 use SpacePress\Wp\Plugin;
 
-/** SpacePress-sync content from compiled sources, with one transaction per collection and no deletes. */
+/** SpacePress-sync content from compiled sources, in one transaction across all collections and with no deletes. */
 final class Seed {
 
 	private const COUNTS = array( 'created', 'unchanged', 'skipped_existing', 'updated', 'trashed_skipped' );
@@ -79,10 +79,7 @@ final class Seed {
 					if ( is_dir( $seed ) ) {
 						try {
 							self::apply( $plugin, $seed, false, $version, true, $marker['runtime'] );
-						} catch ( HttpError | JsError $error ) {
-							if ( $error instanceof HttpError && ( $error->status >= 500 || 'sync_stale' === $error->errorCode ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-								throw $error;
-							}
+						} catch ( SeedRefused $error ) {
 							$problem = 'Seed refused: ' . $error->getMessage() . '. Fix it and build again: the seed runs on the new build, or when the plugin is activated again.';
 							update_option(
 								$key . '_refused',
@@ -134,9 +131,10 @@ final class Seed {
 				$plugin->connection(),
 				'seed',
 				static function () use ( $plugin, $flags ): array {
-					// An earlier collection can commit even if a later one aborts the import.
+					$receipt = self::apply( $plugin, $flags['records'], false, null, false, null );
+					// Records imported by hand may differ from the build's seed: the next build compares them all.
 					delete_option( self::option( $plugin ) . '_collections' );
-					return self::apply( $plugin, $flags['records'], false, null, false, null );
+					return $receipt;
 				}
 			);
 			$out     = array( 'data' => $receipt );
@@ -181,7 +179,7 @@ final class Seed {
 			throw new HttpError( 400, 'invalid_command', 'Seed records directory does not exist.', '/records' );
 		}
 		if ( $remember && ! $dry && $plugin->connection()->inTransaction() ) {
-			throw new \LogicException( 'Remembered seeds must commit each collection while holding the seed lock' );
+			throw new \LogicException( 'Remembered seeds must commit while holding the seed lock' );
 		}
 		$plugin->app();
 		$entries = @scandir( $directory );
@@ -212,10 +210,11 @@ final class Seed {
 				throw new \RuntimeException( 'Seed files do not match the compiled seed version: ' . implode( ', ', $mismatched ) );
 			}
 		}
-		$files   = self::ordered( $plugin, $files );
-		$digests = $remember && ! $dry ? self::digests( $plugin, $files, $actual, $runtime ) : array();
-		$seeded  = array() === $digests ? array() : self::seeded( $plugin );
-		$plan    = static function () use ( $plugin, $files, $dry, $digests, $seeded ): array {
+		$files       = self::ordered( $plugin, $files );
+		$digests     = $remember && ! $dry ? self::digests( $plugin, $files, $actual, $runtime ) : array();
+		$seeded      = array() === $digests ? array() : self::seeded( $plugin );
+		$to_remember = array();
+		$plan        = static function () use ( $plugin, $files, $dry, $digests, $seeded, &$to_remember ): array {
 			$receipt = array();
 			foreach ( $files as $file ) {
 				$name   = pathinfo( $file, PATHINFO_FILENAME );
@@ -225,86 +224,116 @@ final class Seed {
 					continue;
 				}
 				try {
-					$input = str_ends_with( $file, '.php' ) ? require $file : Seam::container( Js::decodeJson( (string) file_get_contents( $file ) ) );
-				} catch ( \JsonException $e ) {
-					throw new HttpError( 400, 'invalid_json', 'Invalid seed JSON: ' . $e->getMessage(), '/records/' . basename( $file ) );
-				}
-				$collection = $input['collection'] ?? null;
-				if ( ! is_string( $collection ) || pathinfo( $file, PATHINFO_FILENAME ) !== $collection || isset( $receipt[ $collection ] ) ) {
-					throw HttpError::invalidInput( 'Seed collection must match its filename.', '/collection' );
-				}
-				$spec = $plugin->schema->collection( $collection );
-				if ( ( $spec['sync'] ?? null ) === null || ( $input['format'] ?? null ) !== $spec['sync']['format'] ) {
-					throw HttpError::invalidInput( 'Seed format must match a synced collection.', '/format' );
-				}
-				$records = Seam::container( $input['records'] ?? null );
-				if ( ! is_array( $records ) || ! array_is_list( $records ) ) {
-					throw HttpError::invalidInput( 'Seed records must be a list.', '/records' );
-				}
-				// Only taxonomy hierarchies need parent-first records; ordinary references may cycle.
-				if ( ( $spec['taxonomy'] ?? false ) && isset( $spec['columns']['parent']['references'] ) ) {
-					$pending = $records;
-					$records = array();
-					$done    = array();
-					while ( array() !== $pending ) {
-						$progress = false;
-						foreach ( $pending as $i => $record ) {
-							$row    = Seam::container( $record );
-							$fields = Seam::container( $row['fields'] ?? array() );
-							$parent = $fields['parent'] ?? null;
-							if ( null !== $parent && ! isset( $done[ $parent ] ) && array_filter( $pending, static fn ( $r ) => Seam::container( $r )['uid'] === $parent ) ) {
-								continue; }
-							$records[]           = $record;
-							$done[ $row['uid'] ] = true;
-							unset( $pending[ $i ] );
-							$progress = true;
-						}
-						if ( ! $progress ) {
-							throw HttpError::invalidInput( 'Cyclic parent terms', '/records' ); }
+					try {
+						$input = str_ends_with( $file, '.php' ) ? require $file : Seam::container( Js::decodeJson( (string) file_get_contents( $file ) ) );
+					} catch ( \JsonException $e ) {
+						throw new HttpError( 400, 'invalid_json', 'Invalid seed JSON: ' . $e->getMessage(), '/records/' . basename( $file ) );
 					}
-				}
-				$receipt[ $collection ] = $plugin->connection()->transaction(
-					static function () use ( $collection, $spec, $records ): array {
-						$counts = array_fill_keys( self::COUNTS, 0 );
-						$seen   = array();
-						foreach ( $records as $index => $record ) {
-							$row = Seam::container( $record );
-							$uid = $row['uid'] ?? null;
+					$collection = is_array( $input ) ? ( $input['collection'] ?? null ) : null;
+					if ( ! is_string( $collection ) || pathinfo( $file, PATHINFO_FILENAME ) !== $collection || isset( $receipt[ $collection ] ) ) {
+						throw HttpError::invalidInput( 'Seed collection must match its filename.', '/collection' );
+					}
+					$spec = $plugin->schema->collection( $collection );
+					if ( ( $spec['sync'] ?? null ) === null || ( $input['format'] ?? null ) !== $spec['sync']['format'] ) {
+						throw HttpError::invalidInput( 'Seed format must match a synced collection.', '/format' );
+					}
+					$records = Seam::container( $input['records'] ?? null );
+					if ( ! is_array( $records ) || ! array_is_list( $records ) ) {
+						throw HttpError::invalidInput( 'Seed records must be a list.', '/records' );
+					}
+					// Only taxonomy hierarchies need parent-first records; ordinary references may cycle.
+					if ( ( $spec['taxonomy'] ?? false ) && isset( $spec['columns']['parent']['references'] ) ) {
+						$pending = $records;
+						$records = array();
+						$done    = array();
+						while ( array() !== $pending ) {
+							$progress = false;
+							foreach ( $pending as $i => $record ) {
+								$row    = Seam::container( $record );
+								$fields = Seam::container( $row['fields'] ?? array() );
+								$parent = $fields['parent'] ?? null;
+								if ( null !== $parent && ! isset( $done[ $parent ] ) && array_filter( $pending, static fn ( $r ) => Seam::container( $r )['uid'] === $parent ) ) {
+									continue;
+								}
+								$records[]           = $record;
+								$done[ $row['uid'] ] = true;
+								unset( $pending[ $i ] );
+								$progress = true;
+							}
+							if ( ! $progress ) {
+								throw HttpError::invalidInput( 'Cyclic parent terms', '/records' );
+							}
+						}
+					}
+					$counts = array_fill_keys( self::COUNTS, 0 );
+					$seen   = array();
+					foreach ( $records as $index => $record ) {
+						$row  = Seam::container( $record );
+						$path = is_array( $row ) ? ( $row['path'] ?? null ) : null;
+						$path = is_string( $path ) && '' !== $path ? $path : null;
+						$uid  = is_array( $row ) ? ( $row['uid'] ?? null ) : null;
+						try {
 							if ( ! Uid::valid( $uid ) || isset( $seen[ $uid ] ) ) {
 								throw HttpError::invalidInput( 'Seed records need unique valid uids.', '/records/' . $index . '/uid' );
 							}
 							$seen[ $uid ] = true;
-							try {
-								$counts[ Routes::seedRecord( $collection, $spec, $record ) ]++;
-							} catch ( HttpError | JsError $e ) {
-								// A compiled record carries the file it came from: the refusal names it.
-								// (A subclass carries more than a message, and keeps its own.)
-								$path = $row['path'] ?? null;
-								if ( ! is_string( $path ) || '' === $path || ! in_array( $e::class, array( HttpError::class, JsError::class ), true ) ) {
-									throw $e;
-								}
-
-								throw $e instanceof HttpError
-								? new HttpError( $e->status, $e->errorCode, $path . ': ' . $e->getMessage(), $e->pointer ) // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-								: new JsError( $path . ': ' . $e->getMessage(), $e->jsName ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-							}
+							++$counts[ Routes::seedRecord( $collection, $spec, $record ) ];
+						} catch ( HttpError | JsError $e ) {
+							throw self::refuse( $e, $collection, $path );
 						}
-						return $counts;
 					}
-				);
-				if ( null !== $digest ) {
-					self::remember( $plugin, $collection, $digest, $receipt[ $collection ] );
+					$receipt[ $collection ] = $counts;
+					if ( null !== $digest ) {
+						$to_remember[ $collection ] = array(
+							'digest' => $digest,
+							'counts' => $counts,
+						);
+					}
+				} catch ( HttpError | JsError $e ) {
+					throw self::refuse( $e, $name );
 				}
 			}
 			if ( $dry ) {
-				throw new SeedDryRun( $receipt ); }
+				throw new SeedDryRun( $receipt );
+			}
 			return $receipt;
 		};
 		if ( ! $dry ) {
-			return \SpacePress\Preview::seeding( $plan ); }
+			$receipt = \SpacePress\Preview::seeding(
+				static fn (): array => $plugin->connection()->transaction( $plan )
+			);
+			if ( array() !== $to_remember ) {
+				self::remember( $plugin, $to_remember );
+			}
+			return $receipt;
+		}
 		try {
-			return $plugin->connection()->transaction( $plan ); } catch ( SeedDryRun $rollback ) {
-			return $rollback->counts; }
+			return \SpacePress\Preview::seeding(
+				static fn (): array => $plugin->connection()->transaction( $plan )
+			);
+		} catch ( SeedDryRun $rollback ) {
+			return $rollback->counts;
+		}
+	}
+
+	/** Wrap a deterministic seed refusal as SeedRefused; transient and server errors propagate unchanged. */
+	private static function refuse( HttpError|JsError $e, ?string $collection = null, ?string $file_path = null ): \Throwable {
+		if ( $e instanceof SeedRefused ) {
+			return $e;
+		}
+		if ( $e instanceof HttpError && ( $e->status < 400 || $e->status >= 500 || 429 === $e->status || 'sync_stale' === $e->errorCode ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			return $e;
+		}
+		if ( $e instanceof JsError && null !== $e->errorCode && ( $e->httpStatus ?? 502 ) >= 500 ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Match HttpError::$errorCode and JsError::$httpStatus.
+			return $e;
+		}
+		$path    = is_string( $file_path ) && '' !== $file_path ? $file_path : null;
+		$message = null !== $path ? $path . ': ' . $e->getMessage() : $e->getMessage();
+		if ( $e instanceof HttpError ) {
+			return new SeedRefused( $e->errorCode, $message, $e->pointer, $path, $collection, $e ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		}
+
+		return new SeedRefused( $e->errorCode ?? 'rejected', $message, null, $path, $collection, $e ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Match HttpError::$errorCode.
 	}
 
 	/**
@@ -345,10 +374,16 @@ final class Seed {
 		$dependencies = array();
 		foreach ( $names as $name => $_ ) {
 			$dependencies[ $name ] = array();
-			foreach ( $plugin->schema->collection( $name )['columns'] as $column ) {
+			try {
+				$columns = $plugin->schema->collection( $name )['columns'];
+			} catch ( HttpError $e ) {
+				throw self::refuse( $e, $name );
+			}
+			foreach ( $columns as $column ) {
 				$target = $column['references']['collection'] ?? null;
 				if ( null !== $target && isset( $names[ $target ] ) ) {
-					$dependencies[ $name ][] = $target; }
+					$dependencies[ $name ][] = $target;
+				}
 			}
 		}
 
@@ -366,12 +401,12 @@ final class Seed {
 		return is_array( $kept ) && ( $kept['scope'] ?? null ) === self::scope( $plugin ) && is_array( $kept['collections'] ?? null ) ? $kept['collections'] : array();
 	}
 
-	private static function remember( Plugin $plugin, string $collection, string $digest, array $counts ): void {
-		$collections                = self::seeded( $plugin );
-		$collections[ $collection ] = array(
-			'digest' => $digest,
-			'counts' => $counts,
-		);
+	/** @param array<string, array{digest: string, counts: array<string, int>}> $entries */
+	private static function remember( Plugin $plugin, array $entries ): void {
+		$collections = self::seeded( $plugin );
+		foreach ( $entries as $collection => $entry ) {
+			$collections[ $collection ] = $entry;
+		}
 		update_option(
 			self::option( $plugin ) . '_collections',
 			array(

@@ -597,6 +597,14 @@ final class App {
 				'drop'     => $e->drops(),
 			);
 		}
+		if ( $e instanceof Sync\SeedRefused ) {
+			if ( null !== $e->filePath ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Match SeedRefused::$filePath.
+				$problem['filePath'] = $e->filePath; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Match SeedRefused::$filePath.
+			}
+			if ( null !== $e->collection ) {
+				$problem['collection'] = $e->collection;
+			}
+		}
 
 		return null === $pointer ? $problem : $problem + array( 'pointer' => $pointer );
 	}

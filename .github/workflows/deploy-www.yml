@@ -94,7 +94,7 @@ jobs:
           trap 'rm -f "$known_hosts"' EXIT
           chmod 600 "$known_hosts"
           printf '%s\n' "$PRESSABLE_SSH_KNOWN_HOSTS" > "$known_hosts"
-          tar czf - -C www/public . \
+          (cd www/public && shopt -s dotglob nullglob && tar czf - -- *) \
             | sshpass -e ssh -o PreferredAuthentications=password -o PubkeyAuthentication=no \
               -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts" \
               "${PRESSABLE_SSH_USER}@${PRESSABLE_SSH_HOST}" \

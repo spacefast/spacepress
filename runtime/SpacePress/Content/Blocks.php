@@ -43,6 +43,15 @@ final class Blocks {
 	/** The four invisible characters a marked prop's path is spelled in, two bits each. */
 	private const DIGITS = array( "\u{200B}", "\u{200C}", "\u{200D}", "\u{2060}" );
 
+	/**
+	 * Component block attributes saved before WordPress's `wp_pre_kses_block_attributes` (pre_kses 10)
+	 * runs `wp_kses()` on every block attribute string, which entity-encodes plain text (`&` → `&amp;`)
+	 * even though component block props are plain data escaped by `SpacePress\Html` on render.
+	 *
+	 * @var list<?list<array{name: string, attrs: array<string, mixed>}>>
+	 */
+	private static array $kses_saved = array();
+
 	/** @return array<string, array{tag: string, component: string, attributes: array<string, array>}> by block name */
 	public static function all(): array {
 		return Runtime::plugin()?->schema->contentBlocks() ?? array();
@@ -70,6 +79,11 @@ final class Blocks {
 		if ( array() === $blocks ) {
 			return;
 		}
+		// Keep plain-text component block props intact when KSES runs on post content (for example
+		// during first-request seeding or saves without `unfiltered_html`) while preserving full
+		// KSES sanitization on post HTML, inner blocks, and non-component blocks.
+		add_filter( 'pre_kses', array( self::class, 'capture_kses_attrs' ), 9, 1 );
+		add_filter( 'pre_kses', array( self::class, 'restore_kses_attrs' ), 11, 1 );
 		add_filter(
 			'rest_request_before_callbacks',
 			static function ( mixed $response, array $handler, \WP_REST_Request $request ): mixed {
@@ -659,5 +673,92 @@ final class Blocks {
 			}
 		}
 		return false;
+	}
+
+	/**
+	 * `pre_kses` (priority 9): capture registered component block attributes before WordPress's
+	 * `wp_pre_kses_block_attributes` (priority 10) runs `wp_kses()` on string block attributes.
+	 */
+	public static function capture_kses_attrs( string $content ): string {
+		if ( false === has_filter( 'pre_kses', 'wp_pre_kses_block_attributes' ) ) {
+			return $content;
+		}
+		if ( ! str_contains( $content, '<!-- wp:' ) ) {
+			self::$kses_saved[] = null;
+			return $content;
+		}
+		$all = self::all();
+		if ( array() === $all ) {
+			self::$kses_saved[] = null;
+			return $content;
+		}
+		$saved = array();
+		self::collect_kses_attrs( parse_blocks( $content ), $all, $saved );
+		self::$kses_saved[] = array() !== $saved ? $saved : null;
+		return $content;
+	}
+
+	/**
+	 * `pre_kses` (priority 11): restore registered component block attributes after
+	 * `wp_pre_kses_block_attributes` ran, so `&` in plain-text props is not stored as `&amp;`.
+	 * WordPress's `wp_kses_split()` still sanitizes all HTML markup (including inner blocks) next.
+	 */
+	public static function restore_kses_attrs( string $content ): string {
+		if ( false === has_filter( 'pre_kses', 'wp_pre_kses_block_attributes' ) || array() === self::$kses_saved ) {
+			return $content;
+		}
+		$saved = array_pop( self::$kses_saved );
+		if ( null === $saved ) {
+			return $content;
+		}
+		$all = self::all();
+		if ( array() === $all ) {
+			return $content;
+		}
+		$cursor = 0;
+		$blocks = self::apply_kses_attrs( parse_blocks( $content ), $all, $saved, $cursor );
+		return serialize_blocks( $blocks );
+	}
+
+	/**
+	 * @param list<array>                                             $blocks
+	 * @param array<string, array>                                    $all
+	 * @param list<array{name: string, attrs: array<string, mixed>}>  $saved
+	 */
+	private static function collect_kses_attrs( array $blocks, array $all, array &$saved ): void {
+		foreach ( $blocks as $block ) {
+			$name = $block['blockName'] ?? null;
+			if ( is_string( $name ) && isset( $all[ $name ] ) ) {
+				$saved[] = array(
+					'name'  => $name,
+					'attrs' => is_array( $block['attrs'] ?? null ) ? $block['attrs'] : array(),
+				);
+			}
+			if ( array() !== ( $block['innerBlocks'] ?? array() ) ) {
+				self::collect_kses_attrs( $block['innerBlocks'], $all, $saved );
+			}
+		}
+	}
+
+	/**
+	 * @param list<array>                                            $blocks
+	 * @param array<string, array>                                   $all
+	 * @param list<array{name: string, attrs: array<string, mixed>}> $saved
+	 * @return list<array>
+	 */
+	private static function apply_kses_attrs( array $blocks, array $all, array $saved, int &$cursor ): array {
+		foreach ( $blocks as $i => $block ) {
+			$name = $block['blockName'] ?? null;
+			if ( is_string( $name ) && isset( $all[ $name ] ) ) {
+				if ( isset( $saved[ $cursor ] ) && $saved[ $cursor ]['name'] === $name ) {
+					$blocks[ $i ]['attrs'] = $saved[ $cursor ]['attrs'];
+					++$cursor;
+				}
+			}
+			if ( array() !== ( $block['innerBlocks'] ?? array() ) ) {
+				$blocks[ $i ]['innerBlocks'] = self::apply_kses_attrs( $block['innerBlocks'], $all, $saved, $cursor );
+			}
+		}
+		return $blocks;
 	}
 }

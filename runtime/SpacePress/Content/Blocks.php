@@ -44,13 +44,19 @@ final class Blocks {
 	private const DIGITS = array( "\u{200B}", "\u{200C}", "\u{200D}", "\u{2060}" );
 
 	/**
-	 * Component block attributes saved before WordPress's `wp_pre_kses_block_attributes` (pre_kses 10)
-	 * runs `wp_kses()` on every block attribute string, which entity-encodes plain text (`&` → `&amp;`)
-	 * even though component block props are plain data escaped by `SpacePress\Html` on render.
+	 * Block names registered by SpacePress itself (excludes any name another plugin already owned).
 	 *
-	 * @var list<?list<array{name: string, attrs: array<string, mixed>}>>
+	 * @var array<string, true>
 	 */
-	private static array $kses_saved = array();
+	private static array $registered = array();
+
+	/**
+	 * Per-call placeholder tokens protecting non-numeric `&` in declared component block props while
+	 * WordPress's `wp_pre_kses_block_attributes` (pre_kses 10) runs `wp_kses()` on block attributes.
+	 *
+	 * @var list<?string>
+	 */
+	private static array $kses_tokens = array();
 
 	/** @return array<string, array{tag: string, component: string, attributes: array<string, array>}> by block name */
 	public static function all(): array {
@@ -79,11 +85,6 @@ final class Blocks {
 		if ( array() === $blocks ) {
 			return;
 		}
-		// Keep plain-text component block props intact when KSES runs on post content (for example
-		// during first-request seeding or saves without `unfiltered_html`) while preserving full
-		// KSES sanitization on post HTML, inner blocks, and non-component blocks.
-		add_filter( 'pre_kses', array( self::class, 'capture_kses_attrs' ), 9, 1 );
-		add_filter( 'pre_kses', array( self::class, 'restore_kses_attrs' ), 11, 1 );
 		add_filter(
 			'rest_request_before_callbacks',
 			static function ( mixed $response, array $handler, \WP_REST_Request $request ): mixed {
@@ -157,6 +158,15 @@ final class Blocks {
 					'render_callback' => static fn ( array $attrs, string $content ): string => self::render( $spec, $attrs, $content ),
 				)
 			);
+			self::$registered[ $name ] = true;
+		}
+		if ( array() !== self::$registered ) {
+			// Keep plain-text `&` intact in declared props of SpacePress-owned blocks when KSES runs
+			// on post content (for example during first-request seeding or saves without
+			// `unfiltered_html`) while still letting `wp_kses()` sanitize markup inside every prop,
+			// inner block, and non-component block.
+			add_filter( 'pre_kses', array( self::class, 'capture_kses_attrs' ), 9, 1 );
+			add_filter( 'pre_kses', array( self::class, 'restore_kses_attrs' ), 11, 1 );
 		}
 	}
 
@@ -676,99 +686,93 @@ final class Blocks {
 	}
 
 	/**
-	 * `pre_kses` (priority 9): capture registered component block attributes before WordPress's
-	 * `wp_pre_kses_block_attributes` (priority 10) runs `wp_kses()` on string block attributes.
+	 * `pre_kses` (priority 9): mask non-numeric `&` in declared attributes of SpacePress-owned
+	 * component blocks with a per-call placeholder before WordPress's `wp_pre_kses_block_attributes`
+	 * (priority 10) runs `wp_kses()`. `wp_kses()` still strips disallowed markup and protocols in
+	 * every attribute, while plain-text ampersands are not rewritten to `&amp;`.
 	 */
-	public static function capture_kses_attrs( string $content ): string {
-		if ( false === has_filter( 'pre_kses', 'wp_pre_kses_block_attributes' ) ) {
+	public static function capture_kses_attrs( mixed $content ): mixed {
+		if ( ! is_string( $content ) || false === has_filter( 'pre_kses', 'wp_pre_kses_block_attributes' ) ) {
 			return $content;
 		}
-		if ( ! str_contains( $content, '<!-- wp:' ) ) {
-			self::$kses_saved[] = null;
+		if ( ! str_contains( $content, '<!-- wp:' ) || array() === self::$registered ) {
+			self::$kses_tokens[] = null;
 			return $content;
 		}
 		$all = self::all();
 		if ( array() === $all ) {
-			self::$kses_saved[] = null;
+			self::$kses_tokens[] = null;
 			return $content;
 		}
 		$normalized = str_contains( $content, '--->' )
 			? (string) preg_replace_callback( '%<!--(.*?)--->%', static fn ( array $m ): string => '<!--' . rtrim( $m[1], '-' ) . '-->', $content )
 			: $content;
-		$saved      = array();
-		self::collect_kses_attrs( parse_blocks( $normalized ), $all, $saved );
-		self::$kses_saved[] = array() !== $saved ? $saved : null;
-		return $content;
-	}
-
-	/**
-	 * `pre_kses` (priority 11): restore registered component block attributes after
-	 * `wp_pre_kses_block_attributes` ran, so `&` in plain-text props is not stored as `&amp;`.
-	 * WordPress's `wp_kses_split()` still sanitizes all HTML markup (including inner blocks) next.
-	 */
-	public static function restore_kses_attrs( string $content ): string {
-		if ( false === has_filter( 'pre_kses', 'wp_pre_kses_block_attributes' ) || array() === self::$kses_saved ) {
+		$token      = '__SP_AMP_' . bin2hex( random_bytes( 16 ) ) . '__';
+		$changed    = false;
+		$blocks     = self::mask_kses_amps( parse_blocks( $normalized ), $all, $token, $changed );
+		if ( ! $changed ) {
+			self::$kses_tokens[] = null;
 			return $content;
 		}
-		$saved = array_pop( self::$kses_saved );
-		if ( null === $saved ) {
-			return $content;
-		}
-		$all = self::all();
-		if ( array() === $all ) {
-			return $content;
-		}
-		$cursor = 0;
-		$blocks = self::apply_kses_attrs( parse_blocks( $content ), $all, $saved, $cursor );
+		self::$kses_tokens[] = $token;
 		return serialize_blocks( $blocks );
 	}
 
 	/**
-	 * @param list<array>                                             $blocks
-	 * @param array<string, array>                                    $all
-	 * @param list<array{name: string, attrs: array<string, mixed>}>  $saved
+	 * `pre_kses` (priority 11): restore masked ampersands as JSON `\u0026` after
+	 * `wp_pre_kses_block_attributes` ran. WordPress's `wp_kses_split()` still sanitizes all HTML
+	 * markup (including inner blocks) next.
 	 */
-	private static function collect_kses_attrs( array $blocks, array $all, array &$saved ): void {
-		foreach ( $blocks as $block ) {
-			$name = $block['blockName'] ?? null;
-			if ( is_string( $name ) && isset( $all[ $name ] ) ) {
-				$saved[] = array(
-					'name'  => $name,
-					'attrs' => is_array( $block['attrs'] ?? null ) ? $block['attrs'] : array(),
-				);
-			}
-			if ( array() !== ( $block['innerBlocks'] ?? array() ) ) {
-				self::collect_kses_attrs( $block['innerBlocks'], $all, $saved );
-			}
+	public static function restore_kses_attrs( mixed $content ): mixed {
+		if ( ! is_string( $content ) || false === has_filter( 'pre_kses', 'wp_pre_kses_block_attributes' ) || array() === self::$kses_tokens ) {
+			return $content;
 		}
+		$token = array_pop( self::$kses_tokens );
+		if ( null === $token ) {
+			return $content;
+		}
+		return str_replace( $token, '\u0026', $content );
 	}
 
 	/**
-	 * @param list<array>                                            $blocks
-	 * @param array<string, array>                                   $all
-	 * @param list<array{name: string, attrs: array<string, mixed>}> $saved
+	 * @param list<array>          $blocks
+	 * @param array<string, array> $all
 	 * @return list<array>
 	 */
-	private static function apply_kses_attrs( array $blocks, array $all, array $saved, int &$cursor ): array {
+	private static function mask_kses_amps( array $blocks, array $all, string $token, bool &$changed ): array {
 		foreach ( $blocks as $i => $block ) {
 			$name = $block['blockName'] ?? null;
-			if ( is_string( $name ) && isset( $all[ $name ] ) ) {
-				if ( isset( $saved[ $cursor ] ) && $saved[ $cursor ]['name'] === $name ) {
-					$declared = $all[ $name ]['attributes'] ?? array();
-					$current  = is_array( $block['attrs'] ?? null ) ? $block['attrs'] : array();
-					foreach ( $saved[ $cursor ]['attrs'] as $key => $value ) {
-						if ( isset( $declared[ $key ] ) ) {
-							$current[ $key ] = $value;
-						}
+			if ( is_string( $name ) && isset( self::$registered[ $name ], $all[ $name ] ) && is_array( $block['attrs'] ?? null ) ) {
+				$declared = $all[ $name ]['attributes'] ?? array();
+				foreach ( $block['attrs'] as $key => $value ) {
+					if ( isset( $declared[ $key ] ) ) {
+						$blocks[ $i ]['attrs'][ $key ] = self::mask_amps_value( $value, $token, $changed );
 					}
-					$blocks[ $i ]['attrs'] = $current;
-					++$cursor;
 				}
 			}
 			if ( array() !== ( $block['innerBlocks'] ?? array() ) ) {
-				$blocks[ $i ]['innerBlocks'] = self::apply_kses_attrs( $block['innerBlocks'], $all, $saved, $cursor );
+				$blocks[ $i ]['innerBlocks'] = self::mask_kses_amps( $block['innerBlocks'], $all, $token, $changed );
 			}
 		}
 		return $blocks;
+	}
+
+	private static function mask_amps_value( mixed $value, string $token, bool &$changed ): mixed {
+		if ( is_string( $value ) ) {
+			if ( str_contains( $value, '&' ) ) {
+				$replaced = (string) preg_replace( '/&(?!#[0-9]+;|#[xX][0-9a-fA-F]+;)/', $token, $value );
+				if ( $replaced !== $value ) {
+					$changed = true;
+				}
+				return $replaced;
+			}
+			return $value;
+		}
+		if ( is_array( $value ) ) {
+			foreach ( $value as $k => $v ) {
+				$value[ $k ] = self::mask_amps_value( $v, $token, $changed );
+			}
+		}
+		return $value;
 	}
 }

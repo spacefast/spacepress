@@ -61,7 +61,7 @@ jobs:
           REF: ${{ inputs.ref }}
         run: |
           if [ -z "$REF" ]; then
-            REF=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+            REF="refs/tags/$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)"
           fi
           echo "Deploying $REF"
           echo "ref=$REF" >> "$GITHUB_OUTPUT"

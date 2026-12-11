@@ -287,5 +287,5 @@ jobs:
       contents: read
     uses: ./.github/workflows/deploy-www.yml
     with:
-      ref: ${{ github.ref_name }}
+      ref: ${{ github.ref }}
     secrets: inherit
